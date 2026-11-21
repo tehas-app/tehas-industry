@@ -1,0 +1,467 @@
+# Architecture of tehas-industry
+
+The knowledge map, the contract and the departures from coding standard v2
+(tehas-docs, `wiki/decisions/architecture-method.md`), with the grades.
+Step I0 of `docs/plans/2026-11-21-coding-standard-v2.md` wrote it at the
+fork, e0c2fdae on `refactor/coding-standard-v2`, from seventeen readers
+(one per crate or module group), a completeness critic, and counts measured
+again with the architecture test. Each step that moves knowledge updates
+this page in the same pull request.
+
+A count held by a check names the check (`architecture.toml`); run them
+with `python3 -I scripts/architecture.py --force`. On a pull request into
+`refactor/coding-standard-v2`, CI's `architecture` job
+(`.github/workflows/architecture.yml`) runs it with `--force --base`, and
+its own tests. The questions in
+`docs/architecture-review.md` apply to pull requests into that branch at
+`v1` too (that file is shared and stays as copied). Other counts are lines
+from a grep, so they are close, not exact. Paths are under `crates/`
+unless they say otherwise. "Owner" is the module that holds the piece
+today; "should" is the owner this work proposes when today's owner is none
+or the wrong one.
+
+## Knowledge map
+
+### GitHub
+
+| Piece of knowledge | Owner | Also known in (counts) |
+| --- | --- | --- |
+| REST paths, `/graphql`, the API hosts | should: github-client (`github-rest-paths` 96) | workshop 54 (github.rs 38, wizard_api.rs 8, web/debug_output.rs 3, web/obeya.rs 3, auth.rs 1, main.rs 1), millwright 27 (github.rs 24, factory/mod.rs 3), industry 10 (host/github_setup.rs 4, om.rs 3, concierge.rs 2, github.rs 1), engineer/src/main.rs 3, concierge 1, xtask 1; the fake testing/src/fake_github.rs 25 (`fake-github-shapes`). Outside the check's glob: deploy/install:77,81 (the installation and the token mint, a second mint in bash), .github/workflows/release.yml:164,177 and advisories.yml:51 |
+| GraphQL documents | should: github-client (`github-graphql` 30 documents) | millwright/src/github.rs 9, workshop/src/github.rs 8, workshop/src/fields.rs 5, millwright/src/factory/read.rs 4, industry/src/reviews.rs 2, millwright/src/approvals.rs 1, millwright/src/stale.rs 1; the fake routes 12 of them by query text (fake_github.rs:633-790) |
+| GitHub's answer shapes (issue node, PR, timeline, repo, release) | should: github-client, typed | read from `Value` in workshop (github.rs about 30 pub readers, ticket_chat.rs, ticket_parts.rs, fields.rs, obeya.rs 22 fns, wizard_api.rs, assistant.rs, achievements.rs), millwright (stale, approvals, release, pulls, factory/read 13 pub fns), engineer (decide.rs:37, record.rs:68), industry (reviews.rs 21 fields, host/github_setup.rs, concierge.rs:446, om.rs), queue/src/blocked.rs (22 index expressions, in the core) |
+| State and mergeable words (OPEN, CLOSED, MERGED, CONFLICTING, MERGEABLE) | should: the GitHub adapter, as enums | `github-state-words` 71: millwright 38 (mem/subject.rs 23), workshop 22, queue 9, control 2 |
+| The generic call shape `call(method, path, Value)` | github-client `Client::call`, `ask`, `graphql`, `mutation`; workshop `Gh::as_person` | `github-calls` 52: workshop 31, industry 8, millwright 6, wizard 5, engineer 1, fleet 1; and `github-calls-split` 24, a `.call(` split over lines: workshop/src/github.rs 18, industry om.rs 3, concierge.rs 1, engineer/src/main.rs 2 |
+| Failures read from error text ("GitHub answered 401", `is_spent`, "(404)") | github-client's message text | `github-error-text` 7: millwright/src/github.rs 3, industry/src/reviews.rs 1, host/github_setup.rs 1, workshop/src/github.rs 1, workshop/src/obeya.rs 1; the 401 test is then used at 5 more web sites (web.rs:3957,4308, web/obeya.rs:674,827,1765) |
+| GitHub URL forms, remote to owner/name | none | `github-remote-parse` 16 in 7 files (industry/src/workshop.rs 4, host/github_setup.rs 3, remanufacture 3, workshop ask.rs 2, github.rs 2, progress.rs 1, ticket_parts.rs 1) |
+| github.com web URLs | none | `github-web-urls` 22 in 14 files (the 9 `strip_prefix` parses are counted by `github-remote-parse` alone); JS again in workshop/assets/industry-chat-queue.model.js:73-86 and milestones.js:30 |
+| The `gh` CLI's token | none | `gh-token` 3: fleet/src/github.rs:14, industry/src/github.rs:136, millwright/src/github.rs:632 |
+| gh's config.yml and hosts.yml text | none | industry/src/workshop.rs:783-789, workshop/src/github.rs:2732-2748 |
+| The App's JWT, token mint, installation, scopes | github-app | github-client (mint, renew); `token_answer` and `installation_token` parse the mint answer twice (github-app/src/lib.rs:118,282) |
+| Secret name INDUSTRY_GITHUB_APP_KEY | settings/src/lib.rs:1626 | github-app/src/lib.rs:18 (a second const) |
+| INDUSTRY_GITHUB_APP_ID | settings/src/lib.rs:1635 | settings/src/lib.rs:1788 (literal), industry/src/host/github_setup.rs:350 (own const), host/settings_phase.rs:328 (literal) |
+| owner/name validity | github-client `split_repo` | github-app `repo_part`, settings `is_repo`, wizard `valid_repo`, millwright main.rs:342 and factory/read.rs:385 |
+| Rate-limit signals and waits | github-client/src/limit.rs | meter.rs:62-75 (a second header parser), anonymous.rs:22-25,99-113 (a third, with its own waits) |
+| Request headers (x-github-api-version, Accept, Bearer) | github-client | lib.rs, repo.rs, download.rs, anonymous.rs (4 builders), millwright/src/github.rs |
+| The write budget per pass, refusal hold | queue/src/budget.rs, queue/src/fields.rs:183-262 | policy of the adapter held in the core (R6) |
+| GitHub time format | github-app `epoch_of` | engineer/src/decide.rs:77, millwright/src/factory/read.rs:51, workshop flow.rs:58,65, milestones.rs:1810, github.rs:758, ticket_chat.rs:871,893; 9 `parse_from_rfc3339` in workshop |
+| Pull request type | none | `pull-structs` 8: control/src/refresh.rs:78, engineer/src/decide.rs:23, engineer/src/record.rs:52 (`Pr`), millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95 and :1756 (`PullRef`), workshop/src/progress.rs:109 (`Pr`) |
+
+### Labels, markers and ticket words
+
+| Piece of knowledge | Owner | Also known in (counts) |
+| --- | --- | --- |
+| tehas's label words | queue/src/ticket.rs (`label`), held to `vendor/tehas/host/labels.tsv` by queue/tests/it/labels.rs | `label-words` 19 (in text: millwright main.rs 7, facts.rs 4, factory/mod.rs 2, mem/mod.rs 2, workshop flow.rs 2, engineer 1, industry 1; the pages' `tehas:blocked by=` lines are marker text, under `markers`); `label-words-prompts` 11 (concierge/src/system.md 7, millwright/src/prompt.md 3, workshop/src/assistant.md 1); skills about 154 mentions |
+| Labels industry writes | queue::ticket::industry (`ALL` = cross-project) | `industry-labels` 7: concierge.rs:499 (`concierge`), om.rs:18,280 (`om`, `om:pN`, building), millwright/src/file_issue.rs:268-271 (`component:`, `severity:`, `from:millwright`, `untriaged`); `bug` and `urgent` in queue/src/release.rs:482,484 and workshop/src/milestones.rs:153 |
+| HTML comment markers | queue (blocked, question, ticket), millwright/src/marker.rs, industry/src/om.rs | `markers` 7: workshop/src/obeya.rs:47,49, mcp/src/main.rs:1283, mcp/src/records.rs:35, millwright/src/pulls.rs:17 (pi-rukas), queue/src/order.rs:188 and its JS copy |
+| The blocked-marker explanation sentences | queue/src/order.rs:181-232 | workshop/assets/industry-chat-queue.model.js:8-30 (held equal by a test) |
+| Issue type words (Feature, Bug, Task, Epic) | queue/src/fields.rs:152-174 | queue/src/milestone.rs:454, queue/src/release.rs:482, workshop/src/milestones.rs:150 |
+| Press kinds, ticket chat row kinds | queue::ticket::Action, workshop store ChatKind | workshop ticket_chat.rs:320-341,466-479, ticket_parts.rs, assistant.rs (4), obeya.rs (2) |
+| Checkbox question grammar | queue/src/question.rs | workshop ticket_chat.rs:204, flow.rs:76 |
+| Comment id from `#issuecomment-` | none | workshop ticket_chat.rs:413,554, millwright/src/comment.rs |
+| Issue number bound 999_999_999 | factory-api/src/lib.rs:912 | `issue-max` 8: `const ISSUE_MAX` in concierge tools.rs:20, wizard tools.rs:41, workshop fragment.rs:50, ticket_chat.rs:31, and the bound as text ("from 1 to 999999999") in concierge tools.rs:31, wizard tools.rs:51, workshop assistant.rs:81, web.rs:2849; other bounds: gate.rs:215 1-9 digits, gateway proxy.rs:511 1-20 digits with 0, millwright main.rs:355 any u64, 6 issue-argument parsers in millwright |
+| Release tag shape and order | queue::milestone::Tag | `tag-order` 11: industry lifecycle.rs 3 (`newer`, `tag_key`, `newest_release`; one rank for every pre-release), millwright release.rs 3 (`version_at`, `version_in`, `is_version`), host/upgrade.rs 1, patrol scan.rs 1 (v optional), remanufacture 1 (no pre-release), settings `is_tag`, xtask `check_tag` |
+| Cycle branch `feature/issue-<n>` | queue/src/pull.rs:13 | millwright/src/factory/mod.rs:1214 (a shell glob) |
+| Milestone titles, the three slots, roll and refill | queue/src/milestone.rs, release.rs | settings/src/lib.rs:2494 checks `{version}` again |
+
+### The factory (tehas)
+
+| Piece of knowledge | Owner | Also known in (counts) |
+| --- | --- | --- |
+| tehas's JSON answers and the api:1 gate | factory-api | flow.rs:257-302, console.rs:93-113, web/obeya.rs:1225-1243, engineer findings.rs:71-89 and record.rs re-read them from `Value` |
+| Arguments after `tehas` | factory-api (claims it, lib.rs:1-9) | `tehas-argv` 21: industry lifecycle.rs 7, adopt.rs 3, tick.rs 3, main.rs 2, backend.rs, concierge.rs, disk.rs, history.rs, millwright.rs, fleet/src/report.rs. Industry's own `status --json` (gate.rs:158, workshop watch.rs:754 to the gate, millwright factory/mod.rs:518 to industry-mcp) is not counted |
+| The install layout on the machine (~/tehas/bin, env.sh, libexec, runuser) | should: industry/src/backend.rs | `tehas-install-layout` 40 in 12 files: millwright/src/factory/mod.rs 12, industry create.rs 8, adopt.rs 7, host/settings_phase.rs 4, fleet/src/report.rs 2, factory-api src/settings_rules.rs 1 and src/tests/settings_rules.rs 1 (a test module), archive.rs, concierge.rs, disk.rs, lifecycle.rs, workshop.rs |
+| tehasbot commands | none (not public in tehas) | `tehasbot-commands` 4: backend.rs:237,258, disk.rs:1031, millwright/src/factory/mod.rs:787 |
+| Feature words (NEEDED, OPTIONAL) | factory-api/src/lib.rs:105-125 | no test against `vendor/tehas/api/features.txt` |
+| Exit codes: 3 means "not yet" | none | gate-client/src/lib.rs:56, industry/src/backend.rs:32, disk.rs:1025 (3 = cleaner lock); `timeout(1)` codes [124,137] at create.rs:686 and disk.rs:1021 |
+| The factory MCP tool names | should: factory-api::mcp | `mcp-tool-names` 38: workshop 14, mcp 9, concierge 5, engineer 5, millwright 5 |
+| MCP answer shapes | factory-api/src/mcp.rs | two Status and two Planning types for one factory over two transports (mcp.rs:21 against lib.rs:210); limit words as a `String` there and an enum here |
+| The MCP JSON-RPC transport | mcp/src/lib.rs (client) | mcp/src/server.rs (server half), testing/src/fake_mcp.rs (revision and error codes again) |
+| tehas's samples | `vendor/tehas/api/*`, written by `cargo xtask tehas pull` | 9 hand copies in factory-api/tests/fixtures, read on 24 lines (`hand-copied-tehas-fixtures`); about 60 vendored samples read by no test |
+| Release asset names, signing rule, repo | xtask (pull) | industry/src/create.rs:901 (tarball), host/front.rs:64 and xtask/src/lib.rs:178 (front name), the trusted-comment rule at create.rs:888 and xtask:150 |
+| The gate's request words | industry/src/gate.rs:145 (parser) | gate-client (2 typed helpers), workshop/src/watch.rs (7 word arrays and a direct spawn), millwright/src/factory/mod.rs (5) |
+| Start order reason "industry queue" | none | industry/src/gate.rs:77, workshop/src/github.rs:2527 |
+
+### Machines and the host
+
+| Piece of knowledge | Owner | Also known in (counts) |
+| --- | --- | --- |
+| Incus command line | none | `incus-argv` 192, each call of an `incus(` step helper included: industry 190 (workshop.rs 50, create.rs 44, obeya.rs 22, wizard.rs 22, concierge.rs 17, host/check.rs 8, lifecycle.rs 8, host/settings_phase.rs 7, disk.rs 5, others 7), fleet/src/report.rs 2 |
+| Incus instance state JSON and "not found" text | none | lifecycle.rs:101-119, disk.rs:499-504,758, hold.rs:289, fleet/src/report.rs:223-240 |
+| The process port (Runner) | industry/src/create.rs:106 | used by 25 modules; a second Runner in fleet (run.rs:31, and a second `System` in fleet/src/main.rs:28) |
+| Host layout (/usr/local/bin, /var/lib/industry...) | industry/src/host/layout.rs | fleet/src/layout.rs (a declared copy), front.rs:81, names.rs:534,537, settings_phase.rs:65, bootstrap.rs:99 |
+| systemd unit names | industry/src/host/units.rs | host/check.rs, init.rs:20, creds.rs:244, preflight.rs, machine.rs, liveness.rs:43-44, workshop.rs, fleet unit.rs:42 and lock.rs:32 |
+| Secret layers and LoadCredentialEncrypted lines | industry/src/host/creds.rs | host/cli.rs 5 lines, units.rs:88, check.rs:79, fleet/src/unit.rs:48,78,82, gateway/src/config.rs:177, create.rs:2063 |
+| Release programs and tarball layout | crates/industry/src/release-programs, scripts/pack-release.sh | host/upgrade.rs:20 (own list), release.yml (unchecked `-p` list) |
+| Industry release asset names and repo | industry/src/host/release.rs | fleet/src/releases.rs:18-38 (pinned by a test), scripts/pack-release.sh, deploy/install |
+| Service container recipe (boot, filter, sandbox, digest) | none | industry wizard.rs, obeya.rs and concierge.rs are near copies (396 differing lines of about 1600), digest four times |
+| Unit ExecStart flags of every binary | deploy/**/*.service | the binaries' own parsers; no test ties them |
+| tehas-app repository names | none | `repo-names` 7: host/release.rs 2, fleet/src/releases.rs, host/front.rs, settings lib.rs:2283, workshop/src/report.rs, xtask/src/lib.rs |
+
+### Settings and secrets
+
+| Piece of knowledge | Owner | Also known in (counts) |
+| --- | --- | --- |
+| industry.toml and factory.toml layout | settings/src/lib.rs | industry/src/edit.rs (writes them with toml_edit), xtask surface walks the structs |
+| A factory directory's files | settings `FACTORY_FILES` | create.rs:1297 (own list), workshop.rs:1204; 11 joins of `instance.env` and 3 of `millwright.env` outside settings |
+| instance.env keys | none in settings (no constant) | `instance-env-keys` 21: settings/src/lib.rs 14, workshop/src/config.rs 3, industry create.rs, host/github_setup.rs, remanufacture.rs, wizard.rs |
+| The secrets file grammar | settings/src/envfile.rs | a second reader `env_value` (lib.rs:6900, used 10 times outside), millwright.rs:32-44 (a third parser) |
+| models.json shape | settings Models | industry/src/create.rs:2293-2361 (Value) |
+| GitHub login rules ([bot], case) | settings `same_login`, `login_fold` | 20 code lines elsewhere, among them SQL in mcp/src/main.rs:822,825,1005,1008 |
+| millwright.env keys (MW_*) | settings for some, bash for the rest | skills/millwright/scripts/mw-env.sh (255 lines of bash), millwright reserved.rs, mem/mod.rs; the default config dir in 5 places |
+| Key minimum length | settings `GATEWAY_KEY_MIN` | industry/src/obeya.rs:362 and wizard.rs:382 `KEY_MIN` |
+
+### Industry's own services and files
+
+| Piece of knowledge | Owner | Also known in (counts) |
+| --- | --- | --- |
+| x-industry-* headers | none | `industry-headers` 12: workshop/src/web.rs 5, wizard/src/workshop.rs 2, industry obeya.rs, wizard.rs, workshop/src/web/fragments.rs, and `X-Industry-Session` in the pages wizard/assets/industry-wizard.state.js:144 and workshop/assets/industry-ticket.state.js:23 |
+| The `/wizard/*` protocol | workshop wizard_api.rs and web.rs (server) | wizard/src/workshop.rs (client), industry/src/wizard.rs:625,637 and obeya.rs:731 (curl inside the container); workshop calls its own wizard_api by route strings (web.rs:3329-3346) |
+| Host bridge answer and its limits | workshop web.rs:536 and fragment.rs | vendor/tehas/api/host-bridge.schema.json, xtask surface (reads the functions' syntax) |
+| Obeya's bridge fragment poll | workshop fragment.rs, web/fragments.rs | tehas-obeya writes it |
+| Service config.json (wizard, concierge, Obeya) | the readers: wizard/src/config.rs, concierge/src/config.rs, tehas-obeya | written untyped by industry wizard.rs:328, concierge.rs:330, obeya.rs:318 |
+| Gateway live.json | gateway/src/live.rs | `live-json` 8: industry usage.rs 5 (a private Deserialize copy), usage_db.rs 2, main.rs 1 |
+| Gateway records file and rotation name | gateway/src/records.rs | industry usage_db.rs:633-660 and usage.rs:76-84 re-derive the name |
+| Workshop liveness beat | workshop/src/session.rs:402 | `beat-type` 2: industry/src/liveness.rs:58 (a second struct) |
+| Workshop line record path | workshop/src/record.rs | industry/src/line.rs:15 |
+| SQLite stores (tickets index, memory, engineer, chat.db) | millwright tickets.rs and mem/db.rs, engineer store.rs, workshop store.rs | `foreign-sql` 17: mcp/src/main.rs 11, mcp/src/scores.rs 4, millwright/src/mem/stats.rs 1, workshop/src/activity.rs 1; skills/millwright/scripts/test.sh 40 sqlite3 calls |
+| pi's RPC wire | workshop/src/rpc.rs | `pi-wire` 8: workshop/src/session.rs |
+| The chat-completions wire | should: model-client | `chat-wire` 18: wizard turn.rs 6, concierge tools.rs 4, workshop assistant.rs 4, concierge turn.rs 3, wizard tools.rs 1 |
+| The turn loop (rounds, cuts, last call) | none | concierge/src/turn.rs:193-307 and wizard/src/turn.rs:203-344 |
+| Exit statuses of `industry` | docs/contract.md (meanings) | `exit-literals` 87: industry/src/main.rs 73, host/cli.rs 14 |
+| Refresh outcome words | control::refresh::Outcome | industry/src/status.rs:111-157, wire/src/refreshes.rs:64,72 (as text); ASKED_HOLDS restates 2*RECHECK |
+| decision::Why texts | none | industry/src/tick.rs:1150-1165, control/src/lib.rs:125-140 |
+| Rubric files and trait vocabulary | rubrics | engineer/src/scoring.rs:40-51 (file list), skills/millwright/scripts/mw-env.sh:69-82 (traits in bash) |
+
+## Outside systems
+
+| System | Names industry uses for it | Where |
+| --- | --- | --- |
+| GitHub REST and GraphQL | 96 path lines and 30 documents; about 40 REST shapes in the fake | github-client, github-app (the adapter); workshop, millwright, industry, engineer, wizard, concierge, fleet (callers); testing/src/fake_github.rs; outside the checks, deploy/install (the App token mint in bash) and the release and advisories workflows |
+| GitHub web and OAuth | github.com URLs, `/login/oauth/authorize`, `/apps/<slug>/installations/new`, manifest conversion | workshop auth.rs:892-905 and github.rs:898, industry host/github_setup.rs |
+| GitHub Releases | release, asset and download names; release.yml with curl and jq | github-client releases.rs, download.rs; fleet releases.rs; xtask; .github/workflows/release.yml |
+| gh CLI | `gh auth token`, config.yml, hosts.yml | fleet, industry, millwright; industry workshop.rs, workshop github.rs; skills |
+| tehas, the factory (CLI) | `tehas api/status/limit/drain/history/order/start/disk/thaw/host-message/plugin skills/export/analytics copy/update/state/setup`, `tehasbot refresh/clean`, `libexec/console`, `libexec/store` | factory-api (owner), industry backend, lifecycle, tick, disk, adopt, archive, create, millwright factory adapter, fleet report |
+| tehas, the factory (MCP server) | `factory_status`, `factory_sessions`, `factory_session`, `factory_log`, `factory_events`, `factory_decisions`, `factory_park`, `factory_issues`, `factory_endings`, `factory_stats`; `/health` | mcp::Client, factory-api::mcp; workshop, millwright, engineer, concierge |
+| tehas releases and the vendored files | `vendor/tehas`, MANIFEST, `vendor/tehas-front.pin`, `commands.txt`, `features.txt`, `renames-1.0.tsv`, labels.tsv, the kit | xtask (pull), web-kit theme, workshop assets, factory-api tests, industry create and host/front |
+| Incus | `launch`, `exec`, `file push/pull`, `config`, `query /1.0/instances/<n>/state`, `storage get`, user keys `user.industry.drain`, `user.industry.hold` | industry create, lifecycle, hold, disk, backend, host, the service modules; fleet report |
+| systemd | units, `systemd-run`, `systemd-creds`, `LoadCredentialEncrypted`, `systemctl show` | industry host, liveness, create, adopt; fleet unit, lock; deploy/ |
+| The host OS | `ip -j`, `/proc/self/status`, `/proc/<pid>/environ`, apt, useradd, sudoers, ufw, firewalld, iptables, ssh, scp | industry host, workshop leftovers.rs, patrol sandbox |
+| Caddy | the Caddyfile, `caddy.service.d` | industry/src/host/names.rs |
+| The model gateway's upstreams (OpenAI-compatible) | `/<pool>/v1/<path>`, `usage`, `prompt_tokens`, SSE `data:` and `[DONE]`, `stream_options` | gateway (proxy, usage); model-client (client) |
+| The chat model, through industry's gateway | chat completions: `role`, `tool_calls`, `tool_call_id`, `type: function`, `response_format` | model-client; wizard, concierge and workshop build the messages |
+| pi and pi-rukas | `--mode rpc`, the record types, `~/.pi/agent`, `settings.json` `shellPath`, `pi-rukas-jobs`, `<!-- pi-rukas:handoff` | workshop session.rs, rpc.rs, shell.rs; millwright pulls.rs, factory/read.rs; industry workshop.rs (install) |
+| Node, Bun, npm | `versions.env`, nodejs.org and bun release URLs, `@earendil-works/pi-coding-agent` | industry/src/toolchain.rs, workshop.rs |
+| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS` | wizard checkout.rs, patrol scan.rs and clone.rs, remanufacture read.rs, fleet push.rs, xtask; industry workshop.rs:634-1669 (7 places), create.rs:2665, lifecycle.rs:432 and host/ |
+| vipune | its CLI and `{results}` JSON | wizard/src/memory.rs |
+| tesseract, Office, PDF, RTF | the OCR program; `word/document.xml`, `ppt/slides`, `content.xml` | workshop/src/attach.rs |
+| OSV, OSV-Scanner, CISA KEV, slsa-verifier, cargo vendor | advisory URLs and JSON, scanner argv and output, KEV `cveID`, verifier argv | patrol |
+| minisign | trusted comments `tehas <tag> <file>`, `industry <tag> <file>` | xtask, industry create.rs and host/release.rs, release.yml |
+| tehas-obeya | `/obeya/*` routes it calls, its bridge fragment, its config.json and `serve` argv | workshop web.rs and web/obeya.rs, fragment.rs, industry obeya.rs, deploy/obeya |
+| tehas-yokoten (the archive's reader, once "warehouse") | `[warehouse] url`, `POST /v1/analytics/<project>`, INDUSTRY_WAREHOUSE_ARCHIVE_KEY | industry/src/analytics.rs:200-262 |
+| tehas-om | its outbox drafts, the `om` labels and marker, the gateway route and keys | industry/src/om.rs (building), gateway |
+| tehas-e2e | builds factory-api at a release tag | factory-api's public items |
+| millwright memory, tickets index (internal stores read across crates) | table names, the memory.db path | mcp, workshop activity.rs, skills scripts |
+
+## Ports
+
+| Port | For what | Adapters | Fake | Our terms or the supplier's |
+| --- | --- | --- | --- | --- |
+| github-client `Client` (no trait): `call`, `ask`, `list`, `graphql`, `mutation`, `merged_pulls` | GitHub as the App | itself | testing::fake_github (HTTP, by path and query text) | the supplier's: method, path and `Value` |
+| github-client `Http`, `Anonymous`, `Releases`, `Repo` (no trait) | transport, stranger reads, releases, repo GET and POST by path | themselves | testing::fake_http | the supplier's |
+| workshop `Gh` (no trait, github.rs:775) | the workshop's GitHub, with `as_person(method, path, Value)` | itself over github-client | fake_github | the supplier's |
+| millwright `Gh` (github.rs:84) | the workspace's second GitHub client, used by industry and engineer too | itself | a fake HTTP GitHub through MW_GITHUB_API | the supplier's |
+| industry::github free functions (`get_as_app`, `get_anonymous`, `post_anonymous`, `repo_get`, and 13 more) | App login, installation, mint, releases | github-client | Runner::github_api at a fake server | the supplier's: paths |
+| industry `reviews::Reader` (no trait) | open PRs for the wip count and refreshes | github-client graphql | fake_github | the supplier's |
+| milestones `Forge` (workshop milestones.rs:200) | milestones, tags, bump PR, merge, tag | workshop `Gh` | tests/it/milestones.rs Fake | ours, but `mergeable_state` carries GitHub's words |
+| `ticket_chat::Issues` (workshop) | one issue, a press, a tick | workshop `Gh` | 4 test fakes | the supplier's: `Option<Value>` in ISSUE_QUERY's shape |
+| `github::Orders` (workshop github.rs:2304) | the start order through the gate | `GateOrders` (watch.rs:707) | 2 test fakes | ours |
+| `watch::Floor` (workshop) | a factory's status, history, skills through the gate | `GateFloor` | 4 test fakes | ours |
+| `console::Consoles` (workshop) | runs and logs for Obeya's console | `mcp::Client`, in the same module | tests/it/obeya_routes.rs | the supplier's: named for MCP tools, returns `Value` |
+| `assistant::Ask`, `Runs`, `Reads` (workshop) | one model round; factory status; what the assistant may read | model_client::Gateway with a retry decorator; `mcp::Client`; `PageReads` | 3, 2 and 0 fakes | the supplier's: chat-completions JSON, MCP `Value`, ISSUE_QUERY shape |
+| `attach::See` (workshop) | an image to text | Vision (gateway), Ocr (tesseract) | 2 fakes | ours |
+| `web::Sink` (workshop) | input to a millwright session | `Session` | 11 test fakes | ours |
+| pi process (no trait) | one millwright agent per factory | session.rs Keeper | tests/fixtures/fake-pi | the supplier's |
+| workshop `Store` (no trait, SQLite) | the workshop's durable state, 48 pub fns | rusqlite | a real store in a temp dir | ours |
+| workshop `Relay` (no trait) | pi's keyless way to the gateway | hyper | a local server | the supplier's |
+| `auth::Served` (workshop) | whether the wizard or Obeya is on | WizardAccess, ObeyaAccess | none | ours |
+| gate-client `ask`, `ask_ok` (no trait) | industry's services asking industry | gate-client over ssh | /bin/sh scripts | the supplier's: words in, `Value` out |
+| `create::Runner` (industry create.rs:106) | every host program; also names the GitHub API root | `System` (create.rs:183) | about 20 test fakes matching argv | the supplier's: program and argv |
+| `backend::Backend` (industry backend.rs:71) | a factory API command as the factory's user | `Incus` | 8 test fakes dispatching on tehas argv | half: `run(factory, &[String]) -> Output` |
+| `liveness::Probe` (industry) | a command in the workshop container | backend `Incus` | tests/it/liveness.rs | the supplier's: argv |
+| `millwright::run::HostStart` | approve an issue from the host | industry `ByBackend`, `NoHostStart` | millwright tests | ours |
+| `host::prompt::Prompt` (industry) | asking a person on the terminal | Terminal, Never | common Script | ours |
+| `host::github_setup::Clock` (industry) | time and sleep for a poll | RealClock | a test clock | ours |
+| `om::Tracker` (industry) | find, open, raise a field report | om `Github`, in the same module | a unit-test Record | ours |
+| warehouse (no trait) | post analytics copies | Runner("curl") | archive test Runner | the supplier's; named outcomes Taken, Refused, Down |
+| journal (no trait) | host journal lines | Runner("logger") | journal test Runner | the supplier's |
+| `usage_db::Store` (industry, no trait) | token totals | rusqlite | real files | ours |
+| millwright `GitHub` (github.rs:23) | the millwright run's GitHub | millwright `Gh` | tests/it/run.rs Hub | ours |
+| millwright `pulls::Titles` | PR titles and state labels | `Gh` | tests/it/pulls.rs | ours; repeats add and remove label |
+| millwright `release::Tracker` | a release's tracking issue | `TrackerGh` | none | the supplier's: `node -> Value` |
+| millwright `release::Memory` | logging a release change | `MwMem` (spawns mw-mem) | none | ours |
+| millwright `file_issue::Tracker` | backlog search, label, create, comment | `Gh` | engineer's FakeTracker | the supplier's: search syntax, raw repo JSON, a file path |
+| millwright `mem::subject::Subjects` | an ask's issue and PR state | `Gh` | workshop's AllOpen | the supplier's: state words as `String` |
+| millwright factory adapter `Tehas` (no trait) | a factory over ssh, industry-mcp and the gate | itself | fake ssh scripts | the supplier's |
+| `model_client::Model` | one tool-calling chat completion | `Gateway` | 4 fakes | the supplier's: `&[Value]` messages and tools |
+| `model_client::Prompt` | one question, maybe with a schema | `Gateway` | 4 fakes | ours, but errors are `String` |
+| engineer `finder::Github`, `FactoryApi`; `scoring::CycleApi`, `PullApi`; `findings::FactoryReads`, `Tracks` | merged PRs, work runs, a session and its log, a PR, stopped runs, the backlog | AppGithub, Mcp, Reads, Backlog (all in main.rs) | one fake each | ours, but for `CycleApi::session -> Value` |
+| concierge `reach::Facts`, `Gated` | what the concierge may read; whether it is open | `Live` over mcp::Client and Anonymous | FakeFacts | half: `Result<Value, String>` |
+| wizard `Workshop`, `Issues`, `Checkout`, memory (no traits) | sessions and filing; issues; a checkout; vipune | themselves | fake_http on paths; stand-in programs | the supplier's for Workshop and Issues |
+| `mcp::Client` (no trait) | a factory's MCP server | itself | testing::fake_mcp | the supplier's: `call(tool, Value) -> Value` |
+| `mcp::chat::Chat` | a sender's message to the workshop | itself | a fake chat server | ours |
+| `mcp::records::Records` | millwright's decisions and inbox | `Store` in main.rs, raw SQL against millwright's schema | none | ours, but the adapter is in the wrong crate |
+| `mcp::server::Reader` | industry's records for the MCP server (building) | industry::mcp `schedule`, `spend` | closures | the supplier's: `Fn(&str) -> Result<Value>` |
+| gateway model servers (no trait) | forwarding a pool's calls | hyper Client | fake model servers | the supplier's (adapter) |
+| gateway records sink | appending usage records | a tokio writer | a channel | ours |
+| `web_kit::Resolver` | DNS lookup | GaiResolver | tests | ours |
+| patrol `fetch::Fetch` | downloads for sync | `Https` | a Table fake | the supplier's: URLs |
+| patrol `Sandbox` (no trait) | running the scanner as patrol-scan | sudo, unshare, setpriv | a stand-in script | the supplier's |
+| patrol git, remanufacture `read::Product` (no traits) | reading a clone | git | real git | the supplier's |
+| fleet `run::Runner` | ssh, git, gh on the laptop; also the GitHub API root | `System` twice (run.rs, main.rs) | testing::fake_host | the supplier's |
+| `testing::fake_host::Host` | a fake command host | itself | it is the fake | the supplier's: prefix-matched argv |
+| settings (no trait) | the settings repository | std::fs inline, 16 sites | real temp dirs | ours |
+
+Not reached through any port: the gh credential (three crates), the service
+config.json files (written untyped, read typed), and the factory as fleet
+reaches it (ssh plus incus plus tehas, beside Backend).
+
+## Crate graph
+
+Normal dependencies on workspace crates, from each `Cargo.toml` at the
+fork. Lines of `src/` in brackets.
+
+**Core** (pure decisions):
+
+- decision (362): none
+- ticket-text (565): none
+- rubrics (586): none, but reads files (`core-effects`)
+- queue (5,516): settings (break)
+- control (649): decision, factory-api (break), queue
+
+**Shared types and helpers:**
+
+- factory-api (5,707): none
+- wire (713): factory-api, queue
+- settings (7,777): decision
+- web-kit (911): settings
+- testing (2,903): none (dev only)
+
+**Adapters:**
+
+- github-app (294): none
+- github-client (2,855): github-app, web-kit
+- gate-client (134): factory-api
+- model-client (400): web-kit
+- mcp (4,569): factory-api, queue, settings, web-kit (it also holds a CLI and a server)
+- gateway (2,250): settings, web-kit
+
+**Shell and features:**
+
+- millwright (15,796): factory-api, github-client, model-client, queue, rubrics, settings, web-kit, wire
+- engineer (4,438): factory-api, github-app, github-client, mcp, millwright, model-client, queue, rubrics, settings, web-kit
+- workshop (36,685): factory-api, gate-client, github-app, github-client, mcp, model-client, queue, settings, web-kit, wire (dev: millwright)
+- wizard (4,823): factory-api, github-app (unused), github-client, model-client, settings, ticket-text, web-kit
+- concierge (3,832): factory-api, github-client, mcp, model-client, queue, settings, web-kit
+- patrol (4,034): settings, web-kit
+- remanufacture (739): none
+- fleet (3,182): factory-api, github-client, queue, settings, web-kit (dev: industry)
+- industry (29,034): control, decision, engineer, factory-api, fleet, gateway, github-app, github-client, millwright, patrol, queue, remanufacture, settings, ticket-text, web-kit, wire (dev: concierge, wizard, mcp)
+- xtask (4,071): web-kit
+
+**R8 breaks in the graph:**
+
+- queue depends on settings for `same_login` alone (queue/src/blocked.rs:217,229, ticket.rs:293). settings reads files, so the core pulls in the shell's loader (`core-inward`).
+- control depends on factory-api and reads tehas's `Status` fields in `observe` (control/src/lib.rs:11,35-84) and tehasbot's exit outcomes in `refresh` (refresh.rs:23,413-472) (`core-inward`).
+- queue takes GitHub's issue node as `Value` (blocked.rs:130-319) and control parses GitHub's mergeable words (refresh.rs:54-66): supplier shapes inside the core, though no import shows it (`core-untyped` 8, `core-supplier-words` 23).
+- rubrics reads its directory itself (rubrics/src/lib.rs:302,321), and only tests call it (`core-effects` 2).
+- web-kit, a helper every adapter uses, depends on settings, the shell's loader. web-kit/src/util.rs is grouped by kind (hex, the constant-time compare, the clock, random bytes).
+- The adapters gateway and mcp depend on settings directly, so a supplier's adapter reads the industry's files.
+- engineer and industry depend on millwright, a feature crate, for more than its general GitHub client. industry runs the millwright pass itself (industry/src/millwright.rs uses `millwright::run`, `facts` and `tickets`; main.rs:1442) and uses `millwright::github::Gh` at host/creds.rs:433. engineer uses `millwright::file_issue` (findings.rs:25, config.rs:23,58) and `Gh` (main.rs:243-254). Moving `Gh` into github-client alone does not break either dependency.
+- fleet dev-depends on industry, which depends on fleet.
+- Module cycles inside crates: workshop github and ticket_chat, github and fields, github and milestones (the adapter implements a domain trait and uses domain types); industry create and lifecycle; industry host and workshop, wizard, obeya, concierge.
+- The core's modules in the shell crates use adapter modules: workshop obeya.rs and wizard_api.rs (`walk_back`, said to be pure) use `crate::github`; industry tick.rs and liveness.rs use `backend::Output`.
+
+## Contract
+
+### What v1.0.0 froze
+
+From `docs/contract.md` and `api/surface-1.0.txt` (1,253 names in 26
+kinds). Public within 1.x, only added to:
+
+- The `industry` commands and flags (53 commands, 104 flags), the two usage texts, `tehas industry` and the `tehas` front.
+- Exit statuses (8 lines): 0, 1, 3, 64, 69, 75, 77, 78 and their meanings.
+- `industry status --json` with `"api": 1`, `api/status.schema.json` and its two samples.
+- `industry.toml`, `factory.toml` and a factory directory's files: 12 files, 39 sections, 134 settings, 17 values; a malformed one stops with 78.
+- The secrets' names (16) and the secrets file's grammar.
+- factory-api's public items (366), under semver, with `LOWEST = v1.0.0` and the 16 feature words.
+- The host bridge (`"bridge": 1`, 12 fields, 3 menu items) and the routes under `/host/`.
+- The gateway: `/<pool>/v1/<path>`, cluster and models, the authorization and `x-tehas-issue` headers, 7 statuses.
+- The routes Obeya and the wizard call on the workshop (42 routes) and the 3 x-industry headers.
+- The senders' messages, `POST /api/<factory>/messages` and its answer.
+- The concierge's `/f/<project>` and `/health`.
+- Labels and markers industry writes: `cross-project`, `tehas:millwright-escalated`, 4 markers, 4 marker actions.
+- Milestones: the title, 200 adjectives and 200 animals, the three slots, the release tracker's title and `## Parts`.
+- The analytics copy, `POST /v1/analytics/<project>` (`sends`).
+- The update from 0.37.x of the state, store and usage database. Their shapes are internal.
+
+### What this work expects to change, and who reads it
+
+| Item | Expected change | Readers |
+| --- | --- | --- |
+| factory-api's public items | I6 removes the argument builders (`LimitSet::args` and friends), folds gate-client in, and types the MCP reads; R4 removes `Value` from 14 pub fns (`mcp::Status::read(&Value)` and the rest) | tehas-e2e (`tests/allowance.rs` uses `LimitSet::args`, `Api`, `LimitShow`, `LimitState`) |
+| The `/obeya/*` and `/wizard/*` routes and their answers | Their handlers move in the workshop's carve (I7); answers typed (I8). The xtask surface generator reads these functions' syntax (surface/mod.rs:105-160,715-755), so it must move with them | tehas-obeya, the wizard |
+| The host bridge answer | Typed in place of `json!` (I8); its fields and limits stay | the factories' dashboards (tehas), tehas-obeya (its fragment) |
+| The gateway's wire | The records and live.json readers typed (I8); the route, key and header stay | tehas-om (the route and its keys), every model caller |
+| The analytics post, `[warehouse]` | A name change to yokoten would be a 2.0 change; the spec retires "warehouse" while the frozen surface keeps it (surface-1.0.txt:1067,1105,1110,1221) | tehas-yokoten |
+| `tehas-app/tehas` as the release repository, `RELEASE_REPO_DEFAULT` | I10, the rename to tehas-factory | hosts' settings, tehas-e2e, the schemas' ids |
+| Labels industry writes | The contract names acts, not labels (the adapters); `concierge` and the backlog labels (`component:`, `severity:`, `from:millwright`, `untriaged`) are unclassified today; `om` labels are building | tehas, the skills, people reading GitHub |
+| `industry status --json` | Expected to stay; `wire::status::View` embeds factory-api's `Versions` and queue's line `Record`, so a domain refactor can change it without a schema change. Worth a guard | Obeya, dashboards, the skills, the gate's `status --json` |
+| The commands and exit statuses | Exit literals named (I7); no change of meaning expected | the skills (`skills/millwright/scripts`), operators |
+| `MW_PASS_MINUTES` and the other `millwright.env` keys | Internal by contract, yet they override the public `[workshop] pass_minutes` (settings/src/lib.rs:129,1194-1229); the owner decides which wins | the skills, operators |
+| tehasbot commands industry runs | `tehasbot refresh --pr` to `tehas refresh --pr`; `tehasbot clean` needs a public verb in tehas | tehas (proposed there, rule 1) |
+
+## Departures
+
+By rule, with the file and line where each was found. A check that counts
+the departure is named.
+
+### R1 One owner per piece of knowledge
+
+- GitHub paths and documents in six crates (`github-rest-paths` 96, `github-graphql` 30): workshop/src/github.rs:43-2473, fields.rs:31-75, wizard_api.rs:303-882, web/obeya.rs:1613-1654, web/debug_output.rs:201-322; millwright/src/github.rs:200-1398, stale.rs:252, approvals.rs:201, factory/read.rs:141-712, factory/mod.rs:855,949,956; industry/src/reviews.rs:136-217, om.rs:324-372, concierge.rs:457,514, host/github_setup.rs:293-689, host/skill_repos.rs:89,97; engineer/src/main.rs:136-156.
+- GitHub state words read outside the adapter (`github-state-words` 71, of which 26 are test fixtures in `#[cfg(test)]` modules), most in millwright/src/mem/subject.rs:19-90.
+- Eight pull request types (`pull-structs` 8): `Pull` at control/src/refresh.rs:78, engineer/src/decide.rs:23, millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95; `Pr` at engineer/src/record.rs:52 and workshop/src/progress.rs:109; `PullRef` at workshop/src/milestones.rs:1756.
+- Factory MCP tool names in 13 files (`mcp-tool-names` 38), e.g. workshop/src/console.rs:46-73, engineer/src/main.rs:172-301.
+- tehas arguments built outside factory-api (`tehas-argv` 21): industry/src/lifecycle.rs:151,230,345,382,504,996,1003, tick.rs:983,1019,1029, main.rs:1725,1760, backend.rs:135, disk.rs:1152, adopt.rs:60,239,298, history.rs:145, millwright.rs:133, concierge.rs:474; fleet/src/report.rs:247.
+- The factory's install layout in 12 files (`tehas-install-layout` 40): millwright/src/factory/mod.rs:454-1161, industry/src/adopt.rs:66-335, create.rs:1228-2884, archive.rs:380, host/settings_phase.rs:104-158, fleet/src/report.rs:244-246, factory-api/src/settings_rules.rs:22 and its test module src/tests/settings_rules.rs:44.
+- Label words in text (`label-words` 19, `label-words-prompts` 11), e.g. millwright/src/facts.rs:189-198, millwright/src/main.rs:67-115, concierge/src/system.md:28-34.
+- Labels written outside queue::ticket::industry (`industry-labels` 7): industry/src/concierge.rs:499, om.rs:18,280, millwright/src/file_issue.rs:268-271; `bug` and `urgent` at queue/src/release.rs:482,484.
+- Markers restated (`markers` 7): workshop/src/obeya.rs:47,49, mcp/src/main.rs:1283, mcp/src/records.rs:35, millwright/src/pulls.rs:17.
+- The issue bound restated eight times (`issue-max` 8), beside factory-api/src/lib.rs:912: `ISSUE_MAX` at concierge/src/tools.rs:20, wizard/src/tools.rs:41, workshop/src/fragment.rs:50, workshop/src/ticket_chat.rs:31, and as text at concierge/src/tools.rs:31, wizard/src/tools.rs:51, workshop/src/assistant.rs:81, workshop/src/web.rs:2849.
+- Release tags parsed or checked in seven modules that disagree (`tag-order` 11, millwright/src/release.rs:170-191 among them): industry/src/lifecycle.rs:535-553 (one rank for every pre-release) against host/upgrade.rs:103-111.
+- Release asset names and repos twice: fleet/src/releases.rs:18-38 against industry/src/host/release.rs:9-41; industry/src/create.rs:901 against xtask/src/lib.rs:100; host/front.rs:64 against xtask/src/lib.rs:177; OBEYA_REPO and workshop report::REPO (`repo-names` 7).
+- Two liveness beats (`beat-type` 2): industry/src/liveness.rs:58, workshop/src/session.rs:402.
+- live.json read through a private copy (`live-json` 8): industry/src/usage.rs:626-745.
+- Foreign SQL (`foreign-sql` 17): mcp/src/main.rs:808-1036, mcp/src/scores.rs:30-278, workshop/src/activity.rs:55-106, millwright/src/mem/stats.rs:134.
+- pi's records read in session.rs (`pi-wire` 8): workshop/src/session.rs:1347-1401.
+- x-industry headers as literals (`industry-headers` 12): workshop/src/web.rs:1417,1446,1508,1522,3144; the pages wizard/assets/industry-wizard.state.js:144, workshop/assets/industry-ticket.state.js:23.
+- instance.env keys with no constant (`instance-env-keys` 21): settings/src/lib.rs:4887-6980, workshop/src/config.rs:40-56.
+- Two env-file readers: settings envfile.rs:186 and lib.rs:6900; a third at industry/src/millwright.rs:32-44.
+- The service container recipe three times: industry/src/wizard.rs, obeya.rs, concierge.rs (root_dir, put_read, digest, check_address, check_sandbox, BOOTS).
+- The turn loop twice: concierge/src/turn.rs:193-307, wizard/src/turn.rs:203-344.
+- gh token and config files: fleet/src/github.rs:14, industry/src/github.rs:136, millwright/src/github.rs:632 (`gh-token` 3); industry/src/workshop.rs:783-789, workshop/src/github.rs:2745.
+- Exit statuses as literals (`exit-literals` 87): industry/src/main.rs (73), host/cli.rs (14).
+- Refresh outcome words as text: industry/src/status.rs:111-157, wire/src/refreshes.rs:54-72; `ASKED_HOLDS` restates `RECHECK` (wire/src/refreshes.rs:32).
+- decision::Why rendered twice: industry/src/tick.rs:1150-1165, control/src/lib.rs:125-140.
+- MW_* grammar in bash and Rust: skills/millwright/scripts/mw-env.sh:65-255 against settings/src/lib.rs:6868, rubrics/src/lib.rs:124.
+- The fake GitHub restates about 40 REST shapes and routes 12 documents by query text: testing/src/fake_github.rs:529-1231 (`fake-github-shapes` 25).
+
+### R2 Ports in our terms
+
+- github-client's API is `call(method, path, Value)` (lib.rs:589-613,828-844,897-912) and re-exports hyper types (lib.rs:26-36); callers use the generic shapes 52 times on one line (`github-calls`) and 24 times split over lines (`github-calls-split`).
+- workshop `Gh::as_person(Method, path, token, Option<Value>)` (github.rs:976), used 14 times outside the adapter (wizard_api.rs 8, web/obeya.rs 3, web/debug_output.rs 3).
+- industry::github path helpers `get_as_app`, `get_anonymous`, `post_anonymous`, `repo_get` (github.rs:94-124,205-225).
+- `ticket_chat::Issues::issue -> Option<Value>` in ISSUE_QUERY's shape (workshop/src/ticket_chat.rs:81); `assistant::Reads::ticket` the same (assistant.rs:191).
+- `console::Consoles` named for MCP tools, returning `Value` (workshop/src/console.rs:30-78).
+- `model_client::Model::ask(&[Value], &[Value])` (chat.rs:66); the chat wire built by callers (`chat-wire` 18).
+- `mcp::Client::call(tool, Value)` (mcp/src/lib.rs:160).
+- `gate_client::ask(gate, &[&str]) -> Value` (gate-client/src/lib.rs:64); workshop/src/watch.rs:674-880 builds raw gate words and spawns the gate directly at 878.
+- `create::Runner` carries `github_api()` (industry/src/create.rs:178); `Backend::run(factory, &[String]) -> Output` (backend.rs:73).
+- Incus spelled by every caller (`incus-argv` 192, most through the `incus(` step helpers); no Incus adapter.
+- millwright `release::Tracker::node -> Value` (release.rs:538); `file_issue::Tracker` takes search syntax and a body file path (file_issue.rs:152-177).
+- fleet reaches factories over ssh and incus beside Backend (fleet/src/report.rs:223-268); fleet opens PRs through `Repo.post("/pulls", &json!)` (pull_request.rs:145-161).
+- `tehasbot` run directly, not a public tehas command (`tehasbot-commands` 4); `libexec/store check` in industry/src/adopt.rs:233,335.
+- The core reads GitHub's fields (`core-supplier-words` 23): queue/src/blocked.rs:35-326, control/src/refresh.rs:58-63.
+
+### R3 Pure core
+
+- rubrics reads files (`core-effects` 2): rubrics/src/lib.rs:302,321.
+- industry tick.rs reads the gateway's SQLite and disk.json inside the turn (tick.rs:1286,1170-1177); status::view reads the disk (status.rs:245-256).
+- Effects beside the pure parts in one module: workshop milestones.rs:703-720, feed.rs:49, activity.rs:55-106, liveness.rs:506-516, record.rs:224-249; github.rs:2732-2748; industry usage.rs:70-100, om.rs; gateway records.rs:461-474 (`rotated_name` probes the filesystem); mcp scores.rs:246-301.
+- Mixed rules and effects: workshop auth.rs:388-596 (rules with random and network); session.rs:179-181 reads HOME in path builders; industry create.rs:755 reads the wall clock while `pause` is injected; lifecycle.rs:899 calls `web_kit::now()`.
+- No plan and execute split in long flows: industry create.rs:2536-2763 (install), fleet push.rs:440-502 (a crash between `switch -c` and the switch back leaves the checkout on the branch).
+- The turn loops of the concierge and the wizard mix decisions with store writes and calls (concierge/src/turn.rs:193-307, wizard/src/turn.rs:203-344).
+
+### R4 Typed seams
+
+- `Value` in 544 function signatures in `src` outside `crates/testing` (`untyped-signatures`): workshop 253, millwright 61, mcp 37, concierge 31, wizard 31, factory-api 25, github-client 25, engineer 24, industry 20, model-client 10, queue 9, rubrics 6, and 12 in 6 more crates. 259 of them are public. 11 are not serde_json's `Value`: rubrics 6 (its own enum), patrol/src/binaries.rs:123 and settings/src/lib.rs:4553 (`toml::Value`), industry/src/edit.rs:42 (`toml_edit`), millwright/src/mem/mod.rs:512,721 (`rusqlite`); they are a written floor of 11 until renamed.
+- `Value` in 20 public fields (`untyped-fields`): factory-api/src/mcp.rs 6 and lib.rs:1240, workshop SyncReport.open (github.rs:2298), ticket_chat Page.issue (763), flow Event.fields (28), wizard_api Reply.body (52), console Run.logs (88), fragment Kept.fragment (56); engineer record.rs:103, score.rs:258, store.rs:144, report.rs:30; model-client Call.args (chat.rs:46); github-client cache.rs:59; wizard workshop::Answer.body (39).
+- The fakes carry `Value` (`untyped-fakes` 91, fake_github 79).
+- The core takes `Value` (`core-untyped` 8): queue/src/blocked.rs:130,147,206,280,319.
+- Missing fields defaulted, not refused (`untyped-defaults` 137, in 27 files; a chain rustfmt split over lines is not seen, about 17 more; examples): workshop/src/assistant.rs (17), terminal.rs (10), ticket_parts.rs (9), ticket_chat.rs (8); industry/src/reviews.rs:297-349, host/github_setup.rs:315,398,534-535, preflight.rs:272,292; millwright/src/github.rs:656 and stale.rs:280; queue/src/blocked.rs:133-237; patrol/src/copy.rs:335; mcp/src/lib.rs:284-287, chat.rs:378.
+- Request bodies parsed by hand: workshop web.rs:785-4636, web/obeya.rs:119-125, wizard_api.rs:249-516; industry om.rs:41-80, report.rs:32.
+- Untyped config.json writers: industry/src/wizard.rs:328-339, concierge.rs:330, obeya.rs:318.
+- Words as `String` across a seam: wire::refreshes::Ask.outcome, wire::status Factory.priority, factory-api Hold.why (lib.rs:580), Cycle.outcome (lib.rs:1308), engineer store states, settings `Problems(pub Vec<String>)`.
+
+### R5 Deep modules
+
+- God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
+- God modules: workshop/src/web.rs (5,351 lines; `App` has 29 fields and 48 pub methods), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter); workshop/src/milestones.rs (2,144), session.rs (1,482); industry/src/workshop.rs (1,807), tick.rs (1,376); mcp/src/main.rs (1,369). The `public-items` report lists the widest modules.
+- mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (connector, replies, theme, gzip, modules, clock, random).
+- Pass-throughs: workshop `Gh` (11 forwarding methods, github.rs:799-870), github-client (lib.rs:447-449,589-597,897-912), industry/src/github.rs (6 wrappers, each building `Http::new` again, lines 114-241), settings `pub use atomic::write_atomic`, fleet hex.rs:3, web-kit's double paths.
+- Wide all-pub data: tick::Memory 24 pub fields, built 93 times in tests; Settings 24 pub fields; engineer 167 pub fields; queue's structs.
+- Dead or test-only code: settings deploy_gate.rs and release_parse.rs; concierge's filing remnants (store.rs:587,639,788, limits.rs:137, draft.rs:14,19); fleet's approval, unit, rollout, push, pull_request, releases and report entry points; industry/src/mcp.rs; wizard's github-app dependency.
+
+### R6 Failures in the adapter
+
+- Failures classified by error text (`github-error-text` 7), and workshop/src/obeya.rs:593 recovers the 401 by substring for five web sites.
+- GitHub statuses read in handlers: workshop web/debug_output.rs:109-312, web/obeya.rs:1619-1660, wizard_api.rs:269-281; wizard web.rs:609-655,1067-1092; industry host/github_setup.rs:295,586,690, skill_repos.rs:77.
+- Time limits and caches in the web layer: workshop web.rs:195-212,1053,1081,1134, web/obeya.rs:41,51,1253, web/debug_output.rs:41-44,96, fragment.rs:29; industry reviews.rs:466, tick.rs:888.
+- Retries outside adapters: workshop/src/assistant.rs:119-163 (the model, 10 tries); industry host settings_phase.rs:130-154, github_setup.rs:406-433, creds.rs:331-375, check.rs:49,318 (shell loops).
+- No time limit: industry create.rs:234-289 (`run` for launch, clone, apt, setup); workshop relay.rs:136; fleet run.rs:87-163; patrol scan.rs:246, crates.rs:111, provenance.rs:119; remanufacture read.rs:291-305; xtask lib.rs:542-559.
+- Errors swallowed: industry/src/om.rs:269 (`let _ = save_state`), reviews.rs:549; settings front at lib.rs:6972 (an unreadable factory.toml is `public = false`).
+- No one owns the GitHub points budget (the plan's I4).
+- Almost every port returns `Result<_, String>`; the named outcomes are few (github-client Failure and WriteFailure, factory-api StartAsk and RefreshAsk, milestones Merge, analytics Answer, disk Outcome, lifecycle Stop).
+
+### R7 Tests at the interface
+
+- Tests name GitHub paths in 36 files (`tests-github-paths` 192): industry 77, millwright 54, workshop 37, concierge 9, wizard 5, testing 5, fleet 4, engineer 1.
+- The fake GitHub answers by path and query text, and its pages are hand-written JSON (testing/src/fake_github.rs), as are the workshop fixtures issues-pages.json, closed-issues-pages.json and ticket-pages.json.
+- A live bug the fixtures hide: workshop/src/achievements.rs:799 counts a PR's lines only when `merged == true`, but CLOSED_QUERY (workshop/src/github.rs:149) never asks for `merged`, so the cards' lines and throughput are never shown with real answers. It changes behaviour, so it is the owner's call.
+- Hand-copied tehas samples (`hand-copied-tehas-fixtures` 24), and about 60 vendored samples no test reads.
+- Fakes in supplier terms: Backend fakes dispatch on tehas argv (industry/tests/it/loop.rs:113-130, rewritten in 8 files), about 20 Runner fakes match argv, container tests match `incus exec` strings, the wizard tests drive the workshop's `/wizard/*` paths (49 literals).
+- No contract tests on recorded samples for the GitHub adapters, the Incus answers, `store check`, or the om tracker.
+- Test layout: gate-client/tests/gate.rs, decision/tests/decision.rs, ticket-text/tests/neutral.rs and github-app/tests/github_app.rs are outside `tests/it/main.rs`.
+- A workspace lint lives in a crate's test: queue/tests/it/labels.rs:79-131 scans every crate; testing/tests/it/one_of_each.rs and workspace_members.rs likewise. These move into `architecture.toml` (`label-words`) or xtask.
+- The release workflow runs the gate with no browser or tsc, so it skips the page and type checks (testing/src/browser.rs:29-31).
+
+### R8 Inward dependencies
+
+See "R8 breaks in the graph" under "Crate graph" (`core-inward` 2 counts
+the two Cargo.toml breaks).
+
+### R9 and R10
+
+Not graded at I0. R9: the 1.x list is held by `api/surface-1.0.txt`; there
+is no 2.0 list yet. Two couplings to watch: the surface generator reads 28
+source files of 10 crates by path and names about 29 functions and consts
+(xtask/src/surface/mod.rs:105-1037), so any carve of those files moves the
+generator in the same pull request; and `wire::status::View` embeds other
+crates' types in the public `status --json`.
+
+### Found on the way
+
+Not refactoring. Each changes behaviour, so each is the owner's before a
+step takes it:
+
+- workshop/src/achievements.rs:799 and github.rs:149: the `merged` field the query never asks for (above, R7).
+- industry/src/lifecycle.rs:544: `tag_key` gives every pre-release one rank, so `newer` (lifecycle.rs:535) cannot order v1.1.0-rc.9 against v1.1.0-rc.10; host/upgrade.rs orders them. `below_lowest` is unaffected while `LOWEST` is a release (v1.0.0).
+- industry/src/om.rs:269: a failed state write is dropped.
+- settings/src/lib.rs:6972: an unreadable factory.toml reads as not public.
+- mcp/src/main.rs:958: the tickets index is opened read-write and created if missing.
+- mcp/src/main.rs:855-856: the inbox query selects a 14th column no one reads.
+- workshop-skills (crates/industry/src/workshop-skills:1-3) says "every skills/ directory but millwright-release", but industrial-engineer is left out too.
+- `MW_PASS_MINUTES` (internal) overrides `[workshop] pass_minutes` (public), settings/src/lib.rs:129,1194-1229.
+- The gateway's records path has two sources: industry/src/usage.rs:920 and deploy/system/industry-gateway.service.
+- A real person's login is the fake's filer and a test's sample text (testing/src/fake_github.rs:1112, workshop/src/flow.rs:469).
+
+## Grades
+
+The grade at each point the plan names: the end of I0, the end of I4, and
+before the final pull request. The grader sees only the code at the commit
+and `docs/architecture-rubric.md`. This section stays last, so it can be
+cut for a grader.
+
+| Date | Commit | Grader | R1 | R2 | R3 | R4 | R5 | R6 | R7 | R8 | R9 | R10 | Pass line | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-11-21 | 1c56d28b | the session that wrote the plan; not a fresh reviewer | partial | partial | mostly | partial | partial | partial | partial | partial | mostly | not graded | below adopting | Baseline from the plan, before the fork. |
+| 2026-11-21 | 9f93ef75 (end of I0) | three fresh graders, each on an export with no history or plan | mostly | mostly | mostly | partial | partial | partial | mostly | mostly | met | mostly | below adopting | Two of three agreed on every band, so none was lowered. R1 m/m/p, R2 m/m/p, R4 m/p/p, R7 m/m/p, R9 m/met/met, R10 m/met/m; R3, R5, R6 and R8 agreed. Pass line 3 of 3 below adopting: no CI job runs the architecture test or its own tests (`scripts/architecture_test.py`), a gate change asked of the owner, since made in #1544. Fixed after the grade: the toml header, the `untyped-defaults` check (137 now) and the `public-items` report, and the map gaps the graders named (god modules, gateway and mcp on settings, git and curl sites). The script needs git, so the next exports are git repositories. |

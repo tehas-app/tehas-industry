@@ -101,6 +101,41 @@ Rust.
 Keep jq to a minimum too. Do not add a jq program where the logic can live in
 Rust, and when you touch one that holds logic, consider moving it into Rust.
 
+## Coding standard
+
+`.tehas/coding-standard` says which standard this repository follows. It
+says `v1` until the refactoring on `refactor/coding-standard-v2` is done
+(`docs/plans/2026-11-21-coding-standard-v2.md`); then `v2`, the
+architecture method (tehas-docs, `wiki/decisions/architecture-method.md`).
+v2 is about where knowledge lives, not the code style, which stays as
+"Style" says. The rules in short:
+
+- R1 one owner for each piece of knowledge: a supplier's paths, fields and
+  documents, a file's layout, a set of state words;
+- R2 outside systems behind ports in industry's terms, the adapter alone
+  knowing the supplier;
+- R3 a pure core, effects at the edge;
+- R4 typed seams, no `serde_json::Value` across one;
+- R5 deep modules, no pass-throughs or god crates;
+- R6 failures, retries, time limits and the GitHub budget in the adapter;
+- R7 tests at the interface, on the ports' fakes;
+- R8 dependencies point inward;
+- R9 expand, then contract;
+- R10 small steps that keep behaviour.
+
+The architecture test, `python3 -I scripts/architecture.py`, holds the
+counts in `architecture.toml`, with its own tests in
+`scripts/architecture_test.py`. The script is the same file in every
+tehas repository: a change to it is made in all of them together, never in
+this copy alone. A count may not rise, the pull request that lowers one
+lowers its `max`, and a `max` above 0 says `why`. At `v1` it is skipped;
+on a pull request into the branch run it with
+`--force --base origin/refactor/coding-standard-v2`. The map of who knows
+what, the contract and the grades are in `docs/architecture.md`. Review
+every pull request into the branch, and every one from `v2` on, against
+the questions in `docs/architecture-review.md`, and answer them in the
+pull request.
+
 ## The gate
 
 `scripts/verify.sh` must pass before a pull request is opened: the format,
