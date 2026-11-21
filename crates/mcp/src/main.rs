@@ -387,7 +387,7 @@ fn millwright() -> Result<Millwright, String> {
     // asks GitHub for nothing, so it reads that.
     let login = std::env::var("MW_MILLWRIGHT_LOGIN")
         .ok()
-        .filter(|l| settings::is_login(settings::login_slug(l)))
+        .filter(|l| settings::is_login(queue::login::login_slug(l)))
         .ok_or_else(|| {
             format!(
                 "{MISSING}MW_MILLWRIGHT_LOGIN is not set to the app's login (the workshop sets it)"
@@ -798,8 +798,8 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
 /// The one SQL statement of the decisions: the comments of `projects` that
 /// carry a decision, newest first. `Index::past` is not used: it keeps only a
 /// decision that started a cycle, and the records answer for `person` and `ask`
-/// too. The author is narrowed by its fold (`settings::login_fold`) and then
-/// decided in Rust with [`settings::same_login`], not matched by SQL's `=`
+/// too. The author is narrowed by its fold (`queue::login::login_fold`) and then
+/// decided in Rust with [`queue::login::same_login`], not matched by SQL's `=`
 /// alone: the index holds the login GitHub returned and the settings hold what
 /// a person typed, and a record that silently vanished over a letter's case or
 /// a `[bot]` is the failure these verbs exist to prevent. `?1` is the issue
@@ -999,7 +999,7 @@ impl Store {
         after: &str,
         bot: &str,
     ) -> Result<Vec<String>, String> {
-        let fold = settings::login_fold(bot);
+        let fold = queue::login::login_fold(bot);
         let issue = stored(issue, "number", format_args!("ticket {project}#{issue}"))?;
         let rows = self.db.prepare_and_map(
             "SELECT p.park_sig, lower(replace(p.author, '[bot]', '')) FROM comments p
@@ -1017,7 +1017,7 @@ impl Store {
         )?;
         Ok(rows
             .into_iter()
-            .filter(|(_, folded)| settings::same_login(folded, bot))
+            .filter(|(_, folded)| queue::login::same_login(folded, bot))
             // A row whose column holds no sig is not a park the record can
             // answer for, whatever it was written as.
             .filter_map(|(sig, _)| sig.filter(|s| records::is_sig(s)))
@@ -1089,8 +1089,8 @@ impl records::Records for Store {
             Arguments::new()
                 .with(&issue)
                 .many(&projects)
-                .text(&settings::login_fold(me))
-                .text(&settings::login_fold(bot))
+                .text(&queue::login::login_fold(me))
+                .text(&queue::login::login_fold(bot))
                 .with(&limit),
             |r| {
                 Ok((
@@ -1112,7 +1112,7 @@ impl records::Records for Store {
         for (project, issue, comment, at, body, folded, pull, state, reason, merged, labels) in rows
         {
             // The statement matched the fold; the record needs the account.
-            if !settings::same_login(&folded, me) {
+            if !queue::login::same_login(&folded, me) {
                 continue;
             }
             let row = format!("decision {comment} of {project}#{issue}");

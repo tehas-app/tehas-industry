@@ -60,7 +60,7 @@ const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
 /// tells them (millwright's `facts::Factory`): its own login, which writes
 /// its decisions, and the factory's, which writes the parks. They are one
 /// App unless the factory has one of its own. Either may be `<slug>[bot]`
-/// or `<slug>`, as `settings::same_login` compares them.
+/// or `<slug>`, as `queue::login::same_login` compares them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Machine {
     pub millwright: String,
@@ -71,11 +71,11 @@ impl Machine {
     // An account not known is nobody's: a comment with no author is not
     // taken for the machine's.
     fn millwrights(&self, c: &Value) -> bool {
-        !self.millwright.is_empty() && settings::same_login(author(c), &self.millwright)
+        !self.millwright.is_empty() && queue::login::same_login(author(c), &self.millwright)
     }
 
     pub(crate) fn factorys(&self, c: &Value) -> bool {
-        !self.factory.is_empty() && settings::same_login(author(c), &self.factory)
+        !self.factory.is_empty() && queue::login::same_login(author(c), &self.factory)
     }
 
     /// Whether `c` is by one of the two, whose comment answers nothing.

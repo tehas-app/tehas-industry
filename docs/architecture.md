@@ -106,7 +106,7 @@ or the wrong one.
 | instance.env keys | none in settings (no constant) | `instance-env-keys` 21: settings/src/lib.rs 14, workshop/src/config.rs 3, industry create.rs, host/github_setup.rs, remanufacture.rs, wizard.rs |
 | The secrets file grammar | settings/src/envfile.rs | a second reader `env_value` (lib.rs:6900, used 10 times outside), millwright.rs:32-44 (a third parser) |
 | models.json shape | settings Models | industry/src/create.rs:2293-2361 (Value) |
-| GitHub login rules ([bot], case) | queue::login `same_login`, `login_fold` (settings re-exports them, since I3) | 20 code lines elsewhere, among them SQL in mcp/src/main.rs:822,825,1005,1008 |
+| GitHub login rules ([bot], case) | queue::login `same_login`, `login_fold`, `bot_login` (since I3; settings at the fork) | 20 code lines elsewhere, among them SQL in mcp/src/main.rs:822,825,1005,1008 |
 | millwright.env keys (MW_*) | settings for some, bash for the rest | skills/millwright/scripts/mw-env.sh (255 lines of bash), millwright reserved.rs, mem/mod.rs; the default config dir in 5 places |
 | Key minimum length | settings `GATEWAY_KEY_MIN` | industry/src/obeya.rs:362 and wizard.rs:382 `KEY_MIN` |
 
@@ -242,7 +242,7 @@ fork. Lines of `src/` in brackets.
 
 - factory-api (5,707): none
 - wire (713): factory-api, queue
-- settings (7,777): decision, queue (since I3, for the login rule)
+- settings (7,777): decision, queue (since I3, for `bot_login`)
 - web-kit (911): settings
 - testing (2,903): none (dev only)
 
@@ -270,7 +270,7 @@ fork. Lines of `src/` in brackets.
 
 **R8 breaks in the graph:**
 
-- At the fork queue depended on settings for `same_login` alone (queue/src/blocked.rs:217,229, ticket.rs:293). I3 moved the login rule into queue::login and settings re-exports it, so the break is gone.
+- At the fork queue depended on settings for `same_login` alone (queue/src/blocked.rs:217,229, ticket.rs:293). I3 moved the login rule into queue::login and every caller asks it there, so the break is gone.
 - control depends on factory-api and reads tehas's `Status` fields in `observe` (control/src/lib.rs:11,35-84), its `Limit` and `LimitSet` (lib.rs:97-140) and tehasbot's exit outcomes in `refresh` (refresh.rs:23,413-472) (`core-inward` 1). A status type of control's own would copy most of `Status`, so I3 left it to I7, which folds control.
 - queue takes GitHub's issue node as `Value` (blocked.rs:130-319) and control parses GitHub's mergeable words (refresh.rs:54-66): supplier shapes inside the core, though no import shows it (`core-untyped` 8, `core-supplier-words` 23).
 - At the fork rubrics read its directory itself (`load_dir`), and only tests called it. Since I3 the caller reads the files and `RubricSet::from_files` parses them (`core-effects` 0).

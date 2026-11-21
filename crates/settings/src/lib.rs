@@ -2378,7 +2378,7 @@ pub struct FactoryGithub {
 impl FactoryGithub {
     /// The app's login as REST gives it, `<slug>[bot]`.
     pub fn login(&self) -> String {
-        format!("{}[bot]", self.slug)
+        queue::login::bot_login(&self.slug)
     }
 }
 
@@ -6112,10 +6112,6 @@ pub fn other_key_of<'a>(
     }
     None
 }
-
-// The login rule lives in the core, which compares logins too; the shell
-// keeps asking it here.
-pub use queue::login::{login_fold, login_slug, same_login};
 
 /// The host of an origin, see [`is_origin`]: without its scheme and port.
 fn origin_host(s: &str) -> Option<&str> {
