@@ -1068,6 +1068,18 @@ impl App {
     /// state's kind, the whole text, Withdraw and "Change it" always, what
     /// the millwright asks and did on it, and its pull request's preview.
     async fn obeya_ticket(&self, f: &str, n: &str, person: &auth::Person) -> Response<Out> {
+        self.obeya_ticket_saying(f, n, person, None).await
+    }
+
+    /// The ticket's view, with `said` when a press has words of its own for
+    /// the answer.
+    async fn obeya_ticket_saying(
+        &self,
+        f: &str,
+        n: &str,
+        person: &auth::Person,
+        said: Option<String>,
+    ) -> Response<Out> {
         let (t, setup, n) = match self.ticket_of(f, n) {
             Ok(x) => x,
             Err(r) => return *r,
@@ -1107,7 +1119,37 @@ impl App {
             "acts": rules::millwright_acts(&issue, n),
         });
         v["preview"] = self.preview_for(f, n, &issue).await;
+        if let Some(actions) = v["actions"].as_array_mut()
+            && setup.managed()
+        {
+            actions.push(self.close_press(f, n, &issue, &now_is));
+        }
+        if let Some(said) = said {
+            v["said"] = json!(said);
+        }
         json_answer(StatusCode::OK, &v)
+    }
+
+    /// The close press of ticket `n`'s view, greyed out with the rule's
+    /// sentence when it may not be closed now, and the reasons it offers.
+    fn close_press(&self, f: &str, n: u64, issue: &Value, now_is: &queue::ticket::Ticket) -> Value {
+        let why = match self.closing_of(f, n, issue, true) {
+            None => Some(UNREAD_QUEUE.to_owned()),
+            // Any reason the rule takes without another ticket: the page
+            // asks for the reason and the ticket a duplicate names.
+            Some(c) => {
+                queue::ticket::close(now_is, &c, queue::ticket::Reason::Completed, None, None, "")
+                    .err()
+            }
+        };
+        let reasons = queue::ticket::Reason::ALL.map(queue::ticket::Reason::word);
+        json!({
+            "kind": "close",
+            "text": "Close",
+            "enabled": why.is_none(),
+            "why": why,
+            "reasons": reasons,
+        })
     }
 
     /// The preview of ticket `n`'s pull request: the open ones GitHub links,
@@ -1253,6 +1295,13 @@ impl App {
             .is_none_or(|tab| lock(&tab.synced).view.is_none());
         if action == queue::ticket::Action::Top && unread {
             return error(StatusCode::CONFLICT, UNREAD_QUEUE);
+        }
+        if let queue::ticket::Action::Close { .. } = action {
+            let said = match self.close_on(t, setup, number, person, &action).await {
+                Ok((_, said)) => said,
+                Err(r) => return *r,
+            };
+            return self.obeya_ticket_saying(f, n, person, Some(said)).await;
         }
         if let Err(r) = self
             .press_on(t, setup, number, person, &action, None, |_| Ok(()))

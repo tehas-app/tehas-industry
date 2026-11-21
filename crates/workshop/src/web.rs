@@ -3761,6 +3761,14 @@ impl App {
         logs: Option<i64>,
         check: impl FnOnce(&Value) -> Result<(), Box<Response<Out>>>,
     ) -> Result<String, Box<Response<Out>>> {
+        // A close needs what the queue read, which the state alone does not
+        // say: it has its own path.
+        if let queue::ticket::Action::Close { .. } = action {
+            return self
+                .close_on(t, setup, n, person, action)
+                .await
+                .map(|(url, _)| url);
+        }
         let f = setup.factory.as_str();
         let login = person.login.as_str();
         if !setup.managed() && !matches!(action, queue::ticket::Action::Log { .. }) {
@@ -3795,7 +3803,106 @@ impl App {
         {
             return Err(r);
         }
-        let url = match t.issues.write(&setup.repo, n, &step, person.token()).await {
+        self.write_press(t, setup, n, person, action, &step, logs)
+            .await
+    }
+
+    /// Closes ticket `n` as `person`, as [`App::press_on`] presses: the
+    /// issue read afresh, the close decided by `queue::ticket::close` from
+    /// it and from the queue's last read, written with their token. The
+    /// answer is the address of the comment posted and what to say of it.
+    async fn close_on(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        action: &queue::ticket::Action,
+    ) -> Result<(String, String), Box<Response<Out>>> {
+        let queue::ticket::Action::Close { reason, of, note } = action else {
+            return Err(refuse(StatusCode::BAD_REQUEST, "the body is not a close"));
+        };
+        let f = setup.factory.as_str();
+        if !setup.managed() {
+            return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
+        }
+        let issue = match self.read_issue(t, setup, n, Age::Now).await {
+            Ok(Some(i)) => i,
+            Ok(None) => return Err(Box::new(not_found())),
+            Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
+        };
+        // The ticket a duplicate names, read only when the rule asks it.
+        let of_found = match (reason, of) {
+            (queue::ticket::Reason::Duplicate, Some(m)) if *m != n => {
+                match t.issues.issue(&setup.repo, *m).await {
+                    Ok(Some(i)) => i["__typename"].as_str().is_none_or(|k| k == "Issue"),
+                    Ok(None) => false,
+                    Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
+                }
+            }
+            _ => true,
+        };
+        let Some(closing) = self.closing_of(f, n, &issue, of_found) else {
+            return Err(refuse(
+                StatusCode::CONFLICT,
+                "The work order has not been read yet.",
+            ));
+        };
+        let (waits, unnamed, _) = self.waits_of(f, n);
+        let now_is = ticket_chat::state(&issue, setup.managed(), &waits, unnamed);
+        let closed = queue::ticket::close(
+            &now_is,
+            &closing,
+            *reason,
+            *of,
+            note.as_deref(),
+            &person.login,
+        )
+        .map_err(|why| refuse(StatusCode::CONFLICT, &why))?;
+        let url = self
+            .write_press(t, setup, n, person, action, &closed.step, None)
+            .await?;
+        Ok((url, closed.said))
+    }
+
+    /// What closing `n` needs beyond its state, from the queue's last read
+    /// of `f` and the issue as read; None before the first read, when
+    /// whether it is being worked on cannot be told.
+    fn closing_of(
+        &self,
+        f: &str,
+        n: u64,
+        issue: &Value,
+        of_found: bool,
+    ) -> Option<queue::ticket::Closing> {
+        let view = self.tabs.get(f)?;
+        let view = lock(&view.synced).view.clone()?;
+        Some(queue::ticket::Closing {
+            number: n,
+            open: issue["state"].as_str().is_none_or(|s| s == "OPEN"),
+            underway: queue::release::underway(&view, n),
+            open_parts: view.epics.get(&n).map_or(0, |e| e.parts.len()),
+            pull: crate::obeya::open_pulls(issue).first().copied(),
+            of_found,
+        })
+    }
+
+    /// Writes `step` of `action` on ticket `n` as `person`, keeps the press
+    /// in the chats about it and tells every page: the tail of every press.
+    #[allow(clippy::too_many_arguments)]
+    async fn write_press(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        action: &queue::ticket::Action,
+        step: &queue::ticket::Step,
+        logs: Option<i64>,
+    ) -> Result<String, Box<Response<Out>>> {
+        let f = setup.factory.as_str();
+        let login = person.login.as_str();
+        let url = match t.issues.write(&setup.repo, n, step, person.token()).await {
             Ok(u) => u,
             Err(e) => {
                 eprintln!("industry-workshop: {f}: #{n}: {e}");
