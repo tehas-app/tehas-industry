@@ -3,7 +3,7 @@
 # run the step with the new tag. `cargo xtask tehas check` pulls
 # the tag again and compares.
 tag v1.1.0
-commit 2dc11e7fc002deced10a99482d7792041673e13b
+commit 051cd62c536aea2cd2d9ea3bd4f1a8b76869eddb
 release tehas-v1.1.0-linux-x86_64.tar.gz aec92002f2e0c3d4e82b475b1bef2c6a2bc942682e62c84b4d0b06896dbca558
 file 7d192cb48cfb435bed622239c74cbd0fb22d33dd98a1e7cd8e2951bc5f438f52 api/analytics-copy.empty.json
 file 17edfbaff5e15f8001bed94b392010d005800aa8d6923800365c9137ce421151 api/analytics-copy.sample.json
