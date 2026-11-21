@@ -130,3 +130,20 @@ fn no_source_spells_a_label_out() {
         found.join("\n")
     );
 }
+
+/// A text names a label by its const, and the label is filled in when the
+/// text is built; the rest of the text stays as it is.
+#[test]
+fn fill_puts_each_label_where_its_const_is_named() {
+    const TEXT: &str = queue::fill!("`{label::READY}`, {label::NEEDS_PERSON}; {project} {label}");
+    assert_eq!(
+        TEXT,
+        "`tehas:ready`, needs-human-attention; {project} {label}"
+    );
+    assert_eq!(
+        queue::fill!("{label::REFINED}{label::REFINE}"),
+        "tehas:refinedtehas:refine"
+    );
+    assert_eq!(queue::fill!("no label here"), "no label here");
+    assert_eq!(queue::fill!(""), "");
+}

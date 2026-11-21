@@ -205,8 +205,8 @@ pattern = '(?<!<!-- )\btehas:[a-z][a-z-]*\b(?! by=)|needs-human-attention'
 files = ["crates/**/src/**/*.rs", "crates/**/assets/**/*.js"]
 allowed = ["crates/queue/src/ticket.rs"]
 comment = "//"
-max = 19
-why = "At e0c2fdae: millwright/src/main.rs 7, millwright/src/facts.rs 4, millwright/src/factory/mod.rs 2, millwright/src/mem/mod.rs 2, workshop/src/flow.rs 2, engineer/src/main.rs 1, industry/src/main.rs 1. Aim 0. I2."
+max = 0
+why = "0 since I2 (19 at e0c2fdae): a usage or a question names a label as {label::NAME}, which queue::fill! fills from queue::ticket::label when it is built; a test names the const."
 
 [[check]]
 id = "label-words-prompts"
@@ -214,8 +214,8 @@ rule = "R1"
 what = "the model prompts name tehas's labels only from queue::ticket::label (filled in when the prompt is built)"
 pattern = '(?<!<!-- )\btehas:[a-z][a-z-]*\b(?! by=)|needs-human-attention'
 files = ["crates/**/src/**/*.md"]
-max = 11
-why = "At e0c2fdae: concierge/src/system.md 7, millwright/src/prompt.md 3, workshop/src/assistant.md 1. Aim 0, or a floor written in docs/architecture.md if a prompt keeps its words. I2."
+max = 0
+why = "0 since I2 (11 at e0c2fdae): each prompt names a label as {label::NAME}, and queue::fill! fills it from queue::ticket::label when the prompt is built."
 
 [[check]]
 id = "industry-labels"
@@ -224,8 +224,8 @@ what = "every label industry writes on GitHub is a constant of queue::ticket::in
 pattern = '"name":\s*settings::CONCIERGE|const LABEL: &str|"from:millwright"|"untriaged"|format!\("(component|severity):|format!\("\{LABEL\}:'
 files = ["crates/industry/src/**/*.rs", "crates/millwright/src/**/*.rs"]
 comment = "//"
-max = 7
-why = "At e0c2fdae: millwright/src/file_issue.rs 4, industry/src/om.rs 2 (LABEL and the om:pN build at :280), industry/src/concierge.rs 1. No test line is counted. Aim 0. I2; whether concierge and the backlog labels are public is the owner's (om's are building)."
+max = 0
+why = "0 since I2 (7 at e0c2fdae): concierge, om, om:<priority>, component:, severity:, from:millwright, untriaged and security are consts and builders of queue::ticket::industry. They stay out of its ALL, the public list: whether concierge and the backlog labels are public is the owner's (om's are building)."
 
 [[check]]
 id = "markers"
@@ -236,7 +236,7 @@ files = ["crates/**/src/**/*.rs", "crates/**/assets/**/*.js"]
 allowed = ["crates/queue/src/ticket.rs", "crates/queue/src/blocked.rs", "crates/queue/src/question.rs", "crates/millwright/src/marker.rs", "crates/industry/src/om.rs"]
 comment = "//"
 max = 7
-why = "At e0c2fdae: workshop/src/obeya.rs 2, mcp/src/main.rs 1, mcp/src/records.rs 1, millwright/src/pulls.rs 1, queue/src/order.rs 1, workshop/assets/industry-chat-queue.model.js 1. Aim 0. I2."
+why = "At e0c2fdae and after I2: workshop/src/obeya.rs 2, mcp/src/main.rs 1, mcp/src/records.rs 1, millwright/src/pulls.rs 1, queue/src/order.rs 1, workshop/assets/industry-chat-queue.model.js 1. None moved cleanly in I2: workshop and mcp read millwright's and the park marker without depending on millwright, and the surface generator reads the marker at millwright::marker, so the owner move is a design step of its own; pulls.rs is the only reader of pi-rukas's handoff marker; order.rs's sentence names the blocked marker as a person reads it, and the page's copy is held equal to it by a test. Aim 0."
 
 [[check]]
 id = "industry-headers"

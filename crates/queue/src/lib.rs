@@ -41,6 +41,23 @@
 //! `stall` learns which issues the dispatcher keeps refusing, so `rank`
 //! leaves them out until tehas says why it does not start one.
 
+/// A const text with each `{label::NAME}` replaced, when it is built, by
+/// the label of that const of [`ticket::label`]: a usage, a question or a
+/// model's prompt names a label and the word stays in `ticket.rs`. A
+/// placeholder that names no label stops the build.
+#[macro_export]
+macro_rules! fill {
+    ($text:expr) => {{
+        const TEXT: &str = $text;
+        const LEN: usize = $crate::ticket::label::filled_len(TEXT);
+        const BYTES: [u8; LEN] = $crate::ticket::label::filled::<LEN>(TEXT);
+        match ::core::str::from_utf8(&BYTES) {
+            Ok(s) => s,
+            Err(_) => panic!("a filled text is not UTF-8"),
+        }
+    }};
+}
+
 mod awaiting;
 pub mod blocked;
 pub mod budget;

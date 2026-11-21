@@ -100,6 +100,129 @@ pub mod label {
     pub fn starts(mut has: impl FnMut(&str) -> bool) -> bool {
         has(READY) || (has(BLOCKED) && !FLOWS.iter().any(|f| has(f)))
     }
+
+    /// Each label of [`ALL`] by the name of its const, for [`crate::fill`].
+    pub(crate) const NAMED: [(&str, &str); 22] = [
+        ("READY", READY),
+        ("RUNNING", RUNNING),
+        ("AWAITING_MERGE", AWAITING_MERGE),
+        ("SHIPPED", SHIPPED),
+        ("PAUSE", PAUSE),
+        ("NEEDS_PERSON", NEEDS_PERSON),
+        ("QUESTION", QUESTION),
+        ("PLAN", PLAN),
+        ("REFINE", REFINE),
+        ("PLANNING", PLANNING),
+        ("REPLACED", REPLACED),
+        ("REFINED", REFINED),
+        ("ESCALATED", ESCALATED),
+        ("LEAN", LEAN),
+        ("CLASSIC", CLASSIC),
+        ("BLOCKED", BLOCKED),
+        ("REFRESHING", REFRESHING),
+        ("ALL_HANDS", ALL_HANDS),
+        ("EPIC", EPIC),
+        ("FINISH", FINISH),
+        ("PROTOTYPE", PROTOTYPE),
+        ("IMPROVEMENT", IMPROVEMENT),
+    ];
+
+    // NAMED holds ALL in its order, so a label added to one is named in both.
+    const _: () = {
+        let mut i = 0;
+        while i < ALL.len() {
+            let (named, all) = (NAMED[i].1.as_bytes(), ALL[i].as_bytes());
+            assert!(named.len() == all.len() && starts_at(named, 0, all));
+            i += 1;
+        }
+    };
+
+    /// How a placeholder for a label begins, in a text [`crate::fill`] fills.
+    const OPEN: &[u8] = b"{label::";
+
+    const fn starts_at(text: &[u8], at: usize, part: &[u8]) -> bool {
+        if at + part.len() > text.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < part.len() {
+            if text[at + i] != part[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// The placeholder at `at` in `text`: its length and its label. One that
+    /// names no label stops the build.
+    const fn placeholder(text: &[u8], at: usize) -> Option<(usize, &'static str)> {
+        if !starts_at(text, at, OPEN) {
+            return None;
+        }
+        let start = at + OPEN.len();
+        let mut end = start;
+        while end < text.len() && text[end] != b'}' {
+            end += 1;
+        }
+        let mut i = 0;
+        while i < NAMED.len() {
+            let name = NAMED[i].0.as_bytes();
+            if end < text.len() && name.len() == end - start && starts_at(text, start, name) {
+                return Some((end + 1 - at, NAMED[i].1));
+            }
+            i += 1;
+        }
+        panic!("a label placeholder names no const of queue::ticket::label");
+    }
+
+    /// The length of `text` filled, for [`crate::fill`].
+    #[doc(hidden)]
+    pub const fn filled_len(text: &str) -> usize {
+        let text = text.as_bytes();
+        let (mut at, mut n) = (0, 0);
+        while at < text.len() {
+            match placeholder(text, at) {
+                Some((len, label)) => {
+                    at += len;
+                    n += label.len();
+                }
+                None => {
+                    at += 1;
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// `text` filled, for [`crate::fill`].
+    #[doc(hidden)]
+    pub const fn filled<const N: usize>(text: &str) -> [u8; N] {
+        let text = text.as_bytes();
+        let mut out = [0u8; N];
+        let (mut at, mut n) = (0, 0);
+        while at < text.len() {
+            match placeholder(text, at) {
+                Some((len, label)) => {
+                    let label = label.as_bytes();
+                    let mut i = 0;
+                    while i < label.len() {
+                        out[n + i] = label[i];
+                        i += 1;
+                    }
+                    at += len;
+                    n += label.len();
+                }
+                None => {
+                    out[n] = text[at];
+                    at += 1;
+                    n += 1;
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Labels industry owns, apart from tehas's: [`label::ALL`] is pinned to the
@@ -112,8 +235,39 @@ pub mod industry {
     /// A finding whose text names another repository of the stack.
     pub const CROSS_PROJECT: &str = "cross-project";
 
-    /// Every label industry owns and tehas does not list.
+    /// Every public label industry owns and tehas does not list
+    /// (`docs/contract.md`). The labels below it are not in it: whether
+    /// they are public is the owner's, and om's are building.
     pub const ALL: [&str; 1] = [CROSS_PROJECT];
+
+    /// An issue the concierge filed for an anonymous visitor. It is the
+    /// service's own name.
+    pub const CONCIERGE: &str = settings::CONCIERGE;
+
+    /// A field report of tehas-om. Its priority goes beside it, as [`om`].
+    pub const OM: &str = "om";
+
+    /// A field report's priority label, `om:<priority>`.
+    pub fn om(priority: &str) -> String {
+        format!("{OM}:{priority}")
+    }
+
+    /// A finding millwright filed in the backlog, for triage to read.
+    pub const FROM_MILLWRIGHT: &str = "from:millwright";
+    /// A finding nobody has triaged yet.
+    pub const UNTRIAGED: &str = "untriaged";
+    /// A finding about security.
+    pub const SECURITY: &str = "security";
+
+    /// The component a finding is about, `component:<component>`.
+    pub fn component(component: &str) -> String {
+        format!("component:{component}")
+    }
+
+    /// How bad a finding is, `severity:<severity>`.
+    pub fn severity(severity: &str) -> String {
+        format!("severity:{severity}")
+    }
 
     /// The cross-project hold: a finding about another repository of the
     /// stack never starts on its own, whoever readied it. A person moves it
