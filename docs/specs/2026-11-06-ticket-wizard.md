@@ -266,6 +266,10 @@ label names, as the ticket page does.
   "Discard all 3".
 - "Start a new ticket" is always beside the list.
 - A filed draft leaves the list: it is a ticket now, on its ticket page.
+- Every ticket the review card showed is kept as the draft's ticket version,
+  numbered from 1, with its time, so a person can see how a ticket was
+  reached. The versions go with the draft when it is discarded or swept,
+  and stay with a filed draft.
 - Drafts untouched for 30 days are discarded on their own *(my call)*, and
   the list says so on a draft that is close to it.
 
