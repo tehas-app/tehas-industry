@@ -29,8 +29,13 @@ Keep it light: no rules on function length or naming, and no rewrite.
 ## Before the fork
 
 1. **Wait for v1.0.0.** It is in the works (`docs/plans/2026-11-19-v1.0.0.md`).
-   The tag is the owner's. Do not fork before the tag `v1.0.0` exists.
-2. **The owner opens the branch to the gate.** `verify.yml` runs only on
+   The tag is the owner's. This plan stays out of main until then: it is
+   pull request #1535, which waits for the tag so that it does not land
+   during the v1.0.0 freeze (the owner, 2026-11-21).
+2. **Land this plan.** Once the tag `v1.0.0` exists, bring #1535 up to
+   date with main, let the gate pass, and merge it. That merge is the
+   only commit between v1.0.0 and the fork.
+3. **The owner opens the branch to the gate.** `verify.yml` runs only on
    pull requests into `main`, and only the owner changes the gate
    (AGENTS.md, "The gate"). Before the first pull request into the branch,
    ask the owner to add `refactor/coding-standard-v2` to its
@@ -39,8 +44,8 @@ Keep it light: no rules on function length or naming, and no rewrite.
 
 ## How the work runs
 
-1. **Fork.** Create `refactor/coding-standard-v2` from the commit tagged
-   `v1.0.0` and push it. Write the fork commit in the log at the end of
+1. **Fork.** Create `refactor/coding-standard-v2` from main at the merge
+   of #1535, which is v1.0.0 and this file, and push it. Write the fork commit in the log at the end of
    this file.
 2. **Work in pull requests into the branch.** Each step below is one or
    more pull requests whose base is `refactor/coding-standard-v2`, each
@@ -386,4 +391,4 @@ of main, each grade.
 
 | Date | What | Commit or PR |
 | --- | --- | --- |
-| 2026-11-21 | Plan written; the owner chose a branch with a freeze | |
+| 2026-11-21 | Plan written; the owner chose a branch with a freeze; the plan waits for v1.0.0 | #1535 |
