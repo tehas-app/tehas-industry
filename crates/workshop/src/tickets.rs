@@ -198,7 +198,8 @@ pub fn closed(was: &Ticket, at: i64) -> HistoryRow {
 }
 
 /// Keeps what a sync of `factory` read: each open ticket's state, hold and
-/// new history rows, and a kept ticket that is no longer open as done.
+/// new history rows, and a kept ticket that is no longer open as done. A
+/// press pending on a ticket that moved is acted on, and no longer pending.
 pub fn record(
     store: &Store,
     factory: &str,
@@ -217,10 +218,18 @@ pub fn record(
         let newest = r.events.iter().map(|e| e.at).max();
         let seen = newest.max(seen);
         store.set_ticket(factory, r.issue, &r.ticket, seen, &rows, now)?;
+        // A press waits until the ticket moves under someone else's hand.
+        if !rows.is_empty()
+            && let Some(p) = store.pending(factory, r.issue)?
+            && crate::ticket_chat::moved(&p, &rows)
+        {
+            store.clear_pending(factory, r.issue)?;
+        }
     }
     for (n, (was, seen)) in &kept {
         if !open.contains(n) && *was != Ticket::Done {
             store.set_ticket(factory, *n, &Ticket::Done, *seen, &[closed(was, now)], now)?;
+            store.clear_pending(factory, *n)?;
         }
     }
     Ok(())

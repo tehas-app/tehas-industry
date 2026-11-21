@@ -74,7 +74,7 @@ impl Machine {
         !self.millwright.is_empty() && settings::same_login(author(c), &self.millwright)
     }
 
-    fn factorys(&self, c: &Value) -> bool {
+    pub(crate) fn factorys(&self, c: &Value) -> bool {
         !self.factory.is_empty() && settings::same_login(author(c), &self.factory)
     }
 

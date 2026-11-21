@@ -84,6 +84,13 @@
         "html": "<p>Shaped with the ticket wizard.</p><p>What issue 432 asks for.</p>"
       }
     ],
+    "pending": {
+      "kind": "start",
+      "choice": null,
+      "by": "janit",
+      "at": 0,
+      "stale": false
+    },
     "progress": {
       "stages": [
         {
