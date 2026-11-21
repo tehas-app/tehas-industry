@@ -331,14 +331,15 @@ rule 6).
   `"industry"` and `auto` in the store, and holds exactly the issues
   closed as completed in that read. Anything that closes later goes into
   the next release.
-- **Release checks again.** A Release press of a minor, or of a patch
-  industry prepared, reads the release's issues again before it merges. If
-  one is open, it came in after the bump was prepared: the press is
-  refused with 409, "0.11 gained a ticket since the bump was prepared. The
-  bump is closed.", the bump is closed as the App, and the next pass
-  decides again. A minor merged on GitHub anyway is tagged as before, and
-  its open issues move on to the new next release once the pass after the
-  roll has refilled it.
+- **Release checks again.** A Release press of a bump industry prepared
+  reads the release's issues again before it merges. If one is open, it
+  came in after the bump was prepared: the press is refused with 409,
+  "0.11 gained a ticket since the bump was prepared. The bump is closed.",
+  the bump is closed as the App, and the next pass decides again. An
+  automatic minor merged on GitHub anyway is tagged as before, and its
+  open issues move on to the new next release once the pass after the roll
+  has refilled it. A bump a person prepared is released as before, with
+  no recheck and no move, so a factory with roll off does not change.
 - **Declined.** A person who closes an automatic bump without merging it
   declines it: industry keeps its version and what it held
   (`Releases.declined`), and does not prepare that release again until

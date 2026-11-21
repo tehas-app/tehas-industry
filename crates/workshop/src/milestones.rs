@@ -834,9 +834,10 @@ pub async fn keep_with<F: Forge>(
                 .ok_or_else(|| format!("store: {:?} is not a version", p.version))?;
             forge.tag(repo, &v.tag(), &sha).await?;
             tags.push(v.tag());
-            // A ticket that came into the minor after its bump was prepared
-            // is not in it: it moves on to the new next release.
-            let carry = if p.kind == Kind::Minor {
+            // A ticket that came into an automatic minor after its bump was
+            // prepared is not in it: it moves on to the new next release. A
+            // person's bump is released as it always was.
+            let carry = if p.kind == Kind::Minor && p.auto {
                 gained(forge, repo, &forge.milestones(repo).await?, &p).await?
             } else {
                 Vec::new()
@@ -2095,9 +2096,11 @@ pub async fn release_bump<F: Forge>(
     if !pull.open {
         return Err(conflict(BUMP_CLOSED));
     }
-    // A minor, and an automatic patch, was prepared with no issue of its
-    // milestone open: one open now came in since, and is not in the bump.
-    if p.kind != Kind::Patch || p.auto {
+    // An automatic bump was prepared with no issue of its milestone open:
+    // one open now came in since, and is not in the bump. A person's bump
+    // is released as it always was, so a factory with roll off is not
+    // changed.
+    if p.auto {
         let all = forge.milestones(&setup.repo).await.map_err(failed)?;
         let more = gained(forge, &setup.repo, &all, &p).await.map_err(failed)?;
         if !more.is_empty() {

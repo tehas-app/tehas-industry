@@ -2647,3 +2647,25 @@ async fn a_minor_merged_on_github_with_a_new_ticket_is_tagged_and_the_ticket_mov
     );
     assert!(s.releases("acme-web").unwrap().carry.is_empty());
 }
+
+#[tokio::test]
+async fn a_person_s_minor_is_released_as_today_while_roll_is_off() {
+    let d = dir("roll-off-person-minor");
+    let s = store(&d);
+    let f = finished();
+    press(&f, &setup(true), &s, "alice", PERSON, &Press::Release, 1000)
+        .await
+        .unwrap();
+    // A ticket is put in 0.10 after a person prepared it.
+    f.hub().members.push((2, member(60, true)));
+    let reads = f.hub().member_reads;
+    release_bump(&f, &setup(true), &s, PERSON, Kind::Minor)
+        .await
+        .unwrap();
+    assert!(!f.wrote().contains(&Wrote::Closed { number: 100 }));
+    merge(&f);
+    keep(&f, &setup(true), &s, 1100).await.unwrap();
+    let kept = s.releases("acme-web").unwrap();
+    assert!(kept.carry.is_empty(), "{:?}", kept.carry);
+    assert_eq!(f.hub().member_reads, reads, "nothing is read for it");
+}

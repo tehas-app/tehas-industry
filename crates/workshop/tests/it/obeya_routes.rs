@@ -3002,6 +3002,16 @@ async fn release_is_refused_and_the_bump_closed_when_next_gained_a_ticket() {
         )
         .await;
     assert_eq!(status, 200);
+    // As if industry had prepared it on its own: a person's bump is
+    // released as it always was.
+    r.store
+        .update_releases(FACTORY, |k| {
+            if let Some(p) = k.pending.as_mut() {
+                p.auto = true;
+            }
+            Ok(())
+        })
+        .unwrap();
     read_prepared(&r, "clean");
     // A ticket was put in 0.11 since the bump was prepared.
     r.gh.with(|s| fake_github::Script {
