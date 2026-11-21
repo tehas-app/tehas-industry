@@ -34,6 +34,7 @@
         "urgent": false,
         "pinned": false,
         "asked": false,
+        "pulls": [],
         "preview": null
       },
       {
@@ -62,6 +63,7 @@
         "urgent": false,
         "pinned": false,
         "asked": false,
+        "pulls": [],
         "preview": null
       },
       {
@@ -90,6 +92,7 @@
         "urgent": false,
         "pinned": false,
         "asked": false,
+        "pulls": [],
         "preview": null
       },
       {
@@ -117,6 +120,7 @@
         "urgent": true,
         "pinned": false,
         "asked": true,
+        "pulls": [],
         "preview": null
       },
       {
@@ -144,6 +148,7 @@
         "urgent": true,
         "pinned": false,
         "asked": false,
+        "pulls": [],
         "preview": null
       },
       {
@@ -169,6 +174,9 @@
         "urgent": false,
         "pinned": false,
         "asked": false,
+        "pulls": [
+          512
+        ],
         "preview": {
           "url": "https://uat-512.acme.example/",
           "state": "serving"
