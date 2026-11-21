@@ -8,7 +8,7 @@ import { barView } from "./industry-chat-bar.model.js";
 
 export const mount = view((props, ctx) => {
   const { state } = useChat();
-  const m = createMemo(() => barView(state.factories, state.current, props.domain, props.login));
+  const m = createMemo(() => barView(state.factories, state.current, /** @type {string | undefined} */ (props.domain), /** @type {string | undefined} */ (props.login)));
   return html`<nav class="tabs" role="tablist" aria-label="Factories">
       <${For} each=${() => m().tabs} keyed=${(t) => t.name}>${(tab) =>
         html`<button

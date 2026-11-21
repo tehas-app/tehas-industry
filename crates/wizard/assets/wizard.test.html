@@ -219,6 +219,8 @@ const filed = () => calls.some((c) => /\/file$/.test(c.path));
 const drive = {
   async signin() {
     await until("the sign-in button", () => buttonNamed("Sign in"));
+    const box = document.getElementById("text");
+    check(box && box.placeholder === "Type a message…", "the box has no hint at sign-in: " + (box && box.placeholder));
   },
   async opening() {
     await signIn();

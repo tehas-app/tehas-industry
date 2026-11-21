@@ -14,37 +14,37 @@ const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 
 /// `feed.js` as the pages name it.
-pub const FEED_JS: &str = "/assets/feed.8420e891.js";
+pub const FEED_JS: &str = "/assets/feed.7f9c4e66.js";
 /// `industry-ask.render.js` as the pages name it.
-pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.288d24d6.js";
+pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.85860221.js";
 /// `industry-wizard.js` as the pages name it.
 pub const INDUSTRY_WIZARD_JS: &str = "/assets/industry-wizard.bf4dd630.js";
 /// `industry-wizard.model.js` as the pages name it.
 pub const INDUSTRY_WIZARD_MODEL_JS: &str = "/assets/industry-wizard.model.7a785551.js";
 /// `industry-wizard.render.js` as the pages name it.
-pub const INDUSTRY_WIZARD_RENDER_JS: &str = "/assets/industry-wizard.render.bf355b8c.js";
+pub const INDUSTRY_WIZARD_RENDER_JS: &str = "/assets/industry-wizard.render.483deab5.js";
 /// `industry-wizard.state.js` as the pages name it.
 pub const INDUSTRY_WIZARD_STATE_JS: &str = "/assets/industry-wizard.state.78e3c40a.js";
 /// `industry-wizard.wire.js` as the pages name it.
 pub const INDUSTRY_WIZARD_WIRE_JS: &str = "/assets/industry-wizard.wire.037b3e54.js";
 /// `island.js` as the pages name it.
-pub const ISLAND_JS: &str = "/assets/island.2f9c8d0e.js";
+pub const ISLAND_JS: &str = "/assets/island.d131794e.js";
 /// `kit.css` as the pages name it.
 pub const KIT_CSS: &str = "/assets/kit.2c23133c.css";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/assets/kit.f86f0e8b.js";
 /// `parts.js` as the pages name it.
-pub const PARTS_JS: &str = "/assets/parts.42e6cac8.js";
+pub const PARTS_JS: &str = "/assets/parts.b3737527.js";
 /// `press.js` as the pages name it.
-pub const PRESS_JS: &str = "/assets/press.783b4c91.js";
+pub const PRESS_JS: &str = "/assets/press.aa2bb391.js";
 /// `request.js` as the pages name it.
-pub const REQUEST_JS: &str = "/assets/request.b2368766.js";
+pub const REQUEST_JS: &str = "/assets/request.1b7f4ba3.js";
 /// `solid.js` as the pages name it.
 pub const SOLID_JS: &str = "/assets/solid.445e62f1.js";
 /// `state.js` as the pages name it.
-pub const STATE_JS: &str = "/assets/state.4778e78a.js";
+pub const STATE_JS: &str = "/assets/state.b369a912.js";
 /// `stream.js` as the pages name it.
-pub const STREAM_JS: &str = "/assets/stream.a9a9e33d.js";
+pub const STREAM_JS: &str = "/assets/stream.832ae2f5.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.89b39a07.css";
 /// `theme-industry.css` as the pages name it.

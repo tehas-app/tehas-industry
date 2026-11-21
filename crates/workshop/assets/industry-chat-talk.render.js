@@ -138,7 +138,7 @@ export const mount = view((_props, ctx) => {
   // the page ask the server what it holds again (chat.js reads it), so the
   // row a press took comes back rather than vanishing on a message that was
   // never sent.
-  const choose = action(async function* (row, choice) {
+  const choose = action(async function* (/** @type {{ issue: number }} */ row, /** @type {string} */ choice) {
     setPressing({ issue: row.issue, choice });
     const { status, answer } = yield send("waits", { issue: row.issue });
     if (status === 423) {

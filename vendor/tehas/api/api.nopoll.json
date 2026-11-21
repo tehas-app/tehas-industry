@@ -31,7 +31,10 @@
     "refresh-pr",
     "host-start",
     "flags",
-    "status-previews"
+    "status-previews",
+    "wake",
+    "start-reasons",
+    "blockers"
   ],
   "flags": {
     "outsource": false,
@@ -39,7 +42,8 @@
     "protolab-zip-url": false,
     "prototype-file": false,
     "lean": false,
-    "review": false
+    "review": false,
+    "plugins": false
   },
   "millwright": null,
   "poll": null

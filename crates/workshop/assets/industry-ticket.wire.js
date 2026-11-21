@@ -52,7 +52,7 @@ const WAITS = { end: refused, retry: 2000, max: 30000, ended: 1000, broken: /** 
 
 // How the page follows the ticket's stream (kit/stream.js): in the frame
 // with the session as a header and no cookie, else with the cookie alone.
-/** @returns {{ headers?: () => object, credentials?: RequestCredentials, end: (status: number) => boolean, retry: number, max: number, ended: number, broken: "end", hidden: "live" }} */
+/** @returns {{ headers?: () => Record<string, string>, credentials?: RequestCredentials, end: (status: number) => boolean, retry: number, max: number, ended: number, broken: "end", hidden: "live" }} */
 export function events(frame) {
   return frame ? { ...WAITS, headers: sessionHeaders, credentials: "omit" } : { ...WAITS };
 }

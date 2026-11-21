@@ -18,9 +18,9 @@ pub const CONCIERGE_CSS: &str = "/assets/concierge.3ec27932.css";
 /// `concierge.js` as the pages name it.
 pub const CONCIERGE_JS: &str = "/assets/concierge.e42d479c.js";
 /// `feed.js` as the pages name it.
-pub const FEED_JS: &str = "/assets/feed.8420e891.js";
+pub const FEED_JS: &str = "/assets/feed.7f9c4e66.js";
 /// `industry-ask.render.js` as the pages name it.
-pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.288d24d6.js";
+pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.85860221.js";
 /// `industry-concierge.model.js` as the pages name it.
 pub const INDUSTRY_CONCIERGE_MODEL_JS: &str = "/assets/industry-concierge.model.4ab31ed9.js";
 /// `industry-concierge.render.js` as the pages name it.
@@ -32,13 +32,13 @@ pub const INDUSTRY_CONCIERGE_WIRE_JS: &str = "/assets/industry-concierge.wire.59
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/assets/kit.f86f0e8b.js";
 /// `press.js` as the pages name it.
-pub const PRESS_JS: &str = "/assets/press.783b4c91.js";
+pub const PRESS_JS: &str = "/assets/press.aa2bb391.js";
 /// `request.js` as the pages name it.
-pub const REQUEST_JS: &str = "/assets/request.b2368766.js";
+pub const REQUEST_JS: &str = "/assets/request.1b7f4ba3.js";
 /// `solid.js` as the pages name it.
 pub const SOLID_JS: &str = "/assets/solid.445e62f1.js";
 /// `state.js` as the pages name it.
-pub const STATE_JS: &str = "/assets/state.4778e78a.js";
+pub const STATE_JS: &str = "/assets/state.b369a912.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.89b39a07.css";
 /// `theme-industry.css` as the pages name it.
