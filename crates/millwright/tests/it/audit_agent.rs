@@ -551,16 +551,12 @@ fn a_host_without_the_sandbox_is_told_what_to_install() {
     let missing = audit_agent::probe_at(&dir.join("bwrap")).unwrap_err();
     assert!(missing.contains("is not there"), "{missing}");
     let failing = dir.join("failing-bwrap");
-    std::fs::write(
+    // write_exe, not a write and a chmod: a fork of another test thread
+    // between them keeps the script open for writing (ETXTBSY).
+    testing::write_exe(
         &failing,
         "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        &failing,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    );
     let denied = audit_agent::probe_at(&failing).unwrap_err();
     for want in ["Permission denied", "bubblewrap", "bwrap-userns-restrict"] {
         assert!(denied.contains(want), "{want}: {denied}");
