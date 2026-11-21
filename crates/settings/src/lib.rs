@@ -6113,25 +6113,9 @@ pub fn other_key_of<'a>(
     None
 }
 
-/// Whether two GitHub logins are one account: GitHub's logins do not care for
-/// case, and an App is `<slug>[bot]` in REST and `<slug>` in GraphQL. This is
-/// the one copy of the rule; every crate that compares logins asks it.
-pub fn same_login(a: &str, b: &str) -> bool {
-    login_slug(a).eq_ignore_ascii_case(login_slug(b))
-}
-
-/// A login without the App's `[bot]`, which REST adds and GraphQL leaves off.
-/// A person's login has no such suffix and comes back as it was.
-pub fn login_slug(login: &str) -> &str {
-    login.strip_suffix("[bot]").unwrap_or(login)
-}
-
-/// The fold of a login: lower case, without the App's `[bot]`. Two logins are
-/// [`same_login`] exactly when their folds are equal, so a fold can stand for
-/// the account where only `=` is at hand, such as in SQL.
-pub fn login_fold(login: &str) -> String {
-    login_slug(login).to_ascii_lowercase()
-}
+// The login rule lives in the core, which compares logins too; the shell
+// keeps asking it here.
+pub use queue::login::{login_fold, login_slug, same_login};
 
 /// The host of an origin, see [`is_origin`]: without its scheme and port.
 fn origin_host(s: &str) -> Option<&str> {

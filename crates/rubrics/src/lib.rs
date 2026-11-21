@@ -35,12 +35,13 @@
 //! lines, double-quoted or plain scalars, a one-line `[...]` list for
 //! `traits`, the `labels` list, and `#` comments.
 //!
-//! Loading fails closed (AGENTS.md rule 2): one malformed file refuses the
-//! whole set, so no cycle is scored against a part of the rubrics.
+//! The caller reads the files and hands them over as text, so this crate
+//! touches no file. Loading fails closed (AGENTS.md rule 2): one malformed
+//! file refuses the whole set, so no cycle is scored against a part of the
+//! rubrics.
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::Path;
 
 /// One answer a model may give, and what it scores.
 #[derive(Clone, Debug, PartialEq)]
@@ -295,35 +296,25 @@ impl RubricSet {
     }
 }
 
-/// Loads every `*.md` file of a directory but `README.md` as a rubric, in
-/// file name order. Any file that does not parse, or a set that does not
-/// check, refuses the whole directory.
-pub fn load_dir(dir: &Path) -> Result<RubricSet, Error> {
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| Error::new(format!("cannot read {}: {e}", dir.display())))?;
-    let mut files = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| Error::new(format!("cannot read {}: {e}", dir.display())))?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            return Err(Error::new(format!(
-                "{}: a file name that is not UTF-8",
-                dir.display()
-            )));
-        };
-        if name.ends_with(".md") && name != "README.md" {
-            files.push(name.to_string());
+/// Whether a file of a rubric directory is a rubric: every `*.md` file but
+/// `README.md`.
+pub fn is_rubric_file(name: &str) -> bool {
+    name.ends_with(".md") && name != "README.md"
+}
+
+impl RubricSet {
+    /// Parses and checks the rubric files of a directory, as (file name,
+    /// text) pairs the caller read, in file name order. Any file that does
+    /// not parse, or a set that does not check, refuses the whole set.
+    pub fn from_files(mut files: Vec<(String, String)>) -> Result<RubricSet, Error> {
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut rubrics = Vec::new();
+        for (file, text) in files {
+            let rubric = parse(&text).map_err(|e| Error::in_file(&file, e.reason))?;
+            rubrics.push((file, rubric));
         }
+        RubricSet::new(rubrics)
     }
-    files.sort();
-    let mut rubrics = Vec::new();
-    for file in files {
-        let text = std::fs::read_to_string(dir.join(&file))
-            .map_err(|e| Error::in_file(&file, format!("cannot read: {e}")))?;
-        let rubric = parse(&text).map_err(|e| Error::in_file(&file, e.reason))?;
-        rubrics.push((file, rubric));
-    }
-    RubricSet::new(rubrics)
 }
 
 /// Splits the text into the header between the first two `---` lines and

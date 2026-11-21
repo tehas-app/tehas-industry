@@ -3,11 +3,18 @@
 
 use std::path::{Path, PathBuf};
 
-use rubrics::{SHAPES, load_dir, parse_traits};
-use testing::TestDir;
+use rubrics::{RubricSet, SHAPES, is_rubric_file, parse_traits};
+use testing::{TestDir, read_files};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// A rubric directory read as a caller reads it, then handed to the set.
+fn load_dir(dir: &Path) -> Result<RubricSet, rubrics::Error> {
+    let files =
+        read_files(dir, is_rubric_file).map_err(|reason| rubrics::Error { file: None, reason })?;
+    RubricSet::from_files(files)
 }
 
 fn rubric_dir() -> PathBuf {

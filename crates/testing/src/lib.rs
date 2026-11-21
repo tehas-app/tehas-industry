@@ -2,7 +2,7 @@
 //! runs it, a scratch directory that removes itself, a free port, a fake
 //! host that answers command lines and records them, and the runner of the
 //! `*.test.html` pages in a headless browser and of the page scripts' Node
-//! tests. With
+//! tests, and the reading of a directory's files for a pure crate. With
 //! the `fakes` feature, the fake servers too: GitHub, a factory's MCP server
 //! and a plain server that answers each path what the test gives it. One of
 //! each, so a test of any crate stands GitHub in the same way. With the
@@ -99,6 +99,30 @@ pub fn free_port() -> u16 {
         .and_then(|l| l.local_addr())
         .expect("free_port: cannot bind 127.0.0.1:0")
         .port()
+}
+
+/// The files of `dir` whose names `keep` takes, as (file name, text) pairs,
+/// for a crate that parses files without reading them. A directory that
+/// cannot be read, a name that is not UTF-8 or a file that cannot be read
+/// refuses the whole directory.
+pub fn read_files(
+    dir: &Path,
+    keep: impl Fn(&str) -> bool,
+) -> Result<Vec<(String, String)>, String> {
+    let cannot = |e: std::io::Error| format!("cannot read {}: {e}", dir.display());
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(cannot)? {
+        let name = entry.map_err(cannot)?.file_name();
+        let Some(name) = name.to_str() else {
+            return Err(format!("{}: a file name that is not UTF-8", dir.display()));
+        };
+        if keep(name) {
+            let text = std::fs::read_to_string(dir.join(name))
+                .map_err(|e| format!("{name}: cannot read: {e}"))?;
+            files.push((name.to_owned(), text));
+        }
+    }
+    Ok(files)
 }
 
 /// `body` at `path`, mode 0755, ready to run.

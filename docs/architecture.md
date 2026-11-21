@@ -106,7 +106,7 @@ or the wrong one.
 | instance.env keys | none in settings (no constant) | `instance-env-keys` 21: settings/src/lib.rs 14, workshop/src/config.rs 3, industry create.rs, host/github_setup.rs, remanufacture.rs, wizard.rs |
 | The secrets file grammar | settings/src/envfile.rs | a second reader `env_value` (lib.rs:6900, used 10 times outside), millwright.rs:32-44 (a third parser) |
 | models.json shape | settings Models | industry/src/create.rs:2293-2361 (Value) |
-| GitHub login rules ([bot], case) | settings `same_login`, `login_fold` | 20 code lines elsewhere, among them SQL in mcp/src/main.rs:822,825,1005,1008 |
+| GitHub login rules ([bot], case) | queue::login `same_login`, `login_fold` (settings re-exports them, since I3) | 20 code lines elsewhere, among them SQL in mcp/src/main.rs:822,825,1005,1008 |
 | millwright.env keys (MW_*) | settings for some, bash for the rest | skills/millwright/scripts/mw-env.sh (255 lines of bash), millwright reserved.rs, mem/mod.rs; the default config dir in 5 places |
 | Key minimum length | settings `GATEWAY_KEY_MIN` | industry/src/obeya.rs:362 and wizard.rs:382 `KEY_MIN` |
 
@@ -234,15 +234,15 @@ fork. Lines of `src/` in brackets.
 
 - decision (362): none
 - ticket-text (565): none
-- rubrics (586): none, but reads files (`core-effects`)
-- queue (5,516): settings (break)
+- rubrics (586): none; since I3 its caller reads the files
+- queue (5,516): none since I3 (settings at the fork)
 - control (649): decision, factory-api (break), queue
 
 **Shared types and helpers:**
 
 - factory-api (5,707): none
 - wire (713): factory-api, queue
-- settings (7,777): decision
+- settings (7,777): decision, queue (since I3, for the login rule)
 - web-kit (911): settings
 - testing (2,903): none (dev only)
 
@@ -270,10 +270,10 @@ fork. Lines of `src/` in brackets.
 
 **R8 breaks in the graph:**
 
-- queue depends on settings for `same_login` alone (queue/src/blocked.rs:217,229, ticket.rs:293). settings reads files, so the core pulls in the shell's loader (`core-inward`).
-- control depends on factory-api and reads tehas's `Status` fields in `observe` (control/src/lib.rs:11,35-84) and tehasbot's exit outcomes in `refresh` (refresh.rs:23,413-472) (`core-inward`).
+- At the fork queue depended on settings for `same_login` alone (queue/src/blocked.rs:217,229, ticket.rs:293). I3 moved the login rule into queue::login and settings re-exports it, so the break is gone.
+- control depends on factory-api and reads tehas's `Status` fields in `observe` (control/src/lib.rs:11,35-84), its `Limit` and `LimitSet` (lib.rs:97-140) and tehasbot's exit outcomes in `refresh` (refresh.rs:23,413-472) (`core-inward` 1). A status type of control's own would copy most of `Status`, so I3 left it to I7, which folds control.
 - queue takes GitHub's issue node as `Value` (blocked.rs:130-319) and control parses GitHub's mergeable words (refresh.rs:54-66): supplier shapes inside the core, though no import shows it (`core-untyped` 8, `core-supplier-words` 23).
-- rubrics reads its directory itself (rubrics/src/lib.rs:302,321), and only tests call it (`core-effects` 2).
+- At the fork rubrics read its directory itself (`load_dir`), and only tests called it. Since I3 the caller reads the files and `RubricSet::from_files` parses them (`core-effects` 0).
 - web-kit, a helper every adapter uses, depends on settings, the shell's loader. web-kit/src/util.rs is grouped by kind (hex, the constant-time compare, the clock, random bytes).
 - The adapters gateway and mcp depend on settings directly, so a supplier's adapter reads the industry's files.
 - engineer and industry depend on millwright, a feature crate, for more than its general GitHub client. industry runs the millwright pass itself (industry/src/millwright.rs uses `millwright::run`, `facts` and `tickets`; main.rs:1442) and uses `millwright::github::Gh` at host/creds.rs:433. engineer uses `millwright::file_issue` (findings.rs:25, config.rs:23,58) and `Gh` (main.rs:243-254). Moving `Gh` into github-client alone does not break either dependency.
@@ -374,7 +374,7 @@ the departure is named.
 
 ### R3 Pure core
 
-- rubrics reads files (`core-effects` 2): rubrics/src/lib.rs:302,321.
+- The core reads no files since I3 (`core-effects` 0): rubrics takes its files from its caller.
 - industry tick.rs reads the gateway's SQLite and disk.json inside the turn (tick.rs:1286,1170-1177); status::view reads the disk (status.rs:245-256).
 - Effects beside the pure parts in one module: workshop milestones.rs:703-720, feed.rs:49, activity.rs:55-106, liveness.rs:506-516, record.rs:224-249; github.rs:2732-2748; industry usage.rs:70-100, om.rs; gateway records.rs:461-474 (`rotated_name` probes the filesystem); mcp scores.rs:246-301.
 - Mixed rules and effects: workshop auth.rs:388-596 (rules with random and network); session.rs:179-181 reads HOME in path builders; industry create.rs:755 reads the wall clock while `pause` is injected; lifecycle.rs:899 calls `web_kit::now()`.
@@ -426,8 +426,8 @@ the departure is named.
 
 ### R8 Inward dependencies
 
-See "R8 breaks in the graph" under "Crate graph" (`core-inward` 2 counts
-the two Cargo.toml breaks).
+See "R8 breaks in the graph" under "Crate graph" (`core-inward` 1, control's
+factory-api; queue's settings went in I3).
 
 ### R9 and R10
 

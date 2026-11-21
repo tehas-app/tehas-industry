@@ -52,15 +52,12 @@ pub const SHIPPED: &[(&str, &str)] = &[
 
 /// The shipped rubrics, checked as a set.
 pub fn shipped() -> Result<RubricSet, rubrics::Error> {
-    let mut set = Vec::new();
-    for (file, text) in SHIPPED {
-        let r = rubrics::parse(text).map_err(|e| rubrics::Error {
-            file: Some((*file).to_owned()),
-            reason: e.reason,
-        })?;
-        set.push(((*file).to_owned(), r));
-    }
-    RubricSet::new(set)
+    RubricSet::from_files(
+        SHIPPED
+            .iter()
+            .map(|(file, text)| ((*file).to_owned(), (*text).to_owned()))
+            .collect(),
+    )
 }
 
 /// The rubric commit kept with each score: the release's tag, since the

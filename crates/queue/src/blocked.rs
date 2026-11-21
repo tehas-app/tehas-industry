@@ -214,7 +214,7 @@ pub fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Held {
         .filter(|c| {
             c["body"].as_str().is_some_and(|b| b.contains(&counted))
                 && login(&c["author"])
-                    .is_some_and(|a| markers.iter().any(|m| settings::same_login(m, a)))
+                    .is_some_and(|a| markers.iter().any(|m| crate::login::same_login(m, a)))
         })
         .last()
     else {
@@ -226,7 +226,7 @@ pub fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Held {
         );
     };
     let by_author = match (login(&newest["editor"]), login(&newest["author"])) {
-        (Some(e), Some(a)) => settings::same_login(e, a),
+        (Some(e), Some(a)) => crate::login::same_login(e, a),
         (e, a) => e == a,
     };
     if !newest["editor"].is_null() && !by_author {

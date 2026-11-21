@@ -10,7 +10,6 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-settings = { path = "../settings" }
 
 [lints]
 workspace = true
