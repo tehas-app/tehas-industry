@@ -11,6 +11,7 @@ pub mod assistant;
 pub mod attach;
 pub mod auth;
 pub mod config;
+pub mod console;
 pub mod feed;
 pub mod fields;
 pub mod fragment;

@@ -995,6 +995,7 @@ route GET /obeya/f/<factory>/queue
 route GET /obeya/f/<factory>/releases
 route GET /obeya/f/<factory>/ticket/<n>
 route GET /obeya/f/<factory>/ticket/<n>/entry/<id>
+route GET /obeya/f/<factory>/ticket/<n>/session
 route GET /obeya/f/<factory>/tickets
 route GET /obeya/serves
 route GET /obeya/who
