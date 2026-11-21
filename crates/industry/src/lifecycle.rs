@@ -650,7 +650,9 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
 /// that tag is put in place of the one on the machine. A factory a person
 /// drained before the upgrade stays drained. Any failure leaves it drained,
 /// marked as the upgrade's, and says where it stopped; the next upgrade that
-/// succeeds, or finds the factory at its tag already, clears that drain.
+/// succeeds clears that drain. A factory at its tag with that mark on did not
+/// finish its upgrade, so the next one runs the install again before it
+/// undrains, and skips only the move.
 ///
 /// Without `tag`, a factory from a release that runs the tag in its
 /// `factory.toml` and says it is behind takes the newest release it names
@@ -795,17 +797,21 @@ async fn move_at<R: Runner, B: Backend>(
         source,
     } = &settings.backend;
     let from = installed_tag(backend, name).await?;
-    if from.as_deref() == Some(to) {
+    // The tag alone does not say an upgrade finished: `tehas update` moves
+    // the machine to it before the install, so an upgrade that stopped in
+    // `tehas setup` leaves a factory that reports the tag with the old
+    // instance files and its drain on (issue 1507). The drain's mark is what
+    // says that one did not finish, and the retry runs the install again
+    // instead of undraining.
+    let resume = from.as_deref() == Some(to);
+    if resume && (no_drain || !upgrade_drained(runner, name)) {
         say(&format!("already at {to}"));
-        // An earlier upgrade to this tag may have got here and failed after:
-        // its drain is cleared now that the factory reports the tag.
-        if !no_drain && upgrade_drained(runner, name) {
-            if held(backend, name).await? == Held::Drain {
-                undrain(backend, name, say).await?;
-            }
-            mark_upgrade_drain(runner, name, false, say);
-        }
         return Ok(());
+    }
+    if resume {
+        say(&format!(
+            "at {to} already, but the upgrade to it did not finish: set up again"
+        ));
     }
     if no_drain && !matches!(source, settings::Source::Release { .. }) {
         return Err("--no-drain needs a factory installed from a release".to_owned());
@@ -874,10 +880,12 @@ async fn move_at<R: Runner, B: Backend>(
         })?),
         None => None,
     };
-    say(&format!(
-        "upgrade from {} to {to}",
-        from.as_deref().unwrap_or("an untagged checkout"),
-    ));
+    if !resume {
+        say(&format!(
+            "upgrade from {} to {to}",
+            from.as_deref().unwrap_or("an untagged checkout"),
+        ));
+    }
     if !no_drain {
         drain(backend, name, DRAIN_FOR, say).await?;
         if !persons {
@@ -893,7 +901,9 @@ async fn move_at<R: Runner, B: Backend>(
         }
         None => say("no [archive] in industry.toml: nothing is archived before the upgrade"),
     }
-    if let settings::Source::Release { .. } = source {
+    // A resumed upgrade has had its `tehas update`: the machine is at the
+    // tag, and the install below pushes the files and runs `tehas setup`.
+    if let (settings::Source::Release { .. }, false) = (source, resume) {
         let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
         // `tehas update` builds the image, so the instance files have to be
         // on the machine before it runs: files pushed after it are read by
