@@ -1,0 +1,422 @@
+# Proposed architecture.toml for tehas-industry, at e0c2fdae (the fork of step I0).
+# Each max is the count measured at the fork; see checks-proposal.md for the aims.
+
+version = 1
+method = "tehas-docs wiki/decisions/architecture-method.md"
+review = "docs/architecture-review.md"
+
+[[check]]
+id = "github-rest-paths"
+rule = "R1"
+what = "GitHub's REST paths, its /graphql and its API hosts are written only in the GitHub adapter (github-client, github-app)"
+pattern = '"/?repos/|format!\("/?repos/|"/(app|user|users|search|graphql|app-manifests|login/oauth)\b|\bapi\.github\.com|uploads\.github\.com|codeload\.github\.com'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+comment = "//"
+max = 79
+why = "At e0c2fdae: millwright/src/github.rs 23, workshop/src/github.rs 23, workshop/src/wizard_api.rs 8, industry/src/host/github_setup.rs 4, engineer/src/main.rs 3, industry/src/om.rs 3, millwright/src/factory/mod.rs 3, workshop/src/web/debug_output.rs 3, and 9 in 6 more files. Aim 0. I4: the tracker and code host ports take the paths into the adapter."
+
+[[check]]
+id = "github-graphql"
+rule = "R1"
+what = "GitHub GraphQL documents are written only in the GitHub adapter; the check counts each document once, on the line where its operation opens"
+pattern = '(^\s*|")(query|mutation)\s*(\(\s*\$|\{)'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+comment = "//"
+max = 30
+why = "At e0c2fdae: millwright/src/github.rs 9, workshop/src/github.rs 8, workshop/src/fields.rs 5, millwright/src/factory/read.rs 4, industry/src/reviews.rs 2, millwright/src/approvals.rs 1, millwright/src/stale.rs 1. Aim 0. I4: each document moves into the adapter behind a named read."
+
+[[check]]
+id = "github-calls"
+rule = "R2"
+what = "no code outside the GitHub adapter reaches GitHub through a call(method, path, Value) shape: as_person, graphql, mutation, connection, ask_named, a Method-taking call, the industry::github path helpers or a Repo post by path"
+pattern = '\.(as_person|graphql|graphql_kept|mutation|connection|ask_named|merged_pulls)\(|\.call\(\s*(&[a-z_]+,\s*)?(Method::|method\b)|github::(get_as_app|get_anonymous|post_anonymous|repo_get)\(|\.post\("/'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+comment = "//"
+max = 52
+why = "At e0c2fdae: workshop/src/github.rs 12, workshop/src/wizard_api.rs 8, wizard/src/workshop.rs 5, workshop/src/fields.rs 5, industry/src/host/github_setup.rs 4, millwright/src/factory/mod.rs 4, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, and 8 in 6 more files. Aim 0. I4: callers ask the ports by what they need."
+
+[[check]]
+id = "github-state-words"
+rule = "R1"
+what = "GitHub's state and mergeable words (OPEN, CLOSED, MERGED, CONFLICTING, MERGEABLE, COMPLETED, NOT_PLANNED) are read only in the GitHub adapter"
+pattern = '"(OPEN|CLOSED|MERGED|CONFLICTING|MERGEABLE|COMPLETED|NOT_PLANNED)"'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+comment = "//"
+max = 71
+why = "At e0c2fdae: millwright/src/mem/subject.rs 23, queue/src/blocked.rs 9, workshop/src/github.rs 9, millwright/src/factory/read.rs 5, millwright/src/release.rs 4, millwright/src/stale.rs 3, workshop/src/obeya.rs 3, workshop/src/ticket_chat.rs 3, and 12 in 9 more files. Aim 0. I4: the adapter parses them into our enums."
+
+[[check]]
+id = "github-error-text"
+rule = "R6"
+what = "no caller classifies a GitHub failure by matching the adapter's error text; the adapter answers named outcomes"
+pattern = 'contains\("GitHub answered|starts_with\("GitHub answered|contains\("answered 401|\bis_spent\(|ends_with\("\([0-9]{3}\)"\)'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+comment = "//"
+max = 7
+why = "At e0c2fdae: millwright/src/github.rs 3, industry/src/host/github_setup.rs 1, industry/src/reviews.rs 1, workshop/src/github.rs 1, workshop/src/obeya.rs 1. Aim 0. I4: the ports' named outcomes (refused, not found, spent, failed) replace the text."
+
+[[check]]
+id = "github-remote-parse"
+rule = "R1"
+what = "a GitHub URL (remote, issue, pull) is turned into owner/name and number only in the GitHub adapter"
+pattern = 'strip_prefix\("(https://github\.com/|git@github\.com:|ssh://git@github\.com/)'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/github-client/**", "crates/github-app/**"]
+comment = "//"
+max = 16
+why = "At e0c2fdae: industry/src/workshop.rs 4, industry/src/host/github_setup.rs 3, remanufacture/src/lib.rs 3, workshop/src/ask.rs 2, workshop/src/github.rs 2, workshop/src/progress.rs 1, workshop/src/ticket_parts.rs 1. Aim 0. I4: one parser in the adapter."
+
+[[check]]
+id = "github-web-urls"
+rule = "R1"
+what = "github.com web URLs are built only in the GitHub adapter"
+pattern = '"https://github\.com/'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+comment = "//"
+max = 31
+why = "At e0c2fdae: industry/src/host/github_setup.rs 6, industry/src/workshop.rs 3, xtask/src/lib.rs 3, industry/src/alerts.rs 2, patrol/src/provenance.rs 2, workshop/src/ask.rs 2, concierge/src/draft.rs 1, factory-api/src/tests/host_message.rs 1, and 11 in 11 more files. Aim 0 outside the adapter; xtask's vendoring download and patrol's pinned release URLs may stay as a written floor. I4."
+
+[[check]]
+id = "gh-token"
+rule = "R1"
+what = "the gh CLI's token is read in one place"
+pattern = '"auth"(\.to_owned\(\))?,\s*"token"'
+files = ["crates/**/src/**/*.rs"]
+comment = "//"
+max = 3
+why = "At e0c2fdae: fleet/src/github.rs 1, industry/src/github.rs 1, millwright/src/github.rs 1. Aim 1. I4: one credential source in the GitHub adapter."
+
+[[check]]
+id = "tests-github-paths"
+rule = "R7"
+what = "integration tests drive the ports' fakes, not GitHub's REST and GraphQL paths; the adapter's contract tests are the exception"
+pattern = '/repos/|"(GET|POST|PATCH|PUT|DELETE) /(app|user|graphql|repos)|/graphql\b|access_tokens'
+files = ["crates/**/tests/**/*.rs"]
+allowed = ["crates/github-client/tests/**", "crates/github-app/tests/**"]
+comment = "//"
+max = 204
+why = "At e0c2fdae: industry/tests/it/host_upgrade.rs 23, millwright/tests/it/github.rs 21, workshop/tests/it/github.rs 14, industry/tests/it/github_setup.rs 13, industry/tests/it/concierge.rs 11, industry/tests/it/github.rs 10, millwright/tests/it/file_issue.rs 10, workshop/tests/it/obeya_routes.rs 10, and 92 in 29 more files. Aim 0. I1 with I4: a crate's tests move to the fake before its calls move."
+
+[[check]]
+id = "fake-github-shapes"
+rule = "R7"
+what = "the shared fake answers the GitHub port, not GitHub's paths and query text"
+pattern = 'query\.contains\(|/repos/|"/app|"/user|"/graphql|"/login/oauth'
+files = ["crates/testing/src/fake_github.rs"]
+comment = "//"
+max = 25
+why = "At e0c2fdae: testing/src/fake_github.rs 25. Aim 0. I1: the fake tracker and code host replace it; the adapter keeps recorded samples."
+
+[[check]]
+id = "mcp-tool-names"
+rule = "R1"
+what = "the factory MCP server's tool names are written only in factory-api::mcp"
+pattern = '"factory_(status|sessions|session|log|events|decisions|park|issues|endings|stats)"'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/factory-api/**"]
+comment = "//"
+max = 38
+why = "At e0c2fdae: mcp/src/main.rs 6, engineer/src/main.rs 5, millwright/src/factory/mod.rs 5, concierge/src/gate.rs 4, workshop/src/console.rs 4, workshop/src/flow.rs 4, mcp/src/server.rs 2, workshop/src/github.rs 2, and 6 in 5 more files. Aim 0. I6: the factory's MCP reads are typed methods of the one factory client."
+
+[[check]]
+id = "tehas-argv"
+rule = "R1"
+what = "the arguments after `tehas` are built only by factory-api"
+pattern = '"(api|status|limit|drain|history|export|update|start|disk|order|thaw|freeze|state|setup)"(\.to_owned\(\)|\.into\(\)|\.to_string\(\))?\s*,\s*"(--json|--wait|clear|--to|--after|check|pack|unpack|copy|--repo)"|"(analytics|plugin)",\s*"(copy|skills)"'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/factory-api/**", "crates/industry/src/gate.rs", "crates/mcp/src/main.rs", "crates/mcp/src/server.rs"]
+comment = "//"
+max = 23
+why = "At e0c2fdae: industry/src/lifecycle.rs 7, industry/src/adopt.rs 3, industry/src/tick.rs 3, industry/src/main.rs 2, fleet/src/report.rs 1, industry/src/backend.rs 1, industry/src/concierge.rs 1, industry/src/disk.rs 1, and 4 in 4 more files. Aim 0. I6: no caller builds tehas arguments."
+
+[[check]]
+id = "tehas-install-layout"
+rule = "R1"
+what = "the factory's install layout (~/tehas/bin/tehas, tehasbot, env.sh, libexec) and runuser are known only in the Backend adapter"
+pattern = 'tehas/bin/tehas|tehas/env\.sh|"runuser"|libexec/(store|console)'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/industry/src/backend.rs"]
+comment = "//"
+max = 31
+why = "At e0c2fdae: millwright/src/factory/mod.rs 11, industry/src/adopt.rs 5, industry/src/host/settings_phase.rs 4, fleet/src/report.rs 2, industry/src/create.rs 2, factory-api/src/settings_rules.rs 1, factory-api/src/tests/settings_rules.rs 1, industry/src/archive.rs 1, and 4 in 4 more files. Aim 0. I6: one factory client over Backend, which fleet uses too."
+
+[[check]]
+id = "tehasbot-commands"
+rule = "R2"
+what = "industry runs no tehasbot command; `tehasbot clean` is not on tehas's commands.txt and `tehasbot refresh` is an alias of `tehas refresh` (renames-1.0.tsv:5)"
+pattern = 'tehas/bin/tehasbot'
+files = ["crates/**/src/**/*.rs"]
+comment = "//"
+max = 4
+why = "At e0c2fdae: industry/src/backend.rs 2, industry/src/disk.rs 1, millwright/src/factory/mod.rs 1. Aim 0. I6, with a tehas issue for a public clean verb (AGENTS rule 1)."
+
+[[check]]
+id = "incus-argv"
+rule = "R2"
+what = "Incus's command line is written only in one Incus adapter"
+pattern = '\("incus"|Step::incus\(|"incus",|"incus exec'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/industry/src/backend.rs"]
+comment = "//"
+max = 82
+why = "At e0c2fdae: industry/src/create.rs 24, industry/src/host/check.rs 8, industry/src/workshop.rs 8, industry/src/host/settings_phase.rs 7, industry/src/obeya.rs 7, industry/src/wizard.rs 7, industry/src/disk.rs 5, industry/src/lifecycle.rs 5, and 11 in 6 more files. Aim 0 outside the Incus adapter (today backend.rs; the step names its module). I6 and I7: the machine side of Backend, carved out of create.rs."
+
+[[check]]
+id = "hand-copied-tehas-fixtures"
+rule = "R7"
+what = "tests read tehas's answers from vendor/tehas, never a hand copy"
+pattern = '(factory-api|\.\./\.\.)/tests/fixtures/'
+files = ["crates/**/*.rs"]
+comment = "//"
+max = 24
+why = "At e0c2fdae: factory-api/src/tests/factory_api.rs 7, wizard/tests/it/web.rs 3, workshop/tests/it/ticket_page.rs 3, industry/tests/it/loop.rs 2, control/tests/it/control.rs 1, factory-api/src/tests/order.rs 1, factory-api/src/tests/plugin_skills.rs 1, factory-api/src/tests/refresh.rs 1, and 5 in 5 more files. Aim 0. I6: the tests read the vendor/tehas/api samples; the copies go."
+
+[[check]]
+id = "label-words"
+rule = "R1"
+what = "tehas's label words are written only in queue::ticket::label, in code and in the pages"
+pattern = '(?<!<!-- )\btehas:[a-z][a-z-]*\b(?! by=)|needs-human-attention'
+files = ["crates/**/src/**/*.rs", "crates/**/assets/**/*.js"]
+allowed = ["crates/queue/src/ticket.rs"]
+comment = "//"
+max = 19
+why = "At e0c2fdae: millwright/src/main.rs 7, millwright/src/facts.rs 4, millwright/src/factory/mod.rs 2, millwright/src/mem/mod.rs 2, workshop/src/flow.rs 2, engineer/src/main.rs 1, industry/src/main.rs 1. Aim 0. I2."
+
+[[check]]
+id = "label-words-prompts"
+rule = "R1"
+what = "the model prompts name tehas's labels only from queue::ticket::label (filled in when the prompt is built)"
+pattern = '(?<!<!-- )\btehas:[a-z][a-z-]*\b(?! by=)|needs-human-attention'
+files = ["crates/**/src/**/*.md"]
+max = 11
+why = "At e0c2fdae: concierge/src/system.md 7, millwright/src/prompt.md 3, workshop/src/assistant.md 1. Aim 0, or a floor written in docs/architecture.md if a prompt keeps its words. I2."
+
+[[check]]
+id = "industry-labels"
+rule = "R1"
+what = "every label industry writes on GitHub is a constant of queue::ticket::industry"
+pattern = '"name":\s*settings::CONCIERGE|const LABEL: &str|"from:millwright"|"untriaged"|format!\("(component|severity):|"om:p'
+files = ["crates/industry/src/**/*.rs", "crates/millwright/src/**/*.rs"]
+comment = "//"
+max = 8
+why = "At e0c2fdae: millwright/src/file_issue.rs 4, industry/src/om.rs 3, industry/src/concierge.rs 1. Aim 0. I2; whether concierge and the backlog labels are public is the owner's (om's are building)."
+
+[[check]]
+id = "markers"
+rule = "R1"
+what = "each HTML comment marker is written only in its owner module"
+pattern = '<!-- (tehas|industry|pi-rukas|tehas-om)[:-]'
+files = ["crates/**/src/**/*.rs", "crates/**/assets/**/*.js"]
+allowed = ["crates/queue/src/ticket.rs", "crates/queue/src/blocked.rs", "crates/queue/src/question.rs", "crates/millwright/src/marker.rs", "crates/industry/src/om.rs"]
+comment = "//"
+max = 7
+why = "At e0c2fdae: workshop/src/obeya.rs 2, mcp/src/main.rs 1, mcp/src/records.rs 1, millwright/src/pulls.rs 1, queue/src/order.rs 1, workshop/assets/industry-chat-queue.model.js 1. Aim 0. I2."
+
+[[check]]
+id = "industry-headers"
+rule = "R1"
+what = "the x-industry-* header names are constants of one module"
+pattern = '[xX]-[iI]ndustry-[a-z]+'
+files = ["crates/**/src/**/*.rs", "crates/**/assets/**/*.js"]
+comment = "//"
+max = 10
+why = "At e0c2fdae: workshop/src/web.rs 5, wizard/src/workshop.rs 2, industry/src/obeya.rs 1, industry/src/wizard.rs 1, workshop/src/web/fragments.rs 1. Aim 3 (one constant per header, in one module). I7; the names are frozen, only their owner moves."
+
+[[check]]
+id = "repo-names"
+rule = "R1"
+what = "each tehas-app repository name is written once"
+pattern = '"tehas-app/[a-z-]+"'
+files = ["crates/**/src/**/*.rs"]
+comment = "//"
+max = 7
+why = "At e0c2fdae: industry/src/host/release.rs 2, fleet/src/releases.rs 1, industry/src/host/front.rs 1, settings/src/lib.rs 1, workshop/src/report.rs 1, xtask/src/lib.rs 1. Aim 3 (tehas, tehas-industry, tehas-obeya, each once). I10, the rename."
+
+[[check]]
+id = "instance-env-keys"
+rule = "R1"
+what = "instance.env's keys (TEHAS_REPO, TEHAS_DOMAIN, TEHAS_ALLOWED_LABELERS, TEHAS_CONTROL_ISSUE) are constants in settings, which hands the parsed values on"
+pattern = '"TEHAS_REPO"|"TEHAS_DOMAIN"|"TEHAS_ALLOWED_LABELERS"|"TEHAS_CONTROL_ISSUE"'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/factory-api/**"]
+comment = "//"
+max = 21
+why = "At e0c2fdae: settings/src/lib.rs 14, workshop/src/config.rs 3, industry/src/create.rs 1, industry/src/host/github_setup.rs 1, industry/src/remanufacture.rs 1, industry/src/wizard.rs 1. Aim 4 (one constant each, in settings). I5: settings owns its files and hands on parsed values."
+
+[[check]]
+id = "issue-max"
+rule = "R1"
+what = "the issue number's bound is defined once, in factory-api"
+pattern = 'const\s+ISSUE_MAX\b|999_999_999'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/factory-api/**"]
+comment = "//"
+max = 6
+why = "At e0c2fdae: concierge/src/tools.rs 1, queue/src/blocked.rs 1, wizard/src/tools.rs 1, workshop/src/fragment.rs 1, workshop/src/ticket_chat.rs 1, workshop/src/usage.rs 1. Aim 0. I2."
+
+[[check]]
+id = "tag-order"
+rule = "R1"
+what = "a release tag is parsed and ordered only by queue::milestone::Tag"
+pattern = '\bfn\s+(newer|tag_key|newest_tag|newest_release|is_tag|check_tag)\b'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/queue/src/milestone.rs"]
+comment = "//"
+max = 8
+why = "At e0c2fdae: industry/src/lifecycle.rs 3, industry/src/host/upgrade.rs 1, patrol/src/scan.rs 1, remanufacture/src/lib.rs 1, settings/src/lib.rs 1, xtask/src/lib.rs 1. Aim 0. No step names it; proposed with I7. lifecycle's tag_key cannot tell rc.9 from rc.10, a behaviour change and the owner's."
+
+[[check]]
+id = "pull-structs"
+rule = "R1"
+what = "one pull request type"
+pattern = '\bstruct\s+Pull\b'
+files = ["crates/**/src/**/*.rs"]
+comment = "//"
+max = 5
+why = "At e0c2fdae: control/src/refresh.rs 1, engineer/src/decide.rs 1, millwright/src/overlap.rs 1, millwright/src/pulls.rs 1, workshop/src/milestones.rs 1. Aim 1. I4."
+
+[[check]]
+id = "beat-type"
+rule = "R1"
+what = "the workshop's liveness beat file has one type, in wire"
+pattern = '\bstruct\s+Beat\b'
+files = ["crates/**/src/**/*.rs"]
+comment = "//"
+max = 2
+why = "At e0c2fdae: industry/src/liveness.rs 1, workshop/src/session.rs 1. Aim 1. I8."
+
+[[check]]
+id = "live-json"
+rule = "R1"
+what = "the gateway's live.json is named and shaped only in gateway::live, whose types its readers use"
+pattern = '"live\.json"|struct\s+(LiveFile|LiveRow|FileSeconds|FileSecondsRow|FileRecords)\b'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/gateway/src/live.rs"]
+comment = "//"
+max = 8
+why = "At e0c2fdae: industry/src/usage.rs 5, industry/src/usage_db.rs 2, industry/src/main.rs 1. Aim 0. I8."
+
+[[check]]
+id = "foreign-sql"
+rule = "R1"
+what = "a SQLite store is queried only by the crate that creates it (millwright's tickets index and memory, the engineer store, the workshop's chat.db)"
+pattern = '\b(FROM|JOIN|INTO|UPDATE)\s+(actions|shifts|tickets|comments|scores|cycles)\b'
+files = ["crates/mcp/src/**/*.rs", "crates/workshop/src/activity.rs", "crates/millwright/src/mem/stats.rs"]
+comment = "//"
+max = 17
+why = "At e0c2fdae: mcp/src/main.rs 11, mcp/src/scores.rs 4, millwright/src/mem/stats.rs 1, workshop/src/activity.rs 1. Aim 0. I7: each store answers typed reads to the crates that need them."
+
+[[check]]
+id = "pi-wire"
+rule = "R1"
+what = "pi's RPC records are read only in workshop::rpc"
+pattern = '"(tool_execution_(start|end|update)|message_(update|start|end)|agent_settled|queue_update|extension_ui_request)"|v\["(command|success)"\]'
+files = ["crates/workshop/src/**/*.rs"]
+allowed = ["crates/workshop/src/rpc.rs"]
+comment = "//"
+max = 8
+why = "At e0c2fdae: workshop/src/session.rs 8. Aim 0. I7, the workshop's carve."
+
+[[check]]
+id = "chat-wire"
+rule = "R2"
+what = "the chat-completions wire (tool_calls, tool_call_id, tool definitions) is written only in model-client"
+pattern = '"(tool_call_id|tool_calls)"|"type":\s*"function"'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/model-client/**"]
+comment = "//"
+max = 18
+why = "At e0c2fdae: wizard/src/turn.rs 6, concierge/src/tools.rs 4, workshop/src/assistant.rs 4, concierge/src/turn.rs 3, wizard/src/tools.rs 1. Aim 0. I8: a typed message and tool in model-client."
+
+[[check]]
+id = "exit-literals"
+rule = "R1"
+what = "industry's exit statuses are named constants, not literals"
+pattern = 'ExitCode::from\([0-9]+\)'
+files = ["crates/industry/src/**/*.rs"]
+comment = "//"
+max = 87
+why = "At e0c2fdae: industry/src/main.rs 73, industry/src/host/cli.rs 14. Aim 0. I7, the industry crate's carve."
+
+[[check]]
+id = "untyped-signatures"
+rule = "R4"
+what = "no serde_json Value in a function's signature"
+mode = "spans"
+start = '\bfn\s+\w+'
+end = '[{;]'
+pattern = '\bValue\b'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/testing/**"]
+comment = "//"
+max = 544
+why = "At e0c2fdae: workshop/src/github.rs 50, workshop/src/web.rs 31, millwright/src/github.rs 26, workshop/src/ticket_parts.rs 26, workshop/src/obeya.rs 22, workshop/src/assistant.rs 21, workshop/src/ticket_chat.rs 21, wizard/src/tools.rs 19, and 328 in 79 more files. Aim 0, or a floor written in docs/architecture.md. I8."
+
+[[check]]
+id = "untyped-fields"
+rule = "R4"
+what = "no serde_json Value in a public field of a type"
+pattern = '^\s*pub\s+\w+\s*:.*\bValue\b'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/testing/**"]
+comment = "//"
+max = 20
+why = "At e0c2fdae: factory-api/src/mcp.rs 6, engineer/src/record.rs 1, engineer/src/report.rs 1, engineer/src/score.rs 1, engineer/src/store.rs 1, factory-api/src/lib.rs 1, github-client/src/cache.rs 1, model-client/src/chat.rs 1, and 7 in 7 more files. Aim 0, or a floor written. I8."
+
+[[check]]
+id = "untyped-fakes"
+rule = "R4"
+what = "the shared fakes take and give typed values, not Value"
+pattern = '\bValue\b'
+files = ["crates/testing/src/**/*.rs"]
+allowed = ["crates/testing/src/schema.rs"]
+comment = "//"
+max = 91
+why = "At e0c2fdae: testing/src/fake_github.rs 79, testing/src/fake_mcp.rs 10, testing/src/fake_http.rs 2. Aim a floor for fake_http and fake_mcp's tool content; 0 for fake_github once I1 replaces it. I1."
+
+[[check]]
+id = "core-effects"
+rule = "R3"
+what = "the core (decision, queue, control, ticket-text, rubrics) uses no network, clock, file, process or environment"
+pattern = '\b(tokio|hyper|rusqlite|std::fs|fs::(read|write|read_dir|read_to_string)|std::net|std::process|std::env|SystemTime|Instant::now|Utc::now|Local::now|web_kit::now)\b'
+files = ["crates/decision/src/**", "crates/queue/src/**", "crates/control/src/**", "crates/ticket-text/src/**", "crates/rubrics/src/**"]
+comment = "//"
+max = 2
+why = "At e0c2fdae: rubrics/src/lib.rs 2. Aim 0. I3: rubrics::load_dir moves to its callers."
+
+[[check]]
+id = "core-untyped"
+rule = "R4"
+what = "the core takes no serde_json Value"
+pattern = '\bserde_json::Value\b|use serde_json::(\{[^}]*\b)?Value\b|&Value\b'
+files = ["crates/decision/src/**", "crates/queue/src/**", "crates/control/src/**", "crates/ticket-text/src/**", "crates/rubrics/src/**"]
+comment = "//"
+max = 8
+why = "At e0c2fdae: queue/src/blocked.rs 8. Aim 0. I4: queue::blocked takes the tracker port's typed issue."
+
+[[check]]
+id = "core-supplier-words"
+rule = "R2"
+what = "the core reads no GitHub field names or state words"
+pattern = '\["(nodes|blockedBy|nameWithOwner|totalCount|comments|author|editor)"\]|"(OPEN|CLOSED|MERGEABLE|CONFLICTING)"'
+files = ["crates/decision/src/**", "crates/queue/src/**", "crates/control/src/**", "crates/ticket-text/src/**", "crates/rubrics/src/**"]
+comment = "//"
+max = 23
+why = "At e0c2fdae: queue/src/blocked.rs 21, control/src/refresh.rs 2. Aim 0. I4."
+
+[[check]]
+id = "core-inward"
+rule = "R8"
+what = "the core's crates depend on no shell or adapter crate"
+pattern = '^\s*(settings|factory-api|wire|github-client|github-app|web-kit|gate-client|mcp|model-client|millwright|workshop|industry)\s*='
+files = ["crates/decision/Cargo.toml", "crates/queue/Cargo.toml", "crates/control/Cargo.toml", "crates/ticket-text/Cargo.toml", "crates/rubrics/Cargo.toml"]
+comment = "#"
+max = 2
+why = "At e0c2fdae: control/Cargo.toml 1, queue/Cargo.toml 1. Aim 0. I3: same_login leaves settings for the core; control takes a status type of its own (I7 folds control)."
+

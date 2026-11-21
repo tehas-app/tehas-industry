@@ -494,3 +494,4 @@ of main, each grade.
 | 2026-11-21 | v1.0.0 tagged on 47bd7d6a; #1535 brought up to date and merged | 033fd78a |
 | 2026-11-21 | Forked `refactor/coding-standard-v2` | 033fd78a |
 | 2026-11-21 | Plan: the trio, the adapters, the rename (I10), additions to I0, I6, I9 | this PR |
+| 2026-11-21 | I0: architecture test copied from tehas-obeya 03b2e87 (#46); `architecture.toml` with 39 checks at the fork's counts; the map, contract and rubric (tehas-docs ee303f1) in `docs/architecture.md` | I0 PR |
