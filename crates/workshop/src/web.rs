@@ -201,6 +201,9 @@ const FLOOR_STATUS_FRESH: i64 = 10;
 /// How long one ticket's history is used again, in seconds: it changes only
 /// when a cycle or a planning turn ends.
 const FLOOR_HISTORY_FRESH: i64 = 60;
+/// How long a factory's plugin skills are used again, in seconds: they
+/// change only when a plugin is built or its grants change.
+const FLOOR_SKILLS_FRESH: i64 = 60;
 /// How long a page waits for the gate's answer before it is drawn without
 /// it.
 const FLOOR_WAIT: Duration = Duration::from_secs(5);
@@ -214,6 +217,39 @@ const HISTORIES_KEPT: usize = 256;
 struct FloorRead {
     status: BTreeMap<String, (i64, Option<factory_api::Status>)>,
     history: BTreeMap<(String, u64), (i64, Option<Lines>)>,
+    skills: SkillsRead,
+}
+
+/// Each factory's plugin skills for each chat host, and when they were read.
+/// Only a read that answered is kept: a host shown no skills because the
+/// gate failed would be told the factory has none.
+#[derive(Default)]
+struct SkillsRead(BTreeMap<(String, factory_api::ChatHost), (i64, factory_api::PluginSkills)>);
+
+impl SkillsRead {
+    /// The skills read for `f` and `chat` less than `FLOOR_SKILLS_FRESH`
+    /// before `at`.
+    fn fresh(
+        &self,
+        f: &str,
+        chat: factory_api::ChatHost,
+        at: i64,
+    ) -> Option<factory_api::PluginSkills> {
+        self.0
+            .get(&(f.to_owned(), chat))
+            .filter(|(when, _)| at - when < FLOOR_SKILLS_FRESH)
+            .map(|(_, s)| s.clone())
+    }
+
+    fn keep(
+        &mut self,
+        f: &str,
+        chat: factory_api::ChatHost,
+        at: i64,
+        s: factory_api::PluginSkills,
+    ) {
+        self.0.insert((f.to_owned(), chat), (at, s));
+    }
 }
 
 /// One ticket's lines of `tehas history`, oldest first.
@@ -1022,6 +1058,43 @@ impl App {
         got
     }
 
+    /// `f`'s plugin skills for `chat`, read at most every
+    /// `FLOOR_SKILLS_FRESH`, or why they could not be read.
+    async fn floor_skills(
+        &self,
+        f: &str,
+        chat: factory_api::ChatHost,
+    ) -> Result<factory_api::PluginSkills, String> {
+        let floor = self
+            .floor
+            .get()
+            .ok_or_else(|| "the factory is not read here".to_owned())?;
+        let at = now();
+        if let Some(s) = lock(&self.floor_read).skills.fresh(f, chat, at) {
+            return Ok(s);
+        }
+        let got = tokio::time::timeout(FLOOR_WAIT, floor.skills(f, chat))
+            .await
+            .map_err(|_| "the gate did not answer in time".to_owned())??;
+        lock(&self.floor_read).skills.keep(f, chat, at, got.clone());
+        Ok(got)
+    }
+
+    /// The answer of a skills route: the factory's skills as read, or 503
+    /// with why they could not be.
+    async fn skills_answer(&self, f: &str, chat: factory_api::ChatHost) -> Response<Out> {
+        match self.floor_skills(f, chat).await {
+            Ok(s) => json_answer(StatusCode::OK, &json!(s)),
+            Err(e) => {
+                eprintln!("industry-workshop: {f}: the {} skills: {e}", chat.word());
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &format!("the factory's skills could not be read: {e}"),
+                )
+            }
+        }
+    }
+
     /// What `f`'s status last said of its previews, with no call: none when
     /// it was not read, did not say, or is stale by the factory's own clock.
     /// A read older than `FLOOR_STATUS_FRESH` is made again behind, and the
@@ -1348,6 +1421,19 @@ impl App {
         if method == Method::GET && path == "/wizard/serves" {
             let factories: Vec<&str> = w.served().collect();
             return json_answer(StatusCode::OK, &json!({ "factories": factories }));
+        }
+        // The same for every person on a factory, so no session is asked.
+        if method == Method::GET && path == "/wizard/skills" {
+            let query = req.uri().query().unwrap_or("");
+            let f = param(query, "factory").unwrap_or("");
+            if !w.serves(f) {
+                return error(StatusCode::NOT_FOUND, auth::Served::not_on(w));
+            }
+            let chat = match param(query, "chat").and_then(factory_api::ChatHost::from_word) {
+                Some(c @ (factory_api::ChatHost::Wizard | factory_api::ChatHost::Assistant)) => c,
+                _ => return error(StatusCode::BAD_REQUEST, "chat is wizard or assistant"),
+            };
+            return self.skills_answer(f, chat).await;
         }
         let session = req
             .headers()
@@ -4917,6 +5003,25 @@ pub fn plain_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skills_read_are_used_again_for_a_minute_per_factory_and_host() {
+        use factory_api::{ChatHost, PluginSkills};
+        let mut read = SkillsRead::default();
+        assert_eq!(read.fresh("acme-web", ChatHost::Wizard, 1000), None);
+        read.keep(
+            "acme-web",
+            ChatHost::Wizard,
+            1000,
+            PluginSkills::none(ChatHost::Wizard),
+        );
+        let kept = read.fresh("acme-web", ChatHost::Wizard, 1000 + FLOOR_SKILLS_FRESH - 1);
+        assert_eq!(kept, Some(PluginSkills::none(ChatHost::Wizard)));
+        assert_eq!(FLOOR_SKILLS_FRESH, 60);
+        assert_eq!(read.fresh("acme-web", ChatHost::Wizard, 1060), None);
+        assert_eq!(read.fresh("acme-web", ChatHost::Assistant, 1001), None);
+        assert_eq!(read.fresh("acme-api", ChatHost::Wizard, 1001), None);
+    }
 
     #[test]
     fn a_page_carries_a_tag_of_its_bytes() {

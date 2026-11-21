@@ -8,6 +8,7 @@ mod factory_api;
 mod host_message;
 mod mcp;
 mod order;
+mod plugin_skills;
 mod refresh;
 mod settings_rules;
 mod start;

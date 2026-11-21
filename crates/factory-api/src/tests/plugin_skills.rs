@@ -1,0 +1,59 @@
+//! `tehas plugin skills --chat <c> --json`: the arguments industry builds and
+//! what its answer and exits mean. `tests/fixtures/plugin-skills.json` is
+//! tehas's `api/plugin-skills.sample.json` at commit 68ffab1d; the vendored
+//! release predates it, so it is copied here; copy it again from the tag
+//! `vendor/tehas/MANIFEST` names once that release ships the command.
+
+use crate::{ChatHost, PluginSkills, plugin_skills_args};
+
+const SAMPLE: &str = include_str!("../../tests/fixtures/plugin-skills.json");
+
+#[test]
+fn the_arguments_name_one_chat_host() {
+    assert_eq!(
+        plugin_skills_args(ChatHost::Wizard),
+        ["plugin", "skills", "--chat", "wizard", "--json"]
+    );
+    for c in [ChatHost::Obeya, ChatHost::Wizard, ChatHost::Assistant] {
+        assert_eq!(ChatHost::from_word(c.word()), Some(c));
+    }
+    for w in ["", "Wizard", "landing", "obeya "] {
+        assert_eq!(ChatHost::from_word(w), None, "{w:?}");
+    }
+}
+
+#[test]
+fn the_sample_reads_and_writes_back_the_same() {
+    let s = PluginSkills::from_exit(0, SAMPLE, ChatHost::Wizard).unwrap();
+    assert_eq!(s.chat, "wizard");
+    assert_eq!(s.skills.len(), 2);
+    assert_eq!(s.skills[0].plugin, "specs");
+    assert_eq!(s.skills[1].id, "spec");
+    assert_eq!(s.skills[1].chats, ["obeya", "wizard", "assistant"]);
+    let back = serde_json::to_value(&s).unwrap();
+    let sample: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+    assert_eq!(back, sample);
+}
+
+#[test]
+fn a_factory_without_the_feature_or_the_command_has_no_skills() {
+    for code in [78, 64] {
+        let s = PluginSkills::from_exit(code, "", ChatHost::Obeya).unwrap();
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            serde_json::json!({"api": 1, "chat": "obeya", "skills": []})
+        );
+    }
+}
+
+#[test]
+fn any_other_answer_is_a_failed_read() {
+    for code in [1, 2, 65, 77, 255] {
+        assert!(PluginSkills::from_exit(code, SAMPLE, ChatHost::Wizard).is_err());
+    }
+    // An answer for another host, in another version, or not one at all.
+    assert!(PluginSkills::from_exit(0, SAMPLE, ChatHost::Obeya).is_err());
+    let v2 = SAMPLE.replacen(r#""api": 1"#, r#""api": 2"#, 1);
+    assert!(PluginSkills::from_exit(0, &v2, ChatHost::Wizard).is_err());
+    assert!(PluginSkills::from_exit(0, "", ChatHost::Wizard).is_err());
+}

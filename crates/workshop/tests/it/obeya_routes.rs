@@ -267,7 +267,24 @@ impl Floor for Floors {
                 .map_err(|e| e.to_string())
         })
     }
+    /// tehas's sample of the skills, for whichever host asks.
+    fn skills<'a>(
+        &'a self,
+        _: &'a str,
+        chat: factory_api::ChatHost,
+    ) -> Fut<'a, factory_api::PluginSkills> {
+        Box::pin(async move {
+            let sample = SKILLS.replace(
+                r#""chat": "wizard""#,
+                &format!(r#""chat": "{}""#, chat.word()),
+            );
+            factory_api::PluginSkills::from_exit(0, &sample, chat)
+        })
+    }
 }
+
+/// tehas's `api/plugin-skills.sample.json`, as factory-api's tests hold it.
+const SKILLS: &str = include_str!("../../../factory-api/tests/fixtures/plugin-skills.json");
 
 /// The factory's runs and consoles, as its MCP server gives them: 406 being
 /// built in `work-406-2` after `work-406-1`, and no run of any other ticket.
@@ -642,6 +659,7 @@ async fn a_factory_obeya_is_not_on_for_is_refused() {
         ("GET", "tickets"),
         ("GET", "queue"),
         ("GET", "releases"),
+        ("GET", "skills"),
         ("GET", "ticket/431"),
         ("POST", "ticket/431/act"),
         ("POST", "ticket/431/withdraw"),
@@ -668,6 +686,18 @@ async fn a_factory_obeya_is_not_on_for_is_refused() {
     let (status, body) = r.obeya(&session, "GET", "nothing", None).await;
     assert_eq!(status, 404);
     assert!(body["error"].is_string(), "a sentence, not a page: {body}");
+}
+
+#[tokio::test]
+async fn the_skills_are_the_factory_s_for_obeya() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "skills", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["api"], 1);
+    assert_eq!(body["chat"], "obeya");
+    assert_eq!(body["skills"][0]["id"], "grill");
+    assert_eq!(body["skills"].as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -2289,6 +2319,7 @@ async fn the_samples_are_what_the_routes_answer() {
         ("tickets.json", "tickets"),
         ("queue.json", "queue"),
         ("releases.json", "releases"),
+        ("skills.json", "skills"),
         ("ticket.json", "ticket/431"),
         ("ticket.running.json", "ticket/406"),
         ("ticket.ready.json", "ticket/433"),

@@ -1578,6 +1578,14 @@ factory, a running container's unit is turned off and its record of what was
 applied is removed, so turning the wizard on again starts it. A container
 that is stopped or gone is left as it is.
 
+The wizard and Obeya read a factory's plugin skills from the workshop
+(`GET /wizard/skills?factory=<f>&chat=<wizard|assistant>` with the wizard's
+key, `GET /obeya/f/<f>/skills` as Obeya's other reads), which asks the
+gate's `factory plugin-skills <project> --chat <c>` at most once a minute
+for each factory and chat. A factory with plugins off, or a tehas from
+before them, has no skills, an empty list. Any other failure answers 503,
+is not kept, and is asked again next time.
+
 A host that ran `wizard create` before v0.20.0 set a `ticket` panel on each
 factory. Every `wizard create` from v0.20.0 until #813 cleared it; nothing in
 industry clears it now. If one is left,

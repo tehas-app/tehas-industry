@@ -125,7 +125,7 @@ whatever uses it.
   `industry-mcp`. The `industry` verbs of each part are public.
 - The gate's own words, what `millwright-gate` runs from
   `SSH_ORIGINAL_COMMAND` (`status --json`, `live --json`, `usage --json`,
-  `factory drain|undrain|hold|api|status|disk|clean|history|order`). The
+  `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills`). The
   workshop calls them, and `industry upgrade` updates both sides together.
   The command `industry millwright-gate` and its flags are public. Decided,
   see "Borderline names".
