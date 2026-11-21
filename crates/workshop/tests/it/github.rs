@@ -1797,7 +1797,7 @@ async fn a_bump_is_opened_as_the_person_and_its_files_read_as_the_app() {
         .open_bump(fake_github::USER_TOKEN, "acme/acme-web", &base, &bump)
         .await
         .unwrap();
-    assert_eq!(pr, 77);
+    assert_eq!(pr.number, 77);
     let r = fake.release();
     let by = |what: &str| -> Vec<String> {
         r.iter()
@@ -1856,7 +1856,7 @@ async fn a_bump_again_moves_the_branch_a_closed_pull_request_left() {
         .open_bump(token, "acme/acme-web", &base, &bump)
         .await
         .unwrap();
-    assert_eq!(pr, 77);
+    assert_eq!(pr.number, 77);
     let r = fake.release();
     let moved: Vec<_> = r
         .iter()
@@ -1948,7 +1948,7 @@ async fn a_persons_branch_of_the_bumps_name_is_not_moved() {
             .filter(|(req, _, _)| req.starts_with("PATCH "))
             .count();
         if moved {
-            assert_eq!(got, Ok(77), "{head}");
+            assert_eq!(got.map(|o| o.number), Ok(77), "{head}");
             assert_eq!(patches, 1, "{head}");
         } else {
             let e = got.unwrap_err();

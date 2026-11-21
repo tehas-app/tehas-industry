@@ -1660,6 +1660,19 @@ impl crate::milestones::Forge for Gh {
     }
 
     async fn closed_in(&self, repo: &str, milestone: u64) -> Result<Vec<(u64, String)>, String> {
+        Ok(self
+            .closed_held(repo, milestone)
+            .await?
+            .into_iter()
+            .map(|h| (h.issue, h.title))
+            .collect())
+    }
+
+    async fn closed_held(
+        &self,
+        repo: &str,
+        milestone: u64,
+    ) -> Result<Vec<crate::milestones::Held>, String> {
         split_repo(repo)?;
         let items = self
             .client
@@ -1673,7 +1686,14 @@ impl crate::milestones::Forge for Gh {
             .iter()
             .filter(|i| i.get("pull_request").is_none_or(Value::is_null))
             .filter(|i| i["state_reason"].as_str() == Some("completed"))
-            .filter_map(|i| Some((i["number"].as_u64()?, i["title"].as_str()?.to_owned())))
+            .filter_map(|i| {
+                let title = i["title"].as_str()?.to_owned();
+                Some(crate::milestones::Held {
+                    issue: i["number"].as_u64()?,
+                    kind: crate::milestones::sort_of(i["type"]["name"].as_str(), &title),
+                    title,
+                })
+            })
             .collect())
     }
 
@@ -1814,7 +1834,7 @@ impl crate::milestones::Forge for Gh {
         repo: &str,
         base: &crate::milestones::Base,
         bump: &crate::milestones::Bump,
-    ) -> Result<u64, String> {
+    ) -> Result<crate::milestones::Opened, String> {
         split_repo(repo)?;
         let commit = self
             .client
@@ -1935,7 +1955,13 @@ impl crate::milestones::Forge for Gh {
                 "the bump's pull request",
             )
             .await?;
-        parse(&pr, "pull request", |v| v["number"].as_u64())
+        parse(&pr, "pull request", |v| {
+            Some(crate::milestones::Opened {
+                number: v["number"].as_u64()?,
+                head: Some(new_commit.clone()),
+                url: v["html_url"].as_str().map(str::to_owned),
+            })
+        })
     }
 
     async fn pull(&self, repo: &str, number: u64) -> Result<crate::milestones::Pull, String> {
@@ -1958,7 +1984,36 @@ impl crate::milestones::Forge for Gh {
                 merged: v["merged"].as_bool().unwrap_or(false),
                 merge_sha: v["merge_commit_sha"].as_str().map(str::to_owned),
                 merged_by: v["merged_by"]["login"].as_str().map(str::to_owned),
+                head: v["head"]["sha"].as_str().map(str::to_owned),
+                mergeable: v["mergeable"].as_bool(),
+                mergeable_state: v["mergeable_state"].as_str().map(str::to_owned),
+                url: v["html_url"].as_str().map(str::to_owned),
             })
+        })
+    }
+
+    async fn merge(
+        &self,
+        token: &str,
+        repo: &str,
+        number: u64,
+        head: &str,
+    ) -> Result<crate::milestones::Merge, String> {
+        use crate::milestones::Merge;
+        split_repo(repo)?;
+        // `sha` makes GitHub refuse a head moved since the gate read it.
+        let url = format!("{}/repos/{repo}/pulls/{number}/merge", self.client.api());
+        let (status, _) = self
+            .client
+            .ask(Method::PUT, &url, token, Some(json!({"sha": head})))
+            .await?;
+        Ok(match status {
+            200 => Merge::Done,
+            409 => Merge::Refused(crate::milestones::BUMP_CHANGED.to_owned()),
+            405 => Merge::Refused("The version bump cannot be merged now.".to_owned()),
+            403 | 404 => Merge::Refused("Your account cannot merge in this repository.".to_owned()),
+            401 => return Err("GitHub answered 401 to the merge".to_owned()),
+            s => return Err(format!("GitHub answered {s} to the merge")),
         })
     }
 
