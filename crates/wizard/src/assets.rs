@@ -158,9 +158,8 @@ pub const FILES: [Asset; 20] = [
     },
 ];
 
-/// Each path a script imports another by, as a browser asks for it with
-/// no import map, and the file the server answers it with, under that
-/// plain name.
+/// Each path a script imports another by, as a browser asks for it, and
+/// the file the server answers it with, under that plain name.
 pub const PLAIN: [(&str, &str); 15] = [
     ("/assets/industry-wizard.js", INDUSTRY_WIZARD_JS),
     ("/assets/industry-wizard.model.js", INDUSTRY_WIZARD_MODEL_JS),

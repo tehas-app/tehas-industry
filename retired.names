@@ -193,6 +193,15 @@ industry-foreman-gate	#1481
 # The snapshot no longer carries the host's skills; the view does (#1469).
 \bset_skill_repos\b	#1469
 
+# The import map and its hash in the page's policy: no page holds one since
+# #1491, so the web step loads every site's scripts by plain path.
+\bimport_map\b	#1491
+\ballow_import_map\b	#1491
+\bhash_source\b	#1491
+Loading::Map	#1491
+\bmodule_graph\b	#1491
+\bgenerate_as\b	#1491
+
 # factory-api names nothing used, deleted in the trim for 1.0: the feature
 # words tehas 1.0 folded, and the arguments of tehas freeze.
 \bHOST_MESSAGE_HEALTH\b	#1496
