@@ -101,6 +101,8 @@ struct Fake {
     slow: Mutex<Duration>,
     reads: Mutex<BTreeMap<u64, u32>>,
     held: tokio::sync::watch::Sender<bool>,
+    /// The plugin skills the factory's floor answers; none read: an error.
+    skills: Mutex<Option<factory_api::PluginSkills>>,
 }
 
 impl Fake {
@@ -138,7 +140,8 @@ impl Fake {
 /// The factory as the gate reads it for the progress line: a cycle on #400
 /// at step 9 of 11, and one planning turn before it. The labels factory
 /// does not answer.
-struct Floors;
+/// The factory's floor, with the plugin skills `Fake` holds.
+struct Floors(Arc<Fake>);
 
 impl Floor for Floors {
     fn status<'a>(&'a self, factory: &'a str) -> Fut<'a, factory_api::Status> {
@@ -183,7 +186,8 @@ impl Floor for Floors {
         _: &'a str,
         _: factory_api::ChatHost,
     ) -> Fut<'a, factory_api::PluginSkills> {
-        Box::pin(async { Err("not read here".to_owned()) })
+        let got = self.0.skills.lock().unwrap().clone();
+        Box::pin(async move { got.ok_or_else(|| "not read here".to_owned()) })
     }
 }
 
@@ -382,7 +386,7 @@ async fn server_full(
     if let Some((ask, runs)) = assistant {
         app.keep_assistant(ask, [(MANAGED.to_owned(), runs)].into());
     }
-    app.keep_floor(Arc::new(Floors));
+    app.keep_floor(Arc::new(Floors(fake.clone())));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.clone().serve(listener));
@@ -2162,6 +2166,51 @@ async fn the_assistant_reads_another_ticket_but_acts_only_on_this_one() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].0, 398);
     assert_eq!(writes[0].2, "tok-janit");
+}
+
+/// A hold's reason posts with one press, so a turn plugin skills shaped
+/// proposes none: the model is told why and the page has no button. The same
+/// proposal in a turn the skills did not shape stands.
+#[tokio::test]
+async fn a_shaped_turn_proposes_no_hold() {
+    let hold = || {
+        calls(&[(
+            assistant::PROPOSE,
+            json!({"kind": "hold", "reason": "wait"}),
+        )])
+    };
+    for shaped in [true, false] {
+        let model = Script::new(vec![hold(), says("Noted.")]);
+        let s = server_with(Some((model.clone(), status()))).await;
+        if shaped {
+            *s.fake.skills.lock().unwrap() = Some(
+                serde_json::from_str(include_str!(
+                    "../../../factory-api/tests/fixtures/plugin-skills.json"
+                ))
+                .unwrap(),
+            );
+        }
+        s.fake.put(issue(398, &[], Vec::new()));
+        s.say(&s.janit, 398, "Should we wait?").await;
+        // The answer, and the proposal when there is one.
+        answered(&s, 398, "janit", if shaped { 1 } else { 2 }).await;
+        let result = &model.results()[0];
+        let view = s.view(&s.janit, MANAGED, 398).await;
+        let holds = view["chat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] == "propose")
+            .count();
+        if shaped {
+            assert_eq!(result["error"], assistant::SHAPED_HOLD, "{result}");
+            assert_eq!(holds, 0, "{view}");
+        } else {
+            assert!(result.get("error").is_none(), "{result}");
+            assert_eq!(holds, 1, "{view}");
+        }
+        assert!(s.fake.writes().is_empty());
+    }
 }
 
 #[tokio::test]
