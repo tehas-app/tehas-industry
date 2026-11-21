@@ -1,0 +1,347 @@
+//! One way to reach a factory: a [`Factory`] handle over a [`Backend`], with
+//! a named method for each command industry runs. The arguments after
+//! `tehas` are built here, so a caller names what it asks and never how
+//! tehas spells it. A caller that runs a command some other way (a step of
+//! a host program, or ssh from a laptop) takes the same arguments from the
+//! functions below.
+
+use std::future::Future;
+use std::io;
+
+use crate::{ChatHost, HostMessageSet, LimitSet, OrderSet, Status};
+
+/// What a command gave back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Output {
+    /// The exit status; None when a signal ended it.
+    pub status: Option<i32>,
+    pub stdout: Vec<u8>,
+    /// The first line of standard error, for the log.
+    pub stderr: String,
+}
+
+impl Output {
+    pub fn ok(&self) -> bool {
+        self.status == Some(0)
+    }
+
+    /// The command worked and its answer, printed, is no or not yet: exit 3
+    /// in tehas 1.x (its contract's "Exit statuses"). `tehas status --json`
+    /// says so when it is stale or `fail`, and `tehas drain` while cycles
+    /// still run. 1 is a command that failed.
+    pub fn not_yet(&self) -> bool {
+        self.status == Some(3)
+    }
+
+    /// Exit 0, or [`Output::not_yet`]: the answer is printed.
+    pub fn answered(&self) -> bool {
+        self.ok() || self.not_yet()
+    }
+
+    /// `tehas status --json` prints its object and exits [`Output::not_yet`]
+    /// when the status is stale or the state is `fail`: the command ran, the
+    /// answer is "not yet". Any other exit prints no object.
+    pub fn status(&self) -> Result<Status, String> {
+        if !self.answered() {
+            return Err(self.failure());
+        }
+        let text = std::str::from_utf8(&self.stdout).map_err(|_| "not UTF-8".to_owned())?;
+        match Status::parse(text) {
+            Ok(status) => Ok(status),
+            // A "not yet" with no object is a plain refusal; its message helps more.
+            Err(_) if self.not_yet() => Err(self.failure()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Why it did not succeed, in a few words for the log.
+    pub fn failure(&self) -> String {
+        let status = match self.status {
+            Some(s) => format!("exit {s}"),
+            None => "ended by a signal".to_owned(),
+        };
+        if self.stderr.is_empty() {
+            status
+        } else {
+            format!("{status}: {}", self.stderr)
+        }
+    }
+}
+
+/// How a command reaches the factory's machine and runs as its user
+/// (tehas's `docs/specs/2026-10-17-factories.md`, "Backends", `run`).
+pub trait Backend {
+    /// Run `tehas <args>` as the factory's user on its machine.
+    fn run(
+        &self,
+        factory: &str,
+        args: &[String],
+    ) -> impl Future<Output = io::Result<Output>> + Send;
+
+    /// Run `tehasbot refresh --pr <pr>` as the factory's user: ask it to
+    /// refresh one pull request (`control::refresh`). A backend that cannot
+    /// says so, and the ask is made again next turn.
+    fn refresh(&self, factory: &str, pr: u64) -> impl Future<Output = io::Result<Output>> + Send {
+        let _ = (factory, pr);
+        async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this backend runs no tehasbot refresh",
+            ))
+        }
+    }
+
+    /// Run `tehas start <issue> --json` as the factory's user: approve the
+    /// issue from the host, for the factory's next poll (feature
+    /// `host-start`). A backend that cannot says so, and nothing starts.
+    fn start(&self, factory: &str, issue: u64) -> impl Future<Output = io::Result<Output>> + Send {
+        let _ = (factory, issue);
+        async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this backend runs no tehas start",
+            ))
+        }
+    }
+
+    /// Run `tehas disk [--full] --json` as the factory's user. A backend
+    /// with no bound of its own for the walk runs it as any other command.
+    fn disk(&self, factory: &str, full: bool) -> impl Future<Output = io::Result<Output>> + Send
+    where
+        Self: Sync,
+    {
+        let args = crate::disk::disk_args(full);
+        async move { self.run(factory, &args).await }
+    }
+}
+
+/// One factory, reached through `backend`.
+pub struct Factory<'a, B> {
+    backend: &'a B,
+    name: &'a str,
+}
+
+// By hand: a derive would ask `B: Clone`, and the handle holds only references.
+impl<B> Clone for Factory<'_, B> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<B> Copy for Factory<'_, B> {}
+
+impl<'a, B: Backend> Factory<'a, B> {
+    pub fn new(backend: &'a B, name: &'a str) -> Self {
+        Factory { backend, name }
+    }
+
+    pub fn name(&self) -> &'a str {
+        self.name
+    }
+
+    /// `tehas api --json`: the release and the features.
+    pub async fn api(&self) -> io::Result<Output> {
+        self.backend.run(self.name, &api_args()).await
+    }
+
+    /// `tehas status --json`.
+    pub async fn status(&self) -> io::Result<Output> {
+        self.backend.run(self.name, &status_args()).await
+    }
+
+    /// `tehas limit --json`.
+    pub async fn limit(&self) -> io::Result<Output> {
+        self.backend.run(self.name, &limit_args()).await
+    }
+
+    /// `tehas limit set`. None, and nothing run, when tehas would refuse
+    /// the limit.
+    pub fn limit_set(&self, limit: &LimitSet) -> Option<Asked<'a, B>> {
+        Some(self.ask(limit.args()?))
+    }
+
+    /// `tehas limit clear`.
+    pub async fn limit_clear(&self) -> io::Result<Output> {
+        self.backend.run(self.name, &limit_clear_args()).await
+    }
+
+    /// `tehas drain --json`: place the drain and say which cycles still run.
+    pub async fn drain(&self) -> io::Result<Output> {
+        self.backend.run(self.name, &drain_args()).await
+    }
+
+    /// `tehas drain --wait <seconds> --json`: the same, waiting up to
+    /// `seconds` for the cycles to end.
+    pub async fn drain_wait(&self, seconds: &str) -> io::Result<Output> {
+        self.backend.run(self.name, &drain_wait_args(seconds)).await
+    }
+
+    /// `tehas state check --json`: the state store's schema.
+    pub async fn state_check(&self) -> io::Result<Output> {
+        self.backend.run(self.name, &state_check_args()).await
+    }
+
+    /// `tehas disk [--full] --json`, through the backend's own bound.
+    pub async fn disk(&self, full: bool) -> io::Result<Output>
+    where
+        B: Sync,
+    {
+        self.backend.disk(self.name, full).await
+    }
+
+    /// `tehasbot refresh --pr <pr>`, through the backend's own bound.
+    pub async fn refresh(&self, pr: u64) -> io::Result<Output> {
+        self.backend.refresh(self.name, pr).await
+    }
+
+    /// `tehas start <issue> --json`, through the backend's own bound.
+    pub async fn start(&self, issue: u64) -> io::Result<Output> {
+        self.backend.start(self.name, issue).await
+    }
+
+    /// `tehas history --json --after <cursor>`. None, and nothing run, for
+    /// a cursor [`crate::cursor_shaped`] refuses.
+    pub fn history_after(&self, cursor: &str) -> Option<Asked<'a, B>> {
+        Some(self.ask(crate::history_after(cursor)?))
+    }
+
+    /// `tehas history --json --issue <n>`. None, and nothing run, for a
+    /// number [`crate::history_issue`] refuses.
+    pub fn history_issue(&self, n: u64) -> Option<Asked<'a, B>> {
+        Some(self.ask(crate::history_issue(n)?))
+    }
+
+    /// `tehas plugin skills --chat <c> --json`.
+    pub async fn plugin_skills(&self, chat: ChatHost) -> io::Result<Output> {
+        self.backend
+            .run(self.name, &crate::plugin_skills_args(chat))
+            .await
+    }
+
+    /// `tehas host-message list --json`.
+    pub async fn host_message_list(&self) -> io::Result<Output> {
+        self.backend
+            .run(self.name, &crate::host_message_list())
+            .await
+    }
+
+    /// `tehas host-message clear <id>`. None, and nothing run, for an id
+    /// tehas would refuse.
+    pub fn host_message_clear(&self, id: &str) -> Option<Asked<'a, B>> {
+        Some(self.ask(crate::host_message_clear(id)?))
+    }
+
+    /// `tehas host-message set`. None, and nothing run, for a message tehas
+    /// would refuse or change.
+    pub fn host_message_set(&self, message: &HostMessageSet) -> Option<Asked<'a, B>> {
+        Some(self.ask(message.args()?))
+    }
+
+    /// `tehas order --json`, `tehas order clear --json` or `tehas order set
+    /// ... --json`. None, and nothing run, for an order tehas would refuse.
+    pub fn order(&self, ask: &OrderAsk) -> Option<Asked<'a, B>> {
+        Some(self.ask(order_args(ask)?))
+    }
+
+    fn ask(&self, args: Vec<String>) -> Asked<'a, B> {
+        Asked {
+            factory: *self,
+            args,
+        }
+    }
+}
+
+/// A command whose arguments were accepted, not yet run: await
+/// [`Asked::run`]. The methods that can refuse their input return it, so a
+/// caller says why it asked nothing before anything runs.
+pub struct Asked<'a, B> {
+    factory: Factory<'a, B>,
+    args: Vec<String>,
+}
+
+impl<B: Backend> Asked<'_, B> {
+    pub async fn run(self) -> io::Result<Output> {
+        self.factory
+            .backend
+            .run(self.factory.name, &self.args)
+            .await
+    }
+}
+
+/// The arguments after `tehas` for `tehas api --json`.
+pub fn api_args() -> Vec<String> {
+    words(&["api", "--json"])
+}
+
+/// The arguments after `tehas` for `tehas status --json`.
+pub fn status_args() -> Vec<String> {
+    words(&["status", "--json"])
+}
+
+/// The arguments after `tehas` for `tehas limit --json`.
+pub fn limit_args() -> Vec<String> {
+    words(&["limit", "--json"])
+}
+
+/// The arguments after `tehas` for `tehas limit clear`.
+pub fn limit_clear_args() -> Vec<String> {
+    words(&["limit", "clear"])
+}
+
+/// The arguments after `tehas` for `tehas drain --json`.
+pub fn drain_args() -> Vec<String> {
+    words(&["drain", "--json"])
+}
+
+/// The arguments after `tehas` for `tehas drain --wait <seconds> --json`.
+pub fn drain_wait_args(seconds: &str) -> Vec<String> {
+    words(&["drain", "--wait", seconds, "--json"])
+}
+
+/// `tehas state check --json` (tehas host/docs/api.md, "tehas state check",
+/// feature `state-check`). It reports the state store's schema, never the
+/// analytics copy's.
+pub const STATE_CHECK: [&str; 3] = ["state", "check", "--json"];
+
+/// The arguments after `tehas` for [`STATE_CHECK`].
+pub fn state_check_args() -> Vec<String> {
+    words(&STATE_CHECK)
+}
+
+/// The arguments after `tehas` for `tehas state unpack [--rehearse] -`,
+/// which reads the archive on standard input. A rehearsal archive is
+/// refused unless the flag is given too.
+pub fn state_unpack_args(rehearse: bool) -> Vec<String> {
+    let mut out = words(&["state", "unpack"]);
+    if rehearse {
+        out.push("--rehearse".to_owned());
+    }
+    out.push("-".to_owned());
+    out
+}
+
+/// What is asked of the factory's start order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OrderAsk {
+    Show,
+    Clear,
+    Set(OrderSet),
+}
+
+/// The arguments after `tehas` for `ask`, `--json` included. None for an
+/// order tehas would refuse.
+pub fn order_args(ask: &OrderAsk) -> Option<Vec<String>> {
+    match ask {
+        OrderAsk::Show => Some(crate::order_show()),
+        OrderAsk::Clear => Some(crate::order_clear()),
+        OrderAsk::Set(set) => {
+            let mut args = set.args()?;
+            args.push("--json".to_owned());
+            Some(args)
+        }
+    }
+}
+
+fn words(w: &[&str]) -> Vec<String> {
+    w.iter().map(|a| (*a).to_owned()).collect()
+}

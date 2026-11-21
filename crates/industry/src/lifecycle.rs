@@ -10,7 +10,7 @@ use std::time::Duration;
 use factory_api::{Api, Drain, Limit, LimitShow, LimitState};
 
 use crate::archive;
-use crate::backend::{Backend, Output};
+use crate::backend::{Backend, Factory, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::edit::{self, FactoryChange};
 use crate::hold::{self, Hold};
@@ -119,12 +119,12 @@ pub fn machine<R: Runner>(runner: &R, name: &str) -> Result<Machine, String> {
     }
 }
 
-async fn tehas<B: Backend>(backend: &B, name: &str, args: &[&str]) -> Result<Output, String> {
-    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    backend
-        .run(name, &args)
-        .await
-        .map_err(|e| format!("tehas {}: {e}", args[0]))
+/// What `asked` gave, or why it did not run, named by its verb.
+async fn tehas(
+    verb: &str,
+    asked: impl std::future::Future<Output = std::io::Result<Output>>,
+) -> Result<Output, String> {
+    asked.await.map_err(|e| format!("tehas {verb}: {e}"))
 }
 
 fn issues(running: &[u64]) -> String {
@@ -148,7 +148,7 @@ enum Held {
 }
 
 async fn limit<B: Backend>(backend: &B, name: &str) -> Result<Limit, String> {
-    let out = tehas(backend, name, &["limit", "--json"]).await?;
+    let out = tehas("limit", Factory::new(backend, name).limit()).await?;
     if !out.ok() {
         return Err(format!("tehas limit: {}", out.failure()));
     }
@@ -227,7 +227,7 @@ async fn drain_then<B: Backend>(
     let mut said_at = began;
     let mut first = true;
     loop {
-        let out = tehas(backend, name, &["drain", "--wait", &wait, "--json"]).await?;
+        let out = tehas("drain", Factory::new(backend, name).drain_wait(&wait)).await?;
         // Not yet is "cycles still run", with the same answer.
         if !out.answered() {
             return Err(format!("tehas drain: {}", out.failure()));
@@ -342,7 +342,7 @@ pub async fn undrain<B: Backend>(
             "its limit is in a state industry does not know, so it is not cleared; read `tehas limit` on the factory".to_owned(),
         ),
         Held::Drain => {
-            let out = tehas(backend, name, &["limit", "clear"]).await?;
+            let out = tehas("limit", Factory::new(backend, name).limit_clear()).await?;
             if !out.ok() {
                 return Err(format!("tehas limit clear: {}", out.failure()));
             }
@@ -379,7 +379,7 @@ pub async fn undrain<B: Backend>(
 
 /// The release tag the factory runs, from `tehas api --json`.
 async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<String>, String> {
-    let out = tehas(backend, name, &["api", "--json"]).await?;
+    let out = tehas("api", Factory::new(backend, name).api()).await?;
     if !out.ok() {
         return Err(format!("tehas api: {}", out.failure()));
     }
@@ -501,9 +501,8 @@ async fn newest_release<B: Backend>(
             "could not find the newest release for {name}: {why}. Pass --tag vX.Y.Z"
         ))
     };
-    let args = ["status", "--json"].map(str::to_owned);
-    let status = backend
-        .run(name, &args)
+    let status = Factory::new(backend, name)
+        .status()
         .await
         .map_err(|e| fail(format!("tehas status: {e}")))?
         .status()
@@ -993,14 +992,14 @@ async fn move_at<R: Runner, B: Backend>(
 /// Fail unless the factory holds a drain and no cycle runs.
 async fn drained<B: Backend>(backend: &B, name: &str) -> Result<(), String> {
     let not = || format!("not drained: run industry factory drain {name} first");
-    let out = tehas(backend, name, &["status", "--json"]).await?;
+    let out = tehas("status", Factory::new(backend, name).status()).await?;
     let s = out.status().map_err(|e| format!("tehas status: {e}"))?;
     if !s.limit.lasts() || s.limit.cycles != Some(0) {
         return Err(not());
     }
     // The status is the last poll's. tehas drain reads the cycles now, and
     // with the drain already held it changes nothing.
-    let out = tehas(backend, name, &["drain", "--json"]).await?;
+    let out = tehas("drain", Factory::new(backend, name).drain()).await?;
     if !out.answered() {
         return Err(format!("tehas drain: {}", out.failure()));
     }

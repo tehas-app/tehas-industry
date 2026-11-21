@@ -152,8 +152,19 @@ pattern = '(?<!gate, &\[)(?<!mcp\(&\[)"(api|status|limit|drain|history|export|up
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/factory-api/**"]
 comment = "//"
-max = 21
-why = "At e0c2fdae: industry/src/lifecycle.rs 7, industry/src/adopt.rs 3, industry/src/tick.rs 3, industry/src/main.rs 2, fleet/src/report.rs 1, industry/src/backend.rs 1, industry/src/concierge.rs 1, industry/src/disk.rs 1, industry/src/history.rs 1, industry/src/millwright.rs 1. Industry's own `status --json` is left out: the gate's grammar (gate.rs:158), the gate asked by workshop/src/watch.rs:754 and industry-mcp asked by millwright/src/factory/mod.rs:518. Aim 0. I6: no caller builds tehas arguments."
+max = 0
+why = "21 at e0c2fdae, 0 at I6: the callers moved onto `factory_api::factory::Factory`, and those that run a command another way (a host step, ssh from fleet) take the arguments from factory-api's builders. Industry's own `status --json` is left out: the gate's grammar (gate.rs:158), the gate asked by workshop/src/watch.rs:754 and industry-mcp asked by millwright/src/factory/mod.rs:518."
+
+[[check]]
+id = "factory-one-way"
+rule = "R2"
+what = "a factory is reached one way: no caller runs a `Backend` method itself; each goes through a named method of `factory_api::factory::Factory`"
+pattern = '\b(backend|self\.0)\s*\.\s*(run|start|refresh|disk)\(|^\s*\.(run|start|refresh|disk)\(\s*&?(name|project|factory)\b\s*,'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/factory-api/**"]
+comment = "//"
+max = 0
+why = "20 before I6 (industry tick.rs 5, main.rs 5, lifecycle.rs 2, history.rs 2, backend.rs 2, millwright.rs 2, alerts.rs 1, adopt.rs 1), 0 after. A `Backend` method called on a receiver of another name, split from it across lines, is not seen: the pattern is the common forms."
 
 [[check]]
 id = "tehas-install-layout"

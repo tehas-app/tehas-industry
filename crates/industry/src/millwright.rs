@@ -130,8 +130,7 @@ pub fn start_by(answer: io::Result<Output>) -> Result<StartBy, String> {
 
 /// Ask factory `project` how it starts work, by its `tehas api --json`.
 pub async fn ask_start_by<B: Backend>(backend: &B, project: &str) -> Result<StartBy, String> {
-    let args = ["api", "--json"].map(str::to_owned);
-    start_by(backend.run(project, &args).await)
+    start_by(crate::backend::Factory::new(backend, project).api().await)
 }
 
 /// Whether what `tehas start <n> --json` gave records the host's approval
@@ -168,7 +167,8 @@ pub struct ByBackend<'a, B>(pub &'a B);
 
 impl<B: Backend + Sync> HostStart for ByBackend<'_, B> {
     async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
-        started(self.0.start(project, issue).await, issue)
+        let factory = crate::backend::Factory::new(self.0, project);
+        started(factory.start(issue).await, issue)
     }
 }
 

@@ -471,7 +471,8 @@ fn check_factory<R: Runner>(r: &R, m: &Machine<'_>) -> Result<(), Stop> {
             "{name}: no running machine (run industry factory create first): {e}"
         ))
     })?;
-    let probe = as_user(m, ids, &m.home(), "", &["tehas", "api", "--json"]);
+    let api = factory_api::factory::api_args();
+    let probe = as_user(m, ids, &m.home(), "", &create::tehas_cmd(&api));
     let out = r
         .ask(probe.program, &probe.args)
         .map_err(|e| Stop::Failed(format!("{name}: tehas api: {e}")))?;

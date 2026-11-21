@@ -242,10 +242,11 @@ fn machine(r: &dyn Runner, target: &str, name: &str) -> Result<Machine, String> 
 fn api(r: &dyn Runner, target: &str, user: &str, name: &str) -> Reported {
     let home = format!("/home/{user}");
     let tehas = format!("{home}/tehas/bin/tehas");
-    let args = [
+    let api = factory_api::factory::api_args();
+    let mut args = vec![
         "sudo", "incus", "exec", name, "--cwd", &home, "--", "runuser", "-u", user, "--", &tehas,
-        "api", "--json",
     ];
+    args.extend(api.iter().map(String::as_str));
     let out = match ssh(r, target, &args) {
         Ok(o) => o,
         Err(e) => return Reported::Unread(e),

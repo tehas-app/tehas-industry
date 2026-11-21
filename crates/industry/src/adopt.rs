@@ -12,8 +12,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::backend::{Backend, Output};
-use crate::create::{CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, ids, quote, run_steps};
+use crate::backend::{Backend, Factory, Output};
+use crate::create::{
+    CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, ids, quote, run_steps, tehas_cmd,
+};
 
 /// The feature `tehas api --json` lists on a release that has `state pack`
 /// and `state unpack`.
@@ -56,13 +58,13 @@ pub fn adopt_steps(m: &Machine<'_>, ids: Ids, from: &str, rehearse: bool) -> Vec
         "stop the factory's timers and paths",
         &[&["systemctl", "--user", "stop"], &STOPPED[..]].concat(),
     );
-    // unpack refuses a rehearsal archive unless it gets the flag too.
-    let mut unpack_args = vec!["tehas", "state", "unpack"];
-    if rehearse {
-        unpack_args.push("--rehearse");
-    }
-    unpack_args.push("-");
-    let unpack = as_user(m, ids, &home, "", &unpack_args);
+    let unpack = as_user(
+        m,
+        ids,
+        &home,
+        "",
+        &tehas_cmd(&factory_api::factory::state_unpack_args(rehearse)),
+    );
     let mut pack = String::from(". ~/tehas/env.sh && ~/tehas/bin/tehas state pack");
     if rehearse {
         pack.push_str(" --rehearse");
@@ -232,11 +234,9 @@ fn on_source<R: Runner>(runner: &R, from: &str, what: &str, cmd: &str) -> Result
 /// tehas#1185 asks for a command of the API in its place.
 const STORE_CHECK: &str = "TEHAS_HOME=$HOME/tehas $HOME/tehas/libexec/store check";
 
-/// The factory API's own answer to `store check` (tehas host/docs/api.md,
-/// "tehas state check", feature `state-check`), run through the backend as
-/// the factory's user. It reports the state store's schema, never the
-/// analytics copy's.
-pub const STATE_CHECK: [&str; 3] = ["state", "check", "--json"];
+/// The factory API's own answer to `store check`, run through the backend
+/// as the factory's user.
+pub use factory_api::factory::STATE_CHECK;
 
 /// The state store's schema version in a `store check` answer, or why the
 /// answer holds none. It is read by the same parser `store_report` uses, so
@@ -273,9 +273,8 @@ pub async fn read_store_schema<B: Backend>(
     backend: &B,
     factory: &str,
 ) -> Result<Option<i64>, String> {
-    let args: Vec<String> = STATE_CHECK.iter().map(|a| (*a).to_owned()).collect();
-    let out = backend
-        .run(factory, &args)
+    let out = Factory::new(backend, factory)
+        .state_check()
         .await
         .map_err(|e| format!("tehas state check: {e}"))?;
     store_schema(&out)
@@ -295,7 +294,8 @@ pub fn adopt<R: Runner>(
 ) -> Result<(), String> {
     let ids = ids(runner, m)
         .map_err(|e| format!("no running machine (run industry factory create first): {e}"))?;
-    let probe = as_user(m, ids, &m.home(), "", &["tehas", "api", "--json"]);
+    let api = factory_api::factory::api_args();
+    let probe = as_user(m, ids, &m.home(), "", &tehas_cmd(&api));
     let out = runner
         .ask(probe.program, &probe.args)
         .map_err(|e| format!("tehas api: {e}"))?;

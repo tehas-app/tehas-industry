@@ -1216,6 +1216,14 @@ pub fn ask_as_user<R: Runner>(
     ask_step(runner, &as_user(m, ids, cwd, what, cmd))
 }
 
+/// `tehas <args>` as a command for [`as_user`], the arguments built by
+/// factory-api.
+pub fn tehas_cmd(args: &[String]) -> Vec<&str> {
+    std::iter::once("tehas")
+        .chain(args.iter().map(String::as_str))
+        .collect()
+}
+
 /// A command as the factory's user, in `cwd`, with its systemd user manager
 /// reachable: tehas enables and restarts its units. runuser is no login, so
 /// the tools tehas's bootstrap puts in the user's home are named on PATH:
