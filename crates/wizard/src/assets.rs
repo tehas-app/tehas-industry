@@ -16,13 +16,13 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/assets/feed.7f9c4e66.js";
 /// `industry-ask.render.js` as the pages name it.
-pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.288d24d6.js";
+pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.85860221.js";
 /// `industry-wizard.js` as the pages name it.
 pub const INDUSTRY_WIZARD_JS: &str = "/assets/industry-wizard.bf4dd630.js";
 /// `industry-wizard.model.js` as the pages name it.
 pub const INDUSTRY_WIZARD_MODEL_JS: &str = "/assets/industry-wizard.model.7a785551.js";
 /// `industry-wizard.render.js` as the pages name it.
-pub const INDUSTRY_WIZARD_RENDER_JS: &str = "/assets/industry-wizard.render.bf355b8c.js";
+pub const INDUSTRY_WIZARD_RENDER_JS: &str = "/assets/industry-wizard.render.483deab5.js";
 /// `industry-wizard.state.js` as the pages name it.
 pub const INDUSTRY_WIZARD_STATE_JS: &str = "/assets/industry-wizard.state.78e3c40a.js";
 /// `industry-wizard.wire.js` as the pages name it.

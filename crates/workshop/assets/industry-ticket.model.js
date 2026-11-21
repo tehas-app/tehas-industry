@@ -49,9 +49,11 @@ export function took(seconds) {
  * Files chosen, dropped or pasted, each checked as the server will check
  * it, so a refusal comes before the upload. `held` are the files already
  * chosen; `rules` is what the file input says it takes.
- * @param {{ name: string, size: number }[]} held
- * @param {{ name: string, size: number }[]} chosen
+ * @template {{ name: string, size: number }} F
+ * @param {F[]} held
+ * @param {F[]} chosen
  * @param {{ accept: string[], max: number, count: number, total: number }} rules
+ * @returns {{ taken: F[], said: string }}
  */
 export function takeFiles(held, chosen, rules) {
   const taken = [...held];

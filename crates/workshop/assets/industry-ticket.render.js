@@ -161,7 +161,7 @@ function page(deps) {
 
   // A press of the chat: `after` closes the open form when the server took
   // it ("hold" closes only the hold form).
-  const pressing = action(async function* (label, path, body, after) {
+  const pressing = action(async function* (/** @type {string} */ label, /** @type {string} */ path, /** @type {object} */ body, /** @type {true | "hold"} */ after) {
     setPending(label);
     try {
       const v = yield post(path, body);

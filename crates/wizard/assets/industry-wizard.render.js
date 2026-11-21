@@ -60,12 +60,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const mount = view((props) => {
   const { state: S, actions: A } = useWizard();
   const owner = getOwner();
-  const factory = props.factory || "";
-  const landing = props.landing || "";
+  // The island reads each as a String (industry-wizard.js), or leaves it out.
+  const text = (/** @type {unknown} */ v) => (typeof v === "string" ? v : "");
+  const factory = text(props.factory);
+  const landing = text(props.landing);
   // The workshop's chat site, whose ticket pages the dock frames after filing.
-  const tickets = props.tickets || "";
+  const tickets = text(props.tickets);
   // Where an existing issue opens, with {n} for its number.
-  const issueLink = props.issue || "";
+  const issueLink = text(props.issue);
   const api = "/api/" + encodeURIComponent(factory) + "/";
 
   // A press on its way: its button greys out and turns (theme-industry.css).
@@ -501,7 +503,7 @@ export const mount = view((props) => {
         // A stream that answered 2xx and is connecting again or failed has
         // ended or broken: the kit would ask the same address again.
         createEffect(
-          () => [live.state(), live.status()],
+          () => /** @type {const} */ ([live.state(), live.status()]),
           ([state, status]) => {
             if ((state === "connecting" || state === "error") && status >= 200 && status < 300) {
               dispose();
@@ -574,7 +576,7 @@ export const mount = view((props) => {
   });
   const head = createMemo(() => headOf(S.view, S.filed));
   // The sign-in keeps the box's hint as it was.
-  const placeholder = createMemo((was) => (S.view === "signin" ? was : PLACEHOLDER[S.view === "filed" ? "start" : S.view]), PLACEHOLDER.start);
+  const placeholder = createMemo((was = PLACEHOLDER.start) => (S.view === "signin" ? was : PLACEHOLDER[S.view === "filed" ? "start" : S.view]));
   const fileable = () => canFile(S, filing());
 
   const presses = (list) => list.map((p) => html`<button class=${btn(p.cls)} type="button" onClick=${run(p)}>${p.label}</button>`);
