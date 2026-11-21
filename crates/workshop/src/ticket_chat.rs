@@ -216,7 +216,7 @@ pub fn pressed(a: &Action, by: &str) -> String {
         Action::Release => format!("{by} released the hold"),
         Action::Top => format!("{by} moved this to the top of the queue"),
         Action::Retry => format!("{by} asked the factory to try again"),
-        Action::Plan => format!("{by} asked for a plan"),
+        Action::Plan => format!("{by} asked for a blueprint"),
         Action::Refine => format!("{by} asked to refine this"),
         Action::Answer { choice } => format!("{by} answered: {}", choice.trim()),
         Action::Log { .. } => format!("{by} added a message to the logbook"),
@@ -237,7 +237,7 @@ pub fn proposal(a: &Action) -> String {
         Action::Release => "Release the hold".to_owned(),
         Action::Top => "To the top".to_owned(),
         Action::Retry => "Retry".to_owned(),
-        Action::Plan => "Plan".to_owned(),
+        Action::Plan => "Ask for a blueprint".to_owned(),
         Action::Refine => "Refine".to_owned(),
         Action::Answer { choice } => format!("Answer: {}", choice.trim()),
         Action::Log { .. } => "Add to logbook".to_owned(),
@@ -251,7 +251,7 @@ const QUICK: [(&str, &str); 6] = [
     ("release", "Release"),
     ("top", "To the top"),
     ("retry", "Retry"),
-    ("plan", "Plan"),
+    ("plan", "Ask for a blueprint"),
 ];
 
 fn probe(kind: &str) -> Action {

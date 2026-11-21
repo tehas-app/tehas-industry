@@ -151,7 +151,7 @@ fn the_stages_are_the_dashboards_with_building_named_production() {
         [
             "Prototype",
             "In line",
-            "Planning",
+            "Blueprint",
             "Production",
             "Review",
             "Shipped"
@@ -588,7 +588,7 @@ fn stopped_in_planning() {
     };
     let v = shown(&f);
     assert_eq!(marks(&v), ["skip", "done", "stop", "todo", "todo", "todo"]);
-    assert_eq!(v["stages"][2]["name"], "Planning · stopped");
+    assert_eq!(v["stages"][2]["name"], "Blueprint · stopped");
     assert_eq!(v["stages"][2]["fact"]["ago"], T0 + 3660);
     assert_eq!(v["detail"]["at"], 2);
     assert_eq!(what(&v), "Stopped while planning");
@@ -605,7 +605,7 @@ fn a_line_of_an_unknown_kind_does_not_say_where_it_stopped() {
         ..facts(&Ticket::NeedsPerson)
     };
     let v = shown(&f);
-    assert_eq!(v["stages"][2]["name"], "Planning · stopped");
+    assert_eq!(v["stages"][2]["name"], "Blueprint · stopped");
     assert_eq!(what(&v), "Stopped while planning");
 }
 
@@ -663,7 +663,7 @@ fn shipped_with_its_times_and_tokens() {
     assert_eq!(
         took,
         [
-            ("planning ".to_owned(), 600 + 1200 + 660),
+            ("blueprint ".to_owned(), 600 + 1200 + 660),
             ("production ".to_owned(), 8760)
         ]
     );

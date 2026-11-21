@@ -380,7 +380,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
                 ),
                 (Action::Retry, _) => Err("Only a stopped ticket can be tried again.".into()),
                 (Action::Plan, Ticket::NotReady | Ticket::Queued) => {
-                    step(vec![PLAN], vec![], format!("{by} asked for a plan."))
+                    step(vec![PLAN], vec![], format!("{by} asked for a blueprint."))
                 }
                 (Action::Refine, Ticket::NotReady | Ticket::Queued) => {
                     step(vec![REFINE], vec![], format!("{by} asked to refine this."))
@@ -441,7 +441,7 @@ pub fn says(now: &Ticket) -> String {
     match now {
         Ticket::Queued => "Assigned to be worked on".into(),
         Ticket::Running => "Being worked on".into(),
-        Ticket::Planning => "Being planned".into(),
+        Ticket::Planning => "Being blueprinted".into(),
         Ticket::Refreshing => "Its pull request is being refreshed".into(),
         Ticket::Held(h) => format!("Held: {}", h.reason),
         Ticket::Waits(on) => format!("Waits on {}", tickets(on)),
@@ -461,7 +461,7 @@ pub fn words(label: &str, added: bool, by: Option<&str>) -> String {
     match (label, added) {
         (READY, true) => format!("{who} assigned this to be worked on"),
         (READY, false) => format!("{who} took this off the line"),
-        (PLAN, true) => format!("{who} asked for a plan"),
+        (PLAN, true) => format!("{who} asked for a blueprint"),
         (REFINE, true) => format!("{who} asked to refine this"),
         (BLOCKED, true) => format!("{who} set this to wait on other tickets"),
         (BLOCKED, false) => format!("{who} set this to wait on nothing"),

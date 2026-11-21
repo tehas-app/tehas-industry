@@ -42,7 +42,7 @@
       },
       {
         "kind": "plan",
-        "text": "Plan",
+        "text": "Ask for a blueprint",
         "enabled": true,
         "why": null
       }
@@ -93,7 +93,7 @@
         },
         {
           "key": "plan",
-          "name": "Planning",
+          "name": "Blueprint",
           "mark": "todo",
           "fact": {
             "text": ""

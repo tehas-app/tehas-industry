@@ -22,7 +22,7 @@ use serde::Serialize;
 pub const STAGES: [(&str, &str); 6] = [
     ("proto", "Prototype"),
     ("line", "In line"),
-    ("plan", "Planning"),
+    ("plan", "Blueprint"),
     ("prod", "Production"),
     ("review", "Review"),
     ("ship", "Shipped"),
@@ -751,7 +751,7 @@ fn shipped(r: &Read<'_>) -> Line {
     if let Some(p) = &r.past {
         if let Some(s) = p.took(CycleKind::Plan) {
             second.push(Part::Took {
-                pre: "planning ".to_owned(),
+                pre: "blueprint ".to_owned(),
                 seconds: s,
             });
         }

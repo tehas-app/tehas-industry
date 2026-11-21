@@ -2039,9 +2039,15 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
     let r = rig().await;
     let session = r.session().await;
     for (n, says) in [
-        (406, "#406 is being planned or built."),
-        (407, "#406, a part of epic #405, is being planned or built."),
-        (405, "#406, a part of epic #405, is being planned or built."),
+        (406, "#406 is being blueprinted or built."),
+        (
+            407,
+            "#406, a part of epic #405, is being blueprinted or built.",
+        ),
+        (
+            405,
+            "#406, a part of epic #405, is being blueprinted or built.",
+        ),
     ] {
         let (status, body) = r
             .obeya(
