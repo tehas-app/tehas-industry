@@ -114,3 +114,20 @@ pub async fn factory_status(gate: &Gate, project: &str) -> Result<factory_api::S
     .await?;
     serde_json::from_value(v).map_err(|_| "the gate's factory status is not a status".to_owned())
 }
+
+/// A factory's plugin skills for `chat`, as the gate's `factory plugin-skills
+/// <p> --chat <c>` prints them: no skills when the factory lacks the feature
+/// or the command, the gate's error for any other failure.
+pub async fn plugin_skills(
+    gate: &Gate,
+    project: &str,
+    chat: factory_api::ChatHost,
+) -> Result<factory_api::PluginSkills, String> {
+    let v = ask(
+        gate,
+        &["factory", "plugin-skills", project, "--chat", chat.word()],
+    )
+    .await?;
+    factory_api::PluginSkills::from_exit(OK, &v.to_string(), chat)
+        .map_err(|_| "the gate's factory plugin-skills is not a list of skills".to_owned())
+}

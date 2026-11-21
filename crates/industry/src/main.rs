@@ -162,7 +162,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   live --json, usage --json <project>, or factory drain,
                   undrain, hold, api, status, disk [--full], clean
                   [--dry-run], history, history --issue <n>, order, order
-                  clear or order --issues <list> --only, each of a
+                  clear, order --issues <list> --only or plugin-skills
+                  --chat <obeya|wizard|assistant>, each of a
                   <project> that is a factory of [workshop], with
                   --state for status --json, and for usage and live unless
                   [gateway] records is set: the gateway's state directory is
@@ -1694,6 +1695,9 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             };
             return pass_through(backend.run(name, &args).await, &asked, record);
         }
+        Gated::PluginSkills { name, chat } => {
+            return gate_plugin_skills(&backend, name, *chat, &asked, record).await;
+        }
         Gated::Order(name) | Gated::OrderClear(name) | Gated::OrderSet { name, .. } => {
             // The gate's parse took only lists this builds arguments for.
             let Some(args) = request.order_args() else {
@@ -1805,6 +1809,42 @@ fn pass_through(
         }
         Err(e) => {
             record(&format!("{asked}: failed: {e}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// The gate's `factory plugin-skills <p> --chat <c>`: the factory's answer
+/// as tehas printed it, or no skills for a factory without the feature or
+/// the command. That is settled here, since the gate's own 78 and 64 mean
+/// something else to the workshop.
+async fn gate_plugin_skills(
+    backend: &impl industry::backend::Backend,
+    name: &str,
+    chat: factory_api::ChatHost,
+    asked: &str,
+    record: impl Fn(&str),
+) -> ExitCode {
+    let out = match backend
+        .run(name, &factory_api::plugin_skills_args(chat))
+        .await
+    {
+        Ok(out) => out,
+        Err(e) => {
+            record(&format!("{asked}: failed: {e}"));
+            return ExitCode::from(1);
+        }
+    };
+    let code = out.status.unwrap_or(-1);
+    match factory_api::PluginSkills::from_exit(code, &String::from_utf8_lossy(&out.stdout), chat) {
+        Ok(skills) => {
+            println!("{}", serde_json::to_string(&skills).unwrap_or_default());
+            record(&format!("{asked}: {} skills", skills.skills.len()));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            let why = if code == 0 { e } else { out.failure() };
+            record(&format!("{asked}: failed: {why}"));
             ExitCode::from(1)
         }
     }

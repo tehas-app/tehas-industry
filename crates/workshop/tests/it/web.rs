@@ -2073,6 +2073,126 @@ async fn serves_needs_the_wizard_s_key_and_names_what_is_served() {
     assert_eq!(v, json!({"factories": ["acme-api", "acme-web"]}));
 }
 
+/// The factories' plugin skills as the gate reads them, counting each read:
+/// acme-web has tehas's sample, acme-api lacks the feature, and acme-old's
+/// gate fails its first read.
+#[derive(Default)]
+struct SkillsFloor(Mutex<BTreeMap<String, usize>>);
+
+const SKILLS: &str = include_str!("../../../factory-api/tests/fixtures/plugin-skills.json");
+
+impl workshop::watch::Floor for SkillsFloor {
+    fn status<'a>(&'a self, _: &'a str) -> workshop::ticket_chat::Fut<'a, factory_api::Status> {
+        Box::pin(async { Err("not read here".to_owned()) })
+    }
+
+    fn history<'a>(
+        &'a self,
+        _: &'a str,
+        _: u64,
+    ) -> workshop::ticket_chat::Fut<'a, factory_api::History> {
+        Box::pin(async { Err("not read here".to_owned()) })
+    }
+
+    fn skills<'a>(
+        &'a self,
+        factory: &'a str,
+        chat: factory_api::ChatHost,
+    ) -> workshop::ticket_chat::Fut<'a, factory_api::PluginSkills> {
+        Box::pin(async move {
+            let reads = {
+                let mut n = self.0.lock().unwrap();
+                let reads = n.entry(factory.to_owned()).or_default();
+                *reads += 1;
+                *reads
+            };
+            match factory {
+                "acme-web" => {
+                    let sample = SKILLS.replace(
+                        r#""chat": "wizard""#,
+                        &format!(r#""chat": "{}""#, chat.word()),
+                    );
+                    factory_api::PluginSkills::from_exit(0, &sample, chat)
+                }
+                "acme-old" if reads == 1 => Err("the gate's factory plugin-skills exited 1".into()),
+                _ => factory_api::PluginSkills::from_exit(78, "", chat),
+            }
+        })
+    }
+}
+
+/// `/wizard/skills?<query>`: its status and body.
+async fn skills_of(s: &Server, query: &str, headers: &[(&str, &str)]) -> (u16, String) {
+    let path = format!("/wizard/skills?{query}");
+    let (status, _, body) = raw(s, "GET", &path, headers, None).await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
+    let s = server().await;
+    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
+        id: 1,
+        pem: String::new(),
+    }));
+    s.app.sign_in_with(Arc::new(Auth::new(
+        Oauth {
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            web: "https://github.com".into(),
+            origin: format!("http://{LANDING}"),
+        },
+        gh,
+    )));
+    s.app.wizard_with(
+        WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
+            .with_factories(["acme-web", "acme-api", "acme-old"].map(str::to_owned)),
+    );
+    let floor = Arc::new(SkillsFloor::default());
+    s.app
+        .keep_floor(Arc::clone(&floor) as Arc<dyn workshop::watch::Floor>);
+    let key = &[("x-industry-wizard", WIZARD_KEY)];
+
+    let (status, body) = skills_of(&s, "factory=acme-web&chat=wizard", &[]).await;
+    assert_eq!(status, 401, "{body}");
+    for chat in ["wizard", "assistant"] {
+        let (status, body) = skills_of(&s, &format!("factory=acme-web&chat={chat}"), key).await;
+        assert_eq!(status, 200, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["chat"], chat);
+        assert_eq!(v["skills"].as_array().unwrap().len(), 2, "{v}");
+    }
+    // Read once per host, then served from what was read.
+    let (status, _) = skills_of(&s, "factory=acme-web&chat=wizard", key).await;
+    assert_eq!(status, 200);
+    assert_eq!(floor.0.lock().unwrap()["acme-web"], 2);
+
+    let (status, body) = skills_of(&s, "factory=acme-api&chat=wizard", key).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, json!({"api": 1, "chat": "wizard", "skills": []}));
+
+    // A failed read is a 503, and is read again on the next ask.
+    let (status, body) = skills_of(&s, "factory=acme-old&chat=wizard", key).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(!body.contains('\n'), "{body}");
+    let (status, body) = skills_of(&s, "factory=acme-old&chat=wizard", key).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(floor.0.lock().unwrap()["acme-old"], 2);
+
+    for (query, want) in [
+        ("factory=acme-off&chat=wizard", 404),
+        ("chat=wizard", 404),
+        ("factory=acme-web&chat=obeya", 400),
+        ("factory=acme-web&chat=landing", 400),
+        ("factory=acme-web", 400),
+    ] {
+        let (status, body) = skills_of(&s, query, key).await;
+        assert_eq!(status, want, "{query}: {body}");
+    }
+    assert!(!floor.0.lock().unwrap().contains_key("acme-off"));
+}
+
 // --- The ticket page in the wizard's frame (spec 2026-11-06-ticket-wizard.md,
 // "The conversation", step 7, and "Walking back") ------------------------------
 
@@ -2650,6 +2770,13 @@ impl workshop::watch::Floor for SlowFloor {
             factory_api::History::parse(&json!({"api": 1, "cycles": []}).to_string())
                 .map_err(|e| e.to_string())
         })
+    }
+    fn skills<'a>(
+        &'a self,
+        _: &'a str,
+        _: factory_api::ChatHost,
+    ) -> workshop::ticket_chat::Fut<'a, factory_api::PluginSkills> {
+        Box::pin(async { Err("not read here".to_owned()) })
     }
 }
 

@@ -178,6 +178,13 @@ impl Floor for Floors {
             .map_err(|e| e.to_string())
         })
     }
+    fn skills<'a>(
+        &'a self,
+        _: &'a str,
+        _: factory_api::ChatHost,
+    ) -> Fut<'a, factory_api::PluginSkills> {
+        Box::pin(async { Err("not read here".to_owned()) })
+    }
 }
 
 fn login_of(token: &str) -> &str {

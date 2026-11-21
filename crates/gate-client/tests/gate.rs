@@ -37,3 +37,23 @@ async fn a_failing_factory_s_status_is_still_an_answer() {
         .unwrap_err();
     assert_eq!(other, "the gate's factory status tehas exited 2");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn plugin_skills_reads_the_gate_s_answer_for_its_chat_host() {
+    use factory_api::ChatHost;
+    let script = r#"[ "$*" = "factory plugin-skills tehas --chat wizard" ] || exit 77; echo '{"api":1,"chat":"wizard","skills":[]}'"#;
+    let s = gate_client::plugin_skills(&gate_running(script), "tehas", ChatHost::Wizard)
+        .await
+        .unwrap();
+    assert!(s.skills.is_empty());
+    // The gate settles the factory's 78 and 64; its own are failures.
+    for code in [1, 64, 77, 78] {
+        let r = gate_client::plugin_skills(
+            &gate_running(&format!("exit {code}")),
+            "tehas",
+            ChatHost::Wizard,
+        )
+        .await;
+        assert!(r.is_err(), "{code}: {r:?}");
+    }
+}

@@ -614,8 +614,9 @@ async fn keep(
 pub use gate_client::Gate;
 use gate_client::{OK as GATE_OK, ask, ask_ok};
 
-/// A factory's own reads for the ticket page's progress line, through the
-/// gate. A trait, so tests can stand in.
+/// A factory's own reads through the gate: for the ticket page's progress
+/// line, and the skills of its plugins for the chat hosts. A trait, so tests
+/// can stand in.
 pub trait Floor: Send + Sync {
     /// The factory's `tehas status --json`.
     fn status<'a>(&'a self, factory: &'a str) -> crate::ticket_chat::Fut<'a, factory_api::Status>;
@@ -625,6 +626,12 @@ pub trait Floor: Send + Sync {
         factory: &'a str,
         n: u64,
     ) -> crate::ticket_chat::Fut<'a, factory_api::History>;
+    /// The factory's `tehas plugin skills --chat <chat> --json`.
+    fn skills<'a>(
+        &'a self,
+        factory: &'a str,
+        chat: factory_api::ChatHost,
+    ) -> crate::ticket_chat::Fut<'a, factory_api::PluginSkills>;
 }
 
 /// The gate as the progress line reads it: each factory of the ticket pages
@@ -668,6 +675,16 @@ impl Floor for GateFloor {
             serde_json::from_value(v).map_err(|_| {
                 "the gate's factory history is not a history the workshop reads".to_owned()
             })
+        })
+    }
+
+    fn skills<'a>(
+        &'a self,
+        factory: &'a str,
+        chat: factory_api::ChatHost,
+    ) -> crate::ticket_chat::Fut<'a, factory_api::PluginSkills> {
+        Box::pin(async move {
+            gate_client::plugin_skills(&self.gate, self.project(factory)?, chat).await
         })
     }
 }
