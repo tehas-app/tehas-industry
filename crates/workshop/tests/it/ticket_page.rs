@@ -1651,17 +1651,43 @@ fn an_issue_number_is_digits_from_1_to_999999999() {
 }
 
 #[test]
-fn the_choices_are_the_newest_question_s_checkboxes() {
+fn the_choices_are_the_unticked_boxes_of_the_factorys_newest_plan_question() {
+    let bot = workshop::obeya::Machine {
+        millwright: "bot".into(),
+        factory: "bot".into(),
+    };
     let i = issue(
         1,
         &[],
         vec![
-            comment("bot", "- [ ] Old choice"),
-            comment("bot", "Pick one:\n- [ ] Yes\n* [x] No\n- [ ]\nnot a box"),
-            comment("janit", "No boxes here."),
+            comment(
+                "bot",
+                "- [ ] Old choice\n<!-- tehas:question kind=plan issue=1 turn=1 -->",
+            ),
+            comment(
+                "bot",
+                "Pick one:\n- [ ] Yes\n* [ ] Star\n- [x] No\n- [ ] End this planning session\nnot a box\n<!-- tehas:question kind=plan issue=1 turn=2 -->",
+            ),
+            // Boxes with no marker, or a marker in a person's comment, are no question.
+            comment("bot", "- [ ] Not asked"),
+            comment(
+                "janit",
+                "- [ ] Pasted\n<!-- tehas:question kind=plan issue=1 turn=3 -->",
+            ),
         ],
     );
-    assert_eq!(ticket_chat::choices(&i), ["Yes", "No"]);
+    // The tick on No was saved by someone tehas does not take it from.
+    let mut i = i;
+    i["comments"]["nodes"][1]["editor"] = json!({"login": "mallory"});
+    let markers: BTreeSet<String> = ["janit".to_owned()].into();
+    assert_eq!(
+        ticket_chat::choices(&i, 1, &bot, &markers),
+        ["Yes", "End this planning session"]
+    );
+    assert!(ticket_chat::choices(&i, 2, &bot, &markers).is_empty());
+    // Saved by an account whose tick counts: answered, nothing offered.
+    i["comments"]["nodes"][1]["editor"] = json!({"login": "janit"});
+    assert!(ticket_chat::choices(&i, 1, &bot, &markers).is_empty());
 }
 
 #[test]
@@ -3574,6 +3600,46 @@ const KIT_PATH: &str = "/vendor/tehas/host/fun/kit/";
 fn routes(page: &str) -> String {
     assert!(!page.contains("importmap"), "{page}");
     page.replace(KIT_PATH, "/kit/")
+}
+
+#[tokio::test]
+async fn a_label_with_odd_spacing_is_offered_as_tehas_reads_it_and_ticks() {
+    let s = server().await;
+    let body = "Which?\n\n- [ ]  Draw  it by hand \n- [ ] End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
+    s.fake.put(issue(
+        398,
+        &["tehas:question"],
+        vec![comment("tehas-app[bot]", body)],
+    ));
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let label = " Draw  it by hand ";
+    assert_eq!(
+        v["question"]["choices"],
+        json!([label, "End this planning session"])
+    );
+    // The trimmed words are not the box.
+    let (status, e) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "answer", "choice": "Draw it by hand"}),
+        )
+        .await;
+    assert_eq!(status, 409);
+    assert_eq!(e["error"], ticket_chat::NOT_A_CHOICE);
+    let (status, _) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "answer", "choice": label}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let ticks = s.fake.ticks.lock().unwrap().clone();
+    assert_eq!(ticks.len(), 1);
+    assert_eq!(ticks[0].0.after, body.replace("- [ ]  Draw", "- [x]  Draw"));
 }
 
 // --- the planning question and pending presses, pure --------------------

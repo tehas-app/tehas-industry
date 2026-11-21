@@ -235,6 +235,12 @@ tehas tells a tick from a reply, and acts on each differently
 - **A comment** after the question, by an account that may authorise work,
   is a reply. tehas passes it to the planner, and a new turn runs.
 
+The view's `question.choices` are the unticked boxes of that same
+question, each label exactly as tehas reads it (`queue::question::boxes`),
+so every choice offered is one the tick takes, and none once a tick that
+counts is on it. The millwright's ask is read apart, with its own
+answers.
+
 So the answer press, `answer {"choice"}`, ticks and never comments. The
 workshop finds the factory's newest plan question of the ticket among its
 comments (a marker in anyone else's comment is no question) and, as the

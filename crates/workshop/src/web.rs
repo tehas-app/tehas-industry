@@ -3028,6 +3028,8 @@ impl App {
             number: n,
             issue,
             managed,
+            machine: &setup.machine,
+            markers: &setup.markers,
             now: &now_is,
             epic,
             allowed: setup.markers.contains(login),
@@ -3810,16 +3812,10 @@ impl App {
         };
         if let queue::ticket::Action::Answer { choice } = action {
             let machine = &setup.machine;
-            // Whose tick tehas takes: an account it takes work from, or the
-            // machine's own, whose tick it reads or undoes itself.
-            let trusted = |e: &str| {
-                setup.markers.iter().any(|m| settings::same_login(m, e))
-                    || settings::same_login(e, &machine.factory)
-                    || settings::same_login(e, &machine.millwright)
-            };
+            let trusted = |e: &str| ticket_chat::trusted(machine, &setup.markers, e);
             let q = ticket_chat::plan_question(&issue, n, machine);
             step.tick = Some(
-                ticket_chat::answer_tick(q.as_ref(), choice.trim(), trusted)
+                ticket_chat::answer_tick(q.as_ref(), choice, trusted)
                     .map_err(|why| refuse(StatusCode::CONFLICT, why))?,
             );
         }

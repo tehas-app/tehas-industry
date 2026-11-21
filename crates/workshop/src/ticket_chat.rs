@@ -199,7 +199,8 @@ fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
     v["nodes"].as_array().into_iter().flatten()
 }
 
-/// A checkbox line's text: `- [ ] text`, `* [x] text`.
+/// A checkbox line's text: `- [ ] text`, `* [x] text`. The logbook marks
+/// a comment with one as a question.
 fn checkbox(line: &str) -> Option<&str> {
     let rest = line.trim_start().strip_prefix(['-', '*'])?.trim_start();
     let rest = rest
@@ -210,24 +211,42 @@ fn checkbox(line: &str) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The choices of the question that waits: the checkboxes of the newest
-/// comment that has any.
-pub fn choices(issue: &Value) -> Vec<String> {
-    let comments: Vec<&Value> = nodes(&issue["comments"]).collect();
-    comments
-        .iter()
-        .rev()
-        .map(|c| {
-            c["body"]
-                .as_str()
-                .unwrap_or("")
-                .lines()
-                .filter_map(checkbox)
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .find(|c| !c.is_empty())
-        .unwrap_or_default()
+/// The choices of the planning question that waits: the unticked boxes of
+/// the factory's newest plan question of ticket `n` ([`plan_question`]),
+/// each label exactly as tehas reads it, so every choice offered is one an
+/// answer ticks. None once a tick that counts is on it ([`answer_tick`]
+/// refuses then). `markers` are the accounts tehas takes work from. The
+/// millwright's ask is read apart (`obeya::open_ask`).
+pub fn choices(
+    issue: &Value,
+    n: u64,
+    machine: &crate::obeya::Machine,
+    markers: &BTreeSet<String>,
+) -> Vec<String> {
+    let Some(q) = plan_question(issue, n, machine) else {
+        return Vec::new();
+    };
+    let boxes = queue::question::boxes(&q.body);
+    let answered = q
+        .editor
+        .as_deref()
+        .is_none_or(|e| trusted(machine, markers, e));
+    if answered && boxes.iter().any(|b| b.ticked) {
+        return Vec::new();
+    }
+    boxes
+        .into_iter()
+        .filter(|b| !b.ticked)
+        .map(|b| b.label.to_owned())
+        .collect()
+}
+
+/// Whose tick on a question tehas takes: an account it takes work from,
+/// or the machine's own, whose tick it reads or undoes itself.
+pub fn trusted(machine: &crate::obeya::Machine, markers: &BTreeSet<String>, login: &str) -> bool {
+    markers.iter().any(|m| settings::same_login(m, login))
+        || settings::same_login(login, &machine.factory)
+        || settings::same_login(login, &machine.millwright)
 }
 
 /// Whether an action needs an account the factory takes work from: each
@@ -452,7 +471,7 @@ pub fn pending_of(a: &Action, by: &str, at: i64) -> Option<Pending> {
         Action::Refine => ("refine", None),
         Action::Hold { .. } => ("hold", None),
         Action::Release => ("release", None),
-        Action::Answer { choice } => ("answer", Some(choice.trim().to_owned())),
+        Action::Answer { choice } => ("answer", Some(choice.clone())),
         // tehas reads the newest reply alone, so a second one before its
         // look would hide the first: it waits as the same press.
         Action::Reply { .. } => ("reply", None),
@@ -743,6 +762,10 @@ pub struct Page<'a> {
     pub number: u64,
     pub issue: &'a Value,
     pub managed: bool,
+    /// Whose comments are the factory's and the millwright's.
+    pub machine: &'a crate::obeya::Machine,
+    /// The accounts tehas takes work from.
+    pub markers: &'a BTreeSet<String>,
     pub now: &'a Ticket,
     pub epic: Option<(u64, usize)>,
     pub allowed: bool,
@@ -771,7 +794,7 @@ pub fn view(p: &Page<'_>) -> Value {
     let question = match p.now {
         Ticket::Question if p.managed && lock.is_none() => {
             let why = (!p.allowed).then_some(NOT_ALLOWED);
-            Some(json!({ "choices": choices(p.issue), "why": why }))
+            Some(json!({ "choices": choices(p.issue, p.number, p.machine, p.markers), "why": why }))
         }
         _ => None,
     };
@@ -818,7 +841,7 @@ fn proposals(mut chat: Vec<Value>, p: &Page<'_>) -> Vec<Value> {
         let why = match serde_json::from_value::<Action>(row["press"].clone()) {
             Ok(_) if !p.managed => Some(LABELS_ONLY.to_owned()),
             Ok(Action::Answer { choice })
-                if !choices(p.issue).iter().any(|c| c == choice.trim()) =>
+                if !choices(p.issue, p.number, p.machine, p.markers).contains(&choice) =>
             {
                 Some(NOT_A_CHOICE.to_owned())
             }

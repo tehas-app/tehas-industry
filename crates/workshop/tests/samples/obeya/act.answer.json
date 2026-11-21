@@ -15,10 +15,7 @@
     "lock": null,
     "waits": null,
     "question": {
-      "choices": [
-        "Update this issue",
-        "End this planning session"
-      ],
+      "choices": [],
       "why": null
     },
     "actions": [
