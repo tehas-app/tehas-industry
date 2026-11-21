@@ -1,0 +1,389 @@
+# Handover: industry to coding standard v2, for v2.0.0
+
+Date: 2026-11-21. Status: waiting for v1.0.0 ("Before the fork"). Start a
+session on this work here.
+
+The owner's direction (2026-11-21): every codebase of the tehas system
+moves to **coding standard v2**, the architecture method. tehas-obeya goes
+first, for its v1.0.0. Industry follows: once v1.0.0 has landed, the
+codebase is refactored to coding standard v2, and the result is
+**v2.0.0**.
+
+- **v1** is whatever the code is now. There was no formal definition.
+- **v2** is the architecture method: the rules R1 to R10 below, enforced
+  by the architecture test and reviewed against
+  `docs/architecture-review.md`. Its definition is in tehas-docs,
+  `wiki/decisions/architecture-method.md`. This file carries what the
+  work here needs.
+
+The aim is a more resilient architecture, **not a new code style**. The
+style in `AGENTS.md` stays as it is. Resilient means:
+- a supplier changes, one module changes;
+- a supplier fails (an outage, a rate limit, an odd answer), and industry
+  carries on and reports it once;
+- a crash loses nothing;
+- a contract changes without a flag day.
+
+Keep it light: no rules on function length or naming, and no rewrite.
+
+## Before the fork
+
+1. **Wait for v1.0.0.** It is in the works (`docs/plans/2026-11-19-v1.0.0.md`).
+   The tag is the owner's. Do not fork before the tag `v1.0.0` exists.
+2. **The owner opens the branch to the gate.** `verify.yml` runs only on
+   pull requests into `main`, and only the owner changes the gate
+   (AGENTS.md, "The gate"). Before the first pull request into the branch,
+   ask the owner to add `refactor/coding-standard-v2` to its
+   `pull_request: branches`. Until then, run `scripts/verify.sh` yourself
+   on every pull request into the branch, and say so in it.
+
+## How the work runs
+
+1. **Fork.** Create `refactor/coding-standard-v2` from the commit tagged
+   `v1.0.0` and push it. Write the fork commit in the log at the end of
+   this file.
+2. **Work in pull requests into the branch.** Each step below is one or
+   more pull requests whose base is `refactor/coding-standard-v2`, each
+   small, behaviour-keeping and through the gate on its own. Merge them
+   into the branch as they pass (squash is fine there).
+3. **New work stays off industry meanwhile** (the owner, 2026-11-21: a
+   branch with a freeze). From the tag v1.0.0 until the branch merges,
+   nothing new starts on main. 1.0.x patch releases continue from main
+   for fixes that must land: critical, high and medium bugs, security.
+4. **Port what lands on main.** When a fix lands on main, merge
+   `origin/main` into the branch in a pull request of its own, "Port
+   main @ <sha>", as soon as it lands. Never rebase or force-push the
+   branch: others' pull requests are based on it. Write each port in the
+   log.
+5. **Finish.**
+   1. The last pull request into the branch writes `v2` in
+      `.tehas/coding-standard` (see "Done").
+   2. One pull request from `refactor/coding-standard-v2` into `main`,
+      merged with **a merge commit**, not squashed, so the steps stay in
+      main's history.
+   3. The version becomes 2.0.0 in `crates/industry/Cargo.toml` and
+      `Cargo.lock`, in a bump pull request (AGENTS.md, "Releasing
+      industry").
+   4. The tag and the host upgrades are the owner's.
+
+The architecture test reaches industry in step I0. While the branch is
+open, `.tehas/coding-standard` says `v1`, so the test is skipped. Run it
+on every pull request into the branch:
+
+```
+python3 -I scripts/architecture.py --force --base origin/refactor/coding-standard-v2
+```
+
+The pull request that lowers a count lowers its `max`. A `max` is never
+raised without a new `why`.
+
+## What must keep passing
+
+Every pull request: `scripts/verify.sh`, the whole gate, as AGENTS.md
+says. During a change, `cargo xtask quick`. The vendored tehas files stay
+as `cargo xtask tehas pull` wrote them. The surface test
+(`crates/xtask/tests/it/surface.rs`) holds `api/surface-1.0.txt` until
+step I9. **The tests decide what the behaviour is**: a step that changes
+what a test asserts, other than moving a test to a port's fake, is wrong.
+
+Hard rules that bind every step (AGENTS.md):
+- a factory is reached only through the factory API;
+- fail closed;
+- never stop a running cycle;
+- the priority decision is a pure function;
+- no secrets;
+- nothing merges into main on its own.
+
+**What may change in v2.0.0.** A major version may change the contract
+(`docs/contract.md`): the owner allowed APIs to change in v2.0.0
+(2026-11-19). This work changes it only where the refactoring needs to,
+and each change is:
+
+- named in the pull request and listed in the contract's "Changed in
+  2.0" section (step I9);
+- added beside the old term first and removed only in I9 (expand, then
+  contract);
+- agreed with its readers. Obeya calls the `/obeya/*` routes, tehas-e2e
+  builds `factory-api` at a tag (AGENTS.md, "End-to-end tests"), the
+  factories' dashboards read the host bridge, and the skills in this
+  repository call the commands.
+
+A change to the factory API, which is tehas's, is proposed in tehas, as
+hard rule 1 says.
+
+**Out of this work:** a GitLab or other second adapter. The ports are
+built general enough for GitHub and GitLab both (R2), with GitHub as the
+only adapter. The adapters plan of v2.0.0 (tehas-docs,
+`wiki/decisions/adapters.md`) follows on these ports.
+
+## The rules (coding standard v2)
+
+| Rule | Must hold |
+| --- | --- |
+| R1 One owner per piece of knowledge | A supplier's paths, fields, documents; a file's layout; a set of state words: each written in one module |
+| R2 Ports in our terms | Outside systems behind traits named for what industry needs, not `call(method, path, Value)`; the adapter alone knows the supplier; general enough for two suppliers, no further |
+| R3 Pure core | Decisions are pure functions; effects at the edge, journalled where a crash would lose work |
+| R4 Typed seams | No `serde_json::Value` across a seam; parse at the edge, every read field required, refuse what does not parse |
+| R5 Deep modules (should) | Small public surface against what a module hides; group by knowledge, not by kind of code; no pass-throughs, no god crates |
+| R6 Failures in the adapter | Time limits, retries, the points budget and edge cases inside the adapter; a few named outcomes out of it |
+| R7 Tests at the interface | Tests drive the ports' fakes, never GitHub's paths; adapters have contract tests on recorded samples |
+| R8 Inward dependencies | The core uses nothing of the shell or the adapters; the crate graph holds it |
+| R9 Expand, then contract | A new form beside the old, callers moved, the old removed in v2.0.0 |
+| R10 Small steps | Behaviour kept; each step its own pull request |
+
+## Where industry starts
+
+The review behind this plan was made at 44735424 and re-measured at
+1c56d28b (v1.0.0-beta.6) with the architecture test's draft checks. The
+counts are from grep and approximate. Re-measure at the fork.
+
+**Already as v2 asks:**
+- decision, queue, control, ticket-text, gateway, model-client and
+  concierge are deep;
+- labels have one owner, `queue::ticket::label`, tested against the
+  vendored `labels.tsv`;
+- factory-api owns the factory API's shapes for every consumer;
+- the surface list already holds the contract the way R9 needs.
+
+**Where it departs:**
+
+- **github-client is a transport, not a GitHub module.** Its `call` takes
+  a method, a path and a JSON body and re-exports hyper's types. The
+  callers write the requests: about 90 REST paths and about 90 GraphQL
+  lines outside it, 51 of the paths in workshop and 27 in millwright.
+- **Every consumer writes its own GitHub port:** about 11 narrow traits
+  (millwright 5, workshop 3, engineer 3, e.g. `engineer::finder::Github`,
+  `workshop::ticket_chat::Issues`), two `Gh` implementations (blocking and
+  async), and `struct Pull` defined 5 times. Some ports return `Value` "in
+  the shape of `github::ISSUE_QUERY`".
+- **No one owns the GitHub budget.** github-client caches, but what to read
+  is chosen in each crate. Workshop's issue query is 64% of an
+  installation's points (`docs/plans/2026-11-19-github-reads-v1.1.0.md`).
+- **settings is shallow and its writer lives elsewhere.** About 230 public
+  items in one lib.rs, and `industry/src/edit.rs` writes the same TOML
+  files itself.
+- **A factory is reached three ways:** industry's `Backend`, gate-client,
+  and engineer's own traits.
+- **Two god crates.** workshop (about 36k lines) and industry (about 29k)
+  have tests that reach into 42 and 39 of their modules: their interface
+  is their internals.
+- **Untyped data everywhere:** about 540 function signatures carry
+  `Value`.
+- **Label words outside their owner:** 17 places.
+- **One effect in a pure crate:** rubrics reads its files itself
+  (`crates/rubrics/src/lib.rs:321`).
+
+**Draft checks and their counts at 1c56d28b:**
+
+| Check | Rule | Count | Aim |
+| --- | --- | --- | --- |
+| `github-paths` (REST paths, `/graphql`, the API host outside github-client and github-app) | R1 | 90 | 0 |
+| `github-graphql` (GraphQL documents outside them) | R1 | about 91 | 0 |
+| `label-words` (`"tehas:..."` outside `queue/src/ticket.rs`) | R1 | 17 | 0 |
+| `pull-structs` (`struct Pull`) | R1 | 5 | 1 |
+| `untyped-signatures` (`Value` in a signature) | R4 | 544 | 0, or a floor written in `docs/architecture.md` |
+| `untyped-fields` (`Value` in a public field) | R4 | 20 | 0, or a floor written |
+| `core-effects` (decision, queue, control, ticket-text, rubrics) | R3 | 2 | 0 |
+
+A floor above 0 is allowed only where `Value` is the honest type, and is
+written down with its reason. Examples: the adapter's own parsing, a
+stored JSON column inside its store, a pass-through of a document
+industry does not read. The GraphQL pattern is a first draft; tighten it
+in I0 before it counts.
+
+## The steps
+
+In this order. I3 to I8 may overlap where a type and its port go
+together. Each "Done when" is checked before the next step leans on it.
+
+### I0. The test, the rules, the map
+
+- Copy `scripts/architecture.py` and its test from tehas-obeya main as
+  they are, and name the commit they came from in the pull request. The
+  script is the same file in every repository.
+- `architecture.toml` with the checks above, tightened, at the fork's
+  counts.
+- `.tehas/coding-standard` with `v1`.
+- `docs/architecture-review.md`, copied from tehas-obeya.
+- An architecture section in AGENTS.md: the rules in short, the test, the
+  review questions.
+- The test as a job of the gate. That is a gate change, so ask the owner
+  first.
+- A **Knowledge map** in a new `docs/architecture.md`: each piece of
+  knowledge, its owner, where else it is known with counts; each port,
+  its adapters, its fake; the crate graph.
+- A **Contract** section there: what v1.0.0 froze, and which of it this
+  work expects to change.
+- `docs/architecture-rubric.md` (the grading below) and a **Grades** table
+  with the baseline grade as its first row.
+
+Done when: the test holds at the fork's counts, the map lists every
+outside system and every port, and the baseline is graded.
+
+### I1. Fakes and tests at the ports
+
+A fake tracker and a fake code host, written against the ports of I4 and
+used by the tests in place of recorded GitHub calls. Done with I4, in the
+same pull requests: a port and its fake change together. Before a crate's
+GitHub calls move, its tests move to the fake. The adapter's own tests
+keep GitHub's shapes, as contract tests on recorded samples.
+
+Done when: no test outside github-client names a GitHub path or document.
+
+### I2. One vocabulary for ticket states
+
+`queue::ticket` already owns the labels. Every other crate says
+`State::Ready`, not `"tehas:ready"`.
+
+Done when: `label-words` is 0.
+
+### I3. The pure crates stay pure
+
+rubrics takes its files from its caller. Check the others the same way.
+
+Done when: `core-effects` is 0.
+
+### I4. Two GitHub ports in industry's terms
+
+- **A ticket tracker port:** tickets, states, the account behind a change
+  and its history, comments, blockers, milestones.
+- **A code host port:** pull requests, branches, checks, releases,
+  tokens.
+
+Both replace github-client's raw calls, github-app's and the consumers'
+11 traits, and the 5 `Pull` types become one. The GitHub adapter owns
+every path, document and field, the paging, the retries, the time limits
+and the **points budget** (R6). An outage or a rate limit is handled
+there, and reported once.
+
+Design both ports twice: two independent drafts each, read by fresh
+reviewers against R1, R2, R4, R6 and R7, and against how little of the
+rest changes. Write the choice in a spec under `docs/specs/`. Move one
+consumer crate at a time: engineer, millwright, workshop, industry.
+
+Done when: `github-paths` and `github-graphql` are 0, `pull-structs` is 1,
+and a fake code host that times out or rate-limits leaves the queue and
+the workshop running, with one report.
+
+### I5. settings owns its files
+
+The settings crate writes what it reads: `industry/src/edit.rs` moves
+into it. It offers a few views per consumer in place of 230 public items.
+It is where the industry's choice of adapter will be set later.
+
+Done when: no crate but settings opens `industry.toml` or `factory.toml`.
+
+### I6. One factory client
+
+gate-client folds into factory-api as one `Factory` handle over
+`Backend`. engineer's own factory traits go. No caller builds `tehas`
+arguments.
+
+Done when: a factory is reached one way, and the check that holds it is
+in `architecture.toml`.
+
+### I7. Carve the god crates by knowledge
+
+- workshop into GitHub sync (which goes to the ports), web, sessions and
+  auth.
+- industry into the loop, provisioning and the host.
+- Fold the shallow crates: control, github-app, web-kit, gate-client.
+
+Each piece gets a small public surface, and its tests move to it. The
+cut is the step's to settle from the map. Ask the owner before the first
+carve.
+
+Done when: no crate's tests reach into more than a few of its modules,
+and the crate graph holds R8.
+
+### I8. Typed seams
+
+`Value` leaves the seams as the ports, settings and the factory client
+are typed (I4 to I6). What is left is moved or written down as a floor.
+
+Done when: `untyped-signatures` and `untyped-fields` are 0 or at written
+floors.
+
+### I9. The contract for 2.0
+
+- `api/surface-2.0.txt` from `cargo xtask surface`. The old terms that
+  went are in `retired.names`.
+- `docs/contract.md` for 2.x, with a section "Changed in 2.0" listing
+  every change and its readers.
+- A tehas-e2e pull request where factory-api changed, and an Obeya
+  issue where its routes did.
+
+Done when: the surface test holds the 2.0 list, and each reader of a
+changed term has its change open or merged.
+
+## Grading
+
+Each rule gets one band. The grade is the ten bands, never a sum.
+
+| Band | Score | Means |
+| --- | --- | --- |
+| `absent` | 0 | The code breaks the rule widely, and nothing measures it |
+| `partial` | 0.25 | Holds in some modules; the breaks are not listed |
+| `mostly` | 0.75 | Holds except listed breaks, each counted in the test or written in `docs/architecture.md` |
+| `met` | 1 | Holds, or holds to a written floor, and CI checks it where it can |
+
+Pass lines:
+- **adopting:** every rule `partial` or better, the test in CI and the
+  map written;
+- **conformant:** R1 to R4 and R6 to R10 `met`, and R5 `mostly` or
+  better.
+
+The baseline is the session's reading at 1c56d28b, not yet graded by a
+fresh reviewer:
+
+| Rule | Band | Why |
+| --- | --- | --- |
+| R1 | partial | labels and factory-api have one owner; GitHub is known in five crates |
+| R2 | partial | `Backend` and the gateway are ports; GitHub is a transport |
+| R3 | mostly | the pure crates are pure but for rubrics; nothing checks it |
+| R4 | partial | factory-api and wire are typed; `Value` is everywhere else |
+| R5 | partial | two god crates; settings shallow |
+| R6 | partial | github-client caches; no budget owner, failures reach callers |
+| R7 | partial | many tests pin GitHub's shapes |
+| R8 | partial | crates exist, but the god crates hold everything |
+| R9 | mostly | the surface list holds 1.x; no 2.0 list yet |
+| R10 | not graded | |
+
+Grade at the end of I0, at the end of I4, and before the final pull
+request.
+- The grader sees only the code at that commit and the rubric, not this
+  plan or the session that wrote the code.
+- Each band names its evidence: a count, a file and line, a test.
+- A person confirms the grade.
+
+## Done
+
+All of these, in the last pull request into the branch:
+
+- every count in `architecture.toml` at 0 or at a floor written in
+  `docs/architecture.md`;
+- a fresh grade at **conformant**, confirmed by the owner;
+- `.tehas/coding-standard` says `v2`, and the architecture test passes
+  without `--force`, against the base;
+- `scripts/verify.sh` passes, and the surface test holds the 2.0 list.
+
+Then:
+1. the pull request into main, merged with a merge commit;
+2. the bump to 2.0.0;
+3. the owner's tag.
+
+## Open, for the owner
+
+- `refactor/coding-standard-v2` in `verify.yml`'s branches, and the
+  architecture test as a gate job (before I0's first pull request).
+- The carve of I7, once the map shows the crates.
+- Each contract change I9 lists, before it is made.
+
+## Log
+
+Append a line per event: the fork, each step's pull requests, each port
+of main, each grade.
+
+| Date | What | Commit or PR |
+| --- | --- | --- |
+| 2026-11-21 | Plan written; the owner chose a branch with a freeze | |
