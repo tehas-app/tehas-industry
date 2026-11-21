@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "body": {
+    "run": "work-406-2",
+    "live": true,
+    "offset": 0,
+    "next": 212,
+    "size": 212,
+    "text": "cargo test\nCompiling 100%\nGITHUB_TOKEN=[hidden]\ncurl -H \"Authorization: [hidden]\" https://api.example.org\ntest result: ok. 12 passed\n"
+  }
+}

@@ -380,6 +380,8 @@ pub struct App {
     /// them, and what they said last. Without them the line shows what the
     /// state and GitHub say alone.
     floor: OnceLock<Arc<dyn Floor>>,
+    /// Each factory's runs and their consoles, through its MCP server.
+    consoles: OnceLock<BTreeMap<String, Arc<dyn crate::console::Consoles>>>,
     floor_read: Mutex<FloorRead>,
     /// The senders, once `serve` sets them. Without them every message is
     /// refused.
@@ -945,6 +947,7 @@ impl App {
             images: OnceLock::new(),
             milestones: OnceLock::new(),
             floor: OnceLock::new(),
+            consoles: OnceLock::new(),
             floor_read: Mutex::new(FloorRead::default()),
             senders: OnceLock::new(),
             sent: Mutex::new(BTreeMap::new()),
@@ -988,6 +991,11 @@ impl App {
     /// status and a ticket's history, through the gate.
     pub fn keep_floor(&self, floor: Arc<dyn Floor>) {
         let _ = self.floor.set(floor);
+    }
+
+    /// Each factory's runs and their consoles, for Obeya's session console.
+    pub fn keep_consoles(&self, consoles: BTreeMap<String, Arc<dyn crate::console::Consoles>>) {
+        let _ = self.consoles.set(consoles);
     }
 
     /// `f`'s `tehas status --json`, read at most every

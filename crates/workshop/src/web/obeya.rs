@@ -34,6 +34,12 @@ const FILING_UNDER_WAY: &str =
     "The last press may still be filing this ticket. Look for it before pressing File again.";
 /// A person who may not read the factory's repository.
 const NOT_A_READER: &str = "Your account cannot read this factory's repository.";
+/// A ticket the session console is asked of that is not open here.
+const NO_OPEN_TICKET: &str = "There is no such open ticket here.";
+/// A console the factory did not give.
+const UNREAD_CONSOLE: &str = "The console could not be read.";
+/// How long one read of the factory for the console may take.
+const CONSOLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const UNREAD_QUEUE: &str = "The work order has not been read yet.";
 const UNREAD_RELEASES: &str = "The releases have not been read yet.";
 const NOT_MADE: &str = "The next release and the backlog are not both made yet.";
@@ -165,6 +171,9 @@ impl App {
             (&Method::POST, ["releases", "move"]) => self.obeya_place(f, &person, req).await,
             (&Method::GET, ["ticket", n]) => self.obeya_ticket(f, n, &person).await,
             (&Method::GET, ["ticket", n, "entry", id]) => self.obeya_entry(f, n, id).await,
+            (&Method::GET, ["ticket", n, "session"]) => {
+                self.obeya_session(f, n, req.uri().query()).await
+            }
             (&Method::POST, ["ticket", n, "act"]) => self.obeya_act(f, n, &person, req).await,
             (&Method::POST, ["ticket", n, "comment"]) => {
                 self.obeya_comment(f, n, &person, req).await
@@ -1130,6 +1139,80 @@ impl App {
             },
             Ok(None) => not_found(),
             Err(e) => error(StatusCode::BAD_GATEWAY, &e),
+        }
+    }
+
+    /// `GET .../ticket/<n>/session?offset=<bytes>`: a chunk of the console
+    /// of the run the factory is on for open ticket `n`, building or
+    /// planning, else of its last run, cleaned for a page (`crate::console`).
+    /// Without an offset it is the end of the console; with one, what
+    /// follows it. `{"run": null}` when the ticket has no run with a
+    /// console.
+    async fn obeya_session(&self, f: &str, n: &str, query: Option<&str>) -> Response<Out> {
+        use crate::console;
+        let (t, setup, n) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let offset = match query.and_then(|q| param(q, "offset")) {
+            None => None,
+            Some(o) => match o.parse::<u64>() {
+                Ok(o) => Some(o),
+                Err(_) => {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "The offset is not a number of bytes.",
+                    );
+                }
+            },
+        };
+        match self.read_issue(t, setup, n, Age::Recent).await {
+            Ok(Some(issue)) if issue["state"].as_str() != Some("CLOSED") => {}
+            Ok(_) => return error(StatusCode::NOT_FOUND, NO_OPEN_TICKET),
+            Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
+        }
+        let Some(c) = self.consoles.get().and_then(|c| c.get(f)) else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, UNREAD_CONSOLE);
+        };
+        let read = async {
+            let Some(run) = console::current_run(&c.sessions(n).await?, n) else {
+                return Ok(json!({ "run": null }));
+            };
+            let logs = match run.logs.clone() {
+                Some(l) => l,
+                None => c.session(&run.id).await?["session"]["logs"].take(),
+            };
+            if !console::has_log(&logs, console::LOG) {
+                return Ok(json!({ "run": null }));
+            }
+            let start = match offset {
+                Some(o) => o,
+                None => {
+                    let probe = c.log(&run.id, console::LOG, 0, 1).await?;
+                    console::tail_start(probe["size"].as_u64().ok_or("the log has no size")?)
+                }
+            };
+            let got = c.log(&run.id, console::LOG, start, console::CHUNK).await?;
+            let size = got["size"].as_u64().ok_or("the log has no size")?;
+            let text = got["text"].as_str().ok_or("the log has no text")?;
+            let start = got["offset"].as_u64().unwrap_or(start);
+            let s = console::shown(text, start, size, run.live, offset.is_none());
+            Ok::<_, String>(json!({
+                "run": run.id,
+                "live": run.live,
+                "offset": s.offset,
+                "next": s.next,
+                "size": size,
+                "text": s.text,
+            }))
+        };
+        match tokio::time::timeout(CONSOLE_WAIT, read).await {
+            Ok(Ok(v)) => json_answer(StatusCode::OK, &v),
+            Ok(Err(e)) => {
+                eprintln!("industry-workshop: {f} #{n}: the session console: {e}");
+                error(StatusCode::BAD_GATEWAY, UNREAD_CONSOLE)
+            }
+            Err(_) => error(StatusCode::GATEWAY_TIMEOUT, UNREAD_CONSOLE),
         }
     }
 
