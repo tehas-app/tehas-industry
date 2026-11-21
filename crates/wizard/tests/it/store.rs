@@ -120,6 +120,42 @@ fn a_ticket_set_moves_the_version_and_a_filed_one_stays() {
 }
 
 #[test]
+fn every_card_is_kept_as_a_ticket_version_until_the_draft_goes() {
+    let (_d, s) = store();
+    let id = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
+    let other = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    assert_eq!(s.ticket_versions(id).unwrap(), vec![]);
+    s.set_ticket(id, Kind::Feature, "Contacts", "Import", "B1", 101)
+        .unwrap();
+    s.set_ticket(other, Kind::Bug, "Panel", "Else", "X", 101)
+        .unwrap();
+    s.set_ticket(id, Kind::Feature, "Contacts", "Import a CSV", "B2", 102)
+        .unwrap();
+    let got: Vec<(u32, i64, String, String)> = s
+        .ticket_versions(id)
+        .unwrap()
+        .into_iter()
+        .map(|v| (v.n, v.at, v.title, v.body))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (1, 101, "Import".into(), "B1".into()),
+            (2, 102, "Import a CSV".into(), "B2".into())
+        ]
+    );
+    s.mark_filed(id, 7, "u").unwrap();
+    assert!(
+        !s.set_ticket(id, Kind::Feature, "Contacts", "Late", "B3", 103)
+            .unwrap()
+    );
+    assert_eq!(s.ticket_versions(id).unwrap().len(), 2);
+    assert_eq!(s.sweep(100 + 400 * DAY).unwrap(), 1);
+    assert_eq!(s.ticket_versions(id).unwrap().len(), 2);
+    assert_eq!(s.ticket_versions(other).unwrap(), vec![]);
+}
+
+#[test]
 fn a_store_made_again_gives_the_same_id_another_key() {
     let (d, s) = store();
     let first = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();

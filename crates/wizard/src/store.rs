@@ -47,6 +47,16 @@ CREATE TABLE IF NOT EXISTS lines (
     issue INTEGER,
     PRIMARY KEY (draft, seq)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ticket_versions (
+    draft INTEGER NOT NULL REFERENCES drafts (id) ON DELETE CASCADE,
+    n INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    part TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    PRIMARY KEY (draft, n)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS uses (
     factory TEXT NOT NULL,
     login TEXT NOT NULL,
@@ -95,6 +105,18 @@ fn big(v: i64) -> u64 {
 
 fn small(v: i64) -> u32 {
     u32::try_from(v).unwrap_or(u32::MAX)
+}
+
+/// One ticket the review card showed, as the model proposed it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TicketVersion {
+    /// 1 for the first card of the draft.
+    pub n: u32,
+    pub at: i64,
+    pub kind: String,
+    pub part: String,
+    pub title: String,
+    pub body: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -553,8 +575,9 @@ impl Store {
         next.map(small).ok_or(Stale::Changed)
     }
 
-    /// The ticket text as the model proposed it, after the neutral pass.
-    /// False, and nothing changed, when the draft was filed.
+    /// The ticket text as the model proposed it, after the neutral pass,
+    /// kept as the draft's next ticket version too. False, and nothing
+    /// changed, when the draft was filed.
     pub fn set_ticket(
         &self,
         draft: i64,
@@ -579,10 +602,42 @@ impl Store {
         if changed == 0 {
             return Ok(false);
         }
+        tx.execute(
+            "INSERT INTO ticket_versions (draft, n, at, kind, part, title, body)
+             SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6
+             FROM ticket_versions WHERE draft = ?1",
+            params![draft, now, kind.word(), part, title, body],
+        )
+        .map_err(sqlerr)?;
         let step = Self::step_now(&tx, draft)?;
         Self::line(&tx, draft, Who::Card, title, step, now)?;
         tx.commit().map_err(sqlerr)?;
         Ok(true)
+    }
+
+    /// Every ticket the card showed for `draft`, oldest first. They go with
+    /// the draft when it is discarded or swept, and stay when it is filed.
+    pub fn ticket_versions(&self, draft: i64) -> Result<Vec<TicketVersion>, String> {
+        let db = self.db();
+        let mut q = db
+            .prepare(
+                "SELECT n, at, kind, part, title, body FROM ticket_versions
+                 WHERE draft = ?1 ORDER BY n",
+            )
+            .map_err(sqlerr)?;
+        q.query_map(params![draft], |r| {
+            Ok(TicketVersion {
+                n: small(r.get(0)?),
+                at: r.get(1)?,
+                kind: r.get(2)?,
+                part: r.get(3)?,
+                title: r.get(4)?,
+                body: r.get(5)?,
+            })
+        })
+        .map_err(sqlerr)?
+        .collect::<Result<_, _>>()
+        .map_err(sqlerr)
     }
 
     /// The team's memory was searched for this draft.
