@@ -1,0 +1,19 @@
+# One pass of the field-report intake: `industry om intake`, which reads the
+# tehas-om outbox of each factory whose factory.toml has [om] and files its
+# drafts on the factory's repository as the industry's App (spec
+# 2026-11-21-om-intake.md). It only reads the outbox, which tehas-om owns:
+# the user industry needs read access to it. Its secrets are industry.env,
+# for the App's key. It stops with 78 for settings or secrets before it
+# touches GitHub. It reaches no machine; it has the incus-admin group as
+# every industry service does. Installed on every host, enabled by hand with its timer
+# where tehas-om runs beside the industry.
+[Unit]
+Description=industry: file tehas-om's field reports
+
+[Service]
+Type=oneshot
+User=industry
+SupplementaryGroups=incus-admin
+LoadCredentialEncrypted=industry.env
+StateDirectory=industry/state/om
+ExecStart=@BIN@/industry om intake --repo @SETTINGS@ --state @STATE@/om --secrets ${CREDENTIALS_DIRECTORY}

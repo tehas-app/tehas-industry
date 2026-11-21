@@ -15,10 +15,12 @@ pub const ENABLE: [&str; 4] = [
     "industry-disk.timer",
 ];
 
-/// Every host has the archive job's units, but `init` enables none: they
-/// are templates, one instance per project, enabled by hand
-/// (`deploy/README.md`, "Archiving a factory's history").
-const ALWAYS: [(&str, &str); 8] = [
+/// Every host has the archive job's units and the field-report intake's,
+/// but `init` enables none: the archive's are templates, one instance per
+/// project, and the intake runs only where tehas-om does; both are enabled
+/// by hand (`deploy/README.md`, "Archiving a factory's history" and "Field
+/// reports from tehas-om").
+const ALWAYS: [(&str, &str); 10] = [
     (
         "industry-gateway.service",
         include_str!("../../../../deploy/system/industry-gateway.service"),
@@ -50,6 +52,14 @@ const ALWAYS: [(&str, &str); 8] = [
     (
         "industry-archive@.timer",
         include_str!("../../../../deploy/system/industry-archive@.timer"),
+    ),
+    (
+        "industry-om.service",
+        include_str!("../../../../deploy/system/industry-om.service"),
+    ),
+    (
+        "industry-om.timer",
+        include_str!("../../../../deploy/system/industry-om.timer"),
     ),
 ];
 

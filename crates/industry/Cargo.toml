@@ -27,6 +27,8 @@ futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
+# `industry om intake`: the neutral pass on a field report's text.
+ticket-text = { path = "../ticket-text" }
 queue = { path = "../queue" }
 remanufacture = { path = "../remanufacture" }
 tokio.workspace = true

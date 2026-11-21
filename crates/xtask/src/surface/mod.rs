@@ -53,7 +53,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 19] = [
+pub const NOT_PUBLIC: [(&str, Why); 24] = [
     // Old keys the settings still parse: to refuse them with the fix, or to
     // ignore them with a warning.
     ("setting industry.toml [workshop] app_id", Why::Old),
@@ -83,6 +83,13 @@ pub const NOT_PUBLIC: [(&str, Why); 19] = [
     // [[app]] and its deploy token: read by nothing yet (epic #415).
     ("setting industry.toml app", Why::Building),
     ("secret INDUSTRY_DEPLOY_TOKEN", Why::Building),
+    // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
+    // nowhere yet.
+    ("command industry om", Why::Building),
+    ("command industry om intake", Why::Building),
+    ("flag industry om intake *", Why::Building),
+    ("section factory.toml [om]", Why::Building),
+    ("setting factory.toml [om] *", Why::Building),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the
