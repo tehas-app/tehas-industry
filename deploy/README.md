@@ -282,11 +282,11 @@ from it, or remove it, then run `create` again.
 
 `industry factory upgrade` is
 `tehas update --to <tag>` on the machine, then the same install again. A tag
-older than v0.10.0 has no installer and is refused before any machine is
-touched. From a release, the upgrade pushes the instance files and the
+older than v1.0.0, the lowest tehas industry manages, is refused with 78
+before any machine is touched. From a release, the upgrade pushes the instance files and the
 factory's tokens, as `create` makes them, before `tehas update`, which
 reads both: tokens left by an older industry can hold a name the new tag
-refuses, such as `GH_CYCLE_TOKEN` for v0.27.0. Tokens it cannot make stop
+refuses, such as `GH_CYCLE_TOKEN`. Tokens it cannot make stop
 the upgrade before the drain.
 
 With `[archive]` in `industry.toml`, the upgrade runs the archive job (see
@@ -372,8 +372,8 @@ brings its drain, so the factory arrives held until `industry factory undrain
 loop's factories.
 
 The product's clone comes as the source left it. On a factory that runs tehas
-v0.25.0 or later from a release, `create` fast-forwards it through `tehas
-setup`, which runs the gates after. A clone `tehas setup` cannot fast-forward
+from a release, `create` fast-forwards it through `tehas setup`, which runs
+the gates after. A clone `tehas setup` cannot fast-forward
 (local changes, its own commits, a detached HEAD, a fetch that fails) is left
 as it is, and `tehas setup` prints a line that names it and goes on to the
 gates.
@@ -437,7 +437,7 @@ What it does, in order:
 5. writes the export's `next` as the new cursor, only after the copy is in
    place, and by a temporary file of the run's own renamed over the name;
 6. when the factory's `tehas api --json` names `analytics`, runs `tehas
-   analytics export <tmp>/analytics.db --json` before `<tmp>` is removed and
+   analytics copy --to <tmp>/analytics.db --json` before `<tmp>` is removed and
    pulls the file to `<dir>/analytics/pending/<project>-<time>.db`, `<time>`
    being ten digits of Unix seconds. Exit 69 from tehas is analytics off and
    is said, not a failure; any other failure of the fetch fails the run,
@@ -652,12 +652,10 @@ Workflows, Administration, organisation permissions and events are off, and so
 is "Request user authorization (OAuth) during installation". Sign-in uses the
 client ID and secret, with the callback URLs given under the workshop below.
 
-A factory needs tehas v0.27.0 or later, whose `tehas setup` takes the app's ID
-and key and finds the rest itself. `factory create` hands them over, and
+Every tehas industry manages (v1.0.0 or later) takes the app's ID and key in
+`tehas setup` and finds the rest itself. `factory create` hands them over, and
 `create` and `upgrade` stop with 78 on an older tag. The batch millwright skips
-a factory on an older tag with one line naming it and its tag: there its
-cycles hold a token of the same app, so the app's comments are not
-millwright's to trust. `install` and `deploy/install` download as the app with
+a factory on an older tag with one line naming it and its tag. `install` and `deploy/install` download as the app with
 `--app-id` and `--app-key-file`; `--token-file` serves only the first download
 of a host with no app yet.
 
@@ -733,9 +731,8 @@ client ID, the client secret or the callback URLs. The millwright still acts
 as industry's app on the factory's repositories, so `factory create` writes
 `TEHAS_MILLWRIGHT_APP=<industry's login>` into the factory's `instance.env`
 beside the factory's own `TEHAS_GITHUB_APP_ID`, and the factory takes the
-millwright's labels and answers from industry's app. That needs tehas
-v0.30.0 or later: `factory create` and `factory upgrade` stop on an older
-tag of a factory with its own app. A `TEHAS_MILLWRIGHT_APP` line in the
+millwright's labels and answers from industry's app. Every tehas industry
+manages reads it. A `TEHAS_MILLWRIGHT_APP` line in the
 factory's own copy of `instance.env` is dropped; industry writes it.
 
 To give a factory its own app, one factory at a time:
@@ -806,14 +803,10 @@ out of a factory's tokens (tehas v0.27.0 refuses it there). A factory's
 Before the upgrade to 1.0, take these out while the host still runs 0.37.x,
 which warns of each and reads the new names.
 
-`factory upgrade` from a tehas older than v0.27.0 writes
-`TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN` (looked up) beside
-`TEHAS_GITHUB_APP_ID` in the copy of `instance.env` it pushes before `tehas
-update`, so the factory's older tehas can run `tehas update` to the new tag.
-`factory create`, and the install at the end of an upgrade, write neither for
-a factory whose tag is v0.27.0 or later, and the copy they push replaces one
-that still has them: tehas v0.27.0 warns of each on every command. A tag that
-is no release, such as a branch of a checkout, still gets both. Millwright's
+`factory create` and `factory upgrade` never write
+`TEHAS_GITHUB_APP_INSTALLATION` or `TEHAS_BOT_LOGIN`, whatever the tag, and
+the copy of `instance.env` they push drops a line of either that the
+factory's copy still has: tehas 1.x refuses both. Millwright's
 unit also still loads each of its factories' layers, which the previous
 release's upgrade check expects; that is dropped in the next release.
 
@@ -824,7 +817,7 @@ release's upgrade check expects; that is dropped in the next release.
    it runs hands the workshop that ID beside the key, so the workshop starts
    and keeps its settings clone pulled before the settings change. Until step
    4, factories keep running on their tehas, and the batch millwright skips
-   each factory still on a tehas older than v0.27.0 with one line.
+   each factory still on a tehas older than v1.0.0 with one line.
 2. Run `sudo industry github setup --existing --app-id <id> --app-key-file
    <pem>` with the app the factories use today. It stores the key. If the
    workshop signs users in, open the app's settings page on GitHub, generate a
@@ -834,7 +827,7 @@ release's upgrade check expects; that is dropped in the next release.
    the names listed above from `industry.toml` and from each
    `factories/*/instance.env`.
 4. After the merge reaches the host (`sudo systemctl start industry-pull`),
-   move each factory to tehas v0.27.0 or later with `sudo industry factory
+   move each factory to tehas v1.0.0 or later with `sudo industry factory
    upgrade <project>`, which drains it and waits for running cycles to end,
    or recreate it with `sudo industry factory create <project>` once
    `industry status` shows none running. Then run `sudo industry workshop

@@ -46,27 +46,27 @@ fn api_parses_the_spec_example() {
 fn api_millwright_null_or_left_out_is_none() {
     let null = Api::parse(&changed(API_JSON, |v| {
         v["millwright"] = Value::Null;
-        v["fixer"] = Value::Null;
     }))
     .unwrap();
     assert_eq!(null.millwright, None);
     let out = Api::parse(&changed(API_JSON, |v| {
         let o = v.as_object_mut().unwrap();
         o.remove("millwright");
-        o.remove("fixer");
     }))
     .unwrap();
     assert_eq!(out.millwright, None);
 }
 
+/// tehas 1.0 renamed `api.fixer` to `api.millwright` (`renames-1.0.tsv`),
+/// and industry manages tehas 1.x only, so the old name is not read.
 #[test]
-fn api_from_before_the_rename_gives_the_fixer_as_millwright() {
+fn api_fixer_is_not_read_as_the_millwright() {
     let api = Api::parse(&changed(API_JSON, |v| {
         v.as_object_mut().unwrap().remove("millwright");
         v["fixer"] = json!("old-login");
     }))
     .unwrap();
-    assert_eq!(api.millwright.as_deref(), Some("old-login"));
+    assert_eq!(api.millwright, None);
 }
 
 #[test]

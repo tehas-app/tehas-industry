@@ -43,9 +43,9 @@ pub const API: u64 = 1;
 /// The lowest tehas release industry manages. `industry settings check`
 /// refuses a factory whose tag is older. Within the supported range a
 /// capability is decided by `"api"` and the features below, never by the tag.
-/// v0.29.0 is the first with `tehas order` ([`START_ORDER`]), the one way
-/// industry hands a factory its queue's order (#1029).
-pub const LOWEST: &str = "v0.29.0";
+/// Industry 1.x manages tehas 1.x: every tehas release from v1.0.0 names
+/// each of [`NEEDED`] and [`OPTIONAL`], and speaks the 1.0 names only.
+pub const LOWEST: &str = "v1.0.0";
 
 // Every feature of `tehas api --json` industry reads, in one table. A factory
 // that lacks one of [`NEEDED`] is not managed; each of [`OPTIONAL`] turns on
@@ -184,22 +184,14 @@ pub struct Api {
     pub(crate) commit: Option<String>,
     pub repo: String,
     pub(crate) features: Vec<String>,
-    /// `TEHAS_MILLWRIGHT_LOGIN`, or none.
+    /// The millwright's login, or none.
     #[serde(default)]
     pub(crate) millwright: Option<String>,
-    /// The same, as a factory before tehas v0.14.0 names it. `parse` moves
-    /// it to `millwright`.
-    #[serde(default, rename = "fixer")]
-    old_fixer: Option<String>,
 }
 
 impl Api {
     pub fn parse(json: &str) -> Result<Self, Error> {
-        let mut api: Api = serde_json::from_str(json)?;
-        if api.millwright.is_none() {
-            api.millwright = api.old_fixer.take();
-        }
-        Ok(api)
+        Ok(serde_json::from_str(json)?)
     }
 
     pub fn has(&self, feature: &str) -> bool {
@@ -411,8 +403,9 @@ impl<'de> Deserialize<'de> for Running {
 }
 
 /// A running cycle or a line of history with the fields of its `progress`
-/// object at its top, where a tehas before 1.0 gives them. A field already
-/// at the top stays as it is; anything else is left alone.
+/// object, where tehas 1.x gives them, at its top, where these structs keep
+/// them. A field already at the top stays as it is; anything else is left
+/// alone.
 fn hoist_progress(mut v: Value) -> Value {
     if let Some(item) = v.as_object_mut()
         && let Some(Value::Object(progress)) = item.remove("progress")

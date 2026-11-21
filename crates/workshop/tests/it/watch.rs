@@ -1050,8 +1050,9 @@ async fn a_kept_ticket_that_is_no_longer_open_is_done() {
     assert_eq!(s.store.ticket(FACTORY, 40).unwrap().unwrap().1.len(), 1);
 }
 
-/// `tehas status --json` exits 1 on a failing factory and prints the status
-/// all the same; the progress line reads it. Any other code is a failure.
+/// `tehas status --json` exits 3 on a failing factory and prints the status
+/// all the same; the progress line reads it. Any other code is a failure,
+/// 1 too: tehas 1.x exits 1 for a command that failed.
 #[tokio::test]
 async fn the_floor_reads_a_failing_factorys_status() {
     use workshop::watch::{Floor, GateFloor};
@@ -1073,9 +1074,10 @@ async fn the_floor_reads_a_failing_factorys_status() {
     };
     assert!(floor(0).status("acme").await.is_ok());
     assert!(
-        floor(1).status("acme").await.is_ok(),
-        "exit 1 is a failing factory's status"
+        floor(3).status("acme").await.is_ok(),
+        "exit 3 is a failing factory's status"
     );
+    assert!(floor(1).status("acme").await.is_err());
     assert!(floor(2).status("acme").await.is_err());
 }
 

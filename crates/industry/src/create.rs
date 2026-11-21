@@ -1003,20 +1003,7 @@ pub struct Setup {
     /// The industry's app (`[github] app_id`), which `tehas setup` is told
     /// to act as; tehas looks its installation up itself.
     pub app_id: Option<u64>,
-    /// The option that names the labelers, as tehas at the factory's tag
-    /// spells it ([`labelers_option`]).
-    pub labelers_option: &'static str,
 }
-
-/// The first tehas release that finds its app's installation itself, which
-/// is all industry gives it: the app's ID and key.
-pub const MIN_TEHAS: &str = "v0.27.0";
-
-/// The first tehas release that trusts a second app as its millwright,
-/// `TEHAS_MILLWRIGHT_APP`. A factory with an app of its own needs it:
-/// industry's millwright acts as industry's app, which is then not the
-/// factory's.
-pub const MIN_TEHAS_FACTORY_APP: &str = "v0.30.0";
 
 /// The app a factory acts as, industry's app, and, when the two differ, the
 /// login of industry's app, which the factory trusts as its millwright.
@@ -1030,15 +1017,13 @@ impl FactoryApp {
     /// For `f` at `tag`, from its tokens: its own `[github]` with
     /// [`settings::FACTORY_APP_KEY`], else industry's app. Both logins are
     /// looked up only for a factory with an app of its own, whose slug must
-    /// be its key's. A release
-    /// older than [`MIN_TEHAS_FACTORY_APP`] cannot have one; a tag that is no
-    /// release is the owner's to place.
+    /// be its key's. Every tehas industry manages trusts a second app as its
+    /// millwright ([`MILLWRIGHT_APP`]).
     pub fn of<R: Runner>(
         r: &R,
         s: &settings::Settings,
         f: &settings::Factory,
         tokens: &str,
-        tag: Option<&str>,
     ) -> Result<FactoryApp, String> {
         let industry =
             crate::github::App::from(settings::app_id(s, tokens)?, &settings::app_key(tokens)?)?;
@@ -1049,17 +1034,6 @@ impl FactoryApp {
                 millwright: None,
             });
         };
-        if let Some(t) = tag
-            && crate::lifecycle::is_release_tag(t)
-            && crate::lifecycle::newer(MIN_TEHAS_FACTORY_APP, t)
-        {
-            return Err(format!(
-                "{}: tehas {t} is older than {MIN_TEHAS_FACTORY_APP}, the first release that trusts industry's app \
-                 as its millwright while acting as an app of its own; set the tag to {MIN_TEHAS_FACTORY_APP} or later, \
-                 or take [github] out of its factory.toml",
-                f.name
-            ));
-        }
         let app = crate::github::App::from(g.app_id, &settings::factory_app_key(tokens, &f.name)?)?;
         // The slug in the settings is what the workshop knows the factory's
         // pull requests by: it must be the key's.
@@ -1082,84 +1056,13 @@ impl FactoryApp {
     }
 }
 
-/// Refuse a tehas release older than [`MIN_TEHAS`], naming both. A tag that
-/// is no release, such as a branch of a checkout, is the owner's to place.
-pub fn check_min_tehas(tag: &str) -> Result<(), String> {
-    if crate::lifecycle::is_release_tag(tag) && crate::lifecycle::newer(MIN_TEHAS, tag) {
-        return Err(format!(
-            "tehas {tag} is older than {MIN_TEHAS}, the first release that acts as industry's GitHub App; \
-             set the factory's tag to {MIN_TEHAS} or later"
-        ));
-    }
-    Ok(())
-}
-
-/// What a tehas older than [`MIN_TEHAS`] still reads in `instance.env`: the
-/// app's installation on the factory's repository and the app's login. An
-/// upgrade pushes the new file before the machine's old tehas runs `tehas
-/// update`, and that tehas refuses an app ID with no installation. tehas
-/// from [`MIN_TEHAS`] warns of both on every command and ignores them, so
-/// they are written only for a tehas that reads them (see
-/// [`reads_old_app_lines`]).
-pub struct OldTehas {
-    pub installation: u64,
-    pub login: String,
-}
-
-/// Whether tehas at `tag` reads [`OldTehas`] beside the app ID: a release
-/// older than [`MIN_TEHAS`]. A tag that is no release, or none (an untagged
-/// checkout), cannot be placed, so it gets the lines: a newer tehas only
-/// warns of them, an older one refuses to run without them.
-pub fn reads_old_app_lines(tag: Option<&str>) -> bool {
-    match tag {
-        Some(t) if crate::lifecycle::is_release_tag(t) => crate::lifecycle::newer(MIN_TEHAS, t),
-        _ => true,
-    }
-}
-
-impl OldTehas {
-    /// Looked up when tehas at `tag` reads it ([`reads_old_app_lines`]),
-    /// none otherwise: nothing is asked of GitHub for a tehas that ignores
-    /// it.
-    pub fn when_read<R: Runner>(
-        r: &R,
-        app: &crate::github::App,
-        repo: &str,
-        tag: Option<&str>,
-    ) -> Result<Option<OldTehas>, String> {
-        if reads_old_app_lines(tag) {
-            OldTehas::look_up(r, app, repo).map(Some)
-        } else {
-            Ok(None)
-        }
-    }
-
-    /// Looked up as the app on `repo` (`owner/name`), the JSON Web Token in
-    /// a request's header only.
-    pub fn look_up<R: Runner>(
-        r: &R,
-        app: &crate::github::App,
-        repo: &str,
-    ) -> Result<OldTehas, String> {
-        Ok(OldTehas {
-            installation: crate::github::installation(r, app, repo)?,
-            login: crate::github::login(r, app)?,
-        })
-    }
-}
-
 /// `text`, a factory's `instance.env`, naming the industry's app and nothing
 /// of an app of the factory's own: the ID is `[github] app_id`, and the
-/// installation and logins are looked up. `old`, when given, is written
-/// beside it for a tehas older than [`MIN_TEHAS`]; without it, the file
-/// names neither, even when the factory's copy still does. tehas sources
-/// the file as shell, so the ID's line is last.
-pub fn with_app_id(
-    text: &str,
-    app_id: u64,
-    millwright: Option<&str>,
-    old: Option<&OldTehas>,
-) -> String {
+/// installation and logins are looked up by tehas itself, so the file names
+/// neither, even when the factory's copy still does: tehas 1.x refuses both
+/// (`renames-1.0.tsv`). tehas sources the file as shell, so the ID's line is
+/// last.
+pub fn with_app_id(text: &str, app_id: u64, millwright: Option<&str>) -> String {
     let mut out: String = text
         .lines()
         .filter(|l| {
@@ -1171,15 +1074,6 @@ pub fn with_app_id(
         })
         .map(|l| format!("{l}\n"))
         .collect();
-    // An old-tag tehas reads these while it runs `tehas update` to the new
-    // tag; the new tehas ignores them with a warning.
-    if let Some(old) = old {
-        out.push_str(&format!(
-            "# Set by industry for a tehas older than {MIN_TEHAS}.\n\
-             TEHAS_GITHUB_APP_INSTALLATION={}\nTEHAS_BOT_LOGIN={}\n",
-            old.installation, old.login
-        ));
-    }
     out.push_str(&format!(
         "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID={app_id}\n"
     ));
@@ -1191,7 +1085,7 @@ pub fn with_app_id(
     out
 }
 
-/// The setting of tehas [`MIN_TEHAS_FACTORY_APP`] and later that names a
+/// The setting of tehas that names a
 /// second app the factory trusts as its millwright. Industry writes it and
 /// drops any line of the factory's own copy.
 pub const MILLWRIGHT_APP: &str = "TEHAS_MILLWRIGHT_APP";
@@ -1204,7 +1098,7 @@ impl Setup {
             "setup",
             "--repo",
             &i.repo,
-            self.labelers_option,
+            "--labelers",
             &i.labellers.join(" "),
             "--control-issue",
             &i.control.to_string(),
@@ -1471,19 +1365,16 @@ pub fn upgrade_files(
     size: &settings::Size,
     app_id: u64,
     millwright: Option<&str>,
-    old: Option<&OldTehas>,
     tokens: &str,
     models: &[(String, String)],
 ) -> Result<UpgradeFiles, String> {
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let name = cycles_setting(&f.tag)?;
     let sized = instance_env(
-        &settings::with_lines(&with_app_id(&text, app_id, millwright, old), models),
+        &settings::with_lines(&with_app_id(&text, app_id, millwright), models),
         size.concurrency,
-        &f.tag,
-    )?;
+    );
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
     std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
@@ -1501,9 +1392,9 @@ pub fn upgrade_files(
     // before the machine reads it: the install's own comes after. The size
     // sets the variable, so the factory's file must not, and the file that
     // would be pushed must set it exactly once, to the size's value
-    // (AGENTS.md rule 2). The other name must not be in it at all: tehas
-    // from MAX_CYCLES_FROM refuses the old one.
-    for n in [TICKET_CONCURRENCY, MAX_CYCLES] {
+    // (AGENTS.md rule 2). The old name must not be in it at all: tehas 1.x
+    // refuses it (`renames-1.0.tsv`).
+    for n in [RENAMED_MAX_CYCLES, MAX_CYCLES] {
         if settings::envfile::value_of(&text, n).is_some() {
             return Err(format!(
                 "{}: {n} is set by the factory's size in industry.toml; take it out",
@@ -1515,12 +1406,12 @@ pub fn upgrade_files(
         std::fs::read_to_string(&env_file).map_err(|e| format!("{}: {e}", env_file.display()))?;
     let got: Vec<(String, String)> = settings::envfile::parse(&on_disk)
         .into_iter()
-        .filter(|(n, _)| n == TICKET_CONCURRENCY || n == MAX_CYCLES)
+        .filter(|(n, _)| n == RENAMED_MAX_CYCLES || n == MAX_CYCLES)
         .collect();
-    let want = [(name.to_owned(), size.concurrency.to_string())];
+    let want = [(MAX_CYCLES.to_owned(), size.concurrency.to_string())];
     if got != want {
         return Err(format!(
-            "{}: industry appends one line, {name}={}, and the copy it would push holds {got:?}",
+            "{}: industry appends one line, {MAX_CYCLES}={}, and the copy it would push holds {got:?}",
             repo_env.display(),
             size.concurrency,
         ));
@@ -2093,61 +1984,27 @@ fn apply<R: Runner>(
     run_steps(runner, &parts.finish, say)
 }
 
-/// The name tehas before [`MAX_CYCLES_FROM`] reads for how many cycles run
-/// side by side.
-pub const TICKET_CONCURRENCY: &str = "TEHAS_TICKET_CONCURRENCY";
-
-/// The name tehas [`MAX_CYCLES_FROM`] and later reads in its place. From
-/// that release on the old name stops every command with exit 78, and an
-/// older release ignores the new one, so the factory's tag picks the name.
+/// The name tehas reads for how many cycles run side by side, set from the
+/// factory's size.
 pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
 
-/// The first tehas release that reads [`MAX_CYCLES`]
-/// (tehas `api/renames-1.0.tsv`). Its prereleases read it too.
-pub const MAX_CYCLES_FROM: (u64, u64, u64) = (0, 31, 0);
+/// [`MAX_CYCLES`] before tehas 1.0, which refuses it with exit 78
+/// (`renames-1.0.tsv`). A file that would be pushed with it stops here.
+const RENAMED_MAX_CYCLES: &str = "TEHAS_TICKET_CONCURRENCY";
 
-/// The name of the size's setting for tehas at `tag`: [`MAX_CYCLES`] from
-/// [`MAX_CYCLES_FROM`], prereleases included, and [`TICKET_CONCURRENCY`]
-/// before it. A tag that is no release cannot be placed, so it stops here
-/// (AGENTS.md rule 2): either name would stop one side.
-pub fn cycles_setting(tag: &str) -> Result<&'static str, String> {
-    match crate::lifecycle::release_numbers(tag) {
-        Some(n) if n >= MAX_CYCLES_FROM => Ok(MAX_CYCLES),
-        Some(_) => Ok(TICKET_CONCURRENCY),
-        None => Err(format!(
-            "tag {tag:?} is no release tag vX.Y.Z, so industry cannot tell whether that tehas reads {MAX_CYCLES} or {TICKET_CONCURRENCY}"
-        )),
-    }
-}
-
-/// The `tehas setup` option that names the labelers, for tehas at `tag`:
-/// `--labelers` from [`MAX_CYCLES_FROM`], which renamed it with the setting
-/// and answers the old spelling with exit 64, and `--labellers` before it,
-/// which does not know the new one. A tag that is no release stops here.
-pub fn labelers_option(tag: &str) -> Result<&'static str, String> {
-    match crate::lifecycle::release_numbers(tag) {
-        Some(n) if n >= MAX_CYCLES_FROM => Ok("--labelers"),
-        Some(_) => Ok("--labellers"),
-        None => Err(format!(
-            "tag {tag:?} is no release tag vX.Y.Z, so industry cannot tell whether that tehas setup takes --labelers or --labellers"
-        )),
-    }
-}
-
-/// The factory's `instance.env` with its size's concurrency, under the name
-/// tehas at `tag` reads ([`cycles_setting`]). tehas sources the file as
-/// shell, so the last line wins; settings refuse both names in the
-/// repository's copy, so there is no other to win over.
-pub fn instance_env(text: &str, concurrency: u32, tag: &str) -> Result<String, String> {
-    let name = cycles_setting(tag)?;
+/// The factory's `instance.env` with its size's concurrency as
+/// [`MAX_CYCLES`]. tehas sources the file as shell, so the last line wins;
+/// settings refuse the name in the repository's copy, so there is no other
+/// to win over.
+pub fn instance_env(text: &str, concurrency: u32) -> String {
     let mut out = text.to_owned();
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
     out.push_str(&format!(
-        "# Set by industry from the factory's size.\n{name}={concurrency}\n"
+        "# Set by industry from the factory's size.\n{MAX_CYCLES}={concurrency}\n"
     ));
-    Ok(out)
+    out
 }
 
 /// Run `steps` in order. Stops at the first that fails and says which.
@@ -2414,27 +2271,19 @@ pub fn with_mcp(
 }
 
 /// The name in the factory's `~/.config/tehas/env` that tells it which
-/// industry runs it, for tehas before v0.31.0: its health and footer name
-/// the industry that runs it.
-pub const INDUSTRY_VERSION: &str = "TEHAS_INDUSTRY_VERSION";
-
-/// The name tehas v0.31.0 and later reads in place of [`INDUSTRY_VERSION`]
-/// (`checks.manager` in health). Those releases ignore the old name and older
-/// ones ignore this, so industry writes both, whatever the tag.
+/// industry runs it: its health (`checks.manager`) and footer name it.
 pub const MANAGER_VERSION: &str = "TEHAS_MANAGER_VERSION";
 
 /// `tokens` with industry's `version`: a line of the secrets that sets
-/// [`INDUSTRY_VERSION`] or [`MANAGER_VERSION`] is left out, and industry's
-/// own are added.
+/// [`MANAGER_VERSION`] is left out, and industry's own is added.
 pub fn with_industry_version(tokens: &str, version: &str) -> String {
     let mut out: String = tokens
         .lines()
-        .filter(|l| !matches!(sets(l), Some(INDUSTRY_VERSION | MANAGER_VERSION)))
+        .filter(|l| sets(l) != Some(MANAGER_VERSION))
         .map(|l| format!("{l}\n"))
         .collect();
     out.push_str(&format!(
         "# Set by industry: the industry that runs this factory.\n\
-         {INDUSTRY_VERSION}=v{version}\n\
          {MANAGER_VERSION}=v{version}\n"
     ));
     out
@@ -2674,7 +2523,7 @@ pub fn create<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     if let Some(f) = settings.factories.get(name) {
-        check_min_tehas(&f.tag).map_err(|e| format!("{name}: {e}"))?;
+        crate::lifecycle::check_supported(&f.tag).map_err(|e| format!("{name}: {e}"))?;
     }
     install(runner, settings, repo, secrets, name, false, say)
 }
@@ -2739,7 +2588,7 @@ pub fn install<R: Runner>(
     }
     // The key is checked before anything is touched: a bad one would stop at
     // tehas setup, after the machine.
-    let apps = FactoryApp::of(runner, settings, f, &all_tokens, Some(&f.tag))?;
+    let apps = FactoryApp::of(runner, settings, f, &all_tokens)?;
     let app = apps.app.clone();
     let tokens = env_tokens(settings, name, &all_tokens, gateway_providers.as_deref())?;
     let (chat, concierge) = mcp_readers(settings, name);
@@ -2785,18 +2634,14 @@ pub fn install<R: Runner>(
         .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
     let instance_env_file = work.0.join("instance.env");
     // Written once the platform is at hand and before the machine is
-    // touched. The machine runs the factory's tag when it reads the file;
-    // only a tag older than MIN_TEHAS gets the installation and login,
-    // looked up on GitHub.
+    // touched.
     let write_instance_env = || {
-        let old = OldTehas::when_read(runner, &app, &f.repo, Some(&f.tag))?;
         std::fs::write(
             &instance_env_file,
             instance_env(
-                &with_app_id(&env_text, app.id, apps.millwright.as_deref(), old.as_ref()),
+                &with_app_id(&env_text, app.id, apps.millwright.as_deref()),
                 size.concurrency,
-                &f.tag,
-            )?,
+            ),
         )
         .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };
@@ -2858,7 +2703,6 @@ pub fn install<R: Runner>(
                 endpoint: endpoint(&models_text, &instance.provider)?,
                 app_key: Some(app_key_for_setup(user)),
                 app_id: Some(app.id),
-                labelers_option: labelers_option(&f.tag)?,
                 instance,
             };
             // A machine already at the tag needs no download and no
@@ -2928,7 +2772,8 @@ pub fn install<R: Runner>(
 /// path it refuses under one of them is refused here, before the push
 /// (#1035). `tehas api` exits 78 before the instance is set up, which this
 /// comes before, so the console is asked for the verb itself. A release
-/// without it (feature `settings-rules`, tehas v0.29.0) is refused, as is
+/// without it (feature `settings-rules`, in every tehas from
+/// [`factory_api::LOWEST`]) is refused, as is
 /// any other failure (AGENTS.md rule 2).
 pub fn factory_settings_check<R: Runner>(
     runner: &R,

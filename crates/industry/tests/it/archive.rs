@@ -1115,18 +1115,17 @@ fn a_failed_analytics_export_fails_the_run_after_the_cursor_moves() {
     assert!(e.contains("copy the analytics: exit 1: disk full"), "{e}");
     assert!(
         !f.ran("analytics export"),
-        "only usage falls back: {:?}",
+        "no old form is asked: {:?}",
         f.calls()
     );
     assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "5-1-1");
     assert!(f.removed("/tmp/industry-archive.exp"), "{:?}", f.calls());
 }
 
-/// tehas before v0.31.0 has `analytics export <file>` and answers `analytics
-/// copy` with usage, exit 64. Usage, and only usage, falls back to the old
-/// form, and its copy is fetched as the new one's is.
+/// tehas 1.x answers the old `analytics export` with usage, and industry
+/// asks only `analytics copy`: usage from it is a failure, not a way back.
 #[test]
-fn a_tehas_before_the_copy_command_is_asked_with_export() {
+fn usage_from_the_copy_fails_the_run_and_asks_no_export() {
     let d = dir();
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
@@ -1134,30 +1133,9 @@ fn a_tehas_before_the_copy_command_is_asked_with_export() {
         "tehas analytics copy",
         out(64, "", "usage: tehas analytics ..."),
     );
-    run_archive(&f, d.path()).unwrap();
-    let calls = f.calls();
-    let at = |t: &str| calls.iter().position(|c| c.contains(t)).unwrap();
-    let copy = at("tehas analytics copy --to '/tmp/industry-archive.exp/analytics.db' --json");
-    let export = at("tehas analytics export '/tmp/industry-archive.exp/analytics.db' --json");
-    let pull = at("incus file pull acme-web/tmp/industry-archive.exp/analytics.db");
-    assert!(copy < export && export < pull, "{calls:#?}");
-    assert!(
-        analytics::pending_dir(d.path())
-            .join("acme-web-1792800000.db")
-            .is_file()
-    );
-}
-
-/// A failed old form is said as the export it is.
-#[test]
-fn a_failed_export_after_usage_fails_the_run_naming_the_export() {
-    let d = dir();
-    let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
-    f.containing("tehas analytics copy", out(64, "", "usage"));
-    f.containing("tehas analytics export", out(1, "", "disk full"));
     let e = run_archive(&f, d.path()).unwrap_err();
-    assert!(e.contains("export the analytics: exit 1: disk full"), "{e}");
+    assert!(e.contains("copy the analytics: exit 64"), "{e}");
+    assert!(!f.ran("analytics export"), "{:?}", f.calls());
 }
 
 #[test]

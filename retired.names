@@ -207,3 +207,27 @@ Loading::Map	#1491
 \bHOST_MESSAGE_HEALTH\b	#1496
 \bREFRESH_PR_STARTS\b	#1496
 \bfreeze_args\b	#1496
+
+# Industry 1.x manages tehas 1.x only: LOWEST is v1.0.0, and what only a
+# tehas below it needed goes. The old fixer field, the per-tag names of the
+# size's setting and of the labelers option, the app lines a tehas before
+# v0.27.0 read, the tag floors below LOWEST, and the version line under its
+# name before v0.31.0.
+\bold_fixer\b	#1533
+\blabelers_option\b	#1533
+\bcycles_setting\b	#1533
+\bMAX_CYCLES_FROM\b	#1533
+\bTICKET_CONCURRENCY\b	#1533
+\bMIN_TEHAS\b	#1533
+\bMIN_TEHAS_FACTORY_APP\b	#1533
+\bcheck_min_tehas\b	#1533
+\bOldTehas\b	#1533
+\breads_old_app_lines\b	#1533
+\brelease_numbers\b	#1533
+\bis_release_tag\b	#1533
+TEHAS_INDUSTRY_VERSION	#1533
+
+# The cycle findings' check of the factory's own improvement loop, which no
+# tehas 1.x has (tehas-app/tehas#1927).
+\bfactory_loop_held\b	#1016
+\bPlanUnsaid\b	#1016

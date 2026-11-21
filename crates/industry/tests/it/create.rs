@@ -511,16 +511,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         memory_gib: 8,
         concurrency: 3,
     };
-    let src = upgrade_files(
-        &f,
-        &size,
-        APP_ID,
-        None,
-        Some(&old_tehas()),
-        "TEHAS_X=1\n",
-        &[],
-    )
-    .unwrap();
+    let src = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[]).unwrap();
     let steps = src.push_steps(
         &machine(),
         Ids {
@@ -582,30 +573,26 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     );
     let sized = std::fs::read_to_string(&steps[0].args[2]).unwrap();
     assert!(
-        sized.ends_with("TEHAS_TICKET_CONCURRENCY=3\n") && sized.starts_with(ENV),
+        sized.ends_with("TEHAS_MAX_CYCLES=3\n") && sized.starts_with(ENV),
         "the factory's file with the size's line: {sized:?}"
     );
-    // An upgrade from a tehas older than v0.27.0 keeps what the machine's
-    // old-tag tehas reads while it runs `tehas update`.
-    assert!(sized.contains(&format!("{OLD_LINES}{ID_LINES}")), "{sized}");
+    // tehas 1.x looks the installation and the login up itself and refuses
+    // both as settings, so the copy names neither.
+    assert!(sized.contains(ID_LINES), "{sized}");
+    assert!(
+        !sized.contains("TEHAS_GITHUB_APP_INSTALLATION") && !sized.contains("TEHAS_BOT_LOGIN"),
+        "{sized}"
+    );
     // A file the factory does not have is not pushed, and a symlink out of
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
-    let what: Vec<String> = upgrade_files(
-        &f,
-        &size,
-        APP_ID,
-        None,
-        Some(&old_tehas()),
-        "TEHAS_X=1\n",
-        &[],
-    )
-    .unwrap()
-    .push_steps(&machine(), Ids { uid: 1, gid: 1 })
-    .iter()
-    .map(|s| s.what.clone())
-    .collect();
+    let what: Vec<String> = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[])
+        .unwrap()
+        .push_steps(&machine(), Ids { uid: 1, gid: 1 })
+        .iter()
+        .map(|s| s.what.clone())
+        .collect();
     assert_eq!(
         what,
         [
@@ -657,16 +644,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     };
     // The one line industry appends is allowed, and is the whole of what it
     // adds.
-    upgrade_files(
-        &f,
-        &size,
-        APP_ID,
-        None,
-        Some(&old_tehas()),
-        "TEHAS_X=1\n",
-        &[],
-    )
-    .expect("the plain case");
+    upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[]).expect("the plain case");
     // A file that sets the variable itself: the size sets it, so settings
     // would refuse the factory in the end, but the copy reaches the machine
     // first and tehas sources it as shell.
@@ -675,15 +653,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}TEHAS_TICKET_CONCURRENCY=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(
-        &f,
-        &size,
-        APP_ID,
-        None,
-        Some(&old_tehas()),
-        "TEHAS_X=1\n",
-        &[],
-    ) {
+    let e = match upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[]) {
         Ok(_) => panic!("a file that sets the size's own variable is refused"),
         Err(e) => e,
     };
@@ -693,9 +663,9 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     );
     // The copy itself is checked too, from the file that would be pushed:
     // whatever the reader, the last line of the copy must be the size's.
-    let sized = instance_env(&format!("{ENV}TEHAS_TICKET_CONCURRENCY=99\n"), 3, "v0.30.0").unwrap();
+    let sized = instance_env(&format!("{ENV}TEHAS_MAX_CYCLES=99\n"), 3);
     assert!(
-        sized.ends_with("TEHAS_TICKET_CONCURRENCY=3\n"),
+        sized.ends_with("TEHAS_MAX_CYCLES=3\n"),
         "the last line wins for the shell: {sized:?}"
     );
 }
@@ -809,7 +779,6 @@ fn setup() -> Setup {
         endpoint: "https://models.example/v1".to_owned(),
         app_key: None,
         app_id: None,
-        labelers_option: "--labellers",
     }
 }
 
@@ -928,7 +897,7 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
             "exec acme-web --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
              --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} \
              -- runuser -u tehas -- /home/tehas/tehas/current/bin/tehas setup \
-             --repo acme/web --labellers alice bob --control-issue 1 \
+             --repo acme/web --labelers alice bob --control-issue 1 \
              --provider local --model small-model --endpoint https://models.example/v1"
         ),
         "the release's own command, as a person would run it, with the token already in ~/.config/tehas/env"
@@ -1086,7 +1055,7 @@ impl Dirs {
                     models: Default::default(),
                     name: "acme-web".to_owned(),
                     dir: self.repo.join("factories/acme-web"),
-                    tag: "v0.27.0".to_owned(),
+                    tag: "v1.0.0".to_owned(),
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
                     priority: Priority::Normal,
@@ -1166,7 +1135,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
     let calls = fake.calls();
     assert!(
         calls[0]
-            .starts_with("git clone --quiet --branch v0.27.0 -- git@github.com:janit/tehas.git "),
+            .starts_with("git clone --quiet --branch v1.0.0 -- git@github.com:janit/tehas.git "),
         "{}",
         calls[0]
     );
@@ -1336,73 +1305,28 @@ fn the_tokens_files_are_private_and_outside_the_repository() {
 
 /// The factory's `instance.env` with the size's concurrency appended: what
 /// the instance gets, and what the upgrade pushes before `tehas update`.
+/// tehas 1.x reads `TEHAS_MAX_CYCLES` and refuses the old name, so it is the
+/// one name, whatever the tag.
 #[test]
 fn instance_env_gets_the_size_concurrency_last() {
     assert_eq!(
-        instance_env("TEHAS_REPO=acme/web", 3, "v0.30.0").unwrap(),
+        instance_env("TEHAS_REPO=acme/web", 3),
         "TEHAS_REPO=acme/web\n# Set by industry from the factory's size.\n\
-         TEHAS_TICKET_CONCURRENCY=3\n"
+         TEHAS_MAX_CYCLES=3\n"
     );
     assert_eq!(
-        instance_env("", 1, "v1.0.0-beta.1").unwrap(),
+        instance_env("", 1),
         "# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
     );
 }
 
-/// tehas v0.31.0 renamed the setting and refuses the old name with exit 78;
-/// v0.30.x ignores the new one. So the tag picks it, a prerelease as its
-/// release, and a tag that places no release stops before any machine.
+/// tehas 1.x spells the option as `TEHAS_ALLOWED_LABELERS` and answers the
+/// old `--labellers` with exit 64, so setup names the labelers one way.
 #[test]
-fn the_size_setting_is_named_for_the_factorys_tehas() {
-    use industry::create::cycles_setting;
-    for tag in ["v0.29.0", "v0.30.0", "v0.30.6", "v0.30.99-rc.1"] {
-        assert_eq!(cycles_setting(tag), Ok("TEHAS_TICKET_CONCURRENCY"), "{tag}");
-    }
-    for tag in [
-        "v0.31.0",
-        "v0.31.0-rc.1",
-        "v0.32.0",
-        "v1.0.0-beta.1",
-        "v1.0.0-rc.2",
-        "v1.0.0",
-        "v2.3.4",
-    ] {
-        assert_eq!(cycles_setting(tag), Ok("TEHAS_MAX_CYCLES"), "{tag}");
-    }
-    for tag in ["main", "0.31.0", "v1.0", ""] {
-        let e = cycles_setting(tag).unwrap_err();
-        assert!(e.contains("no release tag"), "{tag}: {e}");
-        assert!(instance_env("", 1, tag).is_err(), "{tag}");
-    }
-}
-
-/// tehas v0.31.0 renamed `tehas setup --labellers` to `--labelers` with the
-/// setting, and answers the old spelling with exit 64; v0.30.x does not know
-/// the new one. So the tag picks it, as it picks the size's setting.
-#[test]
-fn the_labelers_option_is_spelled_for_the_factorys_tehas() {
-    use industry::create::labelers_option;
-    for tag in ["v0.29.0", "v0.30.6", "v0.30.99-rc.1"] {
-        assert_eq!(labelers_option(tag), Ok("--labellers"), "{tag}");
-    }
-    for tag in [
-        "v0.31.0",
-        "v0.31.0-rc.1",
-        "v0.32.0",
-        "v1.0.0-beta.4",
-        "v1.0.0",
-    ] {
-        assert_eq!(labelers_option(tag), Ok("--labelers"), "{tag}");
-    }
-    for tag in ["main", "v1.0", ""] {
-        assert!(
-            labelers_option(tag).unwrap_err().contains("no release tag"),
-            "{tag}"
-        );
-    }
-    let mut s = setup();
-    s.labelers_option = "--labelers";
-    assert_eq!(&s.args()[3..5], ["--labelers", "alice bob"]);
+fn setup_names_the_labelers_as_tehas_1_spells_them() {
+    let args = setup().args();
+    assert_eq!(&args[3..5], ["--labelers", "alice bob"]);
+    assert!(!args.iter().any(|a| a == "--labellers"), "{args:?}");
 }
 
 #[test]
@@ -1817,15 +1741,15 @@ fn a_factory_with_its_own_models_does_not_need_a_server_in_its_pool() {
 fn fresh_release_machine() -> Fake {
     let fake = fresh_machine();
     fake.answer("ask: incus exec acme-web -- sh -c test", 1, "");
-    publish(&fake, &release_files("v0.27.0"));
+    publish(&fake, &release_files("v1.0.0"));
     fake
 }
 
-/// The release v0.27.0 of tehas-app/tehas on the fake GitHub, carrying
+/// The release v1.0.0 of tehas-app/tehas on the fake GitHub, carrying
 /// `files`, each holding its own name.
 fn publish(fake: &Fake, files: &[String]) {
     let files: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), f.as_str())).collect();
-    fake.github.release("tehas-app/tehas", "v0.27.0", &files);
+    fake.github.release("tehas-app/tehas", "v1.0.0", &files);
 }
 
 /// The requests for the release's files, which the API answers with a
@@ -1865,14 +1789,14 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
     let launch = find("incus launch");
     let push = find("incus file push --recursive ");
     let install = find(&format!(
-        "incus exec acme-web -- sh {RELEASE_DIR}/install --version v0.27.0 --from {RELEASE_DIR} tehas"
+        "incus exec acme-web -- sh {RELEASE_DIR}/install --version v1.0.0 --from {RELEASE_DIR} tehas"
     ));
     let setup = calls
         .iter()
         .position(|c| {
             c.contains(
                 "runuser -u tehas -- /home/tehas/tehas/current/bin/tehas setup --repo acme/web \
-                 --labellers alice --control-issue 1 --provider local --model small-model \
+                 --labelers alice --control-issue 1 --provider local --model small-model \
                  --endpoint https://models.example/v1",
             )
         })
@@ -1883,7 +1807,7 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
     );
     let download = said
         .iter()
-        .position(|l| l == "download tehas v0.27.0 from tehas-app/tehas")
+        .position(|l| l == "download tehas v1.0.0 from tehas-app/tehas")
         .expect("the download said");
     assert!(
         said.iter()
@@ -1900,7 +1824,7 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         calls[push]
     );
     let got = downloads(&fake);
-    assert_eq!(got.len(), release_files("v0.27.0").len(), "every file once");
+    assert_eq!(got.len(), release_files("v1.0.0").len(), "every file once");
     for s in &got {
         assert_eq!(
             s.header("authorization"),
@@ -1950,7 +1874,7 @@ fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
     assert!(!calls.iter().any(|c| c.contains("/install --version")));
     assert!(!calls.iter().any(|c| c.starts_with("incus launch")));
     assert!(
-        said.contains(&"tehas v0.27.0 is installed".to_owned()),
+        said.contains(&"tehas v1.0.0 is installed".to_owned()),
         "{said:?}"
     );
     assert!(
@@ -1977,7 +1901,7 @@ fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
 /// values to check.
 const VALID_ASKED: &str = "/home/tehas/tehas/current/libexec/console settings valid";
 
-/// The rules a release from tehas v0.29.0 prints, cut to what these tests
+/// The rules a tehas release prints, cut to what these tests
 /// use: the shape is host/docs/api.md's "Settings rules".
 const RULES: &str = r#"{"api":1,"required":["TEHAS_REPO","TEHAS_CONTROL_ISSUE"],"roles":["DEVELOPER"],"settings":[
 {"name":"TEHAS_REPO","rule":"repo","when":"required","default":null,"reason":"expected owner/name"},
@@ -2074,7 +1998,7 @@ fn a_release_with_settings_rules_checks_the_pushed_instance_env_with_its_console
         .push((VALID_ASKED.to_owned(), takes_all));
     let said = run_create(&fake, &d, &d.release()).unwrap();
     assert!(
-        said.contains(&"tehas v0.27.0 takes instance.env".to_owned()),
+        said.contains(&"tehas v1.0.0 takes instance.env".to_owned()),
         "{said:?}"
     );
     let calls = fake.calls();
@@ -2099,7 +2023,7 @@ fn a_release_with_settings_rules_checks_the_pushed_instance_env_with_its_console
     for want in [
         ("TEHAS_REPO", "acme/web"),
         ("TEHAS_ALLOWED_LABELERS", "alice"),
-        ("TEHAS_TICKET_CONCURRENCY", "1"),
+        ("TEHAS_MAX_CYCLES", "1"),
     ] {
         assert!(
             pairs.contains(&(want.0.to_owned(), want.1.to_owned())),
@@ -2117,7 +2041,7 @@ fn a_value_the_factorys_rules_refuse_stops_the_create_with_its_reason_before_the
         .push((VALID_ASKED.to_owned(), refuses_repo));
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.ends_with("instance.env: tehas v0.27.0 refuses: TEHAS_REPO: expected owner/name"),
+        e.ends_with("instance.env: tehas v1.0.0 refuses: TEHAS_REPO: expected owner/name"),
         "{e}"
     );
     assert!(!the_instance_env_was_pushed(&fake), "{:#?}", fake.calls());
@@ -2137,7 +2061,7 @@ fn a_setting_the_factorys_rules_require_and_the_file_leaves_out_stops_the_create
         .push((VALID_ASKED.to_owned(), takes_all));
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.ends_with("tehas v0.27.0 refuses: TEHAS_NEW_REQUIRED is not set"),
+        e.ends_with("tehas v1.0.0 refuses: TEHAS_NEW_REQUIRED is not set"),
         "{e}"
     );
     assert!(!the_instance_env_was_pushed(&fake));
@@ -2208,7 +2132,7 @@ fn a_low_gate_under_a_factory_tree_stops_the_create_with_the_factorys_reason_bef
         let e = run_create(&fake, &d, &d.release()).unwrap_err();
         assert!(
             e.ends_with(
-                "tehas v0.27.0 refuses: TEHAS_LOW_GATE: expected a command outside the tehas home, the instance directory and the work repository"
+                "tehas v1.0.0 refuses: TEHAS_LOW_GATE: expected a command outside the tehas home, the instance directory and the work repository"
             ),
             "{tree}: {e}"
         );
@@ -2380,7 +2304,7 @@ fn a_release_without_settings_rules_stops_the_create_before_the_push() {
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.contains(
-            "tehas v0.27.0 has no feature \"settings-rules\", so it cannot check instance.env"
+            "tehas v1.0.0 has no feature \"settings-rules\", so it cannot check instance.env"
         ),
         "{e}"
     );
@@ -2407,7 +2331,7 @@ fn a_release_without_an_installer_touches_no_machine() {
     let d = Dirs::new();
     let fake = fresh_machine();
     fake.answer("ask: incus exec acme-web -- sh -c test", 1, "");
-    let without: Vec<String> = release_files("v0.27.0")
+    let without: Vec<String> = release_files("v1.0.0")
         .into_iter()
         .filter(|f| !f.starts_with("install"))
         .collect();
@@ -2478,7 +2402,7 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
     let calls = fake.calls();
     assert!(
         calls.iter().any(|c| c.contains(
-            "tehas setup --repo acme/web --labellers alice --control-issue 1 --provider local \
+            "tehas setup --repo acme/web --labelers alice --control-issue 1 --provider local \
              --model small-model --endpoint http://192.0.2.1:8480/main/v1"
         )),
         "{calls:#?}"
@@ -2652,21 +2576,6 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
     assert!(settings::is_industry_env(github_app::KEY));
 }
 
-/// What an old-tag tehas reads beside the ID: the installation the fake's
-/// lookup answers and the app's login.
-fn old_tehas() -> industry::create::OldTehas {
-    industry::create::OldTehas {
-        installation: 174_742_089,
-        login: "acme-industry[bot]".to_owned(),
-    }
-}
-
-/// The lines `with_app_id` writes after the factory's own for a tehas older
-/// than v0.27.0, before the ID's.
-const OLD_LINES: &str = "# Set by industry for a tehas older than v0.27.0.\n\
-                         TEHAS_GITHUB_APP_INSTALLATION=174742089\n\
-                         TEHAS_BOT_LOGIN=acme-industry[bot]\n";
-
 /// The lines `with_app_id` writes last: the app industry acts as.
 const ID_LINES: &str = "# Set by industry: the app it acts as.\n\
                         TEHAS_GITHUB_APP_ID=5452597\n";
@@ -2674,10 +2583,9 @@ const ID_LINES: &str = "# Set by industry: the app it acts as.\n\
 #[test]
 fn the_instance_env_names_only_the_industrys_app() {
     // The factory's own app lines go, and only the industry's app is
-    // written: tehas from v0.27.0 warns of the installation and the login on
-    // every command.
+    // written: tehas 1.x refuses the installation and the login as settings.
     let text = format!("{ENV}{OLD_APP_ENV}");
-    let got = industry::create::with_app_id(&text, APP_ID, None, None);
+    let got = industry::create::with_app_id(&text, APP_ID, None);
     assert_eq!(got, format!("{ENV}{ID_LINES}"));
     for gone in [
         "TEHAS_GITHUB_APP_INSTALLATION",
@@ -2686,26 +2594,6 @@ fn the_instance_env_names_only_the_industrys_app() {
     ] {
         assert!(!got.contains(gone), "{gone} in {got}");
     }
-    // A tehas older than v0.27.0 still reads the installation and login
-    // while it runs `tehas update` to the new tag.
-    let got = industry::create::with_app_id(&text, APP_ID, None, Some(&old_tehas()));
-    assert_eq!(got, format!("{ENV}{OLD_LINES}{ID_LINES}"));
-    assert!(!got.contains("TEHAS_MILLWRIGHT_LOGIN"), "{got}");
-}
-
-#[test]
-fn only_a_tehas_older_than_v0_27_0_reads_the_installation_and_login() {
-    use industry::create::reads_old_app_lines;
-    for old in ["v0.25.1", "v0.26.9", "v0.27.0-rc.1"] {
-        assert!(reads_old_app_lines(Some(old)), "{old}");
-    }
-    for new in ["v0.27.0", "v0.27.1", "v0.28.0", "v1.0.0"] {
-        assert!(!reads_old_app_lines(Some(new)), "{new}");
-    }
-    // A tag that is no release, or an untagged checkout, cannot be placed:
-    // an older tehas would refuse to run without them, a newer one warns.
-    assert!(reads_old_app_lines(Some("main")));
-    assert!(reads_old_app_lines(None));
 }
 
 #[test]
@@ -2725,16 +2613,16 @@ fn create_writes_only_the_app_id() {
         .filter(|l| l.starts_with("TEHAS_GITHUB_APP_ID="))
         .collect();
     assert_eq!(ids, ["TEHAS_GITHUB_APP_ID=5452597"], "{env}");
-    // The factory's tag is v0.27.0: the copy pushed in place of the
-    // machine's names neither the installation nor the login, and neither is
-    // looked up.
+    // The copy pushed in place of the machine's names neither the
+    // installation nor the login, and neither is looked up: tehas 1.x looks
+    // both up itself and refuses them as settings.
     assert!(env.contains(ID_LINES), "{env}");
     for gone in [
         "TEHAS_GITHUB_APP_INSTALLATION",
         "TEHAS_BOT_LOGIN",
         "TEHAS_MILLWRIGHT_LOGIN",
         "GH_TOKEN",
-        "older than v0.27.0",
+        "older than",
     ] {
         assert!(!env.contains(gone), "{gone} in {env}");
     }
@@ -2743,7 +2631,7 @@ fn create_writes_only_the_app_id() {
         !asked
             .iter()
             .any(|c| c == &format!("{LOOKUP}acme/web/installation")),
-        "nothing is looked up for a tehas that ignores it: {asked:#?}"
+        "nothing is looked up for tehas: {asked:#?}"
     );
     assert!(!asked.iter().any(|c| c == APP_LOGIN), "{asked:#?}");
     let pushed = fake.pushed.borrow();
@@ -2768,7 +2656,7 @@ fn create_passes_app_id_and_key_to_setup() {
     let calls = fake.calls();
     assert!(
         calls.iter().any(|c| c.contains(
-            "tehas setup --repo acme/web --labellers alice --control-issue 1 --provider local \
+            "tehas setup --repo acme/web --labelers alice --control-issue 1 --provider local \
              --model small-model --endpoint https://models.example/v1 --app-id 5452597 \
              --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
         )),
@@ -2894,28 +2782,34 @@ fn a_user_token_stops_the_create_before_any_command() {
     }
 }
 
+/// Industry manages tehas 1.x only: `create` refuses a release older than
+/// `factory_api::LOWEST` before it touches anything. A branch of a checkout
+/// is no release; it is the owner's to place.
 #[test]
-fn a_tehas_older_than_the_minimum_is_refused_naming_both() {
-    use industry::create::{MIN_TEHAS, check_min_tehas};
-    assert_eq!(MIN_TEHAS, "v0.27.0");
-    assert!(check_min_tehas("v0.27.0").is_ok());
-    assert!(check_min_tehas("v0.27.1").is_ok());
-    assert!(check_min_tehas("v0.100.0").is_ok());
-    assert!(check_min_tehas("v1.0.0").is_ok());
-    // v0.26.0 was released without the app work: it is older too.
-    for old in ["v0.26.0", "v0.26.9", "v0.8.0", "v0.27.0-rc.1"] {
-        let e = check_min_tehas(old).unwrap_err();
-        assert!(e.contains(old) && e.contains("v0.27.0"), "{e}");
+fn a_tehas_older_than_lowest_is_refused_before_anything_is_touched() {
+    use industry::lifecycle::check_supported;
+    assert_eq!(factory_api::LOWEST, "v1.0.0");
+    for ok in ["v1.0.0", "v1.0.1", "v1.2.0-beta.2", "v2.0.0", "main"] {
+        assert!(check_supported(ok).is_ok(), "{ok}");
     }
-    // A branch of a checkout is no release; it is the owner's to place.
-    assert!(check_min_tehas("main").is_ok());
+    for old in [
+        "v0.37.0",
+        "v0.31.0",
+        "v0.27.0",
+        "v0.8.0",
+        "v1.0.0-rc.1",
+        "v1.0.0-beta.7",
+    ] {
+        let e = check_supported(old).unwrap_err();
+        assert!(e.contains(old) && e.contains("v1.0.0"), "{e}");
+    }
 
     let d = Dirs::new();
     let mut s = d.release();
-    s.factories.get_mut("acme-web").unwrap().tag = "v0.26.9".to_owned();
+    s.factories.get_mut("acme-web").unwrap().tag = "v0.37.0".to_owned();
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &s).unwrap_err();
-    assert!(e.contains("v0.26.9") && e.contains("v0.27.0"), "{e}");
+    assert!(e.contains("v0.37.0") && e.contains("v1.0.0"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 
@@ -3436,7 +3330,7 @@ fn a_successful_create_leaves_no_copies() {
             .all(|p| !p.contains("industry-kept"))
     );
     let live = files.iter().find(|(p, _)| p == LIVE_ENV).unwrap();
-    assert!(live.1.contains("TEHAS_TICKET_CONCURRENCY=1"), "the new one");
+    assert!(live.1.contains("TEHAS_MAX_CYCLES=1"), "the new one");
     let calls = fake.calls();
     let at = |part: &str| {
         calls
@@ -3501,10 +3395,7 @@ fn a_failure_after_setup_accepted_the_files_keeps_them() {
     assert_eq!(e, "install.sh --check: exit 1");
     let files = fake.files_under(CONFIG);
     let live = files.iter().find(|(p, _)| p == LIVE_ENV).unwrap();
-    assert!(
-        live.1.contains("TEHAS_TICKET_CONCURRENCY=1"),
-        "tehas took it"
-    );
+    assert!(live.1.contains("TEHAS_MAX_CYCLES=1"), "tehas took it");
     assert!(!files.iter().any(|(p, _)| p.contains("industry-kept")));
 }
 
@@ -4393,9 +4284,10 @@ fn a_factory_is_given_industrys_version_whatever_the_secrets_set() {
             "GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\nTEHAS_MANAGER_VERSION=v0.0.2\n",
             "0.9.4"
         ),
-        "GH_TOKEN=gh\n# Set by industry: the industry that runs this factory.\n\
-         TEHAS_INDUSTRY_VERSION=v0.9.4\nTEHAS_MANAGER_VERSION=v0.9.4\n",
-        "industry's lines alone, under the name before v0.31.0 and the one after"
+        "GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n\
+         # Set by industry: the industry that runs this factory.\n\
+         TEHAS_MANAGER_VERSION=v0.9.4\n",
+        "industry's line alone, under the name tehas 1.x reads; the old name it ignores"
     );
 }
 
@@ -4407,7 +4299,7 @@ fn create_hands_the_factory_industrys_version() {
     let env = fake.pushed.borrow()[ENV_AT].clone();
     assert!(
         env.ends_with(&format!(
-            "TEHAS_INDUSTRY_VERSION=v{0}\nTEHAS_MANAGER_VERSION=v{0}\n",
+            "# Set by industry: the industry that runs this factory.\nTEHAS_MANAGER_VERSION=v{0}\n",
             env!("CARGO_PKG_VERSION")
         )),
         "{env}"
@@ -4447,7 +4339,7 @@ fn models_reach_the_pushed_instance_env_and_tehas_setup() {
         "{env}"
     );
     assert!(
-        env.ends_with("TEHAS_TICKET_CONCURRENCY=1\n"),
+        env.ends_with("TEHAS_MAX_CYCLES=1\n"),
         "the size's line stays last: {env}"
     );
     assert!(
@@ -4467,13 +4359,11 @@ fn an_upgrade_pushes_the_models_lines_too() {
             &[("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())],
         ),
         3,
-        "v0.30.0",
-    )
-    .unwrap();
+    );
     assert_eq!(
         text,
         "TEHAS_REPO=acme/web\n# Set by industry from [models].\nPI_ENSEMBLE_MODEL_DEVELOPER=coder\n\
-         # Set by industry from the factory's size.\nTEHAS_TICKET_CONCURRENCY=3\n"
+         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
     );
 }
 
@@ -4505,7 +4395,7 @@ fn with_factory_app(d: &Dirs, tag: &str, key: bool) -> settings::Settings {
 #[test]
 fn the_instance_env_of_a_factory_app_names_industrys_app_as_its_millwright() {
     let text = format!("{ENV}TEHAS_MILLWRIGHT_APP=someone[bot]\n");
-    let got = industry::create::with_app_id(&text, 77, Some("acme-industry[bot]"), None);
+    let got = industry::create::with_app_id(&text, 77, Some("acme-industry[bot]"));
     assert_eq!(
         got,
         format!(
@@ -4516,15 +4406,15 @@ fn the_instance_env_of_a_factory_app_names_industrys_app_as_its_millwright() {
     );
     // Without an app of its own the factory's line goes too: its millwright
     // is the app it acts as.
-    let got = industry::create::with_app_id(&text, APP_ID, None, None);
+    let got = industry::create::with_app_id(&text, APP_ID, None);
     assert_eq!(got, format!("{ENV}{ID_LINES}"));
 }
 
 #[test]
 fn create_gives_a_factory_its_own_app_and_industrys_app_as_its_millwright() {
     let d = Dirs::new();
-    let s = with_factory_app(&d, "v0.30.0", true);
-    // tehas v0.30.0 is already on the machine: nothing is downloaded.
+    let s = with_factory_app(&d, "v1.0.0", true);
+    // tehas v1.0.0 is already on the machine: nothing is downloaded.
     let fake = fresh_machine();
     run_create(&fake, &d, &s).unwrap();
     let env = Dirs::instance_env_pushed(&fake);
@@ -4555,26 +4445,9 @@ fn create_gives_a_factory_its_own_app_and_industrys_app_as_its_millwright() {
 }
 
 #[test]
-fn a_factory_app_needs_a_tehas_that_trusts_a_second_millwright() {
-    let d = Dirs::new();
-    let s = with_factory_app(&d, "v0.29.0", true);
-    let fake = fresh_release_machine();
-    let e = run_create(&fake, &d, &s).unwrap_err();
-    assert!(
-        e.contains("tehas v0.29.0 is older than v0.30.0") && e.contains("take [github] out"),
-        "{e}"
-    );
-    assert!(
-        fake.calls().is_empty(),
-        "nothing touched: {:#?}",
-        fake.calls()
-    );
-}
-
-#[test]
 fn a_factory_app_without_its_key_names_the_command_that_sets_it() {
     let d = Dirs::new();
-    let s = with_factory_app(&d, "v0.30.0", false);
+    let s = with_factory_app(&d, "v1.0.0", false);
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &s).unwrap_err();
     assert!(
@@ -4602,7 +4475,7 @@ fn a_factorys_app_key_in_the_shared_layer_is_refused() {
 #[test]
 fn a_factory_app_whose_slug_is_not_its_keys_is_refused() {
     let d = Dirs::new();
-    let mut s = with_factory_app(&d, "v0.30.0", true);
+    let mut s = with_factory_app(&d, "v1.0.0", true);
     if let Some(g) = &mut s.factories.get_mut("acme-web").unwrap().app {
         g.slug = "someone-else".to_owned();
     }

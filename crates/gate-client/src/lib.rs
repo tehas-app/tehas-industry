@@ -51,8 +51,9 @@ pub const TIMEOUT: Duration = Duration::from_secs(20);
 pub const OK: i32 = 0;
 
 /// The exit code of `tehas status --json` on a failing or stale factory, with
-/// the whole status printed all the same.
-pub const STATUS_FAILING: i32 = 1;
+/// the whole status printed all the same: 3 in tehas 1.x, where 1 is a
+/// command that failed.
+pub const STATUS_FAILING: i32 = 3;
 
 /// What the gate prints for `words`, once. The words are the whole request,
 /// sent as they are: the gate matches the request whole, so each caller
@@ -100,9 +101,9 @@ pub async fn ask_ok(
 }
 
 /// A factory's `tehas status --json`, as the gate's `factory status <p>`
-/// prints it. `tehas status --json` exits 1 on a failing or stale factory
-/// and still prints the whole status (tehas host/docs/api.md). The gate
-/// passes the code on, so 1 is an answer; the status's own `state` and
+/// prints it. `tehas status --json` exits [`STATUS_FAILING`] on a failing or
+/// stale factory and still prints the whole status (tehas host/docs/api.md).
+/// The gate passes the code on, so that is an answer; the status's own `state` and
 /// `stale` say the rest.
 pub async fn factory_status(gate: &Gate, project: &str) -> Result<factory_api::Status, String> {
     let v = ask_ok(

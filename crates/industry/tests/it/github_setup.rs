@@ -450,9 +450,8 @@ fn check_lists_missing_repos_with_link() {
     let (_root, l) = host();
     let env = l.settings().join("factories/acme-web/instance.env");
     let mut text = std::fs::read_to_string(&env).unwrap();
-    // TEHAS_IMPROVE_REPO goes with the factory's improvement loop
-    // (tehas-industry#1016); any TEHAS_*_REPO serves here.
-    text.push_str("TEHAS_IMPROVE_REPO=other-org/improve\n");
+    // Any TEHAS_*_REPO serves here.
+    text.push_str("TEHAS_RELEASE_REPO=other-org/releases\n");
     std::fs::write(&env, text).unwrap();
     let s = industry::host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
@@ -463,7 +462,7 @@ fn check_lists_missing_repos_with_link() {
         "",
     )
     .on(
-        "/repos/other-org/improve/installation",
+        "/repos/other-org/releases/installation",
         22,
         "",
         "curl: (22) The requested URL returned error: 404",
@@ -486,7 +485,7 @@ fn check_lists_missing_repos_with_link() {
     assert!(lines.contains("tehas-app/tehas-industry: ok"), "{lines}");
     assert!(
         lines.contains(
-            "other-org/improve: missing — install: https://github.com/apps/example-org-industry/installations/new"
+            "other-org/releases: missing — install: https://github.com/apps/example-org-industry/installations/new"
         ),
         "{lines}"
     );

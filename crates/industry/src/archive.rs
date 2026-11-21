@@ -373,9 +373,6 @@ fn pull_step(what: &str, m: &Machine<'_>, on_machine: &str, dest: &Path, recursi
 /// The file the analytics copy writes, in the run's own directory.
 const ANALYTICS_FILE: &str = "analytics.db";
 
-/// tehas's exit status for a command it does not take as written.
-const USAGE: i32 = 64;
-
 /// A tehas command of the factory, as the export is run: its env.sh read,
 /// its current release's binary.
 fn tehas_script(m: &Machine<'_>, args: &str) -> String {
@@ -420,30 +417,24 @@ fn fetch_analytics<R: Runner>(
         return Ok(());
     }
     let on_machine = format!("{tmp}/{ANALYTICS_FILE}");
-    let copy = |what: &str, args: &str| {
-        let step = as_user(m, ids, &home, what, &["bash", "-c", &tehas_script(m, args)]);
-        runner
-            .ask(step.program, &step.args)
-            .map(|out| (step.what, out))
-    };
-    // tehas v0.31.0 renamed `analytics export <file>` to `analytics copy
-    // --to <file>`, and 1.0 answers the old form with usage. An older
-    // release answers the new form with usage, so usage, and only usage,
-    // sends industry to the old one.
-    let (what, out) = copy(
+    let step = as_user(
+        m,
+        ids,
+        &home,
         "copy the analytics",
-        &format!("analytics copy --to {} --json", quote(&on_machine)),
-    )
-    .map_err(|e| format!("copy the analytics: {e}"))?;
-    let (what, out) = if out.status == Some(USAGE) {
-        copy(
-            "export the analytics",
-            &format!("analytics export {} --json", quote(&on_machine)),
-        )
-        .map_err(|e| format!("export the analytics: {e}"))?
-    } else {
-        (what, out)
-    };
+        &[
+            "bash",
+            "-c",
+            &tehas_script(
+                m,
+                &format!("analytics copy --to {} --json", quote(&on_machine)),
+            ),
+        ],
+    );
+    let what = step.what;
+    let out = runner
+        .ask(step.program, &step.args)
+        .map_err(|e| format!("{what}: {e}"))?;
     if out.status == Some(analytics::OFF) {
         say("analytics: off on the factory; not copied");
         return Ok(());

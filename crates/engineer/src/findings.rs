@@ -11,20 +11,17 @@
 //! The name is "cycle findings", not "improve": that word belongs to the
 //! millwright's review of its own skill (`MW_IMPROVE_HOURS`).
 //!
-//! [`factory_loop_held`] and [`decide`] are pure, with their own tests
-//! (AGENTS.md rule 4). [`pass`] reads and writes through traits, so its tests
-//! use fakes.
+//! [`decide`] is pure, with its own tests (AGENTS.md rule 4). [`pass`] reads
+//! and writes through traits, so its tests use fakes.
 //!
-//! Coexistence: a pass runs only while the factory's own loop is held, which
-//! tehas does under a limit that is set, says `plan` off and has not expired.
-//! Any doubt skips the factory, so the two never run at once.
+//! Every tehas industry manages (from `factory_api::LOWEST`) has no
+//! improvement loop of its own (tehas#1927), so a pass runs on every factory
+//! with somewhere to file (tehas-industry#1016).
 
-use std::fmt;
 use std::future::Future;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
-use factory_api::{LimitState, Status};
+use chrono::DateTime;
 use millwright::file_issue::{self, Tracker, Verb};
 use model_client::Prompt;
 use serde::Deserialize;
@@ -39,7 +36,7 @@ use crate::store::Store;
 /// The most findings filed in one pass, as the factory's loop did.
 pub const CAP: usize = 3;
 /// The most open findings a backlog holds before a pass files more, as the
-/// factory's loop held at `TEHAS_IMPROVE_MAX_OPEN`'s default.
+/// factory's own loop held them before tehas 1.0 removed it.
 pub const OPEN_MAX: usize = 10;
 /// The most findings the model may propose in one pass.
 pub const PROPOSALS_MAX: usize = 6;
@@ -54,76 +51,6 @@ pub const TITLE_MAX: usize = 120;
 pub const BODY_MAX: usize = 4000;
 /// The outcomes of a cycle that stopped without a pull request to merge.
 pub const STOPPED: [&str; 2] = ["parked", "failed"];
-
-/// Why a factory's own loop is not known to be held, so no pass runs on it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Why {
-    /// Its status did not read.
-    NoStatus,
-    /// Its status is more than ten minutes old.
-    Stale,
-    /// No limit holds: a person cleared it, or industry never set one.
-    Cleared,
-    Expired,
-    Unreadable,
-    /// The limit is in a state industry does not know.
-    UnknownLimit,
-    /// The limit lasts until cleared: a drain or a person set it, not
-    /// industry, which always sets one that expires.
-    Lasts,
-    /// The limit's time is past.
-    PastUntil,
-    /// The limit lets the factory plan, so its own loop may run.
-    PlanOn,
-    /// The limit does not say whether the factory may plan.
-    PlanUnsaid,
-}
-
-impl fmt::Display for Why {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Why::NoStatus => "the factory's status did not read",
-            Why::Stale => "the factory's status is stale",
-            Why::Cleared => "the factory holds no limit, so its own loop may run",
-            Why::Expired => "the factory's limit expired",
-            Why::Unreadable => "the factory's limit does not read",
-            Why::UnknownLimit => "the factory's limit is in a state industry does not know",
-            Why::Lasts => "the factory's limit lasts until cleared: industry did not set it",
-            Why::PastUntil => "the factory's limit is past its time",
-            Why::PlanOn => "the factory's limit allows planning, so its own loop may run",
-            Why::PlanUnsaid => "the factory's limit does not say plan off",
-        })
-    }
-}
-
-/// Whether the factory's own improvement loop is held at `now`: tehas holds
-/// it under a limit that is set, says `plan` off and lasts past now. Pure.
-/// A temporary double path: it goes once the lowest supported tehas version
-/// has no loop (tehas-industry#1016).
-pub fn factory_loop_held(status: Option<&Status>, now: DateTime<Utc>) -> Result<(), Why> {
-    let s = status.ok_or(Why::NoStatus)?;
-    if s.stale {
-        return Err(Why::Stale);
-    }
-    let l = &s.limit;
-    match l.state {
-        LimitState::None => return Err(Why::Cleared),
-        LimitState::Expired => return Err(Why::Expired),
-        LimitState::Unreadable => return Err(Why::Unreadable),
-        LimitState::Ok => {}
-        _ => return Err(Why::UnknownLimit),
-    }
-    match l.plan {
-        Some(true) => return Err(Why::PlanOn),
-        None => return Err(Why::PlanUnsaid),
-        Some(false) => {}
-    }
-    match l.until {
-        None => Err(Why::Lasts),
-        Some(u) if u <= now => Err(Why::PastUntil),
-        Some(_) => Ok(()),
-    }
-}
 
 /// A cycle that parked or failed, as `factory_sessions` lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -404,8 +331,6 @@ pub fn parse(answer: &str) -> Result<Vec<Proposal>, String> {
 
 /// What a pass reads of one factory beside a cycle's session and log.
 pub trait FactoryReads: CycleApi {
-    /// The factory's `tehas status --json`.
-    fn status(&self) -> impl Future<Output = Result<Status, String>>;
     /// Its work runs that parked or failed and ended after `since`, newest
     /// first.
     fn stopped_since(&self, since: i64) -> impl Future<Output = Result<Vec<Stopped>, String>>;
@@ -446,8 +371,8 @@ pub struct Done {
     pub failed: Vec<String>,
 }
 
-/// One factory's pass at `now`. A factory whose loop is not known held, that
-/// has nowhere to file, or whose backlog already holds [`OPEN_MAX`] open
+/// One factory's pass at `now`. A factory that has nowhere to file, or whose
+/// backlog already holds [`OPEN_MAX`] open
 /// findings, is recorded held with why and read no further. The cursor
 /// moves in the same transaction as the record. A model that answers off
 /// the shape twice moves it too, so the same cycles are not paid for on
@@ -474,13 +399,6 @@ pub async fn pass<A: FactoryReads>(
             return Ok(d);
         }
     };
-    let status = target.api.status().await.ok();
-    let at = DateTime::from_timestamp(now, 0).ok_or("the clock is out of range")?;
-    if let Err(why) = factory_loop_held(status.as_ref(), at) {
-        let d = held(why.to_string());
-        store.record_findings(name, &d, None, now)?;
-        return Ok(d);
-    }
     if store.spent(utc_day(now))? >= limit {
         let d = held("the day's token limit is spent".to_owned());
         store.record_findings(name, &d, None, now)?;

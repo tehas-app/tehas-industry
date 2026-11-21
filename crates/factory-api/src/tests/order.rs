@@ -241,7 +241,7 @@ fn start_order_is_a_needed_feature() {
     .unwrap();
     assert!(api.has(START_ORDER));
     assert!(api.check_manageable().is_ok());
-    // A tehas before v0.29.0 has no `tehas order`: industry does not manage it.
+    // A factory without `tehas order` is not managed.
     let old = Api::parse(r#"{"api":1,"repo":"acme/web","features":["status","limit"]}"#).unwrap();
     assert!(matches!(
         old.check_manageable(),

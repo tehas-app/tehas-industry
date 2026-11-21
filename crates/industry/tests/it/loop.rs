@@ -54,15 +54,7 @@ fn status(change: impl FnOnce(&mut Value)) -> Output {
 }
 
 /// What `tehas status --json` does when the status is stale or `fail`: the
-/// object on stdout, exit 1.
-fn status_exit_1(change: impl FnOnce(&mut Value)) -> Output {
-    Output {
-        status: Some(1),
-        ..status(change)
-    }
-}
-
-/// The same from tehas 1.0, which exits 3 for it.
+/// object on stdout, exit 3.
 fn status_exit_3(change: impl FnOnce(&mut Value)) -> Output {
     Output {
         status: Some(3),
@@ -1147,22 +1139,10 @@ async fn a_stale_factory_is_down() {
 }
 
 #[tokio::test]
-async fn a_stale_status_with_exit_1_is_stale_not_missing() {
-    let fake = Fake::default().with("a", machine());
-    fake.set("a", |m| {
-        m.status = status_exit_1(|v| v["stale"] = json!(true))
-    });
-    let s = settings(2, &[("a", Priority::Normal)]);
-    let mut m = Memory::default();
-    let log = tick(&fake, &s, None, &mut m, T).await;
-    assert_eq!(log, ["a: stale", "a: 0 cycles, plan on, down"]);
-}
-
-#[tokio::test]
 async fn a_failed_factory_answers_and_can_start_the_cycle_that_clears_it() {
     let fake = Fake::default().with("a", machine());
     fake.set("a", |m| {
-        m.status = status_exit_1(|v| v["state"] = json!("fail"))
+        m.status = status_exit_3(|v| v["state"] = json!("fail"))
     });
     let s = settings(2, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
@@ -1192,22 +1172,6 @@ async fn a_stale_status_with_exit_3_is_stale_not_missing() {
 }
 
 #[tokio::test]
-async fn a_failed_factory_of_tehas_1_answers_with_exit_3_and_gets_its_cycle() {
-    let fake = Fake::default().with("a", machine());
-    fake.set("a", |m| {
-        m.status = status_exit_3(|v| v["state"] = json!("fail"))
-    });
-    let s = settings(2, &[("a", Priority::Normal)]);
-    let mut m = Memory::default();
-    let log = tick(&fake, &s, None, &mut m, T).await;
-    assert!(!log.iter().any(|l| l.contains("no status")), "{log:?}");
-    assert!(
-        log.contains(&"a: 1 cycles, plan on, given".to_owned()),
-        "{log:?}"
-    );
-}
-
-#[tokio::test]
 async fn exit_3_without_a_status_is_no_status() {
     let fake = Fake::default().with("a", machine());
     fake.set("a", |m| m.status = failed(3, "tehas: no health file yet"));
@@ -1216,6 +1180,26 @@ async fn exit_3_without_a_status_is_no_status() {
     let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(
         log.contains(&"a: no status: exit 3: tehas: no health file yet".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// tehas 1.x answers no with 3; 1 is a command that failed, so a status it
+/// printed with 1 is not read.
+#[tokio::test]
+async fn exit_1_is_no_status_even_with_one_printed() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| {
+        m.status = Output {
+            status: Some(1),
+            ..status(|v| v["stale"] = json!(true))
+        }
+    });
+    let s = settings(2, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(
+        log.iter().any(|l| l.starts_with("a: no status: exit 1")),
         "{log:?}"
     );
 }
@@ -1751,7 +1735,7 @@ async fn the_status_shows_each_factory_versions() {
 
     // A stale answer says nothing of what runs now.
     fake.set("old", |m| {
-        m.status = status_exit_1(|v| {
+        m.status = status_exit_3(|v| {
             v["stale"] = json!(true);
             v["versions"] = versions(true);
         })

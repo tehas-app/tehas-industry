@@ -71,7 +71,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   release's console checks instance.env as pushed before
                   any instance file is, and a value it refuses stops the
                   create with its reason; a release without the feature
-                  settings-rules (tehas v0.29.0) is refused. What
+                  settings-rules is refused, and so is a tag older than
+                  tehas v1.0.0, with 78. What
                   [machine] in factory.toml names goes on the machine too, and
                   the edge router starts where its timers are enabled. When
                   install.sh --check does not pass, the release's
@@ -136,8 +137,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   was. A failed export or copy exits 1 and leaves the cursor
                   too. Without [archive] it exits 78 before it touches the
                   machine. Then, when the factory's tehas api names
-                  analytics, tehas analytics copy (export before v0.31.0)
-                  into the same directory, copied to
+                  analytics, tehas analytics copy into the same
+                  directory, copied to
                   <dir>/analytics/pending/<project>-<time>.db (exit
                   69 from tehas is analytics off, not a failure), and every
                   waiting copy posted oldest first to [warehouse] url's
@@ -1242,15 +1243,23 @@ async fn factory(
                             say("no ssh_keys in [machine] of factory.toml: a login that reached the source does not reach this machine");
                         }
                         say(&format!(
-                            "adopted; the timers and paths are stopped. The product's clone is as the source left it: create fast-forwards it through tehas setup from a tehas v0.25.0 or later release; on an older release or a tehas checkout, if create stops at the gates, fast-forward it as the factory's user. Next: sudo industry factory create {name}"
+                            "adopted; the timers and paths are stopped. The product's clone is as the source left it: create fast-forwards it through tehas setup from a tehas release; from a tehas checkout, if create stops at the gates, fast-forward it as the factory's user. Next: sudo industry factory create {name}"
                         ));
                     }
                 })
         }
         Op::Create => {
             let secrets = secrets.unwrap_or(Path::new(""));
-            industry::create::create(&runner, &s, repo, secrets, name, &mut say)
-                .map_err(lifecycle::Stop::Failed)
+            // A tag industry does not manage is a setting to fix, refused
+            // before the machine is touched.
+            s.factories
+                .get(name)
+                .map_or(Ok(()), |f| lifecycle::check_supported(&f.tag))
+                .map_err(|e| lifecycle::Stop::Settings(format!("{name}: {e}")))
+                .and_then(|()| {
+                    industry::create::create(&runner, &s, repo, secrets, name, &mut say)
+                        .map_err(lifecycle::Stop::Failed)
+                })
                 .map(|()| {
                     say("installed; install.sh --check passed");
                 })

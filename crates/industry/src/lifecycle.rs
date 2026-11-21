@@ -552,18 +552,6 @@ fn tag_key(t: &str) -> Option<(u64, u64, u64, bool)> {
     n.next().is_none().then_some(k)
 }
 
-/// Whether `t` is a release tag, as [`newer`] reads one.
-pub fn is_release_tag(t: &str) -> bool {
-    tag_key(t).is_some()
-}
-
-/// The three numbers of a release tag `vX.Y.Z[-pre]`, none for any other
-/// text. A prerelease has its release's numbers: `v1.0.0-beta.1` is
-/// `(1, 0, 0)`, so it reads what that release reads.
-pub fn release_numbers(t: &str) -> Option<(u64, u64, u64)> {
-    tag_key(t).map(|(a, b, c, _)| (a, b, c))
-}
-
 /// Whether `tag` is older than [`factory_api::LOWEST`]. This is industry's
 /// own supported range, not a choice between releases: a tag that does not
 /// parse is taken as in range, as `settings::load` has already checked its
@@ -573,6 +561,20 @@ fn below_lowest(tag: &str) -> bool {
         (Some(t), Some(lowest)) => t < lowest,
         _ => false,
     }
+}
+
+/// Refuse a factory's `tag` older than [`factory_api::LOWEST`], before a
+/// command touches its machine (AGENTS.md rule 2). A tag that is no
+/// release, such as a branch of a checkout, is the owner's to place.
+pub fn check_supported(tag: &str) -> Result<(), String> {
+    if below_lowest(tag) {
+        return Err(format!(
+            "tehas {tag} is older than {lowest}, the lowest release industry manages; \
+             set the factory's tag to {lowest} or later",
+            lowest = factory_api::LOWEST
+        ));
+    }
+    Ok(())
 }
 
 /// What `industry settings check` says of each factory whose tag is older
@@ -720,10 +722,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         _ => tag,
     };
-    // The tag the machine will follow must be one tehas acts as the app in;
-    // before the bump, so a refused tag leaves factory.toml as it was.
-    create::check_min_tehas(tag.unwrap_or(&f.tag))
-        .map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
+    // The tag the machine will follow must be one industry manages; before
+    // the bump, so a refused tag leaves factory.toml as it was.
+    check_supported(tag.unwrap_or(&f.tag)).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
     if let Some(tag) = tag {
         bump_tag(runner, repo, name, tag, say)?;
     }
@@ -918,29 +919,15 @@ async fn move_at<R: Runner, B: Backend>(
             // `run` takes the pushes itself: the steps name a file in the
             // scratch directory the guard owns, and no caller holds one.
             // The machine's tehas, at the tag it is upgraded from, runs
-            // `tehas update` on the pushed file, and a tag older than
-            // create::MIN_TEHAS still reads the installation and the login
-            // there. The install after it pushes the file without them. A
-            // factory with an app of its own needs the tag it goes to to
-            // trust industry's app as its millwright.
-            let apps = create::FactoryApp::of(runner, settings, f, all, Some(to))
+            // `tehas update` on the pushed file.
+            let apps = create::FactoryApp::of(runner, settings, f, all)
                 .map_err(|e| format!("{e}{stays}"))?;
             let app = &apps.app;
-            let old = create::OldTehas::when_read(runner, app, &f.repo, from.as_deref())
-                .map_err(|e| format!("{e}{stays}"))?;
             let models = settings.model_lines(f).map_err(|e| format!("{e}{stays}"))?;
-            create::upgrade_files(
-                f,
-                size,
-                app.id,
-                apps.millwright.as_deref(),
-                old.as_ref(),
-                tokens,
-                &models,
-            )
-            .map_err(|e| format!("{e}{stays}"))?
-            .run(runner, &m, ids, say)
-            .map_err(|e| format!("{e}{stays}"))?;
+            create::upgrade_files(f, size, app.id, apps.millwright.as_deref(), tokens, &models)
+                .map_err(|e| format!("{e}{stays}"))?
+                .run(runner, &m, ids, say)
+                .map_err(|e| format!("{e}{stays}"))?;
         }
         // tehas update downloads the release with gh, signed in as the bot.
         // A login shell is signed in through tehas's env.sh, with the app's
