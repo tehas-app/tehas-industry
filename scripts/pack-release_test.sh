@@ -48,6 +48,16 @@ done <"$tmp/want"
 if grep -v '^skills/' "$tmp/list" | grep -vqxF -f "$tmp/programs"; then
   fail "the pack has more than the programs and the skills"
 fi
+for tag in v0.0.1-beta.1 v0.0.1-rc.12; do
+  "$root/scripts/pack-release.sh" "$tag" "$tmp/pre" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" "$tmp/h" "$tmp/i" >/dev/null ||
+    fail "the pre-release $tag was not packed"
+  [ -f "$tmp/pre/industry-$tag-linux-x86_64.tar.gz" ] || fail "the pre-release $tag is not named by its tag"
+done
+for tag in v0.0.1-beta v0.0.1-beta1 v0.0.1-alpha.1 v0.0.1-rc.01 v0.0.1-dev.1 v0.0.1+build v0.0.1-rc.1.1; do
+  if "$root/scripts/pack-release.sh" "$tag" "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" "$tmp/h" "$tmp/i" 2>/dev/null; then
+    fail "the tag $tag was packed"
+  fi
+done
 if "$root/scripts/pack-release.sh" 0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" "$tmp/h" "$tmp/i" 2>/dev/null; then
   fail "a tag without v was packed"
 fi

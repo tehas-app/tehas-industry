@@ -81,11 +81,12 @@ stops the generator with its path rather than dropping names.
 | Surface | In 1.0 | On the list |
 | --- | --- | --- |
 | The `industry` commands and their flags | Public. The two usage texts are the list | `command`, `flag` |
+| `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. A file of that name that is not a link is left, and `init` says so | No: `machine::PART_PROGRAM` and its tests |
 | Exit statuses | Public: the meanings below | `exit`, for the whole program |
 | `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 1`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
 | The secrets' names and the secrets file's grammar | Public. The grammar is the tightened one (#1084, #1106), and `industry settings check --secrets <dir>` lists every line it refuses | `secret`, `file`, `flag` |
-| `factory-api` public items | Public under semver from 1.0, at industry's version. Trimmed before rc.1 to what industry's other crates and the end-to-end tests use (Decisions) | `factory-api` |
+| `factory-api` public items | Public under semver from 1.0. The crate carries industry's version, and a test fails when the two differ. Trimmed to what industry's other crates and the end-to-end tests use: an item only the crate itself reads is `pub(crate)`, and its tests live in the crate | `factory-api` |
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses | Public. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status` |
 | The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
@@ -347,9 +348,10 @@ and are not settled elsewhere on this page:
 - **`concierge status` has no version key.** `industry status --json` now
   prints a versioned view (#1469), and `remanufacture count --json` is
   internal.
-- **`factory-api` exposes about 420 items**, many of them argument builders
-  and parsers. Under semver each is frozen; the trim before rc.1 decides
-  what stays.
+- **`factory-api` had 446 lines on the list.** The trim left 340: what
+  industry's other crates and the end-to-end tests use. The rest
+  is `pub(crate)`, and three names nothing used are deleted
+  (`retired.names`).
 - **Secret names are derived** (`INDUSTRY_GATEWAY_KEY_<NAME>` upper-cases a
   name and maps `-` to `_`), so a factory's name can collide with a fixed
   key. The load refuses a developer whose key would be factory

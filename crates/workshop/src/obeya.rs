@@ -370,6 +370,7 @@ pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
         .get(&n)
         .map(|e| e.parts.iter().map(|p| p.issue).collect())
         .unwrap_or_default();
+    let pulls = open_pulls(issue);
     json!({
         "issue": n,
         "title": issue["title"].as_str().unwrap_or(""),
@@ -397,7 +398,8 @@ pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
         "urgent": urgent_of(issue, view, n, managed),
         "pinned": pinned(r.order, view, n),
         "asked": open_ask(issue, n, r.machine, r.writers).is_some(),
-        "preview": preview_of(r.previews, &open_pulls(issue)),
+        "pulls": pulls,
+        "preview": preview_of(r.previews, &pulls),
     })
 }
 
@@ -895,7 +897,7 @@ pub fn being_built(n: u64) -> String {
 }
 
 /// Why ticket `n`'s text is not changed now, in a sentence, when it is
-/// frozen as every move has it (tehas-obeya A13): it is being planned or
+/// frozen (tehas-obeya A13): it is being planned or
 /// built, or it is an epic, or a part of one, with a part being planned or
 /// built.
 pub fn text_frozen(view: &View, n: u64) -> Option<String> {

@@ -53,7 +53,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 21] = [
+pub const NOT_PUBLIC: [(&str, Why); 19] = [
     // Old keys the settings still parse: to refuse them with the fix, or to
     // ignore them with a warning.
     ("setting industry.toml [workshop] app_id", Why::Old),
@@ -69,9 +69,6 @@ pub const NOT_PUBLIC: [(&str, Why); 21] = [
     ("secret INDUSTRY_MILLWRIGHT_TOKEN", Why::Old),
     // #1401: a factory's host site is <factory>-host.
     ("setting industry.toml [workshop] host_label", Why::Old),
-    // Feature words tehas 1.0 folded.
-    ("factory-api const HOST_MESSAGE_HEALTH", Why::Old),
-    ("factory-api const REFRESH_PR_STARTS", Why::Old),
     // The industry MCP server: nothing deploys it yet.
     ("section industry.toml [mcp]", Why::Building),
     ("setting industry.toml [mcp] *", Why::Building),

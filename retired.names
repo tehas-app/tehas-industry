@@ -201,3 +201,9 @@ industry-foreman-gate	#1481
 Loading::Map	#1491
 \bmodule_graph\b	#1491
 \bgenerate_as\b	#1491
+
+# factory-api names nothing used, deleted in the trim for 1.0: the feature
+# words tehas 1.0 folded, and the arguments of tehas freeze.
+\bHOST_MESSAGE_HEALTH\b	#1496
+\bREFRESH_PR_STARTS\b	#1496
+\bfreeze_args\b	#1496

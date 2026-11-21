@@ -1,7 +1,7 @@
 //! The answers of a factory's MCP server, in the shapes tehas
 //! `host/docs/mcp-server.md` gives them.
 
-use factory_api::mcp::{
+use crate::mcp::{
     self, Event, Events, HEALTH_STALE_SECONDS, OVERVIEW, Planning, Session, SessionLines, Sessions,
     Status, StatusLines, count, overview, status_of_health, status_repo,
 };

@@ -4,7 +4,7 @@
 #
 #   scripts/pack-release.sh TAG DIST ARCH INDUSTRY GATEWAY WORKSHOP MCP MILLWRIGHT CONCIERGE WIZARD FLEET PATROL
 #
-# TAG is vX.Y.Z, DIST the directory the assets go to, ARCH x86_64 or
+# TAG is vX.Y.Z, vX.Y.Z-beta.N or vX.Y.Z-rc.N, DIST the directory the assets go to, ARCH x86_64 or
 # aarch64, INDUSTRY, GATEWAY, WORKSHOP, MCP, MILLWRIGHT, CONCIERGE, WIZARD and
 # FLEET and PATROL the built programs. FLEET, industry-fleet, is the laptop's: a host does
 # not install it. PATROL, industry-patrol, is the night guard's: the host
@@ -23,7 +23,8 @@ set -euo pipefail
 
 [ $# -eq 12 ] || { sed -n '2,22p' "$0" >&2; exit 64; }
 tag=$1 dist=$2 arch=$3
-[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $tag" >&2; exit 64; }
+# A release or a pre-release, the shape release.yml takes.
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $tag" >&2; exit 64; }
 case $arch in x86_64 | aarch64) ;; *) echo "not an architecture: $arch" >&2; exit 64 ;; esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 

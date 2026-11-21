@@ -4,10 +4,10 @@
 //! rules; the shapes written here add what the sample cannot show, such as a
 //! field a later release adds.
 
-use factory_api::settings_rules::{
+use crate::settings_rules::{
     CONSOLE, NO_SUCH_VERB, Rules, When, rules_args, valid_answers, valid_args, valid_input,
 };
-use factory_api::{NEEDED, OPTIONAL, SETTINGS_RULES};
+use crate::{NEEDED, OPTIONAL, SETTINGS_RULES};
 use std::collections::BTreeMap;
 
 const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/settings-rules.json");

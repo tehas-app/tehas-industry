@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 factory-api = { path = "../factory-api" }
 github-client = { path = "../github-client" }
+queue = { path = "../queue" }
 ring.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }

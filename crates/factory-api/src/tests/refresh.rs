@@ -1,14 +1,12 @@
 //! `tehasbot refresh --pr N`: the arguments industry builds, and what its
-//! exit statuses mean. `fixtures/refresh-usage.txt` is the command's usage
+//! exit statuses mean. `tests/fixtures/refresh-usage.txt` is the command's usage
 //! text at tehas v0.29.0 (console/dispatch/src/usage/refresh.txt at commit
 //! 512023a9). The release carries no sample of it, so it is copied here;
 //! copy it again from the tag `vendor/tehas/MANIFEST` names when that moves.
 
-use factory_api::{
-    Api, NEEDED, OPTIONAL, REFRESH_PR, REFRESH_PR_STARTS, RefreshAsk, refresh_pr_args,
-};
+use crate::{Api, NEEDED, OPTIONAL, REFRESH_PR, RefreshAsk, refresh_pr_args};
 
-const USAGE: &str = include_str!("../fixtures/refresh-usage.txt");
+const USAGE: &str = include_str!("../../tests/fixtures/refresh-usage.txt");
 
 /// Industry schedules every factory's refreshes (#1041): a factory without
 /// `refresh-pr` is not managed. tehas 1.0 folds `refresh-pr-starts` into it
@@ -17,8 +15,8 @@ const USAGE: &str = include_str!("../fixtures/refresh-usage.txt");
 fn refresh_pr_is_needed_and_its_starts_word_is_not() {
     assert!(NEEDED.contains(&REFRESH_PR));
     assert!(!OPTIONAL.contains(&REFRESH_PR));
-    assert!(!NEEDED.contains(&REFRESH_PR_STARTS));
-    assert!(!OPTIONAL.contains(&REFRESH_PR_STARTS));
+    assert!(!NEEDED.contains(&"refresh-pr-starts"));
+    assert!(!OPTIONAL.contains(&"refresh-pr-starts"));
     let rest: Vec<&str> = NEEDED
         .iter()
         .copied()
@@ -30,7 +28,7 @@ fn refresh_pr_is_needed_and_its_starts_word_is_not() {
     .unwrap();
     assert!(matches!(
         api.check_manageable(),
-        Err(factory_api::Error::Missing(m)) if m == REFRESH_PR
+        Err(crate::Error::Missing(m)) if m == REFRESH_PR
     ));
 }
 
@@ -39,8 +37,8 @@ fn the_arguments_ask_for_one_pull_request() {
     assert_eq!(refresh_pr_args(50).unwrap(), ["refresh", "--pr", "50"]);
     assert!(USAGE.contains("tehasbot refresh --pr N"));
     assert_eq!(refresh_pr_args(0), None);
-    assert_eq!(refresh_pr_args(factory_api::ISSUE_MAX + 1), None);
-    assert!(refresh_pr_args(factory_api::ISSUE_MAX).is_some());
+    assert_eq!(refresh_pr_args(crate::ISSUE_MAX + 1), None);
+    assert!(refresh_pr_args(crate::ISSUE_MAX).is_some());
 }
 
 /// The exit statuses the usage text names, each with what it means.

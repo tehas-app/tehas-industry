@@ -194,117 +194,64 @@ fn issue_moved_as_an_epic_is_refused() {
 }
 
 #[test]
-fn running_issue_is_not_moved() {
+fn a_running_issue_moves_and_pins() {
     let v = view(
         vec![(1, vec![(2, Running), (3, CanStart)])],
         vec![(7, Running), (8, CanStart)],
     );
-    let o = order(vec![], vec![1], vec![7, 8]);
-    let moves = [
-        Move::Pin {
-            pin: Pin::Issue(2),
-            at: 0,
-        },
-        Move::Pin {
+    let o = order(vec![], vec![1], vec![8, 7]);
+    let got = apply(&o, &v, &Move::Loose { issue: 7, at: 0 }).unwrap();
+    assert_eq!(got.loose, vec![7, 8]);
+    let got = apply(
+        &o,
+        &v,
+        &Move::Pin {
             pin: Pin::Issue(7),
             at: 0,
         },
-        Move::Loose { issue: 7, at: 1 },
-    ];
-    for m in &moves {
-        let err = apply(&o, &v, m).unwrap_err();
-        assert!(err.contains("is running"), "{m:?}: {err}");
-    }
-    // The rest of the queue still moves around it.
-    assert!(apply(&o, &v, &Move::Loose { issue: 8, at: 0 }).is_ok());
-}
-
-#[test]
-fn an_epic_with_a_running_part_is_neither_moved_nor_pinned() {
-    let v = view(vec![(1, vec![(2, Running), (3, CanStart)])], vec![]);
-    let o = order(vec![], vec![1], vec![]);
-    let moves = [
-        Move::Epic { epic: 1, at: 0 },
-        Move::Pin {
-            pin: Pin::Epic(1),
+    )
+    .unwrap();
+    assert_eq!(got.priority, vec![Pin::Issue(7)]);
+    let got = apply(
+        &o,
+        &v,
+        &Move::Pin {
+            pin: Pin::Issue(2),
             at: 0,
         },
-    ];
-    for m in &moves {
-        let err = apply(&o, &v, m).unwrap_err();
-        assert_eq!(
-            err, "#2, a part of epic #1, is running: the epic stays where it is until it finishes.",
-            "{m:?}"
-        );
-    }
+    )
+    .unwrap();
+    assert_eq!(got.priority, vec![Pin::Issue(2)]);
+    // A running part still keeps its epic's chain order.
+    let err = apply(&o, &v, &Move::Loose { issue: 2, at: 0 }).unwrap_err();
+    assert!(err.contains("keeps its chain order"), "{err}");
 }
 
 #[test]
-fn an_epic_whose_part_is_refreshed_is_neither_moved_nor_pinned() {
+fn an_epic_with_a_part_under_way_moves_and_pins() {
     let mut v = view(
         vec![
-            (1, vec![(2, Held), (3, CanStart)]),
-            (4, vec![(5, InReview)]),
+            (1, vec![(2, Running), (3, CanStart)]),
+            (4, vec![(5, CanStart), (6, Planning)]),
+            (7, vec![(8, Held), (9, CanStart)]),
+            (10, vec![(11, InReview)]),
         ],
         vec![],
     );
-    v.refreshing.insert(2, 20);
-    v.working.insert(5);
-    let o = order(vec![], vec![1, 4], vec![]);
-    for (epic, part) in [(1, 2), (4, 5)] {
-        let moves = [
-            Move::Epic { epic, at: 1 },
-            Move::Pin {
-                pin: Pin::Epic(epic),
-                at: 0,
-            },
-        ];
-        for m in &moves {
-            let err = apply(&o, &v, m).unwrap_err();
-            assert_eq!(
-                err,
-                format!(
-                    "#{part}, a part of epic #{epic}, is being worked on: the epic stays where it is until it finishes."
-                ),
-                "{m:?}"
-            );
-        }
-    }
-    // Taking it out of Priority is never refused.
-    assert!(apply(&o, &v, &Move::Unpin { pin: Pin::Epic(1) }).is_ok());
-}
-
-#[test]
-fn an_epic_with_a_part_being_planned_is_neither_moved_nor_pinned() {
-    let v = view(
-        vec![
-            (1, vec![(2, CanStart), (3, Planning)]),
-            (4, vec![(5, CanStart)]),
-        ],
-        vec![],
-    );
-    let o = order(vec![], vec![1, 4], vec![]);
-    let moves = [
-        Move::Epic { epic: 1, at: 1 },
-        Move::Pin {
-            pin: Pin::Epic(1),
+    // A refresh, and a cycle on a pull request, count as under way too.
+    v.refreshing.insert(8, 20);
+    v.working.insert(11);
+    let o = order(vec![], vec![1, 4, 7, 10], vec![]);
+    for epic in [1, 4, 7, 10] {
+        let got = apply(&o, &v, &Move::Epic { epic, at: 99 }).unwrap();
+        assert_eq!(got.epics.last(), Some(&epic), "#{epic}");
+        let pin = Move::Pin {
+            pin: Pin::Epic(epic),
             at: 0,
-        },
-    ];
-    for m in &moves {
-        let err = apply(&o, &v, m).unwrap_err();
-        assert!(
-            err.contains("#3, a part of epic #1, is being planned"),
-            "{m:?}: {err}"
-        );
+        };
+        let got = apply(&o, &v, &pin).unwrap();
+        assert_eq!(got.priority, vec![Pin::Epic(epic)], "#{epic}");
     }
-    // Moving the other epic past it is still a move of that epic alone.
-    let got = apply(&o, &v, &Move::Epic { epic: 4, at: 0 }).unwrap();
-    assert_eq!(got.epics, vec![4, 1]);
-    // Taking it out of Priority is never refused.
-    let pinned = order(vec![Pin::Epic(1)], vec![1, 4], vec![]);
-    let m = Move::Unpin { pin: Pin::Epic(1) };
-    assert_eq!(apply(&pinned, &v, &m).unwrap().priority, Vec::<Pin>::new());
 }
 
 #[test]
@@ -318,11 +265,11 @@ fn an_epic_whose_parts_wait_or_are_held_still_moves() {
 }
 
 #[test]
-fn planned_issue_is_not_moved_and_leaves_priority() {
+fn planned_issue_moves_and_leaves_priority() {
     let v = view(vec![], vec![(7, Planning), (8, CanStart)]);
     let o = order(vec![Pin::Issue(7)], vec![], vec![7, 8]);
-    let err = apply(&o, &v, &Move::Loose { issue: 7, at: 1 }).unwrap_err();
-    assert!(err.contains("is being planned"), "{err}");
+    let got = apply(&o, &v, &Move::Loose { issue: 7, at: 1 }).unwrap();
+    assert_eq!(got.loose, vec![8, 7]);
     assert_eq!(settle(&o, &v).priority, Vec::<Pin>::new());
 }
 

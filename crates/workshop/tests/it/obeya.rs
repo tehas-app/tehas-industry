@@ -519,6 +519,7 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
     assert_eq!(row["release"], Value::Null);
     assert_eq!(row["place"], 2, "second in the start order");
     assert_eq!(row["preview"], Value::Null, "no pull request");
+    assert_eq!(row["pulls"], json!([]));
 
     let row = obeya::ticket_row(
         407,
@@ -544,6 +545,11 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
 
     let row = obeya::ticket_row(431, &linked(431, vec![json!({"number": 512})]), &rows);
     assert_eq!(row["state"]["kind"], "in_review");
+    assert_eq!(
+        row["pulls"],
+        json!([512]),
+        "a search by its number finds it"
+    );
     assert_eq!(
         row["preview"],
         json!({"url": "https://uat-512.acme.example/", "state": "serving"})

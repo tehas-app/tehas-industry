@@ -86,6 +86,7 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
     let s = settings_phase::load(&dir).map_err(Stop::Settings)?;
     let millwright = millwright_factories(&s);
     let changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
+    part_link(l, say);
     if changed {
         run_steps(
             r,
@@ -99,6 +100,19 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
         .map_err(Stop::Failed)?;
     }
     Ok(changed)
+}
+
+/// The link for `tehas industry`. A link that cannot be made is said and
+/// stops nothing: `industry` itself still runs.
+fn part_link(l: &Layout, say: &mut impl FnMut(&str)) {
+    match machine::write_part_link(l) {
+        Ok(true) => say(&format!(
+            "{}: a link to industry, for tehas industry",
+            machine::PART_PROGRAM
+        )),
+        Ok(false) => {}
+        Err(e) => say(&e),
+    }
 }
 
 pub fn run<R: Runner, P: Prompt>(
@@ -120,6 +134,7 @@ pub fn run<R: Runner, P: Prompt>(
     let dir = settings_phase::settings_dir(l, &a);
     let mut changed = machine::write_fix_files(l, &report.fixes).map_err(Stop::Failed)?;
     changed |= machine::write_units(l, &dir, None).map_err(Stop::Failed)?;
+    part_link(l, say);
     run_steps(r, &machine::steps(l, &report, changed), say).map_err(Stop::Failed)?;
 
     let needs = settings_phase::run(r, l, &a, &facts, p, say).map_err(Stop::Settings)?;

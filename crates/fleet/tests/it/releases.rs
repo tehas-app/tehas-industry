@@ -139,6 +139,53 @@ fn a_tag_behind_the_latest_is_not_latest_naming_both_tags() {
 }
 
 #[test]
+fn a_named_pre_release_newer_than_the_latest_passes() {
+    // A pre-release is never GitHub's latest: a rollout of one names it.
+    let g = fake("v0.37.7", "v1.0.0-beta.1", &all("v1.0.0-beta.1", "x86_64"));
+    let c = check(&laptop(&g), "v1.0.0-beta.1", "amd64").unwrap();
+    assert_eq!(
+        (c.tag.as_str(), c.latest.as_str()),
+        ("v1.0.0-beta.1", "v0.37.7")
+    );
+    assert_eq!(g.seen().len(), 2);
+}
+
+#[test]
+fn a_pre_release_older_than_the_latest_is_not_latest() {
+    let g = fake("v1.0.0", "v1.0.0-rc.2", &all("v1.0.0-rc.2", "x86_64"));
+    assert_eq!(
+        check(&laptop(&g), "v1.0.0-rc.2", "amd64").unwrap_err(),
+        Refusal::NotLatest {
+            planned: "v1.0.0-rc.2".to_owned(),
+            latest: "v1.0.0".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn only_the_latest_or_a_newer_pre_release_may_roll_out() {
+    for (planned, latest, may) in [
+        ("v1.0.0", "v1.0.0", true),
+        ("v1.0.0-beta.1", "v0.37.7", true),
+        ("v1.0.0-rc.1", "v1.0.0-beta.3", true),
+        ("v1.0.0-beta.10", "v1.0.0-beta.9", true),
+        ("v1.0.0-beta.2", "v1.0.0-beta.2", true),
+        // A final release that is not the latest stays refused, newer or not.
+        ("v1.0.1", "v1.0.0", false),
+        ("v0.37.6", "v0.37.7", false),
+        ("v1.0.0-rc.2", "v1.0.0", false),
+        ("v1.0.0-beta.1", "v1.0.0-rc.1", false),
+        ("v1.0.0-dev.1", "v0.37.7", false),
+    ] {
+        assert_eq!(
+            releases::may_roll_out(planned, latest),
+            may,
+            "{planned} {latest}"
+        );
+    }
+}
+
+#[test]
 fn a_release_without_its_signature_is_no_asset_naming_the_signature() {
     let [tarball, sha, sig] = releases::files("v0.9.3", "x86_64");
     let g = fake("v0.9.3", "v0.9.3", &[tarball, sha]);

@@ -699,12 +699,14 @@ without Obeya keeps everything above.
 - **Approve is start** (A12). Obeya's "Approve" on a ticket that waits for
   the person's go-ahead is the ticket page's start, the same press.
 - **Work in progress stays whole** (A13). An epic with a part being planned
-  or built cannot be moved or pinned, from any page or by the millwright:
-  `queue::apply` refuses to move or pin an epic while a part runs, is
-  planned or has its pull request refreshed, and a loose ticket while it
-  runs or is planned, as before. `queue::release::place` refuses a release
-  move of the same. Holds, presses that start work and answers follow the
-  ticket page's own rules.
+  or built is frozen: its tickets keep their text, and Auto release leaves
+  it where it is. Since 2026-11-21 a freeze does not affect prioritization:
+  a person may move or pin frozen work, from any page or through the
+  millwright. `queue::apply` moves or pins a running or planned ticket, and
+  an epic whose part runs, is planned or has its pull request refreshed,
+  and `queue::release::place` moves it to another release. The work goes
+  on wherever it sits. Holds, presses that start work and answers follow
+  the ticket page's own rules.
 - **The ticket page's presses, as the person.** Obeya makes the ticket
   page's presses through the workshop's
   `POST /obeya/f/<f>/ticket/<n>/act`, which runs the same press code as the
@@ -719,7 +721,7 @@ without Obeya keeps everything above.
   `POST /obeya/f/<f>/ticket/<n>/text {"append": "<point>"}`, as the
   person, with their own token. The answer is `{"ok": true, "url"}`, or
   `{"error"}` with a sentence: 400 for a point that is empty or longer than
-  500 characters, 409 while the ticket is frozen as every move has it
+  500 characters, 409 while the ticket is frozen
   (A13: being planned or built, or an epic, or a part of one, with a part
   being planned or built), before the first sync, or when the ticket is
   closed, and 403 and 401 as the other routes. The point is made one line
