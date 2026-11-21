@@ -1262,6 +1262,42 @@ async fn a_shaped_answers_links_are_text() {
     );
 }
 
+/// An answer plugin skills shaped is not posted to the logbook: the press is
+/// refused, so nothing reaches GitHub, and the chat says why where the
+/// button would be. One the skills did not shape keeps its button.
+#[tokio::test]
+async fn a_shaped_answer_never_goes_to_the_logbook() {
+    let s = server().await;
+    let shaped = s
+        .store
+        .chat_answer(MANAGED, 398, "janit", 1, "Shaped words.", true)
+        .unwrap();
+    let plain = s
+        .store
+        .chat_answer(MANAGED, 398, "janit", 2, "Plain words.", false)
+        .unwrap();
+    for press in [
+        json!({"kind": "log", "row": shaped}),
+        json!({"kind": "log", "row": shaped, "text": "my own words"}),
+    ] {
+        let (status, said) = s.act(&s.janit, MANAGED, 398, press).await;
+        assert_eq!(status, 409, "{said}");
+    }
+    assert!(s.fake.writes().is_empty());
+    let (status, after) = s
+        .act(&s.janit, MANAGED, 398, json!({"kind": "log", "row": plain}))
+        .await;
+    assert_eq!(status, 200, "{after}");
+    assert_eq!(s.fake.writes().len(), 1);
+    let chat = after["parts"]["chat"].as_str().unwrap();
+    let reason = format!(
+        "<span class=\"tk-nolog\">{}</span>",
+        ticket_parts::SHAPED_NO_LOG
+    );
+    assert!(chat.contains(&reason), "{chat}");
+    assert!(!chat.contains(&format!("data-log=\"{shaped}\"")), "{chat}");
+}
+
 #[test]
 fn a_store_from_before_shaped_answers_gains_the_column() {
     let dir = testing::TestDir::new("workshop-chat-shaped");

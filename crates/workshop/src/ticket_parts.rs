@@ -565,9 +565,17 @@ fn filed(logged: &str, who: &str) -> String {
     }
 }
 
+/// Why an answer a plugin shaped has no "Add to logbook": on GitHub its
+/// links would be live, and the logbook is read by everyone.
+pub const SHAPED_NO_LOG: &str = "Shaped by a plugin, so it stays in this chat";
+
 /// "Add to logbook" on a row: its id, and its text for the dialog to edit.
-/// It is shut while the work runs.
+/// It is shut while the work runs. An answer a plugin shaped has none, and
+/// says why where the button would be.
 fn log_button(row: &Value, v: &Value) -> String {
+    if row["shaped"] == true {
+        return format!("<span class=\"tk-nolog\">{SHAPED_NO_LOG}</span>");
+    }
     let mine = if row["kind"] == "say" {
         " data-mine"
     } else {

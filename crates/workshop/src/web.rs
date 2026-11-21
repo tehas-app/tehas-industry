@@ -3699,6 +3699,12 @@ impl App {
                 _ => return Err(refuse(StatusCode::BAD_REQUEST, "the body is not a press")),
             };
             match self.store.chat_row(f, n, login, id) {
+                Ok(Some(r)) if r.logged.is_none() && r.shaped => {
+                    return Err(refuse(
+                        StatusCode::CONFLICT,
+                        crate::ticket_parts::SHAPED_NO_LOG,
+                    ));
+                }
                 Ok(Some(r))
                     if r.logged.is_none()
                         && (r.kind == ChatKind::Say
