@@ -7,8 +7,8 @@
 
 use std::collections::BTreeSet;
 
+use queue::login::same_login;
 use serde::Serialize;
-use settings::same_login;
 
 use crate::comment;
 use crate::hold;

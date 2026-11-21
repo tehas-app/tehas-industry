@@ -99,7 +99,7 @@ pub fn keep(pull: &Pull, login: Option<&str>) -> Keep {
     let Some(issue) = queue::pull::issue_of(&pull.head) else {
         return Keep::Skip("not a cycle's branch");
     };
-    if login.is_some_and(|l| !settings::same_login(l, &pull.author)) {
+    if login.is_some_and(|l| !queue::login::same_login(l, &pull.author)) {
         return Keep::Skip("not opened by the factory's account");
     }
     Keep::Cycle { issue }

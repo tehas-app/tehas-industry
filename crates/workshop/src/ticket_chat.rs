@@ -244,9 +244,9 @@ pub fn choices(
 /// Whose tick on a question tehas takes: an account it takes work from,
 /// or the machine's own, whose tick it reads or undoes itself.
 pub fn trusted(machine: &crate::obeya::Machine, markers: &BTreeSet<String>, login: &str) -> bool {
-    markers.iter().any(|m| settings::same_login(m, login))
-        || settings::same_login(login, &machine.factory)
-        || settings::same_login(login, &machine.millwright)
+    markers.iter().any(|m| queue::login::same_login(m, login))
+        || queue::login::same_login(login, &machine.factory)
+        || queue::login::same_login(login, &machine.millwright)
 }
 
 /// Whether an action needs an account the factory takes work from: each

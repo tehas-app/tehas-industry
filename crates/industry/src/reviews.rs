@@ -297,7 +297,7 @@ pub fn count(data: &Value, login: &str) -> Result<u32, String> {
         let Some(issue) = pull::issue_of(p["headRefName"].as_str().unwrap_or_default()) else {
             continue;
         };
-        if !settings::same_login(p["author"]["login"].as_str().unwrap_or_default(), login) {
+        if !queue::login::same_login(p["author"]["login"].as_str().unwrap_or_default(), login) {
             continue;
         }
         let mut labels: BTreeSet<&str> = names(p).collect();
@@ -338,7 +338,7 @@ pub fn pulls(data: &Value, login: &str) -> Vec<Pull> {
             Some(Pull {
                 number: p["number"].as_u64()?,
                 head_sha: p["headRefOid"].as_str().unwrap_or_default().to_owned(),
-                by_bot: settings::same_login(
+                by_bot: queue::login::same_login(
                     p["author"]["login"].as_str().unwrap_or_default(),
                     login,
                 ),

@@ -4,7 +4,6 @@
 
 mod atomic;
 mod envfile;
-mod login;
 mod release_gate;
 mod release_parse;
 mod safe_hosts;

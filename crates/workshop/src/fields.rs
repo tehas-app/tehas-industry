@@ -143,7 +143,7 @@ fn added_by_app(issue: &Value, repo: &str, blocker: u64, login: &str) -> bool {
             e["actor"]["__typename"].as_str() == Some("Bot")
                 && e["actor"]["login"]
                     .as_str()
-                    .is_some_and(|by| !login.is_empty() && settings::same_login(by, login))
+                    .is_some_and(|by| !login.is_empty() && queue::login::same_login(by, login))
         })
 }
 
