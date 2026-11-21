@@ -184,7 +184,7 @@ it has a name for the case:
 | Status | Means |
 | --- | --- |
 | 0 | Done |
-| 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule (`factory upgrade`, #1074, is settled before rc.1) |
+| 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule. `factory upgrade` may: a run that fails leaves the factory drained and marks that drain as the upgrade's. The next run at the same tag runs the install and its checks again, skipping only the move, and clears that drain when it succeeds. A drain a person set before the upgrade stays (#1074) |
 | 3 | `remanufacture sent`: the module was sent before and is unchanged since. Nothing was written |
 | 64 | The command line is not one the usage text names |
 | 69 | `millwright-gate`: the factory lacks the feature the word needs |

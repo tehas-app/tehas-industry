@@ -404,6 +404,11 @@ through tehas-e2e as AGENTS.md says.
   factory's contract, answered from outside it.
 - A missing or bad `[workshop]` setting means no `/host/` route and no
   answer, never a guess (fail closed).
+- `/host/` on a factory's origin is the host's namespace by tehas's frozen
+  contract, from v1.0.0-beta.2 (tehas `host/docs/contract.md`). Industry
+  puts only host-side things there: `bridge.json`, the ticket page, a
+  terminal's routes and Obeya's ticket notes. Nothing under it serves a
+  factory's own content (#1400).
 - `bridge.json` must answer fast and never fail on GitHub being slow: it
   reads only settings and the store.
 - Nothing of this goes into a public repository's text.
