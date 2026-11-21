@@ -187,6 +187,9 @@ pub struct Tracker {
     pub permission_status: Option<u16>,
     /// Keep what a `PATCH` of the issue writes, so a later read sees it.
     pub keep_patch: bool,
+    /// The state reasons a `PATCH` of the issue is refused with 422 for, as
+    /// a tracker that does not know one answers.
+    pub refused_reasons: Vec<String>,
 }
 
 impl Default for Tracker {
@@ -204,6 +207,7 @@ impl Default for Tracker {
             created: Vec::new(),
             drop_post: false,
             keep_patch: false,
+            refused_reasons: Vec::new(),
             create_on_drop: false,
             fail_after_create: false,
             writers: Vec::new(),
@@ -987,7 +991,8 @@ fn filing(
         || !one.is_empty()
             && (rest == one
                 || rest.starts_with(&format!("{one}/timeline"))
-                || *method == Method::POST && rest == format!("{one}/comments"));
+                || *method == Method::POST && rest == format!("{one}/comments")
+                || *method == Method::DELETE && rest.starts_with(&format!("{one}/labels/")));
     if !ours {
         return None;
     }
@@ -997,9 +1002,17 @@ fn filing(
     let r = match *method {
         Method::GET if rest == one => reply(200, t.issue.clone()),
         // GitHub answers with the issue, its address among the rest.
+        Method::PATCH
+            if rest == one
+                && body["state_reason"]
+                    .as_str()
+                    .is_some_and(|r| t.refused_reasons.iter().any(|x| x == r)) =>
+        {
+            reply(422, json!({"message": "Validation Failed"}))
+        }
         Method::PATCH if rest == one => {
             if t.keep_patch {
-                for k in ["title", "body"] {
+                for k in ["title", "body", "state", "state_reason"] {
                     if let Some(v) = body.get(k) {
                         t.issue[k] = v.clone();
                     }
@@ -1014,6 +1027,8 @@ fn filing(
             )
         }
         Method::PATCH => reply(404, json!({"message": "Not Found"})),
+        // The issue has none of the labels taken off, which GitHub answers so.
+        Method::DELETE => reply(404, json!({"message": "Label does not exist"})),
         Method::GET if rest.starts_with("/issues?") => reply(200, Value::Array(t.created.clone())),
         Method::GET => {
             let items = if rest.ends_with("page=1") {
@@ -1049,7 +1064,14 @@ fn filing(
             }
             reply(201, json!({"number": n, "html_url": url}))
         }
-        _ => reply(201, json!({"id": 1})),
+        // A comment, with the address GitHub gives it.
+        _ => reply(
+            201,
+            json!({"id": 1, "html_url": format!(
+                "https://github.example/acme/acme-web/issues/{}#issuecomment-1",
+                t.issue["number"]
+            )}),
+        ),
     };
     Some(Some(r))
 }

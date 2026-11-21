@@ -186,7 +186,43 @@ pub enum Action {
     Log {
         text: String,
     },
+    /// Closes the ticket on the tracker, with GitHub's reason, the ticket it
+    /// duplicates (for a duplicate alone) and a note posted before it
+    /// closes. Decided by [`close`], which needs more than the state.
+    Close {
+        reason: Reason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
+
+/// Why a ticket is closed, in GitHub's words for an issue's state reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Completed,
+    NotPlanned,
+    Duplicate,
+}
+
+impl Reason {
+    /// Every reason, in the order a page offers them.
+    pub const ALL: [Reason; 3] = [Reason::Completed, Reason::NotPlanned, Reason::Duplicate];
+
+    /// The state reason GitHub takes.
+    pub fn word(self) -> &'static str {
+        match self {
+            Reason::Completed => "completed",
+            Reason::NotPlanned => "not_planned",
+            Reason::Duplicate => "duplicate",
+        }
+    }
+}
+
+/// The longest note a close takes, in characters.
+pub const NOTE_MAX: usize = 2000;
 
 /// What one action does: the labels to add and remove, and the one comment
 /// to post, all as the person who acted.
@@ -195,6 +231,9 @@ pub struct Step {
     pub add: Vec<&'static str>,
     pub remove: Vec<&'static str>,
     pub comment: String,
+    /// Close the issue with this reason, after the comment and the labels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub close: Option<Reason>,
 }
 
 /// The labels only the factory writes. One of them read on sync moves the
@@ -281,7 +320,21 @@ pub fn read(labels: &BTreeSet<&str>, waits: &[u64], unnamed: bool, hold: Option<
 
 /// What `action` by `by` does to a ticket that stands at `now`, or the plain
 /// sentence the page shows when it may not.
+///
+/// A close is decided here from the state alone; the server decides it with
+/// [`close`] and what it read of the queue and the tracker.
 pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
+    if let Action::Close { reason, of, note } = action {
+        let c = Closing {
+            number: 0,
+            open: *now != Ticket::Done,
+            underway: matches!(now, Ticket::Running | Ticket::Planning | Ticket::Refreshing),
+            open_parts: 0,
+            pull: None,
+            of_found: true,
+        };
+        return close(now, &c, *reason, *of, note.as_deref(), by).map(|c| c.step);
+    }
     if let Some(why) = locked(now) {
         return Err(why);
     }
@@ -290,6 +343,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
             add,
             remove,
             comment,
+            close: None,
         })
     };
     match action {
@@ -300,6 +354,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
             }
             step(vec![], vec![], text.to_owned())
         }
+        Action::Close { .. } => unreachable!("decided above"),
         Action::Top => match now {
             Ticket::Done => Err("This ticket is done.".into()),
             _ => step(
@@ -393,6 +448,108 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
             }
         }
     }
+}
+
+/// What closing a ticket needs beyond its state, read by the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Closing {
+    pub number: u64,
+    /// The issue is open on the tracker.
+    pub open: bool,
+    /// It is being planned or built, or a cycle works on its pull request
+    /// (`release::underway`).
+    pub underway: bool,
+    /// When it is an epic, how many of its parts are open.
+    pub open_parts: usize,
+    /// Its open pull request, which closing leaves as it is.
+    pub pull: Option<u64>,
+    /// The ticket a duplicate names is an issue of the same repository.
+    pub of_found: bool,
+}
+
+/// A close as it is written, and what the answer says of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Closed {
+    pub step: Step,
+    pub said: String,
+}
+
+/// The labels a close takes off, so the ticket does not start again on its
+/// own if someone reopens it: the ones a press puts on to send it down the
+/// line ([`label::starts`] reads a lone `tehas:blocked` as ready).
+pub const CLOSE_REMOVES: [&str; 4] = [READY, BLOCKED, PLAN, REFINE];
+
+/// What closing ticket `c.number` as `reason` by `by` does, or the sentence
+/// that says why it may not. Work in progress is never pulled: a ticket
+/// being worked on is closed once that ends. An epic closes after its
+/// parts. A held ticket may be closed, and one in review too, its pull
+/// request left open.
+pub fn close(
+    now: &Ticket,
+    c: &Closing,
+    reason: Reason,
+    of: Option<u64>,
+    note: Option<&str>,
+    by: &str,
+) -> Result<Closed, String> {
+    let n = c.number;
+    if !c.open {
+        return Err("It is closed already.".into());
+    }
+    if c.underway || matches!(now, Ticket::Running | Ticket::Planning | Ticket::Refreshing) {
+        return Err(format!(
+            "#{n} is being worked on. It can be closed once that ends."
+        ));
+    }
+    if c.open_parts > 0 {
+        let parts = if c.open_parts == 1 {
+            "1 open ticket".to_owned()
+        } else {
+            format!("{} open tickets", c.open_parts)
+        };
+        return Err(format!("Epic #{n} has {parts}. Close them first."));
+    }
+    let note = note.map(str::trim).filter(|t| !t.is_empty());
+    if note.is_some_and(|t| t.chars().count() > NOTE_MAX) {
+        return Err(format!("A note is at most {NOTE_MAX} characters."));
+    }
+    let of = match (reason, of) {
+        (Reason::Duplicate, None) => return Err("Name the ticket it duplicates.".into()),
+        (Reason::Duplicate, Some(m)) if m == n => {
+            return Err(format!("#{n} cannot duplicate itself."));
+        }
+        (Reason::Duplicate, Some(m)) if !c.of_found => {
+            return Err(format!("There is no ticket #{m} here."));
+        }
+        (Reason::Duplicate, Some(m)) => Some(m),
+        (_, Some(_)) => return Err("Only a duplicate names another ticket.".into()),
+        (_, None) => None,
+    };
+    let how = match (reason, of) {
+        (Reason::Duplicate, Some(m)) => format!("as a duplicate of #{m}"),
+        (Reason::NotPlanned, _) => "as not planned".to_owned(),
+        _ => "as completed".to_owned(),
+    };
+    let mut lines: Vec<String> = Vec::new();
+    // GitHub marks the duplicate from a comment that begins so.
+    if let Some(m) = of {
+        lines.push(format!("Duplicate of #{m}."));
+    }
+    lines.extend(note.map(str::to_owned));
+    lines.push(format!("{by} closed this {how}."));
+    let mut said = format!("#{n} is closed {how}.");
+    if let Some(p) = c.pull {
+        said.push_str(&format!(" Its pull request #{p} stays open."));
+    }
+    Ok(Closed {
+        step: Step {
+            add: vec![],
+            remove: CLOSE_REMOVES.to_vec(),
+            comment: lines.join("\n\n"),
+            close: Some(reason),
+        },
+        said,
+    })
 }
 
 /// Why a ticket the factory holds on an unnamed blocker cannot be started.

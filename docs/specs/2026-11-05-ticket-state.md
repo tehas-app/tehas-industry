@@ -163,8 +163,9 @@ The inputs are:
    `tehas:refine`, `tehas:lean`) is an action by that person: industry takes
    it, records who and when, and does not undo it.
 2. **An action on foreman's pages** by a signed-in person: move, pin, hold,
-   release, start, answer a decision. Each writes the labels it needs and, for
-   a hold, a release or a decision, a comment on the ticket, as that person.
+   release, start, answer a decision, close. Each writes the labels it needs and, for
+   a hold, a release, a decision or a close, a comment on the ticket, as that person.
+   A close also closes the issue (see "Close a ticket, as the person" below).
 
 Who set a label comes from the issue's timeline label events, read in the
 sync. A label written as foreman's App is the queue's.
@@ -723,7 +724,48 @@ without Obeya keeps everything above.
   ticket page, as the signed-in person, so the ticket page and the
   millwright see an ordinary press by that person. A comment goes through
   `POST /obeya/f/<f>/ticket/<n>/comment`, which warns before a comment that
-  the millwright would take as the answer to its ask.
+  the millwright would take as the answer to its ask. The kinds of a
+  press are `start`, `hold {"reason"}`, `release`, `top`, `retry`, `plan`,
+  `refine`, `answer {"choice"}` and, since 2026-11-21, `close`. The answer
+  is the ticket's view, or 409 with `{"error"}` and the sentence of the
+  rule that refused it.
+- **Close a ticket, as the person** (owner, 2026-11-21). Obeya closes a
+  ticket through the same route:
+  `{"kind": "close", "reason": "completed" | "not_planned" | "duplicate",
+  "of": <m>, "note": "<text>"}`. `of` is for a duplicate alone, and
+  names another issue of the same repository; `note` is optional, at most
+  2000 characters. The rule is `queue::ticket::close`, a pure function:
+  - refused while the ticket is being planned or built, or a cycle works
+    on its pull request (the same `underway` rule as A13): "#n is being
+    worked on. It can be closed once that ends." Work in progress is never
+    pulled;
+  - refused for an epic with open parts: "Epic #n has 3 open tickets.
+    Close them first." ("1 open ticket" for one);
+  - refused for a closed ticket: "It is closed already.";
+  - refused before the first sync: "The work order has not been read yet.";
+  - for a duplicate: "Name the ticket it duplicates.", "#n cannot
+    duplicate itself.", "There is no ticket #m here."; another reason with
+    `of`: "Only a duplicate names another ticket."; a longer note: "A note
+    is at most 2000 characters.";
+  - a held ticket may be closed, and one in review too. Its open pull
+    request is left as it is, and the answer says so.
+
+  As the person, with their token, the workshop posts one comment:
+  "Duplicate of #m." first for a duplicate, then the note when there is
+  one, then "<login> closed this as completed." (or "as not planned", or
+  "as a duplicate of #m"). It takes off `tehas:ready`, `tehas:blocked`,
+  `tehas:plan` and `tehas:refine`, so the ticket does not start on its
+  own if someone reopens it, and closes the issue with GitHub's state
+  reason. A tracker that refuses "duplicate" as a reason gets
+  "not_planned", and the comment still names the ticket it duplicates.
+  The queue's view holds open issues only, so the next sync leaves the
+  ticket out. The answer is 200 with the ticket's view and `said`, such
+  as "#433 is closed as not planned. Its pull request #512 stays open."
+  The view's `actions` ends with `{"kind": "close", "text": "Close",
+  "enabled", "why", "reasons": ["completed", "not_planned", "duplicate"]}`,
+  greyed out with the rule's sentence when it may not be closed now. The
+  assistant never proposes a close: the person chooses it, with its
+  reason.
 - **Add to the ticket.** tehas's Refine reads a ticket's title and text,
   never its comments, so a point settled only in a person's chat with
   Obeya's helper would never reach it. Obeya's press "Add to the ticket"

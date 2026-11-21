@@ -220,13 +220,21 @@ pub fn pressed(a: &Action, by: &str) -> String {
         Action::Refine => format!("{by} asked to refine this"),
         Action::Answer { choice } => format!("{by} answered: {}", choice.trim()),
         Action::Log { .. } => format!("{by} added a message to the logbook"),
+        Action::Close { reason, of, .. } => match (reason, of) {
+            (ticket::Reason::Duplicate, Some(m)) => {
+                format!("{by} closed this as a duplicate of #{m}")
+            }
+            (ticket::Reason::NotPlanned, _) => format!("{by} closed this as not planned"),
+            _ => format!("{by} closed this as completed"),
+        },
     }
 }
 
 /// Whether the assistant may propose `a`: any press but "Add to logbook",
-/// which only the person makes, on a message of their own.
+/// which only the person makes, on a message of their own, and a close,
+/// which the person chooses on their own with its reason.
 pub fn proposable(a: &Action) -> bool {
-    !matches!(a, Action::Log { .. })
+    !matches!(a, Action::Log { .. } | Action::Close { .. })
 }
 
 /// A proposed press as its button says it.
@@ -241,6 +249,7 @@ pub fn proposal(a: &Action) -> String {
         Action::Refine => "Refine".to_owned(),
         Action::Answer { choice } => format!("Answer: {}", choice.trim()),
         Action::Log { .. } => "Add to logbook".to_owned(),
+        Action::Close { .. } => "Close".to_owned(),
     }
 }
 

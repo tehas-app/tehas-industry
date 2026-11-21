@@ -45,6 +45,17 @@
         "text": "Ask for a blueprint",
         "enabled": false,
         "why": "A cycle runs on it. Nothing can be added to the logbook until it stops."
+      },
+      {
+        "kind": "close",
+        "text": "Close",
+        "enabled": false,
+        "why": "#406 is being worked on. It can be closed once that ends.",
+        "reasons": [
+          "completed",
+          "not_planned",
+          "duplicate"
+        ]
       }
     ],
     "chat": [],
