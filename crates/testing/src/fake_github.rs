@@ -2,7 +2,8 @@
 //! GraphQL issues query and the GraphQL closed issues query, the `epic` label
 //! writes, which it records in the order they came,
 //! a release's git writes, a pull request with its files and review comments,
-//! and the issues a person files and changes with their own token. It is the
+//! the issues a person files and changes with their own token, a comment's
+//! edit history, and a person's reads and filings in another repository. It is the
 //! one fake GitHub of the workspace's tests.
 
 use std::collections::BTreeMap;
@@ -109,6 +110,9 @@ pub struct Script {
     /// The issues of any milestone, as the GraphQL read of one gives its
     /// nodes, all on one page.
     pub members: Vec<Value>,
+    /// The comments the comment edits query answers with, each with its
+    /// `userContentEdits`, as the `nodes` of the issue's comments.
+    pub comment_edits: Vec<Value>,
 }
 
 /// A spent budget of the installation.
@@ -153,6 +157,7 @@ impl Default for Script {
             milestone_closed: Vec::new(),
             merge_status: None,
             members: Vec::new(),
+            comment_edits: Vec::new(),
         }
     }
 }
@@ -195,6 +200,17 @@ pub struct Tracker {
     /// /repos/acme/acme-web/issues/comments/<id>` answer for, by id: each
     /// `{"body", "html_url"}`. A `PATCH` keeps the body it writes.
     pub comments: BTreeMap<u64, Value>,
+    /// Repositories other than acme/acme-web a person reaches, by
+    /// `owner/name`: the status `GET /repos/<owner>/<name>` answers with,
+    /// and its body. A filing there is answered 201 while that status is
+    /// 200, else with it.
+    pub elsewhere: std::collections::BTreeMap<String, (u16, Value)>,
+    /// Set: a filing in a repository of `elsewhere` is answered with this
+    /// status instead.
+    pub elsewhere_filing: Option<u16>,
+    /// The issues filed in `elsewhere`, oldest first: the repository, the
+    /// token it came with and the body.
+    pub filed_elsewhere: Vec<(String, String, Value)>,
 }
 
 impl Default for Tracker {
@@ -218,6 +234,9 @@ impl Default for Tracker {
             fail_after_create: false,
             writers: Vec::new(),
             permission_status: None,
+            elsewhere: std::collections::BTreeMap::new(),
+            elsewhere_filing: None,
+            filed_elsewhere: Vec::new(),
         }
     }
 }
@@ -284,6 +303,11 @@ impl Fake {
     /// Change the issues a person reaches, from now on.
     pub fn tracker(&self, change: impl FnOnce(&mut Tracker)) {
         change(&mut self.tracker.lock().unwrap());
+    }
+
+    /// What `read` finds in the issues a person reaches.
+    pub fn tracker_read<T>(&self, read: impl FnOnce(&Tracker) -> T) -> T {
+        read(&self.tracker.lock().unwrap())
     }
 
     /// Every request so far, in the order they came.
@@ -443,6 +467,9 @@ async fn answer(
     // GitHub refuses a request without a user agent.
     if !has_agent {
         return Some(reply(403, json!({"message": "no user agent"})));
+    }
+    if let Some(r) = elsewhere(&mut tracker.lock().unwrap(), &method, &path, &auth, &body) {
+        return Some(r);
     }
     if let Some(r) = filing(&mut tracker.lock().unwrap(), &method, &path, &auth, &body) {
         return r;
@@ -656,6 +683,13 @@ fn respond(
                 json!({"data": {"repository": {"issues": {
                     "pageInfo": {"hasNextPage": false, "endCursor": null},
                     "nodes": script.members}}}}),
+            );
+        }
+        if query.contains("userContentEdits") {
+            return reply(
+                200,
+                json!({"data": {"repository": {"issue": {"comments": {
+                    "nodes": script.comment_edits}}}}}),
             );
         }
         if query.contains("issueTypes(") {
@@ -1098,6 +1132,48 @@ fn filing(
         ),
     };
     Some(Some(r))
+}
+
+/// A person's reads and filings in a repository of [`Tracker::elsewhere`],
+/// with their own token. None: not one of these.
+fn elsewhere(
+    t: &mut Tracker,
+    method: &Method,
+    path: &str,
+    auth: &str,
+    body: &Value,
+) -> Option<Response<Full<Bytes>>> {
+    let rest = path.strip_prefix("/repos/")?;
+    let (repo, tail) = t
+        .elsewhere
+        .keys()
+        .find_map(|r| rest.strip_prefix(r.as_str()).map(|tail| (r.clone(), tail)))?;
+    if !matches!(
+        (method, tail),
+        (&Method::GET, "") | (&Method::POST, "/issues")
+    ) {
+        return None;
+    }
+    if auth != format!("Bearer {USER_TOKEN}") {
+        return Some(reply(401, json!({"message": "Bad credentials"})));
+    }
+    let (status, repo_body) = t.elsewhere[&repo].clone();
+    if *method == Method::GET {
+        return Some(reply(status, repo_body));
+    }
+    let status = t
+        .elsewhere_filing
+        .unwrap_or(if status == 200 { 201 } else { status });
+    if status != 201 {
+        return Some(reply(status, json!({"message": "Not Found"})));
+    }
+    t.filed_elsewhere
+        .push((repo.clone(), auth.to_owned(), body.clone()));
+    let n = t.filed_elsewhere.len() as u64;
+    Some(reply(
+        201,
+        json!({"number": n, "html_url": format!("https://github.example/{repo}/issues/{n}")}),
+    ))
 }
 
 /// The id GitHub gives issue `n`, which its sub-issue links name.

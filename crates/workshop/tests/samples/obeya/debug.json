@@ -1,0 +1,122 @@
+{
+  "status": 200,
+  "body": {
+    "api": 1,
+    "issue": 431,
+    "events": [
+      {
+        "at": "2026-11-20T10:00:00Z",
+        "who": "janit",
+        "kind": "label",
+        "action": "added",
+        "label": "tehas:ready"
+      },
+      {
+        "at": "2026-11-20T10:01:00Z",
+        "who": "janit",
+        "kind": "state",
+        "from": "Not ready",
+        "to": "Queued",
+        "says": "janit added tehas:ready",
+        "read_from": "person"
+      },
+      {
+        "at": "2026-11-20T10:02:00Z",
+        "who": "acme-bot",
+        "kind": "comment",
+        "id": 101,
+        "url": "https://github.example/acme/acme-web/issues/431#issuecomment-101",
+        "body": "**The question**\n\n- [ ] Per account\n- [x] Per address",
+        "by_bot": true
+      },
+      {
+        "at": "2026-11-20T10:02:30Z",
+        "who": null,
+        "kind": "factory",
+        "from": "factory_sessions",
+        "plan_line": {
+          "id": "plan-431-1",
+          "issue": 431,
+          "kind": "plan",
+          "turn": 1,
+          "outcome": "finished",
+          "startedAt": "2026-11-20T10:02:30Z",
+          "endedAt": "2026-11-20T10:04:00Z"
+        },
+        "turn": 1,
+        "started": "2026-11-20T10:02:30Z",
+        "ended": "2026-11-20T10:04:00Z",
+        "input": null
+      },
+      {
+        "at": "2026-11-20T10:03:00Z",
+        "who": null,
+        "kind": "state",
+        "from": "Queued",
+        "to": "Question",
+        "says": "The factory asked a question",
+        "read_from": "factory"
+      },
+      {
+        "at": "2026-11-20T10:05:00Z",
+        "who": "janit",
+        "kind": "edit",
+        "comment_id": 101,
+        "editor": "janit",
+        "ticked": [
+          "Per address"
+        ],
+        "from": "history"
+      },
+      {
+        "at": "2026-11-20T10:06:00Z",
+        "who": "janit",
+        "kind": "press",
+        "press_kind": null,
+        "choice": null,
+        "words": "janit answered: Per address",
+        "wrote": {
+          "what": "comment",
+          "url": "https://github.example/acme/acme-web/issues/431#issuecomment-103"
+        },
+        "refused": null
+      },
+      {
+        "at": "2026-11-20T10:07:00Z",
+        "who": null,
+        "kind": "factory",
+        "from": "factory_sessions",
+        "plan_line": {
+          "id": "plan-431-2",
+          "issue": 431,
+          "kind": "plan",
+          "turn": 2,
+          "startedAt": "2026-11-20T10:07:00Z",
+          "input": "Per address"
+        },
+        "turn": 2,
+        "started": "2026-11-20T10:07:00Z",
+        "ended": null,
+        "input": "Per address"
+      },
+      {
+        "at": "2026-11-20T10:10:00Z",
+        "who": "acme-bot",
+        "kind": "label",
+        "action": "removed",
+        "label": "tehas:question"
+      },
+      {
+        "at": "2026-11-20T10:20:00Z",
+        "who": "janit",
+        "kind": "comment",
+        "id": 102,
+        "url": "https://github.example/acme/acme-web/issues/431#issuecomment-102",
+        "body": "Pasted by mistake: GITHUB_TOKEN=[hidden]",
+        "by_bot": false
+      }
+    ],
+    "capped": false,
+    "unread": []
+  }
+}

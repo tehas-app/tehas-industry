@@ -172,6 +172,9 @@ impl App {
             (&Method::POST, ["releases", "move"]) => self.obeya_place(f, &person, req).await,
             (&Method::GET, ["ticket", n]) => self.obeya_ticket(f, n, &person).await,
             (&Method::GET, ["ticket", n, "entry", id]) => self.obeya_entry(f, n, id).await,
+            (&Method::GET, ["ticket", n, "debug"]) => self.obeya_debug(f, n, &person).await,
+            (&Method::GET, ["report"]) => self.obeya_report_can(&person).await,
+            (&Method::POST, ["report"]) => self.obeya_report(&person, req).await,
             (&Method::GET, ["ticket", n, "session"]) => {
                 self.obeya_session(f, n, req.uri().query()).await
             }
