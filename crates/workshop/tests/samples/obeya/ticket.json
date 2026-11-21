@@ -42,7 +42,7 @@
       },
       {
         "kind": "plan",
-        "text": "Ask for a blueprint",
+        "text": "Blueprint",
         "enabled": false,
         "why": "It stopped. Try it again first."
       },

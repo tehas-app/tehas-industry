@@ -42,7 +42,7 @@
       },
       {
         "kind": "plan",
-        "text": "Ask for a blueprint",
+        "text": "Blueprint",
         "enabled": false,
         "why": "Its pull request waits for a merge."
       },
