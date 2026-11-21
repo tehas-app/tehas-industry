@@ -644,8 +644,15 @@ impl App {
         }
     }
 
-    /// Keeps the work order in the order a plan's board shows.
-    async fn order_as(&self, f: &str, plan: &Plan) -> Result<(), Box<Response<Out>>> {
+    /// Keeps the work order in the order a plan's board shows: `order`
+    /// makes it, [`release::order_after`] for a person's move and
+    /// [`release::order_after_auto`] for Auto release.
+    async fn order_as(
+        &self,
+        f: &str,
+        plan: &Plan,
+        order_after: fn(&Order, &Plan) -> Order,
+    ) -> Result<(), Box<Response<Out>>> {
         let tab = self.tabs.get(f).ok_or_else(|| Box::new(not_found()))?;
         let _moves = tab.moves.lock().await;
         let Some(view) = lock(&tab.synced).view.clone() else {
@@ -657,7 +664,7 @@ impl App {
             .map(|o| queue::reconcile(&o, &view))
             .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         self.store
-            .set_order(f, &release::order_after(&order, plan))
+            .set_order(f, &order_after(&order, plan))
             .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))
     }
 
@@ -695,7 +702,7 @@ impl App {
         if let Err(r) = self.write_releases(f, &p, &writes, person).await {
             return *r;
         }
-        if let Err(r) = self.order_as(f, &plan).await {
+        if let Err(r) = self.order_as(f, &plan, release::order_after_auto).await {
             return *r;
         }
         let (moved, _) = plan.counts();
@@ -717,9 +724,9 @@ impl App {
     }
 
     /// `POST .../releases/move {"pin", "to", "at", "basis"}`: a person puts
-    /// a ticket, or its epic whole, in a release at a place. Refused while
-    /// any of its tickets is being planned or built, and, with `basis`, when
-    /// the board is no longer the one the person moved on.
+    /// a ticket, or its epic whole, in a release at a place, work being
+    /// planned or built included. Refused, with `basis`, when the board is
+    /// no longer the one the person moved on.
     async fn obeya_place(
         &self,
         f: &str,
@@ -801,7 +808,7 @@ impl App {
         if let Err(r) = self.write_releases(f, &p, &writes, person).await {
             return *r;
         }
-        if let Err(r) = self.order_as(f, &plan).await {
+        if let Err(r) = self.order_as(f, &plan, release::order_after).await {
             return *r;
         }
         let n = match pin {
