@@ -1087,12 +1087,17 @@ fn a_factory_without_the_analytics_feature_is_skipped() {
     );
 }
 
+/// tehas 1.x's words for `TEHAS_ANALYTICS=off`, from its
+/// `console/src/commands.rs`, with exit 78.
+const SAYS_OFF: &str =
+    "tehas analytics: analytics is off on this host (TEHAS_ANALYTICS=off); nothing is recorded";
+
 #[test]
 fn analytics_switched_off_is_not_a_failure() {
     let d = dir();
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
-    f.containing("tehas analytics copy", out(69, "", "analytics: off"));
+    f.containing("tehas analytics copy", out(78, "", SAYS_OFF));
     run_archive(&f, d.path()).unwrap();
     assert!(
         !f.ran("analytics.db /"),
@@ -1101,6 +1106,47 @@ fn analytics_switched_off_is_not_a_failure() {
     );
     assert!(analytics::pending(d.path(), "acme-web").unwrap().is_empty());
     assert!(f.said().iter().any(|l| l.contains("off on the factory")));
+}
+
+/// 78 is also settings that are missing or malformed: only the words of
+/// analytics off skip the copy, and any other 78 fails the run and names
+/// both causes.
+#[test]
+fn another_settings_exit_from_the_copy_fails_the_run() {
+    let d = dir();
+    let f = Fake::new();
+    analytics_steps(&f, "/tmp/industry-archive.exp");
+    f.containing(
+        "tehas analytics copy",
+        out(78, "", "tehas: TEHAS_REPO: not owner/name"),
+    );
+    let e = run_archive(&f, d.path()).unwrap_err();
+    assert!(
+        e.contains("copy the analytics: exit 78: tehas: TEHAS_REPO: not owner/name"),
+        "{e}"
+    );
+    assert!(e.contains("analytics are off"), "{e}");
+    assert!(e.contains("tehas analytics report"), "{e}");
+    assert!(
+        !f.ran("analytics.db /"),
+        "nothing is pulled: {:?}",
+        f.calls()
+    );
+    assert!(analytics::pending(d.path(), "acme-web").unwrap().is_empty());
+    assert!(!f.said().iter().any(|l| l.contains("off on the factory")));
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "5-1-1");
+}
+
+/// No 1.x tehas exits 69 for analytics: it is a failure like any other.
+#[test]
+fn the_old_exit_for_analytics_off_fails_the_run() {
+    let d = dir();
+    let f = Fake::new();
+    analytics_steps(&f, "/tmp/industry-archive.exp");
+    f.containing("tehas analytics copy", out(69, "", SAYS_OFF));
+    let e = run_archive(&f, d.path()).unwrap_err();
+    assert!(e.contains("copy the analytics: exit 69"), "{e}");
+    assert!(analytics::pending(d.path(), "acme-web").unwrap().is_empty());
 }
 
 /// `upgrade` stops on a fetch that fails, so the run fails; the cycles are

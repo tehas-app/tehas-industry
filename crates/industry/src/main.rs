@@ -140,7 +140,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   analytics, tehas analytics copy into the same
                   directory, copied to
                   <dir>/analytics/pending/<project>-<time>.db (exit
-                  69 from tehas is analytics off, not a failure), and every
+                  78 from tehas that says analytics is off is not a
+                  failure; any other 78 is), and every
                   waiting copy posted oldest first to [warehouse] url's
                   /v1/analytics/<project>, each deleted once the warehouse
                   answers 200. A warehouse that is down or refuses a copy

@@ -25,8 +25,16 @@ use crate::create::Runner;
 
 /// The feature a factory's `tehas api --json` names when it has the command.
 pub use factory_api::ANALYTICS as FEATURE;
-/// tehas's exit when the factory's analytics are switched off: not a failure.
-pub const OFF: i32 = 69;
+/// What tehas 1.x says on standard error when the factory has
+/// `TEHAS_ANALYTICS=off`, with exit 78 (its `tehas analytics` usage and the
+/// Analytics page: it "says analytics is off and exits 78"). 78 is also
+/// settings that are missing or malformed, and no `tehas api` field says
+/// whether analytics is on, so only a 78 that says this is skipped. A tehas
+/// that words it otherwise fails the run, which is the safe side.
+pub const SAYS_OFF: &str = "analytics is off";
+/// The exit tehas 1.x gives for missing or malformed settings, and for a
+/// feature switched off.
+pub const SETTINGS: i32 = 78;
 /// The secret the post sends, in industry's secrets' `industry.env`.
 pub const KEY_ENV: &str = settings::WAREHOUSE_ARCHIVE_KEY;
 /// A copy or a wait older than this is shown on `industry status`: the

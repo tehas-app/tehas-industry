@@ -231,3 +231,7 @@ TEHAS_INDUSTRY_VERSION	#1533
 # tehas 1.x has (tehas-app/tehas#1927).
 \bfactory_loop_held\b	#1016
 \bPlanUnsaid\b	#1016
+
+# tehas 0.x's exit 69 for analytics off; tehas 1.x says it with 78.
+analytics::OFF	#1534
+pub const OFF: i32	#1534

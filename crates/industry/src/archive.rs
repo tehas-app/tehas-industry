@@ -386,8 +386,9 @@ fn tehas_script(m: &Machine<'_>, args: &str) -> String {
 /// Fetch the factory's analytics into `<dir>/analytics/pending/`, after the
 /// copy, through the run's directory `tmp`. A factory whose `tehas api`
 /// does not name [`analytics::FEATURE`], or whose analytics are off (exit
-/// [`analytics::OFF`]), is skipped and said. Anything else that keeps the
-/// copy from arriving is an error: `upgrade` stops on it. The copy lands
+/// [`analytics::SETTINGS`] with [`analytics::SAYS_OFF`] on standard error),
+/// is skipped and said. Anything else that keeps the copy from arriving is
+/// an error, another 78 among them: `upgrade` stops on it. The copy lands
 /// under a partial name and is renamed only once whole, so a post never
 /// sends half a file.
 fn fetch_analytics<R: Runner>(
@@ -435,9 +436,17 @@ fn fetch_analytics<R: Runner>(
     let out = runner
         .ask(step.program, &step.args)
         .map_err(|e| format!("{what}: {e}"))?;
-    if out.status == Some(analytics::OFF) {
-        say("analytics: off on the factory; not copied");
-        return Ok(());
+    if out.status == Some(analytics::SETTINGS) {
+        if out.stderr.contains(analytics::SAYS_OFF) {
+            say("analytics: off on the factory; not copied");
+            return Ok(());
+        }
+        return Err(format!(
+            "{what}: {}: the factory's settings are missing or malformed, or \
+             its analytics are off and it did not say so as this reads; \
+             `tehas analytics report` as the factory's user says which",
+            out.failure()
+        ));
     }
     if !out.ok() {
         return Err(format!("{what}: {}", out.failure()));
