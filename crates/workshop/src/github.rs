@@ -1457,6 +1457,59 @@ impl Gh {
         Ok(comment)
     }
 
+    /// Saves `tick` on the question comment of `repo` as the person whose
+    /// `token` it is: the comment read afresh, and saved only while it still
+    /// reads as the body the tick was made from, so a box ticked or an edit
+    /// made meanwhile is never overwritten. The answer is the comment's
+    /// address, or None when it changed or is gone.
+    pub async fn save_tick(
+        &self,
+        repo: &str,
+        tick: &ticket::Tick,
+        token: &str,
+    ) -> Result<Option<String>, String> {
+        split_repo(repo)?;
+        let url = format!(
+            "{}/repos/{repo}/issues/comments/{}",
+            self.client.api(),
+            tick.comment
+        );
+        let (status, body) = self.client.ask(Method::GET, &url, token, None).await?;
+        if status == 404 {
+            return Ok(None);
+        }
+        if status != 200 {
+            return Err(format!("GitHub answered {status} to reading the question"));
+        }
+        let now = serde_json::from_slice::<Value>(&body)
+            .map_err(|_| "GitHub's question does not read".to_owned())?;
+        if now["body"].as_str() != Some(tick.before.as_str()) {
+            return Ok(None);
+        }
+        let (status, body) = self
+            .client
+            .ask(
+                Method::PATCH,
+                &url,
+                token,
+                Some(json!({"body": tick.after})),
+            )
+            .await?;
+        if status == 404 {
+            return Ok(None);
+        }
+        if status != 200 {
+            return Err(format!(
+                "GitHub answered {status} to the tick on the question"
+            ));
+        }
+        serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|v| v["html_url"].as_str().map(str::to_owned))
+            .map(Some)
+            .ok_or_else(|| "GitHub's answer to the tick has no address".to_owned())
+    }
+
     /// Closes issue `n` of `repo` with `reason`, as the person whose `token`
     /// it is. A tracker that does not take "duplicate" as a reason closes it
     /// as not planned; the comment before it still names the ticket it

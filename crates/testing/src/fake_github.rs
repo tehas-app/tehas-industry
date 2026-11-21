@@ -5,6 +5,7 @@
 //! and the issues a person files and changes with their own token. It is the
 //! one fake GitHub of the workspace's tests.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -190,6 +191,10 @@ pub struct Tracker {
     /// The state reasons a `PATCH` of the issue is refused with 422 for, as
     /// a tracker that does not know one answers.
     pub refused_reasons: Vec<String>,
+    /// The issue comments `GET` and `PATCH
+    /// /repos/acme/acme-web/issues/comments/<id>` answer for, by id: each
+    /// `{"body", "html_url"}`. A `PATCH` keeps the body it writes.
+    pub comments: BTreeMap<u64, Value>,
 }
 
 impl Default for Tracker {
@@ -208,6 +213,7 @@ impl Default for Tracker {
             drop_post: false,
             keep_patch: false,
             refused_reasons: Vec::new(),
+            comments: BTreeMap::new(),
             create_on_drop: false,
             fail_after_create: false,
             writers: Vec::new(),
@@ -981,6 +987,24 @@ fn filing(
             200,
             json!({"permission": permission, "user": {"login": login}}),
         )));
+    }
+    if let Some(id) = rest
+        .strip_prefix("/issues/comments/")
+        .and_then(|id| id.parse::<u64>().ok())
+        && matches!(*method, Method::GET | Method::PATCH)
+    {
+        if auth != format!("Bearer {USER_TOKEN}") {
+            return Some(Some(reply(401, json!({"message": "Bad credentials"}))));
+        }
+        let Some(c) = t.comments.get_mut(&id) else {
+            return Some(Some(reply(404, json!({"message": "Not Found"}))));
+        };
+        if *method == Method::PATCH
+            && let Some(b) = body.get("body")
+        {
+            c["body"] = b.clone();
+        }
+        return Some(Some(reply(200, c.clone())));
     }
     let one = t.issue["number"]
         .as_u64()

@@ -85,6 +85,7 @@
         "html": "<p><em>Millwright, read by the model <code>m</code>.</em></p><p><strong>Decision:</strong> ask a person before going on.</p><p>Two readings fit.</p><p><strong>The question</strong></p><blockquote><p>Per account or per address?</p></blockquote><p><strong>The answers I see</strong></p><ul><li>Per account</li><li>Per address</li></ul><p>Reply in a comment.</p>"
       }
     ],
+    "pending": null,
     "progress": {
       "stages": [
         {

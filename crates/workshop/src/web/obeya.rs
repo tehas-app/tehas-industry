@@ -1309,7 +1309,9 @@ impl App {
         {
             return *r;
         }
-        self.obeya_ticket(f, n, person).await
+        let said = matches!(action, queue::ticket::Action::Reply { .. })
+            .then(|| ticket_chat::REPLY_SAID.to_owned());
+        self.obeya_ticket_saying(f, n, person, said).await
     }
 
     /// `POST .../ticket/<n>/comment {"text", "answers_ask"}`: the person's

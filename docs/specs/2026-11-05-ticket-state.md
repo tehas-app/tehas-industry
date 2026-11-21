@@ -163,8 +163,10 @@ The inputs are:
    `tehas:refine`, `tehas:lean`) is an action by that person: industry takes
    it, records who and when, and does not undo it.
 2. **An action on foreman's pages** by a signed-in person: move, pin, hold,
-   release, start, answer a decision, close. Each writes the labels it needs and, for
-   a hold, a release, a decision or a close, a comment on the ticket, as that person.
+   release, start, answer a decision, reply to the planner, close. Each
+   writes the labels it needs and, for a hold, a release, a reply or a
+   close, a comment on the ticket, as that person. An answer ticks its box
+   in the question comment instead.
    A close also closes the issue (see "Close a ticket, as the person" below).
 
 Who set a label comes from the issue's timeline label events, read in the
@@ -217,6 +219,76 @@ taken as the person pressing it:
 A button answers a `tehas:question` or a plan question, and offers a retry
 (`tehas:ready` again) on a parked ticket. Anything else is a written reply,
 posted as a comment.
+
+#### Answering a planning question (tehas-obeya#33)
+
+tehas tells a tick from a reply, and acts on each differently
+(`console/dispatch/src/questions.rs` and `decide/plan.rs` in tehas):
+
+- **A tick** is read from the factory's newest question comment of the
+  ticket, the one with `<!-- tehas:question kind=plan issue=<n> turn=<t> -->`
+  written by its own login. It counts when the comment's last editor is an
+  account that may authorise work and exactly one box is ticked. A tick on
+  the last box, always "End this planning session", ends the session with
+  no turn. A tick on "Update this issue" makes the drafted plan the issue's
+  text. tehas takes `tehas:question` off itself.
+- **A comment** after the question, by an account that may authorise work,
+  is a reply. tehas passes it to the planner, and a new turn runs.
+
+So the answer press, `answer {"choice"}`, ticks and never comments. The
+workshop finds the factory's newest plan question of the ticket among its
+comments (a marker in anyone else's comment is no question) and, as the
+person with their own token, saves the comment with the box whose label is
+exactly the choice ticked and every other box empty
+(`queue::question::tick`, pure). It reads the comment afresh first and saves
+only when it still reads as the body the tick was made from. It posts no
+comment and changes no label. The chat keeps "<login> answered: <choice>"
+as the record. It refuses with 409 and:
+
+- "That is not one of the question's choices." when no box has that label;
+- "The question is answered already." when there is no plan question, or a
+  box is ticked and the comment was last saved by an account whose tick
+  tehas takes (a person it takes work from, or the factory's or the
+  millwright's own login). A box ticked by anyone else does not count, and
+  is taken off with the person's tick;
+- "The question changed while it was being answered. Look at it again."
+  when the comment changed between the read and the save.
+
+The person must be an account the factory takes work from, as for the other
+presses. A press with no token of the person's own is refused: "Your own
+sign-in is needed to answer as yourself. Sign in again." There is no other
+account to fall back on: tehas refuses an end of the session saved by the
+fixer.
+
+The reply press, `reply {"text"}` (1 to 4000 characters), posts the
+person's words as a comment, which tehas reads as their reply to the
+planner. It is offered only while a question waits (the state that offers
+the answers): elsewhere it is refused with "No question of the planner waits
+for a reply." The view's `actions` then holds `{"kind": "reply", "text":
+"Reply to the planner", "enabled", "why"}`, and the answer to the press has
+`said`: "Your reply is sent to the planner. It reads it on its next turn."
+The assistant never proposes a reply: the words are the person's.
+
+#### Pending presses
+
+The factory acts on a press at its next look, a minute or two later. Until
+then the ticket's labels still say what they said, so the press would be
+offered again. Every press the factory acts on later (start, retry, plan,
+refine, hold, release, answer and reply) is kept as pending on the ticket in
+the workshop's store: its kind, its choice for an answer, who and when. A
+new press replaces it. The ticket's view has
+`"pending": {"kind", "choice", "by", "at", "stale"}` or null.
+
+- The same press again (the same kind and choice) is refused with 409:
+  "That is sent already. The factory acts on it at its next look." A second
+  reply counts as the same press: tehas reads only the newest reply, so it
+  would hide the first.
+- It clears when the sync records a change of the ticket's labels or state
+  at or after the press that someone other than the presser made, such as
+  the factory taking `tehas:question` off, or when the ticket closes. The
+  press's own label change does not clear it.
+- After 30 minutes it is `"stale": true`: it no longer refuses a repeat,
+  and Obeya says that the factory has not acted on it yet.
 
 ### Ranking by hand
 
@@ -726,9 +798,11 @@ without Obeya keeps everything above.
   `POST /obeya/f/<f>/ticket/<n>/comment`, which warns before a comment that
   the millwright would take as the answer to its ask. The kinds of a
   press are `start`, `hold {"reason"}`, `release`, `top`, `retry`, `plan`,
-  `refine`, `answer {"choice"}` and, since 2026-11-21, `close`. The answer
-  is the ticket's view, or 409 with `{"error"}` and the sentence of the
-  rule that refused it.
+  `refine`, `answer {"choice"}`, `reply {"text"}` and, since 2026-11-21,
+  `close`. An answer ticks its box in the factory's question and a reply
+  posts the person's words (see "Answering a planning question"). The
+  answer is the ticket's view, with `pending` (see "Pending presses"), or
+  409 with `{"error"}` and the sentence of the rule that refused it.
 - **Close a ticket, as the person** (owner, 2026-11-21). Obeya closes a
   ticket through the same route:
   `{"kind": "close", "reason": "completed" | "not_planned" | "duplicate",

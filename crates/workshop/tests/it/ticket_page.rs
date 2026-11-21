@@ -97,6 +97,8 @@ fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
 struct Fake {
     issues: Mutex<BTreeMap<u64, Value>>,
     writes: Mutex<Vec<(u64, Step, String)>>,
+    /// Every tick saved on a question, with its token.
+    ticks: Mutex<Vec<(queue::ticket::Tick, String)>>,
     /// How long each issue read takes.
     slow: Mutex<Duration>,
     reads: Mutex<BTreeMap<u64, u32>>,
@@ -244,6 +246,33 @@ impl Issues for Fake {
             .push((n, step.clone(), token.to_owned()));
         Box::pin(async move { Ok(url) })
     }
+
+    fn tick<'a>(
+        &'a self,
+        _repo: &'a str,
+        tick: &'a queue::ticket::Tick,
+        token: &'a str,
+    ) -> Fut<'a, Option<String>> {
+        let mut issues = self.issues.lock().unwrap();
+        let mut url = None;
+        for i in issues.values_mut() {
+            for c in i["comments"]["nodes"].as_array_mut().unwrap() {
+                let at = format!("#issuecomment-{}", tick.comment);
+                if c["url"].as_str().is_some_and(|u| u.ends_with(&at))
+                    && c["body"] == json!(tick.before)
+                {
+                    c["body"] = json!(tick.after);
+                    c["editor"] = json!({"login": login_of(token)});
+                    url = c["url"].as_str().map(str::to_owned);
+                }
+            }
+        }
+        self.ticks
+            .lock()
+            .unwrap()
+            .push((tick.clone(), token.to_owned()));
+        Box::pin(async move { Ok(url) })
+    }
 }
 
 fn item(issue: u64, state: State) -> Item {
@@ -371,7 +400,10 @@ async fn server_full(
                 repo: "acme/acme-web".into(),
                 tickets: settings::Tickets::Managed,
                 markers: markers.clone(),
-                machine: Default::default(),
+                machine: workshop::obeya::Machine {
+                    millwright: "tehas-app[bot]".into(),
+                    factory: "tehas-app[bot]".into(),
+                },
             },
             Setup {
                 factory: LABELS.into(),
@@ -1098,10 +1130,8 @@ async fn a_decision_by_anyone_shows_in_every_chat() {
 #[tokio::test]
 async fn an_answer_counts_only_from_an_account_the_factory_takes_work_from() {
     let s = server().await;
-    let question = comment(
-        "tehas-app[bot]",
-        "The plan has one open point.\n\n- [ ] Update this issue\n- [ ] End this planning session",
-    );
+    let body = "The plan has one open point.\n\n- [ ] Update this issue\n- [ ] End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
+    let question = comment("tehas-app[bot]", body);
     s.fake.put(issue(398, &["tehas:question"], vec![question]));
     let theirs = s.view(&s.mate, MANAGED, 398).await;
     assert_eq!(
@@ -1118,7 +1148,7 @@ async fn an_answer_counts_only_from_an_account_the_factory_takes_work_from() {
         )
         .await;
     assert_eq!(status, 409);
-    let (status, _) = s
+    let (status, v) = s
         .act(
             &s.janit,
             MANAGED,
@@ -1127,7 +1157,8 @@ async fn an_answer_counts_only_from_an_account_the_factory_takes_work_from() {
         )
         .await;
     assert_eq!(status, 409);
-    assert!(s.fake.writes().is_empty());
+    assert_eq!(v["error"], ticket_chat::NOT_A_CHOICE);
+    assert!(s.fake.ticks.lock().unwrap().is_empty());
     let (status, _) = s
         .act(
             &s.janit,
@@ -1137,10 +1168,16 @@ async fn an_answer_counts_only_from_an_account_the_factory_takes_work_from() {
         )
         .await;
     assert_eq!(status, 200);
-    let writes = s.fake.writes();
-    assert_eq!(writes.len(), 1);
-    assert_eq!(writes[0].1.comment, "janit answered: Update this issue");
-    assert_eq!(writes[0].2, "tok-janit");
+    // The answer is the person's tick on the factory's question, and no
+    // comment, which tehas would read as a reply.
+    assert!(s.fake.writes().is_empty());
+    let ticks = s.fake.ticks.lock().unwrap().clone();
+    assert_eq!(ticks.len(), 1);
+    assert_eq!(
+        ticks[0].0.after,
+        body.replace("- [ ] Update this issue", "- [x] Update this issue")
+    );
+    assert_eq!(ticks[0].1, "tok-janit");
 }
 
 #[tokio::test]
@@ -3537,4 +3574,137 @@ const KIT_PATH: &str = "/vendor/tehas/host/fun/kit/";
 fn routes(page: &str) -> String {
     assert!(!page.contains("importmap"), "{page}");
     page.replace(KIT_PATH, "/kit/")
+}
+
+// --- the planning question and pending presses, pure --------------------
+
+fn plan_comment(who: &str, id: u64, body: &str, editor: Option<&str>) -> Value {
+    json!({
+        "url": format!("https://github.com/acme/acme-web/issues/7#issuecomment-{id}"),
+        "author": {"login": who},
+        "editor": editor.map(|e| json!({"login": e})),
+        "body": body,
+    })
+}
+
+const Q1: &str = "- [ ] Adopt\n- [ ] End this planning session\n<!-- tehas:question kind=plan issue=7 turn=1 -->";
+const Q2: &str = "- [ ] Update this issue\n- [ ] End this planning session\n<!-- tehas:question kind=plan issue=7 turn=2 -->";
+
+fn machine() -> workshop::obeya::Machine {
+    workshop::obeya::Machine {
+        millwright: "acme-bot[bot]".into(),
+        factory: "acme-bot".into(),
+    }
+}
+
+#[test]
+fn the_question_ticked_is_the_factorys_newest_of_this_ticket() {
+    let i = json!({"comments": {"nodes": [
+        plan_comment("acme-bot[bot]", 3, Q1, None),
+        plan_comment("acme-bot", 5, Q2, None),
+        // A copy someone pasted, and a question of another ticket.
+        plan_comment("mallory", 6, Q2, None),
+        plan_comment("acme-bot", 8, &Q2.replace("issue=7", "issue=8"), None),
+    ]}});
+    let q = ticket_chat::plan_question(&i, 7, &machine()).unwrap();
+    assert_eq!(q.id, 5);
+    assert_eq!(q.body, Q2);
+    assert_eq!(ticket_chat::plan_question(&i, 9, &machine()), None);
+}
+
+#[test]
+fn an_answer_tick_leaves_one_box_and_takes_a_strangers_off() {
+    let trusted = |e: &str| e == "janit";
+    let q = |body: &str, editor: Option<&str>| ticket_chat::PlanQuestion {
+        id: 5,
+        body: body.to_owned(),
+        editor: editor.map(str::to_owned),
+    };
+    let stray = Q2.replace("- [ ] Update", "- [x] Update");
+    let t = ticket_chat::answer_tick(
+        Some(&q(&stray, Some("mallory"))),
+        "End this planning session",
+        trusted,
+    )
+    .unwrap();
+    assert_eq!(t.comment, 5);
+    assert_eq!(t.before, stray);
+    assert_eq!(
+        t.after,
+        Q2.replace(
+            "- [ ] End this planning session",
+            "- [x] End this planning session"
+        )
+    );
+    for editor in [Some("janit"), None] {
+        assert_eq!(
+            ticket_chat::answer_tick(Some(&q(&stray, editor)), "Update this issue", trusted),
+            Err(ticket_chat::ANSWERED)
+        );
+    }
+    assert_eq!(
+        ticket_chat::answer_tick(None, "Update this issue", trusted),
+        Err(ticket_chat::ANSWERED)
+    );
+    assert_eq!(
+        ticket_chat::answer_tick(Some(&q(Q2, None)), "Adopt", trusted),
+        Err(ticket_chat::NOT_A_CHOICE)
+    );
+}
+
+#[test]
+fn a_pending_press_holds_back_its_repeat_until_it_is_stale() {
+    use queue::ticket::Action;
+    let end = Action::Answer {
+        choice: "End this planning session".into(),
+    };
+    let p = ticket_chat::pending_of(&end, "janit", 1000).unwrap();
+    assert_eq!(p.kind, "answer");
+    assert_eq!(p.choice.as_deref(), Some("End this planning session"));
+    assert!(ticket_chat::repeats(&p, &end, 1000 + 60));
+    let other = Action::Answer {
+        choice: "Update this issue".into(),
+    };
+    assert!(!ticket_chat::repeats(&p, &other, 1060));
+    assert!(!ticket_chat::repeats(&p, &Action::Start, 1060));
+    let stale = 1000 + ticket_chat::PENDING_STALE;
+    assert!(!ticket_chat::repeats(&p, &end, stale));
+    assert_eq!(
+        ticket_chat::pending_json(Some(&p), stale)["stale"],
+        json!(true)
+    );
+    assert_eq!(ticket_chat::pending_json(None, stale), Value::Null);
+    for a in [
+        Action::Top,
+        Action::Log { text: "x".into() },
+        Action::Close {
+            reason: queue::ticket::Reason::Completed,
+            of: None,
+            note: None,
+        },
+    ] {
+        assert_eq!(ticket_chat::pending_of(&a, "janit", 1), None, "{a:?}");
+    }
+}
+
+#[test]
+fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
+    let p = ticket_chat::pending_of(&queue::ticket::Action::Start, "janit", 1000).unwrap();
+    let row = |at: i64, source: Source| HistoryRow {
+        at,
+        before: String::new(),
+        after: String::new(),
+        source,
+        what: String::new(),
+    };
+    assert!(!ticket_chat::moved(
+        &p,
+        &[row(1001, Source::Person("janit".into()))]
+    ));
+    assert!(!ticket_chat::moved(&p, &[row(999, Source::Factory)]));
+    assert!(ticket_chat::moved(&p, &[row(1001, Source::Factory)]));
+    assert!(ticket_chat::moved(
+        &p,
+        &[row(1000, Source::Person("mate".into()))]
+    ));
 }

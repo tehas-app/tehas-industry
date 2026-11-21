@@ -29,6 +29,8 @@ pub fn steady(mut v: Value) -> Value {
                         ("generatedAt", Value::String(_)) => *x = Value::from(READ_AT),
                         ("age", Value::Number(_)) => *x = Value::from(0),
                         ("session", Value::String(_)) => *x = Value::from("a-frame-session"),
+                        // A press waiting on the factory, timed by the clock.
+                        ("pending", Value::Object(_)) => x["at"] = Value::from(0),
                         // The person's own chat on the ticket page, timed
                         // by the clock when the press was made.
                         ("chat", Value::Array(rows)) => {

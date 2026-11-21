@@ -42,7 +42,22 @@ const ECHO: i64 = 600;
 pub const NOT_ALLOWED: &str = "Your account is not one this factory takes work from, so the \
      factory would not count this. Ask someone who may assign work here.";
 /// What an answer that is not one of the question's choices says.
-pub const NOT_A_CHOICE: &str = "That is not one of the question's answers.";
+pub const NOT_A_CHOICE: &str = "That is not one of the question's choices.";
+/// What an answer says when the question is gone or a box is ticked.
+pub const ANSWERED: &str = "The question is answered already.";
+/// What an answer says when the question changed between its read and the
+/// tick.
+pub const CHANGED: &str = "The question changed while it was being answered. Look at it again.";
+/// What an answer or a reply says when the person's own sign-in is not
+/// held: tehas counts only the person's own tick or words.
+pub const NO_OWN_SIGN_IN: &str = "Your own sign-in is needed to answer as yourself. Sign in again.";
+/// What a press says that is sent already and not acted on yet.
+pub const SENT: &str = "That is sent already. The factory acts on it at its next look.";
+/// What a reply says once it is posted.
+pub const REPLY_SAID: &str = "Your reply is sent to the planner. It reads it on its next turn.";
+/// How long a press waits as pending before it is said to be stale, in
+/// seconds.
+pub const PENDING_STALE: i64 = 30 * 60;
 /// What a press on a ticket of a factory kept by labels alone says.
 pub const LABELS_ONLY: &str = "This factory's tickets are kept on GitHub alone. Change it there.";
 
@@ -73,6 +88,19 @@ pub trait Issues: Send + Sync {
         step: &'a Step,
         token: &'a str,
     ) -> Fut<'a, String>;
+    /// Saves `tick` on `repo`'s question comment as the person whose
+    /// `token` it is, once a fresh read finds the comment still reads
+    /// `tick.before`. The answer is the comment's address, or None when it
+    /// changed and nothing was saved.
+    fn tick<'a>(
+        &'a self,
+        repo: &'a str,
+        tick: &'a ticket::Tick,
+        token: &'a str,
+    ) -> Fut<'a, Option<String>> {
+        let _ = (repo, tick, token);
+        Box::pin(async { Err("this tracker saves no tick".to_owned()) })
+    }
 }
 
 impl Issues for Gh {
@@ -88,6 +116,15 @@ impl Issues for Gh {
         token: &'a str,
     ) -> Fut<'a, String> {
         Box::pin(self.write_step(repo, n, step, token))
+    }
+
+    fn tick<'a>(
+        &'a self,
+        repo: &'a str,
+        tick: &'a ticket::Tick,
+        token: &'a str,
+    ) -> Fut<'a, Option<String>> {
+        Box::pin(self.save_tick(repo, tick, token))
     }
 }
 
@@ -204,6 +241,7 @@ pub fn needs_allowed(a: &Action) -> bool {
             | Action::Refine
             | Action::Release
             | Action::Answer { .. }
+            | Action::Reply { .. }
     )
 }
 
@@ -219,6 +257,7 @@ pub fn pressed(a: &Action, by: &str) -> String {
         Action::Plan => format!("{by} asked for a blueprint"),
         Action::Refine => format!("{by} asked to refine this"),
         Action::Answer { choice } => format!("{by} answered: {}", choice.trim()),
+        Action::Reply { .. } => format!("{by} replied to the planner"),
         Action::Log { .. } => format!("{by} added a message to the logbook"),
         Action::Close { reason, of, .. } => match (reason, of) {
             (ticket::Reason::Duplicate, Some(m)) => {
@@ -231,10 +270,14 @@ pub fn pressed(a: &Action, by: &str) -> String {
 }
 
 /// Whether the assistant may propose `a`: any press but "Add to logbook",
-/// which only the person makes, on a message of their own, and a close,
-/// which the person chooses on their own with its reason.
+/// which only the person makes, on a message of their own, a close, which
+/// the person chooses on their own with its reason, and a reply, which is
+/// the person's own words.
 pub fn proposable(a: &Action) -> bool {
-    !matches!(a, Action::Log { .. } | Action::Close { .. })
+    !matches!(
+        a,
+        Action::Log { .. } | Action::Close { .. } | Action::Reply { .. }
+    )
 }
 
 /// A proposed press as its button says it.
@@ -248,6 +291,7 @@ pub fn proposal(a: &Action) -> String {
         Action::Plan => "Ask for a blueprint".to_owned(),
         Action::Refine => "Refine".to_owned(),
         Action::Answer { choice } => format!("Answer: {}", choice.trim()),
+        Action::Reply { text } => format!("Reply to the planner: {}", text.trim()),
         Action::Log { .. } => "Add to logbook".to_owned(),
         Action::Close { .. } => "Close".to_owned(),
     }
@@ -307,7 +351,154 @@ pub fn actions(now: &Ticket, managed: bool, allowed: bool, by: &str) -> Vec<Valu
             let why = refused(now, &probe(kind), by, allowed);
             json!({ "kind": kind, "text": text, "enabled": why.is_none(), "why": why })
         })
+        .chain((*now == Ticket::Question).then(|| {
+            let probe = Action::Reply {
+                text: "words".to_owned(),
+            };
+            let why = refused(now, &probe, by, allowed);
+            json!({
+                "kind": "reply",
+                "text": "Reply to the planner",
+                "enabled": why.is_none(),
+                "why": why,
+            })
+        }))
         .collect()
+}
+
+/// The factory's planning question on ticket `n` that an answer ticks: the
+/// newest comment of the factory's own login carrying the question marker
+/// of `n` (tehas reads the newest one of its bot too). A marker in anyone
+/// else's comment is no question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanQuestion {
+    /// The comment's id, from its address.
+    pub id: u64,
+    pub body: String,
+    /// Who saved it last, when someone edited it.
+    pub editor: Option<String>,
+}
+
+/// The [`PlanQuestion`] of `n` in `issue`, as read; None when there is none.
+pub fn plan_question(
+    issue: &Value,
+    n: u64,
+    machine: &crate::obeya::Machine,
+) -> Option<PlanQuestion> {
+    let c = nodes(&issue["comments"])
+        .filter(|c| machine.factorys(c))
+        .filter(|c| queue::question::plan_turn(c["body"].as_str().unwrap_or(""), n).is_some())
+        .last()?;
+    let id = c["url"]
+        .as_str()?
+        .rsplit_once("#issuecomment-")?
+        .1
+        .parse()
+        .ok()?;
+    Some(PlanQuestion {
+        id,
+        body: c["body"].as_str()?.to_owned(),
+        editor: c["editor"]["login"]
+            .as_str()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned),
+    })
+}
+
+/// The tick that answers `q` with `choice`, or the sentence that says why
+/// not. A box ticked already counts as an answer unless someone tehas
+/// takes no answer from saved the comment last (`trusted` says who it
+/// does): that stray tick is taken off with the person's, since tehas
+/// reads an answer only where one box is ticked.
+pub fn answer_tick(
+    q: Option<&PlanQuestion>,
+    choice: &str,
+    trusted: impl Fn(&str) -> bool,
+) -> Result<ticket::Tick, &'static str> {
+    let Some(q) = q else {
+        return Err(ANSWERED);
+    };
+    let answered = q.editor.as_deref().is_none_or(&trusted);
+    match queue::question::tick(&q.body, choice, answered) {
+        Ok(after) => Ok(ticket::Tick {
+            comment: q.id,
+            before: q.body.clone(),
+            after,
+        }),
+        Err(queue::question::Refused::NotAChoice) => Err(NOT_A_CHOICE),
+        Err(queue::question::Refused::Answered) => Err(ANSWERED),
+    }
+}
+
+/// A press sent and not acted on yet: its kind, its choice for an answer,
+/// who pressed and when, in Unix seconds. Kept until the sync sees the
+/// ticket move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub kind: String,
+    pub choice: Option<String>,
+    pub by: String,
+    pub at: i64,
+}
+
+/// The pending record `a` by `by` at `at` leaves: the presses the factory
+/// acts on at its next look. A move in the work order, a logbook entry and
+/// a close are done once written, and leave none.
+pub fn pending_of(a: &Action, by: &str, at: i64) -> Option<Pending> {
+    let (kind, choice) = match a {
+        Action::Start => ("start", None),
+        Action::Retry => ("retry", None),
+        Action::Plan => ("plan", None),
+        Action::Refine => ("refine", None),
+        Action::Hold { .. } => ("hold", None),
+        Action::Release => ("release", None),
+        Action::Answer { choice } => ("answer", Some(choice.trim().to_owned())),
+        // tehas reads the newest reply alone, so a second one before its
+        // look would hide the first: it waits as the same press.
+        Action::Reply { .. } => ("reply", None),
+        Action::Top | Action::Log { .. } | Action::Close { .. } => return None,
+    };
+    Some(Pending {
+        kind: kind.to_owned(),
+        choice,
+        by: by.to_owned(),
+        at,
+    })
+}
+
+/// Whether `p` is past [`PENDING_STALE`] at `now`: it no longer holds a
+/// press back, and the view says it is stale.
+pub fn stale(p: &Pending, now: i64) -> bool {
+    now - p.at >= PENDING_STALE
+}
+
+/// Whether `a` is the press `p` waits on, so it is refused with [`SENT`]: the
+/// same kind and choice, while `p` is not stale.
+pub fn repeats(p: &Pending, a: &Action, now: i64) -> bool {
+    !stale(p, now)
+        && pending_of(a, &p.by, now).is_some_and(|q| q.kind == p.kind && q.choice == p.choice)
+}
+
+/// Whether the sync's new history `rows` of the ticket say it moved since
+/// `p` was pressed: a change at or after the press that someone other than
+/// the presser made. The press's own label change is not the factory acting.
+pub fn moved(p: &Pending, rows: &[HistoryRow]) -> bool {
+    rows.iter()
+        .any(|r| r.at >= p.at && !matches!(&r.source, ticket::Source::Person(who) if *who == p.by))
+}
+
+/// The view's `pending`.
+pub fn pending_json(p: Option<&Pending>, now: i64) -> Value {
+    match p {
+        None => Value::Null,
+        Some(p) => json!({
+            "kind": p.kind,
+            "choice": p.choice,
+            "by": p.by,
+            "at": p.at,
+            "stale": stale(p, now),
+        }),
+    }
 }
 
 /// `text` without HTML comments, the hidden markers a comment carries.
