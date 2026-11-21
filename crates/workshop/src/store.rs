@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS ticket_chat (
     at INTEGER NOT NULL,
     kind TEXT NOT NULL,
     text TEXT NOT NULL,
-    logged TEXT
+    logged TEXT,
+    shaped INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS ticket_chat_of ON ticket_chat (factory, issue, login, id);
 CREATE TABLE IF NOT EXISTS answers (
@@ -163,7 +164,8 @@ impl ChatKind {
 }
 
 /// One row of a person's chat about a ticket. `logged` is the address of
-/// the comment it became on GitHub, once someone pressed for it.
+/// the comment it became on GitHub, once someone pressed for it. `shaped`
+/// is an answer of a turn whose instructions held plugin skills.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatRow {
     pub id: i64,
@@ -172,6 +174,8 @@ pub struct ChatRow {
     pub kind: ChatKind,
     pub text: String,
     pub logged: Option<String>,
+    #[serde(default)]
+    pub shaped: bool,
 }
 
 /// The most rows of a chat one read gives: the newest of them.
@@ -226,6 +230,21 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
         db.execute_batch(SCHEMA)
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        // A store made before answers said whether plugin skills shaped
+        // them gains the column.
+        let shaped: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('ticket_chat') WHERE name = 'shaped'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(sqlerr)?;
+        if shaped == 0 {
+            db.execute_batch(
+                "ALTER TABLE ticket_chat ADD COLUMN shaped INTEGER NOT NULL DEFAULT 0",
+            )
+            .map_err(sqlerr)?;
+        }
         Ok(Store {
             db: Mutex::new(db),
             presses: Mutex::new(HashSet::new()),
@@ -815,11 +834,40 @@ impl Store {
         Ok(db.last_insert_rowid())
     }
 
+    /// Keeps the assistant's answer in `login`'s chat, `shaped` when the
+    /// turn's instructions held plugin skills, and returns its id.
+    pub fn chat_answer(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+        at: i64,
+        text: &str,
+        shaped: bool,
+    ) -> Result<i64, String> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO ticket_chat (factory, issue, login, at, kind, text, shaped)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                factory,
+                issue_key(issue)?,
+                login,
+                at,
+                ChatKind::Assistant.as_str(),
+                text,
+                shaped
+            ],
+        )
+        .map_err(sqlerr)?;
+        Ok(db.last_insert_rowid())
+    }
+
     /// `login`'s own chat about `factory`'s `issue`, its newest
     /// [`CHAT_MAX`] rows, oldest first. No one else's rows are in it.
     pub fn chat(&self, factory: &str, issue: u64, login: &str) -> Result<Vec<ChatRow>, String> {
         self.chat_rows(
-            "SELECT id, login, at, kind, text, logged FROM ticket_chat
+            "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
              WHERE factory = ?1 AND issue = ?2 AND login = ?3
              ORDER BY id DESC LIMIT ?4",
             params![factory, issue_key(issue)?, login, CHAT_MAX],
@@ -831,7 +879,7 @@ impl Store {
     /// every person's chat shows.
     pub fn presses(&self, factory: &str, issue: u64) -> Result<Vec<ChatRow>, String> {
         self.chat_rows(
-            "SELECT id, login, at, kind, text, logged FROM ticket_chat
+            "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
              WHERE factory = ?1 AND issue = ?2 AND kind = 'press'
              ORDER BY id DESC LIMIT ?3",
             params![factory, issue_key(issue)?, CHAT_MAX],
@@ -848,7 +896,7 @@ impl Store {
         id: i64,
     ) -> Result<Option<ChatRow>, String> {
         let mut rows = self.chat_rows(
-            "SELECT id, login, at, kind, text, logged FROM ticket_chat
+            "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
              WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND id = ?4",
             params![factory, issue_key(issue)?, login, id],
         )?;
@@ -907,12 +955,13 @@ impl Store {
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, Option<String>>(5)?,
+                    r.get::<_, bool>(6)?,
                 ))
             })
             .map_err(sqlerr)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, login, at, kind, text, logged) = row.map_err(sqlerr)?;
+            let (id, login, at, kind, text, logged, shaped) = row.map_err(sqlerr)?;
             let kind =
                 ChatKind::of(&kind).ok_or_else(|| format!("store: chat row {id}: {kind}"))?;
             out.push(ChatRow {
@@ -922,6 +971,7 @@ impl Store {
                 kind,
                 text,
                 logged,
+                shaped,
             });
         }
         out.reverse();

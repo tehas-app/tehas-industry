@@ -1,3 +1,4 @@
+use factory_api::Shaping;
 use testing::TestDir;
 use wizard::decide::Kind;
 use wizard::store::{Offer, Stale, Store, Who};
@@ -106,13 +107,21 @@ fn a_ticket_set_moves_the_version_and_a_filed_one_stays() {
     let (_d, s) = store();
     let id = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
     assert_eq!(
-        s.set_ticket(id, Kind::Bug, "Panel", "T", "B", 101),
+        s.set_ticket(id, Kind::Bug, "Panel", "T", "B", &Shaping::default(), 101),
         Ok(true)
     );
     assert_eq!(s.version(id).unwrap(), Some(2));
     s.mark_filed(id, 4, "u").unwrap();
     assert_eq!(
-        s.set_ticket(id, Kind::Bug, "Panel", "Other", "X", 102),
+        s.set_ticket(
+            id,
+            Kind::Bug,
+            "Panel",
+            "Other",
+            "X",
+            &Shaping::default(),
+            102
+        ),
         Ok(false)
     );
     let d = s.draft(id).unwrap().unwrap();
@@ -125,12 +134,36 @@ fn every_card_is_kept_as_a_ticket_version_until_the_draft_goes() {
     let id = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
     let other = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
     assert_eq!(s.ticket_versions(id).unwrap(), vec![]);
-    s.set_ticket(id, Kind::Feature, "Contacts", "Import", "B1", 101)
-        .unwrap();
-    s.set_ticket(other, Kind::Bug, "Panel", "Else", "X", 101)
-        .unwrap();
-    s.set_ticket(id, Kind::Feature, "Contacts", "Import a CSV", "B2", 102)
-        .unwrap();
+    s.set_ticket(
+        id,
+        Kind::Feature,
+        "Contacts",
+        "Import",
+        "B1",
+        &Shaping::default(),
+        101,
+    )
+    .unwrap();
+    s.set_ticket(
+        other,
+        Kind::Bug,
+        "Panel",
+        "Else",
+        "X",
+        &Shaping::default(),
+        101,
+    )
+    .unwrap();
+    s.set_ticket(
+        id,
+        Kind::Feature,
+        "Contacts",
+        "Import a CSV",
+        "B2",
+        &Shaping::default(),
+        102,
+    )
+    .unwrap();
     let got: Vec<(u32, i64, String, String)> = s
         .ticket_versions(id)
         .unwrap()
@@ -146,13 +179,94 @@ fn every_card_is_kept_as_a_ticket_version_until_the_draft_goes() {
     );
     s.mark_filed(id, 7, "u").unwrap();
     assert!(
-        !s.set_ticket(id, Kind::Feature, "Contacts", "Late", "B3", 103)
-            .unwrap()
+        !s.set_ticket(
+            id,
+            Kind::Feature,
+            "Contacts",
+            "Late",
+            "B3",
+            &Shaping::default(),
+            103
+        )
+        .unwrap()
     );
     assert_eq!(s.ticket_versions(id).unwrap().len(), 2);
     assert_eq!(s.sweep(100 + 400 * DAY).unwrap(), 1);
     assert_eq!(s.ticket_versions(id).unwrap().len(), 2);
     assert_eq!(s.ticket_versions(other).unwrap(), vec![]);
+}
+
+fn shaped() -> Shaping {
+    Shaping {
+        section: "\n\n## From the plugin Spec interview".into(),
+        skills: vec!["specs@0123:grill".into(), "specs@0123:spec".into()],
+        labels: vec!["Spec interview".into()],
+    }
+}
+
+#[test]
+fn a_version_made_in_a_shaped_turn_names_its_skills() {
+    let (_d, s) = store();
+    let id = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
+    assert_eq!(s.shaped_with(id).unwrap(), Vec::<String>::new());
+    s.set_ticket(
+        id,
+        Kind::Feature,
+        "Contacts",
+        "Import",
+        "B1",
+        &shaped(),
+        101,
+    )
+    .unwrap();
+    assert_eq!(s.shaped_with(id).unwrap(), ["Spec interview"]);
+    s.set_ticket(
+        id,
+        Kind::Feature,
+        "Contacts",
+        "Import",
+        "B2",
+        &Shaping::default(),
+        102,
+    )
+    .unwrap();
+    let v = s.ticket_versions(id).unwrap();
+    assert_eq!(v[0].shaped, ["specs@0123:grill", "specs@0123:spec"]);
+    assert_eq!(v[0].shaped_with, ["Spec interview"]);
+    assert_eq!(v[1].shaped, Vec::<String>::new());
+    // The card names what shaped the latest version only.
+    assert_eq!(s.shaped_with(id).unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn a_store_from_before_shaped_versions_gains_the_columns() {
+    let (d, _s) = store();
+    let path = d.path().join("old-versions.db");
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE ticket_versions (
+                draft INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL,
+                kind TEXT NOT NULL, part TEXT NOT NULL, title TEXT NOT NULL,
+                body TEXT NOT NULL, PRIMARY KEY (draft, n)) WITHOUT ROWID;
+             INSERT INTO ticket_versions VALUES (1, 1, 100, 'bug', 'P', 'Old', 'B');",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    let id = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    assert_eq!(id, 1);
+    assert_eq!(
+        s.ticket_versions(id).unwrap()[0].shaped,
+        Vec::<String>::new()
+    );
+    s.set_ticket(id, Kind::Bug, "P", "New", "B", &shaped(), 101)
+        .unwrap();
+    let v = s.ticket_versions(id).unwrap();
+    assert_eq!(
+        (v[1].n, v[1].shaped_with.clone()),
+        (2, vec!["Spec interview".to_owned()])
+    );
 }
 
 #[test]
@@ -239,8 +353,16 @@ fn walking_back_past_the_card_clears_the_ticket() {
     let id = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
     s.say(id, "a panel", 101).unwrap();
     s.say(id, "the token panel", 102).unwrap();
-    s.set_ticket(id, Kind::Feature, "Token use", "T", "B", 103)
-        .unwrap();
+    s.set_ticket(
+        id,
+        Kind::Feature,
+        "Token use",
+        "T",
+        "B",
+        &Shaping::default(),
+        103,
+    )
+    .unwrap();
     let v = s.version(id).unwrap().unwrap();
     s.say(id, "and per day", 104).unwrap();
     // After the card: the ticket stands.
@@ -257,7 +379,8 @@ fn walking_back_past_the_card_clears_the_ticket() {
     // A filed draft keeps its text.
     let filed = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
     s.say(filed, "x", 101).unwrap();
-    s.set_ticket(filed, Kind::Bug, "P", "T", "B", 102).unwrap();
+    s.set_ticket(filed, Kind::Bug, "P", "T", "B", &Shaping::default(), 102)
+        .unwrap();
     s.mark_filed(filed, 3, "u").unwrap();
     assert!(!s.supersede(filed, 1).unwrap().card_cleared);
     assert_eq!(s.draft(filed).unwrap().unwrap().title.as_deref(), Some("T"));

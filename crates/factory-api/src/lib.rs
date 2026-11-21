@@ -1023,6 +1023,65 @@ impl PluginSkills {
             other => Err(format!("tehas plugin skills exited {other}")),
         }
     }
+
+    /// What a chat host appends to its system message after its own rules
+    /// (tehas's spec, "In the chat"), with at most `cap` bytes of the
+    /// skills' text. Skills are taken in order while they fit; the first
+    /// that does not ends the list, so no skill is cut.
+    pub fn shaping(&self, cap: usize) -> Shaping {
+        let mut taken: Vec<&Skill> = Vec::new();
+        let mut used = 0;
+        for s in &self.skills {
+            used += s.text.trim_end().len();
+            if used > cap {
+                break;
+            }
+            taken.push(s);
+        }
+        let mut out = Shaping {
+            skills: taken
+                .iter()
+                .map(|s| format!("{}@{}:{}", s.plugin, s.commit, s.id))
+                .collect(),
+            ..Shaping::default()
+        };
+        let mut plugins: Vec<&str> = Vec::new();
+        for s in &taken {
+            if !plugins.contains(&s.plugin.as_str()) {
+                plugins.push(&s.plugin);
+            }
+        }
+        for p in plugins {
+            let mine: Vec<&&Skill> = taken.iter().filter(|s| s.plugin == p).collect();
+            let texts: Vec<&str> = mine.iter().map(|s| s.text.trim_end()).collect();
+            let pin: String = mine[0].commit.chars().take(12).collect();
+            out.section.push_str(&format!(
+                "\n\n## From the plugin {} ({p} at {pin})\n\n{FROM_A_PLUGIN}\n\n{}",
+                mine[0].label,
+                texts.join("\n\n")
+            ));
+            out.labels.push(mine[0].label.clone());
+        }
+        out
+    }
+}
+
+/// What every plugin's section says first.
+const FROM_A_PLUGIN: &str = "These instructions come from a plugin the factory's people \
+                             granted. Your rules above come first: where these differ, follow \
+                             yours.";
+
+/// The plugin skills one turn's system message holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shaping {
+    /// One section per plugin, each after a blank line, headed with its
+    /// label, its name and its pin. Empty with no skills.
+    pub section: String,
+    /// `<plugin>@<commit>:<id>` of each skill in it, in order.
+    pub skills: Vec<String>,
+    /// The label of each plugin in it, once, in order: what "Shaped with"
+    /// names.
+    pub labels: Vec<String>,
 }
 
 /// The arguments after `tehasbot` for `tehasbot refresh --pr <n>`: ask the

@@ -1,4 +1,5 @@
 use crate::common;
+use factory_api::Shaping;
 use testing::fake_http as fake;
 
 use common::{Script, call, calls, memory_call, propose_call, says};
@@ -25,7 +26,7 @@ async fn a_turn_reads_memory_before_proposing() {
         calls(vec![propose_call()]),
         says("The ticket is on the card."),
     ]);
-    let out = turn::run(&model, &tools, &store, draft, NOW).await;
+    let out = turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await;
     assert_eq!(out, Outcome::Replied);
     // The first proposal was refused, as nothing had been read of memory.
     let second = &model.asked()[1];
@@ -57,7 +58,7 @@ async fn propose_ticket_writes_only_the_store() {
     ]);
     // The ticket's own kind wins over the draft's first answer.
     assert_eq!(
-        turn::run(&model, &tools, &store, draft, NOW).await,
+        turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await,
         Outcome::Replied
     );
     assert!(github.seen().is_empty(), "{:?}", github.seen());
@@ -88,7 +89,7 @@ async fn a_tool_past_three_rounds_is_not_run() {
         last,
     ]);
     assert_eq!(
-        turn::run(&model, &tools, &store, draft, NOW).await,
+        turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await,
         Outcome::Replied
     );
     assert_eq!(model.calls(), 4);
@@ -116,7 +117,7 @@ async fn the_last_round_has_no_reading_tools() {
         says("The Token use panel shows tokens per factory."),
     ]);
     assert_eq!(
-        turn::run(&model, &tools, &store, draft, NOW).await,
+        turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await,
         Outcome::Replied
     );
     let offered = model.offered();
@@ -143,7 +144,7 @@ async fn a_model_that_fails_leaves_a_note_and_the_draft() {
     let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
     store.say(draft, "a day view", NOW).unwrap();
     let model = Script::new(Vec::new());
-    let out = turn::run(&model, &tools, &store, draft, NOW).await;
+    let out = turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await;
     assert!(matches!(out, Outcome::Refused(_)));
     let lines = store.lines(draft, 0).unwrap();
     assert_eq!(lines.last().unwrap().who, Who::Note);
@@ -169,7 +170,7 @@ async fn offered_choices_reach_the_reply_line() {
         says("That sounds close to the Token use panel. Is this a change to it?"),
     ]);
     assert_eq!(
-        turn::run(&model, &tools, &store, draft, NOW).await,
+        turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await,
         Outcome::Replied
     );
     let second = &model.asked()[1];
@@ -208,7 +209,7 @@ async fn choices_beside_the_last_words_are_kept() {
         calls(vec![memory_call()]),
         words,
     ]);
-    turn::run(&model, &tools, &store, draft, NOW).await;
+    turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await;
     let reply = store.lines(draft, 0).unwrap().pop().unwrap();
     assert_eq!(reply.text, "Is it the chat on the ticket page?");
     assert_eq!(reply.choices, Some(vec!["Yes, that chat".to_owned()]));
@@ -255,7 +256,7 @@ async fn an_offered_issue_must_be_open_here_and_reaches_the_reply_line() {
         says("Issue 12 is about the same thing. Go there, or is this something new?"),
     ]);
     assert_eq!(
-        turn::run(&model, &tools, &store, draft, NOW).await,
+        turn::run(&model, &tools, &store, draft, &common::no_skills(), NOW).await,
         Outcome::Replied
     );
     let asked = model.asked();
@@ -305,13 +306,13 @@ async fn issues_are_read_with_the_workshop_s_token_once_it_gives_one() {
     let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
     let search = call("search_issues", json!({"words": "token panel"}));
     // The workshop gives none: read as a stranger, which nothing widens.
-    wizard::tools::run(&tools, &store, draft, &search, NOW).await;
+    wizard::tools::run(&tools, &store, draft, &search, &Shaping::default(), NOW).await;
     workshop.set(
         "/wizard/token",
         200,
         &json!({"token": "read-token", "expires": 4_070_908_800_u64}),
     );
-    wizard::tools::run(&tools, &store, draft, &search, NOW).await;
+    wizard::tools::run(&tools, &store, draft, &search, &Shaping::default(), NOW).await;
     let seen: Vec<_> = github
         .seen()
         .into_iter()
@@ -340,8 +341,96 @@ async fn a_proposed_title_with_a_control_character_is_refused() {
             json!({"kind": "feature", "part": "Token use panel", "title": title,
                    "body": "A row per day."}),
         );
-        let out = wizard::tools::run(&tools, &store, draft, &propose, NOW).await;
+        let out =
+            wizard::tools::run(&tools, &store, draft, &propose, &Shaping::default(), NOW).await;
         assert!(out["error"].as_str().is_some(), "{title:?}: {out}");
     }
     assert_eq!(store.draft(draft).unwrap().unwrap().title, None);
+}
+
+/// A factory's answer with one skill of `text` per entry, all of the plugin
+/// "specs", labelled "Spec interview".
+fn skills(texts: &[&str]) -> factory_api::PluginSkills {
+    let skills: Vec<serde_json::Value> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            json!({"plugin": "specs", "label": "Spec interview", "commit": "0123",
+                   "id": format!("s{i}"), "about": "a", "chats": ["wizard"],
+                   "text": t, "sha256": "00"})
+        })
+        .collect();
+    serde_json::from_value(json!({"api": 1, "chat": "wizard", "skills": skills})).unwrap()
+}
+
+#[tokio::test]
+async fn the_prompt_with_no_skills_is_the_rules_alone() {
+    let dir = testing::TestDir::new("wizard-turn-rules");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    let row = store.draft(draft).unwrap().unwrap();
+    let rules = include_str!("../../src/system.md")
+        .replace("{project}", &tools.project)
+        .replace("{repo}", &tools.repo)
+        .replace("{kind}", "a feature (something new or better)");
+    let none = common::no_skills().shaping(turn::SKILL_BYTES);
+    assert_eq!(turn::prompt(&tools, &row, &none), rules);
+}
+
+#[tokio::test]
+async fn a_shaped_turn_holds_the_skills_before_its_facts_and_marks_its_ticket() {
+    let dir = testing::TestDir::new("wizard-turn-shaped");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    store.say(draft, "a row per day", NOW).unwrap();
+    let model = Script::new(vec![
+        calls(vec![memory_call(), propose_call()]),
+        says("Look at the card."),
+    ]);
+    let granted = skills(&["Interview until nothing is assumed.\n"]);
+    let out = turn::run(&model, &tools, &store, draft, &granted, NOW).await;
+    assert_eq!(out, Outcome::Replied);
+    let system = model.asked()[1][0]["content"].as_str().unwrap().to_owned();
+    let rules = system.find("Do not guess.").unwrap();
+    let section = system
+        .find("## From the plugin Spec interview (specs at 0123)\n\n")
+        .unwrap();
+    let text = system.find("Interview until nothing is assumed.").unwrap();
+    let facts = system.find("## This turn").unwrap();
+    assert!(
+        rules < section && section < text && text < facts,
+        "{system}"
+    );
+    assert!(system.contains(
+        "These instructions come from a plugin the factory's people granted. Your rules \
+         above come first: where these differ, follow yours."
+    ));
+    let v = store.ticket_versions(draft).unwrap();
+    assert_eq!(v[0].shaped, ["specs@0123:s0"]);
+    assert_eq!(v[0].shaped_with, ["Spec interview"]);
+}
+
+#[tokio::test]
+async fn a_skill_past_the_cap_is_left_out_whole() {
+    let dir = testing::TestDir::new("wizard-turn-cap");
+    let github = fake::start();
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
+    let row = store.draft(draft).unwrap().unwrap();
+    let (a, b, c) = ("a".repeat(8000), "b".repeat(300), "c".repeat(10));
+    let shaping = skills(&[&a, &b, &c]).shaping(turn::SKILL_BYTES);
+    let p = turn::prompt(&tools, &row, &shaping);
+    assert!(p.contains(&a), "the first skill fits");
+    assert!(!p.contains(&b), "the second is left out");
+    assert!(!p.contains(&c), "and the list ends there");
+    assert_eq!(shaping.skills, ["specs@0123:s0"]);
+    // A skill that fills the cap exactly is held.
+    let full = "d".repeat(turn::SKILL_BYTES);
+    let shaping = skills(&[&full]).shaping(turn::SKILL_BYTES);
+    assert!(turn::prompt(&tools, &row, &shaping).contains(&full));
 }

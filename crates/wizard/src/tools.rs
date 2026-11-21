@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use factory_api::Shaping;
 use github_client::anonymous::clean_words;
 use model_client::Call;
 use serde_json::{Value, json};
@@ -349,7 +350,14 @@ fn topic(args: &Value) -> Option<&str> {
         .filter(|s| (2..=TOPIC_CHARS).contains(&s.chars().count()))
 }
 
-fn propose(tools: &Tools, store: &Store, draft: i64, args: &Value, now: i64) -> Value {
+fn propose(
+    tools: &Tools,
+    store: &Store,
+    draft: i64,
+    args: &Value,
+    shaping: &Shaping,
+    now: i64,
+) -> Value {
     match store.searched(draft) {
         Ok(true) => {}
         Ok(false) => return error(MEMORY_FIRST),
@@ -377,7 +385,7 @@ fn propose(tools: &Tools, store: &Store, draft: i64, args: &Value, now: i64) -> 
     if !fits {
         return error(BAD_TICKET);
     }
-    match store.set_ticket(draft, kind, &part, &title, &body, now) {
+    match store.set_ticket(draft, kind, &part, &title, &body, shaping, now) {
         Ok(true) => said("result", KEPT),
         Ok(false) => error(FILED),
         Err(_) => error(UNKEPT),
@@ -391,9 +399,17 @@ fn number(args: &Value, name: &str, max: u64) -> Option<u32> {
         .and_then(|n| u32::try_from(n).ok())
 }
 
-/// Runs `call` for `draft`. Never an error: what goes wrong is a result the
-/// model reads, so a tool cannot end a turn.
-pub async fn run(tools: &Tools, store: &Store, draft: i64, call: &Call, now: i64) -> Value {
+/// Runs `call` for `draft`, in a turn whose prompt held `shaping`. Never an
+/// error: what goes wrong is a result the model reads, so a tool cannot end
+/// a turn.
+pub async fn run(
+    tools: &Tools,
+    store: &Store,
+    draft: i64,
+    call: &Call,
+    shaping: &Shaping,
+    now: i64,
+) -> Value {
     let args = &call.args;
     match call.name.as_str() {
         "search_memory" => match topic(args) {
@@ -460,7 +476,7 @@ pub async fn run(tools: &Tools, store: &Store, draft: i64, call: &Call, now: i64
             }
             None => error(BAD_NUMBER),
         },
-        PROPOSE => propose(tools, store, draft, args, now),
+        PROPOSE => propose(tools, store, draft, args, shaping, now),
         OFFER => offer(tools, args).await,
         _ => error(NO_TOOL),
     }

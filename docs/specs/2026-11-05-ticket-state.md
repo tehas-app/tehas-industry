@@ -325,6 +325,12 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   logbook shows the change. The chat's lock applies: not while a cycle, a
   planning turn or a refresh runs. The server checks both again when the
   press arrives (spec `2026-11-06-ticket-wizard.md`, "Walking back").
+- **Plugin skills.** The skills a factory's people granted to the
+  assistant follow its rules in its system message, one section per plugin,
+  before the ticket, within 8192 bytes; its rules come first. A change it
+  proposes in such a turn says "Shaped with <label>" in the card's head,
+  above the whole new title and text, and its answer in that turn shows
+  links and addresses as text, not as links.
 
 ### The progress line
 
