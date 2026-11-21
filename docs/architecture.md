@@ -37,8 +37,8 @@ or the wrong one.
 | The `gh` CLI's token | none | `gh-token` 3: fleet/src/github.rs:14, industry/src/github.rs:136, millwright/src/github.rs:632 |
 | gh's config.yml and hosts.yml text | none | industry/src/workshop.rs:783-789, workshop/src/github.rs:2732-2748 |
 | The App's JWT, token mint, installation, scopes | github-app | github-client (mint, renew); `token_answer` and `installation_token` parse the mint answer twice (github-app/src/lib.rs:118,282) |
-| Secret name INDUSTRY_GITHUB_APP_KEY | settings/src/lib.rs:1626 | github-app/src/lib.rs:18 (a second const) |
-| INDUSTRY_GITHUB_APP_ID | settings/src/lib.rs:1635 | settings/src/lib.rs:1788 (literal), industry/src/host/github_setup.rs:350 (own const), host/settings_phase.rs:328 (literal) |
+| Secret name INDUSTRY_GITHUB_APP_KEY | settings/src/lib.rs:1677 | github-app/src/lib.rs:18 (a second const) |
+| INDUSTRY_GITHUB_APP_ID | settings/src/lib.rs:1686 | settings/src/lib.rs:1839 (literal), industry/src/host/github_setup.rs:350 (own const), host/settings_phase.rs:328 (literal) |
 | owner/name validity | github-client `split_repo` | github-app `repo_part`, settings `is_repo`, wizard `valid_repo`, millwright main.rs:342 and factory/read.rs:385 |
 | Rate-limit signals and waits | github-client/src/limit.rs | meter.rs:62-75 (a second header parser), anonymous.rs:22-25,99-113 (a third, with its own waits) |
 | Request headers (x-github-api-version, Accept, Bearer) | github-client | lib.rs, repo.rs, download.rs, anonymous.rs (4 builders), millwright/src/github.rs |
@@ -61,7 +61,7 @@ or the wrong one.
 | Issue number bound 999_999_999 | factory-api/src/lib.rs:912 | `issue-max` 8: `const ISSUE_MAX` in concierge tools.rs:20, wizard tools.rs:41, workshop fragment.rs:50, ticket_chat.rs:31, and the bound as text ("from 1 to 999999999") in concierge tools.rs:31, wizard tools.rs:51, workshop assistant.rs:81, web.rs:2849; other bounds: gate.rs:215 1-9 digits, gateway proxy.rs:511 1-20 digits with 0, millwright main.rs:355 any u64, 6 issue-argument parsers in millwright |
 | Release tag shape and order | queue::milestone::Tag | `tag-order` 11: industry lifecycle.rs 3 (`newer`, `tag_key`, `newest_release`; one rank for every pre-release), millwright release.rs 3 (`version_at`, `version_in`, `is_version`), host/upgrade.rs 1, patrol scan.rs 1 (v optional), remanufacture 1 (no pre-release), settings `is_tag`, xtask `check_tag` |
 | Cycle branch `feature/issue-<n>` | queue/src/pull.rs:13 | millwright/src/factory/mod.rs:1214 (a shell glob) |
-| Milestone titles, the three slots, roll and refill | queue/src/milestone.rs, release.rs | settings/src/lib.rs:2494 checks `{version}` again |
+| Milestone titles, the three slots, roll and refill | queue/src/milestone.rs, release.rs | settings/src/lib.rs:2545 checks `{version}` again |
 
 ### The factory (tehas)
 
@@ -95,7 +95,7 @@ or the wrong one.
 | Industry release asset names and repo | industry/src/host/release.rs | fleet/src/releases.rs:18-38 (pinned by a test), scripts/pack-release.sh, deploy/install |
 | Service container recipe (boot, filter, sandbox, digest) | none | industry wizard.rs, obeya.rs and concierge.rs are near copies (396 differing lines of about 1600), digest four times |
 | Unit ExecStart flags of every binary | deploy/**/*.service | the binaries' own parsers; no test ties them |
-| tehas-app repository names | none | `repo-names` 7: host/release.rs 2, fleet/src/releases.rs, host/front.rs, settings lib.rs:2283, workshop/src/report.rs, xtask/src/lib.rs |
+| tehas-app repository names | none | `repo-names` 7: host/release.rs 2, fleet/src/releases.rs, host/front.rs, settings lib.rs:2334, workshop/src/report.rs, xtask/src/lib.rs |
 
 ### Settings and secrets
 
@@ -104,7 +104,7 @@ or the wrong one.
 | industry.toml and factory.toml layout | settings/src/lib.rs reads them, settings/src/edit.rs writes them (since I5) | `settings-files` 0 (12 before I5: industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs, fleet/src/push.rs); xtask surface walks the structs |
 | A factory directory's files | settings `FACTORY_FILES`, `instance_files`, `workshop_files` (since I5) | 11 joins of `instance.env` and 3 of `millwright.env` outside settings |
 | instance.env keys | none in settings (no constant) | `instance-env-keys` 21: settings/src/lib.rs 14, workshop/src/config.rs 3, industry create.rs, host/github_setup.rs, remanufacture.rs, wizard.rs |
-| The secrets file grammar | settings/src/envfile.rs | a second reader `env_value` (lib.rs:6900, used 10 times outside), millwright.rs:32-44 (a third parser) |
+| The secrets file grammar | settings/src/envfile.rs | a second reader `env_value` (lib.rs:6931, used 10 times outside), millwright.rs:32-44 (a third parser) |
 | models.json shape | settings Models | industry/src/create.rs:2293-2361 (Value) |
 | GitHub login rules ([bot], case) | queue::login `same_login`, `login_fold`, `bot_login` (since I3; settings at the fork) | 20 code lines elsewhere, among them SQL in mcp/src/main.rs:822,825,1005,1008 |
 | millwright.env keys (MW_*) | settings for some, bash for the rest | skills/millwright/scripts/mw-env.sh (255 lines of bash), millwright reserved.rs, mem/mod.rs; the default config dir in 5 places |
@@ -219,7 +219,7 @@ or the wrong one.
 | patrol git, remanufacture `read::Product` (no traits) | reading a clone | git | real git | the supplier's |
 | fleet `run::Runner` | ssh, git, gh on the laptop; also the GitHub API root | `System` twice (run.rs, main.rs) | testing::fake_host | the supplier's |
 | `testing::fake_host::Host` | a fake command host | itself | it is the fake | the supplier's: prefix-matched argv |
-| settings (no trait) | the settings repository: settings reads and writes `industry.toml` and `factory.toml` alone (I5) | std::fs inline, 16 sites | real temp dirs | ours |
+| settings (no trait) | the settings repository: settings reads and writes `industry.toml` and `factory.toml` alone (I5) | std::fs inline, 30 sites: lib.rs 17, edit.rs 12, atomic.rs 1. The writer in edit.rs does not go through settings::atomic yet, a follow-up | real temp dirs | ours |
 
 Not reached through any port: the gh credential (three crates), the service
 config.json files (written untyped, read typed), and the factory as fleet
@@ -317,7 +317,7 @@ kinds). Public within 1.x, only added to:
 | Labels industry writes | The contract names acts, not labels (the adapters); `concierge` and the backlog labels (`component:`, `severity:`, `from:millwright`, `untriaged`) are unclassified today; `om` labels are building | tehas, the skills, people reading GitHub |
 | `industry status --json` | Expected to stay; `wire::status::View` embeds factory-api's `Versions` and queue's line `Record`, so a domain refactor can change it without a schema change. Worth a guard | Obeya, dashboards, the skills, the gate's `status --json` |
 | The commands and exit statuses | Exit literals named (I7); no change of meaning expected | the skills (`skills/millwright/scripts`), operators |
-| `MW_PASS_MINUTES` and the other `millwright.env` keys | Internal by contract, yet they override the public `[workshop] pass_minutes` (settings/src/lib.rs:129,1194-1229); the owner decides which wins | the skills, operators |
+| `MW_PASS_MINUTES` and the other `millwright.env` keys | Internal by contract, yet they override the public `[workshop] pass_minutes` (settings/src/lib.rs:129,1245-1280); the owner decides which wins | the skills, operators |
 | tehasbot commands industry runs | `tehasbot refresh --pr` to `tehas refresh --pr`; `tehasbot clean` needs a public verb in tehas | tehas (proposed there, rule 1) |
 
 ## Departures
@@ -343,16 +343,16 @@ the departure is named.
 - Foreign SQL (`foreign-sql` 17): mcp/src/main.rs:808-1036, mcp/src/scores.rs:30-278, workshop/src/activity.rs:55-106, millwright/src/mem/stats.rs:134.
 - pi's records read in session.rs (`pi-wire` 8): workshop/src/session.rs:1347-1401.
 - x-industry headers as literals (`industry-headers` 12): workshop/src/web.rs:1417,1446,1508,1522,3144; the pages wizard/assets/industry-wizard.state.js:144, workshop/assets/industry-ticket.state.js:23.
-- instance.env keys with no constant (`instance-env-keys` 21): settings/src/lib.rs:4887-6980, workshop/src/config.rs:40-56.
+- instance.env keys with no constant (`instance-env-keys` 21): settings/src/lib.rs 14, workshop/src/config.rs:40-56.
 - `industry.toml` and `factory.toml` opened, joined or written outside settings (`settings-files`): 12 at the fork, in industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs and fleet/src/push.rs; 0 since I5, which moved the writer into settings::edit.
-- Two env-file readers: settings envfile.rs:186 and lib.rs:6900; a third at industry/src/millwright.rs:32-44.
+- Two env-file readers: settings envfile.rs:186 and lib.rs:6931; a third at industry/src/millwright.rs:32-44.
 - The service container recipe three times: industry/src/wizard.rs, obeya.rs, concierge.rs (root_dir, put_read, digest, check_address, check_sandbox, BOOTS).
 - The turn loop twice: concierge/src/turn.rs:193-307, wizard/src/turn.rs:203-344.
 - gh token and config files: fleet/src/github.rs:14, industry/src/github.rs:136, millwright/src/github.rs:632 (`gh-token` 3); industry/src/workshop.rs:783-789, workshop/src/github.rs:2745.
 - Exit statuses as literals (`exit-literals` 87): industry/src/main.rs (73), host/cli.rs (14).
 - Refresh outcome words as text: industry/src/status.rs:111-157, wire/src/refreshes.rs:54-72; `ASKED_HOLDS` restates `RECHECK` (wire/src/refreshes.rs:32).
 - decision::Why rendered twice: industry/src/tick.rs:1150-1165, control/src/lib.rs:125-140.
-- MW_* grammar in bash and Rust: skills/millwright/scripts/mw-env.sh:65-255 against settings/src/lib.rs:6868, rubrics/src/lib.rs:124.
+- MW_* grammar in bash and Rust: skills/millwright/scripts/mw-env.sh:65-255 against settings/src/lib.rs:6911, rubrics/src/lib.rs:124.
 - The fake GitHub restates about 40 REST shapes and routes 12 documents by query text: testing/src/fake_github.rs:529-1231 (`fake-github-shapes` 25).
 
 ### R2 Ports in our terms
@@ -383,7 +383,7 @@ the departure is named.
 
 ### R4 Typed seams
 
-- `Value` in 544 function signatures in `src` outside `crates/testing` (`untyped-signatures`): workshop 253, millwright 61, mcp 37, concierge 31, wizard 31, factory-api 25, github-client 25, engineer 24, industry 20, model-client 10, queue 9, rubrics 6, and 12 in 6 more crates. 259 of them are public. 11 are not serde_json's `Value`: rubrics 6 (its own enum), patrol/src/binaries.rs:123 and settings/src/lib.rs:4553 (`toml::Value`), settings/src/edit.rs (`toml_edit`, industry/src/edit.rs:42 at the fork), millwright/src/mem/mod.rs:512,721 (`rusqlite`); they are a written floor of 11 until renamed.
+- `Value` in 544 function signatures in `src` outside `crates/testing` (`untyped-signatures`): workshop 253, millwright 61, mcp 37, concierge 31, wizard 31, factory-api 25, github-client 25, engineer 24, industry 20, model-client 10, queue 9, rubrics 6, and 12 in 6 more crates. 259 of them are public. 11 are not serde_json's `Value`: rubrics 6 (its own enum), patrol/src/binaries.rs:123 and settings/src/lib.rs:4604 (`toml::Value`), settings/src/edit.rs (`toml_edit`, industry/src/edit.rs:42 at the fork), millwright/src/mem/mod.rs:512,721 (`rusqlite`); they are a written floor of 11 until renamed.
 - `Value` in 20 public fields (`untyped-fields`): factory-api/src/mcp.rs 6 and lib.rs:1240, workshop SyncReport.open (github.rs:2298), ticket_chat Page.issue (763), flow Event.fields (28), wizard_api Reply.body (52), console Run.logs (88), fragment Kept.fragment (56); engineer record.rs:103, score.rs:258, store.rs:144, report.rs:30; model-client Call.args (chat.rs:46); github-client cache.rs:59; wizard workshop::Answer.body (39).
 - The fakes carry `Value` (`untyped-fakes` 91, fake_github 79).
 - The core takes `Value` (`core-untyped` 8): queue/src/blocked.rs:130,147,206,280,319.
@@ -408,7 +408,7 @@ the departure is named.
 - Time limits and caches in the web layer: workshop web.rs:195-212,1053,1081,1134, web/obeya.rs:41,51,1253, web/debug_output.rs:41-44,96, fragment.rs:29; industry reviews.rs:466, tick.rs:888.
 - Retries outside adapters: workshop/src/assistant.rs:119-163 (the model, 10 tries); industry host settings_phase.rs:130-154, github_setup.rs:406-433, creds.rs:331-375, check.rs:49,318 (shell loops).
 - No time limit: industry create.rs:234-289 (`run` for launch, clone, apt, setup); workshop relay.rs:136; fleet run.rs:87-163; patrol scan.rs:246, crates.rs:111, provenance.rs:119; remanufacture read.rs:291-305; xtask lib.rs:542-559.
-- Errors swallowed: industry/src/om.rs:269 (`let _ = save_state`), reviews.rs:549; settings front at lib.rs:6972 (an unreadable factory.toml is `public = false`).
+- Errors swallowed: industry/src/om.rs:269 (`let _ = save_state`), reviews.rs:549; settings front at lib.rs:7003 (an unreadable factory.toml is `public = false`).
 - No one owns the GitHub points budget (the plan's I4).
 - Almost every port returns `Result<_, String>`; the named outcomes are few (github-client Failure and WriteFailure, factory-api StartAsk and RefreshAsk, milestones Merge, analytics Answer, disk Outcome, lifecycle Stop).
 
@@ -446,11 +446,11 @@ step takes it:
 - workshop/src/achievements.rs:799 and github.rs:149: the `merged` field the query never asks for (above, R7).
 - industry/src/lifecycle.rs:544: `tag_key` gives every pre-release one rank, so `newer` (lifecycle.rs:535) cannot order v1.1.0-rc.9 against v1.1.0-rc.10; host/upgrade.rs orders them. `below_lowest` is unaffected while `LOWEST` is a release (v1.0.0).
 - industry/src/om.rs:269: a failed state write is dropped.
-- settings/src/lib.rs:6972: an unreadable factory.toml reads as not public.
+- settings/src/lib.rs:7003: an unreadable factory.toml reads as not public.
 - mcp/src/main.rs:958: the tickets index is opened read-write and created if missing.
 - mcp/src/main.rs:855-856: the inbox query selects a 14th column no one reads.
 - workshop-skills (crates/industry/src/workshop-skills:1-3) says "every skills/ directory but millwright-release", but industrial-engineer is left out too.
-- `MW_PASS_MINUTES` (internal) overrides `[workshop] pass_minutes` (public), settings/src/lib.rs:129,1194-1229.
+- `MW_PASS_MINUTES` (internal) overrides `[workshop] pass_minutes` (public), settings/src/lib.rs:129,1245-1280.
 - The gateway's records path has two sources: industry/src/usage.rs:920 and deploy/system/industry-gateway.service.
 - A real person's login is the fake's filer and a test's sample text (testing/src/fake_github.rs:1112, workshop/src/flow.rs:469).
 
