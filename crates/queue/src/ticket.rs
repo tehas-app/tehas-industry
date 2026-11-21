@@ -438,7 +438,7 @@ pub enum Source {
 /// account) is the factory's: nobody can be named for it.
 pub fn source_of(label: &str, actor: Option<&str>, app: &str) -> Source {
     match actor {
-        Some(a) if settings::same_login(a, app) => Source::App,
+        Some(a) if crate::login::same_login(a, app) => Source::App,
         _ if FACTORY_LABELS.contains(&label) => Source::Factory,
         Some(a) if !a.is_empty() => Source::Person(a.to_owned()),
         _ => Source::Factory,

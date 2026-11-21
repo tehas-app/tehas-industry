@@ -84,7 +84,7 @@ impl Item {
     /// The newest touch by anyone not ignored, or None when none can be
     /// known: every touch read is ignored and the timeline was cut.
     pub fn last(&self, ignore: &[String]) -> Option<&Touch> {
-        let counted = |t: &&Touch| !ignore.iter().any(|i| settings::same_login(i, &t.who));
+        let counted = |t: &&Touch| !ignore.iter().any(|i| queue::login::same_login(i, &t.who));
         let newest = self
             .touches
             .iter()
@@ -106,7 +106,7 @@ impl Item {
         let after = seconds(&last.at)?;
         self.touches
             .iter()
-            .filter(|t| ignore.iter().any(|i| settings::same_login(i, &t.who)))
+            .filter(|t| ignore.iter().any(|i| queue::login::same_login(i, &t.who)))
             .filter_map(|t| seconds(&t.at).map(|s| (s, t)))
             .filter(|(s, _)| *s > after)
             .max_by_key(|(s, _)| *s)
@@ -421,7 +421,7 @@ pub fn items(answer: &Value, login: &str) -> Result<Vec<Item>, String> {
         let Some(number) = pull::issue_of(head) else {
             continue;
         };
-        if !settings::same_login(p["author"]["login"].as_str().unwrap_or_default(), login) {
+        if !queue::login::same_login(p["author"]["login"].as_str().unwrap_or_default(), login) {
             continue;
         }
         let closes = nodes(

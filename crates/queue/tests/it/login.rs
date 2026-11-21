@@ -1,7 +1,7 @@
 //! Two GitHub logins are one account when they differ only in case or in the
 //! App's `[bot]`. Every crate that compares logins asks these functions.
 
-use settings::{login_fold, login_slug, same_login};
+use queue::login::{login_fold, login_slug, same_login};
 
 #[test]
 fn same_login_is_one_account() {

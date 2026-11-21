@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 decision = { path = "../decision" }
+queue = { path = "../queue" }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

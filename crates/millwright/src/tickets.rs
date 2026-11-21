@@ -260,7 +260,7 @@ impl Index {
                     project,
                     number,
                     id,
-                    settings::login_slug(&c.author),
+                    queue::login::login_slug(&c.author),
                     c.created_at, c.updated_at, c.body, sig,
                     decision
                 ],
@@ -391,7 +391,7 @@ impl Index {
                     params![
                         project,
                         sig,
-                        settings::login_fold(bot),
+                        queue::login::login_fold(bot),
                         issue,
                         i64::try_from(limit).unwrap_or(i64::MAX)
                     ],
@@ -459,8 +459,8 @@ impl Index {
             .query_map(
                 params![
                     project,
-                    settings::login_fold(me),
-                    settings::login_fold(bot),
+                    queue::login::login_fold(me),
+                    queue::login::login_fold(bot),
                     i64::try_from(limit).unwrap_or(i64::MAX)
                 ],
                 |r| {

@@ -664,7 +664,7 @@ fn opt(v: &Value, key: &str) -> Option<String> {
 /// A login as GraphQL gives it. REST names an app `<slug>[bot]` and GraphQL
 /// `<slug>`; one form lets a factory's bot be known by both answers.
 fn login_of(v: &Value) -> String {
-    settings::login_slug(v["login"].as_str().unwrap_or_default()).to_owned()
+    queue::login::login_slug(v["login"].as_str().unwrap_or_default()).to_owned()
 }
 
 /// An author as REST names it: GraphQL gives an app its slug, and a person of
@@ -861,7 +861,7 @@ impl GitHub for Gh {
                     edited_at: opt(c, "lastEditedAt"),
                     editor: c["editor"]["login"]
                         .as_str()
-                        .map(|l| settings::login_slug(l).to_owned()),
+                        .map(|l| queue::login::login_slug(l).to_owned()),
                     body: s(c, "body"),
                 })
             })

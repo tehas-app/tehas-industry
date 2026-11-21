@@ -1262,7 +1262,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "settings",
 ]
 
 [[package]]
@@ -1529,6 +1528,7 @@ name = "settings"
 version = "0.1.0"
 dependencies = [
  "decision",
+ "queue",
  "serde",
  "serde_json",
  "testing",

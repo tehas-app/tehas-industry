@@ -140,10 +140,12 @@ and tehas 2.0.0 (tehas-docs, `wiki/decisions/architecture-method.md`,
    Release candidates `2.0.0-rc.N` are tagged from the branch. The merge
    into main, the bump and the final tag wait for the trio, and the final
    tag for the owner's go-ahead.
-3. **The ports are designed with tehas.** Industry's I4 ports and tehas's
-   T4 ports are one design or two in the same terms; that choice is the
-   owner's. Industry's ports do not merge before the session on tehas's
-   ports has read them and the choice is made. Industry may wait at I4.
+3. **One set of ports, from tehas.** The owner decided on 2026-11-21:
+   one shared set of tracker and code host ports, defined in tehas at T4
+   with the adapter API, and adopted here at I4 (tehas-docs §10.1). I4
+   waits for T4. What industry needs of the ports is written in
+   `docs/specs/2026-11-21-ports-needs.md`, which tehas reads before it
+   drafts.
 4. **The gate of the trio.** Every rule at conformant, graded by a fresh
    reviewer and confirmed by a person, with no departure or raised floor
    written to make a date. The contracts between the three are final:
@@ -295,8 +297,12 @@ in I0 before it counts.
 
 ## The steps
 
-In this order. I3 to I8 may overlap where a type and its port go
-together. Each "Done when" is checked before the next step leans on it.
+In this order, except that I4 waits for tehas's T4 (point 3 of
+"Released as a trio"). Meanwhile the steps that do not need the ports go
+first, in parallel where they do not touch the same files: I2, I3, I5,
+I6, and the parts of I1 and I8 that do not touch GitHub. I3 to I8 may
+overlap where a type and its port go together. Each "Done when" is
+checked before the next step leans on it.
 
 ### I0. The test, the rules, the map
 
@@ -345,7 +351,7 @@ rubrics takes its files from its caller. Check the others the same way.
 
 Done when: `core-effects` is 0.
 
-### I4. Two GitHub ports in industry's terms
+### I4. Adopt tehas's ports, with the GitHub adapter
 
 - **A ticket tracker port:** tickets, states, the account behind a change
   and its history, comments, blockers, milestones.
@@ -358,10 +364,14 @@ every path, document and field, the paging, the retries, the time limits
 and the **points budget** (R6). An outage or a rate limit is handled
 there, and reported once.
 
-Design both ports twice: two independent drafts each, read by fresh
-reviewers against R1, R2, R4, R6 and R7, and against how little of the
-rest changes. Write the choice in a spec under `docs/specs/`. Move one
-consumer crate at a time: engineer, millwright, workshop, industry.
+The ports are tehas's (T4), one set for both, with the adapter API.
+Industry writes what it needs of them first
+(`docs/specs/2026-11-21-ports-needs.md`), and tehas's session reads that
+before it drafts. How industry takes the ports in (vendored like tehas's
+other files with `cargo xtask tehas pull`, or another way) is settled
+with that session and written in a spec under `docs/specs/`. Industry's
+GitHub adapter answers them. Move one consumer crate at a time: engineer,
+millwright, workshop, industry.
 
 Done when: `github-paths` and `github-graphql` are 0, `pull-structs` is 1,
 and a fake code host that times out or rate-limits leaves the queue and
@@ -476,7 +486,6 @@ Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 
 ## Open, for the owner
 
-- One set of ports with tehas, or two in the same terms (I4).
 - Whether a GitLab adapter is in 2.0.0.
 - The carve of I7, once the map shows the crates.
 - Each contract change I9 lists, before it is made.
@@ -491,6 +500,9 @@ of main, each grade.
 | 2026-11-21 | Plan written; the owner chose a branch with a freeze; the plan waits for v1.0.0 | #1535 |
 | 2026-11-21 | v1.0.0 tagged on 47bd7d6a; #1535 brought up to date and merged | 033fd78a |
 | 2026-11-21 | Forked `refactor/coding-standard-v2` | 033fd78a |
-| 2026-11-21 | Plan: the trio, the adapters, the rename (I10), additions to I0, I6, I9 | this PR |
-| 2026-11-21 | I0: architecture test copied from tehas-obeya 03b2e87 (#46); `architecture.toml` with 41 checks and one report at the fork's counts; the map, contract and rubric (tehas-docs ee303f1) in `docs/architecture.md` | I0 PR |
+| 2026-11-21 | Plan: the trio, the adapters, the rename (I10), additions to I0, I6, I9 | #1541 |
+| 2026-11-21 | I0: architecture test copied from tehas-obeya 03b2e87 (#46); `architecture.toml` with 41 checks and one report at the fork's counts; the map, contract and rubric (tehas-docs ee303f1) in `docs/architecture.md` | #1543 |
+| 2026-11-21 | I0 merged; grade below adopting (no CI job then; #1544 added it) | #1543 |
+| 2026-11-21 | The owner: one shared set of ports from tehas T4; I4 adopts them and waits; the needs written | #1546 |
+| 2026-11-21 | I3: rubrics takes its files from its caller (`RubricSet::from_files`, `load_dir` gone); the login rule moves into queue::login and its callers ask it there, so queue drops settings; `core-effects` 2 to 0, `core-inward` 2 to 1 | #1545 |
 | 2026-11-21 | I2: label words in text and prompts filled from `queue::ticket::label` by `queue::fill!` (`label-words` 19 to 0, `label-words-prompts` 11 to 0); the labels industry writes are consts of `queue::ticket::industry` (`industry-labels` 7 to 0); `markers` stays 7 | #1547 |

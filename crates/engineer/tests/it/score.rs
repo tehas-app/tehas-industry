@@ -66,7 +66,7 @@ impl Prompt for FakeModel {
 fn rubrics() -> RubricSet {
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/industrial-engineer/rubrics");
-    rubrics::load_dir(&dir).unwrap()
+    RubricSet::from_files(testing::read_files(&dir, rubrics::is_rubric_file).unwrap()).unwrap()
 }
 
 fn verbosity(set: &RubricSet) -> &Rubric {

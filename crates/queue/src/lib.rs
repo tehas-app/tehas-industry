@@ -38,6 +38,8 @@
 //! issue whose paths meet running work or an issue ranked ahead of it: the
 //! overlap hold lives here, in industry, and not in the factory.
 //!
+//! `login` says whether two GitHub logins are one account.
+//!
 //! `stall` learns which issues the dispatcher keeps refusing, so `rank`
 //! leaves them out until tehas says why it does not start one.
 
@@ -88,6 +90,7 @@ pub mod epic;
 pub mod fields;
 pub mod graph;
 pub mod line;
+pub mod login;
 pub mod milestone;
 mod order;
 pub mod paths;

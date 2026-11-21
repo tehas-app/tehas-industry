@@ -170,7 +170,8 @@ fn shipped() -> RubricSet {
 fn the_shipped_rubrics_are_the_folder() {
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/industrial-engineer/rubrics");
-    let folder = rubrics::load_dir(&dir).unwrap();
+    let folder =
+        RubricSet::from_files(testing::read_files(&dir, rubrics::is_rubric_file).unwrap()).unwrap();
     assert_eq!(&shipped(), &folder);
     assert_eq!(scoring::rubric_commit(), format!("v{}", scoring::RELEASE));
 }

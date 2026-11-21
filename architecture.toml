@@ -407,8 +407,8 @@ what = "the core (decision, queue, control, ticket-text, rubrics) uses no networ
 pattern = '\b(tokio|hyper|rusqlite|std::fs|fs::(read|write|read_dir|read_to_string)|std::net|std::process|std::env|SystemTime|Instant::now|Utc::now|Local::now|web_kit::now)\b'
 files = ["crates/decision/src/**", "crates/queue/src/**", "crates/control/src/**", "crates/ticket-text/src/**", "crates/rubrics/src/**"]
 comment = "//"
-max = 2
-why = "At e0c2fdae: rubrics/src/lib.rs 2. Aim 0. I3: rubrics::load_dir moves to its callers."
+max = 0
+why = "At e0c2fdae: rubrics/src/lib.rs 2. I3: rubrics takes its files from its caller (RubricSet::from_files), so 0."
 
 [[check]]
 id = "core-untyped"
@@ -437,8 +437,8 @@ what = "the core's crates depend on no shell or adapter crate"
 pattern = '^\s*(settings|factory-api|wire|github-client|github-app|web-kit|gate-client|mcp|model-client|millwright|workshop|industry)\s*='
 files = ["crates/decision/Cargo.toml", "crates/queue/Cargo.toml", "crates/control/Cargo.toml", "crates/ticket-text/Cargo.toml", "crates/rubrics/Cargo.toml"]
 comment = "#"
-max = 2
-why = "At e0c2fdae: control/Cargo.toml 1, queue/Cargo.toml 1. Aim 0. I3: same_login leaves settings for the core; control takes a status type of its own (I7 folds control)."
+max = 1
+why = "At e0c2fdae: control/Cargo.toml 1, queue/Cargo.toml 1. I3: the login rule moved into queue::login, so queue's settings went. Left: control's factory-api, for tehas's Status, Limit and RefreshAsk; a type of control's own would copy most of Status, so I7 (which folds control) takes it. Aim 0."
 
 [[check]]
 id = "untyped-defaults"
