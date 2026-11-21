@@ -290,8 +290,8 @@ The workshop writes GitHub milestones through the App. The rules are in
 
 The code follows this model since #1479: `queue::release` keeps the slots
 current, next and backlog, with Obeya or without it. The routes Obeya calls
-carry the milestones' words (`releases/move`), and those words change with
-tehas-obeya before the freeze.
+carry the milestones' words: `releases/move` takes `current`, `next` or
+`backlog`.
 
 ## Blocked by links
 
@@ -374,7 +374,8 @@ and are not settled elsewhere on this page:
   `dev-<name>`'s and reserves `concierge`, `chat` and `industry`. The names
   a factory may not take are #1169.
 - **`[[pool.<name>.servers]] token_env`** names a secret the operator
-  chooses. Its shape is not checked to be `INDUSTRY_`.
+  chooses. It must be `INDUSTRY_<NAME>`, a variable in industry's secrets;
+  any other name is refused with 78.
 - **The host form** (`sudo industry factory ...` without `--repo`, and
   `workshop|wizard|obeya|concierge create`) is a second form of the same
   commands, not listed apart.
