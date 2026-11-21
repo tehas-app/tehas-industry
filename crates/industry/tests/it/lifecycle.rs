@@ -1394,8 +1394,11 @@ async fn an_upgrade_marks_its_drain_and_clears_the_mark_after() {
     );
 }
 
+/// Issue 1507: an upgrade that stopped after the move leaves the factory at
+/// its tag with the upgrade's drain on. The retry installs again and only
+/// then undrains; it does not say "already at".
 #[tokio::test]
-async fn a_factory_at_its_tag_loses_the_drain_an_upgrade_left() {
+async fn a_factory_at_its_tag_with_an_upgrades_drain_is_installed_again_before_the_undrain() {
     let d = Dirs::new("v0.30.0");
     let f = upgradable("v0.30.0", "v0.30.0");
     f.answer("tehas@a limit --json", &[a_drain()]);
@@ -1405,9 +1408,68 @@ async fn a_factory_at_its_tag_loses_the_drain_an_upgrade_left() {
     );
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
-    assert!(f.ran("tehas@a limit clear"), "{:#?}", f.calls());
-    assert!(f.ran("incus config unset a user.industry.drain"));
-    assert!(said.contains(&"already at v0.30.0".to_owned()), "{said:?}");
+    in_order(
+        &f.calls(),
+        &[
+            "tehas@a drain --wait",
+            "git clone --quiet --branch v0.30.0",
+            "./install.sh --check",
+            "tehas@a api --json",
+            "tehas@a limit clear",
+            "incus config unset a user.industry.drain",
+        ],
+    );
+    assert!(
+        !said.iter().any(|l| l.starts_with("already at")),
+        "{said:?}"
+    );
+    assert!(said.contains(&"at v0.30.0".to_owned()), "{said:?}");
+}
+
+#[tokio::test]
+async fn a_release_at_its_tag_with_an_upgrades_drain_runs_setup_again_and_no_update() {
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.31.0", "v0.31.0");
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.answer(
+        "incus config get a user.industry.drain",
+        &[out(0, "upgrade\n", "")],
+    );
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let calls = f.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas update --to")),
+        "{calls:#?}"
+    );
+    in_order(
+        &calls,
+        &[
+            "tehas@a drain --wait",
+            "/home/tehas/tehas/current/bin/tehas setup",
+            "tehas@a api --json",
+            "tehas@a limit clear",
+            "incus config unset a user.industry.drain",
+        ],
+    );
+}
+
+/// The retry's setup fails again: the factory stays drained and marked.
+#[tokio::test]
+async fn a_retry_whose_setup_fails_again_keeps_the_drain() {
+    let d = Dirs::new("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.30.0");
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.answer(
+        "incus config get a user.industry.drain",
+        &[out(0, "upgrade\n", "")],
+    );
+    f.answer("git clone --quiet --branch v0.30.0", &[out(128, "", "no")]);
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (_, e) = outcome(r);
+    assert!(e.contains("stays drained"), "{e}");
+    assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+    assert!(!f.ran("incus config unset a user.industry.drain"));
 }
 
 #[tokio::test]
