@@ -73,9 +73,22 @@ fn row(r: &Value, you: &str) -> Value {
             } else {
                 ""
             };
+            // As the card says it, so a change plugin skills shaped names
+            // them here too.
+            let labels: Vec<&str> = r["shaped_with"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let shaped = if labels.is_empty() {
+                String::new()
+            } else {
+                format!(" · Shaped with {}", labels.join(", "))
+            };
             (
                 "assistant".to_owned(),
-                format!("Proposed a new title and text:\n\n{title}\n\n{body}{saved}"),
+                format!("Proposed a new title and text{shaped}:\n\n{title}\n\n{body}{saved}"),
             )
         }
         // A press and a line of the ticket's history are notes.
