@@ -34,6 +34,10 @@ pub trait Consoles: Send + Sync {
     fn session<'a>(&'a self, id: &'a str) -> Fut<'a, Value>;
     /// `factory_log` of run `id`: `bytes` of `file` from `offset`.
     fn log<'a>(&'a self, id: &'a str, file: &'a str, offset: u64, bytes: usize) -> Fut<'a, Value>;
+    /// `factory_status`, whole. A reader that gives none says so.
+    fn status(&self) -> Fut<'_, Value> {
+        Box::pin(async { Err("factory_status is not read here".to_owned()) })
+    }
 }
 
 impl Consoles for mcp::Client {
@@ -61,6 +65,14 @@ impl Consoles for mcp::Client {
             )
             .await
             .map_err(|e| format!("factory_log: {e}"))
+        })
+    }
+
+    fn status(&self) -> Fut<'_, Value> {
+        Box::pin(async move {
+            self.call("factory_status", json!({}))
+                .await
+                .map_err(|e| format!("factory_status: {e}"))
         })
     }
 }

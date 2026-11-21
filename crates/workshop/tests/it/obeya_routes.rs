@@ -386,6 +386,8 @@ const SKILLS: &str = include_str!("../../../factory-api/tests/fixtures/plugin-sk
 struct Runs {
     sessions: Mutex<BTreeMap<u64, Vec<Value>>>,
     logs: Mutex<BTreeMap<String, String>>,
+    /// What `factory_status` answers.
+    status: Mutex<Value>,
 }
 
 /// 406's console: colour, a progress line, and secrets.
@@ -413,6 +415,11 @@ impl Default for Runs {
                 ("work-406-2".to_owned(), CONSOLE.to_owned()),
                 ("work-406-1".to_owned(), "the first run\n".to_owned()),
             ])),
+            status: Mutex::new(
+                json!({"api": 1, "status": "pass", "time": "2026-11-21T09:30:00Z",
+                "cycles": [{"issue": 406, "running": true, "step": "implement",
+                            "startedAt": "2026-11-21T09:00:00Z"}]}),
+            ),
         }
     }
 }
@@ -454,6 +461,10 @@ impl workshop::console::Consoles for Runs {
             Ok(json!({"api": 1, "id": id, "file": file, "size": text.len(),
                       "offset": from, "text": &text[from..to]}))
         })
+    }
+
+    fn status(&self) -> Fut<'_, Value> {
+        Box::pin(async move { Ok(self.status.lock().unwrap().clone()) })
     }
 }
 
@@ -3870,4 +3881,408 @@ async fn the_rolling_sample_is_what_the_route_answers() {
         body["release"]["minor"]["roll"],
         json!({"mode": "prepare", "state": "due", "at": null, "why": null, "auto": false})
     );
+}
+
+/// A secret that must never reach a debug output or a filed issue.
+const GHP: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+fn at(t: &str) -> i64 {
+    workshop::flow::epoch(&format!("2026-11-20T{t}Z")).unwrap()
+}
+
+/// 431's flow: janit makes it ready, the factory asks with boxes, janit
+/// ticks one and presses the answer, the factory's second planning turn
+/// takes it, and the question label comes off.
+fn flow_rig(r: &Rig) {
+    let question = "**The question**\n\n- [ ] Per account\n- [x] Per address";
+    r.gh.tracker(|g| {
+        g.issue = json!({"number": 431});
+        g.timeline = vec![
+            json!({"event": "labeled", "created_at": "2026-11-20T10:00:00Z",
+                   "actor": {"login": "janit"}, "label": {"name": "tehas:ready"}}),
+            json!({"event": "commented", "created_at": "2026-11-20T10:02:00Z", "id": 101,
+                   "html_url": "https://github.example/acme/acme-web/issues/431#issuecomment-101",
+                   "body": question, "user": {"login": "acme-bot", "type": "User"}}),
+            json!({"event": "unlabeled", "created_at": "2026-11-20T10:10:00Z",
+                   "actor": {"login": "acme-bot"}, "label": {"name": "tehas:question"}}),
+            json!({"event": "commented", "created_at": "2026-11-20T10:20:00Z", "id": 102,
+                   "html_url": "https://github.example/acme/acme-web/issues/431#issuecomment-102",
+                   "body": format!("Pasted by mistake: GITHUB_TOKEN={GHP}"),
+                   "user": {"login": "janit", "type": "User"}}),
+            json!({"event": "subscribed", "created_at": "2026-11-20T10:21:00Z"}),
+        ];
+    });
+    r.gh.with(|s| fake_github::Script {
+        comment_edits: vec![
+            json!({"databaseId": 101, "body": question,
+            "lastEditedAt": "2026-11-20T10:05:00Z", "editor": {"login": "janit"},
+            "userContentEdits": {"nodes": [
+                {"editedAt": "2026-11-20T10:05:00Z", "editor": {"login": "janit"},
+                 "diff": question},
+                {"editedAt": "2026-11-20T10:02:00Z", "editor": {"login": "acme-bot"},
+                 "diff": "**The question**\n\n- [ ] Per account\n- [ ] Per address"},
+            ]}}),
+            json!({"databaseId": 102, "body": "no boxes", "lastEditedAt": null}),
+        ],
+        ..s
+    });
+    r.store
+        .set_ticket(
+            FACTORY,
+            431,
+            &queue::ticket::Ticket::Question,
+            None,
+            &[
+                workshop::store::HistoryRow {
+                    at: at("10:01:00"),
+                    before: "Not ready".into(),
+                    after: "Queued".into(),
+                    source: queue::ticket::Source::Person("janit".into()),
+                    what: "janit added tehas:ready".into(),
+                },
+                workshop::store::HistoryRow {
+                    at: at("10:03:00"),
+                    before: "Queued".into(),
+                    after: "Question".into(),
+                    source: queue::ticket::Source::Factory,
+                    what: "The factory asked a question".into(),
+                },
+            ],
+            at("10:03:00"),
+        )
+        .unwrap();
+    let id = r
+        .store
+        .chat_add(
+            FACTORY,
+            431,
+            "janit",
+            at("10:06:00"),
+            workshop::store::ChatKind::Press,
+            "janit answered: Per address",
+        )
+        .unwrap();
+    r.store
+        .chat_logged(
+            id,
+            "https://github.example/acme/acme-web/issues/431#issuecomment-103",
+        )
+        .unwrap();
+    r.runs.sessions.lock().unwrap().insert(
+        431,
+        vec![
+            json!({"id": "plan-431-2", "issue": 431, "kind": "plan", "turn": 2,
+                   "startedAt": "2026-11-20T10:07:00Z", "input": "Per address"}),
+            json!({"id": "plan-431-1", "issue": 431, "kind": "plan", "turn": 1,
+                   "outcome": "finished", "startedAt": "2026-11-20T10:02:30Z",
+                   "endedAt": "2026-11-20T10:04:00Z"}),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn a_tickets_debug_output_is_its_flow_in_order() {
+    let r = rig().await;
+    flow_rig(&r);
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "ticket/431/debug", None).await;
+    assert_eq!(status, 200, "{body}");
+    let order: Vec<(String, String)> = body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["at"].as_str().unwrap()[11..].to_owned(),
+                e["kind"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let want = [
+        ("10:00:00Z", "label"),
+        ("10:01:00Z", "state"),
+        ("10:02:00Z", "comment"),
+        ("10:02:30Z", "factory"),
+        ("10:03:00Z", "state"),
+        ("10:05:00Z", "edit"),
+        ("10:06:00Z", "press"),
+        ("10:07:00Z", "factory"),
+        ("10:10:00Z", "label"),
+        ("10:20:00Z", "comment"),
+    ];
+    let want: Vec<(String, String)> = want
+        .iter()
+        .map(|(a, k)| ((*a).to_owned(), (*k).to_owned()))
+        .collect();
+    assert_eq!(order, want, "{body:#}");
+    let e = &body["events"];
+    assert_eq!(
+        e[2]["body"],
+        "**The question**\n\n- [ ] Per account\n- [x] Per address"
+    );
+    assert_eq!(e[2]["by_bot"], true);
+    assert_eq!(e[5]["ticked"], json!(["Per address"]));
+    assert_eq!(e[5]["editor"], "janit");
+    assert_eq!(e[6]["wrote"]["what"], "comment");
+    assert_eq!(e[7]["input"], "Per address");
+    assert_eq!(e[9]["by_bot"], false);
+    assert_eq!(body["capped"], false);
+    assert_eq!(body["unread"], json!([]));
+    assert!(!body.to_string().contains(GHP), "a secret is never shown");
+    // The edits are read as the App, the timeline as the person.
+    let calls = r.gh.calls();
+    assert!(calls.iter().any(|(m, p, a, _)| m == "GET"
+        && p.contains("/issues/431/timeline")
+        && a == &format!("Bearer {TOKEN}")));
+    samples::check("debug.json", answer(status, body));
+}
+
+#[tokio::test]
+async fn a_ticket_without_kept_states_gives_its_state_now() {
+    let r = rig().await;
+    r.gh.tracker(|g| g.issue = json!({"number": 432}));
+    let (status, body) = r
+        .obeya(&r.session().await, "GET", "ticket/432/debug", None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let now: Vec<&Value> = body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "state_now")
+        .collect();
+    assert_eq!(now.len(), 1, "{body:#}");
+    assert!(now[0]["state"].is_string());
+}
+
+#[tokio::test]
+async fn a_reader_without_access_gets_no_debug_output() {
+    let r = rig().await;
+    flow_rig(&r);
+    let session = r.session().await;
+    r.gh.tracker(|g| g.repo_status = 404);
+    let (status, body) = r.obeya(&session, "GET", "ticket/431/debug", None).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["error"],
+        "Your account cannot read this factory's repository."
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_ticket_has_no_debug_output() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "ticket/999/debug", None).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"], "There is no such ticket here.");
+}
+
+#[tokio::test]
+async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
+    let r = rig().await;
+    let big = "x".repeat(70 * 1024);
+    r.gh.tracker(|g| {
+        g.issue = json!({"number": 431});
+        g.timeline = (0..40)
+            .map(|i| {
+                json!({"event": "commented", "created_at": format!("2026-11-20T10:{i:02}:00Z"),
+                       "id": i, "html_url": format!("u{i}"), "body": big,
+                       "user": {"login": "janit"}})
+            })
+            .collect();
+    });
+    let session = r.session().await;
+    let resp = r
+        .request(
+            "GET",
+            &format!("/obeya/f/{FACTORY}/ticket/431/debug"),
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.len() <= workshop::flow::ANSWER_MAX, "{}", bytes.len());
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["capped"], true);
+    let comments: Vec<&Value> = body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "comment")
+        .collect();
+    assert!(
+        comments.len() < 40 && comments.len() > 20,
+        "{}",
+        comments.len()
+    );
+    assert_eq!(comments.last().unwrap()["id"], 39, "the newest is kept");
+    let one = comments[0]["body"].as_str().unwrap();
+    assert!(one.len() <= workshop::flow::BODY_MAX);
+    assert!(one.ends_with(workshop::flow::CUT));
+}
+
+/// tehas-obeya as the person sees it: `status` for the read of it, and
+/// whether it is private.
+fn obeya_repo(r: &Rig, status: u16, private: bool) {
+    r.gh.tracker(|g| {
+        g.elsewhere.insert(
+            workshop::report::REPO.to_owned(),
+            (
+                status,
+                json!({"private": private, "has_issues": true, "archived": false,
+                       "permissions": {"pull": true}}),
+            ),
+        );
+    });
+}
+
+fn filing(expected: &str, output: &str) -> Value {
+    json!({"title": "The answer was taken as a reply", "expected": expected,
+           "instead": "", "body": output})
+}
+
+#[tokio::test]
+async fn a_debug_output_is_filed_in_obeya_as_the_person() {
+    let r = rig().await;
+    obeya_repo(&r, 200, false);
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "report", None).await;
+    assert_eq!(
+        (status, body),
+        (
+            200,
+            json!({"can": true, "repo": "tehas-app/tehas-obeya", "private": false})
+        )
+    );
+    let output = format!("10:00:00Z janit label added tehas:ready\nGITHUB_TOKEN={GHP}\n");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "report",
+            Some(filing("It starts turn 2 with my answer", &output)),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body,
+        json!({"url": "https://github.example/tehas-app/tehas-obeya/issues/1", "number": 1,
+               "repo": "tehas-app/tehas-obeya", "private": false})
+    );
+    let filed = r.gh.tracker_read(|g| g.filed_elsewhere.clone());
+    assert_eq!(filed.len(), 1);
+    let (repo, token, sent) = &filed[0];
+    assert_eq!(repo, "tehas-app/tehas-obeya");
+    assert_eq!(token, &format!("Bearer {TOKEN}"), "the person's own token");
+    assert_eq!(sent["title"], "The answer was taken as a reply");
+    assert_eq!(
+        sent["body"],
+        "## What did you expect to happen?\n\nIt starts turn 2 with my answer\n\n\
+         ## Debug output\n\n```\n10:00:00Z janit label added tehas:ready\n\
+         GITHUB_TOKEN=[hidden]\n```\n"
+    );
+    // Access was asked again on filing, as the person.
+    let asks =
+        r.gh.calls()
+            .into_iter()
+            .filter(|(m, p, _, _)| m == "GET" && p == "/repos/tehas-app/tehas-obeya")
+            .count();
+    assert_eq!(asks, 2);
+    // The answer to whether one may file is kept a while.
+    let (status, _) = r.obeya(&session, "GET", "report", None).await;
+    assert_eq!(status, 200);
+    let again =
+        r.gh.calls()
+            .into_iter()
+            .filter(|(m, p, _, _)| m == "GET" && p == "/repos/tehas-app/tehas-obeya")
+            .count();
+    assert_eq!(again, 2);
+}
+
+#[tokio::test]
+async fn a_filing_says_what_happened_instead_and_whether_it_is_private() {
+    let r = rig().await;
+    obeya_repo(&r, 200, true);
+    let session = r.session().await;
+    let mut f = filing("E", "out");
+    f["instead"] = json!("I");
+    let (status, body) = r.obeya(&session, "POST", "report", Some(f)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["private"], true);
+    let filed = r.gh.tracker_read(|g| g.filed_elsewhere.clone());
+    assert_eq!(
+        filed[0].2["body"],
+        "## What did you expect to happen?\n\nE\n\n## What happened instead?\n\nI\n\n\
+         ## Debug output\n\n```\nout\n```\n"
+    );
+}
+
+#[tokio::test]
+async fn a_person_without_access_cannot_file() {
+    let r = rig().await;
+    obeya_repo(&r, 404, false);
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "report", None).await;
+    assert_eq!(
+        (status, body),
+        (
+            200,
+            json!({"can": false, "repo": "tehas-app/tehas-obeya", "private": true})
+        )
+    );
+    let (status, body) = r
+        .obeya(&session, "POST", "report", Some(filing("E", "out")))
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["error"],
+        "Your account cannot open issues in tehas-app/tehas-obeya."
+    );
+    // GitHub refuses the filing itself.
+    let r = rig().await;
+    obeya_repo(&r, 200, false);
+    r.gh.tracker(|g| g.elsewhere_filing = Some(403));
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(&session, "POST", "report", Some(filing("E", "out")))
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["error"],
+        "Your account cannot open issues in tehas-app/tehas-obeya."
+    );
+    assert!(r.gh.tracker_read(|g| g.filed_elsewhere.is_empty()));
+    // A filing that does not read is refused before GitHub is asked.
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "report",
+            Some(json!({"title": "T", "body": "B"})),
+        )
+        .await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn a_long_output_is_filed_with_its_newest_lines() {
+    let r = rig().await;
+    obeya_repo(&r, 200, false);
+    let session = r.session().await;
+    let output: String = (0..20_000).map(|i| format!("event {i}\n")).collect();
+    let (status, body) = r
+        .obeya(&session, "POST", "report", Some(filing("E", &output)))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let filed = r.gh.tracker_read(|g| g.filed_elsewhere.clone());
+    let sent = filed[0].2["body"].as_str().unwrap();
+    assert!(sent.chars().count() <= workshop::report::BODY_MAX);
+    assert!(sent.contains("<details>"));
+    assert!(sent.contains("event 19999\n```"));
+    assert!(!sent.contains("\nevent 0\n"));
 }

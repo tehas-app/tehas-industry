@@ -1019,8 +1019,10 @@ route GET /obeya/f/<factory>/activity
 route GET /obeya/f/<factory>/events
 route GET /obeya/f/<factory>/queue
 route GET /obeya/f/<factory>/releases
+route GET /obeya/f/<factory>/report
 route GET /obeya/f/<factory>/skills
 route GET /obeya/f/<factory>/ticket/<n>
+route GET /obeya/f/<factory>/ticket/<n>/debug
 route GET /obeya/f/<factory>/ticket/<n>/entry/<id>
 route GET /obeya/f/<factory>/ticket/<n>/session
 route GET /obeya/f/<factory>/tickets
@@ -1037,6 +1039,7 @@ route POST /obeya/f/<factory>/releases/move
 route POST /obeya/f/<factory>/releases/plan
 route POST /obeya/f/<factory>/releases/prepare
 route POST /obeya/f/<factory>/releases/release
+route POST /obeya/f/<factory>/report
 route POST /obeya/f/<factory>/ticket/<n>/act
 route POST /obeya/f/<factory>/ticket/<n>/change
 route POST /obeya/f/<factory>/ticket/<n>/comment
