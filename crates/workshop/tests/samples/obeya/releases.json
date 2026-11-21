@@ -98,6 +98,40 @@
       }
     ],
     "basis": "7a30dfff0848d8a2",
-    "generatedAt": "2026-11-18T12:00:00Z"
+    "generatedAt": "2026-11-18T12:00:00Z",
+    "release": {
+      "minor": {
+        "version": "0.11.0",
+        "state": "none",
+        "prepare": {
+          "can": false,
+          "why": "This factory has no release setting."
+        },
+        "release": {
+          "can": false,
+          "why": "Prepare the release first."
+        },
+        "pull": null,
+        "changes": [],
+        "notes": null,
+        "uat": null
+      },
+      "patch": {
+        "version": "0.10.1",
+        "state": "none",
+        "prepare": {
+          "can": false,
+          "why": "This factory has no release setting."
+        },
+        "release": {
+          "can": false,
+          "why": "Prepare the release first."
+        },
+        "pull": null,
+        "changes": [],
+        "notes": null,
+        "uat": null
+      }
+    }
   }
 }

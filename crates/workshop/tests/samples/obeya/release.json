@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "said": "The version bump to 0.11.0 is merged. The release is tagged next.",
+    "version": "0.11.0",
+    "pull": {
+      "number": 77,
+      "url": "https://github.com/acme/acme-web/pull/77"
+    }
+  }
+}

@@ -245,6 +245,50 @@ them, the roll, the strays and the refill.
   `title`, `version`; null for current before the first release), `open`,
   `cap` (10 for next, null for the others) and its units. It has no
   `live`.
+- **The release presses** (owner, 2026-11-21). Obeya always shows a
+  minor and a patch press, each disabled unless it can be made now, with a
+  plain sentence saying why not. A release takes two presses, both the
+  person's. Neither step merges on its own, and the merge is a person's
+  press, so a person still merges every release (AGENTS.md rule 7).
+  - **Prepare** (`POST .../releases/prepare {"kind": "minor" | "patch"}`)
+    is the Milestones page's own press: it opens the version bump pull
+    request as the person, and records it as pending. It can be made
+    exactly when the page shows an enabled button for it: release settings
+    present, no bump pending, the project not making its own releases, the
+    milestones not kept by hand, and for a minor, no open issue in next. A
+    patch with nothing closed since the last release can still be
+    prepared, as the page allows.
+  - **Release** (`POST .../releases/release {"kind"}`) merges the prepared
+    bump as the person, through the same client, with the head commit it
+    was prepared with (GitHub's merge `sha`), and never with an
+    administrator's bypass. Before it merges it reads the pull request
+    again: it must be open, at that head, without conflicts, and `clean`
+    in GitHub's `mergeable_state`, so its checks have passed where GitHub
+    reports them. The pass then tags the merge commit as for a merge made
+    on GitHub, records who pressed and who merged, and after a minor
+    closes current and rolls.
+  - Each refusal is 409 with `{"error": <the sentence>}`. A person who may
+    not read the repository gets 403, as on every route; one GitHub does
+    not let merge gets 409, "Your account cannot merge in this
+    repository." Prepare answers `{"ok", "said", "version", "pull":
+    {"number", "url"}}`, and release the same once merged.
+  - `GET .../releases` carries `release`, `{"minor", "patch"}`, each
+    `{"version", "state", "prepare", "release", "pull", "changes",
+    "notes", "uat"}`. `version` is what the press makes, or null when
+    there is none to make. `state` is `none` or `prepared` (its bump is
+    open, the pending one). `prepare` and `release` are `{"can", "why"}`,
+    `why` null when `can` is true. `pull` is `{"number", "url"}` while
+    prepared, else null. `changes` lists what a prepared release holds,
+    `{"issue", "title", "kind"}` with kind `bug`, `chore`, `feature` or
+    `other`, from the issue type or else the title's prefix: for a patch
+    the closed issues of current no release took, for a minor the closed
+    issues of next. `notes` is null: the bump writes no changelog. `uat`
+    is the bump's preview as the factory reports it, `{"url", "state"}`
+    with `url` null unless it serves, read as a ticket row reads its own,
+    and null when there is none. The preview does not gate the release.
+  - The offers are `milestones::offers`, a pure function over the page's
+    own view and buttons and the release pending in the store, and the
+    gate is `milestones::merge_gate`, each with its own tests.
 - **Pure.** Each rule is a pure function in `queue::release`, with its own
   tests (AGENTS.md rule 4): `auto`, `place`, `order_after`,
   `order_after_auto`, `urgent`, `board`, `basis`, `strays`, `writes`,

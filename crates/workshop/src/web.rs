@@ -4029,7 +4029,7 @@ impl App {
             w.notify_one();
         }
         match done {
-            Ok(said) => json_answer(StatusCode::OK, &json!({ "ok": true, "said": said })),
+            Ok(p) => json_answer(StatusCode::OK, &json!({ "ok": true, "said": p.said })),
             Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
             Err(Refused::Failed(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");

@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use queue::milestone::{Closed, Version, history, next_name, title};
 use testing::TestDir;
 use workshop::milestones::{
-    As, Base, Bump, Buttons, Done, Epic, Forge, Kind, Lineup, Milestone, Press, Pull, READ_MARGIN,
-    Refilled, Refused, Setup, Target, keep, keep_with, press, view,
+    As, Base, Bump, BumpRead, Buttons, Done, Epic, Forge, Held, Kind, Lineup, Merge, Milestone,
+    Opened, Pending, Press, Pull, READ_MARGIN, Refilled, Refused, Setup, Sort, Stage, Target, View,
+    keep, keep_with, merge_gate, offers, press, release_bump, sort_of, view,
 };
 use workshop::store::Store;
 
@@ -44,6 +45,11 @@ enum Wrote {
         tag: String,
         sha: String,
     },
+    Merged {
+        who: String,
+        number: u64,
+        head: String,
+    },
 }
 
 #[derive(Default)]
@@ -69,6 +75,8 @@ struct Hub {
     during_closed: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     /// Bumps yield once before they write, as a call to GitHub does.
     bump_yields: bool,
+    /// What a merge answers instead of merging.
+    merge_answer: Option<Merge>,
 }
 
 /// The most closed issues one read gives: `Gh` reads 10 pages of 100.
@@ -237,7 +245,7 @@ impl Forge for Fake {
         _: &str,
         base: &Base,
         bump: &Bump,
-    ) -> Result<u64, String> {
+    ) -> Result<Opened, String> {
         let yields = self.hub().bump_yields;
         if yields {
             tokio::task::yield_now().await;
@@ -248,6 +256,9 @@ impl Forge for Fake {
             number,
             Pull {
                 open: true,
+                head: Some(format!("head-{number}")),
+                mergeable: Some(true),
+                mergeable_state: Some("clean".into()),
                 ..Pull::default()
             },
         ));
@@ -256,7 +267,29 @@ impl Forge for Fake {
             base: base.sha.clone(),
             bump: bump.clone(),
         });
-        Ok(number)
+        Ok(Opened {
+            number,
+            head: Some(format!("head-{number}")),
+            url: Some(format!("https://github.com/acme/acme-web/pull/{number}")),
+        })
+    }
+    async fn merge(&self, token: &str, _: &str, number: u64, head: &str) -> Result<Merge, String> {
+        let mut h = self.hub();
+        h.wrote.push(Wrote::Merged {
+            who: token.to_owned(),
+            number,
+            head: head.to_owned(),
+        });
+        if let Some(m) = h.merge_answer.clone() {
+            return Ok(m);
+        }
+        if let Some((_, p)) = h.pulls.iter_mut().find(|(n, _)| *n == number) {
+            p.open = false;
+            p.merged = true;
+            p.merge_sha = Some("merge-sha".into());
+            p.merged_by = Some("bob".into());
+        }
+        Ok(Merge::Done)
     }
     async fn pull(&self, _: &str, number: u64) -> Result<Pull, String> {
         self.hub()
@@ -393,6 +426,7 @@ fn merge(f: &Fake) {
         merged: true,
         merge_sha: Some("merge-sha".into()),
         merged_by: Some("bob".into()),
+        ..Pull::default()
     };
 }
 
@@ -671,7 +705,7 @@ async fn pulling_an_epic_in_moves_it_and_its_parts_as_the_person() {
         milestone: 2,
     };
     assert_eq!(f.wrote(), vec![placed(40), placed(41), placed(42)]);
-    assert!(said.contains("#40"), "{said}");
+    assert!(said.said.contains("#40"), "{said:?}");
     let refused = press(
         &f,
         &setup(false),
@@ -773,7 +807,7 @@ async fn a_release_press_opens_a_bump_pull_request_as_the_person() {
     let said = press(&f, &setup(true), &s, "alice", PERSON, &Press::Patch, 1000)
         .await
         .unwrap();
-    assert!(said.contains("#100"), "{said}");
+    assert!(said.said.contains("#100"), "{said:?}");
     let wrote = f.wrote();
     let [Wrote::Bumped { who, base, bump }] = wrote.as_slice() else {
         panic!("{wrote:?}");
@@ -838,6 +872,7 @@ async fn a_press_during_a_pass_is_kept() {
         merged: true,
         merge_sha: Some("merge-sha".into()),
         merged_by: Some("bob".into()),
+        ..Pull::default()
     };
     keep(&*f, &setup(true), &s, 1200).await.unwrap();
     assert!(f.wrote().contains(&Wrote::Tagged {
@@ -917,6 +952,7 @@ async fn the_tag_follows_a_merge_after_a_restart() {
         merged: true,
         merge_sha: Some("merge-sha".into()),
         merged_by: Some("bob".into()),
+        ..Pull::default()
     };
     let s = store(&d);
     let before = f.wrote().len();
@@ -979,7 +1015,7 @@ async fn a_pull_request_closed_unmerged_tags_nothing() {
     let said = press(&f, &setup(true), &s, "alice", PERSON, &Press::Patch, 2100)
         .await
         .unwrap();
-    assert!(said.contains("#101"), "{said}");
+    assert!(said.said.contains("#101"), "{said:?}");
     let branches: Vec<String> = f
         .wrote()
         .iter()
@@ -1866,4 +1902,310 @@ async fn a_spent_rate_limit_ends_the_pass_and_the_next_waits_for_a_fresh_read() 
         .await
         .unwrap();
     assert_eq!(placed(&f), (103..110).collect::<Vec<u64>>());
+}
+
+fn bump_read(state: &str) -> BumpRead {
+    BumpRead {
+        number: 100,
+        open: true,
+        head: Some("head-100".into()),
+        // GitHub says null while it works out whether it can merge.
+        mergeable: (state != "unknown").then_some(state != "dirty"),
+        mergeable_state: Some(state.into()),
+    }
+}
+
+#[test]
+fn a_bump_is_merged_only_when_clean_at_the_head_it_was_prepared_with() {
+    let at = Some("head-100");
+    assert_eq!(merge_gate(&bump_read("clean"), at), Ok(()));
+    assert_eq!(merge_gate(&bump_read("has_hooks"), at), Ok(()));
+    for (state, why) in [
+        (
+            "unstable",
+            "The checks of the version bump have not passed yet.",
+        ),
+        (
+            "blocked",
+            "The version bump waits on a check or a review it needs.",
+        ),
+        ("behind", "The version bump is behind the main branch."),
+        ("dirty", "The version bump has conflicts to resolve."),
+        ("draft", "The version bump is a draft."),
+        (
+            "unknown",
+            "Whether the version bump can be merged is not known yet.",
+        ),
+    ] {
+        assert_eq!(merge_gate(&bump_read(state), at), Err(why), "{state}");
+    }
+    assert_eq!(
+        merge_gate(&bump_read("clean"), Some("before")),
+        Err("The version bump has changed since it was prepared.")
+    );
+    let closed = BumpRead {
+        open: false,
+        ..bump_read("clean")
+    };
+    assert_eq!(merge_gate(&closed, at), Err("The version bump is closed."));
+    let unread = BumpRead {
+        mergeable: None,
+        ..bump_read("clean")
+    };
+    assert!(merge_gate(&unread, at).is_err());
+}
+
+/// What the page reads for the project at 0.9.2: a patch of 0.9 and the
+/// minor 0.10 offered.
+fn offered_view() -> View {
+    let f = project();
+    let h = f.hub();
+    view(
+        &setup(true),
+        &h.milestones,
+        &h.tags,
+        &h.epics,
+        Vec::new(),
+        None,
+    )
+}
+
+#[test]
+fn a_release_can_be_prepared_exactly_when_the_page_offers_its_button() {
+    let v = offered_view();
+    assert_eq!(v.buttons.minor.as_deref(), Some("0.10.0"));
+    let o = offers(&v, true, None);
+    assert_eq!(o.minor.version.as_deref(), Some("0.10.0"));
+    assert_eq!(o.minor.state, Stage::None);
+    assert!(o.minor.prepare.can && o.minor.prepare.why.is_none());
+    assert_eq!(
+        o.minor.release.why.as_deref(),
+        Some("Prepare the release first.")
+    );
+    assert_eq!(o.patch.version.as_deref(), Some("0.9.3"));
+    assert!(o.patch.prepare.can);
+
+    let mut open = v.clone();
+    open.next.as_mut().unwrap().open_issues = 1;
+    let o = offers(&open, true, None);
+    assert!(!o.minor.prepare.can);
+    assert_eq!(
+        o.minor.prepare.why.as_deref(),
+        Some("1 ticket in 0.10 is still open.")
+    );
+    open.next.as_mut().unwrap().open_issues = 3;
+    let o = offers(&open, true, None);
+    assert_eq!(
+        o.minor.prepare.why.as_deref(),
+        Some("3 tickets in 0.10 are still open.")
+    );
+
+    let f = project();
+    let h = f.hub();
+    let none = view(
+        &setup(false),
+        &h.milestones,
+        &h.tags,
+        &h.epics,
+        Vec::new(),
+        None,
+    );
+    let o = offers(&none, false, None);
+    assert_eq!(o.minor.version.as_deref(), Some("0.10.0"));
+    assert_eq!(
+        o.minor.prepare.why.as_deref(),
+        Some("This factory has no release setting.")
+    );
+    assert_eq!(
+        o.patch.prepare.why.as_deref(),
+        Some("This factory has no release setting.")
+    );
+
+    let hand = View {
+        hand: true,
+        buttons: Buttons::default(),
+        ..v.clone()
+    };
+    let o = offers(&hand, true, None);
+    assert_eq!(
+        o.minor.prepare.why.as_deref(),
+        Some("The milestones are kept by hand.")
+    );
+    let own = View {
+        own_releases: true,
+        buttons: Buttons::default(),
+        ..v.clone()
+    };
+    let o = offers(&own, true, None);
+    assert_eq!(
+        o.patch.prepare.why.as_deref(),
+        Some("The project makes its own releases.")
+    );
+
+    let untagged = View {
+        latest: None,
+        current: None,
+        buttons: Buttons {
+            patch: None,
+            ..v.buttons.clone()
+        },
+        ..v.clone()
+    };
+    let o = offers(&untagged, true, None);
+    assert_eq!(o.patch.version, None);
+    assert_eq!(
+        o.patch.prepare.why.as_deref(),
+        Some("There is no release yet. The first one is the next release.")
+    );
+}
+
+fn pending(kind: Kind) -> Pending {
+    Pending {
+        version: "0.10.0".into(),
+        kind,
+        pull: 100,
+        pressed_by: "alice".into(),
+        pressed_at: 1,
+        holds: vec![50],
+        head: Some("head-100".into()),
+        url: Some("https://github.com/acme/acme-web/pull/100".into()),
+        changes: vec![Held {
+            issue: 50,
+            title: "In the next".into(),
+            kind: Sort::Chore,
+        }],
+    }
+}
+
+#[test]
+fn a_prepared_release_waits_for_its_bump_and_blocks_the_other() {
+    let p = pending(Kind::Minor);
+    // Pressed since the pass: the store has it, the view not yet.
+    let o = offers(&offered_view(), true, Some(&p));
+    assert_eq!(o.minor.state, Stage::Prepared);
+    assert_eq!(
+        o.minor.prepare.why.as_deref(),
+        Some("A version bump waits to be released.")
+    );
+    assert_eq!(
+        o.minor.release.why.as_deref(),
+        Some("Whether the version bump can be merged is not known yet.")
+    );
+    assert_eq!(o.minor.pull.as_ref().map(|p| p.number), Some(100));
+    assert_eq!(o.minor.changes, p.changes);
+    assert_eq!(o.minor.notes, None);
+    assert_eq!(o.patch.state, Stage::None);
+    assert!(o.patch.changes.is_empty());
+    assert_eq!(
+        o.patch.prepare.why.as_deref(),
+        Some("A version bump waits to be released.")
+    );
+    assert_eq!(
+        o.patch.release.why.as_deref(),
+        Some("Another version bump waits to be released.")
+    );
+
+    let mut read = offered_view();
+    read.pending = Some(p.clone());
+    read.bump = Some(bump_read("clean"));
+    let o = offers(&read, true, Some(&p));
+    assert!(o.minor.release.can, "{:?}", o.minor.release);
+    read.bump = Some(bump_read("unstable"));
+    let o = offers(&read, true, Some(&p));
+    assert_eq!(
+        o.minor.release.why.as_deref(),
+        Some("The checks of the version bump have not passed yet.")
+    );
+    // The bump read is of another pull request: not this one's.
+    read.bump = Some(BumpRead {
+        number: 99,
+        ..bump_read("clean")
+    });
+    assert!(!offers(&read, true, Some(&p)).minor.release.can);
+}
+
+#[test]
+fn a_change_is_sorted_by_its_type_or_else_its_title() {
+    assert_eq!(sort_of(Some("Bug"), "x"), Sort::Bug);
+    assert_eq!(sort_of(Some("Task"), "feat: x"), Sort::Chore);
+    assert_eq!(sort_of(Some("Feature"), "x"), Sort::Feature);
+    assert_eq!(sort_of(Some("Question"), "x"), Sort::Other);
+    assert_eq!(sort_of(None, "fix: a crash"), Sort::Bug);
+    assert_eq!(sort_of(None, "feat(ui): dark mode"), Sort::Feature);
+    assert_eq!(sort_of(None, "Tidy the docs"), Sort::Chore);
+}
+
+#[tokio::test]
+async fn prepare_then_release_merges_the_bump_as_the_person_and_the_pass_tags_it() {
+    let d = dir("two-steps");
+    let s = store(&d);
+    let f = project();
+    let refused = release_bump(&f, &setup(true), &s, PERSON, Kind::Minor).await;
+    assert_eq!(
+        refused,
+        Err(Refused::Conflict("Prepare the release first.".into()))
+    );
+    let pressed = press(&f, &setup(true), &s, "alice", PERSON, &Press::Release, 1000)
+        .await
+        .unwrap();
+    let p = pressed.pending.unwrap();
+    assert_eq!((p.pull, p.head.as_deref()), (100, Some("head-100")));
+    assert_eq!(
+        p.changes,
+        vec![Held {
+            issue: 50,
+            title: "In the next".into(),
+            kind: Sort::Chore,
+        }]
+    );
+    assert!(!f.wrote().iter().any(|w| matches!(w, Wrote::Merged { .. })));
+    let refused = release_bump(&f, &setup(true), &s, PERSON, Kind::Patch).await;
+    assert_eq!(
+        refused,
+        Err(Refused::Conflict(
+            "Another version bump waits to be released.".into()
+        ))
+    );
+
+    // The pass reads the bump for the gate.
+    let shown = keep(&f, &setup(true), &s, 1100).await.unwrap();
+    assert_eq!(shown.bump.as_ref().map(|b| b.number), Some(100));
+    assert!(
+        offers(&shown, true, shown.pending.as_ref())
+            .minor
+            .release
+            .can
+    );
+
+    // Someone pushed to the bump since.
+    f.hub().pulls[0].1.head = Some("pushed".into());
+    let refused = release_bump(&f, &setup(true), &s, PERSON, Kind::Minor).await;
+    assert_eq!(
+        refused,
+        Err(Refused::Conflict(
+            "The version bump has changed since it was prepared.".into()
+        ))
+    );
+    f.hub().pulls[0].1.head = Some("head-100".into());
+    let done = release_bump(&f, &setup(true), &s, PERSON, Kind::Minor)
+        .await
+        .unwrap();
+    assert_eq!((done.version.as_str(), done.pull), ("0.10.0", 100));
+    assert!(f.wrote().contains(&Wrote::Merged {
+        who: PERSON.into(),
+        number: 100,
+        head: "head-100".into(),
+    }));
+    keep(&f, &setup(true), &s, 1200).await.unwrap();
+    assert!(f.wrote().contains(&Wrote::Tagged {
+        tag: "v0.10.0".into(),
+        sha: "merge-sha".into()
+    }));
+    let r = s.releases("acme-web").unwrap();
+    assert!(r.pending.is_none());
+    let last = r.done.last().unwrap();
+    assert_eq!(
+        (last.pressed_by.as_str(), last.merged_by.as_deref()),
+        ("alice", Some("bob"))
+    );
 }
