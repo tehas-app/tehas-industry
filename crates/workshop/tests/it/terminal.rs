@@ -96,6 +96,28 @@ fn a_pick_is_the_press_of_the_view_never_one_sent() {
 }
 
 #[test]
+fn a_change_plugin_skills_shaped_names_them_as_the_card_does() {
+    let p = page(json!([
+        {"id": 8, "at": 1, "kind": "edit", "text": "A new title and text", "title": "New", "body": "Text", "saved": false, "shaped_with": ["Spec interview"]},
+        {"id": 9, "at": 2, "kind": "edit", "text": "A new title and text", "title": "Other", "body": "More", "saved": false},
+    ]));
+    let v = view(&p);
+    let text = |i: usize| v["rows"][i]["text"].as_str().unwrap().to_owned();
+    assert!(
+        text(0).starts_with(
+            "Proposed a new title and text · Shaped with Spec interview:\n\nNew\n\nText"
+        ),
+        "{}",
+        text(0)
+    );
+    assert!(
+        text(1).starts_with("Proposed a new title and text:\n\nOther"),
+        "{}",
+        text(1)
+    );
+}
+
+#[test]
 fn a_proposed_change_is_saved_only_where_it_may_be() {
     let mut p = page(json!([
         {"id": 8, "at": 1, "kind": "edit", "text": "A new title and text", "title": "New", "body": "Text", "saved": false},
