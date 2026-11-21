@@ -1196,6 +1196,265 @@ async fn a_press_is_the_ticket_pages_own_and_written_as_the_person() {
     assert_eq!(r.tracker.writes().len(), 1);
 }
 
+/// The close posted on `n` and the reason it closed with.
+fn closed(r: &Rig) -> Vec<(u64, Option<queue::ticket::Reason>, String)> {
+    r.tracker
+        .writes()
+        .into_iter()
+        .map(|(n, step, token)| {
+            assert_eq!(token, TOKEN, "written as the person");
+            (n, step.close, step.comment)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_ticket_is_closed_as_completed_as_the_person() {
+    use queue::ticket::Reason;
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, v) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "close", "reason": "completed"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["said"], "#432 is closed as completed.");
+    assert_eq!(v["issue"], 432);
+    assert_eq!(
+        closed(&r),
+        vec![(
+            432,
+            Some(Reason::Completed),
+            "janit closed this as completed.".to_owned()
+        )]
+    );
+    let step = &r.tracker.writes()[0].1;
+    assert_eq!(step.remove, queue::ticket::CLOSE_REMOVES.to_vec());
+    // The press is in the person's chat, in plain words.
+    let chat = v["chat"].as_array().unwrap();
+    assert!(
+        chat.iter()
+            .any(|c| c["text"] == "janit closed this as completed"),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn a_ticket_in_review_is_closed_as_not_planned_with_a_note() {
+    use queue::ticket::Reason;
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, v) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/433/act",
+            Some(json!({"kind": "close", "reason": "not_planned", "note": "  Not this year. "})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        v["said"],
+        "#433 is closed as not planned. Its pull request #512 stays open."
+    );
+    assert_eq!(
+        closed(&r),
+        vec![(
+            433,
+            Some(Reason::NotPlanned),
+            "Not this year.\n\njanit closed this as not planned.".to_owned()
+        )]
+    );
+    // A note longer than a close takes is refused, and nothing written.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "close", "reason": "completed", "note": "a".repeat(2001)})),
+        )
+        .await;
+    assert_eq!(status, 409);
+    assert_eq!(body["error"], "A note is at most 2000 characters.");
+    assert_eq!(r.tracker.writes().len(), 1);
+}
+
+#[tokio::test]
+async fn a_duplicate_names_a_ticket_here() {
+    use queue::ticket::Reason;
+    let r = rig().await;
+    let session = r.session().await;
+    for (asked, why) in [
+        (
+            json!({"kind": "close", "reason": "duplicate"}),
+            "Name the ticket it duplicates.",
+        ),
+        (
+            json!({"kind": "close", "reason": "duplicate", "of": 432}),
+            "#432 cannot duplicate itself.",
+        ),
+        (
+            json!({"kind": "close", "reason": "duplicate", "of": 999}),
+            "There is no ticket #999 here.",
+        ),
+        (
+            json!({"kind": "close", "reason": "completed", "of": 431}),
+            "Only a duplicate names another ticket.",
+        ),
+    ] {
+        let (status, body) = r
+            .obeya(&session, "POST", "ticket/432/act", Some(asked.clone()))
+            .await;
+        assert_eq!(status, 409, "{asked}: {body}");
+        assert_eq!(body["error"], why, "{asked}");
+    }
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "close", "reason": "spam"})),
+        )
+        .await;
+    assert_eq!(status, 400);
+    assert!(r.tracker.writes().is_empty());
+    let (status, v) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "close", "reason": "duplicate", "of": 431, "note": "Same."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["said"], "#432 is closed as a duplicate of #431.");
+    assert_eq!(
+        closed(&r),
+        vec![(
+            432,
+            Some(Reason::Duplicate),
+            "Duplicate of #431.\n\nSame.\n\njanit closed this as a duplicate of #431.".to_owned()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_ticket_being_built_or_an_epic_with_open_parts_is_not_closed() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/406/act",
+            Some(json!({"kind": "close", "reason": "completed"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "#406 is being worked on. It can be closed once that ends."
+    );
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/405/act",
+            Some(json!({"kind": "close", "reason": "not_planned"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "Epic #405 has 2 open tickets. Close them first."
+    );
+    // A closed ticket is closed already.
+    r.tracker.issues.lock().unwrap().get_mut(&432).unwrap()["state"] = json!("CLOSED");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "close", "reason": "completed"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "It is closed already.");
+    assert!(r.tracker.writes().is_empty());
+    // Before the queue is read, whether it is worked on cannot be told.
+    let r = rig_with(false).await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "close", "reason": "completed"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "The work order has not been read yet.");
+    assert!(r.tracker.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_reader_without_access_closes_nothing() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.gh.tracker(|g| g.repo_status = 404);
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "close", "reason": "completed"})),
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["error"],
+        "Your account cannot read this factory's repository."
+    );
+    assert!(r.tracker.writes().is_empty());
+}
+
+#[tokio::test]
+async fn the_ticket_view_offers_close_with_its_reasons() {
+    let r = rig().await;
+    let session = r.session().await;
+    let close = |v: &Value| {
+        v["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["kind"] == "close")
+            .cloned()
+            .unwrap()
+    };
+    let (status, v) = r.obeya(&session, "GET", "ticket/432", None).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        close(&v),
+        json!({"kind": "close", "text": "Close", "enabled": true, "why": null,
+               "reasons": ["completed", "not_planned", "duplicate"]})
+    );
+    let (_, v) = r.obeya(&session, "GET", "ticket/406", None).await;
+    assert_eq!(close(&v)["enabled"], false);
+    assert_eq!(
+        close(&v)["why"],
+        "#406 is being worked on. It can be closed once that ends."
+    );
+    let (_, v) = r.obeya(&session, "GET", "ticket/405", None).await;
+    assert_eq!(
+        close(&v)["why"],
+        "Epic #405 has 2 open tickets. Close them first."
+    );
+}
+
 #[tokio::test]
 async fn a_press_needs_an_account_the_factory_takes_work_from() {
     let r = rig().await;
@@ -2510,6 +2769,30 @@ async fn the_samples_are_what_the_routes_answer() {
     let ended = next_event(&mut stream, &mut buf, "signed_out").await;
     sse.push_str(&sse_block("signed_out", &ended));
     samples::check_text("events.sse", &sse);
+
+    // A close, on a ticket in review: its pull request stays open. And one
+    // refused while the ticket is being built.
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/433/act",
+            Some(json!({"kind": "close", "reason": "not_planned",
+                        "note": "The vendor's export covers it."})),
+        )
+        .await;
+    samples::check("act.close.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/406/act",
+            Some(json!({"kind": "close", "reason": "completed"})),
+        )
+        .await;
+    samples::check("act.close.refused.json", answer(status, body));
 
     // Before the first sync, nothing is guessed.
     let r = rig_with(false).await;

@@ -1451,7 +1451,44 @@ impl Gh {
                 return Err(format!("GitHub answered {status} to a label on #{n}"));
             }
         }
+        if let Some(reason) = step.close {
+            self.close_issue(repo, n, reason, token).await?;
+        }
         Ok(comment)
+    }
+
+    /// Closes issue `n` of `repo` with `reason`, as the person whose `token`
+    /// it is. A tracker that does not take "duplicate" as a reason closes it
+    /// as not planned; the comment before it still names the ticket it
+    /// duplicates.
+    async fn close_issue(
+        &self,
+        repo: &str,
+        n: u64,
+        reason: ticket::Reason,
+        token: &str,
+    ) -> Result<(), String> {
+        let url = format!("{}/repos/{repo}/issues/{n}", self.client.api());
+        let close = |r: ticket::Reason| json!({"state": "closed", "state_reason": r.word()});
+        let (mut status, _) = self
+            .client
+            .ask(Method::PATCH, &url, token, Some(close(reason)))
+            .await?;
+        if status == 422 && reason == ticket::Reason::Duplicate {
+            (status, _) = self
+                .client
+                .ask(
+                    Method::PATCH,
+                    &url,
+                    token,
+                    Some(close(ticket::Reason::NotPlanned)),
+                )
+                .await?;
+        }
+        if status != 200 {
+            return Err(format!("GitHub answered {status} to closing #{n}"));
+        }
+        Ok(())
     }
 
     /// Puts `label` on issue `n` of `repo`, as the App.

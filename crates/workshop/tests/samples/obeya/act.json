@@ -45,6 +45,17 @@
         "text": "Ask for a blueprint",
         "enabled": true,
         "why": null
+      },
+      {
+        "kind": "close",
+        "text": "Close",
+        "enabled": true,
+        "why": null,
+        "reasons": [
+          "completed",
+          "not_planned",
+          "duplicate"
+        ]
       }
     ],
     "chat": [

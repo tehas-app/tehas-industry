@@ -3203,3 +3203,77 @@ async fn a_bump_is_closed_as_the_app() {
     assert_eq!(r[0].1, "app");
     assert_eq!(r[0].2, json!({"state": "closed"}));
 }
+
+/// A close as the person: the comment, the line's labels off, then the
+/// issue closed with its reason.
+async fn closed_with(reason: queue::ticket::Reason, refused: &[&str]) -> Vec<Value> {
+    use queue::ticket::{Closing, close};
+    let fake = fake_github::start(fake_github::Script::default());
+    fake.tracker(|t| {
+        t.issue = json!({"number": 432, "state": "open"});
+        t.refused_reasons = refused.iter().map(|r| (*r).to_owned()).collect();
+    });
+    let c = Closing {
+        number: 432,
+        open: true,
+        underway: false,
+        open_parts: 0,
+        pull: None,
+        of_found: true,
+    };
+    let of = (reason == queue::ticket::Reason::Duplicate).then_some(431);
+    let step = close(&Ticket::Queued, &c, reason, of, None, "janit")
+        .unwrap()
+        .step;
+    let url = gh(&fake)
+        .write_step(REPO, 432, &step, fake_github::USER_TOKEN)
+        .await
+        .unwrap();
+    assert!(url.ends_with("/issues/432#issuecomment-1"), "{url}");
+    let calls = fake.calls();
+    let comment = calls
+        .iter()
+        .position(|(m, p, ..)| m == "POST" && p.ends_with("/issues/432/comments"))
+        .expect("a comment");
+    let patches: Vec<(usize, Value)> = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, (m, p, ..))| m == "PATCH" && p == "/repos/acme/acme-web/issues/432")
+        .map(|(i, (.., body))| (i, body.clone()))
+        .collect();
+    assert!(
+        patches.iter().all(|(i, _)| *i > comment),
+        "the comment first"
+    );
+    let deletes = calls
+        .iter()
+        .filter(|(m, p, ..)| m == "DELETE" && p.contains("/issues/432/labels/"))
+        .count();
+    assert_eq!(deletes, queue::ticket::CLOSE_REMOVES.len());
+    patches.into_iter().map(|(_, b)| b).collect()
+}
+
+#[tokio::test]
+async fn a_close_comments_then_closes_with_its_reason() {
+    use queue::ticket::Reason;
+    assert_eq!(
+        closed_with(Reason::Completed, &[]).await,
+        vec![json!({"state": "closed", "state_reason": "completed"})]
+    );
+    assert_eq!(
+        closed_with(Reason::Duplicate, &[]).await,
+        vec![json!({"state": "closed", "state_reason": "duplicate"})]
+    );
+}
+
+#[tokio::test]
+async fn a_tracker_that_does_not_take_duplicate_closes_it_as_not_planned() {
+    use queue::ticket::Reason;
+    assert_eq!(
+        closed_with(Reason::Duplicate, &["duplicate"]).await,
+        vec![
+            json!({"state": "closed", "state_reason": "duplicate"}),
+            json!({"state": "closed", "state_reason": "not_planned"}),
+        ]
+    );
+}

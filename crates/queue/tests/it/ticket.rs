@@ -655,3 +655,233 @@ fn how_a_ticket_ended_is_the_index_s_words() {
     // A list of labels that does not parse names no label.
     assert_eq!(resolution(false, "open", None, false, "{"), "open");
 }
+
+// --- close --------------------------------------------------------------------
+
+use queue::ticket::{CLOSE_REMOVES, Closing, NOTE_MAX, Reason, close};
+
+fn closing(number: u64) -> Closing {
+    Closing {
+        number,
+        open: true,
+        underway: false,
+        open_parts: 0,
+        pull: None,
+        of_found: true,
+    }
+}
+
+#[test]
+fn a_close_posts_one_line_closes_and_takes_the_line_s_labels_off() {
+    let c = close(
+        &Ticket::Queued,
+        &closing(432),
+        Reason::Completed,
+        None,
+        None,
+        "janit",
+    )
+    .unwrap();
+    assert_eq!(c.step.comment, "janit closed this as completed.");
+    assert_eq!(c.step.close, Some(Reason::Completed));
+    assert_eq!(c.step.remove, CLOSE_REMOVES.to_vec());
+    assert!(c.step.add.is_empty());
+    assert_eq!(c.said, "#432 is closed as completed.");
+}
+
+#[test]
+fn a_note_goes_before_the_line_and_a_duplicate_names_its_ticket_first() {
+    let c = close(
+        &Ticket::NotReady,
+        &closing(432),
+        Reason::NotPlanned,
+        None,
+        Some("  Not this year.  "),
+        "janit",
+    )
+    .unwrap();
+    assert_eq!(
+        c.step.comment,
+        "Not this year.\n\njanit closed this as not planned."
+    );
+    assert_eq!(c.said, "#432 is closed as not planned.");
+    let c = close(
+        &Ticket::NotReady,
+        &closing(432),
+        Reason::Duplicate,
+        Some(431),
+        Some("Same bug."),
+        "janit",
+    )
+    .unwrap();
+    assert_eq!(
+        c.step.comment,
+        "Duplicate of #431.\n\nSame bug.\n\njanit closed this as a duplicate of #431."
+    );
+    assert_eq!(c.step.close, Some(Reason::Duplicate));
+    // A blank note is no note.
+    let c = close(
+        &Ticket::NotReady,
+        &closing(432),
+        Reason::Completed,
+        None,
+        Some("   "),
+        "janit",
+    )
+    .unwrap();
+    assert_eq!(c.step.comment, "janit closed this as completed.");
+}
+
+#[test]
+fn work_in_progress_is_never_closed() {
+    for now in [Ticket::Running, Ticket::Planning, Ticket::Refreshing] {
+        let e = close(&now, &closing(406), Reason::Completed, None, None, "janit").unwrap_err();
+        assert_eq!(
+            e,
+            "#406 is being worked on. It can be closed once that ends."
+        );
+    }
+    // In review, a cycle refreshing its pull request.
+    let c = Closing {
+        underway: true,
+        ..closing(433)
+    };
+    let e = close(&Ticket::InReview, &c, Reason::Completed, None, None, "j").unwrap_err();
+    assert_eq!(
+        e,
+        "#433 is being worked on. It can be closed once that ends."
+    );
+}
+
+#[test]
+fn an_epic_closes_after_its_parts() {
+    let c = Closing {
+        open_parts: 3,
+        ..closing(405)
+    };
+    let e = close(&Ticket::NotReady, &c, Reason::Completed, None, None, "j").unwrap_err();
+    assert_eq!(e, "Epic #405 has 3 open tickets. Close them first.");
+    let c = Closing {
+        open_parts: 1,
+        ..closing(405)
+    };
+    let e = close(&Ticket::NotReady, &c, Reason::Completed, None, None, "j").unwrap_err();
+    assert_eq!(e, "Epic #405 has 1 open ticket. Close them first.");
+}
+
+#[test]
+fn a_closed_ticket_is_closed_already() {
+    let c = Closing {
+        open: false,
+        ..closing(432)
+    };
+    let e = close(&Ticket::Done, &c, Reason::Completed, None, None, "j").unwrap_err();
+    assert_eq!(e, "It is closed already.");
+    let e = act(
+        &Ticket::Done,
+        &Action::Close {
+            reason: Reason::Completed,
+            of: None,
+            note: None,
+        },
+        "j",
+    )
+    .unwrap_err();
+    assert_eq!(e, "It is closed already.");
+}
+
+#[test]
+fn a_held_ticket_or_one_in_review_may_be_closed() {
+    let held = Ticket::Held(hold(&[]));
+    assert!(close(&held, &closing(432), Reason::NotPlanned, None, None, "j").is_ok());
+    let c = Closing {
+        pull: Some(77),
+        ..closing(433)
+    };
+    let done = close(&Ticket::InReview, &c, Reason::Completed, None, None, "j").unwrap();
+    assert_eq!(
+        done.said,
+        "#433 is closed as completed. Its pull request #77 stays open."
+    );
+    // The pull request is not written to: only the issue closes.
+    assert!(done.step.add.is_empty());
+}
+
+#[test]
+fn a_duplicate_names_another_ticket_here_and_only_a_duplicate_does() {
+    let q = Ticket::Queued;
+    let e = close(&q, &closing(432), Reason::Duplicate, None, None, "j").unwrap_err();
+    assert_eq!(e, "Name the ticket it duplicates.");
+    let e = close(&q, &closing(432), Reason::Duplicate, Some(432), None, "j").unwrap_err();
+    assert_eq!(e, "#432 cannot duplicate itself.");
+    let c = Closing {
+        of_found: false,
+        ..closing(432)
+    };
+    let e = close(&q, &c, Reason::Duplicate, Some(999), None, "j").unwrap_err();
+    assert_eq!(e, "There is no ticket #999 here.");
+    let e = close(&q, &closing(432), Reason::Completed, Some(431), None, "j").unwrap_err();
+    assert_eq!(e, "Only a duplicate names another ticket.");
+}
+
+#[test]
+fn a_note_is_at_most_its_length() {
+    let long = "a".repeat(NOTE_MAX + 1);
+    let e = close(
+        &Ticket::Queued,
+        &closing(432),
+        Reason::Completed,
+        None,
+        Some(&long),
+        "j",
+    )
+    .unwrap_err();
+    assert_eq!(e, "A note is at most 2000 characters.");
+    let just = "a".repeat(NOTE_MAX);
+    assert!(
+        close(
+            &Ticket::Queued,
+            &closing(432),
+            Reason::Completed,
+            None,
+            Some(&just),
+            "j"
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_close_reads_as_the_page_sends_it() {
+    let a: Action = serde_json::from_value(serde_json::json!(
+        {"kind": "close", "reason": "duplicate", "of": 431, "note": "Same."}
+    ))
+    .unwrap();
+    assert_eq!(
+        a,
+        Action::Close {
+            reason: Reason::Duplicate,
+            of: Some(431),
+            note: Some("Same.".into())
+        }
+    );
+    let a: Action =
+        serde_json::from_value(serde_json::json!({"kind": "close", "reason": "not_planned"}))
+            .unwrap();
+    assert!(matches!(
+        a,
+        Action::Close {
+            reason: Reason::NotPlanned,
+            of: None,
+            note: None
+        }
+    ));
+    assert!(
+        serde_json::from_value::<Action>(serde_json::json!({"kind": "close", "reason": "spam"}))
+            .is_err()
+    );
+    assert_eq!(
+        Reason::ALL.map(Reason::word),
+        ["completed", "not_planned", "duplicate"]
+    );
+}
