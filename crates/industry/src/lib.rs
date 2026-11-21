@@ -9,7 +9,6 @@ pub mod backend;
 pub mod concierge;
 pub mod create;
 pub mod disk;
-pub mod edit;
 pub mod gate;
 pub mod github;
 pub mod history;

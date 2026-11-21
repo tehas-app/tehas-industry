@@ -10,7 +10,6 @@ mod archive;
 mod concierge;
 mod create;
 mod disk;
-mod edit;
 mod factory_disk;
 mod gate;
 mod github;

@@ -5,6 +5,9 @@
 //!
 //! Each edit keeps the file's comments and layout, and is checked by loading
 //! the settings again: a change that leaves them malformed is put back.
+//!
+//! [`Retag`] moves a factory's tag in a settings checkout: fleet's commit of
+//! the tags a rollout moved.
 
 use std::path::{Path, PathBuf};
 
@@ -20,11 +23,11 @@ pub struct FactoryChange {
     /// The factory's token budget, written as `[budget]`. `Some(None)` clears
     /// it: a factory with no budget is not held by the loop (spec, "Limits,
     /// later").
-    pub budget: Option<Option<settings::Budget>>,
+    pub budget: Option<Option<crate::Budget>>,
     /// The factory's own app, written as `[github]` with its `app_id` and
     /// `slug`. `Some(None)` takes it out: the factory acts as industry's app
     /// again.
-    pub app: Option<Option<settings::FactoryGithub>>,
+    pub app: Option<Option<crate::FactoryGithub>>,
 }
 
 impl FactoryChange {
@@ -108,7 +111,7 @@ pub fn edit_factory(text: &str, change: &FactoryChange) -> Result<String, String
 /// A `[budget]` table with the budget's one span, and the other gone. A
 /// budget is one span or the other; settings refuses the pair, and a change
 /// that left it would be put back by the load `set` and `pool_set` do.
-fn put_budget(table: &mut dyn TableLike, b: &settings::Budget) -> Result<(), String> {
+fn put_budget(table: &mut dyn TableLike, b: &crate::Budget) -> Result<(), String> {
     for (key, value) in [
         ("tokens_per_day", b.tokens_per_day),
         ("tokens_per_month", b.tokens_per_month),
@@ -132,7 +135,7 @@ pub fn edit_pool(
     name: &str,
     ceiling: Option<u32>,
     max_wait: Option<i64>,
-    budget: Option<Option<settings::Budget>>,
+    budget: Option<Option<crate::Budget>>,
 ) -> Result<String, String> {
     let mut doc = parse(text, "industry.toml")?;
     let pools = doc
@@ -179,7 +182,7 @@ pub fn edit_pool(
 /// The settings must load before a change, so a change is never blamed for
 /// a problem that was there already.
 fn load_before(repo: &Path) -> Result<(), String> {
-    settings::load(repo)
+    crate::load(repo)
         .map(|_| ())
         .map_err(|p| format!("the settings are malformed already; fix these first:\n{p}"))
 }
@@ -189,7 +192,7 @@ fn load_before(repo: &Path) -> Result<(), String> {
 fn write_checked(repo: &Path, path: &Path, text: &str) -> Result<(), String> {
     let old = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if let Err(p) = settings::load(repo) {
+    if let Err(p) = crate::load(repo) {
         std::fs::write(path, old).map_err(|e| {
             format!(
                 "{}: {e}; and the change left the settings malformed",
@@ -207,10 +210,10 @@ pub fn set(repo: &Path, name: &str, change: &FactoryChange) -> Result<PathBuf, S
         return Err("nothing to set: --tag, --pool, --size, --priority or a budget".to_owned());
     }
     load_before(repo)?;
-    if !settings::is_name(name) {
+    if !crate::is_name(name) {
         return Err(format!("{name:?} is not a project name"));
     }
-    let path = repo.join("factories").join(name).join("factory.toml");
+    let path = repo.join(crate::factory_file(name));
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     write_checked(repo, &path, &edit_factory(&text, change)?)?;
     Ok(path)
@@ -228,7 +231,7 @@ pub fn add(
         return Err("a new factory needs --tag, --pool and --size".to_owned());
     }
     load_before(repo)?;
-    if !settings::is_name(name) {
+    if !crate::is_name(name) {
         return Err(format!(
             "{name:?} is not a project name (lowercase letters, digits and -)"
         ));
@@ -244,10 +247,7 @@ pub fn add(
     for e in entries {
         let e = e.map_err(|e| format!("{}: {e}", instance.display()))?;
         let file = e.file_name().to_string_lossy().into_owned();
-        if file != "factory.toml"
-            && settings::FACTORY_FILES.contains(&file.as_str())
-            && e.path().is_file()
-        {
+        if crate::instance_files().any(|f| f == file) && e.path().is_file() {
             copy.push(file);
         } else {
             left.push(file);
@@ -263,7 +263,7 @@ pub fn add(
         }
         std::fs::write(dir.join("factory.toml"), edit_factory("", change)?)
             .map_err(|e| format!("factory.toml: {e}"))?;
-        settings::load(repo).map_err(|p| format!("not added; it would leave:\n{p}"))
+        crate::load(repo).map_err(|p| format!("not added; it would leave:\n{p}"))
     })();
     if let Err(e) = made {
         let _ = std::fs::remove_dir_all(&dir);
@@ -278,13 +278,13 @@ pub fn pool_set(
     name: &str,
     ceiling: Option<u32>,
     max_wait: Option<i64>,
-    budget: Option<Option<settings::Budget>>,
+    budget: Option<Option<crate::Budget>>,
 ) -> Result<PathBuf, String> {
     if ceiling.is_none() && max_wait.is_none() && budget.is_none() {
         return Err("nothing to set: --ceiling, --max-wait or a budget".to_owned());
     }
     load_before(repo)?;
-    if !settings::is_name(name) {
+    if !crate::is_name(name) {
         return Err(format!("{name:?} is not a pool name"));
     }
     let path = repo.join("industry.toml");
@@ -295,4 +295,60 @@ pub fn pool_set(
         &edit_pool(&text, name, ceiling, max_wait, budget)?,
     )?;
     Ok(path)
+}
+
+/// `text` with its top-level `tag = "<from>"` set to `to`. Fails unless
+/// exactly one such line names `from`, so a record that does not match the
+/// file never changes it.
+pub fn retag(text: &str, from: &str, to: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len() + to.len());
+    let mut found = 0;
+    let mut top = true;
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim();
+        if bare.starts_with('[') {
+            top = false;
+        }
+        let tag = top && bare.split_once('=').is_some_and(|(k, _)| k.trim() == "tag");
+        if !tag {
+            out.push_str(line);
+            continue;
+        }
+        let value = bare.split_once('=').map(|(_, v)| v.trim()).unwrap_or("");
+        if value != format!("\"{from}\"") {
+            return Err(format!("it says tag = {value}, not {from:?}"));
+        }
+        found += 1;
+        let end = if line.ends_with('\n') { "\n" } else { "" };
+        out.push_str(&format!("tag = \"{to}\"{end}"));
+    }
+    match found {
+        1 => Ok(out),
+        0 => Err("it names no tag".to_owned()),
+        _ => Err("it names the tag more than once".to_owned()),
+    }
+}
+
+/// A factory's `factory.toml` in a settings checkout, read and retagged but
+/// not written, so that every file of a change is checked before any is.
+pub struct Retag {
+    path: PathBuf,
+    text: String,
+}
+
+impl Retag {
+    /// Read `factories/<name>/factory.toml` in `checkout` and move its tag
+    /// from `from` to `to` ([`retag`]). The error names the file.
+    pub fn read(checkout: &Path, name: &str, from: &str, to: &str) -> Result<Retag, String> {
+        let file = crate::factory_file(name);
+        let path = checkout.join(&file);
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
+        let text = retag(&text, from, to).map_err(|e| format!("{file}: {e}"))?;
+        Ok(Retag { path, text })
+    }
+
+    /// Write the retagged file.
+    pub fn write(&self) -> Result<(), String> {
+        std::fs::write(&self.path, &self.text).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
 }

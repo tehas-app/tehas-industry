@@ -2193,7 +2193,7 @@ fn a_change_to_the_settings_the_workshop_starts_with_restarts_it() {
 fn a_factory_file_that_cannot_be_read_stops_the_verb() {
     let w = full_world();
     let dir = w.repo.join("factories/acme-web");
-    let got = workshop::start_settings(&w.repo, [("acme-web", dir.as_path())]).unwrap();
+    let got = settings::workshop_files(&w.repo, [("acme-web", dir.as_path())]).unwrap();
     let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
@@ -2205,10 +2205,10 @@ fn a_factory_file_that_cannot_be_read_stops_the_verb() {
         ]
     );
     std::fs::remove_file(dir.join("millwright.env")).unwrap();
-    let got = workshop::start_settings(&w.repo, [("acme-web", dir.as_path())]).unwrap();
+    let got = settings::workshop_files(&w.repo, [("acme-web", dir.as_path())]).unwrap();
     assert_eq!(got[3].0, "factories/acme-web/millwright.env (none)");
     std::fs::remove_file(dir.join("instance.env")).unwrap();
-    let err = workshop::start_settings(&w.repo, [("acme-web", dir.as_path())]).unwrap_err();
+    let err = settings::workshop_files(&w.repo, [("acme-web", dir.as_path())]).unwrap_err();
     assert!(err.contains("instance.env"), "{err}");
 }
 

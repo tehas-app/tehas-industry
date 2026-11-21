@@ -1471,14 +1471,13 @@ impl UpgradeFiles {
     }
 }
 
-/// The files of `f.dir` tehas reads as its instance: `FACTORY_FILES` less
-/// `factory.toml`, each present one by its own name, and `models.json` by
-/// industry's copy when the factory runs on the gateway. `instance.env` is
+/// The files of `f.dir` tehas reads as its instance:
+/// [`settings::instance_files`], each present one by its own name, and
+/// `models.json` by industry's copy when the factory runs on the gateway. `instance.env` is
 /// required by settings, so a factory without one never reaches here.
 fn instance_files(f: &settings::Factory, via_gateway: bool) -> Vec<String> {
-    let mut files: Vec<String> = settings::FACTORY_FILES
-        .into_iter()
-        .filter(|file| *file != "factory.toml" && regular_in(&f.dir, file))
+    let mut files: Vec<String> = settings::instance_files()
+        .filter(|file| regular_in(&f.dir, file))
         .map(str::to_owned)
         .collect();
     if via_gateway {

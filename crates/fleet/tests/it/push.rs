@@ -12,10 +12,10 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::Host;
-use fleet::push::{
-    ASKPASS, MovedFactory, PushError, PushOutcome, branch, factory_file, push_moved, retag,
-};
+use fleet::push::{ASKPASS, MovedFactory, PushError, PushOutcome, branch, push_moved};
 use fleet::run::{Output, Runner, System};
+use settings::edit::retag;
+use settings::factory_file;
 use testing::TestDir;
 
 const TOKEN: &str = "gho_fleettesttoken0123456789";

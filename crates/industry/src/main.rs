@@ -370,7 +370,7 @@ enum Args {
     Edit {
         edit: Edit,
         repo: PathBuf,
-        change: industry::edit::FactoryChange,
+        change: settings::edit::FactoryChange,
     },
     Loop {
         repo: PathBuf,
@@ -748,7 +748,7 @@ fn edit_args(
     name: String,
     mut it: impl Iterator<Item = String>,
 ) -> Option<Args> {
-    let mut change = industry::edit::FactoryChange::default();
+    let mut change = settings::edit::FactoryChange::default();
     let (mut repo, mut instance, mut ceiling, mut max_wait) = (None, None, None, None);
     // A budget, as the flags gave it: `Some(..)` means the person asked for
     // one to be set or cleared. `none` says it was cleared.
@@ -804,7 +804,7 @@ fn edit_args(
         (Some(app_id), Some(slug), false) => Some(Some(settings::FactoryGithub { app_id, slug })),
         _ => return None,
     };
-    let change = industry::edit::FactoryChange {
+    let change = settings::edit::FactoryChange {
         budget,
         app,
         ..change
@@ -1977,10 +1977,10 @@ async fn live_lines(live: &Path, run_for: std::time::Duration) -> &'static str {
     }
 }
 
-fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChange) -> ExitCode {
+fn edit_settings(edit: &Edit, repo: &Path, change: &settings::edit::FactoryChange) -> ExitCode {
     let done = match edit {
         Edit::Add { name, instance } => {
-            industry::edit::add(repo, name, instance, change).map(|left| {
+            settings::edit::add(repo, name, instance, change).map(|left| {
                 for file in left {
                     log(&format!(
                         "{name}: not copied: {file}, not a file a factory has"
@@ -1992,14 +1992,14 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChang
                 ));
             })
         }
-        Edit::Set { name } => industry::edit::set(repo, name, change)
+        Edit::Set { name } => settings::edit::set(repo, name, change)
             .map(|path| log(&format!("{name}: changed {}", path.display()))),
         Edit::Pool {
             name,
             ceiling,
             max_wait,
             budget,
-        } => industry::edit::pool_set(repo, name, *ceiling, *max_wait, *budget)
+        } => settings::edit::pool_set(repo, name, *ceiling, *max_wait, *budget)
             .map(|path| log(&format!("pool {name}: changed {}", path.display()))),
     };
     match done {

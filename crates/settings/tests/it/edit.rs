@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use industry::edit::{FactoryChange, add, edit_factory, edit_pool, pool_set, set};
+use settings::edit::{FactoryChange, add, edit_factory, edit_pool, pool_set, set};
 
 const INDUSTRY: &str = r#"# The pools and the sizes.
 [github]

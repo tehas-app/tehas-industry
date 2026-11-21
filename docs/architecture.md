@@ -101,8 +101,8 @@ or the wrong one.
 
 | Piece of knowledge | Owner | Also known in (counts) |
 | --- | --- | --- |
-| industry.toml and factory.toml layout | settings/src/lib.rs | industry/src/edit.rs (writes them with toml_edit), xtask surface walks the structs |
-| A factory directory's files | settings `FACTORY_FILES` | create.rs:1297 (own list), workshop.rs:1204; 11 joins of `instance.env` and 3 of `millwright.env` outside settings |
+| industry.toml and factory.toml layout | settings/src/lib.rs reads them, settings/src/edit.rs writes them (since I5) | `settings-files` 0 (12 before I5: industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs, fleet/src/push.rs); xtask surface walks the structs |
+| A factory directory's files | settings `FACTORY_FILES`, `instance_files`, `workshop_files` (since I5) | 11 joins of `instance.env` and 3 of `millwright.env` outside settings |
 | instance.env keys | none in settings (no constant) | `instance-env-keys` 21: settings/src/lib.rs 14, workshop/src/config.rs 3, industry create.rs, host/github_setup.rs, remanufacture.rs, wizard.rs |
 | The secrets file grammar | settings/src/envfile.rs | a second reader `env_value` (lib.rs:6900, used 10 times outside), millwright.rs:32-44 (a third parser) |
 | models.json shape | settings Models | industry/src/create.rs:2293-2361 (Value) |
@@ -219,7 +219,7 @@ or the wrong one.
 | patrol git, remanufacture `read::Product` (no traits) | reading a clone | git | real git | the supplier's |
 | fleet `run::Runner` | ssh, git, gh on the laptop; also the GitHub API root | `System` twice (run.rs, main.rs) | testing::fake_host | the supplier's |
 | `testing::fake_host::Host` | a fake command host | itself | it is the fake | the supplier's: prefix-matched argv |
-| settings (no trait) | the settings repository | std::fs inline, 16 sites | real temp dirs | ours |
+| settings (no trait) | the settings repository: settings reads and writes `industry.toml` and `factory.toml` alone (I5) | std::fs inline, 16 sites | real temp dirs | ours |
 
 Not reached through any port: the gh credential (three crates), the service
 config.json files (written untyped, read typed), and the factory as fleet
@@ -345,6 +345,7 @@ the departure is named.
 - pi's records read in session.rs (`pi-wire` 8): workshop/src/session.rs:1347-1401.
 - x-industry headers as literals (`industry-headers` 12): workshop/src/web.rs:1417,1446,1508,1522,3144; the pages wizard/assets/industry-wizard.state.js:144, workshop/assets/industry-ticket.state.js:23.
 - instance.env keys with no constant (`instance-env-keys` 21): settings/src/lib.rs:4887-6980, workshop/src/config.rs:40-56.
+- `industry.toml` and `factory.toml` opened, joined or written outside settings (`settings-files`): 12 at the fork, in industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs and fleet/src/push.rs; 0 since I5, which moved the writer into settings::edit.
 - Two env-file readers: settings envfile.rs:186 and lib.rs:6900; a third at industry/src/millwright.rs:32-44.
 - The service container recipe three times: industry/src/wizard.rs, obeya.rs, concierge.rs (root_dir, put_read, digest, check_address, check_sandbox, BOOTS).
 - The turn loop twice: concierge/src/turn.rs:193-307, wizard/src/turn.rs:203-344.
@@ -383,7 +384,7 @@ the departure is named.
 
 ### R4 Typed seams
 
-- `Value` in 544 function signatures in `src` outside `crates/testing` (`untyped-signatures`): workshop 253, millwright 61, mcp 37, concierge 31, wizard 31, factory-api 25, github-client 25, engineer 24, industry 20, model-client 10, queue 9, rubrics 6, and 12 in 6 more crates. 259 of them are public. 11 are not serde_json's `Value`: rubrics 6 (its own enum), patrol/src/binaries.rs:123 and settings/src/lib.rs:4553 (`toml::Value`), industry/src/edit.rs:42 (`toml_edit`), millwright/src/mem/mod.rs:512,721 (`rusqlite`); they are a written floor of 11 until renamed.
+- `Value` in 544 function signatures in `src` outside `crates/testing` (`untyped-signatures`): workshop 253, millwright 61, mcp 37, concierge 31, wizard 31, factory-api 25, github-client 25, engineer 24, industry 20, model-client 10, queue 9, rubrics 6, and 12 in 6 more crates. 259 of them are public. 11 are not serde_json's `Value`: rubrics 6 (its own enum), patrol/src/binaries.rs:123 and settings/src/lib.rs:4553 (`toml::Value`), settings/src/edit.rs (`toml_edit`, industry/src/edit.rs:42 at the fork), millwright/src/mem/mod.rs:512,721 (`rusqlite`); they are a written floor of 11 until renamed.
 - `Value` in 20 public fields (`untyped-fields`): factory-api/src/mcp.rs 6 and lib.rs:1240, workshop SyncReport.open (github.rs:2298), ticket_chat Page.issue (763), flow Event.fields (28), wizard_api Reply.body (52), console Run.logs (88), fragment Kept.fragment (56); engineer record.rs:103, score.rs:258, store.rs:144, report.rs:30; model-client Call.args (chat.rs:46); github-client cache.rs:59; wizard workshop::Answer.body (39).
 - The fakes carry `Value` (`untyped-fakes` 91, fake_github 79).
 - The core takes `Value` (`core-untyped` 8): queue/src/blocked.rs:130,147,206,280,319.
