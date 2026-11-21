@@ -3028,6 +3028,8 @@ impl App {
             number: n,
             issue,
             managed,
+            machine: &setup.machine,
+            markers: &setup.markers,
             now: &now_is,
             epic,
             allowed: setup.markers.contains(login),
@@ -3041,6 +3043,8 @@ impl App {
                 .get()
                 .is_some_and(|h| lock(&h.busy).contains(&(f.to_owned(), n, login.to_owned()))),
         });
+        let mut v = v;
+        v["pending"] = ticket_chat::pending_json(self.store.pending(f, n)?.as_ref(), now());
         Ok((v, now_is, epic))
     }
 
@@ -3778,6 +3782,21 @@ impl App {
         if !setup.managed() && !matches!(action, queue::ticket::Action::Log { .. }) {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
         }
+        // Every press is written as the person; tehas counts a tick or a
+        // reply only as theirs, so there is no other account to fall back on.
+        if person.token().is_empty() {
+            return Err(refuse(StatusCode::CONFLICT, ticket_chat::NO_OWN_SIGN_IN));
+        }
+        let pending = self
+            .store
+            .pending(f, n)
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        if pending
+            .as_ref()
+            .is_some_and(|p| ticket_chat::repeats(p, action, now()))
+        {
+            return Err(refuse(StatusCode::CONFLICT, ticket_chat::SENT));
+        }
         let issue = match self.read_issue(t, setup, n, Age::Now).await {
             Ok(Some(i)) => i,
             Ok(None) => return Err(Box::new(not_found())),
@@ -3791,17 +3810,19 @@ impl App {
         {
             return Err(refuse(StatusCode::CONFLICT, &why));
         }
-        if let queue::ticket::Action::Answer { choice } = action
-            && !ticket_chat::choices(&issue)
-                .iter()
-                .any(|c| c == choice.trim())
-        {
-            return Err(refuse(StatusCode::CONFLICT, ticket_chat::NOT_A_CHOICE));
-        }
-        let step = match queue::ticket::act(&now_is, action, login) {
+        let mut step = match queue::ticket::act(&now_is, action, login) {
             Ok(s) => s,
             Err(why) => return Err(refuse(StatusCode::CONFLICT, &why)),
         };
+        if let queue::ticket::Action::Answer { choice } = action {
+            let machine = &setup.machine;
+            let trusted = |e: &str| ticket_chat::trusted(machine, &setup.markers, e);
+            let q = ticket_chat::plan_question(&issue, n, machine);
+            step.tick = Some(
+                ticket_chat::answer_tick(q.as_ref(), choice, trusted)
+                    .map_err(|why| refuse(StatusCode::CONFLICT, why))?,
+            );
+        }
         if let queue::ticket::Action::Top = action
             && let Err(r) = self.to_top(f, n).await
         {
@@ -3906,8 +3927,23 @@ impl App {
     ) -> Result<String, Box<Response<Out>>> {
         let f = setup.factory.as_str();
         let login = person.login.as_str();
-        let url = match t.issues.write(&setup.repo, n, step, person.token()).await {
-            Ok(u) => u,
+        let written = match (&step.tick, action) {
+            (Some(tick), _) => t
+                .issues
+                .tick(&setup.repo, tick, person.token())
+                .await
+                .map(|u| u.ok_or(ticket_chat::CHANGED)),
+            // An answer is a tick or nothing: tehas reads a comment as a reply.
+            (None, queue::ticket::Action::Answer { .. }) => Ok(Err(ticket_chat::ANSWERED)),
+            (None, _) => t
+                .issues
+                .write(&setup.repo, n, step, person.token())
+                .await
+                .map(Ok),
+        };
+        let url = match written {
+            Ok(Ok(u)) => u,
+            Ok(Err(why)) => return Err(refuse(StatusCode::CONFLICT, why)),
             Err(e) => {
                 eprintln!("industry-workshop: {f}: #{n}: {e}");
                 // A token GitHub no longer takes ends the person's sessions
@@ -3930,6 +3966,12 @@ impl App {
             .and_then(|()| logs.map_or(Ok(()), |id| self.store.chat_logged(id, &url)));
         if let Err(e) = kept {
             // GitHub has the press; only the chat's copy of it is lost.
+            eprintln!("industry-workshop: {f}: #{n}: {e}");
+        }
+        // Whatever waited before, this press is now what waits.
+        if let Some(p) = ticket_chat::pending_of(action, login, at)
+            && let Err(e) = self.store.set_pending(f, n, &p)
+        {
             eprintln!("industry-workshop: {f}: #{n}: {e}");
         }
         t.read.forget(&(f.to_owned(), n));

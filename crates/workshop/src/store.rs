@@ -98,6 +98,15 @@ CREATE TABLE IF NOT EXISTS guard_holds (
     count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (factory, day)
 );
+CREATE TABLE IF NOT EXISTS pending (
+    factory TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    choice TEXT,
+    by TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (factory, issue)
+);
 CREATE TABLE IF NOT EXISTS holds (
     factory TEXT NOT NULL,
     issue INTEGER NOT NULL,
@@ -926,6 +935,60 @@ impl Store {
             .execute(
                 "UPDATE ticket_chat SET logged = ?2 WHERE id = ?1",
                 params![id, url],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// The press on `factory`'s `issue` that waits for the factory to act,
+    /// if one does.
+    pub fn pending(
+        &self,
+        factory: &str,
+        issue: u64,
+    ) -> Result<Option<crate::ticket_chat::Pending>, String> {
+        self.db()
+            .query_row(
+                "SELECT kind, choice, by, at FROM pending WHERE factory = ?1 AND issue = ?2",
+                params![factory, issue_key(issue)?],
+                |r| {
+                    Ok(crate::ticket_chat::Pending {
+                        kind: r.get(0)?,
+                        choice: r.get(1)?,
+                        by: r.get(2)?,
+                        at: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sqlerr)
+    }
+
+    /// Keeps `p` as the press `issue` waits on, in place of any before it.
+    pub fn set_pending(
+        &self,
+        factory: &str,
+        issue: u64,
+        p: &crate::ticket_chat::Pending,
+    ) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT INTO pending (factory, issue, kind, choice, by, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (factory, issue) DO UPDATE SET kind = excluded.kind,
+                     choice = excluded.choice, by = excluded.by, at = excluded.at",
+                params![factory, issue_key(issue)?, p.kind, p.choice, p.by, p.at],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// `issue` waits on no press any more.
+    pub fn clear_pending(&self, factory: &str, issue: u64) -> Result<(), String> {
+        self.db()
+            .execute(
+                "DELETE FROM pending WHERE factory = ?1 AND issue = ?2",
+                params![factory, issue_key(issue)?],
             )
             .map(|_| ())
             .map_err(sqlerr)

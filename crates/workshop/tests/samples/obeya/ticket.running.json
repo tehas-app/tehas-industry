@@ -75,6 +75,7 @@
         "html": "<p>Shaped with the ticket wizard.</p><p>What issue 406 asks for.</p>"
       }
     ],
+    "pending": null,
     "progress": {
       "stages": [
         {

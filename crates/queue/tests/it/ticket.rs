@@ -192,8 +192,11 @@ fn a_question_between_turns_takes_an_answer() {
         "janit",
     )
     .unwrap();
+    // An answer is a tick on the question, which the server adds: no
+    // comment, which tehas would read as a reply, and no label.
     assert!(s.add.is_empty() && s.remove.is_empty());
-    assert_eq!(s.comment, "janit answered: Update this issue");
+    assert_eq!(s.comment, "");
+    assert_eq!(s.tick, None);
     assert!(
         act(
             &Ticket::NotReady,
@@ -202,6 +205,30 @@ fn a_question_between_turns_takes_an_answer() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_reply_to_the_planner_is_the_persons_words_while_its_question_waits() {
+    let reply = |text: &str| Action::Reply { text: text.into() };
+    let s = act(&Ticket::Question, &reply("  A look by eye.\n"), "janit").unwrap();
+    assert!(s.add.is_empty() && s.remove.is_empty());
+    assert_eq!(s.comment, "A look by eye.");
+    assert_eq!(
+        act(&Ticket::Question, &reply(" "), "janit").unwrap_err(),
+        "There is nothing to reply."
+    );
+    let long = "a".repeat(queue::ticket::REPLY_MAX + 1);
+    assert_eq!(
+        act(&Ticket::Question, &reply(&long), "janit").unwrap_err(),
+        "A reply is at most 4000 characters."
+    );
+    assert!(act(&Ticket::Question, &reply(&long[1..]), "janit").is_ok());
+    for now in [Ticket::NotReady, Ticket::NeedsPerson, Ticket::Queued] {
+        assert_eq!(
+            act(&now, &reply("words"), "janit").unwrap_err(),
+            "No question of the planner waits for a reply."
+        );
+    }
 }
 
 // --- epic order and dependencies ------------------------------------------
