@@ -14,7 +14,6 @@ path = "src/main.rs"
 [dependencies]
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
-gate-client = { path = "../gate-client" }
 github-app = { path = "../github-app" }
 github-client = { path = "../github-client" }
 mcp = { path = "../mcp" }

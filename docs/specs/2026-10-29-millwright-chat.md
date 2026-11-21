@@ -281,7 +281,7 @@ AGENTS rule 4 asks of industry's priority decision). An issue needs its
 `tehas:ready` still; the order never starts what a person has not approved.
 
 Every factory industry manages has `start-order`: the lowest tehas it
-manages is v0.29.0. A factory whose `tehas api --json` lacks the feature is
+manages is v1.0.0. A factory whose `tehas api --json` lacks the feature is
 not managed, and the workshop's queue for it waits and says why. Before
 #1029 such a factory got the `tehas:next` label on the first issues of the
 ranking instead; that path is gone.

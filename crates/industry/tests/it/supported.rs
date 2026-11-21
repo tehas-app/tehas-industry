@@ -1,5 +1,7 @@
-//! The lowest tehas release industry supports: `industry settings check`
-//! refuses a factory whose tag is older, and names the version.
+//! The lowest tehas release industry supports, v1.0.0: industry 1.x manages
+//! tehas 1.x only. `industry settings check` refuses a factory whose tag is
+//! older, and names the version; `factory create` and `factory upgrade`
+//! refuse it with 78 before they touch a machine.
 
 use std::path::Path;
 use std::process::Command;
@@ -30,7 +32,14 @@ fn the_example_is_in_the_supported_range() {
 
 #[test]
 fn the_lowest_release_and_newer_ones_are_supported() {
-    for tag in [factory_api::LOWEST, "v0.29.3", "v0.30.0", "v1.0.0"] {
+    assert_eq!(factory_api::LOWEST, "v1.0.0");
+    for tag in [
+        factory_api::LOWEST,
+        "v1.0.1",
+        "v1.1.0",
+        "v1.2.0-beta.2",
+        "v2.0.0",
+    ] {
         assert_eq!(
             industry::lifecycle::unsupported(&with_tag(tag)),
             Vec::<String>::new(),
@@ -41,7 +50,14 @@ fn the_lowest_release_and_newer_ones_are_supported() {
 
 #[test]
 fn an_older_release_is_refused_with_the_lowest_version_named() {
-    for tag in ["v0.28.9", "v0.29.0-rc.1", "v0.25.1", "v0.10.2"] {
+    for tag in [
+        "v0.37.0",
+        "v0.31.0",
+        "v0.29.0",
+        "v0.10.2",
+        "v1.0.0-rc.1",
+        "v1.0.0-beta.7",
+    ] {
         let said = industry::lifecycle::unsupported(&with_tag(tag));
         assert_eq!(said.len(), 1, "{tag}: {said:?}");
         assert!(

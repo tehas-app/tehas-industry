@@ -106,20 +106,22 @@ fn at_tag(tag: &str) -> settings::Settings {
     s
 }
 
+/// Millwright does not act on a factory industry does not manage: one on a
+/// tehas older than `factory_api::LOWEST`.
 #[test]
-fn a_factory_on_a_tehas_older_than_the_minimum_is_skipped_with_one_line() {
-    let line = industry::millwright::skipped(&at_tag("v0.26.3"), "acme-web").unwrap();
+fn a_factory_on_a_tehas_older_than_lowest_is_skipped_with_one_line() {
+    let line = industry::millwright::skipped(&at_tag("v0.37.0"), "acme-web").unwrap();
     assert_eq!(
         line,
-        "acme-web: skipped: tehas v0.26.3 is older than v0.27.0, so the app's comments there \
-         are not millwright's to trust; upgrade the factory"
+        "acme-web: skipped: tehas v0.37.0 is older than v1.0.0, the lowest release industry \
+         manages; set the factory's tag to v1.0.0 or later; upgrade the factory"
     );
-    assert!(industry::millwright::skipped(&at_tag("v0.27.0-rc.1"), "acme-web").is_some());
+    assert!(industry::millwright::skipped(&at_tag("v1.0.0-rc.1"), "acme-web").is_some());
 }
 
 #[test]
-fn a_factory_at_the_minimum_or_on_a_branch_is_trusted() {
-    for tag in ["v0.27.0", "v0.31.2", "main", "one-github-app"] {
+fn a_factory_at_lowest_or_on_a_branch_is_trusted() {
+    for tag in ["v1.0.0", "v1.2.0-beta.2", "main", "one-github-app"] {
         assert_eq!(
             industry::millwright::skipped(&at_tag(tag), "acme-web"),
             None,

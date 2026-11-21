@@ -26,12 +26,11 @@ impl Output {
     }
 
     /// The command worked and its answer, printed, is no or not yet: exit 3
-    /// from tehas 1.0 (its contract's "Exit statuses"), exit 1 before it.
-    /// `tehas status --json` says so when it is stale or `fail`, and `tehas
-    /// drain` while cycles still run. In 1.0, 1 means the command failed, so a
-    /// 1 that printed no object is a failure either way.
+    /// in tehas 1.x (its contract's "Exit statuses"). `tehas status --json`
+    /// says so when it is stale or `fail`, and `tehas drain` while cycles
+    /// still run. 1 is a command that failed.
     pub fn not_yet(&self) -> bool {
-        matches!(self.status, Some(1 | 3))
+        self.status == Some(3)
     }
 
     /// Exit 0, or [`Output::not_yet`]: the answer is printed.

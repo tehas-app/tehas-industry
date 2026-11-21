@@ -1,88 +1,21 @@
-//! Cycle findings: the coexistence check and the decision, pure, and the
-//! pass with the factory, GitHub and the model as fakes.
+//! Cycle findings: the decision, pure, and the pass with the factory, GitHub
+//! and the model as fakes.
 
 use std::cell::RefCell;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
 use engineer::findings::{
-    self, Action, Done, FactoryReads, Hit, Proposal, Stopped, Target, Tracks, Why,
-    factory_loop_held, names_repo,
+    self, Action, Done, FactoryReads, Hit, Proposal, Stopped, Target, Tracks, names_repo,
 };
 use engineer::report;
 use engineer::scoring::CycleApi;
 use engineer::store::Store;
-use factory_api::{LimitState, Status};
 use millwright::file_issue::{self, Found, Tracker};
 use model_client::{Prompt, Reply};
 use serde_json::{Value, json};
 use testing::TestDir;
 
-const BUSY: &str = include_str!("../../../../vendor/tehas/api/status.busy.json");
-/// The sample's limit runs until 2026-10-17T15:00:00Z.
 const NOW: i64 = 1_792_242_000; // 2026-10-16T13:00:00Z
-
-fn at(t: i64) -> DateTime<Utc> {
-    DateTime::from_timestamp(t, 0).unwrap()
-}
-
-/// The vendored busy status with its limit set to plan off.
-fn held_status() -> Status {
-    let mut s = Status::parse(BUSY).unwrap();
-    s.limit.plan = Some(false);
-    s
-}
-
-// --- factory_loop_held ---
-
-#[test]
-fn the_loop_is_held_only_under_a_live_plan_off_limit() {
-    let s = held_status();
-    assert_eq!(factory_loop_held(Some(&s), at(NOW)), Ok(()));
-}
-
-#[test]
-fn every_doubt_refuses_with_its_reason() {
-    assert_eq!(factory_loop_held(None, at(NOW)), Err(Why::NoStatus));
-    type Change = Box<dyn Fn(&mut Status)>;
-    let cases: Vec<(Change, Why)> = vec![
-        (Box::new(|s| s.stale = true), Why::Stale),
-        (Box::new(|s| s.limit.state = LimitState::None), Why::Cleared),
-        (
-            Box::new(|s| s.limit.state = LimitState::Expired),
-            Why::Expired,
-        ),
-        (
-            Box::new(|s| s.limit.state = LimitState::Unreadable),
-            Why::Unreadable,
-        ),
-        (
-            Box::new(|s| s.limit.state = LimitState::Unknown),
-            Why::UnknownLimit,
-        ),
-        (Box::new(|s| s.limit.plan = Some(true)), Why::PlanOn),
-        (Box::new(|s| s.limit.plan = None), Why::PlanUnsaid),
-        (Box::new(|s| s.limit.until = None), Why::Lasts),
-    ];
-    for (change, why) in cases {
-        let mut s = held_status();
-        change(&mut s);
-        assert_eq!(
-            factory_loop_held(Some(&s), at(NOW)),
-            Err(why.clone()),
-            "{why}"
-        );
-    }
-    // The vendored sample as it is lets the factory plan.
-    let sample = Status::parse(BUSY).unwrap();
-    assert_eq!(factory_loop_held(Some(&sample), at(NOW)), Err(Why::PlanOn));
-    // Past its time.
-    let until = held_status().limit.until.unwrap().timestamp();
-    assert_eq!(
-        factory_loop_held(Some(&held_status()), at(until)),
-        Err(Why::PastUntil)
-    );
-}
 
 // --- decide ---
 
@@ -261,16 +194,14 @@ fn the_answer_is_held_to_its_shape() {
 // --- the pass, with fakes ---
 
 struct FakeFactory {
-    status: Option<Status>,
     stopped: Vec<Stopped>,
     down: bool,
     asked_since: RefCell<Vec<i64>>,
 }
 
 impl FakeFactory {
-    fn held(stopped: Vec<Stopped>) -> FakeFactory {
+    fn with(stopped: Vec<Stopped>) -> FakeFactory {
         FakeFactory {
-            status: Some(held_status()),
             stopped,
             down: false,
             asked_since: RefCell::new(Vec::new()),
@@ -289,12 +220,6 @@ impl CycleApi for FakeFactory {
 }
 
 impl FactoryReads for FakeFactory {
-    async fn status(&self) -> Result<Status, String> {
-        self.status
-            .clone()
-            .ok_or("the gate did not answer".to_owned())
-    }
-
     async fn stopped_since(&self, since: i64) -> Result<Vec<Stopped>, String> {
         self.asked_since.borrow_mut().push(since);
         if self.down {
@@ -441,7 +366,7 @@ fn store(dir: &TestDir) -> Store {
 async fn a_held_loop_is_read_and_findings_filed_with_industry_s_labels() {
     let dir = TestDir::new("engineer-findings-file");
     let mut s = store(&dir);
-    let f = FakeFactory::held(vec![stopped(7, NOW - 600), stopped(8, NOW - 300)]);
+    let f = FakeFactory::with(vec![stopped(7, NOW - 600), stopped(8, NOW - 300)]);
     let gh = FakeTracker::default();
     let m = model(json!([
         {"title": "Docker pull times out", "body": "Both cycles stopped on it; see acme/pi.",
@@ -470,7 +395,7 @@ async fn a_held_loop_is_read_and_findings_filed_with_industry_s_labels() {
 async fn a_finding_open_in_the_backlog_is_commented_on() {
     let dir = TestDir::new("engineer-findings-comment");
     let mut s = store(&dir);
-    let f = FakeFactory::held(vec![stopped(7, NOW - 600)]);
+    let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
     let gh = FakeTracker {
         found: vec![(
             BACKLOG.to_owned(),
@@ -494,47 +419,12 @@ async fn a_finding_open_in_the_backlog_is_commented_on() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_factory_that_may_plan_or_does_not_answer_is_skipped() {
-    for (status, why) in [
-        (
-            {
-                let mut s = held_status();
-                s.limit.plan = Some(true);
-                Some(s)
-            },
-            Why::PlanOn,
-        ),
-        (None, Why::NoStatus),
-    ] {
-        let dir = TestDir::new("engineer-findings-skip");
-        let mut s = store(&dir);
-        let f = FakeFactory {
-            status,
-            ..FakeFactory::held(vec![stopped(7, NOW - 600)])
-        };
-        let gh = FakeTracker::default();
-        let m = model(json!([]));
-        let d = findings::pass(&mut s, &target(&f), &gh, &m, 1_000_000, NOW)
-            .await
-            .unwrap();
-        assert_eq!(d.held, Some(why.to_string()));
-        assert!(
-            f.asked_since.borrow().is_empty(),
-            "read a factory that may plan"
-        );
-        assert_eq!(*m.asked.borrow(), 0);
-        assert_eq!(s.findings_cursor("tehas").unwrap(), None);
-        assert_eq!(s.findings_passes().unwrap()[0].held, Some(why.to_string()));
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn a_factory_that_does_not_answer_keeps_its_cursor() {
     let dir = TestDir::new("engineer-findings-down");
     let mut s = store(&dir);
     let f = FakeFactory {
         down: true,
-        ..FakeFactory::held(vec![])
+        ..FakeFactory::with(vec![])
     };
     let gh = FakeTracker::default();
     let m = model(json!([]));
@@ -554,7 +444,7 @@ async fn a_factory_that_does_not_answer_keeps_its_cursor() {
 async fn no_backlog_means_no_pass_and_a_status_line() {
     let dir = TestDir::new("engineer-findings-nobacklog");
     let mut s = store(&dir);
-    let f = FakeFactory::held(vec![stopped(7, NOW - 600)]);
+    let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
     let t = Target {
         filing: Err("file-issue needs MW_BACKLOG and MW_COMPONENTS in the settings".to_owned()),
         ..target(&f)
@@ -586,7 +476,7 @@ async fn a_spent_day_holds_the_pass() {
     let dir = TestDir::new("engineer-findings-spent");
     let mut s = store(&dir);
     s.spend(NOW.div_euclid(86_400), 500).unwrap();
-    let f = FakeFactory::held(vec![stopped(7, NOW - 600)]);
+    let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
     let gh = FakeTracker::default();
     let m = model(json!([]));
     let d = findings::pass(&mut s, &target(&f), &gh, &m, 500, NOW)
@@ -600,7 +490,7 @@ async fn a_spent_day_holds_the_pass() {
 async fn a_full_backlog_holds_the_pass_and_a_near_full_one_files_fewer() {
     let dir = TestDir::new("engineer-findings-full");
     let mut s = store(&dir);
-    let f = FakeFactory::held(vec![stopped(7, NOW - 600)]);
+    let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
     let gh = FakeTracker {
         open_findings: findings::OPEN_MAX,
         ..FakeTracker::default()
@@ -638,7 +528,7 @@ async fn a_full_backlog_holds_the_pass_and_a_near_full_one_files_fewer() {
 async fn an_answer_off_the_shape_twice_moves_the_cursor_and_says_so() {
     let dir = TestDir::new("engineer-findings-offshape");
     let mut s = store(&dir);
-    let f = FakeFactory::held(vec![stopped(7, NOW - 600)]);
+    let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
     let gh = FakeTracker::default();
     let m = FakeModel {
         answer: json!({"nope": 1}),

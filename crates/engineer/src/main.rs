@@ -17,7 +17,6 @@ use engineer::score;
 use engineer::scoring::{self, CycleApi, Factory, Models, PullApi};
 use engineer::store::Store;
 use factory_api::mcp::Sessions;
-use gate_client::Gate;
 use github_client::Method;
 use model_client::Gateway;
 use rubrics::RubricSet;
@@ -25,8 +24,8 @@ use serde_json::{Value, json};
 use web_kit::now;
 
 const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DIR]
-       industry-engineer once  --settings DIR [--state DIR] [--secrets DIR] [--github-api URL] [--gate CMD]
-       industry-engineer run   --settings DIR [--state DIR] [--secrets DIR] [--github-api URL] [--gate CMD]
+       industry-engineer once  --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
+       industry-engineer run   --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
 
   check  load [engineer] and what it needs of each factory, and the
          secrets; print what it would read
@@ -34,7 +33,7 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
          cursor, matched to the cycles that opened them, into the store;
          then the queued cycles, each scored against the rubrics of its
          factory's MW_TRAITS, until the day's token limit; then cycle
-         findings: per factory whose own improvement loop is held, the
+         findings: per factory, the
          cycles that parked or failed since its cursor, put to the score
          model, and what is not already tracked filed in the factory's
          MW_BACKLOG labelled tehas:improvement
@@ -48,10 +47,6 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
                 INDUSTRY_ENGINEER_GATEWAY_KEY, and each factory's MCP key
                 (default <state>/secrets)
   --github-api  GitHub's API root, for a stand-in in tests
-  --gate        the command that runs industry's gate, its words after it
-                (as the workshop runs it: ssh with the gate's key); each
-                factory's status is read through it. Without it no cycle
-                findings run, since no factory's loop is known to be held
 
 A model that does not answer leaves the cycles queued; nothing is scored
 with another model.
@@ -69,7 +64,6 @@ struct Args {
     state: PathBuf,
     secrets: Option<PathBuf>,
     github_api: Option<String>,
-    gate: Option<Gate>,
 }
 
 fn args() -> Result<Args, String> {
@@ -82,7 +76,6 @@ fn args() -> Result<Args, String> {
     let mut state = PathBuf::from(engineer::STATE);
     let mut secrets = None;
     let mut github_api = None;
-    let mut gate = None;
     while let Some(x) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match x.as_str() {
@@ -90,9 +83,6 @@ fn args() -> Result<Args, String> {
             "--state" => state = PathBuf::from(value("--state")?),
             "--secrets" => secrets = Some(PathBuf::from(value("--secrets")?)),
             "--github-api" => github_api = Some(value("--github-api")?),
-            "--gate" => {
-                gate = Some(Gate::command(&value("--gate")?).ok_or("--gate needs a command")?);
-            }
             other => return Err(format!("{other:?} is not an option")),
         }
     }
@@ -102,7 +92,6 @@ fn args() -> Result<Args, String> {
         state,
         secrets,
         github_api,
-        gate,
     })
 }
 
@@ -280,12 +269,9 @@ impl findings::Tracks for Backlog<'_> {
     }
 }
 
-/// One factory as cycle findings read it: its MCP server, and its status
-/// through industry's gate.
+/// One factory as cycle findings read it: its MCP server.
 struct Reads<'a> {
     mcp: &'a Mcp,
-    gate: Option<&'a Gate>,
-    project: &'a str,
 }
 
 impl CycleApi for Reads<'_> {
@@ -299,13 +285,6 @@ impl CycleApi for Reads<'_> {
 }
 
 impl FactoryReads for Reads<'_> {
-    async fn status(&self) -> Result<factory_api::Status, String> {
-        let gate = self
-            .gate
-            .ok_or("no --gate: the factory's status is not read")?;
-        gate_client::factory_status(gate, self.project).await
-    }
-
     async fn stopped_since(&self, since: i64) -> Result<Vec<Stopped>, String> {
         let mut out = Vec::new();
         for outcome in findings::STOPPED {
@@ -444,7 +423,6 @@ struct Pair {
 async fn pass(
     store: &mut Store,
     r: &Ready,
-    gate: Option<&Gate>,
     gh: &AppGithub,
     targets: &[Target],
     clients: &[Mcp],
@@ -521,7 +499,7 @@ async fn pass(
         }
     }
     for ((target, (setup, _)), api) in targets.iter().zip(&r.setups).zip(clients) {
-        if !findings_pass(store, r, gate, gh, target, setup, api, &models.scorer).await {
+        if !findings_pass(store, r, gh, target, setup, api, &models.scorer).await {
             ok = false;
         }
     }
@@ -534,18 +512,13 @@ async fn pass(
 async fn findings_pass(
     store: &mut Store,
     r: &Ready,
-    gate: Option<&Gate>,
     gh: &AppGithub,
     target: &Target,
     setup: &Setup,
     api: &Mcp,
     model: &Gateway,
 ) -> bool {
-    let reads = Reads {
-        mcp: api,
-        gate,
-        project: &target.name,
-    };
+    let reads = Reads { mcp: api };
     let tracker = Backlog {
         gh,
         backlog: setup.filing.as_ref().map(|f| f.backlog.clone()).ok(),
@@ -645,16 +618,7 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
         checker: score::gateway(url, &e.pool, key.clone(), &e.check_model),
     };
     loop {
-        let ok = pass(
-            &mut store,
-            r,
-            a.gate.as_ref(),
-            &gh,
-            &targets,
-            &clients,
-            &models,
-        )
-        .await;
+        let ok = pass(&mut store, r, &gh, &targets, &clients, &models).await;
         if a.verb == "once" {
             for (state, n) in store.counts()? {
                 println!("{state}: {n}");
@@ -713,9 +677,6 @@ fn main() -> ExitCode {
                 Ok(f) => println!("factory {} findings to {}", s.target.name, f.backlog),
                 Err(e) => println!("factory {} no cycle findings: {e}", s.target.name),
             }
-        }
-        if a.gate.is_none() {
-            println!("no --gate: no cycle findings run");
         }
         return ExitCode::SUCCESS;
     }

@@ -27,11 +27,17 @@ async fn a_failing_factory_s_status_is_still_an_answer() {
     std::fs::write(&file, BUSY).unwrap();
     // The shell checks the request is the whole form the gate matches.
     let script = format!(
-        r#"[ "$*" = "factory status tehas" ] || exit 77; cat '{}'; exit 1"#,
+        r#"[ "$*" = "factory status tehas" ] || exit 77; cat '{}'; exit 3"#,
         file.display()
     );
     let s = gate_client::factory_status(&gate_running(&script), "tehas").await;
     assert!(s.is_ok(), "{s:?}");
+    // 1 is tehas 1.x's failed command, not the answer no, whatever it printed.
+    let failed =
+        gate_client::factory_status(&gate_running(&script.replace("exit 3", "exit 1")), "tehas")
+            .await
+            .unwrap_err();
+    assert_eq!(failed, "the gate's factory status tehas exited 1");
     let other = gate_client::factory_status(&gate_running("exit 2"), "tehas")
         .await
         .unwrap_err();

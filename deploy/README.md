@@ -282,11 +282,11 @@ from it, or remove it, then run `create` again.
 
 `industry factory upgrade` is
 `tehas update --to <tag>` on the machine, then the same install again. A tag
-older than v0.10.0 has no installer and is refused before any machine is
-touched. From a release, the upgrade pushes the instance files and the
+older than v1.0.0, the lowest tehas industry manages, is refused with 78
+before any machine is touched. From a release, the upgrade pushes the instance files and the
 factory's tokens, as `create` makes them, before `tehas update`, which
 reads both: tokens left by an older industry can hold a name the new tag
-refuses, such as `GH_CYCLE_TOKEN` for v0.27.0. Tokens it cannot make stop
+refuses, such as `GH_CYCLE_TOKEN`. Tokens it cannot make stop
 the upgrade before the drain.
 
 With `[archive]` in `industry.toml`, the upgrade runs the archive job (see
@@ -437,7 +437,7 @@ What it does, in order:
 5. writes the export's `next` as the new cursor, only after the copy is in
    place, and by a temporary file of the run's own renamed over the name;
 6. when the factory's `tehas api --json` names `analytics`, runs `tehas
-   analytics export <tmp>/analytics.db --json` before `<tmp>` is removed and
+   analytics copy --to <tmp>/analytics.db --json` before `<tmp>` is removed and
    pulls the file to `<dir>/analytics/pending/<project>-<time>.db`, `<time>`
    being ten digits of Unix seconds. Exit 69 from tehas is analytics off and
    is said, not a failure; any other failure of the fetch fails the run,

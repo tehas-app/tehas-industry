@@ -78,7 +78,7 @@ The workshop's queue holds by the same reading on every sync: an issue whose
 paths meet a running or planned issue's, or one it ranked first, is left out
 of the start order. That is industry's overlap hold. The factory gets the
 order by `tehas order set --issues <list> --only --reason "industry queue"`
-(`start-order` in `tehas api --json`, tehas v0.29.0 on), sent again on
+(`start-order` in `tehas api --json`), sent again on
 every sync, and with `--only` a ready issue left out waits (`wait #N: not in
 the start order (--only)`), so the hold holds. The order has no expiry: the
 factory keeps it on disk until the workshop replaces it or clears it, through
@@ -88,8 +88,8 @@ nothing is held, and no reserved number carries a ready label, the workshop
 clears the order instead and tehas starts ready issues by its own rule: with
 `--only` naming no issue, a readied epic never reaches the factory's epic
 rule, so nothing of it is ever fed and the factory waits idle. `tehas order
---json` shows what it holds. Industry manages no tehas
-older than v0.29.0, and has no other way to hand a factory its order.
+--json` shows what it holds. Industry manages tehas 1.x only, which always
+has it, and has no other way to hand a factory its order.
 
 The queue also leaves out an issue the dispatcher keeps refusing. When an
 issue is first in the ranking, a lane is free, and `factory decisions` shows
@@ -224,7 +224,7 @@ elsewhere it reaches none. `tehas:millwright-escalated` says a person
 decides. The order of the queue is `scripts/queue`'s, never a `tehas order
 set` of your own: the workshop replaces the order on its next sync.
 
-A factory whose `tehas api` lists `host-start` (tehas v0.30.2 on) also takes
+A factory whose `tehas api` lists `host-start` (every tehas 1.x) also takes
 a start from the host, `tehas start <n>`, which industry's hourly millwright
 run uses there in place of its `tehas:ready`. Such a retry has the same
 `action=retry` comment and no label; the issue's history says the cycle was
@@ -240,16 +240,15 @@ also starts the first cycle of an issue no person approved a cycle of, when:
   millwright's or the bot's;
 - nobody outside that list changed its title or text since. The millwright
   is outside the list, so a reshaped issue goes to the owner with its link;
-- it carries none of `tehas:improvement`, `cross-project`,
-  `needs-human-attention` and `tehas:millwright-escalated`;
+- it carries none of `tehas:improvement`, `needs-human-attention` and
+  `tehas:millwright-escalated`;
 - no allowed labeller took `tehas:ready` off it before.
 
 The hold on an issue with both `tehas:improvement` and `cross-project` is
 industry's queue rule now: the queue never marks such an issue to start,
 whoever readied it, and the millwright's grant skips it (`planning.md`,
-"Cycle findings"). The factory's own copy of the hold goes with its
-improvement loop (tehas-app/tehas#1927); industry's check of that loop goes
-once the lowest supported tehas version ships it (tehas-industry#1016).
+"Cycle findings"). tehas 1.0 has no improvement loop of its own, and no
+copy of the hold (tehas-app/tehas#1927).
 
 When the first, third or fourth fails, the label comes off and the issue says
 why: do not apply it again, hand the issue to the owner.
@@ -526,7 +525,7 @@ state,mergedAt` says that.
 
 A stopped cycle whose change is done, with its failure outside it, is the
 factory's to finish: the millwright never moves the work out of the
-factory's files. Every tehas industry supports (v0.29.0 on) opens the pull
+factory's files. Every tehas industry supports (1.x) opens the pull
 request itself: an ask on the issue has the poll run
 `tehas-cycle finish`, which pushes the kept workspace's commits to
 `finish/issue-<n>` and opens a draft (tehas `host/docs/api.md`, "The finish
