@@ -81,6 +81,7 @@ stops the generator with its path rather than dropping names.
 | Surface | In 1.0 | On the list |
 | --- | --- | --- |
 | The `industry` commands and their flags | Public. The two usage texts are the list | `command`, `flag` |
+| `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. A file of that name that is not a link is left, and `init` says so | No: `machine::PART_PROGRAM` and its tests |
 | Exit statuses | Public: the meanings below | `exit`, for the whole program |
 | `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 1`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
