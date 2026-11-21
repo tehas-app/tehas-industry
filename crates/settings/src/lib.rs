@@ -399,6 +399,18 @@
 //! product = false        # optional, false by default
 //! ```
 //!
+//! A factory takes field reports from tehas-om when its own `[om]` names
+//! the outbox tehas-om writes its drafts to, an absolute path that
+//! `industry om intake` reads and never writes (spec
+//! `2026-11-21-om-intake.md`). Any other key, or a relative path, is
+//! refused.
+//!
+//! ```toml
+//! # factories/<project>/factory.toml
+//! [om]
+//! outbox = "/var/lib/tehas-om/shop/outbox"
+//! ```
+//!
 //! Anything else missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
 //! secret in an instance directory (rule 5). The values of a factory's
@@ -714,6 +726,7 @@ impl Settings {
             ("developers", !self.developers.is_empty()),
             ("archive", self.archive.is_some()),
             ("engineer", self.engineer.is_some()),
+            ("om", self.factories.values().any(|f| f.om_outbox.is_some())),
         ]
         .into_iter()
         .filter_map(|(name, on)| on.then_some(name))
@@ -2346,6 +2359,10 @@ pub struct Factory {
     /// [`FACTORY_APP_KEY`] in its own secrets layer. None: it acts as
     /// industry's app.
     pub app: Option<FactoryGithub>,
+    /// Its `[om] outbox`: the absolute path of the tehas-om outbox whose
+    /// drafts `industry om intake` files on its repository. None: it takes
+    /// no field reports.
+    pub om_outbox: Option<PathBuf>,
 }
 
 /// A factory's own `[github]`: its app's ID and slug. The slug is written
@@ -2881,6 +2898,15 @@ struct FactoryFile {
     patrol: Option<FactoryPatrolFile>,
     models: Option<BTreeMap<String, String>>,
     github: Option<FactoryGithubFile>,
+    om: Option<FactoryOmFile>,
+}
+
+/// A factory's `[om]` as written: the tehas-om outbox its field reports
+/// come from (spec `2026-11-21-om-intake.md`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactoryOmFile {
+    outbox: PathBuf,
 }
 
 /// A factory's `[github]` as written.
@@ -4895,6 +4921,13 @@ fn factory(name: &str, at: &str, path: &Path, given: &Given<'_>) -> Result<Facto
             ));
         }
     }
+    let om_outbox = file.om.map(|o| o.outbox);
+    if let Some(o) = om_outbox.as_ref().filter(|o| !o.is_absolute()) {
+        problems.push(format!(
+            "{at}/factory.toml: om outbox {:?} is not an absolute path",
+            o
+        ));
+    }
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -4921,6 +4954,7 @@ fn factory(name: &str, at: &str, path: &Path, given: &Given<'_>) -> Result<Facto
         retract_links: own.as_ref().and_then(|f| f.retract_links),
         models: fmodels,
         app,
+        om_outbox,
     })
 }
 

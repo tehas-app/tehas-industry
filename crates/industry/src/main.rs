@@ -36,6 +36,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
                 [--tokens-per-day N | --tokens-per-month N | --no-budget]
        industry millwright --repo DIR --state DIR --secrets DIR
+       industry om intake --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
        industry disk guard --once --repo DIR --state DIR
        industry workshop create --repo DIR --secrets DIR [--skills DIR]
@@ -395,6 +396,11 @@ enum Args {
         state: PathBuf,
         secrets: PathBuf,
     },
+    OmIntake {
+        repo: PathBuf,
+        state: PathBuf,
+        secrets: PathBuf,
+    },
     Gate {
         repo: PathBuf,
         state: Option<PathBuf>,
@@ -508,6 +514,22 @@ fn args() -> Option<Args> {
                 }
             }
             return Some(Args::Millwright {
+                repo: repo?,
+                state: state?,
+                secrets: credentials(secrets)?,
+            });
+        }
+        "om" if it.next().as_deref() == Some("intake") => {
+            let (mut repo, mut state, mut secrets) = (None, None, None);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                    "--state" => state = Some(PathBuf::from(it.next()?)),
+                    "--secrets" => secrets = Some(PathBuf::from(it.next()?)),
+                    _ => return None,
+                }
+            }
+            return Some(Args::OmIntake {
                 repo: repo?,
                 state: state?,
                 secrets: credentials(secrets)?,
@@ -862,6 +884,11 @@ async fn main() -> ExitCode {
             state,
             secrets,
         } => millwright(&repo, &state, &secrets).await,
+        Args::OmIntake {
+            repo,
+            state,
+            secrets,
+        } => om_intake(&repo, &state, &secrets).await,
         Args::Gate { repo, state } => gate(&repo, state.as_deref()).await,
         Args::Disk { repo, state } => disk_guard(&repo, &state),
         Args::Workshop {
@@ -1339,6 +1366,42 @@ async fn factory(
         Err(lifecycle::Stop::Failed(e)) => {
             log(&format!("{name}: stopped: {e}"));
             ExitCode::from(1)
+        }
+    }
+}
+
+/// `industry om intake`: tehas-om's drafts filed on each factory with
+/// `[om]` (spec `2026-11-21-om-intake.md`). 78 before GitHub is touched
+/// for settings or secrets; 1 when a draft or a call failed.
+async fn om_intake(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
+    let s = match first_settings(repo) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    if let Err(e) = std::fs::create_dir_all(state) {
+        log(&format!("{}: {e}", state.display()));
+        return ExitCode::from(78);
+    }
+    let _lock = match industry::lock_as(state, industry::om::LOCK) {
+        Ok(l) => l,
+        Err(industry::Locked::Held(path)) => {
+            log(&format!(
+                "om: another run holds {path}; leaving it to that one"
+            ));
+            return ExitCode::SUCCESS;
+        }
+        Err(industry::Locked::Failed(e)) => {
+            log(&e);
+            return ExitCode::from(1);
+        }
+    };
+    let mut say = |line: &str| log(&format!("om: {line}"));
+    match industry::om::once(&s, repo, state, secrets, &mut say).await {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(industry::om::Stop::Settings(e)) => {
+            say(&e);
+            ExitCode::from(78)
         }
     }
 }

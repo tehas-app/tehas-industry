@@ -180,6 +180,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             domain: None,
             remanufacture: settings::Remanufacture::default(),
             patrol_product: false,
+            om_outbox: None,
             retract_links: None,
             app: None,
         }

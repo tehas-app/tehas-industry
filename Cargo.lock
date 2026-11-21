@@ -951,6 +951,7 @@ dependencies = [
  "settings",
  "sha2",
  "testing",
+ "ticket-text",
  "tokio",
  "toml",
  "toml_edit",
