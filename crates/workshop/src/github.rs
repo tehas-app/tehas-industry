@@ -1560,6 +1560,46 @@ impl Gh {
     }
 }
 
+/// Every issue of one milestone, open and closed, with what the release
+/// rules read of each: its state, why it closed, its type, its labels and
+/// the open pull requests that would close it (`closedByPullRequestsReferences`
+/// gives open ones only by default), as the queue reads one in review.
+pub const MEMBERS_QUERY: &str = "query($owner: String!, $name: String!, $milestone: String!, $after: String) { repository(owner: $owner, name: $name) { issues(first: 100, after: $after, filterBy: {milestoneNumber: $milestone}) { pageInfo { hasNextPage endCursor } nodes { number title state stateReason issueType { name } labels(first: 50) { nodes { name } } closedByPullRequestsReferences(first: 5) { nodes { number } } } } } }";
+
+/// The most pages of a milestone's issues one decision reads.
+const MEMBERS_PAGES_MAX: usize = 10;
+
+/// One node of [`MEMBERS_QUERY`]. A node whose number or state does not
+/// read stops the read: a release is never decided on an issue it cannot
+/// name.
+fn member_of(n: &Value) -> Result<crate::milestones::InRelease, String> {
+    let issue = n["number"]
+        .as_u64()
+        .ok_or("the milestone's issues query gave an issue with no number")?;
+    let open = match n["state"].as_str() {
+        Some("OPEN") => true,
+        Some("CLOSED") => false,
+        _ => {
+            return Err(format!(
+                "the milestone's issues query gave #{issue} no state"
+            ));
+        }
+    };
+    let title = n["title"].as_str().unwrap_or("").to_owned();
+    let labels: BTreeSet<&str> = nodes(&n["labels"])
+        .filter_map(|l| l["name"].as_str())
+        .collect();
+    Ok(crate::milestones::InRelease {
+        issue,
+        kind: crate::milestones::sort_of(n["issueType"]["name"].as_str(), &title),
+        title,
+        open,
+        completed: !open && n["stateReason"].as_str() == Some("COMPLETED"),
+        held: ticket::industry::held(|l| labels.contains(l)),
+        open_pull: nodes(&n["closedByPullRequestsReferences"]).find_map(|p| p["number"].as_u64()),
+    })
+}
+
 impl Gh {
     async fn as_token(&self, repo: &str, who: crate::milestones::As<'_>) -> Result<String, String> {
         match who {
@@ -1830,12 +1870,14 @@ impl crate::milestones::Forge for Gh {
 
     async fn open_bump(
         &self,
-        token: &str,
+        who: crate::milestones::As<'_>,
         repo: &str,
         base: &crate::milestones::Base,
         bump: &crate::milestones::Bump,
     ) -> Result<crate::milestones::Opened, String> {
         split_repo(repo)?;
+        let token = self.as_token(repo, who).await?;
+        let token = token.as_str();
         let commit = self
             .client
             .call(
@@ -1990,6 +2032,47 @@ impl crate::milestones::Forge for Gh {
                 url: v["html_url"].as_str().map(str::to_owned),
             })
         })
+    }
+
+    async fn close_pull(&self, repo: &str, number: u64) -> Result<(), String> {
+        split_repo(repo)?;
+        let token = self.act_token(repo).await?;
+        self.client
+            .call(
+                &token,
+                Method::PATCH,
+                &format!("/repos/{repo}/pulls/{number}"),
+                Some(json!({"state": "closed"})),
+                &[200],
+                &format!("the close of pull request #{number}"),
+            )
+            .await
+            .map(|_| ())
+    }
+
+    async fn members(
+        &self,
+        repo: &str,
+        milestone: u64,
+    ) -> Result<Vec<crate::milestones::InRelease>, String> {
+        let (owner, name) = split_repo(repo)?;
+        let token = self.act_token(repo).await?;
+        let number = milestone.to_string();
+        let nodes = self
+            .connection(
+                &token,
+                |after| {
+                    json!({
+                        "query": MEMBERS_QUERY,
+                        "variables": {"owner": owner, "name": name, "milestone": number, "after": after},
+                    })
+                },
+                "milestone's issues query",
+                MEMBERS_PAGES_MAX,
+                true,
+            )
+            .await?;
+        nodes.iter().map(member_of).collect()
     }
 
     async fn merge(

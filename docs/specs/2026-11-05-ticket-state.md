@@ -572,6 +572,10 @@ milestones"), and industry keeps three, current, next and the backlog
   that no milestone holds is put in the current milestone, toward its next
   patch. A patch has no name of its own: 0.9.1 is still Ripeä Ilves.
 - **A release is formed by a press, never on its own** (AGENTS.md rule 6).
+  Amended on 2026-11-21 (#1502): with `[release] roll = "prepare"` industry
+  opens the version bump of a finished release on its own, and a person
+  still merges it (`2026-11-12-release-target.md`, "The release rolls on
+  its own").
   "Release a patch" in the Milestones view shows what the patch holds, then
   opens a version-bump pull request for the next patch version, as the person
   who pressed it. "Release the minor" does the same for the next

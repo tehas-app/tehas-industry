@@ -1539,6 +1539,7 @@ fn managed(release: bool) -> workshop::milestones::Setup {
         release: release.then(|| settings::Release {
             files: vec!["Cargo.toml".to_owned()],
             pattern: "version = \"{version}\"".to_owned(),
+            roll: settings::Roll::Off,
         }),
         mode: settings::Milestones::Industry,
         control: None,
@@ -1645,6 +1646,7 @@ fn pressed_view() -> workshop::milestones::View {
         head: None,
         url: None,
         changes: Vec::new(),
+        auto: false,
     });
     v
 }

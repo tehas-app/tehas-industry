@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex};
 use queue::milestone::{Closed, Version, history, next_name, title};
 use testing::TestDir;
 use workshop::milestones::{
-    As, Base, Bump, BumpRead, Buttons, Done, Epic, Forge, Held, Kind, Lineup, Merge, Milestone,
-    Opened, Pending, Press, Pull, READ_MARGIN, Refilled, Refused, Setup, Sort, Stage, Target, View,
-    keep, keep_with, merge_gate, offers, press, release_bump, sort_of, view,
+    As, Base, Bump, BumpRead, Buttons, Done, Epic, Forge, Held, InRelease, Kind, Lineup, Merge,
+    Milestone, Offers, Opened, Pending, Press, Pull, READ_MARGIN, Refilled, Refused, Releases,
+    Setup, Sort, Stage, Target, View, keep, keep_with, merge_gate, press, release_bump, sort_of,
+    view,
 };
 use workshop::store::Store;
 
@@ -50,6 +51,9 @@ enum Wrote {
         number: u64,
         head: String,
     },
+    Closed {
+        number: u64,
+    },
 }
 
 #[derive(Default)]
@@ -77,6 +81,10 @@ struct Hub {
     bump_yields: bool,
     /// What a merge answers instead of merging.
     merge_answer: Option<Merge>,
+    /// The issues of each milestone, by its number, as GitHub has them now.
+    members: Vec<(u64, InRelease)>,
+    /// How many times the issues of a milestone were read.
+    member_reads: usize,
 }
 
 /// The most closed issues one read gives: `Gh` reads 10 pages of 100.
@@ -241,7 +249,7 @@ impl Forge for Fake {
     }
     async fn open_bump(
         &self,
-        token: &str,
+        w: As<'_>,
         _: &str,
         base: &Base,
         bump: &Bump,
@@ -263,7 +271,7 @@ impl Forge for Fake {
             },
         ));
         h.wrote.push(Wrote::Bumped {
-            who: token.to_owned(),
+            who: who(w),
             base: base.sha.clone(),
             bump: bump.clone(),
         });
@@ -299,6 +307,23 @@ impl Forge for Fake {
             .map(|(_, p)| p.clone())
             .ok_or_else(|| "no such pull request".to_owned())
     }
+    async fn close_pull(&self, _: &str, number: u64) -> Result<(), String> {
+        let mut h = self.hub();
+        if let Some((_, p)) = h.pulls.iter_mut().find(|(n, _)| *n == number) {
+            p.open = false;
+        }
+        h.wrote.push(Wrote::Closed { number });
+        Ok(())
+    }
+    async fn members(&self, _: &str, milestone: u64) -> Result<Vec<InRelease>, String> {
+        let mut h = self.hub();
+        h.member_reads += 1;
+        Ok(h.members
+            .iter()
+            .filter(|(m, _)| *m == milestone)
+            .map(|(_, i)| i.clone())
+            .collect())
+    }
     async fn tag(&self, _: &str, tag: &str, sha: &str) -> Result<(), String> {
         let mut h = self.hub();
         h.tags.push(tag.to_owned());
@@ -325,6 +350,7 @@ fn setup(release: bool) -> Setup {
         release: release.then(|| settings::Release {
             files: vec!["Cargo.toml".to_owned()],
             pattern: "version = \"{version}\"".to_owned(),
+            roll: settings::Roll::Off,
         }),
         mode: settings::Milestones::Industry,
         control: None,
@@ -1955,6 +1981,16 @@ fn a_bump_is_merged_only_when_clean_at_the_head_it_was_prepared_with() {
     assert!(merge_gate(&unread, at).is_err());
 }
 
+/// The offers for a factory with release settings or none, rolling off,
+/// and `pending` in the store.
+fn offers(v: &View, release: bool, pending: Option<&Pending>) -> Offers {
+    let kept = Releases {
+        pending: pending.cloned(),
+        ..Releases::default()
+    };
+    workshop::milestones::offers(v, release.then_some(settings::Roll::Off), &kept)
+}
+
 /// What the page reads for the project at 0.9.2: a patch of 0.9 and the
 /// minor 0.10 offered.
 fn offered_view() -> View {
@@ -2074,6 +2110,7 @@ fn pending(kind: Kind) -> Pending {
             title: "In the next".into(),
             kind: Sort::Chore,
         }],
+        auto: false,
     }
 }
 
@@ -2208,4 +2245,405 @@ async fn prepare_then_release_merges_the_bump_as_the_person_and_the_pass_tags_it
         (last.pressed_by.as_str(), last.merged_by.as_deref()),
         ("alice", Some("bob"))
     );
+}
+
+// --- The release rolls on its own (#1502) -----------------------------------
+
+/// A factory whose finished releases roll forward on their own.
+fn rolling() -> Setup {
+    let mut s = setup(true);
+    if let Some(r) = s.release.as_mut() {
+        r.roll = settings::Roll::Prepare;
+    }
+    s
+}
+
+fn member(issue: u64, open: bool) -> InRelease {
+    InRelease {
+        issue,
+        title: format!("feat: part {issue}"),
+        kind: Sort::Feature,
+        open,
+        completed: !open,
+        held: false,
+        open_pull: None,
+    }
+}
+
+/// The project at 0.9.2 with its next, 0.10, finished: #50 and #51 closed
+/// as completed, nothing open. Current, 0.9, still has an open issue.
+fn finished() -> Fake {
+    let f = project();
+    f.hub().members = vec![(2, member(50, false)), (2, member(51, false))];
+    f
+}
+
+fn bumps(f: &Fake) -> Vec<(String, Bump)> {
+    f.wrote()
+        .into_iter()
+        .filter_map(|w| match w {
+            Wrote::Bumped { who, bump, .. } => Some((who, bump)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rolled(s: &Store) -> Offers {
+    let kept = s.releases("acme-web").unwrap();
+    let f = project();
+    let h = f.hub();
+    let v = view(
+        &rolling(),
+        &h.milestones,
+        &h.tags,
+        &h.epics,
+        Vec::new(),
+        kept.pending.clone(),
+    );
+    workshop::milestones::offers(&v, Some(settings::Roll::Prepare), &kept)
+}
+
+#[tokio::test]
+async fn a_finished_release_does_not_roll_while_roll_is_off() {
+    let d = dir("roll-off");
+    let s = store(&d);
+    let f = finished();
+    keep(&f, &setup(true), &s, 1000).await.unwrap();
+    assert!(bumps(&f).is_empty());
+    assert_eq!(f.hub().member_reads, 0, "nothing is read for it");
+    let o = offers(&offered_view(), true, None);
+    assert_eq!(o.minor.roll.state, workshop::milestones::RollState::Off);
+    assert_eq!(o.minor.roll.mode, settings::Roll::Off);
+}
+
+#[tokio::test]
+async fn a_finished_minor_is_prepared_as_the_app_with_what_was_read() {
+    let d = dir("roll-minor");
+    let s = store(&d);
+    let f = finished();
+    let got = keep(&f, &rolling(), &s, 1000).await.unwrap();
+    let b = bumps(&f);
+    let [(who, bump)] = b.as_slice() else {
+        panic!("{b:?}")
+    };
+    assert_eq!(who, APP);
+    assert_eq!(bump.branch, "release-v0.10.0");
+    assert!(
+        bump.body.contains("prepared by industry on its own"),
+        "{}",
+        bump.body
+    );
+    assert!(bump.body.contains("#50 feat: part 50"), "{}", bump.body);
+    let p = s.releases("acme-web").unwrap().pending.unwrap();
+    assert_eq!(p.pressed_by, workshop::milestones::INDUSTRY);
+    assert!(p.auto);
+    assert_eq!((p.kind, p.version.as_str()), (Kind::Minor, "0.10.0"));
+    assert_eq!(p.holds, vec![50, 51]);
+    assert_eq!(got.pending.as_ref().map(|p| p.pull), Some(100));
+    assert_eq!(got.buttons, Buttons::default());
+    let o = rolled(&s);
+    assert_eq!(
+        o.minor.roll.state,
+        workshop::milestones::RollState::Prepared
+    );
+    assert_eq!(o.minor.roll.at.as_deref(), Some("1970-01-01T00:16:40Z"));
+    assert_eq!(o.patch.roll.state, workshop::milestones::RollState::Waiting);
+    // One bump at a time: the next pass opens no other.
+    keep(&f, &rolling(), &s, 1100).await.unwrap();
+    assert_eq!(bumps(&f).len(), 1);
+    // Nothing merges on its own.
+    assert!(!f.wrote().iter().any(|w| matches!(w, Wrote::Merged { .. })));
+}
+
+#[tokio::test]
+async fn the_patch_rolls_before_the_minor() {
+    let d = dir("roll-patch-first");
+    let s = store(&d);
+    let f = finished();
+    f.hub().milestones[0].open_issues = 0;
+    f.hub().members.push((1, member(7, false)));
+    keep(&f, &rolling(), &s, 1000).await.unwrap();
+    let b = bumps(&f);
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(b[0].1.branch, "release-v0.9.3");
+    let p = s.releases("acme-web").unwrap().pending.unwrap();
+    assert_eq!((p.kind, p.holds), (Kind::Patch, vec![7]));
+}
+
+#[tokio::test]
+async fn an_issue_open_on_github_now_keeps_it_back_whatever_the_counts_said() {
+    let d = dir("roll-fresh-open");
+    let s = store(&d);
+    let f = finished();
+    f.hub().members.push((2, member(52, true)));
+    keep(&f, &rolling(), &s, 1000).await.unwrap();
+    assert!(bumps(&f).is_empty());
+    let o = rolled(&s);
+    assert_eq!(o.minor.roll.state, workshop::milestones::RollState::Waiting);
+    assert_eq!(
+        o.minor.roll.why.as_deref(),
+        Some("1 ticket in 0.10 is still open.")
+    );
+    assert_eq!(o.minor.roll.at.as_deref(), Some("1970-01-01T00:16:40Z"));
+    // Once it closes, the next pass rolls.
+    f.hub().members.retain(|(_, m)| m.issue != 52);
+    keep(&f, &rolling(), &s, 1100).await.unwrap();
+    assert_eq!(bumps(&f).len(), 1);
+}
+
+#[tokio::test]
+async fn a_close_the_sync_had_not_seen_is_seen_by_the_fresh_read() {
+    let d = dir("roll-unseen-close");
+    let s = store(&d);
+    let f = finished();
+    // The sync read #51 open in 0.10; GitHub has it closed now.
+    let l = lineup(&[(51, Some("0.10.0"))], 900);
+    keep_with(&f, &rolling(), &s, 1000, Some(&l)).await.unwrap();
+    let p = s.releases("acme-web").unwrap().pending.unwrap();
+    assert_eq!(p.holds, vec![50, 51]);
+}
+
+#[tokio::test]
+async fn a_held_ticket_or_an_open_pull_request_keeps_a_minor_back() {
+    let d = dir("roll-held");
+    let s = store(&d);
+    let f = finished();
+    f.hub().members[1].1.open_pull = Some(77);
+    keep(&f, &rolling(), &s, 1000).await.unwrap();
+    assert!(bumps(&f).is_empty());
+    assert_eq!(
+        rolled(&s).minor.roll.why.as_deref(),
+        Some("#51 is closed, but pull request #77 for it is still open.")
+    );
+    f.hub().members[1].1.open_pull = None;
+    f.hub().members[1].1.held = true;
+    keep(&f, &rolling(), &s, 1100).await.unwrap();
+    assert!(bumps(&f).is_empty());
+    assert_eq!(
+        rolled(&s).minor.roll.why.as_deref(),
+        Some("#51 in 0.10 is held.")
+    );
+    // A person's hold, kept in the store, holds the same.
+    f.hub().members[1].1.held = false;
+    let hold = queue::ticket::Ticket::Held(queue::ticket::Hold {
+        by: "alice".into(),
+        reason: "wait".into(),
+        waited_on: vec![],
+    });
+    s.set_ticket("acme-web", 50, &hold, None, &[], 1).unwrap();
+    keep(&f, &rolling(), &s, 1200).await.unwrap();
+    assert!(bumps(&f).is_empty());
+    assert_eq!(
+        rolled(&s).minor.roll.why.as_deref(),
+        Some("#50 in 0.10 is held.")
+    );
+}
+
+#[tokio::test]
+async fn an_empty_release_never_rolls() {
+    let d = dir("roll-empty");
+    let s = store(&d);
+    let f = project();
+    f.hub().members = vec![(
+        2,
+        InRelease {
+            completed: false,
+            ..member(50, false)
+        },
+    )];
+    keep(&f, &rolling(), &s, 1000).await.unwrap();
+    assert!(bumps(&f).is_empty());
+    assert_eq!(
+        rolled(&s).minor.roll.why.as_deref(),
+        Some("0.10 holds no finished ticket yet.")
+    );
+}
+
+#[tokio::test]
+async fn a_press_and_the_pass_at_once_open_one_bump() {
+    let d = dir("roll-race");
+    let s = store(&d);
+    let f = finished();
+    // A press in hand: the pass leaves the decision to the next one.
+    {
+        let _press = s.pressing("acme-web").unwrap();
+        keep(&f, &rolling(), &s, 1000).await.unwrap();
+        assert!(bumps(&f).is_empty());
+        assert_eq!(f.hub().member_reads, 0);
+    }
+    // Both at once: one of them opens the bump, the other one does not.
+    f.hub().bump_yields = true;
+    let at = rolling();
+    let (pressed, pass) = tokio::join!(
+        press(&f, &at, &s, "alice", PERSON, &Press::Release, 1100),
+        keep(&f, &at, &s, 1100),
+    );
+    assert!(pass.is_ok(), "{pass:?}");
+    assert_eq!(bumps(&f).len(), 1, "{:?}", f.wrote());
+    let p = s.releases("acme-web").unwrap().pending.unwrap();
+    match pressed {
+        Ok(_) => assert_eq!(p.pressed_by, "alice"),
+        Err(Refused::Conflict(_)) => assert_eq!(p.pressed_by, "industry"),
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_declined_bump_is_not_reopened_until_what_it_holds_changes() {
+    let d = dir("roll-declined");
+    let s = store(&d);
+    let f = finished();
+    keep(&f, &rolling(), &s, 1000).await.unwrap();
+    // A person closes it on GitHub without merging it.
+    f.hub().pulls[0].1.open = false;
+    keep(&f, &rolling(), &s, 1100).await.unwrap();
+    let r = s.releases("acme-web").unwrap();
+    assert_eq!(r.pending, None);
+    let declined = r.declined.unwrap();
+    assert_eq!(
+        (declined.version.as_str(), declined.holds),
+        ("0.10.0", vec![50, 51])
+    );
+    keep(&f, &rolling(), &s, 1200).await.unwrap();
+    assert_eq!(bumps(&f).len(), 1, "not opened again");
+    assert_eq!(
+        rolled(&s).minor.roll.why.as_deref(),
+        Some(
+            "A person closed the version bump of 0.10. It rolls again once what it holds changes."
+        )
+    );
+    // Another ticket closes into it: it rolls again.
+    f.hub().members.push((2, member(53, false)));
+    keep(&f, &rolling(), &s, 1300).await.unwrap();
+    let b = bumps(&f);
+    assert_eq!(b.len(), 2);
+    assert_eq!(b[1].0, APP);
+    assert_eq!(
+        s.releases("acme-web").unwrap().pending.unwrap().holds,
+        vec![50, 51, 53]
+    );
+}
+
+#[tokio::test]
+async fn a_person_may_prepare_a_declined_release() {
+    let d = dir("roll-declined-press");
+    let s = store(&d);
+    let f = finished();
+    keep(&f, &rolling(), &s, 1000).await.unwrap();
+    f.hub().pulls[0].1.open = false;
+    keep(&f, &rolling(), &s, 1100).await.unwrap();
+    let said = press(&f, &rolling(), &s, "alice", PERSON, &Press::Release, 1200)
+        .await
+        .unwrap();
+    assert!(said.said.contains("#101"), "{said:?}");
+    let p = s.releases("acme-web").unwrap().pending.unwrap();
+    assert_eq!(p.pressed_by, "alice");
+    assert!(!p.auto);
+    // A person's bump closed unmerged is no decline.
+    f.hub().pulls[1].1.open = false;
+    s.update_releases("acme-web", |r| {
+        r.declined = None;
+        Ok(())
+    })
+    .unwrap();
+    keep(&f, &setup(true), &s, 1300).await.unwrap();
+    assert_eq!(s.releases("acme-web").unwrap().declined, None);
+}
+
+#[tokio::test]
+async fn release_is_refused_and_the_bump_closed_when_a_ticket_came_in_since() {
+    let d = dir("roll-gained");
+    let s = store(&d);
+    let f = finished();
+    keep(&f, &rolling(), &s, 1000).await.unwrap();
+    // A ticket is put in 0.10 after the bump was prepared.
+    f.hub().members.push((2, member(60, true)));
+    let r = release_bump(&f, &rolling(), &s, PERSON, Kind::Minor).await;
+    assert_eq!(
+        r,
+        Err(Refused::Conflict(
+            "0.10 gained a ticket since the bump was prepared. The bump is closed.".into()
+        ))
+    );
+    assert!(f.wrote().contains(&Wrote::Closed { number: 100 }));
+    assert!(!f.wrote().iter().any(|w| matches!(w, Wrote::Merged { .. })));
+    let kept = s.releases("acme-web").unwrap();
+    assert_eq!(kept.pending, None);
+    // Closed by the refusal, not declined by a person.
+    keep(&f, &rolling(), &s, 1100).await.unwrap();
+    let kept = s.releases("acme-web").unwrap();
+    assert_eq!(kept.declined, None);
+    assert_eq!(bumps(&f).len(), 1, "0.10 has an open ticket now");
+    // Once it closes, the release is decided again with it.
+    f.hub().members.retain(|(_, m)| m.issue != 60);
+    f.hub().members.push((2, member(60, false)));
+    keep(&f, &rolling(), &s, 1200).await.unwrap();
+    assert_eq!(
+        s.releases("acme-web").unwrap().pending.unwrap().holds,
+        vec![50, 51, 60]
+    );
+}
+
+#[tokio::test]
+async fn a_person_s_patch_is_not_held_to_an_empty_current() {
+    let d = dir("roll-person-patch");
+    let s = store(&d);
+    let f = project();
+    f.hub().members = vec![(1, member(7, false)), (1, member(8, true))];
+    press(&f, &setup(true), &s, "alice", PERSON, &Press::Patch, 1000)
+        .await
+        .unwrap();
+    release_bump(&f, &setup(true), &s, PERSON, Kind::Patch)
+        .await
+        .unwrap();
+    assert!(!f.wrote().contains(&Wrote::Closed { number: 100 }));
+}
+
+#[tokio::test]
+async fn a_minor_merged_on_github_with_a_new_ticket_is_tagged_and_the_ticket_moves_on() {
+    let d = dir("roll-carry");
+    let s = store(&d);
+    let f = three(&s).await;
+    // 0.10, milestone 2, finished with #50; the pass prepares it.
+    {
+        let mut h = f.hub();
+        h.milestones[1].closed_issues = 1;
+        h.members = vec![(2, member(50, false))];
+        h.files = vec![("Cargo.toml".into(), "version = \"0.9.0\"\n".into())];
+    }
+    let at = Setup {
+        control: Some(CONTROL),
+        ..rolling()
+    };
+    keep_with(&f, &at, &s, 1100, None).await.unwrap();
+    assert_eq!(
+        s.releases("acme-web").unwrap().pending.unwrap().holds,
+        vec![50]
+    );
+    // #61 comes into 0.10, and a person merges the bump on GitHub anyway.
+    f.hub().members.push((2, member(61, true)));
+    merge(&f);
+    f.hub().wrote.clear();
+    keep_with(&f, &at, &s, 2000, None).await.unwrap();
+    assert!(f.wrote().contains(&Wrote::Tagged {
+        tag: "v0.10.0".into(),
+        sha: "merge-sha".into()
+    }));
+    assert_eq!(s.releases("acme-web").unwrap().carry, vec![61]);
+    // The pass after a sync that read the roll refills the new next, 4,
+    // then moves #61 into it.
+    f.hub().wrote.clear();
+    keep_with(&f, &at, &s, 2200, Some(&lineup(&[], 2100)))
+        .await
+        .unwrap();
+    assert!(
+        f.wrote().contains(&Wrote::Placed {
+            who: APP.into(),
+            issue: 61,
+            milestone: 4
+        }),
+        "{:?}",
+        f.wrote()
+    );
+    assert!(s.releases("acme-web").unwrap().carry.is_empty());
 }

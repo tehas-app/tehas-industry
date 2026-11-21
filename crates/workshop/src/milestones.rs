@@ -7,6 +7,10 @@
 //! reads them. The queue takes work in release order (spec
 //! `docs/specs/2026-11-12-release-target.md`).
 //!
+//! With `[release] roll = "prepare"` a pass opens the bump of a finished
+//! release on its own, as the App, and a person still merges it
+//! ([`keep_with`], `queue::release::ready`).
+//!
 //! The names, versions and the bump are `queue::milestone`'s pure functions.
 //! GitHub is reached through [`Forge`], which `Gh` implements; what waits for
 //! a merge is in the store, so a restart between a press and its merge still
@@ -153,6 +157,21 @@ pub fn sort_of(issue_type: Option<&str>, title: &str) -> Sort {
     }
 }
 
+/// One issue of a milestone as [`Forge::members`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InRelease {
+    pub issue: u64,
+    pub title: String,
+    pub kind: Sort,
+    pub open: bool,
+    /// Closed as completed.
+    pub completed: bool,
+    /// It carries industry's hold label.
+    pub held: bool,
+    /// An open pull request that names it.
+    pub open_pull: Option<u64>,
+}
+
 /// The default branch's head and the release files as they are there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Base {
@@ -252,19 +271,32 @@ pub trait Forge: Sync {
         repo: &str,
         paths: &[String],
     ) -> impl Future<Output = Result<Base, String>> + Send;
-    /// Opens `bump` on a branch from `base` as the person, and gives the pull
-    /// request's number, head and address. A branch of the same name that holds industry's own
-    /// bump, left by a pull request closed unmerged, is moved to the new one.
-    /// One an open pull request uses, or one that is not such a bump, is
-    /// refused.
+    /// Opens `bump` on a branch from `base` as `who`, a person or the App,
+    /// and gives the pull request's number, head and address. A branch of
+    /// the same name that holds industry's own bump, left by a pull request
+    /// closed unmerged, is moved to the new one. One an open pull request
+    /// uses, or one that is not such a bump, is refused.
     fn open_bump(
         &self,
-        token: &str,
+        who: As<'_>,
         repo: &str,
         base: &Base,
         bump: &Bump,
     ) -> impl Future<Output = Result<Opened, String>> + Send;
     fn pull(&self, repo: &str, number: u64) -> impl Future<Output = Result<Pull, String>> + Send;
+    /// Closes pull request `number` unmerged, as the App.
+    fn close_pull(
+        &self,
+        repo: &str,
+        number: u64,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+    /// Every issue milestone `milestone` holds, open and closed, read from
+    /// GitHub now: what industry decides a release on.
+    fn members(
+        &self,
+        repo: &str,
+        milestone: u64,
+    ) -> impl Future<Output = Result<Vec<InRelease>, String>> + Send;
     /// Merges pull request `number` as the person, only while its head is
     /// `head`. Never with an administrator's bypass: GitHub's own rules of
     /// the branch hold.
@@ -314,6 +346,33 @@ pub struct Pending {
     /// What it releases, for the changelog.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<Held>,
+    /// Industry prepared it on its own (`[release] roll = "prepare"`), as
+    /// [`INDUSTRY`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+}
+
+/// Who `pressed_by` names when industry prepared a release on its own.
+pub const INDUSTRY: &str = "industry";
+
+/// An automatic bump a person closed unmerged: its version and what it
+/// held. Industry does not prepare that release again until what it holds
+/// changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Declined {
+    pub version: String,
+    pub kind: Kind,
+    pub holds: Vec<u64>,
+}
+
+/// Why the last pass that read a release again did not roll it forward,
+/// for Obeya: the kind, the version, when, and the sentence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checked {
+    pub kind: Kind,
+    pub version: String,
+    pub at: i64,
+    pub why: String,
 }
 
 /// A release made: who pressed, who merged, and what it tagged.
@@ -358,6 +417,17 @@ pub struct Releases {
     /// refill wait for a later one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slots_at: Option<i64>,
+    /// The automatic bump a person closed last without merging it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declined: Option<Declined>,
+    /// What the last pass that read a release again found against rolling
+    /// it, one a kind at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked: Vec<Checked>,
+    /// Open issues of a minor merged on GitHub that its bump did not hold:
+    /// a pass moves them on to the new next release.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carry: Vec<u64>,
 }
 
 /// How far before the last read the next one starts, in seconds: room for
@@ -764,6 +834,13 @@ pub async fn keep_with<F: Forge>(
                 .ok_or_else(|| format!("store: {:?} is not a version", p.version))?;
             forge.tag(repo, &v.tag(), &sha).await?;
             tags.push(v.tag());
+            // A ticket that came into the minor after its bump was prepared
+            // is not in it: it moves on to the new next release.
+            let carry = if p.kind == Kind::Minor {
+                gained(forge, repo, &forge.milestones(repo).await?, &p).await?
+            } else {
+                Vec::new()
+            };
             let done = Done {
                 version: p.version.clone(),
                 kind: p.kind,
@@ -781,14 +858,33 @@ pub async fn keep_with<F: Forge>(
                     let over = r.done.len().saturating_sub(DONE_MAX);
                     r.done.drain(..over);
                     r.pending = None;
+                    r.declined = None;
+                    r.checked.clear();
+                    for n in &carry {
+                        if !r.carry.contains(n) {
+                            r.carry.push(*n);
+                        }
+                    }
                 }
                 Ok(())
             })?;
-        } else if !pull.open {
-            // Closed without a merge: the press is over, and nothing is tagged.
+        } else if !pull.open
+            // A Release press that closes a bump holds the lock: its close
+            // is no person's decline, so it is left to the press.
+            && let Some(_pressing) = store.pressing(factory)
+        {
+            // Closed without a merge: the press is over, and nothing is
+            // tagged. An automatic bump a person closed is declined.
             store.update_releases(factory, |r| {
                 if r.pending.as_ref() == Some(&p) {
                     r.pending = None;
+                    if p.auto {
+                        r.declined = Some(Declined {
+                            version: p.version.clone(),
+                            kind: p.kind,
+                            holds: p.holds.clone(),
+                        });
+                    }
                 }
                 Ok(())
             })?;
@@ -875,6 +971,25 @@ pub async fn keep_with<F: Forge>(
         if refilled.is_some() {
             all = forge.milestones(repo).await?;
         }
+        // After the refill, which fills only an empty next, so a pass after
+        // the roll waits for it: a ticket carried over from the minor
+        // released joins what the refill took.
+        let after = store.releases(factory)?;
+        let carry = after.carry;
+        let handled = after.refilled.as_deref().and_then(Version::parse);
+        if !carry.is_empty()
+            && handled.is_some_and(|h| h.milestone() == latest.milestone())
+            && let (_, Some((_, next))) = current_and_next(&all, setup.mode, standing)
+        {
+            for n in &carry {
+                forge.set_milestone(As::App, repo, *n, next.number).await?;
+            }
+            store.update_releases(factory, |r| {
+                r.carry.retain(|n| !carry.contains(n));
+                Ok(())
+            })?;
+            all = forge.milestones(repo).await?;
+        }
     }
     let epics = forge.recent_epics(repo).await?;
     // As they are now, a press during this pass included.
@@ -894,7 +1009,321 @@ pub async fn keep_with<F: Forge>(
     out.bump = read
         .filter(|(n, _)| kept.pending.as_ref().is_some_and(|p| p.pull == *n))
         .map(|(n, p)| BumpRead::of(n, &p));
+    if let Some(p) = roll_forward(forge, setup, store, &out, now).await? {
+        out.pending = Some(p);
+        out.buttons = Buttons::default();
+    }
     Ok((out, refilled))
+}
+
+/// The open issues of the milestone `p` releases, among `all`: those that
+/// came into it after its bump was prepared, since a bump holds only closed
+/// ones. None when that milestone is not open any more.
+async fn gained<F: Forge>(
+    forge: &F,
+    repo: &str,
+    all: &[Milestone],
+    p: &Pending,
+) -> Result<Vec<u64>, String> {
+    let v = Version::parse(&p.version)
+        .ok_or_else(|| format!("store: {:?} is not a version", p.version))?
+        .milestone();
+    let Some(m) = all
+        .iter()
+        .find(|m| m.open && ms::parse_title(&m.title).is_some_and(|(o, _)| o == v))
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(forge
+        .members(repo, m.number)
+        .await?
+        .into_iter()
+        .filter(|i| i.open)
+        .map(|i| i.issue)
+        .collect())
+}
+
+/// The issues of a milestone as the release rules read them: each with
+/// whether it is held, by industry's label or by a person's hold in the
+/// store.
+fn as_members(
+    store: &Store,
+    factory: &str,
+    read: &[InRelease],
+) -> Result<Vec<release::Member>, String> {
+    read.iter()
+        .map(|i| {
+            Ok(release::Member {
+                issue: i.issue,
+                open: i.open,
+                completed: i.completed,
+                held: i.held || store.hold(factory, i.issue)?.is_some(),
+                open_pull: i.open_pull,
+            })
+        })
+        .collect()
+}
+
+/// One kind of release as a pass weighs it: the version it makes, the
+/// milestone's title and short version, and whether it is done.
+struct Weighed {
+    kind: Kind,
+    version: Version,
+    title: String,
+    short: String,
+    done: Result<Vec<Held>, release::NotYet>,
+}
+
+/// The release rolled forward when `[release] roll = "prepare"` and one is
+/// done (spec `docs/specs/2026-11-12-release-target.md`, "The release rolls
+/// on its own"). Only when the view's counts say it may be done: then,
+/// under the press lock a person's press takes too, the tags, milestones
+/// and the issues of each release are read from GitHub again and weighed
+/// by `queue::release`'s rules. The one picked is prepared as the App
+/// through the code a person's Prepare runs, and holds exactly the issues
+/// read here. What kept each other one back is kept for Obeya. A pass that
+/// finds the lock taken leaves the decision to the next one.
+async fn roll_forward<F: Forge>(
+    forge: &F,
+    setup: &Setup,
+    store: &Store,
+    v: &View,
+    now: i64,
+) -> Result<Option<Pending>, String> {
+    let Some(rel) = setup
+        .release
+        .as_ref()
+        .filter(|r| r.roll == settings::Roll::Prepare)
+    else {
+        return Ok(None);
+    };
+    if setup.mode != settings::Milestones::Industry || v.own_releases || v.pending.is_some() {
+        return Ok(None);
+    }
+    let patch_may = v
+        .current
+        .as_ref()
+        .is_some_and(|c| release::patch_may_be_done(c.open_issues, v.patch_holds.len()).is_ok());
+    let minor_may = v
+        .next
+        .as_ref()
+        .is_some_and(|n| release::minor_may_be_done(n.open_issues, n.closed_issues).is_ok());
+    if !patch_may && !minor_may {
+        return Ok(None);
+    }
+    let factory = setup.factory.as_str();
+    let repo = setup.repo.as_str();
+    let Some(_pressing) = store.pressing(factory) else {
+        return Ok(None);
+    };
+    let kept = store.releases(factory)?;
+    if kept.pending.is_some() {
+        return Ok(None);
+    }
+    let tags = forge.tags(repo).await?;
+    let standing = ms::standing(&tags);
+    if matches!(standing, Standing::Pre(_)) {
+        return Ok(None);
+    }
+    let all = forge.milestones(repo).await?;
+    let (current, next) = current_and_next(&all, setup.mode, standing);
+    let released: BTreeSet<u64> = kept.done.iter().flat_map(|d| d.holds.clone()).collect();
+    let weigh = async |kind: Kind, version: Version, m: &Milestone| -> Result<Weighed, String> {
+        let read = forge.members(repo, m.number).await?;
+        let members = as_members(store, factory, &read)?;
+        let done = match kind {
+            Kind::Patch => release::patch_done(&members, &released),
+            _ => release::minor_done(&members),
+        }
+        .and_then(|holds| {
+            let declined = kept.declined.as_ref().is_some_and(|d| {
+                d.kind == kind
+                    && d.version == version.to_string()
+                    && release::declined(&d.holds, &holds)
+            });
+            if declined {
+                return Err(release::NotYet::Declined);
+            }
+            Ok(read
+                .iter()
+                .filter(|i| holds.contains(&i.issue))
+                .map(|i| Held {
+                    issue: i.issue,
+                    title: i.title.clone(),
+                    kind: i.kind,
+                })
+                .collect())
+        });
+        Ok(Weighed {
+            kind,
+            version,
+            title: m.title.clone(),
+            short: ms::parse_title(&m.title)
+                .map(|(v, _)| short(v))
+                .unwrap_or_default(),
+            done,
+        })
+    };
+    let patch = match (patch_may, current, standing.patch()) {
+        (true, Some(c), Some(ver)) => Some(weigh(Kind::Patch, ver, c).await?),
+        _ => None,
+    };
+    let minor = match (minor_may, next) {
+        (true, Some((ver, m))) => Some(weigh(Kind::Minor, ver, m).await?),
+        _ => None,
+    };
+    let none = Err(release::NotYet::Unfinished);
+    let pick = release::ready(
+        patch.as_ref().map_or(&none, |w| &w.done),
+        minor.as_ref().map_or(&none, |w| &w.done),
+        false,
+    );
+    let chosen = match pick {
+        Some(release::Pick::Patch) => patch.as_ref(),
+        Some(release::Pick::Minor) => minor.as_ref(),
+        None => None,
+    };
+    let mut checked: Vec<Checked> = [&patch, &minor]
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            w.done.as_ref().err().map(|why| Checked {
+                kind: w.kind,
+                version: w.version.to_string(),
+                at: now,
+                why: why.said(&w.short),
+            })
+        })
+        .collect();
+    let mut prepared = None;
+    if let Some(w) = chosen
+        && let Ok(holds) = &w.done
+    {
+        let by = Who {
+            who: As::App,
+            login: INDUSTRY,
+            said: "prepared by industry on its own: every issue in it is closed".to_owned(),
+        };
+        match open_release(
+            forge,
+            setup,
+            rel,
+            store,
+            &by,
+            w.kind,
+            w.version,
+            &w.title,
+            holds.clone(),
+            now,
+        )
+        .await
+        {
+            Ok(p) => prepared = Some(p),
+            Err(Refused::Conflict(why)) => checked.push(Checked {
+                kind: w.kind,
+                version: w.version.to_string(),
+                at: now,
+                why,
+            }),
+            Err(Refused::Failed(e)) => checked.push(Checked {
+                kind: w.kind,
+                version: w.version.to_string(),
+                at: now,
+                why: format!(
+                    "GitHub did not take the version bump ({e}). The next pass tries again."
+                ),
+            }),
+        }
+    }
+    store.update_releases(factory, |r| {
+        r.checked = checked;
+        Ok(())
+    })?;
+    Ok(prepared)
+}
+
+/// Who prepares a release: as whom it is written, the login the record
+/// names, and how the bump's text says it was made.
+struct Who<'a> {
+    who: As<'a>,
+    login: &'a str,
+    said: String,
+}
+
+/// Opens the version bump of `version` and records it as pending: the one
+/// step a person's Prepare and an automatic roll share. The caller holds
+/// the press lock. `holds` is what it releases.
+#[allow(clippy::too_many_arguments)]
+async fn open_release<F: Forge>(
+    forge: &F,
+    setup: &Setup,
+    release: &settings::Release,
+    store: &Store,
+    by: &Who<'_>,
+    kind: Kind,
+    version: Version,
+    title: &str,
+    holds: Vec<Held>,
+    now: i64,
+) -> Result<Pending, Refused> {
+    let repo = setup.repo.as_str();
+    let base = forge.base(repo, &release.files).await.map_err(failed)?;
+    let files =
+        ms::bump(&base.files, &release.pattern, &version.to_string()).map_err(Refused::Conflict)?;
+    let list: String = holds
+        .iter()
+        .map(|r| format!("- #{} {}\n", r.issue, r.title))
+        .collect();
+    let bump = Bump {
+        branch: format!("release-{}", version.tag()),
+        title: format!("release {}", version.tag()),
+        body: format!(
+            "Release {} of {title}, {}.\n\n\
+             {}\nIndustry tags the merge commit {} once a person merges this.\n",
+            version.tag(),
+            by.said,
+            if list.is_empty() {
+                String::new()
+            } else {
+                format!("It releases:\n\n{list}")
+            },
+            version.tag()
+        ),
+        files,
+    };
+    let opened = forge
+        .open_bump(by.who, repo, &base, &bump)
+        .await
+        .map_err(failed)?;
+    let pull = opened.number;
+    let pending = Pending {
+        version: version.to_string(),
+        kind,
+        pull,
+        pressed_by: by.login.to_owned(),
+        pressed_at: now,
+        holds: holds.iter().map(|r| r.issue).collect(),
+        head: opened.head,
+        url: opened.url,
+        changes: holds,
+        auto: matches!(by.who, As::App),
+    };
+    store
+        .update_releases(&setup.factory, |r| match &r.pending {
+            // Not reached while presses are one at a time; kept so a
+            // recorded press is never overwritten.
+            Some(p) => Err(format!(
+                "pull request #{pull} is open, but {} already waits on #{}",
+                p.version, p.pull
+            )),
+            None => {
+                r.pending = Some(pending.clone());
+                r.checked.clear();
+                Ok(())
+            }
+        })
+        .map_err(failed)?;
+    Ok(pending)
 }
 
 /// The roll after a release: the backlog retitled one minor up under its
@@ -1254,59 +1683,16 @@ pub async fn press<F: Forge>(
                 let holds = forge.closed_held(repo, m.number).await.map_err(failed)?;
                 (v, kind, holds, m.title.clone())
             };
-            let base = forge.base(repo, &release.files).await.map_err(failed)?;
-            let files = ms::bump(&base.files, &release.pattern, &version.to_string())
-                .map_err(Refused::Conflict)?;
-            let list: String = holds
-                .iter()
-                .map(|r| format!("- #{} {}\n", r.issue, r.title))
-                .collect();
-            let bump = Bump {
-                branch: format!("release-{}", version.tag()),
-                title: format!("release {}", version.tag()),
-                body: format!(
-                    "Release {} of {title}, pressed by @{login} in the Milestones view.\n\n\
-                     {}\nIndustry tags the merge commit {} once a person merges this.\n",
-                    version.tag(),
-                    if list.is_empty() {
-                        String::new()
-                    } else {
-                        format!("It releases:\n\n{list}")
-                    },
-                    version.tag()
-                ),
-                files,
+            let by = Who {
+                who: As::Person(token),
+                login,
+                said: format!("pressed by @{login} in the Milestones view"),
             };
-            let opened = forge
-                .open_bump(token, repo, &base, &bump)
-                .await
-                .map_err(failed)?;
-            let pull = opened.number;
-            let pending = Pending {
-                version: version.to_string(),
-                kind,
-                pull,
-                pressed_by: login.to_owned(),
-                pressed_at: now,
-                holds: holds.iter().map(|r| r.issue).collect(),
-                head: opened.head,
-                url: opened.url,
-                changes: holds,
-            };
-            store
-                .update_releases(&setup.factory, |r| match &r.pending {
-                    // Not reached while presses are one at a time; kept so a
-                    // recorded press is never overwritten.
-                    Some(p) => Err(format!(
-                        "pull request #{pull} is open, but {} already waits on #{}",
-                        p.version, p.pull
-                    )),
-                    None => {
-                        r.pending = Some(pending.clone());
-                        Ok(())
-                    }
-                })
-                .map_err(failed)?;
+            let pending = open_release(
+                forge, setup, release, store, &by, kind, version, &title, holds, now,
+            )
+            .await?;
+            let pull = pending.pull;
             Ok(Pressed {
                 said: format!("Pull request #{pull} bumps the version to {version}"),
                 pending: Some(pending),
@@ -1384,6 +1770,42 @@ pub struct Offer {
     pub changes: Vec<Held>,
     /// The release notes the bump writes. Industry's bump writes none.
     pub notes: Option<String>,
+    /// Whether it rolls forward on its own, and where that stands.
+    pub roll: Rolling,
+}
+
+/// Where a release stands on rolling forward on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RollState {
+    /// It does not roll on its own: `[release] roll` is off, or the
+    /// factory makes no releases this way.
+    Off,
+    /// Something keeps it back, which `why` says.
+    Waiting,
+    /// It is done, so the next pass prepares it.
+    Due,
+    /// Its bump is open, and waits on its checks or a person's Release
+    /// press.
+    Prepared,
+}
+
+/// A release's roll as Obeya shows it: the setting, the state, when the
+/// state was reached as far as industry knows (RFC 3339, else null), and
+/// why, null when there is nothing to say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Rolling {
+    pub mode: settings::Roll,
+    pub state: RollState,
+    pub at: Option<String>,
+    pub why: Option<String>,
+}
+
+pub const ROLL_OFF: &str = "A person prepares each release: rolling forward is off.";
+
+fn stamp(t: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(t, 0)
+        .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 /// The minor and the patch release, as Obeya offers them.
@@ -1450,8 +1872,12 @@ pub fn merge_gate(b: &BumpRead, prepared: Option<&str>) -> Result<(), &'static s
 /// pass read and the release pending in the store now, which a press since
 /// the pass may have set. Built on the page's own buttons: a release can be
 /// prepared exactly when the page's button for it is there and enabled.
-/// `release`: the factory has release settings.
-pub fn offers(v: &View, release: bool, pending: Option<&Pending>) -> Offers {
+/// `roll`: the factory's `[release] roll`, None without release settings.
+/// `kept`: the releases in the store now, for the pending bump and what the
+/// last pass found against rolling each one forward.
+pub fn offers(v: &View, roll: Option<settings::Roll>, kept: &Releases) -> Offers {
+    let release = roll.is_some();
+    let pending = kept.pending.as_ref();
     let block = if !release {
         Some(NO_SETTING)
     } else if v.hand {
@@ -1525,8 +1951,80 @@ pub fn offers(v: &View, release: bool, pending: Option<&Pending>) -> Offers {
                 },
             },
         };
+        let short = match kind {
+            Kind::Patch => v.current.as_ref(),
+            _ => v.next.as_ref(),
+        }
+        .map(|m| {
+            if m.version.is_empty() {
+                m.title.clone()
+            } else {
+                m.version.clone()
+            }
+        })
+        .unwrap_or_default();
+        let patch_first = kind != Kind::Patch
+            && v.current.as_ref().is_some_and(|c| {
+                release::patch_may_be_done(c.open_issues, v.patch_holds.len()).is_ok()
+            });
+        let hint = match kind {
+            Kind::Patch => v
+                .current
+                .as_ref()
+                .map(|c| release::patch_may_be_done(c.open_issues, v.patch_holds.len())),
+            _ => v
+                .next
+                .as_ref()
+                .map(|n| release::minor_may_be_done(n.open_issues, n.closed_issues)),
+        };
+        let mode = roll.unwrap_or_default();
+        let waiting = |why: String, at: Option<i64>| Rolling {
+            mode,
+            state: RollState::Waiting,
+            at: at.and_then(stamp),
+            why: Some(why),
+        };
+        let checked = kept
+            .checked
+            .iter()
+            .find(|c| c.kind == kind && Some(&c.version) == version.as_ref());
+        let rolling = if mode == settings::Roll::Off || block.is_some() {
+            Rolling {
+                mode,
+                state: RollState::Off,
+                at: None,
+                why: Some(block.unwrap_or(ROLL_OFF).to_owned()),
+            }
+        } else if let Some(p) = prepared {
+            Rolling {
+                mode,
+                state: RollState::Prepared,
+                at: stamp(p.pressed_at),
+                why: None,
+            }
+        } else if pending.is_some() {
+            waiting(OTHER_WAITS.to_owned(), None)
+        } else if let (false, Some(why)) = (prepare.can, prepare.why.clone()) {
+            waiting(why, None)
+        } else if let Some(Err(not)) = &hint {
+            waiting(not.said(&short), None)
+        } else if hint.is_none() {
+            waiting(release::NotYet::Unfinished.said(&short), None)
+        } else if patch_first {
+            waiting(release::NotYet::PatchFirst.said(&short), None)
+        } else if let Some(c) = checked {
+            waiting(c.why.clone(), Some(c.at))
+        } else {
+            Rolling {
+                mode,
+                state: RollState::Due,
+                at: None,
+                why: None,
+            }
+        };
         Offer {
             version,
+            roll: rolling,
             state: if prepared.is_some() {
                 Stage::Prepared
             } else {
@@ -1546,6 +2044,19 @@ pub fn offers(v: &View, release: bool, pending: Option<&Pending>) -> Offers {
         minor: offer(Kind::Minor),
         patch: offer(Kind::Patch),
     }
+}
+
+/// The sentence a Release press refused for a ticket that came into the
+/// release after its bump was prepared.
+pub fn gained_said(version: &str, n: usize) -> String {
+    let short =
+        Version::parse(version).map_or_else(|| version.to_owned(), |v| short(v.milestone()));
+    let what = if n == 1 {
+        "a ticket".to_owned()
+    } else {
+        format!("{n} tickets")
+    };
+    format!("{short} gained {what} since the bump was prepared. The bump is closed.")
 }
 
 /// What a release press merged.
@@ -1580,6 +2091,30 @@ pub async fn release_bump<F: Forge>(
     let pull = forge.pull(&setup.repo, p.pull).await.map_err(failed)?;
     if pull.merged {
         return Err(conflict("The version bump is merged already."));
+    }
+    if !pull.open {
+        return Err(conflict(BUMP_CLOSED));
+    }
+    // A minor, and an automatic patch, was prepared with no issue of its
+    // milestone open: one open now came in since, and is not in the bump.
+    if p.kind != Kind::Patch || p.auto {
+        let all = forge.milestones(&setup.repo).await.map_err(failed)?;
+        let more = gained(forge, &setup.repo, &all, &p).await.map_err(failed)?;
+        if !more.is_empty() {
+            forge
+                .close_pull(&setup.repo, p.pull)
+                .await
+                .map_err(failed)?;
+            store
+                .update_releases(&setup.factory, |r| {
+                    if r.pending.as_ref() == Some(&p) {
+                        r.pending = None;
+                    }
+                    Ok(())
+                })
+                .map_err(failed)?;
+            return Err(conflict(gained_said(&p.version, more.len())));
+        }
     }
     let read = BumpRead::of(p.pull, &pull);
     merge_gate(&read, p.head.as_deref()).map_err(conflict)?;

@@ -292,8 +292,76 @@ them, the roll, the strays and the refill.
 - **Pure.** Each rule is a pure function in `queue::release`, with its own
   tests (AGENTS.md rule 4): `auto`, `place`, `order_after`,
   `order_after_auto`, `urgent`, `board`, `basis`, `strays`, `writes`,
-  `slots`, `extra`, `roll` and `refill`. The workshop reads the tracker and the store and writes what
-  they return.
+  `slots`, `extra`, `roll`, `refill`, and for the roll forward
+  `minor_done`, `patch_done`, `minor_may_be_done`, `patch_may_be_done`,
+  `ready` and `declined`. The workshop reads the tracker and the store and
+  writes what they return.
+
+## The release rolls on its own
+
+Settled on 2026-11-21 (#1502). A finished release may roll forward without
+a person pressing Prepare. A person still merges every bump (AGENTS.md
+rule 6).
+
+- **The setting.** `[release] roll` in `factory.toml`: `"off"`, the
+  default, leaves both presses to a person; `"prepare"` lets industry open
+  the version bump on its own. Any other value stops the command with 78
+  and names the fix. There is no merge mode. A factory with no
+  `[release]`, milestones kept by hand, or a project that makes its own
+  releases rolls nothing and says why.
+- **When a release is done.** A minor, next, is done when none of its
+  issues is open, epics included; at least one is closed as completed, so
+  an empty release or one of "not planned" closes only never rolls; none
+  is held, by industry's label or a person's hold; and no open pull request
+  names one, so a ticket closed by hand while its pull request is open is
+  not done (`queue::release::minor_done`). A patch, current, is done when
+  none of its issues is open and it holds an issue closed as completed
+  that no release took yet, none of those held or named by an open pull
+  request (`patch_done`). When both are done the patch goes first, and one
+  bump waits at a time (`ready`).
+- **No timer, no waiting.** A pass weighs a release only when the
+  milestone's own counts say it may be done (`minor_may_be_done`,
+  `patch_may_be_done`). Then it takes the press lock a person's Prepare
+  and Release take, so one of them decides at a time, and reads the tags,
+  the milestones and every issue of the release from GitHub again, not
+  from the sync. A close the sync has not seen is seen there. A pass that
+  finds the lock taken leaves the decision to the next one.
+- **The bump holds a fixed set.** The release picked is prepared through
+  the code a person's Prepare runs, as the App, with `pressed_by`
+  `"industry"` and `auto` in the store, and holds exactly the issues
+  closed as completed in that read. Anything that closes later goes into
+  the next release.
+- **Release checks again.** A Release press of a minor, or of a patch
+  industry prepared, reads the release's issues again before it merges. If
+  one is open, it came in after the bump was prepared: the press is
+  refused with 409, "0.11 gained a ticket since the bump was prepared. The
+  bump is closed.", the bump is closed as the App, and the next pass
+  decides again. A minor merged on GitHub anyway is tagged as before, and
+  its open issues move on to the new next release once the pass after the
+  roll has refilled it.
+- **Declined.** A person who closes an automatic bump without merging it
+  declines it: industry keeps its version and what it held
+  (`Releases.declined`), and does not prepare that release again until
+  what it holds changes (`queue::release::declined`), as when another
+  ticket closes into it. A person's own Prepare always works. A bump the
+  Release press closed is not a decline.
+- **In Obeya.** Each offer in `GET .../releases` carries `roll`, `{"mode",
+  "state", "at", "why"}`. `mode` is the setting, `"off"` or `"prepare"`
+  (`"off"` without `[release]`). `state` is one of:
+  - `off`: it does not roll on its own; `why` says it is off, or why this
+    factory rolls nothing;
+  - `waiting`: something keeps it back, which `why` says, such as "2
+    tickets in 1.4 are still open.", "#51 is closed, but pull request #77
+    for it is still open.", "The patch release goes first." or that a
+    person closed its bump;
+  - `due`: it is done, so the next pass prepares it; `why` is null;
+  - `prepared`: its bump is open and waits on its checks or a person's
+    Release press; `why` is null.
+
+  `at` is an RFC 3339 time or null: when the bump was prepared, for
+  `prepared`, and when a pass last read the release again, for a `waiting`
+  that comes from that read (`Releases.checked`). The roll is part of
+  `milestones::offers`, with its own tests.
 
 ## Before the first release, and during prereleases
 
