@@ -20,7 +20,7 @@ pub const CHAT_CSS: &str = "/chat.4bdb0987.css";
 /// `chat.js` as the pages name it.
 pub const CHAT_JS: &str = "/chat.832e52da.js";
 /// `feed.js` as the pages name it.
-pub const FEED_JS: &str = "/feed.8420e891.js";
+pub const FEED_JS: &str = "/feed.7f9c4e66.js";
 /// `industry-ask.render.js` as the pages name it.
 pub const INDUSTRY_ASK_RENDER_JS: &str = "/industry-ask.render.288d24d6.js";
 /// `industry-chat-bar.js` as the pages name it.
@@ -54,7 +54,7 @@ pub const INDUSTRY_TICKET_STATE_JS: &str = "/industry-ticket.state.badd7309.js";
 /// `industry-ticket.wire.js` as the pages name it.
 pub const INDUSTRY_TICKET_WIRE_JS: &str = "/industry-ticket.wire.86d5180a.js";
 /// `island.js` as the pages name it.
-pub const ISLAND_JS: &str = "/island.2f9c8d0e.js";
+pub const ISLAND_JS: &str = "/island.d131794e.js";
 /// `kit.css` as the pages name it.
 pub const KIT_CSS: &str = "/kit.2c23133c.css";
 /// `kit.js` as the pages name it.
@@ -64,17 +64,17 @@ pub const LANDING_JS: &str = "/landing.b9ac809d.js";
 /// `milestones.js` as the pages name it.
 pub const MILESTONES_JS: &str = "/milestones.900b1e75.js";
 /// `parts.js` as the pages name it.
-pub const PARTS_JS: &str = "/parts.42e6cac8.js";
+pub const PARTS_JS: &str = "/parts.b3737527.js";
 /// `press.js` as the pages name it.
-pub const PRESS_JS: &str = "/press.783b4c91.js";
+pub const PRESS_JS: &str = "/press.aa2bb391.js";
 /// `request.js` as the pages name it.
-pub const REQUEST_JS: &str = "/request.b2368766.js";
+pub const REQUEST_JS: &str = "/request.1b7f4ba3.js";
 /// `solid.js` as the pages name it.
 pub const SOLID_JS: &str = "/solid.445e62f1.js";
 /// `state.js` as the pages name it.
-pub const STATE_JS: &str = "/state.4778e78a.js";
+pub const STATE_JS: &str = "/state.b369a912.js";
 /// `stream.js` as the pages name it.
-pub const STREAM_JS: &str = "/stream.a9a9e33d.js";
+pub const STREAM_JS: &str = "/stream.832ae2f5.js";
 /// `swap.js` as the pages name it.
 pub const SWAP_JS: &str = "/swap.b1820c81.js";
 /// `theme-beesknees26.css` as the pages name it.
