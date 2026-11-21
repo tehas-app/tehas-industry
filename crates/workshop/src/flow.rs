@@ -466,12 +466,12 @@ mod tests {
             before: "Waiting".into(),
             after: "Ready".into(),
             source: queue::ticket::Source::Person("janit".into()),
-            what: "janit added tehas:ready".into(),
+            what: format!("janit added {READY}"),
         }]);
         assert_eq!(
             states[0].to_json(),
             json!({"at": "1970-01-01T00:01:40Z", "who": "janit", "kind": "state",
-                   "from": "Waiting", "to": "Ready", "says": "janit added tehas:ready",
+                   "from": "Waiting", "to": "Ready", "says": format!("janit added {READY}"),
                    "read_from": "person"})
         );
         let presses = press_events(&[ChatRow {

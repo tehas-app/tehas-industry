@@ -28,7 +28,8 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 /// The verbs here, as `mw-mem`'s usage says them.
-pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
+pub const USAGE: &str = queue::fill!(
+    "Usage: MW_FACTORY=<name> mw-mem <command> [args]
   init                                    create the tables (safe to repeat)
   case add <issue> <signal> <cause> <action> [evidence]
                                           a run that needed you; prints its id
@@ -109,8 +110,8 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           brackets, each open issue whose last
                                           ask was answered that long ago and
                                           which still carries
-                                          needs-human-attention or
-                                          tehas:question, or has not changed
+                                          {label::NEEDS_PERSON} or
+                                          {label::QUESTION}, or has not changed
                                           since the answer
   ask answer <id> <answer>                record the owner's answer. An answer
                                           that ends in '?', lists choices
@@ -179,7 +180,8 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           are this factory's
 case open, ask open, ask stale, hold list and hold free exit 1, after what
 they read and a line `unread <n> rows under another industry name`, when
-this factory has such rows under another industry name: adopt moves them.";
+this factory has such rows under another industry name: adopt moves them."
+);
 
 /// Why a verb stopped: its exit code, the line it says on stderr, and what
 /// it still prints on standard output (`hold free`'s holds).

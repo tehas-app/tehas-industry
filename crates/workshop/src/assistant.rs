@@ -27,7 +27,7 @@ use crate::store::{ChatKind, ChatRow};
 use crate::ticket_chat::{self, Fut, ISSUE_MAX, proposable};
 
 /// The rules and the voice the model is given.
-pub const SYSTEM: &str = include_str!("assistant.md");
+pub const SYSTEM: &str = queue::fill!(include_str!("assistant.md"));
 
 pub const READ_TICKET: &str = "read_ticket";
 pub const READ_ENTRY: &str = "read_entry";

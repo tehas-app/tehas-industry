@@ -51,8 +51,18 @@ pub mod label {
     /// lists it since v1.0.0-beta.7.
     pub const IMPROVEMENT: &str = "tehas:improvement";
 
-    /// Every label above, in the order of `labels.tsv`.
-    pub const ALL: [&str; 22] = [
+    // ALL and NAMED come from one list of the consts, so a name cannot be
+    // paired with another const's label. The consts above stay plain items:
+    // the surface generator reads ESCALATED and BLOCKED from the source.
+    macro_rules! listed {
+        ($($name:ident),+ $(,)?) => {
+            /// Every label above, in the order of `labels.tsv`.
+            pub const ALL: [&str; 22] = [$($name),+];
+            /// Each label of [`ALL`] by the name of its const, for [`crate::fill`].
+            const NAMED: [(&str, &str); 22] = [$((stringify!($name), $name)),+];
+        };
+    }
+    listed!(
         READY,
         RUNNING,
         AWAITING_MERGE,
@@ -75,7 +85,7 @@ pub mod label {
         FINISH,
         PROTOTYPE,
         IMPROVEMENT,
-    ];
+    );
 
     /// The flows the dispatcher keeps a `tehas:blocked` issue out of its
     /// ready list for. A lone `tehas:blocked` starts once its blockers
@@ -100,6 +110,113 @@ pub mod label {
     pub fn starts(mut has: impl FnMut(&str) -> bool) -> bool {
         has(READY) || (has(BLOCKED) && !FLOWS.iter().any(|f| has(f)))
     }
+
+    /// How a placeholder for a label begins, in a text [`crate::fill`] fills.
+    const OPEN: &[u8] = b"{label::";
+    /// What a near miss begins with, in any case: `{label`, `{Label`.
+    const NEAR: &[u8] = b"{label";
+
+    const fn starts_at(text: &[u8], at: usize, part: &[u8]) -> bool {
+        if at + part.len() > text.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < part.len() {
+            if text[at + i] != part[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    const fn near_at(text: &[u8], at: usize) -> bool {
+        if at + NEAR.len() > text.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < NEAR.len() {
+            if text[at + i].to_ascii_lowercase() != NEAR[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// The placeholder at `at` in `text`: its length and its label. One
+    /// that names no label, and anything else that begins like one
+    /// (`{label:X}`, `{Label::X}`, `{label}`), stops the build.
+    const fn placeholder(text: &[u8], at: usize) -> Option<(usize, &'static str)> {
+        if !near_at(text, at) {
+            return None;
+        }
+        if !starts_at(text, at, OPEN) {
+            panic!("a label placeholder is not written {{label::NAME}}");
+        }
+        let start = at + OPEN.len();
+        let mut end = start;
+        while end < text.len() && text[end] != b'}' {
+            end += 1;
+        }
+        let mut i = 0;
+        while i < NAMED.len() {
+            let name = NAMED[i].0.as_bytes();
+            if end < text.len() && name.len() == end - start && starts_at(text, start, name) {
+                return Some((end + 1 - at, NAMED[i].1));
+            }
+            i += 1;
+        }
+        panic!("a label placeholder names no const of queue::ticket::label");
+    }
+
+    /// The length of `text` filled, for [`crate::fill`].
+    #[doc(hidden)]
+    pub const fn filled_len(text: &str) -> usize {
+        let text = text.as_bytes();
+        let (mut at, mut n) = (0, 0);
+        while at < text.len() {
+            match placeholder(text, at) {
+                Some((len, label)) => {
+                    at += len;
+                    n += label.len();
+                }
+                None => {
+                    at += 1;
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// `text` filled, for [`crate::fill`].
+    #[doc(hidden)]
+    pub const fn filled<const N: usize>(text: &str) -> [u8; N] {
+        let text = text.as_bytes();
+        let mut out = [0u8; N];
+        let (mut at, mut n) = (0, 0);
+        while at < text.len() {
+            match placeholder(text, at) {
+                Some((len, label)) => {
+                    let label = label.as_bytes();
+                    let mut i = 0;
+                    while i < label.len() {
+                        out[n + i] = label[i];
+                        i += 1;
+                    }
+                    at += len;
+                    n += label.len();
+                }
+                None => {
+                    out[n] = text[at];
+                    at += 1;
+                    n += 1;
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Labels industry owns, apart from tehas's: [`label::ALL`] is pinned to the
@@ -112,8 +229,40 @@ pub mod industry {
     /// A finding whose text names another repository of the stack.
     pub const CROSS_PROJECT: &str = "cross-project";
 
-    /// Every label industry owns and tehas does not list.
+    /// Every public label industry owns and tehas does not list
+    /// (`docs/contract.md`). The labels below it are not in it: whether
+    /// they are public is the owner's, and om's are building.
     pub const ALL: [&str; 1] = [CROSS_PROJECT];
+
+    /// An issue the concierge filed for an anonymous visitor. It is the
+    /// service's own name, `settings::CONCIERGE`; queue does not depend on
+    /// settings, so a settings test holds the two equal.
+    pub const CONCIERGE: &str = "concierge";
+
+    /// A field report of tehas-om. Its priority goes beside it, as [`om`].
+    pub const OM: &str = "om";
+
+    /// A field report's priority label, `om:<priority>`.
+    pub fn om(priority: &str) -> String {
+        format!("{OM}:{priority}")
+    }
+
+    /// A finding millwright filed in the backlog, for triage to read.
+    pub const FROM_MILLWRIGHT: &str = "from:millwright";
+    /// A finding nobody has triaged yet.
+    pub const UNTRIAGED: &str = "untriaged";
+    /// A finding about security.
+    pub const SECURITY: &str = "security";
+
+    /// The component a finding is about, `component:<component>`.
+    pub fn component(component: &str) -> String {
+        format!("component:{component}")
+    }
+
+    /// How bad a finding is, `severity:<severity>`.
+    pub fn severity(severity: &str) -> String {
+        format!("severity:{severity}")
+    }
 
     /// The cross-project hold: a finding about another repository of the
     /// stack never starts on its own, whoever readied it. A person moves it

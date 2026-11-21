@@ -20,7 +20,7 @@ use crate::tickets::Index;
 pub const READ_MAX: usize = 10;
 const PRECEDENT_PER_ISSUE: usize = 8;
 const PAST_MAX: usize = 30;
-const PROMPT: &str = include_str!("prompt.md");
+const PROMPT: &str = queue::fill!(include_str!("prompt.md"));
 /// The model's bound. A run decides at most a handful of issues.
 pub const MODEL_TIMEOUT: Duration = Duration::from_secs(1800);
 /// The longest answer from the model read whole.

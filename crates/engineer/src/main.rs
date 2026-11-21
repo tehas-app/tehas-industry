@@ -23,7 +23,8 @@ use rubrics::RubricSet;
 use serde_json::{Value, json};
 use web_kit::now;
 
-const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DIR]
+const USAGE: &str = queue::fill!(
+    "usage: industry-engineer check --settings DIR [--secrets DIR]
        industry-engineer once  --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
        industry-engineer run   --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
 
@@ -36,7 +37,7 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
          findings: per factory, the
          cycles that parked or failed since its cursor, put to the score
          model, and what is not already tracked filed in the factory's
-         MW_BACKLOG labelled tehas:improvement
+         MW_BACKLOG labelled {label::IMPROVEMENT}
   run    a pass every five minutes, until stopped
 
   --settings    the folder that holds industry.toml
@@ -51,7 +52,8 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
 A model that does not answer leaves the cycles queued; nothing is scored
 with another model.
 
-Exit: 0 done, 1 stopped, 64 a bad argument.";
+Exit: 0 done, 1 stopped, 64 a bad argument."
+);
 
 /// How often `run` makes a pass.
 const EVERY: Duration = Duration::from_secs(300);

@@ -7088,3 +7088,10 @@ fn a_millwright_s_mcp_url_is_checked_when_it_is_given() {
     let e = repo.load().unwrap_err().join("\n");
     assert!(e.contains("factories/acme-web: the MCP URL"), "{e}");
 }
+
+/// The concierge's label is the service's own name. queue holds the label
+/// and does not depend on settings, so this holds the two equal.
+#[test]
+fn the_concierge_label_is_the_service_name() {
+    assert_eq!(queue::ticket::industry::CONCIERGE, settings::CONCIERGE);
+}
