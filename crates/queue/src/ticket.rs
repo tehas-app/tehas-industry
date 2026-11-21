@@ -51,8 +51,18 @@ pub mod label {
     /// lists it since v1.0.0-beta.7.
     pub const IMPROVEMENT: &str = "tehas:improvement";
 
-    /// Every label above, in the order of `labels.tsv`.
-    pub const ALL: [&str; 22] = [
+    // ALL and NAMED come from one list of the consts, so a name cannot be
+    // paired with another const's label. The consts above stay plain items:
+    // the surface generator reads ESCALATED and BLOCKED from the source.
+    macro_rules! listed {
+        ($($name:ident),+ $(,)?) => {
+            /// Every label above, in the order of `labels.tsv`.
+            pub const ALL: [&str; 22] = [$($name),+];
+            /// Each label of [`ALL`] by the name of its const, for [`crate::fill`].
+            const NAMED: [(&str, &str); 22] = [$((stringify!($name), $name)),+];
+        };
+    }
+    listed!(
         READY,
         RUNNING,
         AWAITING_MERGE,
@@ -75,7 +85,7 @@ pub mod label {
         FINISH,
         PROTOTYPE,
         IMPROVEMENT,
-    ];
+    );
 
     /// The flows the dispatcher keeps a `tehas:blocked` issue out of its
     /// ready list for. A lone `tehas:blocked` starts once its blockers
@@ -101,44 +111,10 @@ pub mod label {
         has(READY) || (has(BLOCKED) && !FLOWS.iter().any(|f| has(f)))
     }
 
-    /// Each label of [`ALL`] by the name of its const, for [`crate::fill`].
-    pub(crate) const NAMED: [(&str, &str); 22] = [
-        ("READY", READY),
-        ("RUNNING", RUNNING),
-        ("AWAITING_MERGE", AWAITING_MERGE),
-        ("SHIPPED", SHIPPED),
-        ("PAUSE", PAUSE),
-        ("NEEDS_PERSON", NEEDS_PERSON),
-        ("QUESTION", QUESTION),
-        ("PLAN", PLAN),
-        ("REFINE", REFINE),
-        ("PLANNING", PLANNING),
-        ("REPLACED", REPLACED),
-        ("REFINED", REFINED),
-        ("ESCALATED", ESCALATED),
-        ("LEAN", LEAN),
-        ("CLASSIC", CLASSIC),
-        ("BLOCKED", BLOCKED),
-        ("REFRESHING", REFRESHING),
-        ("ALL_HANDS", ALL_HANDS),
-        ("EPIC", EPIC),
-        ("FINISH", FINISH),
-        ("PROTOTYPE", PROTOTYPE),
-        ("IMPROVEMENT", IMPROVEMENT),
-    ];
-
-    // NAMED holds ALL in its order, so a label added to one is named in both.
-    const _: () = {
-        let mut i = 0;
-        while i < ALL.len() {
-            let (named, all) = (NAMED[i].1.as_bytes(), ALL[i].as_bytes());
-            assert!(named.len() == all.len() && starts_at(named, 0, all));
-            i += 1;
-        }
-    };
-
     /// How a placeholder for a label begins, in a text [`crate::fill`] fills.
     const OPEN: &[u8] = b"{label::";
+    /// What a near miss begins with, in any case: `{label`, `{Label`.
+    const NEAR: &[u8] = b"{label";
 
     const fn starts_at(text: &[u8], at: usize, part: &[u8]) -> bool {
         if at + part.len() > text.len() {
@@ -154,11 +130,29 @@ pub mod label {
         true
     }
 
-    /// The placeholder at `at` in `text`: its length and its label. One that
-    /// names no label stops the build.
+    const fn near_at(text: &[u8], at: usize) -> bool {
+        if at + NEAR.len() > text.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < NEAR.len() {
+            if text[at + i].to_ascii_lowercase() != NEAR[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// The placeholder at `at` in `text`: its length and its label. One
+    /// that names no label, and anything else that begins like one
+    /// (`{label:X}`, `{Label::X}`, `{label}`), stops the build.
     const fn placeholder(text: &[u8], at: usize) -> Option<(usize, &'static str)> {
-        if !starts_at(text, at, OPEN) {
+        if !near_at(text, at) {
             return None;
+        }
+        if !starts_at(text, at, OPEN) {
+            panic!("a label placeholder is not written {{label::NAME}}");
         }
         let start = at + OPEN.len();
         let mut end = start;

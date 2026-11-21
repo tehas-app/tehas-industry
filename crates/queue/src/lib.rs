@@ -43,8 +43,31 @@
 
 /// A const text with each `{label::NAME}` replaced, when it is built, by
 /// the label of that const of [`ticket::label`]: a usage, a question or a
-/// model's prompt names a label and the word stays in `ticket.rs`. A
-/// placeholder that names no label stops the build.
+/// model's prompt names a label and the word stays in `ticket.rs`.
+///
+/// ```
+/// assert_eq!(queue::fill!("apply `{label::READY}`"), "apply `tehas:ready`");
+/// ```
+///
+/// A placeholder that names no label stops the build:
+///
+/// ```compile_fail
+/// const TEXT: &str = queue::fill!("{label::NOT_A_LABEL}");
+/// ```
+///
+/// So does one written another way, in any case:
+///
+/// ```compile_fail
+/// const TEXT: &str = queue::fill!("{label:READY}");
+/// ```
+///
+/// ```compile_fail
+/// const TEXT: &str = queue::fill!("{Label::READY}");
+/// ```
+///
+/// ```compile_fail
+/// const TEXT: &str = queue::fill!("{label::READY");
+/// ```
 #[macro_export]
 macro_rules! fill {
     ($text:expr) => {{

@@ -135,10 +135,10 @@ fn no_source_spells_a_label_out() {
 /// text is built; the rest of the text stays as it is.
 #[test]
 fn fill_puts_each_label_where_its_const_is_named() {
-    const TEXT: &str = queue::fill!("`{label::READY}`, {label::NEEDS_PERSON}; {project} {label}");
+    const TEXT: &str = queue::fill!("`{label::READY}`, {label::NEEDS_PERSON}; {project} <label>");
     assert_eq!(
         TEXT,
-        "`tehas:ready`, needs-human-attention; {project} {label}"
+        "`tehas:ready`, needs-human-attention; {project} <label>"
     );
     assert_eq!(
         queue::fill!("{label::REFINED}{label::REFINE}"),
