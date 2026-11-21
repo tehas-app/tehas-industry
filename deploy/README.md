@@ -439,9 +439,10 @@ What it does, in order:
 6. when the factory's `tehas api --json` names `analytics`, runs `tehas
    analytics copy --to <tmp>/analytics.db --json` before `<tmp>` is removed and
    pulls the file to `<dir>/analytics/pending/<project>-<time>.db`, `<time>`
-   being ten digits of Unix seconds. Exit 69 from tehas is analytics off and
-   is said, not a failure; any other failure of the fetch fails the run,
-   after the cursor has moved;
+   being ten digits of Unix seconds. Exit 78 from tehas with "analytics is
+   off" on standard error (`TEHAS_ANALYTICS=off`) is said, not a failure.
+   Any other 78 (settings missing or malformed) and any other failure of
+   the fetch fails the run, after the cursor has moved;
 7. posts every waiting copy of the project, oldest first, to `[warehouse]
    url`'s `/v1/analytics/<project>` with `INDUSTRY_WAREHOUSE_ARCHIVE_KEY`
    from the secrets' `industry.env`, and deletes each one the warehouse
