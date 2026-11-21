@@ -235,3 +235,6 @@ TEHAS_INDUSTRY_VERSION	#1533
 # tehas 0.x's exit 69 for analytics off; tehas 1.x says it with 78.
 analytics::OFF	#1534
 pub const OFF: i32	#1534
+
+# rubrics read its directory itself; its caller reads the files since I3.
+\bload_dir\b	#1545
