@@ -31,7 +31,7 @@ const ASK_KIND = "Is this something new or better, or is something broken?";
  *   | { t: "draft", id: number, title: string, meta: string, soon: string }
  *   | { t: "row", presses: Press[], spread?: boolean, link?: { href: string, text: string } }
  *   | { t: "chips", presses: Press[], issue?: { href: string, text: string } }
- *   | { t: "ticket", title: string, kind: string, shaped: string, body: string }} Block
+ *   | { t: "ticket", title: string, kind: string, shaped: string, plugins: string, body: string }} Block
  */
 
 /** @param {number} n */
@@ -221,6 +221,14 @@ export function talkBlocks(draft, lines, waiting, link) {
 }
 
 /**
+ * The line that names the plugins whose skills shaped the ticket, or "".
+ * @param {string[] | undefined} labels
+ */
+export function shapedWith(labels) {
+  return labels && labels.length ? `Shaped with ${labels.join(", ")}` : "";
+}
+
+/**
  * The review: exactly what would be filed, and what was said since the
  * review opened, the answer to a change.
  * @returns {Block[]}
@@ -231,7 +239,7 @@ export function reviewBlocks(draft, lines, from, audience, waiting) {
   /** @type {Block[]} */
   const out = [
     { t: "bot", text: lead.filter(Boolean).join(" ") },
-    { t: "ticket", title: draft.title || "(not named yet)", kind: draft.part ? `${kind} · ${draft.part}` : kind, shaped: SHAPED, body: draft.body || "" },
+    { t: "ticket", title: draft.title || "(not named yet)", kind: draft.part ? `${kind} · ${draft.part}` : kind, shaped: SHAPED, plugins: shapedWith(draft.shaped_with), body: draft.body || "" },
   ];
   const since = standing(lines).filter((l) => l.seq > from && (l.who === "wizard" || l.who === "note"));
   const answer = since[since.length - 1];

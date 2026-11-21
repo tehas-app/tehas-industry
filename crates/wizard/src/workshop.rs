@@ -1,5 +1,6 @@
 //! The workshop, as the wizard asks it: trade a frame's code for a session, say
-//! who a session is, and file a ticket as that person. The workshop holds the
+//! who a session is, read a factory's plugin skills, and file a ticket as that
+//! person. The workshop holds the
 //! person's token and writes to GitHub; the wizard never does.
 //!
 //! The workshop serves these routes only on the landing site, which it tells by
@@ -10,6 +11,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
+use factory_api::{ChatHost, PluginSkills};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request};
@@ -22,6 +24,8 @@ use crate::Secret;
 /// Filing waits on GitHub through the workshop, so it gets more than a read.
 const TIMEOUT: Duration = Duration::from_secs(60);
 const ANSWER_MAX: usize = 1 << 20;
+/// A turn waits this long for the factory's skills, then runs without them.
+const SKILLS_WAIT: Duration = Duration::from_secs(10);
 pub const KEY_HEADER: &str = "x-industry-wizard";
 pub const SESSION_HEADER: &str = "x-industry-session";
 /// The workshop refused a token ask with 401: the session it was asked with
@@ -162,6 +166,24 @@ impl Workshop {
     pub async fn who(&self, session: &str, factory: &str) -> Result<Answer, String> {
         let path = format!("/wizard/who?factory={factory}");
         self.call(Method::GET, &path, Some(session), None).await
+    }
+
+    /// The plugin skills `factory`'s people granted the wizard. The same
+    /// for every person, so no session goes with it.
+    pub async fn skills(&self, factory: &str) -> Result<PluginSkills, String> {
+        let path = format!("/wizard/skills?factory={factory}&chat=wizard");
+        let a = tokio::time::timeout(SKILLS_WAIT, self.call(Method::GET, &path, None, None))
+            .await
+            .map_err(|_| "workshop did not answer in time".to_owned())??;
+        if a.status != 200 {
+            return Err(format!("the workshop gave no skills ({})", a.status));
+        }
+        let s: PluginSkills = serde_json::from_value(a.body)
+            .map_err(|e| format!("the workshop's skills do not read: {e}"))?;
+        if s.chat != ChatHost::Wizard.word() {
+            return Err("the workshop's skills are another chat's".to_owned());
+        }
+        Ok(s)
     }
 
     /// Files the ticket as the session's person. The workshop files one issue per

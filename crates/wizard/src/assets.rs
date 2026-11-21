@@ -20,9 +20,9 @@ pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.288d24d6.j
 /// `industry-wizard.js` as the pages name it.
 pub const INDUSTRY_WIZARD_JS: &str = "/assets/industry-wizard.bf4dd630.js";
 /// `industry-wizard.model.js` as the pages name it.
-pub const INDUSTRY_WIZARD_MODEL_JS: &str = "/assets/industry-wizard.model.9cd3b018.js";
+pub const INDUSTRY_WIZARD_MODEL_JS: &str = "/assets/industry-wizard.model.7a785551.js";
 /// `industry-wizard.render.js` as the pages name it.
-pub const INDUSTRY_WIZARD_RENDER_JS: &str = "/assets/industry-wizard.render.21aac9a1.js";
+pub const INDUSTRY_WIZARD_RENDER_JS: &str = "/assets/industry-wizard.render.bf355b8c.js";
 /// `industry-wizard.state.js` as the pages name it.
 pub const INDUSTRY_WIZARD_STATE_JS: &str = "/assets/industry-wizard.state.78e3c40a.js";
 /// `industry-wizard.wire.js` as the pages name it.

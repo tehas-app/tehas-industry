@@ -581,6 +581,8 @@ export const mount = view((props) => {
 
   function draw(b) {
     switch (b.t) {
+      // Bound as text, never Markdown: a reply has no live link, so one a
+      // plugin skill shaped needs no other rule.
       case "bot":
         return html`<div class="b bot">${b.text}</div>`;
       case "thinking":
@@ -596,7 +598,7 @@ export const mount = view((props) => {
       case "cardline":
         return html`<div class="card small"><span class="muted">The ticket so far</span><b class="card-title">${b.text}</b></div>`;
       case "ticket":
-        return html`<div class="card"><b class="card-title">${b.title}</b><p class="muted">${b.kind}</p><p class="muted">${b.shaped}</p><p class="card-body">${b.body}</p></div>`;
+        return html`<div class="card"><b class="card-title">${b.title}</b><p class="muted">${b.kind}</p><p class="muted">${b.shaped}</p>${b.plugins ? html`<p class="muted">${b.plugins}</p>` : null}<p class="card-body">${b.body}</p></div>`;
       case "draft":
         return html`<div class="card"><p class="card-head"><b>${b.title}</b> <span class="muted">${b.meta}</span></p>${b.soon
             ? html`<p class="muted">${b.soon}</p>`

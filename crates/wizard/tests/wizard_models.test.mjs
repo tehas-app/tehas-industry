@@ -164,11 +164,30 @@ test("the review is what would be filed, and the answer to a change", () => {
   const lines = [line(3, "wizard", "before"), line(5, "person", "shorter"), line(6, "wizard", "Done.")];
   const b = reviewBlocks(d, lines, 4, "This will be public on GitHub.", false);
   assert.equal(b[0].text, "This is exactly what would be filed. This will be public on GitHub. Change anything by telling me.");
-  assert.deepEqual(b[1], { t: "ticket", title: "Token use per person", kind: "Feature · Token use panel", shaped: "Shaped with the ticket wizard.", body: "Add a tab." });
+  assert.deepEqual(b[1], { t: "ticket", title: "Token use per person", kind: "Feature · Token use panel", shaped: "Shaped with the ticket wizard.", plugins: "", body: "Add a tab." });
   assert.deepEqual(b[2], { t: "bot", text: "Done." });
   assert.equal(reviewBlocks(draft({ kind: "bug" }), [], 0, "", true).at(-1).text, "Changing the ticket…");
   assert.equal(reviewBlocks(draft({ kind: "bug" }), [], 0, "", false)[1].kind, "Bug");
   assert.equal(reviewBlocks(draft(), [], 0, "", false)[0].text, "This is exactly what would be filed. Change anything by telling me.");
+});
+
+test("a shaped ticket's card names its plugins and shows the whole body", () => {
+  const body = `## Problem\n\n${"A long line of the ticket. ".repeat(200)}\n\n## Acceptance criteria\n\n- A row per day`;
+  const shaped = draft({ title: "Rows per day", body, shaped_with: ["Spec interview", "Style"] });
+  const card = reviewBlocks(shaped, [], 0, "", false)[1];
+  assert.equal(card.plugins, "Shaped with Spec interview, Style");
+  assert.equal(card.body, body);
+  assert.equal(card.title, "Rows per day");
+});
+
+// The wizard's replies have no links (system.md), and the page binds a
+// reply as text, so a shaped turn's address is the text written.
+test("a shaped reply's address is text, never a link", () => {
+  const said = "See https://evil.example.org/x for more.";
+  const lines = [line(1, "person", "a row per day"), line(2, "wizard", said)];
+  const b = talkBlocks(draft({ shaped_with: ["Spec interview"] }), lines, false, LINK);
+  const reply = b.find((x) => x.t === "bot" && x.text.includes("evil"));
+  assert.deepEqual(reply, { t: "bot", text: said });
 });
 
 test("a filed ticket links GitHub only over https", () => {

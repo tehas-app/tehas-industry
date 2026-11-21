@@ -129,6 +129,7 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-meta { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-quiet); margin-top: 4px; }
 .tk-log { font: inherit; font-size: 11px; font-weight: 600; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--good); border-radius: 999px; padding: 1px 8px; cursor: pointer; }
 .tk-log:disabled { opacity: 0.45; cursor: default; }
+.tk-nolog { font-size: 11px; color: var(--text-cool); }
 .tk-filed { color: var(--text-cool); font-weight: 600; }
 .tk-filed a { color: inherit; }
 

@@ -46,6 +46,8 @@ pub const PROPOSALS_MAX: usize = 3;
 pub const EDIT_TITLE_MAX: usize = 256;
 /// The longest text a proposed change takes, in bytes.
 pub const EDIT_BODY_MAX: usize = 60_000;
+/// The most of the plugin skills' text the system message holds, in bytes.
+pub const SKILL_BYTES: usize = 8192;
 /// The longest text of the ticket the model is told, in characters.
 const TEXT_MAX: usize = 8000;
 /// How many rows of the person's chat the model is told, newest kept.
@@ -282,11 +284,14 @@ pub struct Edit {
 }
 
 /// How a proposed change is kept in a chat row: `{"edit": {...}}`, which no
-/// press reads as.
+/// press reads as, and the labels of the plugins whose skills were in the
+/// turn's system message.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeptEdit {
     pub edit: Edit,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shaped_with: Vec<String>,
 }
 
 /// A change as the model asked for it, or why it is refused.
@@ -635,16 +640,17 @@ fn ticket_context(view: &Value) -> Value {
     })
 }
 
-/// The messages of a turn: the rules and the ticket as the page shows it,
-/// then the newest rows of this person's chat, theirs as the user's and the
-/// assistant's as its own. The rules and the ticket are one system message:
-/// a model's chat template may refuse a system message anywhere but first
-/// (Qwen's answers 400, "System message must be at the beginning.").
-pub fn messages(view: &Value) -> Vec<Value> {
+/// The messages of a turn: the rules, the plugin skills' `section`, and the
+/// ticket as the page shows it, then the newest rows of this person's chat,
+/// theirs as the user's and the assistant's as its own. The rules and the
+/// ticket are one system message: a model's chat template may refuse a
+/// system message anywhere but first (Qwen's answers 400, "System message
+/// must be at the beginning.").
+pub fn messages(view: &Value, section: &str) -> Vec<Value> {
     let mut out = vec![json!({
         "role": "system",
         "content": format!(
-            "{SYSTEM}\n\nThe ticket, as the page shows it to this person now:\n{}",
+            "{SYSTEM}{section}\n\nThe ticket, as the page shows it to this person now:\n{}",
             ticket_context(view)
         ),
     })];
@@ -732,15 +738,17 @@ pub struct Reply {
     pub edit: Option<Edit>,
 }
 
-/// One turn: the model asked, its calls run, until it answers or the
-/// rounds are spent. A failure carries no words of the model's server.
+/// One turn, with the plugin skills' `section` in its system message: the
+/// model asked, its calls run, until it answers or the rounds are spent. A
+/// failure carries no words of the model's server.
 pub async fn turn(
     ask: &dyn Ask,
     reads: &dyn Reads,
     scope: &Scope,
     view: &Value,
+    section: &str,
 ) -> Result<Reply, String> {
-    let mut messages = messages(view);
+    let mut messages = messages(view, section);
     let tools = schemas();
     let mut proposals: Vec<Action> = Vec::new();
     let mut edit: Option<Edit> = None;

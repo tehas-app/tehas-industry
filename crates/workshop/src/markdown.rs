@@ -18,6 +18,8 @@ pub enum Refs {
     /// is relative, `N`, so it works on every site the ticket page is
     /// served at: each serves ticket `n` at a base followed by `n`.
     Tickets,
+    /// No link at all: a link or an address is shown as the text written.
+    Unlinked,
 }
 
 /// `text` as HTML.
@@ -36,7 +38,7 @@ pub fn text(text: &str, refs: Refs) -> String {
     let mut out = String::new();
     match refs {
         Refs::Tickets => linked(text, &mut out),
-        Refs::Plain => out.push_str(&escape(text)),
+        Refs::Plain | Refs::Unlinked => out.push_str(&escape(text)),
     }
     out
 }
@@ -378,6 +380,9 @@ impl Renderer {
             };
             self.plain(&text[from..i], in_link, out);
             match what {
+                Inline::Link(..) | Inline::Url(_) if self.refs == Refs::Unlinked => {
+                    out.push_str(&escape(&text[i..end]));
+                }
                 Inline::Code(t) => {
                     out.push_str("<code>");
                     out.push_str(&escape(t));

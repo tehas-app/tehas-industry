@@ -424,6 +424,7 @@ pub fn thread(
                 "text": r.text,
                 "logged": r.logged,
                 "may_log": r.text != crate::assistant::NO_ANSWER,
+                "shaped": r.shaped,
             }),
             // A file the person attached: its chip on the page, its text for
             // the assistant. A row that does not read is left out.
@@ -461,6 +462,7 @@ pub fn thread(
                         "text": "A new title and text",
                         "title": k.edit.title,
                         "body": k.edit.body,
+                        "shaped_with": k.shaped_with,
                         "saved": r.logged.is_some(),
                     }),
                     Err(_) => continue,
@@ -593,10 +595,17 @@ pub fn view(p: &Page<'_>) -> Value {
 
 /// `rows` with the text of each that `shown` picks also as `html`, from the
 /// one Markdown renderer: the logbook as GitHub writes it, and the
-/// assistant's answers. `text` stays, since "Add to logbook" edits it.
+/// assistant's answers. `text` stays, since "Add to logbook" edits it. An
+/// answer plugin skills shaped has no live link: the skill's text, not the
+/// factory's rules, may have put it there.
 fn as_markdown(mut rows: Vec<Value>, shown: impl Fn(&Value) -> bool) -> Vec<Value> {
     for row in rows.iter_mut().filter(|r| shown(r)) {
-        let html = markdown::render(row["text"].as_str().unwrap_or(""), Refs::Tickets);
+        let refs = if row["shaped"] == true {
+            Refs::Unlinked
+        } else {
+            Refs::Tickets
+        };
+        let html = markdown::render(row["text"].as_str().unwrap_or(""), refs);
         row["html"] = json!(html);
     }
     rows

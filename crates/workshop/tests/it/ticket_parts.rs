@@ -736,6 +736,25 @@ fn a_proposed_change_saves_only_while_offered_and_once() {
 }
 
 #[test]
+fn a_shaped_change_names_its_plugins_in_its_head_and_shows_the_whole_text() {
+    let mut v = walk(true);
+    let mut shaped = edit(21, false);
+    shaped["shaped_with"] = json!(["Spec interview", "Style"]);
+    v["chat"] = json!([shaped, edit(22, false)]);
+    let html = chat_of(&v);
+    assert!(
+        html.contains(
+            "<div class=\"tk-who\">Proposed change · Shaped with Spec interview, Style</div>"
+        ),
+        "{html}"
+    );
+    assert_eq!(html.matches("Shaped with").count(), 1, "{html}");
+    let whole = format!("<p class=\"tk-edit-body\">Better text {}</p>", long());
+    assert_eq!(html.matches(&whole).count(), 2, "{html}");
+    assert!(html.contains("<b>A better title</b>"), "{html}");
+}
+
+#[test]
 fn a_lock_shuts_logging_but_not_talking() {
     let html = chat_of(&locked());
     assert!(html.contains("<div class=\"tk-banner lock\" role=\"status\"><b>Being worked on. </b>A cycle runs on it."), "{html}");

@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use askama::Template;
 use bytes::Bytes;
+use factory_api::{ChatHost, PluginSkills};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Frame};
@@ -735,8 +736,13 @@ impl<M: Model + 'static> App<M> {
                     Ok(l) => l,
                     Err(e) => return broken(&e),
                 };
+                let shaped_with = match self.store.shaped_with(row.id) {
+                    Ok(s) => s,
+                    Err(e) => return broken(&e),
+                };
                 let busy = self.running().contains(&row.id);
                 let mut draft = draft_json(row, self.now());
+                draft["shaped_with"] = json!(shaped_with);
                 if row.filed_number.is_some() {
                     draft["filed_url"] = json!(self.store.filed_url(row.id).ok().flatten());
                 }
@@ -906,7 +912,13 @@ impl<M: Model + 'static> App<M> {
             // Removed whatever the turn does, a panic included.
             let _done = Done(&self, draft);
             if let Some(site) = self.sites.get(&factory) {
-                turn::run(&self.model, &site.tools, &self.store, draft, now).await;
+                // A chat never fails for want of its skills: without them,
+                // the turn runs on the wizard's own rules.
+                let skills = self.workshop.skills(&factory).await.unwrap_or_else(|e| {
+                    eprintln!("wizard: {factory}: no plugin skills this turn: {e}");
+                    PluginSkills::none(ChatHost::Wizard)
+                });
+                turn::run(&self.model, &site.tools, &self.store, draft, &skills, now).await;
             }
         });
         answer(
