@@ -4,6 +4,8 @@
 //! `cargo xtask tehas kit <checkout> [<commit>]` takes the front-end kit
 //! from the committed files of a local tehas checkout, at its HEAD or at
 //! the commit named, until a tag ships it; the check fails while it does.
+//! `cargo xtask tehas front <tag>` pins the front of that tehas release,
+//! checked with the vendored release key, in `vendor/tehas-front.pin`.
 //! `cargo xtask web` writes the `assets.rs` of the workshop, the wizard and
 //! the concierge, naming each script and style by a hash of its bytes;
 //! `cargo xtask web check` fails when one is not the one it would write.
@@ -19,13 +21,14 @@
 use std::process::ExitCode;
 
 use xtask::{
-    KEY, MANIFEST, VENDOR, check_folder, differences, kit_pin_refused, pull, pull_kit, read_folder,
-    root, with_kit, without_kit, write,
+    FRONT_PIN, KEY, MANIFEST, VENDOR, check_folder, differences, kit_pin_refused, pull, pull_front,
+    pull_kit, read_folder, root, with_kit, without_kit, write,
 };
 
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas check
        cargo xtask tehas kit <tehas checkout> [<commit>]
+       cargo xtask tehas front <tag>
        cargo xtask web [check]
        cargo xtask surface [check]
        cargo xtask quick [base]";
@@ -37,6 +40,7 @@ fn main() -> ExitCode {
         ["tehas", "pull", tag] => pull_to_vendor(tag, None),
         ["tehas", "pull", tag, "--key", key] => pull_to_vendor(tag, Some(key)),
         ["tehas", "check"] => check(),
+        ["tehas", "front", tag] => front_to_vendor(tag),
         ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
         ["tehas", "kit", checkout, commit] => kit_to_vendor(checkout, Some(commit)),
         ["web"] => web(false),
@@ -82,6 +86,14 @@ fn pull_to_vendor(tag: &str, key: Option<&str>) -> Result<(), String> {
         files.len(),
         manifest.commit
     );
+    Ok(())
+}
+
+fn front_to_vendor(tag: &str) -> Result<(), String> {
+    let pin = pull_front(tag, &trusted_key(None)?)?;
+    let to = root().join(FRONT_PIN);
+    std::fs::write(&to, pin).map_err(|e| format!("{}: {e}", to.display()))?;
+    println!("{FRONT_PIN}: the front of tehas {tag}");
     Ok(())
 }
 

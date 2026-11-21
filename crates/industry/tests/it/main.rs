@@ -19,6 +19,7 @@ mod history;
 mod host_check;
 mod host_creds;
 mod host_fleet;
+mod host_front;
 mod host_init;
 mod host_machine;
 mod host_names;

@@ -142,6 +142,18 @@ pub fn verify_release(
             "{file}: its hash is not the one {file}.sha256 names"
         ));
     }
+    verify_signed(key, data, signature, tag, &file)
+}
+
+/// `data` is the release `file` of `tag`, signed with `key`: the signature
+/// holds and its trusted comment is `tehas <tag> <file>`.
+fn verify_signed(
+    key: &str,
+    data: &[u8],
+    signature: &str,
+    tag: &str,
+    file: &str,
+) -> Result<(), String> {
     let key = PublicKey::decode(key).map_err(|e| format!("the release key: {e}"))?;
     let sig = Signature::decode(signature).map_err(|e| format!("{file}'s signature: {e}"))?;
     key.verify(data, &sig, false)
@@ -154,6 +166,48 @@ pub fn verify_release(
         ));
     }
     Ok(())
+}
+
+/// The pin of the tehas front industry puts on a host, from the repository's
+/// root. It is apart from the vendored folder: the front may come from a
+/// release whose other files industry does not take yet.
+pub const FRONT_PIN: &str = "vendor/tehas-front.pin";
+
+/// The front of a tag: a small `tehas` for a machine that runs no factory.
+pub fn front_file(tag: &str) -> String {
+    format!("tehas-front-{tag}-linux-x86_64")
+}
+
+/// `data` is the front of `tag`, signed with `key`.
+pub fn verify_front(key: &str, data: &[u8], signature: &str, tag: &str) -> Result<(), String> {
+    verify_signed(key, data, signature, tag, &front_file(tag))
+}
+
+/// The pin's text: the tag, and the front's hash and name, which the host
+/// checks its download against.
+pub fn front_pin(tag: &str, data: &[u8]) -> String {
+    format!(
+        "# The tehas front industry installs as /usr/local/bin/tehas on a host\n\
+         # that has no tehas, written by `cargo xtask tehas front <tag>`, which\n\
+         # checked its signature with the vendored release key. Never edit this\n\
+         # file by hand: run the step with the new tag.\n\
+         tag {tag}\n\
+         file {} {}\n",
+        sha256_hex(data),
+        front_file(tag)
+    )
+}
+
+/// Take the front of `tag`, trusting `key` alone, and give its pin.
+pub fn pull_front(tag: &str, key: &str) -> Result<String, String> {
+    check_tag(tag)?;
+    let file = front_file(tag);
+    let base = format!("https://github.com/{REPO}/releases/download/{tag}/{file}");
+    let data = fetch(&base)?;
+    let sig = String::from_utf8(fetch(&format!("{base}.minisig"))?)
+        .map_err(|e| format!("{file}.minisig: {e}"))?;
+    verify_front(key, &data, &sig, tag)?;
+    Ok(front_pin(tag, &data))
 }
 
 /// The commit a tag points at, from `git ls-remote` output: the peeled line
