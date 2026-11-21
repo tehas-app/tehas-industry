@@ -219,15 +219,18 @@ them, the roll, the strays and the refill.
   to the backlog.
 - **The work order follows.** Applying a plan rewrites the work order in
   the releases' order (`queue::release::order_after`): the Priority pins
-  first, then the epics and loose tickets release by release. An epic with
-  a part being planned or built keeps its place in the order, as
-  `queue::apply` already refuses to move it (A13).
+  first, then the epics and loose tickets release by release. After Auto
+  release (`queue::release::order_after_auto`), an epic with a part being
+  planned or built keeps its place in the order, as Auto release leaves it
+  where it is (A13). After a person's move, it goes where the person put
+  it.
 - **A move on the board** (`POST .../releases/move`) moves one unit to a
   release and a place in it, as the person (`queue::release::place`).
   Obeya's moves name the board they were made on, and such a move is
   refused when the board has changed since (tehas-obeya B9); a move with no
   place goes to the end of the release. A unit with a ticket being planned
-  or built is refused, and stays where it is. Before the first release
+  or built moves too: a freeze does not affect prioritization
+  (2026-11-21). Before the first release
   there is no current milestone, and a move to it is refused.
 - **The record of tickets a person chose.** A ticket a person put in a
   release, by a move or an applied plan, is recorded in `Releases.chosen`
@@ -240,9 +243,9 @@ them, the roll, the strays and the refill.
   `cap` (10 for next, null for the others) and its units. It has no
   `live`.
 - **Pure.** Each rule is a pure function in `queue::release`, with its own
-  tests (AGENTS.md rule 4): `auto`, `place`, `order_after`, `urgent`,
-  `board`, `basis`, `strays`, `writes`, `slots`, `extra`, `roll` and
-  `refill`. The workshop reads the tracker and the store and writes what
+  tests (AGENTS.md rule 4): `auto`, `place`, `order_after`,
+  `order_after_auto`, `urgent`, `board`, `basis`, `strays`, `writes`,
+  `slots`, `extra`, `roll` and `refill`. The workshop reads the tracker and the store and writes what
   they return.
 
 ## Before the first release, and during prereleases

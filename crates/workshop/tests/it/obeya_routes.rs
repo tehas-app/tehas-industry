@@ -697,7 +697,7 @@ async fn the_person_moves_the_work_order_under_their_own_name() {
     let heard = r.heard();
     assert_eq!(heard.len(), 1, "{heard:?}");
     assert!(heard[0].starts_with("janit "), "{heard:?}");
-    // Work under way stays where it is, its epic with it.
+    // Work under way moves too, its epic with it: a person may rank it.
     let (status, body) = r
         .obeya(
             &session,
@@ -706,7 +706,7 @@ async fn the_person_moves_the_work_order_under_their_own_name() {
             Some(json!({"kind": "pin", "pin": {"issue": 406}, "at": 0})),
         )
         .await;
-    assert_eq!(status, 409, "{body}");
+    assert_eq!(status, 200, "{body}");
     let (status, body) = r
         .obeya(
             &session,
@@ -715,7 +715,8 @@ async fn the_person_moves_the_work_order_under_their_own_name() {
             Some(json!({"kind": "epic", "epic": 405, "at": 0})),
         )
         .await;
-    assert_eq!(status, 409, "{body}");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["order"]["epics"][0], 405, "{body}");
     let (status, _) = r
         .obeya(&session, "POST", "queue", Some(json!({"kind": "sideways"})))
         .await;
@@ -896,32 +897,37 @@ async fn a_move_on_a_board_that_changed_is_not_made() {
 }
 
 #[tokio::test]
-async fn work_under_way_and_its_epic_stay_in_their_release() {
+async fn work_under_way_and_its_epic_move_to_another_release() {
     let r = rig().await;
     let session = r.session().await;
-    for pin in [
-        json!({"issue": 406}),
-        json!({"issue": 407}),
-        json!({"epic": 405}),
-    ] {
-        let (status, body) = r
-            .obeya(
-                &session,
-                "POST",
-                "releases/move",
-                Some(json!({"pin": pin, "to": "current"})),
-            )
-            .await;
-        assert_eq!(status, 409, "{pin}: {body}");
-        assert!(
-            body["error"]
-                .as_str()
-                .unwrap()
-                .contains("#406 is being worked on"),
-            "{body}"
-        );
-    }
-    assert!(r.milestone_writes().is_empty());
+    // #406 is running, so epic #405 is frozen; a person moves it anyway.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 406}, "to": "current", "at": 0})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let writes = r.milestone_writes();
+    assert!(writes.contains(&(405, 2)), "{writes:?}");
+    assert!(writes.contains(&(406, 2)), "{writes:?}");
+    let (_, board) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(units(&board, 0)[0], json!({"epic": 405}), "{board}");
+    assert_eq!(board["slots"][0]["units"][0]["frozen"], true, "{board}");
+    // And back, named by the epic.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"epic": 405}, "to": "next"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (_, board) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(units(&board, 1), [json!({"epic": 405})], "{board}");
     let (status, _) = r
         .obeya(
             &session,
@@ -2192,15 +2198,6 @@ async fn the_samples_are_what_the_routes_answer() {
         )
         .await;
     samples::check("move.json", answer(status, body));
-    let (status, body) = r
-        .obeya(
-            &session,
-            "POST",
-            "releases/move",
-            Some(json!({"pin": {"epic": 405}, "to": "current", "at": null})),
-        )
-        .await;
-    samples::check("move.frozen.json", answer(status, body));
     let (status, body) = r
         .obeya(
             &session,

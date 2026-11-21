@@ -78,7 +78,8 @@ pub enum Stage {
     /// person may still move it.
     Review,
     /// Being planned or built, a refresh of its pull request included:
-    /// frozen, so nothing moves it or its epic.
+    /// frozen, so Auto release leaves it and its epic where they are, and
+    /// its text does not change. A person may still move it.
     Underway,
     /// Closed as completed.
     Finished,
@@ -454,7 +455,9 @@ pub struct Facts {
 }
 
 /// Whether a ticket is being planned or built: it runs, a planning turn
-/// runs on it, or a cycle works on its pull request. Such work is frozen.
+/// runs on it, or a cycle works on its pull request. Such work is frozen:
+/// Auto release leaves it where it is, and its text keeps. A person may
+/// still move it.
 pub fn underway(view: &View, issue: u64) -> bool {
     matches!(view.state(issue), Some(State::Running | State::Planning))
         || view.working.contains(&issue)
@@ -681,27 +684,14 @@ pub fn writes(plan: &Plan, slots: &Slots) -> Vec<Write> {
 }
 
 /// A person's move of a unit to `to`, at `at` among its units (past the
-/// end: last). A ticket of an epic moves the whole epic. Refused, in a
-/// sentence for the person, while any of its tickets is being planned or
-/// built. One in review or finished may still be moved by a person, as in
-/// the prototype.
+/// end: last). A ticket of an epic moves the whole epic. Any unit may move,
+/// one being planned, built, in review or finished included: the work goes
+/// on wherever it sits.
 pub fn place(board: &Board, pin: &Pin, to: Slot, at: usize) -> Result<Board, String> {
     let Some((from, i)) = board.find(pin) else {
         let (Pin::Issue(n) | Pin::Epic(n)) = *pin;
         return Err(format!("#{n} is not in a release the board shows."));
     };
-    let unit = &board.get(from)[i];
-    if let Some(t) = unit.tickets.iter().find(|t| t.stage == Stage::Underway) {
-        let whose = match *pin {
-            Pin::Issue(n) if n == t.issue => "it stays".to_owned(),
-            Pin::Issue(_) => "its epic stays".to_owned(),
-            Pin::Epic(e) => format!("epic #{e} stays"),
-        };
-        return Err(format!(
-            "#{} is being worked on, so {whose} where it is.",
-            t.issue
-        ));
-    }
     let mut after = board.clone();
     let unit = after.get_mut(from).remove(i);
     let list = after.get_mut(to);
@@ -712,22 +702,15 @@ pub fn place(board: &Board, pin: &Pin, to: Slot, at: usize) -> Result<Board, Str
 /// The order after a plan: the Priority pins kept, and the epics and loose
 /// issues in the plan's order, slot by slot, so the queue starts work in the
 /// order the releases show. Those the board leaves out keep their order,
-/// after it. An epic with a part being planned or built, a refresh
-/// included, keeps its index among the epics: the queue's own move refuses
-/// to shift it (`apply`'s busy rule), and a release plan does not either.
+/// after it. Every unit follows the plan, one being planned or built
+/// included: this is the order after a person's move ([`place`]).
 pub fn order_after(order: &Order, plan: &Plan) -> Order {
     let mut epics = Vec::new();
     let mut loose = Vec::new();
-    let mut busy = BTreeSet::new();
     for s in Slot::ALL {
         for u in plan.board.get(s) {
             match u.pin {
-                Pin::Epic(e) => {
-                    epics.push(e);
-                    if u.tickets.iter().any(|t| t.stage == Stage::Underway) {
-                        busy.insert(e);
-                    }
-                }
+                Pin::Epic(e) => epics.push(e),
                 Pin::Issue(n) => loose.push(n),
             }
         }
@@ -741,8 +724,29 @@ pub fn order_after(order: &Order, plan: &Plan) -> Order {
     loose.extend(more_loose);
     Order {
         priority: order.priority.clone(),
-        epics: keep_busy(&order.epics, epics, &busy),
+        epics,
         loose,
+    }
+}
+
+/// The order after an Auto release plan ([`auto`]): [`order_after`], but
+/// an epic with a part being planned or built, a refresh included, keeps
+/// its index among the epics. Auto release leaves work under way where it
+/// is, in its release and in the order.
+pub fn order_after_auto(order: &Order, plan: &Plan) -> Order {
+    let busy: BTreeSet<u64> = Slot::ALL
+        .into_iter()
+        .flat_map(|s| plan.board.get(s))
+        .filter(|u| u.tickets.iter().any(|t| t.stage == Stage::Underway))
+        .filter_map(|u| match u.pin {
+            Pin::Epic(e) => Some(e),
+            Pin::Issue(_) => None,
+        })
+        .collect();
+    let after = order_after(order, plan);
+    Order {
+        epics: keep_busy(&order.epics, after.epics, &busy),
+        ..after
     }
 }
 
