@@ -2347,7 +2347,21 @@ async fn a_finished_minor_is_prepared_as_the_app_with_what_was_read() {
         workshop::milestones::RollState::Prepared
     );
     assert_eq!(o.minor.roll.at.as_deref(), Some("1970-01-01T00:16:40Z"));
+    assert!(o.minor.roll.auto, "the roll prepared it");
     assert_eq!(o.patch.roll.state, workshop::milestones::RollState::Waiting);
+    assert!(!o.patch.roll.auto, "no bump of a patch is open");
+    // The same bump, had a person pressed Prepare, is not the roll's.
+    s.update_releases("acme-web", |r| {
+        r.pending.as_mut().unwrap().auto = false;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!rolled(&s).minor.roll.auto, "a person prepared it");
+    s.update_releases("acme-web", |r| {
+        r.pending.as_mut().unwrap().auto = true;
+        Ok(())
+    })
+    .unwrap();
     // One bump at a time: the next pass opens no other.
     keep(&f, &rolling(), &s, 1100).await.unwrap();
     assert_eq!(bumps(&f).len(), 1);

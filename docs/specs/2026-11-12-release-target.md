@@ -347,7 +347,9 @@ rule 6).
   ticket closes into it. A person's own Prepare always works. A bump the
   Release press closed is not a decline.
 - **In Obeya.** Each offer in `GET .../releases` carries `roll`, `{"mode",
-  "state", "at", "why"}`. `mode` is the setting, `"off"` or `"prepare"`
+  "state", "at", "why", "auto"}`. `auto` is true while the open bump was
+  prepared by the roll, and false when a person pressed Prepare or no bump
+  is open. `mode` is the setting, `"off"` or `"prepare"`
   (`"off"` without `[release]`). `state` is one of:
   - `off`: it does not roll on its own; `why` says it is off, or why this
     factory rolls nothing;
