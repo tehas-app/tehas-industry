@@ -33,6 +33,10 @@ pub const READ_ENTRY: &str = "read_entry";
 pub const RUN_PROGRESS: &str = "run_progress";
 pub const PROPOSE: &str = "propose";
 pub const PROPOSE_CHANGE: &str = "propose_change";
+/// Why a hold is not proposed in a turn plugin skills shaped: its reason
+/// would post with one press, with no view of the whole text first.
+pub const SHAPED_HOLD: &str = "a hold is not proposed in a chat a plugin shapes: its reason would \
+     post with one press. Tell the person they can hold the ticket from the page";
 
 /// How many times one turn asks the model. The last time it is given no
 /// tools, so it answers from what it has.
@@ -543,6 +547,7 @@ pub async fn run(
     reads: &dyn Reads,
     proposed: usize,
     edited: bool,
+    shaped: bool,
 ) -> (Value, Option<Proposed>) {
     match call.name.as_str() {
         READ_TICKET => {
@@ -589,6 +594,7 @@ pub async fn run(
         }
         PROPOSE if proposed >= PROPOSALS_MAX => (error(NO_MORE), None),
         PROPOSE => match proposal_of(&call.args) {
+            Ok(Action::Hold { .. }) if shaped => (error(SHAPED_HOLD), None),
             Ok(a) => (
                 json!({"proposed": ticket_chat::proposal(&a), "on": scope.number, "shown": SHOWN}),
                 Some(Proposed::Press(a)),
@@ -785,8 +791,15 @@ pub async fn turn(
         }));
         for (i, call) in answer.calls.iter().enumerate() {
             let result = if i < CALLS_PER_ROUND {
-                let (result, proposed) =
-                    run(call, scope, reads, proposals.len(), edit.is_some()).await;
+                let (result, proposed) = run(
+                    call,
+                    scope,
+                    reads,
+                    proposals.len(),
+                    edit.is_some(),
+                    !section.is_empty(),
+                )
+                .await;
                 match proposed {
                     Some(Proposed::Press(a)) if !proposals.contains(&a) => proposals.push(a),
                     Some(Proposed::Edit(e)) => edit = Some(e),
