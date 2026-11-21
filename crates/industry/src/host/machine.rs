@@ -1,7 +1,7 @@
 //! init's machine phase: what the host needs before any setting is read.
 //! Incus with its storage, the tools `create` uses, the `industry` user and
 //! its directories, the workshop's gate user `industry-gate`, the units written
-//! but not started, and the preflight's fixes. The network waits for the
+//! but not started, the link `tehas-industry`, and the preflight's fixes. The network waits for the
 //! settings, which name its address.
 
 use std::path::Path;
@@ -183,6 +183,34 @@ pub fn write_units(
         changed |= put(&l.units().join(name), &text)?;
     }
     Ok(changed)
+}
+
+/// The program `tehas industry ...` runs: tehas runs `tehas-<part>` from
+/// PATH for a word that is no command of its own (tehas's
+/// docs/specs/2026-11-21-part-commands.md).
+pub const PART_PROGRAM: &str = "tehas-industry";
+
+/// `tehas-industry` beside the programs, a link to `industry`. True when it
+/// was made or pointed elsewhere before. A file of that name that is no link
+/// is not industry's to replace: it is left, and named in the error.
+pub fn write_part_link(l: &Layout) -> Result<bool, String> {
+    let link = l.bin().join(PART_PROGRAM);
+    let shown = link.display();
+    match std::fs::symlink_metadata(&link) {
+        Ok(m) if !m.file_type().is_symlink() => {
+            return Err(format!(
+                "{shown} is not a link to industry; left as it is, so tehas industry may not run industry"
+            ));
+        }
+        Ok(_) if std::fs::read_link(&link).is_ok_and(|t| t == Path::new("industry")) => {
+            return Ok(false);
+        }
+        Ok(_) => std::fs::remove_file(&link).map_err(|e| format!("{shown}: {e}"))?,
+        Err(_) => {}
+    }
+    std::fs::create_dir_all(l.bin()).map_err(|e| format!("{}: {e}", l.bin().display()))?;
+    std::os::unix::fs::symlink("industry", &link).map_err(|e| format!("{shown}: {e}"))?;
+    Ok(true)
 }
 
 /// The file the Docker fix needs: the unit that keeps the bridge's rules in

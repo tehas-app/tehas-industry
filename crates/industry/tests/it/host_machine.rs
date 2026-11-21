@@ -2,8 +2,9 @@
 //! second run finds it done.
 
 use industry::host::layout::Layout;
-use industry::host::machine::{steps, write_fix_files, write_units};
+use industry::host::machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 use industry::host::preflight::{Fix, Report};
+use std::path::Path;
 
 fn report(fixes: &[Fix]) -> Report {
     Report {
@@ -251,4 +252,30 @@ fn every_state_directory_is_the_industry_users_at_0750() {
     );
     assert!(under.iter().any(|s| s.program == "install"
         && s.args.last().map(String::as_str) == Some("/tmp/x/var/lib/industry/state/fleet")));
+}
+
+#[test]
+fn tehas_industry_is_a_link_to_industry_made_once() {
+    let r = root();
+    let l = Layout::under(&r);
+    assert!(write_part_link(&l).unwrap());
+    let link = l.bin().join(PART_PROGRAM);
+    assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("industry"));
+    assert!(!write_part_link(&l).unwrap());
+}
+
+#[test]
+fn a_link_elsewhere_is_pointed_at_industry_and_a_file_is_left() {
+    let r = root();
+    let l = Layout::under(&r);
+    std::fs::create_dir_all(l.bin()).unwrap();
+    let link = l.bin().join(PART_PROGRAM);
+    std::os::unix::fs::symlink("industry-old", &link).unwrap();
+    assert!(write_part_link(&l).unwrap());
+    assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("industry"));
+    std::fs::remove_file(&link).unwrap();
+    std::fs::write(&link, "#!/bin/sh\n").unwrap();
+    let e = write_part_link(&l).unwrap_err();
+    assert!(e.contains("is not a link to industry"), "{e}");
+    assert_eq!(std::fs::read_to_string(&link).unwrap(), "#!/bin/sh\n");
 }
