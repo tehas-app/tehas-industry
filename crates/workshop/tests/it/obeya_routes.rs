@@ -906,16 +906,16 @@ async fn work_under_way_and_its_epic_move_to_another_release() {
             &session,
             "POST",
             "releases/move",
-            Some(json!({"pin": {"issue": 406}, "to": "current", "at": 0})),
+            Some(json!({"pin": {"issue": 406}, "to": "backlog", "at": 0})),
         )
         .await;
     assert_eq!(status, 200, "{body}");
     let writes = r.milestone_writes();
-    assert!(writes.contains(&(405, 2)), "{writes:?}");
-    assert!(writes.contains(&(406, 2)), "{writes:?}");
+    assert!(writes.contains(&(405, 4)), "{writes:?}");
+    assert!(writes.contains(&(406, 4)), "{writes:?}");
     let (_, board) = r.obeya(&session, "GET", "releases", None).await;
-    assert_eq!(units(&board, 0)[0], json!({"epic": 405}), "{board}");
-    assert_eq!(board["slots"][0]["units"][0]["frozen"], true, "{board}");
+    assert_eq!(units(&board, 2)[0], json!({"epic": 405}), "{board}");
+    assert_eq!(board["slots"][2]["units"][0]["frozen"], true, "{board}");
     // And back, named by the epic.
     let (status, body) = r
         .obeya(
@@ -928,6 +928,16 @@ async fn work_under_way_and_its_epic_move_to_another_release() {
     assert_eq!(status, 200, "{body}");
     let (_, board) = r.obeya(&session, "GET", "releases", None).await;
     assert_eq!(units(&board, 1), [json!({"epic": 405})], "{board}");
+    // An epic never joins current: it takes bugs and chores only.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"epic": 405}, "to": "current"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
     let (status, _) = r
         .obeya(
             &session,

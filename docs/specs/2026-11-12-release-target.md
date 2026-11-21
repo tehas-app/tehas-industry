@@ -230,8 +230,11 @@ them, the roll, the strays and the refill.
   refused when the board has changed since (tehas-obeya B9); a move with no
   place goes to the end of the release. A unit with a ticket being planned
   or built moves too: a freeze does not affect prioritization
-  (2026-11-21). Before the first release
-  there is no current milestone, and a move to it is refused.
+  (2026-11-21). An epic never moves into current: current takes patches,
+  bugs and chores, and an epic is new work for a release to come
+  (2026-11-21); one already there may still move within it or out.
+  Before the first release there is no current milestone, and a move to
+  it is refused.
 - **The record of tickets a person chose.** A ticket a person put in a
   release, by a move or an applied plan, is recorded in `Releases.chosen`
   with that release. The refill reads it, so a release a person filled is

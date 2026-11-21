@@ -985,8 +985,12 @@ fn a_unit_under_way_may_be_moved_by_a_person() {
     // An epic with a running part goes whole, named by any of its tickets
     // or by itself.
     for pin in [Pin::Issue(2), Pin::Issue(3), Pin::Epic(1)] {
-        let after = place(&b, &pin, Slot::Current, 0).unwrap();
-        assert_eq!(pins(&after, Slot::Current), vec![Pin::Epic(1)], "{pin:?}");
+        let after = place(&b, &pin, Slot::Next, 0).unwrap();
+        assert_eq!(
+            pins(&after, Slot::Next),
+            vec![Pin::Epic(1), Pin::Issue(9)],
+            "{pin:?}"
+        );
         assert_eq!(pins(&after, Slot::Backlog), vec![Pin::Issue(5)], "{pin:?}");
     }
     // Within its own release, too.
@@ -996,6 +1000,28 @@ fn a_unit_under_way_may_be_moved_by_a_person() {
         vec![Pin::Issue(5), Pin::Epic(1)]
     );
     assert!(place(&b, &Pin::Issue(42), Slot::Current, 0).is_err());
+}
+
+#[test]
+fn an_epic_never_joins_the_current_release() {
+    let b = board(
+        vec![epic(7, &[t(8)])],
+        vec![epic(1, &[t(2)])],
+        vec![u(t(5))],
+    );
+    for pin in [Pin::Epic(1), Pin::Issue(2)] {
+        let why = place(&b, &pin, Slot::Current, 0).unwrap_err();
+        assert!(why.contains("bugs and chores"), "{why}");
+    }
+    // A loose ticket, a bug or a chore, may.
+    let after = place(&b, &Pin::Issue(5), Slot::Current, 0).unwrap();
+    assert_eq!(
+        pins(&after, Slot::Current),
+        vec![Pin::Issue(5), Pin::Epic(7)]
+    );
+    // One already in current moves within it, and out.
+    assert!(place(&b, &Pin::Epic(7), Slot::Current, 5).is_ok());
+    assert!(place(&b, &Pin::Epic(7), Slot::Next, 0).is_ok());
 }
 
 #[test]
@@ -1036,8 +1062,8 @@ fn a_unit_in_review_or_finished_may_be_moved_by_a_person() {
 #[test]
 fn an_epic_named_by_its_issue_moves_whole() {
     let b = board(vec![], vec![], vec![epic(1, &[t(2), t(3)])]);
-    let after = place(&b, &Pin::Issue(1), Slot::Current, 0).unwrap();
-    assert_eq!(pins(&after, Slot::Current), vec![Pin::Epic(1)]);
+    let after = place(&b, &Pin::Issue(1), Slot::Next, 0).unwrap();
+    assert_eq!(pins(&after, Slot::Next), vec![Pin::Epic(1)]);
 }
 
 #[test]
@@ -1162,11 +1188,11 @@ fn order_after_follows_a_person_round_a_busy_epic() {
     // person's plan puts epic 9 first, and the busy epic follows the plan
     // as every other does.
     let before = board(
-        vec![epic(1, &[t(2)]), epic(6, &[t(7)]), epic(4, &[busy(5)])],
         vec![],
+        vec![epic(1, &[t(2)]), epic(6, &[t(7)]), epic(4, &[busy(5)])],
         vec![epic(9, &[t(10)])],
     );
-    let after = place(&before, &Pin::Epic(9), Slot::Current, 0).unwrap();
+    let after = place(&before, &Pin::Epic(9), Slot::Next, 0).unwrap();
     let p = Plan {
         basis: basis(&before),
         board: after,
@@ -1183,13 +1209,13 @@ fn order_after_follows_a_person_round_a_busy_epic() {
 #[test]
 fn order_after_puts_a_busy_epic_where_a_person_moved_it() {
     // Epic 4 has a part being built; the person moves it to the front of
-    // current, and the order takes it first.
+    // next, and the order takes it first.
     let before = board(
-        vec![epic(1, &[t(2)]), epic(6, &[t(7)])],
         vec![],
+        vec![epic(1, &[t(2)]), epic(6, &[t(7)])],
         vec![epic(4, &[busy(5)])],
     );
-    let after = place(&before, &Pin::Epic(4), Slot::Current, 0).unwrap();
+    let after = place(&before, &Pin::Epic(4), Slot::Next, 0).unwrap();
     let p = Plan {
         basis: basis(&before),
         board: after,

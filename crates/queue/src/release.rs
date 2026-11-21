@@ -686,12 +686,21 @@ pub fn writes(plan: &Plan, slots: &Slots) -> Vec<Write> {
 /// A person's move of a unit to `to`, at `at` among its units (past the
 /// end: last). A ticket of an epic moves the whole epic. Any unit may move,
 /// one being planned, built, in review or finished included: the work goes
-/// on wherever it sits.
+/// on wherever it sits. An epic never joins current: current takes patches,
+/// bugs and chores, and an epic is new work for a release to come. One
+/// already there may still move within it or out.
 pub fn place(board: &Board, pin: &Pin, to: Slot, at: usize) -> Result<Board, String> {
     let Some((from, i)) = board.find(pin) else {
         let (Pin::Issue(n) | Pin::Epic(n)) = *pin;
         return Err(format!("#{n} is not in a release the board shows."));
     };
+    if let (Slot::Current, Pin::Epic(e)) = (to, &board.get(from)[i].pin)
+        && from != Slot::Current
+    {
+        return Err(format!(
+            "Epic #{e} goes to the next release or later: the current release takes bugs and chores only."
+        ));
+    }
     let mut after = board.clone();
     let unit = after.get_mut(from).remove(i);
     let list = after.get_mut(to);
