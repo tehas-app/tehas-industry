@@ -42,7 +42,7 @@
       },
       {
         "kind": "plan",
-        "text": "Plan",
+        "text": "Ask for a blueprint",
         "enabled": false,
         "why": "It stopped. Try it again first."
       }
@@ -94,7 +94,7 @@
         },
         {
           "key": "plan",
-          "name": "Planning",
+          "name": "Blueprint",
           "mark": "done",
           "fact": {
             "text": "skipped"

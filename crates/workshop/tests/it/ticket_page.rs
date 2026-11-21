@@ -1680,13 +1680,13 @@ fn the_thread_shows_a_press_once_and_others_as_lines() {
             "teammate",
             200,
             ChatKind::Press,
-            "teammate asked for a plan",
+            "teammate asked for a blueprint",
         ),
         own[1].clone(),
     ];
     let rows = [
-        history(50, "the factory started planning"),
-        history(250, "teammate asked for a plan"),
+        history(50, "the factory started the blueprint"),
+        history(250, "teammate asked for a blueprint"),
         history(320, "janit held this"),
         history(5000, "janit held this"),
     ];
@@ -1698,9 +1698,9 @@ fn the_thread_shows_a_press_once_and_others_as_lines() {
     assert_eq!(
         shown,
         [
-            ("line", "the factory started planning"),
+            ("line", "the factory started the blueprint"),
             ("say", "Should it wait?"),
-            ("line", "teammate asked for a plan"),
+            ("line", "teammate asked for a blueprint"),
             ("press", "janit held this: waits"),
             ("line", "janit held this"),
         ]
@@ -2428,7 +2428,7 @@ fn the_model_is_told_the_page_as_its_person_sees_it() {
             {"kind": "line", "text": "teammate held this: waits"},
             {"kind": "say", "text": "How is it going?"},
             {"kind": "assistant", "text": "It is in review."},
-            {"kind": "propose", "text": "Plan"},
+            {"kind": "propose", "text": "Ask for a blueprint"},
             {"kind": "say", "text": "And now?"},
         ],
         "logbook": [{"who": "janit", "at": 1, "kind": "opened", "text": "What it asks for."}],

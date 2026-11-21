@@ -282,7 +282,7 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   arrives.
 - **No label names on the page.** The chat and the logbook say what a label
   change means, in plain words, never the label: "janit assigned this to be
-  worked on" for `tehas:ready`, "janit asked for a plan" for `tehas:plan`,
+  worked on" for `tehas:ready`, "janit asked for a blueprint" for `tehas:plan`,
   "janit held this" for a hold, "the factory started work" for
   `tehas:running`, "waiting on an answer" for `tehas:question`. The words for
   each label live in one table in the code, so the page and the assistant say

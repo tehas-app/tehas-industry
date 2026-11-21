@@ -483,7 +483,7 @@ fn the_stage_is_read_from_labels_as_the_ticket_page_reads_it() {
             with("open", &["tehas:ready", "tehas:running"]),
             "Being worked on",
         ),
-        (with("open", &["tehas:planning"]), "Being planned"),
+        (with("open", &["tehas:planning"]), "Being blueprinted"),
         (
             with("open", &["tehas:awaiting-merge"]),
             "Waiting for a merge",

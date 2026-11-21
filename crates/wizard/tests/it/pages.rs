@@ -647,7 +647,7 @@ async fn after_filing_the_frame_shows_the_ticket() {
     assert!(TICKET_JS.contains("opening.hidden = !s.filed"));
     assert!(TICKET_PARTS.contains("Filed as #{n}. Nothing is being worked on yet."));
     for b in [
-        "ASK_PLAN: &str = \"Ask for a plan\"",
+        "ASK_PLAN: &str = \"Ask for a blueprint\"",
         "CHANGE: &str = \"Change it\"",
         "WITHDRAW: &str = \"Withdraw\"",
     ] {

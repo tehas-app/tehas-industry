@@ -16,7 +16,7 @@ const HELD = {
 // Where an issue's state is shown: the words and the pill's colour.
 export function stateOf(state) {
   if (state === "Running") return { text: "running", kind: "run" };
-  if (state === "Planning") return { text: "planning", kind: "run" };
+  if (state === "Planning") return { text: "blueprint", kind: "run" };
   if (state === "CanStart") return { text: "can start", kind: "go" };
   if (state === "NeedsApproval") return { text: "needs approval", kind: "ask" };
   if (state === "Held") return { text: "held", kind: "quiet" };
@@ -49,7 +49,7 @@ export function epicState(epic) {
   const running = parts.find((p) => p.state === "Running");
   if (running) return { text: "running #" + running.issue, kind: "run" };
   const planning = parts.find((p) => p.state === "Planning");
-  if (planning) return { text: "planning #" + planning.issue, kind: "run" };
+  if (planning) return { text: "blueprint #" + planning.issue, kind: "run" };
   const stuck = parts.find((p) => p.state && p.state.Stuck);
   if (stuck) return stuckPill(stuck.state.Stuck);
   if (parts.some((p) => p.state === "CanStart")) return { text: "can start", kind: "go" };

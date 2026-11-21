@@ -796,7 +796,7 @@ check("after_filing_the_chat_opens_with_what_was_filed", async () => {
   assert(shown(open), "no opening");
   assert(open.querySelector("p").textContent === "Filed as #398. Nothing is being worked on yet.", open.textContent);
   const names = [...open.querySelectorAll("button")].map((b) => b.textContent);
-  assert(JSON.stringify(names) === JSON.stringify(["Ask for a plan", "Change it", "Withdraw"]), names.join(", "));
+  assert(JSON.stringify(names) === JSON.stringify(["Ask for a blueprint", "Change it", "Withdraw"]), names.join(", "));
   assert(!f.root.querySelector(".tk-links"), "the frame has the top bar");
   for (const a of f.root.querySelectorAll("a")) assert(a.target === "_blank", "a link opens in the frame: " + a.href);
   const wide = document.documentElement.scrollWidth;
@@ -811,7 +811,8 @@ check("withdraw_and_change_are_not_shown_unless_offered", async () => {
   await f.post({ session: "s1", filed: true });
   assert(buttonsNamed(f.root, "Withdraw").length === 0, "Withdraw is shown");
   assert(buttonsNamed(f.root, "Change it").length === 0, "Change it is shown");
-  assert(buttonsNamed(f.root, "Ask for a plan").length === 1, "no Ask for a plan");
+  // The opening offers it; the quick action of the same name is a second button.
+  assert(buttonsNamed(f.root.querySelector(".tk-opening"), "Ask for a blueprint").length === 1, "no Ask for a blueprint in the opening");
   // Outside the frame the page offers them too, when the workshop says so.
   const plain = await page("walk");
   assert(buttonsNamed(plain.root, "Withdraw").length === 1, "no Withdraw outside the frame");
@@ -918,7 +919,7 @@ check("the_fetch_stream_redraws_the_frame", async () => {
   // The head and the chat come in separate events of the stream, which may
   // be read in separate chunks: wait for both, then say which one did not.
   const state = () => f.root.querySelector(".tk-state");
-  const head = () => state() && state().textContent === "Being planned";
+  const head = () => state() && state().textContent === "Being blueprinted";
   const chat = () => buttonsNamed(f.root, "Withdraw").length === 0;
   await eventually(() => head() && chat());
   assert(head(), "the stream did not redraw");
@@ -957,7 +958,7 @@ check("the_progress_line_sits_above_chat_and_logbook", async () => {
   const kids = [...root.children];
   assert(kids.indexOf(line) < kids.indexOf(root.querySelector(".tk-grid")), "the line is not above the chat and the logbook");
   const names = [...line.querySelectorAll(".tk-sn b")].map((b) => b.textContent);
-  assert(JSON.stringify(names) === JSON.stringify(["Prototype", "In line", "Planning", "Production", "Review", "Shipped"]), names.join(","));
+  assert(JSON.stringify(names) === JSON.stringify(["Prototype", "In line", "Blueprint", "Production", "Review", "Shipped"]), names.join(","));
   noScroll();
 });
 
@@ -1018,7 +1019,7 @@ check("shipped_and_review_say_who_and_link_out", async () => {
   const box = root.querySelector(".tk-detail");
   assert(box.querySelector('a[href="https://github.com/acme/acme-web/pull/461"]'), "no pull request link");
   assert(box.textContent.includes("merged #461 by janit") && box.textContent.includes("0.9 Ripeä Ilves"), box.textContent);
-  assert(box.textContent.includes("planning 41 min") && box.textContent.includes("production 2 h 26 min") && box.textContent.includes("tokens 1.8 M"), box.textContent);
+  assert(box.textContent.includes("blueprint 41 min") && box.textContent.includes("production 2 h 26 min") && box.textContent.includes("tokens 1.8 M"), box.textContent);
   const { root: r2 } = await page("review");
   const ask = r2.querySelector(".tk-detail .tk-ask");
   assert(ask && ask.querySelector("b").textContent === "Waiting for a person to merge", "the review box does not ask");

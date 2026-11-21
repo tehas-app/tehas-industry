@@ -841,7 +841,7 @@ async fn change(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     if !ticket::may_change(&t.ticket) {
         return fail(
             409,
-            "a cycle, a planning turn or a refresh runs on it. Change it when that stops.",
+            "a cycle, a blueprint turn or a refresh runs on it. Change it when that stops.",
         );
     }
     let factory = text(v, "factory").unwrap_or("");
