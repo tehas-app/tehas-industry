@@ -811,7 +811,8 @@ check("withdraw_and_change_are_not_shown_unless_offered", async () => {
   await f.post({ session: "s1", filed: true });
   assert(buttonsNamed(f.root, "Withdraw").length === 0, "Withdraw is shown");
   assert(buttonsNamed(f.root, "Change it").length === 0, "Change it is shown");
-  assert(buttonsNamed(f.root, "Ask for a blueprint").length === 1, "no Ask for a blueprint");
+  // The opening offers it; the quick action of the same name is a second button.
+  assert(buttonsNamed(f.root.querySelector(".tk-opening"), "Ask for a blueprint").length === 1, "no Ask for a blueprint in the opening");
   // Outside the frame the page offers them too, when the workshop says so.
   const plain = await page("walk");
   assert(buttonsNamed(plain.root, "Withdraw").length === 1, "no Withdraw outside the frame");
@@ -1018,7 +1019,7 @@ check("shipped_and_review_say_who_and_link_out", async () => {
   const box = root.querySelector(".tk-detail");
   assert(box.querySelector('a[href="https://github.com/acme/acme-web/pull/461"]'), "no pull request link");
   assert(box.textContent.includes("merged #461 by janit") && box.textContent.includes("0.9 Ripeä Ilves"), box.textContent);
-  assert(box.textContent.includes("planning 41 min") && box.textContent.includes("production 2 h 26 min") && box.textContent.includes("tokens 1.8 M"), box.textContent);
+  assert(box.textContent.includes("blueprint 41 min") && box.textContent.includes("production 2 h 26 min") && box.textContent.includes("tokens 1.8 M"), box.textContent);
   const { root: r2 } = await page("review");
   const ask = r2.querySelector(".tk-detail .tk-ask");
   assert(ask && ask.querySelector("b").textContent === "Waiting for a person to merge", "the review box does not ask");
