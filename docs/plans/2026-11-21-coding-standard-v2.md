@@ -505,3 +505,4 @@ of main, each grade.
 | 2026-11-21 | I0 merged; grade below adopting (no CI job then; #1544 added it) | #1543 |
 | 2026-11-21 | The owner: one shared set of ports from tehas T4; I4 adopts them and waits; the needs written | #1546 |
 | 2026-11-21 | I3: rubrics takes its files from its caller (`RubricSet::from_files`, `load_dir` gone); the login rule moves into queue::login and its callers ask it there, so queue drops settings; `core-effects` 2 to 0, `core-inward` 2 to 1 | #1545 |
+| 2026-11-21 | I6, first part: `factory_api::factory` holds `Backend`, `Output` and a `Factory` handle with named methods; industry and fleet callers moved; `tehas-argv` 21 to 0; new check `factory-one-way` 20 to 0. Left: gate-client, engineer's factory traits, fleet over Backend, the install layout | #1550 |
