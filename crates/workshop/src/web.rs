@@ -59,6 +59,7 @@ use web_kit::now;
 use wire::status::View as Status;
 use wire::usage::LiveLine;
 
+mod debug_output;
 mod fragments;
 mod obeya;
 
@@ -392,6 +393,10 @@ pub struct App {
     /// (repository, login in lower case): whose comment answers the
     /// millwright's ask.
     writers: Mutex<BTreeMap<(String, String), (i64, bool)>>,
+    /// Whether each person may file a debug output in `report::REPO`, and
+    /// whether it is private, as GitHub said with their own token and when,
+    /// by login in lower case.
+    reporters: Mutex<BTreeMap<String, (i64, Option<bool>)>>,
     /// What Obeya's calls keep between requests.
     obeya_kept: wizard_api::Kept,
     /// Each factory's last good bridge fragment from Obeya, which the poll
@@ -975,6 +980,7 @@ impl App {
             obeya: OnceLock::new(),
             obeya_kept: wizard_api::Kept::default(),
             writers: Mutex::new(BTreeMap::new()),
+            reporters: Mutex::new(BTreeMap::new()),
             fragments: Mutex::new(BTreeMap::new()),
             fragment_faults: Mutex::new(BTreeMap::new()),
             tickets: OnceLock::new(),
