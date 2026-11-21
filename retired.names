@@ -241,5 +241,5 @@ pub const OFF: i32	#1534
 
 # industry::edit moved into settings::edit, and the workshop's file list into
 # settings::workshop_files, in I5.
-industry::edit	I5
-\bSTART_FILES\b	I5
+industry::edit	#1549
+\bSTART_FILES\b	#1549

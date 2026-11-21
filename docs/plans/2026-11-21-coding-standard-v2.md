@@ -505,3 +505,4 @@ of main, each grade.
 | 2026-11-21 | I0 merged; grade below adopting (no CI job then; #1544 added it) | #1543 |
 | 2026-11-21 | The owner: one shared set of ports from tehas T4; I4 adopts them and waits; the needs written | #1546 |
 | 2026-11-21 | I3: rubrics takes its files from its caller (`RubricSet::from_files`, `load_dir` gone); the login rule moves into queue::login and its callers ask it there, so queue drops settings; `core-effects` 2 to 0, `core-inward` 2 to 1 | #1545 |
+| 2026-11-21 | I5: `industry/src/edit.rs` moves into `settings::edit`, with fleet's retag (`Retag`), the workshop's files (`settings::workshop_files`), `factory_file` and `instance_files`; new check `settings-files` 12 to 0; narrowing settings' surface left for a follow-up | #1549 |
