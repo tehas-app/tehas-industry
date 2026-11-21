@@ -1316,3 +1316,169 @@ fn a_held_ticket_stands_as_one_in_review() {
     assert!(in_review(&vw, 7));
     assert!(in_review(&vw, 8));
 }
+
+// --- When a release is done (#1502) -----------------------------------------
+
+fn closed(issue: u64) -> release::Member {
+    release::Member {
+        issue,
+        open: false,
+        completed: true,
+        held: false,
+        open_pull: None,
+    }
+}
+
+fn opened(issue: u64) -> release::Member {
+    release::Member {
+        open: true,
+        completed: false,
+        ..closed(issue)
+    }
+}
+
+fn not_planned(issue: u64) -> release::Member {
+    release::Member {
+        completed: false,
+        ..closed(issue)
+    }
+}
+
+use release::NotYet;
+
+#[test]
+fn a_minor_is_done_when_every_issue_is_closed_and_one_completed() {
+    assert_eq!(
+        release::minor_done(&[closed(9), not_planned(4), closed(3)]),
+        Ok(vec![3, 9])
+    );
+}
+
+#[test]
+fn a_minor_with_an_open_issue_or_epic_is_not_done() {
+    assert_eq!(
+        release::minor_done(&[closed(1), opened(2), opened(3)]),
+        Err(NotYet::Open(2))
+    );
+    assert_eq!(
+        NotYet::Open(2).said("1.4"),
+        "2 tickets in 1.4 are still open."
+    );
+    assert_eq!(
+        NotYet::Open(1).said("1.4"),
+        "1 ticket in 1.4 is still open."
+    );
+}
+
+#[test]
+fn an_empty_minor_or_one_of_not_planned_closes_never_rolls() {
+    assert_eq!(release::minor_done(&[]), Err(NotYet::Unfinished));
+    assert_eq!(
+        release::minor_done(&[not_planned(1), not_planned(2)]),
+        Err(NotYet::Unfinished)
+    );
+}
+
+#[test]
+fn a_held_ticket_keeps_a_minor_back() {
+    let held = release::Member {
+        held: true,
+        ..closed(5)
+    };
+    assert_eq!(
+        release::minor_done(&[closed(1), held]),
+        Err(NotYet::Held(5))
+    );
+}
+
+#[test]
+fn a_ticket_closed_by_hand_while_its_pull_request_is_open_is_not_done() {
+    let early = release::Member {
+        open_pull: Some(77),
+        ..closed(5)
+    };
+    let not_yet = release::minor_done(&[closed(1), early]);
+    assert_eq!(not_yet, Err(NotYet::InReview { issue: 5, pull: 77 }));
+    assert_eq!(
+        not_yet.unwrap_err().said("1.4"),
+        "#5 is closed, but pull request #77 for it is still open."
+    );
+}
+
+#[test]
+fn a_patch_is_done_when_current_is_closed_and_holds_something_new() {
+    let released: BTreeSet<u64> = [1].into();
+    assert_eq!(
+        release::patch_done(&[closed(1), closed(4), not_planned(6)], &released),
+        Ok(vec![4])
+    );
+    assert_eq!(
+        release::patch_done(&[closed(1)], &released),
+        Err(NotYet::NothingToPatch)
+    );
+    assert_eq!(
+        release::patch_done(&[closed(4), opened(8)], &released),
+        Err(NotYet::Open(1))
+    );
+}
+
+#[test]
+fn a_patch_looks_only_at_what_it_releases_for_holds_and_reviews() {
+    let released: BTreeSet<u64> = [1].into();
+    let old = release::Member {
+        open_pull: Some(50),
+        ..closed(1)
+    };
+    assert_eq!(
+        release::patch_done(&[old, closed(4)], &released),
+        Ok(vec![4])
+    );
+    let new = release::Member {
+        open_pull: Some(51),
+        ..closed(4)
+    };
+    assert_eq!(
+        release::patch_done(&[old, new], &released),
+        Err(NotYet::InReview { issue: 4, pull: 51 })
+    );
+}
+
+#[test]
+fn the_counts_say_when_to_read_the_issues() {
+    assert_eq!(release::minor_may_be_done(0, 3), Ok(()));
+    assert_eq!(release::minor_may_be_done(2, 3), Err(NotYet::Open(2)));
+    assert_eq!(release::minor_may_be_done(0, 0), Err(NotYet::Unfinished));
+    assert_eq!(release::patch_may_be_done(0, 1), Ok(()));
+    assert_eq!(
+        release::patch_may_be_done(0, 0),
+        Err(NotYet::NothingToPatch)
+    );
+    assert_eq!(release::patch_may_be_done(1, 4), Err(NotYet::Open(1)));
+}
+
+#[test]
+fn the_patch_rolls_first_and_one_bump_waits_at_a_time() {
+    let done: Result<(), NotYet> = Ok(());
+    let not: Result<(), NotYet> = Err(NotYet::Open(1));
+    assert_eq!(
+        release::ready(&done, &done, false),
+        Some(release::Pick::Patch)
+    );
+    assert_eq!(
+        release::ready(&not, &done, false),
+        Some(release::Pick::Minor)
+    );
+    assert_eq!(
+        release::ready(&done, &not, false),
+        Some(release::Pick::Patch)
+    );
+    assert_eq!(release::ready(&not, &not, false), None);
+    assert_eq!(release::ready(&done, &done, true), None);
+}
+
+#[test]
+fn a_declined_release_rolls_again_once_what_it_holds_changes() {
+    assert!(release::declined(&[3, 1], &[1, 3]));
+    assert!(!release::declined(&[1, 3], &[1, 3, 4]));
+    assert!(!release::declined(&[1, 3], &[1]));
+}

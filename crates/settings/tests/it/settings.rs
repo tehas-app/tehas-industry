@@ -5184,8 +5184,47 @@ fn a_factory_names_its_release_files_and_pattern() {
         Some(settings::Release {
             files: vec!["Cargo.toml".to_owned(), "web/package.json".to_owned()],
             pattern: "version = \"{version}\"".to_owned(),
+            roll: settings::Roll::Off,
         })
     );
+}
+
+#[test]
+fn a_release_rolls_forward_on_its_own_only_when_asked() {
+    for (line, roll) in [
+        ("", settings::Roll::Off),
+        ("roll = \"off\"\n", settings::Roll::Off),
+        ("roll = \"prepare\"\n", settings::Roll::Prepare),
+    ] {
+        let repo = workshop_repo();
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!(
+                "{FACTORY}\n[release]\nfiles = [\"Cargo.toml\"]\npattern = '{{version}}'\n{line}"
+            ),
+        );
+        let release = repo.load().unwrap().factories["acme-web"].release.clone();
+        assert_eq!(release.map(|r| r.roll), Some(roll), "{line:?}");
+    }
+}
+
+#[test]
+fn a_bad_roll_value_stops_loading_and_names_the_fix() {
+    for bad in ["merge", "on", "Prepare", ""] {
+        let repo = workshop_repo();
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!(
+                "{FACTORY}\n[release]\nfiles = [\"Cargo.toml\"]\npattern = '{{version}}'\nroll = {bad:?}\n"
+            ),
+        );
+        refused(
+            &repo,
+            &format!(
+                "factory.toml: release roll {bad:?} is not off or prepare; take it out to keep the default (off)"
+            ),
+        );
+    }
 }
 
 #[test]

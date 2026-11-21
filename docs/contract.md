@@ -276,6 +276,12 @@ The workshop writes GitHub milestones through the App. The rules are in
   `releases/release`, which merges it), as
   `docs/specs/2026-11-12-release-target.md` has them. Industry never merges
   on its own.
+- With `[release] roll = "prepare"` in a factory's `factory.toml`, industry
+  opens the version bump of a finished release on its own, as the App, and
+  a person still presses Release or merges it on GitHub. `"off"`, the
+  default, leaves both presses to a person. Each offer in `GET
+  /obeya/f/<factory>/releases` carries `roll`, `{"mode", "state", "at",
+  "why"}`, as the spec has it.
 
 The code follows this model since #1479: `queue::release` keeps the slots
 current, next and backlog, with Obeya or without it. The routes Obeya calls

@@ -1772,7 +1772,7 @@ fn gh_config_refuses_a_token_that_could_break_the_file() {
 
 #[tokio::test]
 async fn a_bump_is_opened_as_the_person_and_its_files_read_as_the_app() {
-    use workshop::milestones::{Bump, Forge};
+    use workshop::milestones::{As, Bump, Forge};
     let fake = fake_github::start(fake_github::Script {
         file: "[workspace.package]\nversion = \"0.9.2\"\n".repeat(4),
         ..Default::default()
@@ -1794,7 +1794,12 @@ async fn a_bump_is_opened_as_the_person_and_its_files_read_as_the_app() {
         files: vec![("Cargo.toml".into(), "version = \"0.9.3\"\n".into())],
     };
     let pr = gh
-        .open_bump(fake_github::USER_TOKEN, "acme/acme-web", &base, &bump)
+        .open_bump(
+            As::Person(fake_github::USER_TOKEN),
+            "acme/acme-web",
+            &base,
+            &bump,
+        )
         .await
         .unwrap();
     assert_eq!(pr.number, 77);
@@ -1830,7 +1835,7 @@ async fn a_bump_is_opened_as_the_person_and_its_files_read_as_the_app() {
 
 #[tokio::test]
 async fn a_bump_again_moves_the_branch_a_closed_pull_request_left() {
-    use workshop::milestones::{Bump, Forge};
+    use workshop::milestones::{As, Bump, Forge};
     let fake = fake_github::start(fake_github::Script {
         file: "version = \"0.9.2\"\n".into(),
         ..Default::default()
@@ -1847,13 +1852,13 @@ async fn a_bump_again_moves_the_branch_a_closed_pull_request_left() {
         files: vec![("Cargo.toml".into(), "version = \"0.9.3\"\n".into())],
     };
     let token = fake_github::USER_TOKEN;
-    gh.open_bump(token, "acme/acme-web", &base, &bump)
+    gh.open_bump(As::Person(token), "acme/acme-web", &base, &bump)
         .await
         .unwrap();
     // The pull request is closed unmerged; GitHub keeps its branch. The
     // second press moves the branch to its own commit and opens a new one.
     let pr = gh
-        .open_bump(token, "acme/acme-web", &base, &bump)
+        .open_bump(As::Person(token), "acme/acme-web", &base, &bump)
         .await
         .unwrap();
     assert_eq!(pr.number, 77);
@@ -1880,7 +1885,7 @@ async fn a_bump_again_moves_the_branch_a_closed_pull_request_left() {
         ..s
     });
     let e = gh
-        .open_bump(token, "acme/acme-web", &base, &bump)
+        .open_bump(As::Person(token), "acme/acme-web", &base, &bump)
         .await
         .unwrap_err();
     assert!(e.contains("open pull request #77"), "{e}");
@@ -1895,7 +1900,7 @@ async fn a_bump_again_moves_the_branch_a_closed_pull_request_left() {
 
 #[tokio::test]
 async fn a_persons_branch_of_the_bumps_name_is_not_moved() {
-    use workshop::milestones::{Bump, Forge};
+    use workshop::milestones::{As, Bump, Forge};
     let token = fake_github::USER_TOKEN;
     let bump = Bump {
         branch: "release-v0.9.3".into(),
@@ -1934,14 +1939,16 @@ async fn a_persons_branch_of_the_bumps_name_is_not_moved() {
             .base("acme/acme-web", &["Cargo.toml".to_owned()])
             .await
             .unwrap();
-        gh.open_bump(token, "acme/acme-web", &base, &bump)
+        gh.open_bump(As::Person(token), "acme/acme-web", &base, &bump)
             .await
             .unwrap();
         fake.with(|s| fake_github::Script {
             branch_commit: Some(head.clone()),
             ..s
         });
-        let got = gh.open_bump(token, "acme/acme-web", &base, &bump).await;
+        let got = gh
+            .open_bump(As::Person(token), "acme/acme-web", &base, &bump)
+            .await;
         let patches = fake
             .release()
             .iter()
@@ -3129,4 +3136,70 @@ async fn an_id_github_does_not_resolve_reads_the_labels_nested() {
     assert_eq!(gh_fake.node_ids(), vec![3]);
     assert_eq!(gh_fake.graphql().len(), 2, "the nested read");
     assert!(all_stuck(&issues));
+}
+
+#[tokio::test]
+async fn a_milestone_s_issues_are_read_as_the_app_with_their_state_and_pulls() {
+    use workshop::milestones::{Forge, InRelease, Sort};
+    let fake = fake_github::start(fake_github::Script {
+        members: vec![
+            json!({"number": 50, "title": "Login", "state": "CLOSED", "stateReason": "COMPLETED",
+                "issueType": {"name": "Feature"}, "labels": {"nodes": []},
+                "closedByPullRequestsReferences": {"nodes": []}}),
+            json!({"number": 51, "title": "fix: crash", "state": "CLOSED", "stateReason": "COMPLETED",
+                "issueType": null, "labels": {"nodes": []},
+                "closedByPullRequestsReferences": {"nodes": [{"number": 77}]}}),
+            json!({"number": 52, "title": "Later", "state": "CLOSED", "stateReason": "NOT_PLANNED",
+                "issueType": null, "labels": {"nodes": []},
+                "closedByPullRequestsReferences": {"nodes": []}}),
+            json!({"number": 53, "title": "Open", "state": "OPEN", "stateReason": null,
+                "issueType": null, "labels": {"nodes": [{"name": "tehas:ready"}]},
+                "closedByPullRequestsReferences": {"nodes": []}}),
+        ],
+        ..fake_github::Script::default()
+    });
+    let got = gh(&fake).members("acme/acme-web", 7).await.unwrap();
+    let pick = |n: u64| got.iter().find(|i| i.issue == n).unwrap().clone();
+    assert_eq!(
+        pick(50),
+        InRelease {
+            issue: 50,
+            title: "Login".into(),
+            kind: Sort::Feature,
+            open: false,
+            completed: true,
+            held: false,
+            open_pull: None,
+        }
+    );
+    assert_eq!(pick(51).open_pull, Some(77));
+    assert_eq!(pick(51).kind, Sort::Bug);
+    assert!(!pick(52).completed);
+    assert!(pick(53).open && !pick(53).completed);
+    let r = fake.release();
+    let (what, who, body) = &r[0];
+    assert_eq!((what.as_str(), who.as_str()), ("POST /graphql", "app"));
+    assert_eq!(body["variables"]["milestone"], "7");
+}
+
+#[tokio::test]
+async fn an_issue_of_no_state_stops_the_read() {
+    use workshop::milestones::Forge;
+    let fake = fake_github::start(fake_github::Script {
+        members: vec![json!({"number": 50, "title": "Login"})],
+        ..fake_github::Script::default()
+    });
+    let e = gh(&fake).members("acme/acme-web", 7).await.unwrap_err();
+    assert!(e.contains("#50 no state"), "{e}");
+}
+
+#[tokio::test]
+async fn a_bump_is_closed_as_the_app() {
+    use workshop::milestones::Forge;
+    let fake = fake_github::start(fake_github::Script::default());
+    gh(&fake).close_pull("acme/acme-web", 100).await.unwrap();
+    let r = fake.release();
+    assert_eq!(r[0].0, "PATCH /repos/acme/acme-web/pulls/100");
+    assert_eq!(r[0].1, "app");
+    assert_eq!(r[0].2, json!({"state": "closed"}));
 }

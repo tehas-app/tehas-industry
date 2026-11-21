@@ -1094,6 +1094,7 @@ setting factory.toml [models] ops
 setting factory.toml [patrol] product
 setting factory.toml [release] files
 setting factory.toml [release] pattern
+setting factory.toml [release] roll
 setting factory.toml [remanufacture] depth
 setting factory.toml [workshop] milestones
 setting factory.toml [workshop] obeya

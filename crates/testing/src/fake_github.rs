@@ -105,6 +105,9 @@ pub struct Script {
     pub milestone_closed: Vec<Value>,
     /// What a merge answers. None: 200, merged.
     pub merge_status: Option<u16>,
+    /// The issues of any milestone, as the GraphQL read of one gives its
+    /// nodes, all on one page.
+    pub members: Vec<Value>,
 }
 
 /// A spent budget of the installation.
@@ -148,6 +151,7 @@ impl Default for Script {
             milestones: Vec::new(),
             milestone_closed: Vec::new(),
             merge_status: None,
+            members: Vec::new(),
         }
     }
 }
@@ -629,6 +633,21 @@ fn respond(
             }
             return reply(200, json!({"data": script.pull_files_data}));
         }
+        // A milestone's issues, read again right before a release is
+        // decided.
+        if query.contains("milestoneNumber") {
+            record.lock().unwrap().release.push((
+                "POST /graphql".into(),
+                "app".into(),
+                body.clone(),
+            ));
+            return reply(
+                200,
+                json!({"data": {"repository": {"issues": {
+                    "pageInfo": {"hasNextPage": false, "endCursor": null},
+                    "nodes": script.members}}}}),
+            );
+        }
         if query.contains("issueTypes(") {
             return reply(200, json!({"data": script.options}));
         }
@@ -910,6 +929,9 @@ fn release(
         }
         p if get && p.starts_with("/issues?state=closed&milestone=") => {
             reply(200, Value::Array(script.milestone_closed.clone()))
+        }
+        p if *method == Method::PATCH && p.starts_with("/pulls/") => {
+            reply(200, json!({"state": body["state"]}))
         }
         p if *method == Method::PUT && p.starts_with("/pulls/") && p.ends_with("/merge") => {
             match script.merge_status {
