@@ -370,6 +370,7 @@ pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
         .get(&n)
         .map(|e| e.parts.iter().map(|p| p.issue).collect())
         .unwrap_or_default();
+    let pulls = open_pulls(issue);
     json!({
         "issue": n,
         "title": issue["title"].as_str().unwrap_or(""),
@@ -397,7 +398,8 @@ pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
         "urgent": urgent_of(issue, view, n, managed),
         "pinned": pinned(r.order, view, n),
         "asked": open_ask(issue, n, r.machine, r.writers).is_some(),
-        "preview": preview_of(r.previews, &open_pulls(issue)),
+        "pulls": pulls,
+        "preview": preview_of(r.previews, &pulls),
     })
 }
 
