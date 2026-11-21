@@ -54,10 +54,10 @@ fn view() -> Value {
             {"kind": "hold", "text": "Hold", "enabled": true, "why": null},
             {"kind": "top", "text": "To the top", "enabled": true, "why": null},
             {"kind": "retry", "text": "Retry", "enabled": false, "why": "Only a stopped ticket can be tried again."},
-            {"kind": "plan", "text": "Plan", "enabled": true, "why": null},
+            {"kind": "plan", "text": "Ask for a blueprint", "enabled": true, "why": null},
         ],
         "chat": [
-            {"at": 1_762_300_000, "kind": "line", "text": "teammate asked for a plan", "logged": "https://github.com/acme/acme-web/issues/398#issuecomment-1"},
+            {"at": 1_762_300_000, "kind": "line", "text": "teammate asked for a blueprint", "logged": "https://github.com/acme/acme-web/issues/398#issuecomment-1"},
             {"id": 7, "at": 1_762_300_100, "kind": "say", "who": "janit", "text": said(), "logged": null},
             {"id": 8, "at": 1_762_300_200, "kind": "press", "who": "janit", "text": "janit held this: waits", "logged": "https://github.com/acme/acme-web/issues/398#issuecomment-2"},
         ],
@@ -83,7 +83,7 @@ fn stages(marks: [&str; 6], facts: Vec<Value>, names: [Option<&str>; 6]) -> Valu
     let base = [
         "Prototype",
         "In line",
-        "Planning",
+        "Blueprint",
         "Production",
         "Review",
         "Shipped",
@@ -138,7 +138,7 @@ fn shipped() -> Value {
             "at": 5, "tone": "ship", "ask": false,
             "rows": [
                 [{"kind": "what", "text": "Shipped"}, {"kind": "link", "pre": "merged ", "text": "#461", "href": "https://github.com/acme/acme-web/pull/461", "post": " by janit"}, {"kind": "value", "pre": "in ", "value": "0.9 Ripeä Ilves", "post": ""}],
-                [{"kind": "took", "pre": "planning ", "seconds": 2460}, {"kind": "took", "pre": "production ", "seconds": 8760}, {"kind": "tokens", "count": 1_800_000}],
+                [{"kind": "took", "pre": "blueprint ", "seconds": 2460}, {"kind": "took", "pre": "production ", "seconds": 8760}, {"kind": "tokens", "count": 1_800_000}],
             ],
             "ticks": null,
         },
@@ -238,7 +238,7 @@ fn shipped_and_review_say_who_and_link_out() {
     assert!(html.contains("<span class=\"tk-q\">merged <a href=\"https://github.com/acme/acme-web/pull/461\" rel=\"noreferrer\">#461</a> by janit</span>"), "{html}");
     assert!(html.contains("in <b>0.9 Ripeä Ilves</b>"), "{html}");
     assert!(
-        html.contains("planning <b data-took=\"2460\"></b>"),
+        html.contains("blueprint <b data-took=\"2460\"></b>"),
         "{html}"
     );
     assert!(html.contains("tokens <b>1.8 M</b>"), "{html}");
@@ -515,7 +515,7 @@ fn assistant() -> Value {
     chat.push(
         json!({"id": 9, "at": 1_762_300_300, "kind": "assistant", "text": text, "html": md(&text)}),
     );
-    chat.push(json!({"id": 10, "at": 1_762_300_300, "kind": "propose", "press": {"kind": "plan"}, "text": "Plan", "enabled": true, "why": null}));
+    chat.push(json!({"id": 10, "at": 1_762_300_300, "kind": "propose", "press": {"kind": "plan"}, "text": "Ask for a blueprint", "enabled": true, "why": null}));
     chat.push(json!({"id": 11, "at": 1_762_300_300, "kind": "propose", "press": {"kind": "start"}, "text": "Start", "enabled": false, "why": "It is assigned already."}));
     v["assistant"] = json!({"on": true, "thinking": true});
     v
@@ -699,7 +699,7 @@ fn withdraw_and_change_come_with_their_forms_only_when_offered() {
         opening.starts_with("\" hidden><p>Filed as #398. Nothing is being worked on yet.</p>"),
         "{opening}"
     );
-    for b in ["Ask for a plan", "Change it", "Withdraw"] {
+    for b in ["Ask for a blueprint", "Change it", "Withdraw"] {
         assert!(
             opening.contains(&format!(">{b}</button>")),
             "{b}: {opening}"
@@ -710,7 +710,7 @@ fn withdraw_and_change_come_with_their_forms_only_when_offered() {
         !none.contains("data-open=\"withdraw\"") && !none.contains("data-open=\"change\""),
         "{none}"
     );
-    assert!(none.contains(">Ask for a plan</button>"), "{none}");
+    assert!(none.contains(">Ask for a blueprint</button>"), "{none}");
 }
 
 #[test]
@@ -845,7 +845,7 @@ fn page_views() -> Vec<(&'static str, Value)> {
         ),
         (
             "planned",
-            with(json!({"state": {"says": "Being planned", "tone": "run"}})),
+            with(json!({"state": {"says": "Being blueprinted", "tone": "run"}})),
         ),
         ("production", with(json!({"progress": production()}))),
         ("stopped", with(json!({"progress": stopped()}))),

@@ -386,7 +386,7 @@ fn part(p: &Value, ask: bool) -> String {
 // a proposed change, `data-log` opens "Add to logbook" on a row.
 
 /// The words the dock's chat opens with after filing, and its buttons.
-const ASK_PLAN: &str = "Ask for a plan";
+const ASK_PLAN: &str = "Ask for a blueprint";
 const CHANGE: &str = "Change it";
 const WITHDRAW: &str = "Withdraw";
 

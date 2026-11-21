@@ -22,7 +22,7 @@ use serde::Serialize;
 pub const STAGES: [(&str, &str); 6] = [
     ("proto", "Prototype"),
     ("line", "In line"),
-    ("plan", "Planning"),
+    ("plan", "Blueprint"),
     ("prod", "Production"),
     ("review", "Review"),
     ("ship", "Shipped"),
@@ -43,7 +43,7 @@ const AHEAD_NAMED: usize = 5;
 /// that is not here gets no words of its own.
 const STEPS: [(&str, &str); 13] = [
     ("explore", "reading the code"),
-    ("plan", "planning the change"),
+    ("plan", "drawing the blueprint"),
     ("branch", "making a branch"),
     ("develop", "writing the change"),
     ("adversarial", "trying to break the change"),
@@ -751,7 +751,7 @@ fn shipped(r: &Read<'_>) -> Line {
     if let Some(p) = &r.past {
         if let Some(s) = p.took(CycleKind::Plan) {
             second.push(Part::Took {
-                pre: "planning ".to_owned(),
+                pre: "blueprint ".to_owned(),
                 seconds: s,
             });
         }

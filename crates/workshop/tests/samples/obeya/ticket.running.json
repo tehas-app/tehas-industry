@@ -42,7 +42,7 @@
       },
       {
         "kind": "plan",
-        "text": "Plan",
+        "text": "Ask for a blueprint",
         "enabled": false,
         "why": "A cycle runs on it. Nothing can be added to the logbook until it stops."
       }
@@ -84,7 +84,7 @@
         },
         {
           "key": "plan",
-          "name": "Planning",
+          "name": "Blueprint",
           "mark": "done",
           "fact": {
             "text": "skipped"

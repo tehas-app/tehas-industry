@@ -767,12 +767,12 @@ const tests = {
     const rows = [...now.querySelectorAll(".work")].map((r) => Number(r.dataset.n));
     check(JSON.stringify(rows) === "[2,11]", "working on now: " + JSON.stringify(rows));
     const pills = [...now.querySelectorAll(".pill")].map((x) => x.textContent);
-    check(JSON.stringify(pills) === '["planning","planning"]', "pills: " + JSON.stringify(pills));
+    check(JSON.stringify(pills) === '["blueprint","blueprint"]', "pills: " + JSON.stringify(pills));
     check(!p.root.querySelector('[data-list="loose"] .item[data-n="11"]'), "#11 is still in Bugs and chores");
     const part = p.root.querySelector('.item.part[data-n="2"]');
     check(part, "the planning part is gone from its epic");
     const epic = p.root.querySelector('[data-list="epics"] > .item[data-n="1"] > .pill');
-    check(epic.textContent === "planning #2", "the epic's pill: " + epic.textContent);
+    check(epic.textContent === "blueprint #2", "the epic's pill: " + epic.textContent);
   },
 
   async a_stuck_pull_request_says_so_in_words_and_links_to_it() {

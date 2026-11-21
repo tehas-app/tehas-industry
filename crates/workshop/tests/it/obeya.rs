@@ -1027,16 +1027,16 @@ fn a_ticket_or_an_epic_being_planned_or_built_keeps_its_text() {
     assert_eq!(obeya::text_frozen(&view, 501), None);
     assert_eq!(
         obeya::text_frozen(&view, 432).unwrap(),
-        "#432 is being planned or built. Its text can change once that ends."
+        "#432 is being blueprinted or built. Its text can change once that ends."
     );
     assert_eq!(
         obeya::text_frozen(&view, 406).unwrap(),
-        "#406 is being planned or built. Its text can change once that ends."
+        "#406 is being blueprinted or built. Its text can change once that ends."
     );
     for n in [405, 407] {
         assert_eq!(
             obeya::text_frozen(&view, n).unwrap(),
-            "#406, a part of epic #405, is being planned or built. \
+            "#406, a part of epic #405, is being blueprinted or built. \
              The epic's tickets keep their text until that ends.",
             "{n}"
         );

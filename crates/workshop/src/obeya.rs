@@ -893,7 +893,7 @@ pub fn append_agreed(body: &str, point: &str) -> String {
 
 /// Why ticket `n`'s own text is not changed while it is planned or built.
 pub fn being_built(n: u64) -> String {
-    format!("#{n} is being planned or built. Its text can change once that ends.")
+    format!("#{n} is being blueprinted or built. Its text can change once that ends.")
 }
 
 /// Why ticket `n`'s text is not changed now, in a sentence, when it is
@@ -914,7 +914,7 @@ pub fn text_frozen(view: &View, n: u64) -> Option<String> {
         .map(|p| p.issue)
         .find(|p| release::underway(view, *p))?;
     Some(format!(
-        "#{busy}, a part of epic #{}, is being planned or built. \
+        "#{busy}, a part of epic #{}, is being blueprinted or built. \
          The epic's tickets keep their text until that ends.",
         epic.epic
     ))
