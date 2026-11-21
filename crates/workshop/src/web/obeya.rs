@@ -17,7 +17,7 @@ use queue::{Order, Pin};
 
 use super::*;
 use crate::auth::Served as _;
-use crate::milestones::{As, Forge as _};
+use crate::milestones::{As, Forge as _, Kind, Offer, Offers, Press, Pressed, Refused, Stage};
 use crate::obeya as rules;
 
 /// What a comment on a ticket with an open millwright ask is told first:
@@ -38,6 +38,8 @@ const UNREAD_QUEUE: &str = "The work order has not been read yet.";
 const UNREAD_RELEASES: &str = "The releases have not been read yet.";
 const NOT_MADE: &str = "The next release and the backlog are not both made yet.";
 const NO_RELEASES: &str = "This factory plans no releases.";
+/// A prepare GitHub's state refused after the offer allowed it.
+const PREPARE_REFUSED: &str = "The release cannot be prepared now. Look at the releases again.";
 const NO_CURRENT: &str =
     "There is no current release before the first one. Move it to the next release.";
 /// How long what GitHub said of a person's write access is used again, in
@@ -155,7 +157,9 @@ impl App {
                 Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
             },
             (&Method::POST, ["queue"]) => self.obeya_move(f, &person, req).await,
-            (&Method::GET, ["releases"]) => self.obeya_releases(f),
+            (&Method::GET, ["releases"]) => self.obeya_releases(f).await,
+            (&Method::POST, ["releases", "prepare"]) => self.obeya_prepare(f, &person, req).await,
+            (&Method::POST, ["releases", "release"]) => self.obeya_release(f, &person, req).await,
             (&Method::POST, ["releases", "plan"]) => self.obeya_plan(f),
             (&Method::POST, ["releases", "apply"]) => self.obeya_apply(f, &person, req).await,
             (&Method::POST, ["releases", "move"]) => self.obeya_place(f, &person, req).await,
@@ -542,9 +546,10 @@ impl App {
         })
     }
 
-    /// `GET .../releases`: current, next and the backlog, in Obeya's words.
-    /// What is not read yet is an `error`, never a guess.
-    fn obeya_releases(&self, f: &str) -> Response<Out> {
+    /// `GET .../releases`: current, next and the backlog, in Obeya's words,
+    /// and the release presses. What is not read yet is an `error`, never a
+    /// guess.
+    async fn obeya_releases(&self, f: &str) -> Response<Out> {
         let p = match self.plans(f) {
             Ok(p) => p,
             Err((StatusCode::CONFLICT, why)) => {
@@ -558,7 +563,210 @@ impl App {
         };
         let mut v = rules::board_json(&p.board, &p.r, &p.view, &order, &p.chosen);
         v["generatedAt"] = read_of(p.read_at).0;
+        v["release"] = match self.offers(f) {
+            Ok(o) => self.offers_json(f, &o).await,
+            Err((_, why)) => return error(StatusCode::INTERNAL_SERVER_ERROR, &why),
+        };
         json_answer(StatusCode::OK, &v)
+    }
+
+    /// The minor and the patch release of `f` as Obeya offers them, from
+    /// the pass's last read and the release pending in the store now.
+    fn offers(&self, f: &str) -> Result<Offers, Refusal> {
+        let setup = self
+            .milestone_setup(f)
+            .ok_or_else(|| refusal(StatusCode::NOT_FOUND, NO_RELEASES))?;
+        let read = self
+            .milestones
+            .get()
+            .and_then(|m| lock(&m.read).get(f).cloned());
+        let Some(Ok(view)) = read else {
+            return Err(refusal(StatusCode::CONFLICT, UNREAD_RELEASES));
+        };
+        let pending = self
+            .store
+            .releases(f)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .pending;
+        Ok(crate::milestones::offers(
+            &view,
+            setup.release.is_some(),
+            pending.as_ref(),
+        ))
+    }
+
+    /// The offers as JSON, each prepared one with its bump's preview as the
+    /// factory reports it, the way a ticket row reads its own.
+    async fn offers_json(&self, f: &str, o: &Offers) -> Value {
+        let mut v = json!(o);
+        let prepared: Vec<u64> = [&o.minor, &o.patch]
+            .iter()
+            .filter_map(|k| k.pull.as_ref().map(|p| p.number))
+            .collect();
+        let status = if prepared.is_empty() {
+            None
+        } else {
+            self.floor_status(f).await
+        };
+        let previews = super::previews_of(status.as_ref());
+        for (key, k) in [("minor", &o.minor), ("patch", &o.patch)] {
+            v[key]["uat"] = match &k.pull {
+                Some(p) => rules::preview_of(previews.as_deref(), &[p.number]),
+                None => Value::Null,
+            };
+        }
+        v
+    }
+
+    /// The milestones pass of `f` reads the releases again, and every
+    /// stream of the factory is told to.
+    fn release_pressed(&self, f: &str) {
+        if let Some(w) = self.milestones_wanted(f) {
+            w.notify_one();
+        }
+        let _ = self.changes.send(Change::Queue(f.to_owned()));
+    }
+
+    /// The kind of release a press names, and GitHub's client to make it
+    /// with.
+    async fn release_press(
+        &self,
+        f: &str,
+        req: Request<Incoming>,
+    ) -> Result<(Kind, Option<Arc<crate::github::Gh>>, Offer), Box<Response<Out>>> {
+        let asked = object(req).await?;
+        let kind = match asked["kind"].as_str() {
+            Some("minor") => Kind::Minor,
+            Some("patch") => Kind::Patch,
+            _ => {
+                return Err(refuse(
+                    StatusCode::BAD_REQUEST,
+                    "The press names no kind of release.",
+                ));
+            }
+        };
+        let gh = self.milestones.get().and_then(|m| m.gh.clone());
+        let offers = self.offers(f).map_err(|(s, why)| refuse(s, &why))?;
+        let offer = if kind == Kind::Minor {
+            offers.minor
+        } else {
+            offers.patch
+        };
+        Ok((kind, gh, offer))
+    }
+
+    /// A press that GitHub failed: a sign-in it no longer takes ends the
+    /// person's sessions, as the other writes do.
+    fn release_failed(&self, f: &str, person: &auth::Person, why: &str) -> Response<Out> {
+        eprintln!("industry-workshop: {f}: release: {why}");
+        if rules::sign_in_refused(why)
+            && let Some(auth) = self.auth.get()
+        {
+            auth.end_login(&person.login);
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        }
+        error(
+            StatusCode::BAD_GATEWAY,
+            "The tracker did not take the press.",
+        )
+    }
+
+    /// `POST .../releases/prepare {"kind"}`: the first step of a release,
+    /// the Milestones page's own press. It opens the version bump pull
+    /// request as the person, and nothing is merged.
+    async fn obeya_prepare(
+        &self,
+        f: &str,
+        person: &auth::Person,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let (kind, gh, offer) = match self.release_press(f, req).await {
+            Ok(k) => k,
+            Err(r) => return *r,
+        };
+        if let Some(why) = offer.prepare.why.as_deref().filter(|_| !offer.prepare.can) {
+            return error(StatusCode::CONFLICT, why);
+        }
+        let (Some(setup), Some(gh)) = (self.milestone_setup(f), gh) else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
+        };
+        let what = if kind == Kind::Minor {
+            Press::Release
+        } else {
+            Press::Patch
+        };
+        let done = crate::milestones::press(
+            &*gh,
+            setup,
+            &self.store,
+            &person.login,
+            person.token(),
+            &what,
+            now(),
+        )
+        .await;
+        self.release_pressed(f);
+        match done {
+            Ok(Pressed {
+                pending: Some(p), ..
+            }) => json_answer(
+                StatusCode::OK,
+                &json!({
+                    "ok": true,
+                    "said": format!("The release of {} is prepared.", p.version),
+                    "version": p.version,
+                    "pull": { "number": p.pull, "url": p.url },
+                }),
+            ),
+            Ok(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Nothing was prepared."),
+            Err(Refused::Conflict(why)) => {
+                eprintln!("industry-workshop: {f}: prepare refused: {why}");
+                error(StatusCode::CONFLICT, PREPARE_REFUSED)
+            }
+            Err(Refused::Failed(why)) => self.release_failed(f, person, &why),
+        }
+    }
+
+    /// `POST .../releases/release {"kind"}`: the second step, which merges
+    /// the prepared bump as the person. The person presses it, so a person
+    /// still merges every release. Read again from GitHub first; the pass
+    /// then tags the merge commit.
+    async fn obeya_release(
+        &self,
+        f: &str,
+        person: &auth::Person,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let (kind, gh, offer) = match self.release_press(f, req).await {
+            Ok(k) => k,
+            Err(r) => return *r,
+        };
+        // The gate itself is read again from GitHub below; what the pass
+        // read last only answers a release that is not prepared.
+        if offer.state == Stage::None
+            && let Some(why) = offer.release.why.as_deref()
+        {
+            return error(StatusCode::CONFLICT, why);
+        }
+        let (Some(setup), Some(gh)) = (self.milestone_setup(f), gh) else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
+        };
+        let done =
+            crate::milestones::release_bump(&*gh, setup, &self.store, person.token(), kind).await;
+        self.release_pressed(f);
+        match done {
+            Ok(r) => json_answer(
+                StatusCode::OK,
+                &json!({
+                    "ok": true,
+                    "said": format!("The version bump to {} is merged. The release is tagged next.", r.version),
+                    "version": r.version,
+                    "pull": { "number": r.pull, "url": r.url },
+                }),
+            ),
+            Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
+            Err(Refused::Failed(why)) => self.release_failed(f, person, &why),
+        }
     }
 
     /// `POST .../releases/plan`: what Auto release would move. Nothing is

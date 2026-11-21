@@ -97,6 +97,14 @@ pub struct Script {
     /// Answer the installation token's requests on one budget as GitHub
     /// answers a spent one.
     pub limited: Option<Limited>,
+    /// The repository's tags, as the REST list gives them.
+    pub tags: Vec<Value>,
+    /// The repository's milestones, open and closed.
+    pub milestones: Vec<Value>,
+    /// The closed issues of any milestone.
+    pub milestone_closed: Vec<Value>,
+    /// What a merge answers. None: 200, merged.
+    pub merge_status: Option<u16>,
 }
 
 /// A spent budget of the installation.
@@ -136,6 +144,10 @@ impl Default for Script {
             pull_files: Vec::new(),
             review_comments: Vec::new(),
             limited: None,
+            tags: Vec::new(),
+            milestones: Vec::new(),
+            milestone_closed: Vec::new(),
+            merge_status: None,
         }
     }
 }
@@ -888,7 +900,23 @@ fn release(
             Some(sha) => reply(200, json!({"object": {"sha": sha}})),
             None => reply(404, json!({"message": "Not Found"})),
         },
-        "/pulls" if post => reply(201, json!({"number": 77})),
+        "/pulls" if post => reply(
+            201,
+            json!({"number": 77, "html_url": "https://github.com/acme/acme-web/pull/77"}),
+        ),
+        p if get && p.starts_with("/tags?") => reply(200, Value::Array(script.tags.clone())),
+        p if get && p.starts_with("/milestones?state=all") => {
+            reply(200, Value::Array(script.milestones.clone()))
+        }
+        p if get && p.starts_with("/issues?state=closed&milestone=") => {
+            reply(200, Value::Array(script.milestone_closed.clone()))
+        }
+        p if *method == Method::PUT && p.starts_with("/pulls/") && p.ends_with("/merge") => {
+            match script.merge_status {
+                None | Some(200) => reply(200, json!({"merged": true, "sha": "merge1"})),
+                Some(s) => reply(s, json!({"message": "refused"})),
+            }
+        }
         _ => return None,
     };
     record

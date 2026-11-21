@@ -1,0 +1,6 @@
+{
+  "status": 409,
+  "body": {
+    "error": "A version bump waits to be released."
+  }
+}

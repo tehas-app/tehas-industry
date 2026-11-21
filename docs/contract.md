@@ -270,6 +270,11 @@ The workshop writes GitHub milestones through the App. The rules are in
 - Industry leaves alone every milestone it does not own, a major or a later
   milestone a factory already has at the upgrade included. `industry doctor`
   names an extra one between next and the backlog.
+- A release in Obeya takes two presses of a person's
+  (`releases/prepare`, which opens the version bump, and
+  `releases/release`, which merges it), as
+  `docs/specs/2026-11-12-release-target.md` has them. Industry never merges
+  on its own.
 
 The code follows this model since #1479: `queue::release` keeps the slots
 current, next and backlog, with Obeya or without it. The routes Obeya calls

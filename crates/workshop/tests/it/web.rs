@@ -1642,6 +1642,9 @@ fn pressed_view() -> workshop::milestones::View {
         pressed_by: "janit".into(),
         pressed_at: 1,
         holds: vec![7],
+        head: None,
+        url: None,
+        changes: Vec::new(),
     });
     v
 }

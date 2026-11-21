@@ -1006,6 +1006,8 @@ route POST /obeya/f/<factory>/queue
 route POST /obeya/f/<factory>/releases/apply
 route POST /obeya/f/<factory>/releases/move
 route POST /obeya/f/<factory>/releases/plan
+route POST /obeya/f/<factory>/releases/prepare
+route POST /obeya/f/<factory>/releases/release
 route POST /obeya/f/<factory>/ticket/<n>/act
 route POST /obeya/f/<factory>/ticket/<n>/change
 route POST /obeya/f/<factory>/ticket/<n>/comment

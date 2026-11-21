@@ -167,6 +167,18 @@ fn milestones() -> Milestones {
     }
 }
 
+/// The milestones with release settings, as the pass reads them: the page
+/// offers a patch of 0.10 and the minor 0.11.
+fn offered() -> Milestones {
+    Milestones {
+        buttons: workshop::milestones::Buttons {
+            patch: Some("0.10.1".into()),
+            minor: Some("0.11.0".into()),
+        },
+        ..milestones()
+    }
+}
+
 fn item(issue: u64, state: State) -> Item {
     Item {
         issue,
@@ -234,6 +246,7 @@ impl Floor for Floors {
                     "previews": [
                         {"number": 512, "state": "serving", "url": PREVIEW},
                         {"number": 511, "state": "building"},
+                        {"number": 77, "state": "building"},
                     ],
                 })
                 .to_string(),
@@ -265,11 +278,18 @@ struct Rig {
     tracker: Arc<Tracker>,
     heard: Arc<Heard>,
     cookie: String,
+    store: Arc<Store>,
 }
 
 /// The workshop with Obeya on for `FACTORY` alone, janit signed in on the
 /// landing site; synced and with its milestones read when `read` is set.
 async fn rig_with(read: bool) -> Rig {
+    rig_of(read, false).await
+}
+
+/// The workshop as [`rig_with`] makes it; with `release`, the factory has
+/// release settings and GitHub to make releases with.
+async fn rig_of(read: bool, release: bool) -> Rig {
     let dir = TestDir::new("obeya-routes");
     let gh = fake_github::start(fake_github::Script::default());
     gh.tracker(|g| {
@@ -282,7 +302,11 @@ async fn rig_with(read: bool) -> Rig {
     let (notify, _) = broadcast::channel(8);
     let heard = Arc::new(Heard::default());
     let sink: Arc<dyn Sink> = Arc::clone(&heard) as Arc<dyn Sink>;
-    let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
+    let app = App::new(
+        Arc::clone(&store),
+        notify,
+        vec![(FACTORY.to_string(), sink)],
+    );
     let ghc = Arc::new(
         workshop::github::Gh::new(github_app::App {
             id: 1,
@@ -297,7 +321,7 @@ async fn rig_with(read: bool) -> Rig {
             web: "https://github.com".into(),
             origin: format!("http://{LANDING}"),
         },
-        ghc,
+        Arc::clone(&ghc),
     ));
     app.sign_in_with(Arc::clone(&auth));
     app.obeya_with(
@@ -331,14 +355,17 @@ async fn rig_with(read: bool) -> Rig {
         vec![MilestoneSetup {
             factory: FACTORY.into(),
             repo: REPO.into(),
-            release: None,
+            release: release.then(|| settings::Release {
+                files: vec!["Cargo.toml".into()],
+                pattern: "version = \"{version}\"".into(),
+            }),
             mode: settings::Milestones::Industry,
             control: Some(1),
         }],
-        None,
+        release.then_some(ghc),
     );
     if read {
-        app.milestones_read(FACTORY, Ok(milestones()));
+        app.milestones_read(FACTORY, Ok(if release { offered() } else { milestones() }));
         app.synced(FACTORY, view(), vec![431]).await.unwrap();
         app.open_read(FACTORY, issues());
     }
@@ -357,6 +384,7 @@ async fn rig_with(read: bool) -> Rig {
         tracker,
         heard,
         cookie: format!("industry_session={id}"),
+        store,
     }
 }
 
@@ -1209,6 +1237,8 @@ async fn every_route_wants_a_person_who_may_read_the_repository() {
         ("POST", "releases/plan"),
         ("POST", "releases/apply"),
         ("POST", "releases/move"),
+        ("POST", "releases/prepare"),
+        ("POST", "releases/release"),
         ("GET", "ticket/431"),
         ("GET", "ticket/431/entry/opened"),
         ("POST", "ticket/431/act"),
@@ -2358,4 +2388,392 @@ async fn the_samples_are_what_the_routes_answer() {
     r.gh.tracker(|g| g.repo_status = 404);
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     samples::check("error.reader.json", answer(status, body));
+}
+
+/// GitHub as a release reads it: tagged 0.10.0, current 0.10 (#2) and next
+/// 0.11 (#3) with nothing open, a feature closed in next, and the
+/// version file.
+fn release_github(r: &Rig) {
+    let m = |n: u64, minor: u64| {
+        json!({"number": n, "title": shown(n, minor).title, "state": "open",
+               "open_issues": 0, "closed_issues": 1})
+    };
+    r.gh.with(|s| fake_github::Script {
+        tags: vec![json!({"name": "v0.10.0"})],
+        milestones: vec![m(2, 10), m(3, 11), m(4, 12)],
+        milestone_closed: vec![json!({"number": 440, "title": "feat: dark mode",
+                                      "state": "closed", "state_reason": "completed",
+                                      "type": {"name": "Feature"}})],
+        file: "[package]\nversion = \"0.10.0\"\n".into(),
+        pull: json!({"number": 77, "state": "open", "merged": false,
+                     "head": {"sha": "commit1"}, "mergeable": true,
+                     "mergeable_state": "clean",
+                     "html_url": "https://github.com/acme/acme-web/pull/77"}),
+        ..s
+    });
+    r.gh.tracker(|g| {
+        g.repo["default_branch"] = json!("main");
+        g.repo["permissions"]["push"] = json!(true);
+    });
+}
+
+/// The pass's read after a prepare: the release pending, and its bump as
+/// GitHub said of it.
+fn read_prepared(r: &Rig, state: &str) {
+    let mut v = offered();
+    v.buttons = workshop::milestones::Buttons::default();
+    v.pending = r.app_pending();
+    v.bump = Some(workshop::milestones::BumpRead {
+        number: 77,
+        open: true,
+        head: Some("commit1".into()),
+        mergeable: Some(state != "dirty"),
+        mergeable_state: Some(state.into()),
+    });
+    r.app.milestones_read(FACTORY, Ok(v));
+}
+
+impl Rig {
+    fn app_pending(&self) -> Option<workshop::milestones::Pending> {
+        self.store.releases(FACTORY).unwrap().pending
+    }
+
+    /// The merges asked of GitHub, as (who, path, body).
+    fn merges(&self) -> Vec<(String, String, Value)> {
+        self.gh
+            .release()
+            .into_iter()
+            .filter(|(req, _, _)| req.starts_with("PUT ") && req.ends_with("/merge"))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn without_release_settings_the_presses_are_shown_and_say_why_not() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(status, 200, "{body}");
+    for kind in ["minor", "patch"] {
+        let k = &body["release"][kind];
+        assert_eq!(k["state"], "none", "{body}");
+        assert_eq!(k["prepare"]["can"], false);
+        assert_eq!(k["prepare"]["why"], "This factory has no release setting.");
+        assert_eq!(k["release"]["can"], false);
+        assert_eq!(k["release"]["why"], "Prepare the release first.");
+        assert_eq!(k["pull"], Value::Null);
+        assert_eq!(k["uat"], Value::Null);
+    }
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(
+        (status, &body["error"]),
+        (409, &json!("This factory has no release setting."))
+    );
+}
+
+#[tokio::test]
+async fn a_minor_with_open_tickets_cannot_be_prepared_and_says_how_many() {
+    let r = rig_of(true, true).await;
+    let mut v = offered();
+    v.next.as_mut().unwrap().open_issues = 3;
+    r.app.milestones_read(FACTORY, Ok(v));
+    let session = r.session().await;
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    let minor = &body["release"]["minor"];
+    assert_eq!(minor["version"], "0.11.0", "{body}");
+    assert_eq!(minor["prepare"]["can"], false);
+    assert_eq!(minor["prepare"]["why"], "3 tickets in 0.11 are still open.");
+    assert_eq!(body["release"]["patch"]["prepare"]["can"], true);
+    assert_eq!(body["release"]["patch"]["version"], "0.10.1");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "3 tickets in 0.11 are still open.");
+    assert!(
+        r.gh.release()
+            .iter()
+            .all(|(req, _, _)| !req.starts_with("POST "))
+    );
+}
+
+#[tokio::test]
+async fn prepare_opens_the_bump_as_the_person_and_release_merges_it_as_them() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(
+        body["release"]["minor"]["prepare"],
+        json!({"can": true, "why": null})
+    );
+
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["version"], "0.11.0");
+    assert_eq!(
+        body["pull"],
+        json!({"number": 77, "url": "https://github.com/acme/acme-web/pull/77"})
+    );
+    // The bump's pull request is the person's, and nothing is merged.
+    let opened: Vec<_> =
+        r.gh.release()
+            .into_iter()
+            .filter(|(req, _, _)| req.ends_with("/pulls") && req.starts_with("POST "))
+            .collect();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].1, "user");
+    assert!(r.merges().is_empty());
+    let p = r.app_pending().unwrap();
+    assert_eq!(
+        (p.pull, p.head.as_deref(), p.pressed_by.as_str()),
+        (77, Some("commit1"), "janit")
+    );
+
+    // Until the pass reads the bump, it is prepared, and whether it can be
+    // merged is not known.
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    let minor = &body["release"]["minor"];
+    assert_eq!(minor["state"], "prepared", "{body}");
+    assert_eq!(
+        minor["prepare"]["why"],
+        "A version bump waits to be released."
+    );
+    assert_eq!(minor["release"]["can"], false);
+    assert_eq!(
+        minor["changes"],
+        json!([{"issue": 440, "title": "feat: dark mode", "kind": "feature"}])
+    );
+    assert_eq!(minor["notes"], Value::Null);
+    assert_eq!(minor["uat"], json!({"url": null, "state": "building"}));
+    assert_eq!(
+        body["release"]["patch"]["prepare"]["why"],
+        "A version bump waits to be released."
+    );
+    assert_eq!(
+        body["release"]["patch"]["release"]["why"],
+        "Another version bump waits to be released."
+    );
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "patch"})),
+        )
+        .await;
+    assert_eq!(
+        (status, &body["error"]),
+        (409, &json!("A version bump waits to be released."))
+    );
+
+    read_prepared(&r, "clean");
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(
+        body["release"]["minor"]["release"],
+        json!({"can": true, "why": null})
+    );
+
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["version"], "0.11.0");
+    assert_eq!(body["pull"]["number"], 77);
+    let merges = r.merges();
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    assert_eq!(merges[0].0, "PUT /repos/acme/acme-web/pulls/77/merge");
+    assert_eq!(merges[0].1, "user");
+    assert_eq!(merges[0].2, json!({"sha": "commit1"}));
+}
+
+#[tokio::test]
+async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "patch"})),
+        )
+        .await;
+    assert_eq!(
+        (status, &body["error"]),
+        (409, &json!("Prepare the release first."))
+    );
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(
+        (status, &body["error"]),
+        (409, &json!("Another version bump waits to be released."))
+    );
+
+    // GitHub says the checks have not passed: the gate reads it again
+    // itself, whatever the pass read last.
+    read_prepared(&r, "clean");
+    r.gh.with(|s| fake_github::Script {
+        pull: {
+            let mut p = s.pull.clone();
+            p["mergeable_state"] = json!("unstable");
+            p
+        },
+        ..s
+    });
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "The checks of the version bump have not passed yet."
+    );
+
+    // The branch moved since it was prepared.
+    r.gh.with(|s| fake_github::Script {
+        pull: {
+            let mut p = s.pull.clone();
+            p["mergeable_state"] = json!("clean");
+            p["head"]["sha"] = json!("someone-else");
+            p
+        },
+        ..s
+    });
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "The version bump has changed since it was prepared."
+    );
+
+    // GitHub itself refuses a person who may not merge.
+    r.gh.with(|s| fake_github::Script {
+        pull: {
+            let mut p = s.pull.clone();
+            p["head"]["sha"] = json!("commit1");
+            p
+        },
+        merge_status: Some(403),
+        ..s
+    });
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "Your account cannot merge in this repository."
+    );
+
+    read_prepared(&r, "unstable");
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(
+        body["release"]["patch"]["release"],
+        json!({"can": false, "why": "The checks of the version bump have not passed yet."})
+    );
+}
+
+#[tokio::test]
+async fn the_release_samples_are_what_the_routes_answer() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    samples::check("release.refused.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    samples::check("prepare.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "patch"})),
+        )
+        .await;
+    samples::check("prepare.refused.json", answer(status, body));
+    read_prepared(&r, "clean");
+    let (status, mut body) = r.obeya(&session, "GET", "releases", None).await;
+    body["generatedAt"] = json!("2026-11-18T12:00:00Z");
+    samples::check("releases.prepared.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    samples::check("release.json", answer(status, body));
 }
