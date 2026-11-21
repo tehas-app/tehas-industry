@@ -503,4 +503,4 @@ of main, each grade.
 | 2026-11-21 | Plan: the trio, the adapters, the rename (I10), additions to I0, I6, I9 | this PR |
 | 2026-11-21 | I0: architecture test copied from tehas-obeya 03b2e87 (#46); `architecture.toml` with 41 checks and one report at the fork's counts; the map, contract and rubric (tehas-docs ee303f1) in `docs/architecture.md` | I0 PR |
 | 2026-11-21 | I0 merged; grade below adopting (no CI job then; #1544 added it) | #1543 |
-| 2026-11-21 | The owner: one shared set of ports from tehas T4; I4 adopts them and waits; the needs written | this PR |
+| 2026-11-21 | The owner: one shared set of ports from tehas T4; I4 adopts them and waits; the needs written | #1546 |
