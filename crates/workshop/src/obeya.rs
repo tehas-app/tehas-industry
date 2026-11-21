@@ -897,7 +897,7 @@ pub fn being_built(n: u64) -> String {
 }
 
 /// Why ticket `n`'s text is not changed now, in a sentence, when it is
-/// frozen as every move has it (tehas-obeya A13): it is being planned or
+/// frozen (tehas-obeya A13): it is being planned or
 /// built, or it is an epic, or a part of one, with a part being planned or
 /// built.
 pub fn text_frozen(view: &View, n: u64) -> Option<String> {

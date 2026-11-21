@@ -42,44 +42,6 @@ impl View {
             Some(not_open(issue))
         }
     }
-
-    /// Why `issue` is not moved, when it is running or being planned. The
-    /// work goes on wherever it sits, so a move would only say something
-    /// untrue, and the page offers no way to stop it.
-    fn running(&self, issue: u64) -> Option<String> {
-        match self.state(issue) {
-            Some(State::Running) => Some(format!(
-                "#{issue} is running: it stays where it is until it finishes."
-            )),
-            Some(State::Planning) => Some(format!(
-                "#{issue} is being planned: it stays where it is until the turn ends."
-            )),
-            _ => None,
-        }
-    }
-}
-
-impl View {
-    /// Why epic `epic` is not moved or pinned, when a part of it is running,
-    /// being planned, or has its pull request refreshed. Work in progress
-    /// stays where it is, and so does the epic it belongs to: an epic ships
-    /// as one. A refresh counts, as Obeya's frozen rule has it
-    /// (`release::underway`), so no caller moves what Obeya shows as frozen.
-    fn busy_part(&self, epic: u64) -> Option<String> {
-        let parts = self.epics.get(&epic)?.parts.iter();
-        parts.map(|p| p.issue).find_map(|n| match self.state(n) {
-            Some(State::Running) => Some(format!(
-                "#{n}, a part of epic #{epic}, is running: the epic stays where it is until it finishes."
-            )),
-            Some(State::Planning) => Some(format!(
-                "#{n}, a part of epic #{epic}, is being planned: the epic stays where it is until the turn ends."
-            )),
-            _ if self.working.contains(&n) || self.refreshing.contains_key(&n) => Some(format!(
-                "#{n}, a part of epic #{epic}, is being worked on: the epic stays where it is until it finishes."
-            )),
-            _ => None,
-        })
-    }
 }
 
 fn not_open(issue: u64) -> String {
@@ -95,7 +57,9 @@ fn place<T: PartialEq + Clone>(list: &[T], id: T, at: usize) -> Vec<T> {
 }
 
 /// The order after `m`, or why `m` cannot be made, in a sentence for the
-/// chat. Pure: the caller stores the result.
+/// chat. Pure: the caller stores the result. Work being planned or built
+/// moves like any other: a person may put it, or its epic, anywhere in
+/// the order, and the work goes on wherever it sits.
 pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
     let mut out = order.clone();
     match m {
@@ -114,16 +78,6 @@ pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
                 let (Pin::Issue(n) | Pin::Epic(n)) = *pin;
                 return Err(not_open(n));
             }
-            if let Pin::Issue(n) = *pin
-                && let Some(why) = view.running(n)
-            {
-                return Err(why);
-            }
-            if let Pin::Epic(e) = *pin
-                && let Some(why) = view.busy_part(e)
-            {
-                return Err(why);
-            }
             out.priority = place(&order.priority, pin.clone(), *at);
         }
         // Not pinned is not an error: a drag and a chat change may race, and
@@ -131,9 +85,6 @@ pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
         Move::Unpin { pin } => out.priority.retain(|p| p != pin),
         Move::Epic { epic, at } => {
             if let Some(why) = view.not_an_epic(*epic) {
-                return Err(why);
-            }
-            if let Some(why) = view.busy_part(*epic) {
                 return Err(why);
             }
             out.epics = place(&order.epics, *epic, *at);
@@ -149,9 +100,6 @@ pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
             }
             if !view.loose.contains_key(issue) {
                 return Err(not_open(*issue));
-            }
-            if let Some(why) = view.running(*issue) {
-                return Err(why);
             }
             out.loose = place(&order.loose, *issue, *at);
         }
@@ -255,7 +203,8 @@ fn unnamed(why: Unnamed) -> &'static str {
 pub fn held_back(pin: &Pin, view: &View) -> Option<String> {
     match *pin {
         Pin::Issue(n) => match view.state(n) {
-            // apply refuses these pins; say so rather than promise a start.
+            // apply refuses a pin the factory does not have, and takes a
+            // running one; say so rather than promise a start.
             None => Some("the factory does not have it".into()),
             Some(State::Running) => Some("it is already running".into()),
             Some(State::Planning) => Some("a planning turn is running on it".into()),
