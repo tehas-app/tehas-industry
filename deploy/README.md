@@ -923,7 +923,9 @@ the workshop's container these skills are root's and read only.
 **A factory upgrade failed.** The factory stays drained, and so does one that
 was drained before the upgrade. `industry status` shows it held until
 cleared. Read the output, fix the cause, and run `industry factory upgrade
-<project>` again. If the factory is right as it is, run `industry factory
+<project>` again. A factory that reached the new tag before it failed (a
+`tehas setup` that stopped) is set up again by that run, which then
+undrains it. If the factory is right as it is, run `industry factory
 undrain <project>`.
 
 **The upgrade stops on a component that `install.sh --check` reports as
