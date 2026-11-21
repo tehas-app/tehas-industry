@@ -1078,6 +1078,35 @@ async fn a_ticket_after_a_shaped_turn_keeps_shaped_with() {
     }
 }
 
+/// A draft stays shaped when its shaped turn proposed no ticket: a ticket of
+/// a later turn whose skills could not be read still says "Shaped with".
+#[tokio::test]
+async fn a_ticket_after_a_shaped_turn_with_no_ticket_keeps_shaped_with() {
+    let w = world(vec![
+        says("Tell me more."),
+        calls(vec![memory_call(), propose_call()]),
+        says("Look at the card."),
+    ]);
+    let sample: Value = serde_json::from_str(include_str!(
+        "../../../factory-api/tests/fixtures/plugin-skills.json"
+    ))
+    .unwrap();
+    w.workshop.set("/wizard/skills", 200, &sample);
+    let (id, v) = w.start("feature").await;
+    let v = w.say(id, v, "a row per day").await;
+    assert!(w.app.store().ticket_versions(id).unwrap().is_empty());
+    w.workshop.set(
+        "/wizard/skills",
+        503,
+        &json!({"error": "the factory's skills could not be read"}),
+    );
+    w.say(id, v, "one row per factory too").await;
+    let (_, shown) = w.show(id).await;
+    assert_eq!(shown["draft"]["shaped_with"], json!(["Spec interview"]));
+    let versions = w.app.store().ticket_versions(id).unwrap();
+    assert_eq!(versions[0].shaped_with, ["Spec interview"]);
+}
+
 #[tokio::test]
 async fn the_draft_says_which_plugins_shaped_its_ticket() {
     let w = world(vec![

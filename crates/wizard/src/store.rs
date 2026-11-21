@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS drafts (
     version INTEGER NOT NULL DEFAULT 1,
     tokens INTEGER NOT NULL DEFAULT 0,
     searched INTEGER NOT NULL DEFAULT 0,
-    token TEXT
+    token TEXT,
+    shaped_with TEXT
 );
 CREATE INDEX IF NOT EXISTS drafts_owner ON drafts (factory, login);
 CREATE TABLE IF NOT EXISTS lines (
@@ -274,6 +275,8 @@ impl Store {
         // And one made before ticket versions said what shaped them.
         add_column(&db, "ticket_versions", "shaped", "TEXT")?;
         add_column(&db, "ticket_versions", "shaped_with", "TEXT")?;
+        // And one made before drafts said what shaped their turns.
+        add_column(&db, "drafts", "shaped_with", "TEXT")?;
         // A store made before drafts had tokens gains the column, and its
         // drafts gain tokens.
         let has_token: bool = db
@@ -689,6 +692,46 @@ impl Store {
             .optional()
             .map_err(sqlerr)?;
         Ok(list(kept.flatten()))
+    }
+
+    /// The labels of the plugins that shaped any turn of `draft`, with or
+    /// without a ticket: none when no skill did.
+    pub fn draft_shaped_with(&self, draft: i64) -> Result<Vec<String>, String> {
+        let kept: Option<Option<String>> = self
+            .db()
+            .query_row(
+                "SELECT shaped_with FROM drafts WHERE id = ?1",
+                params![draft],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        Ok(list(kept.flatten()))
+    }
+
+    /// Adds `labels` to those that shaped `draft`'s turns.
+    pub fn shape_draft(&self, draft: i64, labels: &[String]) -> Result<(), String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        let kept: Option<String> = tx
+            .query_row(
+                "SELECT shaped_with FROM drafts WHERE id = ?1",
+                params![draft],
+                |r| r.get(0),
+            )
+            .map_err(sqlerr)?;
+        let mut all = list(kept);
+        for l in labels {
+            if !all.contains(l) {
+                all.push(l.clone());
+            }
+        }
+        tx.execute(
+            "UPDATE drafts SET shaped_with = ?2 WHERE id = ?1",
+            params![draft, serde_json::json!(all).to_string()],
+        )
+        .map_err(sqlerr)?;
+        tx.commit().map_err(sqlerr)
     }
 
     /// The team's memory was searched for this draft.

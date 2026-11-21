@@ -55,11 +55,16 @@ pub fn prompt(tools: &Tools, draft: &DraftRow, shaping: &Shaping) -> String {
 pub const SOME_PLUGIN: &str = "a plugin";
 
 /// `now`, the shaping of this turn's prompt, with what shaped the draft's
-/// earlier tickets added: those are in the model's history still, so a turn
-/// whose skills could not be read files a ticket that says it was shaped.
-/// The prompt holds `now`'s section only.
-pub fn sticky(mut now: Shaping, earlier: &[TicketVersion]) -> Shaping {
-    let mut shaped = !now.skills.is_empty();
+/// earlier turns (`draft`'s labels) and tickets added: those are in the
+/// model's history still, so a turn whose skills could not be read files a
+/// ticket that says it was shaped. The prompt holds `now`'s section only.
+pub fn sticky(mut now: Shaping, earlier: &[TicketVersion], draft: &[String]) -> Shaping {
+    let mut shaped = !now.skills.is_empty() || !draft.is_empty();
+    for l in draft {
+        if !now.labels.contains(l) {
+            now.labels.push(l.clone());
+        }
+    }
     for v in earlier {
         shaped |= !v.shaped.is_empty() || !v.shaped_with.is_empty();
         for s in &v.shaped {
@@ -216,7 +221,15 @@ pub async fn run<M: Model>(
     let Ok(versions) = store.ticket_versions(draft) else {
         return rest(Refusal::Rest);
     };
-    let shaping = sticky(skills.shaping(SKILL_BYTES), &versions);
+    let Ok(shaped_with) = store.draft_shaped_with(draft) else {
+        return rest(Refusal::Rest);
+    };
+    let shaping = sticky(skills.shaping(SKILL_BYTES), &versions, &shaped_with);
+    // Kept before the model is asked: a shaped turn that proposes nothing
+    // still leaves shaped words in the draft's history.
+    if !shaping.labels.is_empty() && store.shape_draft(draft, &shaping.labels).is_err() {
+        return rest(Refusal::Rest);
+    }
     let prompt = prompt(tools, &row, &shaping);
     let mut messages = opening(&prompt, &lines, &row);
     let schemas = tools::schemas();

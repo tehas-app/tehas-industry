@@ -287,7 +287,8 @@ A ticket proposed in a turn that held a skill is shaped: its version keeps
 each skill as `<plugin>@<commit>:<id>` and the plugins' labels, and the
 review card says "Shaped with <label>" in its head, above the whole text
 that would be filed. A reply is plain text, so it has no live link either
-way. Shaping is sticky in a draft: once a version was shaped, a later turn
+way. Shaping is sticky in a draft: once a turn was shaped, with or without a
+ticket (the draft keeps the labels of every shaped turn), a later turn
 whose skills cannot be read is shaped too, since the shaped text is still in
 its history. Its ticket keeps the skills and labels of the earlier versions,
 or the label "a plugin" when none is known.
