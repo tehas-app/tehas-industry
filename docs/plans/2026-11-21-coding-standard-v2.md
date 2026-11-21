@@ -36,12 +36,13 @@ Keep it light: no rules on function length or naming, and no rewrite.
 2. **Land this plan.** Once the tag `v1.0.0` exists, bring #1535 up to
    date with main, let the gate pass, and merge it. That merge is the
    only commit between v1.0.0 and the fork.
-3. **The owner opens the branch to the gate.** `verify.yml` runs only on
-   pull requests into `main`, and only the owner changes the gate
-   (AGENTS.md, "The gate"). Before the first pull request into the branch,
-   ask the owner to add `refactor/coding-standard-v2` to its
-   `pull_request: branches`. Until then, run `scripts/verify.sh` yourself
-   on every pull request into the branch, and say so in it.
+3. **The gate on the branch.** `verify.yml` runs on every pull request,
+   whatever its base, so pull requests into the branch pass the gate in
+   CI. The architecture test runs as its own job,
+   `.github/workflows/architecture.yml` (#1544, at the owner's request):
+   on pull requests into the branch it runs the script's tests and the
+   script with `--force --base`. Only the owner changes the gate (AGENTS.md,
+   "The gate").
 
 ## How the work runs
 
@@ -475,9 +476,6 @@ Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 
 ## Open, for the owner
 
-- `refactor/coding-standard-v2` in `verify.yml`'s branches, and the
-  architecture test as a job for pull requests into it, as tehas-obeya
-  PR #45 does (before I0's first pull request).
 - One set of ports with tehas, or two in the same terms (I4).
 - Whether a GitLab adapter is in 2.0.0.
 - The carve of I7, once the map shows the crates.
@@ -494,4 +492,4 @@ of main, each grade.
 | 2026-11-21 | v1.0.0 tagged on 47bd7d6a; #1535 brought up to date and merged | 033fd78a |
 | 2026-11-21 | Forked `refactor/coding-standard-v2` | 033fd78a |
 | 2026-11-21 | Plan: the trio, the adapters, the rename (I10), additions to I0, I6, I9 | this PR |
-| 2026-11-21 | I0: architecture test copied from tehas-obeya 03b2e87 (#46); `architecture.toml` with 39 checks at the fork's counts; the map, contract and rubric (tehas-docs ee303f1) in `docs/architecture.md` | I0 PR |
+| 2026-11-21 | I0: architecture test copied from tehas-obeya 03b2e87 (#46); `architecture.toml` with 41 checks and one report at the fork's counts; the map, contract and rubric (tehas-docs ee303f1) in `docs/architecture.md` | I0 PR |

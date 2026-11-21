@@ -15,12 +15,12 @@ review = "docs/architecture-review.md"
 id = "github-rest-paths"
 rule = "R1"
 what = "GitHub's REST paths, its /graphql and its API hosts are written only in the GitHub adapter (github-client, github-app)"
-pattern = '"/?repos/|format!\("/?repos/|"/(app|user|users|search|graphql|app-manifests|login/oauth)\b|\bapi\.github\.com|uploads\.github\.com|codeload\.github\.com'
+pattern = '"(\{\})?/?repos/|format!\("(\{\})?/?repos/|"(\{\})?/(app|user|users|search|graphql|app-manifests|login/oauth)\b|\bapi\.github\.com|uploads\.github\.com|codeload\.github\.com'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
 comment = "//"
-max = 79
-why = "At e0c2fdae: millwright/src/github.rs 23, workshop/src/github.rs 23, workshop/src/wizard_api.rs 8, industry/src/host/github_setup.rs 4, engineer/src/main.rs 3, industry/src/om.rs 3, millwright/src/factory/mod.rs 3, workshop/src/web/debug_output.rs 3, and 9 in 6 more files. Aim 0. I4: the tracker and code host ports take the paths into the adapter."
+max = 96
+why = "At e0c2fdae: workshop/src/github.rs 38, millwright/src/github.rs 24, workshop/src/wizard_api.rs 8, industry/src/host/github_setup.rs 4, engineer/src/main.rs 3, industry/src/om.rs 3, millwright/src/factory/mod.rs 3, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, industry/src/concierge.rs 2, and 5 in 5 more files (concierge/src/main.rs, industry/src/github.rs, workshop/src/auth.rs, workshop/src/main.rs, xtask/src/lib.rs). A path written after a `{}` base counts too. Outside the glob, and so not counted: deploy/install mints an App token by REST (lines 77 and 81), and release.yml and advisories.yml call api.github.com and uploads.github.com; docs/architecture.md names them. Aim 0. I4: the tracker and code host ports take the paths into the adapter."
 
 [[check]]
 id = "github-graphql"
@@ -42,7 +42,21 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
 comment = "//"
 max = 52
-why = "At e0c2fdae: workshop/src/github.rs 12, workshop/src/wizard_api.rs 8, wizard/src/workshop.rs 5, workshop/src/fields.rs 5, industry/src/host/github_setup.rs 4, millwright/src/factory/mod.rs 4, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, and 8 in 6 more files. Aim 0. I4: callers ask the ports by what they need."
+why = "At e0c2fdae: workshop/src/github.rs 12, workshop/src/wizard_api.rs 8, wizard/src/workshop.rs 5, workshop/src/fields.rs 5, industry/src/host/github_setup.rs 4, millwright/src/factory/mod.rs 4, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, and 8 in 6 more files. A `.call(` split over lines is not seen here; github-calls-split counts those. Aim 0. I4: callers ask the ports by what they need."
+
+[[check]]
+id = "github-calls-split"
+rule = "R2"
+what = "the same as github-calls, for a Method-taking `.call(` that rustfmt split over lines, which a lines check cannot see; the check counts each call once, from `.call(` to the line that closes it"
+mode = "spans"
+start = '\.call\(\s*$'
+end = '^\s*\)'
+pattern = 'Method::|\bmethod\b'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+comment = "//"
+max = 24
+why = "At e0c2fdae: workshop/src/github.rs 18, industry/src/om.rs 3, engineer/src/main.rs 2, industry/src/concierge.rs 1. Aim 0. I4: callers ask the ports by what they need."
 
 [[check]]
 id = "github-state-words"
@@ -53,7 +67,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
 comment = "//"
 max = 71
-why = "At e0c2fdae: millwright/src/mem/subject.rs 23, queue/src/blocked.rs 9, workshop/src/github.rs 9, millwright/src/factory/read.rs 5, millwright/src/release.rs 4, millwright/src/stale.rs 3, workshop/src/obeya.rs 3, workshop/src/ticket_chat.rs 3, and 12 in 9 more files. Aim 0. I4: the adapter parses them into our enums."
+why = "At e0c2fdae: millwright/src/mem/subject.rs 23, queue/src/blocked.rs 9, workshop/src/github.rs 9, millwright/src/factory/read.rs 5, millwright/src/release.rs 4, millwright/src/stale.rs 3, workshop/src/obeya.rs 3, workshop/src/ticket_chat.rs 3, and 12 in 9 more files. 26 of the 71 are test fixtures in inline #[cfg(test)] modules: mem/subject.rs 17, queue/src/blocked.rs 8, millwright/src/github.rs 1; the code reads the words on 45 lines. Aim 0. I4: the adapter parses them into our enums, and the tests take the enums."
 
 [[check]]
 id = "github-error-text"
@@ -81,12 +95,12 @@ why = "At e0c2fdae: industry/src/workshop.rs 4, industry/src/host/github_setup.r
 id = "github-web-urls"
 rule = "R1"
 what = "github.com web URLs are built only in the GitHub adapter"
-pattern = '"https://github\.com/'
+pattern = '(?<!strip_prefix\()"https://github\.com/'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
 comment = "//"
-max = 31
-why = "At e0c2fdae: industry/src/host/github_setup.rs 6, industry/src/workshop.rs 3, xtask/src/lib.rs 3, industry/src/alerts.rs 2, patrol/src/provenance.rs 2, workshop/src/ask.rs 2, concierge/src/draft.rs 1, factory-api/src/tests/host_message.rs 1, and 11 in 11 more files. Aim 0 outside the adapter; xtask's vendoring download and patrol's pinned release URLs may stay as a written floor. I4."
+max = 22
+why = "At e0c2fdae: industry/src/host/github_setup.rs 5, xtask/src/lib.rs 3, industry/src/alerts.rs 2, patrol/src/provenance.rs 2, and 10 in 10 more files (concierge/src/draft.rs, factory-api/src/tests/host_message.rs, factory-api/src/tests/tehas_samples.rs, industry/src/toolchain.rs, industry/src/workshop.rs, millwright/src/comment.rs, patrol/src/lib.rs, wizard/src/web.rs, workshop/src/pages.rs, workshop/src/rpc.rs). A strip_prefix of the URL is a parse, counted by github-remote-parse, so it is left out here. Aim 0 outside the adapter; xtask's vendoring download and patrol's pinned release URLs may stay as a written floor. I4."
 
 [[check]]
 id = "gh-token"
@@ -102,12 +116,12 @@ why = "At e0c2fdae: fleet/src/github.rs 1, industry/src/github.rs 1, millwright/
 id = "tests-github-paths"
 rule = "R7"
 what = "integration tests drive the ports' fakes, not GitHub's REST and GraphQL paths; the adapter's contract tests are the exception"
-pattern = '/repos/|"(GET|POST|PATCH|PUT|DELETE) /(app|user|graphql|repos)|/graphql\b|access_tokens'
+pattern = '/repos/(?!web\b|[0-9]+[/.])|"(GET|POST|PATCH|PUT|DELETE) /(app|user|graphql|repos)|/graphql\b|access_tokens'
 files = ["crates/**/tests/**/*.rs"]
 allowed = ["crates/github-client/tests/**", "crates/github-app/tests/**"]
 comment = "//"
-max = 204
-why = "At e0c2fdae: industry/tests/it/host_upgrade.rs 23, millwright/tests/it/github.rs 21, workshop/tests/it/github.rs 14, industry/tests/it/github_setup.rs 13, industry/tests/it/concierge.rs 11, industry/tests/it/github.rs 10, millwright/tests/it/file_issue.rs 10, workshop/tests/it/obeya_routes.rs 10, and 92 in 29 more files. Aim 0. I1 with I4: a crate's tests move to the fake before its calls move."
+max = 192
+why = "At e0c2fdae: millwright/tests/it/github.rs 21, industry/tests/it/host_upgrade.rs 18, workshop/tests/it/github.rs 14, industry/tests/it/github_setup.rs 13, industry/tests/it/concierge.rs 11, industry/tests/it/github.rs 10, millwright/tests/it/file_issue.rs 10, workshop/tests/it/obeya_routes.rs 10, and 85 in 28 more files. Local paths that hold repos/ (repos/web, repos/0) are not counted. Aim 0. I1 with I4: a crate's tests move to the fake before its calls move."
 
 [[check]]
 id = "fake-github-shapes"
@@ -134,23 +148,23 @@ why = "At e0c2fdae: mcp/src/main.rs 6, engineer/src/main.rs 5, millwright/src/fa
 id = "tehas-argv"
 rule = "R1"
 what = "the arguments after `tehas` are built only by factory-api"
-pattern = '"(api|status|limit|drain|history|export|update|start|disk|order|thaw|freeze|state|setup)"(\.to_owned\(\)|\.into\(\)|\.to_string\(\))?\s*,\s*"(--json|--wait|clear|--to|--after|check|pack|unpack|copy|--repo)"|"(analytics|plugin)",\s*"(copy|skills)"'
+pattern = '(?<!gate, &\[)(?<!mcp\(&\[)"(api|status|limit|drain|history|export|update|start|disk|order|thaw|freeze|state|setup)"(\.to_owned\(\)|\.into\(\)|\.to_string\(\))?\s*,\s*"(--json|--wait|clear|--to|--after|check|pack|unpack|copy|--repo)"(?!\]\s*=>)|"(analytics|plugin)",\s*"(copy|skills)"'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/factory-api/**", "crates/industry/src/gate.rs", "crates/mcp/src/main.rs", "crates/mcp/src/server.rs"]
+allowed = ["crates/factory-api/**"]
 comment = "//"
-max = 23
-why = "At e0c2fdae: industry/src/lifecycle.rs 7, industry/src/adopt.rs 3, industry/src/tick.rs 3, industry/src/main.rs 2, fleet/src/report.rs 1, industry/src/backend.rs 1, industry/src/concierge.rs 1, industry/src/disk.rs 1, and 4 in 4 more files. Aim 0. I6: no caller builds tehas arguments."
+max = 21
+why = "At e0c2fdae: industry/src/lifecycle.rs 7, industry/src/adopt.rs 3, industry/src/tick.rs 3, industry/src/main.rs 2, fleet/src/report.rs 1, industry/src/backend.rs 1, industry/src/concierge.rs 1, industry/src/disk.rs 1, industry/src/history.rs 1, industry/src/millwright.rs 1. Industry's own `status --json` is left out: the gate's grammar (gate.rs:158), the gate asked by workshop/src/watch.rs:754 and industry-mcp asked by millwright/src/factory/mod.rs:518. Aim 0. I6: no caller builds tehas arguments."
 
 [[check]]
 id = "tehas-install-layout"
 rule = "R1"
 what = "the factory's install layout (~/tehas/bin/tehas, tehasbot, env.sh, libexec) and runuser are known only in the Backend adapter"
-pattern = 'tehas/bin/tehas|tehas/env\.sh|"runuser"|libexec/(store|console)'
+pattern = 'tehas/bin/tehas|tehas/env\.sh|"runuser"|libexec/(store|console)|\}/bin/tehas\b|tehas/bin/\{|\{home\}/tehas\b|\}/tehas"'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/industry/src/backend.rs"]
 comment = "//"
-max = 31
-why = "At e0c2fdae: millwright/src/factory/mod.rs 11, industry/src/adopt.rs 5, industry/src/host/settings_phase.rs 4, fleet/src/report.rs 2, industry/src/create.rs 2, factory-api/src/settings_rules.rs 1, factory-api/src/tests/settings_rules.rs 1, industry/src/archive.rs 1, and 4 in 4 more files. Aim 0. I6: one factory client over Backend, which fleet uses too."
+max = 40
+why = "At e0c2fdae: millwright/src/factory/mod.rs 12, industry/src/create.rs 8, industry/src/adopt.rs 7, industry/src/host/settings_phase.rs 4, fleet/src/report.rs 2, factory-api/src/settings_rules.rs 1, factory-api/src/tests/settings_rules.rs 1 (a test module), industry/src/archive.rs 1, and 4 in 4 more files (industry concierge.rs, disk.rs, lifecycle.rs, workshop.rs). The install dir and its bin written with format! count too. Aim 0. I6: one factory client over Backend, which fleet uses too."
 
 [[check]]
 id = "tehasbot-commands"
@@ -166,12 +180,12 @@ why = "At e0c2fdae: industry/src/backend.rs 2, industry/src/disk.rs 1, millwrigh
 id = "incus-argv"
 rule = "R2"
 what = "Incus's command line is written only in one Incus adapter"
-pattern = '\("incus"|Step::incus\(|"incus",|"incus exec'
+pattern = '\("incus"|(?<!fn )\bincus\(|"incus",|"incus exec'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/industry/src/backend.rs"]
 comment = "//"
-max = 82
-why = "At e0c2fdae: industry/src/create.rs 24, industry/src/host/check.rs 8, industry/src/workshop.rs 8, industry/src/host/settings_phase.rs 7, industry/src/obeya.rs 7, industry/src/wizard.rs 7, industry/src/disk.rs 5, industry/src/lifecycle.rs 5, and 11 in 6 more files. Aim 0 outside the Incus adapter (today backend.rs; the step names its module). I6 and I7: the machine side of Backend, carved out of create.rs."
+max = 192
+why = "At e0c2fdae: industry/src/workshop.rs 50, industry/src/create.rs 44, industry/src/obeya.rs 22, industry/src/wizard.rs 22, industry/src/concierge.rs 17, industry/src/host/check.rs 8, industry/src/lifecycle.rs 8, industry/src/host/settings_phase.rs 7, and 14 in 6 more files (industry disk.rs 5, hold.rs 3, host/machine.rs 2, host/init.rs 1, host/preflight.rs 1; fleet/src/report.rs 2). Each call of an incus( step helper counts, the helper's definition does not. Aim 0 outside the Incus adapter (today backend.rs; the step names its module). I6 and I7: the machine side of Backend, carved out of create.rs."
 
 [[check]]
 id = "hand-copied-tehas-fixtures"
@@ -207,11 +221,11 @@ why = "At e0c2fdae: concierge/src/system.md 7, millwright/src/prompt.md 3, works
 id = "industry-labels"
 rule = "R1"
 what = "every label industry writes on GitHub is a constant of queue::ticket::industry"
-pattern = '"name":\s*settings::CONCIERGE|const LABEL: &str|"from:millwright"|"untriaged"|format!\("(component|severity):|"om:p'
+pattern = '"name":\s*settings::CONCIERGE|const LABEL: &str|"from:millwright"|"untriaged"|format!\("(component|severity):|format!\("\{LABEL\}:'
 files = ["crates/industry/src/**/*.rs", "crates/millwright/src/**/*.rs"]
 comment = "//"
-max = 8
-why = "At e0c2fdae: millwright/src/file_issue.rs 4, industry/src/om.rs 3, industry/src/concierge.rs 1. Aim 0. I2; whether concierge and the backlog labels are public is the owner's (om's are building)."
+max = 7
+why = "At e0c2fdae: millwright/src/file_issue.rs 4, industry/src/om.rs 2 (LABEL and the om:pN build at :280), industry/src/concierge.rs 1. No test line is counted. Aim 0. I2; whether concierge and the backlog labels are public is the owner's (om's are building)."
 
 [[check]]
 id = "markers"
@@ -228,11 +242,11 @@ why = "At e0c2fdae: workshop/src/obeya.rs 2, mcp/src/main.rs 1, mcp/src/records.
 id = "industry-headers"
 rule = "R1"
 what = "the x-industry-* header names are constants of one module"
-pattern = '[xX]-[iI]ndustry-[a-z]+'
+pattern = '[xX]-[iI]ndustry-[A-Za-z]+'
 files = ["crates/**/src/**/*.rs", "crates/**/assets/**/*.js"]
 comment = "//"
-max = 10
-why = "At e0c2fdae: workshop/src/web.rs 5, wizard/src/workshop.rs 2, industry/src/obeya.rs 1, industry/src/wizard.rs 1, workshop/src/web/fragments.rs 1. Aim 3 (one constant per header, in one module). I7; the names are frozen, only their owner moves."
+max = 12
+why = "At e0c2fdae: workshop/src/web.rs 5, wizard/src/workshop.rs 2, industry/src/obeya.rs 1, industry/src/wizard.rs 1, workshop/src/web/fragments.rs 1, and the pages wizard/assets/industry-wizard.state.js 1, workshop/assets/industry-ticket.state.js 1 (X-Industry-Session). Aim 3 (one constant per header, in one module). I7; the names are frozen, only their owner moves."
 
 [[check]]
 id = "repo-names"
@@ -259,33 +273,33 @@ why = "At e0c2fdae: settings/src/lib.rs 14, workshop/src/config.rs 3, industry/s
 id = "issue-max"
 rule = "R1"
 what = "the issue number's bound is defined once, in factory-api"
-pattern = 'const\s+ISSUE_MAX\b|999_999_999'
+pattern = 'const\s+ISSUE_MAX\b|from 1 to 999999999'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/factory-api/**"]
 comment = "//"
-max = 6
-why = "At e0c2fdae: concierge/src/tools.rs 1, queue/src/blocked.rs 1, wizard/src/tools.rs 1, workshop/src/fragment.rs 1, workshop/src/ticket_chat.rs 1, workshop/src/usage.rs 1. Aim 0. I2."
+max = 8
+why = "At e0c2fdae: concierge/src/tools.rs 2, wizard/src/tools.rs 2, workshop/src/assistant.rs 1, workshop/src/fragment.rs 1, workshop/src/ticket_chat.rs 1, workshop/src/web.rs 1. Four are a const ISSUE_MAX and four the bound in an error text (from 1 to 999999999). Aim 0. I2."
 
 [[check]]
 id = "tag-order"
 rule = "R1"
 what = "a release tag is parsed and ordered only by queue::milestone::Tag"
-pattern = '\bfn\s+(newer|tag_key|newest_tag|newest_release|is_tag|check_tag)\b'
+pattern = '\bfn\s+(newer|tag_key|newest_tag|newest_release|is_tag|check_tag|version_at|version_in|is_version)\b'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/queue/src/milestone.rs"]
 comment = "//"
-max = 8
-why = "At e0c2fdae: industry/src/lifecycle.rs 3, industry/src/host/upgrade.rs 1, patrol/src/scan.rs 1, remanufacture/src/lib.rs 1, settings/src/lib.rs 1, xtask/src/lib.rs 1. Aim 0. No step names it; proposed with I7. lifecycle's tag_key cannot tell rc.9 from rc.10, a behaviour change and the owner's."
+max = 11
+why = "At e0c2fdae: industry/src/lifecycle.rs 3, millwright/src/release.rs 3 (version_at, version_in, is_version), industry/src/host/upgrade.rs 1, patrol/src/scan.rs 1, remanufacture/src/lib.rs 1, settings/src/lib.rs 1, xtask/src/lib.rs 1. The list is of the names known at the fork; a parser under a new name is not counted. Aim 0. No step names it; proposed with I7. lifecycle's newer (through tag_key) cannot order rc.9 against rc.10, a behaviour change and the owner's."
 
 [[check]]
 id = "pull-structs"
 rule = "R1"
 what = "one pull request type"
-pattern = '\bstruct\s+Pull\b'
+pattern = '\bstruct\s+(Pull|Pr|PullRef|PullRequest)\b'
 files = ["crates/**/src/**/*.rs"]
 comment = "//"
-max = 5
-why = "At e0c2fdae: control/src/refresh.rs 1, engineer/src/decide.rs 1, millwright/src/overlap.rs 1, millwright/src/pulls.rs 1, workshop/src/milestones.rs 1. Aim 1. I4."
+max = 8
+why = "At e0c2fdae: workshop/src/milestones.rs 2 (Pull, PullRef), control/src/refresh.rs 1, engineer/src/decide.rs 1, engineer/src/record.rs 1 (Pr), millwright/src/overlap.rs 1, millwright/src/pulls.rs 1, workshop/src/progress.rs 1 (Pr). Aim 1. I4."
 
 [[check]]
 id = "beat-type"
@@ -362,7 +376,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/testing/**"]
 comment = "//"
 max = 544
-why = "At e0c2fdae: workshop/src/github.rs 50, workshop/src/web.rs 31, millwright/src/github.rs 26, workshop/src/ticket_parts.rs 26, workshop/src/obeya.rs 22, workshop/src/assistant.rs 21, workshop/src/ticket_chat.rs 21, wizard/src/tools.rs 19, and 328 in 79 more files. Aim 0, or a floor written in docs/architecture.md. I8."
+why = "At e0c2fdae: workshop/src/github.rs 50, workshop/src/web.rs 31, millwright/src/github.rs 26, workshop/src/ticket_parts.rs 26, workshop/src/obeya.rs 22, workshop/src/assistant.rs 21, workshop/src/ticket_chat.rs 21, wizard/src/tools.rs 19, and 328 in 79 more files. 11 are not serde_json's Value: rubrics/src/lib.rs 6 (its own enum Value), patrol/src/binaries.rs 1 and settings/src/lib.rs 1 (toml::Value), industry/src/edit.rs 1 (toml_edit), millwright/src/mem/mod.rs 2 (rusqlite). They are a written floor of 11 until a step renames them. Aim 0 serde_json Value, or a floor written in docs/architecture.md. I8."
 
 [[check]]
 id = "untyped-fields"
@@ -414,7 +428,7 @@ pattern = '\["(nodes|blockedBy|nameWithOwner|totalCount|comments|author|editor)"
 files = ["crates/decision/src/**", "crates/queue/src/**", "crates/control/src/**", "crates/ticket-text/src/**", "crates/rubrics/src/**"]
 comment = "//"
 max = 23
-why = "At e0c2fdae: queue/src/blocked.rs 21, control/src/refresh.rs 2. Aim 0. I4."
+why = "At e0c2fdae: queue/src/blocked.rs 21, control/src/refresh.rs 2. 8 of blocked.rs's are test fixtures in its #[cfg(test)] module. Aim 0. I4."
 
 [[check]]
 id = "core-inward"
@@ -430,12 +444,12 @@ why = "At e0c2fdae: control/Cargo.toml 1, queue/Cargo.toml 1. Aim 0. I3: same_lo
 id = "untyped-defaults"
 rule = "R4"
 what = "a field read from untyped JSON is required and refused when missing, not defaulted with unwrap_or"
-pattern = '\["[A-Za-z_]+"\].*\.(unwrap_or|unwrap_or_default|unwrap_or_else)\(|\.get\("[A-Za-z_]+"\).*\.(unwrap_or|unwrap_or_default|unwrap_or_else)\(|\.pointer\(.*\.(unwrap_or|unwrap_or_default)\('
+pattern = '\["[A-Za-z_]+"\].*\.(unwrap_or|unwrap_or_default|unwrap_or_else)\(|\.get\("[a-z_][A-Za-z_]*"\).*\.(unwrap_or|unwrap_or_default|unwrap_or_else)\(|\.pointer\(.*\.(unwrap_or|unwrap_or_default)\('
 files = ["crates/*/src/**/*.rs"]
 allowed = ["crates/testing/**"]
 comment = "//"
-max = 138
-why = "Added after the I0 grade, which found the map listed about 12 of these. At the fork: workshop assistant.rs 17, github.rs 14, terminal.rs 10, wizard_api.rs 9, ticket_parts.rs 9, ticket_chat.rs 8; industry reviews.rs 9; millwright github.rs 8, and 54 more in 20 other files. Steps I4 and I8 parse each answer into a type with required fields at the adapter, which lowers this to 0."
+max = 137
+why = "Added after the I0 grade, which found the map listed about 12 of these. At the fork: workshop assistant.rs 17, github.rs 14, terminal.rs 10, wizard_api.rs 9, ticket_parts.rs 9, ticket_chat.rs 8; industry reviews.rs 9; millwright github.rs 8, and 53 more in 19 other files. A get of an upper-case key (an env map) is not counted. The check reads lines, so a chain rustfmt split over lines is not seen; the review found about 17 of those. Steps I4 and I8 parse each answer into a type with required fields at the adapter, which lowers this to 0."
 
 [[report]]
 id = "public-items"

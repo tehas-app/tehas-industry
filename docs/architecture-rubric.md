@@ -4,10 +4,15 @@ What a grader reads. The grader sees the code at one commit and this
 page, and for R10 the pull requests since the last grade. Nothing else:
 not the plan, not the session that wrote the code.
 
-Copied verbatim from tehas-docs, `wiki/decisions/architecture-method.md`
-at commit ee303f1: §3 (the rules) and §9.2 (grading). Links in the copy point
-into tehas-docs. The checks that hold what a grep can hold are in
-`architecture.toml`; run them with `python3 -I scripts/architecture.py --force`.
+Copied from tehas-docs, `wiki/decisions/architecture-method.md` at
+commit ee303f1: §3 (the rules) and §9.2 (grading). The bodies are
+verbatim. Only the headings were renamed: "3. The rules" is "The rules
+(§3)", and "9.2 Grading a repository" is "Grading (§9.2)", one level up.
+The relative links in the copy resolve against tehas-docs
+`wiki/decisions/`, not this repository: `../components/remanufacturing.md`
+is tehas-docs `wiki/components/remanufacturing.md`, and so on. The
+checks that hold what a grep can hold are in `architecture.toml`; run
+them with `python3 -I scripts/architecture.py --force`.
 
 How this repository applies R10: the grader gets, beside the code, the
 diffs of every pull request merged into `refactor/coding-standard-v2`
