@@ -16,9 +16,10 @@ first draft that matched (2026-10-26). Do this from the start of every split;
 do not try a request section or a reply first. Take off `needs-human-attention`,
 `tehas:question` and `tehas:ready`, and apply `tehas:plan`. One planning turn
 runs at a time; a turn can take up to `TEHAS_PLAN_TIMEOUT`. Each turn ends in
-a comment with boxes: answer by ticking one or by a reply. The draft ends in
-**File this plan**; tick it when the draft is what was asked, or reply with
-what to change. Then tick **End this planning session**, change the original
+a comment that numbers its choices: answer by a reply with the number of one,
+or in your own words. The draft ends in **File this plan**; reply with its
+number when the draft is what was asked, or reply with what to change. Then
+reply with the number of **End this planning session**, change the original
 issue into the second half with a `tehas:blocked by=<filed>` marker, and
 apply `tehas:ready` to the filed issue: the planner never queues it. A turn
 that ends with runner exit 40 (`gate-unavailable`) is the planner's failure:
@@ -26,9 +27,11 @@ reply to run it again. A `draft-invalid` (no testable acceptance criteria) is
 the body's: the planner reads Deliverables and Acceptance criteria sections,
 not a "Done when" list. A session keeps the body it started with, so neither
 a reply nor a body edit reaches its next draft: rewrite the body, have the
-session ended, and apply `tehas:plan` again for a fresh one. Ticking a box edits the bot's
-comment, which auto mode has refused: if it does, give the owner the issue's
-link and which box to tick.
+session ended, and apply `tehas:plan` again for a fresh one. A person who
+answers for you replies the same way, or answers through `tehas answer <issue>
+option:<k>|update|end --by <login>` (`update` and `end` are **Update this
+issue** and **End this planning session**): give them the issue's link and
+the choice.
 
 ### Before `tehas:plan`: overlap
 
@@ -56,7 +59,8 @@ A turn that ends 0 with a draft is not yet buildable. Before advising **File
 this plan**, read the draft's residual gap-gate findings and open points, and
 check each acceptance criterion against the default branch. Then report
 which of them are operator decisions; do not make them. A draft whose open
-point is a design choice goes to the owner, who ticks a box or replies.
+point is a design choice goes to the owner, who answers by a reply that names
+the choice, in words, or through `tehas answer`.
 
 The one exception is a gap whose answer is a fact in this repository that
 the planner failed to look up, such as a path that moved or a test that does
@@ -105,8 +109,8 @@ rediscovers what you already knew.
 
 The planner never makes the drafted plan the issue's text, so the body stays the
 brief and holds the `Descriptor:` and the Prior context inventory. That message
-is not a failure, and editing the body does not become the plan: tick **File this
-plan** on the draft, or reply with what to change.
+is not a failure, and editing the body does not become the plan: reply with the
+number of **File this plan** on the draft, or reply with what to change.
 
 ## Cycle findings
 

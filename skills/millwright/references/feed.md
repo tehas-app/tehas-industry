@@ -26,7 +26,7 @@ Queue only what one run can finish in one pull request:
 
 Run `factory overlap <issue>` before every ready, the requeue of a
 stopped issue too, and before naming an issue to the owner as waiting on
-their tick: a ready they give on an overlapping issue parks as surely as
+their answer: a ready they give on an overlapping issue parks as surely as
 one you give. It compares against running cycles, issues already
 ready and open pull requests. An issue's paths are the items of its
 body's `[paths: ...]` lists, or the backticked paths in its body when it

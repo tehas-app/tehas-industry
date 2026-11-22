@@ -26,7 +26,7 @@
         "kind": "comment",
         "id": 101,
         "url": "https://github.example/acme/acme-web/issues/431#issuecomment-101",
-        "body": "**The question**\n\n- [ ] Per account\n- [x] Per address",
+        "body": "**The question**\n\nPer account or per address?",
         "by_bot": true
       },
       {
@@ -56,17 +56,6 @@
         "to": "Question",
         "says": "The factory asked a question",
         "read_from": "factory"
-      },
-      {
-        "at": "2026-11-20T10:05:00Z",
-        "who": "janit",
-        "kind": "edit",
-        "comment_id": 101,
-        "editor": "janit",
-        "ticked": [
-          "Per address"
-        ],
-        "from": "history"
       },
       {
         "at": "2026-11-20T10:06:00Z",

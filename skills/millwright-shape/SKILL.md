@@ -89,7 +89,7 @@ issues: Rust first). Split it.
    person's `tehas:refine` runs the same planner: a refine turn that failed
    is handled as `planning.md` says ("A refine turn that failed"), and is
    asked of the owner, not planned again by the millwright.
-3. Read the draft. If it is the half asked for, tick **File this plan**; if
+3. Read the draft. If it is the half asked for, reply with the number of **File this plan**; if
    not, rewrite the body, not a reply. A turn that fails inside the planner
    is rerun with a reply.
 4. End the session (an open session holds its issue), queue the issue the

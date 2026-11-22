@@ -46,8 +46,8 @@ Read with `parks.md` when a run stops. Used by the pass and by `millwright-diagn
      cycle is open.
    - `MW_GRANT=millwright`: the grant cannot requeue after a park, and another
      account may have started the run. Do not comment or label. The retry is
-     the person's tick, `Retry from a clean start`, and only once no draft of
-     the cycle is open (`parks.md`, "Stuck pull requests"). The one-line note
+     the person's: a reply `retry` to the park comment, or `tehas answer
+     <issue> retry --by <login>`, and only once no draft of the cycle is open (`parks.md`, "Stuck pull requests"). The one-line note
      goes in the hand-off to them (README, "Grant mode").
 8. `child-timeout:adversarial` with cause `self-killed:child-bound`: the
    adversarial reviewer hit its own bound, `PI_ENSEMBLE_ADVERSARIAL_BOUND_MS`.
