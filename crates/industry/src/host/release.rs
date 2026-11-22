@@ -1,24 +1,14 @@
 //! Industry's releases: the key each file of a tag is signed with
-//! (`deploy/minisign.pub`), not tehas's, this program's version, and the
-//! programs a release carries. The names of the releases and their files,
-//! and the check of a signature with a given key, are the layout's
+//! (`deploy/minisign.pub`), not tehas's, and the programs a release
+//! carries. This program's version is the binary's (`industry::version`),
+//! passed in where it is compared. The names of the releases and their
+//! files, and the check of a signature with a given key, are the layout's
 //! ([`provision::layout::release`]), which Obeya's container asks too.
 
 use provision::layout::release::verify_industry;
 
 /// The key every release is signed with.
 pub const PUBLIC_KEY: &str = include_str!("../../../../deploy/minisign.pub");
-
-/// This program's version; its release is `v<version>`.
-pub fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
-}
-
-/// This program's release tag, as `industry version` prints it: how a
-/// laptop asks a host which release it runs.
-pub fn tag() -> String {
-    format!("v{}", version())
-}
 
 /// `data` is industry's release `file` of `tag`, signed with the release
 /// key ([`verify_industry`]).

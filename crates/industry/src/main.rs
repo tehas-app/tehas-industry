@@ -1276,7 +1276,7 @@ async fn factory(
                         repo,
                         secrets,
                         name,
-                        industry::host::release::version(),
+                        industry::version(),
                         &mut say,
                     )
                     .map_err(lifecycle::Stop::Failed)
@@ -1293,7 +1293,7 @@ async fn factory(
                 name,
                 no_drain,
                 tag,
-                industry_version: industry::host::release::version(),
+                industry_version: industry::version(),
             };
             lifecycle::upgrade(&runner, &backend, &s, target, &mut say).await
         }
@@ -1579,7 +1579,7 @@ fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
         &s,
         repo,
         secrets,
-        industry::host::release::version(),
+        industry::version(),
         &mut say,
     ) {
         Ok(()) => {

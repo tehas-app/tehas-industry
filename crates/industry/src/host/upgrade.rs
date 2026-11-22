@@ -7,8 +7,7 @@
 use std::path::Path;
 
 use super::check;
-use super::cli::elevate_workshop;
-use super::creds;
+use super::creds::{self, elevate_workshop};
 use super::release;
 use super::settings_phase;
 use super::skill_repos;
@@ -262,12 +261,14 @@ fn apply_rewrite<R: Runner>(
     Ok(())
 }
 
-/// Upgrade to `wanted`, or the newest release. `verify` checks the
-/// downloaded files of a tag and an architecture in a directory: the
-/// release key in use, a stub in the tests.
+/// Upgrade to `wanted`, or the newest release. `current` is this
+/// program's version, the binary's (`industry::version`), which a release
+/// is compared with. `verify` checks the downloaded files of a tag and an
+/// architecture in a directory: the release key in use, a stub in the tests.
 pub fn run<R: Runner>(
     r: &R,
     l: &Layout,
+    current: &str,
     wanted: Option<&str>,
     force: bool,
     verify: impl Fn(&Path, &str, &str) -> Result<(), String>,
@@ -326,7 +327,6 @@ pub fn run<R: Runner>(
                 .map_err(|e| format!("the newest release: {e}"))?
         }
     };
-    let current = release::version();
     let older = newer(&tag, current)?;
     // A change of `[[skills]]` takes effect on the next upgrade, which may
     // be to the release in place.

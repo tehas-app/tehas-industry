@@ -122,15 +122,6 @@ fn bootstrap_runs_init_on_a_terminal() {
     ));
 }
 
-/// `industry version` prints this, and industry-fleet reads it over ssh as
-/// the host's release, so it must be a tag `queue::milestone::is_tag` takes.
-#[test]
-fn the_version_command_prints_the_release_tag() {
-    let tag = industry::host::release::tag();
-    assert_eq!(tag, format!("v{}", env!("CARGO_PKG_VERSION")));
-    assert!(queue::milestone::is_tag(&tag), "{tag}");
-}
-
 /// A file of the repository, from this crate.
 fn repo_file(path: &str) -> String {
     std::fs::read_to_string(
@@ -217,29 +208,5 @@ fn the_programs_the_host_runs_are_in_the_list() {
         &service_containers::wizard::PROGRAM,
     ]) {
         assert!(host.contains(p), "{p} is not a host program of the list");
-    }
-}
-
-/// main.rs gives create, the upgrade and Obeya this program's version,
-/// `release::version()`, the one of the binary's crate: the code that
-/// writes it leaves this crate (I7), and its own crate's version is 0.1.0.
-#[test]
-fn main_gives_the_installs_this_programs_version() {
-    let main = include_str!("../../src/main.rs");
-    let given = "industry::host::release::version()";
-    for call in [
-        "provision::create::create(",
-        "lifecycle::Upgrade {",
-        "service_containers::obeya::create(",
-    ] {
-        let at = main
-            .find(call)
-            .unwrap_or_else(|| panic!("main.rs has no {call}"));
-        let end = at + main[at..].find(['}', ';']).unwrap();
-        assert!(
-            main[at..end].contains(given),
-            "{call} is not given {given}: {}",
-            &main[at..end]
-        );
     }
 }

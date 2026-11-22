@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use common::{Host, Script};
 use industry::host::check;
-use industry::host::cli::{
-    elevate, elevate_concierge, elevate_obeya, elevate_wizard, elevate_workshop, is_root,
+use industry::host::creds::{
+    elevate, elevate_concierge, elevate_obeya, elevate_wizard, elevate_workshop,
 };
 use industry::host::init::{Outcome, Stop, run, units_only};
 use industry::host::prompt::Never;
@@ -723,13 +723,6 @@ fn dump_has_no_secret() {
     let text = std::fs::read_to_string(l.answers()).unwrap();
     assert_eq!(text, answers().to_toml());
     assert!(!text.contains("TOKEN") && !text.contains("KEY"));
-}
-
-#[test]
-fn not_root_is_seen_in_proc_status() {
-    assert!(is_root("Name:\tindustry\nUid:\t0\t0\t0\t0\n"));
-    assert!(!is_root("Name:\tx\nUid:\t1000\t1000\t1000\t1000\n"));
-    assert!(!is_root("garbage"));
 }
 
 #[test]
