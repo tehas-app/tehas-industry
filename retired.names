@@ -389,34 +389,34 @@ fn start_order(	#1576
 .start_order()	#1576
 
 # The workshop's GitHub sync, store, board and ports, moved to workshop-sync
-# in #PRNUM: callers name workshop_sync::<module>. The stand-in traits and
+# in #1578: callers name workshop_sync::<module>. The stand-in traits and
 # GitHubSignIn went to workshop_sync::ports, Known from pages and the
 # usage answer's Book and SLOTS from usage to workshop_sync::board.
-\bworkshop::achievements\b	#PRNUM
-\bworkshop::activity\b	#PRNUM
-\bworkshop::assistant\b	#PRNUM
-\bworkshop::board\b	#PRNUM
-\bworkshop::fields\b	#PRNUM
-\bworkshop::flow\b	#PRNUM
-\bworkshop::github\b	#PRNUM
-\bworkshop::liveness\b	#PRNUM
-\bworkshop::milestones\b	#PRNUM
-\bworkshop::news\b	#PRNUM
-\bworkshop::obeya\b	#PRNUM
-\bworkshop::ports\b	#PRNUM
-\bworkshop::progress\b	#PRNUM
-\bworkshop::store\b	#PRNUM
-\bworkshop::ticket_chat\b	#PRNUM
-\bworkshop::tickets\b	#PRNUM
-\bworkshop::watch\b	#PRNUM
-github::GitHubSignIn	#PRNUM
-milestones::Forge	#PRNUM
-ticket_chat::Issues	#PRNUM
-github::Orders	#PRNUM
-watch::Floor	#PRNUM
-watch::Answering	#PRNUM
-assistant::Reads	#PRNUM
-pages::Known	#PRNUM
-usage::Book	#PRNUM
-usage::SLOTS	#PRNUM
-crates/workshop/src/obeya	#PRNUM
+\bworkshop::achievements\b	#1578
+\bworkshop::activity\b	#1578
+\bworkshop::assistant\b	#1578
+\bworkshop::board\b	#1578
+\bworkshop::fields\b	#1578
+\bworkshop::flow\b	#1578
+\bworkshop::github\b	#1578
+\bworkshop::liveness\b	#1578
+\bworkshop::milestones\b	#1578
+\bworkshop::news\b	#1578
+\bworkshop::obeya\b	#1578
+\bworkshop::ports\b	#1578
+\bworkshop::progress\b	#1578
+\bworkshop::store\b	#1578
+\bworkshop::ticket_chat\b	#1578
+\bworkshop::tickets\b	#1578
+\bworkshop::watch\b	#1578
+github::GitHubSignIn	#1578
+milestones::Forge	#1578
+ticket_chat::Issues	#1578
+github::Orders	#1578
+watch::Floor	#1578
+watch::Answering	#1578
+assistant::Reads	#1578
+pages::Known	#1578
+usage::Book	#1578
+usage::SLOTS	#1578
+crates/workshop/src/obeya	#1578
