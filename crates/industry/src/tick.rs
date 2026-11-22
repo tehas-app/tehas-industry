@@ -18,12 +18,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-use control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
-use control::{Answer, Sent, limit_known, limit_to_send, observe};
 use decision::{Allowance, Seconds, State, Why};
 use factory_api::{Api, Limit, LimitShow, RefreshAsk, Status};
 use futures_util::FutureExt as _;
 use futures_util::future::join_all;
+use industry_loop::control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
+use industry_loop::control::{Answer, Sent, limit_known, limit_to_send, observe};
 use serde::{Deserialize, Serialize};
 use settings::{Budget, Settings};
 

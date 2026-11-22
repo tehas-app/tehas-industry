@@ -4,7 +4,6 @@ resolver = "2"
 # change what cargo builds.
 members = [
     "crates/concierge",
-    "crates/control",
     "crates/decision",
     "crates/engineer",
     "crates/factory-api",
@@ -13,6 +12,7 @@ members = [
     "crates/gateway",
     "crates/github-client",
     "crates/industry",
+    "crates/industry-loop",
     "crates/mcp",
     "crates/millwright",
     "crates/model-client",

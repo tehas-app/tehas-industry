@@ -7,10 +7,10 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use control::refresh::{Closing, Mergeable, Outcome, Pull};
 use industry::backend::{Backend, Incus, Output};
 use industry::reviews::Read;
 use industry::tick::{Memory, Saved, land_refreshes, send_refreshes, tick, wait_refreshes};
+use industry_loop::control::refresh::{Closing, Mergeable, Outcome, Pull};
 use serde_json::{Value, json};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
@@ -355,7 +355,7 @@ async fn three_failed_asks_warn_once_and_ask_hourly_after() {
     let log = turn(
         &fake,
         &mut m,
-        last + control::refresh::RETRY_AFTER,
+        last + industry_loop::control::refresh::RETRY_AFTER,
         vec![pull(1, HEAD)],
     )
     .await;
@@ -366,7 +366,7 @@ async fn three_failed_asks_warn_once_and_ask_hourly_after() {
     turn(
         &fake,
         &mut m,
-        last + 2 * control::refresh::RETRY_AFTER,
+        last + 2 * industry_loop::control::refresh::RETRY_AFTER,
         vec![pull(1, HEAD)],
     )
     .await;
@@ -404,7 +404,7 @@ async fn a_decline_is_asked_again_when_its_reason_may_have_cleared() {
     turn(
         &fake,
         &mut m,
-        T + 240 + control::refresh::RECHECK,
+        T + 240 + industry_loop::control::refresh::RECHECK,
         vec![pull(1, HEAD)],
     )
     .await;
@@ -612,7 +612,7 @@ async fn a_lasting_refresh_hold_warns_in_status() {
     );
     assert!(!text.contains("warning"), "{text}");
 
-    let later = T + control::refresh::HOLD_WARN_AFTER;
+    let later = T + industry_loop::control::refresh::HOLD_WARN_AFTER;
     turn(&fake, &mut m, later, vec![]).await;
     let snap = industry::status::snapshot(&s, &m, later);
     assert!(
@@ -743,7 +743,10 @@ async fn no_start_order_holds_a_refresh_with_paths() {
 /// between two of them.
 #[test]
 fn an_ask_holds_in_the_workshop_for_two_rechecks() {
-    assert_eq!(wire::refreshes::ASKED_HOLDS, 2 * control::refresh::RECHECK);
+    assert_eq!(
+        wire::refreshes::ASKED_HOLDS,
+        2 * industry_loop::control::refresh::RECHECK
+    );
 }
 
 /// A start order in a state industry does not know says nothing of what may

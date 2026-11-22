@@ -113,7 +113,7 @@ fn the_schedule_is_the_factory_s_row_of_the_last_turn_and_its_pool() {
     assert_eq!(got["held_since"], at - 600);
     assert_eq!(
         got["limit_until"],
-        at + i64::from(control::LIMIT_FOR),
+        at + i64::from(industry_loop::control::LIMIT_FOR),
         "a limit lasts LIMIT_FOR from when it was set"
     );
     assert_eq!(got["limit_expired"], false);

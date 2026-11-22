@@ -3,11 +3,11 @@
 
 use std::collections::BTreeSet;
 
-use control::refresh::{
+use factory_api::RefreshAsk;
+use industry_loop::control::refresh::{
     Answer, Ask, Busy, By, Closing, Held, Line, Mergeable, Outcome, Pull, RECHECK, RETRIES,
     RETRY_AFTER, Record, Records, decide, hold, settle,
 };
-use factory_api::RefreshAsk;
 
 const HEAD: &str = "abc1234def5678";
 
