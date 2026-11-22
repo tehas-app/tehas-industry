@@ -737,7 +737,9 @@ answer`. Industry read boxes in two places, and both change (I12 step 21).
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | The debug output's `edit` events, each edit of a comment with boxes, and `edits` in its `unread` | field of `debug.json`, recorded only | Obeya, behind `[obeya] experimental`. It shows the events it gets, and gets no `edit` now |
-| A logbook entry's kind `question`: now the one comment `tehas question` names by its id, not every comment with a box. A ticket the view asks no question of marks none | field of the ticket's view | The workshop's ticket page, which draws it as a word. Obeya reads only `opened` and `closed`. The samples with a waiting question changed (`act.answer.recorded.json`, `act.answer.words.json`, `act.reply.json`) |
+| A logbook entry's kind `question` in the ticket's view: now the one comment `tehas question` names by its id, not every comment with a box. A ticket the view asks no question of marks none. The view is the one owner of the kind, since only it asks the factory | field of the ticket's view | The workshop's ticket page, which draws it as a word. Obeya reads no logbook entry kind (tehas-obeya-44). The samples with a waiting question changed, and in each the waiting comment is now the one `question` entry (`act.answer.recorded.json`, `act.answer.words.json`, `act.reply.json`) |
+| `kind` of `GET /obeya/f/<f>/ticket/<n>/entry/<id>`: never `question` now, only `opened`, `hold` or "" | field of an Obeya answer | Obeya, which reads no logbook entry kind (tehas-obeya-44) |
+| `kind` of the logbook entries of the assistant's `read_ticket` and of `read_entry`: never `question` now | field of an assistant tool's answer | The ticket assistant's model, which reads the kind as a word |
 
 Not on the list, and gone with it, all internal: workshop-sync's
 `flow::checkbox`, `flow::has_boxes`, `flow::ticked`, `flow::edit_events`

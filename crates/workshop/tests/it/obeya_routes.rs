@@ -123,8 +123,14 @@ fn comment_on_434(who: &str, id: u64, body: &str) -> Value {
     })
 }
 
+/// The id of the comment tehas's sample of a planning question names.
+fn plan_q_id() -> u64 {
+    let v: Value = serde_json::from_str(QUESTION_PLAN).unwrap();
+    v["question"]["id"].as_u64().unwrap()
+}
+
 /// 434 in a planning session: the turn-1 question answered, then the
-/// factory's turn-2 question waiting.
+/// factory's turn-2 question waiting, the comment `tehas question` names.
 fn planning() -> Value {
     let old = PLAN_Q.replace("turn=2", "turn=1");
     issue(
@@ -132,9 +138,33 @@ fn planning() -> Value {
         &[label::QUESTION],
         vec![
             comment_on_434("acme-bot", 7, &old),
-            comment_on_434("acme-bot", 9, PLAN_Q),
+            comment_on_434("acme-bot", plan_q_id(), PLAN_Q),
         ],
     )
+}
+
+/// Each sample with a waiting question has one `question` entry in its
+/// logbook: the comment `tehas question` names. The answered turn-1
+/// question is a plain comment.
+#[test]
+fn a_sample_with_a_waiting_question_marks_one_question_entry() {
+    for name in [
+        "act.answer.recorded.json",
+        "act.answer.words.json",
+        "act.reply.json",
+    ] {
+        let text = std::fs::read_to_string(format!("{}/{name}", samples::DIR)).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let kinds: Vec<(&str, &str)> = v["body"]["logbook"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] != "opened")
+            .map(|e| (e["id"].as_str().unwrap(), e["kind"].as_str().unwrap()))
+            .collect();
+        let waiting = plan_q_id().to_string();
+        assert_eq!(kinds, [("7", ""), (waiting.as_str(), "question")], "{name}");
+    }
 }
 
 fn comment(body: &str) -> Value {
