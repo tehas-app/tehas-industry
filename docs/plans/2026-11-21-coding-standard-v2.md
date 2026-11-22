@@ -1114,7 +1114,9 @@ the tests move together. Never hand-edit `vendor/tehas`.
    goes to the tehas repository: does the millwright identity survive.
 2. **After each T16 drop.** Pull at that commit. All hands: drop the
    label from `DROPPED_UPSTREAM`, `allHands` from the factory-api
-   fixtures and the test that a status carrying it still parses
+   fixtures, the feature word `all-hands` from the `features` of
+   `crates/factory-api/tests/fixtures/api.json`, and the test that a
+   status carrying the field still parses
    (`the_all_hands_field_of_tehas_1_is_ignored`).
    Outsource, proxy and contractor: one pull, and the lab-sample test.
    Grant: the rest of the millwright plan and the factory-api fixtures.
