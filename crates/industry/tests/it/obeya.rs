@@ -785,8 +785,8 @@ fn no_secret_is_on_a_command_line() {
 #[test]
 fn the_config_has_the_specs_names_and_no_more() {
     let w = world();
-    let text =
-        obeya::config_json(&w.settings(), release::version()).unwrap_or_else(|e| panic!("{e:?}"));
+    // A version that is no crate's: the config has the one it is given.
+    let text = obeya::config_json(&w.settings(), "9.8.7").unwrap_or_else(|e| panic!("{e:?}"));
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         v,
@@ -803,7 +803,7 @@ fn the_config_has_the_specs_names_and_no_more() {
             "gateway_url": v["gateway_url"],
             // The workshop through Caddy on the bridge, as the landing site.
             "workshop": {"url": "http://192.0.2.1", "landing": "http://industry.tehas"},
-            "industry_version": release::version(),
+            "industry_version": "9.8.7",
             // acme-api turns Obeya off for itself.
             "factories": {"acme-web": {"dashboard": "http://acme-web.tehas"}},
         })
@@ -814,7 +814,17 @@ fn the_config_has_the_specs_names_and_no_more() {
     }
     let f = Fake::default();
     fresh(&f);
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    // create writes the config with the version it is given.
+    obeya::create(
+        &f,
+        &w.l,
+        &w.settings(),
+        &w.repo,
+        &w.secrets,
+        "9.8.7",
+        &mut |_: &str| {},
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(f.input_of(CONFIG).unwrap(), text);
 }
 

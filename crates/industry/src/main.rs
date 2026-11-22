@@ -2174,22 +2174,6 @@ fn status_line(state: &Path) -> ExitCode {
 
 /// The view of the snapshot, with the totals under `usage` when the records
 /// were read. `usage::Totals` owns that part's shape.
-/// The App that reads the factories' pull requests, from industry's shared
-/// secrets in `secrets`, and `settings`.
-fn reviews_reader(
-    settings: &Settings,
-    secrets: &Path,
-    repo: &Path,
-) -> Result<industry::reviews::Reader, String> {
-    let shared = industry::create::shared_tokens(secrets, repo)?;
-    let id = settings::app_id(settings, &shared)?;
-    let app = github_client::App::from(id, &settings::app_key(&shared)?)?;
-    Ok(industry::reviews::Reader::new(github_client::Client::new(
-        industry::github::AGENT,
-        app,
-    )))
-}
-
 fn json_value(view: &industry::status::View, totals: Option<&usage::Totals>) -> String {
     match totals {
         Some(t) => t.merged_with(view),
@@ -2208,6 +2192,22 @@ fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
         log("the clock is out of range: no day or hour to total");
         ExitCode::from(78)
     })
+}
+
+/// The App that reads the factories' pull requests, from industry's shared
+/// secrets in `secrets`, and `settings`.
+fn reviews_reader(
+    settings: &Settings,
+    secrets: &Path,
+    repo: &Path,
+) -> Result<industry::reviews::Reader, String> {
+    let shared = industry::create::shared_tokens(secrets, repo)?;
+    let id = settings::app_id(settings, &shared)?;
+    let app = github_client::App::from(id, &settings::app_key(&shared)?)?;
+    Ok(industry::reviews::Reader::new(github_client::Client::new(
+        industry::github::AGENT,
+        app,
+    )))
 }
 
 async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool) -> ExitCode {

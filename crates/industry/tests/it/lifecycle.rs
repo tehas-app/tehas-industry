@@ -1166,6 +1166,10 @@ fn versions(release: &str, latest: &str, behind: Option<bool>) -> Output {
     out(0, &v.to_string(), "")
 }
 
+/// The industry version every upgrade here is given: no crate's, so a read
+/// of the crate's own `CARGO_PKG_VERSION` would show.
+const INDUSTRY_VERSION: &str = "9.8.7";
+
 async fn run_upgrade(f: &Fake, d: &Dirs) -> (Result<(), Stop>, Vec<String>) {
     run_upgrade_with(f, d, false).await
 }
@@ -1196,7 +1200,7 @@ async fn run_at(
             name: "a",
             no_drain,
             tag,
-            industry_version: industry::host::release::version(),
+            industry_version: INDUSTRY_VERSION,
         },
         &mut |l: &str| said.push(l.to_owned()),
     )
@@ -1777,7 +1781,7 @@ async fn upgrade_from_a_release_pushes_the_tokens_before_tehas_update() {
         .map(|(_, text)| text.clone())
         .expect("a push of the tokens");
     assert!(!first.contains("GH_CYCLE_TOKEN"), "{first}");
-    assert!(first.contains("TEHAS_MANAGER_VERSION="), "{first}");
+    assert!(first.contains("TEHAS_MANAGER_VERSION=v9.8.7\n"), "{first}");
     // The install after it pushes the same text.
     let all: Vec<&String> = pushed
         .iter()

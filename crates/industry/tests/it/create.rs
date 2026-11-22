@@ -4325,24 +4325,13 @@ fn create_hands_the_factory_industrys_version() {
     );
 }
 
-/// The version in `crates/industry/Cargo.toml`, the one a release of
-/// industry is tagged with. Read by its path, so it is the same from the
-/// tests of any crate.
-fn industry_release_version() -> String {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../industry/Cargo.toml");
-    let text = std::fs::read_to_string(path).unwrap();
-    let file: toml::Table = toml::from_str(&text).unwrap();
-    file["package"]["version"].as_str().unwrap().to_owned()
-}
-
-/// An install writes the version of industry's release, which the binary
-/// passes in, and not 0.1.0: the version of every library crate, which
-/// `create`'s own `CARGO_PKG_VERSION` becomes once it moves out of the
-/// binary's crate (I7).
+/// An install writes the version it is given, the binary's, and never its
+/// own crate's `CARGO_PKG_VERSION`, which becomes 0.1.0 once create moves
+/// out of the binary's crate (I7). The version given is no crate's, so a
+/// read of the crate's own fails here.
 #[test]
-fn an_install_writes_industrys_release_version_not_0_1_0() {
-    let version = industry_release_version();
-    assert_ne!(version, "0.1.0", "a library crate's version");
+fn an_install_writes_the_version_it_is_given() {
+    let version = "9.8.7";
     let d = Dirs::new();
     let fake = fresh_release_machine();
     create(
@@ -4351,15 +4340,12 @@ fn an_install_writes_industrys_release_version_not_0_1_0() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        &version,
+        version,
         &mut |_: &str| {},
     )
     .unwrap();
     let env = fake.pushed.borrow()[ENV_AT].clone();
-    assert!(
-        env.ends_with(&format!("\nTEHAS_MANAGER_VERSION=v{version}\n")),
-        "{env}"
-    );
+    assert!(env.ends_with("\nTEHAS_MANAGER_VERSION=v9.8.7\n"), "{env}");
 }
 
 #[test]
