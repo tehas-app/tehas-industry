@@ -807,32 +807,6 @@ factory's copy still has: tehas 1.x refuses both. Millwright's
 unit also still loads each of its factories' layers, which the previous
 release's upgrade check expects; that is dropped in the next release.
 
-#### Moving an existing industry
-
-1. Run `sudo industry upgrade` to this release. It reads the release as the
-   app named by the old `INDUSTRY_GITHUB_APP_ID`, and the `workshop create`
-   it runs hands the workshop that ID beside the key, so the workshop starts
-   and keeps its settings clone pulled before the settings change. Until step
-   4, factories keep running on their tehas, and the batch millwright skips
-   each factory still on a tehas older than v1.0.0 with one line.
-2. Run `sudo industry github setup --existing --app-id <id> --app-key-file
-   <pem>` with the app the factories use today. It stores the key. If the
-   workshop signs users in, open the app's settings page on GitHub, generate a
-   client secret, and give it and the client ID to the wizard when it asks
-   (values under the old `INDUSTRY_WORKSHOP_*` names are accepted as they are).
-3. In a pull request to the settings, add `[github] app_id = <id>` and remove
-   the names listed above from `industry.toml` and from each
-   `factories/*/instance.env`.
-4. After the merge reaches the host (`sudo systemctl start industry-pull`),
-   move each factory to tehas v1.0.0 or later with `sudo industry factory
-   upgrade <project>`, which drains it and waits for running cycles to end,
-   or recreate it with `sudo industry factory create <project>` once
-   `industry status` shows none running. Then run `sudo industry workshop
-   create`.
-5. `sudo industry github check` reports `ok` for each line. Uninstall and
-   delete the separate millwright or workshop apps that the industry no longer
-   uses.
-
 Every factory's `instance.env` sets what tehas requires of an instance:
 `TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
 `PI_ENSEMBLE_SUBAGENT_PROVIDER` and `PI_ENSEMBLE_SUBAGENT_MODEL`. The settings
@@ -892,6 +866,10 @@ repository.
 
 ## Upgrading industry
 
+An upgrade starts from 1.0.x: `docs/upgrade-2.0.md` is the guide from 1.0.x
+to 2.0, with the order to run it in. A host on an older release moves to the
+newest 1.0.x first.
+
 `sudo industry upgrade [--version vX.Y.Z]`, when a person runs it. It checks
 the release's signature, refuses a downgrade without `--force` and a release
 that refuses the current settings, keeps the programs and the workshop's skills
@@ -899,22 +877,11 @@ as `.prev`, puts the release's in place, writes the units, restarts them and
 checks them, and puts `.prev` back when the check fails. The release's
 programs are the ones this program knows and every other `industry-*` program
 the release carries (not `industry-fleet`, the laptop's), so a program a
-release adds is put in place by the first upgrade to it. A release from before
-v0.19.2 has no such rule: an upgrade from it to a release that adds a program
-leaves that program out, and `sudo industry upgrade --force --version <the
-same tag>` puts it in place. A program or the
-skills the host did not have before are taken away again. It never touches a
-factory. When the workshop's container is there, under its new name or its
-old one, it then runs `workshop create`, which gives the workshop the new
+release adds is put in place by the first upgrade to it. A program or the
+skills the host did not have before are taken away again. It moves to no
+release older than v1.0.0, back or forward. It never touches a factory. When
+the workshop's container is there, it then runs `workshop create`, which gives the workshop the new
 programs and skills; when that fails, run `sudo industry workshop create` by hand.
-
-After a host upgrade `industry status` may refuse for about 30 seconds. It
-only reads the loop's snapshot in `/var/lib/industry/state/loop`, and this
-version needs a field the snapshot on disk does not have: `tag`, what
-`factory.toml` held when the loop last read the settings. The loop writes a
-new snapshot on its next turn and the command works again; nothing is to fix.
-`industry-workshop` is unaffected: it reads the status as untyped JSON, keeps its
-last read while a poll fails, and shows nothing for a field it cannot find.
 
 ### Skills from other repositories
 

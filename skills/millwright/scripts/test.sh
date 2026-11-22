@@ -717,14 +717,8 @@ rm "$tmp/bin/industry-millwright"
 PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/approvals" >/dev/null 2>&1
 check "approvals without industry-millwright exits 78" 78 $?
 rm "$tmp/bin/industry-workshop" "$tmp/bin/industry-mcp"
-# The old name is not looked for: workshop create pushes the skills and
-# industry-workshop together (docs/plans/2026-11-07-workshop-rename.md).
-printf '#!/usr/bin/env bash\necho "foreman $*"\n' >"$tmp/bin/industry-foreman"
-chmod +x "$tmp/bin/industry-foreman"
-PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" >"$tmp/queue.out" 2>/dev/null
-check "queue with only industry-foreman on PATH exits 78" 78 $?
-check "and industry-foreman was not run" "" "$(cat "$tmp/queue.out")"
-rm "$tmp/bin/industry-foreman"
+PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" >/dev/null 2>&1
+check "queue without industry-workshop exits 78" 78 $?
 # release: its cases are Rust tests now, in crates/millwright/tests/it/release.rs,
 # run through this script's shim.
 # Pseudonyms: stable, private, numbered on a clash.

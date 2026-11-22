@@ -28,9 +28,6 @@ done >"$tmp/programs"
 while read -r p; do
   grep -qx "$p" "$tmp/list" || fail "no $p in the pack"
 done <"$tmp/programs"
-for old in industry-chat industry-foreman; do
-  ! grep -qx "$old" "$tmp/list" || fail "the pack still carries $old"
-done
 mkdir "$tmp/x"
 tar -xzf "$tarball" -C "$tmp/x"
 [ "$(cat "$tmp/x/industry-workshop")" = c ] && [ "$(cat "$tmp/x/industry-mcp")" = d ] &&

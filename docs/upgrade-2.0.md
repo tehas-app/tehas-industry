@@ -1,0 +1,93 @@
+# Upgrading a host to industry 2.0
+
+Industry 2.0 upgrades from 1.0.x only. A host on an older release moves to
+the newest 1.0.x first. Industry 2.0 manages tehas 2.0 factories, and the
+two upgrade together (plan `docs/plans/2026-11-22-clean-house.md`, "The
+owner's rule").
+
+A 1.0.x configuration never fails to load in 2.0. It either loads as it is,
+or `industry upgrade` rewrites it to the 2.0 form and says what changed.
+2.0 then reads only the new form. Make the same change in the settings
+repository first, so the host's checkout and the repository stay the same.
+
+## The order
+
+1. **Check the settings.** From a checkout of industry at the 2.0 tag, run
+   the config check on a checkout of the settings repository:
+
+   ```
+   cargo xtask config-check --settings <path>
+   ```
+
+   It copies each instance's files to a scratch folder, rewrites the copy
+   as `industry upgrade` does, and loads it as 2.0. The checkout is only
+   read. For each instance it prints a `changed <instance>: <what>` line
+   for each change the rewrite makes. Then it prints `pass
+   <instance>/<factory>` for each factory it loaded and `pass <instance>`,
+   or `fail <instance>: <reason>`. It exits 1 on any failure.
+
+2. **Merge the changes there.** For each `changed` line, make that change
+   in a pull request on the settings repository, and merge it. 1.0.x reads
+   the 2.0 form too, so the hosts on 1.0.x keep running. Run the check
+   again: no `changed` line is left. Fix a `fail` line before you go on.
+
+3. **Upgrade the host.** Once the merge has reached the host (`sudo
+   systemctl start industry-pull`), run:
+
+   ```
+   sudo industry upgrade
+   ```
+
+   It reads GitHub's latest release, which is never a pre-release. For a
+   pre-release, name it: `sudo industry upgrade --version
+   v2.0.0-rc.1`. The upgrade runs the new release's settings check before
+   it swaps anything, and stops with nothing changed when the check fails.
+
+4. **Check.** `sudo industry doctor` is clean, and `industry status` shows
+   every factory.
+
+## What the upgrade removes
+
+In the settings:
+
+- `[disk] pause_above`, `pause_undo` and `pause_free_bytes` in
+  `industry.toml`. The pause step is gone. On a low disk the factory's own
+  cycle stop acts.
+- `[workshop] host_label` in `industry.toml` when it is `"-host"`. Every
+  factory's host site is `<factory>-host.<suffix>`. Another value is
+  refused, as 1.0 refuses it.
+- A `TEHAS_FIXER_*` line in a factory's `instance.env`, millwright's names
+  before the rename. Nothing reads them.
+
+In the secrets, from industry's own layer and each factory's:
+
+- `GH_CYCLE_TOKEN`. tehas no longer takes it.
+- Every `INDUSTRY_FOREMAN_*` and `INDUSTRY_CHAT_*` secret, the workshop's
+  names before the renames.
+- The secrets of the per-role apps before the one app in `[github]`:
+  `INDUSTRY_GITHUB_APP_INSTALLATION`, `INDUSTRY_WORKSHOP_APP_KEY`,
+  `INDUSTRY_WORKSHOP_CLIENT_ID`, `INDUSTRY_WORKSHOP_CLIENT_SECRET`,
+  `INDUSTRY_CONCIERGE_APP_KEY` and `INDUSTRY_OAUTH_CLIENT_SECRET`.
+- `INDUSTRY_MILLWRIGHT_TOKEN`. Industry acts as the app, never as a user.
+
+Each one is said as it goes. 2.0 reads none of them.
+
+The upgrade from 1.0.x is run by the 1.0.x program, which does not remove
+them. 2.0's own `industry upgrade` removes what is left the next time it
+runs. To remove them at once, unset them yourself, before or after the
+upgrade:
+
+```
+sudo industry secrets list
+sudo industry secrets unset GH_CYCLE_TOKEN INDUSTRY_MILLWRIGHT_TOKEN
+sudo industry secrets unset INDUSTRY_CHAT_APP_KEY --factory acme-web
+```
+
+`secrets unset` refuses a name the layer does not hold, so name only what
+`secrets list` shows.
+
+## Going back
+
+To go back, `sudo industry upgrade --force --version <a 1.0.x tag>`. 2.0
+moves to no release older than v1.0.0. The settings in the 2.0 form load
+in 1.0.x, so nothing else needs to change.
