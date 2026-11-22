@@ -11,6 +11,7 @@ use wire::status::View;
 use workshop::alerts;
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
+use workshop::session::Keep;
 use workshop::store::Store;
 use workshop::web::{App, Sink};
 

@@ -9,7 +9,8 @@ use workshop::line::{Kind, Line};
 use workshop::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
 use workshop::scrub::{REMOVED, Scrub};
 use workshop::session::{
-    Passed, RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env, resume,
+    Keep, Passed, RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env,
+    resume,
 };
 use workshop::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 use workshop::store::Store;
@@ -286,6 +287,124 @@ async fn new_lines_are_announced() {
     assert_eq!(factory, FACTORY);
     let stored = store.since(FACTORY, seq - 1, 1).unwrap();
     assert_eq!(stored[0].0, seq);
+}
+
+/// A [`Keep`] in memory: what a session keeps, with no store behind it.
+#[derive(Default)]
+struct Kept {
+    lines: std::sync::Mutex<Vec<(String, Line)>>,
+    shifts: std::sync::Mutex<Vec<(String, Option<String>)>>,
+}
+
+impl Keep for Kept {
+    fn open_shift(
+        &self,
+        factory: &str,
+        _started: i64,
+        skills: Option<&str>,
+        _repos: &std::collections::BTreeMap<String, String>,
+    ) -> Result<i64, String> {
+        let mut shifts = self.shifts.lock().unwrap();
+        shifts.push((factory.to_owned(), skills.map(str::to_owned)));
+        Ok(shifts.len() as i64)
+    }
+
+    fn close_shift(&self, _id: i64, _end: &shift::ShiftEnd, _ended: i64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn add_skill_read(&self, _shift: i64, _path: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn add_guard_hold(&self, _factory: &str, _day: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn guard_holds(&self, _factory: &str, _day: &str) -> Result<u32, String> {
+        Ok(0)
+    }
+
+    fn append(&self, factory: &str, line: &Line) -> Result<i64, String> {
+        let mut lines = self.lines.lock().unwrap();
+        lines.push((factory.to_owned(), line.clone()));
+        Ok(lines.len() as i64)
+    }
+
+    fn set_answer(&self, _factory: &str, _id: i64, _answer: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn recent(&self, factory: &str, limit: u32) -> Result<Vec<Line>, String> {
+        let lines = self.lines.lock().unwrap();
+        let mine: Vec<Line> = lines
+            .iter()
+            .filter(|(f, _)| f == factory)
+            .map(|(_, l)| l.clone())
+            .collect();
+        let skip = mine.len().saturating_sub(limit as usize);
+        Ok(mine.into_iter().skip(skip).collect())
+    }
+
+    fn waits(&self, _factory: &str) -> Result<workshop::ask::Waits, String> {
+        Ok(workshop::ask::Waits::default())
+    }
+
+    fn set_waits(&self, _factory: &str, _w: &workshop::ask::Waits) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A session keeps what it says through [`Keep`] alone, so it runs on any
+/// keeper, not only the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_keeps_through_keep_alone() {
+    let dir = dir();
+    let kept = Arc::new(Kept::default());
+    let state = dir.path().join("state");
+    let spec = Spec {
+        factory: FACTORY.to_string(),
+        program: fake_pi(),
+        instance_env: None,
+        args: pi_args(&state, "example-model"),
+        env: vec![(
+            "FAKE_PI_LOG".to_string(),
+            dir.path().join("log").display().to_string(),
+        )],
+        state,
+        skills: dir.path().join("skills"),
+        scrub: Scrub::default(),
+        passed: None,
+        shell: None,
+        pass_max_age: None,
+    };
+    let (notify, mut heard) = broadcast::channel(64);
+    let session = Session::start(
+        spec,
+        kept.clone(),
+        Schedule::default(),
+        long_shift(),
+        notify,
+    );
+    session.input(Input::Admin("what does the shell say".into()));
+    let mut reply = None;
+    while reply.is_none() {
+        let (factory, seq) = tokio::time::timeout(Duration::from_secs(10), heard.recv())
+            .await
+            .expect("no reply kept")
+            .unwrap();
+        assert_eq!(factory, FACTORY);
+        let lines = kept.lines.lock().unwrap();
+        let (f, line) = &lines[usize::try_from(seq - 1).unwrap()];
+        assert_eq!(f, FACTORY);
+        if line.kind == Kind::Millwright {
+            reply = Some(line.text.clone());
+        }
+    }
+    assert_eq!(reply.as_deref(), Some(REPLY));
+    let shifts = kept.shifts.lock().unwrap();
+    assert_eq!(shifts.len(), 1, "{shifts:?}");
+    assert_eq!(shifts[0].0, FACTORY);
 }
 
 #[tokio::test(flavor = "multi_thread")]
