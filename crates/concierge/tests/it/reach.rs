@@ -2,11 +2,11 @@ use testing::fake_mcp;
 
 use testing::fake_http as fake;
 
+use net::now;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use web_kit::now;
 
 use concierge::config::Config;
 use concierge::gate::{Rounds, Seen, State};

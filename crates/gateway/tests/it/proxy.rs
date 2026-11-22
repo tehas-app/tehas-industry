@@ -2029,7 +2029,7 @@ async fn without_model_lists_models_is_the_first_servers_answer() {
 
 /// A server with no token is sent no key, so the gateway takes it over plain
 /// http to any host, as its pool file does (#1179). `0.0.0.0` is not a local
-/// address to `settings::safe_hosts`, and Linux connects it to this machine,
+/// address to `net::safe_hosts`, and Linux connects it to this machine,
 /// so it stands in for a host off the network here.
 #[tokio::test]
 async fn a_server_with_no_token_is_dialled_in_plain_http_off_the_network() {

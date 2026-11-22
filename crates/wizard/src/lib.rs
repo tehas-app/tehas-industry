@@ -144,8 +144,7 @@ impl Token {
 
     /// The token to use now.
     pub async fn get(&self) -> Option<Arc<Secret>> {
-        self.get_at(u64::try_from(web_kit::now()).unwrap_or(0))
-            .await
+        self.get_at(u64::try_from(net::now()).unwrap_or(0)).await
     }
 
     /// The token to use at `now`, in seconds: the one held while it has more

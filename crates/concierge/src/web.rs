@@ -88,7 +88,7 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 type Out = Full<Bytes>;
 
 pub fn wall_clock() -> Clock {
-    Arc::new(web_kit::now)
+    Arc::new(net::now)
 }
 
 /// What the spec fixes. The tests shorten them.

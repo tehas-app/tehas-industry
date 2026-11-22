@@ -28,7 +28,7 @@
 //! ```
 //!
 //! A server's token goes over `https://` to any host and over plain
-//! `http://` only to a local address (`settings::safe_hosts`): an address is
+//! `http://` only to a local address (`net::safe_hosts`): an address is
 //! checked here, and a name where the gateway connects. A server with no
 //! token is sent no key, so it is taken in plain http to any host.
 
@@ -303,7 +303,7 @@ impl Config {
             let mut servers = Vec::new();
             for s in p.servers {
                 let url = s.url.trim_end_matches('/').to_owned();
-                if !settings::is_server_url(&url) {
+                if !net::safe_hosts::is_server_url(&url) {
                     return Err(format!(
                         "pool {}: server {:?} is not an http(s) URL without a query or a user",
                         p.name, s.url
@@ -313,7 +313,7 @@ impl Config {
                 // address, which the connector checks again for a name.
                 if s.token_env.is_some()
                     && let Some(why) =
-                        settings::safe_hosts::problem(&url, settings::safe_hosts::Names::AtConnect)
+                        net::safe_hosts::problem(&url, net::safe_hosts::Names::AtConnect)
                 {
                     return Err(format!("pool {}: server {why}", p.name));
                 }

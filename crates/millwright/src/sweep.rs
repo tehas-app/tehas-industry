@@ -439,7 +439,7 @@ fn read_factory(cmd: &Path, env: &HashMap<String, String>, args: &[&str]) -> Ran
 
 /// The time now, as the memory writes it.
 fn now_iso() -> String {
-    chrono::DateTime::from_timestamp(web_kit::now(), 0)
+    chrono::DateTime::from_timestamp(net::now(), 0)
         .map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string())
         .unwrap_or_default()
 }

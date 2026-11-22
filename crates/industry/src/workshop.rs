@@ -1235,7 +1235,7 @@ fn workshop_secrets(
     match value_of(tokens, key_name) {
         None => problems.push(missing(key_name)),
         Some(b64) => match github_client::app::pem_of_base64(&b64).and_then(|pem| {
-            github_client::app::jwt(app_id, &pem, u64::try_from(web_kit::now()).unwrap_or(0))
+            github_client::app::jwt(app_id, &pem, u64::try_from(net::now()).unwrap_or(0))
                 .map(|_| pem)
         }) {
             Ok(pem) => out.push((key_name.to_owned(), pem)),

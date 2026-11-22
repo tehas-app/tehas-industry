@@ -35,7 +35,7 @@ const REDIRECTS: usize = 5;
 /// The real downloads.
 pub struct Https {
     rt: tokio::runtime::Runtime,
-    client: Client<web_kit::Https, Empty<Bytes>>,
+    client: Client<net::Https, Empty<Bytes>>,
 }
 
 impl Https {
@@ -44,7 +44,7 @@ impl Https {
             .enable_all()
             .build()
             .map_err(|e| format!("a runtime for the downloads: {e}"))?;
-        let https = web_kit::https_only();
+        let https = net::https_only();
         Ok(Https {
             rt,
             client: Client::builder(TokioExecutor::new()).build(https),

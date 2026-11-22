@@ -30,9 +30,9 @@ use hyper_rustls::MaybeHttpsStream;
 use hyper_util::client::legacy::Client as HttpClient;
 use hyper_util::client::legacy::connect::dns::{GaiResolver, Name};
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use net::Addrs;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use web_kit::Addrs;
 
 /// The revision the handshake asks for. The server also speaks 2026-07-28,
 /// which has no `initialize`; this client starts with one.
@@ -119,7 +119,7 @@ impl fmt::Debug for Client {
 
 impl Client {
     /// A client of the server at `url` with the key `key`: https, or plain
-    /// http to a local address (`settings::safe_hosts`).
+    /// http to a local address (`net::safe_hosts`).
     pub fn new(url: &str, key: String) -> Result<Client, String> {
         Client::with_lookup(url, key, system_lookup())
     }
@@ -137,8 +137,7 @@ impl Client {
         }
         // The key rides on every request, so the URL is held to where a key
         // may go before any is made; a name is judged where it connects.
-        if let Some(p) = settings::safe_hosts::problem(url, settings::safe_hosts::Names::AtConnect)
-        {
+        if let Some(p) = net::safe_hosts::problem(url, net::safe_hosts::Names::AtConnect) {
             return Err(format!("the MCP URL: {p}"));
         }
         if key.is_empty() {
@@ -400,12 +399,12 @@ impl Client {
 
 /// The HTTP client of every request this crate makes: the name lookup and
 /// the connect bounded as `Bounded` says, https to any host and plain http to
-/// a local address only (`web_kit::connect`), since every request carries a
+/// a local address only (`net::https`), since every request carries a
 /// key.
 fn http_client(find: Find) -> HttpClient<Bounded, Full<Bytes>> {
-    let https = web_kit::Https::new(
+    let https = net::Https::new(
         lookup(find),
-        &web_kit::Tuning {
+        &net::Tuning {
             // The outer bound is the one that fires. hyper-util divides a
             // connect timeout over the addresses of one host and starts the
             // second address family only after its own happy-eyeballs wait,
@@ -453,8 +452,8 @@ fn system_lookup() -> Find {
 /// A name lookup under `LOOKUP_TIMEOUT`, which is what the connector calls
 /// for a host. A lookup that ran out is an error of the lookup, so the
 /// connector names that step and nothing has to guess it from the time spent.
-fn lookup(find: Find) -> web_kit::Resolver {
-    web_kit::Resolver::new(move |name| {
+fn lookup(find: Find) -> net::Resolver {
+    net::Resolver::new(move |name| {
         let found = find(name);
         Box::pin(async move {
             tokio::time::timeout(LOOKUP_TIMEOUT, found)
@@ -477,7 +476,7 @@ fn lookup(find: Find) -> web_kit::Resolver {
 /// here instead, and its errors name the step and the host:port.
 #[derive(Clone)]
 struct Bounded {
-    inner: web_kit::Https,
+    inner: net::Https,
 }
 
 impl fmt::Debug for Bounded {

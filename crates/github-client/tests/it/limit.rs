@@ -30,7 +30,7 @@ fn asked(fake: &fake_github::Fake, what: &str) -> usize {
 
 /// Waits until the clock is past `reset`, the seconds GitHub's reset names.
 async fn past(reset: i64) {
-    while web_kit::now() <= reset {
+    while net::now() <= reset {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -41,7 +41,7 @@ fn query() -> serde_json::Value {
 
 #[tokio::test]
 async fn a_spent_rest_budget_holds_rest_calls_until_the_reset() {
-    let reset = web_kit::now() + 2;
+    let reset = net::now() + 2;
     let fake = fake_github::start(fake_github::Script {
         limited: Some(Limited {
             graphql: false,
@@ -85,7 +85,7 @@ async fn a_spent_rest_budget_holds_rest_calls_until_the_reset() {
 
 #[tokio::test]
 async fn a_rate_limited_graphql_answer_holds_graphql_until_the_reset() {
-    let reset = web_kit::now() + 2;
+    let reset = net::now() + 2;
     let fake = fake_github::start(fake_github::Script {
         limited: Some(Limited {
             graphql: true,

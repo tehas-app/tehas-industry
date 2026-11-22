@@ -1,9 +1,9 @@
 //! The connector every outbound client uses, and the rule it holds: a key
 //! goes over `https://` to any host, and over plain `http://` only to a
-//! local address (`settings::safe_hosts`).
+//! local address ([`crate::safe_hosts`]).
 //!
 //! The settings check a URL by its text. This checks where the bytes go:
-//! an `http://` address is held to [`settings::safe_hosts::is_local_ip`],
+//! an `http://` address is held to [`crate::safe_hosts::is_local_ip`],
 //! and a name is looked up first and connected to only at its local
 //! addresses, so a name the DNS points off the network sends nothing. An
 //! `https://` connection is TLS from the webpki roots, to any host. Only
@@ -88,7 +88,7 @@ impl tower_service::Service<Name> for LocalOnly {
             let local: Vec<SocketAddr> = all
                 .iter()
                 .copied()
-                .filter(|a| settings::safe_hosts::is_local_ip(a.ip()))
+                .filter(|a| crate::safe_hosts::is_local_ip(a.ip()))
                 .collect();
             match (local.is_empty(), all.first()) {
                 (false, _) => Ok(Box::new(local.into_iter()) as Addrs),
@@ -243,7 +243,7 @@ impl tower_service::Service<Uri> for Https {
         // `HttpConnector` asks no resolver for an address, so an address is
         // held to the rule here.
         if let Ok(ip) = host_of(&dst).parse::<IpAddr>()
-            && !settings::safe_hosts::is_local_ip(ip)
+            && !crate::safe_hosts::is_local_ip(ip)
         {
             let why = not_local(host_of(&dst), ip);
             return Box::pin(async move { Err(why.into()) });

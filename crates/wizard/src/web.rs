@@ -32,7 +32,7 @@ use crate::store::{Stale, Store, Who};
 use crate::tools::Tools;
 use crate::turn;
 use crate::workshop::{self, Workshop};
-use web_kit::now;
+use net::now;
 
 pub type Out = BoxBody<Bytes, Infallible>;
 

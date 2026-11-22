@@ -13,8 +13,8 @@ use industry::lifecycle;
 use industry::ops::Op;
 use industry::tick::{Memory, tick};
 use industry::usage;
+use net::now;
 use settings::{Backend, Settings};
-use web_kit::now;
 
 // One literal, as the surface generator reads it: its label placeholders
 // are filled where it is printed.

@@ -917,7 +917,7 @@ fn fleet_command(rest: &[String]) -> ExitCode {
             return ExitCode::from(fleet::unlock::USAGE);
         }
     };
-    let now = web_kit::now();
+    let now = net::now();
     match fleet::unlock::host(&fleet::layout::Layout::system(), &form, now) {
         Ok((lines, code)) => {
             lines.iter().for_each(|l| println!("{l}"));

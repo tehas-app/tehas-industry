@@ -61,7 +61,7 @@ pub struct RealClock;
 
 impl Clock for RealClock {
     fn now(&mut self) -> u64 {
-        u64::try_from(web_kit::now()).unwrap_or(0)
+        u64::try_from(net::now()).unwrap_or(0)
     }
 
     fn sleep(&mut self, d: Duration) {

@@ -1,10 +1,10 @@
 //! `industry remanufacture count`, run as the command: the inventory of a
 //! factory's product, and what stops it before the product is read.
 
+use net::now;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use testing::TestDir;
-use web_kit::now;
 
 const DAY: i64 = 86_400;
 

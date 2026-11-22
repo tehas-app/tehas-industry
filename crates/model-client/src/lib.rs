@@ -29,7 +29,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(120);
 pub const ANSWER_MAX: usize = 1 << 20;
 
 pub struct Gateway {
-    client: Client<web_kit::Https, Full<Bytes>>,
+    client: Client<net::Https, Full<Bytes>>,
     url: String,
     key: String,
     model: String,
@@ -53,7 +53,7 @@ enum Error {
 impl Gateway {
     /// The gateway at `url`, pool `pool`, as the caller whose key is `key`.
     pub fn new(url: &str, pool: &str, key: String, model: &str) -> Gateway {
-        let https = web_kit::https();
+        let https = net::https();
         Gateway {
             client: Client::builder(TokioExecutor::new()).build(https),
             url: format!("{}/{pool}/v1/chat/completions", url.trim_end_matches('/')),

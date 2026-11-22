@@ -34,7 +34,7 @@ use crate::scrub::Scrub;
 use crate::shell::PiShell;
 use crate::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift, ShiftEnd, ToolSize};
 use crate::store::Store;
-use web_kit::now;
+use net::now;
 
 /// The rules and the voice pi is given, beside the skill.
 pub const SYSTEM: &str = include_str!("system.md");

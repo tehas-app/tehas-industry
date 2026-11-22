@@ -101,7 +101,7 @@ fn usage() -> Value {
 }
 
 fn seconds_now() -> i64 {
-    web_kit::now()
+    net::now()
 }
 
 struct Server {

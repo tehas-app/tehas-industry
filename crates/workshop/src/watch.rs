@@ -173,7 +173,7 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
             }
         };
         let events = &page.events;
-        let at = web_kit::now();
+        let at = net::now();
         // Even a read that hands nothing over, so its lines are known.
         let fresh: Vec<&Value> = events.iter().filter(|e| news.is_news(e, at)).collect();
         if cursor.is_some() {
@@ -221,7 +221,7 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
     let mut fields_at: Option<i64> = None;
     let mut refused = queue::fields::Refused::default();
     loop {
-        let began = web_kit::now();
+        let began = net::now();
         match queue_pass(&app, &store, &gh, &f).await {
             Ok(Pass {
                 view,
@@ -249,7 +249,7 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
                 // written at most once a window, so the App's shared rate
                 // limit is spent at the pace `queue::budget` sets. A try that
                 // failed counts too, so a refusal is not retried at once.
-                let now = web_kit::now();
+                let now = net::now();
                 if f.tickets == settings::Tickets::Managed
                     && queue::budget::may_write(fields_at, now)
                 {
@@ -299,7 +299,7 @@ async fn next_sync(wanted: &tokio::sync::Notify, events: &tokio::sync::Notify, b
     loop {
         let floor = u64::try_from(queue::budget::sync_wait(
             Some(began),
-            web_kit::now(),
+            net::now(),
             queue::budget::Asked::Event,
         ))
         .unwrap_or(0);
@@ -326,7 +326,7 @@ pub async fn keep_milestones(
     };
     let mut notice = Notice::default();
     loop {
-        let at = web_kit::now();
+        let at = net::now();
         let lineup = (setup.mode == settings::Milestones::Industry)
             .then(|| app.lineup(&setup.factory))
             .flatten();
@@ -377,8 +377,8 @@ pub async fn queue_pass(app: &App, store: &Store, gh: &Gh, f: &Watched) -> Resul
             factory_api::LOWEST
         ));
     }
-    app.sync_started(&f.name, web_kit::now());
-    let refreshes = refreshes_asked(app.status().as_ref(), &f.name, web_kit::now());
+    app.sync_started(&f.name, net::now());
+    let refreshes = refreshes_asked(app.status().as_ref(), &f.name, net::now());
     let stalls = app.stalls(&f.name);
     let rules = github::Rules {
         lanes: f.lanes,
@@ -396,7 +396,7 @@ pub async fn queue_pass(app: &App, store: &Store, gh: &Gh, f: &Watched) -> Resul
         eprintln!("industry-workshop: {}: {why}", f.name);
     }
     if let Some(login) = managed {
-        let at = web_kit::now();
+        let at = net::now();
         if let Err(e) = tickets::record(store, &f.name, &r.tickets, login, at) {
             eprintln!("industry-workshop: {}: tickets: {e}", f.name);
         }
@@ -768,7 +768,7 @@ pub async fn history_once(gate: &Gate, project: &str) -> Result<achievements::Li
 /// put there is kept in `state`, so a restart does not say it again.
 pub async fn keep_status(app: Arc<App>, gate: Gate, state: PathBuf, factories: Vec<String>) {
     let noted = crate::liveness::noted_path(&state);
-    let mut mark = crate::liveness::read_mark(&noted, web_kit::now());
+    let mut mark = crate::liveness::read_mark(&noted, net::now());
     loop {
         match status_once(&gate).await {
             Ok(v) => {
@@ -796,7 +796,7 @@ pub async fn keep_status(app: Arc<App>, gate: Gate, state: PathBuf, factories: V
 /// only, so `factory` names the one the page is drawn from.
 pub async fn keep_usage(app: Arc<App>, gate: Gate, factory: String) {
     loop {
-        let at = web_kit::now();
+        let at = net::now();
         let read = usage_once(&gate, &factory).await;
         if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
             eprintln!("industry-workshop: token use: {e}");
@@ -858,7 +858,7 @@ async fn live_once(app: &App, gate: &Gate) -> Result<Option<i32>, String> {
         .map_err(|_| "the gate's live stream went quiet".to_owned())?
         .map_err(|e| format!("the gate's live stream: {e}"))?
     {
-        let at = web_kit::now();
+        let at = net::now();
         app.set_live(&line, at)?;
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
@@ -922,7 +922,7 @@ pub async fn achievements_pass(
 ) {
     // The clock once, and the window read with it: the window arithmetic is
     // the achievements module's, not this reader's.
-    let at = web_kit::now();
+    let at = net::now();
     let since = achievements::since(at);
     let closed = gh.closed_issues(&f.repo, since);
     let history = async {

@@ -146,8 +146,7 @@ impl Factory {
         if !settings::is_name(name) {
             return Err(format!("factory {name:?}: not a name"));
         }
-        if let Some(p) = settings::safe_hosts::problem(url, settings::safe_hosts::Names::AtConnect)
-        {
+        if let Some(p) = net::safe_hosts::problem(url, net::safe_hosts::Names::AtConnect) {
             return Err(format!("factory {name}: {p}"));
         }
         if key.is_empty() {

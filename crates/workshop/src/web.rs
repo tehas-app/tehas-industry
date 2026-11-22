@@ -55,7 +55,7 @@ use crate::ticket_parts;
 use crate::usage::{self, Book, Panel, Usage};
 use crate::watch::Floor;
 use crate::wizard_api;
-use web_kit::now;
+use net::now;
 use wire::status::View as Status;
 use wire::usage::LiveLine;
 
