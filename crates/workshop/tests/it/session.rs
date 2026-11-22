@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use testing::{TestDir, write_exe};
 use tokio::sync::{broadcast, mpsc};
-use workshop::line::{Kind, Line};
-use workshop::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
-use workshop::scrub::{REMOVED, Scrub};
-use workshop::session::{Keep, Passed, Session, Spec, pi_args};
-use workshop::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 use workshop::store::Store;
+use workshop_sessions::line::{Kind, Line};
+use workshop_sessions::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
+use workshop_sessions::scrub::{REMOVED, Scrub};
+use workshop_sessions::session::{Keep, Passed, Session, Spec, pi_args};
+use workshop_sessions::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 
 const FACTORY: &str = "acme-web";
 const REPLY: &str = "It printed `hello-from-shell`.";
@@ -30,7 +30,7 @@ const SKILLS_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const REPO_COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
 
 fn fake_pi() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-pi")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../workshop-sessions/tests/fixtures/fake-pi")
 }
 
 struct Running {
@@ -147,7 +147,7 @@ fn start_keeping(program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) ->
 /// A session started over the liveness file `beat` an earlier process left.
 fn start_over(beat: &serde_json::Value) -> Running {
     let dir = dir();
-    let path = workshop::session::beat_path(&dir.path().join("state"), FACTORY);
+    let path = workshop_sessions::session::beat_path(&dir.path().join("state"), FACTORY);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, beat.to_string()).unwrap();
     start_in(dir, fake_pi(), &[], Scrub::default(), long_shift())
@@ -385,7 +385,10 @@ async fn a_senders_message_reaches_pi_framed_as_a_program_not_the_administrator(
         records.contains("A message from work-session, a program with a key."),
         "{records}"
     );
-    assert!(!records.contains(workshop::pacer::HELD_LABEL), "{records}");
+    assert!(
+        !records.contains(workshop_sessions::pacer::HELD_LABEL),
+        "{records}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -694,12 +697,12 @@ async fn a_stored_message_reaches_the_next_pi_once_and_never_a_third() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restarted_pi_gets_the_system_prompt_even_when_it_was_removed() {
     let r = start();
-    assert_eq!(r.file("system-1").await, workshop::session::SYSTEM);
+    assert_eq!(r.file("system-1").await, workshop_sessions::session::SYSTEM);
     std::fs::remove_file(r.state().join("system.md")).unwrap();
     r.session.input(Input::Admin("die".into()));
     // pi takes a missing file's path as the prompt text, so a pi must never
     // start without it.
-    assert_eq!(r.file("system-2").await, workshop::session::SYSTEM);
+    assert_eq!(r.file("system-2").await, workshop_sessions::session::SYSTEM);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -746,7 +749,12 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(text, workshop::session::SYSTEM, "{}", path.display());
+        assert_eq!(
+            text,
+            workshop_sessions::session::SYSTEM,
+            "{}",
+            path.display()
+        );
     }
 }
 
@@ -1735,7 +1743,7 @@ impl Running {
         what: &str,
         done: impl Fn(&serde_json::Value) -> bool,
     ) -> serde_json::Value {
-        let path = workshop::session::beat_path(&self.state(), FACTORY);
+        let path = workshop_sessions::session::beat_path(&self.state(), FACTORY);
         let mut last = serde_json::Value::Null;
         for _ in 0..200 {
             if let Ok(text) = std::fs::read_to_string(&path) {
@@ -1938,7 +1946,10 @@ async fn a_command_the_merge_guard_held_is_counted_for_the_line_record() {
         .expect("no pass was told")
         .expect("the session is gone");
     let holds = p.holds.expect("the holds were counted");
-    assert_eq!(Some(holds.day.clone()), workshop::session::day(p.at));
+    assert_eq!(
+        Some(holds.day.clone()),
+        workshop_sessions::session::day(p.at)
+    );
     assert!(holds.count >= 1, "{holds:?}");
     assert_eq!(
         r.store.guard_holds(FACTORY, &holds.day).unwrap(),

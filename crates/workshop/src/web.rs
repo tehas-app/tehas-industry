@@ -43,13 +43,10 @@ use crate::board::{Board, Change, Lines, Tab};
 use crate::fragment;
 use crate::github::Gh;
 use crate::issues_kept::IssuesKept;
-use crate::line::{Kind, Line};
 use crate::milestones::{self, Press, Refused, Setup};
-use crate::pacer::Input;
 use crate::pages::{self, Known};
 use crate::presence::Act;
 use crate::progress;
-use crate::session::{Keep, Sink};
 use crate::store::{ChatKind, Store};
 use crate::terminal;
 use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
@@ -60,6 +57,9 @@ use crate::wizard_api;
 use net::now;
 use site::markdown::{Refs, render};
 use wire::status::View as Status;
+use workshop_sessions::line::{Kind, Line};
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::{Keep, Sink};
 
 mod debug_output;
 mod fragments;
@@ -2070,7 +2070,7 @@ impl App {
             Ok(h) => h,
             Err(e) => {
                 eprintln!("industry-workshop: {f}: {e}");
-                crate::ask::Waits::default()
+                workshop_sessions::ask::Waits::default()
             }
         };
         Some(Value::Array(

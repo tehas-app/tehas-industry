@@ -24,13 +24,13 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth, ObeyaAccess, Person, challenge, form};
 use workshop::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
-use workshop::pacer::Input;
 use workshop::pages::Known;
-use workshop::session::Sink;
 use workshop::store::Store;
 use workshop::ticket_chat::{Fut, Issues, Setup};
 use workshop::watch::Floor;
 use workshop::web::App;
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
 
 use crate::samples;
 

@@ -18,11 +18,11 @@ use workshop::assets::{
     BUSINESS_CSS, CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS,
     LANDING_JS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
 };
-use workshop::pacer::Input;
 use workshop::pages::{self, Known};
-use workshop::session::Sink;
 use workshop::store::Store;
 use workshop::web::App;
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
 
 const FACTORY: &str = "acme-web";
 const HOST: &str = "industry.example.org";

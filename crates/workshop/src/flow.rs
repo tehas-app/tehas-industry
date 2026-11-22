@@ -9,8 +9,8 @@
 use serde_json::{Map, Value, json};
 
 use crate::obeya::Machine;
-use crate::scrub::mask_secrets;
 use crate::store::{ChatRow, HistoryRow};
+use workshop_sessions::scrub::mask_secrets;
 
 /// The most of one text an event holds, in bytes.
 pub const BODY_MAX: usize = 64 * 1024;

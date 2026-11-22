@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use testing::TestDir;
-use workshop::leftovers::{self, MARK_ENV};
-use workshop::shell::{self, PiShell};
+use workshop_sessions::leftovers::{self, MARK_ENV};
+use workshop_sessions::shell::{self, PiShell};
 
 fn dir() -> TestDir {
     TestDir::new("workshop-shell")

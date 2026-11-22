@@ -13,11 +13,11 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assets::{KIT_JS, MILESTONES_JS};
-use workshop::line::{Kind, Line};
-use workshop::pacer::Input;
-use workshop::session::{Keep, Sink};
 use workshop::store::Store;
 use workshop::web::{App, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
+use workshop_sessions::line::{Kind, Line};
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::{Keep, Sink};
 
 const FACTORY: &str = "acme-web";
 const CHAT: &str = "chat.example.org";
@@ -340,7 +340,7 @@ fn feed(s: &Server, text: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     let mut held = s.store.waits(FACTORY).unwrap();
-    held.record(workshop::ask::waits_of(text, at));
+    held.record(workshop_sessions::ask::waits_of(text, at));
     s.store.set_waits(FACTORY, &held).unwrap();
 }
 

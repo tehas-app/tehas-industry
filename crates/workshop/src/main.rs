@@ -24,15 +24,15 @@ use workshop::config::{self, FactoryConfig};
 use workshop::github::Gh;
 use workshop::pages::Known;
 use workshop::record;
-use workshop::relay::{self, Relay};
-use workshop::scratch;
-use workshop::scrub::Scrub;
-use workshop::session::{self, Passed, Reach, Session, Sink, Spec};
-use workshop::shell::{self as pi_shell, PiShell};
-use workshop::shift::{self, Shift};
 use workshop::store::Store;
 use workshop::watch::{self, Gate, Watched};
 use workshop::web::{self, App};
+use workshop_sessions::relay::{self, Relay};
+use workshop_sessions::scratch;
+use workshop_sessions::scrub::Scrub;
+use workshop_sessions::session::{self, Passed, Reach, Session, Sink, Spec};
+use workshop_sessions::shell::{self as pi_shell, PiShell};
+use workshop_sessions::shift::{self, Shift};
 
 const USAGE: &str =
     "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
@@ -240,7 +240,7 @@ async fn main() -> ExitCode {
         Command::Queue { factory, m } => queue_command(&factory, m).await,
         Command::Serve(s) => serve(s).await,
         Command::Relay(r) => relay_command(r).await,
-        Command::Shell(c) => ExitCode::from(workshop::shell::run(&c)),
+        Command::Shell(c) => ExitCode::from(workshop_sessions::shell::run(&c)),
     }
 }
 
@@ -625,7 +625,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             record::Setup {
                 fresh_for: i64::from(fresh_for),
                 lanes,
-                feed: workshop::feed::read(&reach.instance_env),
+                feed: workshop_sessions::feed::read(&reach.instance_env),
             },
         );
         let mut env = session::pi_env(name, &reach);

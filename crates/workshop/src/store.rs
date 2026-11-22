@@ -15,10 +15,10 @@ use queue::ticket::{Hold, Source, Ticket};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::line::Line;
-use crate::session::Keep;
-use crate::shift::ShiftEnd;
 use crate::usage::Book;
+use workshop_sessions::line::Line;
+use workshop_sessions::session::Keep;
+use workshop_sessions::shift::ShiftEnd;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS lines (
@@ -1116,14 +1116,14 @@ impl Keep for Store {
         Ok(lines.into_iter().map(|(_, l)| l).collect())
     }
 
-    fn waits(&self, factory: &str) -> Result<crate::ask::Waits, String> {
+    fn waits(&self, factory: &str) -> Result<workshop_sessions::ask::Waits, String> {
         match self.get(factory, WAITS)? {
             Some(v) => serde_json::from_str(&v).map_err(|e| format!("store: waits: {e}")),
-            None => Ok(crate::ask::Waits::default()),
+            None => Ok(workshop_sessions::ask::Waits::default()),
         }
     }
 
-    fn set_waits(&self, factory: &str, w: &crate::ask::Waits) -> Result<(), String> {
+    fn set_waits(&self, factory: &str, w: &workshop_sessions::ask::Waits) -> Result<(), String> {
         let json = serde_json::to_string(w).map_err(|e| format!("store: {e}"))?;
         self.set(factory, WAITS, &json)
     }

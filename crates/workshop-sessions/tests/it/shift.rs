@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use workshop::session::SYSTEM;
-use workshop::shift::{
+use workshop_sessions::session::SYSTEM;
+use workshop_sessions::shift::{
     FIRST_TOOLS, HANDOVER_MAX, ShiftEnd, ToolSize, Why, cut, keep_largest, millwright, record,
     skill_repos, skills_commit,
 };

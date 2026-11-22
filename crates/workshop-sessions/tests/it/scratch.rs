@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use testing::TestDir;
-use workshop::scratch::{self, Reading, TMP_WARN, Watch};
+use workshop_sessions::scratch::{self, Reading, TMP_WARN, Watch};
 
 fn dir() -> TestDir {
     TestDir::new("workshop-scratch")

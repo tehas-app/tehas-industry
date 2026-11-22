@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use testing::{TestDir, write_exe};
 use tokio::sync::broadcast;
-use workshop::line::Kind;
-use workshop::pacer::{Input, Schedule};
-use workshop::scrub::Scrub;
-use workshop::session::{Session, Spec, pi_args};
-use workshop::shell::PiShell;
-use workshop::shift;
 use workshop::store::Store;
+use workshop_sessions::line::Kind;
+use workshop_sessions::pacer::{Input, Schedule};
+use workshop_sessions::scrub::Scrub;
+use workshop_sessions::session::{Session, Spec, pi_args};
+use workshop_sessions::shell::PiShell;
+use workshop_sessions::shift;
 
 const FACTORY: &str = "acme-web";
 

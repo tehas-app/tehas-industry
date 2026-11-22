@@ -133,10 +133,10 @@ or the wrong one.
 | Service config.json (wizard, concierge, Obeya) | the readers: wizard/src/config.rs, concierge/src/config.rs, tehas-obeya | written untyped by industry wizard.rs:328, concierge.rs:330, obeya.rs:318 |
 | Gateway live.json | gateway/src/live.rs | `live-json` 8: industry usage.rs 5 (a private Deserialize copy), usage_db.rs 2, main.rs 1 |
 | Gateway records file and rotation name | gateway/src/records.rs | industry usage_db.rs:633-660 and usage.rs:76-84 re-derive the name |
-| Workshop liveness beat | workshop/src/session.rs:402 (the check's `allowed`) | `beat-type` 1: industry/src/liveness.rs:58 (a second struct) |
+| Workshop liveness beat | workshop-sessions/src/session.rs:474 (the check's `allowed`; workshop/src/session.rs before I7 step 7) | `beat-type` 1: industry/src/liveness.rs:58 (a second struct) |
 | Workshop line record path | workshop/src/record.rs | industry/src/line.rs:15 |
 | SQLite stores (tickets index, memory, engineer, chat.db) | millwright tickets.rs and mem/db.rs, engineer store.rs, workshop store.rs | `foreign-sql` 17: mcp/src/main.rs 11, mcp/src/scores.rs 4, millwright/src/mem/stats.rs 1, workshop/src/activity.rs 1; skills/millwright/scripts/test.sh 40 sqlite3 calls |
-| pi's RPC wire | workshop/src/rpc.rs | `pi-wire` 8: workshop/src/session.rs |
+| pi's RPC wire | workshop-sessions/src/rpc.rs (workshop/src/rpc.rs before I7 step 7) | `pi-wire` 8: workshop-sessions/src/session.rs |
 | The chat-completions wire | should: model-client (the client) and the gateway (the relay) | `chat-wire` 52 on role, choices, tool_calls, tool_call_id and type function (18 on the narrow fields): workshop assistant.rs 15, wizard turn.rs 10, tools.rs 7, concierge turn.rs 6, tools.rs 5, 9 more; 15 are a question's choices or another role. Tests outside model-client and the gateway 63 (`tests-chat-wire`) |
 | The sentences Obeya matches in an answer's error | workshop::obeya::says (since #1552; public, docs/contract.md) | `obeya-sentences` 0; held on every route by obeya_routes.rs |
 | The turn loop (rounds, cuts, last call) | none | concierge/src/turn.rs:193-307 and wizard/src/turn.rs:203-344 |
@@ -195,7 +195,7 @@ or the wrong one.
 | `session::Keep` (workshop, since I7's workshop prep) | what a session keeps: its lines, the answers to senders, the waits, each pi's shift, its skill reads and the merge guard's holds (ten calls) | `store::Store` | tests/it/session.rs `Kept`, in memory | ours |
 | `assistant::Ask`, `Runs`, `Reads` (workshop) | one model round; factory status; what the assistant may read | model_client::Gateway with a retry decorator; `mcp::Client`; `PageReads` | 3, 2 and 0 fakes | the supplier's: chat-completions JSON, MCP `Value`, ISSUE_QUERY shape |
 | `attach::See` (workshop) | an image to text | Vision (gateway), Ocr (tesseract) | 2 fakes | ours |
-| `web::Sink` (workshop) | input to a millwright session | `Session` | 11 test fakes | ours |
+| `workshop_sessions::session::Sink` (`web::Sink` before I7 step 7) | input to a millwright session | `Session` | 11 test fakes | ours |
 | pi process (no trait) | one millwright agent per factory | session.rs Keeper | tests/fixtures/fake-pi | the supplier's |
 | workshop `Store` (no trait, SQLite) | the workshop's durable state, 48 pub fns | rusqlite | a real store in a temp dir | ours |
 | workshop `Relay` (no trait) | pi's keyless way to the gateway | hyper | a local server | the supplier's |
@@ -326,7 +326,8 @@ fork, with the changes since named. Lines of `src/` in brackets.
 
 - millwright (15,796): factory-api, github-client, model-client, net, queue, rubrics, settings, wire (web-kit until I7 step 4)
 - engineer (4,438): factory-api, github-client, mcp, millwright, model-client, net, queue, rubrics, settings (web-kit until I7 step 4)
-- workshop (36,073; 36,685 at the fork, 36,658 before markdown.rs went to site at I7 step 5): factory-api, gate-client, github-client, mcp, model-client, net, queue, settings, site, wire (dev: millwright; web-kit until I7 step 5)
+- workshop (31,408; 36,685 at the fork, 36,658 before markdown.rs went to site at I7 step 5, 36,073 before the sessions went to workshop-sessions at I7 step 7): factory-api, gate-client, github-client, mcp, model-client, net, queue, settings, site, wire, workshop-sessions (dev: millwright; web-kit until I7 step 5)
+- workshop-sessions (4,671, since I7 step 7; the workshop's session, rpc, pacer, shift, ask, scrub, scratch, shell, leftovers, feed, relay and line, and `Sink` from web.rs): net, queue, settings (dev: testing). It names no site: `line::shown`, the one reader of the Markdown renderer, stayed in the workshop as `web::shown`
 - wizard (4,823): factory-api, github-client, model-client, net, queue (since I7 step 4, for `is_repo`), settings, site, ticket-text (web-kit until I7 step 5)
 - concierge (3,832): factory-api, github-client, mcp, model-client, net, queue, settings, site (web-kit until I7 step 5)
 - patrol (4,034): net, settings (web-kit until I7 step 4)
@@ -395,7 +396,7 @@ crate, `shared-inward`):
 
 **4. Shell libraries** (features; the edges between them below):
 
-- workshop-sessions: site, net, settings, queue, wire, factory-api
+- workshop-sessions: site, net, settings, queue, wire, factory-api (at step 7: net, queue, settings; held by `workshop-sessions-inward`, 0)
 - workshop-auth: site, settings
 - workshop-sync: workshop-sessions, workshop-auth, github-client,
   gate-client, factory-api, mcp, model-client, queue, wire, settings, net
@@ -505,7 +506,7 @@ is in its check's `why` too.
 The R1 checks with no `allowed` count occurrences, not owners. Since
 #1552 the ones whose owner exists name it: `gh-token`
 (github-client, the should owner) and `beat-type`
-(workshop/src/session.rs). `industry-headers`, `repo-names`,
+(workshop-sessions/src/session.rs since I7 step 7). `industry-headers`, `repo-names`,
 `pull-structs` and `exit-literals` have no owner yet; the step that makes
 one puts it in `allowed` and lowers the aim to 0. `label-words-prompts` and
 `industry-labels` are at 0 and their owner is outside their files.
@@ -531,7 +532,7 @@ the departure is named.
 - Two liveness beats (`beat-type` 1, the owner session.rs:402 allowed): industry/src/liveness.rs:58.
 - live.json read through a private copy (`live-json` 8): industry/src/usage.rs:626-745.
 - Foreign SQL (`foreign-sql` 17): mcp/src/main.rs:808-1036, mcp/src/scores.rs:30-278, workshop/src/activity.rs:49-100, millwright/src/mem/stats.rs:134.
-- pi's records read in session.rs (`pi-wire` 8): workshop/src/session.rs:1347-1401.
+- pi's records read in session.rs (`pi-wire` 8): workshop-sessions/src/session.rs:1426-1471 (workshop/src/session.rs before I7 step 7).
 - x-industry headers as literals (`industry-headers` 12): workshop/src/web.rs:1417,1446,1508,1522,3144; the pages wizard/assets/industry-wizard.state.js:144, workshop/assets/industry-ticket.state.js:23.
 - instance.env keys with no constant (`instance-env-keys` 23, settings allowed): settings/src/lib.rs 14 literals, workshop/src/config.rs:40-56, factory-api/src/tests/settings_rules.rs 16.
 - `industry.toml` and `factory.toml` opened, joined or written outside settings (`settings-files`): 12 at the fork, in industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs and fleet/src/push.rs; 0 since I5, which moved the writer into settings::edit.
@@ -543,7 +544,7 @@ the departure is named.
 - Refresh outcome words as text: industry/src/status.rs:111-157, wire/src/refreshes.rs:54-72; `ASKED_HOLDS` restates `RECHECK` (wire/src/refreshes.rs:32).
 - decision::Why rendered twice: industry/src/tick.rs:1150-1165, control/src/lib.rs:125-140.
 - MW_* grammar in bash and Rust: skills/millwright/scripts/mw-env.sh:65-255 against settings/src/lib.rs:6911, rubrics/src/lib.rs:124.
-- Secret token shapes known three times, and the three disagree: workshop/src/scrub.rs `SHAPES` (since I7's workshop prep; console.rs before), 11 prefixes with a least length after them (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` 16, `glpat-` 16, `xoxb-` and `xoxp-` 10, `sk-` 16, `AKIA` 16); millwright/src/audit_agent.rs:437 `TOKEN_PREFIXES`, GitHub's six prefixes with no length; millwright/src/file_issue.rs:252 `TOKEN_RE`, GitHub's prefixes with 20 or more after them, `sk-` with 20 or more, and private key blocks, which neither of the others knows. scrub is the workshop's one owner of its masking rules, not the workspace's. Home: step 7 of I7 (workshop-sessions, which takes scrub) puts the shapes in `settings::secrets`, which both workshop-sessions and millwright depend on, and millwright's two ask it there.
+- Secret token shapes known three times, and the three disagree: workshop-sessions/src/scrub.rs `SHAPES` (since I7 step 7; workshop/src/scrub.rs since the workshop prep, console.rs before), 11 prefixes with a least length after them (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` 16, `glpat-` 16, `xoxb-` and `xoxp-` 10, `sk-` 16, `AKIA` 16); millwright/src/audit_agent.rs:437 `TOKEN_PREFIXES`, GitHub's six prefixes with no length; millwright/src/file_issue.rs:252 `TOKEN_RE`, GitHub's prefixes with 20 or more after them, `sk-` with 20 or more, and private key blocks, which neither of the others knows. scrub is the workshop's one owner of its masking rules, not the workspace's. Home: step 7 of I7 (workshop-sessions, which takes scrub) puts the shapes in `settings::secrets`, which both workshop-sessions and millwright depend on, and millwright's two ask it there. Step 7 moved scrub with no change and left the shapes where they were: one table for the three changes what millwright's two refuse, a change of behaviour of its own, so it is a pull request of its own after the move.
 - The fake GitHub restates about 40 REST shapes and routes 12 documents by query text: testing/src/fake_github.rs:529-1231 (`fake-github-shapes` 25).
 
 ### R2 Ports in our terms

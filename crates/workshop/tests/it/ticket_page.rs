@@ -26,14 +26,14 @@ use workshop::assets::{
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
 use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
 use workshop::github::Gh;
-use workshop::pacer::Input;
 use workshop::pages;
-use workshop::session::Sink;
 use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop::ticket_chat::{self, Fut, Issues, Setup};
 use workshop::ticket_parts;
 use workshop::watch::Floor;
 use workshop::web::{self, App};
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
 
 const MANAGED: &str = "acme-web";
 const LABELS: &str = "acme-api";

@@ -54,8 +54,9 @@ fn write_mode(path: &Path, text: &str, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// fake-pi and the turn it prints, beside the sessions that run pi.
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../workshop-sessions/tests/fixtures")
 }
 
 struct Setup {

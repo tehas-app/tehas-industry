@@ -7,7 +7,7 @@ use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
-use workshop::relay::{self, Relay};
+use workshop_sessions::relay::{self, Relay};
 
 const KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
 

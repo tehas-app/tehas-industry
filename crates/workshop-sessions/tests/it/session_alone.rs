@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use testing::TestDir;
 use tokio::sync::broadcast;
-use workshop::line::{Kind, Line};
-use workshop::pacer::{Input, Schedule};
-use workshop::scrub::Scrub;
-use workshop::session::{
+use workshop_sessions::line::{Kind, Line};
+use workshop_sessions::pacer::{Input, Schedule};
+use workshop_sessions::scrub::Scrub;
+use workshop_sessions::session::{
     Keep, RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env, resume,
 };
-use workshop::shift::{self, Shift};
+use workshop_sessions::shift::{self, Shift};
 
 const FACTORY: &str = "acme-web";
 const REPLY: &str = "It printed `hello-from-shell`.";
@@ -158,12 +158,12 @@ impl Keep for Kept {
         Ok(mine.into_iter().skip(skip).collect())
     }
 
-    fn waits(&self, _factory: &str) -> Result<workshop::ask::Waits, String> {
+    fn waits(&self, _factory: &str) -> Result<workshop_sessions::ask::Waits, String> {
         self.check("waits")?;
-        Ok(workshop::ask::Waits::default())
+        Ok(workshop_sessions::ask::Waits::default())
     }
 
-    fn set_waits(&self, _factory: &str, _w: &workshop::ask::Waits) -> Result<(), String> {
+    fn set_waits(&self, _factory: &str, _w: &workshop_sessions::ask::Waits) -> Result<(), String> {
         self.check("set_waits")
     }
 }
@@ -358,7 +358,7 @@ fn the_factorys_login_is_the_apps_never_what_instance_env_names() {
     assert_eq!(login(pi_env(FACTORY, &reach)), None);
     // Serve adds the app's login for both, once GitHub has said it.
     let mut env = pi_env(FACTORY, &reach);
-    env.extend(workshop::session::app_logins(
+    env.extend(workshop_sessions::session::app_logins(
         "acme-industry[bot]",
         "acme-industry[bot]",
     ));
@@ -370,7 +370,7 @@ fn the_factorys_login_is_the_apps_never_what_instance_env_names() {
     // A factory with an app of its own opens its pull requests as that app;
     // the millwright is still industry's.
     let mut env = pi_env(FACTORY, &reach);
-    env.extend(workshop::session::app_logins(
+    env.extend(workshop_sessions::session::app_logins(
         "acme-industry[bot]",
         "acme-web-app[bot]",
     ));

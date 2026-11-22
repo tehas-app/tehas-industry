@@ -18,11 +18,11 @@ use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth, ObeyaAccess, Person, Seat, WizardAccess, challenge, form};
-use workshop::pacer::Input;
 use workshop::pages::Known;
-use workshop::session::Sink;
 use workshop::store::Store;
 use workshop::web::App;
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";

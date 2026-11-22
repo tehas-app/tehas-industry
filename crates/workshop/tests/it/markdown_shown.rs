@@ -2,8 +2,8 @@
 //! line comes with its HTML, and no page script renders Markdown or makes
 //! HTML of its own.
 
-use workshop::line::{Kind, Line};
 use workshop::web;
+use workshop_sessions::line::{Kind, Line};
 
 fn line(kind: Kind, text: &str) -> Line {
     Line {

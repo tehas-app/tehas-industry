@@ -17,12 +17,12 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth};
 use workshop::github::Gh;
-use workshop::pacer::Input;
-use workshop::session::Sink;
 use workshop::store::Store;
 use workshop::web::{
     App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
 };
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
 
 const FULL: &str = include_str!("../../../../vendor/tehas/api/host-bridge.full.json");
 const BARE: &str = include_str!("../../../../vendor/tehas/api/host-bridge.bare.json");

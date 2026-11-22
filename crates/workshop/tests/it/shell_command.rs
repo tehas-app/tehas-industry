@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use testing::TestDir;
-use workshop::leftovers::{self, MARK_ENV};
-use workshop::shell::BOUND_ENV;
+use workshop_sessions::leftovers::{self, MARK_ENV};
+use workshop_sessions::shell::BOUND_ENV;
 
 fn dir() -> TestDir {
     TestDir::new("workshop-shell")

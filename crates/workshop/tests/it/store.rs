@@ -4,10 +4,10 @@ use std::path::Path;
 use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
 use testing::TestDir;
-use workshop::line::{Kind, Line};
-use workshop::session::Keep;
-use workshop::shift::{ShiftEnd, Why};
 use workshop::store::{ChangeRow, Filed, HistoryRow, Store};
+use workshop_sessions::line::{Kind, Line};
+use workshop_sessions::session::Keep;
+use workshop_sessions::shift::{ShiftEnd, Why};
 
 fn dir() -> TestDir {
     TestDir::new("chat-store")
