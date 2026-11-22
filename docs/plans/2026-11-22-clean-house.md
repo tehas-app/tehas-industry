@@ -1,0 +1,328 @@
+# Clean house: the inventory and the order of pull requests
+
+Date: 2026-11-22. Status: planned. This is the annex of step I12 in
+`docs/plans/2026-11-21-coding-standard-v2.md`. It lists what industry
+2.0 removes, what it keeps and why, and the order of the pull requests.
+An inventory workflow wrote it from the branch at 7c1eadec, and a
+skeptic's review cut it down.
+
+## The owner's rule
+
+The owner set this on 2026-11-22, through work-a7, the trio's program
+manager.
+
+1. No backwards compatibility. No compat adapters, aliases, deprecated
+   flags or toggles that keep the old behaviour of a previous API.
+2. No support for tehas before 2.0. Industry 2.0 manages tehas 2.0
+   factories only. The trio upgrades together, and mixed versions are not
+   supported. The ports adopted at I4 are not affected.
+3. The experiments of 0.37 to 1.x that never became core go.
+4. Migrations cover only 1.0.x to 2.0.
+
+One requirement holds over all four: an existing configuration either
+loads as it is, or `industry upgrade` rewrites it to the 2.0 form and
+says what changed. A 1.0.x configuration never fails to load. 2.0 then
+reads only the new form.
+
+`industry om intake` and `[om] outbox` stay untouched. tehas-om is
+outside the trio. Nothing here changes them without work-a7's answer.
+
+## The config check
+
+`cargo xtask config-check --settings <path>` proves the requirement on
+real configurations. It was agreed with tehas's session.
+
+- It copies each instance's `industry.toml`, `factory.toml`, fleet files
+  and unit layouts out of the settings checkout.
+- It runs `industry upgrade`'s config rewrite on the copy, never on the
+  checkout.
+- It loads the result with the 2.0 loader.
+- It prints one line per instance: `pass <instance>`, `fail <instance>:
+  <reason>`, or `changed <instance>: <what>`.
+- It exits 1 on any failure, and 78 when `--settings` is missing or names
+  no directory. It never skips.
+
+The final review runs it against the private settings checkout. The gate
+tests the same rewrite on committed, cleaned fixtures, with no host or
+client names in them.
+
+## What each name needs
+
+- **1.0 refuses it already.** No 1.0.x configuration can hold the name,
+  so its refusal goes with no rewrite.
+- **1.0 accepts it, with a note or a warning.** A 1.0.x configuration may
+  still hold it. Deleting it outright would break the requirement, so
+  `industry upgrade` takes it out and reports that. This covers `[disk]
+  pause_*`, `[workshop] host_label`, `[workshop] retract_links`,
+  `[workshop] terminal_chat`, `[concierge.limits] filed_per_day`,
+  `[[app]]` and `GH_CYCLE_TOKEN`.
+
+The kinds below follow the inventory's own labels, with duplicate
+findings merged into one row. "Public" means named in
+`api/surface-1.0.txt` or `docs/contract.md`. Paths and lines are as at
+7c1eadec.
+
+## Compat levers
+
+| What | Where | Public? | Readers | Removal |
+|---|---|---|---|---|
+| Foreman-era and chat-era refusals: `[foreman]` and `[chat]` tables, `INDUSTRY_FOREMAN_*` and `INDUSTRY_CHAT_*` secrets, `CHAT_ERA_UPGRADE` (points at v0.13.1), `foreman_secret`, `chat_era_secret`, `foreman_table`, `old_workshop_tables` | settings/src/lib.rs:172, 1361-1402, 1801, 3831-3890, 4812-4820, 6107-6112; industry host/settings_phase.rs:288-341; industry workshop.rs:1224-1227 | no | settings::refused_names, load_each, factory load, other_key_of; settings_phase::secrets; workshop_secrets | Delete all of them and their calls, and drop the prefixes from other_key_of. Check first that industry.toml's top struct denies unknown tables. 1.0 refuses these names, so no rewrite is needed. Add them to retired.names. |
+| Per-role app settings parsed only to refuse them: `[workshop]` and `[concierge]` app_id/installation/login, `[millwright] login`, `[front] client_id`, plus `retired_setting` and the `obsolete` vec | settings/src/lib.rs:176-185, 1739-1745, 2762-2765, 2862-2911, 4048-4076, 4390; xtask surface/mod.rs:60-69 | no | settings load; xtask NOT_PUBLIC | Delete the fields so that deny_unknown_fields refuses them. Delete their NOT_PUBLIC entries. 1.0 refuses these keys. Add them to retired.names. |
+| `RETIRED_SECRETS` (INDUSTRY_GITHUB_APP_INSTALLATION, INDUSTRY_WORKSHOP_APP_KEY/CLIENT_ID/CLIENT_SECRET, INDUSTRY_CONCIERGE_APP_KEY, INDUSTRY_OAUTH_CLIENT_SECRET) and `INDUSTRY_MILLWRIGHT_TOKEN` | settings/src/lib.rs:1640-1665, 1709-1737, 1794-1801, 6088, 6117; xtask surface/mod.rs:72 | no | refused_names, foreman_secret, other_key_of FIXED, NOT_PUBLIC | Delete both, and fix the stale doc at lib.rs:1640. Keep the GH_TOKEN refusal, which is policy and not compat. Add them to retired.names. |
+| `OBSOLETE_INSTANCE` (TEHAS_GITHUB_APP_INSTALLATION, TEHAS_BOT_LOGIN, TEHAS_MILLWRIGHT_LOGIN), refused at load and stripped in with_app_id | settings/src/lib.rs:4743-4748, 5155-5161; provision create.rs:1059-1075 | no | factory load, with_app_id | Delete the constant and the filter term. Keep the TEHAS_GITHUB_APP_ID and MILLWRIGHT_APP filters. tehas 2.0's settings-rules check still refuses these names. Add them to retired.names. |
+| `TEHAS_FIXER_*` rename refusal | settings/src/lib.rs:5352-5358 | no | decides_in_env | Delete the loop. Add `TEHAS_FIXER_` to retired.names. |
+| `[workshop] host_label` accepted as "-host" with a note | settings/src/lib.rs:2769-2774, 4024-4049; xtask surface/mod.rs:73 | no | load_each (note only) | 1.0 accepts this key. `industry upgrade` removes it from industry.toml and reports that. Then delete the field and the block. retired.names already has the patterns (#1401). |
+| `GH_CYCLE_TOKEN` (CYCLE_TOKEN): warned of, and filtered out of a factory's tokens | settings/src/lib.rs:1705-1707, 1746-1774; provision create.rs:2126-2160, 2501-2505; lifecycle.rs:913 | no | settings::obsolete, create::factory_tokens | See "Kept, and why". The warning goes. `industry upgrade` unsets the secret and reports it. The filter (or a refusal by name) stays until that runs, so the token is never pushed (hard rule 5). |
+| Stray old-press emitter in the terminal | workshop terminal.rs:174 | no | terminal chat | Goes with the terminal chat experiment (see Toggles), so it waits on work-a7 too. |
+
+## Aliases
+
+| What | Where | Public? | Readers | Removal |
+|---|---|---|---|---|
+| `History` and `HistoryLines` key `cycles`, with `runs` only as an alias | factory-api lib.rs:1210-1252; mcp.rs:406 | yes (the Rust fields) | provision disk.rs:889, history.rs:248, millwright factory read.rs and mod.rs, tehas-e2e | Use `#[serde(rename = "runs")]` with no alias. Keeping the Rust name `cycles` changes nothing public. Renaming it to `runs` is a factory-api change: run `cargo xtask surface`, add the old name to retired.names, and note it for tehas-e2e. |
+| `Disk` key `generatedAt` as an alias of `time` | factory-api disk.rs:114-117 | no (pub(crate)) | backend.rs:58, millwright factory mod.rs:499 | Drop the alias and the "before it" sentence. |
+
+## Pre-2.0 tehas paths
+
+| What | Where | Public? | Readers | Removal |
+|---|---|---|---|---|
+| Refresh runs `tehasbot refresh --pr N`, the 1.x alias | provision backend.rs:79, 159-175; factory-api lib.rs:1089-1096, factory.rs:103-112; industry-loop control/refresh.rs:3, 164, 470-478; adapter README:451 | yes (refresh_pr_args docs, the arguments built) | industry-loop refresh asks, tehas-e2e | Run `<home>/tehas/bin/tehas refresh --pr N`. Optionally add `--json` and read the refresh object. Fix the docs and log texts. Note the change for tehas-e2e. `tehasbot clean` stays. |
+| `hoist_progress` lets the pre-1.0 top-level step fields win over `progress` | factory-api lib.rs:376-427, 1300-1352 | yes (Running step fields) | Running::deserialize, history line deserializer | Read `progress` only, through a nested struct or a hoist where `progress` wins. Check against status.busy.json and history.sample.json. Do not touch top-level fields such as `cap`. |
+| `TEHAS_TICKET_CONCURRENCY` (RENAMED_MAX_CYCLES) | provision create.rs:1398-1426, 1996-2000; settings lib.rs:3652-3662 | no | create push check, concurrency_in_env | Drop the constant and the arm. Keep the TEHAS_MAX_CYCLES checks. |
+| `OPTIONAL` feature fallbacks for words every 2.0 factory lists: settings-rules (NO_SUCH_VERB), cycle-writes and history/clean (Via::Feature), disk (DiskUnread::Lacks, exit 69), history (Read::NoHistory), state-move, analytics, mcp-dashboard-keys | factory-api lib.rs:52-133, settings_rules.rs:4-26; provision create.rs:2803-2835, 2986, disk.rs:250-254, 775-785, 865-873, 1095-1168, backend.rs:23-47, history.rs:56-185, adopt.rs:302, archive.rs:410; industry main.rs:1765-1775, concierge.rs:89-90, 465-490 | yes (OPTIONAL, the constants, NO_SUCH_VERB) | create/upgrade settings check, disk guard, gate exit 69 (millwright adapter), adopt, archive, concierge create | At the trio, fold the words into NEEDED so that check_manageable refuses an older factory once. Then delete the has() branches. Keep the Api::Silent failure path, the constants the argument builders use, and Option on `previews`. Change the adapter's exit-69 handling in the same PR. |
+| Millwright's label start: `StartBy::Label` when `host-start` is missing, `comment::render`, and `Action::Change` offered only under Label | millwright facts.rs:25-39, 416-418, run.rs:290-296, comment.rs:38-42; industry millwright.rs:97-129, 222 | no | industry millwright batch, millwright run and decide, rules.rs tests | Move HOST_START into NEEDED and delete StartBy::Label and render(). Decide whether Action::Change goes or gets a host form: this changes what millwright offers. |
+| `answer` feature fallback: `AnswerRefused::NoVerb`, `NO_VERB`, the Option in answer_read and answer_of, `has_answer` | workshop watch.rs:95-123, 388; web.rs:1709-1720; ticket_chat.rs:473-584, 911-926 | yes (the 409 row "features do not list answer") | both act routes, the ticket view | After ANSWER is in NEEDED, delete NoVerb and the Some(false) arm. Update the contract's 409 row. |
+| The workshop sync's own `start-order` check, a second copy of NEEDED | workshop watch.rs:90-124, 384-395 | no | queue_pass | Drop Features.start_order and the check. Have the api read call check_manageable. |
+| Example tags below 2.0: acme-web `v1.0.0`, fleet example `v0.10.2` | example/factories/acme-web/factory.toml:1; example/industry.toml:176 | no | settings tests, retired.rs | Change to v2.0.0 in the same PR as the LOWEST raise. |
+| Docs that assume tehas 1.x: the deploy README tehas notes, the adapter README ("tehas 1.x only", "every tehas 1.x", v0.18.0, v0.14.5), the 2026-10-17 industry spec's version history, the v0.25.1 clause in docs/mcp.md | deploy/README.md:283, 656, 801-831, 1062, 1408; skills/millwright/adapters/tehas/README.md:91, 227, 236, 250, 528; triage.md:47; docs/specs/2026-10-17-industry.md:3-1008; docs/mcp.md:104 | no | operators, millwright sessions, code doc comments | Rewrite as plain 2.0 statements, with the LOWEST raise. Leave the tick guidance until T12.1d. |
+
+## Old migrations
+
+| What | Where | Public? | Readers | Removal |
+|---|---|---|---|---|
+| Pre-0.37 workshop containers: `OLD_CONTAINERS` foreman/millwright, and "foreman" in `WORKSHOP_CONTAINERS` | settings lib.rs:1367-1369, 4140-4148; industry workshop.rs:84-86, 836-855, 1693; main.rs:236-238 | no | container_here, the factory-name check, usage text | Delete OLD_CONTAINERS and reduce the list to the one container. The refusal text cites docs/upgrade-1.0.md, so change it with that doc. Update the two test asserts. |
+| Usage db schema moves 1 to 4 | industry usage_db.rs:25-61, 152-208, 485-524 | no | Store::open | Create version 4 directly for a new file and accept only 4. Keep the test that an old-tables file at version 0 is refused, not overwritten. |
+| Millwright mem.db column adds and rebuilds (Flags) | millwright mem/db.rs:1-16, 165-310 | no | mem::db::open | Keep the CREATE IF NOT EXISTS. Replace the steps with one probe that refuses a memory older than 1.0 with a clear message. The memory may live on a laptop. |
+| Wizard and workshop store column adds and the drafts.token backfill | wizard store.rs:88, 271-294; workshop store.rs:312 | no | Store::open | Delete add_column, the probes, the ALTERs and the UPDATE. Keep SCHEMA. |
+| Disk guard: thaw of pre-#828 freezes, Finding.frozen and freezes, Via::Earlier and Act::Earlier, factory-api `Freeze`, `thaw_args`, `FREEZE`, and `hold.frozen` and `hold.freezes` in status.json | provision disk.rs:19-460, 688, 993, 1169-1260; industry main.rs:1095-1097, status.rs:404; wire disk.rs:72; workshop alerts.rs:57, pages.rs:636; factory-api lib.rs:61-63, 1359-1380; api/status.schema.json:264-297 | yes (Freeze, thaw_args, the freeze word, the status.json fields) | disk guard turn, status, workshop alerts and pages, tehas-e2e (check first) | Delete thaw and the Earlier variants. Make sure an old disk.json still reads: serde default, no deny-unknown. For status.json, either keep the fields as always-empty arrays or bump `api`. Then `cargo xtask surface` and retired.names. |
+| Pre-0.37 upgrade docs: docs/upgrade-1.0.md, the deploy README sections "From foreman to the workshop", "From the chat to foreman", "Names that are no longer used" and "Moving an existing industry", "update from 0.37.x" in the contract and architecture, docs/architecture.md "What v1.0.0 froze" | docs/upgrade-1.0.md; README.md:43; deploy/README.md:219, 773-843, 1291-1335; docs/contract.md:102, 431-438; docs/architecture.md:448-468 | yes (contract.md:102) | operators, retired.rs (scans deploy/ and README) | Write docs/upgrade-2.0.md (from 1.0.x only), listing what upgrade rewrites. Delete the old sections in the same PR as their code, since retired.rs couples them. Keep the millwright-layers note, dated to the release after 2.0. |
+| serde defaults whose stated reason is files from pre-1.0 releases | wire status.rs:21-220; industry tick.rs:235, liveness.rs:246, usage.rs:629; queue line.rs:104; gateway records.rs:24 | no | snapshot and state readers, usage rebuild | Comments only. Making the fields required brings back the post-upgrade status window and breaks rebuilds of old rotated records. |
+
+## Old release paths
+
+| What | Where | Public? | Readers | Removal |
+|---|---|---|---|---|
+| `industry upgrade` floor `OLDEST = v0.37.0`, `OLD_WORKSHOP_COPY` industry-foreman, and "industry-chat" in not_a_hosts | industry host/upgrade.rs:37-45, 76-86, 226-230; scripts/pack-release.sh:11-13; pack-release_test.sh:31; skills/millwright/scripts/test.sh:722-727 | no | upgrade::run, not_a_hosts, host_upgrade tests | Set OLDEST to v1.0.0. Delete the old program names and fix the comments and tests. Rolling back to 0.x becomes impossible, which is intended. |
+| Deploy README "Upgrading industry": the v0.19.2 rule, "or its old one", the 30-second note about a missing `tag` | deploy/README.md:906-918 | no | operators | Delete. Say that an upgrade starts from 1.0.x. |
+
+## Unused settings
+
+| What | Where | Public? | Readers | Removal |
+|---|---|---|---|---|
+| `[disk] pause_above`, `pause_undo` and `pause_free_bytes` (DiskFile::gone) | settings lib.rs:333, 2685-2709, 4321; xtask surface/mod.rs:70 | no | load notes | 1.0 accepts these keys with a note. Upgrade removes them and reports that. Then delete the fields and gone(). Add them to retired.names. |
+| `[[app]]`, `schema_floor` and `INDUSTRY_DEPLOY_TOKEN` (deploy epic #415, read by nothing) | settings lib.rs:361-380, 686, 1054-1074, 1702, 2620, 2743, 4387, 4580-4690, 6093; example/industry.toml:121; contract.md:390, 569; xtask surface/mod.rs:86-88 | no (building) | settings tests, test struct literals | Waits on work-a7: is #415 still planned? If not, upgrade removes `[[app]]` and reports it, then the parse, the secret and the example go. Add them to retired.names. |
+| `[concierge.limits] filed_per_day`: concierge filings no longer happen | settings lib.rs:294, 1441-1450, 2876, 6571-6579; concierge config.rs:73-79, limits.rs:141; example; api/surface-1.0.txt:1234 | yes | config zero-check, tests | Upgrade removes the key and reports it. Then delete it, run `cargo xtask surface`, and add it to retired.names. |
+
+## Toggles
+
+| What | Where | Public? | Readers | Removal |
+|---|---|---|---|---|
+| `[workshop] retract_links`: setting it false keeps the pre-1.0 behaviour of not retracting links | settings lib.rs:747-759, 2409, 3000, 4989; workshop main.rs:364, 665, watch.rs:74, 273; queue fields.rs:70; docs/upgrade-1.0.md:125 | yes (contract.md:532, surface:1204) | workshop field sync | Upgrade removes the key and reports it, naming factories that had it false, since their behaviour changes. Then always retract. Update the contract and surface, and add it to retired.names. |
+| Terminal chat experiment: `[workshop] terminal_chat`, `/host/cli/sign-in` and `/host/cli/ticket/{n}`, the bridge field `chat`, terminal sign-ins in workshop-auth | settings lib.rs:160-162, 1121-1123, 2778, 5547; workshop main.rs:919, web.rs:393-433, 2324-2530, terminal.rs; workshop-auth auth.rs:78-90, 202-300; xtask surface/mod.rs:79-85; deploy/README.md:1395-1417; docs/specs/2026-11-11-terminal-chat.md; contract.md:388, 553 | no (building) | workshop behind the setting, workshop-auth | Waits on work-a7. Check whether tehas 2.0 has a `tehas chat` client. Findings disagree, and the vendored 2.0 surface has none. Upgrade removes `terminal_chat` and reports it. Delete the code, the routes and the field. Mark the spec withdrawn. Add the names to retired.names. |
+
+## Dead commands
+
+| What | Where | Public? | Readers | Removal |
+|---|---|---|---|---|
+| Stubs `industry foreman` and `industry chat` that only print a refusal (exit 78) | industry host/cli.rs:954-971; main.rs:572 | no | a person typing an old command | Delete both arms, so the commands fall to usage with exit 64. Add the sentences to retired.names. |
+
+## Dead code
+
+| What | Where | Public? | Readers | Removal |
+|---|---|---|---|---|
+| `settings::deploy_gate` and `settings::release_parse` | settings deploy_gate.rs, release_parse.rs, lib.rs:426, 430; tests/it/release_gate.rs, release_parse.rs | no | tests only | Waits on work-a7 (epic #415). Delete the modules and their tests. Update architecture.md:611. Add them to retired.names. |
+| creds `deploy_token` and `deploy_reader` | industry host/creds.rs:398-435; tests/it/host_creds.rs:620-710 | no | tests only | Waits on work-a7 (epic #415). Delete, together with `[[app]]`. |
+| Millwright Gh `own_token`, `tags` and `file_at` | millwright github.rs:502-560; tests/it/deploy_reader.rs | no | tests only | Delete. Check that Token::Given still has a reader, or clippy fails. |
+| `Factory::state_check` and adopt `store_schema` and `read_store_schema` | factory-api factory.rs:197, 347; tests/factory.rs; provision adopt.rs:250-267; api/surface-1.0.txt:369 | yes | tests only (tehas-e2e does not use it) | Delete, run `cargo xtask surface`, and add them to retired.names. Say in the PR that tehas-e2e needs no change. |
+| Unreachable tick path: question::tick and Refused, ticket::Tick and Step.tick, answer_tick, Issues::tick and save_tick, press_on's Answer branch, write_press's tick arms | queue question.rs:1-106, ticket.rs:385-411; workshop ticket_chat.rs:91-128, 426-449, github.rs:1490-1540, web.rs:3700-3735, 3948-3955 | no | tests and fakes only | Delete with the `tehas question` PR, as the owner said. Keep plan_turn and boxes while the view lists choices. |
+| Concierge filing remnants: add_draft, mark_filed, note_filed, draft, may_file, ADDRESS_FILED, draft::head, filed_body, reach::recheck, and the closed_outside_a_round arm | concierge store.rs:587-788, limits.rs:11, 137, draft.rs:14-19, reach.rs:233-263, keeper.rs:80 | no | tests only | Delete. Keep the store columns until the draft-card PR. |
+| Concierge draft cards and the fileDraft press to a 404 route | concierge web.rs:738, turn.rs:130, store.rs:44, 153, 545, draft.rs; assets wire.js:42, render.js:57, 340, model.js:52, 131 | no | old stored conversations | Delete, with a 1.0.x-to-2.0 store step that drops draft rows. Run `cargo xtask web`. See "Kept, and why". |
+| MCP server: mcp::server, `[mcp]` settings, INDUSTRY_GATEWAY_KEY_MCP_CALLER | mcp server.rs, lib.rs:12; settings lib.rs:677, 1622, 5743; xtask surface/mod.rs:75; docs/mcp.md | no (building) | tests only | Waits on work-a7: it was planned, not abandoned. If it goes, keep mcp::records and the industry-mcp client. |
+| MW_MEM_SCRIPT test lever | millwright tests/it/mem.rs:6-66 | no | mem tests | Delete script() and its branches. |
+| Small test-only helpers: set_releases, READING, SYNC_AFTER, is_client_id, age_of, CARDS_DAYS, issue_days, copy_to, names::caddyfile | workshop store.rs:545, achievements_kept.rs:31, 295; wizard tools.rs:32; patrol lib.rs:130; settings lib.rs:6825; industry usage_db.rs:464, host/names.rs:298; engineer store.rs:686 | no | tests | Delete. Point the host_names tests at caddyfile_of. Check that the patrol and wizard rules live elsewhere. |
+| xtask `Why::Old` entries and the variant | xtask surface/mod.rs:49-74 | no | cargo xtask surface, surface.rs | Remove each entry in its key's PR. Remove the variant last. |
+
+## Stale docs (not covered above)
+
+| What | Where | Public? | Readers | Removal |
+|---|---|---|---|---|
+| docs/contract.md is still "the contract of industry 1.x" (freeze, "refused in 1.1", the v1.0.0 plan wins, the first-draft appendix) | contract.md:1-23, 432, 579 | yes | tehas-e2e, Obeya, operators | Rewrite in the PR that makes api/surface-2.0.txt. Add the "Changed in 2.0" section. |
+| AGENTS.md: "only before the freeze (v1.0.0-rc.1)", surface-1.0.txt | AGENTS.md:171, 177 | no | every agent | Waits on work-a7. The owner's file: propose a wording only. |
+| README "Building" cites the 1.0 contract and the v1.0.0 plan | README.md:43-54 | no | readers, retired.rs | Point it at the contract and upgrade-2.0. |
+| Spec status lines say "not built" for built features: chat-messages, token-dashboard, night-guard, skills-evolve. skills-evolve also proposes self-merging skills, against hard rule 6 | docs/specs/2026-11-01-*.md, 2026-11-08-night-guard.md | no | code comments, agents | Mark them built. Mark the self-merge parts of skills-evolve as not adopted. Do that one first. |
+| Concierge spec: "read, warned about and ignored", foreman, Draft status | docs/specs/2026-10-30-concierge.md:3-5 | no | agents | Reword the note and mark the spec built. |
+| Built specs that use the pre-rename names (millwright-chat, chat-shifts, liveness, ticket-state, ticket-wizard, achievements, live-token-line, factory-token-view, the install spec, and others) | docs/specs/* | no | code doc comments | Add one "names as of" header line. Fix the install spec's program table. |
+| Plans that target v1.1.0 (github-reads, change-feed) | docs/plans/2026-11-19-github-reads-v1.1.0.md, 2026-11-17-change-feed.md | no | coding-standard-v2 plan, ports-needs | Retarget to after 2.0. Rename the file and update the three citing paths. |
+| solid-ui plan: the "no import map" design contradicts AGENTS.md | docs/plans/2026-11-19-solid-ui.md:3, 19 | no | workshop page work | Mark it superseded. Drop 0.41 and the v1.1.0 kit. |
+| Deploy README one-off notes: the milestones note, the panel from before v0.20.0, the old wizard key | deploy/README.md:1450, 1610, 1619 | no | operators | Delete the first two. Keep the wizard key note while the wizard scrub stays (see Kept). |
+
+## Waiting on the trio's program manager
+
+These six wait for work-a7's answer. Nothing here removes or changes them
+before it comes. Each answer goes in the plan's Log and in this list.
+
+1. **`industry github setup`'s first-run flow.** It writes
+   `INDUSTRY_GITHUB_APP_ID` (github_setup.rs:340-358, 800) as the bridge
+   to `[github] app_id`. The stand-in can go only once setup stops writing
+   it, and that changes the first-run flow. Then upgrade rewrites it.
+2. **Epic #415's deploy-epic code.** `[[app]]`, `schema_floor`,
+   `INDUSTRY_DEPLOY_TOKEN`, `settings::deploy_gate`,
+   `settings::release_parse`, creds `deploy_token` and `deploy_reader`,
+   and millwright's Gh `own_token`, `tags` and `file_at`. They go only if
+   #415 is no longer planned.
+3. **The MCP server.** `mcp::server`, the `[mcp]` settings and
+   `INDUSTRY_GATEWAY_KEY_MCP_CALLER`. It was planned, not abandoned. If it
+   goes, `mcp::records` and the industry-mcp client stay.
+4. **The workshop's terminal chat.** `[workshop] terminal_chat`, the
+   `/host/cli/*` routes, the bridge field `chat`, the terminal sign-ins,
+   and the stray old-press emitter in terminal.rs. The findings disagree
+   on whether tehas 2.0 has a `tehas chat` client.
+5. **AGENTS.md's v1.0.0 freeze wording.** "only before the freeze
+   (v1.0.0-rc.1)" and `surface-1.0.txt`. AGENTS.md is the owner's file,
+   so this is a proposed wording only.
+6. **Fleet.** The fleet rollout machinery and the `industry-fleet` front.
+   The coding-standard-v2 plan keeps fleet (I7 step 12, #1572), and its
+   names are public.
+
+## Kept, and why
+
+The skeptic's review keeps these, or keeps part of them.
+
+- **The old answer press** (`AnswerPress::Label`, `OldPress`,
+  `OLD_PRESS`, act.answer.json, the greyed buttons, answer_why). Obeya
+  still sends the label press today (obeya-text.js:238,
+  obeya-ticket.render.js:80, obeya-chat.render.js:115). Removing the press
+  now would give Obeya a parse error instead of a 409 with a reason. It
+  goes at I9's contract step, after Obeya's O4.6 and tehas T12.1d.
+- **`LOWEST` and the tag-floor machinery** (below_lowest,
+  check_supported, unsupported). This is how the floor fails closed (hard
+  rule 2), not a 1.x path. Only the value changes, to v2.0.0, at the
+  trio's signed pull.
+- **The millwright unit's `LoadCredentialEncrypted` layers.** v1.0.0's
+  check.rs, run by v1.0.0's settle(), rolls the upgrade back without them.
+  They go in the release after 2.0, and so does deploy/README.md:810-812.
+- **`GH_CYCLE_TOKEN`'s filter.** 1.0 only warns of the secret, so a 1.0.x
+  host may still hold it. Dropping the filter would push it to a factory
+  (hard rule 5). The warning goes. The filter, or a refusal by name, stays
+  until upgrade has unset it.
+- **The rewrite of `[disk] pause_*` and `[workshop] host_label`.** A 1.0.x
+  tree may still hold these keys. The skeptic asks for a refusal by name,
+  not silence. The owner's requirement goes further: upgrade rewrites them
+  and reports that. Only the accept-and-note path goes.
+- **The bare `industry` command.** It is the program, not an alias.
+  Units, sudoers, skills and AGENTS.md all run it. Retiring it is the
+  owner's call.
+- **The wizard's scrub of `INDUSTRY_WORKSHOP_APP_KEY`.** Upgrade does not
+  recreate the wizard, so an older wizard may still carry the key. The
+  scrub serves hard rule 5, and it costs one array entry.
+- **The `usermod --shell` init step.** It is the only thing that holds the
+  no-login-shell invariant for a user that already exists. Keep it and
+  rewrite the comment.
+- **`DiskFull.stopped_containers` as an Option.** The 2.0 schema does not
+  require it. Only its comment goes.
+- **The serde defaults whose reason is files from before 1.0.** Making
+  the fields required brings back the window after an upgrade where
+  status cannot be read, and breaks rebuilds of old rotated records. Only
+  their comments change.
+- **Done plans, docs/handover/ and docs/gateway-check/.** These are
+  records, and code cites them. At most, add a "done" or "record" line.
+- **Concierge draft rows, in part.** The cards and the press go, but a
+  1.0.x store may still hold Kind::Draft lines. Either a 1.0.x-to-2.0
+  store step drops them, or the reader still accepts the kind.
+
+## The order of pull requests
+
+Each pull request removes one lever, or a closely related set, with its
+tests, its NOT_PUBLIC entries, its `retired.names` lines and the docs
+`retired.rs` couples to it. Each passes `scripts/verify.sh`. "2.0
+contract" marks one that also adds to the "Changed in 2.0" section of
+`docs/contract.md`.
+
+1. **The upgrade rewrite and config-check.** The base the later pull
+   requests need, and the one that adds behaviour. `industry upgrade`
+   rewrites a 1.0.x configuration and reports each change. `cargo xtask
+   config-check --settings <path>` as in "The config check", with the
+   cleaned fixtures in the gate. Every later pull request that removes a
+   key 1.0 accepts adds its rewrite and a fixture here.
+2. **Test-only helpers and MW_MEM_SCRIPT.** No behaviour change.
+3. **`Factory::state_check` and store_schema.** 2.0 contract: a
+   factory-api public item. The pull request says tehas-e2e needs no
+   change.
+4. **Foreman-era and chat-era refusals:** the commands, tables, secrets,
+   `OLD_CONTAINERS`, `WORKSHOP_CONTAINERS`, and the two deploy README
+   sections.
+5. **Per-role app refusals:** RETIRED_SECRETS, the retired_setting
+   fields, MILLWRIGHT_TOKEN, OBSOLETE_INSTANCE, TEHAS_FIXER_*, and the
+   deploy README's "Names that are no longer used" but for the parts still
+   live.
+6. **The upgrade floor:** OLDEST v1.0.0, OLD_WORKSHOP_COPY, the
+   pack-release comment, the skill test. docs/upgrade-2.0.md replaces
+   docs/upgrade-1.0.md. 2.0 contract: "update from 0.37.x" becomes 1.0.x.
+7. **TEHAS_TICKET_CONCURRENCY.**
+8. **Store migrations,** in three small pull requests: usage_db, then
+   mem.db with its probe, then the wizard and workshop stores.
+9. **The disk guard's thaw and Earlier, factory-api's Freeze, thaw_args
+   and FREEZE.** 2.0 contract: the public factory-api items, and
+   `hold.frozen` and `hold.freezes` (kept empty, or `api` bumped). Check
+   tehas-e2e first.
+10. **factory-api aliases:** `runs` and `generatedAt`, then
+    hoist_progress. 2.0 contract only if `History::cycles` is renamed.
+    Note it for tehas-e2e.
+11. **Refresh through `tehas refresh --pr N`.** 2.0 contract: the tehas
+    arguments factory-api builds. A tehas-e2e pull request of its own.
+12. **Keys 1.0 accepts,** each with its rewrite in pull request 1:
+    `[disk] pause_*`, `[workshop] host_label`, and `GH_CYCLE_TOKEN`'s
+    warning (the filter stays until upgrade has unset it).
+13. **`[concierge.limits] filed_per_day` and the concierge filing
+    remnants.** 2.0 contract: a public setting goes.
+14. **Concierge draft cards,** with the store step that drops draft rows.
+15. **`[workshop] retract_links`.** 2.0 contract: a public setting goes
+    and behaviour changes. The upgrade report names the factories
+    affected.
+16. **Dead tick path,** in the `tehas question` pull request, as the owner
+    said.
+17. **At the trio's signed pull:** LOWEST v2.0.0, OPTIONAL folded into
+    NEEDED (HOST_START, ANSWER and the rest), StartBy::Label, NoVerb, the
+    start-order copy, NO_SUCH_VERB, the example tags, and the tehas 1.x
+    docs (deploy README, adapter README, the industry spec, mcp.md). 2.0
+    contract: LOWEST's value, OPTIONAL, NO_SUCH_VERB, the 409 "features do
+    not list answer" row, the adapter's exit 69.
+18. **The contract step,** after Obeya O4.6 and tehas T12.1d: the old
+    press, act.answer.json, the greyed buttons, answer_why. 2.0 contract:
+    OLD_PRESS and the label body. A body without `by` becomes a 400.
+19. **Docs sweep:** contract.md for 2.0 with api/surface-2.0.txt; the spec
+    status lines (skills-evolve first); the plans that target v1.1.0;
+    solid-ui; "names as of" headers; the README's "Building" section; the
+    serde default comments.
+20. **xtask `Why::Old`,** once no entry is left.
+
+Each item of "Waiting on the trio's program manager" gets its pull
+request once work-a7 answers, placed by what it touches: the deploy-epic
+code after 2, the terminal chat and the MCP server after 15, the
+`INDUSTRY_GITHUB_APP_ID` rewrite with 12, AGENTS.md's wording in 19 (a
+proposal to the owner), and fleet as its own step if it goes. A removal
+of a key 1.0 accepts (`[[app]]`, `terminal_chat`) adds its rewrite to pull
+request 1's rewrite first.
+
+## Changes to the 2.0 contract
+
+These go in docs/contract.md "Changed in 2.0", and their names go in retired.names:
+
+- factory-api: `Factory::state_check`, `Freeze`, `thaw_args`, `FREEZE`, `OPTIONAL`, `settings_rules::NO_SUCH_VERB`, the refresh program and arguments, and `History::cycles` and `HistoryLines::cycles` if renamed. `LOWEST` changes value and is not deleted.
+- Settings: `[workshop] retract_links` and `[concierge.limits] filed_per_day`.
+- status.json: `hold.frozen` and `hold.freezes`, removed or kept as always-empty arrays.
+- Act routes: the 409 rows for NoVerb and OLD_PRESS, and the old label body.
+- The upgrade floor: 1.0.x instead of 0.37.x.
+- Building names leave the contract, if work-a7 says they go: `[[app]]`, terminal chat, `[mcp]`.
+
+Every other removal is not public. It needs only retired.names and, where it applies, a NOT_PUBLIC entry removed.
