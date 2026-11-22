@@ -571,7 +571,7 @@ pub fn view(
 /// Where a pass keeps the titles of a factory's extra milestones, one a
 /// line, under the workshop's state: `<state>/milestones/<factory>.extra`.
 /// `industry doctor` reads it in the workshop's container
-/// (`industry::workshop::MILESTONES_EXTRA`).
+/// (`service_containers::workshop::MILESTONES_EXTRA`).
 pub fn extra_path(state: &std::path::Path, factory: &str) -> std::path::PathBuf {
     state.join("milestones").join(format!("{factory}.extra"))
 }

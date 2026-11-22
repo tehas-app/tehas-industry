@@ -465,3 +465,16 @@ ticket_chat::trusted	#1562
 \bOLD_PRESS\b	#1562
 This factory reads no ticked box	#1562
 act.answer.json	#1562
+
+# I7 step 13 moved the services' containers, the toolchain and the host's
+# names out of the industry crate into service-containers: callers name
+# service_containers::<module>. The signature checks Obeya's container asks
+# went to provision::layout::release, beside the release names.
+\bindustry::workshop\b	#PRNUM
+\bindustry::wizard\b	#PRNUM
+\bindustry::obeya\b	#PRNUM
+\bindustry::concierge\b	#PRNUM
+\bindustry::toolchain\b	#PRNUM
+\bhost::names\b	#PRNUM
+\bhost::release::is_key\b	#PRNUM
+\bhost::release::verify_obeya\b	#PRNUM

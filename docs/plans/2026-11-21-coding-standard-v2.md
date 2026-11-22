@@ -756,6 +756,40 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     step 10. Step 10 left it: the container reads the skills directory
     for its files and hashes in three places, so the change is wider than
     one argument.
+    Done as a move with a prep commit first. The prep, in industry:
+    `workshop::create` takes `Skills { dir, installed }`, the skills
+    directory and the repositories main.rs reads from the host's record
+    (`host::skill_repos::installed`), and `repo_skill_names` takes the
+    repositories; the three places that read the skills directory (the
+    check of each SKILL.md, the steps that push the skills, the digest)
+    read the names once, from `WorkshopMachine::repo_skills`, so the crate
+    reads no host record of its own. They still read the directory's files
+    and push the record file into the container, as before: those are the
+    container's contents, not a host record it interprets. Obeya's
+    container asked `host::release` for `is_key` and `verify_obeya`; the
+    check of a release file's signature (`verify_signed`, with those two)
+    went to `provision::layout::release`, beside the release names, and
+    host::release keeps industry's key, `verify_with` and `verify`, so
+    provision gains minisign-verify and industry drops it. Obeya's tests
+    pass a version that is no crate's (9.8.7), and the two workshop tests
+    that run the built program stayed in industry as workshop_command.rs.
+    Then workshop, wizard, obeya, concierge, toolchain and host/names.rs (as
+    `names`) went whole, with each container's units, still public, with
+    their tests (names.rs from host_names.rs). The tests use provision's
+    fake host by `#[path]`, not a third copy, and Obeya's tests read
+    industry's signature fixtures, which host_release.rs shares. The crate
+    depends on factory-api (the concierge reads each factory's MCP keys),
+    github-client, net (`now`, for the workshop's App token, until R3
+    injects clocks), patrol, provision, queue (`login::is_repo`, the
+    concierge's label) and settings; not site, which nothing moved reads.
+    industry drops patrol and its dev-dependencies on the wizard and the
+    concierge. The modules moved still public, so the crate's surface is
+    about 130 items, not the table's 15, until its tests are written
+    against its root. Step 14 inherits two edges: industry's liveness.rs
+    and line.rs read `service_containers::workshop::{CONTAINER, STATE}`,
+    and the table gives industry-loop no edge to service-containers, so
+    those two names move down (to provision's layout, or passed in) before
+    the loop modules go.
 14. industry-loop takes the loop modules.
 15. industry-host. The CREDS path and the contract.md "file" row move
     with it. `host/upgrade.rs` still reads `release::version()` (the
@@ -1208,3 +1242,4 @@ of main, each grade.
 | 2026-11-22 | I7 step 9, `workshop-sync` (a prep commit, a pure `git mv` commit, then the edits): github, fields, milestones, ticket_chat, tickets, progress, flow, obeya with obeya/says.rs and `ObeyaAccess`, assistant, news, watch, store, the read halves achievements, activity and liveness, board and the new ports moved whole into the new crate, with their tests and fixtures; every caller asks `workshop_sync::<module>`, with no re-export left. First, in the workshop: `Known`, `Usage`, `Book` and `SLOTS` moved beside `Board`, the stand-in traits and `GitHubSignIn` into `ports`, the one place I4 swaps, and the passes reach the App through `watch::Hub`, so workshop-sync names no workshop; after review the Hub holds the 8 calls that need the App and `board()`, the 20 calls on the kept state alone are `Board`'s, the live line is read into a `LiveLine` in the pass, `AnswerFault` is `ports::AnswerFault` (in retired.names as `watch::AnswerFault`), and the passes' tests run in workshop-sync on `Hubbed`, an in-memory `Hub`. The OBEYA and OBEYA_SAYS paths moved, with `obeya-sentences`' allowed path, what and why, and contract.md's `obeya-sentence` and release-tracker rows and the path under its sentences heading. New check `workshop-sync-inward` at 0; workshop-sync in the patterns of `core-inward`, `adapters-inward` and `shared-inward`, and in `pi-wire`'s files; `foreign-sql` and `github-statuses` read the moved files. `tests-reach` 262 to 264 (board and ports public; workshop 33 to 18 at the root, workshop-sync 17), `untyped-fields` 53 to 54 (board's `Synced::open`, now `pub`); every other count unchanged. Tests 1,106 before and after (workshop 670, workshop-sync 436). Public items 4605 to 4628; `api/surface-1.0.txt` unchanged | #1578 |
 | 2026-11-22 | I12, clean house: the owner's rule (no backwards compatibility, through work-a7), `cargo xtask config-check`, the annex `docs/plans/2026-11-22-clean-house.md` with the inventory, what is kept, six items waiting on work-a7 and the order of pull requests; work-a7 named the trio's program manager, with the leads | #1579 |
 | 2026-11-22 | #1562, `tehas question` and the contract step: tehas vendored at 08c6f5ff (tehas#2830); factory-api `QUESTION` and `Factory::question` with `QuestionOutcome`, `Question`, `Offered`, `QuestionKind` public; the gate's `factory question`, gate-client's `factory_question`, `Floor::question`; the view's `question.answers` and `stop.answers` in place of `question.choices`; the buttons, the terminal and proposals on the new press; the old press, the tick path and `act.answer.json` gone, the distinctive removed names in `retired.names`; `ticket.stopped.json` recorded; I12 items 16 and 18 done | #1562 |
+| 2026-11-22 | I7 step 13, `service-containers` (a prep commit, a pure `git mv` commit, then the edits): workshop, wizard, obeya, concierge, toolchain and host/names.rs (as `names`) moved whole into the new crate, with each container's units and their tests; industry asks `service_containers::<module>`, with no re-export. `workshop::create` takes `Skills { dir, installed }`, main.rs reading the host's skills record, so the crate reads none of its own; the signature check (`verify_signed`, `is_key`, `verify_obeya`) went from host::release to `provision::layout::release`. `workshop-skills` stays in crates/industry/src, read by relative path; the generator's WORKSHOP_RS path moved. The crate depends on factory-api, github-client, net, patrol, provision, queue and settings (no site). New check `service-containers-inward` at 0; the crate joins `core-inward`, `adapters-inward` and `shared-inward`'s patterns; `github-statuses` follows concierge.rs and `industry-labels` reads the crate. Every count unchanged; public items 4629 to 4631 (`Skills`, `verify_signed`); `api/surface-1.0.txt` unchanged; eight names in retired.names | #PRNUM |
