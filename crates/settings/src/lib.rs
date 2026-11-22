@@ -1618,8 +1618,6 @@ pub struct Decides {
     pub allowed: Vec<String>,
     /// `TEHAS_MILLWRIGHT_MAX_RETRIES`, 2 unless the instance says otherwise.
     pub max_starts: u32,
-    /// `TEHAS_WORK_IMAGES` or `TEHAS_WORK_FILES` is 1, so a change reaches a cycle.
-    pub gives_files: bool,
 }
 
 /// Millwright's name as the gateway's caller.
@@ -5309,7 +5307,6 @@ pub fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
             0
         }),
     };
-    let on = |name: &str| env_value(text, name).is_some_and(|v| v == "1");
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -5318,7 +5315,6 @@ pub fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
         control: control.unwrap_or_default(),
         allowed,
         max_starts,
-        gives_files: on("TEHAS_WORK_IMAGES") || on("TEHAS_WORK_FILES"),
     })
 }
 

@@ -472,7 +472,6 @@ fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
         control: 1,
         allowed: Vec::new(),
         max_starts: 2,
-        gives_files: false,
     };
     s.millwright = Some(settings::Millwright {
         model: "small-model".to_owned(),
