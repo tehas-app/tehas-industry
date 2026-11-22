@@ -650,6 +650,19 @@ sentence now names both verbs. Industry's tick code goes with them:
 (`choices`, `plan_question`, `answer_tick`). The distinctive removed
 names are in `retired.names`.
 
+### Decided, and not made yet
+
+These are decided for 2.0. The pull request that makes each one removes
+the names, writes the surface again, adds the names to `retired.names`
+and moves its row into a section of its own above. The plan's I9, "What
+tehas 2.0 removes", has the whole list and the order.
+
+| Change | Kind | Readers |
+| --- | --- | --- |
+| The gateway route `ANY /<pool>/v1/cluster` is retired. Energy leaves tehas core, so nothing in 2.0 asks it. It comes back in 2.1 only if the energy plugin needs it | `gateway-route` | tehas's energy view, which leaves core with it |
+| `[backend] release_repo` defaults to `tehas-app/tehas-factory`, after tehas renames its repository. `industry upgrade` rewrites an explicit `tehas-app/tehas` to the new name and says so, and `cargo xtask config-check` shows it. A configuration that names the old repository is not refused | `setting` (its default) | Hosts' `industry.toml` |
+| All hands goes with tehas 2.0: `factory-api`'s `Status::all_hands`, the decision's pool rule and its reason "another project is all-hands", and the `all_hands` field of `industry status --json`. Priority and the person's hold stay | `factory-api` field; field of `industry status --json` | The priority decision and the loop; readers of `industry status --json`; the MCP schedule; factory dashboards that show the limit reason |
+
 ## Appendix: notes from the first draft
 
 The first list was read by hand from origin/main at 600049ab on 2026-11-19
