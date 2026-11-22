@@ -194,11 +194,6 @@ impl<'a, B: Backend> Factory<'a, B> {
         self.backend.run(self.name, &drain_wait_args(seconds)).await
     }
 
-    /// `tehas state check --json`: the state store's schema.
-    pub async fn state_check(&self) -> io::Result<Output> {
-        self.backend.run(self.name, &state_check_args()).await
-    }
-
     /// `tehas disk [--full] --json`, through the backend's own bound.
     pub async fn disk(&self, full: bool) -> io::Result<Output>
     where
@@ -350,16 +345,6 @@ pub(crate) fn drain_args() -> Vec<String> {
 /// The arguments after `tehas` for `tehas drain --wait <seconds> --json`.
 pub(crate) fn drain_wait_args(seconds: u32) -> Vec<String> {
     words(&["drain", "--wait", &seconds.to_string(), "--json"])
-}
-
-/// `tehas state check --json` (tehas host/docs/api.md, "tehas state check",
-/// feature `state-check`). It reports the state store's schema, never the
-/// analytics copy's.
-pub(crate) const STATE_CHECK: [&str; 3] = ["state", "check", "--json"];
-
-/// The arguments after `tehas` for [`STATE_CHECK`].
-pub(crate) fn state_check_args() -> Vec<String> {
-    words(&STATE_CHECK)
 }
 
 /// The arguments after `tehas` for `tehas state unpack [--rehearse] -`,

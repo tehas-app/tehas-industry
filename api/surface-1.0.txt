@@ -366,7 +366,6 @@ factory-api method factory::Factory::plugin_skills
 factory-api method factory::Factory::question
 factory-api method factory::Factory::refresh
 factory-api method factory::Factory::start
-factory-api method factory::Factory::state_check
 factory-api method factory::Factory::status
 factory-api method factory::Offered::choice
 factory-api method factory::Offered::label
