@@ -75,12 +75,12 @@ or the wrong one.
 | Feature words (NEEDED, OPTIONAL) | factory-api/src/lib.rs:105-125 | `feature-words` 0 outside factory-api and the surface walker (#1552); no test against `vendor/tehas/api/features.txt` |
 | Exit codes: 3 means "not yet" | factory-api/src/factory.rs (`Output::not_yet`, since I6) | gate-client/src/lib.rs:77, disk.rs:1025 (3 = cleaner lock); `timeout(1)` codes [124,137] at create.rs:686 and disk.rs:1021 |
 | The factory MCP tool names | should: factory-api::mcp | `mcp-tool-names` 38: workshop 14, mcp 9, concierge 5, engineer 5, millwright 5 |
-| tehas's answer types (Versions, LimitShow, LimitState, LimitSet, StartAsk, RefreshAsk) | factory-api | `factory-api-types` 0 |
+| tehas's answer types (Versions, LimitShow, LimitState, LimitSet, StartAsk, RefreshAsk, and for `tehas answer` since #1562's expand step `factory::AnswerAsk` and `factory::AnswerOutcome`, with the printed answer crate-private) | factory-api | `factory-api-types` 0 |
 | MCP answer shapes | factory-api/src/mcp.rs | two Status and two Planning types for one factory over two transports (mcp.rs:21 against lib.rs:210); limit words as a `String` there and an enum here |
 | The MCP JSON-RPC transport | mcp/src/lib.rs (client) | mcp/src/server.rs (server half), testing/src/fake_mcp.rs (revision and error codes again) |
 | tehas's samples | `vendor/tehas/api/*`, written by `cargo xtask tehas pull` (a signed tag; on this branch, until the trio, `pull --commit` of a commit on tehas's `refactor/coding-standard-v2`, which the vendored job (`check --base`) takes only on a pull request into this branch) | 9 hand copies in factory-api/tests/fixtures, read on 24 lines (`hand-copied-tehas-fixtures`); about 60 vendored samples read by no test |
 | Release asset names, signing rule, repo | xtask (pull) | industry/src/create.rs:901 (tarball), host/front.rs:64 and xtask/src/lib.rs:244 (front name), the trusted-comment rule at create.rs:888 and xtask:227 |
-| The gate's request words | industry/src/gate.rs:145 (parser) | gate-client (6 typed helpers since I6: the factory's status, plugin skills, api, order set and clear, history of an issue), workshop/src/watch.rs (3 word arrays for industry's own reads, status, usage and the gate's history, and a direct spawn at 842), millwright/src/factory/mod.rs (5). The 3 read gate-client's `Answer` into their own type; it holds a `Value` until I8 |
+| The gate's request words | `industry::gate::parse` | gate-client (7 typed helpers: the factory's status, plugin skills, api, order set and clear, history of an issue since I6, and `factory_answer` since #1562's expand step), workshop/src/watch.rs (3 word arrays for industry's own reads, status, usage and the gate's history, and a direct spawn at 842), millwright/src/factory/mod.rs (5). The 3 read gate-client's `Answer` into their own type; it holds a `Value` until I8 |
 | Start order reason "industry queue" | none | industry/src/gate.rs:77, workshop/src/github.rs:2527 |
 
 ### Machines and the host
@@ -188,9 +188,9 @@ or the wrong one.
 | industry::github free functions (`get_as_app`, `get_anonymous`, `post_anonymous`, `repo_get`, and 13 more) | App login, installation, mint, releases | github-client | Runner::github_api at a fake server | the supplier's: paths |
 | industry `reviews::Reader` (no trait) | open PRs for the wip count and refreshes | github-client graphql | fake_github | the supplier's |
 | milestones `Forge` (workshop milestones.rs:200) | milestones, tags, bump PR, merge, tag | workshop `Gh` | tests/it/milestones.rs Fake | ours, but `mergeable_state` carries GitHub's words |
-| `ticket_chat::Issues` (workshop) | one issue, a press, a tick | workshop `Gh` | 4 test fakes | the supplier's: `Option<Value>` in ISSUE_QUERY's shape |
+| `ticket_chat::Issues` (workshop) | one issue, a press, a tick (the old answer press, until the contract step of #1562) | workshop `Gh` | 4 test fakes | the supplier's: `Option<Value>` in ISSUE_QUERY's shape |
 | `github::Orders` (workshop github.rs:2304) | the start order through the gate | `GateOrders` (watch.rs:688) | 2 test fakes | ours |
-| `watch::Floor` (workshop) | a factory's status, history, skills through the gate | `GateFloor` | 4 test fakes | ours |
+| `watch::Floor` (workshop) | a factory's status, history, skills through the gate, and a person's answer to a ticket's question (`answer`, `tehas answer` by the gate's `factory answer`, since #1562's expand step, giving an `AnswerOutcome` or gate-client's `AnswerFault`, `Unknown` when the gate did not answer in time; a floor without it says so) | `GateFloor` | 4 test fakes; two record the answers asked and give tehas's samples | ours |
 | `console::Consoles` (workshop) | runs and logs for Obeya's console | `mcp::Client`, in the same module | tests/it/obeya_routes.rs | the supplier's: named for MCP tools, returns `Value` |
 | `workshop_sessions::session::Keep` (the workshop's `session::Keep` from I7's workshop prep to step 7) | what a session keeps: its lines, the answers to senders, the waits, each pi's shift, its skill reads and the merge guard's holds (ten calls) | the workshop's `store::Store` | workshop-sessions tests/it/support.rs `Kept`, in memory, which keeps what each call received as the store does; the session's tests run on it | ours |
 | `assistant::Ask`, `Runs`, `Reads` (workshop) | one model round; factory status; what the assistant may read | model_client::Gateway with a retry decorator; `mcp::Client`; `PageReads` | 3, 2 and 0 fakes | the supplier's: chat-completions JSON, MCP `Value`, ISSUE_QUERY shape |
@@ -202,7 +202,7 @@ or the wrong one.
 | `auth::Served` (workshop) | whether the wizard or Obeya is on | WizardAccess, ObeyaAccess | none | ours |
 | gate-client `ask`, `ask_ok` (no trait) | industry's services asking industry | gate-client over ssh | /bin/sh scripts | half: the factory's reads are named and typed (I6); industry's own take the caller's words and give an `Answer`, read into the caller's type, which holds a `Value` until I8 |
 | `create::Runner` (industry create.rs:106) | every host program; also names the GitHub API root | `System` (create.rs:183) | about 20 test fakes matching argv | the supplier's: program and argv |
-| `factory_api::factory::Backend`, under the `Factory` handle (factory-api factory.rs; re-exported as industry `backend::Backend`) | a factory API command as the factory's user; callers use the handle's named methods (`factory-one-way` 0) | `Incus` (industry backend.rs); fleet `Ssh` (fleet/src/report.rs:251), `sudo incus` over ssh, since I6's second part | factory-api tests/factory.rs; 8 industry test fakes dispatching on tehas argv; fleet's report tests through testing::fake_host | half: callers say `api()`, `limit_set(&LimitSet)`; the trait is still `run(factory, &[String]) -> Output` |
+| `factory_api::factory::Backend`, under the `Factory` handle (factory-api factory.rs; re-exported as industry `backend::Backend`) | a factory API command as the factory's user; callers use the handle's named methods (`factory-one-way` 0) | `Incus` (industry backend.rs); fleet `Ssh` (fleet/src/report.rs:251), `sudo incus` over ssh, since I6's second part | factory-api tests/factory.rs; 8 industry test fakes dispatching on tehas argv; fleet's report tests through testing::fake_host | half: callers say `api()`, `limit_set(&LimitSet)`; the trait is still `run(factory, &[String]) -> Output`, with `run_input` beside it since #1562 for the one command that takes standard input, an answer in words (`Incus` has it; a backend without it says so) |
 | `liveness::Probe` (industry) | a command in the workshop container | backend `Incus` | tests/it/liveness.rs | the supplier's: argv |
 | `millwright::run::HostStart` | approve an issue from the host | industry `ByBackend`, `NoHostStart` | millwright tests | ours |
 | `host::prompt::Prompt` (industry) | asking a person on the terminal | Terminal, Never | common Script | ours |
@@ -469,7 +469,10 @@ Obeya's answers, public from industry 2.0.0 by the owner's call of
 `crates/workshop/tests/samples/obeya/` (the 51 of tehas-obeya's MANIFEST
 and six new), and the four sentences of `workshop::obeya::says`, listed as
 `obeya-sentence` in `api/surface-1.0.txt`. Four more Obeya samples and the
-8 gateway samples are recorded only. `docs/contract.md`, "Obeya's answers",
+8 gateway samples are recorded only. The answer press of 2.0 (#1562, the
+expand step), `{issue, choice, text?, by}` on the act route's answer
+action, is public from 2.0.0 with its five samples (`act.answer.*.json`),
+beside the old press, which goes in 2.0.0 once Obeya 1.0 has moved. `docs/contract.md`, "Obeya's answers",
 has the list, the sentences with their routes and statuses, and the rule
 for a change.
 
@@ -477,7 +480,7 @@ for a change.
 
 | Item | Expected change | Readers |
 | --- | --- | --- |
-| factory-api's public items | I6 added `factory::{Backend, Factory, Asked, Output, OrderAsk}` and the builders beside them (expand); I9 removes the argument builders (`LimitSet::args` and friends) once nothing uses them; gate-client stays out of it (see "Why gate-client stays its own crate") and the MCP reads are typed in the `mcp` crate (I8); R4 removes `Value` from 14 pub fns (`mcp::Status::read(&Value)` and the rest) | tehas-e2e (`tests/allowance.rs` uses `LimitSet::args`, `Api`, `LimitShow`, `LimitState`) |
+| factory-api's public items | I6 added `factory::{Backend, Factory, Asked, Output, OrderAsk}` and the builders beside them (expand); #1562's expand step added `Factory::answer` with `factory::{AnswerAsk, Choice, AnswerOutcome}` for `tehas answer` (the printed answer stays crate-private, and only the checked outcome crosses the gate), which tehas-e2e does not use yet; I9 removes the argument builders (`LimitSet::args` and friends) once nothing uses them; gate-client stays out of it (see "Why gate-client stays its own crate") and the MCP reads are typed in the `mcp` crate (I8); R4 removes `Value` from 14 pub fns (`mcp::Status::read(&Value)` and the rest) | tehas-e2e (`tests/allowance.rs` uses `LimitSet::args`, `Api`, `LimitShow`, `LimitState`) |
 | The `/obeya/*` and `/wizard/*` routes and their answers | Their handlers move in the workshop's carve (I7); answers typed (I8). The `/obeya/*` answers' shapes are public from industry 2.0.0 (#1552), so the typed answers must write the samples unchanged. The xtask surface generator reads these functions' syntax (surface/mod.rs:105-160,715-755), so it must move with them | tehas-obeya, the wizard |
 | The host bridge answer | Typed in place of `json!` (I8); its fields and limits stay | the factories' dashboards (tehas), tehas-obeya (its fragment) |
 | The gateway's wire | The records and live.json readers typed (I8); the route, key and header stay | tehas-om (the route and its keys), every model caller |

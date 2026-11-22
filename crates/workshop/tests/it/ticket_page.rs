@@ -106,6 +106,8 @@ struct Fake {
     held: tokio::sync::watch::Sender<bool>,
     /// The plugin skills the factory's floor answers; none read: an error.
     skills: Mutex<Option<factory_api::PluginSkills>>,
+    /// Every answer asked of the factory's `tehas answer`.
+    answers: Mutex<Vec<factory_api::factory::AnswerAsk>>,
 }
 
 impl Fake {
@@ -191,6 +193,29 @@ impl Floor for Floors {
     ) -> Fut<'a, factory_api::PluginSkills> {
         let got = self.0.skills.lock().unwrap().clone();
         Box::pin(async move { got.ok_or_else(|| "not read here".to_owned()) })
+    }
+
+    /// Recorded, as tehas's sample records a stop's retry, read as the gate
+    /// reads what tehas printed.
+    fn answer<'a>(
+        &'a self,
+        _: &'a str,
+        ask: &'a factory_api::factory::AnswerAsk,
+    ) -> workshop::watch::Answering<'a> {
+        self.0.answers.lock().unwrap().push(ask.clone());
+        Box::pin(async move {
+            const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
+            let printed = SAMPLE
+                .replace(r#""issue": 12"#, &format!(r#""issue": {}"#, ask.issue()))
+                .replace(r#""by": "alice""#, &format!(r#""by": "{}""#, ask.by()));
+            let out = factory_api::factory::Output {
+                status: Some(0),
+                stdout: printed.into_bytes(),
+                stderr: String::new(),
+            };
+            ask.outcome(&out)
+                .map_err(workshop::watch::AnswerFault::Failed)
+        })
     }
 }
 
@@ -1179,6 +1204,61 @@ async fn an_answer_counts_only_from_an_account_the_factory_takes_work_from() {
         body.replace("- [ ] Update this issue", "- [x] Update this issue")
     );
     assert_eq!(ticks[0].1, "tok-janit");
+}
+
+/// The ticket page's answer press of industry 2.0 goes to the factory's
+/// `tehas answer` as the person, beside the old tick, and only from an
+/// account the factory takes work from.
+#[tokio::test]
+async fn the_answer_press_goes_to_tehas_answer_from_the_ticket_page() {
+    use factory_api::factory::{AnswerAsk, Choice};
+    let s = server().await;
+    let (status, v) = s
+        .act(
+            &s.mate,
+            MANAGED,
+            398,
+            json!({"issue": 398, "choice": "retry", "by": "teammate"}),
+        )
+        .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(v["error"], ticket_chat::NOT_ALLOWED);
+    let (status, v) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"issue": 398, "choice": "retry", "by": "teammate"}),
+        )
+        .await;
+    assert_eq!(status, 403, "{v}");
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+    let (status, v) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"issue": 398, "choice": "retry", "by": "janit"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        *s.fake.answers.lock().unwrap(),
+        [AnswerAsk::new(398, Choice::Retry, "janit").unwrap()]
+    );
+    assert!(s.fake.writes().is_empty() && s.fake.ticks.lock().unwrap().is_empty());
+    assert_eq!(v["pending"]["kind"], "answer");
+    assert_eq!(v["pending"]["choice"], "retry");
+    // A factory kept by labels has no answer press.
+    let (status, v) = s
+        .act(
+            &s.janit,
+            LABELS,
+            398,
+            json!({"issue": 398, "choice": "retry", "by": "janit"}),
+        )
+        .await;
+    assert_eq!(status, 409, "{v}");
 }
 
 #[tokio::test]

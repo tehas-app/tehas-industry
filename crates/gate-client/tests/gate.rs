@@ -63,3 +63,46 @@ async fn plugin_skills_reads_the_gate_s_answer_for_its_chat_host() {
         assert!(r.is_err(), "{code}: {r:?}");
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_goes_as_the_gate_s_words_and_reads_its_outcome() {
+    use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice};
+    use gate_client::AnswerFault;
+    let script = r#"[ "$*" = "factory answer tehas 12 option:2 --by alice" ] || exit 77; echo '{"outcome":"recorded","replaced":true}'"#;
+    let ask = AnswerAsk::new(12, Choice::Option(2), "alice").unwrap();
+    assert_eq!(
+        gate_client::factory_answer(&gate_running(script), "tehas", &ask).await,
+        Ok(AnswerOutcome::Recorded { replaced: true })
+    );
+    let nothing = gate_running(r#"echo '{"outcome":"nothing-waits"}'"#);
+    assert_eq!(
+        gate_client::factory_answer(&nothing, "tehas", &ask).await,
+        Ok(AnswerOutcome::NothingWaits)
+    );
+    // An outcome it does not know, and every failure of the gate, recorded
+    // nothing that reads.
+    for script in [
+        r#"echo '{"outcome":"later"}'"#.to_owned(),
+        r#"echo '{"outcome":"recorded"}'"#.to_owned(),
+        "exit 1".to_owned(),
+        "exit 64".to_owned(),
+        "exit 77".to_owned(),
+        "exit 78".to_owned(),
+    ] {
+        let r = gate_client::factory_answer(&gate_running(&script), "tehas", &ask).await;
+        assert!(matches!(r, Err(AnswerFault::Failed(_))), "{script}: {r:?}");
+    }
+}
+
+/// Words go on the gate's standard input, and the request names only
+/// `--text -`.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_in_words_goes_on_the_gate_s_standard_input() {
+    use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice};
+    let script = r#"[ "$*" = "factory answer tehas 12 --text - --by alice" ] || exit 77; [ "$(cat)" = "Yes, both." ] || exit 76; echo '{"outcome":"recorded","replaced":false}'"#;
+    let ask = AnswerAsk::new(12, Choice::Text("Yes, both.".to_owned()), "alice").unwrap();
+    assert_eq!(
+        gate_client::factory_answer(&gate_running(script), "tehas", &ask).await,
+        Ok(AnswerOutcome::Recorded { replaced: false })
+    );
+}

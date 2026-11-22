@@ -70,10 +70,12 @@ pub const INDUSTRY_BRANCH: &str = "refactor/coding-standard-v2";
 /// taken by pattern, see [`from_release`]. `business.css` is the factory
 /// dashboard's base, top bar, panel and foot, which the workshop's pages
 /// wear under their own rules. `tehas-logotype.svg` is the wordmark their
-/// top bars draw beside the logo.
-pub const RELEASE_FILES: [&str; 8] = [
+/// top bars draw beside the logo. `host/docs/api.md` is the factory API's
+/// own words, which factory-api's tests hold its bounds to.
+pub const RELEASE_FILES: [&str; 9] = [
     "host/labels.tsv",
     "host/versions.env",
+    "host/docs/api.md",
     KEY,
     "host/fun/theme-beesknees26.css",
     "host/fun/business.css",

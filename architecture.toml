@@ -581,13 +581,13 @@ why = "Added by #1552 at 0: queue::ticket::label reads tehas's labels.tsv (held 
 [[check]]
 id = "factory-api-types"
 rule = "R1"
-what = "tehas's answer types (Versions, LimitShow, LimitState, LimitSet, StartAsk, RefreshAsk) are declared only in factory-api"
-pattern = '\b(struct|enum)\s+(Versions|LimitShow|LimitState|LimitSet|StartAsk|RefreshAsk)\b'
+what = "tehas's answer types (Versions, LimitShow, LimitState, LimitSet, StartAsk, RefreshAsk, AnswerAsk, AnswerOutcome) are declared only in factory-api"
+pattern = '\b(struct|enum)\s+(Versions|LimitShow|LimitState|LimitSet|StartAsk|RefreshAsk|AnswerAsk|AnswerOutcome)\b'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/factory-api/**"]
 comment = "//"
 max = 0
-why = "Added by #1552 at 0: tehas's answer types are factory-api's, and none is declared again elsewhere. The list is of the distinctive names; factory-api's two Planning types (lib.rs and mcp.rs) are inside the owner and named in the map."
+why = "Added by #1552 at 0: tehas's answer types are factory-api's, and none is declared again elsewhere. The list is of the distinctive names; factory-api's two Planning types (lib.rs and mcp.rs) are inside the owner and named in the map. #1562's expand step added `tehas answer`'s two public types, `AnswerAsk` and `AnswerOutcome`, at 0; the answer's own shape (`Answered` and its parts) is crate-private, and its generic `Choice` is left out of the pattern."
 
 [[check]]
 id = "obeya-sentences"

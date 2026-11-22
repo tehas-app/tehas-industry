@@ -97,30 +97,73 @@ pub async fn ask_ok(
     ok: &[i32],
     busy: &[(i32, &str)],
 ) -> Result<Answer, String> {
+    asked(gate, words, ok, busy, TIMEOUT, None)
+        .await
+        .map_err(|e| match e {
+            Unanswered::Late => LATE.to_owned(),
+            Unanswered::Failed(why) => why,
+        })
+}
+
+/// What [`ask_ok`] says of a gate that did not answer in time.
+const LATE: &str = "the gate did not answer in time";
+
+/// Why a request got no answer: none in time, which may have done what it
+/// asked, or a failure.
+enum Unanswered {
+    Late,
+    Failed(String),
+}
+
+async fn asked(
+    gate: &Gate,
+    words: &[&str],
+    ok: &[i32],
+    busy: &[(i32, &str)],
+    limit: Duration,
+    input: Option<&[u8]>,
+) -> Result<Answer, Unanswered> {
+    use tokio::io::AsyncWriteExt as _;
+    let failed = Unanswered::Failed;
     let mut command = tokio::process::Command::new(&gate.program);
     command
         .args(&gate.args)
         .args(words)
-        .stdin(std::process::Stdio::null())
+        .stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(TIMEOUT, command.output())
+    let run = async {
+        let mut child = command.spawn()?;
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            stdin.write_all(input).await?;
+            // Closed, so the gate reads to its end.
+            drop(stdin);
+        }
+        child.wait_with_output().await
+    };
+    let out = tokio::time::timeout(limit, run)
         .await
-        .map_err(|_| "the gate did not answer in time".to_owned())?
-        .map_err(|e| format!("{}: {e}", gate.program.display()))?;
+        .map_err(|_| Unanswered::Late)?
+        .map_err(|e| failed(format!("{}: {e}", gate.program.display())))?;
     let asked = words.join(" ");
     match out.status.code() {
         Some(c) if ok.contains(&c) => {}
         // A refused read is asked again on the next pass, which is what a
         // failure does anyway.
         Some(c) => match busy.iter().find(|(code, _)| *code == c) {
-            Some((_, why)) => return Err((*why).to_owned()),
-            None => return Err(format!("the gate's {asked} exited {c}")),
+            Some((_, why)) => return Err(failed((*why).to_owned())),
+            None => return Err(failed(format!("the gate's {asked} exited {c}"))),
         },
-        None => return Err(format!("the gate's {asked} was killed")),
+        None => return Err(failed(format!("the gate's {asked} was killed"))),
     }
     serde_json::from_slice(&out.stdout)
         .map(Answer)
-        .map_err(|_| format!("the gate's {asked} is not JSON"))
+        .map_err(|_| failed(format!("the gate's {asked} is not JSON")))
 }
 
 /// A factory's `tehas status --json`, as the gate's `factory status <p>`
@@ -181,6 +224,73 @@ pub async fn factory_api(gate: &Gate, project: &str) -> Result<factory_api::Api,
         .map_err(|_| "the gate's factory api is not an answer the workshop reads".to_owned())
 }
 
+/// Why an answer sent through the gate has no outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnswerFault {
+    /// The gate did not answer in time. The answer may have been sent and
+    /// recorded: the ticket shows it on its next look.
+    Unknown,
+    /// Nothing was recorded, or nothing that reads: the reason, for the log.
+    Failed(String),
+}
+
+/// A person's answer to the question ticket `ask.issue()` waits on, through
+/// the gate's `factory answer <p> <n> <choice> --by <login>`, which runs the
+/// factory's `tehas answer` and prints what it said as an
+/// [`factory_api::factory::AnswerOutcome`], checked there. An answer in
+/// words goes as `factory answer <p> <n> --text - --by <login>`, with the
+/// words on the gate's standard input.
+pub async fn factory_answer(
+    gate: &Gate,
+    project: &str,
+    ask: &factory_api::factory::AnswerAsk,
+) -> Result<factory_api::factory::AnswerOutcome, AnswerFault> {
+    answer_within(gate, project, ask, TIMEOUT).await
+}
+
+async fn answer_within(
+    gate: &Gate,
+    project: &str,
+    ask: &factory_api::factory::AnswerAsk,
+    limit: Duration,
+) -> Result<factory_api::factory::AnswerOutcome, AnswerFault> {
+    use factory_api::factory::Choice;
+    let n = ask.issue().to_string();
+    let choice = ask.choice().word();
+    let (words, input): (Vec<&str>, Option<&[u8]>) = match (ask.choice(), &choice) {
+        // The words go on the gate's standard input, never in the request.
+        (Choice::Text(text), _) => (
+            vec![
+                "factory",
+                "answer",
+                project,
+                &n,
+                "--text",
+                "-",
+                "--by",
+                ask.by(),
+            ],
+            Some(text.as_bytes()),
+        ),
+        (_, Some(word)) => (
+            vec!["factory", "answer", project, &n, word, "--by", ask.by()],
+            None,
+        ),
+        (_, None) => return Err(AnswerFault::Failed("a choice with no word".to_owned())),
+    };
+    let answer = asked(gate, &words, &[OK], &[], limit, input)
+        .await
+        .map_err(|e| match e {
+            Unanswered::Late => AnswerFault::Unknown,
+            Unanswered::Failed(why) => AnswerFault::Failed(why),
+        })?;
+    answer.read().map_err(|_| {
+        AnswerFault::Failed(
+            "the gate's factory answer is not an outcome the workshop reads".to_owned(),
+        )
+    })
+}
+
 /// Set a factory's start order to `issues`, only those, through the gate's
 /// `factory order <p> --issues <list> --only`. An empty list goes as the
 /// empty word. A list tehas would refuse is not sent.
@@ -219,4 +329,23 @@ pub async fn factory_order_clear(
 fn order_answer(v: &Answer) -> Result<factory_api::OrderShow, String> {
     factory_api::OrderShow::parse(&v.text())
         .map_err(|_| "the gate's factory order is not an order the workshop reads".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A gate that does not answer in time may have recorded the answer:
+    /// that is unknown, not a failure. The bound is the test's own.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_answer_with_no_reply_in_time_is_unknown() {
+        use factory_api::factory::{AnswerAsk, Choice};
+        let ask = AnswerAsk::new(12, Choice::Retry, "alice").unwrap();
+        let slow = Gate {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "sleep 5".into()],
+        };
+        let got = answer_within(&slow, "tehas", &ask, Duration::from_millis(100)).await;
+        assert_eq!(got, Err(AnswerFault::Unknown));
+    }
 }
