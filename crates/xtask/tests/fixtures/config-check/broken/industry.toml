@@ -1,0 +1,11 @@
+# An industry with no [backend], which every release refuses.
+[github]
+app_id = 3
+
+[pool.main]
+ceiling = 1
+
+[size.small]
+cpus = 2
+memory_gib = 4
+concurrency = 1

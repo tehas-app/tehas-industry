@@ -266,3 +266,29 @@ fn factory_create_and_upgrade_refuse_a_tag_below_the_lowest_release_with_78() {
         "factory.toml is not bumped"
     );
 }
+
+#[test]
+fn settings_check_judges_a_1_0_tree_as_the_upgrade_leaves_it() {
+    // A 1.0.x release upgrading to this one asks this check of its settings,
+    // so a key the upgrade's rewrite takes out must not refuse them.
+    let d = TestDir::new("industry-check-rewrite");
+    let repo = d.path().join("settings");
+    copy_tree(&example_dir(), &repo);
+    let toml = repo.join("industry.toml");
+    let text = format!(
+        "{}\n[disk]\npause_above = 92\n",
+        std::fs::read_to_string(&toml).unwrap()
+    );
+    std::fs::write(&toml, &text).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("industry upgrade rewrites industry.toml: [disk] pause_above dropped"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("disk pause_above is no longer used"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), text, "only read");
+}

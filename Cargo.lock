@@ -2313,6 +2313,7 @@ dependencies = [
  "minisign-verify",
  "proc-macro2",
  "serde_json",
+ "settings",
  "sha2",
  "site",
  "syn 2.0.119",
