@@ -397,6 +397,9 @@ pub struct Upgrade<'a> {
     /// `--tag`: the tag to move to. It goes into the factory's
     /// `factory.toml` before anything touches the machine.
     pub tag: Option<&'a str>,
+    /// The release industry runs, which the factory's env is given, as
+    /// [`create::create`] takes it.
+    pub industry_version: &'a str,
 }
 
 /// Why `upgrade` stopped. A value industry cannot use is told apart from a
@@ -777,6 +780,7 @@ async fn move_at<R: Runner, B: Backend>(
         secrets,
         name,
         no_drain,
+        industry_version,
         ..
     } = target;
     let f = settings
@@ -821,7 +825,10 @@ async fn move_at<R: Runner, B: Backend>(
     let pushed = match (no_drain, source) {
         (false, settings::Source::Release { .. }) => {
             let all = create::tokens(secrets, repo, name)?;
-            Some((create::upgrade_tokens(settings, f, &all)?, all))
+            Some((
+                create::upgrade_tokens(settings, f, &all, industry_version)?,
+                all,
+            ))
         }
         _ => None,
     };
@@ -938,8 +945,17 @@ async fn move_at<R: Runner, B: Backend>(
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
     }
     if !no_drain {
-        install(runner, settings, repo, secrets, name, true, say)
-            .map_err(|e| format!("{e}{stays}"))?;
+        install(
+            runner,
+            settings,
+            repo,
+            secrets,
+            name,
+            true,
+            industry_version,
+            say,
+        )
+        .map_err(|e| format!("{e}{stays}"))?;
     }
     let now = installed_tag(backend, name).await?;
     if now.as_deref() != Some(to) {

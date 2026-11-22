@@ -567,7 +567,7 @@ the departure is named.
 ### R3 Pure core
 
 - The core reads no files since I3 (`core-effects` 0): rubrics takes its files from its caller.
-- industry tick.rs reads the gateway's SQLite and disk.json inside the turn (tick.rs:1286,1170-1177); status::view reads the disk (status.rs:245-256).
+- industry tick.rs reads the gateway's SQLite and disk.json inside the turn (tick.rs:1286,1170-1177); status::view read the host's skills record from the disk until I7 step 10, which passes it in from main.rs.
 - Effects beside the pure parts in one module: workshop-sessions feed.rs:49; workshop milestones.rs:703-720, activity.rs:49-100, liveness.rs:50-60 (`read_mark` and `write_mark`, beside the pure `due` at 23-41), record.rs:224-249; github.rs:2732-2748; industry usage.rs:70-100, om.rs; gateway records.rs:461-474 (`rotated_name` probes the filesystem); mcp scores.rs:246-301.
 - Mixed rules and effects: workshop auth.rs:388-596 (rules with random and network); workshop-sessions session.rs:179-181 reads HOME in path builders; industry create.rs:755 reads the wall clock while `pause` is injected; lifecycle.rs:890 calls `net::now()` (`web_kit::now()` before I7 step 3).
 - No plan and execute split in long flows: industry create.rs:2536-2763 (install), fleet push.rs:440-502 (a crash between `switch -c` and the switch back leaves the checkout on the branch).

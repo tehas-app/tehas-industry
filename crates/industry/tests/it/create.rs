@@ -1129,6 +1129,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |l: &str| ran.push(l.to_owned()),
     )
     .unwrap();
@@ -1173,6 +1174,7 @@ fn a_failing_install_check_fails_the_create() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1190,6 +1192,7 @@ fn a_failed_clone_touches_no_machine() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1207,6 +1210,7 @@ fn an_unknown_factory_touches_nothing() {
         &d.repo,
         &d.secrets,
         "nope",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1296,6 +1300,7 @@ fn the_tokens_files_are_private_and_outside_the_repository() {
         &d.repo,
         &inside,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1342,6 +1347,7 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap();
@@ -1382,6 +1388,7 @@ fn create_again_keeps_adopted_state() {
             &d.repo,
             &d.secrets,
             "acme-web",
+            industry::host::release::version(),
             &mut |_: &str| {},
         )
         .unwrap();
@@ -1421,6 +1428,7 @@ fn create_puts_what_the_machine_table_names_on_the_machine_from_either_source() 
             &d.repo,
             &d.secrets,
             "acme-web",
+            industry::host::release::version(),
             &mut |_: &str| {},
         )
         .unwrap();
@@ -1648,6 +1656,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap();
@@ -1673,6 +1682,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1767,9 +1777,17 @@ fn downloads(fake: &Fake) -> Vec<testing::fake_http::Seen> {
 
 fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
-    create(fake, s, &d.repo, &d.secrets, "acme-web", &mut |l: &str| {
-        said.push(l.to_owned());
-    })
+    create(
+        fake,
+        s,
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        industry::host::release::version(),
+        &mut |l: &str| {
+            said.push(l.to_owned());
+        },
+    )
     .map(|()| said)
 }
 
@@ -3258,6 +3276,7 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |l: &str| said.push(l.to_owned()),
     )
     .unwrap_err();
@@ -4304,6 +4323,29 @@ fn create_hands_the_factory_industrys_version() {
         )),
         "{env}"
     );
+}
+
+/// An install writes the version it is given, the binary's, and never its
+/// own crate's `CARGO_PKG_VERSION`, which becomes 0.1.0 once create moves
+/// out of the binary's crate (I7). The version given is no crate's, so a
+/// read of the crate's own fails here.
+#[test]
+fn an_install_writes_the_version_it_is_given() {
+    let version = "9.8.7";
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    create(
+        &fake,
+        &d.release(),
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        version,
+        &mut |_: &str| {},
+    )
+    .unwrap();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(env.ends_with("\nTEHAS_MANAGER_VERSION=v9.8.7\n"), "{env}");
 }
 
 #[test]

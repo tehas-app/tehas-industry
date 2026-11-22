@@ -284,6 +284,10 @@ crates/web-kit	#1564
 web-kit = 	#1564
 \bworkshop::markdown\b	#1564
 
+# reviews' Reader built its App from the secrets itself; main.rs builds it
+# since I7 step 10, so the loop's module reads no secrets.
+\bReader::from_secrets\b	#1565
+
 # The workshop's session modules, moved to workshop-sessions in #1566:
 # callers name them workshop_sessions::<module>.
 \bworkshop::session\b	#1566

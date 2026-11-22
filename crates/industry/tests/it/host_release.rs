@@ -344,3 +344,27 @@ fn the_programs_the_host_runs_are_in_the_list() {
         assert!(host.contains(p), "{p} is not a host program of the list");
     }
 }
+
+/// main.rs gives create, the upgrade and Obeya this program's version,
+/// `release::version()`, the one of the binary's crate: the code that
+/// writes it leaves this crate (I7), and its own crate's version is 0.1.0.
+#[test]
+fn main_gives_the_installs_this_programs_version() {
+    let main = include_str!("../../src/main.rs");
+    let given = "industry::host::release::version()";
+    for call in [
+        "industry::create::create(",
+        "lifecycle::Upgrade {",
+        "industry::obeya::create(",
+    ] {
+        let at = main
+            .find(call)
+            .unwrap_or_else(|| panic!("main.rs has no {call}"));
+        let end = at + main[at..].find(['}', ';']).unwrap();
+        assert!(
+            main[at..end].contains(given),
+            "{call} is not given {given}: {}",
+            &main[at..end]
+        );
+    }
+}
