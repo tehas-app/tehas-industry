@@ -1519,6 +1519,20 @@ fn gateway_settings_fail_closed() {
         "token_env \"TEHAS_MODEL_KEY_MAIN\" must be INDUSTRY_<NAME>",
     );
 
+    // A name industry upgrade unsets would lose the token on the next upgrade.
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write(
+        "industry.toml",
+        &std::fs::read_to_string(repo.path().join("industry.toml"))
+            .unwrap()
+            .replace("INDUSTRY_MODEL_TOKEN_MAIN", "INDUSTRY_OAUTH_CLIENT_SECRET"),
+    );
+    refused(
+        &repo,
+        "token_env \"INDUSTRY_OAUTH_CLIENT_SECRET\" is a name industry upgrade unsets",
+    );
+
     let repo = Repo::new();
     with_gateway(&repo);
     repo.write(
@@ -1647,10 +1661,6 @@ fn good_millwright_settings() {
     assert_eq!(d.control, 1);
     assert_eq!(d.allowed, ["alice", "bob"]);
     assert_eq!(d.max_starts, 2, "tehas's default");
-    assert!(
-        !d.gives_files,
-        "off unless the instance gives images or files"
-    );
 }
 
 #[test]
@@ -1658,34 +1668,10 @@ fn millwright_reads_the_grant_from_the_instance() {
     let repo = millwright_repo();
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{MILLWRIGHT_ENV}TEHAS_MILLWRIGHT_MAX_RETRIES=3\nTEHAS_WORK_FILES=1\n"),
+        &format!("{MILLWRIGHT_ENV}TEHAS_MILLWRIGHT_MAX_RETRIES=3\n"),
     );
     let b = repo.load().unwrap().millwright.unwrap();
     assert_eq!(b.factories["acme-web"].max_starts, 3);
-    assert!(b.factories["acme-web"].gives_files);
-}
-
-#[test]
-fn the_old_fixer_names_are_refused() {
-    let repo = millwright_repo();
-    for old in [
-        "TEHAS_FIXER_LOGIN=acme-millwright",
-        "TEHAS_FIXER_MAX_RETRIES=3",
-        "TEHAS_FIXER_MAX_PLAN_ANSWERS=1",
-    ] {
-        repo.write(
-            "factories/acme-web/instance.env",
-            &format!("{MILLWRIGHT_ENV}{old}\n"),
-        );
-        let name = old.split('=').next().unwrap();
-        refused(
-            &repo,
-            &format!(
-                "{name} is no longer read; rename it TEHAS_MILLWRIGHT_{}",
-                name.strip_prefix("TEHAS_FIXER_").unwrap()
-            ),
-        );
-    }
 }
 
 #[test]
@@ -6277,119 +6263,70 @@ fn settings_without_github_load_with_a_warning_and_the_app_id_is_asked_at_use() 
     assert!(bare.load().unwrap().notes.iter().all(|n| n != warn));
 }
 
-/// A deployed industry: the per-role apps' settings from before the one
-/// app, a factory's triple and the front's client id.
+/// The per-role apps' settings from before the one app are unknown fields:
+/// 1.0 refused each at load, so no 1.0.x tree holds one.
 #[test]
-fn old_fields_are_refused_each_where_it_is() {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\napp_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n",
-    );
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!(
-            "{text}{}{}\n[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:8400\"\nclient_id = \"Ov23liExample\"\n\
-             \n",
-            MILLWRIGHT.replace("[\"acme-web\"]", "[\"acme-api\"]").replace(
-                "[millwright]\n",
-                "[millwright]\nlogin = \"acme-millwright\"\n"
-            ),
-            CONCIERGE_WITH_APP,
-        ),
-    );
-    repo.write(
-        "models.json",
-        r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"},{"id":"qwen3.8-flash-next","contextWindow":262144}]}}}"#,
-    );
-    repo.factory("acme-api");
-    repo.write(
-        "factories/acme-api/instance.env",
-        &MILLWRIGHT_ENV.replace("acme/web", "acme/api"),
-    );
-    let triple = "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\n\
-                  TEHAS_BOT_LOGIN=acme-bot[bot]\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
-    for f in ["acme-web", "acme-api"] {
-        let env = std::fs::read_to_string(repo.path().join(format!("factories/{f}/instance.env")))
-            .unwrap();
-        repo.write(
-            &format!("factories/{f}/instance.env"),
-            &format!("{env}{triple}"),
+fn the_per_role_apps_settings_are_unknown_fields() {
+    let workshop = |key: &str| {
+        let repo = workshop_repo();
+        rewrite_industry(
+            &repo,
+            "pass_minutes = 10\n",
+            &format!("pass_minutes = 10\n{key} = 1\n"),
         );
-    }
-    // Each is refused where it is, with what to do; none loads.
-    let problems = repo.load().unwrap_err();
-    let mut expected = vec![
-        "industry.toml: [workshop] app_id".to_owned(),
-        "industry.toml: [workshop] installation".to_owned(),
-        "industry.toml: [workshop] login".to_owned(),
-        "industry.toml: [concierge] app_id".to_owned(),
-        "industry.toml: [concierge] installation".to_owned(),
-        "industry.toml: [concierge] login".to_owned(),
-        "industry.toml: [millwright] login".to_owned(),
-        "industry.toml: [front] client_id".to_owned(),
+        repo
+    };
+    let appended = |table: &str| {
+        let repo = workshop_repo();
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        repo.write("industry.toml", &format!("{text}\n{table}"));
+        repo
+    };
+    let concierge = |key: &str| {
+        appended(&format!(
+            "[concierge]\nlisten = \"0.0.0.0:8491\"\nurl = \"https://concierge.example.org\"\n\
+             address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+             {key} = 1\n"
+        ))
+    };
+    let cases = [
+        ("app_id", workshop("app_id")),
+        ("installation", workshop("installation")),
+        ("login", workshop("login")),
+        ("app_id", concierge("app_id")),
+        ("installation", concierge("installation")),
+        ("login", concierge("login")),
+        (
+            "login",
+            appended(&MILLWRIGHT.replace("[millwright]\n", "[millwright]\nlogin = \"x\"\n")),
+        ),
+        (
+            "client_id",
+            appended(
+                "[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:8400\"\n\
+                 client_id = \"Ov23liExample\"\n",
+            ),
+        ),
     ];
-    for f in ["acme-web", "acme-api"] {
-        for name in [
-            "TEHAS_GITHUB_APP_INSTALLATION",
-            "TEHAS_BOT_LOGIN",
-            "TEHAS_MILLWRIGHT_LOGIN",
-        ] {
-            expected.push(format!("factories/{f}/instance.env: {name}"));
-        }
+    for (key, repo) in cases {
+        let problems = repo.load().unwrap_err().join("\n");
+        assert!(
+            problems.contains(&format!("unknown field `{key}`")),
+            "{key}: {problems}"
+        );
+        assert!(!problems.contains("is no longer read"), "{problems}");
     }
-    let tail =
-        " is no longer read: industry acts as the app in [github]; take it out in a pull request";
-    let mut got: Vec<String> = problems
-        .iter()
-        .filter_map(|p| p.strip_suffix(tail).map(str::to_owned))
-        .collect();
-    got.sort();
-    expected.sort();
-    assert_eq!(got, expected, "{problems:#?}");
 }
 
 #[test]
-fn the_old_apps_secrets_are_refused_each_with_what_to_do() {
+fn the_per_role_apps_secrets_are_not_refused() {
     let secrets = "INDUSTRY_GITHUB_APP_INSTALLATION=2\nINDUSTRY_WORKSHOP_APP_KEY=k\n\
                    INDUSTRY_WORKSHOP_CLIENT_ID=i\nINDUSTRY_WORKSHOP_CLIENT_SECRET=s\n\
                    INDUSTRY_CONCIERGE_APP_KEY=k\nINDUSTRY_OAUTH_CLIENT_SECRET=s\n\
-                   INDUSTRY_GATEWAY_KEY_X=ok\nINDUSTRY_GITHUB_APP_KEY=k\nGH_CYCLE_TOKEN=ghp_x\n";
-    let refused = settings::refused_secrets(secrets);
-    assert_eq!(refused.len(), 6, "{refused:#?}");
-    for (name, new) in [
-        ("INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_GITHUB_APP_KEY"),
-        ("INDUSTRY_WORKSHOP_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_ID"),
-        (
-            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-            "INDUSTRY_GITHUB_CLIENT_SECRET",
-        ),
-    ] {
-        assert!(
-            refused.contains(&format!(
-                "{name} is no longer read: industry acts as the app in [github], whose name for \
-                 it is {new}; sudo industry secrets set {new} with its value if it is not set, \
-                 then sudo industry secrets unset {name}"
-            )),
-            "{refused:#?}"
-        );
-    }
-    for name in [
-        "INDUSTRY_GITHUB_APP_INSTALLATION",
-        "INDUSTRY_CONCIERGE_APP_KEY",
-        "INDUSTRY_OAUTH_CLIENT_SECRET",
-    ] {
-        assert!(
-            refused.contains(&format!(
-                "{name} is no longer read: industry acts as the app in [github]; \
-                 sudo industry secrets unset {name}"
-            )),
-            "{refused:#?}"
-        );
-    }
-    assert!(refused.iter().all(|l| !l.contains("=k")), "names only");
+                   INDUSTRY_MILLWRIGHT_TOKEN=t\nINDUSTRY_GATEWAY_KEY_X=ok\n\
+                   INDUSTRY_GITHUB_APP_KEY=k\nGH_CYCLE_TOKEN=ghp_x\n";
+    // industry upgrade unsets them (settings::unused_secrets).
+    assert_eq!(settings::refused_secrets(secrets), Vec::<String>::new());
     // The cycle token an older industry wrote in a factory's layer is said,
     // not refused: factory create leaves it out.
     let s = Repo::new().load().unwrap();
@@ -6402,41 +6339,11 @@ fn the_old_apps_secrets_are_refused_each_with_what_to_do() {
     );
 }
 
-const CONCIERGE_WITH_APP: &str = r#"
-[concierge]
-listen = "0.0.0.0:8491"
-url = "https://concierge.example.org"
-address_header = "cf-connecting-ip"
-model = "qwen3.8-flash-next"
-pool = "main"
-app_id = 123456
-installation = 7890123
-login = "acme-concierge[bot]"
-
-[concierge.factory.acme-web]
-repo = "acme/web"
-dashboard = "https://acme-web.example.org"
-mcp_url = "https://acme.example.org/mcp"
-"#;
-
 #[test]
-fn millwright_token_refused() {
-    assert_eq!(
-        settings::refused_secrets("INDUSTRY_GATEWAY_KEY_X=a\n"),
-        Vec::<String>::new()
-    );
-    let one = settings::refused_secrets("INDUSTRY_MILLWRIGHT_TOKEN=t\n");
-    assert_eq!(one.len(), 1);
-    assert!(
-        one[0].contains("INDUSTRY_MILLWRIGHT_TOKEN is refused"),
-        "{one:?}"
-    );
-    let gh = settings::refused_secrets("GH_TOKEN=t\nINDUSTRY_MILLWRIGHT_TOKEN=t\n");
-    assert_eq!(gh.len(), 2, "{gh:?}");
-    assert!(
-        gh.iter().any(|l| l.contains("GH_TOKEN is refused")),
-        "{gh:?}"
-    );
+fn a_persons_token_is_refused() {
+    let gh = settings::refused_secrets("GH_TOKEN=t\nINDUSTRY_GATEWAY_KEY_X=a\n");
+    assert_eq!(gh.len(), 1, "{gh:?}");
+    assert!(gh[0].contains("GH_TOKEN is refused"), "{gh:?}");
 }
 
 #[test]

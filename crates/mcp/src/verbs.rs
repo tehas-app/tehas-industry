@@ -77,8 +77,7 @@ pub const STATUS_ITEMS_MAX: usize = 10;
 ///
 /// A list longer than STATUS_ITEMS_MAX ends with `<word> ... <k> more`. An
 /// answer with no status is an error, as in `sweep`.
-pub fn status_lines(answer: &Value) -> Result<Vec<String>, String> {
-    let status = StatusLines::read(answer)?;
+pub fn status_lines(status: &StatusLines) -> Result<Vec<String>, String> {
     let health = one_line(status.health()?);
     let mut lines = vec![if status.stale == Some(true) {
         format!("health {health} stale")

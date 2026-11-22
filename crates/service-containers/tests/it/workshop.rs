@@ -2362,14 +2362,28 @@ fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
     assert_eq!(pem.trim_end(), APP_KEY.trim_end());
 }
 
-/// The names from before the workshop rename are read by nothing: a host
-/// that still holds one starts the workshop, and neither its name nor its
+/// The names from before the workshop rename, and the per-role apps'
+/// secrets, are read by nothing: a host that still holds one starts the
+/// workshop, and neither its name nor its
 /// value reaches any command line, environment or input.
 #[test]
 fn a_secret_under_an_old_name_is_handed_to_no_one() {
     let old = [
         ("INDUSTRY_FOREMAN_APP_KEY", "foreman-sentinel-6d1f"),
         ("INDUSTRY_CHAT_APP_KEY", "chat-sentinel-93ab"),
+        ("INDUSTRY_WORKSHOP_APP_KEY", "workshop-key-sentinel-4c2e"),
+        ("INDUSTRY_WORKSHOP_CLIENT_ID", "workshop-id-sentinel-81fa"),
+        (
+            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+            "workshop-secret-sentinel-0b7d",
+        ),
+        (
+            "INDUSTRY_GITHUB_APP_INSTALLATION",
+            "installation-sentinel-5e90",
+        ),
+        ("INDUSTRY_CONCIERGE_APP_KEY", "concierge-sentinel-a6f3"),
+        ("INDUSTRY_OAUTH_CLIENT_SECRET", "oauth-sentinel-27c4"),
+        ("INDUSTRY_MILLWRIGHT_TOKEN", "millwright-sentinel-d3a1"),
     ];
     let mut s = all_secrets();
     s.extend(old.iter().map(|(k, v)| (*k, (*v).to_owned())));
@@ -2467,38 +2481,6 @@ fn the_container_gets_the_sign_in_under_the_apps_names() {
         f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_SECRET"))
             .is_some()
     );
-}
-
-#[test]
-fn a_secret_of_the_workshops_own_app_is_78() {
-    // Industry acts as the one app: the workshop's old app names are refused,
-    // each with the name that took its place.
-    for (old, new) in [
-        ("INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_GITHUB_APP_KEY"),
-        ("INDUSTRY_WORKSHOP_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_ID"),
-        (
-            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-            "INDUSTRY_GITHUB_CLIENT_SECRET",
-        ),
-    ] {
-        let mut s = all_secrets();
-        s.push((old, "old-value-0123456789".to_owned()));
-        let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let w = world(true, &pairs);
-        let f = Fake::default();
-        fresh(&f);
-        fix_repo_answers(&f, &w);
-        let Err(Stop::Settings(e)) = run(&f, &w) else {
-            panic!("{old} must stop the run");
-        };
-        assert!(
-            e.contains(&format!("{old} is no longer read"))
-                && e.contains(&format!("sudo industry secrets set {new}")),
-            "{e}"
-        );
-        assert!(!e.contains("old-value-"), "names only: {e}");
-        assert!(f.ran().is_empty(), "{:#?}", f.ran());
-    }
 }
 
 #[test]

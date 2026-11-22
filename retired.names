@@ -605,6 +605,33 @@ cli::elevate	#1595
 /v1/cluster	#1597
 cluster is read-only	#1597
 tehas-energy.service	#1597
+
+# I8, first part: the factory's MCP reads are named and typed in the mcp
+# crate; the concierge gate's tool list is mcp's FactoryTool::DASHBOARD, and a
+# session's logs are read by factory-api's SessionDetail::has_log.
+gate::ALLOWED	#1599
+record::has_log	#1599
+
+# settings' Decides::gives_files, read from TEHAS_WORK_IMAGES and
+# TEHAS_WORK_FILES: unread since millwright stopped deciding change (#1585),
+# and tehas 2.0 gives a cycle images only (tehas#2875).
+\bgives_files\b	#1601
+# The per-role apps' refusals, removed at I12's fifth pull request: their
+# settings in industry.toml are unknown keys (1.0 refused each at load),
+# industry upgrade unsets their secrets and millwright's token
+# (settings::unused_secrets), and drops millwright's old setting names from
+# a factory's instance.env (settings::rewrite_instance_env, which spells the
+# prefix TEHAS_<old>_ so that the line below does not match it). The secret
+# names themselves stay out of this list: the unset and the wizard's scrub
+# name them.
+\bRETIRED_SECRETS\b	#1598
+\bretired_secret\b	#1598
+\bretired_setting\b	#1598
+\bOBSOLETE_INSTANCE\b	#1598
+\bMILLWRIGHT_TOKEN\b	#1598
+TEHAS_FIXER_	#1598
+is no longer read: industry acts as the app in [github]	#1598
+is no longer read; rename it TEHAS_MILLWRIGHT_	#1598
 # The upgrade floor from 0.37.x, removed at I12's sixth pull request:
 # industry 2.0 upgrades from 1.0.x only, and no release from 1.0.0 carries
 # the workshop's program under its old names.

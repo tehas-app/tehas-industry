@@ -26,9 +26,9 @@ use std::time::Duration;
 
 use factory_api::mcp as answers;
 use mcp::chat::{self, Answer, Chat, ChatError};
-use mcp::{Client, McpError, records, records::Records, verbs};
+use mcp::{Client, FactoryTool, McpError, SessionsAsk, records, records::Records, verbs};
 use net::now;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp status [--json]
@@ -478,7 +478,7 @@ async fn main() -> ExitCode {
             ExitCode::from(match e {
                 McpError::Unavailable(_) => 69,
                 McpError::Refused(_) => 77,
-                McpError::Failed(_) => 1,
+                McpError::Failed(_) | McpError::Unreadable(_) => 1,
             })
         }
         Err(Failure::Other(why)) => {
@@ -606,6 +606,15 @@ async fn call(client: &Client, tool: &str, args: Value) -> Result<Value, Failure
         .map_err(|e| Failure::Mcp(tool.to_owned(), e))
 }
 
+/// The failure of a named read of `tool`. An answer that does not read says
+/// so in its own words, which name the tool.
+fn failed(tool: FactoryTool) -> impl Fn(McpError) -> Failure {
+    move |e| match e {
+        McpError::Unreadable(why) => Failure::Other(why),
+        e => Failure::Mcp(tool.name().to_owned(), e),
+    }
+}
+
 /// The runs of a `history` read, gathered page by page. A run is kept once,
 /// by its `id` (the whole run when it has none), so a page the factory gives
 /// twice is not counted twice (#1104). For one issue, a run that names
@@ -653,8 +662,8 @@ impl History {
 
 /// The sweep's lines over `/mcp`.
 async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
-    let status = call(client, "factory_status", json!({})).await?;
-    let status = answers::Status::read(&status).map_err(Failure::Other)?;
+    let status = client.status().await.map_err(failed(FactoryTool::Status))?;
+    let status = status.status().map_err(Failure::Other)?;
     verbs::sweep(&status).map_err(Failure::Other)
 }
 
@@ -664,9 +673,13 @@ async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
 async fn refused_starts(client: &Client, issues: &[u64]) -> Vec<String> {
     let mut newest = std::collections::BTreeMap::new();
     for &n in issues {
-        let args = json!({"issue": n, "kind": "work", "limit": 1});
-        if let Ok(page) = client.call("factory_sessions", args).await
-            && let Ok(page) = answers::Sessions::read(&page)
+        let ask = SessionsAsk {
+            issue: Some(n),
+            work_only: true,
+            limit: Some(1),
+            ..SessionsAsk::default()
+        };
+        if let Ok(page) = client.sessions(&ask).await
             && let Some(run) = page.sessions.into_iter().flatten().next()
         {
             newest.insert(n, run);
@@ -687,7 +700,7 @@ fn print_lines(lines: &[String]) {
 async fn health_page(client: &Client, code: u16) -> Result<Value, Failure> {
     client.health_page().await.map_err(|e| {
         eprintln!("industry-mcp: {e}");
-        Failure::Mcp("factory_status".into(), McpError::Refused(code))
+        Failure::Mcp(FactoryTool::Status.name().into(), McpError::Refused(code))
     })
 }
 
@@ -696,22 +709,27 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
         Command::Call { tool, args } => {
             println!("{}", call(client, &tool, args).await?);
         }
-        Command::Status { json } => match call(client, "factory_status", json!({})).await {
-            Err(Failure::Mcp(_, McpError::Refused(code))) => {
-                let page = health_page(client, code).await?;
-                println!("source health-page (mcp refused: {code})");
-                if json {
-                    println!("{page}");
-                } else {
-                    let status = answers::status_of_health(&page, now()).map_err(Failure::Other)?;
+        Command::Status { json } => {
+            match client.status().await.map_err(failed(FactoryTool::Status)) {
+                Err(Failure::Mcp(_, McpError::Refused(code))) => {
+                    let page = health_page(client, code).await?;
+                    println!("source health-page (mcp refused: {code})");
+                    if json {
+                        println!("{page}");
+                    } else {
+                        let status = answers::status_of_health(&page, now())
+                            .and_then(|s| answers::StatusLines::read(&s))
+                            .map_err(Failure::Other)?;
+                        print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
+                    }
+                }
+                Ok(status) if !json => {
+                    let status = status.lines().map_err(Failure::Other)?;
                     print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
                 }
+                got => println!("{}", got?),
             }
-            Ok(status) if !json => {
-                print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
-            }
-            got => println!("{}", got?),
-        },
+        }
         Command::StatusSweep => match status_sweep(client).await {
             Err(Failure::Mcp(_, McpError::Refused(code))) => {
                 let page = health_page(client, code).await?;
@@ -735,15 +753,16 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                     break;
                 }
                 pages += 1;
-                let mut args = json!({"limit": 200});
-                if let Some(n) = issue {
-                    args["issue"] = json!(n);
-                }
-                if let Some(b) = &before {
-                    args["before"] = json!(b);
-                }
-                let page = call(client, "factory_sessions", args).await?;
-                let page = answers::SessionLines::read(&page).map_err(Failure::Other)?;
+                let ask = SessionsAsk {
+                    issue,
+                    limit: Some(200),
+                    before: before.clone(),
+                    ..SessionsAsk::default()
+                };
+                let page = client
+                    .session_lines(&ask)
+                    .await
+                    .map_err(failed(FactoryTool::Sessions))?;
                 let added = runs.add(page.sessions);
                 let Some(next) = page.next else { break };
                 // A page that brings no run not seen before is a factory that
@@ -769,12 +788,10 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                     .map(|s| s.trim().to_owned())
                     .filter(|s| !s.is_empty())
             });
-            let args = match &after {
-                Some(c) => json!({"after": c}),
-                None => json!({}),
-            };
-            let answer = call(client, "factory_events", args).await?;
-            let page = answers::Events::read(&answer).map_err(Failure::Other)?;
+            let page = client
+                .events(after.as_deref())
+                .await
+                .map_err(failed(FactoryTool::Events))?;
             for event in &page.events {
                 println!("{event}");
             }

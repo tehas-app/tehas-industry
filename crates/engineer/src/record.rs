@@ -10,6 +10,7 @@
 //! calls are read from the session when tehas serves them there, and the
 //! record says so when it does not.
 
+use factory_api::mcp::{SessionDetail, SessionRole, SessionStep};
 use serde_json::{Map, Value, json};
 
 use crate::score::{Part, Record};
@@ -99,8 +100,8 @@ impl Pr {
 pub struct Cycle {
     /// The issue the cycle worked on.
     pub issue: u64,
-    /// The `session` object of `factory_session`.
-    pub session: Value,
+    /// The `session` of `factory_session`.
+    pub session: SessionDetail,
     /// The end of the console, or None when the session has none left (the
     /// host removes work logs after seven days).
     pub log: Option<String>,
@@ -116,71 +117,68 @@ pub fn cut(text: &str, max: usize) -> String {
     }
 }
 
-fn word<'a>(o: &'a Value, key: &str) -> Option<&'a str> {
-    o[key].as_str().filter(|s| !s.is_empty())
-}
-
-fn num(o: &Value, key: &str) -> Option<u64> {
-    o[key].as_u64()
+/// A word of the session, none when it is empty.
+fn word(w: &Option<String>) -> Option<&str> {
+    w.as_deref().filter(|s| !s.is_empty())
 }
 
 /// The cycle in one line: its issue, attempt, how it started, how it ended
 /// and how long it took.
-fn summary(issue: u64, s: &Value) -> String {
+fn summary(issue: u64, s: &SessionDetail) -> String {
     let mut out = format!("issue #{issue}");
-    if let Some(a) = num(s, "attempt") {
+    if let Some(a) = s.attempt {
         out.push_str(&format!(", attempt {a}"));
     }
-    if let Some(h) = word(s, "how") {
+    if let Some(h) = word(&s.how) {
         out.push_str(&format!(", started by {h}"));
     }
-    if let Some(o) = word(s, "outcome") {
+    if let Some(o) = word(&s.outcome) {
         out.push_str(&format!(", outcome {o}"));
     }
-    if let Some(t) = num(s, "seconds") {
+    if let Some(t) = s.seconds {
         out.push_str(&format!(", {t} s"));
     }
-    for (key, name) in [
-        ("failedStep", "failed step"),
-        ("failureKind", "failure kind"),
-        ("parkReason", "park reason"),
+    for (value, name) in [
+        (&s.failed_step, "failed step"),
+        (&s.failure_kind, "failure kind"),
+        (&s.park_reason, "park reason"),
     ] {
-        if let Some(v) = word(s, key) {
+        if let Some(v) = word(value) {
             out.push_str(&format!(", {name} {v}"));
         }
     }
     out
 }
 
-fn step_line(s: &Value) -> String {
-    let mut out = word(s, "step").unwrap_or("a step").to_owned();
-    if let Some(r) = num(s, "round") {
+fn step_line(s: &SessionStep) -> String {
+    let mut out = word(&s.step).unwrap_or("a step").to_owned();
+    if let Some(r) = s.round {
         out.push_str(&format!(" round {r}"));
     }
-    if let Some(t) = num(s, "seconds") {
+    if let Some(t) = s.seconds {
         out.push_str(&format!(": {t} s"));
     }
     out
 }
 
-fn role_line(r: &Value) -> String {
-    let mut out = word(r, "role").unwrap_or("a role").to_owned();
-    if let Some(m) = word(r, "model") {
+fn role_line(r: &SessionRole) -> String {
+    let mut out = word(&r.role).unwrap_or("a role").to_owned();
+    if let Some(m) = word(&r.model) {
         out.push_str(&format!(": {m}"));
     }
-    for (key, name) in [
-        ("turns", "turns"),
-        ("input", "input tokens"),
-        ("output", "output tokens"),
+    for (n, name) in [
+        (r.turns, "turns"),
+        (r.input, "input tokens"),
+        (r.output, "output tokens"),
     ] {
-        if let Some(n) = num(r, key) {
+        if let Some(n) = n {
             out.push_str(&format!(", {n} {name}"));
         }
     }
-    if let Some(ms) = num(r, "ms") {
+    if let Some(ms) = r.ms {
         out.push_str(&format!(", {} s of model time", ms / 1000));
     }
-    if let Some(t) = role_tools(r) {
+    if let Some(t) = pair(r.tool_calls, r.tool_errors) {
         out.push_str(&format!(", {}", t.line()));
     }
     out
@@ -205,41 +203,36 @@ impl Tools {
 /// served them, a harness that does not report them, or a planning turn.
 pub const TOOLS_MISSING: &str = "tool-call counts not recorded for this cycle";
 
-fn role_tools(r: &Value) -> Option<Tools> {
+fn pair(calls: Option<u64>, errors: Option<u64>) -> Option<Tools> {
     Some(Tools {
-        calls: num(r, "toolCalls")?,
-        errors: num(r, "toolErrors")?,
+        calls: calls?,
+        errors: errors?,
     })
 }
 
 /// The cycle's tool-call counts: the run's own, else the sum over its roles
 /// when every role names them. None when they are not all there, so a part
 /// is never passed off as the whole.
-pub fn tools(session: &Value) -> Option<Tools> {
-    if let Some(t) = role_tools(session) {
+pub fn tools(session: &SessionDetail) -> Option<Tools> {
+    if let Some(t) = pair(session.tool_calls, session.tool_errors) {
         return Some(t);
     }
-    let roles = list(session, "roles");
-    if roles.is_empty() {
+    if session.roles.is_empty() {
         return None;
     }
-    roles.iter().try_fold(
+    session.roles.iter().try_fold(
         Tools {
             calls: 0,
             errors: 0,
         },
         |sum, r| {
-            let t = role_tools(r)?;
+            let t = pair(r.tool_calls, r.tool_errors)?;
             Some(Tools {
                 calls: sum.calls + t.calls,
                 errors: sum.errors + t.errors,
             })
         },
     )
-}
-
-fn list<'a>(s: &'a Value, key: &str) -> &'a [Value] {
-    s[key].as_array().map_or(&[], Vec::as_slice)
 }
 
 /// The parts of a cycle's record, in the order the models read them.
@@ -251,10 +244,10 @@ pub fn build(c: &Cycle) -> Record {
         "tools".to_owned(),
         tools(&c.session).map_or_else(|| TOOLS_MISSING.to_owned(), Tools::line),
     );
-    for (i, s) in list(&c.session, "steps").iter().enumerate() {
+    for (i, s) in c.session.steps.iter().enumerate() {
         part(format!("step.{}", i + 1), step_line(s));
     }
-    for (i, r) in list(&c.session, "roles").iter().enumerate() {
+    for (i, r) in c.session.roles.iter().enumerate() {
         part(format!("role.{}", i + 1), role_line(r));
     }
     part("pr.title".to_owned(), cut(&c.pr.title, COMMENT_MAX));
@@ -301,17 +294,17 @@ pub fn build(c: &Cycle) -> Record {
 }
 
 /// The cycle's run time, from the session.
-pub fn run_seconds(session: &Value) -> Option<u64> {
-    num(session, "seconds")
+pub fn run_seconds(session: &SessionDetail) -> Option<u64> {
+    session.seconds
 }
 
 /// The cycle's tokens, input and output of every role, when the session
 /// names any.
-pub fn tokens(session: &Value) -> Option<u64> {
-    let roles = list(session, "roles");
-    let counts: Vec<u64> = roles
+pub fn tokens(session: &SessionDetail) -> Option<u64> {
+    let counts: Vec<u64> = session
+        .roles
         .iter()
-        .flat_map(|r| [num(r, "input"), num(r, "output")])
+        .flat_map(|r| [r.input, r.output])
         .flatten()
         .collect();
     (!counts.is_empty()).then(|| counts.iter().sum())
@@ -326,9 +319,13 @@ pub fn tokens(session: &Value) -> Option<u64> {
 /// engineer at all and are left out. `tool_counts` says whether the session
 /// held the cycle's tool-call counts, so a score made without them is told
 /// apart from one made with them, and the trend marks the week they came.
-pub fn context(session: &Value, traits_at_scoring: &[String], scored_by_release: &str) -> Value {
+pub fn context(
+    session: &SessionDetail,
+    traits_at_scoring: &[String],
+    scored_by_release: &str,
+) -> Value {
     let mut o = Map::new();
-    if let Some(t) = word(session, "tehasVersion") {
+    if let Some(t) = word(&session.tehas_version) {
         o.insert("tehas".to_owned(), json!(t));
     }
     o.insert("scored_by_release".to_owned(), json!(scored_by_release));
@@ -343,13 +340,6 @@ pub fn context(session: &Value, traits_at_scoring: &[String], scored_by_release:
     };
     o.insert("tool_counts".to_owned(), json!(counts));
     Value::Object(o)
-}
-
-/// Whether the session still has the log `word`.
-pub fn has_log(session: &Value, word: &str) -> bool {
-    list(session, "logs")
-        .iter()
-        .any(|l| l["file"].as_str() == Some(word))
 }
 
 /// How far back a factory's `factory_session` reaches: tehas keeps the runs

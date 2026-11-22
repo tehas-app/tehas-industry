@@ -20,9 +20,9 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 
+use factory_api::mcp::SessionDetail;
 use model_client::Prompt;
 use rubrics::{Rubric, RubricSet};
-use serde_json::Value;
 
 use crate::decide;
 use crate::finder::Target;
@@ -75,8 +75,8 @@ pub const NO_RUBRIC: &str = "no rubric applies to the factory's traits";
 
 /// One factory's API, for what a cycle's record needs.
 pub trait CycleApi {
-    /// The `session` object of `factory_session` for the session `id`.
-    fn session(&self, id: &str) -> impl Future<Output = Result<Value, String>>;
+    /// The `session` of `factory_session` for the session `id`.
+    fn session(&self, id: &str) -> impl Future<Output = Result<SessionDetail, String>>;
     /// The last `bytes` of the session's log `word`, masked.
     fn log_tail(
         &self,
@@ -258,12 +258,7 @@ async fn read<A: CycleApi>(
         }
         Err(e) => return Err(Unread::Down(e)),
     };
-    if !session.is_object() {
-        return Err(Unread::Cycle(format!(
-            "factory_session {id}: no session in the answer"
-        )));
-    }
-    let (log, log_error) = if record::has_log(&session, record::LOG) {
+    let (log, log_error) = if session.has_log(record::LOG) {
         match f.api.log_tail(&id, record::LOG, record::LOG_BYTES).await {
             Ok(t) => (Some(t), None),
             Err(e) => (None, Some(e)),
