@@ -3,13 +3,11 @@
 //! machine and the host's layout are provision's.
 
 pub mod alerts;
-pub mod concierge;
 pub mod gate;
 pub mod host;
 pub mod line;
 pub mod liveness;
 pub mod millwright;
-pub mod obeya;
 pub mod om;
 /// The factory commands, as `industry factory <op>` names them. Lives here
 /// rather than in `main.rs` so `host::cli` can take its host command set from
@@ -19,11 +17,8 @@ pub mod refused;
 pub mod reviews;
 pub mod status;
 pub mod tick;
-pub mod toolchain;
 pub mod usage;
 pub mod usage_db;
-pub mod wizard;
-pub mod workshop;
 
 use std::io;
 use std::path::Path;

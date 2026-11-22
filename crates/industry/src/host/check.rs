@@ -276,10 +276,19 @@ pub fn extra_milestones<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&st
         {
             continue;
         }
-        let file = format!("{}/{name}.extra", crate::workshop::MILESTONES_EXTRA);
+        let file = format!(
+            "{}/{name}.extra",
+            service_containers::workshop::MILESTONES_EXTRA
+        );
         let Ok(out) = r.ask(
             "incus",
-            &v(&["exec", crate::workshop::CONTAINER, "--", "cat", &file]),
+            &v(&[
+                "exec",
+                service_containers::workshop::CONTAINER,
+                "--",
+                "cat",
+                &file,
+            ]),
         ) else {
             continue;
         };

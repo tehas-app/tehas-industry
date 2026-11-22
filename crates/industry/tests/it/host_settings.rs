@@ -371,7 +371,7 @@ fn init_generates_the_wizard_s_key() {
         .unwrap();
     let key = settings::envfile::value_of(&written, "INDUSTRY_WIZARD_KEY")
         .unwrap_or_else(|| panic!("no wizard key in {written}"));
-    assert!(key.len() >= industry::wizard::KEY_MIN, "{key}");
+    assert!(key.len() >= service_containers::wizard::KEY_MIN, "{key}");
     assert!(said.iter().any(|m| m == "generated INDUSTRY_WIZARD_KEY"));
 }
 
@@ -407,7 +407,7 @@ fn init_generates_obeyas_key() {
         .unwrap();
     let key = settings::envfile::value_of(&written, "INDUSTRY_OBEYA_KEY")
         .unwrap_or_else(|| panic!("no Obeya key in {written}"));
-    assert!(key.len() >= industry::wizard::KEY_MIN, "{key}");
+    assert!(key.len() >= service_containers::wizard::KEY_MIN, "{key}");
     assert!(said.iter().any(|m| m == "generated INDUSTRY_OBEYA_KEY"));
     assert!(
         settings::envfile::value_of(&written, "INDUSTRY_WIZARD_KEY").is_none(),

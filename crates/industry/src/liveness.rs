@@ -22,8 +22,8 @@ use settings::Settings;
 pub use wire::liveness::{Alert, Part};
 
 use crate::alerts;
-use crate::workshop::{CONTAINER, STATE};
 use provision::backend::Output;
+use service_containers::workshop::{CONTAINER, STATE};
 
 /// The check's file in the loop's state directory. It is apart from
 /// `memory.json` so that a part failing when the loop restarts is not

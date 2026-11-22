@@ -21,11 +21,11 @@ wire = { path = "../wire" }
 # fleet does not depend back on this crate.
 fleet = { path = "../fleet" }
 gateway = { path = "../gateway" }
-# The patrol's scan user and sudoers rule, which `workshop create` makes.
-patrol = { path = "../patrol" }
 # A factory's machine: create, adopt, the lifecycle, the disk guard, the
 # archive, and the host's layout.
 provision = { path = "../provision" }
+# The services' containers, the toolchain and the host's names.
+service-containers = { path = "../service-containers" }
 chrono.workspace = true
 futures-util.workspace = true
 serde.workspace = true
@@ -38,7 +38,6 @@ remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
 toml.workspace = true
 rpassword.workspace = true
-minisign-verify.workspace = true
 github-client = { path = "../github-client" }
 rusqlite.workspace = true
 sha2.workspace = true
@@ -50,9 +49,6 @@ base64.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
 # The clock a drain test pauses and moves on.
 tokio = { workspace = true, features = ["test-util"] }
-concierge_service = { package = "concierge", path = "../concierge" }
-# The config `wizard create` writes is checked against the one the wizard reads.
-wizard_service = { package = "wizard", path = "../wizard" }
 # The MCP server, started with readers of the loop's snapshot and the
 # gateway's records, so a test reads what its tools answer and holds it to
 # their schemas in `api/mcp/`.

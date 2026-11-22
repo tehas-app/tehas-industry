@@ -14,7 +14,7 @@ pub const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/obeya"
 /// these and its README alone, so a sample no test writes any more fails
 /// [`the_directory_holds_every_sample_and_no_other`] and is not left for
 /// tehas-obeya to read as current. `config.json` and `install.json` are
-/// written by industry's tests (`crates/industry/tests/it/obeya.rs`).
+/// written by service-containers' tests (`crates/service-containers/tests/it/obeya.rs`).
 pub const ALL: &[&str] = &[
     "act.answer.not-allowed.json",
     "act.answer.not-yours.json",

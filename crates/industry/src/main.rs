@@ -1491,16 +1491,22 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
     let l = provision::layout::Layout::system();
     let runner = provision::create::System;
     let mut say = |line: &str| log(&format!("workshop: {line}"));
-    match industry::workshop::create(&runner, &l, &s, &repo, secrets, skills, &mut say) {
+    // The host's record of the skills repositories is the host's to read.
+    let installed = industry::host::skill_repos::installed(skills);
+    let skills = service_containers::workshop::Skills {
+        dir: skills,
+        installed: &installed,
+    };
+    match service_containers::workshop::create(&runner, &l, &s, &repo, secrets, skills, &mut say) {
         Ok(()) => {
             say("workshop's container is up to date");
             ExitCode::SUCCESS
         }
-        Err(industry::workshop::Stop::Settings(e)) => {
+        Err(service_containers::workshop::Stop::Settings(e)) => {
             e.lines().for_each(&mut say);
             ExitCode::from(78)
         }
-        Err(industry::workshop::Stop::Failed(e)) => {
+        Err(service_containers::workshop::Stop::Failed(e)) => {
             say(&format!("stopped: {e}"));
             ExitCode::from(1)
         }
@@ -1516,16 +1522,16 @@ fn concierge_create(repo: &Path, secrets: &Path) -> ExitCode {
     let l = provision::layout::Layout::system();
     let runner = provision::create::System;
     let mut say = |line: &str| log(&format!("concierge: {line}"));
-    match industry::concierge::create(&runner, &l, &s, repo, secrets, &mut say) {
+    match service_containers::concierge::create(&runner, &l, &s, repo, secrets, &mut say) {
         Ok(()) => {
             say("the concierge's container is up to date");
             ExitCode::SUCCESS
         }
-        Err(industry::workshop::Stop::Settings(e)) => {
+        Err(service_containers::workshop::Stop::Settings(e)) => {
             e.lines().for_each(&mut say);
             ExitCode::from(78)
         }
-        Err(industry::workshop::Stop::Failed(e)) => {
+        Err(service_containers::workshop::Stop::Failed(e)) => {
             say(&format!("stopped: {e}"));
             ExitCode::from(1)
         }
@@ -1541,16 +1547,16 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
     let l = provision::layout::Layout::system();
     let runner = provision::create::System;
     let mut say = |line: &str| log(&format!("wizard: {line}"));
-    match industry::wizard::create(&runner, &l, &s, repo, secrets, &mut say) {
+    match service_containers::wizard::create(&runner, &l, &s, repo, secrets, &mut say) {
         Ok(()) => {
             say("the wizard and its panels are up to date");
             ExitCode::SUCCESS
         }
-        Err(industry::workshop::Stop::Settings(e)) => {
+        Err(service_containers::workshop::Stop::Settings(e)) => {
             e.lines().for_each(&mut say);
             ExitCode::from(78)
         }
-        Err(industry::workshop::Stop::Failed(e)) => {
+        Err(service_containers::workshop::Stop::Failed(e)) => {
             say(&format!("stopped: {e}"));
             ExitCode::from(1)
         }
@@ -1567,7 +1573,7 @@ fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
     let l = provision::layout::Layout::system();
     let runner = provision::create::System;
     let mut say = |line: &str| log(&format!("obeya: {line}"));
-    match industry::obeya::create(
+    match service_containers::obeya::create(
         &runner,
         &l,
         &s,
@@ -1580,11 +1586,11 @@ fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
             say("Obeya is up to date");
             ExitCode::SUCCESS
         }
-        Err(industry::workshop::Stop::Settings(e)) => {
+        Err(service_containers::workshop::Stop::Settings(e)) => {
             e.lines().for_each(&mut say);
             ExitCode::from(78)
         }
-        Err(industry::workshop::Stop::Failed(e)) => {
+        Err(service_containers::workshop::Stop::Failed(e)) => {
             say(&format!("stopped: {e}"));
             ExitCode::from(1)
         }
@@ -1593,12 +1599,15 @@ fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
 
 /// `concierge status`: the service's counts, as it prints them.
 fn concierge_status() -> ExitCode {
-    match industry::concierge::status(&provision::create::System) {
+    match service_containers::concierge::status(&provision::create::System) {
         Ok(text) => {
             println!("{text}");
             ExitCode::SUCCESS
         }
-        Err(industry::workshop::Stop::Settings(e) | industry::workshop::Stop::Failed(e)) => {
+        Err(
+            service_containers::workshop::Stop::Settings(e)
+            | service_containers::workshop::Stop::Failed(e),
+        ) => {
             log(&format!("concierge: stopped: {e}"));
             ExitCode::from(1)
         }

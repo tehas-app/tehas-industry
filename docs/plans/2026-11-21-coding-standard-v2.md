@@ -756,6 +756,47 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     step 10. Step 10 left it: the container reads the skills directory
     for its files and hashes in three places, so the change is wider than
     one argument.
+    Done as a move with a prep commit first. The prep, in industry:
+    `workshop::create` takes `Skills { dir, installed }`, the skills
+    directory and the repositories main.rs reads from the host's record
+    (`host::skill_repos::installed`), and `repo_skill_names` takes the
+    repositories; the three places that read the skills directory (the
+    check of each SKILL.md, the steps that push the skills, the digest)
+    read the names once, from `WorkshopMachine::repo_skills`, so the crate
+    reads no host record of its own. They still read the directory's files
+    and push the record file into the container, as before: those are the
+    container's contents, not a host record it interprets. Obeya's
+    container asked `host::release` for `is_key` and `verify_obeya`; the
+    check of a release file's signature went to `provision::layout::release`,
+    beside the release names, as `verify_industry`, `verify_obeya` and
+    `is_key` over one private `verify_signed`, with their tests
+    (provision's tests/it/release.rs) and fixtures. host::release keeps
+    industry's key and `verify`, which asks `verify_industry` with it;
+    `verify_with` folded into that (retired.names). provision gains
+    minisign-verify and industry drops it. Obeya's tests
+    pass a version that is no crate's (9.8.7), and the two workshop tests
+    that run the built program stayed in industry as workshop_command.rs.
+    Then workshop, wizard, obeya, concierge, toolchain and host/names.rs (as
+    `names`) went whole, with each container's units, still public, with
+    their tests (names.rs from host_names.rs). The tests keep a copy of
+    provision's fake host (tests/it/common, about 80 lines), the third with
+    industry's: `Runner` is provision's trait, which testing cannot name,
+    and testing's `one_of_each` refuses a test that includes another
+    crate's test file by `#[path]`. It is one to fold at step 17, with
+    provision's and industry's, once a shared home for a `Runner` fake
+    exists. Obeya's tests read provision's signature fixtures. The crate
+    depends on factory-api (the concierge reads each factory's MCP keys),
+    github-client, net (`now`, for the workshop's App token, until R3
+    injects clocks), patrol, provision, queue (`login::is_repo`, the
+    concierge's label) and settings; not site, which nothing moved reads.
+    industry drops patrol and its dev-dependencies on the wizard and the
+    concierge. The modules moved still public, so the crate's surface is
+    about 130 items, not the table's 15, until its tests are written
+    against its root. Step 14 inherits two edges: industry's liveness.rs
+    and line.rs read `service_containers::workshop::{CONTAINER, STATE}`,
+    and the table gives industry-loop no edge to service-containers, so
+    those two names move down (to provision's layout, or passed in) before
+    the loop modules go.
 14. industry-loop takes the loop modules.
 15. industry-host. The CREDS path and the contract.md "file" row move
     with it. `host/upgrade.rs` still reads `release::version()` (the
@@ -1354,3 +1395,4 @@ of main, each grade.
 | 2026-11-22 | I9, what tehas 2.0 removes: the Dropped, To a plugin and Renamed tables and their order, with the decisions of 2026-11-22 (every millwright start through `tehas start`; the bridge dock stays in core; the shared rules move to `pages.css`; `/<pool>/v1/cluster` retired; an explicit old `release_repo` rewritten, not refused); the box parser and the old `held.clear` text on I12's list; three rows in the contract's "Changed in 2.0" | this PR |
 | 2026-11-22 | I9, every millwright start through `tehas start` (the grant row's first part): factory-api `HOST_START` moved from `OPTIONAL` into `NEEDED` (`vendor/tehas/api/features.txt` lists `host-start`), so a factory without it is not managed; millwright's `StartBy` and `Factory::start_by`, the label arm of `run::run`, `comment::render_by` and the `change` offered under a label went; `Facts::approved_by` names the allowed person whose approval a start carries out, the comment names them, and a decision whose approver changed while the model read is left; industry's `millwright::start_by` became `can_start`, which refuses an api without every `NEEDED` word. `max_starts` and `TEHAS_MILLWRIGHT_MAX_RETRIES` stay for the grant pull request. In review, the owner's decision: `Action::Change` and its check rules, `Decision::change`, `Facts::last_change`, `comment::change_of`, the model's `change` field and prompt text, and millwright's `Factory::gives_files` went (settings' `gives_files` left for I12); an older `action=change` marker still reads as a start; the script's no-park question is known by a new marker line `<!-- tehas:millwright asked=no-park -->`, with the old refine words kept for comments from before until 2.0, so its options and the refine question name `tehas start`, not `tehas:ready` or the grant; `run::NoHostStart` moved into the tests. retired.names: `StartBy`, `start_by`, `render_by`, `ask_start_by`, `Action::Change`, `change_of`, `last_change`, `CHANGE_HEAD` (`action=change` waits for the skills text). `api/surface-1.0.txt`: `marker-action change` out, `marker <!-- tehas:millwright asked=<key> -->` in | #1585 |
 | 2026-11-22 | I9, All hands (Order, step 1): the decision's pool rule goes (`Report::all_hands`, `Why::AllHands`; `plan` is off only under the disk guard; the waiting limit and the passed-over mark no longer stand aside), with its tests, and the plan test holds that every factory but a disk-held one plans; the loop's reason "industry: another project is all-hands" and `industry status`'s "another factory is all-hands" go; `observe` no longer counts a fresh status without `allHands` as down; factory-api's `Status::all_hands` goes (1 line of `api/surface-1.0.txt`), and a status carrying the field still parses, since `Status` ignores unknown fields; the status row's `all_hands` goes from `wire::status`, `api/status.schema.json`, its samples and the MCP `industry_schedule` schema and sample; `label::ALL_HANDS` goes and `label::DROPPED_UPSTREAM` holds `tehas:all-hands` apart for the labels test until the pull; the contract's "Changed in 2.0" lists it; every check's count unchanged | #1584 |
+| 2026-11-22 | I7 step 13, `service-containers` (a prep commit, a pure `git mv` commit, then the edits): workshop, wizard, obeya, concierge, toolchain and host/names.rs (as `names`) moved whole into the new crate, with each container's units and their tests; industry asks `service_containers::<module>`, with no re-export. `workshop::create` takes `Skills { dir, installed }`, main.rs reading the host's skills record, so the crate reads none of its own; the signature check went from host::release to `provision::layout::release` as `verify_industry`, `verify_obeya` and `is_key`, with its tests and fixtures, and `verify_with` folded into `host::release::verify`. `workshop-skills` stays in crates/industry/src, read by relative path; the generator's WORKSHOP_RS path moved. The crate depends on factory-api, github-client, net, patrol, provision, queue and settings (no site). New check `service-containers-inward` at 0; the crate joins `core-inward`, `adapters-inward` and `shared-inward`'s patterns; `github-statuses` follows concierge.rs and `industry-labels` reads the crate. Every count unchanged; public items 4643 to 4644 (`Skills`, and `verify_industry` for `verify_with`); `api/surface-1.0.txt` unchanged; nine names in retired.names | #1583 |
