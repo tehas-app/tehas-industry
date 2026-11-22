@@ -798,6 +798,41 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     those two names move down (to provision's layout, or passed in) before
     the loop modules go.
 14. industry-loop takes the loop modules.
+    Done as a move with a prep commit first. The prep, in industry, so the
+    loop's modules name no provision and no service-containers (provision
+    names industry-loop for D3, so cargo refuses the other edge): they reach
+    a factory through factory-api's `factory::{Backend, Factory, Output}`,
+    which provision's backend only re-exported; `tick` takes the disk guard's
+    hold from its caller in `tick::StateDir { path, disk }`, which main.rs
+    reads with `provision::disk::hold_beside` (tick.rs's private `disk_hold`
+    before); `REFRESH_TIMEOUT` went from provision's backend to
+    `wire::refreshes`, which the backend and the loop's `REFRESH_WITHIN`
+    both read, and `frozen_line` became `wire::disk::Frozen::line`. The two
+    names step 13 left, `service_containers::workshop::{CONTAINER, STATE}`,
+    are passed in, not moved down: the liveness `Probe` says where the
+    workshop keeps its state (`Probe::state`), and its Incus impl is
+    industry's `WorkshopProbe`, beside main.rs, so the loop names neither
+    and no layout crate gains the workshop's paths (provision, the plan's
+    first idea, is the crate the loop cannot name). Tests: the Incus
+    command lines went to provision's tests/it/backend.rs, the reading of
+    the finding beside the loop's state to provision's disk.rs, and the
+    loop's disk tests give the turn a hold; the tests that run the built
+    program stay in industry (status.rs, refused_command.rs,
+    status_view_command.rs), with workshop_probe.rs for `WorkshopProbe`.
+    Then tick, status, alerts, liveness, line, reviews, usage, usage_db and
+    refused went whole, still public, with their tests (refresh.rs as
+    tick_refresh.rs, beside control's refresh.rs), and lib.rs's loop lock
+    and files (`lock`, `load`, `save`, `save_status`, `save_liveness`,
+    `load_status`, `LOCK`, `SAVED`) went to industry-loop's lib.rs. The
+    crate depends on chrono, decision, factory-api, futures-util, gateway,
+    github-client (the reviews read, until I4), queue, rusqlite, serde,
+    serde_json, settings, tokio and wire; not net, which nothing moved
+    reads. industry drops decision and wire, and gateway and rusqlite
+    become its dev-dependencies. The plan names no edge rule for
+    industry-loop, so the new check `industry-loop-inward` (0) is the shell
+    crate's: no industry-host, service-containers or industry. The modules
+    moved still public, so the crate's surface is about 200 items (160 outside control), not the
+    table's 20, until its tests are written against its root.
 15. industry-host. The CREDS path and the contract.md "file" row move
     with it. `host/upgrade.rs` still reads `release::version()` (the
     current version it compares a release with): pass it in first, as
@@ -1400,3 +1435,4 @@ of main, each grade.
 | 2026-11-22 | I12, pull request 7 (the annex's order): `TEHAS_TICKET_CONCURRENCY` goes, provision's `RENAMED_MAX_CYCLES` and its arm in create's push check, and its arm in `settings::concurrency_in_env`; the `TEHAS_MAX_CYCLES` checks stay, and the tests that named the old name name `TEHAS_MAX_CYCLES`, an exported line among them; no rewrite, since 1.0 refuses the name in a factory's `instance.env` at load (`concurrency_in_env`, v1.0.0's settings lib.rs:3621) and industry.toml has no such key; both names in retired.names | #1587 |
 | 2026-11-22 | `cargo xtask config-check` shows its coverage (asked for by work-a7): an instance that loads prints `pass <instance>/<factory>` for each factory `settings::load` loaded, in name order, before its `pass <instance>` line; a failure keeps its one `fail <instance>: <reason>` line; the annex's "The config check" and I12's paragraph say so; a test holds two factories of one instance to their order | #1588 |
 | 2026-11-22 | I12, pull request 2 (the annex's order): the test-only helpers go, `store::set_releases`, `wizard::tools::READING`, `patrol::SYNC_AFTER`, `settings::is_client_id`, `Kept::age_of`, `achievements::CARDS_DAYS`, `usage_db::Store::issue_days`, engineer's `Store::copy_to` and `service_containers::names::caddyfile`, with millwright's `MW_MEM_SCRIPT` lever in tests/it/mem.rs; the names tests call `caddyfile_of`, the usage_db tests read the issue rows through `stored`, the older-of-two read rule is tested at the panel (`read_at`); no behaviour change; the distinctive names in retired.names; every checked count unchanged, public items 4643 to 4634 | #1586 |
+| 2026-11-22 | I7 step 14, `industry-loop` takes the loop (a prep commit, a pure `git mv` commit, then the edits): tick, status, alerts, liveness, line, reviews, usage, usage_db and refused moved whole into industry-loop with their tests, and industry's lib.rs lock and files with them; industry asks `industry_loop::<item>`, with no re-export. The loop names no provision or service-containers: factory-api's `factory::Backend`, the disk hold passed in as `tick::StateDir` (`provision::disk::hold_beside`), `wire::refreshes::REFRESH_TIMEOUT`, `wire::disk::Frozen::line`, and the workshop's container and state through the liveness `Probe` (`Probe::state`, industry's `WorkshopProbe`). New check `industry-loop-inward` at 0; `industry-labels` reads the crate. Every count unchanged; public items 4633 to 4645 on the merged base; `api/surface-1.0.txt` unchanged; nineteen names in retired.names | #PR |
