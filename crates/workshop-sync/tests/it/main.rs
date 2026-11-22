@@ -1,0 +1,15 @@
+//! workshop-sync's integration tests, one binary: each file here is a
+//! module. A test file of its own would link a program of its own, with
+//! every dependency in it again.
+
+mod achievements;
+mod achievements_kept;
+mod fields;
+mod github;
+mod milestones;
+mod news;
+mod obeya;
+mod progress;
+mod store;
+mod tickets;
+mod waits_store;

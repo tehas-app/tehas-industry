@@ -3,8 +3,8 @@
 
 use serde_json::{Value, json};
 use wire::usage::LiveLine;
-use workshop::board::{Book, Usage};
 use workshop::usage::{self, Panel};
+use workshop_sync::board::{Book, Usage};
 
 fn fixture() -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");

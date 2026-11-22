@@ -17,14 +17,14 @@ use testing::TestDir;
 use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::board::Known;
-use workshop::obeya::ObeyaAccess;
-use workshop::ports::GitHubSignIn;
-use workshop::store::Store;
 use workshop::web::App;
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge, form};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
+use workshop_sync::board::Known;
+use workshop_sync::obeya::ObeyaAccess;
+use workshop_sync::ports::GitHubSignIn;
+use workshop_sync::store::Store;
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";
@@ -48,12 +48,12 @@ impl Sink for Quiet {
 /// Tickets no test here reads: only their setups count, for `allowed`.
 struct NoIssues;
 
-impl workshop::ports::Issues for NoIssues {
+impl workshop_sync::ports::Issues for NoIssues {
     fn issue<'a>(
         &'a self,
         _repo: &'a str,
         _n: u64,
-    ) -> workshop::ticket_chat::Fut<'a, Option<Value>> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, Option<Value>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -63,7 +63,7 @@ impl workshop::ports::Issues for NoIssues {
         _n: u64,
         _step: &'a queue::ticket::Step,
         _token: &'a str,
-    ) -> workshop::ticket_chat::Fut<'a, String> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, String> {
         Box::pin(async { Err("no writes here".to_owned()) })
     }
 }
@@ -91,7 +91,7 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
     let ghc = Arc::new(
-        workshop::github::Gh::new(github_client::app::App {
+        workshop_sync::github::Gh::new(github_client::app::App {
             id: 1,
             pem: String::new(),
         })
@@ -129,7 +129,7 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
         endpoints: Vec::new(),
     });
     app.keep_tickets(
-        vec![workshop::ticket_chat::Setup {
+        vec![workshop_sync::ticket_chat::Setup {
             factory: FACTORY.into(),
             repo: REPO.into(),
             tickets: settings::Tickets::Labels,

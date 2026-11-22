@@ -16,11 +16,11 @@ use queue::release::{self, CAP, Moved, Plan, Slot, Write};
 use queue::{Order, Pin};
 
 use super::*;
-use crate::milestones::{As, Kind, Offer, Offers, Press, Pressed, Refused, Stage};
-use crate::obeya as rules;
-use crate::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
-use crate::ports::Forge as _;
 use workshop_auth::Served as _;
+use workshop_sync::milestones::{As, Kind, Offer, Offers, Press, Pressed, Refused, Stage};
+use workshop_sync::obeya as rules;
+use workshop_sync::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
+use workshop_sync::ports::Forge as _;
 
 /// What a comment on a ticket with an open millwright ask is told first:
 /// posted, it would be taken as the answer.
@@ -466,7 +466,7 @@ impl App {
     /// What the milestones pass of `f` makes Obeya's board from: the queue
     /// and the open issues as the last sync read them, and when that sync
     /// began. None before a sync has read GitHub.
-    pub fn lineup(&self, f: &str) -> Option<crate::milestones::Lineup> {
+    pub fn lineup(&self, f: &str) -> Option<workshop_sync::milestones::Lineup> {
         let tab = self.board.tabs.get(f)?;
         let managed = self.managed(f);
         let stored = self.store.order(f).ok()?;
@@ -479,7 +479,7 @@ impl App {
             .filter(|(n, issue)| rules::urgent_of(issue, &view, **n, managed))
             .map(|(n, _)| *n)
             .collect();
-        Some(crate::milestones::Lineup {
+        Some(workshop_sync::milestones::Lineup {
             order: queue::reconcile(&stored, &view),
             skip: rules::not_placed(&s.open),
             urgent,
@@ -492,7 +492,7 @@ impl App {
     /// millwright's chat hears it as a note, and every Obeya stream of the
     /// factory as a `refill`, which Obeya tells in the chats about the
     /// tickets that moved. The sync reads the releases again.
-    pub fn refilled(&self, f: &str, r: crate::milestones::Refilled) {
+    pub fn refilled(&self, f: &str, r: workshop_sync::milestones::Refilled) {
         let named: Vec<String> = r.tickets.iter().map(|n| format!("#{n}")).collect();
         self.note(
             f,
@@ -602,7 +602,7 @@ impl App {
             .store
             .releases(f)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        Ok(crate::milestones::offers(
+        Ok(workshop_sync::milestones::offers(
             &view,
             setup.release.as_ref().map(|r| r.roll),
             &kept,
@@ -647,7 +647,7 @@ impl App {
         &self,
         f: &str,
         req: Request<Incoming>,
-    ) -> Result<(Kind, Option<Arc<crate::github::Gh>>, Offer), Box<Response<Out>>> {
+    ) -> Result<(Kind, Option<Arc<workshop_sync::github::Gh>>, Offer), Box<Response<Out>>> {
         let asked = object(req).await?;
         let kind = match asked["kind"].as_str() {
             Some("minor") => Kind::Minor,
@@ -709,7 +709,7 @@ impl App {
         } else {
             Press::Patch
         };
-        let done = crate::milestones::press(
+        let done = workshop_sync::milestones::press(
             &*gh,
             setup,
             &self.store,
@@ -766,7 +766,8 @@ impl App {
             return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
         };
         let done =
-            crate::milestones::release_bump(&*gh, setup, &self.store, person.token(), kind).await;
+            workshop_sync::milestones::release_bump(&*gh, setup, &self.store, person.token(), kind)
+                .await;
         self.release_pressed(f);
         match done {
             Ok(r) => json_answer(
@@ -1170,7 +1171,7 @@ impl App {
         if pulls.is_empty() {
             pulls.extend(history.iter().flatten().rev().find_map(|c| {
                 c.pr.as_deref()
-                    .and_then(crate::progress::pr_of_url)
+                    .and_then(workshop_sync::progress::pr_of_url)
                     .map(|p| p.number)
             }));
         }

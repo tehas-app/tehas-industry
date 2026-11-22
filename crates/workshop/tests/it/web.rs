@@ -13,11 +13,11 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assets::{KIT_JS, MILESTONES_JS};
-use workshop::store::Store;
 use workshop::web::{App, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::{Keep, Sink};
+use workshop_sync::store::Store;
 
 const FACTORY: &str = "acme-web";
 const CHAT: &str = "chat.example.org";
@@ -1154,8 +1154,8 @@ async fn queue_cli_fails_closed() {
 // --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
 
 use testing::TestDir;
-use workshop::ports::GitHubSignIn;
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
+use workshop_sync::ports::GitHubSignIn;
 
 const LANDING: &str = "industry.example.org";
 const WIZARD: &str = "http://wizard.tehas";
@@ -1166,7 +1166,7 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 /// cookie.
 async fn signed_server() -> (Server, Arc<Auth>, String) {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
+    let gh = Arc::new(workshop_sync::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));
@@ -1461,7 +1461,7 @@ async fn a_landing_sign_out_ends_the_frame_session() {
 #[tokio::test]
 async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
+    let gh = Arc::new(workshop_sync::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));
@@ -1535,8 +1535,8 @@ fn queue_cli_names_a_bad_move() {
 
 const INDUSTRY: &str = "industry.example.org";
 
-fn managed(release: bool) -> workshop::milestones::Setup {
-    workshop::milestones::Setup {
+fn managed(release: bool) -> workshop_sync::milestones::Setup {
+    workshop_sync::milestones::Setup {
         factory: FACTORY.to_owned(),
         repo: "acme/acme-web".to_owned(),
         release: release.then(|| settings::Release {
@@ -1560,8 +1560,8 @@ impl Server {
     }
 }
 
-fn milestone_view(release: bool) -> workshop::milestones::View {
-    let m = |number, title: &str| workshop::milestones::Milestone {
+fn milestone_view(release: bool) -> workshop_sync::milestones::View {
+    let m = |number, title: &str| workshop_sync::milestones::Milestone {
         number,
         title: title.to_owned(),
         open: true,
@@ -1569,7 +1569,7 @@ fn milestone_view(release: bool) -> workshop::milestones::View {
         closed_issues: 1,
         due: None,
     };
-    workshop::milestones::view(
+    workshop_sync::milestones::view(
         &managed(release),
         &[m(1, "0.9 Ripeä Ilves"), m(2, "0.10 Rohkea Karhu")],
         &["v0.9.1".to_owned()],
@@ -1637,11 +1637,11 @@ async fn a_factory_without_release_settings_shows_no_buttons() {
 }
 
 /// [`milestone_view`] with a pending press, as the store would give it.
-fn pressed_view() -> workshop::milestones::View {
+fn pressed_view() -> workshop_sync::milestones::View {
     let mut v = milestone_view(true);
-    v.pending = Some(workshop::milestones::Pending {
+    v.pending = Some(workshop_sync::milestones::Pending {
         version: "0.9.2".into(),
-        kind: workshop::milestones::Kind::Patch,
+        kind: workshop_sync::milestones::Kind::Patch,
         pull: 100,
         pressed_by: "janit".into(),
         pressed_at: 1,
@@ -1925,8 +1925,8 @@ async fn a_message_while_a_person_holds_control_is_taken_and_they_keep_it() {
 
 #[tokio::test]
 async fn the_message_route_stands_outside_the_sign_in_and_nothing_else_does() {
-    use workshop::github::Gh;
     use workshop_auth::{Auth, Sites};
+    use workshop_sync::github::Gh;
     let s = server().await;
     let gh = Arc::new(Gh::new(github_client::app::App {
         id: 1,
@@ -2044,7 +2044,7 @@ async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
 #[tokio::test]
 async fn serves_needs_the_wizard_s_key_and_names_what_is_served() {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
+    let gh = Arc::new(workshop_sync::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));
@@ -2092,8 +2092,11 @@ struct SkillsFloor(Mutex<BTreeMap<String, usize>>);
 
 const SKILLS: &str = include_str!("../../../factory-api/tests/fixtures/plugin-skills.json");
 
-impl workshop::ports::Floor for SkillsFloor {
-    fn status<'a>(&'a self, _: &'a str) -> workshop::ticket_chat::Fut<'a, factory_api::Status> {
+impl workshop_sync::ports::Floor for SkillsFloor {
+    fn status<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::Status> {
         Box::pin(async { Err("not read here".to_owned()) })
     }
 
@@ -2101,7 +2104,7 @@ impl workshop::ports::Floor for SkillsFloor {
         &'a self,
         _: &'a str,
         _: u64,
-    ) -> workshop::ticket_chat::Fut<'a, factory_api::History> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::History> {
         Box::pin(async { Err("not read here".to_owned()) })
     }
 
@@ -2109,7 +2112,7 @@ impl workshop::ports::Floor for SkillsFloor {
         &'a self,
         factory: &'a str,
         chat: factory_api::ChatHost,
-    ) -> workshop::ticket_chat::Fut<'a, factory_api::PluginSkills> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::PluginSkills> {
         Box::pin(async move {
             let reads = {
                 let mut n = self.0.lock().unwrap();
@@ -2142,7 +2145,7 @@ async fn skills_of(s: &Server, query: &str, headers: &[(&str, &str)]) -> (u16, S
 #[tokio::test]
 async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
+    let gh = Arc::new(workshop_sync::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));
@@ -2166,7 +2169,7 @@ async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
     );
     let floor = Arc::new(SkillsFloor::default());
     s.app
-        .keep_floor(Arc::clone(&floor) as Arc<dyn workshop::ports::Floor>);
+        .keep_floor(Arc::clone(&floor) as Arc<dyn workshop_sync::ports::Floor>);
     let key = &[("x-industry-wizard", WIZARD_KEY)];
 
     let (status, body) = skills_of(&s, "factory=acme-web&chat=wizard", &[]).await;
@@ -2242,12 +2245,12 @@ fn graph_issue(n: u64, labels: &[String]) -> Value {
     })
 }
 
-impl workshop::ports::Issues for FramedIssues {
+impl workshop_sync::ports::Issues for FramedIssues {
     fn issue<'a>(
         &'a self,
         _repo: &'a str,
         n: u64,
-    ) -> workshop::ticket_chat::Fut<'a, Option<Value>> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, Option<Value>> {
         let got = self.0.lock().unwrap().get(&n).map(|l| graph_issue(n, l));
         let slow = self.1;
         Box::pin(async move {
@@ -2262,7 +2265,7 @@ impl workshop::ports::Issues for FramedIssues {
         _n: u64,
         _step: &'a queue::ticket::Step,
         _token: &'a str,
-    ) -> workshop::ticket_chat::Fut<'a, String> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, String> {
         Box::pin(async move { Ok(format!("https://github.com/{REPO}/issues/1#c")) })
     }
 }
@@ -2358,22 +2361,22 @@ async fn rest_github(labels: Labels, late: Labels, slow: Duration) -> (String, R
 /// text, then says so.
 struct Proposer;
 
-impl workshop::assistant::Ask for Proposer {
+impl workshop_sync::assistant::Ask for Proposer {
     fn ask<'a>(
         &'a self,
         messages: &'a [Value],
         _tools: &'a [Value],
-    ) -> workshop::ticket_chat::Fut<'a, workshop::assistant::Answer> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, workshop_sync::assistant::Answer> {
         let answered = messages.last().is_some_and(|m| m["role"] == "tool");
         Box::pin(async move {
-            Ok(workshop::assistant::Answer {
+            Ok(workshop_sync::assistant::Answer {
                 text: answered.then(|| "Here is the new title and text.".to_owned()),
                 calls: if answered {
                     Vec::new()
                 } else {
-                    vec![workshop::assistant::Call {
+                    vec![workshop_sync::assistant::Call {
                         id: "c1".into(),
-                        name: workshop::assistant::PROPOSE_CHANGE.into(),
+                        name: workshop_sync::assistant::PROPOSE_CHANGE.into(),
                         args: json!({"title": "A better title", "body": "Better text"}),
                     }]
                 },
@@ -2386,8 +2389,8 @@ impl workshop::assistant::Ask for Proposer {
 
 struct NoRuns;
 
-impl workshop::assistant::Runs for NoRuns {
-    fn status(&self) -> workshop::ticket_chat::Fut<'_, Value> {
+impl workshop_sync::assistant::Runs for NoRuns {
+    fn status(&self) -> workshop_sync::ticket_chat::Fut<'_, Value> {
         Box::pin(async { Ok(json!({})) })
     }
 }
@@ -2435,7 +2438,7 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
     let late: Labels = Arc::default();
     let (url, calls) = rest_github(Arc::clone(&labels), Arc::clone(&late), rest).await;
     let gh = Arc::new(
-        workshop::github::Gh::new(github_client::app::App {
+        workshop_sync::github::Gh::new(github_client::app::App {
             id: 1,
             pem: String::new(),
         })
@@ -2460,13 +2463,13 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
     };
     s.app
         .wizard_with(WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()).with_factories(on));
-    s.app.set_known(workshop::board::Known {
+    s.app.set_known(workshop_sync::board::Known {
         factories: [FACTORY.to_owned()].into(),
         repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
         endpoints: Vec::new(),
     });
     s.app.keep_tickets(
-        vec![workshop::ticket_chat::Setup {
+        vec![workshop_sync::ticket_chat::Setup {
             factory: FACTORY.into(),
             repo: REPO.into(),
             tickets: settings::Tickets::Managed,
@@ -2479,7 +2482,7 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
         Arc::new(Proposer),
         [(
             FACTORY.to_owned(),
-            Arc::new(NoRuns) as Arc<dyn workshop::assistant::Runs>,
+            Arc::new(NoRuns) as Arc<dyn workshop_sync::assistant::Runs>,
         )]
         .into(),
     );
@@ -2757,8 +2760,11 @@ async fn the_framed_ticket_page_refuses_a_cookie_alone() {
 /// the time given: nothing running, and no history.
 struct SlowFloor(Duration);
 
-impl workshop::ports::Floor for SlowFloor {
-    fn status<'a>(&'a self, _: &'a str) -> workshop::ticket_chat::Fut<'a, factory_api::Status> {
+impl workshop_sync::ports::Floor for SlowFloor {
+    fn status<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::Status> {
         let slow = self.0;
         Box::pin(async move {
             tokio::time::sleep(slow).await;
@@ -2781,7 +2787,7 @@ impl workshop::ports::Floor for SlowFloor {
         &'a self,
         _: &'a str,
         _: u64,
-    ) -> workshop::ticket_chat::Fut<'a, factory_api::History> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::History> {
         let slow = self.0;
         Box::pin(async move {
             tokio::time::sleep(slow).await;
@@ -2793,7 +2799,7 @@ impl workshop::ports::Floor for SlowFloor {
         &'a self,
         _: &'a str,
         _: factory_api::ChatHost,
-    ) -> workshop::ticket_chat::Fut<'a, factory_api::PluginSkills> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::PluginSkills> {
         Box::pin(async { Err("not read here".to_owned()) })
     }
 }

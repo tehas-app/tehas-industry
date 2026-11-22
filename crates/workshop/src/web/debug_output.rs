@@ -3,7 +3,7 @@
 //! own experimental setting; industry answers them for any signed-in
 //! reader of the factory, and keeps nothing more for them.
 //!
-//! - `GET .../ticket/<n>/debug`: the flow, verbatim (`crate::flow`), as
+//! - `GET .../ticket/<n>/debug`: the flow, verbatim (`workshop_sync::flow`), as
 //!   `{"api": 1, "issue", "events", "capped", "unread"}`. Each event is
 //!   `{"at", "who", "kind", ...}`, `at` in RFC 3339 to the second, oldest
 //!   first:
@@ -30,9 +30,9 @@
 //!   "private"}`.
 
 use super::*;
-use crate::flow::{self, Event};
-use crate::obeya as rules;
 use crate::report;
+use workshop_sync::flow::{self, Event};
+use workshop_sync::obeya as rules;
 
 /// How many pages of 100 of the forge's timeline are read. Past them the
 /// newest events are not read, and the answer says `capped`.

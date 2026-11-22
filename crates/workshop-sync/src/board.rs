@@ -22,30 +22,30 @@ use workshop_auth::presence::Presence;
 use workshop_sessions::session::Sink;
 
 /// The App's kept state and its channels.
-pub(crate) struct Board {
+pub struct Board {
     /// The sessions' own: each new line's sequence number, which the
     /// streams follow.
-    pub(crate) notify: broadcast::Sender<(String, i64)>,
+    pub notify: broadcast::Sender<(String, i64)>,
     /// What every open stream hears of.
-    pub(crate) changes: broadcast::Sender<Change>,
+    pub changes: broadcast::Sender<Change>,
     /// Each new line of seconds, for the pages' live streams.
-    pub(crate) live: broadcast::Sender<()>,
+    pub live: broadcast::Sender<()>,
     /// The factories of `[workshop]`, each with its session.
-    pub(crate) tabs: BTreeMap<String, Tab>,
-    pub(crate) status: Mutex<Option<Status>>,
-    pub(crate) known: Mutex<Known>,
-    pub(crate) usage: Mutex<KeptUsage>,
-    pub(crate) activity: Mutex<activity::Kept>,
+    pub tabs: BTreeMap<String, Tab>,
+    pub status: Mutex<Option<Status>>,
+    pub known: Mutex<Known>,
+    pub usage: Mutex<KeptUsage>,
+    pub activity: Mutex<activity::Kept>,
     /// The achievements reads: the closed issues and the history lines of each
     /// factory, each with the failure of its own.
-    pub(crate) achievements: Mutex<Achievements>,
-    pub(crate) floor_read: Mutex<FloorRead>,
+    pub achievements: Mutex<Achievements>,
+    pub floor_read: Mutex<FloorRead>,
 }
 
 impl Board {
     /// The board of `tabs`, with `notify` the sessions' channel and
     /// `book` the token panel's kept colours.
-    pub(crate) fn new(
+    pub fn new(
         notify: broadcast::Sender<(String, i64)>,
         tabs: Vec<(String, Arc<dyn Sink>)>,
         book: Book,
@@ -86,56 +86,56 @@ impl Board {
 
 /// What the last sync of a factory's queue saw.
 #[derive(Default)]
-pub(crate) struct Synced {
+pub struct Synced {
     /// None until GitHub was first read.
-    pub(crate) view: Option<View>,
+    pub view: Option<View>,
     /// When `view` was read, in Unix seconds: a failed sync leaves it, so
     /// the queue's age says how old what it shows is.
-    pub(crate) read_at: Option<i64>,
-    pub(crate) next: Vec<u64>,
+    pub read_at: Option<i64>,
+    pub next: Vec<u64>,
     /// Each issue the overlap hold kept out of the start order on the last
     /// sync, with why (`github::overlap_says`), for the page (#824).
-    pub(crate) held: BTreeMap<u64, String>,
+    pub held: BTreeMap<u64, String>,
     /// Why the labels are left as they are, when the last sync failed.
-    pub(crate) paused: Option<String>,
+    pub paused: Option<String>,
     /// What the line's record takes from the last sync: each open issue's
     /// creation, and the cycles the factory said were running.
-    pub(crate) created: BTreeMap<u64, i64>,
-    pub(crate) running: u32,
+    pub created: BTreeMap<u64, i64>,
+    pub running: u32,
     /// Each open issue as the last sync read it: a ticket page's first view
     /// is built from it with no call to GitHub.
-    pub(crate) open: BTreeMap<u64, Value>,
+    pub open: BTreeMap<u64, Value>,
     /// When the sync under way began its read, and when the one that gave
     /// `view` began: what the milestones pass changed after it is not in
     /// `view`.
-    pub(crate) started: Option<i64>,
-    pub(crate) read_from: Option<i64>,
+    pub started: Option<i64>,
+    pub read_from: Option<i64>,
     /// What the queue rule learnt of the issues the factory keeps refusing
     /// (`queue::stall`), for the next sync. A restart forgets it, which
     /// stalls nothing.
-    pub(crate) stalls: queue::stall::Stalls,
+    pub stalls: queue::stall::Stalls,
     /// Whether the factory's features list `answer`, as the sync read them
     /// last. None until read: an answer press then waits for the read.
-    pub(crate) answer: Option<bool>,
+    pub answer: Option<bool>,
 }
 
-pub(crate) struct Tab {
-    pub(crate) sink: Arc<dyn Sink>,
-    pub(crate) presence: Mutex<Presence>,
-    pub(crate) synced: Mutex<Synced>,
+pub struct Tab {
+    pub sink: Arc<dyn Sink>,
+    pub presence: Mutex<Presence>,
+    pub synced: Mutex<Synced>,
     /// Held from reading the stored order to writing it, so two moves, or
     /// a move and a sync, do not write over each other.
-    pub(crate) moves: tokio::sync::Mutex<()>,
+    pub moves: tokio::sync::Mutex<()>,
     /// A press asks for a sync through it, which runs at once.
-    pub(crate) sync: Arc<Notify>,
+    pub sync: Arc<Notify>,
     /// The factory's events ask for a sync through it, which waits for
     /// `queue::budget::sync_wait`.
-    pub(crate) events: Arc<Notify>,
+    pub events: Arc<Notify>,
 }
 
 /// A change every open stream of the factory hears of.
 #[derive(Clone, Debug)]
-pub(crate) enum Change {
+pub enum Change {
     Queue(String),
     Presence(String),
     Waits(String),
@@ -153,30 +153,28 @@ pub(crate) enum Change {
 
 /// How long a factory's plugin skills are used again, in seconds: they
 /// change only when a plugin is built or its grants change.
-pub(crate) const FLOOR_SKILLS_FRESH: i64 = 60;
+pub const FLOOR_SKILLS_FRESH: i64 = 60;
 
 /// What the gate last said of each factory and each ticket's history, and
 /// when, for the progress line. A failed read is kept as none for as long,
 /// so a gate that does not answer is not asked on every page.
 #[derive(Default)]
-pub(crate) struct FloorRead {
-    pub(crate) status: BTreeMap<String, (i64, Option<factory_api::Status>)>,
-    pub(crate) history: BTreeMap<(String, u64), (i64, Option<Lines>)>,
-    pub(crate) skills: SkillsRead,
+pub struct FloorRead {
+    pub status: BTreeMap<String, (i64, Option<factory_api::Status>)>,
+    pub history: BTreeMap<(String, u64), (i64, Option<Lines>)>,
+    pub skills: SkillsRead,
 }
 
 /// Each factory's plugin skills for each chat host, and when they were read.
 /// Only a read that answered is kept: a host shown no skills because the
 /// gate failed would be told the factory has none.
 #[derive(Default)]
-pub(crate) struct SkillsRead(
-    BTreeMap<(String, factory_api::ChatHost), (i64, factory_api::PluginSkills)>,
-);
+pub struct SkillsRead(BTreeMap<(String, factory_api::ChatHost), (i64, factory_api::PluginSkills)>);
 
 impl SkillsRead {
     /// The skills read for `f` and `chat` less than `FLOOR_SKILLS_FRESH`
     /// before `at`.
-    pub(crate) fn fresh(
+    pub fn fresh(
         &self,
         f: &str,
         chat: factory_api::ChatHost,
@@ -188,7 +186,7 @@ impl SkillsRead {
             .map(|(_, s)| s.clone())
     }
 
-    pub(crate) fn keep(
+    pub fn keep(
         &mut self,
         f: &str,
         chat: factory_api::ChatHost,
@@ -200,7 +198,7 @@ impl SkillsRead {
 }
 
 /// One ticket's lines of `tehas history`, oldest first.
-pub(crate) type Lines = Vec<factory_api::Cycle>;
+pub type Lines = Vec<factory_api::Cycle>;
 
 /// What the settings say of the factories, for the pages: which names are
 /// factories, the repository of each factory with a chat, for its GitHub
@@ -303,22 +301,22 @@ impl Usage {
 
 /// The token use the landing page shows.
 #[derive(Default)]
-pub(crate) struct KeptUsage {
+pub struct KeptUsage {
     /// The gate's answer as read, and when, by the server's clock.
-    pub(crate) last: Option<(Usage, i64)>,
+    pub last: Option<(Usage, i64)>,
     /// Whether the last time the gate was asked it gave no answer.
-    pub(crate) failed: bool,
-    pub(crate) book: Book,
+    pub failed: bool,
+    pub book: Book,
     /// The last line of the gate's `live --json`, and when it was read.
-    pub(crate) live: Option<(LiveLine, i64)>,
+    pub live: Option<(LiveLine, i64)>,
 }
 
 /// The oldest line of seconds still drawn, by the server's clock. The gate
 /// sends one a second, so this is a stream that has stopped, not a slow one.
-pub(crate) const LIVE_MAX_AGE: i64 = 30;
+pub const LIVE_MAX_AGE: i64 = 30;
 
 impl KeptUsage {
-    pub(crate) fn live(&self) -> Option<&LiveLine> {
+    pub fn live(&self) -> Option<&LiveLine> {
         self.live
             .as_ref()
             .filter(|(_, at)| (now() - at).abs() <= LIVE_MAX_AGE)

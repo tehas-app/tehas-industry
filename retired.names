@@ -387,3 +387,36 @@ workshop_auth::authorize_url	#1571
 # Ordering::start_order, a pass-through to Ordering::features, deleted in #1576.
 fn start_order(	#1576
 .start_order()	#1576
+
+# The workshop's GitHub sync, store, board and ports, moved to workshop-sync
+# in #PRNUM: callers name workshop_sync::<module>. The stand-in traits and
+# GitHubSignIn went to workshop_sync::ports, Known from pages and the
+# usage answer's Book and SLOTS from usage to workshop_sync::board.
+\bworkshop::achievements\b	#PRNUM
+\bworkshop::activity\b	#PRNUM
+\bworkshop::assistant\b	#PRNUM
+\bworkshop::board\b	#PRNUM
+\bworkshop::fields\b	#PRNUM
+\bworkshop::flow\b	#PRNUM
+\bworkshop::github\b	#PRNUM
+\bworkshop::liveness\b	#PRNUM
+\bworkshop::milestones\b	#PRNUM
+\bworkshop::news\b	#PRNUM
+\bworkshop::obeya\b	#PRNUM
+\bworkshop::ports\b	#PRNUM
+\bworkshop::progress\b	#PRNUM
+\bworkshop::store\b	#PRNUM
+\bworkshop::ticket_chat\b	#PRNUM
+\bworkshop::tickets\b	#PRNUM
+\bworkshop::watch\b	#PRNUM
+github::GitHubSignIn	#PRNUM
+milestones::Forge	#PRNUM
+ticket_chat::Issues	#PRNUM
+github::Orders	#PRNUM
+watch::Floor	#PRNUM
+watch::Answering	#PRNUM
+assistant::Reads	#PRNUM
+pages::Known	#PRNUM
+usage::Book	#PRNUM
+usage::SLOTS	#PRNUM
+crates/workshop/src/obeya	#PRNUM

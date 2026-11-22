@@ -17,14 +17,14 @@ use testing::TestDir;
 use testing::fake_github::{self, Call, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::board::Known;
-use workshop::ports::GitHubSignIn;
-use workshop::store::{Filed, Store};
 use workshop::web::App;
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
+use workshop_sync::board::Known;
+use workshop_sync::ports::GitHubSignIn;
+use workshop_sync::store::{Filed, Store};
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";
@@ -111,7 +111,7 @@ async fn rig_on(gh: Fake) -> Rig {
         vec![(FACTORY.to_string(), sink)],
     );
     let ghc = Arc::new(
-        workshop::github::Gh::new(github_client::app::App {
+        workshop_sync::github::Gh::new(github_client::app::App {
             id: 1,
             pem: APP_KEY.to_owned(),
         })

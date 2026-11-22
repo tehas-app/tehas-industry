@@ -34,21 +34,11 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, broadcast, mpsc};
 
-use crate::achievements::{self, Kept as Achievements};
 use crate::achievements_panel;
-use crate::activity;
-use crate::assistant::{self, Ask, Runs};
-use crate::board::{Board, Book, Change, Known, Lines, Tab, Usage};
 use crate::fragment;
-use crate::github::Gh;
 use crate::issues_kept::IssuesKept;
-use crate::milestones::{self, Press, Refused, Setup};
 use crate::pages;
-use crate::ports::{Floor, Issues, Reads};
-use crate::progress;
-use crate::store::{ChatKind, Store};
 use crate::terminal;
-use crate::ticket_chat::{self, Fut, Setup as TicketSetup};
 use crate::ticket_parts;
 use crate::usage::{self, Panel};
 use crate::wizard_api;
@@ -60,6 +50,16 @@ use workshop_auth::{self as auth, Auth, Seat};
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::{Keep, Sink};
+use workshop_sync::achievements::{self, Kept as Achievements};
+use workshop_sync::activity;
+use workshop_sync::assistant::{self, Ask, Runs};
+use workshop_sync::board::{Board, Book, Change, Known, Lines, Tab, Usage};
+use workshop_sync::github::Gh;
+use workshop_sync::milestones::{self, Press, Refused, Setup};
+use workshop_sync::ports::{Floor, Issues, Reads};
+use workshop_sync::progress;
+use workshop_sync::store::{ChatKind, Store};
+use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
 
 mod debug_output;
 mod fragments;
@@ -271,7 +271,7 @@ pub struct App {
     wizard_kept: wizard_api::Kept,
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/obeya/` route is 401.
-    obeya: OnceLock<crate::obeya::ObeyaAccess>,
+    obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
     /// Who may write to each repository, as GitHub said and when, by
     /// (repository, login in lower case): whose comment answers the
     /// millwright's ask.
@@ -811,9 +811,9 @@ fn event(name: &str, id: Option<i64>, data: &Value) -> Bytes {
     Bytes::from(format!("{id}event: {name}\ndata: {data}\n\n"))
 }
 
-/// The App as the passes reach it ([`crate::watch::Hub`]): each call is the
+/// The App as the passes reach it ([`workshop_sync::watch::Hub`]): each call is the
 /// App's own.
-impl crate::watch::Hub for App {
+impl workshop_sync::watch::Hub for App {
     fn note(&self, factory: &str, text: &str) {
         App::note(self, factory, text);
     }
@@ -1289,7 +1289,7 @@ impl App {
 
     /// From now on Obeya may sign people in through the landing site, and
     /// call the `/obeya/` routes.
-    pub fn obeya_with(&self, obeya: crate::obeya::ObeyaAccess) {
+    pub fn obeya_with(&self, obeya: workshop_sync::obeya::ObeyaAccess) {
         let _ = self.obeya.set(obeya);
     }
 
@@ -1444,7 +1444,12 @@ impl App {
         path: &str,
         req: Request<Incoming>,
     ) -> Response<Out> {
-        let unknown = || error(StatusCode::UNAUTHORIZED, crate::obeya::says::KEY_REFUSED);
+        let unknown = || {
+            error(
+                StatusCode::UNAUTHORIZED,
+                workshop_sync::obeya::says::KEY_REFUSED,
+            )
+        };
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return unknown();
         };
@@ -3711,7 +3716,7 @@ impl App {
                     if r.logged.is_none()
                         && (r.kind == ChatKind::Say
                             || (r.kind == ChatKind::Assistant
-                                && r.text != crate::assistant::NO_ANSWER)) =>
+                                && r.text != workshop_sync::assistant::NO_ANSWER)) =>
                 {
                     logs = Some(r.id);
                     queue::ticket::Action::Log {
@@ -3923,14 +3928,14 @@ impl App {
             Ok(AnswerOutcome::BadArgument | AnswerOutcome::StoreFailed) => {
                 return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
-            Err(crate::watch::AnswerFault::Unknown) => {
+            Err(workshop_sync::watch::AnswerFault::Unknown) => {
                 eprintln!("industry-workshop: {f}: #{n}: tehas answer: no answer in time");
                 return Err(refuse(
                     StatusCode::GATEWAY_TIMEOUT,
                     ticket_chat::ANSWER_UNKNOWN,
                 ));
             }
-            Err(crate::watch::AnswerFault::Failed(e)) => {
+            Err(workshop_sync::watch::AnswerFault::Failed(e)) => {
                 eprintln!("industry-workshop: {f}: #{n}: tehas answer: {e}");
                 return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
@@ -4014,7 +4019,7 @@ impl App {
             open: issue["state"].as_str().is_none_or(|s| s == "OPEN"),
             underway: queue::release::underway(&view, n),
             open_parts: view.epics.get(&n).map_or(0, |e| e.parts.len()),
-            pull: crate::obeya::open_pulls(issue).first().copied(),
+            pull: workshop_sync::obeya::open_pulls(issue).first().copied(),
             of_found,
         })
     }
@@ -4055,7 +4060,7 @@ impl App {
                 eprintln!("industry-workshop: {f}: #{n}: {e}");
                 // A token GitHub no longer takes ends the person's sessions
                 // everywhere, as the wizard's writes do.
-                if crate::obeya::sign_in_refused(&e)
+                if workshop_sync::obeya::sign_in_refused(&e)
                     && let Some(auth) = self.auth.get()
                 {
                     auth.end_login(&person.login);
@@ -4436,7 +4441,7 @@ impl App {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
                 // A token GitHub no longer takes ends the person's sessions,
                 // Obeya's with them, as the ticket page's presses do.
-                if crate::obeya::sign_in_refused(&why) {
+                if workshop_sync::obeya::sign_in_refused(&why) {
                     auth.end_login(&person.login);
                     return error(StatusCode::UNAUTHORIZED, "sign in first");
                 }

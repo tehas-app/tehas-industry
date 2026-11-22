@@ -14,8 +14,8 @@ use std::fmt::Write as _;
 
 use askama::Template;
 
-use crate::board::Known;
 use wire::status::{Factory, Pool, View};
+use workshop_sync::board::Known;
 
 /// The release this binary belongs to: the industry crate's version, which
 /// is what the release is tagged with. `build.rs` reads it.

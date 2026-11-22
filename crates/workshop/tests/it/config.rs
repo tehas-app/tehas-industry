@@ -149,7 +149,7 @@ fn the_app_id_is_githubs_else_the_old_secret_beside_the_key() {
 
 #[test]
 fn a_github_remote_names_its_repository() {
-    use workshop::github::repo_of_remote;
+    use workshop_sync::github::repo_of_remote;
     for url in [
         "https://github.com/acme/industry-settings.git\n",
         "https://github.com/acme/industry-settings",

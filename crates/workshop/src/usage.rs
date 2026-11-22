@@ -17,8 +17,8 @@ use std::fmt::Write as _;
 use chrono::{DateTime, Duration, Timelike, Utc};
 use wire::usage::{Flow, Group, LIVE_SECONDS, LiveLine, NO_PERSON, Seconds as LiveSeconds};
 
-use crate::board::{Book, SLOTS, USAGE_DAYS, Usage};
 use crate::pages::escape;
+use workshop_sync::board::{Book, SLOTS, USAGE_DAYS, Usage};
 
 /// Past this many seconds the numbers are marked with their age.
 pub const OLD_SECONDS: i64 = 120;

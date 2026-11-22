@@ -18,9 +18,9 @@ use hyper::Method;
 use queue::ticket::{self, Ticket, label};
 use serde_json::{Value, json};
 
-use crate::github::{Gh, split_repo};
-use crate::store::{Filed, Store};
 use workshop_auth::{Person, Served};
+use workshop_sync::github::{Gh, split_repo};
+use workshop_sync::store::{Filed, Store};
 
 /// The line a filed issue's body starts with.
 pub const SHAPED: &str = "Shaped with the ticket wizard.";
@@ -479,9 +479,9 @@ pub fn walk_back(issue: &Value, now: &Ticket, login: &str, triage: bool) -> (boo
                 }
                 _ => false,
             });
-    let labels = crate::github::labels_of(issue);
+    let labels = workshop_sync::github::labels_of(issue);
     let cycle_started = label::CYCLE.iter().any(|l| labels.contains(l))
-        || crate::github::label_events(issue)
+        || workshop_sync::github::label_events(issue)
             .iter()
             .any(|e| e.added && label::CYCLE.contains(&e.label.as_str()));
     (
@@ -909,7 +909,7 @@ async fn save(
     }
 }
 
-/// Obeya's "Add to the ticket": `point`, which [`crate::obeya::point_of`]
+/// Obeya's "Add to the ticket": `point`, which [`workshop_sync::obeya::point_of`]
 /// made one line, added to issue `n`'s text under the heading of points
 /// agreed in the chat, as the person, with the checks of a change. The
 /// title stays. The caller checked the ticket is not frozen; the issue's
@@ -936,9 +936,9 @@ pub async fn append(env: &Env<'_>, factory: &str, n: u64, point: &str, person: &
         return fail(409, "This ticket is closed.");
     }
     if !ticket::may_change(&t.ticket) {
-        return fail(409, &crate::obeya::being_built(n));
+        return fail(409, &workshop_sync::obeya::being_built(n));
     }
-    let body = crate::obeya::append_agreed(&t.body, point);
+    let body = workshop_sync::obeya::append_agreed(&t.body, point);
     if body.len() > BODY_MAX {
         return fail(400, "The ticket's text would be too long with this point.");
     }

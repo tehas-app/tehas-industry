@@ -16,13 +16,13 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::ports::GitHubSignIn;
-use workshop::store::Store;
 use workshop::web::{App, NOT_AN_OPERATOR};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::line::Kind;
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
+use workshop_sync::ports::GitHubSignIn;
+use workshop_sync::store::Store;
 
 const FACTORY: &str = "acme-web";
 const CHAT: &str = "chat.example.org";
@@ -44,12 +44,12 @@ impl Sink for Double {
 /// Tickets no test here reads: only their setups count, for who may act.
 struct NoIssues;
 
-impl workshop::ports::Issues for NoIssues {
+impl workshop_sync::ports::Issues for NoIssues {
     fn issue<'a>(
         &'a self,
         _repo: &'a str,
         _n: u64,
-    ) -> workshop::ticket_chat::Fut<'a, Option<Value>> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, Option<Value>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -59,7 +59,7 @@ impl workshop::ports::Issues for NoIssues {
         _n: u64,
         _step: &'a queue::ticket::Step,
         _token: &'a str,
-    ) -> workshop::ticket_chat::Fut<'a, String> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, String> {
         Box::pin(async { Err("no writes here".to_owned()) })
     }
 }
@@ -100,7 +100,7 @@ async fn rig() -> Rig {
     )
     .await
     .unwrap();
-    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
+    let gh = Arc::new(workshop_sync::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));
@@ -117,7 +117,7 @@ async fn rig() -> Rig {
     ));
     app.sign_in_with(Arc::clone(&auth), gh);
     app.keep_tickets(
-        vec![workshop::ticket_chat::Setup {
+        vec![workshop_sync::ticket_chat::Setup {
             factory: FACTORY.into(),
             repo: "acme/acme-web".into(),
             tickets: settings::Tickets::Managed,

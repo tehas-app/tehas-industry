@@ -7,15 +7,15 @@ use serde_json::{Value, json};
 use settings::Tickets;
 use testing::TestDir;
 use tokio::sync::broadcast;
-use workshop::achievements;
-use workshop::github::Gh;
-use workshop::store::Store;
-use workshop::watch::{self, Gate, NO_WATCH, Watched};
 use workshop::web::App;
 use workshop_sessions::line::Kind;
 use workshop_sessions::pacer::Input;
 use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::Sink;
+use workshop_sync::achievements;
+use workshop_sync::github::Gh;
+use workshop_sync::store::Store;
+use workshop_sync::watch::{self, Gate, NO_WATCH, Watched};
 
 use testing::fake_github;
 use testing::fake_mcp;
@@ -40,8 +40,8 @@ struct FakeOrders {
     asked: Arc<Mutex<Vec<Vec<u64>>>>,
 }
 
-impl workshop::ports::Orders for FakeOrders {
-    fn api(&self) -> workshop::ticket_chat::Fut<'_, factory_api::Api> {
+impl workshop_sync::ports::Orders for FakeOrders {
+    fn api(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::Api> {
         let json = json!({"api": 1, "repo": "acme/acme-web", "features": self.features});
         Box::pin(
             async move { factory_api::Api::parse(&json.to_string()).map_err(|e| e.to_string()) },
@@ -50,7 +50,7 @@ impl workshop::ports::Orders for FakeOrders {
     fn set<'a>(
         &'a self,
         issues: &'a [u64],
-    ) -> workshop::ticket_chat::Fut<'a, factory_api::OrderShow> {
+    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::OrderShow> {
         Box::pin(async move {
             self.asked.lock().unwrap().push(issues.to_vec());
             let json = json!({"api": 1, "state": "ok", "issues": issues, "only": true,
@@ -58,7 +58,7 @@ impl workshop::ports::Orders for FakeOrders {
             factory_api::OrderShow::parse(&json.to_string()).map_err(|e| e.to_string())
         })
     }
-    fn clear(&self) -> workshop::ticket_chat::Fut<'_, factory_api::OrderShow> {
+    fn clear(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::OrderShow> {
         // A clear is recorded as no issues sent: what these tests ask is which
         // issues the watch handed the factory, not which verb did it.
         Box::pin(async move {
@@ -258,8 +258,10 @@ impl Setup {
 /// The read keeps only the closes in its window, and a pass reads its window
 /// off the real clock, so the fixture's fixed dates would age out of it.
 fn closed_pages_this_week() -> Vec<Value> {
-    let mut pages: Vec<Value> =
-        serde_json::from_str(include_str!("../fixtures/closed-issues-pages.json")).unwrap();
+    let mut pages: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../workshop-sync/tests/fixtures/closed-issues-pages.json"
+    ))
+    .unwrap();
     let now = chrono::Utc::now();
     let mut hours = 0;
     for page in &mut pages {
@@ -645,8 +647,8 @@ async fn a_history_answer_of_another_api_version_is_kept_as_a_failure() {
 
 #[tokio::test]
 async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
-    let fixture =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/history.json");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../workshop-sync/tests/fixtures/history.json");
     let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
     let task = tokio::spawn(watch::keep_achievements(
         s.app.clone(),
@@ -903,7 +905,10 @@ fn setup_queue_of(
         json!({"status": "pass", "repo": "acme/acme-web", "cycles": [{"issue": 6, "running": true}]}),
     ));
     let github = fake_github::start(fake_github::Script {
-        pages: serde_json::from_str(include_str!("../fixtures/ticket-pages.json")).unwrap(),
+        pages: serde_json::from_str(include_str!(
+            "../../../workshop-sync/tests/fixtures/ticket-pages.json"
+        ))
+        .unwrap(),
         ..Default::default()
     });
     let gh = Arc::new(
@@ -953,7 +958,10 @@ pub(crate) async fn pass_on(app: &App, store: &Store, features: Vec<&'static str
         json!({"status": "pass", "repo": "acme/acme-web", "cycles": []}),
     ));
     let github = fake_github::start(fake_github::Script {
-        pages: serde_json::from_str(include_str!("../fixtures/ticket-pages.json")).unwrap(),
+        pages: serde_json::from_str(include_str!(
+            "../../../workshop-sync/tests/fixtures/ticket-pages.json"
+        ))
+        .unwrap(),
         ..Default::default()
     });
     let gh = Gh::new(github_client::app::App {
@@ -1094,8 +1102,8 @@ async fn a_kept_ticket_that_is_no_longer_open_is_done() {
 /// 1 too: tehas 1.x exits 1 for a command that failed.
 #[tokio::test]
 async fn the_floor_reads_a_failing_factorys_status() {
-    use workshop::ports::Floor;
-    use workshop::watch::GateFloor;
+    use workshop_sync::ports::Floor;
+    use workshop_sync::watch::GateFloor;
     let status = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../vendor/tehas/api/status.busy.json"
@@ -1125,8 +1133,8 @@ async fn the_floor_reads_a_failing_factorys_status() {
 /// whole: the words it is sent are echoed back inside the answer.
 #[tokio::test]
 async fn the_start_order_goes_through_the_gate_in_its_own_words() {
-    use workshop::ports::Orders;
-    use workshop::watch::GateOrders;
+    use workshop_sync::ports::Orders;
+    use workshop_sync::watch::GateOrders;
     // The fake gate answers an order holding what it was asked, and names
     // the words it got in the reason.
     let orders = GateOrders {
@@ -1389,7 +1397,10 @@ async fn the_epics_come_from_the_sync_s_read_until_a_write() {
     assert_eq!(github.graphql().len(), 1);
     let epics = s.gh.open_epics(repo).await.unwrap();
     assert_eq!(github.graphql().len(), 1, "no second read");
-    let expected: Vec<Value> = all.into_iter().filter(workshop::github::is_epic).collect();
+    let expected: Vec<Value> = all
+        .into_iter()
+        .filter(workshop_sync::github::is_epic)
+        .collect();
     assert_eq!(epics, expected);
 
     s.gh.add_label(repo, 2, "epic").await.unwrap();
@@ -1404,7 +1415,7 @@ async fn the_epics_come_from_the_sync_s_read_until_a_write() {
 /// GitHub's own pages does not show in what this App counts as its writes.
 #[tokio::test]
 async fn a_press_reads_the_epics_fresh_after_a_recent_sync() {
-    use workshop::ports::Forge;
+    use workshop_sync::ports::Forge;
     let s = setup_queue(Tickets::Labels, None);
     let github = s.github.as_ref().unwrap();
     let repo = "acme/acme-web";

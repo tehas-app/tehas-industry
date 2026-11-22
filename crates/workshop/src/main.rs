@@ -19,13 +19,8 @@ use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use tokio::sync::{broadcast, mpsc};
-use workshop::board::Known;
 use workshop::config::{self, FactoryConfig};
-use workshop::github::Gh;
-use workshop::ports::GitHubSignIn;
 use workshop::record;
-use workshop::store::Store;
-use workshop::watch::{self, Gate, Watched};
 use workshop::web::{self, App};
 use workshop_auth as auth;
 use workshop_sessions::relay::{self, Relay};
@@ -34,6 +29,11 @@ use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::{self, Passed, Reach, Session, Sink, Spec};
 use workshop_sessions::shell::{self as pi_shell, PiShell};
 use workshop_sessions::shift::{self, Shift};
+use workshop_sync::board::Known;
+use workshop_sync::github::Gh;
+use workshop_sync::ports::GitHubSignIn;
+use workshop_sync::store::Store;
+use workshop_sync::watch::{self, Gate, Watched};
 
 const USAGE: &str =
     "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
@@ -403,9 +403,9 @@ struct Ready {
     /// client id and secret, for the sign-in's [`GitHubSignIn`].
     web_flow: WebFlow,
     wizard: Option<auth::WizardAccess>,
-    obeya: Option<workshop::obeya::ObeyaAccess>,
+    obeya: Option<workshop_sync::obeya::ObeyaAccess>,
     /// The factories whose tickets industry manages, for their milestones.
-    milestones: Vec<workshop::milestones::Setup>,
+    milestones: Vec<workshop_sync::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
     senders: Vec<web::Sender>,
     /// What each factory's line record takes from the settings, and the
@@ -433,7 +433,7 @@ fn settings_repo(repo: &Path) -> Result<String, String> {
         return Err(format!("{}: no origin", repo.display()));
     }
     let url = String::from_utf8_lossy(&out.stdout);
-    workshop::github::repo_of_remote(&url)
+    workshop_sync::github::repo_of_remote(&url)
         .ok_or_else(|| format!("{}: origin is not a GitHub repository", repo.display()))
 }
 
@@ -535,7 +535,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let key = secret(settings::OBEYA_KEY, &mut problems);
         let on = settings.factories.keys().filter(|f| settings.obeya(f));
         Some(
-            workshop::obeya::ObeyaAccess::new(o.url.clone(), key?)
+            workshop_sync::obeya::ObeyaAccess::new(o.url.clone(), key?)
                 .with_door(door?)
                 .with_factories(on.cloned()),
         )
@@ -608,7 +608,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         if settings.tickets(name) == settings::Tickets::Managed
             && mode != settings::Milestones::None
         {
-            milestones.push(workshop::milestones::Setup {
+            milestones.push(workshop_sync::milestones::Setup {
                 factory: name.clone(),
                 repo: c.repo.clone(),
                 release: f.release.clone(),
@@ -843,7 +843,7 @@ async fn serve(s: Serve) -> ExitCode {
         ));
         machines.insert(
             c.name.clone(),
-            workshop::obeya::Machine {
+            workshop_sync::obeya::Machine {
                 millwright: login.clone(),
                 factory: own_login.clone().unwrap_or_else(|| login.clone()),
             },
@@ -932,7 +932,7 @@ async fn serve(s: Serve) -> ExitCode {
     app.keep_tickets(
         watched
             .iter()
-            .map(|(w, _)| workshop::ticket_chat::Setup {
+            .map(|(w, _)| workshop_sync::ticket_chat::Setup {
                 factory: w.name.clone(),
                 repo: w.repo.clone(),
                 tickets: w.tickets,
@@ -940,7 +940,7 @@ async fn serve(s: Serve) -> ExitCode {
                 machine: machines.get(&w.name).cloned().unwrap_or_default(),
             })
             .collect(),
-        Arc::clone(&gh) as Arc<dyn workshop::ports::Issues>,
+        Arc::clone(&gh) as Arc<dyn workshop_sync::ports::Issues>,
     );
     app.keep_floor(Arc::new(watch::GateFloor {
         gate: gate.clone(),
@@ -962,7 +962,7 @@ async fn serve(s: Serve) -> ExitCode {
         // An image attached in a ticket chat goes to the vision model when
         // one is set, and to OCR after it (#970).
         let vision = r.workshop.vision_model.as_deref().map(|m| {
-            let gw = workshop::assistant::through_relay(relay, &r.workshop.pool, m)
+            let gw = workshop_sync::assistant::through_relay(relay, &r.workshop.pool, m)
                 .timeout(workshop::attach::VISION_WAIT);
             Box::new(workshop::attach::Vision(gw)) as Box<dyn workshop::attach::See>
         });
@@ -970,13 +970,14 @@ async fn serve(s: Serve) -> ExitCode {
             vision,
             ocr: Box::new(workshop::attach::Ocr::default()),
         });
-        let ask = workshop::assistant::through_relay(relay, &r.workshop.pool, &r.workshop.model);
+        let ask =
+            workshop_sync::assistant::through_relay(relay, &r.workshop.pool, &r.workshop.model);
         app.keep_assistant(
-            Arc::new(workshop::assistant::Patient::new(ask)),
+            Arc::new(workshop_sync::assistant::Patient::new(ask)),
             watched
                 .iter()
                 .map(|(w, _)| {
-                    let runs: Arc<dyn workshop::assistant::Runs> = Arc::clone(&w.mcp) as _;
+                    let runs: Arc<dyn workshop_sync::assistant::Runs> = Arc::clone(&w.mcp) as _;
                     (w.name.clone(), runs)
                 })
                 .collect(),
@@ -1041,7 +1042,7 @@ async fn serve(s: Serve) -> ExitCode {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     tokio::spawn(watch::keep_activity(
         Arc::clone(&app),
-        workshop::activity::memory_path(&home),
+        workshop_sync::activity::memory_path(&home),
     ));
     eprintln!("industry-workshop: listening on {}", r.workshop.listen);
     tokio::select! {

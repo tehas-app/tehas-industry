@@ -13,17 +13,17 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::achievements;
 use workshop::assets::{
     BUSINESS_CSS, CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS,
     LANDING_JS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
 };
-use workshop::board::Known;
 use workshop::pages;
-use workshop::store::Store;
 use workshop::web::App;
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
+use workshop_sync::achievements;
+use workshop_sync::board::Known;
+use workshop_sync::store::Store;
 
 const FACTORY: &str = "acme-web";
 const HOST: &str = "industry.example.org";
@@ -391,7 +391,7 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
 async fn landing_opens_with_the_last_turn_and_the_pools() {
     let s = server().await;
     s.app.feed_status(status());
-    s.app.set_activity(vec![workshop::activity::Act {
+    s.app.set_activity(vec![workshop_sync::activity::Act {
         seq: 1,
         at: seconds_now() - 60,
         factory: "acme-web".to_owned(),

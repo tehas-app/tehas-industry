@@ -23,18 +23,18 @@ use workshop::assets::{
     KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS, TICKET_CSS,
     TICKET_JS,
 };
-use workshop::assistant::{self, Answer, Ask, Call, Runs};
-use workshop::github::Gh;
 use workshop::pages;
-use workshop::ports::GitHubSignIn;
-use workshop::ports::{Floor, Issues};
-use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
-use workshop::ticket_chat::{self, Fut, Setup};
 use workshop::ticket_parts;
 use workshop::web::{self, App};
 use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
+use workshop_sync::assistant::{self, Answer, Ask, Call, Runs};
+use workshop_sync::github::Gh;
+use workshop_sync::ports::GitHubSignIn;
+use workshop_sync::ports::{Floor, Issues};
+use workshop_sync::store::{ChatKind, ChatRow, HistoryRow, Store};
+use workshop_sync::ticket_chat::{self, Fut, Setup};
 
 const MANAGED: &str = "acme-web";
 const LABELS: &str = "acme-api";
@@ -202,7 +202,7 @@ impl Floor for Floors {
         &'a self,
         _: &'a str,
         ask: &'a factory_api::factory::AnswerAsk,
-    ) -> workshop::ports::Answering<'a> {
+    ) -> workshop_sync::ports::Answering<'a> {
         self.0.answers.lock().unwrap().push(ask.clone());
         Box::pin(async move {
             const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
@@ -215,7 +215,7 @@ impl Floor for Floors {
                 stderr: String::new(),
             };
             ask.outcome(&out)
-                .map_err(workshop::watch::AnswerFault::Failed)
+                .map_err(workshop_sync::watch::AnswerFault::Failed)
         })
     }
 }
@@ -442,7 +442,7 @@ async fn server_read(
                 repo: "acme/acme-web".into(),
                 tickets: settings::Tickets::Managed,
                 markers: markers.clone(),
-                machine: workshop::obeya::Machine {
+                machine: workshop_sync::obeya::Machine {
                     millwright: "tehas-app[bot]".into(),
                     factory: "tehas-app[bot]".into(),
                 },
@@ -1512,7 +1512,7 @@ fn a_store_from_before_shaped_answers_gains_the_column() {
         )
         .unwrap();
     }
-    let store = workshop::store::Store::open(&path).unwrap();
+    let store = workshop_sync::store::Store::open(&path).unwrap();
     store
         .chat_answer("acme", 398, "janit", 2, "New.", true)
         .unwrap();
@@ -1809,7 +1809,7 @@ fn an_issue_number_is_digits_from_1_to_999999999() {
 
 #[test]
 fn the_choices_are_the_unticked_boxes_of_the_factorys_newest_plan_question() {
-    let bot = workshop::obeya::Machine {
+    let bot = workshop_sync::obeya::Machine {
         millwright: "bot".into(),
         factory: "bot".into(),
     };
@@ -3909,8 +3909,8 @@ fn plan_comment(who: &str, id: u64, body: &str, editor: Option<&str>) -> Value {
 const Q1: &str = "- [ ] Adopt\n- [ ] End this planning session\n<!-- tehas:question kind=plan issue=7 turn=1 -->";
 const Q2: &str = "- [ ] Update this issue\n- [ ] End this planning session\n<!-- tehas:question kind=plan issue=7 turn=2 -->";
 
-fn machine() -> workshop::obeya::Machine {
-    workshop::obeya::Machine {
+fn machine() -> workshop_sync::obeya::Machine {
+    workshop_sync::obeya::Machine {
         millwright: "acme-bot[bot]".into(),
         factory: "acme-bot".into(),
     }
