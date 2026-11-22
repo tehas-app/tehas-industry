@@ -676,6 +676,7 @@ name = "gate-client"
 version = "0.1.0"
 dependencies = [
  "factory-api",
+ "serde",
  "serde_json",
  "testing",
  "tokio",

@@ -20,11 +20,17 @@ impl Output {
 
     /// Why it failed, in a few words.
     pub fn failure(&self) -> String {
-        match (self.status, self.stderr.trim()) {
-            (Some(code), "") => format!("exit {code}"),
-            (Some(code), e) => format!("exit {code}: {e}"),
-            (None, _) => "ended by a signal".to_owned(),
-        }
+        failure(self.status, &self.stderr)
+    }
+}
+
+/// Why a program that exited `status`, with `stderr`'s first line, failed,
+/// in a few words. A factory's answer through `Backend` is read this way too.
+pub(crate) fn failure(status: Option<i32>, stderr: &str) -> String {
+    match (status, stderr.trim()) {
+        (Some(code), "") => format!("exit {code}"),
+        (Some(code), e) => format!("exit {code}: {e}"),
+        (None, _) => "ended by a signal".to_owned(),
     }
 }
 

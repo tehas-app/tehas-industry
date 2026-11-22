@@ -309,7 +309,7 @@ pub const GATE_HISTORY_API: u64 = factory_api::API;
 /// a body whose `api` is not this crate's version, or whose `lines` is
 /// neither a list nor absent, is not this answer.
 #[derive(serde::Deserialize)]
-struct GateAnswer {
+pub struct GateAnswer {
     api: u64,
     /// The key itself is checked, so a `Value` cannot answer `Null` for a key
     /// the gate never printed: `Option` would read `{}` as a factory with no
@@ -331,10 +331,7 @@ struct GateAnswer {
 /// null` on exit 1 for a reason that is not "this factory has no history" must
 /// read as a failed read: the alternative is a panel that says a factory
 /// finished nothing when the read in fact gave nothing readable.
-pub fn gate_history(answer: &Value) -> Option<Lines> {
-    let Ok(answer) = serde_json::from_value::<GateAnswer>(answer.clone()) else {
-        return None;
-    };
+pub fn gate_history(answer: GateAnswer) -> Option<Lines> {
     if answer.api != GATE_HISTORY_API {
         return None;
     }

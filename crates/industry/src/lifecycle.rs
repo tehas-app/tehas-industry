@@ -929,10 +929,7 @@ async fn move_at<R: Runner, B: Backend>(
         // are checked names.
         let home = m.home();
         let update = factory_api::factory::update_args(to).join(" ");
-        let script = format!(
-            ". {home}/tehas/env.sh; exec {}/bin/tehas {update}",
-            m.current(),
-        );
+        let script = crate::backend::tehas_script(&home, &update);
         let step = as_user(
             &m,
             ids,

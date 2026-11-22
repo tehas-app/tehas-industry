@@ -666,15 +666,7 @@ impl Floor for GateFloor {
         n: u64,
     ) -> crate::ticket_chat::Fut<'a, factory_api::History> {
         Box::pin(async move {
-            let p = self.project(factory)?;
-            if factory_api::history_issue(n).is_none() {
-                return Err(format!("#{n} is not an issue number"));
-            }
-            let n = n.to_string();
-            let v = ask(&self.gate, &["factory", "history", p, "--issue", &n]).await?;
-            serde_json::from_value(v).map_err(|_| {
-                "the gate's factory history is not a history the workshop reads".to_owned()
-            })
+            gate_client::factory_history_issue(&self.gate, self.project(factory)?, n).await
         })
     }
 
@@ -698,61 +690,28 @@ pub struct GateOrders {
     pub project: String,
 }
 
-/// What the gate printed for an order request, read as tehas's answer.
-fn order_answer(v: Value) -> Result<factory_api::OrderShow, String> {
-    factory_api::OrderShow::parse(&v.to_string())
-        .map_err(|_| "the gate's factory order is not an order the workshop reads".to_owned())
-}
-
 impl github::Orders for GateOrders {
     fn api(&self) -> crate::ticket_chat::Fut<'_, factory_api::Api> {
-        Box::pin(async move {
-            let v = ask(&self.gate, &["factory", "api", &self.project]).await?;
-            factory_api::Api::parse(&v.to_string()).map_err(|_| {
-                "the gate's factory api is not an answer the workshop reads".to_owned()
-            })
-        })
+        Box::pin(gate_client::factory_api(&self.gate, &self.project))
     }
 
     fn set<'a>(&'a self, issues: &'a [u64]) -> crate::ticket_chat::Fut<'a, factory_api::OrderShow> {
-        Box::pin(async move {
-            // The same check the gate makes, so a list it would refuse is not
-            // sent over SSH.
-            let probe = factory_api::OrderSet {
-                issues: issues.to_vec(),
-                only: true,
-                for_seconds: None,
-                reason: None,
-            };
-            if probe.args().is_none() {
-                return Err("tehas would refuse this order".to_owned());
-            }
-            let list: Vec<String> = issues.iter().map(u64::to_string).collect();
-            let list = list.join(",");
-            let words = [
-                "factory",
-                "order",
-                &self.project,
-                "--issues",
-                &list,
-                "--only",
-            ];
-            order_answer(ask(&self.gate, &words).await?)
-        })
+        Box::pin(gate_client::factory_order_set(
+            &self.gate,
+            &self.project,
+            issues,
+        ))
     }
 
     fn clear(&self) -> crate::ticket_chat::Fut<'_, factory_api::OrderShow> {
-        Box::pin(async move {
-            let words = ["factory", "order", &self.project, "clear"];
-            order_answer(ask(&self.gate, &words).await?)
-        })
+        Box::pin(gate_client::factory_order_clear(&self.gate, &self.project))
     }
 }
 
 /// Industry's status once, as the gate prints it.
 pub async fn status_once(gate: &Gate) -> Result<wire::status::View, String> {
     let v = ask(gate, &["status", "--json"]).await?;
-    serde_json::from_value(v)
+    v.read()
         .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())
 }
 
@@ -763,7 +722,7 @@ pub async fn status_once(gate: &Gate) -> Result<wire::status::View, String> {
 /// which is a failed read like any other.
 pub async fn usage_once(gate: &Gate, factory: &str) -> Result<wire::usage::Answer, String> {
     let v = ask(gate, &["usage", "--json", factory]).await?;
-    serde_json::from_value(v)
+    v.read()
         .map_err(|_| "the gate's usage is not an answer the workshop reads".to_owned())
 }
 
@@ -789,8 +748,13 @@ pub async fn history_once(gate: &Gate, project: &str) -> Result<achievements::Li
         &[(HISTORY_BUSY, HISTORY_BUSY_WHY)],
     )
     .await?;
-    achievements::gate_history(&answer)
-        .ok_or_else(|| "the gate's factory history is not an answer the workshop reads".to_owned())
+    // A body that is not the gate's answer, and one that is but does not
+    // read, are the same failed read.
+    let unread = || "the gate's factory history is not an answer the workshop reads".to_owned();
+    let answer = answer
+        .read::<achievements::GateAnswer>()
+        .map_err(|_| unread())?;
+    achievements::gate_history(answer).ok_or_else(unread)
 }
 
 /// Reads industry's status every `STATUS_EVERY` for the landing page. A

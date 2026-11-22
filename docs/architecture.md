@@ -69,18 +69,18 @@ or the wrong one.
 | Piece of knowledge | Owner | Also known in (counts) |
 | --- | --- | --- |
 | tehas's JSON answers and the api:1 gate | factory-api | flow.rs:257-302, console.rs:93-113, web/obeya.rs:1225-1243, engineer findings.rs:71-89 and record.rs re-read them from `Value` |
-| Arguments after `tehas` | factory-api (lib.rs:1-9, factory.rs) | `tehas-argv` 1 since I6, in argv and in shell lines; tests outside factory-api pin the command line 66 times (`tests-tehas-argv`, #1552). The 1 is a known departure: millwright/src/factory/mod.rs `history_issue_line` spells `history --json --issue {n}` itself, because `factory_api::history_issue` refuses a number past `ISSUE_MAX` and millwright did not; I9 settles it with the typed `Backend`. Otherwise callers ask through `factory::Factory`; the host steps (adopt.rs, concierge.rs, disk.rs, lifecycle.rs's update), fleet/src/report.rs and millwright's shell lines (factory/mod.rs `tehas_on_host`) take factory-api's builders and add only the program's path, which `tehas-install-layout` counts. The builders are split between lib.rs and factory.rs until I9. Industry's own `status --json` (gate.rs:158, workshop watch.rs:754 to the gate, millwright factory/mod.rs:518 to industry-mcp) is not counted |
-| The install layout on the machine (~/tehas/bin, env.sh, libexec, runuser) | should: industry/src/backend.rs | `tehas-install-layout` 33 in 12 files: industry create.rs 8, adopt.rs 7, millwright/src/factory/mod.rs 5, host/settings_phase.rs 4, fleet/src/report.rs 2, factory-api src/settings_rules.rs 1 and src/tests/settings_rules.rs 1 (a test module), archive.rs, concierge.rs, disk.rs, lifecycle.rs, workshop.rs |
-| tehasbot commands | none (not public in tehas) | `tehasbot-commands` 4: backend.rs:136,157, disk.rs:1031, millwright/src/factory/mod.rs:798 |
+| Arguments after `tehas` | factory-api (lib.rs:1-9, factory.rs) | `tehas-argv` 1 since I6, in argv and in shell lines; tests outside factory-api pin the command line 66 times (`tests-tehas-argv`, #1552). The 1 is a known departure: millwright/src/factory/mod.rs `history_issue_line` spells `history --json --issue {n}` itself, because `factory_api::history_issue` refuses a number past `ISSUE_MAX` and millwright did not; I9 settles it with the typed `Backend`. Otherwise callers ask through `factory::Factory`, fleet through its `Ssh` backend (fleet/src/report.rs) since I6's second part. The host steps go through backend.rs (`backend::tehas_script` for archive.rs and lifecycle.rs's update, `Incus::cleaner` for disk.rs). Those that still take factory-api's builders and add the program's path themselves, which `tehas-install-layout` counts, are adopt.rs, concierge.rs and millwright's shell lines (factory/mod.rs `tehas_on_host`), the one way to a factory left beside `Backend`. The builders are split between lib.rs and factory.rs until I9. Industry's own `status --json` (gate.rs:158, workshop watch.rs:713 to the gate, millwright factory/mod.rs:518 to industry-mcp) is not counted |
+| The install layout on the machine (~/tehas/bin, env.sh, libexec, runuser) | should: industry/src/backend.rs | `tehas-install-layout` 32 in 9 files: industry create.rs 10 (with `Machine::platform` and `Machine::current`, counted since the pattern took `{}/tehas/` at I6), adopt.rs 7, millwright/src/factory/mod.rs 5, host/settings_phase.rs 4, fleet/src/report.rs 2 (its `Ssh` Backend), factory-api src/settings_rules.rs 1 and src/tests/settings_rules.rs 1 (a test module), concierge.rs 1 and workshop.rs 1 (their own containers' `runuser`). Since I6's second part, the cleaner's command (`Incus::cleaner`) and a host step's `tehas` shell line (`backend::tehas_script`, for archive.rs and lifecycle.rs) are written in backend.rs |
+| tehasbot commands | none (not public in tehas) | `tehasbot-commands` 3: backend.rs:151,171, millwright/src/factory/mod.rs:803. disk.rs takes the cleaner's command from backend.rs since I6's second part |
 | Feature words (NEEDED, OPTIONAL) | factory-api/src/lib.rs:105-125 | `feature-words` 0 outside factory-api and the surface walker (#1552); no test against `vendor/tehas/api/features.txt` |
-| Exit codes: 3 means "not yet" | factory-api/src/factory.rs (`Output::not_yet`, since I6) | gate-client/src/lib.rs:56, disk.rs:1025 (3 = cleaner lock); `timeout(1)` codes [124,137] at create.rs:686 and disk.rs:1021 |
+| Exit codes: 3 means "not yet" | factory-api/src/factory.rs (`Output::not_yet`, since I6) | gate-client/src/lib.rs:77, disk.rs:1025 (3 = cleaner lock); `timeout(1)` codes [124,137] at create.rs:686 and disk.rs:1021 |
 | The factory MCP tool names | should: factory-api::mcp | `mcp-tool-names` 38: workshop 14, mcp 9, concierge 5, engineer 5, millwright 5 |
 | tehas's answer types (Versions, LimitShow, LimitState, LimitSet, StartAsk, RefreshAsk) | factory-api | `factory-api-types` 0 |
 | MCP answer shapes | factory-api/src/mcp.rs | two Status and two Planning types for one factory over two transports (mcp.rs:21 against lib.rs:210); limit words as a `String` there and an enum here |
 | The MCP JSON-RPC transport | mcp/src/lib.rs (client) | mcp/src/server.rs (server half), testing/src/fake_mcp.rs (revision and error codes again) |
 | tehas's samples | `vendor/tehas/api/*`, written by `cargo xtask tehas pull` | 9 hand copies in factory-api/tests/fixtures, read on 24 lines (`hand-copied-tehas-fixtures`); about 60 vendored samples read by no test |
 | Release asset names, signing rule, repo | xtask (pull) | industry/src/create.rs:901 (tarball), host/front.rs:64 and xtask/src/lib.rs:178 (front name), the trusted-comment rule at create.rs:888 and xtask:150 |
-| The gate's request words | industry/src/gate.rs:145 (parser) | gate-client (2 typed helpers), workshop/src/watch.rs (7 word arrays and a direct spawn), millwright/src/factory/mod.rs (5) |
+| The gate's request words | industry/src/gate.rs:145 (parser) | gate-client (6 typed helpers since I6: the factory's status, plugin skills, api, order set and clear, history of an issue), workshop/src/watch.rs (3 word arrays for industry's own reads, status, usage and the gate's history, and a direct spawn at 842), millwright/src/factory/mod.rs (5). The 3 read gate-client's `Answer` into their own type; it holds a `Value` until I8 |
 | Start order reason "industry queue" | none | industry/src/gate.rs:77, workshop/src/github.rs:2527 |
 
 ### Machines and the host
@@ -177,7 +177,7 @@ or the wrong one.
 | industry `reviews::Reader` (no trait) | open PRs for the wip count and refreshes | github-client graphql | fake_github | the supplier's |
 | milestones `Forge` (workshop milestones.rs:200) | milestones, tags, bump PR, merge, tag | workshop `Gh` | tests/it/milestones.rs Fake | ours, but `mergeable_state` carries GitHub's words |
 | `ticket_chat::Issues` (workshop) | one issue, a press, a tick | workshop `Gh` | 4 test fakes | the supplier's: `Option<Value>` in ISSUE_QUERY's shape |
-| `github::Orders` (workshop github.rs:2304) | the start order through the gate | `GateOrders` (watch.rs:707) | 2 test fakes | ours |
+| `github::Orders` (workshop github.rs:2304) | the start order through the gate | `GateOrders` (watch.rs:688) | 2 test fakes | ours |
 | `watch::Floor` (workshop) | a factory's status, history, skills through the gate | `GateFloor` | 4 test fakes | ours |
 | `console::Consoles` (workshop) | runs and logs for Obeya's console | `mcp::Client`, in the same module | tests/it/obeya_routes.rs | the supplier's: named for MCP tools, returns `Value` |
 | `assistant::Ask`, `Runs`, `Reads` (workshop) | one model round; factory status; what the assistant may read | model_client::Gateway with a retry decorator; `mcp::Client`; `PageReads` | 3, 2 and 0 fakes | the supplier's: chat-completions JSON, MCP `Value`, ISSUE_QUERY shape |
@@ -187,9 +187,9 @@ or the wrong one.
 | workshop `Store` (no trait, SQLite) | the workshop's durable state, 48 pub fns | rusqlite | a real store in a temp dir | ours |
 | workshop `Relay` (no trait) | pi's keyless way to the gateway | hyper | a local server | the supplier's |
 | `auth::Served` (workshop) | whether the wizard or Obeya is on | WizardAccess, ObeyaAccess | none | ours |
-| gate-client `ask`, `ask_ok` (no trait) | industry's services asking industry | gate-client over ssh | /bin/sh scripts | the supplier's: words in, `Value` out |
+| gate-client `ask`, `ask_ok` (no trait) | industry's services asking industry | gate-client over ssh | /bin/sh scripts | half: the factory's reads are named and typed (I6); industry's own take the caller's words and give an `Answer`, read into the caller's type, which holds a `Value` until I8 |
 | `create::Runner` (industry create.rs:106) | every host program; also names the GitHub API root | `System` (create.rs:183) | about 20 test fakes matching argv | the supplier's: program and argv |
-| `factory_api::factory::Backend`, under the `Factory` handle (factory-api factory.rs; re-exported as industry `backend::Backend`) | a factory API command as the factory's user; callers use the handle's named methods (`factory-one-way` 0) | `Incus` (industry backend.rs) | factory-api tests/factory.rs; 8 industry test fakes dispatching on tehas argv | half: callers say `api()`, `limit_set(&LimitSet)`; the trait is still `run(factory, &[String]) -> Output` |
+| `factory_api::factory::Backend`, under the `Factory` handle (factory-api factory.rs; re-exported as industry `backend::Backend`) | a factory API command as the factory's user; callers use the handle's named methods (`factory-one-way` 0) | `Incus` (industry backend.rs); fleet `Ssh` (fleet/src/report.rs:251), `sudo incus` over ssh, since I6's second part | factory-api tests/factory.rs; 8 industry test fakes dispatching on tehas argv; fleet's report tests through testing::fake_host | half: callers say `api()`, `limit_set(&LimitSet)`; the trait is still `run(factory, &[String]) -> Output` |
 | `liveness::Probe` (industry) | a command in the workshop container | backend `Incus` | tests/it/liveness.rs | the supplier's: argv |
 | `millwright::run::HostStart` | approve an issue from the host | industry `ByBackend`, `NoHostStart` | millwright tests | ours |
 | `host::prompt::Prompt` (industry) | asking a person on the terminal | Terminal, Never | common Script | ours |
@@ -207,7 +207,7 @@ or the wrong one.
 | millwright factory adapter `Tehas` (no trait) | a factory over ssh, industry-mcp and the gate | itself | fake ssh scripts | the supplier's |
 | `model_client::Model` | one tool-calling chat completion | `Gateway` | 4 fakes | the supplier's: `&[Value]` messages and tools |
 | `model_client::Prompt` | one question, maybe with a schema | `Gateway` | 4 fakes | ours, but errors are `String` |
-| engineer `finder::Github`, `FactoryApi`; `scoring::CycleApi`, `PullApi`; `findings::FactoryReads`, `Tracks` | merged PRs, work runs, a session and its log, a PR, stopped runs, the backlog | AppGithub, Mcp, Reads, Backlog (all in main.rs) | one fake each | ours, but for `CycleApi::session -> Value` |
+| engineer `finder::Github`, `FactoryApi`; `scoring::CycleApi`, `PullApi`; `findings::FactoryReads`, `Tracks` | merged PRs, work runs, a session and its log, a PR, stopped runs, the backlog | AppGithub, Mcp, Reads, Backlog (all in main.rs) | one fake each | ours, but for `CycleApi::session -> Value`. They stay at I6: see "Why engineer's factory traits stay" |
 | concierge `reach::Facts`, `Gated` | what the concierge may read; whether it is open | `Live` over mcp::Client and Anonymous | FakeFacts | half: `Result<Value, String>` |
 | wizard `Workshop`, `Issues`, `Checkout`, memory (no traits) | sessions and filing; issues; a checkout; vipune | themselves | fake_http on paths; stand-in programs | the supplier's for Workshop and Issues |
 | `mcp::Client` (no trait) | a factory's MCP server | itself | testing::fake_mcp | the supplier's: `call(tool, Value) -> Value` |
@@ -224,9 +224,56 @@ or the wrong one.
 | `testing::fake_host::Host` | a fake command host | itself | it is the fake | the supplier's: prefix-matched argv |
 | settings (no trait) | the settings repository: settings reads and writes `industry.toml` and `factory.toml` alone (I5) | std::fs inline, 30 sites: lib.rs 17, edit.rs 12, atomic.rs 1. The writer in edit.rs does not go through settings::atomic yet, a follow-up | real temp dirs | ours |
 
-Not reached through any port: the gh credential (three crates), the service
-config.json files (written untyped, read typed), and the factory as fleet
-reaches it (ssh plus incus plus tehas, beside Backend).
+Not reached through any port: the gh credential (three crates) and the
+service config.json files (written untyped, read typed). The factory as
+millwright reaches it is beside `Backend`: ssh to the factory's user and a
+shell line, the arguments from factory-api's builders (`tehas_on_host`).
+Fleet reaches it through `Backend` since I6's second part.
+
+### Why engineer's factory traits stay
+
+I6 said engineer's own factory traits go (`finder::FactoryApi`,
+`findings::FactoryReads`, `scoring::CycleApi`). They stay, for these reasons:
+
+- They read the factory's MCP server, not its command line. The handle
+  over `Backend` runs `tehas` commands; nothing in it reaches MCP.
+- They are already in engineer's terms: `work_runs(issue)`,
+  `stopped_since(since)`, `session(id)`, `log_tail(id, word, bytes)`. Each
+  has its fake. That is what R2 asks of a port.
+- What is wrong is the adapter: `Mcp` and `Reads` in engineer/src/main.rs
+  spell the tool names and their arguments as JSON (`mcp-tool-names`), and
+  `CycleApi::session` returns `Value`. Named reads in factory-api would need
+  either a transport trait of the shape `call(tool, Value)`, which R2 rules
+  out, or factory-api depending on `mcp::Client` and so on hyper and tokio,
+  which R8 rules out. `factory_api::mcp` parses the answers and stays the
+  owner of their shapes.
+- Five crates call the factory's MCP tools (workshop, mcp, concierge,
+  engineer, millwright). Named reads belong beside the transport, in the
+  `mcp` crate, for all five at once: I8, which types `CycleApi::session`
+  too.
+
+### Why gate-client stays its own crate
+
+The plan said gate-client folds into factory-api. It does not, because:
+
+- It asks industry's gate, not a factory. Half of what it reads is
+  industry's own (`status --json`, `usage --json`, the gate's `factory
+  history`, whose shapes are wire's and the workshop's), so in factory-api
+  it would mix industry's gate into the factory API (R1).
+- It runs the gate with tokio's process and timeout. factory-api depends
+  on nothing in the workspace and on no runtime (R8), and tehas-e2e builds
+  it.
+
+Instead its reads are typed. The factory's reads are named in gate-client
+and return factory-api's types: `factory_status`, `plugin_skills`,
+`factory_api`, `factory_order_set`, `factory_order_clear` and
+`factory_history_issue`, each with the words, the checks and the messages
+the workshop had. Industry's own reads (status, usage, the gate's history)
+read an `Answer` into the caller's type with `Answer::read`, since those
+types are wire's and the workshop's. No `Value` is left in gate-client's
+signatures, but `Answer` still holds one inside until I8 types those three
+reads. The owner decided on 2026-11-22 that gate-client stays a crate of
+its own, separate and typed: I7 does not fold it into factory-api.
 
 ## Crate graph
 
@@ -322,7 +369,7 @@ for a change.
 
 | Item | Expected change | Readers |
 | --- | --- | --- |
-| factory-api's public items | I6 added `factory::{Backend, Factory, Asked, Output, OrderAsk}` and the builders beside them (expand); I9 removes the argument builders (`LimitSet::args` and friends) once nothing uses them; gate-client folds in and the MCP reads are typed; R4 removes `Value` from 14 pub fns (`mcp::Status::read(&Value)` and the rest) | tehas-e2e (`tests/allowance.rs` uses `LimitSet::args`, `Api`, `LimitShow`, `LimitState`) |
+| factory-api's public items | I6 added `factory::{Backend, Factory, Asked, Output, OrderAsk}` and the builders beside them (expand); I9 removes the argument builders (`LimitSet::args` and friends) once nothing uses them; gate-client stays out of it (see "Why gate-client stays its own crate") and the MCP reads are typed in the `mcp` crate (I8); R4 removes `Value` from 14 pub fns (`mcp::Status::read(&Value)` and the rest) | tehas-e2e (`tests/allowance.rs` uses `LimitSet::args`, `Api`, `LimitShow`, `LimitState`) |
 | The `/obeya/*` and `/wizard/*` routes and their answers | Their handlers move in the workshop's carve (I7); answers typed (I8). The `/obeya/*` answers' shapes are public from industry 2.0.0 (#1552), so the typed answers must write the samples unchanged. The xtask surface generator reads these functions' syntax (surface/mod.rs:105-160,715-755), so it must move with them | tehas-obeya, the wizard |
 | The host bridge answer | Typed in place of `json!` (I8); its fields and limits stay | the factories' dashboards (tehas), tehas-obeya (its fragment) |
 | The gateway's wire | The records and live.json readers typed (I8); the route, key and header stay | tehas-om (the route and its keys), every model caller |
@@ -368,8 +415,8 @@ the departure is named.
 - GitHub state words read outside the adapter (`github-state-words` 71, of which 26 are test fixtures in `#[cfg(test)]` modules), most in millwright/src/mem/subject.rs:19-90.
 - Eight pull request types (`pull-structs` 8): `Pull` at control/src/refresh.rs:78, engineer/src/decide.rs:23, millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95; `Pr` at engineer/src/record.rs:52 and workshop/src/progress.rs:109; `PullRef` at workshop/src/milestones.rs:1756.
 - Factory MCP tool names in 13 files (`mcp-tool-names` 38), e.g. workshop/src/console.rs:46-73, engineer/src/main.rs:172-301.
-- The gate's request words (industry's own `status --json`) restated outside industry/src/gate.rs: workshop/src/watch.rs:754 and millwright/src/factory/mod.rs:533-534. `tehas-argv` leaves them out by its lookbehinds, as they are not tehas's argv; they are a departure of the gate's piece.
-- The factory's install layout in 12 files (`tehas-install-layout` 33 since I6, 40 at the fork): industry create.rs 8, adopt.rs 7, millwright/src/factory/mod.rs 5, host/settings_phase.rs 4, fleet/src/report.rs 2, factory-api/src/settings_rules.rs 1 and its test module src/tests/settings_rules.rs 1, archive.rs, concierge.rs, disk.rs, lifecycle.rs, workshop.rs.
+- The gate's request words (industry's own `status --json`) restated outside industry/src/gate.rs: workshop/src/watch.rs:713 and millwright/src/factory/mod.rs:533-534. `tehas-argv` leaves them out by its lookbehinds, as they are not tehas's argv; they are a departure of the gate's piece.
+- The factory's install layout in 9 files (`tehas-install-layout` 32, with the pattern widened at I6 to `{}/tehas/`; 40 at the fork with the narrower one): millwright/src/factory/mod.rs:296-803, industry/src/adopt.rs:69-330, create.rs:308-2891, host/settings_phase.rs:104-158, fleet/src/report.rs:266-268 (its `Ssh` Backend), concierge.rs:185, workshop.rs:306, factory-api/src/settings_rules.rs:22 and its test module src/tests/settings_rules.rs:44.
 - `bug` and `urgent` written outside queue::ticket::industry, at queue/src/release.rs:482,484. The label words in text and the other labels industry writes moved to their owner in I2 (`label-words`, `label-words-prompts`, `industry-labels` 0).
 - Markers restated (`markers` 7): workshop/src/obeya.rs:47,49, mcp/src/main.rs:1283, mcp/src/records.rs:35, millwright/src/pulls.rs:17. workshop and mcp read millwright's and the park marker without depending on millwright, and the surface generator reads it at millwright::marker, so moving them is a step of its own.
 - The issue bound restated eight times (`issue-max` 8), beside factory-api/src/lib.rs:912: `ISSUE_MAX` at concierge/src/tools.rs:20, wizard/src/tools.rs:41, workshop/src/fragment.rs:50, workshop/src/ticket_chat.rs:31, and as text at concierge/src/tools.rs:31, wizard/src/tools.rs:51, workshop/src/assistant.rs:81, workshop/src/web.rs:2849.
@@ -401,12 +448,12 @@ the departure is named.
 - `console::Consoles` named for MCP tools, returning `Value` (workshop/src/console.rs:30-78).
 - `model_client::Model::ask(&[Value], &[Value])` (chat.rs:66); the chat wire built by callers (`chat-wire` 52, 15 of them a question's choices or another role).
 - `mcp::Client::call(tool, Value)` (mcp/src/lib.rs:160).
-- `gate_client::ask(gate, &[&str]) -> Value` (gate-client/src/lib.rs:64); workshop/src/watch.rs:674-880 builds raw gate words and spawns the gate directly at 878.
+- `gate_client::ask(gate, &[&str]) -> Answer` (gate-client/src/lib.rs:85): the factory's reads are named and typed in gate-client since I6, but industry's own (status, usage, the gate's history) are still the caller's words, read from an `Answer` that holds a `Value` until I8 (workshop/src/watch.rs:712-756); the workshop spawns the gate directly at watch.rs:842.
 - `create::Runner` carries `github_api()` (industry/src/create.rs:178); `Backend::run(factory, &[String]) -> Output` (factory-api/src/factory.rs), now behind the `Factory` handle's named methods.
 - Incus spelled by every caller (`incus-argv` 192, most through the `incus(` step helpers); no Incus adapter.
 - millwright `release::Tracker::node -> Value` (release.rs:538); `file_issue::Tracker` takes search syntax and a body file path (file_issue.rs:152-177).
-- fleet reaches factories over ssh and incus beside Backend (fleet/src/report.rs:223-268); fleet opens PRs through `Repo.post("/pulls", &json!)` (pull_request.rs:145-161).
-- `tehasbot` run directly, not a public tehas command (`tehasbot-commands` 4); `libexec/store check` in industry/src/adopt.rs:233,335.
+- fleet's `Ssh` Backend spells its own `incus exec` and the install layout (fleet/src/report.rs:251-281), since it cannot depend on industry's `Incus`; the machine's state is still read with `incus query` (report.rs:229-246); fleet opens PRs through `Repo.post("/pulls", &json!)` (pull_request.rs:145-161).
+- `tehasbot` run directly, not a public tehas command (`tehasbot-commands` 3); `libexec/store check` in industry/src/adopt.rs:233,335.
 - The core reads GitHub's fields (`core-supplier-words` 23): queue/src/blocked.rs:35-326, control/src/refresh.rs:58-63.
 
 ### R3 Pure core
@@ -420,7 +467,7 @@ the departure is named.
 
 ### R4 Typed seams
 
-- `Value` in 570 function signatures in `src` (`untyped-signatures`; 544 outside `crates/testing`, whose 26 count since #1552): workshop 253, millwright 61, mcp 37, concierge 31, wizard 31, factory-api 25, github-client 25, engineer 24, industry 20, model-client 10, queue 9, rubrics 6, and 12 in 6 more crates. 259 of them are public. 11 are not serde_json's `Value`: rubrics 6 (its own enum), patrol/src/binaries.rs:123 and settings/src/lib.rs:4604 (`toml::Value`), settings/src/edit.rs (`toml_edit`, industry/src/edit.rs:42 at the fork), millwright/src/mem/mod.rs:512,721 (`rusqlite`); they are a written floor of 11 until renamed, with testing/src/schema.rs 4 (see Floors).
+- `Value` in 566 function signatures in `src` (`untyped-signatures`; 540 outside `crates/testing`, whose 26 count since #1552; 570 and 544 before I6's second part typed gate-client and the workshop's gate readers): workshop 251, millwright 61, mcp 37, concierge 31, wizard 31, factory-api 25, github-client 25, engineer 24, industry 20, model-client 10, queue 9, rubrics 6, and 10 in 5 more crates. 256 of them are public. 11 are not serde_json's `Value`: rubrics 6 (its own enum), patrol/src/binaries.rs:123 and settings/src/lib.rs:4604 (`toml::Value`), settings/src/edit.rs (`toml_edit`, industry/src/edit.rs:42 at the fork), millwright/src/mem/mod.rs:512,721 (`rusqlite`); they are a written floor of 11 until renamed, with testing/src/schema.rs 4 (see Floors).
 - `Value` in 53 public fields (`untyped-fields`; 20 outside `crates/testing`, fake_github 29 and fake_mcp 4): factory-api/src/mcp.rs 6 and lib.rs:1240, workshop SyncReport.open (github.rs:2298), ticket_chat Page.issue (763), flow Event.fields (28), wizard_api Reply.body (52), console Run.logs (88), fragment Kept.fragment (56); engineer record.rs:103, score.rs:258, store.rs:144, report.rs:30; model-client Call.args (chat.rs:46); github-client cache.rs:59; wizard workshop::Answer.body (39).
 - The fakes carry `Value` (`untyped-fakes` 108: fake_github 79, schema.rs 17, fake_mcp 10, fake_http 2).
 - The pages' JSDoc says `any` or `object` 23 times (`pages-untyped`) and parses JSON outside the wire modules 4 times (`pages-json-parse`).
