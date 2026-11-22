@@ -572,7 +572,7 @@ is the chat era's name for workshop create	#1592
 is a chat-era name	#1592
 
 # The box parser, gone with tehas 2.0's boxes (tehas#2843, I12 step 21).
-\bhas_boxes\b	#PR
-\bedit_events\b	#PR
-\bcomment_edits\b	#PR
-\bCOMMENT_EDITS_QUERY\b	#PR
+\bhas_boxes\b	#1596
+\bedit_events\b	#1596
+\bcomment_edits\b	#1596
+\bCOMMENT_EDITS_QUERY\b	#1596
