@@ -927,6 +927,30 @@ fn a_workshop_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded
     );
 }
 
+/// The example's settings with `[millwright]` over acme-web, and its unit
+/// written as `init --units-only` would.
+fn with_millwright(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml)
+        .unwrap()
+        .replace(
+            "servers = []",
+            "servers = [{ url = \"https://models.example.org/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" }]",
+        );
+    std::fs::write(
+        &toml,
+        format!(
+            "{text}\n[millwright]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n"
+        ),
+    )
+    .unwrap();
+    let env = l.settings().join("factories/acme-web/instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(&env, text).unwrap();
+    let factories = vec!["acme-web".to_owned()];
+    industry_host::machine::write_units(l, &l.settings(), Some(&factories)).unwrap();
+}
+
 #[test]
 fn a_failed_millwright_run_before_the_upgrade_does_not_roll_it_back() {
     let (_r, l, h) = host();
@@ -1242,11 +1266,7 @@ fn a_failed_check_puts_the_repositories_skills_of_before_back() {
 fn with_a_later_program(l: &Layout) {
     let (_, _, new) = paths(l);
     std::fs::create_dir_all(&new).unwrap();
-    for p in [
-        "industry-later",
-        "industry-fleet",
-        "industry-workshop",
-    ] {
+    for p in ["industry-later", "industry-fleet", "industry-workshop"] {
         std::fs::write(format!("{new}/{p}"), "new").unwrap();
     }
     // Not a program of the release.
