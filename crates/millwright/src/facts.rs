@@ -402,10 +402,8 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     // A refine's stop was a planning session's. Millwright's `tehas start`
     // would build the unrefined request and starts no planning session, so
     // it picks the issue up with a note or a question.
-    if only_person.is_none() && !refine {
-        if starts == 0 {
-            actions.push(Action::Retry);
-        }
+    if only_person.is_none() && !refine && starts == 0 {
+        actions.push(Action::Retry);
     }
     actions.push(Action::Person);
     if only_person.is_none() && answer.is_none() {

@@ -38,6 +38,7 @@ fn decides(repo: &str) -> Decides {
         control: 1,
         allowed: vec!["alice".to_owned()],
         max_starts: 2,
+        gives_files: false,
     }
 }
 
