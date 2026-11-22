@@ -57,7 +57,6 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                         held: kept.map_or(0, |s| s.held),
                         passed_over: kept.is_some_and(|s| s.passed_over),
                         waiting: reported.map(|r| r.waiting),
-                        all_hands: reported.map(|r| r.all_hands),
                         stuck: memory.stuck.contains(&f.name),
                         stuck_for: kept.map_or(0, |s| s.stuck_for),
                         blockers: Vec::new(),

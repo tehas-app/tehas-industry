@@ -22,7 +22,6 @@
     "held": 600,
     "passed_over": true,
     "waiting": 3,
-    "all_hands": false,
     "stuck": false,
     "stuck_for": 0,
     "blockers": [],

@@ -213,7 +213,6 @@ factory-api field Skill::label
 factory-api field Skill::plugin
 factory-api field Skill::sha256
 factory-api field Skill::text
-factory-api field Status::all_hands
 factory-api field Status::demand
 factory-api field Status::hold
 factory-api field Status::limit

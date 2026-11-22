@@ -32,7 +32,7 @@
     },
     "factory": {
       "type": "object",
-      "required": ["name", "priority", "tag", "installed", "running", "cycles", "plan", "why", "held", "passed_over", "waiting", "all_hands", "stuck", "stuck_for", "blockers", "problem", "limit_at", "hold", "analytics", "versions", "alerts", "refreshes"],
+      "required": ["name", "priority", "tag", "installed", "running", "cycles", "plan", "why", "held", "passed_over", "waiting", "stuck", "stuck_for", "blockers", "problem", "limit_at", "hold", "analytics", "versions", "alerts", "refreshes"],
       "additionalProperties": false,
       "properties": {
         "name": {"type": "string"},
@@ -42,11 +42,10 @@
         "running": {"type": "integer", "minimum": 0},
         "cycles": {"type": ["integer", "null"], "minimum": 0, "description": "The allowance; null before the factory's first decision."},
         "plan": {"type": ["boolean", "null"]},
-        "why": {"type": ["string", "null"], "description": "Why the allowance is what it is: down, paused, nothing waiting, at its own limits, wip full, another factory is all-hands, given, given after the waiting limit, held for priority, the pool is full, token budget spent, held by the disk guard."},
+        "why": {"type": ["string", "null"], "description": "Why the allowance is what it is: down, paused, nothing waiting, at its own limits, wip full, given, given after the waiting limit, held for priority, the pool is full, token budget spent, held by the disk guard."},
         "held": {"type": "integer", "description": "Seconds held for priority."},
         "passed_over": {"type": "boolean"},
         "waiting": {"type": ["integer", "null"], "minimum": 0},
-        "all_hands": {"type": ["boolean", "null"]},
         "stuck": {"type": "boolean"},
         "stuck_for": {"type": "integer"},
         "blockers": {"type": "array", "items": {"type": "string"}},

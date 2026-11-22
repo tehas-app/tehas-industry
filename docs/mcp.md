@@ -87,17 +87,17 @@ reads), its pool, and what follows from the two.
 | `stopped` | The snapshot is older than three periods: the loop may have stopped, and its limits have expired |
 | `pool` | `name`, `ceiling`, `max_wait`, and `running`: the cycles running across the pool |
 | `api`, `factory` | The answer's version, 1, and the factory's name |
-| `row` | The factory's row as `industry status --json` shows it: `priority`, `running`, `waiting`, `all_hands`, `held`, `passed_over`, the allowance `cycles` and `plan`, `why`, `stuck`, `problem`, `limit_at`, the person's `hold`, `versions` and `refreshes` (the asks, those the overlap hold keeps back and why, and the factory's refresh hold) |
+| `row` | The factory's row as `industry status --json` shows it: `priority`, `running`, `waiting`, `held`, `passed_over`, the allowance `cycles` and `plan`, `why`, `stuck`, `problem`, `limit_at`, the person's `hold`, `versions` and `refreshes` (the asks, those the overlap hold keeps back and why, and the factory's refresh hold) |
 | `held_since` | When the held clock started, while it holds anything |
 | `limit_until` | When the last limit set runs out: `limit_at` plus `control::LIMIT_FOR` |
 | `limit_expired` | The last limit set has run out |
 
 `why` is the reason the decision gave, in the words of `industry status`:
-given, given after the waiting limit, held for priority, another factory is
-all-hands, the pool is full, and the rest of `decision::Why`. `passed_over`
+given, given after the waiting limit, held for priority, the pool is full,
+and the rest of `decision::Why`. `passed_over`
 is how two factories of one priority take turns: a slot this one could use
-went to another since its last start. `waiting` and `all_hands` are what the
-factory said of itself on the turn the decision read it, and are null when it
+went to another since its last start. `waiting` is what the
+factory said of itself on the turn the decision read it, and is null when it
 did not answer. `versions` is the `versions` block of the same status read,
 as tehas prints it (`platform` with `release`, `latest` and `behind`, `rukas`
 with `version`, `latest` and `behind`). It is null when the factory did not
