@@ -48,6 +48,11 @@ repository first, so the host's checkout and the repository stay the same.
 
 ## What the upgrade removes
 
+`crates/settings/src/rewrite.rs` owns this list. The list below is what it
+held when this guide was written. `cargo xtask config-check` prints each
+change it makes on your own tree, so a case added later shows in your own
+run even if this guide misses it.
+
 In the settings:
 
 - `[disk] pause_above`, `pause_undo` and `pause_free_bytes` in
@@ -59,14 +64,22 @@ In the settings:
 - `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` in a
   factory's `instance.env`. Energy use left tehas core in 2.0, and tehas no
   longer reads them.
-- A `TEHAS_FIXER_*` line in a factory's `instance.env`, millwright's names
-  before the rename. Nothing reads them.
+- `TEHAS_WORK_DESCRIBE`, `TEHAS_WORK_FILES`, `TEHAS_WORK_ZIPS`,
+  `TEHAS_WORK_COMMENTS`, `TEHAS_REVIEW`, `TEHAS_REVIEW_REPO` and
+  `TEHAS_WIKI` in a factory's `instance.env`. A cycle's describe, text
+  files, zips and comment links, the review loop and the product wiki left
+  tehas core in 2.0, and tehas no longer reads them. `TEHAS_WORK_IMAGES`
+  stays.
+- Any `TEHAS_FIXER_<name>` line in a factory's `instance.env`,
+  millwright's names before the rename. Nothing reads them.
 
-In the secrets, from industry's own layer and each factory's:
+In the secrets, each from industry's own layer and from each factory's
+layer, wherever it is set:
 
-- `GH_CYCLE_TOKEN`. tehas no longer takes it.
-- Every `INDUSTRY_FOREMAN_*` and `INDUSTRY_CHAT_*` secret, the workshop's
-  names before the renames.
+- `GH_CYCLE_TOKEN`. tehas no longer takes it. An older industry put it in
+  a factory's layer.
+- Every `INDUSTRY_FOREMAN_<name>` and `INDUSTRY_CHAT_<name>` secret, the
+  workshop's names before the renames.
 - The secrets of the per-role apps before the one app in `[github]`:
   `INDUSTRY_GITHUB_APP_INSTALLATION`, `INDUSTRY_WORKSHOP_APP_KEY`,
   `INDUSTRY_WORKSHOP_CLIENT_ID`, `INDUSTRY_WORKSHOP_CLIENT_SECRET`,

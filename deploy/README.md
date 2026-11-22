@@ -781,7 +781,7 @@ which an older industry put in a factory's layer and `factory create` leaves
 out of a factory's tokens (tehas v0.27.0 refuses it there). A factory's
 `instance.env` must not set `TEHAS_CYCLE_LOGIN`: tehas v0.27.0 refuses it.
 
-`industry upgrade` from 1.0.x unsets the secrets of the per-role apps
+2.0's `industry upgrade` unsets the secrets of the per-role apps
 before the one app, and `INDUSTRY_MILLWRIGHT_TOKEN`, from every layer that
 still holds one, and drops millwright's settings under its name before the
 rename from a factory's `instance.env`. The per-role apps' settings in
