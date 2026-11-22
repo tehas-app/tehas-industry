@@ -5,37 +5,25 @@ use std::time::Duration;
 
 use testing::{TestDir, write_exe};
 use tokio::sync::{broadcast, mpsc};
-use workshop::store::Store;
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
 use workshop_sessions::scrub::{REMOVED, Scrub};
 use workshop_sessions::session::{Keep, Passed, Session, Spec, pi_args};
 use workshop_sessions::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 
-const FACTORY: &str = "acme-web";
-const REPLY: &str = "It printed `hello-from-shell`.";
+use super::support::{FACTORY, Kept, REPLY, dir, fake_pi, line, long_shift};
+
 /// Stands in for a secret: long enough to be a key.
 const KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
-
-fn dir() -> TestDir {
-    let d = TestDir::new("chat-session");
-    std::fs::create_dir_all(d.join("log")).unwrap();
-    std::fs::create_dir_all(d.join("state")).unwrap();
-    d
-}
 
 const SKILLS_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The commit of a skills repository the host put in place beside the
 /// release's skills.
 const REPO_COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
 
-fn fake_pi() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../workshop-sessions/tests/fixtures/fake-pi")
-}
-
 struct Running {
     dir: TestDir,
-    store: Arc<Store>,
+    store: Arc<Kept>,
     session: Session,
 }
 
@@ -120,11 +108,6 @@ fn later(n: i64) -> i64 {
     i64::try_from(secs).unwrap() + 120 * n
 }
 
-/// A shift that never falls due in a test.
-fn long_shift() -> Shift {
-    shift::millwright(8, 56000)
-}
-
 fn start_with(program: PathBuf, seed: &[Line]) -> Running {
     start_keeping(program, seed, Scrub::default(), long_shift())
 }
@@ -165,7 +148,7 @@ fn start_telling(
     shift: Shift,
     passed: Option<mpsc::UnboundedSender<Passed>>,
 ) -> Running {
-    let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+    let store = Arc::new(Kept::default());
     for l in seed {
         store.append(FACTORY, l).unwrap();
     }
@@ -219,16 +202,6 @@ fn notes(lines: &[Line]) -> Vec<&Line> {
     lines.iter().filter(|l| l.kind == Kind::Note).collect()
 }
 
-fn line(kind: Kind, text: &str) -> Line {
-    Line {
-        kind,
-        text: text.to_string(),
-        links: Vec::new(),
-        at: 1,
-        from: None,
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn prompt_gives_a_millwright_line() {
     let r = start();
@@ -250,7 +223,7 @@ async fn prompt_gives_a_millwright_line() {
 #[tokio::test(flavor = "multi_thread")]
 async fn new_lines_are_announced() {
     let dir = dir();
-    let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+    let store = Arc::new(Kept::default());
     let state = dir.path().join("state");
     let spec = Spec {
         factory: FACTORY.to_string(),
@@ -708,7 +681,7 @@ async fn a_restarted_pi_gets_the_system_prompt_even_when_it_was_removed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
     let d = dir();
-    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+    let store = Arc::new(Kept::default());
     let state = d.path().join("state");
     let (notify, _) = broadcast::channel(64);
     let mut sessions = Vec::new();
@@ -1055,13 +1028,8 @@ async fn a_shift_records_its_skills_and_what_it_read() {
     let reads = r.store.skill_reads(1).unwrap();
     assert_eq!(reads[0].0, "millwright/SKILL.md", "{reads:?}");
     assert!(reads[0].1 >= 1, "{reads:?}");
-    let db = rusqlite::Connection::open(r.dir.path().join("chat.db")).unwrap();
-    let ended = |id: i64| -> Option<i64> {
-        db.query_row("SELECT ended FROM shifts WHERE id = ?1", [id], |row| {
-            row.get(0)
-        })
-        .unwrap()
-    };
+    let ended =
+        |id: i64| -> Option<i64> { r.store.shift_rows()[usize::try_from(id - 1).unwrap()].0 };
     assert!(ended(1).is_some());
     assert_eq!(ended(2), None);
 }
@@ -1076,15 +1044,7 @@ async fn a_crash_starts_a_shift_and_no_commit_changes_nothing_else() {
     assert_eq!(second.trim(), "none");
     // The session starts pi before it opens the shift's row, so the fake can
     // have written commit-2 a moment before the row is there.
-    let db = rusqlite::Connection::open(r.dir.path().join("chat.db")).unwrap();
-    let read = || -> Vec<(Option<i64>, Option<String>)> {
-        db.prepare("SELECT ended, skills FROM shifts ORDER BY id")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect()
-    };
+    let read = || -> Vec<(Option<i64>, Option<String>)> { r.store.shift_rows() };
     let mut rows = read();
     for _ in 0..100 {
         if rows.len() >= 2 {
@@ -1825,7 +1785,7 @@ async fn a_liveness_file_that_does_not_parse_is_a_fresh_start() {
 /// from an `instance.env` that holds `settings`.
 fn start_fed(settings: &str, started: &str) -> (Running, PathBuf) {
     let dir = dir();
-    let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+    let store = Arc::new(Kept::default());
     let state = dir.path().join("state");
     let instance_env = dir.path().join("instance.env");
     std::fs::write(&instance_env, settings).unwrap();

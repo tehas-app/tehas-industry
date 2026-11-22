@@ -1,0 +1,250 @@
+//! What the session tests share: the factory they run, the fake pi, a
+//! shift that never falls due, a line, and [`Kept`], the in-memory [`Keep`]
+//! they run on in place of the workshop's store.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use testing::TestDir;
+use workshop_sessions::ask::Waits;
+use workshop_sessions::line::{Kind, Line};
+use workshop_sessions::session::Keep;
+use workshop_sessions::shift::{self, Shift, ShiftEnd};
+
+pub const FACTORY: &str = "acme-web";
+pub const REPLY: &str = "It printed `hello-from-shell`.";
+
+/// A scratch directory with the `log` the fake pi writes to and the
+/// session's `state`.
+pub fn dir() -> TestDir {
+    let d = TestDir::new("chat-session");
+    std::fs::create_dir_all(d.join("log")).unwrap();
+    std::fs::create_dir_all(d.join("state")).unwrap();
+    d
+}
+
+pub fn fake_pi() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-pi")
+}
+
+/// A shift that never falls due in a test.
+pub fn long_shift() -> Shift {
+    shift::millwright(8, 56000)
+}
+
+pub fn line(kind: Kind, text: &str) -> Line {
+    Line {
+        kind,
+        text: text.to_string(),
+        links: Vec::new(),
+        at: 1,
+        from: None,
+    }
+}
+
+/// How the in-memory [`Keep`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// As a store does.
+    Keeps,
+    /// Every call fails, as a store whose disk is gone would.
+    Refuses,
+    /// It keeps, but `recent` gives nothing back, as a store emptied
+    /// between a write and a read would.
+    Forgets,
+}
+
+/// A [`Keep`] in memory: what a session keeps, with no store behind it.
+/// It records what the calls received and keeps it as the workshop's store
+/// does: lines numbered from 1 across factories, each shift's skills, its
+/// skill repositories and when it ended, the first answer to a line, skill
+/// reads and guard holds counted, each factory's waits. `refused` holds each
+/// call it refused, with the line's text for an append, so a test sees what
+/// the session asked of it.
+pub struct Kept {
+    mode: Mutex<Mode>,
+    pub lines: Mutex<Vec<(String, Line)>>,
+    pub shifts: Mutex<Vec<(String, Option<String>)>>,
+    repos: Mutex<Vec<BTreeMap<String, String>>>,
+    ended: Mutex<BTreeMap<i64, i64>>,
+    reads: Mutex<BTreeMap<(i64, String), i64>>,
+    holds: Mutex<BTreeMap<(String, String), u32>>,
+    answers: Mutex<BTreeMap<(String, i64), String>>,
+    waits: Mutex<BTreeMap<String, Waits>>,
+    refused: Mutex<Vec<String>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Kept {
+    pub fn new(mode: Mode) -> Kept {
+        Kept {
+            mode: Mutex::new(mode),
+            lines: Mutex::default(),
+            shifts: Mutex::default(),
+            repos: Mutex::default(),
+            ended: Mutex::default(),
+            reads: Mutex::default(),
+            holds: Mutex::default(),
+            answers: Mutex::default(),
+            waits: Mutex::default(),
+            refused: Mutex::default(),
+        }
+    }
+
+    pub fn set(&self, mode: Mode) {
+        *lock(&self.mode) = mode;
+    }
+
+    /// Err when refusing, and the call is noted.
+    fn check(&self, call: &str) -> Result<(), String> {
+        if *lock(&self.mode) == Mode::Refuses {
+            lock(&self.refused).push(call.to_owned());
+            return Err(format!("store: {call} refused"));
+        }
+        Ok(())
+    }
+
+    pub fn refused(&self) -> Vec<String> {
+        lock(&self.refused).clone()
+    }
+
+    /// Up to `limit` lines of `factory` after number `after`, oldest first.
+    pub fn since(&self, factory: &str, after: i64, limit: u32) -> Result<Vec<(i64, Line)>, String> {
+        Ok(lock(&self.lines)
+            .iter()
+            .zip(1..)
+            .filter(|((f, _), seq)| f == factory && *seq > after)
+            .take(limit as usize)
+            .map(|((_, l), seq)| (seq, l.clone()))
+            .collect())
+    }
+
+    /// The answer kept for line `id` of `factory`.
+    pub fn answer(&self, factory: &str, id: i64) -> Result<Option<String>, String> {
+        Ok(lock(&self.answers).get(&(factory.to_owned(), id)).cloned())
+    }
+
+    /// What `shift` read, by path, with how many times.
+    pub fn skill_reads(&self, shift: i64) -> Result<Vec<(String, i64)>, String> {
+        Ok(lock(&self.reads)
+            .iter()
+            .filter(|((s, _), _)| *s == shift)
+            .map(|((_, p), n)| (p.clone(), *n))
+            .collect())
+    }
+
+    /// Each shift as the store's row holds it, in the order opened: when it
+    /// ended, if it has, and the skills commit it started with.
+    pub fn shift_rows(&self) -> Vec<(Option<i64>, Option<String>)> {
+        let ended = lock(&self.ended);
+        lock(&self.shifts)
+            .iter()
+            .zip(1..)
+            .map(|((_, skills), id)| (ended.get(&id).copied(), skills.clone()))
+            .collect()
+    }
+
+    /// The skill repositories `shift` was opened with.
+    pub fn shift_skill_repos(&self, shift: i64) -> Result<BTreeMap<String, String>, String> {
+        let at = usize::try_from(shift - 1).map_err(|e| e.to_string())?;
+        Ok(lock(&self.repos).get(at).cloned().unwrap_or_default())
+    }
+}
+
+impl Default for Kept {
+    fn default() -> Kept {
+        Kept::new(Mode::Keeps)
+    }
+}
+
+impl Keep for Kept {
+    fn open_shift(
+        &self,
+        factory: &str,
+        _started: i64,
+        skills: Option<&str>,
+        repos: &BTreeMap<String, String>,
+    ) -> Result<i64, String> {
+        self.check("open_shift")?;
+        let mut shifts = lock(&self.shifts);
+        shifts.push((factory.to_owned(), skills.map(str::to_owned)));
+        lock(&self.repos).push(repos.clone());
+        Ok(shifts.len() as i64)
+    }
+
+    fn close_shift(&self, id: i64, _end: &ShiftEnd, ended: i64) -> Result<(), String> {
+        self.check("close_shift")?;
+        lock(&self.ended).insert(id, ended);
+        Ok(())
+    }
+
+    fn add_skill_read(&self, shift: i64, path: &str) -> Result<(), String> {
+        self.check("add_skill_read")?;
+        *lock(&self.reads)
+            .entry((shift, path.to_owned()))
+            .or_default() += 1;
+        Ok(())
+    }
+
+    fn add_guard_hold(&self, factory: &str, day: &str) -> Result<(), String> {
+        self.check("add_guard_hold")?;
+        *lock(&self.holds)
+            .entry((factory.to_owned(), day.to_owned()))
+            .or_default() += 1;
+        Ok(())
+    }
+
+    fn guard_holds(&self, factory: &str, day: &str) -> Result<u32, String> {
+        self.check("guard_holds")?;
+        Ok(lock(&self.holds)
+            .get(&(factory.to_owned(), day.to_owned()))
+            .copied()
+            .unwrap_or(0))
+    }
+
+    fn append(&self, factory: &str, line: &Line) -> Result<i64, String> {
+        self.check(&format!("append {}", line.text))?;
+        let mut lines = lock(&self.lines);
+        lines.push((factory.to_owned(), line.clone()));
+        Ok(lines.len() as i64)
+    }
+
+    fn set_answer(&self, factory: &str, id: i64, answer: &str) -> Result<(), String> {
+        self.check("set_answer")?;
+        // The first answer stays, as the store's INSERT OR IGNORE keeps it.
+        lock(&self.answers)
+            .entry((factory.to_owned(), id))
+            .or_insert_with(|| answer.to_owned());
+        Ok(())
+    }
+
+    fn recent(&self, factory: &str, limit: u32) -> Result<Vec<Line>, String> {
+        self.check("recent")?;
+        if *lock(&self.mode) == Mode::Forgets {
+            return Ok(Vec::new());
+        }
+        let lines = lock(&self.lines);
+        let mine: Vec<Line> = lines
+            .iter()
+            .filter(|(f, _)| f == factory)
+            .map(|(_, l)| l.clone())
+            .collect();
+        let skip = mine.len().saturating_sub(limit as usize);
+        Ok(mine.into_iter().skip(skip).collect())
+    }
+
+    fn waits(&self, factory: &str) -> Result<Waits, String> {
+        self.check("waits")?;
+        Ok(lock(&self.waits).get(factory).cloned().unwrap_or_default())
+    }
+
+    fn set_waits(&self, factory: &str, w: &Waits) -> Result<(), String> {
+        self.check("set_waits")?;
+        lock(&self.waits).insert(factory.to_owned(), w.clone());
+        Ok(())
+    }
+}

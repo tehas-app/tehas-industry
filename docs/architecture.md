@@ -192,7 +192,7 @@ or the wrong one.
 | `github::Orders` (workshop github.rs:2304) | the start order through the gate | `GateOrders` (watch.rs:688) | 2 test fakes | ours |
 | `watch::Floor` (workshop) | a factory's status, history, skills through the gate | `GateFloor` | 4 test fakes | ours |
 | `console::Consoles` (workshop) | runs and logs for Obeya's console | `mcp::Client`, in the same module | tests/it/obeya_routes.rs | the supplier's: named for MCP tools, returns `Value` |
-| `workshop_sessions::session::Keep` (the workshop's `session::Keep` from I7's workshop prep to step 7) | what a session keeps: its lines, the answers to senders, the waits, each pi's shift, its skill reads and the merge guard's holds (ten calls) | the workshop's `store::Store` | workshop-sessions tests/it/session_alone.rs `Kept`, in memory | ours |
+| `workshop_sessions::session::Keep` (the workshop's `session::Keep` from I7's workshop prep to step 7) | what a session keeps: its lines, the answers to senders, the waits, each pi's shift, its skill reads and the merge guard's holds (ten calls) | the workshop's `store::Store` | workshop-sessions tests/it/support.rs `Kept`, in memory, which keeps what each call received as the store does; the session's tests run on it | ours |
 | `assistant::Ask`, `Runs`, `Reads` (workshop) | one model round; factory status; what the assistant may read | model_client::Gateway with a retry decorator; `mcp::Client`; `PageReads` | 3, 2 and 0 fakes | the supplier's: chat-completions JSON, MCP `Value`, ISSUE_QUERY shape |
 | `attach::See` (workshop) | an image to text | Vision (gateway), Ocr (tesseract) | 2 fakes | ours |
 | `workshop_sessions::session::Sink` (`web::Sink` before I7 step 7) | input to a millwright session | `Session` | 11 test fakes | ours |
@@ -623,7 +623,6 @@ the departure is named.
 - No contract tests on recorded samples for the GitHub adapters, the Incus answers, `store check`, or the om tracker.
 - Test layout: gate-client/tests/gate.rs, decision/tests/decision.rs and ticket-text/tests/neutral.rs are outside `tests/it/main.rs` (github-app's went into github-client's at I7).
 - A workspace lint lives in a crate's test: queue/tests/it/labels.rs:79-131 scans every crate; testing/tests/it/one_of_each.rs and workspace_members.rs likewise. These move into `architecture.toml` (`label-words`) or xtask.
-- The session's tests still run on the workshop's real `Store` (since I7 step 7): session.rs (81) and session_bounds.rs (4) in workshop/tests/it, and waits.rs's six tests that need no store. Only the store's round trips belong there; the rest move to workshop-sessions onto a recording `Keep` fake in the pull request after step 7.
 - The release workflow runs the gate with no browser or tsc, so it skips the page and type checks (testing/src/browser.rs:29-31).
 
 ### R8 Inward dependencies

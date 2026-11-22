@@ -4,16 +4,11 @@
 //! only the server knows, which is that a row was pressed and for how long a
 //! row is kept.
 
-use workshop::store::Store;
 use workshop_sessions::ask::{WAITS_HOLD_SECONDS, WaitRow, Waits, waits_of};
-use workshop_sessions::session::Keep;
 
 /// A report that names two waits, as the skill teaches the model to write it.
 fn report() -> &'static str {
-    "2 pushes, 1 merged.\n\nWhat waits:\n\n\
-     - #1260 https://github.com/o/r/pull/1260 Read and merge, or restart? choices: Read and merge | Leave it\n\
-     - #1207 https://github.com/o/r/issues/1207 Name the findings backlog. choices:\n\n\
-     Nothing else waits."
+    include_str!("../fixtures/waits-report.md")
 }
 
 fn rows(at: i64) -> Vec<WaitRow> {
@@ -114,47 +109,4 @@ fn the_held_rows_are_few_and_in_the_reports_order() {
     held.record(many);
     assert_eq!(held.kept(1000).len(), 50, "a deck of 80 is not 80 waits");
     assert_eq!(held.kept(1000)[0].issue, 1, "the report's order is kept");
-}
-/// The store is the one deck: the session that reads the reports and the
-/// server that serves the page reach it and nothing else.
-#[test]
-fn the_store_holds_one_deck_for_the_session_and_the_page() {
-    let d = dir("waits-store");
-    let store = Store::open(&d.join("c.db")).unwrap();
-    let at = 1_700_000_000;
-
-    // Nothing has been said yet: an empty deck, not a missing one.
-    assert!(store.waits("acme").unwrap().kept(at).is_empty());
-
-    // What the session read from a report survives to whoever asks next,
-    // which is the page, and the next start of the process.
-    let mut held = store.waits("acme").unwrap();
-    held.record(rows(at));
-    store.set_waits("acme", &held).unwrap();
-    let read = store.waits("acme").unwrap();
-    assert_eq!(read.kept(at).len(), 2);
-    assert_eq!(read.kept(at)[0].question, "Read and merge, or restart?");
-    assert_eq!(read.kept(at)[0].options, vec!["Read and merge", "Leave it"]);
-
-    // A deck is per factory: one factory's waits are not another's.
-    assert!(store.waits("other").unwrap().kept(at).is_empty());
-
-    // The press is written, not just remembered.
-    let mut again = store.waits("acme").unwrap();
-    assert!(again.pressed(1260));
-    store.set_waits("acme", &again).unwrap();
-    assert_eq!(
-        store
-            .waits("acme")
-            .unwrap()
-            .kept(at)
-            .iter()
-            .map(|r| r.issue)
-            .collect::<Vec<_>>(),
-        vec![1207]
-    );
-}
-
-fn dir(tag: &str) -> testing::TestDir {
-    testing::TestDir::new(&format!("industry-waits-{tag}"))
 }

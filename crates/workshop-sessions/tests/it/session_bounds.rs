@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use testing::{TestDir, write_exe};
 use tokio::sync::broadcast;
-use workshop::store::Store;
 use workshop_sessions::line::Kind;
 use workshop_sessions::pacer::{Input, Schedule};
 use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::{Session, Spec, pi_args};
 use workshop_sessions::shell::PiShell;
 use workshop_sessions::shift;
+
+use super::support::Kept;
 
 const FACTORY: &str = "acme-web";
 
@@ -51,7 +52,7 @@ done
 
 struct Running {
     dir: TestDir,
-    store: Arc<Store>,
+    store: Arc<Kept>,
     session: Session,
 }
 
@@ -94,7 +95,7 @@ impl Running {
 fn start(d: TestDir, shell: Option<PiShell>, pass_max_age: Option<u32>) -> Running {
     let program = d.path().join("stuck-pi");
     write_exe(&program, STUCK_PI);
-    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+    let store = Arc::new(Kept::default());
     let state = d.path().join("state");
     let spec = Spec {
         factory: FACTORY.to_string(),
