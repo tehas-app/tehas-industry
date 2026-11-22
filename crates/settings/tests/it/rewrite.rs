@@ -6,6 +6,9 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+/// A file's text in the 2.0 form and the changes said, or why it is refused.
+type Rewritten = Result<(String, Vec<String>), String>;
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rewrite")
 }
@@ -22,15 +25,16 @@ fn each_fixture_gives_its_2_0_text_and_its_changes() {
         .collect();
     cases.sort();
     assert!(cases.len() >= 7, "{cases:#?}");
-    let env = |text: &str| Ok(settings::rewrite_instance_env(text));
+    fn env(text: &str) -> Rewritten {
+        Ok(settings::rewrite_instance_env(text))
+    }
     for case in cases {
         let name = case.file_name().unwrap().to_string_lossy().into_owned();
-        let (rewrite, ext): (&dyn Fn(&str) -> Result<_, String>, _) =
-            if case.join("before.env").is_file() {
-                (&env, "env")
-            } else {
-                (&settings::rewrite_industry, "toml")
-            };
+        let (rewrite, ext): (fn(&str) -> Rewritten, _) = if case.join("before.env").is_file() {
+            (env, "env")
+        } else {
+            (settings::rewrite_industry, "toml")
+        };
         let before = read(&case.join(format!("before.{ext}")));
         let (text, changes) = rewrite(&before).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(text, read(&case.join(format!("after.{ext}"))), "{name}");
