@@ -153,74 +153,81 @@ so a change of a character is a change of the contract:
 (`obeya_s_sentences_are_sent_where_it_matches_them`) holds each on every
 route Obeya calls.
 
-**The samples.** 53 were pinned when the owner made them public (every
-sample then in the directory but `debug.json` and `serves.json`); six more
-were recorded with this rule and are public too. The top-level fields are
-listed here; the nested ones are as the sample holds them.
+**The samples.** The public set is the one tehas-obeya pins: the 51 files
+its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
+industry at 9e2458b0 (50 `.json` files and `events.sse`), and the six it
+asked for, recorded with this rule (`report.can.json`,
+`report.can.false.json`, `report.json`, `report.refused.json`,
+`releases.unplanned.json`, `skills.missing.json`): 57 in all. Four more
+files in the directory are recorded only, since Obeya does not copy them:
+`debug.json`, `act.answer.json`, `act.pending.refused.json` and
+`act.reply.json`. A recorded-only sample becomes public by the same rule,
+once Obeya pins it. The directory's `README.md` is no sample. The table
+lists the top-level fields; the nested ones are as the sample holds them.
 
 | Sample | Status | Top-level fields of the body | Standing |
 | --- | --- | --- | --- |
-| `act.answer.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public |
-| `act.close.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public |
-| `act.close.refused.json` | 409 | `error` | public |
-| `act.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public |
-| `act.pending.refused.json` | 409 | `error` | public |
-| `act.refused.json` | 409 | `error` | public |
-| `act.reply.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public |
-| `activity.json` | 200 | list | public |
-| `activity.unread.json` | 503 | `error` | public |
-| `apply.json` | 200 | `ok`, `said`, `moved` | public |
-| `apply.stale.json` | 409 | `error` | public |
-| `change.json` | 200 | `number`, `changed` | public |
-| `comment.ask.json` | 409 | `error`, `ask` | public |
-| `comment.json` | 200 | `url` | public |
-| `config.json` | file | `obeya`, `gateway_url`, `workshop`, `industry_version`, `factories` | public |
+| `act.answer.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: not in Obeya's MANIFEST |
+| `act.close.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public, in the MANIFEST |
+| `act.close.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `act.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `act.pending.refused.json` | 409 | `error` | recorded only: not in Obeya's MANIFEST |
+| `act.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `act.reply.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | recorded only: not in Obeya's MANIFEST |
+| `activity.json` | 200 | list | public, in the MANIFEST |
+| `activity.unread.json` | 503 | `error` | public, in the MANIFEST |
+| `apply.json` | 200 | `ok`, `said`, `moved` | public, in the MANIFEST |
+| `apply.stale.json` | 409 | `error` | public, in the MANIFEST |
+| `change.json` | 200 | `number`, `changed` | public, in the MANIFEST |
+| `comment.ask.json` | 409 | `error`, `ask` | public, in the MANIFEST |
+| `comment.json` | 200 | `url` | public, in the MANIFEST |
+| `config.json` | file | `obeya`, `gateway_url`, `workshop`, `industry_version`, `factories` | public, in the MANIFEST |
 | `debug.json` | 200 | `api`, `issue`, `events`, `capped`, `unread` | recorded only: the debug output, which Obeya shows only with `[obeya] experimental` |
-| `error.key.json` | 401 | `error` | public |
-| `error.not-on.json` | 404 | `error` | public |
-| `error.reader.json` | 403 | `error` | public |
-| `error.session.json` | 401 | `error` | public |
-| `events.sse` | stream | event kinds: `queue`, `tickets`, `releases`, `ticket`, `refill` | public |
-| `file.json` | 200 | `number`, `url`, `subs`, `epic`, `release` | public |
-| `file.problem.json` | 200 | `number`, `url`, `subs`, `epic`, `release` | public |
-| `fragment.json` | file | `fragment`, `factory`, `time`, `menu`, `ticketNotes` | public |
-| `install.json` | file | `exec_start`, `environment_file`, `config`, `secrets`, `key_file`, `key_variable`, `gateway_key_file`, `program`, `release` | public |
-| `move.json` | 200 | `ok`, `said` | public |
-| `plan.json` | 200 | `plan`, `moved`, `urgent` | public |
-| `prepare.json` | 200 | `ok`, `said`, `version`, `pull` | public |
-| `prepare.refused.json` | 409 | `error` | public |
-| `queue.json` | 200 | `order`, `view`, `next`, `held`, `paused`, `generatedAt`, `age` | public |
-| `release.gained.json` | 409 | `error` | public |
-| `release.json` | 200 | `ok`, `said`, `version`, `pull` | public |
-| `release.refused.json` | 409 | `error` | public |
-| `releases.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public |
-| `releases.prepared.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public |
-| `releases.rolling.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public |
+| `error.key.json` | 401 | `error` | public, in the MANIFEST |
+| `error.not-on.json` | 404 | `error` | public, in the MANIFEST |
+| `error.reader.json` | 403 | `error` | public, in the MANIFEST |
+| `error.session.json` | 401 | `error` | public, in the MANIFEST |
+| `events.sse` | stream | event kinds: `queue`, `tickets`, `releases`, `ticket`, `refill` | public, in the MANIFEST |
+| `file.json` | 200 | `number`, `url`, `subs`, `epic`, `release` | public, in the MANIFEST |
+| `file.problem.json` | 200 | `number`, `url`, `subs`, `epic`, `release` | public, in the MANIFEST |
+| `fragment.json` | file | `fragment`, `factory`, `time`, `menu`, `ticketNotes` | public, in the MANIFEST |
+| `install.json` | file | `exec_start`, `environment_file`, `config`, `secrets`, `key_file`, `key_variable`, `gateway_key_file`, `program`, `release` | public, in the MANIFEST |
+| `move.json` | 200 | `ok`, `said` | public, in the MANIFEST |
+| `plan.json` | 200 | `plan`, `moved`, `urgent` | public, in the MANIFEST |
+| `prepare.json` | 200 | `ok`, `said`, `version`, `pull` | public, in the MANIFEST |
+| `prepare.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `queue.json` | 200 | `order`, `view`, `next`, `held`, `paused`, `generatedAt`, `age` | public, in the MANIFEST |
+| `release.gained.json` | 409 | `error` | public, in the MANIFEST |
+| `release.json` | 200 | `ok`, `said`, `version`, `pull` | public, in the MANIFEST |
+| `release.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `releases.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
+| `releases.prepared.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
+| `releases.rolling.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
 | `releases.unplanned.json` | 404 | `error` | public, recorded by this change |
-| `releases.unread.json` | 200 | `error` | public |
+| `releases.unread.json` | 200 | `error` | public, in the MANIFEST |
 | `report.can.false.json` | 200 | `can`, `repo`, `private` | public, recorded by this change |
 | `report.can.json` | 200 | `can`, `repo`, `private` | public, recorded by this change |
 | `report.json` | 200 | `url`, `number`, `repo`, `private` | public, recorded by this change |
 | `report.refused.json` | 403 | `error` | public, recorded by this change |
-| `serves.json` | 200 | `factories` | recorded only: Obeya does not call `/obeya/serves` |
-| `session.json` | 200 | `run`, `live`, `offset`, `next`, `size`, `text` | public |
-| `signout.json` | 200 | `signed_out` | public |
-| `skills.json` | 200 | `api`, `chat`, `skills` | public |
+| `serves.json` | 200 | `factories` | public, in the MANIFEST |
+| `session.json` | 200 | `run`, `live`, `offset`, `next`, `size`, `text` | public, in the MANIFEST |
+| `signout.json` | 200 | `signed_out` | public, in the MANIFEST |
+| `skills.json` | 200 | `api`, `chat`, `skills` | public, in the MANIFEST |
 | `skills.missing.json` | 404 | `error` | public, recorded by this change |
-| `take.json` | 200 | `session` | public |
-| `take.refused.json` | 401 | `error` | public |
-| `text.frozen.json` | 409 | `error` | public |
-| `text.json` | 200 | `ok`, `url` | public |
-| `ticket.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public |
-| `ticket.missing.json` | 404 | `error` | public |
-| `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public |
-| `ticket.running.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public |
-| `tickets.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public |
-| `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public |
-| `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public |
-| `who.json` | 200 | `login` | public |
-| `who.not-on.json` | 404 | `error` | public |
-| `withdraw.json` | 200 | `number`, `closed` | public |
+| `take.json` | 200 | `session` | public, in the MANIFEST |
+| `take.refused.json` | 401 | `error` | public, in the MANIFEST |
+| `text.frozen.json` | 409 | `error` | public, in the MANIFEST |
+| `text.json` | 200 | `ok`, `url` | public, in the MANIFEST |
+| `ticket.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `ticket.missing.json` | 404 | `error` | public, in the MANIFEST |
+| `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `ticket.running.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `tickets.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
+| `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
+| `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
+| `who.json` | 200 | `login` | public, in the MANIFEST |
+| `who.not-on.json` | 404 | `error` | public, in the MANIFEST |
+| `withdraw.json` | 200 | `number`, `closed` | public, in the MANIFEST |
 
 The gateway's answers to Obeya are recorded in
 `crates/gateway/tests/samples/` (`crates/gateway/tests/it/samples.rs`):

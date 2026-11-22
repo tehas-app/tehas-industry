@@ -314,11 +314,13 @@ Obeya's answers (`docs/contract.md`, "Obeya's answers"), the owner's call of
 then contract, with a tehas-obeya issue first:
 
 - the status and the field names of each pinned sample in
-  `crates/workshop/tests/samples/obeya/`: the 53 there at the call (all but
-  `debug.json` and `serves.json`) and six recorded with it
+  `crates/workshop/tests/samples/obeya/`: the 51 files tehas-obeya's
+  `crates/obeya/tests/industry-samples/MANIFEST` lists (industry 9e2458b0;
+  50 `.json` and `events.sse`) and the six it asked for, recorded with it
   (`releases.unplanned.json`, `skills.missing.json`, `report.can.json`,
-  `report.can.false.json`, `report.json`, `report.refused.json`);
-  `debug.json` and `serves.json` are recorded only;
+  `report.can.false.json`, `report.json`, `report.refused.json`), 57 in all;
+  `debug.json`, `act.answer.json`, `act.pending.refused.json` and
+  `act.reply.json` are recorded only;
 - the four sentences of `workshop::obeya::says`, listed as `obeya-sentence`
   in `api/surface-1.0.txt`: "Obeya's key is missing or wrong" (401, every
   route), "Your account cannot read this factory's repository." (403, every
