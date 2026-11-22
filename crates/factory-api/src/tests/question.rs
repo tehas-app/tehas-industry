@@ -91,12 +91,15 @@ fn the_samples_read_with_their_choices_in_order() {
     let Ok(QuestionOutcome::Waits { question: q }) = read(PARK) else {
         panic!("the stop's sample reads");
     };
-    assert_eq!((q.issue, q.id, q.kind), (12, 4001, QuestionKind::Park));
-    assert_eq!(q.asked_at.to_rfc3339(), "2026-10-17T14:00:20+00:00");
+    assert_eq!(
+        (q.issue(), q.id(), q.kind()),
+        (12, 4001, QuestionKind::Park)
+    );
+    assert_eq!(q.asked_at().to_rfc3339(), "2026-10-17T14:00:20+00:00");
     let offered = |q: &crate::factory::Question| -> Vec<(String, Choice)> {
-        q.choices
+        q.choices()
             .iter()
-            .map(|c| (c.label.clone(), c.choice.clone()))
+            .map(|c| (c.label().to_owned(), c.choice().clone()))
             .collect()
     };
     assert_eq!(
@@ -116,7 +119,7 @@ fn the_samples_read_with_their_choices_in_order() {
     let Ok(QuestionOutcome::Waits { question: p }) = read(PLAN) else {
         panic!("the planning question's sample reads");
     };
-    assert_eq!((p.id, p.kind), (4002, QuestionKind::Plan));
+    assert_eq!((p.id(), p.kind()), (4002, QuestionKind::Plan));
     assert_eq!(
         offered(&p),
         [
@@ -243,11 +246,32 @@ fn an_outcome_reads_back_as_it_was_written() {
     assert!(text.contains(r#""choice":"retry-text""#), "{text}");
     let bad = text.replace(r#""choice":"park""#, r#""choice":"tick""#);
     assert!(serde_json::from_str::<QuestionOutcome>(&bad).is_err());
-    let words = Offered {
-        label: "words".to_owned(),
-        choice: Choice::Text("words".to_owned()),
+    // A question read back from the gate passes the same checks as one
+    // read from tehas: none is made that skips them.
+    let back = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        f(&mut v);
+        serde_json::from_value::<QuestionOutcome>(v)
     };
-    assert!(serde_json::to_string(&words).is_err());
+    assert!(back(&|_| {}).is_ok());
+    for (path, value) in [
+        ("/question/issue", serde_json::json!(0)),
+        ("/question/id", serde_json::json!(0)),
+        ("/question/kind", serde_json::json!("plan")),
+        ("/question/choices/0/label", serde_json::json!("")),
+        ("/question/choices/1/choice", serde_json::json!("retry")),
+    ] {
+        assert!(
+            back(&|v| *v.pointer_mut(path).unwrap() = value.clone()).is_err(),
+            "{path} = {value}"
+        );
+    }
+    let offered: Offered =
+        serde_json::from_str(r#"{"label": "Leave it parked", "choice": "park"}"#).unwrap();
+    assert_eq!(
+        (offered.label(), offered.choice()),
+        ("Leave it parked", &Choice::Park)
+    );
 }
 
 /// `question` is a word industry reads where a factory has it, and tehas

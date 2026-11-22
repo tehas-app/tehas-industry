@@ -857,6 +857,11 @@ async fn the_first_and_the_full_view_agree_on_state() {
         }
         if n == 423 {
             assert!(!first_parts["chat"].contains("&quot;choice&quot;"), "#{n}");
+            // Not asked is not a failed read.
+            assert!(
+                first_parts["chat"].contains("has not been asked yet"),
+                "#{n}"
+            );
             assert!(
                 full_parts["chat"].contains("&quot;choice&quot;:&quot;end&quot;"),
                 "#{n}"
@@ -1269,6 +1274,38 @@ async fn the_choices_are_tehas_question_s_and_press_their_words() {
     }
     assert!(s.fake.writes().is_empty());
     assert_eq!(s.fake.answers.lock().unwrap().len(), 1);
+}
+
+/// A proposed answer on a ticket where no question or stop waits says so,
+/// and asks the factory nothing.
+#[tokio::test]
+async fn a_proposed_answer_with_no_question_says_none_waits() {
+    let s = server().await;
+    s.fake.put(issue(398, &["tehas:ready"], vec![]));
+    s.store
+        .chat_turn(
+            MANAGED,
+            398,
+            "janit",
+            seconds(),
+            ChatKind::Propose,
+            &json!({"kind": "answer", "choice": "end"}).to_string(),
+            false,
+        )
+        .unwrap();
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let row = v["chat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "propose")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        (&row["enabled"], &row["why"]),
+        (&json!(false), &json!(ticket_chat::NO_QUESTION))
+    );
+    assert!(s.fake.questions.lock().unwrap().is_empty());
 }
 
 /// A stopped ticket offers the stop's choices as `stop.answers`, from the

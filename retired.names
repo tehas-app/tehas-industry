@@ -449,6 +449,9 @@ watch::AnswerFault	#1578
 # step: answers go by tehas answer, their choices by tehas question.
 queue::question	#1562
 \bTickbox\b	#1562
+\bplan_turn\b	#1562
+Issues::tick	#1562
+Step::tick	#1562
 \bticket::Tick\b	#1562
 \bsave_tick\b	#1562
 \banswer_tick\b	#1562

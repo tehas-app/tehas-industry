@@ -647,8 +647,8 @@ ticket is stopped, so every ticket-shaped sample gains it. The feature
 sentence now names both verbs. Industry's tick code goes with them:
 `queue::question`, `queue::ticket::Tick` and `Step::tick`, the tracker's
 `Issues::tick` and `Gh::save_tick`, and `ticket_chat`'s box reading
-(`choices`, `plan_question`, `answer_tick`). Each removed name is in
-`retired.names`.
+(`choices`, `plan_question`, `answer_tick`). The distinctive removed
+names are in `retired.names`.
 
 ## Appendix: notes from the first draft
 

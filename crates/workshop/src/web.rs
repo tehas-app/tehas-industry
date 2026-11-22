@@ -170,6 +170,9 @@ const FLOOR_HISTORY_FRESH: i64 = 60;
 /// How long a page waits for the gate's answer before it is drawn without
 /// it.
 const FLOOR_WAIT: Duration = Duration::from_secs(5);
+/// How long a page waits for a question the last sync had not seen, read
+/// after the other slow reads rather than beside them.
+const QUESTION_LATE_WAIT: Duration = Duration::from_secs(2);
 /// The most ticket histories kept read.
 const HISTORIES_KEPT: usize = 256;
 
@@ -2686,51 +2689,71 @@ impl App {
         let f = setup.factory.as_str();
         // The slow reads run together, so a cold open waits for the
         // slowest of them, not their sum. The history is read whatever the
-        // state turns out to be, since the state needs the issue.
-        let (issue, status, history) = tokio::join!(
+        // state turns out to be, since the state needs the issue. So is the
+        // question, when the last sync's copy of the issue shows one.
+        let synced = self
+            .board
+            .tabs
+            .get(f)
+            .and_then(|tab| lock(&tab.synced).open.get(&n).cloned());
+        let early = synced.is_some_and(|i| self.question_asks(setup, n, &i));
+        let (issue, status, history, early_asked) = tokio::join!(
             self.read_issue(t, setup, n, age),
             self.floor_status(f),
             self.floor_history(f, n),
+            async {
+                match early {
+                    true => Some(self.floor_question(f, n, FLOOR_WAIT).await),
+                    false => None,
+                }
+            },
         );
         let issue = match issue {
             Ok(Some(i)) => i,
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
-        let asked = self.floor_question(setup, n, &issue).await;
+        // A question the sync has not seen yet is read now, with a shorter
+        // bound, since it comes after the other reads.
+        let asked = match (self.question_asks(setup, n, &issue), early_asked) {
+            (false, _) => ticket_chat::Asked::NotAsked,
+            (true, Some(asked)) => asked,
+            (true, None) => self.floor_question(f, n, QUESTION_LATE_WAIT).await,
+        };
         let (mut v, now_is, epic) = self
-            .page_view(setup, n, login, &issue, asked.as_ref())
+            .page_view(setup, n, login, &issue, &asked)
             .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         v["progress"] = self.progress_of(f, n, &issue, &now_is, epic, (status, history));
         Ok((v, issue, now_is))
     }
 
-    /// What `f`'s `tehas question` says of ticket `n`, read afresh: asked
-    /// only of a factory that has the verbs, while `issue` shows a question
-    /// or a stop. None when it is not asked or does not answer in time, and
-    /// then no choice is offered.
-    async fn floor_question(
-        &self,
-        setup: &TicketSetup,
-        n: u64,
-        issue: &Value,
-    ) -> Option<factory_api::factory::QuestionOutcome> {
+    /// Whether the view of ticket `n` asks the factory's `tehas question`:
+    /// on a managed ticket whose `issue` shows a question or a stop, of a
+    /// factory that has the verbs.
+    fn question_asks(&self, setup: &TicketSetup, n: u64, issue: &Value) -> bool {
         use queue::ticket::Ticket;
         let f = setup.factory.as_str();
         let (waits, unnamed, _) = self.waits_of(f, n);
         let now_is = ticket_chat::state(issue, setup.managed(), &waits, unnamed);
-        let asks = matches!(now_is, Ticket::Question | Ticket::NeedsPerson);
-        if !setup.managed() || !asks || self.answer_of(f) != Some(true) {
-            return None;
-        }
-        let floor = self.floor.get()?;
-        match tokio::time::timeout(FLOOR_WAIT, floor.question(f, n)).await {
-            Ok(Ok(q)) => Some(q),
+        setup.managed()
+            && matches!(now_is, Ticket::Question | Ticket::NeedsPerson)
+            && self.answer_of(f) == Some(true)
+    }
+
+    /// What `f`'s `tehas question` says of ticket `n`, read afresh within
+    /// `bound`: `Unread` when it does not answer in time or does not read,
+    /// and then no choice is offered.
+    async fn floor_question(&self, f: &str, n: u64, bound: Duration) -> ticket_chat::Asked {
+        let Some(floor) = self.floor.get() else {
+            return ticket_chat::Asked::Unread;
+        };
+        match tokio::time::timeout(bound, floor.question(f, n)).await {
+            Ok(Ok(q)) => ticket_chat::Asked::Read(q),
             Ok(Err(e)) => {
                 eprintln!("industry-workshop: {f} #{n}: tehas question: {e}");
-                None
+                ticket_chat::Asked::Unread
             }
-            Err(_) => None,
+            Err(_) => ticket_chat::Asked::Unread,
         }
     }
 
@@ -2745,7 +2768,8 @@ impl App {
             .open
             .get(&n)
             .cloned()?;
-        let (mut v, _, _) = self.page_view(setup, n, login, &issue, None).ok()?;
+        let not_asked = ticket_chat::Asked::NotAsked;
+        let (mut v, _, _) = self.page_view(setup, n, login, &issue, &not_asked).ok()?;
         v["progress"] = Value::Null;
         v["partial"] = json!(true);
         Some(v)
@@ -2760,7 +2784,7 @@ impl App {
         n: u64,
         login: &str,
         issue: &Value,
-        asked: Option<&factory_api::factory::QuestionOutcome>,
+        asked: &ticket_chat::Asked,
     ) -> Result<PageView, String> {
         let f = setup.factory.as_str();
         let (waits, unnamed, epic) = self.waits_of(f, n);

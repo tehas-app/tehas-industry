@@ -2041,7 +2041,7 @@ async fn gate_question(
             println!("{text}");
             let said = match o {
                 QuestionOutcome::Waits { question } => {
-                    format!("{} choices", question.choices.len())
+                    format!("{} choices", question.choices().len())
                 }
                 QuestionOutcome::NothingWaits => "nothing waits".to_owned(),
             };

@@ -23,7 +23,7 @@ use queue::{State, View};
 use serde_json::{Value, json};
 use site::markdown::{self, Refs};
 
-use factory_api::factory::{QuestionKind, QuestionOutcome};
+use factory_api::factory::{Offered, QuestionKind, QuestionOutcome};
 
 use crate::github::{self, Gh};
 use crate::ports::Issues;
@@ -53,6 +53,11 @@ pub const ANSWERED: &str = "The question is answered already.";
 /// choice is offered.
 pub const QUESTION_UNREAD: &str =
     "The factory's question could not be read just now. Look again in a minute.";
+/// What the view says of a question it did not ask the factory about: the
+/// first view asks no factory, and the full one brings the answers.
+pub const QUESTION_NOT_ASKED: &str = "The factory's question has not been asked yet.";
+/// What a proposed answer says on a ticket where no question or stop waits.
+pub const NO_QUESTION: &str = "No question waits on this ticket.";
 /// What a reply says when the person's own sign-in is not held: tehas
 /// counts only the person's own words.
 pub const NO_OWN_SIGN_IN: &str = "Your own sign-in is needed to answer as yourself. Sign in again.";
@@ -164,18 +169,6 @@ pub fn state(issue: &Value, managed: bool, waits: &[u64], unnamed: bool) -> Tick
 
 fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
     v["nodes"].as_array().into_iter().flatten()
-}
-
-/// A checkbox line's text: `- [ ] text`, `* [x] text`. The logbook marks
-/// a comment with one as a question.
-fn checkbox(line: &str) -> Option<&str> {
-    let rest = line.trim_start().strip_prefix(['-', '*'])?.trim_start();
-    let rest = rest
-        .strip_prefix("[ ]")
-        .or_else(|| rest.strip_prefix("[x]"))
-        .or_else(|| rest.strip_prefix("[X]"))?;
-    let text = rest.trim();
-    (!text.is_empty()).then_some(text)
 }
 
 /// Whether an action needs an account the factory takes work from: each
@@ -552,9 +545,7 @@ pub fn whole(issue: &Value) -> Vec<Value> {
         let hold = ticket::hold_live(&[(0, who, body)], None);
         let (kind, text) = match hold {
             Some(h) => ("hold", format!("{} held this: {}", h.by, h.reason)),
-            None if body.lines().any(|l| checkbox(l).is_some()) => {
-                ("question", without_markers(body))
-            }
+            None if crate::flow::has_boxes(body) => ("question", without_markers(body)),
             None => ("", without_markers(body)),
         };
         out.push(json!({
@@ -756,48 +747,48 @@ pub struct Page<'a> {
     /// are decided by [`answer_route`] from it, as the route decides the
     /// press.
     pub has_answer: Option<bool>,
-    /// What the factory's `tehas question` said of the ticket; None when it
-    /// was not read, or could not be. The answers offered are its choices,
-    /// and no other.
-    pub asked: Option<&'a QuestionOutcome>,
+    /// Whether the factory's `tehas question` was asked of the ticket, and
+    /// what it said. The answers offered are its choices, and no other.
+    pub asked: &'a Asked,
 }
 
-/// One answer the view offers: the words a person sees, and the choice's
-/// word the answer press sends.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct Offer {
-    pub label: String,
-    pub choice: String,
+/// What the view knows of the question a ticket waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// The factory was not asked: the first view, which asks no factory, a
+    /// ticket that shows no question or stop, or a factory without the
+    /// verbs.
+    NotAsked,
+    /// It was asked and did not answer in time, or what it said did not
+    /// read.
+    Unread,
+    /// What it said.
+    Read(QuestionOutcome),
 }
 
 /// The view's `question` or `stop`: the answers of the question of one
-/// kind that waits, as `tehas question` gave them, and why none may be
-/// pressed now, if none may.
+/// kind that waits, each `{label, choice}` with the word the press sends,
+/// as `tehas question` gave them, and why none may be pressed now, if none
+/// may.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Answers {
-    pub answers: Vec<Offer>,
+    pub answers: Vec<Offered>,
     pub why: Option<&'static str>,
 }
 
 /// The [`Answers`] of the question of `kind`. A question of another kind,
 /// or none, offers nothing.
 fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
-    let offered: Vec<Offer> = match p.asked {
-        Some(QuestionOutcome::Waits { question }) if question.kind == kind => question
-            .choices
-            .iter()
-            .filter_map(|c| {
-                Some(Offer {
-                    label: c.label.clone(),
-                    choice: c.choice.word()?,
-                })
-            })
-            .collect(),
+    let offered: Vec<Offered> = match p.asked {
+        Asked::Read(QuestionOutcome::Waits { question }) if question.kind() == kind => {
+            question.choices().to_vec()
+        }
         _ => Vec::new(),
     };
     let unoffered = match p.asked {
-        None => QUESTION_UNREAD,
-        Some(_) => ANSWERED,
+        Asked::NotAsked => QUESTION_NOT_ASKED,
+        Asked::Unread => QUESTION_UNREAD,
+        Asked::Read(_) => ANSWERED,
     };
     let why = answer_route(p.has_answer)
         .err()
@@ -807,6 +798,18 @@ fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
     Answers {
         answers: offered,
         why,
+    }
+}
+
+/// The kind of question the ticket's view offers answers to: a planning
+/// question's or a stop's, or none.
+fn asks(p: &Page<'_>) -> Option<QuestionKind> {
+    match p.now {
+        Ticket::Question if p.managed && ticket::locked(p.now).is_none() => {
+            Some(QuestionKind::Plan)
+        }
+        Ticket::NeedsPerson if p.managed => Some(QuestionKind::Park),
+        _ => None,
     }
 }
 
@@ -822,14 +825,9 @@ pub fn view(p: &Page<'_>) -> Value {
         })),
         _ => None,
     };
-    let question = match p.now {
-        Ticket::Question if p.managed && lock.is_none() => Some(answers(p, QuestionKind::Plan)),
-        _ => None,
-    };
-    let stop = match p.now {
-        Ticket::NeedsPerson if p.managed => Some(answers(p, QuestionKind::Park)),
-        _ => None,
-    };
+    let kind = asks(p);
+    let question = (kind == Some(QuestionKind::Plan)).then(|| answers(p, QuestionKind::Plan));
+    let stop = (kind == Some(QuestionKind::Park)).then(|| answers(p, QuestionKind::Park));
     json!({
         "factory": p.factory,
         "issue": p.number,
@@ -873,31 +871,32 @@ fn as_markdown(mut rows: Vec<Value>, shown: impl Fn(&Value) -> bool) -> Vec<Valu
 /// that choice, and said by the choice's label. The server asks again on
 /// the press.
 fn proposals(mut chat: Vec<Value>, p: &Page<'_>) -> Vec<Value> {
-    let plan = answers(p, QuestionKind::Plan);
-    let park = answers(p, QuestionKind::Park);
+    let block = asks(p).map(|kind| answers(p, kind));
     for row in chat.iter_mut().filter(|r| r["kind"] == "propose") {
         let why = match serde_json::from_value::<Action>(row["press"].clone()) {
             Ok(_) if !p.managed => Some(LABELS_ONLY.to_owned()),
             Ok(Action::Answer { choice }) => {
-                let found = |a: &Answers| a.answers.iter().find(|o| o.choice == choice).cloned();
                 row["press"] = json!({"issue": p.number, "choice": choice, "by": p.login});
-                let (offered, why) = match (found(&plan), found(&park)) {
-                    (Some(o), _) => (Some(o), plan.why),
-                    (None, Some(o)) => (Some(o), park.why),
-                    // Nothing offered at all: why, as the ticket's own block
-                    // says it. Something else offered: not one of them.
-                    (None, None) if plan.answers.is_empty() && park.answers.is_empty() => {
-                        let first = match p.now {
-                            Ticket::NeedsPerson => park.why.or(plan.why),
-                            _ => plan.why.or(park.why),
-                        };
-                        (None, first)
-                    }
-                    (None, None) => (None, Some(NOT_A_CHOICE)),
+                let Some(block) = &block else {
+                    row["enabled"] = json!(false);
+                    row["why"] = json!(NO_QUESTION);
+                    continue;
                 };
-                if let Some(o) = offered {
-                    row["text"] = json!(format!("Answer: {}", o.label));
-                }
+                let typed = factory_api::factory::Choice::from_word(&choice);
+                let found = block
+                    .answers
+                    .iter()
+                    .find(|o| typed.as_ref() == Some(o.choice()));
+                let why = match found {
+                    Some(o) => {
+                        row["text"] = json!(format!("Answer: {}", o.label()));
+                        block.why
+                    }
+                    // Nothing offered: why, as the ticket's own block says
+                    // it. Something else offered: not one of them.
+                    None if block.answers.is_empty() => block.why,
+                    None => Some(NOT_A_CHOICE),
+                };
                 why.map(str::to_owned)
             }
             Ok(a) => refused(p.now, &a, p.login, p.allowed),

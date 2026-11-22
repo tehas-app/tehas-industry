@@ -120,7 +120,7 @@ async fn a_question_goes_as_the_gate_s_words_and_reads_its_outcome() {
     else {
         panic!("the question reads");
     };
-    assert_eq!(question.choices[0].choice, Choice::Park);
+    assert_eq!(*question.choices()[0].choice(), Choice::Park);
     let nothing = gate_running(r#"echo '{"outcome":"nothing-waits"}'"#);
     assert_eq!(
         gate_client::factory_question(&nothing, "tehas", 12).await,

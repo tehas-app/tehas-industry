@@ -1426,7 +1426,11 @@ fn gate_question_runs_tehas_question_as_the_factorys_user_and_settles_its_exit()
     let Ok(QuestionOutcome::Waits { question }) = serde_json::from_str(out.trim()) else {
         panic!("not a waiting question: {out}");
     };
-    let words: Vec<Choice> = question.choices.into_iter().map(|c| c.choice).collect();
+    let words: Vec<Choice> = question
+        .choices()
+        .iter()
+        .map(|c| c.choice().clone())
+        .collect();
     assert_eq!(words, [Choice::Option(1), Choice::Update, Choice::End]);
     assert!(err.contains(&format!("{asked:?}: 3 choices")), "{err}");
     let ((code, out, err), _) = gate_on_incus(asked, "", 3);
