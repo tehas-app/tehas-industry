@@ -338,12 +338,12 @@ control = { path	#1569
 \bweb::Sink\b	#1566
 \brecord::day\b	#1566
 
-# The workshop's sign-in, moved to workshop-auth in I7 step 8: callers name
+# The workshop's sign-in, moved to workshop-auth in #1571: callers name
 # workshop_auth::<item> and workshop_auth::presence. Auth hands out no
 # GitHub client, GitHub's authorize URL is Gh's SignIn, and ObeyaAccess is
 # workshop::obeya's.
-\bworkshop::auth\b	I7 step 8
-\bworkshop::presence\b	I7 step 8
-Auth::gh	I7 step 8
-\bauth::authorize_url\b	I7 step 8
-\bauth::ObeyaAccess\b	I7 step 8
+\bworkshop::auth\b	#1571
+\bworkshop::presence\b	#1571
+Auth::gh	#1571
+\bauth::authorize_url\b	#1571
+\bauth::ObeyaAccess\b	#1571
