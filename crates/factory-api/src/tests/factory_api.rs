@@ -164,7 +164,6 @@ fn status_parses_the_spec_example() {
     assert_eq!(s.state, "pass");
     assert!(s.reasons.is_empty());
     assert!(!s.is_paused());
-    assert_eq!(s.all_hands, Some(false));
     assert_eq!(s.limit.state, LimitState::Ok);
     assert_eq!(s.limit.cycles, Some(1));
     assert_eq!(s.limit.plan, Some(true));
@@ -207,39 +206,24 @@ fn either_pause_pauses() {
 }
 
 #[test]
-fn stale_and_all_hands_are_read() {
-    let s = status_with(|v| {
-        v["stale"] = json!(true);
-        v["allHands"] = json!(true);
-    })
-    .unwrap();
-    assert!(s.stale);
-    assert_eq!(s.all_hands, Some(true));
+fn stale_is_read() {
+    assert!(status_with(|v| v["stale"] = json!(true)).unwrap().stale);
 }
 
 #[test]
-fn all_hands_left_out_or_null_is_unknown() {
-    let out = status_with(|v| {
+fn the_all_hands_field_of_tehas_1_is_ignored() {
+    // tehas 1.x sends allHands and tehas 2.0 drops it. Industry no longer
+    // reads it, so any value, or none, parses to the same status.
+    let without = status_with(|v| {
         v.as_object_mut().unwrap().remove("allHands");
     })
     .unwrap();
-    assert_eq!(out.all_hands, None);
-    assert_eq!(
-        status_with(|v| v["allHands"] = Value::Null)
-            .unwrap()
-            .all_hands,
-        None
-    );
-    assert!(status_with(|v| v["allHands"] = json!("yes")).is_err());
-}
-
-#[test]
-fn the_all_hands_feature() {
-    let api = Api::parse(&changed(API_JSON, |v| {
-        v["features"] = json!(["status", "all-hands"])
-    }))
-    .unwrap();
-    assert!(api.has("all-hands"));
+    for value in [json!(true), json!(false), Value::Null, json!("yes")] {
+        assert_eq!(
+            status_with(|v| v["allHands"] = value.clone()).unwrap(),
+            without
+        );
+    }
 }
 
 #[test]
@@ -504,7 +488,6 @@ fn the_limit_and_drain_features() {
         v["features"] = json!([
             "status",
             "millwright-grant",
-            "all-hands",
             "limit",
             "drain",
             "start-order",

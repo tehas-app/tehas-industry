@@ -36,7 +36,6 @@ fn a_busy_factory() {
     assert!(s.paused.local);
     assert!(!s.paused.label);
     assert!(s.is_paused());
-    assert_eq!(s.all_hands, Some(true));
     assert_eq!(
         s.demand.as_ref().and_then(|d| d.refresh_hold.as_deref()),
         Some("refreshes are off on this host")
@@ -122,7 +121,6 @@ fn a_quiet_factory() {
     assert_eq!(s.state, "pass");
     assert!(s.reasons.is_empty());
     assert!(!s.is_paused());
-    assert_eq!(s.all_hands, None);
     assert_eq!(s.limit.state, LimitState::None);
     assert_eq!(
         (s.limit.cycles, s.limit.plan, s.limit.until),

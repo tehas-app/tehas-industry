@@ -333,7 +333,6 @@
         "held",
         "passed_over",
         "waiting",
-        "all_hands",
         "stuck",
         "stuck_for",
         "blockers",
@@ -391,7 +390,7 @@
             "string",
             "null"
           ],
-          "description": "Why the allowance is what it is: down, paused, nothing waiting, at its own limits, wip full, another factory is all-hands, given, given after the waiting limit, held for priority, the pool is full, token budget spent, held by the disk guard."
+          "description": "Why the allowance is what it is: down, paused, nothing waiting, at its own limits, wip full, given, given after the waiting limit, held for priority, the pool is full, token budget spent, held by the disk guard."
         },
         "held": {
           "type": "integer",
@@ -406,12 +405,6 @@
             "null"
           ],
           "minimum": 0
-        },
-        "all_hands": {
-          "type": [
-            "boolean",
-            "null"
-          ]
         },
         "stuck": {
           "type": "boolean"

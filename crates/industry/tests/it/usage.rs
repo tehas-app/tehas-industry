@@ -513,7 +513,6 @@ fn factory(name: &str) -> industry::status::Factory {
         held: 0,
         passed_over: false,
         waiting: Some(1),
-        all_hands: Some(false),
         stuck: false,
         stuck_for: 0,
         blockers: Vec::new(),

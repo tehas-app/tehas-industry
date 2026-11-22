@@ -25,22 +25,19 @@ fn a_fresh_status_is_a_report() {
     assert_eq!(f.priority, Priority::High);
     assert_eq!(f.running, 1, "from the answer, not the last known");
     let r = f.report.unwrap();
-    assert!(!r.paused && !r.all_hands);
+    assert!(!r.paused);
     assert_eq!(r.waiting, 2);
     assert_eq!(r.room, Some(2), "the tightest of the room fields");
     assert_eq!(r.last_start, Some(unix("2026-10-17T11:20:00Z")));
 }
 
 #[test]
-fn paused_and_all_hands_reach_the_report() {
-    let s = status(|v| {
-        v["paused"]["label"] = json!(true);
-        v["allHands"] = json!(true);
-    });
+fn a_pause_reaches_the_report() {
+    let s = status(|v| v["paused"]["label"] = json!(true));
     let r = observe("a", Priority::Normal, Answer::Status(&s), 0, false)
         .report
         .unwrap();
-    assert!(r.paused && r.all_hands);
+    assert!(r.paused);
 }
 
 #[test]
@@ -88,14 +85,15 @@ fn stale_is_down_but_its_running_cycles_count() {
 }
 
 #[test]
-fn unknown_all_hands_is_down() {
+fn a_fresh_status_without_all_hands_is_up() {
+    // tehas 2.0 sends no allHands, and a fresh answer is a report without it.
     let s = status(|v| {
         v.as_object_mut().unwrap().remove("allHands");
     });
     assert!(
         observe("a", Priority::Normal, Answer::Status(&s), 0, false)
             .report
-            .is_none()
+            .is_some()
     );
 }
 
@@ -197,7 +195,6 @@ fn every_reason_is_one_short_line_tehas_takes() {
         Why::NothingWaiting,
         Why::AtOwnLimit,
         Why::WipFull,
-        Why::AllHands,
         Why::Given,
         Why::WaitingLimit,
         Why::Priority,
