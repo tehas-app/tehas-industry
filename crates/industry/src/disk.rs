@@ -1026,12 +1026,10 @@ const CLEAN_HELD: i32 = 3;
 
 /// One run of the factory's cleaner, bounded by [`STEP_BOUND`].
 fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
-    let home = incus.home();
-    let env_home = format!("HOME={home}");
-    let bin = format!("{home}/tehas/bin/tehasbot");
     // `runuser` keeps root's `HOME`, and the cleaner reads its settings from
     // under the factory user's.
-    let cmd = ["env", env_home.as_str(), bin.as_str(), "clean"];
+    let cleaner = incus.cleaner(false);
+    let cmd: Vec<&str> = cleaner.iter().map(String::as_str).collect();
     let shown = "tehasbot clean";
     let out = match r.ask_within("incus", &step_args(incus, factory, &cmd), STEP_BOUND) {
         Ok(out) => out,

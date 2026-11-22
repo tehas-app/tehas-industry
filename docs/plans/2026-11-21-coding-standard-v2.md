@@ -238,6 +238,15 @@ docs' history names `tehas-app/tehas` as the factory's repository.
   It removes nothing: `factory_api::LimitSet::args`, which tehas-e2e's
   `tests/allowance.rs` uses with `Api`, `LimitShow` and `LimitState`,
   stays until I9.
+- **I6, second part.** gate-client does not fold into factory-api: it
+  asks industry's gate, not a factory, half of what it reads is industry's
+  own, and it runs on tokio, which factory-api does not depend on (R1,
+  R8). Its answer is typed instead (`Answer`, no `Value`), and I7 folds it
+  with the other shallow crates. engineer's factory traits stay: they read
+  MCP, not the command line, and are already in engineer's terms; their
+  adapter's tool names and `CycleApi::session -> Value` move with the
+  typed MCP reads into the `mcp` crate at I8. Both reasons are in
+  `docs/architecture.md`, under Ports.
 - **I9, the builders.** The old argument builders of factory-api
   (`LimitSet::args` and the rest) go once nothing uses them, and their
   tehas-e2e pull request goes with that removal (the owner, 2026-11-21).
@@ -439,6 +448,15 @@ arguments.
 
 Done when: a factory is reached one way, and the check that holds it is
 in `architecture.toml`.
+
+Where it stands after the second part: industry and fleet reach a
+factory's command line one way, the `Factory` handle over `Backend`
+(fleet through its own `Ssh` backend), and `factory-one-way` (0) holds
+it. It does not hold for millwright, which still reaches a factory over
+ssh with shell lines (`tehas_on_host`), the arguments from factory-api's
+builders; that is beside `Backend` until millwright has a backend of its
+own, and the check does not see it. The MCP reads and the gate are other
+seams (see the I6 note above).
 
 ### I7. Carve the god crates by knowledge
 

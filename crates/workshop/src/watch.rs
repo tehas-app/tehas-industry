@@ -612,7 +612,7 @@ async fn keep(
 }
 
 pub use gate_client::Gate;
-use gate_client::{OK as GATE_OK, ask, ask_ok};
+use gate_client::{Answer, OK as GATE_OK, ask, ask_ok};
 
 /// A factory's own reads through the gate: for the ticket page's progress
 /// line, and the skills of its plugins for the chat hosts. A trait, so tests
@@ -672,7 +672,7 @@ impl Floor for GateFloor {
             }
             let n = n.to_string();
             let v = ask(&self.gate, &["factory", "history", p, "--issue", &n]).await?;
-            serde_json::from_value(v).map_err(|_| {
+            v.read().map_err(|_| {
                 "the gate's factory history is not a history the workshop reads".to_owned()
             })
         })
@@ -699,8 +699,8 @@ pub struct GateOrders {
 }
 
 /// What the gate printed for an order request, read as tehas's answer.
-fn order_answer(v: Value) -> Result<factory_api::OrderShow, String> {
-    factory_api::OrderShow::parse(&v.to_string())
+fn order_answer(v: Answer) -> Result<factory_api::OrderShow, String> {
+    factory_api::OrderShow::parse(&v.text())
         .map_err(|_| "the gate's factory order is not an order the workshop reads".to_owned())
 }
 
@@ -708,7 +708,7 @@ impl github::Orders for GateOrders {
     fn api(&self) -> crate::ticket_chat::Fut<'_, factory_api::Api> {
         Box::pin(async move {
             let v = ask(&self.gate, &["factory", "api", &self.project]).await?;
-            factory_api::Api::parse(&v.to_string()).map_err(|_| {
+            factory_api::Api::parse(&v.text()).map_err(|_| {
                 "the gate's factory api is not an answer the workshop reads".to_owned()
             })
         })
@@ -752,7 +752,7 @@ impl github::Orders for GateOrders {
 /// Industry's status once, as the gate prints it.
 pub async fn status_once(gate: &Gate) -> Result<wire::status::View, String> {
     let v = ask(gate, &["status", "--json"]).await?;
-    serde_json::from_value(v)
+    v.read()
         .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())
 }
 
@@ -763,7 +763,7 @@ pub async fn status_once(gate: &Gate) -> Result<wire::status::View, String> {
 /// which is a failed read like any other.
 pub async fn usage_once(gate: &Gate, factory: &str) -> Result<wire::usage::Answer, String> {
     let v = ask(gate, &["usage", "--json", factory]).await?;
-    serde_json::from_value(v)
+    v.read()
         .map_err(|_| "the gate's usage is not an answer the workshop reads".to_owned())
 }
 
@@ -789,6 +789,9 @@ pub async fn history_once(gate: &Gate, project: &str) -> Result<achievements::Li
         &[(HISTORY_BUSY, HISTORY_BUSY_WHY)],
     )
     .await?;
+    let answer = answer
+        .read()
+        .map_err(|_| "the gate's factory history is not an answer the workshop reads".to_owned())?;
     achievements::gate_history(&answer)
         .ok_or_else(|| "the gate's factory history is not an answer the workshop reads".to_owned())
 }

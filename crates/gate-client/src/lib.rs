@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// How to reach the gate.
@@ -44,6 +45,24 @@ impl Gate {
     }
 }
 
+/// What the gate printed for a read: JSON, which the caller reads into the
+/// type it expects. The type is the caller's, since the gate answers for
+/// industry (its status, its token use) as well as for a factory.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer(Value);
+
+impl Answer {
+    /// The answer as `T`.
+    pub fn read<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        T::deserialize(&self.0)
+    }
+
+    /// The answer as JSON text, for a reader that parses text.
+    pub fn text(&self) -> String {
+        self.0.to_string()
+    }
+}
+
 /// How long the gate may take to answer one read.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -61,7 +80,7 @@ pub const STATUS_FAILING: i32 = 3;
 /// code is the only thing the gate says of a read that went wrong, so the
 /// reason names the verb and the code, never what it printed: a line of the
 /// gate's could hold what a person typed on the machine.
-pub async fn ask(gate: &Gate, words: &[&str]) -> Result<Value, String> {
+pub async fn ask(gate: &Gate, words: &[&str]) -> Result<Answer, String> {
     ask_ok(gate, words, &[OK], &[]).await
 }
 
@@ -75,7 +94,7 @@ pub async fn ask_ok(
     words: &[&str],
     ok: &[i32],
     busy: &[(i32, &str)],
-) -> Result<Value, String> {
+) -> Result<Answer, String> {
     let mut command = tokio::process::Command::new(&gate.program);
     command
         .args(&gate.args)
@@ -97,7 +116,9 @@ pub async fn ask_ok(
         },
         None => return Err(format!("the gate's {asked} was killed")),
     }
-    serde_json::from_slice(&out.stdout).map_err(|_| format!("the gate's {asked} is not JSON"))
+    serde_json::from_slice(&out.stdout)
+        .map(Answer)
+        .map_err(|_| format!("the gate's {asked} is not JSON"))
 }
 
 /// A factory's `tehas status --json`, as the gate's `factory status <p>`
@@ -113,7 +134,8 @@ pub async fn factory_status(gate: &Gate, project: &str) -> Result<factory_api::S
         &[],
     )
     .await?;
-    serde_json::from_value(v).map_err(|_| "the gate's factory status is not a status".to_owned())
+    v.read()
+        .map_err(|_| "the gate's factory status is not a status".to_owned())
 }
 
 /// A factory's plugin skills for `chat`, as the gate's `factory plugin-skills
@@ -129,6 +151,6 @@ pub async fn plugin_skills(
         &["factory", "plugin-skills", project, "--chat", chat.word()],
     )
     .await?;
-    factory_api::PluginSkills::from_exit(OK, &v.to_string(), chat)
+    factory_api::PluginSkills::from_exit(OK, &v.text(), chat)
         .map_err(|_| "the gate's factory plugin-skills is not a list of skills".to_owned())
 }

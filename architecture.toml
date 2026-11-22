@@ -174,8 +174,8 @@ pattern = 'tehas/bin/tehas|tehas/env\.sh|"runuser"|libexec/(store|console)|\}/bi
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/industry/src/backend.rs"]
 comment = "//"
-max = 33
-why = "40 at e0c2fdae; 33 at I6, where millwright's shell lines for status, history and api go through one helper, all but `history --issue` (a departure of `tehas-argv`): industry/src/create.rs 8, industry/src/adopt.rs 7, millwright/src/factory/mod.rs 5, industry/src/host/settings_phase.rs 4, fleet/src/report.rs 2, factory-api/src/settings_rules.rs 1, factory-api/src/tests/settings_rules.rs 1 (a test module), and 5 in 5 more files (industry archive.rs, concierge.rs, disk.rs, lifecycle.rs, workshop.rs). The install dir and its bin written with format! count too. Aim 0. I6, second part: one factory client over Backend, which fleet uses too."
+max = 30
+why = "40 at e0c2fdae; 33 at I6, where millwright's shell lines for status, history and api go through one helper, all but `history --issue` (a departure of `tehas-argv`); 30 at I6's second part, where the cleaner's command (disk.rs) and the host step's `tehas` shell line (archive.rs, lifecycle.rs) moved into backend.rs. Left: industry/src/create.rs 8, industry/src/adopt.rs 7, millwright/src/factory/mod.rs 5, industry/src/host/settings_phase.rs 4, fleet/src/report.rs 2 (its `Ssh` Backend, the second adapter), factory-api/src/settings_rules.rs 1, factory-api/src/tests/settings_rules.rs 1 (a test module), industry concierge.rs 1 and workshop.rs 1 (their own containers' runuser). The install dir and its bin written with format! count too. Aim 0. create.rs and adopt.rs install the factory, which I7 carves into provisioning; millwright and fleet reach the factory over ssh with no Incus adapter they can depend on, until I7 gives the adapter a crate of its own."
 
 [[check]]
 id = "tehasbot-commands"
@@ -184,8 +184,8 @@ what = "industry runs no tehasbot command; `tehasbot clean` is not on tehas's co
 pattern = 'tehas/bin/tehasbot'
 files = ["crates/**/src/**/*.rs"]
 comment = "//"
-max = 4
-why = "At e0c2fdae: industry/src/backend.rs 2, industry/src/disk.rs 1, millwright/src/factory/mod.rs 1. Aim 0. I6, with a tehas issue for a public clean verb (AGENTS rule 1)."
+max = 3
+why = "At e0c2fdae: industry/src/backend.rs 2, industry/src/disk.rs 1, millwright/src/factory/mod.rs 1. 3 at I6's second part: disk.rs takes the cleaner's command from backend.rs (`Incus::cleaner`). Left: backend.rs 2 (`tehasbot clean`, `tehasbot refresh --pr`), millwright/src/factory/mod.rs 1. Aim 0, with a tehas issue for a public clean verb (AGENTS rule 1)."
 
 [[check]]
 id = "incus-argv"
@@ -397,8 +397,8 @@ pattern = '\bValue\b'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/testing/**"]
 comment = "//"
-max = 544
-why = "At e0c2fdae: workshop/src/github.rs 50, workshop/src/web.rs 31, millwright/src/github.rs 26, workshop/src/ticket_parts.rs 26, workshop/src/obeya.rs 22, workshop/src/assistant.rs 21, workshop/src/ticket_chat.rs 21, wizard/src/tools.rs 19, and 328 in 79 more files. 11 are not serde_json's Value: rubrics/src/lib.rs 6 (its own enum Value), patrol/src/binaries.rs 1 and settings/src/lib.rs 1 (toml::Value), settings/src/edit.rs 1 (toml_edit; industry/src/edit.rs until I5), millwright/src/mem/mod.rs 2 (rusqlite). They are a written floor of 11 until a step renames them. Aim 0 serde_json Value, or a floor written in docs/architecture.md. I8."
+max = 541
+why = "541 at I6's second part, where gate-client's `ask` and `ask_ok` return an `Answer` and workshop's `order_answer` takes one. At e0c2fdae: workshop/src/github.rs 50, workshop/src/web.rs 31, millwright/src/github.rs 26, workshop/src/ticket_parts.rs 26, workshop/src/obeya.rs 22, workshop/src/assistant.rs 21, workshop/src/ticket_chat.rs 21, wizard/src/tools.rs 19, and 328 in 79 more files. 11 are not serde_json's Value: rubrics/src/lib.rs 6 (its own enum Value), patrol/src/binaries.rs 1 and settings/src/lib.rs 1 (toml::Value), settings/src/edit.rs 1 (toml_edit; industry/src/edit.rs until I5), millwright/src/mem/mod.rs 2 (rusqlite). They are a written floor of 11 until a step renames them. Aim 0 serde_json Value, or a floor written in docs/architecture.md. I8."
 
 [[check]]
 id = "untyped-fields"

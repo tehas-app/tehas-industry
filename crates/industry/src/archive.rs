@@ -376,11 +376,7 @@ const ANALYTICS_FILE: &str = "analytics.db";
 /// A tehas command of the factory, as the export is run: its env.sh read,
 /// its current release's binary.
 fn tehas_script(m: &Machine<'_>, args: &str) -> String {
-    format!(
-        ". {}/tehas/env.sh; exec {}/bin/tehas {args}",
-        m.home(),
-        m.current()
-    )
+    crate::backend::tehas_script(&m.home(), &m.current(), args)
 }
 
 /// Fetch the factory's analytics into `<dir>/analytics/pending/`, after the

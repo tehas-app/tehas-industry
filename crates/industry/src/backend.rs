@@ -60,6 +60,14 @@ pub async fn read_disk<B: Backend + Sync>(
         .map_err(|e| failed(format!("{shown}: {e}")))
 }
 
+/// A shell line for a host step that runs `tehas <args>` as the factory's
+/// user: its `env.sh` read first, since `runuser` is no login, then the
+/// binary of `current`, the release in use. `args` is words with no shell
+/// meaning.
+pub(crate) fn tehas_script(home: &str, current: &str, args: &str) -> String {
+    format!(". {home}/tehas/env.sh; exec {current}/bin/tehas {args}")
+}
+
 /// The system part of the `PATH` a factory command run by industry gets,
 /// after the factory's own `tehas/shim` and `tehas/bin`.
 const FACTORY_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -127,19 +135,25 @@ impl Incus {
     /// `runuser` keeps root's `HOME`, and the cleaner reads its settings from
     /// under the factory user's.
     pub fn clean_args(&self, factory: &str, dry_run: bool) -> Vec<String> {
-        let home = self.home();
         let mut out = self.as_user(factory);
-        out.extend(
-            [
-                "env".to_owned(),
-                format!("HOME={home}"),
-                format!("{home}/tehas/bin/tehasbot"),
-                "clean".to_owned(),
-            ]
-            .into_iter()
-            .chain(dry_run.then(|| "--dry-run".to_owned())),
-        );
+        out.extend(self.cleaner(dry_run));
         out
+    }
+
+    /// The factory's cleaner as the factory's user runs it, for a caller
+    /// that wraps it in a step of its own: `env HOME=<home>
+    /// <home>/tehas/bin/tehasbot clean [--dry-run]`.
+    pub(crate) fn cleaner(&self, dry_run: bool) -> Vec<String> {
+        let home = self.home();
+        [
+            "env".to_owned(),
+            format!("HOME={home}"),
+            format!("{home}/tehas/bin/tehasbot"),
+            "clean".to_owned(),
+        ]
+        .into_iter()
+        .chain(dry_run.then(|| "--dry-run".to_owned()))
+        .collect()
     }
 
     /// The arguments after `incus` for `tehasbot refresh --pr <pr>`, with
