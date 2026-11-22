@@ -221,13 +221,12 @@ async fn drain_then<B: Backend>(
         Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned()),
         Held::No | Held::Drain => {}
     }
-    let wait = DRAIN_WAIT.to_string();
     let began = tokio::time::Instant::now();
     let mut last: Option<Vec<u64>> = None;
     let mut said_at = began;
     let mut first = true;
     loop {
-        let out = tehas("drain", Factory::new(backend, name).drain_wait(&wait)).await?;
+        let out = tehas("drain", Factory::new(backend, name).drain_wait(DRAIN_WAIT)).await?;
         // Not yet is "cycles still run", with the same answer.
         if !out.answered() {
             return Err(format!("tehas drain: {}", out.failure()));
@@ -929,15 +928,16 @@ async fn move_at<R: Runner, B: Backend>(
         // so the step reads env.sh first. Nothing secret is on the command line; the user and the tag
         // are checked names.
         let home = m.home();
+        let update = factory_api::factory::update_args(to).join(" ");
         let script = format!(
-            ". {home}/tehas/env.sh; exec {}/bin/tehas update --to {to}",
+            ". {home}/tehas/env.sh; exec {}/bin/tehas {update}",
             m.current(),
         );
         let step = as_user(
             &m,
             ids,
             &home,
-            &format!("tehas update --to {to}"),
+            &format!("tehas {update}"),
             &["bash", "-c", &script],
         );
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;

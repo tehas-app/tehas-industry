@@ -147,13 +147,13 @@ why = "At e0c2fdae: mcp/src/main.rs 6, engineer/src/main.rs 5, millwright/src/fa
 [[check]]
 id = "tehas-argv"
 rule = "R1"
-what = "the arguments after `tehas` are built only by factory-api"
-pattern = '(?<!gate, &\[)(?<!mcp\(&\[)"(api|status|limit|drain|history|export|update|start|disk|order|thaw|freeze|state|setup)"(\.to_owned\(\)|\.into\(\)|\.to_string\(\))?\s*,\s*"(--json|--wait|clear|--to|--after|check|pack|unpack|copy|--repo)"(?!\]\s*=>)|"(analytics|plugin)",\s*"(copy|skills)"'
+what = "the arguments after `tehas` are built only by factory-api, in argv and in shell lines (`bin/tehas <verb>`)"
+pattern = '(?<!gate, &\[)(?<!mcp\(&\[)"(api|status|limit|drain|history|export|update|start|disk|order|thaw|freeze|state|setup)"(\.to_owned\(\)|\.into\(\)|\.to_string\(\))?\s*,\s*"(--json|--wait|clear|--to|--after|check|pack|unpack|copy|--repo)"(?!\]\s*=>)|"(analytics|plugin)",\s*"(copy|skills)"|bin/tehas (api|status|limit|drain|history|export|update|start|disk|order|thaw|freeze|state|setup|plugin|analytics|host-message|refresh)\b'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/factory-api/**"]
 comment = "//"
 max = 0
-why = "21 at e0c2fdae, 0 at I6: the callers moved onto `factory_api::factory::Factory`, and those that run a command another way (a host step, ssh from fleet) take the arguments from factory-api's builders. Industry's own `status --json` is left out: the gate's grammar (gate.rs:158), the gate asked by workshop/src/watch.rs:754 and industry-mcp asked by millwright/src/factory/mod.rs:518."
+why = "21 at e0c2fdae, 0 at I6: the callers moved onto `factory_api::factory::Factory`, and those that run a command another way (a host step, ssh from fleet, a shell line) take the arguments from factory-api's builders. I6 widened the pattern to shell lines (`bin/tehas <verb>`), which counted 11 more at the base: millwright/src/factory/mod.rs 9, industry adopt.rs 1 (state pack), lifecycle.rs 1 (update). Industry's own `status --json` is left out: the gate's grammar (gate.rs:158), the gate asked by workshop/src/watch.rs:754 and industry-mcp asked by millwright/src/factory/mod.rs:518."
 
 [[check]]
 id = "factory-one-way"
@@ -174,8 +174,8 @@ pattern = 'tehas/bin/tehas|tehas/env\.sh|"runuser"|libexec/(store|console)|\}/bi
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/industry/src/backend.rs"]
 comment = "//"
-max = 40
-why = "At e0c2fdae: millwright/src/factory/mod.rs 12, industry/src/create.rs 8, industry/src/adopt.rs 7, industry/src/host/settings_phase.rs 4, fleet/src/report.rs 2, factory-api/src/settings_rules.rs 1, factory-api/src/tests/settings_rules.rs 1 (a test module), industry/src/archive.rs 1, and 4 in 4 more files (industry concierge.rs, disk.rs, lifecycle.rs, workshop.rs). The install dir and its bin written with format! count too. Aim 0. I6: one factory client over Backend, which fleet uses too."
+max = 32
+why = "40 at e0c2fdae; 32 at I6, where millwright's shell lines for status, history and api go through one helper: industry/src/create.rs 8, industry/src/adopt.rs 7, millwright/src/factory/mod.rs 4, industry/src/host/settings_phase.rs 4, fleet/src/report.rs 2, factory-api/src/settings_rules.rs 1, factory-api/src/tests/settings_rules.rs 1 (a test module), and 5 in 5 more files (industry archive.rs, concierge.rs, disk.rs, lifecycle.rs, workshop.rs). The install dir and its bin written with format! count too. Aim 0. I6, second part: one factory client over Backend, which fleet uses too."
 
 [[check]]
 id = "tehasbot-commands"

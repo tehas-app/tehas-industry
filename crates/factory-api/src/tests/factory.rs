@@ -9,9 +9,16 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use crate::factory::{
-    Backend, Factory, OrderAsk, Output, STATE_CHECK, api_args, order_args, state_unpack_args,
+    Backend, Factory, OrderAsk, Output, STATE_CHECK, api_args, drain_args, drain_wait_args,
+    limit_args, limit_clear_args, order_args, state_check_args, state_pack_args, state_unpack_args,
+    status_args, status_text_args, update_args,
 };
-use crate::{ChatHost, HostMessageLevel, HostMessageSet, LimitSet, OrderSet};
+use crate::{
+    ChatHost, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, history_all, refresh_pr_args,
+    start_args,
+};
+
+const COMMANDS: &str = include_str!("../../../../vendor/tehas/api/commands.txt");
 
 /// Records each command and answers exit 0 with nothing printed.
 #[derive(Default)]
@@ -63,7 +70,6 @@ fn now<F: Future>(f: F) -> F::Output {
 fn each_read_runs_the_arguments_its_callers_built() {
     let fake = Fake::default();
     let f = Factory::new(&fake, "acme-web");
-    assert_eq!(f.name(), "acme-web");
     let ran = |out: io::Result<Output>| {
         assert!(out.unwrap().ok());
         fake.last()
@@ -74,7 +80,7 @@ fn each_read_runs_the_arguments_its_callers_built() {
     assert_eq!(ran(now(f.limit_clear())), ["limit", "clear"]);
     assert_eq!(ran(now(f.drain())), ["drain", "--json"]);
     assert_eq!(
-        ran(now(f.drain_wait("30"))),
+        ran(now(f.drain_wait(30))),
         ["drain", "--wait", "30", "--json"]
     );
     assert_eq!(ran(now(f.state_check())), ["state", "check", "--json"]);
@@ -87,8 +93,15 @@ fn each_read_runs_the_arguments_its_callers_built() {
         ran(now(f.host_message_list())),
         ["host-message", "list", "--json"]
     );
-    assert_eq!(STATE_CHECK, ["state", "check", "--json"]);
     assert_eq!(api_args(), ["api", "--json"]);
+}
+
+/// The factory API's state check reports the state store's schema, never
+/// the analytics copy's, which `tehas analytics` would.
+#[test]
+fn the_state_check_is_the_store_s_own() {
+    assert_eq!(STATE_CHECK, ["state", "check", "--json"]);
+    assert!(STATE_CHECK.iter().all(|a| !a.contains("analytics")));
 }
 
 #[test]
@@ -150,13 +163,159 @@ fn an_order_ask_carries_json() {
     assert_eq!(fake.last(), want);
 }
 
+/// The order the gate sends: `--only`, industry's reason and no expiry.
+/// These are the arguments its tests asserted before the gate named an
+/// [`OrderAsk`].
 #[test]
-fn unpack_takes_the_archive_on_standard_input() {
+fn the_gate_s_order_is_these_arguments() {
+    let gate = |issues: Vec<u64>| {
+        OrderAsk::Set(OrderSet {
+            issues,
+            only: true,
+            for_seconds: None,
+            reason: Some("industry queue".to_owned()),
+        })
+    };
+    fn words(issues: &str) -> [&str; 8] {
+        [
+            "order",
+            "set",
+            "--issues",
+            issues,
+            "--only",
+            "--reason",
+            "industry queue",
+            "--json",
+        ]
+    }
+    assert_eq!(order_args(&gate(vec![12, 8])).unwrap(), words("12,8"));
+    assert_eq!(order_args(&gate(vec![])).unwrap(), words(""));
+}
+
+#[test]
+fn a_state_move_goes_through_standard_input_and_output() {
     assert_eq!(state_unpack_args(false), ["state", "unpack", "-"]);
     assert_eq!(
         state_unpack_args(true),
         ["state", "unpack", "--rehearse", "-"]
     );
+    assert_eq!(state_pack_args(false), ["state", "pack", "-"]);
+    assert_eq!(state_pack_args(true), ["state", "pack", "--rehearse", "-"]);
+}
+
+/// Each row of `commands.txt`: the command words, and the flags it takes.
+fn rows() -> Vec<(Vec<&'static str>, Vec<&'static str>)> {
+    COMMANDS
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let words: Vec<&str> = l.split_whitespace().filter(|w| !w.contains('=')).collect();
+            let (flags, names): (Vec<&str>, Vec<&str>) =
+                words.into_iter().partition(|w| w.starts_with("--"));
+            (names, flags)
+        })
+        .collect()
+}
+
+/// Whether `args` is a command tehas lists, with only flags it lists for it.
+/// The longest listed command the words begin with is the one asked.
+fn listed(rows: &[(Vec<&str>, Vec<&str>)], args: &[String]) -> Result<(), String> {
+    let row = rows
+        .iter()
+        .filter(|(names, _)| {
+            names.len() <= args.len() && names.iter().zip(args).all(|(n, a)| n == a)
+        })
+        .max_by_key(|(names, _)| names.len())
+        .ok_or_else(|| format!("{args:?}: no such command"))?;
+    match args
+        .iter()
+        .find(|a| a.starts_with("--") && !row.1.contains(&a.as_str()))
+    {
+        Some(flag) => Err(format!("{args:?}: {} takes no {flag}", row.0.join(" "))),
+        None => Ok(()),
+    }
+}
+
+/// Every command the handle and the builders give is one tehas lists in its
+/// vendored `commands.txt`, with flags it lists for that command, so a
+/// rename in tehas fails here before it reaches a factory.
+#[test]
+fn every_command_built_is_one_tehas_lists() {
+    let fake = Fake::default();
+    let f = Factory::new(&fake, "acme-web");
+    now(f.api()).unwrap();
+    now(f.status()).unwrap();
+    now(f.limit()).unwrap();
+    now(f.limit_clear()).unwrap();
+    now(f.drain()).unwrap();
+    now(f.drain_wait(5)).unwrap();
+    now(f.state_check()).unwrap();
+    now(f.disk(false)).unwrap();
+    now(f.disk(true)).unwrap();
+    now(f.plugin_skills(ChatHost::Obeya)).unwrap();
+    now(f.host_message_list()).unwrap();
+    let limit = LimitSet {
+        cycles: 2,
+        plan: false,
+        for_seconds: 60,
+        reason: Some("a reason".to_owned()),
+    };
+    let message = HostMessageSet {
+        id: "industry-1".to_owned(),
+        level: HostMessageLevel::Info,
+        text: "a word".to_owned(),
+        link: Some("https://example.com/".to_owned()),
+    };
+    let set = OrderSet {
+        issues: vec![1],
+        only: true,
+        for_seconds: Some(60),
+        reason: Some("a reason".to_owned()),
+    };
+    for asked in [
+        f.limit_set(&limit),
+        f.history_after("1-2-3"),
+        f.history_issue(12),
+        f.host_message_clear("industry-1"),
+        f.host_message_set(&message),
+        f.order(&OrderAsk::Show),
+        f.order(&OrderAsk::Clear),
+        f.order(&OrderAsk::Set(set)),
+    ] {
+        now(asked.expect("accepted").run()).unwrap();
+    }
+    let mut built: Vec<Vec<String>> = fake
+        .ran
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, a)| a.clone())
+        .collect();
+    built.extend([
+        api_args(),
+        status_args(),
+        status_text_args(),
+        update_args("v1.0.0"),
+        limit_args(),
+        limit_clear_args(),
+        drain_args(),
+        drain_wait_args(5),
+        state_check_args(),
+        state_pack_args(true),
+        state_unpack_args(true),
+        history_all(),
+        start_args(12).unwrap(),
+        refresh_pr_args(3).unwrap(),
+    ]);
+    let rows = rows();
+    let wrong: Vec<String> = built
+        .iter()
+        .filter_map(|a| listed(&rows, a).err())
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // The check itself refuses a command or a flag tehas does not list.
+    assert!(listed(&rows, &["drain".to_owned(), "--force".to_owned()]).is_err());
+    assert!(listed(&rows, &["undrain".to_owned()]).is_err());
 }
 
 #[test]

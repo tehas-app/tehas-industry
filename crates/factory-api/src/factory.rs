@@ -1,9 +1,10 @@
 //! One way to reach a factory: a [`Factory`] handle over a [`Backend`], with
-//! a named method for each command industry runs. The arguments after
-//! `tehas` are built here, so a caller names what it asks and never how
-//! tehas spells it. A caller that runs a command some other way (a step of
-//! a host program, or ssh from a laptop) takes the same arguments from the
-//! functions below.
+//! a named method for each command industry runs, so a caller names what it
+//! asks and never how tehas spells it. The arguments after `tehas` are built
+//! in factory-api: here, and by the older builders in lib.rs (`LimitSet::args`,
+//! `history_issue` and the rest), which move here at I9. A caller that runs a
+//! command some other way (a host step, a shell line over ssh) takes the
+//! arguments from the public builders below.
 
 use std::future::Future;
 use std::io;
@@ -135,10 +136,6 @@ impl<'a, B: Backend> Factory<'a, B> {
         Factory { backend, name }
     }
 
-    pub fn name(&self) -> &'a str {
-        self.name
-    }
-
     /// `tehas api --json`: the release and the features.
     pub async fn api(&self) -> io::Result<Output> {
         self.backend.run(self.name, &api_args()).await
@@ -172,7 +169,7 @@ impl<'a, B: Backend> Factory<'a, B> {
 
     /// `tehas drain --wait <seconds> --json`: the same, waiting up to
     /// `seconds` for the cycles to end.
-    pub async fn drain_wait(&self, seconds: &str) -> io::Result<Output> {
+    pub async fn drain_wait(&self, seconds: u32) -> io::Result<Output> {
         self.backend.run(self.name, &drain_wait_args(seconds)).await
     }
 
@@ -278,33 +275,44 @@ pub fn status_args() -> Vec<String> {
     words(&["status", "--json"])
 }
 
+/// The arguments after `tehas` for `tehas status`, the text a person reads.
+pub fn status_text_args() -> Vec<String> {
+    words(&["status"])
+}
+
+/// The arguments after `tehas` for `tehas update --to <tag>`. The tag is
+/// the caller's checked name.
+pub fn update_args(tag: &str) -> Vec<String> {
+    words(&["update", "--to", tag])
+}
+
 /// The arguments after `tehas` for `tehas limit --json`.
-pub fn limit_args() -> Vec<String> {
+pub(crate) fn limit_args() -> Vec<String> {
     words(&["limit", "--json"])
 }
 
 /// The arguments after `tehas` for `tehas limit clear`.
-pub fn limit_clear_args() -> Vec<String> {
+pub(crate) fn limit_clear_args() -> Vec<String> {
     words(&["limit", "clear"])
 }
 
 /// The arguments after `tehas` for `tehas drain --json`.
-pub fn drain_args() -> Vec<String> {
+pub(crate) fn drain_args() -> Vec<String> {
     words(&["drain", "--json"])
 }
 
 /// The arguments after `tehas` for `tehas drain --wait <seconds> --json`.
-pub fn drain_wait_args(seconds: &str) -> Vec<String> {
-    words(&["drain", "--wait", seconds, "--json"])
+pub(crate) fn drain_wait_args(seconds: u32) -> Vec<String> {
+    words(&["drain", "--wait", &seconds.to_string(), "--json"])
 }
 
 /// `tehas state check --json` (tehas host/docs/api.md, "tehas state check",
 /// feature `state-check`). It reports the state store's schema, never the
 /// analytics copy's.
-pub const STATE_CHECK: [&str; 3] = ["state", "check", "--json"];
+pub(crate) const STATE_CHECK: [&str; 3] = ["state", "check", "--json"];
 
 /// The arguments after `tehas` for [`STATE_CHECK`].
-pub fn state_check_args() -> Vec<String> {
+pub(crate) fn state_check_args() -> Vec<String> {
     words(&STATE_CHECK)
 }
 
@@ -312,7 +320,17 @@ pub fn state_check_args() -> Vec<String> {
 /// which reads the archive on standard input. A rehearsal archive is
 /// refused unless the flag is given too.
 pub fn state_unpack_args(rehearse: bool) -> Vec<String> {
-    let mut out = words(&["state", "unpack"]);
+    state_move("unpack", rehearse)
+}
+
+/// The arguments after `tehas` for `tehas state pack [--rehearse] -`, which
+/// writes the archive to standard output.
+pub fn state_pack_args(rehearse: bool) -> Vec<String> {
+    state_move("pack", rehearse)
+}
+
+fn state_move(verb: &str, rehearse: bool) -> Vec<String> {
+    let mut out = words(&["state", verb]);
     if rehearse {
         out.push("--rehearse".to_owned());
     }
@@ -330,7 +348,7 @@ pub enum OrderAsk {
 
 /// The arguments after `tehas` for `ask`, `--json` included. None for an
 /// order tehas would refuse.
-pub fn order_args(ask: &OrderAsk) -> Option<Vec<String>> {
+pub(crate) fn order_args(ask: &OrderAsk) -> Option<Vec<String>> {
     match ask {
         OrderAsk::Show => Some(crate::order_show()),
         OrderAsk::Clear => Some(crate::order_clear()),

@@ -65,11 +65,10 @@ pub fn adopt_steps(m: &Machine<'_>, ids: Ids, from: &str, rehearse: bool) -> Vec
         "",
         &tehas_cmd(&factory_api::factory::state_unpack_args(rehearse)),
     );
-    let mut pack = String::from(". ~/tehas/env.sh && ~/tehas/bin/tehas state pack");
-    if rehearse {
-        pack.push_str(" --rehearse");
-    }
-    pack.push_str(" -");
+    let pack = format!(
+        ". ~/tehas/env.sh && ~/tehas/bin/tehas {}",
+        factory_api::factory::state_pack_args(rehearse).join(" ")
+    );
     let target: Vec<String> = unpack.args.iter().map(|a| quote(a)).collect();
     let script = format!(
         "set -o pipefail; ssh -o BatchMode=yes -- {} {} | {} {}",
@@ -233,10 +232,6 @@ fn on_source<R: Runner>(runner: &R, from: &str, what: &str, cmd: &str) -> Result
 /// The store's check, as tehas's restore steps run it (host/docs/operating.md).
 /// tehas#1185 asks for a command of the API in its place.
 const STORE_CHECK: &str = "TEHAS_HOME=$HOME/tehas $HOME/tehas/libexec/store check";
-
-/// The factory API's own answer to `store check`, run through the backend
-/// as the factory's user.
-pub use factory_api::factory::STATE_CHECK;
 
 /// The state store's schema version in a `store check` answer, or why the
 /// answer holds none. It is read by the same parser `store_report` uses, so

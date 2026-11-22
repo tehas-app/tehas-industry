@@ -92,7 +92,6 @@ factory-api const ORDER_MAX
 factory-api const SETTINGS_RULES
 factory-api const START_ORDER
 factory-api const STATE_MOVE
-factory-api const factory::STATE_CHECK
 factory-api const settings_rules::CONSOLE
 factory-api const settings_rules::NO_SUCH_VERB
 factory-api enum ChatHost
@@ -274,14 +273,11 @@ factory-api fn cursor_shaped
 factory-api fn disk::disk_args
 factory-api fn disk_cycles_args
 factory-api fn factory::api_args
-factory-api fn factory::drain_args
-factory-api fn factory::drain_wait_args
-factory-api fn factory::limit_args
-factory-api fn factory::limit_clear_args
-factory-api fn factory::order_args
-factory-api fn factory::state_check_args
+factory-api fn factory::state_pack_args
 factory-api fn factory::state_unpack_args
 factory-api fn factory::status_args
+factory-api fn factory::status_text_args
+factory-api fn factory::update_args
 factory-api fn history_after
 factory-api fn history_all
 factory-api fn history_issue
@@ -353,7 +349,6 @@ factory-api method factory::Factory::host_message_set
 factory-api method factory::Factory::limit
 factory-api method factory::Factory::limit_clear
 factory-api method factory::Factory::limit_set
-factory-api method factory::Factory::name
 factory-api method factory::Factory::new
 factory-api method factory::Factory::order
 factory-api method factory::Factory::plugin_skills

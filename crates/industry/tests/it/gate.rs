@@ -1203,13 +1203,15 @@ fn gate_refuses_the_fleet_commands() {
 
 #[test]
 fn gate_allows_the_start_order_of_a_factory() {
+    use factory_api::OrderSet;
+    use factory_api::factory::OrderAsk;
     let c = chat();
     let read = parse("factory order acme-web", &c).unwrap();
     assert_eq!(read, Gated::Order("acme-web".into()));
-    assert_eq!(read.order_args().unwrap(), ["order", "--json"]);
+    assert_eq!(read.order_ask().unwrap(), OrderAsk::Show);
     let clear = parse("factory order acme-web clear", &c).unwrap();
     assert_eq!(clear, Gated::OrderClear("acme-web".into()));
-    assert_eq!(clear.order_args().unwrap(), ["order", "clear", "--json"]);
+    assert_eq!(clear.order_ask().unwrap(), OrderAsk::Clear);
     let set = parse("factory order acme-web --issues 12,8 --only", &c).unwrap();
     assert_eq!(
         set,
@@ -1219,20 +1221,17 @@ fn gate_allows_the_start_order_of_a_factory() {
         }
     );
     // The gate adds --only and its reason itself, and no expiry: the order
-    // lasts until it is replaced or cleared.
-    assert_eq!(
-        set.order_args().unwrap(),
-        [
-            "order",
-            "set",
-            "--issues",
-            "12,8",
-            "--only",
-            "--reason",
-            "industry queue",
-            "--json"
-        ]
-    );
+    // lasts until it is replaced or cleared. factory-api's tests hold the
+    // arguments this becomes.
+    let ordered = |issues: Vec<u64>| {
+        OrderAsk::Set(OrderSet {
+            issues,
+            only: true,
+            for_seconds: None,
+            reason: Some("industry queue".to_owned()),
+        })
+    };
+    assert_eq!(set.order_ask().unwrap(), ordered(vec![12, 8]));
     // An empty list: with --only the factory starts nothing.
     let empty = parse("factory order acme-web --issues  --only", &c).unwrap();
     assert_eq!(
@@ -1242,20 +1241,8 @@ fn gate_allows_the_start_order_of_a_factory() {
             issues: vec![],
         }
     );
-    assert_eq!(
-        empty.order_args().unwrap(),
-        [
-            "order",
-            "set",
-            "--issues",
-            "",
-            "--only",
-            "--reason",
-            "industry queue",
-            "--json"
-        ]
-    );
-    assert_eq!(Gated::Api("acme-web".into()).order_args(), None);
+    assert_eq!(empty.order_ask().unwrap(), ordered(vec![]));
+    assert_eq!(Gated::Api("acme-web".into()).order_ask(), None);
 }
 
 #[test]

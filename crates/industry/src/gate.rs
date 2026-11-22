@@ -114,12 +114,6 @@ impl Gated {
             _ => None,
         }
     }
-
-    /// The `tehas` arguments of an order request, `--json` included. None
-    /// for another request, or an order tehas would refuse.
-    pub fn order_args(&self) -> Option<Vec<String>> {
-        factory_api::factory::order_args(&self.order_ask()?)
-    }
 }
 
 /// The exit code of a refusal, apart from 78 (settings) and 64 (arguments),
