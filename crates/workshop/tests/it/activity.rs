@@ -6,9 +6,9 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 use testing::TestDir;
-use workshop::activity::{self, Act, Kept, LATEST};
 use workshop::activity_panel;
 use workshop::pages::TicketLinks;
+use workshop_sync::activity::{self, Act, Kept, LATEST};
 
 fn dir() -> TestDir {
     TestDir::new("chat-activity")

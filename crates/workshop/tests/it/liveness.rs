@@ -4,9 +4,9 @@
 use serde_json::{Value, json};
 use testing::TestDir;
 use wire::status::View;
-use workshop::liveness::{due, noted_path, read_mark, write_mark};
 use workshop::liveness_panel::panel;
 use workshop_sessions::session::Beat;
+use workshop_sync::liveness::{due, noted_path, read_mark, write_mark};
 
 const T: i64 = 1_763_000_000;
 
@@ -87,7 +87,7 @@ fn the_landing_page_carries_the_panel() {
         achievements: String::new(),
         login: None,
     };
-    let known = workshop::pages::Known::default();
+    let known = workshop_sync::board::Known::default();
     let html = workshop::pages::landing(Some(&status()), &known, &[], &opts);
     assert!(html.contains("<h2>Liveness</h2>"), "{html}");
     assert!(html.contains("href=\"#liveness\""), "a tab for it: {html}");

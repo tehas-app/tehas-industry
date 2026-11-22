@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use factory_api::{Cycle, CycleKind, Planning, Running};
 use queue::ticket::{Hold, Ticket};
 use serde_json::{Value, json};
-use workshop::progress::{self, Facts, Place, Pr};
+use workshop_sync::progress::{self, Facts, Place, Pr};
 
 const T0: i64 = 1_762_300_000;
 
@@ -900,7 +900,7 @@ fn issue(state: &str, labels: &[&str], prs: Value) -> Value {
 
 #[test]
 fn the_pull_request_is_the_merged_one_else_the_open_one() {
-    use workshop::ticket_chat;
+    use workshop_sync::ticket_chat;
     let prs = json!([
         {"number": 460, "url": "https://github.com/acme/acme-web/pull/460", "state": "CLOSED", "mergedAt": null},
         {"number": 461, "url": "https://github.com/acme/acme-web/pull/461", "state": "MERGED",
@@ -949,7 +949,7 @@ fn the_pull_request_is_the_merged_one_else_the_open_one() {
 
 #[test]
 fn a_plan_label_is_a_planning_flow() {
-    use workshop::ticket_chat;
+    use workshop_sync::ticket_chat;
     assert!(ticket_chat::planning_labels(&issue(
         "OPEN",
         &["tehas:plan"],

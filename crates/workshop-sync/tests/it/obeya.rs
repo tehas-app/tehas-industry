@@ -1,5 +1,5 @@
 //! What Obeya's routes read out of tickets and releases, with no network,
-//! clock or store (`workshop::obeya`).
+//! clock or store (`workshop_sync::obeya`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,8 +9,8 @@ use queue::release::{Slot, Stage};
 use queue::ticket::{Hold, Ticket, label};
 use queue::{Epic, Item, Order, Pin, State, View};
 use serde_json::{Value, json};
-use workshop::milestones::{Shown, View as Milestones};
-use workshop::obeya::{self, Ask, Machine, ObeyaAccess, Rows};
+use workshop_sync::milestones::{Shown, View as Milestones};
+use workshop_sync::obeya::{self, Ask, Machine, ObeyaAccess, Rows};
 
 fn v(major: u64, minor: u64) -> Version {
     Version {

@@ -12,7 +12,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-use crate::ticket_chat::Fut;
+use workshop_sync::ticket_chat::Fut;
 
 /// The largest file, as sent.
 pub const FILE_MAX: usize = 10 << 20;

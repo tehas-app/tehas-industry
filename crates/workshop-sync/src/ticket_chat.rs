@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use site::markdown::{self, Refs};
 
 use crate::github::{self, Gh};
+use crate::ports::Issues;
 use crate::store::{ChatKind, ChatRow, HistoryRow};
 
 /// The largest issue number a page is asked for: nine digits, which
@@ -71,37 +72,8 @@ pub fn issue_number(s: &str) -> Option<u64> {
     s.parse().ok().filter(|n| (1..=ISSUE_MAX).contains(n))
 }
 
-/// A boxed future, so [`Issues`] can be held as a trait object.
+/// A boxed future, so [`Issues`] (`crate::ports`) can be held as a trait object.
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
-
-/// GitHub as the ticket page reaches it. A trait, so tests can stand in.
-pub trait Issues: Send + Sync {
-    /// Issue `n` of `repo`, in the shape of `github::ISSUE_QUERY`, as the
-    /// App reads it; None when there is no such issue.
-    fn issue<'a>(&'a self, repo: &'a str, n: u64) -> Fut<'a, Option<Value>>;
-    /// Writes `step` to issue `n` as the person whose `token` it is, and
-    /// returns the address of the comment it posted.
-    fn write<'a>(
-        &'a self,
-        repo: &'a str,
-        n: u64,
-        step: &'a Step,
-        token: &'a str,
-    ) -> Fut<'a, String>;
-    /// Saves `tick` on `repo`'s question comment as the person whose
-    /// `token` it is, once a fresh read finds the comment still reads
-    /// `tick.before`. The answer is the comment's address, or None when it
-    /// changed and nothing was saved.
-    fn tick<'a>(
-        &'a self,
-        repo: &'a str,
-        tick: &'a ticket::Tick,
-        token: &'a str,
-    ) -> Fut<'a, Option<String>> {
-        let _ = (repo, tick, token);
-        Box::pin(async { Err("this tracker saves no tick".to_owned()) })
-    }
-}
 
 impl Issues for Gh {
     fn issue<'a>(&'a self, repo: &'a str, n: u64) -> Fut<'a, Option<Value>> {

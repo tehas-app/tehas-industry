@@ -34,23 +34,13 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, broadcast, mpsc};
 
-use crate::achievements::{self, Kept as Achievements};
 use crate::achievements_panel;
-use crate::activity;
-use crate::assistant::{self, Ask, Reads, Runs};
-use crate::board::{Board, Change, Lines, Tab};
 use crate::fragment;
-use crate::github::Gh;
 use crate::issues_kept::IssuesKept;
-use crate::milestones::{self, Press, Refused, Setup};
-use crate::pages::{self, Known};
-use crate::progress;
-use crate::store::{ChatKind, Store};
+use crate::pages;
 use crate::terminal;
-use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
 use crate::ticket_parts;
-use crate::usage::{self, Book, Panel, Usage};
-use crate::watch::Floor;
+use crate::usage::{self, Panel};
 use crate::wizard_api;
 use net::now;
 use site::markdown::{Refs, render};
@@ -60,6 +50,16 @@ use workshop_auth::{self as auth, Auth, Seat};
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::{Keep, Sink};
+use workshop_sync::achievements;
+use workshop_sync::activity;
+use workshop_sync::assistant::{self, Ask, Runs};
+use workshop_sync::board::{Board, Book, Change, Known, Lines, Tab, Usage};
+use workshop_sync::github::Gh;
+use workshop_sync::milestones::{self, Press, Refused, Setup};
+use workshop_sync::ports::{Floor, Issues, Reads};
+use workshop_sync::progress;
+use workshop_sync::store::{ChatKind, Store};
+use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
 
 mod debug_output;
 mod fragments;
@@ -271,7 +271,7 @@ pub struct App {
     wizard_kept: wizard_api::Kept,
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/obeya/` route is 401.
-    obeya: OnceLock<crate::obeya::ObeyaAccess>,
+    obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
     /// Who may write to each repository, as GitHub said and when, by
     /// (repository, login in lower case): whose comment answers the
     /// millwright's ask.
@@ -811,7 +811,45 @@ fn event(name: &str, id: Option<i64>, data: &Value) -> Bytes {
     Bytes::from(format!("{id}event: {name}\ndata: {data}\n\n"))
 }
 
+/// The App as the passes reach it ([`workshop_sync::watch::Hub`]): each call is the
+/// App's own.
+impl workshop_sync::watch::Hub for App {
+    fn board(&self) -> &Board {
+        App::board(self)
+    }
+    fn note(&self, factory: &str, text: &str) {
+        App::note(self, factory, text);
+    }
+    fn synced<'a>(&'a self, factory: &'a str, view: View, next: Vec<u64>) -> Fut<'a, ()> {
+        Box::pin(App::synced(self, factory, view, next))
+    }
+    fn set_status(&self, status: Status) {
+        App::set_status(self, status);
+    }
+    fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
+        App::set_usage(self, answer, at)
+    }
+    fn milestones_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
+        App::milestones_wanted(self, factory)
+    }
+    fn milestones_read(&self, factory: &str, read: Result<milestones::View, String>) {
+        App::milestones_read(self, factory, read);
+    }
+    fn lineup(&self, f: &str) -> Option<milestones::Lineup> {
+        App::lineup(self, f)
+    }
+    fn refilled(&self, f: &str, r: milestones::Refilled) {
+        App::refilled(self, f, r);
+    }
+}
+
 impl App {
+    /// What the App keeps between requests, and the channels its streams
+    /// hear on: the passes write it and the routes read it.
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
     /// The server for `tabs`, the factories of `[workshop]` with their
     /// sessions. `notify` is the sessions' own: each new line's sequence
     /// number, which the streams follow.
@@ -1189,7 +1227,7 @@ impl App {
 
     /// From now on Obeya may sign people in through the landing site, and
     /// call the `/obeya/` routes.
-    pub fn obeya_with(&self, obeya: crate::obeya::ObeyaAccess) {
+    pub fn obeya_with(&self, obeya: workshop_sync::obeya::ObeyaAccess) {
         let _ = self.obeya.set(obeya);
     }
 
@@ -1344,7 +1382,12 @@ impl App {
         path: &str,
         req: Request<Incoming>,
     ) -> Response<Out> {
-        let unknown = || error(StatusCode::UNAUTHORIZED, crate::obeya::says::KEY_REFUSED);
+        let unknown = || {
+            error(
+                StatusCode::UNAUTHORIZED,
+                workshop_sync::obeya::says::KEY_REFUSED,
+            )
+        };
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return unknown();
         };
@@ -1650,55 +1693,9 @@ impl App {
         }
     }
 
-    /// What the queue's keeper waits on: a move asks for a sync through it.
-    pub fn sync_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
-        self.board.tabs.get(factory).map(|t| Arc::clone(&t.sync))
-    }
-
-    /// What the queue's keeper waits on for the factory's events, which ask
-    /// for a sync no sooner than `queue::budget::sync_wait` lets.
-    pub fn events_seen(&self, factory: &str) -> Option<Arc<Notify>> {
-        self.board.tabs.get(factory).map(|t| Arc::clone(&t.events))
-    }
-
-    /// A sync of `factory` went through: the order is put in step with
-    /// `view` and Priority loses what it no longer holds back, under the
-    /// lock a move takes, so a move made while GitHub was read is kept.
+    /// A sync of `factory` went through ([`Board::synced`]).
     pub async fn synced(&self, factory: &str, view: View, next: Vec<u64>) -> Result<(), String> {
-        let tab = self
-            .board
-            .tabs
-            .get(factory)
-            .ok_or_else(|| format!("{factory} is not a factory of [workshop]"))?;
-        {
-            let _moves = tab.moves.lock().await;
-            let order = self.store.order(factory)?;
-            let order = queue::settle(&queue::reconcile(&order, &view), &view);
-            self.store.set_order(factory, &order)?;
-            let mut s = lock(&tab.synced);
-            s.view = Some(view);
-            s.read_at = Some(now());
-            s.read_from = s.started.take();
-            s.next = next;
-            s.paused = None;
-        }
-        let _ = self.board.changes.send(Change::Queue(factory.to_owned()));
-        Ok(())
-    }
-
-    /// A sync of `factory` begins its read of GitHub at `at`.
-    pub fn sync_started(&self, factory: &str, at: i64) {
-        if let Some(tab) = self.board.tabs.get(factory) {
-            lock(&tab.synced).started = Some(at);
-        }
-    }
-
-    /// Whether `factory`'s features list `answer`, as the sync read them
-    /// (`watch::Ordering::features`).
-    pub fn answer_read(&self, factory: &str, has: bool) {
-        if let Some(tab) = self.board.tabs.get(factory) {
-            lock(&tab.synced).answer = Some(has);
-        }
+        self.board.synced(&self.store, factory, view, next).await
     }
 
     /// Whether `factory`'s features list `answer`, as last read; None before
@@ -1708,51 +1705,6 @@ impl App {
             .tabs
             .get(factory)
             .and_then(|tab| lock(&tab.synced).answer)
-    }
-
-    /// The open issues the last sync of `factory` read, by number, for the
-    /// first view of a ticket page.
-    pub fn open_read(&self, factory: &str, open: BTreeMap<u64, Value>) {
-        if let Some(tab) = self.board.tabs.get(factory) {
-            lock(&tab.synced).open = open;
-        }
-    }
-
-    /// What the overlap hold kept out of `factory`'s start order on its
-    /// last sync, each issue with why, for the queue's page. The next
-    /// [`App::synced`] sends it.
-    pub fn held_read(&self, factory: &str, held: BTreeMap<u64, String>) {
-        if let Some(tab) = self.board.tabs.get(factory) {
-            lock(&tab.synced).held = held;
-        }
-    }
-
-    /// What the last sync of `factory` learnt of the issues the factory
-    /// keeps refusing, for the next.
-    pub fn stalls(&self, factory: &str) -> queue::stall::Stalls {
-        self.board
-            .tabs
-            .get(factory)
-            .map(|tab| lock(&tab.synced).stalls.clone())
-            .unwrap_or_default()
-    }
-
-    /// Keeps what a sync of `factory` learnt of the issues the factory
-    /// keeps refusing ([`App::stalls`]).
-    pub fn stalls_read(&self, factory: &str, stalls: queue::stall::Stalls) {
-        if let Some(tab) = self.board.tabs.get(factory) {
-            lock(&tab.synced).stalls = stalls;
-        }
-    }
-
-    /// What the last sync of `factory` read beside its view, for the line's
-    /// record.
-    pub fn line_read(&self, factory: &str, created: BTreeMap<u64, i64>, running: u32) {
-        if let Some(tab) = self.board.tabs.get(factory) {
-            let mut s = lock(&tab.synced);
-            s.created = created;
-            s.running = running;
-        }
     }
 
     /// The line's record of `factory` for a pass that settled at `at`, from
@@ -1794,15 +1746,6 @@ impl App {
         })
     }
 
-    /// A sync of `factory` failed, so no label changed: the tab says why.
-    pub fn paused(&self, factory: &str, why: String) {
-        let Some(tab) = self.board.tabs.get(factory) else {
-            return;
-        };
-        lock(&tab.synced).paused = Some(why);
-        let _ = self.board.changes.send(Change::Queue(factory.to_owned()));
-    }
-
     /// Keep what `industry status --json` printed last, for the landing
     /// page, and say in each factory's chat
     /// the alerts that started or ended since the last read
@@ -1828,75 +1771,10 @@ impl App {
         *lock(&self.board.known) = known;
     }
 
-    /// The factories the settings name, whose activity the page shows.
-    pub fn known_factories(&self) -> std::collections::BTreeSet<String> {
-        lock(&self.board.known).factories.clone()
-    }
-
-    /// What millwright's memory held of its actions, read just now.
-    pub fn set_activity(&self, acts: Vec<activity::Act>) {
-        *lock(&self.board.activity) = activity::Kept {
-            acts: Some(acts),
-            failed: None,
-        };
-    }
-
-    /// The memory did not read this time: the last read stays, with why.
-    pub fn activity_failed(&self, why: String) {
-        lock(&self.board.activity).failed = Some(why);
-    }
-
-    /// The closed issues `factory` has now, read at `at`: the last good read
-    /// of the achievements panel, replacing the failure of an earlier one.
-    pub fn closed_read(&self, factory: &str, closed: achievements::Closed, at: i64) {
-        lock(&self.board.achievements).set_closed(factory, closed, at);
-    }
-
-    /// The closed-issue read of `factory` failed: the cards it last gave stay,
-    /// with the failure and its time.
-    pub fn closed_failed(&self, factory: &str, why: String, at: i64) {
-        lock(&self.board.achievements).closed_failed(factory, why, at);
-    }
-
-    /// The history lines `factory` gave at `at`.
-    pub fn history_read(&self, factory: &str, lines: achievements::Lines, at: i64) {
-        lock(&self.board.achievements).set_history(factory, lines, at);
-    }
-
-    /// The history read of `factory` failed: the lines it last gave stay, with
-    /// the failure and its time.
-    pub fn history_failed(&self, factory: &str, why: String, at: i64) {
-        lock(&self.board.achievements).history_failed(factory, why, at);
-    }
-
     /// The history reads are off: industry.toml has no `[archive]`, so the
     /// gate would refuse each one. The panel says history is not set up.
     pub fn history_off(&self) {
         lock(&self.board.achievements).history_off = true;
-    }
-
-    /// What the page keeps of `factory`'s achievements: its closed issues and
-    /// history lines, each with its own failure, and when they were read.
-    /// None before the factory's first pass. This is the surface the page
-    /// draws from: one factory per tab, with no clone of the other factories.
-    pub fn achievements_view(&self, factory: &str) -> Option<achievements::Factory> {
-        lock(&self.board.achievements)
-            .factories
-            .get(factory)
-            .cloned()
-    }
-
-    /// The achievements reads of every factory, for a view that walks them
-    /// all: the panel's All tab. The per-factory [`Self::achievements_view`]
-    /// is the surface a factory's own tab draws from, so a page that names
-    /// one factory does not copy the store of every other.
-    pub fn achievements_kept(&self) -> Achievements {
-        lock(&self.board.achievements).clone()
-    }
-
-    /// What `industry status --json` printed last, if it has been read.
-    pub fn status(&self) -> Option<Status> {
-        lock(&self.board.status).clone()
     }
 
     /// What the gate's `usage --json` printed, read at `at`. An answer that
@@ -1916,20 +1794,6 @@ impl App {
         drop(k);
         let _ = self.board.changes.send(Change::Usage);
         Ok(())
-    }
-
-    /// A line of the gate's `live --json`, read at `at`. A line that does
-    /// not read changes nothing and is the caller's to report.
-    pub fn set_live(&self, line: &str, at: i64) -> Result<(), String> {
-        let live = usage::read_live(line)?;
-        lock(&self.board.usage).live = Some((live, at));
-        let _ = self.board.live.send(());
-        Ok(())
-    }
-
-    /// The gate gave no answer this time: the last one stays.
-    pub fn usage_failed(&self) {
-        lock(&self.board.usage).failed = true;
     }
 
     /// `then`, on the panel as it stands, with the kept answer and its age.
@@ -2060,32 +1924,12 @@ impl App {
 
     /// A quiet note in `factory`'s chat.
     pub fn note(&self, factory: &str, text: &str) {
-        self.append(
-            factory,
-            &Line {
-                kind: Kind::Note,
-                text: text.to_owned(),
-                links: Vec::new(),
-                at: now(),
-                from: None,
-            },
-        );
+        self.board.note(&self.store, factory, text);
     }
 
-    /// Keeps `line` and tells the windows. Its sequence number, unless the
-    /// store refused it.
+    /// Keeps `line` and tells the windows ([`Board::append`]).
     fn append(&self, factory: &str, line: &Line) -> Option<i64> {
-        match self.store.append(factory, line) {
-            Ok(seq) => {
-                // No window listening is not an error.
-                let _ = self.board.notify.send((factory.to_owned(), seq));
-                Some(seq)
-            }
-            Err(e) => {
-                eprintln!("industry-workshop: {factory}: {e}");
-                None
-            }
-        }
+        self.board.append(&self.store, factory, line)
     }
 
     /// What waits on `factory`'s administrator, as its reports said it. The
@@ -3611,7 +3455,7 @@ impl App {
                     if r.logged.is_none()
                         && (r.kind == ChatKind::Say
                             || (r.kind == ChatKind::Assistant
-                                && r.text != crate::assistant::NO_ANSWER)) =>
+                                && r.text != workshop_sync::assistant::NO_ANSWER)) =>
                 {
                     logs = Some(r.id);
                     queue::ticket::Action::Log {
@@ -3823,14 +3667,14 @@ impl App {
             Ok(AnswerOutcome::BadArgument | AnswerOutcome::StoreFailed) => {
                 return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
-            Err(crate::watch::AnswerFault::Unknown) => {
+            Err(workshop_sync::ports::AnswerFault::Unknown) => {
                 eprintln!("industry-workshop: {f}: #{n}: tehas answer: no answer in time");
                 return Err(refuse(
                     StatusCode::GATEWAY_TIMEOUT,
                     ticket_chat::ANSWER_UNKNOWN,
                 ));
             }
-            Err(crate::watch::AnswerFault::Failed(e)) => {
+            Err(workshop_sync::ports::AnswerFault::Failed(e)) => {
                 eprintln!("industry-workshop: {f}: #{n}: tehas answer: {e}");
                 return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
@@ -3914,7 +3758,7 @@ impl App {
             open: issue["state"].as_str().is_none_or(|s| s == "OPEN"),
             underway: queue::release::underway(&view, n),
             open_parts: view.epics.get(&n).map_or(0, |e| e.parts.len()),
-            pull: crate::obeya::open_pulls(issue).first().copied(),
+            pull: workshop_sync::obeya::open_pulls(issue).first().copied(),
             of_found,
         })
     }
@@ -3955,7 +3799,7 @@ impl App {
                 eprintln!("industry-workshop: {f}: #{n}: {e}");
                 // A token GitHub no longer takes ends the person's sessions
                 // everywhere, as the wizard's writes do.
-                if crate::obeya::sign_in_refused(&e)
+                if workshop_sync::obeya::sign_in_refused(&e)
                     && let Some(auth) = self.auth.get()
                 {
                     auth.end_login(&person.login);
@@ -4198,7 +4042,7 @@ impl App {
     }
 
     fn landing(&self, domain: Option<&str>, login: Option<String>) -> Response<Out> {
-        let status = self.status();
+        let status = self.board.status();
         let known = lock(&self.board.known).clone();
         let chat: Vec<String> = self.board.tabs.keys().cloned().collect();
         let at = now();
@@ -4336,7 +4180,7 @@ impl App {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
                 // A token GitHub no longer takes ends the person's sessions,
                 // Obeya's with them, as the ticket page's presses do.
-                if crate::obeya::sign_in_refused(&why) {
+                if workshop_sync::obeya::sign_in_refused(&why) {
                     auth.end_login(&person.login);
                     return error(StatusCode::UNAUTHORIZED, "sign in first");
                 }

@@ -13,16 +13,17 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::achievements;
 use workshop::assets::{
     BUSINESS_CSS, CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS,
     LANDING_JS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
 };
-use workshop::pages::{self, Known};
-use workshop::store::Store;
+use workshop::pages;
 use workshop::web::App;
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
+use workshop_sync::achievements;
+use workshop_sync::board::Known;
+use workshop_sync::store::Store;
 
 const FACTORY: &str = "acme-web";
 const HOST: &str = "industry.example.org";
@@ -61,7 +62,9 @@ impl Feed for App {
     }
 
     fn feed_live(&self, v: &Value, at: i64) -> Result<(), String> {
-        self.set_live(&v.to_string(), at)
+        let live = workshop_sync::board::read_live(&v.to_string())?;
+        self.board().set_live(live, at);
+        Ok(())
     }
 }
 
@@ -390,14 +393,16 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
 async fn landing_opens_with_the_last_turn_and_the_pools() {
     let s = server().await;
     s.app.feed_status(status());
-    s.app.set_activity(vec![workshop::activity::Act {
-        seq: 1,
-        at: seconds_now() - 60,
-        factory: "acme-web".to_owned(),
-        issue: 42,
-        verb: "label".to_owned(),
-        detail: "owner priority: queued with tehas:ready".to_owned(),
-    }]);
+    s.app
+        .board()
+        .set_activity(vec![workshop_sync::activity::Act {
+            seq: 1,
+            at: seconds_now() - 60,
+            factory: "acme-web".to_owned(),
+            issue: 42,
+            verb: "label".to_owned(),
+            detail: "owner priority: queued with tehas:ready".to_owned(),
+        }]);
     s.app.feed_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
     let turn = html
@@ -661,7 +666,7 @@ async fn usage_json_is_the_answer_with_its_age_by_the_servers_clock() {
 async fn a_failed_read_keeps_the_last_answer_and_its_age() {
     let s = server().await;
     s.app.feed_usage(usage(), seconds_now() - 300).unwrap();
-    s.app.usage_failed();
+    s.app.board().usage_failed();
     let v = s.app.usage_json();
     assert!(v["age_seconds"].as_i64().unwrap() >= 300);
     assert_eq!(v["at"], usage()["at"]);
@@ -680,7 +685,7 @@ async fn a_failed_read_keeps_the_last_answer_and_its_age() {
 #[tokio::test]
 async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
     let s = server().await;
-    s.app.usage_failed();
+    s.app.board().usage_failed();
     s.app.feed_status(status());
     let html = s.get("/", "industry.example.org").await.text();
     assert!(html.contains("Token use is not available."), "{html}");
@@ -928,7 +933,7 @@ async fn a_factorys_panel_says_when_nothing_has_been_read() {
     )
     .unwrap();
     assert!(v["panel"].as_str().unwrap().contains("not been read yet"));
-    s.app.usage_failed();
+    s.app.board().usage_failed();
     let html = s
         .get("/factory/acme-web", "industry.example.org")
         .await
@@ -1449,7 +1454,7 @@ async fn the_panel_holds_its_last_cards_while_a_read_is_broken() {
     assert!(!html.contains("did not read"), "nothing has failed: {html}");
     // The next pass of GitHub fails. The card stays, and the panel says the
     // read failed and when, rather than drawing no card at all.
-    s.app.closed_failed(
+    s.app.board().closed_failed(
         FACTORY,
         "GitHub answered 502 to the closed issues query".to_owned(),
         seconds_now() - 600,
@@ -1506,12 +1511,12 @@ fn head_of(html: &str) -> Option<&str> {
 /// that its history shows the factory worked on an hour ago.
 fn read_one(app: &App) {
     let now = seconds_now();
-    app.closed_read(
+    app.board().closed_read(
         FACTORY,
         achievements::Closed::read(vec![closed_issue(31, "Rework the footer")], now),
         now,
     );
-    app.history_read(
+    app.board().history_read(
         FACTORY,
         achievements::Lines::read(
             // Work time: only an issue with a cycle of seconds above 0 is a

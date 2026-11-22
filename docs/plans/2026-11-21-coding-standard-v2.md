@@ -678,6 +678,38 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
    With OBEYA_SAYS move: `obeya-sentences`' allowed path, its what and its
    why; contract.md's `obeya-sentence` row and the path under its "Obeya's
    answers" sentences heading; and the contract.md release-tracker row.
+   Done as a move with a prep commit first. The prep, in the workshop:
+   board.rs keeps `Known` (from pages.rs) and the usage answer (`Usage`,
+   `Book`, `SLOTS`, from usage.rs; the days it counts back as
+   `USAGE_DAYS`), and is public; the new ports.rs holds the stand-in
+   traits (`Forge`, `Issues`, `Orders`, `Floor` with `Answering`, `Reads`)
+   and `GitHubSignIn`, moved from their modules unchanged; and watch.rs
+   reaches the App through `watch::Hub` in place of `web::App`. After
+   review the Hub is 8 calls, those that need the App (the store's notes
+   and order, the alerts, the usage colours, the milestones' setups), and
+   `board()`: the 20 calls on the kept state alone, and the achievements
+   reads, are `Board`'s, and `synced`, `note` and `append` are Board's
+   with the store passed in, so the App and the test fake share them. The
+   gate's live line is read into a `LiveLine` in the pass
+   (`board::read_live`), so no raw line crosses the seam, and
+   `AnswerFault` is `ports::AnswerFault`, beside `Floor`. Then github, fields,
+   milestones, ticket_chat, tickets, progress, flow, obeya (with
+   obeya/says.rs and `ObeyaAccess`), assistant (with assistant.md), news,
+   watch, store, achievements (with achievements_kept.rs), activity,
+   liveness, board and ports went whole, still public, with their tests
+   (achievements, achievements_kept, fields, github, milestones, news,
+   obeya, progress, store, tickets, waits_store) and the five fixtures
+   they read; the workshop's `pass_on` reads ticket-pages.json from
+   workshop-sync. The passes' tests (watch.rs) moved too, on `Hubbed`,
+   an in-memory `Hub` with a real board and store in workshop-sync's
+   tests/it/support.rs; the three that read the App's token panel, and
+   `pass_on` for the ticket pages' tests, stay in the workshop's watch.rs.
+   The tests that build the App for its routes stay in the workshop
+   (web.rs, ticket_page.rs, obeya_routes.rs, obeya_api.rs and the rest),
+   and so do the panels' tests, which draw. The workshop drops
+   gate-client, and rusqlite and serde become its dev-dependencies.
+   `Hub`'s 8 calls are a departure until I11, and the crate is wide until I4
+   (docs/architecture.md, R5).
 10. Industry prep inside the crate: pass the version in (`create.rs:2498`,
     `obeya.rs:319`), with a test that an install writes 1.0.0, not 0.1.0;
     move `status::view`'s skill repos and `from_secrets` as in the table;
@@ -1174,4 +1206,5 @@ of main, each grade.
 | 2026-11-22 | I7 step 12, `provision` (a tests-first commit, a pure `git mv` commit, then the edits): create (with Runner and System), adopt, lifecycle, hold, journal, archive, analytics, history, disk, backend.rs, github.rs and the layout module moved whole into the new crate, with their tests; industry asks `provision::<module>`, with no re-export left. The file lock went to settings (`settings::lock_as`, `Held`, `Locked`), `alerts::stamp` to `wire::stamp`, and the liveness probe's impl on `Incus` to industry's liveness.rs (on `Incus::exec_in`, which builds `exec <container> --` in the adapter, so no incus argv leaves backend.rs), so provision names no loop module; `Step::new`, `unless_cmd`, `input` and `boot_step` are public. The tests that run the built program stay in industry (adopt_command, disk_command, journal_command, lifecycle_command, supported, bootstrap_download), and industry's common fake GitHub went to `testing::fake_github_app`. fleet asks `provision::layout` (the fleet's directory and plan file joined it) and its release names, drops layout.rs, releases.rs' copies and its dev-dependency on industry. The ANALYTICS path and contract.md's sends row moved. New checks `provision-inward` 0 and `provision-loop` 1 (D3); provision in the patterns of `core-inward`, `adapters-inward` and `shared-inward`; `repo-names` 7 to 6, `tests-github-paths` 192 to 186, `github-rest-paths` 109 to 112, `fake-github-shapes` 25 to 31 (rescoped to the moved fake), `untyped-fakes` 108 to 111; `tests-reach` 262. Public items 4588 to 4595; `api/surface-1.0.txt` unchanged. The gate on this host (128 cores, warm): 198 s, 176 s under `taskset -c 0-15` | #1572 |
 | 2026-11-22 | #1562, only by the verb (the owner: industry 2.0 manages tehas 2.0 factories only): tehas vendored at 783f84f0 (tehas#2813, `answer` in `tehas api --json`); factory-api `ANSWER` in `OPTIONAL`, a test holding `NEEDED` and `OPTIONAL` to the vendored `features.txt`; the sync reads `answer` with the start order (`watch::Ordering::features`); one decision, `ticket_chat::answer_route`: the new press to `tehas answer`, a factory without `answer` 409 (said by the feature), the old press 409, before the read 503, never a tick; the ticket view and proposals greyed by the same decision; `Ordering::start_order` went, its test on `features()`; `act.answer.json` re-recorded as the 409; `question.answers` left open, since no factory read gives tehas's question record; I9 says `LOWEST` rises to v2.0.0 at the trio | #1576 |
 | 2026-11-22 | I9, the Protolab (tehas T14, tehas#2826; tehas-obeya#80): factory-api's `Status::prototypes` and `Prototype` go (4 lines of `api/surface-1.0.txt`, listed in the contract's "Changed in 2.0"); `label::PROTOTYPE` goes and `label::DROPPED_UPSTREAM` holds `tehas:prototype` apart for the labels test until tehas's T14 is vendored; the ticket page's first stage is renamed Idea (key `idea`, `now` with the box on it until in line, `done` after), and `progress::Lab`, `lab_url`, `Mark::Skip` and `Part::Ago` go, with the renderer's part kind `ago` (a stage fact's `ago` stays); the Obeya samples with a progress line re-recorded, `act.json` at Idea with `detail.at` 0 and the rest with every `at` unchanged; the Protolab parked in `docs/specs/parked-protolab.md`; `factory create` asks only `tehas-preview.timer` before it starts the edge router; the contract's rules let a public name go before I9 when the owner's 2.0 decision removes its thing (#1550, #1577); every check's count unchanged | #1577 |
+| 2026-11-22 | I7 step 9, `workshop-sync` (a prep commit, a pure `git mv` commit, then the edits): github, fields, milestones, ticket_chat, tickets, progress, flow, obeya with obeya/says.rs and `ObeyaAccess`, assistant, news, watch, store, the read halves achievements, activity and liveness, board and the new ports moved whole into the new crate, with their tests and fixtures; every caller asks `workshop_sync::<module>`, with no re-export left. First, in the workshop: `Known`, `Usage`, `Book` and `SLOTS` moved beside `Board`, the stand-in traits and `GitHubSignIn` into `ports`, the one place I4 swaps, and the passes reach the App through `watch::Hub`, so workshop-sync names no workshop; after review the Hub holds the 8 calls that need the App and `board()`, the 20 calls on the kept state alone are `Board`'s, the live line is read into a `LiveLine` in the pass, `AnswerFault` is `ports::AnswerFault` (in retired.names as `watch::AnswerFault`), and the passes' tests run in workshop-sync on `Hubbed`, an in-memory `Hub`. The OBEYA and OBEYA_SAYS paths moved, with `obeya-sentences`' allowed path, what and why, and contract.md's `obeya-sentence` and release-tracker rows and the path under its sentences heading. New check `workshop-sync-inward` at 0; workshop-sync in the patterns of `core-inward`, `adapters-inward` and `shared-inward`, and in `pi-wire`'s files; `foreign-sql` and `github-statuses` read the moved files. `tests-reach` 262 to 264 (board and ports public; workshop 33 to 18 at the root, workshop-sync 17), `untyped-fields` 53 to 54 (board's `Synced::open`, now `pub`); every other count unchanged. Tests 1,106 before and after (workshop 670, workshop-sync 436). Public items 4605 to 4628; `api/surface-1.0.txt` unchanged | #1578 |
 | 2026-11-22 | I12, clean house: the owner's rule (no backwards compatibility, through work-a7), `cargo xtask config-check`, the annex `docs/plans/2026-11-22-clean-house.md` with the inventory, what is kept, six items waiting on work-a7 and the order of pull requests; work-a7 named the trio's program manager, with the leads | #1579 |

@@ -15,14 +15,15 @@ use serde_json::Value;
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::github::{Gh, GitHubSignIn};
-use workshop::store::Store;
 use workshop::web::{
     App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
 };
 use workshop_auth::{Auth, Sites};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
+use workshop_sync::github::Gh;
+use workshop_sync::ports::GitHubSignIn;
+use workshop_sync::store::Store;
 
 const FULL: &str = include_str!("../../../../vendor/tehas/api/host-bridge.full.json");
 const BARE: &str = include_str!("../../../../vendor/tehas/api/host-bridge.bare.json");
@@ -651,7 +652,7 @@ async fn server_obeya_at(
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
-    let mut access = workshop::obeya::ObeyaAccess::new(origin.to_owned(), key.to_owned())
+    let mut access = workshop_sync::obeya::ObeyaAccess::new(origin.to_owned(), key.to_owned())
         .with_factories(on.iter().map(|f| (*f).to_owned()));
     if let Some(door) = door {
         access = access.with_door(door);

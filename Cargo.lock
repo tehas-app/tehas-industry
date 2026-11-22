@@ -2226,7 +2226,6 @@ dependencies = [
  "calamine",
  "chrono",
  "factory-api",
- "gate-client",
  "github-client",
  "http-body-util",
  "hyper",
@@ -2249,6 +2248,7 @@ dependencies = [
  "wire",
  "workshop-auth",
  "workshop-sessions",
+ "workshop-sync",
  "zip",
 ]
 
@@ -2278,6 +2278,31 @@ dependencies = [
  "settings",
  "testing",
  "tokio",
+]
+
+[[package]]
+name = "workshop-sync"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "factory-api",
+ "gate-client",
+ "github-client",
+ "mcp",
+ "model-client",
+ "net",
+ "queue",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "settings",
+ "site",
+ "testing",
+ "tokio",
+ "wire",
+ "workshop-auth",
+ "workshop-sessions",
 ]
 
 [[package]]

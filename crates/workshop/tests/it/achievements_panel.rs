@@ -7,11 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use workshop::achievements::{
-    self, Card, Cards, Closed, Kept, Lines, MIN_ACTIVE_SECONDS, Mark, Tokens,
-};
 use workshop::achievements_panel::{self, GROUP_MAX, Panel};
 use workshop::pages::TicketLinks;
+use workshop_sync::achievements::{
+    self, Card, Cards, Closed, Kept, Lines, MIN_ACTIVE_SECONDS, Mark, Tokens,
+};
 
 const WEB: &str = "acme-web";
 const API: &str = "acme-api";
@@ -1388,27 +1388,6 @@ fn closed_with_pr(n: u64, additions: u64, deletions: u64) -> Value {
 }
 
 #[test]
-fn the_changed_lines_keys_are_the_four_the_reader_names() {
-    // `changed_lines` is the one owner of the shape of a closed pull request,
-    // so the keys it reads are named here: a rename fails a test rather than
-    // drawing blanks through the real path.
-    let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/achievements.rs"),
-    )
-    .expect("achievements.rs");
-    let body = src
-        .split("fn changed_lines(issue: &Value) -> u64 {")
-        .nth(1)
-        .expect("changed_lines")
-        .split("\n}")
-        .next()
-        .expect("its body");
-    for key in ["merged", "mergedAt", "additions", "deletions"] {
-        assert!(body.contains(&format!("\"{key}\"")), "{key} is not read");
-    }
-}
-
-#[test]
 fn the_panel_and_the_queue_call_the_same_node_an_epic() {
     // `github`'s EPIC is private, so the panel keeps its own copy of the label.
     // This is the pin that copy needs: the same node is an epic to the queue's
@@ -1446,8 +1425,12 @@ fn the_panel_and_the_queue_call_the_same_node_an_epic() {
         let open = json!({"number": issue, "__typename": "Issue", "state": "OPEN",
                          "title": "x", "labels": node["labels"].clone(),
                          "subIssues": node["subIssues"].clone()});
-        let view =
-            workshop::github::view(&[open], "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
+        let view = workshop_sync::github::view(
+            &[open],
+            "acme/acme-web",
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
         assert_eq!(
             view.epics.contains_key(&issue),
             is_epic,

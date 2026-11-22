@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 pub use model_client::{Answer, Call};
 use model_client::{Failure, Gateway, Model};
 
+use crate::ports::Reads;
 use crate::store::{ChatKind, ChatRow};
 use crate::ticket_chat::{self, Fut, ISSUE_MAX, proposable};
 
@@ -182,18 +183,6 @@ impl Runs for mcp::Client {
                 .map_err(|e| e.to_string())
         })
     }
-}
-
-/// All the tools can reach. Reads only: there is nothing here to write with.
-pub trait Reads: Send + Sync {
-    /// Ticket `n` of the page's project, in the shape of
-    /// `github::ISSUE_QUERY`; None when there is no such ticket.
-    fn ticket(&self, n: u64) -> Fut<'_, Option<Value>>;
-    /// The factory's `factory_status`.
-    fn status(&self) -> Fut<'_, Value>;
-    /// The tokens the gateway counted for ticket `n`, input and output, when
-    /// the gate's usage has a row for it.
-    fn tokens(&self, n: u64) -> Option<(u64, u64)>;
 }
 
 /// Who a turn is for, filled by the server and never by the model.

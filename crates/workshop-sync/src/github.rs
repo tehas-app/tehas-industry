@@ -10,7 +10,6 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::Arc;
 
 use factory_api::OrderShow;
 use github_client::app::{App, Scope, epoch_of};
@@ -22,8 +21,8 @@ use queue::ticket::{self, Hold};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use serde_json::{Value, json};
 
+use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
-use workshop_auth as auth;
 
 use queue::ticket::label::{self, BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
 
@@ -1590,50 +1589,6 @@ impl Gh {
     }
 }
 
-/// GitHub's web flow, the sign-in's [`auth::SignIn`]: its authorize page,
-/// and a code traded for the person's token and then their login, as the
-/// App's client from the settings and the secrets.
-pub struct GitHubSignIn {
-    /// Where people sign in: `https://github.com`, or a test's fake.
-    pub web: String,
-    pub client_id: String,
-    pub client_secret: String,
-    /// The client that trades the code and asks who signed in.
-    pub gh: Arc<Gh>,
-}
-
-impl auth::SignIn for GitHubSignIn {
-    fn authorize_url(&self, site: &str, state: &str) -> String {
-        format!(
-            "{}/login/oauth/authorize?client_id={}&redirect_uri={}&state={state}&allow_signup=false",
-            self.web.trim_end_matches('/'),
-            auth::form(&self.client_id),
-            auth::form(&auth::callback(site)),
-        )
-    }
-
-    fn exchange<'a>(&'a self, code: &'a str) -> auth::Exchange<'a> {
-        Box::pin(async move {
-            let token = self
-                .gh
-                .user_token(&self.web, &self.client_id, &self.client_secret, code)
-                .await?;
-            let login = self.gh.user_login(&token).await?;
-            Ok(auth::Person::new(login, token))
-        })
-    }
-}
-
-// The secret is left out (rule 5).
-impl fmt::Debug for GitHubSignIn {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GitHubSignIn")
-            .field("client_id", &self.client_id)
-            .field("web", &self.web)
-            .finish_non_exhaustive()
-    }
-}
-
 /// `s` as one part of a URL path: anything but a letter, a digit or `-._~/`
 /// is percent-encoded.
 fn path_part(s: &str) -> String {
@@ -1773,7 +1728,7 @@ impl Gh {
     }
 }
 
-impl crate::milestones::Forge for Gh {
+impl crate::ports::Forge for Gh {
     async fn milestones(&self, repo: &str) -> Result<Vec<crate::milestones::Milestone>, String> {
         split_repo(repo)?;
         let items = self
@@ -2342,22 +2297,6 @@ pub struct SyncReport {
     /// Each open issue as read, by number: a ticket page paints first from
     /// it, before it reads the issue again.
     pub open: BTreeMap<u64, Value>,
-}
-
-/// The factory's start order, as the workshop reaches it (the gate's
-/// `factory order <p>`). A trait, so tests can stand in. The gate adds
-/// `--only` and its own reason to every order it sends.
-pub trait Orders: Send + Sync {
-    /// The factory's `tehas api --json`, for whether it has `start-order`.
-    fn api(&self) -> crate::ticket_chat::Fut<'_, factory_api::Api>;
-    /// `tehas order set --issues <issues> --only`, with no expiry, and what
-    /// the factory then holds. The factory keeps it on disk until it is
-    /// replaced or cleared.
-    fn set<'a>(&'a self, issues: &'a [u64]) -> crate::ticket_chat::Fut<'a, OrderShow>;
-    /// `tehas order clear`, and what the factory then holds. Industry sends
-    /// it when its own ranking has nothing to say, so the factory goes back
-    /// to starting ready issues by its own rule.
-    fn clear(&self) -> crate::ticket_chat::Fut<'_, OrderShow>;
 }
 
 /// What the queue of one factory is kept by.
