@@ -2381,6 +2381,7 @@ fn a_secret_under_an_old_name_is_handed_to_no_one() {
             "INDUSTRY_GITHUB_APP_INSTALLATION",
             "installation-sentinel-5e90",
         ),
+        ("INDUSTRY_CONCIERGE_APP_KEY", "concierge-sentinel-a6f3"),
         ("INDUSTRY_OAUTH_CLIENT_SECRET", "oauth-sentinel-27c4"),
         ("INDUSTRY_MILLWRIGHT_TOKEN", "millwright-sentinel-d3a1"),
     ];

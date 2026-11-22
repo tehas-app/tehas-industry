@@ -1519,6 +1519,20 @@ fn gateway_settings_fail_closed() {
         "token_env \"TEHAS_MODEL_KEY_MAIN\" must be INDUSTRY_<NAME>",
     );
 
+    // A name industry upgrade unsets would lose the token on the next upgrade.
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write(
+        "industry.toml",
+        &std::fs::read_to_string(repo.path().join("industry.toml"))
+            .unwrap()
+            .replace("INDUSTRY_MODEL_TOKEN_MAIN", "INDUSTRY_OAUTH_CLIENT_SECRET"),
+    );
+    refused(
+        &repo,
+        "token_env \"INDUSTRY_OAUTH_CLIENT_SECRET\" is a name industry upgrade unsets",
+    );
+
     let repo = Repo::new();
     with_gateway(&repo);
     repo.write(

@@ -438,9 +438,13 @@ usage text names some of them where it describes a command.
   message that names the file, the key and what is wrong.
 - A key that was removed or renamed is refused with 78 and a message that
   names the fix, and `industry settings check` finds it first and lists
-  every one, not the first (owner, 2026-11-19). The per-role apps' settings
-  are unknown keys, refused so, and `industry upgrade` unsets their
-  secrets and `INDUSTRY_MILLWRIGHT_TOKEN`. Still warned of in 1.0, and refused in 1.1:
+  every one, not the first (owner, 2026-11-19). In 2.0 the per-role apps'
+  settings fail with 78 as unknown keys, with no fix hint: 1.0 refused
+  each at load, so no 1.0.x tree holds one. A factory's `TEHAS_FIXER_*`
+  is no longer refused: `industry upgrade` drops it from `instance.env`.
+  The upgrade unsets the per-role apps' secrets and
+  `INDUSTRY_MILLWRIGHT_TOKEN`, and no setting may name one of them for a
+  live key. Still warned of in 1.0, and refused in 1.1:
   `INDUSTRY_GITHUB_APP_ID` while `[github]` is missing, `GH_CYCLE_TOKEN`, and
   `[disk] pause_*`. `[workshop] host_label` is taken only as `"-host"`, with
   a note, so a tree 0.37.x still reads can be upgraded from.
@@ -766,6 +770,21 @@ Not on the list, and gone with it: provision no longer stops
 and `industry upgrade` drops a line setting one of the three energy
 settings from each factory's `instance.env` (`settings::rewrite_instance_env`).
 No `factory-api` item changes. The distinctive names are in `retired.names`.
+
+### The per-role apps' refusals are gone
+
+Industry acts as the one app of `[github]`. 1.0 refused the settings and
+secrets of the per-role apps before it, each with a fix. 2.0 drops the
+refusals (#1598).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[workshop]` and `[concierge]` `app_id`, `installation` and `login`, `[millwright] login`, `[front] client_id`: 78 as unknown keys, with no fix hint | `setting` refusals | Settings repository authors and `industry settings check`. 1.0 refused each at load, so no 1.0.x tree holds one |
+| `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`, `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`: no longer refused by industry, which writes the app ID itself and no longer filters them from the copy it pushes | `instance.env` refusals | The same. 1.0 refused them at load, so no 1.0.x tree holds one |
+| `TEHAS_FIXER_*` in a factory's `instance.env`: no longer refused; `industry upgrade` drops the line | `instance.env` refusal | The same. 1.0 refused it only for a factory millwright decides for |
+| The six per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`: no longer refused; `industry upgrade` unsets them from every layer, and `[mcp] key_env` or a pool's `token_env` naming one is refused with 78 | secret refusals | Operators, and `industry settings check --secrets` |
+
+`GH_TOKEN` is still refused: industry never acts as a user.
 
 ### Decided, and not made yet
 

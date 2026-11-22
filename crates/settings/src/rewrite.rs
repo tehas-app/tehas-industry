@@ -218,20 +218,36 @@ pub fn unused_secrets(text: &str) -> Vec<(String, String)> {
         if out.iter().any(|(n, _)| n == name) {
             continue;
         }
-        let why = if name == crate::CYCLE_TOKEN {
-            format!("{name} unset: tehas no longer takes it, and 2.0 does not read it")
-        } else if under_old_workshop_name(name) {
-            format!("{name} unset: the workshop's name before the renames, which 2.0 does not read")
-        } else if ROLE_APP_SECRETS.contains(&name) {
-            format!(
-                "{name} unset: industry acts as the one app in [github], and 2.0 does not read it"
-            )
-        } else {
-            continue;
-        };
-        out.push((name.to_owned(), why));
+        if let Some(why) = why_unused(name) {
+            out.push((name.to_owned(), why));
+        }
     }
     out
+}
+
+/// What the upgrade says as it unsets `name`, or None for a name it keeps.
+fn why_unused(name: &str) -> Option<String> {
+    if name == crate::CYCLE_TOKEN {
+        Some(format!(
+            "{name} unset: tehas no longer takes it, and 2.0 does not read it"
+        ))
+    } else if under_old_workshop_name(name) {
+        Some(format!(
+            "{name} unset: the workshop's name before the renames, which 2.0 does not read"
+        ))
+    } else if ROLE_APP_SECRETS.contains(&name) {
+        Some(format!(
+            "{name} unset: industry acts as the one app in [github], and 2.0 does not read it"
+        ))
+    } else {
+        None
+    }
+}
+
+/// Whether `industry upgrade` unsets a secret named `name` ([`unused_secrets`]).
+/// No setting may name one for a live key: the upgrade would delete it.
+pub fn is_unused_secret(name: &str) -> bool {
+    why_unused(name).is_some()
 }
 
 /// A settings tree rewritten to the 2.0 form, read but not written.

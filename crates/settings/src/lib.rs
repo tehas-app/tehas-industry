@@ -421,8 +421,8 @@ pub mod secrets;
 pub use atomic::write_atomic;
 pub use lock::{Held, Locked, lock_as};
 pub use rewrite::{
-    Change, Rewrite, is_instance, rewrite, rewrite_industry, rewrite_instance_env, rewritten_copy,
-    unused_secrets,
+    Change, Rewrite, is_instance, is_unused_secret, rewrite, rewrite_industry,
+    rewrite_instance_env, rewritten_copy, unused_secrets,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -5021,6 +5021,13 @@ fn server_problems(pool: &str, server: &Server) -> Vec<String> {
         problems.push(format!(
             "industry.toml: pool {pool}: token_env {var:?} must be INDUSTRY_<NAME>, a variable in industry's secrets"
         ));
+    } else if let Some(var) = &server.token_env
+        && is_unused_secret(var)
+    {
+        problems.push(format!(
+            "industry.toml: pool {pool}: token_env {var:?} is a name industry upgrade unsets, \
+             which 2.0 does not read; name another INDUSTRY_<NAME>"
+        ));
     }
     match &server.models {
         Some(m) if m.is_empty() => problems.push(format!(
@@ -5899,8 +5906,8 @@ pub fn is_mcp_key_env(var: &str) -> bool {
 /// [`CONCIERGE_MCP_KEY_PREFIX`] (the concierge's), of [`GATEWAY_KEY_PREFIX`]
 /// but [`mcp_caller_key_env`] itself (a gateway caller's), the workshop's
 /// secrets, the fixed names of the apps, the wizard, Obeya, the engineer,
-/// the warehouse and the deploy token, and those no longer
-/// used, each `token_env` of a model server, and the gateway key
+/// the warehouse and the deploy token, the names `industry upgrade` unsets
+/// ([`is_unused_secret`]), each `token_env` of a model server, and the gateway key
 /// of each factory in `factories`, which a factory named `mcp-caller` would
 /// share with the caller.
 pub fn other_key_of<'a>(
@@ -5920,6 +5927,9 @@ pub fn other_key_of<'a>(
         WAREHOUSE_ARCHIVE_KEY,
         DEPLOY_TOKEN,
     ];
+    if is_unused_secret(var) {
+        return Some("a name industry upgrade unsets, which 2.0 does not read".to_owned());
+    }
     if is_mcp_key_env(var) {
         return Some("a factory's MCP key".to_owned());
     }

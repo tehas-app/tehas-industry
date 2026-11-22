@@ -625,9 +625,9 @@ app.
 
 With `--existing` it takes the app's ID and key file. GitHub gives the client
 ID and secret only on the app's page, so when the settings have `[workshop]`
-the wizard asks for each of the two that the secrets hold under neither its
-`INDUSTRY_GITHUB_*` name nor its old `INDUSTRY_WORKSHOP_*` name. When it cannot
-ask, it prints the `industry secrets set` line to run. Without `[workshop]` it
+the wizard asks for `INDUSTRY_GITHUB_CLIENT_ID` and
+`INDUSTRY_GITHUB_CLIENT_SECRET` when the secrets do not hold it. When it
+cannot ask, it prints the `industry secrets set` line to run. Without `[workshop]` it
 asks for neither.
 
 `industry github check` mints one token and reports the login, the permissions
@@ -802,8 +802,7 @@ release.
 2. Run `sudo industry github setup --existing --app-id <id> --app-key-file
    <pem>` with the app the factories use today. It stores the key. If the
    workshop signs users in, open the app's settings page on GitHub, generate a
-   client secret, and give it and the client ID to the wizard when it asks
-   (values under the old `INDUSTRY_WORKSHOP_*` names are accepted as they are).
+   client secret, and give it and the client ID to the wizard when it asks.
 3. In a pull request to the settings, add `[github] app_id = <id>` and remove
    the per-role apps' names from `industry.toml` and from each
    `factories/*/instance.env` (`docs/upgrade-1.0.md` lists them).
