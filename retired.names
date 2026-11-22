@@ -287,8 +287,8 @@ web-kit = 	#1564
 # industry's dead MCP readers, its remanufacture glue (now
 # remanufacture::factory) and the host's layout, answers and units (now
 # industry::layout), I7 step 10.
-industry::mcp	#PRB
-industry::remanufacture	#PRB
-\bhost::layout\b	#PRB
-\bhost::answers\b	#PRB
-\bhost::units\b	#PRB
+industry::mcp	#1567
+industry::remanufacture	#1567
+\bhost::layout\b	#1567
+\bhost::answers\b	#1567
+\bhost::units\b	#1567
