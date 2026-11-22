@@ -1,7 +1,5 @@
 //! The batch millwright acts as the industry's app.
 
-use crate::common;
-
 use std::collections::BTreeMap;
 use std::io;
 
@@ -17,7 +15,7 @@ const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-k
 /// installation and a token.
 #[derive(Default)]
 struct Fake {
-    github: common::GitHub,
+    github: testing::fake_github_app::GitHub,
 }
 
 impl Runner for Fake {
@@ -82,7 +80,7 @@ fn millwright_runs_when_bot_is_me() {
 fn millwright_token_is_scoped() {
     let r = fake();
     let a = act_as(&r, &millwright(), &app()).unwrap();
-    assert_eq!(a.token, common::MINTED);
+    assert_eq!(a.token, testing::fake_github_app::MINTED);
     let seen = r.github.seen();
     let lines: Vec<String> = seen.iter().map(|s| s.line()).collect();
     assert_eq!(

@@ -6,12 +6,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use common::{Host, Script};
-use industry::host::check;
-use industry::host::cli::{
-    elevate, elevate_concierge, elevate_obeya, elevate_wizard, elevate_workshop, is_root,
+use industry_host::check;
+use industry_host::creds::{
+    elevate, elevate_concierge, elevate_obeya, elevate_wizard, elevate_workshop,
 };
-use industry::host::init::{Outcome, Stop, run, units_only};
-use industry::host::prompt::Never;
+use industry_host::init::{Outcome, Stop, run, units_only};
+use industry_host::prompt::Never;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
@@ -481,7 +481,7 @@ fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
         factories: [("acme-web".to_owned(), decides)].into(),
     });
     let written: Vec<String> = factories.iter().map(|f| (*f).to_owned()).collect();
-    industry::host::machine::write_units(l, &l.settings(), Some(&written)).unwrap();
+    industry_host::machine::write_units(l, &l.settings(), Some(&written)).unwrap();
     s
 }
 
@@ -723,13 +723,6 @@ fn dump_has_no_secret() {
     let text = std::fs::read_to_string(l.answers()).unwrap();
     assert_eq!(text, answers().to_toml());
     assert!(!text.contains("TOKEN") && !text.contains("KEY"));
-}
-
-#[test]
-fn not_root_is_seen_in_proc_status() {
-    assert!(is_root("Name:\tindustry\nUid:\t0\t0\t0\t0\n"));
-    assert!(!is_root("Name:\tx\nUid:\t1000\t1000\t1000\t1000\n"));
-    assert!(!is_root("garbage"));
 }
 
 #[test]

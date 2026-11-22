@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use industry::host::skill_repos::{
+use industry_host::skill_repos::{
     Fetched, clashes, fetch, install_steps, installed, pending, resolve, skills_dir, skills_in,
 };
 use provision::backend::Output;

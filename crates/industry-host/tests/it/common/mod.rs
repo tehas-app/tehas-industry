@@ -9,7 +9,7 @@ use std::io;
 use std::ops::Deref;
 use std::time::Duration;
 
-use industry::host::prompt::Prompt;
+use industry_host::prompt::Prompt;
 use provision::backend::Output;
 use provision::create::Runner;
 pub use testing::fake_github_app::{GitHub, MINTED};

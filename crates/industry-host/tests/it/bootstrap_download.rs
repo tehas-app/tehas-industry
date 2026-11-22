@@ -3,7 +3,7 @@
 
 use std::io;
 
-use industry::host::bootstrap::download;
+use industry_host::bootstrap::download;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::release::files;

@@ -12,6 +12,7 @@ members = [
     "crates/gateway",
     "crates/github-client",
     "crates/industry",
+    "crates/industry-host",
     "crates/industry-loop",
     "crates/mcp",
     "crates/millwright",

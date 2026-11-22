@@ -12,10 +12,10 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use common::Script;
-use industry::host::github_setup::{
+use industry_host::github_setup::{
     self, Clock, Converted, Done, Options, PERMISSIONS, code_of, data_link, form_url, manifest,
 };
-use industry::host::prompt::Never;
+use industry_host::prompt::Never;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::App;
@@ -453,7 +453,7 @@ fn check_lists_missing_repos_with_link() {
     // Any TEHAS_*_REPO serves here.
     text.push_str("TEHAS_RELEASE_REPO=other-org/releases\n");
     std::fs::write(&env, text).unwrap();
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     r.on(
         "https://api.github.com/app\n",
@@ -497,7 +497,7 @@ fn check_lists_missing_repos_with_link() {
 #[test]
 fn check_lists_a_public_release_repository_as_needing_no_installation() {
     let (_root, l) = host();
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     r.on(
         "https://api.github.com/app\n",
@@ -537,7 +537,7 @@ fn check_lists_a_public_release_repository_as_needing_no_installation() {
 #[test]
 fn rerun_on_configured_host_does_not_create() {
     let (_root, l) = host();
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     r.on(
         "systemd-creds decrypt",
@@ -588,7 +588,7 @@ fn rerun_on_configured_host_does_not_create() {
 fn setup_makes_a_new_app_end_to_end() {
     let (_root, l) = host();
     without_github(&l);
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     r.on(
         "https://api.github.com/users/example-org",
@@ -675,7 +675,7 @@ fn setup_makes_a_new_app_end_to_end() {
 fn a_pasted_url_with_another_state_is_refused() {
     let (_root, l) = host();
     without_github(&l);
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     r.on(
         "https://api.github.com/users/example-org",
@@ -714,7 +714,7 @@ fn a_pasted_url_with_another_state_is_refused() {
 
 /// The wizard's answers up to the paste, then `pasted`.
 fn new_app_with(l: &Layout, r: &Fake, secrets: &str, pasted: &str) -> Result<Done, String> {
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     r.on("systemd-creds decrypt", 0, secrets, "");
     r.on(
         "https://api.github.com/users/example-org",
@@ -753,7 +753,7 @@ fn a_pasted_url_without_a_state_is_refused() {
 fn a_rerun_after_make_without_github_only_checks() {
     let (_root, l) = host();
     without_github(&l);
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     r.on(
         "systemd-creds decrypt",
@@ -846,7 +846,7 @@ fn a_planted_symlink_for_the_page_is_refused() {
 fn setup_takes_an_existing_app() {
     let (root, l) = host();
     without_github(&l);
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let key = root.join("key.pem");
     std::fs::write(&key, KEY).unwrap();
     let r = Fake::default();
@@ -905,8 +905,8 @@ fn init_host() -> common::Host {
     h
 }
 
-fn facts() -> industry::host::preflight::Facts {
-    industry::host::preflight::Facts {
+fn facts() -> industry_host::preflight::Facts {
+    industry_host::preflight::Facts {
         kernel: (6, 18),
         systemd: 257,
         cgroup2: true,
@@ -928,7 +928,7 @@ fn init_runs_the_wizard_when_github_is_absent() {
     let mut p = Script::default();
     let mut said = Vec::new();
     let needs =
-        industry::host::settings_phase::run(&h, &l, &answers(), &facts(), &mut p, &mut |m| {
+        industry_host::settings_phase::run(&h, &l, &answers(), &facts(), &mut p, &mut |m| {
             said.push(m.to_owned())
         })
         .unwrap();
@@ -950,7 +950,7 @@ fn init_runs_the_wizard_when_github_is_absent() {
     // A preseeded run is told to run the wizard itself.
     let h = init_host();
     let needs =
-        industry::host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
+        industry_host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
             .unwrap();
     assert!(needs.github, "{needs:?}");
 }
@@ -960,7 +960,7 @@ fn init_with_github_asks_only_the_app_key() {
     let (_root, l) = host();
     let h = init_host();
     let needs =
-        industry::host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
+        industry_host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
             .unwrap();
     assert_eq!(needs.secrets, ["INDUSTRY_GITHUB_APP_KEY"]);
     assert!(!needs.github);
@@ -979,7 +979,7 @@ fn init_refuses_an_old_apps_secret_and_user_tokens() {
         ),
     );
     let e =
-        industry::host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
+        industry_host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
             .unwrap_err();
     assert!(
         e.contains(
@@ -997,7 +997,7 @@ fn init_refuses_an_old_apps_secret_and_user_tokens() {
         "GH_TOKEN=ghp_x\nINDUSTRY_MILLWRIGHT_TOKEN=ghp_y\n",
     );
     let e =
-        industry::host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
+        industry_host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
             .unwrap_err();
     assert!(e.contains("GH_TOKEN is refused"), "{e}");
     assert!(e.contains("INDUSTRY_MILLWRIGHT_TOKEN is refused"), "{e}");
@@ -1066,7 +1066,7 @@ fn installed(r: &Fake) {
 fn setup_makes_a_factory_app_with_its_key_in_the_factorys_layer() {
     let (_root, l) = host();
     factory_app_id(&l, None);
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     r.on(
         "https://api.github.com/users/example-org",
@@ -1136,7 +1136,7 @@ fn setup_makes_a_factory_app_with_its_key_in_the_factorys_layer() {
 fn a_factory_with_its_app_and_key_is_only_checked() {
     let (_root, l) = host();
     factory_app_id(&l, Some(9));
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     r.on(
         "decrypt",
@@ -1170,7 +1170,7 @@ fn a_factory_with_its_app_and_key_is_only_checked() {
 fn a_factory_key_without_an_app_id_refuses_a_new_app() {
     let (_root, l) = host();
     factory_app_id(&l, None);
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     r.on("decrypt", 0, "INDUSTRY_FACTORY_APP_KEY=abc\n", "");
     let e = github_setup::setup(
@@ -1193,7 +1193,7 @@ fn a_factory_key_without_an_app_id_refuses_a_new_app() {
 #[test]
 fn a_factory_without_an_app_of_its_own_has_none_to_check() {
     let (_root, l) = host();
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     let e = github_setup::check_factory(&r, &s, &l.settings(), "acme-web", "").unwrap_err();
     assert!(e.contains("it acts as industry's app"), "{e}");
@@ -1217,7 +1217,7 @@ fn a_conversion_whose_slug_has_a_double_hyphen_is_refused() {
 fn a_new_apps_owner_with_a_double_hyphen_is_refused_before_github_is_asked() {
     let (_root, l) = host();
     without_github(&l);
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     let mut p = Script::default();
     p.lines.push_back("new".into());
@@ -1247,7 +1247,7 @@ fn a_new_apps_owner_with_a_double_hyphen_is_refused_before_github_is_asked() {
 fn a_factory_apps_owner_with_a_double_hyphen_is_refused_before_github_is_asked() {
     let (_root, l) = host();
     factory_app_id(&l, None);
-    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     let o = Options {
         owner: Some("acme--org".to_owned()),

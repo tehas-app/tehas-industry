@@ -1,0 +1,19 @@
+//! industry-host's integration tests, one binary: each file here is a
+//! module. A test file of its own would link a program of its own, with
+//! every dependency in it again.
+
+mod common;
+
+mod bootstrap_download;
+mod github_setup;
+mod host_check;
+mod host_creds;
+mod host_front;
+mod host_init;
+mod host_machine;
+mod host_preflight;
+mod host_release;
+mod host_settings;
+mod host_skill_repos;
+mod host_upgrade;
+mod ops;

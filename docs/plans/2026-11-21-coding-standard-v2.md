@@ -568,7 +568,7 @@ owner. The owner chose:
 | fleet (kept) | Nothing new. It drops its copies (`layout.rs`, `releases.rs`) for `provision::layout` and the release names there, and its dev-dependency on industry, in step 12 | As today, less the copies | factory-api, github-client, queue, settings, net, provision |
 | service-containers (new) | The workshop, wizard, obeya and concierge containers, toolchain, `host/names.rs`, their units. `workshop-skills` stays where it is, included by relative path | `*::create`, `names::apply`, `Toolchain`; about 15 items | provision, settings, github-client, patrol, site |
 | industry-loop (crates/control renamed) | control (as pure `control/` modules), tick, status, alerts, liveness, line, reviews, usage, usage_db, refused, lock/load/save. `status::view` takes the installed skill repos as an argument. `Reader::from_secrets` moves to main.rs | `run`, `status::{Snapshot, View}`, `usage::Totals`, `lock`, `control::*` for tests; about 20 items | decision, factory-api, queue, wire, settings, gateway, github-client (reviews, until I4), net |
-| industry-host (new) | `host/*` except `cli.rs` and `release.rs`'s `version`; `ops.rs` | `init`, `check`, `upgrade`, `secrets`, `github::setup`, `creds::layer`, `Op`; each returns `Result<_, Stop>` | provision, service-containers, fleet, github-client, settings, net, millwright (`creds.rs:433`, until I4) |
+| industry-host (new) | `host/*` except `cli.rs` and `release.rs`'s `version`; `ops.rs` | `init`, `check`, `upgrade`, `secrets`, `github::setup`, `creds::layer`, `Op`; each returns `Result<_, Stop>` | provision, service-containers, fleet, github-client, settings, net, millwright (`creds::deploy_reader`, until I4) |
 | industry (kept, binary) | main.rs, `host/cli.rs` (USAGE, parse), `release::version()` (stays: `env!("CARGO_PKG_VERSION")`), om, the millwright glue, the gate dispatch. ExitCode is built only here | The `industry` binary | all of the above |
 
 Also: `industry/src/mcp.rs` is dead code and is deleted.
@@ -841,6 +841,34 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     current version it compares a release with): pass it in first, as
     step 10 did for create and Obeya, or industry-host would compare
     with 0.1.0.
+    Done as a move with a prep commit first. The prep, in industry, so the
+    host's modules need nothing of the binary: `upgrade::run` takes this
+    program's version as `current`, which `host::cli` gives it from
+    `industry::version()`; `version()` and `tag()` went from host::release
+    to industry's lib.rs (not a `release` module of their own, which would
+    add a `pub mod` to `tests-reach`); and the `elevate` lines, which the
+    upgrade uses for the workshop's container, went from host/cli.rs to
+    creds.rs, beside the layers they load. The upgrade's tests tell it
+    1.2.3, no crate's version, and one holds it to the version given; the
+    tests of what stays (`is_root`, `factory_ops`, the version and tag,
+    `secrets_dir`) stay in industry as host_cli.rs, version.rs and
+    secrets_dir.rs. Then bootstrap, check, creds, front, github_setup,
+    init, machine, preflight, prompt, release, settings_phase, skill_repos,
+    upgrade and ops.rs went whole, still public, with their tests, the
+    host tests' common module and the fixtures. The modules ask each other
+    through `super::`, which at a crate's root is the crate, so the moved
+    sources change only in their include paths; `release-programs` stays
+    in crates/industry/src, read by relative path, since the packer reads
+    it too. industry keeps `host/cli.rs` (HOST_CLI stays put), asking
+    `industry_host::<module>`. The crate depends on base64, github-client,
+    millwright (`creds::deploy_reader`, until I4), net, provision, queue, rpassword,
+    serde_json, service-containers, settings, sha2, site and toml; not
+    fleet, which nothing moved reads; queue and site for the tag order, the
+    login rule and the GitHub setup page's escape. Two checks come with it:
+    `industry-host-inward` (0: no industry, industry-loop or feature crate
+    beside it) and `industry-host-millwright` (1, the reason above). The
+    modules moved still public (14), so the crate's surface is wider than
+    the table's seven names until its tests are written against its root.
 16. Settings views, one pull request per consumer, once that consumer's
     crate exists.
 17. Close: `tests-reach` at 5 or under in every crate, the edge checks at
@@ -863,7 +891,7 @@ crate's `Cargo.toml` lines, in the form of `core-inward`:
   names no loop" and D3 cannot both be 0;
 - step 13: service-containers names no industry-host or industry-loop
   (max 0);
-- step 15: industry-host names millwright once, at `creds.rs:433`, until
+- step 15: industry-host names millwright once, in `creds::deploy_reader`, until
   I4 (max 1, with that reason).
 
 Each new adapter or shared crate goes into the files of `adapters-inward`
@@ -915,7 +943,7 @@ opens or closes.
   `core-supplier-words`.
 - reviews.rs, om's tracker, provision's github.rs, github_setup,
   skill_repos and create's release download move onto the ports.
-- The industry-host -> millwright edge (`creds.rs:433`) goes with the
+- The industry-host -> millwright edge (`creds::deploy_reader`) goes with the
   adapter.
 - Board's channels become I11's dispatcher. Their typed events need the
   ports' types.
@@ -1447,3 +1475,4 @@ of main, each grade.
 | 2026-11-22 | I12, pull request 4 (the annex's order): the foreman-era and chat-era refusals go: the `industry foreman` and `industry chat` stubs (now usage, exit 64), the `[foreman]` and `[chat]` table checks in industry.toml and factory.toml (both structs deny unknown fields, so either table now fails as unknown), `foreman_secret`, `chat_era_secret`, `CHAT_ERA_UPGRADE`, the two prefixes and their use in `other_key_of`, settings_phase's `chat_era_secrets` and the workshop's chat-era filter, `OLD_CONTAINERS`, and `WORKSHOP_CONTAINERS` for `WORKSHOP_CONTAINER`, the one name; `container_here` becomes `has_container`, asking only for `workshop`, and the upgrade's and create's guards on old containers go; service-containers' `workshop::CONTAINER` is `settings::WORKSHOP_CONTAINER`; deploy/README.md's "From foreman to the workshop" and "From the chat to foreman" go, and the contract's Settings rule names no foreman name; 1.0 refuses both tables at load (settings lib.rs:3852 and 4782 at v1.0.0), so they need no rewrite; a 1.0.x host may still hold an `INDUSTRY_FOREMAN_*` or `INDUSTRY_CHAT_*` secret, which `[mcp] key_env` could name once `other_key_of` drops the prefixes, so `settings::unused_secrets` adds them and `industry upgrade` unsets them from every layer after the gates, as it does `GH_CYCLE_TOKEN`; `api/surface-1.0.txt` unchanged; the distinctive names and refusal sentences in retired.names; `exit-literals` 87 to 85 and `tests-incus-argv` 326 to 321 (docs/architecture.md too), the others unchanged; public items 4634 to 4629 | #1592 |
 | 2026-11-22 | I9, tehas vendored at 12a04bed, the tip of tehas's v2 branch (from 8f5678e5; 5 commits, tehas#2859, tehas#2860, tehas#2862, tehas#2861, tehas#2843). What the pull changed: the product wiki leaves core (tehas#2862), so `TEHAS_WIKI` goes from `api/settings-rules.json`, `wiki` and `wiki build` from `api/commands.txt`, `flags.wiki` from `api/api.schema.json` and the three api samples, and the `wiki.json` row from `host/docs/api.md`'s live files; answers in words and no tick changes anything (tehas#2843, T12.2 and T12.3): `api/state-check.sample.json` has store schema 26, `held.clear` in `api/status.busy.json` and `api/status.outsourced.json` reads "edit the body, or reply to the park comment with the word of one of its retries", and `host/docs/api.md` says a retry by reply is recorded with the how `reply` (`retry-tick` kept for history from before 2.0); the description of `api/host-bridge.schema.json` names `console/tests/host_bridge.rs` for the shell test (tehas#2859), with no field changed, so the workshop's bridge items stay as they are. Industry read none of it: no test quotes the schema version or the `held.clear` text, factory-api's `How` is the `tehas answer` record's (`answer`, unchanged) and engineer prints a run's how as it comes, so no code, test or fixture changed, and the I9 Product wiki row is done. Left: industry's box parser (workshop-sync flow.rs) for clean-house step 21, and the millwright adapter's "tick `Retry from a clean start`" text. No public item changed; `api/surface-1.0.txt` unchanged; no name for `retired.names`, since industry never had one | this PR |
 | 2026-11-22 | I12, clean-house step 21: industry's box parser goes, now that tehas#2843 (vendored at 12a04bed, #1593) writes no boxes and reads no ticks: workshop-sync's `flow::checkbox`, `flow::has_boxes`, `flow::ticked` and `flow::edit_events`, with `Gh::comment_edits`, its `COMMENT_EDITS_QUERY` and the fake forge's `comment_edits`, since the debug output's `edit` events listed only edits of comments with boxes (`edits` leaves its `unread` too); the ticket view's logbook marks as `question` the one comment `tehas question` names by its id (`with_question`), not every comment with a box, and the view is the kind's one owner (the entry route and the assistant's `read_ticket` and `read_entry` never give it); the Obeya rig's waiting comment carries the id tehas's sample names, so the three samples show it, and a test holds each to one `question` entry; docs/contract.md's "Changed in 2.0" gains "The box parser is gone" (`debug.json`, recorded only, and the three samples with a waiting question changed); the tick wording goes from the workshop's comments, docs/architecture.md's checkbox row and the millwright adapter and references, which now say a reply naming the choice's word (its number for a planning question) or `tehas answer`, and quote the vendored `held.clear` text; `millwright::release`'s own `checkbox` stays; `api/surface-1.0.txt` unchanged; the distinctive names in retired.names; public items 4629 to 4626 | #1596 |
+| 2026-11-22 | I7 step 15, `industry-host` takes the host's modules (a prep commit, a pure `git mv` commit, then the edits): host/'s bootstrap, check, creds, front, github_setup, init, machine, preflight, prompt, release, settings_phase, skill_repos and upgrade, and ops.rs, moved whole with their tests and fixtures; industry keeps `host::cli` and asks `industry_host::<module>`, with no re-export. The prep passes the version in (`upgrade::run`'s `current`, from `industry::version()`, where `version()` and `tag()` now live) and moves the `elevate` lines from cli.rs to creds.rs. New checks `industry-host-inward` (0) and `industry-host-millwright` (1, `creds::deploy_reader` until I4); industry-host joins the patterns of `core-inward`, `adapters-inward`, `shared-inward` and `industry-loop-inward`. Every check's count unchanged; public items 4629 before and after; `api/surface-1.0.txt` unchanged (1339 names; xtask's CREDS path moved); the moved module paths in retired.names, with `release::version` and `release::tag`, so a crate's own version (0.1.0) cannot come back unseen | #1595 |

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 
-use industry::host::creds::{
+use industry_host::creds::{
     DEPLOY_TOKEN, deploy_reader, deploy_token, layer, names, set, set_value, unset,
 };
 use provision::backend::Output;
@@ -537,9 +537,8 @@ fn developers() -> std::collections::BTreeMap<String, settings::Developer> {
 #[test]
 fn a_developer_key_is_made_stored_and_given_back_never_on_a_command_line() {
     let r = Fake::default();
-    let key =
-        industry::host::creds::developer_key(&r, &host(), &developers(), "alice", &mut |_| {})
-            .unwrap();
+    let key = industry_host::creds::developer_key(&r, &host(), &developers(), "alice", &mut |_| {})
+        .unwrap();
     assert!(key.len() >= settings::GATEWAY_KEY_MIN, "{key}");
     assert_eq!(
         settings::envfile::value_of(&r.stored.borrow(), "INDUSTRY_GATEWAY_KEY_DEV_ALICE")
@@ -556,7 +555,7 @@ fn a_developer_key_is_made_stored_and_given_back_never_on_a_command_line() {
         r.argv.borrow()
     );
     let again =
-        industry::host::creds::developer_key(&r, &host(), &developers(), "alice", &mut |_| {})
+        industry_host::creds::developer_key(&r, &host(), &developers(), "alice", &mut |_| {})
             .unwrap();
     assert_ne!(again, key, "a new key replaces the old one");
 }
@@ -564,7 +563,7 @@ fn a_developer_key_is_made_stored_and_given_back_never_on_a_command_line() {
 #[test]
 fn a_key_for_someone_the_settings_do_not_name_is_not_made() {
     let r = Fake::default();
-    let e = industry::host::creds::developer_key(&r, &host(), &developers(), "eve", &mut |_| {})
+    let e = industry_host::creds::developer_key(&r, &host(), &developers(), "eve", &mut |_| {})
         .unwrap_err();
     assert!(e.contains("not a developer"), "{e}");
     assert!(r.argv.borrow().is_empty(), "nothing touched");
@@ -685,7 +684,7 @@ fn the_app_path_never_reads_the_github_app_or_the_shared_layer() {
 
     // The deploy path's source names neither the GitHub App's credentials nor
     // the ambient login.
-    let src = include_str!("../../src/host/creds.rs");
+    let src = include_str!("../../src/creds.rs");
     let deploy = &src[src.find("pub const DEPLOY_TOKEN").unwrap()..];
     for name in [
         "INDUSTRY_GITHUB_APP_ID",
@@ -754,7 +753,7 @@ fn a_probe_that_fails_stops_set_and_unset_before_anything_is_touched() {
         assert!(e.contains("cannot read industry.env"), "{probe:?}: {e}");
         assert!(!touched(&r), "{probe:?}: {:?}", r.argv.borrow());
         assert_eq!(*r.stored.borrow(), "INDUSTRY_MODEL_TOKEN_MAIN=m\nA=1\n");
-        let e = industry::host::creds::read(&r, &host(), "industry.env").unwrap_err();
+        let e = industry_host::creds::read(&r, &host(), "industry.env").unwrap_err();
         assert!(e.contains("industry.env"), "{e}");
     }
     let r = Fake {
@@ -780,7 +779,7 @@ fn a_layer_that_is_not_there_reads_empty_and_set_makes_it() {
         ..Fake::default()
     };
     assert_eq!(
-        industry::host::creds::read(&r, &host(), "acme-web.env").unwrap(),
+        industry_host::creds::read(&r, &host(), "acme-web.env").unwrap(),
         ""
     );
     assert!(
@@ -930,18 +929,4 @@ fn an_unset_says_the_kept_copy_still_holds_the_removed_names() {
             "{KEPT} still holds the removed names; delete it with rm {KEPT} once the units run"
         )
     );
-}
-
-#[test]
-fn secrets_dir_prefers_flag_then_credentials() {
-    let creds = |v: &str| (v == "CREDENTIALS_DIRECTORY").then(|| "/run/credentials/x".to_owned());
-    assert_eq!(
-        industry::secrets_dir(Some(std::path::PathBuf::from("/flag")), creds),
-        Some(std::path::PathBuf::from("/flag"))
-    );
-    assert_eq!(
-        industry::secrets_dir(None, creds),
-        Some(std::path::PathBuf::from("/run/credentials/x"))
-    );
-    assert_eq!(industry::secrets_dir(None, |_| None), None);
 }
