@@ -38,7 +38,10 @@ real configurations. It was agreed with tehas's session.
   checkout.
 - It loads the result with the 2.0 loader.
 - It prints one line per instance: `pass <instance>`, `fail <instance>:
-  <reason>`, or `changed <instance>: <what>`.
+  <reason>`, or `changed <instance>: <what>`. Before an instance's
+  `pass <instance>` line, it prints `pass <instance>/<factory>` for each
+  factory it loaded, in name order, so the lines show the coverage. A
+  failure keeps its one `fail <instance>: <reason>` line.
 - It exits 1 on any failure, and 78 when `--settings` is missing or names
   no directory. It never skips.
 
