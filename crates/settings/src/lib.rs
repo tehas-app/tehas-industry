@@ -427,6 +427,7 @@ pub mod deploy_gate;
 pub mod edit;
 pub mod envfile;
 pub mod release_parse;
+pub mod secrets;
 
 pub use atomic::write_atomic;
 
@@ -436,6 +437,8 @@ use std::path::{Path, PathBuf};
 
 use decision::Priority;
 use net::safe_hosts::{self, is_server_url};
+use queue::login::{is_login, is_repo};
+use queue::milestone::is_tag;
 use serde::{Deserialize, Serialize};
 
 /// The pool's waiting limit when it sets none: a day.
@@ -3092,27 +3095,6 @@ pub fn is_platform(s: &str) -> bool {
     }
 }
 
-/// A release tag: `vX.Y.Z`, with an optional `-pre.release` part.
-pub fn is_tag(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix('v') else {
-        return false;
-    };
-    let (version, pre) = match rest.split_once('-') {
-        Some((v, p)) => (v, Some(p)),
-        None => (rest, None),
-    };
-    let numbers: Vec<&str> = version.split('.').collect();
-    numbers.len() == 3
-        && numbers
-            .iter()
-            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        && pre.is_none_or(|p| {
-            !p.is_empty()
-                && p.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-        })
-}
-
 fn priority(s: &str) -> Option<Priority> {
     match s {
         "high" => Some(Priority::High),
@@ -5345,15 +5327,6 @@ pub fn instance_in_env(text: &str) -> Instance {
     }
 }
 
-/// A GitHub login: letters, digits and single hyphens, up to 39.
-pub fn is_login(s: &str) -> bool {
-    (1..=39).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !s.starts_with('-')
-        && !s.ends_with('-')
-        && !s.contains("--")
-}
-
 /// What millwright needs of a factory, from its `instance.env`, or why it
 /// cannot decide for it.
 pub fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
@@ -6849,18 +6822,6 @@ pub fn is_domain(s: &str) -> bool {
 /// A GitHub OAuth app's client id: letters, digits and dots.
 pub fn is_client_id(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
-}
-
-/// `owner/name` on GitHub, as industry's own settings name a repository.
-pub fn is_repo(s: &str) -> bool {
-    let ok = |p: &str| {
-        !p.is_empty()
-            && p != "."
-            && p != ".."
-            && p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
-    };
-    s.split_once('/').is_some_and(|(o, n)| ok(o) && ok(n))
 }
 
 fn front_problems(f: &FrontFile) -> Vec<String> {

@@ -158,7 +158,7 @@ pub fn issue_link(factory: &str, repo: &str, landing: &str) -> String {
     match site {
         Some(origin) => format!("{origin}/host/ticket/{{n}}"),
         // A dot in a segment could walk the link off GitHub's repository.
-        None if settings::is_repo(repo) && repo.split('/').all(|part| !part.contains('.')) => {
+        None if queue::login::is_repo(repo) && repo.split('/').all(|part| !part.contains('.')) => {
             format!("https://github.com/{repo}/issues/{{n}}")
         }
         None => String::new(),

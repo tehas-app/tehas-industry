@@ -458,7 +458,7 @@ fn bump_tag<R: Runner>(
     tag: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    if !settings::is_tag(tag) {
+    if !queue::milestone::is_tag(tag) {
         return Err(Stop::Settings(format!(
             "--tag {tag:?} is not a release tag like v0.9.0"
         )));
@@ -513,7 +513,7 @@ async fn newest_release<B: Backend>(
     }
     match (p.behind, p.latest) {
         (Some(false), _) => Ok(None),
-        (Some(true), Some(latest)) if settings::is_tag(&latest) && latest != file_tag => {
+        (Some(true), Some(latest)) if queue::milestone::is_tag(&latest) && latest != file_tag => {
             Ok(Some(latest))
         }
         _ => Err(fail(

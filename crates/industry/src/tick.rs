@@ -941,7 +941,7 @@ enum AskFailed {
 /// What `tehas api --json` said the factory runs. A report reaches the
 /// journal, `status.json`, `industry status` and the landing page, so it is
 /// kept only as far as `usable_tag` allows. It is not checked with
-/// `settings::is_tag`: a factory installed from a checkout reports a commit,
+/// `queue::milestone::is_tag`: a factory installed from a checkout reports a commit,
 /// and that difference is drift worth seeing.
 enum Runs {
     /// A tag, fit to keep and to compare with `factory.toml`.

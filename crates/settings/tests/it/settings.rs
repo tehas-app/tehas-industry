@@ -7,7 +7,7 @@ use decision::Priority;
 use settings::{
     Backend, FactoryMachine, FleetIndustry, Instance, Settings, Source, concurrency_in_env,
     credentials_in_models, credentials_in_settings, env_is_readable, env_value, instance_in_env,
-    is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
+    is_name, is_platform, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
@@ -1283,29 +1283,6 @@ fn names_and_tags() {
     }
     for bad in ["", "Tehas", "1a", "-a", "a b", "a;b", &"a".repeat(33)] {
         assert!(!is_user(bad), "{bad}");
-    }
-    for good in [
-        "v0.8.0",
-        "v10.20.30",
-        "v1.0.0-rc.1",
-        "v0.22.0-rc.10",
-        "v1.0.0-beta-2",
-        "v1.0.0-beta.1",
-        "v1.0.0-rc.2",
-    ] {
-        assert!(is_tag(good), "{good}");
-    }
-    for bad in [
-        "0.8.0",
-        "v0.8",
-        "v0.8.0.1",
-        "v0.x.0",
-        "v0.8.0-",
-        "v0.8.0-a b",
-        "main",
-        "",
-    ] {
-        assert!(!is_tag(bad), "{bad}");
     }
 }
 

@@ -475,7 +475,10 @@ fn is_reserved(settings: &HashMap<String, String>, held: &HoldRead, n: &str) -> 
     if s.list.contains(&n) {
         return true;
     }
-    match settings.get("MW_REPO").filter(|r| ::settings::is_repo(r)) {
+    match settings
+        .get("MW_REPO")
+        .filter(|r| ::queue::login::is_repo(r))
+    {
         Some(repo) => matches!(held(repo, n), Ok(Some(_))),
         None => false,
     }

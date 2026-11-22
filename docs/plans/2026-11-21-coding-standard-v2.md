@@ -177,10 +177,12 @@ and tehas 2.0.0 (tehas-docs, `wiki/decisions/architecture-method.md`,
    schemas) with `cargo xtask tehas pull --commit <sha>`: one commit on
    that branch, by its full sha, unsigned, with a MANIFEST naming the
    branch, the commit and `unsigned`, as tehas-obeya does for its kit
-   (tehas-obeya#64). The vendored job takes that form only on a pull
-   request into this branch (`check --branch --again`); a pull request
-   into main runs the plain check, which refuses it, so the merge into main
-   waits for the folder to be pulled from tehas's signed v2.0.0. Pull again
+   (tehas-obeya#64). The vendored job (`cargo xtask tehas check --base
+   "$BASE_REF"`) takes that form only on a pull request into this branch,
+   where it runs `check --branch --again`. On a pull request into main or
+   a push to main it refuses it, so the job is red there while the folder
+   is a commit pin, and the trio is not merged into main while it is red:
+   the folder is pulled from tehas's signed v2.0.0 first. Pull again
    whenever industry needs a newer tehas commit.
 
 ### The adapters
@@ -608,7 +610,11 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
    blobs; add the `Keep` trait and `board.rs`; split the read and HTML
    halves of the panels; move `mask_secrets` into scrub.
 7. workshop-sessions. Measure the time budget here and write it in the
-   pull request.
+   pull request. The secret token shapes get one owner here: scrub's
+   `SHAPES`, millwright's `audit_agent::TOKEN_PREFIXES` and
+   `file_issue::TOKEN_RE` disagree, and the shapes go to
+   `settings::secrets`, which workshop-sessions and millwright both depend
+   on (docs/architecture.md, R1).
 8. workshop-auth, with `SignIn`.
 9. workshop-sync, with `ports.rs`. The OBEYA and OBEYA_SAYS paths move.
    With OBEYA_SAYS move: `obeya-sentences`' allowed path, its what and its
@@ -944,4 +950,6 @@ of main, each grade.
 | 2026-11-22 | The owner chose I7's carve ("ports first"; D1 gate-client stays its own crate, so the brief's fold is dropped; D2 web-kit into net, site and `settings::secrets`; D3 to D6 as the brief). I7, first part: the carve, the order of pull requests, what waits for I4, the contract effects and the risks written in I7; tehas#2782 added to I9; the target crate graph in R8's layers in docs/architecture.md; new checks `tests-reach` 259 (every `pub mod` under src, with the reports `tests-reach-crates` 220 and `tests-reach-nested` 39), `adapters-inward` 2, `shared-inward` 1, `exit-outside-industry` 0. After review: fleet onto `provision::layout`, patterns move with names, `loop-control-inward` at the rename, tests before moves, move pull requests merged with a merge commit, `is_login`, `is_repo` and `is_tag` to queue, tehas#2782's confirmed verb `tehas answer` in I9. No code changed | #1554 |
 | 2026-11-22 | I7, first carve: github-app folds into `github_client::app` (a pure `git mv`, then the edits); its callers ask `github_client::app`, the wizard's unused dependency goes, `token_answer`, which had no caller, goes, so `installation_token` is the one mint parse; `installation_path` checks owner/name through `split_repo`, one rule, the generator's `GITHUB_APP` path goes; `github_app` in retired.names; `api/surface-1.0.txt` unchanged; every check's count unchanged but `tests-reach`, 259 to 260 (github-app had no module, and github-client gains `pub mod app`); `adapters-inward` and `shared-inward` drop github-app at 2 and 1 | #1556 |
 | 2026-11-22 | I7 step 3, `net`: web-kit's connector (`https`, `https_only`, `https_tuned`, `Https`, `Resolver`, `Addrs`, `Tuning`), settings' `safe_hosts` with `is_server_url`, and `now` moved into the new crate `net` (a pure `git mv` commit, then the edits); every caller asks net, with no re-export left in web-kit or settings. web-kit's settings edge went with the connector, so `shared-inward` 1 to 0 here, not at step 4; `tests-reach` 260 to 259; `local_suffix` takes the landing site's name from its caller, so net holds no copy of it; `core-effects` reads `net::now` (0), `core-inward` names net (1); every other count unchanged. Surface unchanged | #1557 |
-| 2026-11-22 | `cargo xtask tehas pull --commit <sha>`: tehas's files from one commit on tehas's `refactor/coding-standard-v2`, unsigned, the branch checked by git (`merge-base --is-ancestor` on a treeless fetch); a MANIFEST of `branch`, `commit` and `unsigned`, as tehas-obeya#64; a plain `check` refuses it, `check --branch [--again]` takes it, and the vendored job asks `--branch` only on a pull request into this branch. AGENTS.md names both forms; vendor/tehas unchanged (still v1.2.0); every check's count unchanged | ind-v2-pull PR |
+| 2026-11-22 | I7 step 4, `settings::secrets`: web-kit's secret readers (`secret`, `group_secret`, `group_mode_ok`) and util.rs (`hex`, `same`, `random`, `random_id`) moved into settings (util.rs a pure `git mv` to `settings/src/secrets.rs`, the readers in its private `file` module); every caller asks `settings::secrets`, with no re-export left in web-kit. `is_login` and `is_repo` moved to `queue::login`, `is_tag` beside `Tag` in `queue::milestone`, their tests with them; github_setup.rs's private `is_login` went, and with it its leave for `--`: queue's stricter check now reaches the four sites it held, the converted App's slug (`convert`, github_setup.rs:314), `is_org` (679) and the two owner checks of a new app, industry's (849) and a factory's (979), each pinned by a test at github_setup's interface; kept, because GitHub refuses such logins and settings already refused such a slug at load. millwright's `pulls::is_login` asks queue. wizard gains queue; engineer, fleet, millwright and patrol drop web-kit. `tag-order` 11 to 10 (settings' `is_tag` now in the allowed file); `tests-reach` 259 (web-kit `util` out, settings `secrets` in); every other count unchanged. Surface unchanged | #1559 |
+| 2026-11-22 | I7, step 6, first part (workshop prep): the store keeps typed records, a wizard draft's row as `store::Filed` and a change as `store::ChangeRow`, in the same JSON text as before (tests read rows as the old code wrote them), and a row of neither shape reads as a lost press, as before; no stored JSON of a shape industry does not read is left in store.rs, so no floor; `mask_secrets` and its rules move from console.rs into `scrub`, its tests with it, scrub the workshop's one owner of them (millwright knows token shapes twice more, and the three disagree: docs/architecture.md, R1, with step 7 as their home); `untyped-signatures` 566 to 562; `api/surface-1.0.txt` unchanged | #1558 |
+| 2026-11-22 | `cargo xtask tehas pull --commit <sha>`: tehas's files from one commit on tehas's `refactor/coding-standard-v2`, unsigned, the branch checked by git (`merge-base --is-ancestor` on a treeless fetch); a MANIFEST of `branch`, `commit` and `unsigned`, as tehas-obeya#64; a plain `check` refuses it, `check --branch [--again]` takes it, and the vendored job's `check --base` (`check_mode`) asks it only on a pull request into this branch. A typed `Commit` and `Pin` (the kit's commit inside `Pin::Tag`); `vendor/tehas/PIN`, the one line industry includes, held to the MANIFEST (the only change to vendor/tehas, still v1.2.0); `github-web-urls` 23 to 21 (one `repo_url`); AGENTS.md names both forms | #1563 |

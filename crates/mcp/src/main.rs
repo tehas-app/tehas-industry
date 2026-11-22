@@ -387,7 +387,7 @@ fn millwright() -> Result<Millwright, String> {
     // asks GitHub for nothing, so it reads that.
     let login = std::env::var("MW_MILLWRIGHT_LOGIN")
         .ok()
-        .filter(|l| settings::is_login(queue::login::login_slug(l)))
+        .filter(|l| queue::login::is_login(queue::login::login_slug(l)))
         .ok_or_else(|| {
             format!(
                 "{MISSING}MW_MILLWRIGHT_LOGIN is not set to the app's login (the workshop sets it)"
