@@ -470,11 +470,11 @@ act.answer.json	#1562
 # names out of the industry crate into service-containers: callers name
 # service_containers::<module>. The signature checks Obeya's container asks
 # went to provision::layout::release, beside the release names.
-\bindustry::workshop\b	#PRNUM
-\bindustry::wizard\b	#PRNUM
-\bindustry::obeya\b	#PRNUM
-\bindustry::concierge\b	#PRNUM
-\bindustry::toolchain\b	#PRNUM
-\bhost::names\b	#PRNUM
-\bhost::release::is_key\b	#PRNUM
-\bhost::release::verify_obeya\b	#PRNUM
+\bindustry::workshop\b	#1583
+\bindustry::wizard\b	#1583
+\bindustry::obeya\b	#1583
+\bindustry::concierge\b	#1583
+\bindustry::toolchain\b	#1583
+\bhost::names\b	#1583
+\bhost::release::is_key\b	#1583
+\bhost::release::verify_obeya\b	#1583
