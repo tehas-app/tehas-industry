@@ -3445,8 +3445,10 @@ fn create_starts_the_enabled_timers_and_paths_before_the_check() {
         assert!(start < check);
         let l = args(&steps[start]);
         assert!(l.contains("--state=enabled") && l.contains("xargs -r systemctl --user start"));
+        assert!(l.contains("'tehas-*.timer' 'tehas-*.path' tehas-top.service"));
         assert!(
-            l.contains("'tehas-*.timer' 'tehas-*.path' tehas-energy.service tehas-top.service")
+            !l.contains("energy"),
+            "energy use left tehas core in 2.0: {l}"
         );
         assert!(!l.contains("mcp"), "the MCP unit is not started here: {l}");
     }

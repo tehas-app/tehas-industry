@@ -21,23 +21,29 @@
 //! - A secret under the workshop's names before the renames, foreman's or
 //!   the chat era's, in any layer: unset ([`unused_secrets`]). Nothing reads
 //!   one, and with none left, `[mcp] key_env` cannot name one.
+//! - `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` in a
+//!   factory's `instance.env`: dropped ([`rewrite_instance_env`]). Energy use
+//!   left tehas core in 2.0 (tehas#2864): a 2.0 factory loads such a line with
+//!   a warning and drops it, and its rules no longer name the settings.
+//! - A setting under millwright's name before the rename
+//!   ([`OLD_MILLWRIGHT_NAME`]) in a factory's `instance.env`: dropped
+//!   ([`rewrite_instance_env`]). 1.0 refused one only in a factory
+//!   millwright decides for, so another factory may still hold one, which
+//!   nothing reads.
 //! - A secret of the per-role apps before the one app in `[github]`, and
 //!   millwright's own token, in any layer: unset ([`unused_secrets`]). 1.0
 //!   refused each in the shared layer at upgrade and in a factory's tokens
 //!   at create, but `industry secrets set` took one and an upgrade read no
 //!   factory's layer, so a 1.0.x layer may still hold one.
-//! - A setting under millwright's name before the rename
-//!   ([`OLD_MILLWRIGHT_NAME`]), in a factory's `instance.env`: dropped. 1.0
-//!   refused one only in a factory millwright decides for, so another
-//!   factory may still hold one, which nothing reads.
 //!
-//! `[fleet]` lives in industry.toml, and no key here is in a fleet table or
-//! a unit, so the rewrite reads industry.toml and each factory's
-//! `instance.env` only.
+//! `[fleet]` lives in industry.toml, and no key here is in a fleet table or a
+//! unit, so the rewrite reads industry.toml and each factory's
+//! `instance.env`.
 //!
 //! The rewrite of a file's text is pure ([`rewrite_industry`],
-//! [`rewrite_instance`]). [`rewrite`] reads a tree, and [`Rewrite::write`]
-//! and [`rewritten_copy`] are the places that write.
+//! [`rewrite_instance_env`]). [`rewrite`]
+//! reads a tree, and [`Rewrite::write`] and [`rewritten_copy`] are the
+//! places that write.
 
 use std::fmt;
 use std::os::unix::fs::PermissionsExt;
@@ -47,10 +53,6 @@ use toml_edit::{DocumentMut, Item};
 
 /// A file's text in the 2.0 form, and what changed, or why it is refused.
 type Rewritten = Result<(String, Vec<String>), String>;
-
-/// A file of the tree to rewrite: its path in the tree, on disk, and the
-/// rewrite of its text.
-type ToRewrite = (String, PathBuf, fn(&str) -> Rewritten);
 
 /// One change the rewrite made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +122,13 @@ pub fn rewrite_industry(text: &str) -> Rewritten {
     }
 }
 
+/// The settings of energy use, which left tehas core in 2.0.
+const ENERGY_SETTINGS: [&str; 3] = [
+    "TEHAS_ENERGY",
+    "TEHAS_ENERGY_URL",
+    "TEHAS_ENERGY_SOURCE_URL",
+];
+
 /// millwright's name before the rename, as a factory's setting carries it:
 /// `TEHAS_<old>_<rest>`. Spelled apart so that retired.names, which lists
 /// the whole prefix, does not match it.
@@ -132,21 +141,40 @@ fn under_old_millwright_name(name: &str) -> bool {
         .is_some_and(|(old, rest)| old == OLD_MILLWRIGHT_NAME && !rest.is_empty())
 }
 
-/// A factory's `instance.env` in the 2.0 form, and what changed: each line
-/// that sets a name under [`OLD_MILLWRIGHT_NAME`] is dropped, and every
-/// other line is kept as it was. A commented line sets nothing.
-pub fn rewrite_instance(text: &str) -> Rewritten {
-    let mut out = String::with_capacity(text.len());
-    let mut changes = Vec::new();
+/// What is said of a line of a factory's `instance.env` that 2.0 drops, or
+/// None for a line that stays.
+fn dropped_from_instance_env(name: &str) -> Option<String> {
+    if ENERGY_SETTINGS.contains(&name) {
+        Some(format!(
+            "{name} dropped: energy use left tehas core in 2.0, and tehas no longer reads it"
+        ))
+    } else if under_old_millwright_name(name) {
+        Some(format!(
+            "{name} dropped: millwright's name before the rename, which nothing reads"
+        ))
+    } else {
+        None
+    }
+}
+
+/// A factory's `instance.env` in the 2.0 form, and what changed: every line
+/// that sets one of [`ENERGY_SETTINGS`] or a name under
+/// [`OLD_MILLWRIGHT_NAME`] goes, and every other line stays as it was. A
+/// commented line sets nothing and stays.
+pub fn rewrite_instance_env(text: &str) -> (String, Vec<String>) {
+    let mut changes: Vec<String> = Vec::new();
+    let mut kept = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
-        match crate::envfile::sets(line.trim_end_matches(['\n', '\r'])) {
-            Some(name) if under_old_millwright_name(name) => changes.push(format!(
-                "{name} dropped: millwright's name before the rename, which nothing reads"
-            )),
-            _ => out.push_str(line),
+        match crate::envfile::sets(line).and_then(dropped_from_instance_env) {
+            Some(what) => {
+                if !changes.contains(&what) {
+                    changes.push(what);
+                }
+            }
+            None => kept.push_str(line),
         }
     }
-    Ok((out, changes))
+    (kept, changes)
 }
 
 /// The secrets of the per-role apps before the one app in `[github]`, and
@@ -259,45 +287,45 @@ impl Rewrite {
 /// read, or is not TOML, or a factory directory the loader would refuse,
 /// stops it with the reason. It writes nothing.
 pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
+    let file = "industry.toml";
+    let text = std::fs::read_to_string(root.join(file)).map_err(|e| format!("{file}: {e}"))?;
+    let (new, said) = rewrite_industry(&text).map_err(|e| format!("{file}: {e}"))?;
     let (dirs, problems) = crate::factory_dirs(root);
     if !problems.is_empty() {
         return Err(problems.join("; "));
     }
-    let mut todo: Vec<ToRewrite> = vec![(
-        "industry.toml".to_owned(),
-        root.join("industry.toml"),
-        rewrite_industry,
-    )];
-    for (name, dir) in &dirs {
+    let mut out = Rewrite {
+        files: Vec::new(),
+        factories: Vec::new(),
+        changes: Vec::new(),
+    };
+    out.add(file.to_owned(), root.join(file), new, said);
+    for (name, dir) in dirs {
+        let file = format!("factories/{name}/instance.env");
         let path = dir.join("instance.env");
-        // A factory without one is the loader's to refuse.
+        // A factory with no instance.env of its own is the loader's to judge.
         if path.is_file() {
-            todo.push((
-                format!("factories/{name}/instance.env"),
-                path,
-                rewrite_instance,
-            ));
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
+            let (new, said) = rewrite_instance_env(&text);
+            out.add(file, path, new, said);
         }
+        out.factories.push(name);
     }
-    let mut files = Vec::new();
-    let mut changes = Vec::new();
-    for (file, path, rewrite) in todo {
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
-        let (new, said) = rewrite(&text).map_err(|e| format!("{file}: {e}"))?;
+    Ok(out)
+}
+
+impl Rewrite {
+    /// A file's rewrite, kept only when it changed something.
+    fn add(&mut self, file: String, path: PathBuf, text: String, said: Vec<String>) {
         if said.is_empty() {
-            continue;
+            return;
         }
-        changes.extend(said.into_iter().map(|what| Change {
+        self.changes.extend(said.into_iter().map(|what| Change {
             file: file.clone(),
             what,
         }));
-        files.push((file, path, new));
+        self.files.push((file, path, text));
     }
-    Ok(Rewrite {
-        files,
-        factories: dirs.into_iter().map(|(name, _)| name).collect(),
-        changes,
-    })
 }
 
 /// Whether `dir` is an instance of industry's settings: it holds

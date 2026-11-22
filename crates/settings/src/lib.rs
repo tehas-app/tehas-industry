@@ -421,7 +421,7 @@ pub mod secrets;
 pub use atomic::write_atomic;
 pub use lock::{Held, Locked, lock_as};
 pub use rewrite::{
-    Change, Rewrite, is_instance, rewrite, rewrite_industry, rewrite_instance, rewritten_copy,
+    Change, Rewrite, is_instance, rewrite, rewrite_industry, rewrite_instance_env, rewritten_copy,
     unused_secrets,
 };
 

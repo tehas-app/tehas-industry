@@ -339,9 +339,9 @@ The machine should have no work. Create it on a repository nobody is
 labelling, and run `industry factory drain <project>` straight after `create`.
 Run `create` at the same tag the source runs. `adopt` reads the units the
 source has enabled, and stops there if it cannot. It stops the machine's
-`tehas-*.timer` and `tehas-*.path` units, `tehas-energy.service` and
-`tehas-mcp.service`. It does not stop a cycle, so a running cycle stays active
-and `unpack` refuses with its name. Then it runs one pipe: `tehas state pack -`
+`tehas-*.timer` and `tehas-*.path` units and `tehas-mcp.service`. It does
+not stop a cycle, so a running cycle stays active and `unpack` refuses with
+its name. Then it runs one pipe: `tehas state pack -`
 on the source over `ssh -o BatchMode=yes` into `tehas state unpack -` on the
 machine as the factory's user. The remote command first sources
 `~/tehas/env.sh`, as a non-interactive ssh must. The source must be stopped,
@@ -362,7 +362,7 @@ Once the state has arrived, `adopt`:
    `[workshop]` decides it and holds its key.
 
 The timers and paths stay stopped. `sudo industry factory create <project>`
-again starts every enabled timer and path, the energy and top services, and
+again starts every enabled timer and path, the top service, and
 the edge router where `tehas-preview.timer` is enabled. The limit travels in `state/`: a source drained before it stopped
 brings its drain, so the factory arrives held until `industry factory undrain
 <project>`, and a drain set on the machine is lost at the swap. Both are safe.

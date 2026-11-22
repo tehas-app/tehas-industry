@@ -598,11 +598,18 @@ is a chat-era name	#1592
 cli::elevate	#1595
 \brelease::version\b	#1595
 \brelease::tag\b	#1595
+
+# The gateway's cluster route, passed through read-only and uncounted for
+# tehas's energy view, and the energy unit adopt stopped and create
+# started: energy use left tehas core in 2.0 (tehas#2864).
+/v1/cluster	#1597
+cluster is read-only	#1597
+tehas-energy.service	#1597
 # The per-role apps' refusals, removed at I12's fifth pull request: their
 # settings in industry.toml are unknown keys (1.0 refused each at load),
 # industry upgrade unsets their secrets and millwright's token
 # (settings::unused_secrets), and drops millwright's old setting names from
-# a factory's instance.env (settings::rewrite_instance, which spells the
+# a factory's instance.env (settings::rewrite_instance_env, which spells the
 # prefix TEHAS_<old>_ so that the line below does not match it). The secret
 # names themselves stay out of this list: the unset and the wizard's scrub
 # name them.
