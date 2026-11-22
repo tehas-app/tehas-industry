@@ -3,6 +3,16 @@
 //! `vendor/tehas/` with a manifest naming the tag. Nothing else copies a
 //! factory file here, and no crate or source is shared with the factory.
 //!
+//! Until the trio (tehas-obeya 1.0, tehas-industry 2.0, tehas 2.0) is
+//! tagged, nothing is tagged from tehas's [`TEHAS_BRANCH`], so `cargo xtask
+//! tehas pull --commit <sha>` takes the same files from the source of a
+//! commit on that branch, with a manifest that names the branch, the commit
+//! and `unsigned`. A plain `tehas check` refuses that form, and `tehas check
+//! --base <branch>` ([`check_mode`]) takes it only on a pull request into
+//! industry's [`INDUSTRY_BRANCH`]; at the trio the pin moves to tehas's
+//! signed v2.0.0 tag. Every pull also writes [`PIN`], the one line that
+//! names where the files are from, which industry includes as it is.
+//!
 //! The release tarball is checked against the release key already trusted
 //! (the vendored one, or `--key` for the first pull or a new key). `api/` is
 //! not in the tarball, so it comes from the source of the tag's commit,
@@ -40,8 +50,21 @@ pub const VENDOR: &str = "vendor/tehas";
 /// The file in the vendored folder that names the tag and every file's hash.
 pub const MANIFEST: &str = "MANIFEST";
 
+/// The file in the vendored folder that names, in one line with no newline,
+/// the tehas the files are from as messages say it: `v1.2.0`, or `commit
+/// <sha>`. The pull writes it from the manifest and the check holds it to
+/// the manifest, so a reader of the folder needs no parse of its own.
+pub const PIN: &str = "PIN";
+
 /// The release key, as the release carries it.
 pub const KEY: &str = "host/release/minisign.pub";
+
+/// The one tehas branch a commit pull takes from: tehas 2.0's, on which
+/// nothing is tagged until the trio.
+pub const TEHAS_BRANCH: &str = "refactor/coding-standard-v2";
+
+/// The one industry branch whose vendored folder may be a commit pull.
+pub const INDUSTRY_BRANCH: &str = "refactor/coding-standard-v2";
 
 /// The files taken from the release tarball by exact path. The fonts are
 /// taken by pattern, see [`from_release`]. `business.css` is the factory
@@ -93,6 +116,49 @@ pub fn check_tag(tag: &str) -> Result<(), String> {
         Err(format!(
             "{tag:?} is not a release tag like v0.25.6 or v1.0.0-beta.7"
         ))
+    }
+}
+
+/// tehas's repository, as git fetches it and its releases live under it.
+fn repo_url() -> String {
+    format!("https://github.com/{REPO}")
+}
+
+/// A file of the tehas release `tag`.
+fn release_url(tag: &str, file: &str) -> String {
+    format!("{}/releases/download/{tag}/{file}", repo_url())
+}
+
+/// The source of a tehas commit, as a gzipped tarball.
+fn source_url(commit: &Commit) -> String {
+    format!("https://codeload.github.com/{REPO}/tar.gz/{commit}")
+}
+
+/// A commit named by all 40 lower-case hex digits: a short sha could come
+/// to name another commit, and a branch name moves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit(String);
+
+impl Commit {
+    pub fn parse(text: &str) -> Result<Commit, String> {
+        if text.len() == 40 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            Ok(Commit(text.to_owned()))
+        } else {
+            Err(format!(
+                "{text:?} is not a commit: name one by its 40 lower-case hex digits \
+                 (a short sha or a branch name is refused)"
+            ))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Commit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -202,7 +268,7 @@ pub fn front_pin(tag: &str, data: &[u8]) -> String {
 pub fn pull_front(tag: &str, key: &str) -> Result<String, String> {
     check_tag(tag)?;
     let file = front_file(tag);
-    let base = format!("https://github.com/{REPO}/releases/download/{tag}/{file}");
+    let base = release_url(tag, &file);
     let data = fetch(&base)?;
     let sig = String::from_utf8(fetch(&format!("{base}.minisig"))?)
         .map_err(|e| format!("{file}.minisig: {e}"))?;
@@ -212,21 +278,20 @@ pub fn pull_front(tag: &str, key: &str) -> Result<String, String> {
 
 /// The commit a tag points at, from `git ls-remote` output: the peeled line
 /// of an annotated tag when there is one.
-pub fn tag_commit(ls_remote: &str, tag: &str) -> Result<String, String> {
+pub fn tag_commit(ls_remote: &str, tag: &str) -> Result<Commit, String> {
     let mut plain = None;
     for line in ls_remote.lines() {
         let Some((sha, name)) = line.split_once('\t') else {
             continue;
         };
-        let good = sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit());
-        if !good {
+        let Ok(sha) = Commit::parse(sha) else {
             continue;
-        }
+        };
         if name == format!("refs/tags/{tag}^{{}}") {
-            return Ok(sha.to_owned());
+            return Ok(sha);
         }
         if name == format!("refs/tags/{tag}") {
-            plain = Some(sha.to_owned());
+            plain = Some(sha);
         }
     }
     plain.ok_or_else(|| format!("{REPO} has no tag {tag}"))
@@ -260,31 +325,36 @@ pub fn untar(gz: &[u8], keep: impl Fn(&str) -> bool) -> Result<BTreeMap<String, 
     Ok(out)
 }
 
-/// What a pull took: the tag, its commit, the tarball's hash and every
-/// file's hash by its path in the vendored folder. `kit` is the tehas commit
-/// the kit's files came from when they are not the tag's.
+/// Where a pull's files are from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pin {
+    /// A signed tehas release: its tag, its tarball's hash, and the tehas
+    /// commit of the kit when `tehas kit` took it from a checkout.
+    Tag {
+        tag: String,
+        release: String,
+        kit: Option<Commit>,
+    },
+    /// A commit on tehas's `branch`, which no signature covers. Its kit is
+    /// the commit's.
+    Commit { branch: String },
+}
+
+/// What a pull took: where from, the commit, and every file's hash by its
+/// path in the vendored folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
-    pub tag: String,
-    pub commit: String,
-    pub release: String,
-    pub kit: Option<String>,
+    pub pin: Pin,
+    pub commit: Commit,
     pub files: BTreeMap<String, String>,
 }
 
 impl Manifest {
     /// The manifest of a pull's files.
-    pub fn of(
-        tag: &str,
-        commit: &str,
-        release: &str,
-        files: &BTreeMap<String, Vec<u8>>,
-    ) -> Manifest {
+    pub fn of(pin: Pin, commit: &Commit, files: &BTreeMap<String, Vec<u8>>) -> Manifest {
         Manifest {
-            tag: tag.to_owned(),
-            commit: commit.to_owned(),
-            release: release.to_owned(),
-            kit: None,
+            pin,
+            commit: commit.clone(),
             files: files
                 .iter()
                 .map(|(p, d)| (p.clone(), sha256_hex(d)))
@@ -292,18 +362,47 @@ impl Manifest {
         }
     }
 
+    /// The tehas the files are from, as messages name it and [`PIN`] holds
+    /// it: the tag, or the commit.
+    pub fn name(&self) -> String {
+        match &self.pin {
+            Pin::Tag { tag, .. } => tag.clone(),
+            Pin::Commit { .. } => format!("commit {}", self.commit),
+        }
+    }
+
     pub fn render(&self) -> String {
-        let mut out = String::from(
-            "# The factory's files at one tehas release, written by\n\
-             # `cargo xtask tehas pull <tag>`. Never edit this folder by hand:\n\
-             # run the step with the new tag. `cargo xtask tehas check` pulls\n\
-             # the tag again and compares.\n",
-        );
-        let _ = writeln!(out, "tag {}", self.tag);
-        let _ = writeln!(out, "commit {}", self.commit);
-        let _ = writeln!(out, "release {} {}", tarball(&self.tag), self.release);
-        if let Some(kit) = &self.kit {
-            let _ = writeln!(out, "kit {kit}");
+        let mut out = String::new();
+        match &self.pin {
+            Pin::Tag { tag, release, kit } => {
+                out.push_str(
+                    "# The factory's files at one tehas release, written by\n\
+                     # `cargo xtask tehas pull <tag>`. Never edit this folder by hand:\n\
+                     # run the step with the new tag. `cargo xtask tehas check` pulls\n\
+                     # the tag again and compares.\n",
+                );
+                let _ = writeln!(out, "tag {tag}");
+                let _ = writeln!(out, "commit {}", self.commit);
+                let _ = writeln!(out, "release {} {release}", tarball(tag));
+                if let Some(kit) = kit {
+                    let _ = writeln!(out, "kit {kit}");
+                }
+            }
+            Pin::Commit { branch } => {
+                let _ = write!(
+                    out,
+                    "# NOT A RELEASE, and unsigned. The factory's files at one commit\n\
+                     # on tehas's {branch}, written by\n\
+                     # `cargo xtask tehas pull --commit <sha>`, for industry's\n\
+                     # {INDUSTRY_BRANCH} only. At the trio it moves to tehas's\n\
+                     # signed v2.0.0 tag. Never edit this folder by hand.\n\
+                     # `cargo xtask tehas check --branch --again` pulls the commit\n\
+                     # again and compares.\n"
+                );
+                let _ = writeln!(out, "branch {branch}");
+                let _ = writeln!(out, "commit {}", self.commit);
+                out.push_str("unsigned\n");
+            }
         }
         for (path, hash) in &self.files {
             let _ = writeln!(out, "file {hash} {path}");
@@ -311,8 +410,11 @@ impl Manifest {
         out
     }
 
+    /// A manifest of one form or the other: `tag` and `release`, or
+    /// `branch` and `unsigned`, never a mix, each with its `commit`.
     pub fn parse(text: &str) -> Result<Manifest, String> {
         let (mut tag, mut commit, mut release, mut kit) = (None, None, None, None);
+        let (mut branch, mut unsigned) = (None, false);
         let mut files = BTreeMap::new();
         for line in text.lines() {
             if line.is_empty() || line.starts_with('#') {
@@ -323,28 +425,45 @@ impl Manifest {
                 ["tag", t] => tag = Some((*t).to_owned()),
                 ["commit", c] => commit = Some((*c).to_owned()),
                 ["release", _, h] => release = Some((*h).to_owned()),
-                ["kit", c] if is_commit(c) => kit = Some((*c).to_owned()),
+                ["branch", b] => branch = Some((*b).to_owned()),
+                ["unsigned"] => unsigned = true,
+                ["kit", c] => kit = Some(Commit::parse(c)?),
                 ["file", h, p] => {
                     files.insert((*p).to_owned(), (*h).to_owned());
                 }
                 _ => return Err(format!("{MANIFEST}: a line it cannot read: {line:?}")),
             }
         }
-        let tag: String = tag.ok_or(format!("{MANIFEST} names no tag"))?;
-        check_tag(&tag)?;
-        Ok(Manifest {
-            tag,
-            commit: commit.ok_or(format!("{MANIFEST} names no commit"))?,
-            release: release.ok_or(format!("{MANIFEST} names no release"))?,
-            kit,
-            files,
-        })
+        let commit = commit.ok_or(format!("{MANIFEST} names no commit"))?;
+        let commit = Commit::parse(&commit).map_err(|e| format!("{MANIFEST}: {e}"))?;
+        let pin = if branch.is_none() && !unsigned {
+            let tag: String = tag.ok_or(format!("{MANIFEST} names no tag"))?;
+            check_tag(&tag)?;
+            let release = release.ok_or(format!("{MANIFEST} names no release"))?;
+            Pin::Tag { tag, release, kit }
+        } else if tag.is_none() && release.is_none() {
+            let branch = branch.ok_or(format!("{MANIFEST}: unsigned, but names no branch"))?;
+            if !unsigned {
+                return Err(format!("{MANIFEST}: a branch, but not marked unsigned"));
+            }
+            if branch != TEHAS_BRANCH {
+                return Err(format!(
+                    "{MANIFEST}: branch {branch}: a commit pull takes from {TEHAS_BRANCH} only"
+                ));
+            }
+            if kit.is_some() {
+                return Err(format!(
+                    "{MANIFEST}: a kit line in a commit pull, which takes the kit with the commit"
+                ));
+            }
+            Pin::Commit { branch }
+        } else {
+            return Err(format!(
+                "{MANIFEST}: a tag or release with a branch or unsigned: one form or the other"
+            ));
+        };
+        Ok(Manifest { pin, commit, files })
     }
-}
-
-/// A full commit hash: 40 lowercase hex characters.
-pub fn is_commit(text: &str) -> bool {
-    text.len() == 40 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The kit's files hold to the kit's own `MANIFEST`: its first line is
@@ -387,33 +506,92 @@ pub fn check_kit(files: &BTreeMap<String, Vec<u8>>) -> Result<u32, String> {
 
 /// The vendored folder's files and manifest with the kit replaced by
 /// `kit`, files by their path in the vendored folder, from tehas `commit`.
+/// A folder from a commit pull is refused: pull a commit with the kit.
 pub fn with_kit(
     manifest: &Manifest,
     files: &BTreeMap<String, Vec<u8>>,
     kit: &BTreeMap<String, Vec<u8>>,
-    commit: &str,
-) -> (Manifest, BTreeMap<String, Vec<u8>>) {
-    let mut out: BTreeMap<String, Vec<u8>> = files
-        .iter()
-        .filter(|(p, _)| !p.starts_with(KIT))
-        .map(|(p, d)| (p.clone(), d.clone()))
-        .collect();
+    commit: &Commit,
+) -> Result<(Manifest, BTreeMap<String, Vec<u8>>), String> {
+    let Pin::Tag { tag, release, .. } = &manifest.pin else {
+        return Err(format!(
+            "{VENDOR} is from tehas {}: pull a commit that has the kit \
+             (cargo xtask tehas pull --commit <sha>)",
+            manifest.name()
+        ));
+    };
+    let mut out: BTreeMap<String, Vec<u8>> = without_kit(files);
     out.extend(kit.iter().map(|(p, d)| (p.clone(), d.clone())));
-    let mut m = Manifest::of(&manifest.tag, &manifest.commit, &manifest.release, &out);
-    m.kit = Some(commit.to_owned());
-    (m, out)
+    let pin = Pin::Tag {
+        tag: tag.clone(),
+        release: release.clone(),
+        kit: Some(commit.clone()),
+    };
+    Ok((Manifest::of(pin, &manifest.commit, &out), out))
 }
 
 /// Why the check refuses `manifest`: its kit is from a tehas commit, not
 /// from its tag, and the check can compare that kit with nothing but the
 /// folder's own manifests. None when the whole folder is the tag's.
 pub fn kit_pin_refused(manifest: &Manifest) -> Option<String> {
-    let kit = manifest.kit.as_deref()?;
+    let Pin::Tag { tag, kit, .. } = &manifest.pin else {
+        return None;
+    };
+    let kit = kit.as_ref()?;
     Some(format!(
-        "the kit is from tehas commit {kit}, which tag {} does not ship: \
-         pull a tag that ships it (cargo xtask tehas pull <tag>) before this merges",
-        manifest.tag
+        "the kit is from tehas commit {kit}, which tag {tag} does not ship: \
+         pull a tag that ships it (cargo xtask tehas pull <tag>) before this merges"
     ))
+}
+
+/// Why the check refuses `manifest`: a plain check (`branch` false) takes
+/// only a signed tag, and `check --branch` only a commit pull. None when
+/// the mode fits.
+pub fn pin_refused(manifest: &Manifest, branch: bool) -> Option<String> {
+    match (&manifest.pin, branch) {
+        (Pin::Tag { .. }, false) | (Pin::Commit { .. }, true) => None,
+        (Pin::Commit { branch }, false) => Some(format!(
+            "{VENDOR} is an unsigned pull of tehas's {branch} at {}, not a signed release: \
+             only industry's {INDUSTRY_BRANCH} takes it, with check --branch; \
+             elsewhere run cargo xtask tehas pull <tag> with tehas's signed tag",
+            manifest.commit
+        )),
+        (Pin::Tag { tag, .. }, true) => Some(format!(
+            "{VENDOR} is tehas {tag}, not a branch pull: run cargo xtask tehas check"
+        )),
+    }
+}
+
+/// Which check a run of the vendored job asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// The signed tag the manifest names, pulled again.
+    Plain,
+    /// The commit pull, pulled again, with the branch still reaching it.
+    Branch,
+}
+
+/// The check for `manifest` on a run whose pull request goes into
+/// industry's `base_ref` (empty on a push). A commit pull is unsigned, so
+/// only a pull request into [`INDUSTRY_BRANCH`] takes it; anywhere else,
+/// main among them, it is refused, so the trio does not merge into main
+/// until the folder is pulled from tehas's signed v2.0.0.
+pub fn check_mode(manifest: &Manifest, base_ref: &str) -> Result<Mode, String> {
+    match &manifest.pin {
+        Pin::Tag { .. } => Ok(Mode::Plain),
+        Pin::Commit { .. } if base_ref == INDUSTRY_BRANCH => Ok(Mode::Branch),
+        Pin::Commit { .. } => {
+            let on = if base_ref.is_empty() {
+                "a push".to_owned()
+            } else {
+                format!("a pull request into {base_ref}")
+            };
+            Err(format!(
+                "{}. This run is {on}.",
+                pin_refused(manifest, false).unwrap_or_default()
+            ))
+        }
+    }
 }
 
 /// `files` without the kit's, which a manifest with a `kit` line has from
@@ -434,28 +612,21 @@ pub fn without_kit<T: Clone>(files: &BTreeMap<String, T>) -> BTreeMap<String, T>
 pub fn pull_kit(
     checkout: &Path,
     at: Option<&str>,
-) -> Result<(String, BTreeMap<String, Vec<u8>>), String> {
+) -> Result<(Commit, BTreeMap<String, Vec<u8>>), String> {
     let dir = checkout.to_string_lossy();
-    if let Some(at) = at
-        && !is_commit(at)
-    {
-        return Err(format!(
-            "{at:?} is not a commit: name one by its 40 lower-case hex digits"
-        ));
-    }
-    let rev = format!("{}^{{commit}}", at.unwrap_or("HEAD"));
+    let at = at.map(Commit::parse).transpose()?;
+    let name = at.as_ref().map_or("HEAD", Commit::as_str);
+    let rev = format!("{name}^{{commit}}");
     let head = run(
         "git",
         &["-C", &dir, "rev-parse", "--verify", "--quiet", &rev],
     )
-    .map_err(|e| format!("{dir}: no commit {}: {e}", at.unwrap_or("HEAD")))?;
-    let commit = String::from_utf8_lossy(&head).trim().to_owned();
-    if !is_commit(&commit) || at.is_some_and(|a| a != commit) {
-        return Err(format!(
-            "{dir}: {} is not a commit: {commit:?}",
-            at.unwrap_or("HEAD")
-        ));
-    }
+    .map_err(|e| format!("{dir}: no commit {name}: {e}"))?;
+    let found = String::from_utf8_lossy(&head).trim().to_owned();
+    let commit = Commit::parse(&found)
+        .ok()
+        .filter(|c| at.as_ref().is_none_or(|a| a == c))
+        .ok_or_else(|| format!("{dir}: {name} is not a commit: {found:?}"))?;
     let gz = run(
         "git",
         &[
@@ -464,7 +635,7 @@ pub fn pull_kit(
             "archive",
             "--format=tar.gz",
             "--prefix=tehas/",
-            &commit,
+            commit.as_str(),
             KIT.trim_end_matches('/'),
         ],
     )?;
@@ -477,7 +648,8 @@ pub fn pull_kit(
     Ok((commit, files))
 }
 
-/// Every file of a folder but its manifest, by its path inside it.
+/// Every file of a folder but its manifest and its [`PIN`], by its path
+/// inside it.
 pub fn read_folder(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> Result<(), String> {
         let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -492,7 +664,7 @@ pub fn read_folder(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
                 .map_err(|e| format!("{}: {e}", path.display()))?
                 .to_string_lossy()
                 .replace('\\', "/");
-            if rel == MANIFEST {
+            if rel == MANIFEST || rel == PIN {
                 continue;
             }
             let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -513,25 +685,34 @@ pub fn differences(want: &Manifest, have: &BTreeMap<String, Vec<u8>>) -> Vec<Str
         match have.get(path) {
             None => out.push(format!("{path}: missing")),
             Some(d) if &sha256_hex(d) != hash => {
-                out.push(format!("{path}: differs from {}", want.tag));
+                out.push(format!("{path}: differs from {}", want.name()));
             }
             Some(_) => {}
         }
     }
     for path in have.keys() {
         if !want.files.contains_key(path) {
-            out.push(format!("{path}: not from {}", want.tag));
+            out.push(format!("{path}: not from {}", want.name()));
         }
     }
     out
 }
 
-/// The vendored folder agrees with its manifest.
+/// The vendored folder agrees with its manifest, and its [`PIN`] names
+/// what the manifest names.
 pub fn check_folder(dir: &Path) -> Result<Manifest, String> {
     let text = std::fs::read_to_string(dir.join(MANIFEST))
         .map_err(|e| format!("{}: {e}", dir.join(MANIFEST).display()))?;
     let manifest = Manifest::parse(&text)?;
-    let diff = differences(&manifest, &read_folder(dir)?);
+    let mut diff = differences(&manifest, &read_folder(dir)?);
+    match std::fs::read_to_string(dir.join(PIN)) {
+        Ok(pin) if pin == manifest.name() => {}
+        Ok(pin) => diff.push(format!(
+            "{PIN}: {pin:?}, not {:?} as {MANIFEST} names",
+            manifest.name()
+        )),
+        Err(e) => diff.push(format!("{PIN}: {e}")),
+    }
     if diff.is_empty() {
         Ok(manifest)
     } else {
@@ -558,13 +739,38 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     run("curl", &["-fsSL", "--proto", "=https", "--retry", "2", url])
 }
 
+/// The release's files taken from `what` are all there, and carry the
+/// trusted `key` and not another, so a new key is never taken from a
+/// download.
+fn check_release_files(
+    files: &BTreeMap<String, Vec<u8>>,
+    what: &str,
+    key: &str,
+) -> Result<(), String> {
+    for want in RELEASE_FILES {
+        if !files.contains_key(want) {
+            return Err(format!("{what} has no {want}"));
+        }
+    }
+    if !files.keys().any(|p| p.ends_with(".woff2")) {
+        return Err(format!("{what} has no fonts"));
+    }
+    if String::from_utf8_lossy(&files[KEY]).trim() != key.trim() {
+        return Err(format!(
+            "{what} carries a release key other than the trusted one: check the new key \
+             out of band and pass it with --key"
+        ));
+    }
+    Ok(())
+}
+
 /// Take the factory's files at `tag`, trusting `key` alone: the release's
 /// tarball must be signed with it and must carry it, so a new key is never
 /// taken from the download.
 pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>), String> {
     check_tag(tag)?;
     let file = tarball(tag);
-    let base = format!("https://github.com/{REPO}/releases/download/{tag}/{file}");
+    let base = release_url(tag, &file);
     let data = fetch(&base)?;
     let sig = String::from_utf8(fetch(&format!("{base}.minisig"))?)
         .map_err(|e| format!("{file}.minisig: {e}"))?;
@@ -573,45 +779,115 @@ pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>
     verify_release(key, &data, &sig, &sum, tag)?;
 
     let mut files = untar(&data, from_release)?;
-    for want in RELEASE_FILES {
-        if !files.contains_key(want) {
-            return Err(format!("{file} has no {want}"));
-        }
-    }
-    if !files.keys().any(|p| p.ends_with(".woff2")) {
-        return Err(format!("{file} has no fonts"));
-    }
-    if String::from_utf8_lossy(&files[KEY]).trim() != key.trim() {
-        return Err(format!(
-            "{file} carries a release key other than the trusted one: check the new key \
-             out of band and pass it with --key"
-        ));
-    }
+    check_release_files(&files, &file, key)?;
 
     let refs = format!("refs/tags/{tag}");
     let listed = run(
         "git",
-        &[
-            "ls-remote",
-            &format!("https://github.com/{REPO}"),
-            &refs,
-            &format!("{refs}^{{}}"),
-        ],
+        &["ls-remote", &repo_url(), &refs, &format!("{refs}^{{}}")],
     )?;
     let commit = tag_commit(&String::from_utf8_lossy(&listed), tag)?;
-    let source = fetch(&format!(
-        "https://codeload.github.com/{REPO}/tar.gz/{commit}"
-    ))?;
+    let source = fetch(&source_url(&commit))?;
     let api = untar(&source, from_source)?;
     if api.is_empty() {
         return Err(format!("{REPO} has no api/ at {tag}"));
     }
     files.extend(api);
-    let manifest = Manifest::of(tag, &commit, &sha256_hex(&data), &files);
+    let pin = Pin::Tag {
+        tag: tag.to_owned(),
+        release: sha256_hex(&data),
+        kit: None,
+    };
+    let manifest = Manifest::of(pin, &commit, &files);
     Ok((manifest, files))
 }
 
-/// Replace the folder with a pull's files and its manifest.
+/// `commit` is on `branch` of the repository at `remote`: git fetches the
+/// branch's commits, with no trees or files, into the empty folder
+/// `scratch`, and the commit must be the branch's head or behind it.
+pub fn on_branch(
+    remote: &str,
+    branch: &str,
+    commit: &Commit,
+    scratch: &Path,
+) -> Result<(), String> {
+    let dir = scratch.to_string_lossy();
+    run("git", &["init", "-q", "--bare", &dir])?;
+    run(
+        "git",
+        &[
+            "-C",
+            &dir,
+            "fetch",
+            "-q",
+            "--filter=tree:0",
+            "--no-tags",
+            remote,
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .map_err(|e| format!("{remote}: no branch {branch}: {e}"))?;
+    // A commit the branch does not reach is not fetched, so either fails it.
+    let git_ok = |args: &[&str]| {
+        Command::new("git")
+            .args(["-C", &dir])
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let found = git_ok(&["cat-file", "-e", &format!("{commit}^{{commit}}")]);
+    if found && git_ok(&["merge-base", "--is-ancestor", commit.as_str(), "FETCH_HEAD"]) {
+        Ok(())
+    } else {
+        Err(format!("{remote}: {branch} does not reach {commit}"))
+    }
+}
+
+/// An empty folder for one step's git work, under the build's target
+/// folder, removed after.
+fn with_scratch<T>(work: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root().join("target"));
+    let dir = target.join(format!("xtask-tehas-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let done = work(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    done
+}
+
+/// The factory's files from `source`, the gzipped source of tehas at
+/// `commit`, and their manifest: every file a release pull takes, by the
+/// same paths, carrying the trusted `key`, and `api/`.
+pub fn take_commit(
+    commit: &Commit,
+    source: &[u8],
+    key: &str,
+) -> Result<(Manifest, BTreeMap<String, Vec<u8>>), String> {
+    let files = untar(source, |p| from_release(p) || from_source(p))?;
+    check_release_files(&files, &format!("{REPO} at commit {commit}"), key)?;
+    if !files.keys().any(|p| from_source(p)) {
+        return Err(format!("{REPO} has no api/ at commit {commit}"));
+    }
+    let pin = Pin::Commit {
+        branch: TEHAS_BRANCH.to_owned(),
+    };
+    Ok((Manifest::of(pin, commit, &files), files))
+}
+
+/// Take the factory's files at `commit` of tehas's [`TEHAS_BRANCH`] from its
+/// source, unsigned: the branch must reach the commit, and the source must
+/// carry the trusted `key`. Nothing is tagged there until the trio.
+pub fn pull_commit(
+    commit: &Commit,
+    key: &str,
+) -> Result<(Manifest, BTreeMap<String, Vec<u8>>), String> {
+    with_scratch(|scratch| on_branch(&repo_url(), TEHAS_BRANCH, commit, scratch))?;
+    take_commit(commit, &fetch(&source_url(commit))?, key)
+}
+
+/// Replace the folder with a pull's files, its manifest and its [`PIN`].
 pub fn write(
     dir: &Path,
     manifest: &Manifest,
@@ -627,6 +903,8 @@ pub fn write(
         }
         std::fs::write(&to, data).map_err(|e| format!("{}: {e}", to.display()))?;
     }
+    let to = dir.join(PIN);
+    std::fs::write(&to, manifest.name()).map_err(|e| format!("{}: {e}", to.display()))?;
     let to = dir.join(MANIFEST);
     std::fs::write(&to, manifest.render()).map_err(|e| format!("{}: {e}", to.display()))
 }

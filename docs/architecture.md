@@ -34,7 +34,7 @@ or the wrong one.
 | GitHub's HTTP statuses branched on | should: github-client, as named outcomes | `github-statuses` 47: workshop/src/github.rs 18, web/obeya.rs 10, wizard_api.rs 7, web.rs 5 (the relayed 401), web/debug_output.rs 1; industry host/github_setup.rs 2, concierge.rs 1, host/skill_repos.rs 1; fleet/src/pull_request.rs 2 |
 | Failures read from error text ("GitHub answered 401", `is_spent`, "(404)") | github-client's message text | `github-error-text` 7: millwright/src/github.rs 3, industry/src/reviews.rs 1, host/github_setup.rs 1, workshop/src/github.rs 1, workshop/src/obeya.rs 1; the 401 test is then used at 5 more web sites (web.rs:3957,4308, web/obeya.rs:674,827,1765) |
 | GitHub URL forms, remote to owner/name | none | `github-remote-parse` 16 in 7 files (industry/src/workshop.rs 4, host/github_setup.rs 3, remanufacture 3, workshop ask.rs 2, github.rs 2, progress.rs 1, ticket_parts.rs 1) |
-| github.com web URLs | none | `github-web-urls` 23 in 15 files (the fake's html_url since #1552) (the 9 `strip_prefix` parses are counted by `github-remote-parse` alone); JS again in workshop/assets/industry-chat-queue.model.js:73-86 and milestones.js:30 |
+| github.com web URLs | none | `github-web-urls` 21 in 15 files (the fake's html_url since #1552; 23 before #1563 put xtask's three in one `repo_url`) (the 9 `strip_prefix` parses are counted by `github-remote-parse` alone); JS again in workshop/assets/industry-chat-queue.model.js:73-86 and milestones.js:30 |
 | The `gh` CLI's token | none (should: github-client, in the check's `allowed`) | `gh-token` 3: fleet/src/github.rs:14, industry/src/github.rs:136, millwright/src/github.rs:632 |
 | gh's config.yml and hosts.yml text | none | industry/src/workshop.rs:783-789, workshop/src/github.rs:2732-2748 |
 | The App's JWT, token mint, installation, scopes | github-client `app` (github-app until I7) | github-client (mint, renew); since I7 `installation_token` is the one parse of the mint answer (github-client/src/app.rs:255); `token_answer`, which had no caller, went |
@@ -78,8 +78,8 @@ or the wrong one.
 | tehas's answer types (Versions, LimitShow, LimitState, LimitSet, StartAsk, RefreshAsk) | factory-api | `factory-api-types` 0 |
 | MCP answer shapes | factory-api/src/mcp.rs | two Status and two Planning types for one factory over two transports (mcp.rs:21 against lib.rs:210); limit words as a `String` there and an enum here |
 | The MCP JSON-RPC transport | mcp/src/lib.rs (client) | mcp/src/server.rs (server half), testing/src/fake_mcp.rs (revision and error codes again) |
-| tehas's samples | `vendor/tehas/api/*`, written by `cargo xtask tehas pull` | 9 hand copies in factory-api/tests/fixtures, read on 24 lines (`hand-copied-tehas-fixtures`); about 60 vendored samples read by no test |
-| Release asset names, signing rule, repo | xtask (pull) | industry/src/create.rs:901 (tarball), host/front.rs:64 and xtask/src/lib.rs:178 (front name), the trusted-comment rule at create.rs:888 and xtask:150 |
+| tehas's samples | `vendor/tehas/api/*`, written by `cargo xtask tehas pull` (a signed tag; on this branch, until the trio, `pull --commit` of a commit on tehas's `refactor/coding-standard-v2`, which the vendored job (`check --base`) takes only on a pull request into this branch) | 9 hand copies in factory-api/tests/fixtures, read on 24 lines (`hand-copied-tehas-fixtures`); about 60 vendored samples read by no test |
+| Release asset names, signing rule, repo | xtask (pull) | industry/src/create.rs:901 (tarball), host/front.rs:64 and xtask/src/lib.rs:244 (front name), the trusted-comment rule at create.rs:888 and xtask:227 |
 | The gate's request words | industry/src/gate.rs:145 (parser) | gate-client (6 typed helpers since I6: the factory's status, plugin skills, api, order set and clear, history of an issue), workshop/src/watch.rs (3 word arrays for industry's own reads, status, usage and the gate's history, and a direct spawn at 842), millwright/src/factory/mod.rs (5). The 3 read gate-client's `Answer` into their own type; it holds a `Value` until I8 |
 | Start order reason "industry queue" | none | industry/src/gate.rs:77, workshop/src/github.rs:2527 |
 
@@ -157,7 +157,7 @@ or the wrong one.
 | gh CLI | `gh auth token`, config.yml, hosts.yml | fleet, industry, millwright; industry workshop.rs, workshop github.rs; skills |
 | tehas, the factory (CLI) | `tehas api/status/limit/drain/history/order/start/disk/thaw/host-message/plugin skills/export/analytics copy/update/state/setup`, `tehasbot refresh/clean`, `libexec/console`, `libexec/store` | factory-api (owner), industry backend, lifecycle, tick, disk, adopt, archive, create, millwright factory adapter, fleet report |
 | tehas, the factory (MCP server) | `factory_status`, `factory_sessions`, `factory_session`, `factory_log`, `factory_events`, `factory_decisions`, `factory_park`, `factory_issues`, `factory_endings`, `factory_stats`; `/health` | mcp::Client, factory-api::mcp; workshop, millwright, engineer, concierge |
-| tehas releases and the vendored files | `vendor/tehas`, MANIFEST, `vendor/tehas-front.pin`, `commands.txt`, `features.txt`, `renames-1.0.tsv`, labels.tsv, the kit | xtask (pull), site theme (web-kit's before I7 step 5), workshop assets, factory-api tests, industry create and host/front |
+| tehas releases and the vendored files | `vendor/tehas`, MANIFEST (a signed tag, or on this branch an unsigned commit of tehas's `refactor/coding-standard-v2`), PIN (the one line industry includes), `vendor/tehas-front.pin`, `commands.txt`, `features.txt`, `renames-1.0.tsv`, labels.tsv, the kit | xtask (pull, `pull --commit`), site theme (web-kit's before I7 step 5), workshop assets, factory-api tests, industry create and host/front |
 | Incus | `launch`, `exec`, `file push/pull`, `config`, `query /1.0/instances/<n>/state`, `storage get`, user keys `user.industry.drain`, `user.industry.hold` | industry create, lifecycle, hold, disk, backend, host, the service modules; fleet report |
 | systemd | units, `systemd-run`, `systemd-creds`, `LoadCredentialEncrypted`, `systemctl show` | industry host, liveness, create, adopt; fleet unit, lock; deploy/ |
 | The host OS | `ip -j`, `/proc/self/status`, `/proc/<pid>/environ`, apt, useradd, sudoers, ufw, firewalld, iptables, ssh, scp | industry host, workshop leftovers.rs, patrol sandbox |
@@ -166,7 +166,7 @@ or the wrong one.
 | The chat model, through industry's gateway | chat completions: `role`, `tool_calls`, `tool_call_id`, `type: function`, `response_format` | model-client; wizard, concierge and workshop build the messages |
 | pi and pi-rukas | `--mode rpc`, the record types, `~/.pi/agent`, `settings.json` `shellPath`, `pi-rukas-jobs`, `<!-- pi-rukas:handoff` | workshop session.rs, rpc.rs, shell.rs; millwright pulls.rs, factory/read.rs; industry workshop.rs (install) |
 | Node, Bun, npm | `versions.env`, nodejs.org and bun release URLs, `@earendil-works/pi-coding-agent` | industry/src/toolchain.rs, workshop.rs |
-| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS` | wizard checkout.rs, patrol scan.rs and clone.rs, remanufacture read.rs, fleet push.rs, xtask; industry workshop.rs:634-1669 (7 places), create.rs:2665, lifecycle.rs:432 and host/ |
+| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS`; for xtask also `ls-remote`, `archive`, `init --bare`, a treeless `fetch --filter=tree:0` and `merge-base --is-ancestor` | wizard checkout.rs, patrol scan.rs and clone.rs, remanufacture read.rs, fleet push.rs, xtask (lib.rs: the tag's commit, the kit, and whether tehas's v2 branch reaches a commit pull); industry workshop.rs:634-1669 (7 places), create.rs:2665, lifecycle.rs:432 and host/ |
 | vipune | its CLI and `{results}` JSON | wizard/src/memory.rs |
 | tesseract, Office, PDF, RTF | the OCR program; `word/document.xml`, `ppt/slides`, `content.xml` | workshop/src/attach.rs |
 | OSV, OSV-Scanner, CISA KEV, slsa-verifier, cargo vendor | advisory URLs and JSON, scanner argv and output, KEV `cveID`, verifier argv | patrol |
@@ -496,7 +496,7 @@ is in its check's `why` too.
 | --- | --- | --- |
 | `untyped-signatures` | 15 | 11 are not serde_json's `Value`: rubrics/src/lib.rs 6 (its own enum), patrol/src/binaries.rs 1 and settings/src/lib.rs 1 (`toml::Value`), settings/src/edit.rs 1 (`toml_edit`), millwright/src/mem/mod.rs 2 (`rusqlite`); a rename would hide nothing. testing/src/schema.rs 4: a JSON Schema check reads any JSON, so `Value` is its subject |
 | `untyped-fakes` | schema.rs 17, fake_http 2, fake_mcp's tool content | schema.rs, as above. fake_http carries a body as the wire has it, its job. The MCP tool's `content` is JSON by the protocol |
-| `github-web-urls` | 6 | xtask/src/lib.rs 3, the vendoring download of a tehas release; patrol/src/provenance.rs 2 and lib.rs 1, pinned release URLs that are the check's subject |
+| `github-web-urls` | 4 | xtask/src/lib.rs 1, `repo_url`, from which the vendoring builds every tehas release and git URL (3 before #1563); patrol/src/provenance.rs 2 and lib.rs 1, pinned release URLs that are the check's subject |
 | `markers` | 1 | workshop/assets/industry-chat-queue.model.js: the blocked marker's sentence as the page shows it, held equal to queue/src/order.rs by a test. A page cannot import Rust |
 | `industry-headers` | 3 | one constant per header, in one module, once I7 names the module; no owner today, so the check has no `allowed` and counts the constants too |
 | `repo-names` | 3 | tehas, tehas-industry and tehas-obeya, each once; no single owner today (settings, host/release.rs, workshop report.rs) |
@@ -527,7 +527,7 @@ the departure is named.
 - Markers restated (`markers` 7): workshop/src/obeya.rs:47,49, mcp/src/main.rs:1283, mcp/src/records.rs:35, millwright/src/pulls.rs:17. workshop and mcp read millwright's and the park marker without depending on millwright, and the surface generator reads it at millwright::marker, so moving them is a step of its own.
 - The issue bound restated eight times (`issue-max` 8), beside factory-api/src/lib.rs:912: `ISSUE_MAX` at concierge/src/tools.rs:20, wizard/src/tools.rs:41, workshop/src/fragment.rs:50, workshop/src/ticket_chat.rs:31, and as text at concierge/src/tools.rs:31, wizard/src/tools.rs:51, workshop/src/assistant.rs:81, workshop/src/web.rs:2849.
 - Release tags parsed or checked in six modules that disagree, beside queue::milestone (`tag-order` 10, 11 before settings' `is_tag` moved there at I7 step 4; millwright/src/release.rs:170-191 among them): industry/src/lifecycle.rs:535-553 (one rank for every pre-release) against host/upgrade.rs:103-111.
-- Release asset names and repos twice: fleet/src/releases.rs:18-38 against industry/src/host/release.rs:9-41; industry/src/create.rs:901 against xtask/src/lib.rs:100; host/front.rs:64 against xtask/src/lib.rs:177; OBEYA_REPO and workshop report::REPO (`repo-names` 7).
+- Release asset names and repos twice: fleet/src/releases.rs:18-38 against industry/src/host/release.rs:9-41; industry/src/create.rs:901 against xtask/src/lib.rs:167; host/front.rs:64 against xtask/src/lib.rs:244; OBEYA_REPO and workshop report::REPO (`repo-names` 7).
 - Two liveness beats (`beat-type` 1, the owner session.rs:402 allowed): industry/src/liveness.rs:58.
 - live.json read through a private copy (`live-json` 8): industry/src/usage.rs:626-745.
 - Foreign SQL (`foreign-sql` 17): mcp/src/main.rs:808-1036, mcp/src/scores.rs:30-278, workshop/src/activity.rs:49-100, millwright/src/mem/stats.rs:134.
@@ -568,7 +568,7 @@ the departure is named.
 - The core reads no files since I3 (`core-effects` 0): rubrics takes its files from its caller.
 - industry tick.rs reads the gateway's SQLite and disk.json inside the turn (tick.rs:1286,1170-1177); status::view reads the disk (status.rs:245-256).
 - Effects beside the pure parts in one module: workshop milestones.rs:703-720, feed.rs:49, activity.rs:49-100, liveness.rs:50-60 (`read_mark` and `write_mark`, beside the pure `due` at 23-41), record.rs:224-249; github.rs:2732-2748; industry usage.rs:70-100, om.rs; gateway records.rs:461-474 (`rotated_name` probes the filesystem); mcp scores.rs:246-301.
-- Mixed rules and effects: workshop auth.rs:388-596 (rules with random and network); session.rs:179-181 reads HOME in path builders; industry create.rs:755 reads the wall clock while `pause` is injected; lifecycle.rs:899 calls `net::now()` (`web_kit::now()` before I7 step 3).
+- Mixed rules and effects: workshop auth.rs:388-596 (rules with random and network); session.rs:179-181 reads HOME in path builders; industry create.rs:755 reads the wall clock while `pause` is injected; lifecycle.rs:890 calls `net::now()` (`web_kit::now()` before I7 step 3).
 - No plan and execute split in long flows: industry create.rs:2536-2763 (install), fleet push.rs:440-502 (a crash between `switch -c` and the switch back leaves the checkout on the branch).
 - The turn loops of the concierge and the wizard mix decisions with store writes and calls (concierge/src/turn.rs:193-307, wizard/src/turn.rs:203-344).
 
@@ -602,7 +602,7 @@ the departure is named.
 - GitHub statuses branched on outside the adapter (`github-statuses` 47, added by #1552): workshop web/debug_output.rs:109-312, web/obeya.rs:1619-1660, wizard_api.rs:269-281; wizard web.rs:609-655,1067-1092; industry host/github_setup.rs:295,586,690, skill_repos.rs:77.
 - Time limits and caches in the web layer: workshop web.rs:195-212,1053,1081,1134, web/obeya.rs:41,51,1253, web/debug_output.rs:41-44,96, fragment.rs:29; industry reviews.rs:466, tick.rs:888.
 - Retries outside adapters: workshop/src/assistant.rs:119-163 (the model, 10 tries); industry host settings_phase.rs:130-154, github_setup.rs:406-433, creds.rs:331-375, check.rs:49,318 (shell loops).
-- No time limit: industry create.rs:234-289 (`run` for launch, clone, apt, setup); workshop relay.rs:136; fleet run.rs:87-163; patrol scan.rs:246, crates.rs:111, provenance.rs:119; remanufacture read.rs:291-305; xtask lib.rs:542-559.
+- No time limit: industry create.rs:234-289 (`run` for launch, clone, apt, setup); workshop relay.rs:136; fleet run.rs:87-163; patrol scan.rs:246, crates.rs:111, provenance.rs:119; remanufacture read.rs:291-305; xtask lib.rs:723-740.
 - The factory port gives callers a raw `Output` (an exit status, bytes, a line of stderr) and each caller reads the exit itself (`ok`, `not_yet`, `answered`): factory-api/src/factory.rs. Named outcomes come with the typed `Backend` at I9.
 - Errors swallowed: industry/src/om.rs:269 (`let _ = save_state`), reviews.rs:549; settings front at lib.rs:7003 (an unreadable factory.toml is `public = false`).
 - No one owns the GitHub points budget (the plan's I4).

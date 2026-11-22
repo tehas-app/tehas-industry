@@ -588,12 +588,13 @@ pub fn unsupported(s: &settings::Settings) -> Vec<String> {
         .collect()
 }
 
-/// The settings rules of the tehas release `cargo xtask tehas pull` put in
-/// `vendor/tehas`, and that release's tag. Industry holds no copy of a rule:
+/// The settings rules of the tehas `cargo xtask tehas pull` put in
+/// `vendor/tehas`, and what that tehas is as the pull names it in `PIN`
+/// (a tag, or `commit <sha>`). Industry holds no copy of a rule:
 /// the file says which settings an instance has to set, and the console of
 /// the factory's own release checks each value when `factory create` runs.
 const PULLED_RULES: &str = include_str!("../../../vendor/tehas/api/settings-rules.json");
-const PULLED_MANIFEST: &str = include_str!("../../../vendor/tehas/MANIFEST");
+const PULLED: &str = include_str!("../../../vendor/tehas/PIN");
 
 /// What `industry settings check` says of each factory whose `instance.env`,
 /// with the lines `[models]` adds, leaves out a setting the pulled release's
@@ -610,10 +611,7 @@ pub fn unset_required(s: &settings::Settings) -> Vec<String> {
 /// are said too, so the check fails closed.
 pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
     let at = format!("factories/{name}/instance.env");
-    let tag = PULLED_MANIFEST
-        .lines()
-        .find_map(|l| l.strip_prefix("tag "))
-        .unwrap_or("the pulled release");
+    let tag = PULLED;
     let rules = match factory_api::settings_rules::Rules::parse(PULLED_RULES) {
         Ok(r) => r,
         Err(e) => return vec![format!("tehas {tag}'s settings rules: {e}")],
