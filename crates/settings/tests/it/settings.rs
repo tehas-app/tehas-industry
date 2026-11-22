@@ -7,7 +7,8 @@ use decision::Priority;
 use settings::{
     Backend, FactoryMachine, FleetIndustry, Instance, Settings, Source, concurrency_in_env,
     credentials_in_models, credentials_in_settings, env_is_readable, env_value, instance_in_env,
-    is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
+    is_login, is_name, is_platform, is_repo, is_tag, is_user, load, model_key_env, secrets_in_env,
+    secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
@@ -1284,6 +1285,10 @@ fn names_and_tags() {
     for bad in ["", "Tehas", "1a", "-a", "a b", "a;b", &"a".repeat(33)] {
         assert!(!is_user(bad), "{bad}");
     }
+}
+
+#[test]
+fn tags() {
     for good in [
         "v0.8.0",
         "v10.20.30",
@@ -1306,6 +1311,38 @@ fn names_and_tags() {
         "",
     ] {
         assert!(!is_tag(bad), "{bad}");
+    }
+}
+
+#[test]
+fn logins() {
+    for good in ["a", "tehas", "tehas-app", "Tehas1", &"a".repeat(39)] {
+        assert!(is_login(good), "{good}");
+    }
+    for bad in [
+        "",
+        "-a",
+        "a-",
+        "a--b",
+        "a_b",
+        "a.b",
+        "a b",
+        "tehas[bot]",
+        &"a".repeat(40),
+    ] {
+        assert!(!is_login(bad), "{bad}");
+    }
+}
+
+#[test]
+fn repos() {
+    for good in ["janit/tehas", "a/b", "o_x/n.y-z", "a/.b", "A1/b..c"] {
+        assert!(is_repo(good), "{good}");
+    }
+    for bad in [
+        "", "a", "/a", "a/", "a/b/c", "./a", "a/..", "a b/c", "a/b c", "a:b/c",
+    ] {
+        assert!(!is_repo(bad), "{bad}");
     }
 }
 
