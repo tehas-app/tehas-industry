@@ -337,10 +337,10 @@ fn the_install_script_installs_the_programs_of_a_host() {
 #[test]
 fn the_programs_the_host_runs_are_in_the_list() {
     let host = industry::host::release::host_programs().unwrap();
-    for p in industry::workshop::PROGRAMS
-        .iter()
-        .chain([&industry::concierge::PROGRAM, &industry::wizard::PROGRAM])
-    {
+    for p in service_containers::workshop::PROGRAMS.iter().chain([
+        &service_containers::concierge::PROGRAM,
+        &service_containers::wizard::PROGRAM,
+    ]) {
         assert!(host.contains(p), "{p} is not a host program of the list");
     }
 }
@@ -355,7 +355,7 @@ fn main_gives_the_installs_this_programs_version() {
     for call in [
         "provision::create::create(",
         "lifecycle::Upgrade {",
-        "industry::obeya::create(",
+        "service_containers::obeya::create(",
     ] {
         let at = main
             .find(call)

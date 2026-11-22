@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use crate::common;
 
 use base64::Engine;
-use industry::toolchain;
-use industry::workshop::{self, Stop};
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
+use service_containers::toolchain;
+use service_containers::workshop::{self, Stop};
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
@@ -295,7 +295,7 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         std::fs::write(factory.join("millwright.env"), "MW_FACTORY=acme-web\n").unwrap();
     }
     std::fs::create_dir_all(l.bin()).unwrap();
-    for p in industry::workshop::PROGRAMS {
+    for p in service_containers::workshop::PROGRAMS {
         std::fs::write(l.bin().join(p), format!("the {p} program")).unwrap();
     }
     let skills = root.join("skills");
@@ -1529,7 +1529,7 @@ fn settings_not_on_github_are_78() {
 
 #[test]
 fn the_unit_runs_serve_as_millwright() {
-    let units = industry::workshop::workshop_units(
+    let units = service_containers::workshop::workshop_units(
         "/var/lib/industry-workshop/settings",
         "http://192.0.2.1:8480",
     );

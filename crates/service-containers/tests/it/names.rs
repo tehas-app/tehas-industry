@@ -12,12 +12,12 @@ use crate::common;
 use std::net::Ipv4Addr;
 
 use common::Host;
-use industry::host::names::{
+use provision::layout::Layout;
+use service_containers::names::{
     ConciergeNames, ObeyaNames, REFUSED, Sites, WizardNames, WorkshopNames, apply, caddyfile,
     caddyfile_of,
 };
-use industry::workshop::CONTAINER;
-use provision::layout::Layout;
+use service_containers::workshop::CONTAINER;
 use settings::bridge::{PREFIX, concierge_address, obeya_address, wizard_address};
 
 fn root() -> testing::TestDir {
@@ -738,7 +738,7 @@ fn the_wizard_has_its_name() {
     );
     assert!(!s.contains(WIZARD_GUARD), "its own site: {s}");
     assert!(s.contains("import not_the_concierge"), "{s}");
-    assert_eq!(industry::wizard::CONTAINER, "wizard");
+    assert_eq!(service_containers::wizard::CONTAINER, "wizard");
 }
 
 /// The door of the workshop's site, in full: the bridge refused, but its own

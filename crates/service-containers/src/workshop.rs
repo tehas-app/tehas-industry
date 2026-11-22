@@ -104,7 +104,7 @@ const PI_RUKAS_INSTALLED: &str = "/home/millwright/pi-rukas/.industry-installed"
 /// The skills installed in the container, from the list the release packs
 /// too, so the two cannot differ.
 pub fn skill_names() -> impl Iterator<Item = &'static str> {
-    include_str!("workshop-skills")
+    include_str!("../../industry/src/workshop-skills")
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -1784,8 +1784,8 @@ pub(crate) fn names_again<R: Runner>(
         return Ok(());
     };
     let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
-    let sites = crate::host::names::Sites::of(s, bridge.0);
-    crate::host::names::apply(r, l, &domain, bridge, &sites, say)
+    let sites = crate::names::Sites::of(s, bridge.0);
+    crate::names::apply(r, l, &domain, bridge, &sites, say)
         .map(|_| ())
         .map_err(Stop::Failed)
 }

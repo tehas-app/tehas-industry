@@ -11,15 +11,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use industry::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
-use industry::workshop::Stop;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 use serde_json::json;
+use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
+use service_containers::workshop::Stop;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../industry/tests/fixtures");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
 const OBEYA_KEY: &str = "obeya-key-0123456789abcdefghijklmnopqrstu";
 const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
@@ -1063,8 +1063,8 @@ fn sandbox_lines(unit: &str) -> Vec<&str> {
 
 #[test]
 fn the_units_sandbox_is_the_wizards_line_for_line() {
-    use industry::obeya::obeya_units;
-    use industry::wizard::wizard_units;
+    use service_containers::obeya::obeya_units;
+    use service_containers::wizard::wizard_units;
     let wizard = wizard_units();
     let obeya = obeya_units();
     assert_eq!(wizard.len(), obeya.len());
@@ -1126,7 +1126,7 @@ fn the_samples_are_what_obeya_create_writes() {
         "config.json",
         &format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
     );
-    let units = industry::obeya::obeya_units();
+    let units = service_containers::obeya::obeya_units();
     let unit = &units
         .iter()
         .find(|(name, _)| name == "tehas-obeya.service")
