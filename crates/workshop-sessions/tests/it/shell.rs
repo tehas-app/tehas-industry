@@ -5,25 +5,14 @@
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use testing::TestDir;
+use testing::{TestDir, unique_mark};
 use workshop_sessions::leftovers::{self, MARK_ENV};
 use workshop_sessions::shell::{self, PiShell};
 
 fn dir() -> TestDir {
     TestDir::new("workshop-shell")
-}
-
-/// A mark no other test's process carries.
-fn unique_mark(what: &str) -> String {
-    static N: AtomicU32 = AtomicU32::new(0);
-    format!(
-        "test.{what}.{}.{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    )
 }
 
 #[test]

@@ -4,25 +4,14 @@
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use testing::TestDir;
+use testing::{TestDir, unique_mark};
 use workshop_sessions::leftovers::{self, MARK_ENV};
 use workshop_sessions::shell::BOUND_ENV;
 
 fn dir() -> TestDir {
     TestDir::new("workshop-shell")
-}
-
-/// A mark no other test's process carries.
-fn unique_mark(what: &str) -> String {
-    static N: AtomicU32 = AtomicU32::new(0);
-    format!(
-        "test.{what}.{}.{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    )
 }
 
 /// `industry-workshop -c command`, as pi starts it: in a process group of

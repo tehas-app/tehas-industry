@@ -26,13 +26,28 @@ pub mod fake_host;
 pub mod fake_http;
 #[cfg(feature = "fakes")]
 pub mod fake_mcp;
+mod keep_rules;
 pub mod node;
 #[cfg(feature = "schema")]
 pub mod schema;
 
+pub use keep_rules::{Keeper, keeps_as_the_store_does};
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A mark no other test's process carries: `test.<what>.<pid>.<n>`, `n`
+/// counting the marks this process has made. Tests put it in the
+/// environment of the processes they start, to find or kill those alone.
+pub fn unique_mark(what: &str) -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "test.{what}.{}.{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    )
+}
 
 /// A fresh, empty directory under the system temp dir, removed with all it
 /// holds when the value drops, so a test leaves nothing behind whether it

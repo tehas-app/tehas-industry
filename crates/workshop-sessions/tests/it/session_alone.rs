@@ -2,7 +2,6 @@
 //! alone, here an in-memory one, and the parts of a session that need no
 //! keeper at all (pi's environment, the lines a new pi is told).
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,161 +11,10 @@ use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::{Input, Schedule};
 use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::{
-    Keep, RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env, resume,
+    RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env, resume,
 };
-use workshop_sessions::shift::{self, Shift};
 
-const FACTORY: &str = "acme-web";
-const REPLY: &str = "It printed `hello-from-shell`.";
-
-fn dir() -> TestDir {
-    let d = TestDir::new("chat-session");
-    std::fs::create_dir_all(d.join("log")).unwrap();
-    std::fs::create_dir_all(d.join("state")).unwrap();
-    d
-}
-
-fn fake_pi() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-pi")
-}
-
-/// A shift that never falls due in a test.
-fn long_shift() -> Shift {
-    shift::millwright(8, 56000)
-}
-
-fn line(kind: Kind, text: &str) -> Line {
-    Line {
-        kind,
-        text: text.to_string(),
-        links: Vec::new(),
-        at: 1,
-        from: None,
-    }
-}
-
-/// How the in-memory [`Keep`] answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    /// As a store does.
-    Keeps,
-    /// Every call fails, as a store whose disk is gone would.
-    Refuses,
-    /// It keeps, but `recent` gives nothing back, as a store emptied
-    /// between a write and a read would.
-    Forgets,
-}
-
-/// A [`Keep`] in memory: what a session keeps, with no store behind it.
-/// `refused` holds each call it refused, with the line's text for an
-/// append, so a test sees what the session asked of it.
-struct Kept {
-    mode: std::sync::Mutex<Mode>,
-    lines: std::sync::Mutex<Vec<(String, Line)>>,
-    shifts: std::sync::Mutex<Vec<(String, Option<String>)>>,
-    refused: std::sync::Mutex<Vec<String>>,
-}
-
-impl Kept {
-    fn new(mode: Mode) -> Kept {
-        Kept {
-            mode: std::sync::Mutex::new(mode),
-            lines: std::sync::Mutex::default(),
-            shifts: std::sync::Mutex::default(),
-            refused: std::sync::Mutex::default(),
-        }
-    }
-
-    fn set(&self, mode: Mode) {
-        *self.mode.lock().unwrap() = mode;
-    }
-
-    /// Err when refusing, and the call is noted.
-    fn check(&self, call: &str) -> Result<(), String> {
-        if *self.mode.lock().unwrap() == Mode::Refuses {
-            self.refused.lock().unwrap().push(call.to_owned());
-            return Err(format!("store: {call} refused"));
-        }
-        Ok(())
-    }
-
-    fn refused(&self) -> Vec<String> {
-        self.refused.lock().unwrap().clone()
-    }
-}
-
-impl Default for Kept {
-    fn default() -> Kept {
-        Kept::new(Mode::Keeps)
-    }
-}
-
-impl Keep for Kept {
-    fn open_shift(
-        &self,
-        factory: &str,
-        _started: i64,
-        skills: Option<&str>,
-        _repos: &std::collections::BTreeMap<String, String>,
-    ) -> Result<i64, String> {
-        self.check("open_shift")?;
-        let mut shifts = self.shifts.lock().unwrap();
-        shifts.push((factory.to_owned(), skills.map(str::to_owned)));
-        Ok(shifts.len() as i64)
-    }
-
-    fn close_shift(&self, _id: i64, _end: &shift::ShiftEnd, _ended: i64) -> Result<(), String> {
-        self.check("close_shift")
-    }
-
-    fn add_skill_read(&self, _shift: i64, _path: &str) -> Result<(), String> {
-        self.check("add_skill_read")
-    }
-
-    fn add_guard_hold(&self, _factory: &str, _day: &str) -> Result<(), String> {
-        self.check("add_guard_hold")
-    }
-
-    fn guard_holds(&self, _factory: &str, _day: &str) -> Result<u32, String> {
-        self.check("guard_holds")?;
-        Ok(0)
-    }
-
-    fn append(&self, factory: &str, line: &Line) -> Result<i64, String> {
-        self.check(&format!("append {}", line.text))?;
-        let mut lines = self.lines.lock().unwrap();
-        lines.push((factory.to_owned(), line.clone()));
-        Ok(lines.len() as i64)
-    }
-
-    fn set_answer(&self, _factory: &str, _id: i64, _answer: &str) -> Result<(), String> {
-        self.check("set_answer")
-    }
-
-    fn recent(&self, factory: &str, limit: u32) -> Result<Vec<Line>, String> {
-        self.check("recent")?;
-        if *self.mode.lock().unwrap() == Mode::Forgets {
-            return Ok(Vec::new());
-        }
-        let lines = self.lines.lock().unwrap();
-        let mine: Vec<Line> = lines
-            .iter()
-            .filter(|(f, _)| f == factory)
-            .map(|(_, l)| l.clone())
-            .collect();
-        let skip = mine.len().saturating_sub(limit as usize);
-        Ok(mine.into_iter().skip(skip).collect())
-    }
-
-    fn waits(&self, _factory: &str) -> Result<workshop_sessions::ask::Waits, String> {
-        self.check("waits")?;
-        Ok(workshop_sessions::ask::Waits::default())
-    }
-
-    fn set_waits(&self, _factory: &str, _w: &workshop_sessions::ask::Waits) -> Result<(), String> {
-        self.check("set_waits")
-    }
-}
+use super::support::{FACTORY, Kept, Mode, REPLY, dir, fake_pi, line, long_shift};
 
 /// A session on `kept` with the fake pi.
 fn start_on(dir: &TestDir, kept: Arc<Kept>) -> (Session, broadcast::Receiver<(String, i64)>) {
@@ -535,4 +383,11 @@ fn an_administrators_line_is_kept_over_newer_pass_reports() {
 #[test]
 fn resume_lines_of_only_reading_give_nothing() {
     assert_eq!(resume(&[line(Kind::Working, "reading")]), None);
+}
+
+/// The in-memory keeper keeps by the store's rules
+/// (`testing::keeps_as_the_store_does`), which the workshop's store is held to as well.
+#[test]
+fn kept_keeps_as_the_store_does() {
+    testing::keeps_as_the_store_does(&Kept::default(), super::support::some_waits());
 }
