@@ -106,3 +106,39 @@ async fn an_answer_in_words_goes_on_the_gate_s_standard_input() {
         Ok(AnswerOutcome::Recorded { replaced: false })
     );
 }
+
+/// The question goes as the gate's words and reads its outcome; an outcome
+/// it does not know, a choice that is not a word, and every failure of the
+/// gate are errors.
+#[tokio::test(flavor = "current_thread")]
+async fn a_question_goes_as_the_gate_s_words_and_reads_its_outcome() {
+    use factory_api::factory::{Choice, QuestionOutcome};
+    let waits = r#"{"outcome":"waits","question":{"issue":12,"id":4001,"kind":"park","asked_at":"2026-10-17T14:00:20Z","choices":[{"label":"Leave it parked","choice":"park"}]}}"#;
+    let script = format!(r#"[ "$*" = "factory question tehas 12" ] || exit 77; echo '{waits}'"#);
+    let Ok(QuestionOutcome::Waits { question }) =
+        gate_client::factory_question(&gate_running(&script), "tehas", 12).await
+    else {
+        panic!("the question reads");
+    };
+    assert_eq!(question.choices[0].choice, Choice::Park);
+    let nothing = gate_running(r#"echo '{"outcome":"nothing-waits"}'"#);
+    assert_eq!(
+        gate_client::factory_question(&nothing, "tehas", 12).await,
+        Ok(QuestionOutcome::NothingWaits)
+    );
+    let ticked = waits.replace(r#""choice":"park""#, r#""choice":"Leave it parked""#);
+    for script in [
+        r#"echo '{"outcome":"later"}'"#.to_owned(),
+        format!("echo '{ticked}'"),
+        "exit 1".to_owned(),
+        "exit 77".to_owned(),
+    ] {
+        let r = gate_client::factory_question(&gate_running(&script), "tehas", 12).await;
+        assert!(r.is_err(), "{script}: {r:?}");
+    }
+    assert!(
+        gate_client::factory_question(&gate_running("exit 0"), "tehas", 0)
+            .await
+            .is_err()
+    );
+}

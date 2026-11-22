@@ -1378,6 +1378,79 @@ fn gate_on_incus_with(
     )
 }
 
+/// The question an issue waits on: an issue number of a factory of
+/// `[workshop]`, and nothing else.
+#[test]
+fn gate_allows_a_question_of_a_factory_of_workshop_only() {
+    let c = chat();
+    assert_eq!(
+        parse("factory question acme-web 12", &c),
+        Ok(Gated::Question {
+            name: "acme-web".to_owned(),
+            issue: 12,
+        })
+    );
+    for command in [
+        "factory question other 12",
+        "factory question acme-web 0",
+        "factory question acme-web 012",
+        "factory question acme-web 1234567890",
+        "factory question acme-web",
+        "factory question acme-web 12 --json",
+        "factory question acme-web 12;reboot",
+        "factory question acme-web  12",
+    ] {
+        assert!(parse(command, &c).is_err(), "{command:?} was taken");
+    }
+}
+
+/// `tehas question` runs as the factory's user, and the gate prints what it
+/// said as an outcome, exit 0: the question with its choices, or nothing
+/// waiting for tehas's 3. Any other exit, or a question that does not read
+/// or is another issue's, exits 1 and prints nothing.
+#[test]
+fn gate_question_runs_tehas_question_as_the_factorys_user_and_settles_its_exit() {
+    use factory_api::factory::{Choice, QuestionOutcome};
+    const PLAN: &str = include_str!("../../../../vendor/tehas/api/question.plan.json");
+    let asked = "factory question acme-web 12";
+    let ((code, out, err), ran) = gate_on_incus(asked, PLAN, 0);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(ran[0], "exec");
+    assert_eq!(ran[1], "acme-web");
+    assert!(ran.iter().any(|a| a == "runuser"), "{ran:?}");
+    let tehas = ran
+        .iter()
+        .position(|a| a.ends_with("/tehas/bin/tehas"))
+        .unwrap();
+    assert_eq!(ran[tehas + 1..], ["question", "12", "--json"]);
+    let Ok(QuestionOutcome::Waits { question }) = serde_json::from_str(out.trim()) else {
+        panic!("not a waiting question: {out}");
+    };
+    let words: Vec<Choice> = question.choices.into_iter().map(|c| c.choice).collect();
+    assert_eq!(words, [Choice::Option(1), Choice::Update, Choice::End]);
+    assert!(err.contains(&format!("{asked:?}: 3 choices")), "{err}");
+    let ((code, out, err), _) = gate_on_incus(asked, "", 3);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        serde_json::from_str::<QuestionOutcome>(out.trim()).unwrap(),
+        QuestionOutcome::NothingWaits
+    );
+    let other = PLAN.replace(r#""issue": 12"#, r#""issue": 13"#);
+    for (stdout, status) in [
+        (PLAN, 1),
+        (PLAN, 64),
+        (PLAN, 78),
+        ("", 0),
+        ("{}", 0),
+        (other.as_str(), 0),
+    ] {
+        let ((code, out, err), _) = gate_on_incus(asked, stdout, status);
+        assert_eq!(code, 1, "{status} {stdout}: {err}");
+        assert!(out.is_empty(), "{out}");
+        assert!(err.contains("failed"), "{err}");
+    }
+}
+
 /// An answer in words comes on the gate's standard input and goes on to
 /// `tehas answer --text -` on the machine's, never in an argument. Words
 /// tehas would refuse stop at the gate, with nothing run.

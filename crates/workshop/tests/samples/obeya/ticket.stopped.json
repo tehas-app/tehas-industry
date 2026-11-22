@@ -1,0 +1,181 @@
+{
+  "status": 200,
+  "body": {
+    "factory": "acme-web",
+    "issue": 435,
+    "title": "Issue 435",
+    "url": "https://github.com/acme/acme-web/issues/435",
+    "you": "janit",
+    "managed": true,
+    "state": {
+      "says": "Stopped, needs a person",
+      "tone": "ask",
+      "kind": "needs_person"
+    },
+    "lock": null,
+    "waits": null,
+    "question": null,
+    "stop": {
+      "answers": [
+        {
+          "label": "Retry with the issue and all its comments",
+          "choice": "retry"
+        },
+        {
+          "label": "Retry with the issue text only",
+          "choice": "retry-text"
+        },
+        {
+          "label": "Leave it parked",
+          "choice": "park"
+        }
+      ],
+      "why": null
+    },
+    "actions": [
+      {
+        "kind": "start",
+        "text": "Start",
+        "enabled": false,
+        "why": "It stopped. Try it again first."
+      },
+      {
+        "kind": "hold",
+        "text": "Hold",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "top",
+        "text": "To the top",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "retry",
+        "text": "Retry",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "plan",
+        "text": "Blueprint",
+        "enabled": false,
+        "why": "It stopped. Try it again first."
+      },
+      {
+        "kind": "close",
+        "text": "Close",
+        "enabled": true,
+        "why": null,
+        "reasons": [
+          "completed",
+          "not_planned",
+          "duplicate"
+        ]
+      }
+    ],
+    "chat": [],
+    "assistant": {
+      "on": false,
+      "thinking": false
+    },
+    "logbook": [
+      {
+        "id": "opened",
+        "at": 1793781600,
+        "who": "janit",
+        "kind": "opened",
+        "text": "Shaped with the ticket wizard.\n\nWhat issue 435 asks for.",
+        "url": "https://github.com/acme/acme-web/issues/435",
+        "more": 0,
+        "html": "<p>Shaped with the ticket wizard.</p><p>What issue 435 asks for.</p>"
+      }
+    ],
+    "pending": null,
+    "progress": {
+      "stages": [
+        {
+          "key": "idea",
+          "name": "Idea",
+          "mark": "done",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "line",
+          "name": "In line",
+          "mark": "done",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "plan",
+          "name": "Blueprint",
+          "mark": "done",
+          "fact": {
+            "text": "skipped"
+          }
+        },
+        {
+          "key": "prod",
+          "name": "Production · stopped",
+          "mark": "stop",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "review",
+          "name": "Review",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "ship",
+          "name": "Shipped",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        }
+      ],
+      "detail": {
+        "at": 3,
+        "tone": "stop",
+        "ask": false,
+        "rows": [
+          [
+            {
+              "kind": "what",
+              "text": "Stopped"
+            }
+          ],
+          [
+            {
+              "kind": "value",
+              "pre": "",
+              "value": "Waits on a person:",
+              "post": " retry or change it from the chat"
+            }
+          ]
+        ],
+        "ticks": null
+      }
+    },
+    "walk": {
+      "may_withdraw": false,
+      "may_change": true
+    },
+    "text": "What issue 435 asks for.",
+    "millwright": {
+      "ask": null,
+      "acts": []
+    },
+    "preview": null
+  }
+}

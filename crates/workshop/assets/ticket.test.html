@@ -499,7 +499,7 @@ check("a_question_is_answered_by_its_buttons", async () => {
   buttons[0].click();
   await settle();
   const posts = server.posts(BASE + "/act");
-  assert(posts.length === 1 && posts[0].body === JSON.stringify({ kind: "answer", choice: "Update this issue" }), JSON.stringify(posts));
+  assert(posts.length === 1 && posts[0].body === JSON.stringify({ issue: 398, choice: "update", by: "janit" }), JSON.stringify(posts));
   const barred = await page("question_barred");
   assert(barred.root.querySelector(".tk-question .tk-choice").disabled, "a barred answer can be pressed");
 });

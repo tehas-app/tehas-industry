@@ -291,6 +291,25 @@ async fn answer_within(
     })
 }
 
+/// The question ticket `n` waits on, through the gate's `factory question
+/// <p> <n>`, which runs the factory's `tehas question` and prints what it
+/// said as a [`factory_api::factory::QuestionOutcome`], checked there. A
+/// number tehas would refuse is not sent; an outcome the workshop does not
+/// read, and any failure of the gate, is an error.
+pub async fn factory_question(
+    gate: &Gate,
+    project: &str,
+    n: u64,
+) -> Result<factory_api::factory::QuestionOutcome, String> {
+    if !(1..=factory_api::ISSUE_MAX).contains(&n) {
+        return Err(format!("#{n} is not an issue number"));
+    }
+    let n = n.to_string();
+    let v = ask(gate, &["factory", "question", project, &n]).await?;
+    v.read()
+        .map_err(|_| "the gate's factory question is not an outcome the workshop reads".to_owned())
+}
+
 /// Set a factory's start order to `issues`, only those, through the gate's
 /// `factory order <p> --issues <list> --only`. An empty list goes as the
 /// empty word. A list tehas would refuse is not sent.

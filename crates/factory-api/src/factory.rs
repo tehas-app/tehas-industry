@@ -273,6 +273,14 @@ impl<'a, B: Backend> Factory<'a, B> {
         asked
     }
 
+    /// `tehas question <issue> --json`: the question the issue waits on and
+    /// the choices it offers, each in the word [`Factory::answer`] takes.
+    /// None, and nothing run, for an issue number tehas would refuse. Read
+    /// what it said with [`QuestionOutcome::read`].
+    pub fn question(&self, issue: u64) -> Option<Asked<'a, B>> {
+        Some(self.ask(question_args(issue)?))
+    }
+
     fn ask(&self, args: Vec<String>) -> Asked<'a, B> {
         Asked {
             factory: *self,
@@ -642,9 +650,10 @@ pub(crate) struct AnswerQuestion {
     pub(crate) kind: QuestionKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+/// The kind of question that waits on an issue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum QuestionKind {
+pub enum QuestionKind {
     /// A stopped ticket's.
     Park,
     /// A planning session's.
@@ -713,6 +722,138 @@ impl Answered {
         match problem {
             Some(p) => Err(<serde_json::Error as serde::de::Error>::custom(p).into()),
             None => Ok(a),
+        }
+    }
+}
+
+/// The arguments after `tehas` for `question <issue> --json`. None for an
+/// issue number past [`crate::ISSUE_MAX`] or 0.
+pub(crate) fn question_args(issue: u64) -> Option<Vec<String>> {
+    (1..=crate::ISSUE_MAX)
+        .contains(&issue)
+        .then(|| words(&["question", &issue.to_string(), "--json"]))
+}
+
+/// What `tehas question` said of an issue (tehas host/docs/api.md, "tehas
+/// question"). It is what crosses the gate, so it holds only what
+/// [`QuestionOutcome::read`] checked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case")]
+pub enum QuestionOutcome {
+    /// 0: this question waits on the issue.
+    Waits { question: Question },
+    /// 3: no question waits on the issue.
+    NothingWaits,
+}
+
+/// The question an issue waits on, as `tehas question` gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub issue: u64,
+    /// The id of its comment.
+    pub id: u64,
+    pub kind: QuestionKind,
+    pub asked_at: DateTime<Utc>,
+    /// Exactly the choices it offers, in the order it lists them. An answer
+    /// in words, which a planning question always takes, is not among them.
+    pub choices: Vec<Offered>,
+}
+
+/// One choice a question offers: the words a person sees, and the choice
+/// [`Factory::answer`] sends for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offered {
+    pub label: String,
+    #[serde(with = "choice_word")]
+    pub choice: Choice,
+}
+
+/// A [`Choice`] as its word, both ways. A word [`Choice::from_word`] does
+/// not take does not read.
+mod choice_word {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::Choice;
+
+    pub(super) fn serialize<S: Serializer>(c: &Choice, s: S) -> Result<S::Ok, S::Error> {
+        match c.word() {
+            Some(w) => s.serialize_str(&w),
+            None => Err(serde::ser::Error::custom(
+                "an answer in words is no choice offered",
+            )),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Choice, D::Error> {
+        let w = String::deserialize(d)?;
+        Choice::from_word(&w)
+            .ok_or_else(|| serde::de::Error::custom(format!("{w:?} is not a choice tehas takes")))
+    }
+}
+
+/// What `tehas question --json` printed (tehas `api/question.schema.json`,
+/// version 1). A field it does not know is passed over; a required one
+/// missing, or another version, does not read.
+#[derive(Deserialize)]
+struct Printed {
+    #[allow(dead_code)] // read to hold the version, as every answer's
+    api: crate::V1,
+    issue: u64,
+    question: PrintedQuestion,
+}
+
+#[derive(Deserialize)]
+struct PrintedQuestion {
+    id: u64,
+    kind: QuestionKind,
+    asked_at: DateTime<Utc>,
+    choices: Vec<Offered>,
+}
+
+impl QuestionOutcome {
+    /// What `tehas question <issue> --json` said, from its exit status and
+    /// what it printed. An exit tehas does not name for an answer, or a
+    /// question that does not read or is not this issue's, is an error:
+    /// nothing is offered that tehas did not say it offers.
+    pub fn read(issue: u64, out: &Output) -> Result<QuestionOutcome, String> {
+        match out.status {
+            Some(0) => {}
+            Some(3) => return Ok(QuestionOutcome::NothingWaits),
+            _ => return Err(format!("tehas question: {}", out.failure())),
+        }
+        let text = std::str::from_utf8(&out.stdout)
+            .map_err(|_| "tehas question: its answer is not UTF-8".to_owned())?;
+        let printed: Printed =
+            serde_json::from_str(text.trim()).map_err(|e| format!("tehas question: {e}"))?;
+        let p = printed.question;
+        let q = Question {
+            issue: printed.issue,
+            id: p.id,
+            kind: p.kind,
+            asked_at: p.asked_at,
+            choices: p.choices,
+        };
+        let problem = if q.issue != issue {
+            Some("it names another issue")
+        } else if q.id == 0 {
+            Some("question id 0")
+        } else if q.choices.iter().any(|c| c.label.is_empty()) {
+            Some("a choice with no words")
+        } else if q.choices.iter().any(|c| c.choice.asks() != q.kind) {
+            Some("a choice of another kind of question")
+        } else if q
+            .choices
+            .iter()
+            .enumerate()
+            .any(|(i, c)| q.choices[..i].iter().any(|o| o.choice == c.choice))
+        {
+            Some("a choice offered twice")
+        } else {
+            None
+        };
+        match problem {
+            Some(p) => Err(format!("tehas question: {p}")),
+            None => Ok(QuestionOutcome::Waits { question: q }),
         }
     }
 }

@@ -444,3 +444,21 @@ crates/workshop/src/obeya	#1578
 workshop::usage::Usage	#1578
 watch::AnswerFault	#1578
 \bworkshop::usage::read_live\b	#1578
+
+# The tick path and the old answer press, removed at #1562's contract
+# step: answers go by tehas answer, their choices by tehas question.
+queue::question	#1562
+\bTickbox\b	#1562
+\bticket::Tick\b	#1562
+\bsave_tick\b	#1562
+\banswer_tick\b	#1562
+\bplan_question\b	#1562
+\bPlanQuestion\b	#1562
+ticket_chat::choices	#1562
+ticket_chat::CHANGED	#1562
+ticket_chat::trusted	#1562
+\bAnswerPress\b	#1562
+\bOldPress\b	#1562
+\bOLD_PRESS\b	#1562
+This factory reads no ticked box	#1562
+act.answer.json	#1562

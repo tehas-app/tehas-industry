@@ -28,7 +28,8 @@ What you may do:
   decide what to do next.
 - `propose` offers a press on this ticket as a button: start, hold (with a
   reason), release, top, retry, plan, refine, or answer the question that
-  waits (with one of its choices, word for word). The person decides. Propose
+  waits or the stop (with the `choice` of one of its answers, such as
+  `option:1` or `retry`, never its label). The person decides. Propose
   only what fits the state, and say why in your answer.
 - `propose_change` shows the person a new title and text for this ticket on
   GitHub, when they ask to change it. Write the whole new title and the whole

@@ -174,27 +174,26 @@ asked for, recorded with this rule (`report.can.json`,
 `report.can.false.json`, `report.json`, `report.refused.json`,
 `releases.unplanned.json`, `skills.missing.json`): 57 in all. Four more
 files in the directory are recorded only, since Obeya does not copy them:
-`debug.json`, `act.answer.json`, `act.pending.refused.json` and
-`act.reply.json`. A recorded-only sample becomes public by the same rule,
+`debug.json`, `act.pending.refused.json`, `act.reply.json` and
+`ticket.stopped.json`. A recorded-only sample becomes public by the same rule,
 once Obeya pins it. The five samples of the answer press below
-(`act.answer.*.json` but `act.answer.json`) are public from 2.0.0, agreed in
+(`act.answer.*.json`) are public from 2.0.0, agreed in
 tehas-obeya#61, and Obeya pins them when it moves to the press. The directory's `README.md` is no sample. The table
 lists the top-level fields; the nested ones are as the sample holds them.
 
 | Sample | Status | Top-level fields of the body | Standing |
 | --- | --- | --- | --- |
-| `act.answer.json` | 409 | `error` | recorded only: not in Obeya's MANIFEST; the old press refused (#1562), goes at the contract step |
 | `act.answer.not-allowed.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
 | `act.answer.not-yours.json` | 403 | `error` | public from 2.0.0 (tehas-obeya#61) |
 | `act.answer.nothing-waits.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
-| `act.answer.recorded.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0 (tehas-obeya#61) |
-| `act.answer.words.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0 (tehas-obeya#61) |
-| `act.close.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public, in the MANIFEST |
+| `act.answer.recorded.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.words.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0 (tehas-obeya#61) |
+| `act.close.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public, in the MANIFEST |
 | `act.close.refused.json` | 409 | `error` | public, in the MANIFEST |
-| `act.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `act.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
 | `act.pending.refused.json` | 409 | `error` | recorded only: not in Obeya's MANIFEST |
 | `act.refused.json` | 409 | `error` | public, in the MANIFEST |
-| `act.reply.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | recorded only: not in Obeya's MANIFEST |
+| `act.reply.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | recorded only: not in Obeya's MANIFEST |
 | `activity.json` | 200 | list | public, in the MANIFEST |
 | `activity.unread.json` | 503 | `error` | public, in the MANIFEST |
 | `apply.json` | 200 | `ok`, `said`, `moved` | public, in the MANIFEST |
@@ -239,10 +238,11 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `take.refused.json` | 401 | `error` | public, in the MANIFEST |
 | `text.frozen.json` | 409 | `error` | public, in the MANIFEST |
 | `text.json` | 200 | `ok`, `url` | public, in the MANIFEST |
-| `ticket.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `ticket.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
 | `ticket.missing.json` | 404 | `error` | public, in the MANIFEST |
-| `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
-| `ticket.running.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `ticket.running.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `ticket.stopped.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a stopped ticket and its `stop.answers` (#1562) |
 | `tickets.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
 | `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
 | `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
@@ -253,8 +253,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 **The answer press** (tehas-obeya#61, tehas#2782). tehas 2.0 retires the
 tick box as a way to answer the factory, and a question is answered through
 its verb `tehas answer`. The answer action of `POST
-/obeya/f/<factory>/ticket/<n>/act` takes the new press. The old press is
-refused with 409 until the contract step removes it (below):
+/obeya/f/<factory>/ticket/<n>/act` takes the press:
 
 ```json
 {"issue": 434, "choice": "option:2", "by": "janit"}
@@ -262,10 +261,11 @@ refused with 409 until the contract step removes it (below):
 
 - `issue` is the route's ticket.
 - `choice` is `retry`, `retry-text` or `park` for a stopped ticket, and
-  `option:<k>` (from 1), `update` or `end` for a planning question. `text`
-  with `"text": "<words>"` is a planning question's answer in words, an
-  answer of its own: `text` comes with no other choice. The words are at
-  least one byte and at most 1 MiB, as tehas reads them
+  `option:<k>` (from 1), `update` or `end` for a planning question: the
+  `choice` of one of the ticket's `answers` (below). `text` with `"text":
+  "<words>"` is a planning question's answer in words, an answer of its
+  own: `text` comes with no other choice. The words are at least one byte
+  and at most 1 MiB, as tehas reads them
   (`factory_api::factory::TEXT_MAX`). A reply to the planner stays its own
   press, `{"kind": "reply", "text"}`.
 - `by` is the person signed in, since tehas trusts `--by` as the host's
@@ -278,62 +278,64 @@ refused with 409 until the contract step removes it (below):
   acts on it, and the same answer sent again meanwhile is refused, as every
   press is.
 
-**Only by `tehas answer`.** Industry 2.0 answers a question through the verb
-alone. Whether a factory has it is read from its feature word `answer`
-(`factory_api::ANSWER`) in `tehas api --json`, never from its version; the
-sync reads the features with the factory's start order, at most every ten
-minutes. `factory_api::LOWEST` stays v1.0.0 until the trio's signed pull,
-where it rises to tehas v2.0.0; until then a factory is managed from
-v1.0.0, but answered only when it has `answer`. Before anything runs:
+**The answers a ticket offers** (#1562). The ticket's view gives the
+choices of the question it waits on, from the factory's `tehas question
+<n> --json` (`factory_api::factory::Factory::question`), never from a
+comment's boxes:
 
-- every answer press to a factory whose features do not list `answer`, of
-  either shape, is refused with 409, "This factory has no `tehas answer`;
-  industry 2.0 needs tehas 2.0, whose factories do.";
-- the old press, `{"kind": "answer", "choice": "<box>"}`, is refused with
-  409, "This factory reads no ticked box. Answer with the choice's word, as
-  {issue, choice, by}." A box's label is not mapped to a choice word: tehas
-  exposes no read of its question record, the list `tehas answer` checks a
-  choice against, and a box's place is not taken for it;
+- `question`, while a planning question waits: `{"answers": [{"label",
+  "choice"}], "why"}`;
+- `stop`, while the ticket is stopped and needs a person: the same, with
+  the stop's choices. It is null otherwise, as `question` is.
+
+Each answer is one choice tehas lists, in its order: `label` the words a
+person sees, `choice` the word the press sends. A question of the other
+kind, or none, offers no answer. `why` is null when the answers may be
+pressed, or the sentence that says why not: the factory's features (below),
+an account the factory takes no work from, "The question is answered
+already." when the factory asks nothing, or "The factory's question could
+not be read just now. Look again in a minute." The workshop's own buttons,
+the terminal's picks and the assistant's proposed answers send the press of
+an answer's `choice`; a proposed answer's `press` in the chat is that press.
+
+**Only by `tehas answer`.** Industry 2.0 answers a question through the
+verbs alone. Whether a factory has them is read from its feature words
+`answer` and `question` (`factory_api::ANSWER`, `factory_api::QUESTION`) in
+`tehas api --json`, never from its version; the sync reads the features
+with the factory's start order, at most every ten minutes.
+`factory_api::LOWEST` stays v1.0.0 until the trio's signed pull, where it
+rises to tehas v2.0.0; until then a factory is managed from v1.0.0, but
+answered only when it has both. Before anything runs:
+
+- every answer press to a factory whose features do not list both is
+  refused with 409, "This factory has no `tehas answer` and `tehas
+  question`; industry 2.0 needs tehas 2.0, whose factories do.";
 - before the sync has read the features, an answer press is refused with
   503, "The factory's features have not been read yet. Try again in a
   minute."
 
-No answer press writes a tick on GitHub. The ticket view runs the same
-decision: its answer buttons and a proposed answer send a box's label, so
-they come greyed out, with the refusal's sentence in `question.why` (and in
-the proposal's `why`), until `tehas question` (tehas T12.1d) gives each box
-its choice word and the buttons move onto the new press.
-
-**Refused before Obeya moves.** From #1576 on `refactor/coding-standard-v2`
-the old press is refused before Obeya 1.0 sends the new one: its switch
-comes after its O4.6, so Obeya's answer buttons get 409 until then. That is
-the owner's call of 2026-11-22: industry 2.0 ships only as the trio, with
-industry, Obeya and the factories upgraded together; nothing from the
-branch is deployed, and Obeya's branch moves before the trio.
+No answer press writes on GitHub. The view runs the same decision, and
+greys its answers out with the same sentence in `why`.
 
 Every status the press sends, each with `{"error"}` but 200:
 
 | Status | When | Sample |
 | --- | --- | --- |
 | 200 | Recorded: the ticket, with `said` | `act.answer.recorded.json`, and in words `act.answer.words.json` |
-| 400 | A body that is not the press (another field, a field of another type, another `kind`, `text` with another choice, or `text` as the choice with no words), a choice tehas does not take, another issue than the route's, or words that are empty or over 1 MiB | |
+| 400 | A body that is not the press (another field, a field of another type, another `kind`, `text` with another choice, `text` as the choice with no words, or no `by`), a choice tehas does not take, another issue than the route's, or words that are empty or over 1 MiB | |
 | 403 | `by` is another account than the one signed in | `act.answer.not-yours.json` |
 | 409 | The person's account is not one the factory takes work from (checked here, and tehas's 78) | `act.answer.not-allowed.json` |
 | 409 | The factory is kept by labels alone | |
 | 409 | The same answer waits already | |
 | 409 | No question of that kind waits, or it does not offer that option (tehas's 3) | `act.answer.nothing-waits.json` |
-| 409 | The factory's features do not list `answer` | |
-| 409 | The old press, a box's label | `act.answer.json` (recorded only) |
+| 409 | The factory's features do not list `answer` and `question` | |
 | 502 | The factory did not keep it: its store failed (tehas's 1), it refused an argument (64), or the gate failed | |
 | 503 | The workshop has no way to the factory, or has not read its features yet | |
 | 504 | The gate did not answer in time: the answer may be recorded, and the ticket shows it on its next look | |
 
 The press is public from industry 2.0.0. The ticket page's own press,
 `POST /api/<factory>/ticket/<n>/act`, takes the same body. The old answer
-press, `{"kind": "answer", "choice": "<box>"}`, refused as above, goes with
-its `act.answer.json` and the tick code in 2.0.0, once Obeya 1.0 has moved to
-the new press: that is the contract step, a later pull request, with
-`retired.names`.
+press, `{"kind": "answer", "choice": "<box>"}`, is gone ("Changed in 2.0").
 
 The gateway's answers to Obeya are recorded in
 `crates/gateway/tests/samples/` (`crates/gateway/tests/it/samples.rs`):
@@ -356,7 +358,7 @@ whatever uses it.
   `industry-mcp`. The `industry` verbs of each part are public.
 - The gate's own words, what `millwright-gate` runs from
   `SSH_ORIGINAL_COMMAND` (`status --json`, `live --json`, `usage --json`,
-  `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills`). The
+  `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills|answer|question`). The
   workshop calls them, and `industry upgrade` updates both sides together.
   The command `industry millwright-gate` and its flags are public. Decided,
   see "Borderline names".
@@ -622,6 +624,31 @@ Not on the list, and gone with it:
   "Obeya's answers"). Obeya's side is tehas-obeya#80.
 - `factory create` starts the edge router where `tehas-preview.timer` is
   enabled. `tehas-protolab.timer` is no longer asked about.
+
+### The old answer press and box labels are gone
+
+tehas 2.0 retires the tick box (tehas#2782, tehas step T12): an answer goes
+by `tehas answer`, and the choices come from `tehas question` (tehas#2830).
+The owner supports only the trio, so industry keeps no old form beside the
+new (#1562). Obeya is the reader (tehas-obeya#61, and its pins of the
+progress line's samples, tehas-obeya#81); Obeya asked for `answers` and
+reads only that.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| The old answer press, `{"kind": "answer", "choice": "<box>"}`, on `POST /obeya/f/<f>/ticket/<n>/act` and `POST /api/<f>/ticket/<n>/act` | press body | Obeya, which sends the new press (tehas-obeya#61). It is now 400, "the body is not a press" |
+| `question.choices`, the box labels of the planning question | field of the ticket's view | Obeya, which reads `question.answers` in its place. Every sample with a waiting question changed (`act.answer.recorded.json`, `act.answer.words.json`, `act.reply.json`) |
+| `act.answer.json`, the old press's 409 | sample, recorded only | Obeya did not pin it |
+| The sentence "This factory reads no ticked box. Answer with the choice's word, as {issue, choice, by}." | refusal | Obeya did not match it |
+
+Added in its place: `question.answers` and `stop`, with `stop.answers`
+(above). `stop` is a new field of every view of a ticket, null unless the
+ticket is stopped, so every ticket-shaped sample gains it. The feature
+sentence now names both verbs. Industry's tick code goes with them:
+`queue::question`, `queue::ticket::Tick` and `Step::tick`, the tracker's
+`Issues::tick` and `Gh::save_tick`, and `ticket_chat`'s box reading
+(`choices`, `plan_question`, `answer_tick`). Each removed name is in
+`retired.names`.
 
 ## Appendix: notes from the first draft
 

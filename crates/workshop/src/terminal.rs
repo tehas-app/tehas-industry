@@ -19,6 +19,9 @@ pub const VERSION: u64 = 1;
 /// What the choice that saves a proposed change says.
 pub const SAVE_EDIT: &str = "Save the new title and text to GitHub";
 
+/// The parts of the view that offer answers: a question's and a stop's.
+const ANSWERED_BY: [&str; 2] = ["question", "stop"];
+
 /// What a pick does, once [`pick`] found it may be made.
 #[derive(Debug, PartialEq)]
 pub enum Pick {
@@ -104,21 +107,23 @@ fn row(r: &Value, you: &str) -> Value {
     json!({"key": key, "who": who, "text": text})
 }
 
-/// The choices open in `v`: the question's answers while it waits, and what
+/// The choices open in `v`: the answers of the question or the stop that
+/// waits, and what
 /// the assistant proposed since the person last wrote. Each has an id a pick
 /// names, its label, and why it may not be picked now, if it may not.
 fn choices(v: &Value) -> Vec<Value> {
     let mut out = Vec::new();
-    if let Some(q) = v["question"].as_object() {
+    // The answers of the question or the stop that waits, in order.
+    for q in ANSWERED_BY.iter().filter_map(|b| v[*b].as_object()) {
         let why = q.get("why").filter(|w| !w.is_null());
-        for (i, c) in q
-            .get("choices")
+        for a in q
+            .get("answers")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .enumerate()
         {
-            out.push(choice(&format!("a{i}"), c.as_str().unwrap_or(""), why));
+            let id = format!("a{}", out.len());
+            out.push(choice(&id, a["label"].as_str().unwrap_or(""), why));
         }
     }
     let chat = v["chat"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -171,7 +176,21 @@ pub fn pick(v: &Value, id: &str) -> Result<Pick, String> {
     }
     let (kind, rest) = id.split_at(1);
     match kind {
-        "a" => Ok(Pick::Act(json!({"kind": "answer", "choice": c["label"]}))),
+        // The answer press of the choice's word, as the person.
+        "a" => {
+            let i: usize = rest
+                .parse()
+                .map_err(|_| "That is not one of the choices open now.".to_owned())?;
+            let a = ANSWERED_BY
+                .iter()
+                .filter_map(|b| v[*b]["answers"].as_array())
+                .flatten()
+                .nth(i)
+                .ok_or_else(|| "That is not one of the choices open now.".to_owned())?;
+            Ok(Pick::Act(
+                json!({"issue": v["issue"], "choice": a["choice"], "by": v["you"]}),
+            ))
+        }
         "p" | "e" => {
             let n: i64 = rest
                 .parse()

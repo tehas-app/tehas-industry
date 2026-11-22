@@ -62,21 +62,45 @@ fn choices_are_what_came_up_since_the_person_last_wrote() {
 #[test]
 fn a_question_offers_its_answers() {
     let mut p = page(json!([]));
-    p["question"] = json!({"choices": ["Yes", "No"], "why": null});
+    p["question"] = json!({"answers": [
+        {"label": "Adopt all", "choice": "option:1"},
+        {"label": "End this planning session", "choice": "end"},
+    ], "why": null});
     let v = view(&p);
     assert_eq!(
         v["choices"][1],
-        json!({"id": "a1", "label": "No", "enabled": true, "why": null})
+        json!({"id": "a1", "label": "End this planning session", "enabled": true, "why": null})
     );
+    // The pick is the answer press of the choice's word, as the person.
     assert_eq!(
         pick(&p, "a1"),
-        Ok(Pick::Act(json!({"kind": "answer", "choice": "No"})))
+        Ok(Pick::Act(
+            json!({"issue": 7, "choice": "end", "by": "janit"})
+        ))
     );
     p["question"]["why"] = json!("Your account is not one this factory takes work from.");
     assert_eq!(
         pick(&p, "a0").unwrap_err(),
         "Your account is not one this factory takes work from."
     );
+}
+
+#[test]
+fn a_stop_offers_its_answers() {
+    let mut p = page(json!([]));
+    p["stop"] = json!({"answers": [
+        {"label": "Retry with the issue and all its comments", "choice": "retry"},
+        {"label": "Leave it parked", "choice": "park"},
+    ], "why": null});
+    let v = view(&p);
+    assert_eq!(v["choices"][1]["label"], "Leave it parked");
+    assert_eq!(
+        pick(&p, "a1"),
+        Ok(Pick::Act(
+            json!({"issue": 7, "choice": "park", "by": "janit"})
+        ))
+    );
+    assert!(pick(&p, "a2").is_err());
 }
 
 #[test]
