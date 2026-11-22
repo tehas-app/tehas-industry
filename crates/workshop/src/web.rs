@@ -3576,8 +3576,8 @@ impl App {
         if !setup.managed() && !matches!(action, queue::ticket::Action::Log { .. }) {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
         }
-        // Every press is written as the person; tehas counts a tick or a
-        // reply only as theirs, so there is no other account to fall back on.
+        // Every press is written as the person; tehas counts a reply only
+        // as theirs, so there is no other account to fall back on.
         if person.token().is_empty() {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::NO_OWN_SIGN_IN));
         }
@@ -3645,7 +3645,7 @@ impl App {
 
     /// The answer press of industry 2.0: `ask` to the question ticket `n`
     /// waits on, for `person`, through the factory's `tehas answer`
-    /// (factory-api's `Factory::answer`, by the gate), in place of a tick on
+    /// (factory-api's `Factory::answer`, by the gate), beside a reply on
     /// GitHub. tehas trusts `--by`, so the answer names the person signed in
     /// and only an account the factory takes work from. Nothing happens at
     /// once: the factory's next poll acts on it, so it waits as pending, and
