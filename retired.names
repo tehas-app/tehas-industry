@@ -573,8 +573,9 @@ is a chat-era name	#1592
 
 # I7 step 15 moved industry's host modules, all but cli, and ops.rs into
 # industry-host: callers name industry_host::<module>. The binary's version
-# and tag are industry::version() and industry::tag(), and the elevate lines
-# went from host::cli to industry_host::creds.
+# and tag are industry::version() and industry::tag(); a crate's own
+# release::version() would read 0.1.0, so the old names stay retired. The
+# elevate lines went from host::cli to industry_host::creds.
 \bindustry::host::bootstrap\b	#1595
 \bindustry::host::check\b	#1595
 \bindustry::host::creds\b	#1595
@@ -590,3 +591,5 @@ is a chat-era name	#1592
 \bindustry::host::upgrade\b	#1595
 \bindustry::ops\b	#1595
 cli::elevate	#1595
+\brelease::version\b	#1595
+\brelease::tag\b	#1595

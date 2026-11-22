@@ -768,10 +768,10 @@ why = "Added by I7 step 15 (#1595), the pull request that creates industry-host,
 [[check]]
 id = "industry-host-millwright"
 rule = "R8"
-what = "industry-host names millwright once, for a deploy's GitHub reader (`creds::deploy_reader`, creds.rs:433), until I4"
+what = "industry-host names millwright once, for a deploy's GitHub reader (`creds::deploy_reader`), until I4"
 pattern = '^\s*millwright\s*=|package\s*=\s*"millwright"'
 files = ["crates/industry-host/Cargo.toml"]
 comment = "#"
 max = 1
-why = "Added by I7 step 15 (#1595) at 1, the plan's edge rule for industry-host (plan, I7, \"The edge rules of the new crates\": max 1, with that reason). industry-host/src/creds.rs:433 builds `millwright::github::Gh` for a deploy's reads of tags and files; it is the crate's one use of millwright. The Cargo line cannot say which items are used, so review holds the use to that one; any other use of millwright in industry-host is a new edge and needs the owner's word. Aim 0 at I4, when the GitHub adapter gives the reader and the edge goes."
+why = "Added by I7 step 15 (#1595) at 1, the plan's edge rule for industry-host (plan, I7, \"The edge rules of the new crates\": max 1, with that reason). `creds::deploy_reader` (industry-host/src/creds.rs) builds `millwright::github::Gh` for a deploy's reads of tags and files; it is the crate's one use of millwright. The Cargo line cannot say which items are used, so review holds the use to that one; any other use of millwright in industry-host is a new edge and needs the owner's word. Aim 0 at I4, when the GitHub adapter gives the reader and the edge goes."
 
