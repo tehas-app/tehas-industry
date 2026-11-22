@@ -173,7 +173,10 @@ and tehas 2.0.0 (tehas-docs, `wiki/decisions/architecture-method.md`,
    tehas-e2e passes the three tagged versions together.
 5. **Coordination.** A session in tehas-docs oversees the three. Each
    point above where industry meets another repository is settled with
-   it before it merges.
+   it before it merges. work-a7 is the trio's program manager (the owner,
+   2026-11-22), and the leads are tehas-9d (tehas), tehas-industry-ea
+   (industry) and tehas-obeya-44 (Obeya). No tag is made without
+   work-a7's go.
 6. **tehas 2.0's files before its tag.** Since nothing is tagged from
    tehas's `refactor/coding-standard-v2` before the trio, industry tracks
    tehas 2.0's `api/` files (`tehas answer`, the shared ports, the event
@@ -383,7 +386,9 @@ In this order, except that I4 waits for tehas's T4 (point 3 of
 "Released as a trio"). Meanwhile the steps that do not need the ports go
 first, in parallel where they do not touch the same files: I2, I3, I5,
 I6, the parts of I1 and I8 that do not touch GitHub, and the part of I11
-that needs no port. I3 to I8 may
+that needs no port. I12 runs beside them in its annex's order, from its
+first pull request (the upgrade rewrite and the config check); its last
+ones wait for the trio's signed pull and I9's contract step. I3 to I8 may
 overlap where a type and its port go together. Each "Done when" is
 checked before the next step leans on it.
 
@@ -1053,6 +1058,48 @@ named in the ports' words, with no GitHub word in a name, and a check in
 `tehas:<event>`; and the plugin delivery and its grants are written in a
 spec and listed in the 2.0 contract.
 
+### I12. Clean house
+
+The owner's rule (2026-11-22, through work-a7, the trio's program
+manager): industry 2.0 keeps no backwards compatibility.
+
+- No compat adapters, aliases, deprecated flags or toggles that keep the
+  old behaviour of a previous API.
+- No support for tehas before 2.0. The ports adopted at I4 are not
+  affected.
+- The experiments of 0.37 to 1.x that never became core go.
+- Migrations cover only 1.0.x to 2.0.
+- An existing configuration either loads as it is, or `industry upgrade`
+  rewrites it to the 2.0 form and says what changed. A 1.0.x
+  configuration never fails to load, and 2.0 then reads only the new
+  form.
+
+`industry om intake` and `[om] outbox` stay untouched: tehas-om is
+outside the trio. Ask work-a7 before changing them.
+
+**The config check.** `cargo xtask config-check --settings <path>`,
+agreed with tehas's session, proves the last point on real
+configurations. It copies each instance's `industry.toml`,
+`factory.toml`, fleet files and unit layouts, runs `industry upgrade`'s
+config rewrite on the copy, and loads the result with the 2.0 loader. It
+prints `pass <instance>`, `fail <instance>: <reason>` and `changed
+<instance>: <what>` lines, exits 1 on any failure and 78 when
+`--settings` is missing or names nothing, and never skips. The final
+review runs it against the private settings checkout. The gate tests the
+same rewrite on committed, cleaned fixtures, with no host or client
+names.
+
+The inventory, what is kept and why, the six items waiting on work-a7's
+answer, and the order of pull requests are in the annex,
+`docs/plans/2026-11-22-clean-house.md`. Its first pull request is the
+rewrite and the config check, which every later removal of a key 1.0
+accepts builds on. The last ones wait for the trio's signed pull and for
+I9's contract step.
+
+Done when: every item of the inventory is removed, or recorded in the
+annex as kept with its reason; `cargo xtask config-check` passes on the
+settings checkout; and the final review's grep for leftovers finds none.
+
 ## Grading
 
 Each rule gets one band. The grade is the ten bands, never a sum.
@@ -1104,7 +1151,10 @@ All of these, in the last pull request into the branch:
   without `--force`, against the base;
 - `scripts/verify.sh` passes, and the surface test holds the 2.0 list;
 - I11's "Done when" holds: the events dispatched, the plugin delivery
-  specified.
+  specified;
+- I12's "Done when" holds: the inventory removed or kept with its
+  reason, and `cargo xtask config-check` passing on the settings
+  checkout.
 
 Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 1. the pull request into main: main fast-forwarded to the branch's tip;
@@ -1157,3 +1207,4 @@ of main, each grade.
 | 2026-11-22 | #1562, only by the verb (the owner: industry 2.0 manages tehas 2.0 factories only): tehas vendored at 783f84f0 (tehas#2813, `answer` in `tehas api --json`); factory-api `ANSWER` in `OPTIONAL`, a test holding `NEEDED` and `OPTIONAL` to the vendored `features.txt`; the sync reads `answer` with the start order (`watch::Ordering::features`); one decision, `ticket_chat::answer_route`: the new press to `tehas answer`, a factory without `answer` 409 (said by the feature), the old press 409, before the read 503, never a tick; the ticket view and proposals greyed by the same decision; `Ordering::start_order` went, its test on `features()`; `act.answer.json` re-recorded as the 409; `question.answers` left open, since no factory read gives tehas's question record; I9 says `LOWEST` rises to v2.0.0 at the trio | #1576 |
 | 2026-11-22 | I9, the Protolab (tehas T14, tehas#2826; tehas-obeya#80): factory-api's `Status::prototypes` and `Prototype` go (4 lines of `api/surface-1.0.txt`, listed in the contract's "Changed in 2.0"); `label::PROTOTYPE` goes and `label::DROPPED_UPSTREAM` holds `tehas:prototype` apart for the labels test until tehas's T14 is vendored; the ticket page's first stage is renamed Idea (key `idea`, `now` with the box on it until in line, `done` after), and `progress::Lab`, `lab_url`, `Mark::Skip` and `Part::Ago` go, with the renderer's part kind `ago` (a stage fact's `ago` stays); the Obeya samples with a progress line re-recorded, `act.json` at Idea with `detail.at` 0 and the rest with every `at` unchanged; the Protolab parked in `docs/specs/parked-protolab.md`; `factory create` asks only `tehas-preview.timer` before it starts the edge router; the contract's rules let a public name go before I9 when the owner's 2.0 decision removes its thing (#1550, #1577); every check's count unchanged | #1577 |
 | 2026-11-22 | I7 step 9, `workshop-sync` (a prep commit, a pure `git mv` commit, then the edits): github, fields, milestones, ticket_chat, tickets, progress, flow, obeya with obeya/says.rs and `ObeyaAccess`, assistant, news, watch, store, the read halves achievements, activity and liveness, board and the new ports moved whole into the new crate, with their tests and fixtures; every caller asks `workshop_sync::<module>`, with no re-export left. First, in the workshop: `Known`, `Usage`, `Book` and `SLOTS` moved beside `Board`, the stand-in traits and `GitHubSignIn` into `ports`, the one place I4 swaps, and the passes reach the App through `watch::Hub`, so workshop-sync names no workshop; after review the Hub holds the 8 calls that need the App and `board()`, the 20 calls on the kept state alone are `Board`'s, the live line is read into a `LiveLine` in the pass, `AnswerFault` is `ports::AnswerFault` (in retired.names as `watch::AnswerFault`), and the passes' tests run in workshop-sync on `Hubbed`, an in-memory `Hub`. The OBEYA and OBEYA_SAYS paths moved, with `obeya-sentences`' allowed path, what and why, and contract.md's `obeya-sentence` and release-tracker rows and the path under its sentences heading. New check `workshop-sync-inward` at 0; workshop-sync in the patterns of `core-inward`, `adapters-inward` and `shared-inward`, and in `pi-wire`'s files; `foreign-sql` and `github-statuses` read the moved files. `tests-reach` 262 to 264 (board and ports public; workshop 33 to 18 at the root, workshop-sync 17), `untyped-fields` 53 to 54 (board's `Synced::open`, now `pub`); every other count unchanged. Tests 1,106 before and after (workshop 670, workshop-sync 436). Public items 4605 to 4628; `api/surface-1.0.txt` unchanged | #1578 |
+| 2026-11-22 | I12, clean house: the owner's rule (no backwards compatibility, through work-a7), `cargo xtask config-check`, the annex `docs/plans/2026-11-22-clean-house.md` with the inventory, what is kept, six items waiting on work-a7 and the order of pull requests; work-a7 named the trio's program manager, with the leads | #1579 |
