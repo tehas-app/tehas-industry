@@ -236,6 +236,21 @@ pub struct Factory {
     pub history_at: Option<i64>,
 }
 
+impl Factory {
+    /// The history the cards are built from: `None` for a factory the gate
+    /// says has none, which is not an empty list, and `None` before the first
+    /// read.
+    pub fn history_lines(&self) -> super::History<'_> {
+        self.history.as_ref().filter(|l| !l.none())
+    }
+
+    /// The closed issues the cards are built from: those of the last read that
+    /// worked, or none before the first.
+    pub fn closed_issues(&self) -> &[Value] {
+        self.closed.as_ref().map_or(&[], |c| c.issues())
+    }
+}
+
 impl Kept {
     /// `factory`'s closed issues, read at `closed_at`, replacing the last
     /// read and its failure.

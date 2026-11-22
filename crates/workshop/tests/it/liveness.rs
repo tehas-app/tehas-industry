@@ -4,7 +4,8 @@
 use serde_json::{Value, json};
 use testing::TestDir;
 use wire::status::View;
-use workshop::liveness::{due, noted_path, panel, read_mark, write_mark};
+use workshop::liveness::{due, noted_path, read_mark, write_mark};
+use workshop::liveness_panel::panel;
 use workshop::session::Beat;
 
 const T: i64 = 1_763_000_000;

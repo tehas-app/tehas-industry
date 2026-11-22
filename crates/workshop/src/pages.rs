@@ -733,7 +733,7 @@ pub fn landing(status: Option<&View>, known: &Known, chat: &[String], opts: &Lan
     }
     body.push_str(&opts.usage);
     let line = crate::record::panel(status, opts.now);
-    let liveness = crate::liveness::panel(status, opts.now);
+    let liveness = crate::liveness_panel::panel(status, opts.now);
     if line.is_empty() || liveness.is_empty() {
         body.push_str(&line);
         body.push_str(&liveness);

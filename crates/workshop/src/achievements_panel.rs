@@ -1,17 +1,15 @@
 //! The drawing of the Achievements panel: what the factories finished in the
 //! last 7 days, as the landing page's panel and as each factory's own
 //! (`docs/specs/2026-11-03-achievements.md`, "The panel"). The cards are
-//! [`super::cards`]; this only draws them, per request, as
-//! `activity::section` is drawn.
+//! [`crate::achievements::cards`]; this only draws them, per request, as
+//! `activity_panel::section` is drawn.
 //!
 //! Every value the panel shows goes through `pages::escape`: an issue's title
 //! and body are text from GitHub, and must not become markup.
 
 use std::fmt::Write as _;
 
-use serde_json::Value;
-
-use super::{Card, Cards, Factory, Head, History, Kept, Mark, RATE_WHOLE};
+use crate::achievements::{Card, Cards, Factory, Head, Kept, Mark, RATE_WHOLE};
 use crate::pages::{self, escape};
 use crate::usage::{self, ago};
 
@@ -23,31 +21,14 @@ pub const GROUP_MAX: usize = 24;
 /// belongs; the operator's log keeps the whole of it.
 const MAX_FAILURE_REASON: usize = 120;
 
-impl Mark {
-    /// The class the medal is drawn with: a colour of its own in both themes,
-    /// never the only thing that says which mark it is.
-    pub fn class(self) -> &'static str {
-        match self {
-            Mark::Gold => "ach-gold",
-            Mark::Silver => "ach-silver",
-            Mark::Bronze => "ach-bronze",
-            Mark::None => "ach-none-mark",
-        }
-    }
-}
-
-impl Factory {
-    /// The history the cards are built from: `None` for a factory the gate
-    /// says has none, which is not an empty list, and `None` before the first
-    /// read.
-    pub fn history_lines(&self) -> History<'_> {
-        self.history.as_ref().filter(|l| !l.none())
-    }
-
-    /// The closed issues the cards are built from: those of the last read that
-    /// worked, or none before the first.
-    pub fn closed_issues(&self) -> &[Value] {
-        self.closed.as_ref().map_or(&[], |c| c.issues())
+/// The class the medal of `mark` is drawn with: a colour of its own in both
+/// themes, never the only thing that says which mark it is.
+fn mark_class(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Gold => "ach-gold",
+        Mark::Silver => "ach-silver",
+        Mark::Bronze => "ach-bronze",
+        Mark::None => "ach-none-mark",
     }
 }
 
@@ -56,7 +37,7 @@ pub enum Panel<'a> {
     /// No factory of the page has been read yet.
     Unread,
     Read {
-        /// The cards of every factory the page shows, from [`super::cards`].
+        /// The cards of every factory the page shows, from [`crate::achievements::cards`].
         cards: &'a Cards,
         /// The same set as it was read, for "read N ago" and the failures.
         kept: &'a Kept,
@@ -408,7 +389,7 @@ fn figures(c: &Card, kept: &Kept, now: i64) -> String {
         let _ = write!(
             out,
             "<dt>Success</dt><dd><b>{p}%</b><span class=\"ach-mark {}\"><i aria-hidden=\"true\"></i>{}</span></dd>",
-            c.mark.class(),
+            mark_class(c.mark),
             c.mark.word().unwrap_or("")
         );
     }

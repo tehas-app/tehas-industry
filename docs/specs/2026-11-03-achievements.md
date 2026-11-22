@@ -145,7 +145,7 @@ both themes.
 puts it in the menu. It comes after millwright's activity and before the
 endpoints.
 
-- **Tabs** as in `activity.rs`: radio inputs, All checked, then each of
+- **Tabs** as in `activity_panel.rs`: radio inputs, All checked, then each of
   foreman's factories in its order. With no script every tab's content is in
   the page and the radios switch it with CSS, as the activity panel does.
 - **Head of each tab**, one line: epics done, tickets done, active hours,
