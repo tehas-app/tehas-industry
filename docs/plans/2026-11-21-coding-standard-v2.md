@@ -775,8 +775,11 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     that run the built program stayed in industry as workshop_command.rs.
     Then workshop, wizard, obeya, concierge, toolchain and host/names.rs (as
     `names`) went whole, with each container's units, still public, with
-    their tests (names.rs from host_names.rs). The tests use provision's
-    fake host by `#[path]`, not a third copy, and Obeya's tests read
+    their tests (names.rs from host_names.rs). The tests keep a copy of
+    provision's fake host (tests/it/common, about 80 lines), the third with
+    industry's: `Runner` is provision's trait, which testing cannot name,
+    and testing's `one_of_each` refuses a test that includes another
+    crate's test file by `#[path]`. Obeya's tests read
     industry's signature fixtures, which host_release.rs shares. The crate
     depends on factory-api (the concierge reads each factory's MCP keys),
     github-client, net (`now`, for the workshop's App token, until R3
