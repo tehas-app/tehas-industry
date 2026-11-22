@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use factory_api::factory::Output;
-use industry::liveness::{
+use industry_loop::liveness::{
     ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, Probe, RESTART_WINDOW, RESTARTS, Reading,
     Restarts, Service, State, Verdict, factory_alerts, gather, parts, read_show, step, verdicts,
 };
@@ -237,14 +237,14 @@ fn only_the_latest_changes_are_kept() {
 fn the_state_survives_a_restart_of_the_loop() {
     let d = TestDir::new("industry-liveness");
     assert_eq!(
-        industry::liveness::load(d.path()).unwrap(),
+        industry_loop::liveness::load(d.path()).unwrap(),
         State::default()
     );
     let mut state = State::default();
     let down = judge(&reading([false, true], beat(T, Some(T), None)), T);
     step(&mut state, &down, T);
-    industry::save_liveness(d.path(), &state).unwrap();
-    let mut again = industry::liveness::load(d.path()).unwrap();
+    industry_loop::save_liveness(d.path(), &state).unwrap();
+    let mut again = industry_loop::liveness::load(d.path()).unwrap();
     assert_eq!(again, state);
     assert!(step(&mut again, &down, T + 30).is_empty(), "not said again");
 }
@@ -425,7 +425,7 @@ fn status_shows_what_fails_and_for_how_long() {
     let mut state = State::default();
     let down = judge(&reading([false, true], beat(T, Some(T), None)), T);
     step(&mut state, &down, T);
-    let snap = industry::status::Snapshot {
+    let snap = industry_loop::status::Snapshot {
         at: T + 60,
         pools: Vec::new(),
         liveness: parts(&state, &down),
@@ -434,8 +434,8 @@ fn status_shows_what_fails_and_for_how_long() {
         lines: Vec::new(),
         disk: None,
     };
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 90,
         None,
     );
@@ -445,12 +445,12 @@ fn status_shows_what_fails_and_for_how_long() {
     );
     let up = judge(&reading([true, true], beat(T, Some(T), None)), T);
     step(&mut state, &up, T + 120);
-    let snap = industry::status::Snapshot {
+    let snap = industry_loop::status::Snapshot {
         liveness: parts(&state, &up),
         ..snap
     };
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 150,
         None,
     );
@@ -483,7 +483,7 @@ async fn without_workshop_no_line_record_is_asked_for() {
         asked: Mutex::new(Vec::new()),
     };
     assert!(
-        industry::line::gather(&fake, &settings(&d, false, ""))
+        industry_loop::line::gather(&fake, &settings(&d, false, ""))
             .await
             .is_empty()
     );
@@ -501,7 +501,7 @@ async fn each_factory_s_line_record_is_read_from_workshop_s_container() {
         )],
         asked: Mutex::new(Vec::new()),
     };
-    let lines = industry::line::gather(&fake, &s).await;
+    let lines = industry_loop::line::gather(&fake, &s).await;
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].factory, "acme-web");
     assert_eq!(lines[0].problem, None);
@@ -518,7 +518,7 @@ async fn a_missing_or_foreign_line_record_is_a_problem_not_a_record() {
         answers: Vec::new(),
         asked: Mutex::new(Vec::new()),
     };
-    let lines = industry::line::gather(&missing, &s).await;
+    let lines = industry_loop::line::gather(&missing, &s).await;
     assert_eq!(lines[0].record, None);
     assert!(
         lines[0]
@@ -533,7 +533,7 @@ async fn a_missing_or_foreign_line_record_is_a_problem_not_a_record() {
         answers: vec![("cat ", out(0, &line_record("other", T)))],
         asked: Mutex::new(Vec::new()),
     };
-    let lines = industry::line::gather(&foreign, &s).await;
+    let lines = industry_loop::line::gather(&foreign, &s).await;
     assert_eq!(lines[0].record, None);
     assert!(
         lines[0].problem.as_deref().unwrap().contains("\"other\""),
@@ -545,15 +545,15 @@ async fn a_missing_or_foreign_line_record_is_a_problem_not_a_record() {
 fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
     let d = TestDir::new("industry-line");
     let s = settings(&d, true, "MW_FACTORY=acme-web\nMW_PASS_MINUTES=5\n");
-    let record = industry::line::read("acme-web", &line_record("acme-web", T)).unwrap();
-    let mut snap = industry::status::snapshot(&s, &industry::tick::Memory::default(), T);
-    snap.lines = vec![industry::line::Line {
+    let record = industry_loop::line::read("acme-web", &line_record("acme-web", T)).unwrap();
+    let mut snap = industry_loop::status::snapshot(&s, &industry_loop::tick::Memory::default(), T);
+    snap.lines = vec![industry_loop::line::Line {
         factory: "acme-web".into(),
         record: Some(record),
         problem: None,
     }];
-    let fresh = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let fresh = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 60,
         None,
     );
@@ -565,8 +565,8 @@ fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
         "{fresh}"
     );
     assert!(!fresh.contains("stale"), "{fresh}");
-    let stale = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let stale = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 901,
         None,
     );
@@ -701,12 +701,12 @@ fn what_systemctl_show_prints_reads_or_fails() {
 fn a_state_of_an_older_loop_without_restarts_loads() {
     let d = TestDir::new("industry-liveness");
     std::fs::write(
-        d.path().join(industry::liveness::LIVENESS),
+        d.path().join(industry_loop::liveness::LIVENESS),
         r#"{"failing": {}, "alerts": []}"#,
     )
     .unwrap();
     assert_eq!(
-        industry::liveness::load(d.path()).unwrap(),
+        industry_loop::liveness::load(d.path()).unwrap(),
         State::default()
     );
 }
@@ -744,7 +744,7 @@ fn each_failure_is_an_alert_on_the_pages_it_affects() {
     );
 
     // As the host message the factory is sent: a kind it shows by its word.
-    let id = industry::alerts::message(&api[0]).id;
+    let id = industry_loop::alerts::message(&api[0]).id;
     assert!(id.starts_with("industry-liveness-"), "{id}");
 
     assert!(factory_alerts(&State::default(), &factories, page).is_empty());

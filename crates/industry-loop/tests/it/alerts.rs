@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 use factory_api::Status;
 use factory_api::factory::{Backend, Output};
-use industry::alerts::{self, Alert, Change, Kind, Links, Watch};
-use industry::tick::Memory;
+use industry_loop::alerts::{self, Alert, Change, Kind, Links, Watch};
+use industry_loop::tick::Memory;
 use serde_json::{Value, json};
 
 /// 2026-11-05T08:00:00Z.
@@ -385,7 +385,8 @@ fn a_watch_survives_a_restart() {
     let back: Watch = serde_json::from_str(&saved).unwrap();
     assert_eq!(back, r.watch);
     // A saved file of a loop before alerts loads, with nothing watched.
-    let old: industry::tick::Saved = serde_json::from_str(r#"{"pools":{},"running":{}}"#).unwrap();
+    let old: industry_loop::tick::Saved =
+        serde_json::from_str(r#"{"pools":{},"running":{}}"#).unwrap();
     assert!(old.alerts.is_empty());
 }
 

@@ -855,7 +855,7 @@ pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> 
 /// hold: the records of a mesh name every caller that used the gateway, so a
 /// verb that printed them all would tell the caller about factories they did
 /// not ask about. What a request cannot answer is a request refused: a name
-/// that is not a factory of `[workshop]` never reaches here (`gate::parse`).
+/// that is not a factory of `[workshop]` never reaches here (industry's `gate::parse`).
 pub fn answer_at(records: &Path, now: DateTime<Utc>, factory: &str) -> Result<Answer, String> {
     let dir = records
         .parent()

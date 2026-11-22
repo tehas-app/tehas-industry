@@ -9,7 +9,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
-use industry::{usage, usage_db};
+use industry_loop::{usage, usage_db};
 use serde_json::Value;
 use testing::TestDir;
 
@@ -426,13 +426,13 @@ fn the_totals_are_rendered_below_the_snapshot() {
     let snap = snapshot();
     let t = usage::totals(&records(), now());
 
-    let without = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let without = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 5,
         None,
     );
-    let with = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let with = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 5,
         Some(&t),
     );
@@ -458,8 +458,8 @@ fn a_held_factory_shows_its_note_under_its_line() {
             stopped: true,
         })
     });
-    let shown = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let shown = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 5,
         None,
     );
@@ -479,14 +479,14 @@ fn a_snapshot_from_before_the_note_still_reads() {
         .as_object_mut()
         .unwrap()
         .remove("hold");
-    let back: industry::status::Snapshot = serde_json::from_value(v).unwrap();
+    let back: industry_loop::status::Snapshot = serde_json::from_value(v).unwrap();
     assert_eq!(back.pools[0].factories[0].hold, None);
 }
 
-fn snapshot() -> industry::status::Snapshot {
-    industry::status::Snapshot {
+fn snapshot() -> industry_loop::status::Snapshot {
+    industry_loop::status::Snapshot {
         at: T,
-        pools: vec![industry::status::Pool {
+        pools: vec![industry_loop::status::Pool {
             name: "main".to_owned(),
             ceiling: 4,
             max_wait: 86400,
@@ -500,8 +500,8 @@ fn snapshot() -> industry::status::Snapshot {
     }
 }
 
-fn factory(name: &str) -> industry::status::Factory {
-    industry::status::Factory {
+fn factory(name: &str) -> industry_loop::status::Factory {
+    industry_loop::status::Factory {
         name: name.to_owned(),
         priority: "high".to_owned(),
         tag: "v0.9.0".to_owned(),

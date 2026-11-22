@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 use decision::Priority;
 use factory_api::factory::{Backend, Output};
-use industry::tick::{API_EVERY, Memory, Saved, StateDir, tick};
-use industry::usage;
+use industry_loop::tick::{API_EVERY, Memory, Saved, StateDir, tick};
+use industry_loop::usage;
 use serde_json::{Value, json};
 use settings::Settings;
 use wire::disk;
@@ -1454,7 +1454,11 @@ fn dir() -> testing::TestDir {
 #[tokio::test]
 async fn what_is_saved_comes_back() {
     let d = dir();
-    assert_eq!(industry::load(&d).unwrap(), Saved::default(), "no file");
+    assert_eq!(
+        industry_loop::load(&d).unwrap(),
+        Saved::default(),
+        "no file"
+    );
     let fake = Fake::default().with("a", machine());
     let mut m = Memory::default();
     tick(
@@ -1465,16 +1469,16 @@ async fn what_is_saved_comes_back() {
         T,
     )
     .await;
-    industry::save(&d, &m.saved).unwrap();
-    assert_eq!(industry::load(&d).unwrap(), m.saved);
+    industry_loop::save(&d, &m.saved).unwrap();
+    assert_eq!(industry_loop::load(&d).unwrap(), m.saved);
     std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[test]
 fn a_malformed_saved_file_is_refused() {
     let d = dir();
-    std::fs::write(d.join(industry::SAVED), "{not json").unwrap();
-    let e = industry::load(&d).unwrap_err();
+    std::fs::write(d.join(industry_loop::SAVED), "{not json").unwrap();
+    let e = industry_loop::load(&d).unwrap_err();
     assert!(e.contains("move it away"), "{e}");
     std::fs::remove_dir_all(&d).unwrap();
 }
@@ -1484,8 +1488,12 @@ fn a_malformed_saved_file_is_refused() {
 #[test]
 fn a_saved_file_without_the_reports_loads() {
     let d = dir();
-    std::fs::write(d.join(industry::SAVED), r#"{"pools":{},"running":{"a":1}}"#).unwrap();
-    let saved = industry::load(&d).unwrap();
+    std::fs::write(
+        d.join(industry_loop::SAVED),
+        r#"{"pools":{},"running":{"a":1}}"#,
+    )
+    .unwrap();
+    let saved = industry_loop::load(&d).unwrap();
     assert_eq!(saved.running["a"], 1, "the held clocks survive");
     assert!(saved.installed.is_empty() && saved.asked.is_empty());
     std::fs::remove_dir_all(&d).unwrap();
@@ -1494,11 +1502,11 @@ fn a_saved_file_without_the_reports_loads() {
 #[test]
 fn only_one_loop_holds_the_lock() {
     let d = dir();
-    let first = industry::lock(&d).unwrap();
-    let e = industry::lock(&d).unwrap_err();
+    let first = industry_loop::lock(&d).unwrap();
+    let e = industry_loop::lock(&d).unwrap_err();
     assert!(e.contains("another loop holds"), "{e}");
     drop(first);
-    industry::lock(&d).unwrap();
+    industry_loop::lock(&d).unwrap();
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -1513,7 +1521,7 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
     let s = settings(1, &[("high", Priority::High), ("lowly", Priority::Low)]);
     let mut m = Memory::default();
     tick(&fake, &s, None, &mut m, T).await;
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry_loop::status::snapshot(&s, &m, T);
 
     let high = &snap.pools[0].factories[0];
     assert_eq!(
@@ -1530,8 +1538,8 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
     assert_eq!(lowly.limit_at, None, "no status, no limit");
 
     assert_eq!(
-        industry::status::render(
-            &industry::status::View::new(snap.clone(), Vec::new()),
+        industry_loop::status::render(
+            &industry_loop::status::View::new(snap.clone(), Vec::new()),
             T + 5,
             None
         ),
@@ -1567,7 +1575,7 @@ async fn the_snapshot_carries_what_the_decision_saw() {
     let mut m = Memory::default();
     tick(&fake, &s, None, &mut m, T).await;
     let row = |m: &Memory, name: &str| {
-        industry::status::snapshot(&s, m, T).pools[0]
+        industry_loop::status::snapshot(&s, m, T).pools[0]
             .factories
             .iter()
             .find(|f| f.name == name)
@@ -1622,7 +1630,7 @@ async fn the_status_shows_each_factory_versions() {
     );
     let mut m = Memory::default();
     tick(&fake, &s, None, &mut m, T).await;
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry_loop::status::snapshot(&s, &m, T);
     let row = |name: &str| {
         snap.pools[0]
             .factories
@@ -1639,8 +1647,8 @@ async fn the_status_shows_each_factory_versions() {
     assert_eq!(row("before").versions, None, "its tehas does not say");
     assert_eq!(row("gone").versions, None, "no answer, nothing said");
 
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T,
         None,
     );
@@ -1669,7 +1677,7 @@ async fn the_status_shows_each_factory_versions() {
         })
     });
     tick(&fake, &s, None, &mut m, T + 15).await;
-    let snap = industry::status::snapshot(&s, &m, T + 15);
+    let snap = industry_loop::status::snapshot(&s, &m, T + 15);
     let new = snap.pools[0]
         .factories
         .iter()
@@ -1689,7 +1697,7 @@ async fn the_status_shows_each_factory_versions() {
         })
     });
     tick(&fake, &s, None, &mut m, T + 30).await;
-    let snap = industry::status::snapshot(&s, &m, T + 30);
+    let snap = industry_loop::status::snapshot(&s, &m, T + 30);
     assert_eq!(
         snap.pools[0]
             .factories
@@ -1714,13 +1722,13 @@ async fn the_status_shows_a_factory_at_its_token_budget() {
     let mut m = Memory::default();
     tick(&fake, &s, None, &mut m, T).await;
 
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry_loop::status::snapshot(&s, &m, T);
     assert_eq!(
         snap.pools[0].factories[0].why.as_deref(),
         Some("token budget spent")
     );
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T,
         None,
     );
@@ -1738,13 +1746,13 @@ async fn the_status_shows_what_the_analytics_copy_needs() {
     let s = settings(1, &[("high", Priority::High)]);
     let mut m = Memory::default();
     tick(&fake, &s, None, &mut m, T).await;
-    let mut snap = industry::status::snapshot(&s, &m, T);
+    let mut snap = industry_loop::status::snapshot(&s, &m, T);
     snap.set_analytics(|name| {
         (name == "high").then(|| "analytics: last copied 8 days ago".to_owned())
     });
     assert_eq!(
-        industry::status::render(
-            &industry::status::View::new(snap.clone(), Vec::new()),
+        industry_loop::status::render(
+            &industry_loop::status::View::new(snap.clone(), Vec::new()),
             T + 5,
             None
         ),
@@ -1757,7 +1765,7 @@ async fn the_status_shows_what_the_analytics_copy_needs() {
 
 #[test]
 fn an_old_snapshot_says_the_loop_may_have_stopped() {
-    let snap = industry::status::Snapshot {
+    let snap = industry_loop::status::Snapshot {
         at: T,
         pools: Vec::new(),
         liveness: Vec::new(),
@@ -1766,15 +1774,15 @@ fn an_old_snapshot_says_the_loop_may_have_stopped() {
         lines: Vec::new(),
         disk: None,
     };
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
-        T + industry::status::STOPPED_AFTER + 1,
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
+        T + industry_loop::status::STOPPED_AFTER + 1,
         None,
     );
     assert!(text.contains("the loop may have stopped"), "{text}");
     assert!(
-        !industry::status::render(
-            &industry::status::View::new(snap.clone(), Vec::new()),
+        !industry_loop::status::render(
+            &industry_loop::status::View::new(snap.clone(), Vec::new()),
             T + 30,
             None
         )
@@ -1787,7 +1795,7 @@ fn an_old_snapshot_says_the_loop_may_have_stopped() {
 async fn the_snapshot_is_saved_and_read_back() {
     let d = dir();
     assert!(
-        industry::load_status(&d)
+        industry_loop::load_status(&d)
             .unwrap_err()
             .contains("has the loop run here"),
         "no file"
@@ -1796,9 +1804,9 @@ async fn the_snapshot_is_saved_and_read_back() {
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
     tick(&fake, &s, None, &mut m, T).await;
-    let snap = industry::status::snapshot(&s, &m, T);
-    industry::save_status(&d, &snap).unwrap();
-    assert_eq!(industry::load_status(&d).unwrap(), snap);
+    let snap = industry_loop::status::snapshot(&s, &m, T);
+    industry_loop::save_status(&d, &snap).unwrap();
+    assert_eq!(industry_loop::load_status(&d).unwrap(), snap);
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -1811,11 +1819,11 @@ async fn the_snapshot_carries_the_features_the_settings_derive() {
     let mut s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
     tick(&fake, &s, None, &mut m, T).await;
-    let none = industry::status::snapshot(&s, &m, T);
+    let none = industry_loop::status::snapshot(&s, &m, T);
     assert!(none.features.is_empty(), "{:?}", none.features);
     assert!(
-        !industry::status::render(
-            &industry::status::View::new(none.clone(), Vec::new()),
+        !industry_loop::status::render(
+            &industry_loop::status::View::new(none.clone(), Vec::new()),
             T,
             None
         )
@@ -1827,32 +1835,35 @@ async fn the_snapshot_carries_the_features_the_settings_derive() {
     s.archive = Some(settings::Archive {
         dir: d.join("archive"),
     });
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry_loop::status::snapshot(&s, &m, T);
     assert_eq!(snap.features, s.features());
     assert_eq!(snap.features, ["gateway", "archive"]);
     assert!(
-        industry::status::render(
-            &industry::status::View::new(snap.clone(), Vec::new()),
+        industry_loop::status::render(
+            &industry_loop::status::View::new(snap.clone(), Vec::new()),
             T,
             None
         )
         .ends_with("\nfeatures: gateway, archive"),
         "{}",
-        industry::status::render(
-            &industry::status::View::new(snap.clone(), Vec::new()),
+        industry_loop::status::render(
+            &industry_loop::status::View::new(snap.clone(), Vec::new()),
             T,
             None
         )
     );
-    industry::save_status(&d, &snap).unwrap();
-    assert_eq!(industry::load_status(&d).unwrap().features, snap.features);
+    industry_loop::save_status(&d, &snap).unwrap();
+    assert_eq!(
+        industry_loop::load_status(&d).unwrap().features,
+        snap.features
+    );
     std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[test]
 fn a_snapshot_written_before_features_reads_with_none() {
     let old = json!({"at": T, "pools": []});
-    let snap: industry::status::Snapshot = serde_json::from_value(old).unwrap();
+    let snap: industry_loop::status::Snapshot = serde_json::from_value(old).unwrap();
     assert!(snap.features.is_empty());
 }
 
@@ -1973,10 +1984,10 @@ async fn a_reported_tag_that_is_not_one_line_is_refused_and_said() {
     );
     assert!(m.saved.installed.is_empty(), "kept out of what is saved");
 
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry_loop::status::snapshot(&s, &m, T);
     assert_eq!(snap.pools[0].factories[0].installed, None);
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T,
         None,
     );
@@ -2000,10 +2011,10 @@ async fn a_reported_tag_of_200_characters_is_refused() {
     );
     assert!(m.saved.installed.is_empty(), "kept out of what is saved");
 
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry_loop::status::snapshot(&s, &m, T);
     assert_eq!(snap.pools[0].factories[0].installed, None);
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T,
         None,
     );
@@ -2042,13 +2053,13 @@ async fn what_a_factory_reports_survives_a_restart_and_a_silence() {
     let mut m = Memory::default();
     let log = tick(&fake, &s, None, &mut m, T).await;
     assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
-    industry::save(&d, &m.saved).unwrap();
-    assert_eq!(industry::load(&d).unwrap(), m.saved);
+    industry_loop::save(&d, &m.saved).unwrap();
+    assert_eq!(industry_loop::load(&d).unwrap(), m.saved);
 
     // A loop that starts again knows what the factory last reported, and
     // says the drift again because it has not said it before.
     let mut again = Memory {
-        saved: industry::load(&d).unwrap(),
+        saved: industry_loop::load(&d).unwrap(),
         ..Memory::default()
     };
     let log = tick(&fake, &s, None, &mut again, T + 30).await;
@@ -2075,7 +2086,7 @@ async fn the_status_says_a_factory_runs_another_tag_than_its_own() {
     );
     let mut m = Memory::default();
     tick(&fake, &s, None, &mut m, T).await;
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry_loop::status::snapshot(&s, &m, T);
     let both = &snap.pools[0].factories;
     assert_eq!(
         (both[0].tag.as_str(), both[1].tag.as_str()),
@@ -2084,8 +2095,8 @@ async fn the_status_says_a_factory_runs_another_tag_than_its_own() {
     assert_eq!(both[0].installed.as_deref(), Some("v0.9.9"));
     assert_eq!(both[1].installed.as_deref(), Some("v0.8.0"));
 
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T,
         None,
     );
@@ -2144,13 +2155,13 @@ async fn drift_is_said_no_more_the_turn_after_the_factory_reports_its_tag() {
     assert!(m.drift.is_empty(), "{:?}", m.drift);
     assert_eq!(m.saved.installed["a"], "v0.8.0");
 
-    let snap = industry::status::snapshot(&s, &m, T + 30);
+    let snap = industry_loop::status::snapshot(&s, &m, T + 30);
     assert_eq!(
         snap.pools[0].factories[0].installed.as_deref(),
         Some("v0.8.0")
     );
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 30,
         None,
     );
@@ -2202,7 +2213,7 @@ async fn a_factory_that_stops_reporting_a_tag_stops_being_drift() {
     );
     assert!(m.saved.installed.is_empty(), "the old report is gone");
     assert!(m.drift.is_empty(), "{:?}", m.drift);
-    let snap = industry::status::snapshot(&s, &m, T + 30);
+    let snap = industry_loop::status::snapshot(&s, &m, T + 30);
     assert_eq!(snap.pools[0].factories[0].installed, None);
     fake.take();
 
@@ -2359,13 +2370,13 @@ async fn a_factory_with_room_that_starts_nothing_is_reported_stuck_once() {
     assert_eq!(said, [STUCK], "said at the turn past stuck_after");
     assert_eq!(now - 30 - T, settings::STUCK_AFTER_DEFAULT + 30);
 
-    let snap = industry::status::snapshot(&s, &m, now - 30);
+    let snap = industry_loop::status::snapshot(&s, &m, now - 30);
     let f = &snap.pools[0].factories[0];
     assert!(f.stuck);
     assert_eq!(f.stuck_for, settings::STUCK_AFTER_DEFAULT + 30);
     assert!(f.blockers.is_empty(), "its tehas does not say them");
-    let shown = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let shown = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         now - 30,
         None,
     );
@@ -2388,7 +2399,7 @@ async fn a_factory_with_room_that_starts_nothing_is_reported_stuck_once() {
     });
     let log = tick(&fake, &s, None, &mut m, now).await;
     assert!(log.iter().any(|l| l == "a: no longer stuck"), "{log:?}");
-    assert!(!industry::status::snapshot(&s, &m, now).pools[0].factories[0].stuck);
+    assert!(!industry_loop::status::snapshot(&s, &m, now).pools[0].factories[0].stuck);
 }
 
 /// The millwright's skill says what to do with a stuck report, in the words
@@ -2516,9 +2527,9 @@ async fn the_disk_hold_gives_every_factory_0_and_lifts_on_its_own() {
         "{calls:?}"
     );
     assert!(m.disk.as_ref().is_some_and(|h| h.holding));
-    let snap = industry::status::snapshot(&s, &m, T);
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let snap = industry_loop::status::snapshot(&s, &m, T);
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T,
         None,
     );
@@ -2580,7 +2591,7 @@ async fn no_finding_holds_nothing() {
         "{log:?}"
     );
     assert!(!log.iter().any(|l| l.starts_with("disk:")), "{log:?}");
-    let snap = serde_json::to_value(industry::status::snapshot(&s, &m, T)).unwrap();
+    let snap = serde_json::to_value(industry_loop::status::snapshot(&s, &m, T)).unwrap();
     let hold = m.disk.unwrap();
     assert!(!hold.holding && hold.at.is_none(), "{hold:?}");
     // Every field is written, null where it is not known: the workshop
@@ -2643,13 +2654,13 @@ async fn a_drained_factory_raises_paused_and_undraining_clears_it() {
         alert(&tick(&fake, &s, None, &mut m, T + 7230).await).is_empty(),
         "said once"
     );
-    let snap = industry::status::snapshot(&s, &m, T + 7230);
+    let snap = industry_loop::status::snapshot(&s, &m, T + 7230);
     let a = &snap.pools[0].factories[0];
     assert_eq!(a.alerts.len(), 1);
     assert_eq!(a.alerts[0].since, T);
     assert!(snap.pools[0].factories[1].alerts.is_empty());
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 7230,
         None,
     );
@@ -2660,7 +2671,7 @@ async fn a_drained_factory_raises_paused_and_undraining_clears_it() {
     assert_eq!(alert(&log).len(), 1);
     assert!(alert(&log)[0].starts_with("a: alert paused ended"));
     assert!(
-        industry::status::snapshot(&s, &m, T + 7260).pools[0].factories[0]
+        industry_loop::status::snapshot(&s, &m, T + 7260).pools[0].factories[0]
             .alerts
             .is_empty()
     );
@@ -2686,9 +2697,9 @@ async fn industry_status_says_what_an_earlier_disk_guard_froze() {
     // As provision writes the guard's last turn (`hold_beside`).
     hold.freezes = vec!["acme-web: freeze #12 (tehas-work-12): done: frozen".to_owned()];
     tick(&fake, &s, Some(beside(&state, hold)), &mut m, T).await;
-    let snap = industry::status::snapshot(&s, &m, T);
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let snap = industry_loop::status::snapshot(&s, &m, T);
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T,
         None,
     );
@@ -2713,8 +2724,10 @@ fn with_wip(mut s: Settings, name: &str, cap: u32) -> Settings {
 }
 
 fn reviewed(m: &mut Memory, name: &str, at: i64, count: Result<u32, String>) {
-    m.reviews
-        .insert(name.to_owned(), industry::reviews::Read::new(at, count));
+    m.reviews.insert(
+        name.to_owned(),
+        industry_loop::reviews::Read::new(at, count),
+    );
 }
 
 #[tokio::test]
@@ -2775,7 +2788,7 @@ async fn a_stale_count_is_no_count() {
     let s = with_wip(settings(4, &[("a", Priority::Normal)]), "a", 3);
     let mut m = Memory::default();
     reviewed(&mut m, "a", T, Ok(0));
-    let later = T + industry::reviews::STALE_AFTER + 1;
+    let later = T + industry_loop::reviews::STALE_AFTER + 1;
     let log = tick(&fake, &s, None, &mut m, later).await;
     assert_eq!(
         log,
@@ -2794,12 +2807,12 @@ async fn no_wip_reads_no_pull_requests() {
     let mut m = Memory::default();
     let log = tick(&fake, &s, None, &mut m, T).await;
     assert_eq!(log, ["a: 1 cycles, plan on, given"]);
-    assert!(industry::reviews::due(&s, &m.reviews, &BTreeSet::new(), T).is_empty());
+    assert!(industry_loop::reviews::due(&s, &m.reviews, &BTreeSet::new(), T).is_empty());
 }
 
 #[test]
 fn only_a_factory_with_a_wip_is_read_and_then_every_so_often() {
-    use industry::reviews::{EVERY, Read, due};
+    use industry_loop::reviews::{EVERY, Read, due};
     let s = with_wip(
         settings(4, &[("a", Priority::Normal), ("b", Priority::Normal)]),
         "a",
@@ -2852,16 +2865,23 @@ async fn a_cycle_that_ends_between_reads_still_fills_its_slot() {
     );
 
     // The next read sees #2's pull request; the cap still holds.
-    let mut read = industry::reviews::Read::new(T + industry::reviews::EVERY, Ok(1));
+    let mut read = industry_loop::reviews::Read::new(T + industry_loop::reviews::EVERY, Ok(1));
     read.ran = m.running_issues["a"].clone();
     m.reviews.insert("a".to_owned(), read);
-    let log = tick(&fake, &s, None, &mut m, T + industry::reviews::EVERY).await;
+    let log = tick(&fake, &s, None, &mut m, T + industry_loop::reviews::EVERY).await;
     assert!(log.is_empty(), "{log:?}");
 
     // A review done frees the slot.
-    reviewed(&mut m, "a", T + 2 * industry::reviews::EVERY, Ok(0));
+    reviewed(&mut m, "a", T + 2 * industry_loop::reviews::EVERY, Ok(0));
     m.reviews.get_mut("a").unwrap().ran = [1].into();
-    let log = tick(&fake, &s, None, &mut m, T + 2 * industry::reviews::EVERY).await;
+    let log = tick(
+        &fake,
+        &s,
+        None,
+        &mut m,
+        T + 2 * industry_loop::reviews::EVERY,
+    )
+    .await;
     assert_eq!(log, ["a: 2 cycles, plan on, given"]);
 }
 
@@ -2896,13 +2916,13 @@ async fn a_cycle_that_ends_before_the_read_of_its_turn_is_not_lost() {
     running(&fake, "a", &[1, 2]);
     reviewed(&mut m, "a", T, Ok(0));
     tick(&fake, &s, None, &mut m, T).await;
-    // #2 ended, and the read at T + industry::reviews::EVERY did not see its pull request
+    // #2 ended, and the read at T + industry_loop::reviews::EVERY did not see its pull request
     // labelled yet.
-    let mut read = industry::reviews::Read::new(T + industry::reviews::EVERY, Ok(0));
+    let mut read = industry_loop::reviews::Read::new(T + industry_loop::reviews::EVERY, Ok(0));
     read.ran = m.running_issues["a"].clone();
     m.reviews.insert("a".to_owned(), read);
     running(&fake, "a", &[1]);
-    let log = tick(&fake, &s, None, &mut m, T + industry::reviews::EVERY).await;
+    let log = tick(&fake, &s, None, &mut m, T + industry_loop::reviews::EVERY).await;
     assert_eq!(log, ["a: 1 cycles, plan on, wip full"], "still full");
 }
 

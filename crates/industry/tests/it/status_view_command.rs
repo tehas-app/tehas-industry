@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process;
 
-use industry::status::{SkillRepo, Snapshot};
+use industry_loop::status::{SkillRepo, Snapshot};
 use serde_json::Value;
 use testing::TestDir;
 use testing::schema::check;
@@ -51,7 +51,7 @@ fn run(args: &[&Path]) -> (i32, String, String) {
 fn the_command_prints_the_sample() {
     let d = TestDir::new("industry-status-view");
     let (snapshot, _) = snapshot_of_sample();
-    industry::save_status(&d, &snapshot).unwrap();
+    industry_loop::save_status(&d, &snapshot).unwrap();
     let state = d.to_path_buf();
     let (code, out, err) = run(&[
         Path::new("status"),

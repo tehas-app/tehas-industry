@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use factory_api::factory::{Backend, Output};
-use industry::reviews::Read;
-use industry::tick::{Memory, Saved, land_refreshes, send_refreshes, tick, wait_refreshes};
 use industry_loop::control::refresh::{Closing, Mergeable, Outcome, Pull};
+use industry_loop::reviews::Read;
+use industry_loop::tick::{Memory, Saved, land_refreshes, send_refreshes, tick, wait_refreshes};
 use serde_json::{Value, json};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
@@ -502,7 +502,7 @@ async fn a_slow_runner_does_not_hold_the_limit_back() {
 #[test]
 fn the_asks_wait_out_one_whole_refresh() {
     assert!(wire::refreshes::REFRESH_TIMEOUT > Duration::from_secs(20));
-    assert!(industry::tick::REFRESH_WITHIN > wire::refreshes::REFRESH_TIMEOUT);
+    assert!(industry_loop::tick::REFRESH_WITHIN > wire::refreshes::REFRESH_TIMEOUT);
 }
 
 #[test]
@@ -531,7 +531,7 @@ async fn status_shows_the_asks() {
         vec![pull(50, HEAD), pull(51, HEAD), pull(52, HEAD)],
     )
     .await;
-    let snap = industry::status::snapshot(&settings(), &m, T + 240);
+    let snap = industry_loop::status::snapshot(&settings(), &m, T + 240);
     let web = &snap.pools[0].factories[0];
     let json = serde_json::to_value(web).unwrap();
     assert_eq!(
@@ -543,8 +543,8 @@ async fn status_shows_the_asks() {
         ])
     );
     assert_eq!(json["refreshes"]["hold"], Value::Null);
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 240,
         None,
     );
@@ -566,13 +566,13 @@ async fn a_lasting_refresh_hold_warns_in_status() {
     let mut m = Memory::default();
     turn(&fake, &mut m, T, vec![]).await;
     let s = settings();
-    let snap = industry::status::snapshot(&s, &m, T);
+    let snap = industry_loop::status::snapshot(&s, &m, T);
     let hold = snap.pools[0].factories[0].refreshes.hold.clone().unwrap();
     assert_eq!(hold.text, "refreshes are off on this host");
     assert_eq!(hold.since, T);
     assert!(!hold.lasts);
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T,
         None,
     );
@@ -584,7 +584,7 @@ async fn a_lasting_refresh_hold_warns_in_status() {
 
     let later = T + industry_loop::control::refresh::HOLD_WARN_AFTER;
     turn(&fake, &mut m, later, vec![]).await;
-    let snap = industry::status::snapshot(&s, &m, later);
+    let snap = industry_loop::status::snapshot(&s, &m, later);
     assert!(
         snap.pools[0].factories[0]
             .refreshes
@@ -593,8 +593,8 @@ async fn a_lasting_refresh_hold_warns_in_status() {
             .unwrap()
             .lasts
     );
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         later,
         None,
     );
@@ -612,7 +612,7 @@ async fn a_lasting_refresh_hold_warns_in_status() {
     // Gone: so is the warning.
     *fake.hold.lock().unwrap() = None;
     turn(&fake, &mut m, later + 120, vec![]).await;
-    let snap = industry::status::snapshot(&s, &m, later + 120);
+    let snap = industry_loop::status::snapshot(&s, &m, later + 120);
     assert_eq!(snap.pools[0].factories[0].refreshes.hold, None);
 }
 
@@ -658,9 +658,9 @@ async fn a_refresh_meeting_running_or_ordered_work_is_held_and_said() {
     assert!(fake.refreshes().is_empty());
     let why = "refresh of #1 held: it changes src/q.rs too, and #7: the start order lets it start";
     assert!(log.iter().any(|l| l == &format!("web: {why}")), "{log:?}");
-    let snap = industry::status::snapshot(&s, &m, T + 120);
-    let text = industry::status::render(
-        &industry::status::View::new(snap.clone(), Vec::new()),
+    let snap = industry_loop::status::snapshot(&s, &m, T + 120);
+    let text = industry_loop::status::render(
+        &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 120,
         None,
     );
@@ -685,7 +685,7 @@ async fn a_refresh_meeting_running_or_ordered_work_is_held_and_said() {
     fake.take();
     turn(&fake, &mut m, T + 360, vec![p.clone()]).await;
     assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
-    let snap = industry::status::snapshot(&s, &m, T + 360);
+    let snap = industry_loop::status::snapshot(&s, &m, T + 360);
     assert!(snap.pools[0].factories[0].refreshes.held.is_empty());
 }
 

@@ -3,7 +3,7 @@
 //! is the sample, and a reader refuses a version it does not know. That the
 //! command prints it is status_view_command.rs, in industry.
 
-use industry::status::{API, SkillRepo, Snapshot, View};
+use industry_loop::status::{API, SkillRepo, Snapshot, View};
 use serde_json::Value;
 use testing::schema::check;
 
