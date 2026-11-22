@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::comment::norm;
-use crate::facts::{Facts, NO_PARK_OPTIONS, NO_PARK_REFINE_OPTIONS, REFINE};
+use crate::facts::{Facts, NO_PARK_KEY, NO_PARK_OPTIONS, NO_PARK_REFINE_OPTIONS, REFINE};
 use crate::marker::Action;
 
 pub const WHY_MAX: usize = 1500;
@@ -35,13 +35,15 @@ pub struct Decision {
     pub issue: u64,
     pub action: Action,
     pub why: String,
-    pub change: Option<String>,
     pub note: Option<String>,
     pub question: String,
     pub options: Vec<String>,
     pub precedent: Vec<Precedent>,
     /// Why the script turned the model's choice into `person`.
     pub demoted: Option<String>,
+    /// The key of a question the script asks itself, carried in the
+    /// comment's [`marker::asked_line`](crate::marker::asked_line).
+    pub asked: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -65,7 +67,6 @@ struct Given {
     issue: u64,
     action: String,
     why: String,
-    change: Option<String>,
     note: Option<String>,
     question: Option<String>,
     options: Option<Vec<String>>,
@@ -84,7 +85,6 @@ fn valid(g: &Given) -> Option<Action> {
     let action = Action::from_word(&g.action)?;
     let ok = text(&g.why, WHY_MAX)
         && match action {
-            Action::Change => g.change.as_deref().is_some_and(|c| text(c, TEXT_MAX)),
             Action::Person => g.note.as_deref().is_none_or(|n| text(n, TEXT_MAX)),
             Action::Ask => {
                 g.question.as_deref().is_some_and(|q| text(q, QUESTION_MAX))
@@ -107,7 +107,6 @@ fn to_person(mut d: Decision, why: String) -> Decision {
         d.why
     ));
     d.action = Action::Person;
-    d.change = None;
     d.question.clear();
     d.options.clear();
     d.demoted = Some(why);
@@ -126,12 +125,12 @@ pub fn script_ask(f: &Facts) -> Option<Decision> {
         issue: f.number,
         action: Action::Ask,
         why: "The facts millwright reads are incomplete, so it asks rather than guess.".into(),
-        change: None,
         note: None,
         question: q,
         options: options.iter().map(|s| (*s).to_owned()).collect(),
         precedent: Vec::new(),
         demoted: None,
+        asked: Some(NO_PARK_KEY),
     })
 }
 
@@ -180,12 +179,12 @@ pub fn check(
             issue: g.issue,
             action,
             why: g.why,
-            change: g.change,
             note: g.note,
             question: g.question.unwrap_or_default(),
             options: g.options.unwrap_or_default(),
             precedent,
             demoted: None,
+            asked: None,
         };
         kept.push(judge(d, f));
     }
@@ -200,17 +199,15 @@ fn judge(d: Decision, f: &Facts) -> Decision {
     if !f.actions.contains(&d.action) {
         let why = if let Some(w) = &f.only_person {
             w.clone()
-        } else if f.approval == REFINE && matches!(d.action, Action::Retry | Action::Change) {
+        } else if f.approval == REFINE && d.action == Action::Retry {
             format!(
                 "a person's `{REFINE}` approved it, and millwright's `tehas start` starts no planning session"
             )
         } else {
             match d.action {
                 Action::Retry => {
-                    "it already started a cycle on this issue, so a second must change something".into()
-                }
-                Action::Change => {
-                    "this factory gives a cycle no images or files, so a change would reach no cycle".into()
+                    "it already started a cycle on this issue, and a second is a person's to start"
+                        .into()
                 }
                 Action::Ask => "a person answered its question already".into(),
                 Action::Person => unreachable!("person is always allowed"),
@@ -219,18 +216,8 @@ fn judge(d: Decision, f: &Facts) -> Decision {
         return to_person(d, why);
     }
     let rests = !d.precedent.is_empty();
-    let needs = matches!(d.action, Action::Retry | Action::Change);
-    if needs && !rests && !(d.action == Action::Retry && f.outage) {
+    if d.action == Action::Retry && !rests && !f.outage {
         return to_person(d, "it named no past ticket the factory could find".into());
-    }
-    if d.action == Action::Change
-        && let (Some(last), Some(new)) = (&f.last_change, &d.change)
-        && norm(last) == norm(new)
-    {
-        return to_person(
-            d,
-            "its change repeats the last one, which did not work".into(),
-        );
     }
     if d.action == Action::Ask && f.asked.iter().any(|q| norm(q) == norm(&d.question)) {
         return to_person(d, "it asked this before".into());

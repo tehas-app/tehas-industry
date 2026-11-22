@@ -18,7 +18,6 @@ fn factory() -> Factory {
         allowed: vec!["alice".into()],
         control: 1,
         max_starts: 2,
-        gives_files: true,
     }
 }
 

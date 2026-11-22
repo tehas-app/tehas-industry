@@ -128,17 +128,6 @@ pub trait HostStart {
     fn start(&self, project: &str, issue: u64) -> impl Future<Output = Result<(), String>>;
 }
 
-/// For a run that starts nothing: every start it asks for fails.
-pub struct NoHostStart;
-
-impl HostStart for NoHostStart {
-    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
-        Err(format!(
-            "{project}: #{issue}: this run starts nothing from the host"
-        ))
-    }
-}
-
 /// What a run did for one factory, for the log.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -154,7 +143,7 @@ impl Report {
     pub fn line(&self, project: &str) -> String {
         let count = |a: Action| self.done.iter().filter(|(_, b)| *b == a).count();
         let mut line = format!(
-            "{project}: waiting={} read={} given={} invalid={} demoted={} over={} retry={} change={} person={} ask={}",
+            "{project}: waiting={} read={} given={} invalid={} demoted={} over={} retry={} person={} ask={}",
             self.waiting,
             self.plan.read,
             self.plan.given,
@@ -162,7 +151,6 @@ impl Report {
             self.plan.demoted,
             self.plan.over,
             count(Action::Retry),
-            count(Action::Change),
             count(Action::Person),
             count(Action::Ask),
         );
@@ -294,14 +282,13 @@ pub async fn run(
             &comment::render(&d, &f.repo, model.name(), &before.approved_by),
         )?;
         match d.action {
-            Action::Retry | Action::Change => host.start(&f.project, d.issue).await?,
+            Action::Retry => host.start(&f.project, d.issue).await?,
             Action::Person | Action::Ask => gh.add_label(&f.repo, d.issue, ESCALATED)?,
         }
         // A person's answer ends the hold the question put on, as the
         // question's comment says (tehas-industry#1267). A decision that
         // leaves the issue to a person keeps the label it just applied.
-        let answered =
-            before.answer.is_some() && matches!(d.action, Action::Retry | Action::Change);
+        let answered = before.answer.is_some() && d.action == Action::Retry;
         if answered && now.labels.iter().any(|l| l == ESCALATED) {
             gh.remove_label(&f.repo, d.issue, ESCALATED).map_err(|e| {
                 format!(

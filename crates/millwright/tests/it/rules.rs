@@ -21,7 +21,6 @@ fn factory() -> Factory {
         allowed: vec!["alice".into(), "carol".into()],
         control: 1,
         max_starts: 2,
-        gives_files: true,
     }
 }
 
@@ -104,7 +103,6 @@ fn decision(action: Action) -> Decision {
         issue: 7,
         action,
         why: "Because.".into(),
-        change: Some("Run the migration first.".into()),
         note: Some("Decide the scope.".into()),
         question: "Should the export include hidden columns?".into(),
         options: vec!["Yes, all columns.".into(), "No, visible ones only.".into()],
@@ -113,6 +111,7 @@ fn decision(action: Action) -> Decision {
             comment: None,
         }],
         demoted: None,
+        asked: None,
     }
 }
 
@@ -178,7 +177,7 @@ fn millwright_s_marker_from_before_the_rename_no_longer_counts() {
 
 #[test]
 fn a_comment_starts_with_the_marker_tehas_reads() {
-    for a in [Action::Retry, Action::Change, Action::Person, Action::Ask] {
+    for a in [Action::Retry, Action::Person, Action::Ask] {
         let body = comment::render(&decision(a), "acme/web", "m", "alice");
         assert_eq!(marker::decision(&body, 7), Some(a));
         assert!(body.contains("**Precedent:** #3"));
@@ -187,9 +186,9 @@ fn a_comment_starts_with_the_marker_tehas_reads() {
 
 #[test]
 fn the_model_s_text_pings_nobody_and_hides_nothing() {
-    let mut d = decision(Action::Change);
+    let mut d = decision(Action::Person);
     d.why = "Ask @alice <!-- hidden -->".into();
-    d.change = Some("Tell @bob.".into());
+    d.note = Some("Tell @bob.".into());
     let body = comment::render(&d, "acme/web", "m", "alice");
     assert!(!body.contains("@alice") && !body.contains("@bob"));
     assert!(body.contains("@\u{200b}alice"));
@@ -197,14 +196,7 @@ fn the_model_s_text_pings_nobody_and_hides_nothing() {
 }
 
 #[test]
-fn a_change_and_a_question_are_read_back_from_the_comment() {
-    let mut d = decision(Action::Change);
-    d.change = Some("First line.\n\nThird line.".into());
-    let body = comment::render(&d, "acme/web", "m", "alice");
-    assert_eq!(
-        comment::change_of(&body).as_deref(),
-        Some("First line.\n\nThird line.")
-    );
+fn a_question_is_read_back_from_the_comment() {
     let body = comment::render(&decision(Action::Ask), "acme/web", "m", "alice");
     assert_eq!(
         comment::question_of(&body).as_deref(),
@@ -456,23 +448,6 @@ fn only_the_bot_s_park_markers_count() {
     assert_eq!(f.script_question.as_deref(), Some(facts::NO_PARK_QUESTION));
 }
 
-/// A start is the factory's `tehas start`, whose approval carries no
-/// comment to the cycle, so a change would reach it as a plain retry: no
-/// factory is offered one, whatever it gives a cycle.
-#[test]
-fn no_factory_gets_a_change() {
-    for gives_files in [true, false] {
-        let fac = Factory {
-            gives_files,
-            ..factory()
-        };
-        let Read::Decide(f) = facts::read(&parked(), &fac, &BTreeSet::new()) else {
-            panic!()
-        };
-        assert_eq!(f.actions, [Action::Retry, Action::Person, Action::Ask]);
-    }
-}
-
 /// The start is the approving person's act: the facts name who applied
 /// the `tehas:ready` it rests on, and a label from outside the allowed list
 /// since does not take that over.
@@ -669,18 +644,88 @@ fn a_question_waits_for_an_answer_from_a_writer() {
     assert_eq!(f.asked, ["Should the export include hidden columns?"]);
 }
 
+/// Millwright no longer decides `change`, but an older comment's `change`
+/// was a start, and it still counts as one: fewer starts would let more
+/// through.
 #[test]
-fn the_last_change_is_read_back_for_the_sameness_check() {
+fn an_older_change_still_counts_as_a_start() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-millwright", 12));
-    i.comments
-        .push(mine(7, Action::Change, 12, 101, &decision(Action::Change)));
+    i.comments.push(said(
+        101,
+        "acme-millwright",
+        12,
+        "<!-- tehas:millwright issue=7 action=change -->\nWork differently.",
+    ));
+    assert_eq!(skip(&i), Skip::Decided);
     i.comments
         .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    let f = decide(&i);
+    assert_eq!(f.starts, 1);
+    assert_eq!(f.actions, [Action::Person, Action::Ask]);
     assert_eq!(
-        decide(&i).last_change.as_deref(),
-        Some("Run the migration first.")
+        marker::decision(&i.comments[1].body, 7),
+        Some(Action::Retry)
     );
+}
+
+/// Neither question the script asks promises that millwright applies
+/// `tehas:ready`: a start is `tehas start`, and a refine is a person's.
+#[test]
+fn the_script_s_options_never_promise_a_label_from_millwright() {
+    for o in facts::NO_PARK_OPTIONS
+        .iter()
+        .chain(&facts::NO_PARK_REFINE_OPTIONS)
+    {
+        assert!(!o.contains(facts::READY), "{o}");
+        assert!(!o.contains("millwright applies"), "{o}");
+    }
+    assert!(facts::NO_PARK_OPTIONS[0].contains("`tehas start`"));
+    assert!(!facts::NO_PARK_REFINE_QUESTION.contains("grant"));
+}
+
+/// The script's question is known by the asked line its comment carries,
+/// not by its words, so a reword asks no live issue again. A comment from
+/// before the line is still known by the words it was asked in.
+#[test]
+fn the_script_s_question_is_known_by_its_asked_line() {
+    let mut i = parked();
+    i.comments.clear();
+    let d = check::script_ask(&decide(&i)).unwrap();
+    assert_eq!(d.asked, Some(facts::NO_PARK_KEY));
+    let body = comment::render(&d, "acme/web", "m", "alice");
+    assert!(
+        body.ends_with("\n<!-- tehas:millwright asked=no-park -->"),
+        "{body}"
+    );
+    assert_eq!(marker::asked(&body), Some(facts::NO_PARK_KEY));
+
+    // Other words, the same line: asked already.
+    let reworded = body.replace("Should it start the issue again", "Should it go again");
+    i.comments.push(said(101, "acme-millwright", 12, &reworded));
+    assert_eq!(decide(&i).script_question, None);
+
+    // The refine question in its words of before, with no line: asked too.
+    let mut r = refined();
+    r.comments.clear();
+    let old = "A person's `tehas:refine` asked for a refining session on this issue, and the factory's last comment carries no park marker, so millwright cannot tell how the session stopped. Millwright's grant starts no planning session. Should a person apply `tehas:refine` again as it is, or change the request first?";
+    let mut before = check::script_ask(&decide(&r)).unwrap();
+    before.question = old.into();
+    before.asked = None;
+    r.comments.push(said(
+        101,
+        "acme-millwright",
+        12,
+        &comment::render(&before, "acme/web", "m", "alice"),
+    ));
+    assert_eq!(decide(&r).script_question, None);
+
+    // A model's own question carries no line, and is not the script's.
+    let mut j = parked();
+    j.comments.clear();
+    j.comments
+        .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
+    assert!(marker::asked(&j.comments[0].body).is_none());
+    assert!(decide(&j).script_question.is_some());
 }
 
 #[test]
@@ -789,29 +834,7 @@ fn a_choice_outside_the_allowed_actions_goes_to_a_person_with_the_reason() {
         d[0].demoted
             .as_deref()
             .unwrap()
-            .contains("a second must change something")
-    );
-}
-
-#[test]
-fn a_change_that_repeats_the_last_goes_to_a_person() {
-    let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-millwright", 12));
-    i.comments
-        .push(mine(7, Action::Change, 12, 101, &decision(Action::Change)));
-    i.comments
-        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
-    let mut f = decide(&i);
-    // The facts offer no change, since every start is `tehas start`; the
-    // check's own rule holds until `Action::Change` goes.
-    f.actions.insert(0, Action::Change);
-    let d = checked(
-        r#"{"decisions": [{"issue": 7, "action": "change", "why": "x", "change": "run the MIGRATION first", "precedent": [{"issue": 3}]}]}"#,
-        &f,
-    );
-    assert_eq!(
-        d[0].demoted.as_deref(),
-        Some("its change repeats the last one, which did not work")
+            .contains("a second is a person's to start")
     );
 }
 
@@ -974,7 +997,7 @@ fn one_login_split_by_marker() {
     assert_eq!(x.parks.len(), 1);
     assert_eq!(x.parks[0].park.sig, SIG_A);
     // A marker-less comment of the app is never a decision.
-    assert!(x.asked.is_empty() && x.last_change.is_none());
+    assert!(x.asked.is_empty());
 }
 
 #[test]

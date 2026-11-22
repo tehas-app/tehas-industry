@@ -92,7 +92,6 @@ pub fn factories(b: &settings::Millwright, me: &str) -> Vec<Factory> {
             allowed: d.allowed.clone(),
             control: d.control,
             max_starts: d.max_starts,
-            gives_files: d.gives_files,
         })
         .collect()
 }

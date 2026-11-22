@@ -7,7 +7,6 @@ use queue::ticket::label::{ESCALATED, READY};
 use crate::check::Decision;
 use crate::marker::{self, Action};
 
-const CHANGE_HEAD: &str = "**What the next cycle does differently**";
 const NOTE_HEAD: &str = "**What a person needs to decide**";
 const QUESTION_HEAD: &str = "**The question**";
 const OPTIONS_HEAD: &str = "**The answers I see**";
@@ -48,7 +47,6 @@ pub fn render(d: &Decision, repo: &str, model: &str, approved_by: &str) -> Strin
     out.push(
         match d.action {
             Action::Retry => "**Decision:** start this issue again as it is.",
-            Action::Change => "**Decision:** start this issue again, and work differently.",
             Action::Person => "**Decision:** leave this issue to a person.",
             Action::Ask => "**Decision:** ask a person before going on.",
         }
@@ -57,14 +55,6 @@ pub fn render(d: &Decision, repo: &str, model: &str, approved_by: &str) -> Strin
     out.push(String::new());
     out.push(defuse(&d.why));
     out.push(String::new());
-    if let Some(change) = d.change.as_deref().filter(|_| d.action == Action::Change) {
-        out.extend([
-            CHANGE_HEAD.to_owned(),
-            String::new(),
-            quoted(change),
-            String::new(),
-        ]);
-    }
     if let Some(note) = d.note.as_deref().filter(|_| d.action == Action::Person) {
         out.extend([
             NOTE_HEAD.to_owned(),
@@ -104,7 +94,7 @@ pub fn render(d: &Decision, repo: &str, model: &str, approved_by: &str) -> Strin
         out.push(String::new());
     }
     out.push(match d.action {
-        Action::Retry | Action::Change => format!(
+        Action::Retry => format!(
             "Millwright approves it from the host now, with `tehas start`, for `{}`'s approval; the dispatcher starts the cycle at a poll, under the holds every start passes.",
             defuse(approved_by).replace('`', "")
         ),
@@ -115,6 +105,9 @@ pub fn render(d: &Decision, repo: &str, model: &str, approved_by: &str) -> Strin
             "Reply in a comment: an answer from an account in the factory's allowed labellers with write access to this repository, other than the factory's bot, hands it back. Millwright carries the answer into its next decision, and takes `{ESCALATED}` off when it starts the issue again. Or edit the body and apply `{READY}` yourself."
         ),
     });
+    if let Some(key) = d.asked {
+        out.push(marker::asked_line(key));
+    }
     out.join("\n")
 }
 
@@ -132,11 +125,6 @@ fn block(body: &str, head: &str) -> Option<String> {
         }
     }
     (!got.is_empty()).then(|| got.join("\n"))
-}
-
-/// The change an earlier comment of millwright's asked for.
-pub fn change_of(body: &str) -> Option<String> {
-    block(body, CHANGE_HEAD)
 }
 
 /// The question an earlier comment of millwright's asked.

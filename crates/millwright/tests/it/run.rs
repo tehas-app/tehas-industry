@@ -156,7 +156,6 @@ fn factory() -> Factory {
         allowed: vec!["alice".into(), "carol".into()],
         control: 1,
         max_starts: 2,
-        gives_files: true,
     }
 }
 
@@ -270,7 +269,7 @@ async fn a_retry_is_commented_with_the_marker_then_started_from_the_host() {
     assert!(!writes[0].contains("grant"), "{}", writes[0]);
     assert_eq!(
         report.line("acme-web"),
-        "acme-web: waiting=1 read=1 given=1 invalid=0 demoted=0 over=0 retry=1 change=0 person=0 ask=0 issues=#7"
+        "acme-web: waiting=1 read=1 given=1 invalid=0 demoted=0 over=0 retry=1 person=0 ask=0 issues=#7"
     );
 }
 
@@ -282,7 +281,7 @@ async fn a_decision_on_an_issue_that_changed_meanwhile_is_left() {
     let model = canned(
         r#"{"decisions": [{"issue": 7, "action": "retry", "why": "x", "precedent": [{"issue": 3}]}]}"#,
     );
-    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let report = run::run(&h, &model, &index, &factory(), &NoHostStart)
         .await
         .unwrap();
     assert!(h.writes.borrow().is_empty());
@@ -312,7 +311,7 @@ async fn a_park_without_a_marker_is_asked_about_without_the_model() {
     let h = hub(vec![parked(8, false)]);
     let index = synced(&h);
     let model = canned("not called");
-    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let report = run::run(&h, &model, &index, &factory(), &NoHostStart)
         .await
         .unwrap();
     assert!(model.asked.borrow().is_empty());
@@ -322,6 +321,7 @@ async fn a_park_without_a_marker_is_asked_about_without_the_model() {
         writes[1].starts_with("comment acme/web#8\n<!-- tehas:millwright issue=8 action=ask -->\n")
     );
     assert!(writes[1].contains(facts::NO_PARK_QUESTION));
+    assert!(writes[1].ends_with("\n<!-- tehas:millwright asked=no-park -->"));
     assert_eq!(writes[2], "label acme/web#8 tehas:millwright-escalated");
     assert!(report.line("acme-web").contains("ask=1"));
 }
@@ -331,7 +331,7 @@ async fn a_model_answer_without_json_fails_the_run_and_writes_nothing() {
     let h = hub(vec![parked(7, true)]);
     let index = synced(&h);
     let model = canned("I cannot decide.");
-    let e = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let e = run::run(&h, &model, &index, &factory(), &NoHostStart)
         .await
         .unwrap_err();
     assert!(e.contains("no JSON object"), "{e}");
@@ -350,7 +350,7 @@ async fn an_index_that_cannot_answer_fails_the_run_and_writes_nothing() {
         r#"{{"decisions": [{{"issue": 7, "action": "retry", "why": "x", "precedent": [{{"issue": {}}}]}}]}}"#,
         u64::MAX
     ));
-    let e = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let e = run::run(&h, &model, &index, &factory(), &NoHostStart)
         .await
         .unwrap_err();
     assert!(
@@ -367,11 +367,22 @@ async fn nothing_to_decide_asks_no_model() {
     let h = hub(vec![i]);
     let index = synced(&h);
     let model = canned("not called");
-    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let report = run::run(&h, &model, &index, &factory(), &NoHostStart)
         .await
         .unwrap();
     assert!(model.asked.borrow().is_empty());
     assert!(report.line("acme-web").ends_with(" busy=1"));
+}
+
+/// For a run that starts nothing: every start it asks for fails.
+struct NoHostStart;
+
+impl run::HostStart for NoHostStart {
+    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
+        Err(format!(
+            "{project}: #{issue}: this run starts nothing from the host"
+        ))
+    }
 }
 
 /// Records each host start it is asked for, and answers with `fails`.
@@ -432,7 +443,6 @@ fn asked_and_answered(who: &str) -> Issue {
         issue: 7,
         action: Action::Ask,
         why: "Unclear.".into(),
-        change: None,
         note: None,
         question: "Should the export include hidden columns?".into(),
         options: vec!["Yes, all columns.".into(), "No, visible ones only.".into()],
@@ -441,6 +451,7 @@ fn asked_and_answered(who: &str) -> Issue {
             comment: None,
         }],
         demoted: None,
+        asked: None,
     };
     let said = |id: u64, author: &str, at: &str, body: String| Comment {
         id,
@@ -471,7 +482,7 @@ async fn a_failed_permission_read_fails_the_run_and_writes_nothing() {
     h.write_check_fails = Some("GitHub answered 403 to GET /x: API rate limit exceeded".into());
     let index = synced(&h);
     let model = canned(RETRY);
-    let e = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let e = run::run(&h, &model, &index, &factory(), &NoHostStart)
         .await
         .unwrap_err();
     assert_eq!(
@@ -488,7 +499,7 @@ async fn a_writer_check_that_says_no_is_not_an_error() {
     let h = hub(vec![asked_and_answered("alice")]);
     let index = synced(&h);
     let model = canned("not called");
-    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let report = run::run(&h, &model, &index, &factory(), &NoHostStart)
         .await
         .unwrap();
     assert_eq!(*h.asked_write.borrow(), ["alice"]);
@@ -506,7 +517,7 @@ async fn a_writer_not_on_the_allowlist_does_not_answer() {
     let h = hub(vec![asked_and_answered("dave")]);
     let index = synced(&h);
     let model = canned("not called");
-    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let report = run::run(&h, &model, &index, &factory(), &NoHostStart)
         .await
         .unwrap();
     assert!(
@@ -525,7 +536,7 @@ async fn a_label_that_cannot_be_made_fails_the_run_before_any_comment() {
     );
     let index = synced(&h);
     let model = canned("not called");
-    let e = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let e = run::run(&h, &model, &index, &factory(), &NoHostStart)
         .await
         .unwrap_err();
     assert!(e.contains("tehas:millwright-escalated"), "{e}");
@@ -589,7 +600,7 @@ async fn an_answer_that_leaves_it_to_a_person_keeps_the_label() {
     let index = synced(&h);
     let model =
         canned(r#"{"decisions": [{"issue": 7, "action": "person", "why": "They want to look."}]}"#);
-    run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    run::run(&h, &model, &index, &factory(), &NoHostStart)
         .await
         .unwrap();
     let writes = h.writes.borrow();

@@ -484,3 +484,7 @@ act.answer.json	#1562
 \bstart_by\b	#1585
 \bask_start_by\b	#1585
 \brender_by\b	#1585
+Action::Change	#1585
+\bchange_of\b	#1585
+\blast_change\b	#1585
+\bCHANGE_HEAD\b	#1585
