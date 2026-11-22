@@ -23,6 +23,8 @@ use queue::{State, View};
 use serde_json::{Value, json};
 use site::markdown::{self, Refs};
 
+use factory_api::factory::{Offered, QuestionKind, QuestionOutcome};
+
 use crate::github::{self, Gh};
 use crate::ports::Issues;
 use crate::store::{ChatKind, ChatRow, HistoryRow};
@@ -44,13 +46,20 @@ pub const NOT_ALLOWED: &str = "Your account is not one this factory takes work f
      factory would not count this. Ask someone who may assign work here.";
 /// What an answer that is not one of the question's choices says.
 pub const NOT_A_CHOICE: &str = "That is not one of the question's choices.";
-/// What an answer says when the question is gone or a box is ticked.
+/// What the view says of a question the labels show and the factory no
+/// longer asks: it is answered, and the labels catch up at its next look.
 pub const ANSWERED: &str = "The question is answered already.";
-/// What an answer says when the question changed between its read and the
-/// tick.
-pub const CHANGED: &str = "The question changed while it was being answered. Look at it again.";
-/// What an answer or a reply says when the person's own sign-in is not
-/// held: tehas counts only the person's own tick or words.
+/// What the view says when the factory's question could not be read, so no
+/// choice is offered.
+pub const QUESTION_UNREAD: &str =
+    "The factory's question could not be read just now. Look again in a minute.";
+/// What the view says of a question it did not ask the factory about: the
+/// first view asks no factory, and the full one brings the answers.
+pub const QUESTION_NOT_ASKED: &str = "The factory's question has not been asked yet.";
+/// What a proposed answer says on a ticket where no question or stop waits.
+pub const NO_QUESTION: &str = "No question waits on this ticket.";
+/// What a reply says when the person's own sign-in is not held: tehas
+/// counts only the person's own words.
 pub const NO_OWN_SIGN_IN: &str = "Your own sign-in is needed to answer as yourself. Sign in again.";
 /// What a press says that is sent already and not acted on yet.
 pub const SENT: &str = "That is sent already. The factory acts on it at its next look.";
@@ -88,15 +97,6 @@ impl Issues for Gh {
         token: &'a str,
     ) -> Fut<'a, String> {
         Box::pin(self.write_step(repo, n, step, token))
-    }
-
-    fn tick<'a>(
-        &'a self,
-        repo: &'a str,
-        tick: &'a ticket::Tick,
-        token: &'a str,
-    ) -> Fut<'a, Option<String>> {
-        Box::pin(self.save_tick(repo, tick, token))
     }
 }
 
@@ -169,56 +169,6 @@ pub fn state(issue: &Value, managed: bool, waits: &[u64], unnamed: bool) -> Tick
 
 fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
     v["nodes"].as_array().into_iter().flatten()
-}
-
-/// A checkbox line's text: `- [ ] text`, `* [x] text`. The logbook marks
-/// a comment with one as a question.
-fn checkbox(line: &str) -> Option<&str> {
-    let rest = line.trim_start().strip_prefix(['-', '*'])?.trim_start();
-    let rest = rest
-        .strip_prefix("[ ]")
-        .or_else(|| rest.strip_prefix("[x]"))
-        .or_else(|| rest.strip_prefix("[X]"))?;
-    let text = rest.trim();
-    (!text.is_empty()).then_some(text)
-}
-
-/// The choices of the planning question that waits: the unticked boxes of
-/// the factory's newest plan question of ticket `n` ([`plan_question`]),
-/// each label exactly as tehas reads it, so every choice offered is one an
-/// answer ticks. None once a tick that counts is on it ([`answer_tick`]
-/// refuses then). `markers` are the accounts tehas takes work from. The
-/// millwright's ask is read apart (`obeya::open_ask`).
-pub fn choices(
-    issue: &Value,
-    n: u64,
-    machine: &crate::obeya::Machine,
-    markers: &BTreeSet<String>,
-) -> Vec<String> {
-    let Some(q) = plan_question(issue, n, machine) else {
-        return Vec::new();
-    };
-    let boxes = queue::question::boxes(&q.body);
-    let answered = q
-        .editor
-        .as_deref()
-        .is_none_or(|e| trusted(machine, markers, e));
-    if answered && boxes.iter().any(|b| b.ticked) {
-        return Vec::new();
-    }
-    boxes
-        .into_iter()
-        .filter(|b| !b.ticked)
-        .map(|b| b.label.to_owned())
-        .collect()
-}
-
-/// Whose tick on a question tehas takes: an account it takes work from,
-/// or the machine's own, whose tick it reads or undoes itself.
-pub fn trusted(machine: &crate::obeya::Machine, markers: &BTreeSet<String>, login: &str) -> bool {
-    markers.iter().any(|m| queue::login::same_login(m, login))
-        || queue::login::same_login(login, &machine.factory)
-        || queue::login::same_login(login, &machine.millwright)
 }
 
 /// Whether an action needs an account the factory takes work from: each
@@ -357,70 +307,6 @@ pub fn actions(now: &Ticket, managed: bool, allowed: bool, by: &str) -> Vec<Valu
         .collect()
 }
 
-/// The factory's planning question on ticket `n` that an answer ticks: the
-/// newest comment of the factory's own login carrying the question marker
-/// of `n` (tehas reads the newest one of its bot too). A marker in anyone
-/// else's comment is no question.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlanQuestion {
-    /// The comment's id, from its address.
-    pub id: u64,
-    pub body: String,
-    /// Who saved it last, when someone edited it.
-    pub editor: Option<String>,
-}
-
-/// The [`PlanQuestion`] of `n` in `issue`, as read; None when there is none.
-pub fn plan_question(
-    issue: &Value,
-    n: u64,
-    machine: &crate::obeya::Machine,
-) -> Option<PlanQuestion> {
-    let c = nodes(&issue["comments"])
-        .filter(|c| machine.factorys(c))
-        .filter(|c| queue::question::plan_turn(c["body"].as_str().unwrap_or(""), n).is_some())
-        .last()?;
-    let id = c["url"]
-        .as_str()?
-        .rsplit_once("#issuecomment-")?
-        .1
-        .parse()
-        .ok()?;
-    Some(PlanQuestion {
-        id,
-        body: c["body"].as_str()?.to_owned(),
-        editor: c["editor"]["login"]
-            .as_str()
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned),
-    })
-}
-
-/// The tick that answers `q` with `choice`, or the sentence that says why
-/// not. A box ticked already counts as an answer unless someone tehas
-/// takes no answer from saved the comment last (`trusted` says who it
-/// does): that stray tick is taken off with the person's, since tehas
-/// reads an answer only where one box is ticked.
-pub fn answer_tick(
-    q: Option<&PlanQuestion>,
-    choice: &str,
-    trusted: impl Fn(&str) -> bool,
-) -> Result<ticket::Tick, &'static str> {
-    let Some(q) = q else {
-        return Err(ANSWERED);
-    };
-    let answered = q.editor.as_deref().is_none_or(&trusted);
-    match queue::question::tick(&q.body, choice, answered) {
-        Ok(after) => Ok(ticket::Tick {
-            comment: q.id,
-            before: q.body.clone(),
-            after,
-        }),
-        Err(queue::question::Refused::NotAChoice) => Err(NOT_A_CHOICE),
-        Err(queue::question::Refused::Answered) => Err(ANSWERED),
-    }
-}
-
 /// What the answer press says when the factory records it.
 pub const ANSWER_SAID: &str = "Your answer is sent to the factory. It acts on it at its next look.";
 /// What the answer press says when it names another account than the one
@@ -442,14 +328,11 @@ pub const TEXT: &str = "text";
 /// answer may have been recorded, and the ticket shows it on its next look.
 pub const ANSWER_UNKNOWN: &str = "The factory did not say in time whether it has the answer. \
      The ticket shows it on its next look.";
-/// What an answer press to a factory without `tehas answer` says: industry
-/// 2.0 answers through the verb alone, which its features name.
-pub const NO_VERB: &str =
-    "This factory has no `tehas answer`; industry 2.0 needs tehas 2.0, whose factories do.";
-/// What the old answer press, a box's label, says: a tehas 2.0 factory reads
-/// no ticked box, and a label is not the choice word `tehas answer` takes.
-pub const OLD_PRESS: &str = "This factory reads no ticked box. Answer with the choice's word, \
-     as {issue, choice, by}.";
+/// What an answer press to a factory without `tehas answer` and `tehas
+/// question` says: industry 2.0 answers through the verbs alone, which its
+/// features name.
+pub const NO_VERB: &str = "This factory has no `tehas answer` and `tehas question`; industry \
+     2.0 needs tehas 2.0, whose factories do.";
 /// What an answer press says before the sync has read the factory's
 /// features, which say whether it has `tehas answer`.
 pub const ANSWERS_UNREAD: &str =
@@ -459,9 +342,8 @@ pub const NOT_KEPT: &str = "The factory could not keep the answer. Try again.";
 
 /// The answer press of industry 2.0 (tehas-obeya#61): `{"issue", "choice",
 /// "text"?, "by"}`, with a `kind` of `answer` allowed beside them. A route
-/// tells it from the old press, `{"kind": "answer", "choice": "<box>"}`, by
-/// its `by`. A body with another field, or a field of another type, is no
-/// press.
+/// tells it from the other presses by its `by`. A body with another field,
+/// or a field of another type, is no press.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnswerBody {
@@ -507,23 +389,13 @@ pub fn answer_press(
     }
 }
 
-/// An answer press as a route takes it: the press of industry 2.0, or the
-/// old press, which names the box of the question it would tick.
-#[derive(Clone, Copy, Debug)]
-pub enum AnswerPress<'a> {
-    Ask(&'a factory_api::factory::AnswerAsk),
-    Label(&'a str),
-}
-
 /// Why an answer press goes nowhere, before anything runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnswerRefused {
     /// The sync has not read the factory's features yet.
     Unread,
-    /// The factory's features do not list `answer`.
+    /// The factory's features do not list both `answer` and `question`.
     NoVerb,
-    /// The old press, a box's label, which no factory of industry 2.0 reads.
-    OldPress,
 }
 
 impl AnswerRefused {
@@ -531,25 +403,20 @@ impl AnswerRefused {
         match self {
             AnswerRefused::Unread => ANSWERS_UNREAD,
             AnswerRefused::NoVerb => NO_VERB,
-            AnswerRefused::OldPress => OLD_PRESS,
         }
     }
 }
 
-/// The answer `press` sends by `tehas answer`, given whether the factory's
-/// features list `answer` (None before the sync has read them), or why it
-/// sends none. Industry 2.0 answers through the verb alone: a factory
-/// without it is refused, and so is the old press, which would be a tick.
-/// Pure: the one decision of an answer press, whichever route took it.
-pub fn answer_route<'a>(
-    has_answer: Option<bool>,
-    press: AnswerPress<'a>,
-) -> Result<&'a factory_api::factory::AnswerAsk, AnswerRefused> {
-    match (has_answer, press) {
-        (None, _) => Err(AnswerRefused::Unread),
-        (Some(false), _) => Err(AnswerRefused::NoVerb),
-        (Some(true), AnswerPress::Label(_)) => Err(AnswerRefused::OldPress),
-        (Some(true), AnswerPress::Ask(ask)) => Ok(ask),
+/// Whether an answer goes to `tehas answer`, given whether the factory's
+/// features list `answer` and `question` (None before the sync has read
+/// them), or why it goes nowhere. Industry 2.0 answers through the verbs
+/// alone: a factory without them is refused. Pure: the one decision of an
+/// answer press, whichever route took it, and of the view's answers.
+pub fn answer_route(has_answer: Option<bool>) -> Result<(), AnswerRefused> {
+    match has_answer {
+        None => Err(AnswerRefused::Unread),
+        Some(false) => Err(AnswerRefused::NoVerb),
+        Some(true) => Ok(()),
     }
 }
 
@@ -678,9 +545,7 @@ pub fn whole(issue: &Value) -> Vec<Value> {
         let hold = ticket::hold_live(&[(0, who, body)], None);
         let (kind, text) = match hold {
             Some(h) => ("hold", format!("{} held this: {}", h.by, h.reason)),
-            None if body.lines().any(|l| checkbox(l).is_some()) => {
-                ("question", without_markers(body))
-            }
+            None if crate::flow::has_boxes(body) => ("question", without_markers(body)),
             None => ("", without_markers(body)),
         };
         out.push(json!({
@@ -866,10 +731,6 @@ pub struct Page<'a> {
     pub number: u64,
     pub issue: &'a Value,
     pub managed: bool,
-    /// Whose comments are the factory's and the millwright's.
-    pub machine: &'a crate::obeya::Machine,
-    /// The accounts tehas takes work from.
-    pub markers: &'a BTreeSet<String>,
     pub now: &'a Ticket,
     pub epic: Option<(u64, usize)>,
     pub allowed: bool,
@@ -881,21 +742,75 @@ pub struct Page<'a> {
     /// this person about this ticket now.
     pub assistant: bool,
     pub thinking: bool,
-    /// Whether the factory's features list `answer`, as the sync read them;
-    /// None before the first read. The answer buttons and proposals are
-    /// decided by [`answer_route`] from it, as the route decides the press.
+    /// Whether the factory's features list `answer` and `question`, as the
+    /// sync read them; None before the first read. The answers and proposals
+    /// are decided by [`answer_route`] from it, as the route decides the
+    /// press.
     pub has_answer: Option<bool>,
+    /// Whether the factory's `tehas question` was asked of the ticket, and
+    /// what it said. The answers offered are its choices, and no other.
+    pub asked: &'a Asked,
 }
 
-/// Why the page's answer buttons and proposed answers are greyed out: they
-/// send the old press, a box's label, which [`answer_route`] refuses on
-/// every factory, with the reason it gives for this one. Until `tehas
-/// question` (tehas T12.1d) gives each box its choice word, and the buttons
-/// move onto the new press.
-fn answer_why(has_answer: Option<bool>) -> Option<&'static str> {
-    answer_route(has_answer, AnswerPress::Label(""))
+/// What the view knows of the question a ticket waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// The factory was not asked: the first view, which asks no factory, a
+    /// ticket that shows no question or stop, or a factory without the
+    /// verbs.
+    NotAsked,
+    /// It was asked and did not answer in time, or what it said did not
+    /// read.
+    Unread,
+    /// What it said.
+    Read(QuestionOutcome),
+}
+
+/// The view's `question` or `stop`: the answers of the question of one
+/// kind that waits, each `{label, choice}` with the word the press sends,
+/// as `tehas question` gave them, and why none may be pressed now, if none
+/// may.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Answers {
+    pub answers: Vec<Offered>,
+    pub why: Option<&'static str>,
+}
+
+/// The [`Answers`] of the question of `kind`. A question of another kind,
+/// or none, offers nothing.
+fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
+    let offered: Vec<Offered> = match p.asked {
+        Asked::Read(QuestionOutcome::Waits { question }) if question.kind() == kind => {
+            question.choices().to_vec()
+        }
+        _ => Vec::new(),
+    };
+    let unoffered = match p.asked {
+        Asked::NotAsked => QUESTION_NOT_ASKED,
+        Asked::Unread => QUESTION_UNREAD,
+        Asked::Read(_) => ANSWERED,
+    };
+    let why = answer_route(p.has_answer)
         .err()
         .map(AnswerRefused::says)
+        .or((!p.allowed).then_some(NOT_ALLOWED))
+        .or(offered.is_empty().then_some(unoffered));
+    Answers {
+        answers: offered,
+        why,
+    }
+}
+
+/// The kind of question the ticket's view offers answers to: a planning
+/// question's or a stop's, or none.
+fn asks(p: &Page<'_>) -> Option<QuestionKind> {
+    match p.now {
+        Ticket::Question if p.managed && ticket::locked(p.now).is_none() => {
+            Some(QuestionKind::Plan)
+        }
+        Ticket::NeedsPerson if p.managed => Some(QuestionKind::Park),
+        _ => None,
+    }
 }
 
 /// The page's JSON: everything the script draws. It holds this person's
@@ -910,13 +825,9 @@ pub fn view(p: &Page<'_>) -> Value {
         })),
         _ => None,
     };
-    let question = match p.now {
-        Ticket::Question if p.managed && lock.is_none() => {
-            let why = answer_why(p.has_answer).or((!p.allowed).then_some(NOT_ALLOWED));
-            Some(json!({ "choices": choices(p.issue, p.number, p.machine, p.markers), "why": why }))
-        }
-        _ => None,
-    };
+    let kind = asks(p);
+    let question = (kind == Some(QuestionKind::Plan)).then(|| answers(p, QuestionKind::Plan));
+    let stop = (kind == Some(QuestionKind::Park)).then(|| answers(p, QuestionKind::Park));
     json!({
         "factory": p.factory,
         "issue": p.number,
@@ -928,6 +839,7 @@ pub fn view(p: &Page<'_>) -> Value {
         "lock": lock,
         "waits": waits,
         "question": question,
+        "stop": stop,
         "actions": actions(p.now, p.managed, p.allowed, p.login),
         "chat": as_markdown(proposals(thread(p.own, p.presses, p.history, p.login), p), |r| r["kind"] == "assistant"),
         "assistant": { "on": p.assistant, "thinking": p.thinking },
@@ -954,18 +866,38 @@ fn as_markdown(mut rows: Vec<Value>, shown: impl Fn(&Value) -> bool) -> Vec<Valu
 }
 
 /// The chat with each proposed press greyed out, and why, as the quick
-/// action of the same press would be. The server asks again on the press.
+/// action of the same press would be. A proposed answer is the answer press
+/// of the choice it names, offered while the question that waits offers
+/// that choice, and said by the choice's label. The server asks again on
+/// the press.
 fn proposals(mut chat: Vec<Value>, p: &Page<'_>) -> Vec<Value> {
+    let block = asks(p).map(|kind| answers(p, kind));
     for row in chat.iter_mut().filter(|r| r["kind"] == "propose") {
         let why = match serde_json::from_value::<Action>(row["press"].clone()) {
             Ok(_) if !p.managed => Some(LABELS_ONLY.to_owned()),
-            Ok(Action::Answer { .. }) if let Some(why) = answer_why(p.has_answer) => {
-                Some(why.to_owned())
-            }
-            Ok(Action::Answer { choice })
-                if !choices(p.issue, p.number, p.machine, p.markers).contains(&choice) =>
-            {
-                Some(NOT_A_CHOICE.to_owned())
+            Ok(Action::Answer { choice }) => {
+                row["press"] = json!({"issue": p.number, "choice": choice, "by": p.login});
+                let Some(block) = &block else {
+                    row["enabled"] = json!(false);
+                    row["why"] = json!(NO_QUESTION);
+                    continue;
+                };
+                let typed = factory_api::factory::Choice::from_word(&choice);
+                let found = block
+                    .answers
+                    .iter()
+                    .find(|o| typed.as_ref() == Some(o.choice()));
+                let why = match found {
+                    Some(o) => {
+                        row["text"] = json!(format!("Answer: {}", o.label()));
+                        block.why
+                    }
+                    // Nothing offered: why, as the ticket's own block says
+                    // it. Something else offered: not one of them.
+                    None if block.answers.is_empty() => block.why,
+                    None => Some(NOT_A_CHOICE),
+                };
+                why.map(str::to_owned)
             }
             Ok(a) => refused(p.now, &a, p.login, p.allowed),
             Err(_) => Some("This is not a press.".to_owned()),

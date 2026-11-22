@@ -1804,6 +1804,9 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Gated::Answer { name, ask } => {
             return gate_answer(&backend, name, ask, &asked, record).await;
         }
+        Gated::Question { name, issue } => {
+            return gate_question(&backend, name, *issue, &asked, record).await;
+        }
         Gated::AnswerWords { name, issue, by } => {
             let ask = match gate_words(*issue, by) {
                 Ok(ask) => ask,
@@ -1996,6 +1999,51 @@ async fn gate_answer(
                 factory_api::factory::AnswerOutcome::NothingWaits => "nothing waits",
                 factory_api::factory::AnswerOutcome::BadArgument => "a bad argument",
                 factory_api::factory::AnswerOutcome::StoreFailed => "the store failed",
+            };
+            record(&format!("{asked}: {said}"));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            record(&format!("{asked}: failed: {e}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The gate's `factory question <p> <n>`: the factory's `tehas question`,
+/// run as its user, printed as the `QuestionOutcome` it settles to, exit 0.
+/// Any other exit, or a question that does not read, exits 1 and prints
+/// nothing, so the workshop offers no choice tehas did not.
+async fn gate_question(
+    backend: &impl provision::backend::Backend,
+    name: &str,
+    issue: u64,
+    asked: &str,
+    record: impl Fn(&str),
+) -> ExitCode {
+    use factory_api::factory::QuestionOutcome;
+    let factory = provision::backend::Factory::new(backend, name);
+    // The gate's parse took only a number this builds arguments for.
+    let Some(question) = factory.question(issue) else {
+        record(&format!("{asked}: refused: not an issue number"));
+        return ExitCode::from(industry::gate::REFUSED);
+    };
+    let outcome = match question.run().await {
+        Ok(out) => QuestionOutcome::read(issue, &out),
+        Err(e) => Err(format!("tehas question: {e}")),
+    };
+    match outcome.and_then(|o| {
+        serde_json::to_string(&o)
+            .map(|text| (o, text))
+            .map_err(|e| e.to_string())
+    }) {
+        Ok((o, text)) => {
+            println!("{text}");
+            let said = match o {
+                QuestionOutcome::Waits { question } => {
+                    format!("{} choices", question.choices().len())
+                }
+                QuestionOutcome::NothingWaits => "nothing waits".to_owned(),
             };
             record(&format!("{asked}: {said}"));
             ExitCode::SUCCESS

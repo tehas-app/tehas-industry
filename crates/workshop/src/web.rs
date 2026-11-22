@@ -170,6 +170,9 @@ const FLOOR_HISTORY_FRESH: i64 = 60;
 /// How long a page waits for the gate's answer before it is drawn without
 /// it.
 const FLOOR_WAIT: Duration = Duration::from_secs(5);
+/// How long a page waits for a question the last sync had not seen, read
+/// after the other slow reads rather than beside them.
+const QUESTION_LATE_WAIT: Duration = Duration::from_secs(2);
 /// The most ticket histories kept read.
 const HISTORIES_KEPT: usize = 256;
 
@@ -2686,22 +2689,72 @@ impl App {
         let f = setup.factory.as_str();
         // The slow reads run together, so a cold open waits for the
         // slowest of them, not their sum. The history is read whatever the
-        // state turns out to be, since the state needs the issue.
-        let (issue, status, history) = tokio::join!(
+        // state turns out to be, since the state needs the issue. So is the
+        // question, when the last sync's copy of the issue shows one.
+        let synced = self
+            .board
+            .tabs
+            .get(f)
+            .and_then(|tab| lock(&tab.synced).open.get(&n).cloned());
+        let early = synced.is_some_and(|i| self.question_asks(setup, n, &i));
+        let (issue, status, history, early_asked) = tokio::join!(
             self.read_issue(t, setup, n, age),
             self.floor_status(f),
             self.floor_history(f, n),
+            async {
+                match early {
+                    true => Some(self.floor_question(f, n, FLOOR_WAIT).await),
+                    false => None,
+                }
+            },
         );
         let issue = match issue {
             Ok(Some(i)) => i,
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
+        // A question the sync has not seen yet is read now, with a shorter
+        // bound, since it comes after the other reads.
+        let asked = match (self.question_asks(setup, n, &issue), early_asked) {
+            (false, _) => ticket_chat::Asked::NotAsked,
+            (true, Some(asked)) => asked,
+            (true, None) => self.floor_question(f, n, QUESTION_LATE_WAIT).await,
+        };
         let (mut v, now_is, epic) = self
-            .page_view(setup, n, login, &issue)
+            .page_view(setup, n, login, &issue, &asked)
             .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         v["progress"] = self.progress_of(f, n, &issue, &now_is, epic, (status, history));
         Ok((v, issue, now_is))
+    }
+
+    /// Whether the view of ticket `n` asks the factory's `tehas question`:
+    /// on a managed ticket whose `issue` shows a question or a stop, of a
+    /// factory that has the verbs.
+    fn question_asks(&self, setup: &TicketSetup, n: u64, issue: &Value) -> bool {
+        use queue::ticket::Ticket;
+        let f = setup.factory.as_str();
+        let (waits, unnamed, _) = self.waits_of(f, n);
+        let now_is = ticket_chat::state(issue, setup.managed(), &waits, unnamed);
+        setup.managed()
+            && matches!(now_is, Ticket::Question | Ticket::NeedsPerson)
+            && self.answer_of(f) == Some(true)
+    }
+
+    /// What `f`'s `tehas question` says of ticket `n`, read afresh within
+    /// `bound`: `Unread` when it does not answer in time or does not read,
+    /// and then no choice is offered.
+    async fn floor_question(&self, f: &str, n: u64, bound: Duration) -> ticket_chat::Asked {
+        let Some(floor) = self.floor.get() else {
+            return ticket_chat::Asked::Unread;
+        };
+        match tokio::time::timeout(bound, floor.question(f, n)).await {
+            Ok(Ok(q)) => ticket_chat::Asked::Read(q),
+            Ok(Err(e)) => {
+                eprintln!("industry-workshop: {f} #{n}: tehas question: {e}");
+                ticket_chat::Asked::Unread
+            }
+            Err(_) => ticket_chat::Asked::Unread,
+        }
     }
 
     /// `login`'s first view of ticket `n` of `f`, built from the issue as
@@ -2715,7 +2768,8 @@ impl App {
             .open
             .get(&n)
             .cloned()?;
-        let (mut v, _, _) = self.page_view(setup, n, login, &issue).ok()?;
+        let not_asked = ticket_chat::Asked::NotAsked;
+        let (mut v, _, _) = self.page_view(setup, n, login, &issue, &not_asked).ok()?;
         v["progress"] = Value::Null;
         v["partial"] = json!(true);
         Some(v)
@@ -2730,6 +2784,7 @@ impl App {
         n: u64,
         login: &str,
         issue: &Value,
+        asked: &ticket_chat::Asked,
     ) -> Result<PageView, String> {
         let f = setup.factory.as_str();
         let (waits, unnamed, epic) = self.waits_of(f, n);
@@ -2747,8 +2802,6 @@ impl App {
             number: n,
             issue,
             managed,
-            machine: &setup.machine,
-            markers: &setup.markers,
             now: &now_is,
             epic,
             allowed: setup.markers.contains(login),
@@ -2762,6 +2815,7 @@ impl App {
                 .get()
                 .is_some_and(|h| lock(&h.busy).contains(&(f.to_owned(), n, login.to_owned()))),
             has_answer: self.answer_of(f),
+            asked,
         });
         let mut v = v;
         v["pending"] = ticket_chat::pending_json(self.store.pending(f, n)?.as_ref(), now());
@@ -3417,8 +3471,7 @@ impl App {
                     ticket_chat::answer_press(&body, n)
                         .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
                 })?;
-            self.answer_routed(t, setup, n, person, ticket_chat::AnswerPress::Ask(&ask))
-                .await?;
+            self.answer_routed(t, setup, n, person, &ask).await?;
             return self.view_for(t, setup, n, a).await;
         }
         // "Add to logbook" names a message of the person's own chat: one
@@ -3478,18 +3531,16 @@ impl App {
                 Err(e) => return Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, &e)),
             }
         } else {
+            // An answer is the press with `by`, above: `{"kind": "answer"}`
+            // alone names no word and is no press.
             match serde_json::from_value::<queue::ticket::Action>(asked) {
-                Ok(queue::ticket::Action::Log { .. }) | Err(_) => {
+                Ok(queue::ticket::Action::Log { .. } | queue::ticket::Action::Answer { .. })
+                | Err(_) => {
                     return Err(refuse(StatusCode::BAD_REQUEST, "the body is not a press"));
                 }
                 Ok(a) => a,
             }
         };
-        if let queue::ticket::Action::Answer { choice } = &action {
-            self.answer_routed(t, setup, n, person, ticket_chat::AnswerPress::Label(choice))
-                .await?;
-            return self.view_for(t, setup, n, a).await;
-        }
         self.press_on(t, setup, n, person, &action, logs, |_| Ok(()))
             .await?;
         self.view_for(t, setup, n, a).await
@@ -3553,19 +3604,10 @@ impl App {
         {
             return Err(refuse(StatusCode::CONFLICT, &why));
         }
-        let mut step = match queue::ticket::act(&now_is, action, login) {
+        let step = match queue::ticket::act(&now_is, action, login) {
             Ok(s) => s,
             Err(why) => return Err(refuse(StatusCode::CONFLICT, &why)),
         };
-        if let queue::ticket::Action::Answer { choice } = action {
-            let machine = &setup.machine;
-            let trusted = |e: &str| ticket_chat::trusted(machine, &setup.markers, e);
-            let q = ticket_chat::plan_question(&issue, n, machine);
-            step.tick = Some(
-                ticket_chat::answer_tick(q.as_ref(), choice, trusted)
-                    .map_err(|why| refuse(StatusCode::CONFLICT, why))?,
-            );
-        }
         if let queue::ticket::Action::Top = action
             && let Err(r) = self.to_top(f, n).await
         {
@@ -3575,31 +3617,29 @@ impl App {
             .await
     }
 
-    /// An answer press on ticket `n` as `person`, of either shape, decided by
+    /// An answer press on ticket `n` as `person`, decided by
     /// `ticket_chat::answer_route` before anything runs: sent to the
-    /// factory's `tehas answer`, or refused. No answer press ticks a box: a
-    /// factory with `answer` reads none, and industry 2.0 answers no factory
-    /// without it.
+    /// factory's `tehas answer`, or refused. Industry 2.0 answers no factory
+    /// without `answer` and `question`.
     async fn answer_routed(
         &self,
         t: &Tickets,
         setup: &TicketSetup,
         n: u64,
         person: &auth::Person,
-        press: ticket_chat::AnswerPress<'_>,
+        ask: &factory_api::factory::AnswerAsk,
     ) -> Result<(), Box<Response<Out>>> {
         use ticket_chat::AnswerRefused;
         if !setup.managed() {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
         }
-        let ask =
-            ticket_chat::answer_route(self.answer_of(&setup.factory), press).map_err(|why| {
-                let status = match why {
-                    AnswerRefused::Unread => StatusCode::SERVICE_UNAVAILABLE,
-                    AnswerRefused::NoVerb | AnswerRefused::OldPress => StatusCode::CONFLICT,
-                };
-                refuse(status, why.says())
-            })?;
+        ticket_chat::answer_route(self.answer_of(&setup.factory)).map_err(|why| {
+            let status = match why {
+                AnswerRefused::Unread => StatusCode::SERVICE_UNAVAILABLE,
+                AnswerRefused::NoVerb => StatusCode::CONFLICT,
+            };
+            refuse(status, why.says())
+        })?;
         self.answer_on(t, setup, n, person, ask).await
     }
 
@@ -3631,7 +3671,7 @@ impl App {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::NOT_ALLOWED));
         }
         // The press as the chats and the pending record name it: the
-        // choice's word, beside the old press's box labels until it goes.
+        // choice's word.
         let action = queue::ticket::Action::Answer {
             choice: ask
                 .choice()
@@ -3778,23 +3818,9 @@ impl App {
     ) -> Result<String, Box<Response<Out>>> {
         let f = setup.factory.as_str();
         let login = person.login.as_str();
-        let written = match (&step.tick, action) {
-            (Some(tick), _) => t
-                .issues
-                .tick(&setup.repo, tick, person.token())
-                .await
-                .map(|u| u.ok_or(ticket_chat::CHANGED)),
-            // An answer is a tick or nothing: tehas reads a comment as a reply.
-            (None, queue::ticket::Action::Answer { .. }) => Ok(Err(ticket_chat::ANSWERED)),
-            (None, _) => t
-                .issues
-                .write(&setup.repo, n, step, person.token())
-                .await
-                .map(Ok),
-        };
+        let written = t.issues.write(&setup.repo, n, step, person.token()).await;
         let url = match written {
-            Ok(Ok(u)) => u,
-            Ok(Err(why)) => return Err(refuse(StatusCode::CONFLICT, why)),
+            Ok(u) => u,
             Err(e) => {
                 eprintln!("industry-workshop: {f}: #{n}: {e}");
                 // A token GitHub no longer takes ends the person's sessions

@@ -70,10 +70,6 @@ struct Tracker {
     writes: Mutex<Vec<(u64, Step, String)>>,
     /// Set: every write fails with it, as GitHub's refusal is worded.
     refuse: Mutex<Option<String>>,
-    /// Every tick saved on a question comment, with its token.
-    ticks: Mutex<Vec<(queue::ticket::Tick, String)>>,
-    /// Set: the question is edited by someone else just before the tick.
-    edit_first: Mutex<Option<String>>,
 }
 
 impl Tracker {
@@ -105,47 +101,6 @@ impl Issues for Tracker {
                 w.len()
             ))
         })
-    }
-
-    /// The comment read afresh and saved only while it reads as the tick's
-    /// `before`, as `Gh::save_tick` does on GitHub.
-    fn tick<'a>(
-        &'a self,
-        _repo: &'a str,
-        tick: &'a queue::ticket::Tick,
-        token: &'a str,
-    ) -> Fut<'a, Option<String>> {
-        Box::pin(async move {
-            let at = format!("#issuecomment-{}", tick.comment);
-            let mut issues = self.issues.lock().unwrap();
-            let edit = self.edit_first.lock().unwrap().take();
-            let found = issues
-                .values_mut()
-                .flat_map(|i| i["comments"]["nodes"].as_array_mut().unwrap().iter_mut())
-                .find(|c| c["url"].as_str().is_some_and(|u| u.ends_with(&at)));
-            let Some(c) = found else {
-                return Ok(None);
-            };
-            if let Some(body) = edit {
-                c["body"] = json!(body);
-            }
-            if c["body"] != json!(tick.before) {
-                return Ok(None);
-            }
-            c["body"] = json!(tick.after);
-            c["editor"] = json!({"login": "janit"});
-            self.ticks
-                .lock()
-                .unwrap()
-                .push((tick.clone(), token.to_owned()));
-            Ok(c["url"].as_str().map(str::to_owned))
-        })
-    }
-}
-
-impl Tracker {
-    fn ticks(&self) -> Vec<(queue::ticket::Tick, String)> {
-        self.ticks.lock().unwrap().clone()
     }
 }
 
@@ -323,7 +278,18 @@ const PREVIEW: &str = "https://uat-512.acme.example/";
 struct Floors {
     answers: Mutex<Vec<AnswerAsk>>,
     says: Mutex<Option<Result<AnswerOutcome, AnswerFault>>>,
+    /// Every question asked of its `tehas question`: the factory and the
+    /// ticket.
+    questions: Mutex<Vec<(String, u64)>>,
+    /// What its next `tehas question` prints, in place of tehas's sample of
+    /// a planning question; empty for exit 3, nothing waits.
+    asks: Mutex<Option<&'static str>>,
 }
+
+/// tehas's samples of `tehas question --json`: a planning question and a
+/// stop.
+const QUESTION_PLAN: &str = include_str!("../../../../vendor/tehas/api/question.plan.json");
+const QUESTION_PARK: &str = include_str!("../../../../vendor/tehas/api/question.sample.json");
 
 /// tehas's samples of `tehas answer --json`: a stop's retry, and a planning
 /// question's option 2.
@@ -337,6 +303,16 @@ impl Floors {
 
     fn will_say(&self, says: Result<AnswerOutcome, AnswerFault>) {
         *self.says.lock().unwrap() = Some(says);
+    }
+
+    fn questions(&self) -> Vec<(String, u64)> {
+        self.questions.lock().unwrap().clone()
+    }
+
+    /// What the next `tehas question` prints: a sample, or "" for nothing
+    /// waiting.
+    fn will_ask(&self, printed: &'static str) {
+        *self.asks.lock().unwrap() = Some(printed);
     }
 }
 
@@ -387,6 +363,27 @@ impl Floor for Floors {
         })
     }
 
+    /// tehas's sample of a planning question, or what the test set, as that
+    /// issue's, read as the gate reads what tehas printed.
+    fn question<'a>(
+        &'a self,
+        factory: &'a str,
+        n: u64,
+    ) -> Fut<'a, factory_api::factory::QuestionOutcome> {
+        self.questions.lock().unwrap().push((factory.to_owned(), n));
+        let printed = self.asks.lock().unwrap().take().unwrap_or(QUESTION_PLAN);
+        Box::pin(async move {
+            let out = Output {
+                status: Some(if printed.is_empty() { 3 } else { 0 }),
+                stdout: printed
+                    .replace(r#""issue": 12"#, &format!(r#""issue": {n}"#))
+                    .into_bytes(),
+                stderr: String::new(),
+            };
+            factory_api::factory::QuestionOutcome::read(n, &out)
+        })
+    }
+
     /// tehas's sample for the kind of question asked, as that issue's and
     /// that account's, read as the gate reads what tehas printed.
     fn answer<'a>(&'a self, _: &'a str, ask: &'a AnswerAsk) -> Answering<'a> {
@@ -397,7 +394,9 @@ impl Floor for Floors {
             }
             let word = ask.choice().word().unwrap_or_default();
             let sample = match ask.choice() {
-                Choice::Option(_) => ANSWER_OPTION.to_owned(),
+                Choice::Option(k) => {
+                    ANSWER_OPTION.replace(r#""option": 2"#, &format!(r#""option": {k}"#))
+                }
                 Choice::Update => {
                     ANSWER_OPTION.replace(r#""choice": "option""#, r#""choice": "update""#)
                 }
@@ -2653,12 +2652,11 @@ async fn a_refill_reaches_the_stream_as_its_release_and_tickets() {
     );
 }
 
-/// The old answer press, a box's label, is refused on a tehas 2.0 factory,
-/// which reads no ticked box: nothing is ticked, nothing is written, the
-/// factory is asked nothing, and nothing waits. The reply press is offered
-/// as before.
+/// The old answer press, `{"kind": "answer", "choice": "<box>"}`, is gone:
+/// it names no word and is no press. Nothing is written, the factory is
+/// asked nothing, and nothing waits. The reply press is offered as before.
 #[tokio::test]
-async fn the_old_answer_press_is_refused_and_ticks_nothing() {
+async fn the_old_answer_press_is_no_press() {
     let r = rig().await;
     r.tracker.issues.lock().unwrap().insert(434, planning());
     let session = r.session().await;
@@ -2676,7 +2674,7 @@ async fn the_old_answer_press_is_refused_and_ticks_nothing() {
             json!({"kind": "reply", "text": "Reply to the planner", "enabled": true, "why": null})
         )
     );
-    for label in ["End this planning session", "Update this issue", "End it"] {
+    for label in ["End this planning session", "end", "option:1"] {
         let (status, v) = r
             .obeya(
                 &session,
@@ -2685,18 +2683,81 @@ async fn the_old_answer_press_is_refused_and_ticks_nothing() {
                 Some(json!({"kind": "answer", "choice": label})),
             )
             .await;
-        assert_eq!(status, 409, "{label}: {v}");
-        assert_eq!(v["error"], workshop_sync::ticket_chat::OLD_PRESS, "{label}");
+        assert_eq!(status, 400, "{label}: {v}");
+        assert_eq!(v["error"], "the body is not a press", "{label}");
     }
-    assert!(r.tracker.ticks().is_empty(), "no box is ticked");
     assert!(r.tracker.writes().is_empty());
     assert!(r.floor.answers().is_empty());
     assert_eq!(r.store.pending(FACTORY, 434).unwrap(), None);
 }
 
+/// The ticket's question offers what the factory's `tehas question` says it
+/// offers, each `{label, choice}` with the word the press sends, asked of
+/// the ticket's own number. A stop offers its choices as `stop.answers`.
+/// Nothing is offered that tehas did not list.
+#[tokio::test]
+async fn the_answers_are_the_choices_tehas_question_gives() {
+    let r = rig().await;
+    r.tracker.issues.lock().unwrap().insert(434, planning());
+    r.tracker
+        .issues
+        .lock()
+        .unwrap()
+        .insert(435, issue(435, &[label::NEEDS_PERSON], vec![]));
+    let session = r.session().await;
+    let (status, v) = r.obeya(&session, "GET", "ticket/434", None).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        v["question"],
+        json!({"answers": [
+            {"label": "Adopt all", "choice": "option:1"},
+            {"label": "Update this issue", "choice": "update"},
+            {"label": "End this planning session", "choice": "end"},
+        ], "why": null})
+    );
+    assert_eq!(v["stop"], Value::Null);
+    assert_eq!(r.floor.questions(), [(FACTORY.to_owned(), 434)]);
+    r.floor.will_ask(QUESTION_PARK);
+    let (status, v) = r.obeya(&session, "GET", "ticket/435", None).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["question"], Value::Null);
+    assert_eq!(
+        v["stop"],
+        json!({"answers": [
+            {"label": "Retry with the issue and all its comments", "choice": "retry"},
+            {"label": "Retry with the issue text only", "choice": "retry-text"},
+            {"label": "Leave it parked", "choice": "park"},
+        ], "why": null})
+    );
+    // A question of the other kind, none, or one that does not read offers
+    // nothing, and says why.
+    r.floor.will_ask(QUESTION_PARK);
+    let (_, v) = r.obeya(&session, "GET", "ticket/434", None).await;
+    assert_eq!(
+        v["question"],
+        json!({"answers": [], "why": workshop_sync::ticket_chat::ANSWERED})
+    );
+    r.floor.will_ask("");
+    let (_, v) = r.obeya(&session, "GET", "ticket/434", None).await;
+    assert_eq!(
+        v["question"],
+        json!({"answers": [], "why": workshop_sync::ticket_chat::ANSWERED})
+    );
+    r.floor.will_ask("{}");
+    let (_, v) = r.obeya(&session, "GET", "ticket/434", None).await;
+    assert_eq!(
+        v["question"],
+        json!({"answers": [], "why": workshop_sync::ticket_chat::QUESTION_UNREAD})
+    );
+    // A ticket with no question asks the factory nothing.
+    let asked = r.floor.questions().len();
+    let (status, _) = r.obeya(&session, "GET", "ticket/407", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(r.floor.questions().len(), asked);
+}
+
 /// A factory whose features do not list `answer` is tehas 1.x, which
-/// industry 2.0 does not answer: both shapes of the press are refused
-/// before anything runs.
+/// industry 2.0 does not answer: the press is refused before anything runs.
 #[tokio::test]
 async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
     use workshop_sync::ticket_chat as tc;
@@ -2707,7 +2768,6 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
     for press in [
         json!({"issue": 434, "choice": "end", "by": "janit"}),
         json!({"issue": 434, "choice": "text", "text": "Both.", "by": "janit"}),
-        json!({"kind": "answer", "choice": "End this planning session"}),
     ] {
         let (status, v) = r
             .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
@@ -2716,7 +2776,7 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
         assert_eq!(v["error"], tc::NO_VERB, "{press}");
     }
     assert!(r.floor.answers().is_empty(), "no tehas answer runs");
-    assert!(r.tracker.ticks().is_empty() && r.tracker.writes().is_empty());
+    assert!(r.tracker.writes().is_empty());
     assert_eq!(r.store.pending(FACTORY, 434).unwrap(), None);
     // Other presses are not answers, and go on as before.
     let (status, v) = r
@@ -2753,7 +2813,6 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
         r.floor.answers(),
         [AnswerAsk::new(434, Choice::Option(2), "janit").unwrap()]
     );
-    assert!(r.tracker.ticks().is_empty(), "no box is ticked");
     assert!(
         r.tracker.writes().is_empty(),
         "nothing is written as the person"
@@ -2916,7 +2975,7 @@ async fn the_answer_press_says_why_not() {
         None,
         "nothing waits"
     );
-    assert!(r.tracker.ticks().is_empty() && r.tracker.writes().is_empty());
+    assert!(r.tracker.writes().is_empty());
 }
 
 #[tokio::test]
@@ -2942,7 +3001,6 @@ async fn a_reply_posts_the_persons_words_to_the_planner() {
     assert_eq!(writes[0].1.comment, "A look-and-confirm by eye.");
     assert!(writes[0].1.add.is_empty() && writes[0].1.remove.is_empty());
     assert_eq!(writes[0].2, TOKEN);
-    assert!(r.tracker.ticks().is_empty(), "a reply ticks nothing");
     assert_eq!(v["pending"]["kind"], "reply");
     assert_eq!(v["pending"]["choice"], Value::Null);
     // Only while a question of the planner waits, and with words in it.
@@ -3116,7 +3174,7 @@ async fn a_press_without_the_persons_own_sign_in_is_refused() {
         .await;
     assert_eq!(status, 409, "{v}");
     assert_eq!(v["error"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
-    assert!(r.tracker.ticks().is_empty() && r.tracker.writes().is_empty());
+    assert!(r.tracker.writes().is_empty());
 }
 
 fn answer(status: u16, body: Value) -> Value {
@@ -3429,20 +3487,11 @@ async fn the_samples_are_what_the_routes_answer() {
         .await;
     samples::check("act.close.refused.json", answer(status, body));
 
-    // A planning question: the old press, a box's label, is refused, a
-    // reply sends words, and a press sent again while it waits is refused.
+    // A planning question: a reply sends words, and a press sent again
+    // while it waits is refused.
     let r = rig().await;
     r.tracker.issues.lock().unwrap().insert(434, planning());
     let session = r.session().await;
-    let (status, body) = r
-        .obeya(
-            &session,
-            "POST",
-            "ticket/434/act",
-            Some(json!({"kind": "answer", "choice": "End this planning session"})),
-        )
-        .await;
-    samples::check("act.answer.json", answer(status, body));
     let end = json!({"issue": 434, "choice": "end", "by": "janit"});
     let (status, _) = r
         .obeya(&session, "POST", "ticket/434/act", Some(end.clone()))
@@ -3467,7 +3516,7 @@ async fn the_samples_are_what_the_routes_answer() {
     let r = rig().await;
     r.tracker.issues.lock().unwrap().insert(434, planning());
     let session = r.session().await;
-    let press = json!({"issue": 434, "choice": "option:2", "by": "janit"});
+    let press = json!({"issue": 434, "choice": "option:1", "by": "janit"});
     let (status, body) = r
         .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
         .await;
@@ -3503,6 +3552,17 @@ async fn the_samples_are_what_the_routes_answer() {
         )
         .await;
     samples::check("act.answer.not-yours.json", answer(status, body));
+    // A stopped ticket, with the choices its stop offers.
+    let r = rig().await;
+    r.tracker
+        .issues
+        .lock()
+        .unwrap()
+        .insert(435, issue(435, &[label::NEEDS_PERSON], vec![]));
+    r.floor.will_ask(QUESTION_PARK);
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "ticket/435", None).await;
+    samples::check("ticket.stopped.json", answer(status, body));
 
     // Before the first sync, nothing is guessed.
     let r = rig_with(false).await;

@@ -47,7 +47,8 @@ pub const API: u64 = 1;
 /// capability is decided by `"api"` and the features below, never by the tag.
 /// It stays v1.0.0 until the trio's signed pull, where it rises to tehas
 /// v2.0.0. Until then a factory is managed from v1.0.0, but the workshop
-/// answers a question only on a factory that has [`ANSWER`].
+/// answers a question only on a factory that has [`ANSWER`] and
+/// [`QUESTION`].
 pub const LOWEST: &str = "v1.0.0";
 
 // Every feature of `tehas api --json` industry reads, in one table. A factory
@@ -114,11 +115,18 @@ pub(crate) const STATUS_PREVIEWS: &str = "status-previews";
 /// tehas#2782). [`factory::Factory::answer`] runs it.
 pub const ANSWER: &str = "answer";
 
+/// `tehas question`: the factory tells the question an issue waits on and
+/// the choices it offers, each in the word `tehas answer` takes
+/// (host/docs/api.md, "tehas question", tehas#2830).
+/// [`factory::Factory::question`] runs it. The workshop answers a question
+/// only on a factory that has it and [`ANSWER`]: both are tehas 2.0's.
+pub const QUESTION: &str = "question";
+
 /// What industry needs a factory to have before it manages it.
 pub const NEEDED: [&str; 5] = [STATUS, LIMIT, START_ORDER, HOST_MESSAGE, REFRESH_PR];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 12] = [
+pub const OPTIONAL: [&str; 13] = [
     FREEZE,
     HISTORY,
     MCP_DASHBOARD_KEYS,
@@ -131,6 +139,7 @@ pub const OPTIONAL: [&str; 12] = [
     HOST_START,
     STATUS_PREVIEWS,
     ANSWER,
+    QUESTION,
 ];
 
 #[derive(Debug)]

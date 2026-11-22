@@ -13,9 +13,9 @@ use std::future::Future;
 use std::sync::Arc;
 
 use factory_api::OrderShow;
-use factory_api::factory::{AnswerAsk, AnswerOutcome};
+use factory_api::factory::{AnswerAsk, AnswerOutcome, QuestionOutcome};
 use queue::milestone::Closed;
-use queue::ticket::{self, Step};
+use queue::ticket::Step;
 use serde_json::Value;
 use workshop_auth as auth;
 
@@ -159,19 +159,6 @@ pub trait Issues: Send + Sync {
         step: &'a Step,
         token: &'a str,
     ) -> Fut<'a, String>;
-    /// Saves `tick` on `repo`'s question comment as the person whose
-    /// `token` it is, once a fresh read finds the comment still reads
-    /// `tick.before`. The answer is the comment's address, or None when it
-    /// changed and nothing was saved.
-    fn tick<'a>(
-        &'a self,
-        repo: &'a str,
-        tick: &'a ticket::Tick,
-        token: &'a str,
-    ) -> Fut<'a, Option<String>> {
-        let _ = (repo, tick, token);
-        Box::pin(async { Err("this tracker saves no tick".to_owned()) })
-    }
 }
 
 /// The factory's start order, as the workshop reaches it (the gate's
@@ -200,8 +187,9 @@ pub type Answering<'a> = std::pin::Pin<
 >;
 
 /// A factory's own reads through the gate: for the ticket page's progress
-/// line, and the skills of its plugins for the chat hosts; and a person's
-/// answer to a ticket's question. A trait, so tests can stand in.
+/// line, the skills of its plugins for the chat hosts, and the question a
+/// ticket waits on; and a person's answer to it. A trait, so tests can
+/// stand in.
 pub trait Floor: Send + Sync {
     /// The factory's `tehas status --json`.
     fn status<'a>(&'a self, factory: &'a str) -> Fut<'a, factory_api::Status>;
@@ -213,6 +201,13 @@ pub trait Floor: Send + Sync {
         factory: &'a str,
         chat: factory_api::ChatHost,
     ) -> Fut<'a, factory_api::PluginSkills>;
+    /// The factory's `tehas question <n> --json`: the question ticket `n`
+    /// waits on and the choices it offers. One that cannot read it says so,
+    /// and no choice is offered.
+    fn question<'a>(&'a self, factory: &'a str, n: u64) -> Fut<'a, QuestionOutcome> {
+        let _ = (factory, n);
+        Box::pin(async { Err("this floor reads no question".to_owned()) })
+    }
     /// The factory's `tehas answer`, as the person `ask.by()` names: what it
     /// said. One that cannot answer says so, and nothing is recorded.
     fn answer<'a>(&'a self, factory: &'a str, ask: &'a AnswerAsk) -> Answering<'a> {

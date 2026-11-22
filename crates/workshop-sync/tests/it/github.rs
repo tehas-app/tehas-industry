@@ -2961,14 +2961,14 @@ async fn an_order_the_factory_refuses_fails_the_sync() {
 }
 
 /// One read of the features says both what the queue hands the factory and
-/// whether it takes an answer press: by `tehas answer`, where it lists
-/// `answer`.
+/// whether it takes an answer press: by `tehas answer`, with its choices
+/// from `tehas question`, where it lists both `answer` and `question`.
 #[tokio::test]
 async fn the_answer_backend_follows_the_factorys_features() {
     use std::sync::Arc;
     use workshop_sync::watch::{Features, Ordering};
     let two = Ordering::new(Arc::new(FakeOrders {
-        features: vec!["status", "limit", "start-order", "answer"],
+        features: vec!["status", "limit", "start-order", "answer", "question"],
         ..Default::default()
     }));
     let got = two.features().await.unwrap();
@@ -2985,6 +2985,12 @@ async fn the_answer_backend_follows_the_factorys_features() {
     }));
     let got = one.features().await.unwrap();
     assert!(got.start_order && !got.answer);
+    // `answer` alone is not tehas 2.0: it tells no choice's word.
+    let half = Ordering::new(Arc::new(FakeOrders {
+        features: vec!["status", "limit", "start-order", "answer"],
+        ..Default::default()
+    }));
+    assert!(!half.features().await.unwrap().answer);
     let old = Ordering::new(Arc::new(FakeOrders {
         features: vec!["status", "limit"],
         ..Default::default()
@@ -3299,78 +3305,6 @@ async fn a_tracker_that_does_not_take_duplicate_closes_it_as_not_planned() {
             json!({"state": "closed", "state_reason": "duplicate"}),
             json!({"state": "closed", "state_reason": "not_planned"}),
         ]
-    );
-}
-
-/// A tick on a question comment, saved as the person on GitHub: read
-/// afresh, then the body written whole, and nothing written when the
-/// comment no longer reads as the tick was made from.
-#[tokio::test]
-async fn a_tick_is_saved_on_the_question_as_the_person_while_it_is_unchanged() {
-    use queue::ticket::Tick;
-    let before = "- [ ] Update this issue\n- [ ] End this planning session\n<!-- tehas:question kind=plan issue=7 turn=1 -->";
-    let after = queue::question::tick(before, queue::question::END, false).unwrap();
-    let fake = fake_github::start(fake_github::Script::default());
-    fake.tracker(|t| {
-        t.comments.insert(
-            9,
-            json!({"body": before,
-                   "html_url": "https://github.example/acme/acme-web/issues/7#issuecomment-9"}),
-        );
-    });
-    let tick = Tick {
-        comment: 9,
-        before: before.to_owned(),
-        after: after.clone(),
-    };
-    let url = gh(&fake)
-        .save_tick(REPO, &tick, fake_github::USER_TOKEN)
-        .await
-        .unwrap();
-    assert_eq!(
-        url.as_deref(),
-        Some("https://github.example/acme/acme-web/issues/7#issuecomment-9")
-    );
-    let calls: Vec<(String, String, Value)> = fake
-        .calls()
-        .into_iter()
-        .filter(|(_, p, ..)| p.contains("/issues/comments/"))
-        .map(|(m, p, auth, body)| {
-            assert_eq!(auth, format!("Bearer {}", fake_github::USER_TOKEN));
-            (m, p, body)
-        })
-        .collect();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].0, "GET");
-    assert_eq!(calls[1].0, "PATCH");
-    assert_eq!(calls[1].1, "/repos/acme/acme-web/issues/comments/9");
-    assert_eq!(calls[1].2, json!({"body": after}));
-    assert!(
-        fake.calls()
-            .iter()
-            .all(|(m, p, ..)| !(m == "POST" && p.ends_with("/comments"))),
-        "no comment"
-    );
-    // Saved once: the same tick again finds the body changed.
-    let again = gh(&fake)
-        .save_tick(REPO, &tick, fake_github::USER_TOKEN)
-        .await
-        .unwrap();
-    assert_eq!(again, None);
-    let missing = Tick {
-        comment: 10,
-        ..tick
-    };
-    assert_eq!(
-        gh(&fake)
-            .save_tick(REPO, &missing, fake_github::USER_TOKEN)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        fake.calls().iter().filter(|(m, ..)| m == "PATCH").count(),
-        1
     );
 }
 
