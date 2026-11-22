@@ -1400,21 +1400,18 @@ pub fn upgrade_files(
     // before the machine reads it: the install's own comes after. The size
     // sets the variable, so the factory's file must not, and the file that
     // would be pushed must set it exactly once, to the size's value
-    // (AGENTS.md rule 2). The old name must not be in it at all: tehas 1.x
-    // refuses it (`renames-1.0.tsv`).
-    for n in [RENAMED_MAX_CYCLES, MAX_CYCLES] {
-        if settings::envfile::value_of(&text, n).is_some() {
-            return Err(format!(
-                "{}: {n} is set by the factory's size in industry.toml; take it out",
-                repo_env.display(),
-            ));
-        }
+    // (AGENTS.md rule 2).
+    if settings::envfile::value_of(&text, MAX_CYCLES).is_some() {
+        return Err(format!(
+            "{}: {MAX_CYCLES} is set by the factory's size in industry.toml; take it out",
+            repo_env.display(),
+        ));
     }
     let on_disk =
         std::fs::read_to_string(&env_file).map_err(|e| format!("{}: {e}", env_file.display()))?;
     let got: Vec<(String, String)> = settings::envfile::parse(&on_disk)
         .into_iter()
-        .filter(|(n, _)| n == RENAMED_MAX_CYCLES || n == MAX_CYCLES)
+        .filter(|(n, _)| n == MAX_CYCLES)
         .collect();
     let want = [(MAX_CYCLES.to_owned(), size.concurrency.to_string())];
     if got != want {
@@ -1994,10 +1991,6 @@ fn apply<R: Runner>(
 /// The name tehas reads for how many cycles run side by side, set from the
 /// factory's size.
 pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
-
-/// [`MAX_CYCLES`] before tehas 1.0, which refuses it with exit 78
-/// (`renames-1.0.tsv`). A file that would be pushed with it stops here.
-const RENAMED_MAX_CYCLES: &str = "TEHAS_TICKET_CONCURRENCY";
 
 /// The factory's `instance.env` with its size's concurrency as
 /// [`MAX_CYCLES`]. tehas sources the file as shell, so the last line wins;
