@@ -124,7 +124,7 @@ async fn sessions_send_only_the_filters_asked_for() {
 #[tokio::test]
 async fn a_session_is_read_out_of_its_answer() {
     let answer = json!({"api": 1, "session": {"id": "work-5-1", "seconds": 1800,
-        "roles": [{"role": "developer", "toolCalls": 3, "toolErrors": 0}, "odd"],
+        "roles": [{"model": "m", "toolCalls": 3, "toolErrors": 0}, "odd"],
         "logs": [{"file": "console"}]}});
     let fake = fake::start(Script::default().tool("factory_session", answer));
     let s = client(&fake).session("work-5-1").await.unwrap();
@@ -132,7 +132,8 @@ async fn a_session_is_read_out_of_its_answer() {
     assert_eq!(s.seconds, Some(1800));
     assert_eq!(s.roles.len(), 2);
     assert_eq!(s.roles[0].tool_calls, Some(3));
-    assert_eq!(s.roles[1].role, None);
+    assert_eq!(s.roles[0].model.as_deref(), Some("m"));
+    assert_eq!(s.roles[1], Default::default());
     assert!(s.has_log("console"));
     assert!(!s.has_log("result"));
 }
