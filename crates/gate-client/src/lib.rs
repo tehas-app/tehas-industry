@@ -181,6 +181,27 @@ pub async fn factory_api(gate: &Gate, project: &str) -> Result<factory_api::Api,
         .map_err(|_| "the gate's factory api is not an answer the workshop reads".to_owned())
 }
 
+/// A person's answer to the question ticket `ask.issue()` waits on, through
+/// the gate's `factory answer <p> <n> <choice> --by <login>`, which runs the
+/// factory's `tehas answer` and prints what it said as an
+/// [`factory_api::factory::AnswerOutcome`]. An answer in words is not sent:
+/// it takes a file on the factory's machine, which the gate does not write.
+pub async fn factory_answer(
+    gate: &Gate,
+    project: &str,
+    ask: &factory_api::factory::AnswerAsk,
+) -> Result<factory_api::factory::AnswerOutcome, String> {
+    let Some(choice) = ask.choice().word() else {
+        return Err("an answer in words does not go through the gate".to_owned());
+    };
+    let n = ask.issue().to_string();
+    let words = ["factory", "answer", project, &n, &choice, "--by", ask.by()];
+    ask_ok(gate, &words, &[OK], &[])
+        .await?
+        .read()
+        .map_err(|_| "the gate's factory answer is not an outcome the workshop reads".to_owned())
+}
+
 /// Set a factory's start order to `issues`, only those, through the gate's
 /// `factory order <p> --issues <list> --only`. An empty list goes as the
 /// empty word. A list tehas would refuse is not sent.

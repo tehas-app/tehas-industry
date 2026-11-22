@@ -619,8 +619,8 @@ pub use gate_client::Gate;
 use gate_client::{OK as GATE_OK, ask, ask_ok};
 
 /// A factory's own reads through the gate: for the ticket page's progress
-/// line, and the skills of its plugins for the chat hosts. A trait, so tests
-/// can stand in.
+/// line, and the skills of its plugins for the chat hosts; and a person's
+/// answer to a ticket's question. A trait, so tests can stand in.
 pub trait Floor: Send + Sync {
     /// The factory's `tehas status --json`.
     fn status<'a>(&'a self, factory: &'a str) -> crate::ticket_chat::Fut<'a, factory_api::Status>;
@@ -636,6 +636,16 @@ pub trait Floor: Send + Sync {
         factory: &'a str,
         chat: factory_api::ChatHost,
     ) -> crate::ticket_chat::Fut<'a, factory_api::PluginSkills>;
+    /// The factory's `tehas answer`, as the person `ask.by()` names: what it
+    /// said. One that cannot answer says so, and nothing is recorded.
+    fn answer<'a>(
+        &'a self,
+        factory: &'a str,
+        ask: &'a factory_api::factory::AnswerAsk,
+    ) -> crate::ticket_chat::Fut<'a, factory_api::factory::AnswerOutcome> {
+        let _ = (factory, ask);
+        Box::pin(async { Err("this floor answers no question".to_owned()) })
+    }
 }
 
 /// The gate as the progress line reads it: each factory of the ticket pages
@@ -681,6 +691,16 @@ impl Floor for GateFloor {
     ) -> crate::ticket_chat::Fut<'a, factory_api::PluginSkills> {
         Box::pin(async move {
             gate_client::plugin_skills(&self.gate, self.project(factory)?, chat).await
+        })
+    }
+
+    fn answer<'a>(
+        &'a self,
+        factory: &'a str,
+        ask: &'a factory_api::factory::AnswerAsk,
+    ) -> crate::ticket_chat::Fut<'a, factory_api::factory::AnswerOutcome> {
+        Box::pin(async move {
+            gate_client::factory_answer(&self.gate, self.project(factory)?, ask).await
         })
     }
 }

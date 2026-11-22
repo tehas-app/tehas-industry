@@ -242,6 +242,50 @@ fn gate_allows_the_plugin_skills_of_each_chat_host_only() {
     }
 }
 
+/// The answer to a ticket's question: an issue, a choice word of
+/// `factory_api::factory::Choice` and the account it is for. Nothing else,
+/// and never an answer in words, which takes a file on the machine.
+#[test]
+fn gate_allows_an_answer_to_a_question_of_a_factory_of_workshop_only() {
+    use factory_api::factory::{AnswerAsk, Choice};
+    let c = chat();
+    for (word, choice) in [
+        ("retry", Choice::Retry),
+        ("retry-text", Choice::RetryText),
+        ("park", Choice::Park),
+        ("option:3", Choice::Option(3)),
+        ("update", Choice::Update),
+        ("end", Choice::End),
+    ] {
+        assert_eq!(
+            parse(&format!("factory answer acme-web 12 {word} --by janit"), &c),
+            Ok(Gated::Answer {
+                name: "acme-web".to_owned(),
+                ask: AnswerAsk::new(12, choice, "janit").unwrap(),
+            })
+        );
+    }
+    for command in [
+        "factory answer other 12 retry --by janit",
+        "factory answer acme-web 0 retry --by janit",
+        "factory answer acme-web 012 retry --by janit",
+        "factory answer acme-web 12 Retry --by janit",
+        "factory answer acme-web 12 option:0 --by janit",
+        "factory answer acme-web 12 option:21 --by janit",
+        "factory answer acme-web 12 text --by janit",
+        "factory answer acme-web 12 --text /tmp/a --by janit",
+        "factory answer acme-web 12 retry --by -janit",
+        "factory answer acme-web 12 retry --by jan;it",
+        "factory answer acme-web 12 retry --by",
+        "factory answer acme-web 12 retry --by janit --json",
+        "factory answer acme-web 12 retry",
+        "factory answer acme-web 12 retry --by  janit",
+        "factory answer acme-web retry --by janit",
+    ] {
+        assert!(parse(command, &c).is_err(), "{command:?} was taken");
+    }
+}
+
 #[test]
 fn gate_refuses_an_issue_that_is_not_a_number() {
     for n in [
@@ -446,6 +490,14 @@ fn gate(command: Option<&str>, args: &[&Path]) -> (i32, String, String) {
 /// writes its arguments to `journal` rather than to the host's journal, and
 /// `incus` refuses everything, so a drain stops before any machine.
 fn fake_bin(d: &TestDir) -> (PathBuf, PathBuf) {
+    fake_bin_with(
+        d,
+        "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n",
+    )
+}
+
+/// [`fake_bin`] with `machine` as the script of the machine's command.
+fn fake_bin_with(d: &TestDir, machine: &str) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt as _;
     let bin = d.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -458,10 +510,7 @@ fn fake_bin(d: &TestDir) -> (PathBuf, PathBuf) {
                 journal.display()
             ),
         ),
-        (
-            "incus",
-            "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
-        ),
+        ("incus", machine.to_owned()),
     ];
     for (name, text) in scripts {
         let path = bin.join(name);
@@ -1260,5 +1309,95 @@ fn gate_refuses_an_order_it_does_not_build() {
         "factory order acme-web set",
     ] {
         assert!(parse(command, &c).is_err(), "{command}");
+    }
+}
+
+/// The gate with `command`, and an `incus` of the test's that records its
+/// arguments in `ran`, one per line, prints `stdout` and exits `status`.
+fn gate_on_incus(command: &str, stdout: &str, status: i32) -> ((i32, String, String), Vec<String>) {
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    let ran = d.path().join("ran");
+    let printed = d.path().join("printed");
+    std::fs::write(&printed, stdout).unwrap();
+    let machine = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat '{}'\nexit {status}\n",
+        ran.display(),
+        printed.display()
+    );
+    let (bin, _) = fake_bin_with(&d, &machine);
+    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .arg("millwright-gate")
+        .args([Path::new("--repo"), &repo])
+        .env("SSH_ORIGINAL_COMMAND", command)
+        .env("PATH", on_path(&bin))
+        .output()
+        .expect("the command runs");
+    let ran = std::fs::read_to_string(&ran).unwrap_or_default();
+    (
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ),
+        ran.lines().map(str::to_owned).collect(),
+    )
+}
+
+/// `tehas answer` runs as the factory's user, and the gate prints what it
+/// said as an outcome, exit 0, since tehas's 78, 3, 64 and 1 mean something
+/// else from the gate. An exit tehas does not name, or an answer that is not
+/// the one asked, exits 1 and prints nothing.
+#[test]
+fn gate_answer_runs_tehas_answer_as_the_factorys_user_and_settles_its_exit() {
+    use factory_api::factory::{AnswerOutcome, Answered};
+    const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
+    let asked = "factory answer acme-web 12 retry --by alice";
+    let ((code, out, err), ran) = gate_on_incus(asked, SAMPLE, 0);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(ran[0], "exec");
+    assert_eq!(ran[1], "acme-web");
+    assert!(ran.iter().any(|a| a == "runuser"), "{ran:?}");
+    let tehas = ran
+        .iter()
+        .position(|a| a.ends_with("/tehas/bin/tehas"))
+        .unwrap();
+    assert_eq!(
+        ran[tehas + 1..],
+        ["answer", "12", "retry", "--by", "alice", "--json"]
+    );
+    let o: AnswerOutcome = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(
+        o,
+        AnswerOutcome::Recorded {
+            answer: Answered::parse(SAMPLE).unwrap()
+        }
+    );
+    assert!(err.contains(&format!("{asked:?}: recorded")), "{err}");
+    for (status, want) in [
+        (78, AnswerOutcome::NotAllowed),
+        (3, AnswerOutcome::NothingWaits),
+        (64, AnswerOutcome::BadArgument),
+        (1, AnswerOutcome::StoreFailed),
+    ] {
+        let ((code, out, err), _) = gate_on_incus(asked, "", status);
+        assert_eq!(code, 0, "{status}: {err}");
+        assert_eq!(
+            serde_json::from_str::<AnswerOutcome>(out.trim()).unwrap(),
+            want
+        );
+    }
+    let other = SAMPLE.replace(r#""issue": 12"#, r#""issue": 13"#);
+    for (stdout, status) in [
+        (SAMPLE, 2),
+        (SAMPLE, 77),
+        ("", 0),
+        ("{}", 0),
+        (other.as_str(), 0),
+    ] {
+        let ((code, out, err), _) = gate_on_incus(asked, stdout, status);
+        assert_eq!(code, 1, "{status} {stdout}: {err}");
+        assert!(out.is_empty(), "{out}");
+        assert!(err.contains("failed"), "{err}");
     }
 }

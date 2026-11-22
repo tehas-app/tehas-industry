@@ -9,9 +9,9 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use crate::factory::{
-    Backend, Factory, OrderAsk, Output, STATE_CHECK, api_args, drain_args, drain_wait_args,
-    limit_args, limit_clear_args, order_args, state_check_args, state_pack_args, state_unpack_args,
-    status_args, status_text_args, update_args,
+    AnswerAsk, Backend, Choice, Factory, OrderAsk, Output, STATE_CHECK, api_args, drain_args,
+    drain_wait_args, limit_args, limit_clear_args, order_args, state_check_args, state_pack_args,
+    state_unpack_args, status_args, status_text_args, update_args,
 };
 use crate::{
     ChatHost, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, history_all, refresh_pr_args,
@@ -283,6 +283,18 @@ fn every_command_built_is_one_tehas_lists() {
         f.order(&OrderAsk::Set(set)),
     ] {
         now(asked.expect("accepted").run()).unwrap();
+    }
+    for choice in [
+        Choice::Retry,
+        Choice::RetryText,
+        Choice::Park,
+        Choice::Option(1),
+        Choice::Update,
+        Choice::End,
+        Choice::Text("/home/acme/answer.txt".into()),
+    ] {
+        let ask = AnswerAsk::new(12, choice, "alice").expect("accepted");
+        now(f.answer(&ask).run()).unwrap();
     }
     let mut built: Vec<Vec<String>> = fake
         .ran

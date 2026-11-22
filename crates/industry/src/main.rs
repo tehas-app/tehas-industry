@@ -1801,6 +1801,9 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Gated::PluginSkills { name, chat } => {
             return gate_plugin_skills(&backend, name, *chat, &asked, record).await;
         }
+        Gated::Answer { name, ask } => {
+            return gate_answer(&backend, name, ask, &asked, record).await;
+        }
         Gated::Order(name) | Gated::OrderClear(name) | Gated::OrderSet { name, .. } => {
             // The gate's parse took only lists this builds arguments for.
             let factory = industry::backend::Factory::new(&backend, name);
@@ -1948,6 +1951,48 @@ async fn gate_plugin_skills(
             let why = if code == 0 { e } else { out.failure() };
             record(&format!("{asked}: failed: {why}"));
             ExitCode::from(1)
+        }
+    }
+}
+
+/// The gate's `factory answer <p> <n> <choice> --by <login>`: what the
+/// factory's `tehas answer` said, settled here as an `AnswerOutcome` and
+/// printed as one line, exit 0, since tehas's 78, 64 and 3 mean something
+/// else from the gate. An exit tehas does not name, or an answer that is not
+/// the one asked, exits 1 and prints nothing: the workshop takes nothing as
+/// recorded that tehas did not say it recorded.
+async fn gate_answer(
+    backend: &impl industry::backend::Backend,
+    name: &str,
+    ask: &factory_api::factory::AnswerAsk,
+    asked: &str,
+    record: impl Fn(&str),
+) -> ExitCode {
+    let factory = industry::backend::Factory::new(backend, name);
+    let outcome = match factory.answer(ask).run().await {
+        Ok(out) => ask.outcome(&out),
+        Err(e) => Err(format!("tehas answer: {e}")),
+    };
+    match outcome.and_then(|o| {
+        serde_json::to_string(&o)
+            .map(|text| (o, text))
+            .map_err(|e| e.to_string())
+    }) {
+        Ok((o, text)) => {
+            println!("{text}");
+            let said = match o {
+                factory_api::factory::AnswerOutcome::Recorded { .. } => "recorded",
+                factory_api::factory::AnswerOutcome::NotAllowed => "not allowed",
+                factory_api::factory::AnswerOutcome::NothingWaits => "nothing waits",
+                factory_api::factory::AnswerOutcome::BadArgument => "a bad argument",
+                factory_api::factory::AnswerOutcome::StoreFailed => "the store failed",
+            };
+            record(&format!("{asked}: {said}"));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            record(&format!("{asked}: failed: {e}"));
+            ExitCode::FAILURE
         }
     }
 }

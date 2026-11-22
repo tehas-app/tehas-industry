@@ -70,6 +70,15 @@ pub enum Gated {
         name: String,
         chat: factory_api::ChatHost,
     },
+    /// The factory's `tehas answer <issue> <choice> --by <login> --json`:
+    /// a person's answer to the question an issue waits on, which the
+    /// workshop names. The gate prints what tehas said as an
+    /// `AnswerOutcome`. An answer in words takes a file on the factory's
+    /// machine, so it does not come through here.
+    Answer {
+        name: String,
+        ask: factory_api::factory::AnswerAsk,
+    },
 }
 
 /// The reason the gate gives every start order it sets, the same as the
@@ -94,7 +103,8 @@ impl Gated {
             | Gated::Clean { name: n, .. }
             | Gated::IssueHistory { name: n, .. }
             | Gated::OrderSet { name: n, .. }
-            | Gated::PluginSkills { name: n, .. } => Some(n),
+            | Gated::PluginSkills { name: n, .. }
+            | Gated::Answer { name: n, .. } => Some(n),
         }
     }
 
@@ -132,8 +142,9 @@ pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 /// chooses the range from the cursor this command keeps), `factory status
 /// <p>`, `factory history <p> --issue <n>`, `factory order <p>`, `factory
 /// order <p> clear`, `factory order <p> --issues <list> --only` or `factory
-/// plugin-skills <p> --chat <c>`, with `<c>` one of obeya, wizard and
-/// assistant, `<n>` an issue number as the ticket pages take one: digits, no
+/// plugin-skills <p> --chat <c>` or `factory answer <p> <n> <choice> --by
+/// <login>`, with `<c>` one of obeya, wizard and assistant, `<choice>` a
+/// word of `factory_api::factory::Choice`, `<n>` an issue number as the ticket pages take one: digits, no
 /// leading zero, at most nine, and `<list>` distinct such numbers joined by commas, at most
 /// `factory_api::ORDER_MAX`, or the empty word for the empty list. Words
 /// are split on single spaces, with `<p>` one of the workshop's factories.
@@ -199,8 +210,20 @@ pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> 
             })?;
             Ok(Gated::PluginSkills { name, chat })
         }
+        ["factory", "answer", p, n, choice, "--by", by] => {
+            let name = factory(p)?;
+            let refused = |what: &str| format!("refused {}: {what}", shown(command));
+            let issue =
+                issue_number(n).ok_or_else(|| refused(&format!("{n:?} is not an issue number")))?;
+            let choice = factory_api::factory::Choice::from_word(choice).ok_or_else(|| {
+                refused(&format!("{choice:?} is not a choice tehas answer takes"))
+            })?;
+            let ask = factory_api::factory::AnswerAsk::new(issue, choice, by)
+                .ok_or_else(|| refused(&format!("{by:?} is not an account name")))?;
+            Ok(Gated::Answer { name, ask })
+        }
         _ => Err(format!(
-            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history, history --issue <n>, order, order clear, order --issues <list> --only or plugin-skills --chat <chat> of a project",
+            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history, history --issue <n>, order, order clear, order --issues <list> --only, plugin-skills --chat <chat> or answer <n> <choice> --by <login> of a project",
             shown(command)
         )),
     }

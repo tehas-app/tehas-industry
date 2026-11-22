@@ -449,6 +449,68 @@ pub fn answer_tick(
     }
 }
 
+/// What the answer press says when the factory records it.
+pub const ANSWER_SAID: &str = "Your answer is sent to the factory. It acts on it at its next look.";
+/// What the answer press says when it names another account than the one
+/// signed in: tehas trusts `--by` as the host's caller, so the workshop
+/// answers only as the person who pressed.
+pub const ANSWER_NOT_YOURS: &str = "An answer is given as the account signed in, not as another.";
+/// What the answer press says when it names another ticket than its route.
+pub const ANSWER_OTHER_TICKET: &str = "The answer names another ticket than this one.";
+/// What the answer press says when no question of that kind waits, or the
+/// question does not offer the option (tehas answer's exit 3).
+pub const NOTHING_WAITS: &str =
+    "No question waits on this ticket for that answer, or it does not offer that choice.";
+/// What the answer press says of an answer in words, for now: tehas reads
+/// one from a file on the factory's machine, which the workshop cannot
+/// write. A reply to the planner is the press for words.
+pub const NO_WORDS_YET: &str =
+    "An answer in words cannot be sent from here yet. Reply to the planner instead.";
+/// What the answer press says when the factory did not keep the answer.
+pub const NOT_KEPT: &str = "The factory could not keep the answer. Try again.";
+
+/// The answer press of industry 2.0 (tehas-obeya#61): `{"issue", "choice",
+/// "text"?, "by"}`, with a `kind` of `answer` allowed beside them. A route
+/// tells it from the old press, `{"kind": "answer", "choice": "<box>"}`, by
+/// its `by`. A body with another field, or a field of another type, is no
+/// press.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerBody {
+    #[serde(default)]
+    kind: Option<String>,
+    issue: u64,
+    /// A word of [`factory_api::factory::Choice`]: `retry`, `retry-text` or
+    /// `park` for a stop, `option:<k>`, `update` or `end` for a planning
+    /// question, or `text`, with `text`, for an answer in words.
+    choice: String,
+    #[serde(default)]
+    text: Option<String>,
+    by: String,
+}
+
+/// The answer `body` asks of ticket `n`'s factory, or the sentence of why it
+/// cannot be sent. Pure: the route checks who `by` is.
+pub fn answer_press(
+    body: &AnswerBody,
+    n: u64,
+) -> Result<factory_api::factory::AnswerAsk, &'static str> {
+    const NOT_A_PRESS: &str = "the body is not a press";
+    if body.kind.as_deref().is_some_and(|k| k != "answer") {
+        return Err(NOT_A_PRESS);
+    }
+    if body.issue != n {
+        return Err(ANSWER_OTHER_TICKET);
+    }
+    match (body.choice.as_str(), &body.text) {
+        ("text", Some(_)) => return Err(NO_WORDS_YET),
+        ("text", None) | (_, Some(_)) => return Err(NOT_A_PRESS),
+        _ => {}
+    }
+    let choice = factory_api::factory::Choice::from_word(&body.choice).ok_or(NOT_A_CHOICE)?;
+    factory_api::factory::AnswerAsk::new(n, choice, &body.by).ok_or(NOT_A_PRESS)
+}
+
 /// A press sent and not acted on yet: its kind, its choice for an answer,
 /// who pressed and when, in Unix seconds. Kept until the sync sees the
 /// ticket move.
