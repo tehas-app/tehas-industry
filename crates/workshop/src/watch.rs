@@ -105,11 +105,6 @@ impl Ordering {
         }
     }
 
-    /// Whether the factory has `start-order` ([`Ordering::features`]).
-    pub async fn start_order(&self) -> Result<bool, String> {
-        self.features().await.map(|f| f.start_order)
-    }
-
     /// The factory's features, from its `tehas api --json` read at most once
     /// a [`FEATURES_EVERY`]. A read that fails keeps the last answer. With
     /// none yet the sync fails and changes nothing: a guess could start an

@@ -2712,7 +2712,7 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
             .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
             .await;
         assert_eq!(status, 409, "{press}: {v}");
-        assert_eq!(v["error"], tc::TEHAS_1, "{press}");
+        assert_eq!(v["error"], tc::NO_VERB, "{press}");
     }
     assert!(r.floor.answers().is_empty(), "no tehas answer runs");
     assert!(r.tracker.ticks().is_empty() && r.tracker.writes().is_empty());

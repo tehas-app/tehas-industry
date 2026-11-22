@@ -247,7 +247,8 @@ lists the top-level fields; the nested ones are as the sample holds them.
 **The answer press** (tehas-obeya#61, tehas#2782). tehas 2.0 retires the
 tick box as a way to answer the factory, and a question is answered through
 its verb `tehas answer`. The answer action of `POST
-/obeya/f/<factory>/ticket/<n>/act` takes the new press beside the old one:
+/obeya/f/<factory>/ticket/<n>/act` takes the new press. The old press is
+refused with 409 until the contract step removes it (below):
 
 ```json
 {"issue": 434, "choice": "option:2", "by": "janit"}
@@ -271,15 +272,17 @@ its verb `tehas answer`. The answer action of `POST
   acts on it, and the same answer sent again meanwhile is refused, as every
   press is.
 
-**Only by `tehas answer`.** Industry 2.0 manages tehas 2.0 factories only,
-and answers a question through the verb alone. Whether a factory has it is
-read from its feature word `answer` (`factory_api::ANSWER`) in `tehas api
---json`, never from its version; the sync reads the features with the
-factory's start order, at most every ten minutes. Before anything runs:
+**Only by `tehas answer`.** Industry 2.0 answers a question through the verb
+alone. Whether a factory has it is read from its feature word `answer`
+(`factory_api::ANSWER`) in `tehas api --json`, never from its version; the
+sync reads the features with the factory's start order, at most every ten
+minutes. `factory_api::LOWEST` stays v1.0.0 until the trio's signed pull,
+where it rises to tehas v2.0.0; until then a factory is managed from
+v1.0.0, but answered only when it has `answer`. Before anything runs:
 
-- a factory whose features do not list `answer` is tehas 1.x, and every
-  answer press to it, of either shape, is refused with 409, "This factory is
-  tehas 1.x; industry 2.0 needs tehas 2.0.";
+- every answer press to a factory whose features do not list `answer`, of
+  either shape, is refused with 409, "This factory has no `tehas answer`;
+  industry 2.0 needs tehas 2.0, whose factories do.";
 - the old press, `{"kind": "answer", "choice": "<box>"}`, is refused with
   409, "This factory reads no ticked box. Answer with the choice's word, as
   {issue, choice, by}." A box's label is not mapped to a choice word: tehas
@@ -289,7 +292,18 @@ factory's start order, at most every ten minutes. Before anything runs:
   503, "The factory's features have not been read yet. Try again in a
   minute."
 
-No answer press writes a tick on GitHub.
+No answer press writes a tick on GitHub. The ticket view runs the same
+decision: its answer buttons and a proposed answer send a box's label, so
+they come greyed out, with the refusal's sentence in `question.why` (and in
+the proposal's `why`), until `tehas question` (tehas T12.1d) gives each box
+its choice word and the buttons move onto the new press.
+
+**Refused before Obeya moves.** From #1576 on `refactor/coding-standard-v2`
+the old press is refused before Obeya 1.0 sends the new one: its switch
+comes after its O4.6, so Obeya's answer buttons get 409 until then. That is
+the owner's call of 2026-11-22: industry 2.0 ships only as the trio, with
+industry, Obeya and the factories upgraded together; nothing from the
+branch is deployed, and Obeya's branch moves before the trio.
 
 Every status the press sends, each with `{"error"}` but 200:
 
@@ -302,9 +316,9 @@ Every status the press sends, each with `{"error"}` but 200:
 | 409 | The factory is kept by labels alone | |
 | 409 | The same answer waits already | |
 | 409 | No question of that kind waits, or it does not offer that option (tehas's 3) | `act.answer.nothing-waits.json` |
-| 502 | The factory did not keep it: its store failed (tehas's 1), it refused an argument (64), or the gate failed | |
-| 409 | The factory's features do not list `answer`: tehas 1.x | |
+| 409 | The factory's features do not list `answer` | |
 | 409 | The old press, a box's label | `act.answer.json` (recorded only) |
+| 502 | The factory did not keep it: its store failed (tehas's 1), it refused an argument (64), or the gate failed | |
 | 503 | The workshop has no way to the factory, or has not read its features yet | |
 | 504 | The gate did not answer in time: the answer may be recorded, and the ticket shows it on its next look | |
 

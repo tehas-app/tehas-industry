@@ -45,9 +45,9 @@ pub const API: u64 = 1;
 /// The lowest tehas release industry manages. `industry settings check`
 /// refuses a factory whose tag is older. Within the supported range a
 /// capability is decided by `"api"` and the features below, never by the tag.
-/// Industry manages tehas 1.x: every tehas release from v1.0.0 names each of
-/// [`NEEDED`] and [`OPTIONAL`] but [`ANSWER`], which tehas 2.0 brings, and
-/// speaks the 1.0 names only.
+/// It stays v1.0.0 until the trio's signed pull, where it rises to tehas
+/// v2.0.0. Until then a factory is managed from v1.0.0, but the workshop
+/// answers a question only on a factory that has [`ANSWER`].
 pub const LOWEST: &str = "v1.0.0";
 
 // Every feature of `tehas api --json` industry reads, in one table. A factory
@@ -109,10 +109,9 @@ pub const HOST_START: &str = "host-start";
 /// show no link to try a change.
 pub(crate) const STATUS_PREVIEWS: &str = "status-previews";
 
-/// `tehas answer`, a person's answer to the question an issue waits on
-/// (host/docs/api.md, "tehas answer", tehas#2782). [`factory::Factory::answer`]
-/// runs it. A factory with it reads no tick box after it, so the workshop sends
-/// every answer press there; a tehas 1.x factory lacks it and keeps its boxes.
+/// `tehas answer`: the factory takes a person's answer to the question an
+/// issue waits on through the verb (host/docs/api.md, "tehas answer",
+/// tehas#2782). [`factory::Factory::answer`] runs it.
 pub const ANSWER: &str = "answer";
 
 /// What industry needs a factory to have before it manages it.

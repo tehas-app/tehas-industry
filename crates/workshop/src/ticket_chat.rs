@@ -471,8 +471,9 @@ pub const TEXT: &str = "text";
 pub const ANSWER_UNKNOWN: &str = "The factory did not say in time whether it has the answer. \
      The ticket shows it on its next look.";
 /// What an answer press to a factory without `tehas answer` says: industry
-/// 2.0 manages tehas 2.0 factories only, and answers through the verb alone.
-pub const TEHAS_1: &str = "This factory is tehas 1.x; industry 2.0 needs tehas 2.0.";
+/// 2.0 answers through the verb alone, which its features name.
+pub const NO_VERB: &str =
+    "This factory has no `tehas answer`; industry 2.0 needs tehas 2.0, whose factories do.";
 /// What the old answer press, a box's label, says: a tehas 2.0 factory reads
 /// no ticked box, and a label is not the choice word `tehas answer` takes.
 pub const OLD_PRESS: &str = "This factory reads no ticked box. Answer with the choice's word, \
@@ -547,8 +548,8 @@ pub enum AnswerPress<'a> {
 pub enum AnswerRefused {
     /// The sync has not read the factory's features yet.
     Unread,
-    /// The factory's features do not list `answer`: a tehas 1.x factory.
-    Tehas1,
+    /// The factory's features do not list `answer`.
+    NoVerb,
     /// The old press, a box's label, which no factory of industry 2.0 reads.
     OldPress,
 }
@@ -557,7 +558,7 @@ impl AnswerRefused {
     pub fn says(self) -> &'static str {
         match self {
             AnswerRefused::Unread => ANSWERS_UNREAD,
-            AnswerRefused::Tehas1 => TEHAS_1,
+            AnswerRefused::NoVerb => NO_VERB,
             AnswerRefused::OldPress => OLD_PRESS,
         }
     }
@@ -574,7 +575,7 @@ pub fn answer_route<'a>(
 ) -> Result<&'a factory_api::factory::AnswerAsk, AnswerRefused> {
     match (has_answer, press) {
         (None, _) => Err(AnswerRefused::Unread),
-        (Some(false), _) => Err(AnswerRefused::Tehas1),
+        (Some(false), _) => Err(AnswerRefused::NoVerb),
         (Some(true), AnswerPress::Label(_)) => Err(AnswerRefused::OldPress),
         (Some(true), AnswerPress::Ask(ask)) => Ok(ask),
     }
@@ -908,6 +909,21 @@ pub struct Page<'a> {
     /// this person about this ticket now.
     pub assistant: bool,
     pub thinking: bool,
+    /// Whether the factory's features list `answer`, as the sync read them;
+    /// None before the first read. The answer buttons and proposals are
+    /// decided by [`answer_route`] from it, as the route decides the press.
+    pub has_answer: Option<bool>,
+}
+
+/// Why the page's answer buttons and proposed answers are greyed out: they
+/// send the old press, a box's label, which [`answer_route`] refuses on
+/// every factory, with the reason it gives for this one. Until `tehas
+/// question` (tehas T12.1d) gives each box its choice word, and the buttons
+/// move onto the new press.
+fn answer_why(has_answer: Option<bool>) -> Option<&'static str> {
+    answer_route(has_answer, AnswerPress::Label(""))
+        .err()
+        .map(AnswerRefused::says)
 }
 
 /// The page's JSON: everything the script draws. It holds this person's
@@ -924,7 +940,7 @@ pub fn view(p: &Page<'_>) -> Value {
     };
     let question = match p.now {
         Ticket::Question if p.managed && lock.is_none() => {
-            let why = (!p.allowed).then_some(NOT_ALLOWED);
+            let why = answer_why(p.has_answer).or((!p.allowed).then_some(NOT_ALLOWED));
             Some(json!({ "choices": choices(p.issue, p.number, p.machine, p.markers), "why": why }))
         }
         _ => None,
@@ -971,6 +987,9 @@ fn proposals(mut chat: Vec<Value>, p: &Page<'_>) -> Vec<Value> {
     for row in chat.iter_mut().filter(|r| r["kind"] == "propose") {
         let why = match serde_json::from_value::<Action>(row["press"].clone()) {
             Ok(_) if !p.managed => Some(LABELS_ONLY.to_owned()),
+            Ok(Action::Answer { .. }) if let Some(why) = answer_why(p.has_answer) => {
+                Some(why.to_owned())
+            }
             Ok(Action::Answer { choice })
                 if !choices(p.issue, p.number, p.machine, p.markers).contains(&choice) =>
             {

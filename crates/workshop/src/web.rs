@@ -1712,6 +1712,15 @@ impl App {
         }
     }
 
+    /// Whether `factory`'s features list `answer`, as last read; None before
+    /// the first read.
+    fn answer_of(&self, factory: &str) -> Option<bool> {
+        self.board
+            .tabs
+            .get(factory)
+            .and_then(|tab| lock(&tab.synced).answer)
+    }
+
     /// The open issues the last sync of `factory` read, by number, for the
     /// first view of a ticket page.
     pub fn open_read(&self, factory: &str, open: BTreeMap<u64, Value>) {
@@ -2919,6 +2928,7 @@ impl App {
                 .assistant
                 .get()
                 .is_some_and(|h| lock(&h.busy).contains(&(f.to_owned(), n, login.to_owned()))),
+            has_answer: self.answer_of(f),
         });
         let mut v = v;
         v["pending"] = ticket_chat::pending_json(self.store.pending(f, n)?.as_ref(), now());
@@ -3735,8 +3745,8 @@ impl App {
     /// An answer press on ticket `n` as `person`, of either shape, decided by
     /// `ticket_chat::answer_route` before anything runs: sent to the
     /// factory's `tehas answer`, or refused. No answer press ticks a box: a
-    /// factory with `answer` reads none, and one without it is tehas 1.x,
-    /// which industry 2.0 does not answer.
+    /// factory with `answer` reads none, and industry 2.0 answers no factory
+    /// without it.
     async fn answer_routed(
         &self,
         t: &Tickets,
@@ -3749,18 +3759,14 @@ impl App {
         if !setup.managed() {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
         }
-        let has = self
-            .board
-            .tabs
-            .get(&setup.factory)
-            .and_then(|tab| lock(&tab.synced).answer);
-        let ask = ticket_chat::answer_route(has, press).map_err(|why| {
-            let status = match why {
-                AnswerRefused::Unread => StatusCode::SERVICE_UNAVAILABLE,
-                AnswerRefused::Tehas1 | AnswerRefused::OldPress => StatusCode::CONFLICT,
-            };
-            refuse(status, why.says())
-        })?;
+        let ask =
+            ticket_chat::answer_route(self.answer_of(&setup.factory), press).map_err(|why| {
+                let status = match why {
+                    AnswerRefused::Unread => StatusCode::SERVICE_UNAVAILABLE,
+                    AnswerRefused::NoVerb | AnswerRefused::OldPress => StatusCode::CONFLICT,
+                };
+                refuse(status, why.says())
+            })?;
         self.answer_on(t, setup, n, person, ask).await
     }
 

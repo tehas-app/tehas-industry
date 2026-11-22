@@ -943,6 +943,44 @@ fn setup_queue_of(
     (setup, asked)
 }
 
+/// One queue pass of `acme-web` on `app` and `store`, a managed factory
+/// whose `tehas api --json` lists `features`, synced against the fake
+/// GitHub's `ticket-pages.json`: what the pass tells the App, for a test of
+/// another module to press on after it.
+pub(crate) async fn pass_on(app: &App, store: &Store, features: Vec<&'static str>) {
+    let fake = fake_mcp::start(fake_mcp::Script::default().tool(
+        "factory_status",
+        json!({"status": "pass", "repo": "acme/acme-web", "cycles": []}),
+    ));
+    let github = fake_github::start(fake_github::Script {
+        pages: serde_json::from_str(include_str!("../fixtures/ticket-pages.json")).unwrap(),
+        ..Default::default()
+    });
+    let gh = Gh::new(github_client::app::App {
+        id: 1,
+        pem: FAKE_PEM.to_owned(),
+    })
+    .with_api(&github.url);
+    let (ordering, _) = ordering(features);
+    let watched = Watched {
+        name: FACTORY.into(),
+        repo: "acme/acme-web".into(),
+        project: FACTORY.into(),
+        lanes: 2,
+        reserved: Default::default(),
+        markers: Default::default(),
+        tickets: Tickets::Managed,
+        milestones: settings::Milestones::Industry,
+        login: APP_LOGIN.into(),
+        mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
+        ordering,
+        retract_links: true,
+        index: 0,
+        of: 1,
+    };
+    watch::queue_pass(app, store, &gh, &watched).await.unwrap();
+}
+
 async fn queue_pass(s: &Setup) {
     watch::queue_pass(&s.app, &s.store, &s.gh, &s.watched)
         .await

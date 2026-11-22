@@ -352,3 +352,6 @@ workshop_auth::authorize_url	#1571
 # Oauth became workshop_auth::Sites (the origin alone), and its forge
 # settings went to the workshop's github::GitHubSignIn.
 \bOauth\b	#1571
+# Ordering::start_order, a pass-through to Ordering::features, deleted in #1576.
+fn start_order(	#1576
+.start_order()	#1576
