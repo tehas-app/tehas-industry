@@ -12,7 +12,6 @@ pub mod front;
 pub mod github_setup;
 pub mod init;
 pub mod machine;
-pub mod names;
 pub mod preflight;
 pub mod prompt;
 pub mod release;

@@ -438,7 +438,8 @@ pub fn run<R: Runner>(
     // A host that workshop create or init would refuse is refused here,
     // before the swap, rather than left half upgraded.
     if s.workshop.is_some() {
-        crate::workshop::container_here(r).map_err(|e| format!("{e}; nothing was changed"))?;
+        service_containers::workshop::container_here(r)
+            .map_err(|e| format!("{e}; nothing was changed"))?;
     }
 
     let fetched = if s.skills.is_empty() {
@@ -702,7 +703,7 @@ fn workshop<R: Runner>(
     if current.workshop.is_none() {
         return Ok(());
     }
-    if crate::workshop::container_here(r)?.is_none() {
+    if service_containers::workshop::container_here(r)?.is_none() {
         say("no workshop container here; workshop create makes it");
         return Ok(());
     }

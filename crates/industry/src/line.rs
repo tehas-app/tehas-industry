@@ -8,7 +8,7 @@ use settings::Settings;
 pub use wire::line::Line;
 
 use crate::liveness::Probe;
-use crate::workshop::STATE;
+use service_containers::workshop::STATE;
 
 /// Where the workshop keeps the latest record of `factory`, in its container.
 pub fn record_path(factory: &str) -> String {

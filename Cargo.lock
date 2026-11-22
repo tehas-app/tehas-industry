@@ -908,7 +908,6 @@ version = "1.0.0"
 dependencies = [
  "base64",
  "chrono",
- "concierge",
  "decision",
  "engineer",
  "factory-api",
@@ -919,9 +918,7 @@ dependencies = [
  "industry-loop",
  "mcp",
  "millwright",
- "minisign-verify",
  "net",
- "patrol",
  "provision",
  "queue",
  "remanufacture",
@@ -929,6 +926,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "service-containers",
  "settings",
  "sha2",
  "site",
@@ -937,7 +935,6 @@ dependencies = [
  "tokio",
  "toml",
  "wire",
- "wizard",
 ]
 
 [[package]]
@@ -1273,6 +1270,7 @@ dependencies = [
  "factory-api",
  "github-client",
  "industry-loop",
+ "minisign-verify",
  "net",
  "queue",
  "serde",
@@ -1551,6 +1549,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "service-containers"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "concierge",
+ "factory-api",
+ "github-client",
+ "net",
+ "patrol",
+ "provision",
+ "queue",
+ "serde_json",
+ "settings",
+ "sha2",
+ "testing",
+ "wizard",
 ]
 
 [[package]]

@@ -477,6 +477,22 @@ ticket_chat::trusted	#1562
 \bOLD_PRESS\b	#1562
 This factory reads no ticked box	#1562
 act.answer.json	#1562
+
+# I7 step 13 moved the services' containers, the toolchain and the host's
+# names out of the industry crate into service-containers: callers name
+# service_containers::<module>. The signature checks Obeya's container asks
+# went to provision::layout::release, beside the release names.
+\bindustry::workshop\b	#1583
+\bindustry::wizard\b	#1583
+\bindustry::obeya\b	#1583
+\bindustry::concierge\b	#1583
+\bindustry::toolchain\b	#1583
+\bhost::names\b	#1583
+\bhost::release::is_key\b	#1583
+\bhost::release::verify_obeya\b	#1583
+# verify_with folded into host::release::verify, which asks
+# provision::layout::release::verify_industry with industry's key.
+\bverify_with\b	#1583
 # tehas 0.x's name for TEHAS_MAX_CYCLES: 1.0 refuses it in a factory's
 # instance.env, so no host holds it and its check went at I12's seventh
 # pull request.

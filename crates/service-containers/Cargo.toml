@@ -1,0 +1,39 @@
+[package]
+name = "service-containers"
+version = "0.1.0"
+description = "The services' containers on the host: the workshop, the wizard, Obeya and the concierge, the toolchain they pin, and the host's names"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The concierge reads each factory's API for its MCP dashboards' keys.
+factory-api = { path = "../factory-api" }
+github-client = { path = "../github-client" }
+# The workshop mints the App's token with `net::now`, until R3 injects clocks.
+net = { path = "../net" }
+# The patrol's scan user, folder and sudoers rule, which the workshop's
+# container makes.
+patrol = { path = "../patrol" }
+# Each container's steps are provision's (`create::Step`, `Runner`), and the
+# host's layout and release names.
+provision = { path = "../provision" }
+# `login::is_repo`, and the concierge's label.
+queue = { path = "../queue" }
+serde_json.workspace = true
+settings = { path = "../settings" }
+sha2.workspace = true
+
+[dev-dependencies]
+# A tokens file keeps the app's key as the base64 of its .pem.
+base64.workspace = true
+testing = { path = "../testing", features = ["fakes"] }
+# The config `concierge create` writes is checked against the one the
+# concierge reads.
+concierge_service = { package = "concierge", path = "../concierge" }
+# The config `wizard create` writes is checked against the one the wizard reads.
+wizard_service = { package = "wizard", path = "../wizard" }
+
+[lints]
+workspace = true
