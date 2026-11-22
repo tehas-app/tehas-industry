@@ -11,6 +11,15 @@ fn history_fixture() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// The gate's body as `history_once` reads it: first as the gate's answer,
+/// then by [`achievements::gate_history`]. A body that fails either is no
+/// answer.
+fn read(body: &Value) -> Option<Lines> {
+    serde_json::from_value::<achievements::GateAnswer>(body.clone())
+        .ok()
+        .and_then(achievements::gate_history)
+}
+
 fn issue(n: u64) -> Value {
     json!({"number": n, "stateReason": "COMPLETED"})
 }
@@ -20,7 +29,7 @@ fn issue(n: u64) -> Value {
 #[test]
 fn the_gate_answer_of_a_factory_with_history_is_its_lines() {
     let answer = history_fixture();
-    let kept = achievements::gate_history(&answer).expect("an answer");
+    let kept = read(&answer).expect("an answer");
     assert_eq!(kept.lines().len(), 5);
     assert!(!kept.none(), "a factory with history is not one without");
     assert_eq!(kept.failure(), None);
@@ -34,11 +43,11 @@ fn the_gate_answer_of_a_factory_with_history_is_its_lines() {
 /// hours. An empty list is different: that is a factory with nothing finished.
 #[test]
 fn no_history_is_an_answer_of_its_own() {
-    let none = achievements::gate_history(&json!({"api": 1, "lines": null})).unwrap();
+    let none = read(&json!({"api": 1, "lines": null})).unwrap();
     assert!(none.none());
     assert!(none.lines().is_empty());
 
-    let empty = achievements::gate_history(&json!({"api": 1, "lines": []})).unwrap();
+    let empty = read(&json!({"api": 1, "lines": []})).unwrap();
     assert!(
         !empty.none(),
         "an empty window is not a factory with no history"
@@ -66,7 +75,7 @@ fn an_answer_that_is_not_the_gate_s_is_no_answer() {
         json!({"api": "1", "lines": null}), // a version that is not a number
     ] {
         assert_eq!(
-            achievements::gate_history(&not_an_answer),
+            read(&not_an_answer),
             None,
             "{not_an_answer} is not an answer"
         );

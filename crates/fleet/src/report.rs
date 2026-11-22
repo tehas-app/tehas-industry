@@ -293,16 +293,13 @@ fn now<F: Future<Output = io::Result<factory_api::factory::Output>>>(
 fn api(r: &dyn Runner, target: &str, user: &str, name: &str) -> Reported {
     let ssh = Ssh { r, target, user };
     let out = match now(FactoryApi::new(&ssh, name).api()) {
-        // Fleet's own reading of a failure, as before the backend.
-        Ok(o) => crate::run::Output {
-            status: o.status,
-            stdout: o.stdout,
-            stderr: o.stderr,
-        },
+        Ok(o) => o,
         Err(e) => return Reported::Unread(e.to_string()),
     };
     if !out.ok() {
-        return Reported::Unread(format!("tehas api: {}", out.failure()));
+        // Fleet's own reading of a failure, as for every program it runs.
+        let why = crate::run::failure(out.status, &out.stderr);
+        return Reported::Unread(format!("tehas api: {why}"));
     }
     let Ok(text) = String::from_utf8(out.stdout) else {
         return Reported::Unread("tehas api: not UTF-8".to_owned());

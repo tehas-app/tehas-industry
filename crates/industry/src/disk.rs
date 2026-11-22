@@ -1026,8 +1026,6 @@ const CLEAN_HELD: i32 = 3;
 
 /// One run of the factory's cleaner, bounded by [`STEP_BOUND`].
 fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
-    // `runuser` keeps root's `HOME`, and the cleaner reads its settings from
-    // under the factory user's.
     let cleaner = incus.cleaner(false);
     let cmd: Vec<&str> = cleaner.iter().map(String::as_str).collect();
     let shown = "tehasbot clean";

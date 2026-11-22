@@ -170,12 +170,12 @@ why = "20 before I6 (industry tick.rs 5, main.rs 5, lifecycle.rs 2, history.rs 2
 id = "tehas-install-layout"
 rule = "R1"
 what = "the factory's install layout (~/tehas/bin/tehas, tehasbot, env.sh, libexec) and runuser are known only in the Backend adapter"
-pattern = 'tehas/bin/tehas|tehas/env\.sh|"runuser"|libexec/(store|console)|\}/bin/tehas\b|tehas/bin/\{|\{home\}/tehas\b|\}/tehas"'
+pattern = 'tehas/bin/tehas|tehas/env\.sh|"runuser"|libexec/(store|console)|\}/bin/tehas\b|tehas/bin/\{|\{home\}/tehas\b|\}/tehas"|\}/tehas/'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/industry/src/backend.rs"]
 comment = "//"
-max = 30
-why = "40 at e0c2fdae; 33 at I6, where millwright's shell lines for status, history and api go through one helper, all but `history --issue` (a departure of `tehas-argv`); 30 at I6's second part, where the cleaner's command (disk.rs) and the host step's `tehas` shell line (archive.rs, lifecycle.rs) moved into backend.rs. Left: industry/src/create.rs 8, industry/src/adopt.rs 7, millwright/src/factory/mod.rs 5, industry/src/host/settings_phase.rs 4, fleet/src/report.rs 2 (its `Ssh` Backend, the second adapter), factory-api/src/settings_rules.rs 1, factory-api/src/tests/settings_rules.rs 1 (a test module), industry concierge.rs 1 and workshop.rs 1 (their own containers' runuser). The install dir and its bin written with format! count too. Aim 0. create.rs and adopt.rs install the factory, which I7 carves into provisioning; millwright and fleet reach the factory over ssh with no Incus adapter they can depend on, until I7 gives the adapter a crate of its own."
+max = 32
+why = "40 at e0c2fdae; 33 at I6, where millwright's shell lines for status, history and api go through one helper, all but `history --issue` (a departure of `tehas-argv`). I6's second part moved the cleaner's command (disk.rs) and the host step's `tehas` shell line (archive.rs, lifecycle.rs) into backend.rs, and widened the pattern to a path joined after a placeholder (`{}/tehas/`), which counts create.rs's `Machine::platform` and `Machine::current`: 35 at the base with the widened pattern, 32 after. Left: industry/src/create.rs 10, industry/src/adopt.rs 7, millwright/src/factory/mod.rs 5, industry/src/host/settings_phase.rs 4, fleet/src/report.rs 2 (its `Ssh` Backend, the second adapter), factory-api/src/settings_rules.rs 1, factory-api/src/tests/settings_rules.rs 1 (a test module), industry concierge.rs 1 and workshop.rs 1 (their own containers' runuser). Aim 0. create.rs and adopt.rs install the factory, which I7 carves into provisioning; millwright and fleet reach the factory over ssh with no Incus adapter they can depend on, until I7 gives the adapter a crate of its own."
 
 [[check]]
 id = "tehasbot-commands"
@@ -397,8 +397,8 @@ pattern = '\bValue\b'
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/testing/**"]
 comment = "//"
-max = 541
-why = "541 at I6's second part, where gate-client's `ask` and `ask_ok` return an `Answer` and workshop's `order_answer` takes one. At e0c2fdae: workshop/src/github.rs 50, workshop/src/web.rs 31, millwright/src/github.rs 26, workshop/src/ticket_parts.rs 26, workshop/src/obeya.rs 22, workshop/src/assistant.rs 21, workshop/src/ticket_chat.rs 21, wizard/src/tools.rs 19, and 328 in 79 more files. 11 are not serde_json's Value: rubrics/src/lib.rs 6 (its own enum Value), patrol/src/binaries.rs 1 and settings/src/lib.rs 1 (toml::Value), settings/src/edit.rs 1 (toml_edit; industry/src/edit.rs until I5), millwright/src/mem/mod.rs 2 (rusqlite). They are a written floor of 11 until a step renames them. Aim 0 serde_json Value, or a floor written in docs/architecture.md. I8."
+max = 540
+why = "540 at I6's second part: gate-client's `ask` and `ask_ok` return an `Answer`, its factory reads are named and typed (`factory_api`, `factory_order_set`, `factory_order_clear`, `factory_history_issue`), and workshop's `gate_history` takes the typed `GateAnswer`. `Answer` still holds a `Value` inside, for industry's own reads (status, usage, the gate's history), until I8 types them. At e0c2fdae: workshop/src/github.rs 50, workshop/src/web.rs 31, millwright/src/github.rs 26, workshop/src/ticket_parts.rs 26, workshop/src/obeya.rs 22, workshop/src/assistant.rs 21, workshop/src/ticket_chat.rs 21, wizard/src/tools.rs 19, and 328 in 79 more files. 11 are not serde_json's Value: rubrics/src/lib.rs 6 (its own enum Value), patrol/src/binaries.rs 1 and settings/src/lib.rs 1 (toml::Value), settings/src/edit.rs 1 (toml_edit; industry/src/edit.rs until I5), millwright/src/mem/mod.rs 2 (rusqlite). They are a written floor of 11 until a step renames them. Aim 0 serde_json Value, or a floor written in docs/architecture.md. I8."
 
 [[check]]
 id = "untyped-fields"

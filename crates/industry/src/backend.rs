@@ -61,11 +61,11 @@ pub async fn read_disk<B: Backend + Sync>(
 }
 
 /// A shell line for a host step that runs `tehas <args>` as the factory's
-/// user: its `env.sh` read first, since `runuser` is no login, then the
-/// binary of `current`, the release in use. `args` is words with no shell
-/// meaning.
-pub(crate) fn tehas_script(home: &str, current: &str, args: &str) -> String {
-    format!(". {home}/tehas/env.sh; exec {current}/bin/tehas {args}")
+/// user in `home`: its `env.sh` read first, since `runuser` is no login,
+/// then the binary of the release in use, `~/tehas/current` (a link to
+/// `versions/<tag>`). `args` is words with no shell meaning.
+pub(crate) fn tehas_script(home: &str, args: &str) -> String {
+    format!(". {home}/tehas/env.sh; exec {home}/tehas/current/bin/tehas {args}")
 }
 
 /// The system part of the `PATH` a factory command run by industry gets,
@@ -132,8 +132,6 @@ impl Incus {
     }
 
     /// The arguments after `incus` for one run of the factory's cleaner.
-    /// `runuser` keeps root's `HOME`, and the cleaner reads its settings from
-    /// under the factory user's.
     pub fn clean_args(&self, factory: &str, dry_run: bool) -> Vec<String> {
         let mut out = self.as_user(factory);
         out.extend(self.cleaner(dry_run));
@@ -142,7 +140,9 @@ impl Incus {
 
     /// The factory's cleaner as the factory's user runs it, for a caller
     /// that wraps it in a step of its own: `env HOME=<home>
-    /// <home>/tehas/bin/tehasbot clean [--dry-run]`.
+    /// <home>/tehas/bin/tehasbot clean [--dry-run]`. `runuser` keeps root's
+    /// `HOME`, and the cleaner reads its settings from under the factory
+    /// user's, so `HOME` is set.
     pub(crate) fn cleaner(&self, dry_run: bool) -> Vec<String> {
         let home = self.home();
         [

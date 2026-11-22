@@ -241,12 +241,14 @@ docs' history names `tehas-app/tehas` as the factory's repository.
 - **I6, second part.** gate-client does not fold into factory-api: it
   asks industry's gate, not a factory, half of what it reads is industry's
   own, and it runs on tokio, which factory-api does not depend on (R1,
-  R8). Its answer is typed instead (`Answer`, no `Value`), and I7 folds it
-  with the other shallow crates. engineer's factory traits stay: they read
-  MCP, not the command line, and are already in engineer's terms; their
-  adapter's tool names and `CycleApi::session -> Value` move with the
-  typed MCP reads into the `mcp` crate at I8. Both reasons are in
-  `docs/architecture.md`, under Ports.
+  R8). Its reads are typed instead: the factory's are named in gate-client
+  with factory-api's types, and industry's own (status, usage, the gate's
+  history) read an `Answer` into the caller's type. `Answer` still holds a
+  `Value` inside until I8 types those three. I7 folds the crate with the
+  other shallow crates. engineer's factory traits stay: they read MCP, not
+  the command line, and are already in engineer's terms; their adapter
+  moves with the typed MCP reads into the `mcp` crate at I8. Both reasons
+  are in `docs/architecture.md`, under Ports.
 - **I9, the builders.** The old argument builders of factory-api
   (`LimitSet::args` and the rest) go once nothing uses them, and their
   tehas-e2e pull request goes with that removal (the owner, 2026-11-21).
@@ -444,7 +446,8 @@ Done when: no crate but settings opens `industry.toml` or `factory.toml`.
 
 gate-client folds into factory-api as one `Factory` handle over
 `Backend`. engineer's own factory traits go. No caller builds `tehas`
-arguments.
+arguments. The second part decided otherwise for gate-client and
+engineer's traits: see "I6, second part" under the additions to the steps.
 
 Done when: a factory is reached one way, and the check that holds it is
 in `architecture.toml`.
@@ -478,6 +481,17 @@ and the crate graph holds R8.
 
 `Value` leaves the seams as the ports, settings and the factory client
 are typed (I4 to I6). What is left is moved or written down as a floor.
+
+- The factory's MCP reads are typed in the `mcp` crate, beside
+  `mcp::Client`, for its five callers at once (workshop, mcp, concierge,
+  engineer, millwright): named reads in place of `call(tool, Value)`, with
+  `factory_api::mcp` still owning the answers' shapes. engineer's adapters
+  (`Mcp` and `Reads` in engineer/src/main.rs) move onto them,
+  `CycleApi::session` returns a type, and `mcp-tool-names` falls to the
+  `mcp` crate alone (from I6, second part).
+- gate-client's `Answer` stops holding a `Value`: industry's own gate
+  reads (status, usage, the gate's history) are named and typed like the
+  factory's (from I6, second part).
 
 Done when: `untyped-signatures` and `untyped-fields` are 0 or at written
 floors.
@@ -615,4 +629,4 @@ of main, each grade.
 | 2026-11-21 | I5: `industry/src/edit.rs` moves into `settings::edit`, with fleet's retag (`Retag`), the workshop's files (`settings::workshop_files`), `factory_file` and `instance_files`; new check `settings-files` 12 to 0; the per-consumer views of settings move to I7, the carve | #1549 |
 | 2026-11-22 | The owner's decisions: no tags from the branch, release candidates included, until the owner says; three ports (tickets, blueprints, the code host), only the GitHub adapter built; the event system as I11; the bands read as extent and listing, the rubric's §9.2 from tehas-docs 7a281f3, I0 regraded below adopting; the ports' needs split into ticket and blueprint level | #1551 |
 | 2026-11-21 | I6, first part: `factory_api::factory` holds `Backend`, `Output` and a `Factory` handle with named methods; industry and fleet callers moved; `tehas-argv` 21 to 0; new check `factory-one-way` 20 to 0; `tehas-argv` widened to shell lines (millwright's, adopt's pack, the update), at 1: millwright's `history --issue`, a departure until I9; `tehas-install-layout` 40 to 33; a contract test holds each built command to `commands.txt`. Left: gate-client, engineer's factory traits, fleet over Backend, the install layout | #1550 |
-| 2026-11-22 | I6, second part: fleet's report reaches a factory through `Backend` (its `Ssh` backend, the same words); the cleaner's command and a host step's `tehas` line written once in backend.rs; gate-client returns a typed `Answer`; gate-client and engineer's factory traits stay, the reasons in architecture.md; `tehas-install-layout` 33 to 30, `tehasbot-commands` 4 to 3, `untyped-signatures` 544 to 541; no factory-api item added or changed. "Done when" holds for industry and fleet, not for millwright's ssh lines | #1553 |
+| 2026-11-22 | I6, second part: fleet's report reaches a factory through `Backend` (its `Ssh` backend, the same words); the cleaner's command and a host step's `tehas` line written once in backend.rs; gate-client's factory reads named and typed, industry's own through an `Answer` (a `Value` inside until I8), and the gate history read into `GateAnswer`; gate-client and engineer's factory traits stay, the reasons in architecture.md, the MCP reads added to I8; `tehas-install-layout` widened to `{}/tehas/` paths, 35 at the base to 32, `tehasbot-commands` 4 to 3, `untyped-signatures` 544 to 540; no factory-api item added or changed. "Done when" holds for industry and fleet, not for millwright's ssh lines | #1553 |

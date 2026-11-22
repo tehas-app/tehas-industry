@@ -278,8 +278,8 @@ fn export<R: Runner>(
     // tehas's tools are in the factory's home and its env.sh holds the
     // settings a non-login shell does not get; as_user puts the tools on
     // PATH and this reads the rest.
-    let script = tehas_script(
-        m,
+    let script = crate::backend::tehas_script(
+        &m.home(),
         &format!("export --json --after {} {}", cursor.quoted(), quote(tmp)),
     );
     let stdout = ask_as_user(
@@ -373,12 +373,6 @@ fn pull_step(what: &str, m: &Machine<'_>, on_machine: &str, dest: &Path, recursi
 /// The file the analytics copy writes, in the run's own directory.
 const ANALYTICS_FILE: &str = "analytics.db";
 
-/// A tehas command of the factory, as the export is run: its env.sh read,
-/// its current release's binary.
-fn tehas_script(m: &Machine<'_>, args: &str) -> String {
-    crate::backend::tehas_script(&m.home(), &m.current(), args)
-}
-
 /// Fetch the factory's analytics into `<dir>/analytics/pending/`, after the
 /// copy, through the run's directory `tmp`. A factory whose `tehas api`
 /// does not name [`analytics::FEATURE`], or whose analytics are off (exit
@@ -403,7 +397,11 @@ fn fetch_analytics<R: Runner>(
         ids,
         &home,
         "ask what the factory speaks",
-        &["bash", "-c", &tehas_script(m, "api --json")],
+        &[
+            "bash",
+            "-c",
+            &crate::backend::tehas_script(&m.home(), "api --json"),
+        ],
     )?;
     let api = std::str::from_utf8(&api)
         .ok()
@@ -422,8 +420,8 @@ fn fetch_analytics<R: Runner>(
         &[
             "bash",
             "-c",
-            &tehas_script(
-                m,
+            &crate::backend::tehas_script(
+                &m.home(),
                 &format!("analytics copy --to {} --json", quote(&on_machine)),
             ),
         ],

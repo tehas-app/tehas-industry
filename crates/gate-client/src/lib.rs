@@ -46,8 +46,10 @@ impl Gate {
 }
 
 /// What the gate printed for a read: JSON, which the caller reads into the
-/// type it expects. The type is the caller's, since the gate answers for
-/// industry (its status, its token use) as well as for a factory.
+/// type it expects. A factory's reads are typed here, by name (below); the
+/// rest are industry's own (its status, its token use, the gate's history),
+/// whose types are wire's and the workshop's, so the caller names the type.
+/// It holds the parsed JSON until I8 types those reads too.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer(Value);
 
@@ -58,7 +60,7 @@ impl Answer {
     }
 
     /// The answer as JSON text, for a reader that parses text.
-    pub fn text(&self) -> String {
+    fn text(&self) -> String {
         self.0.to_string()
     }
 }
@@ -153,4 +155,68 @@ pub async fn plugin_skills(
     .await?;
     factory_api::PluginSkills::from_exit(OK, &v.text(), chat)
         .map_err(|_| "the gate's factory plugin-skills is not a list of skills".to_owned())
+}
+
+/// A factory's `tehas history --json --issue <n>`, as the gate's `factory
+/// history <p> --issue <n>` prints it. A number tehas would refuse is not
+/// sent.
+pub async fn factory_history_issue(
+    gate: &Gate,
+    project: &str,
+    n: u64,
+) -> Result<factory_api::History, String> {
+    if factory_api::history_issue(n).is_none() {
+        return Err(format!("#{n} is not an issue number"));
+    }
+    let n = n.to_string();
+    let v = ask(gate, &["factory", "history", project, "--issue", &n]).await?;
+    v.read()
+        .map_err(|_| "the gate's factory history is not a history the workshop reads".to_owned())
+}
+
+/// A factory's `tehas api --json`, as the gate's `factory api <p>` prints it.
+pub async fn factory_api(gate: &Gate, project: &str) -> Result<factory_api::Api, String> {
+    let v = ask(gate, &["factory", "api", project]).await?;
+    factory_api::Api::parse(&v.text())
+        .map_err(|_| "the gate's factory api is not an answer the workshop reads".to_owned())
+}
+
+/// Set a factory's start order to `issues`, only those, through the gate's
+/// `factory order <p> --issues <list> --only`. An empty list goes as the
+/// empty word. A list tehas would refuse is not sent.
+pub async fn factory_order_set(
+    gate: &Gate,
+    project: &str,
+    issues: &[u64],
+) -> Result<factory_api::OrderShow, String> {
+    // The same check the gate makes, so a list it would refuse is not sent
+    // over SSH.
+    let probe = factory_api::OrderSet {
+        issues: issues.to_vec(),
+        only: true,
+        for_seconds: None,
+        reason: None,
+    };
+    if probe.args().is_none() {
+        return Err("tehas would refuse this order".to_owned());
+    }
+    let list: Vec<String> = issues.iter().map(u64::to_string).collect();
+    let list = list.join(",");
+    let words = ["factory", "order", project, "--issues", &list, "--only"];
+    order_answer(&ask(gate, &words).await?)
+}
+
+/// Clear a factory's start order, through the gate's `factory order <p>
+/// clear`.
+pub async fn factory_order_clear(
+    gate: &Gate,
+    project: &str,
+) -> Result<factory_api::OrderShow, String> {
+    order_answer(&ask(gate, &["factory", "order", project, "clear"]).await?)
+}
+
+/// What the gate printed for an order request, read as tehas's answer.
+fn order_answer(v: &Answer) -> Result<factory_api::OrderShow, String> {
+    factory_api::OrderShow::parse(&v.text())
+        .map_err(|_| "the gate's factory order is not an order the workshop reads".to_owned())
 }
