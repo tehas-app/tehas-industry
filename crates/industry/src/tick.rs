@@ -1155,7 +1155,6 @@ pub fn why_text(why: Why) -> &'static str {
         Why::NothingWaiting => "nothing waiting",
         Why::AtOwnLimit => "at its own limits",
         Why::WipFull => "wip full",
-        Why::AllHands => "another factory is all-hands",
         Why::Given => "given",
         Why::WaitingLimit => "given after the waiting limit",
         Why::Priority => "held for priority",

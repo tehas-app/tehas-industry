@@ -1614,25 +1614,12 @@ async fn the_snapshot_carries_what_the_decision_saw() {
             .clone()
     };
     let a = row(&m, "a");
-    assert_eq!((a.waiting, a.all_hands), (Some(3), Some(false)));
+    assert_eq!(a.waiting, Some(3));
     assert!(!a.passed_over, "a got the slot");
     let b = row(&m, "b");
-    assert_eq!((b.waiting, b.all_hands), (Some(1), Some(false)));
+    assert_eq!(b.waiting, Some(1));
     assert!(b.passed_over, "the slot b could use went to a");
-
-    fake.set("a", |m| m.status = status(|v| v["allHands"] = json!(true)));
-    tick(&fake, &s, None, &mut m, T + 30).await;
-    assert_eq!(row(&m, "a").all_hands, Some(true));
-    assert_eq!(
-        row(&m, "b").why.as_deref(),
-        Some("another factory is all-hands")
-    );
-    let gone = row(&m, "gone");
-    assert_eq!(
-        (gone.waiting, gone.all_hands),
-        (None, None),
-        "no answer, nothing said"
-    );
+    assert_eq!(row(&m, "gone").waiting, None, "no answer, nothing said");
 }
 
 /// `industry status` shows what each factory says it runs, from the same

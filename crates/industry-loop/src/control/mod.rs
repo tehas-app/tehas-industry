@@ -28,10 +28,8 @@ pub enum Answer<'a> {
 /// from the last answer, used when this one has none: a factory that does
 /// not answer still counts its cycles against the ceiling.
 ///
-/// The factory is down (no report) when it did not answer, answered stale,
-/// or could not say whether it is all-hands: unknown must not read as "not
-/// all-hands", or a factory that is would lose the pool. A down factory
-/// keeps what runs and starts nothing.
+/// The factory is down (no report) when it did not answer or answered
+/// stale. A down factory keeps what runs and starts nothing.
 pub fn observe(
     name: &str,
     priority: Priority,
@@ -52,25 +50,21 @@ pub fn observe(
         };
     };
     let running = u32::try_from(s.running.len()).unwrap_or(u32::MAX);
-    let report = match s.all_hands {
-        Some(all_hands) if !s.stale => Some(Report {
-            // A limit that lasts until cleared starts nothing more, as a
-            // pause does, and the loop does not replace it. Nor one in a
-            // state industry does not know, which may hold the factory.
-            paused: s.is_paused() || s.limit.lasts() || !limit_known(&s.limit),
-            all_hands,
-            // The queue unread is nothing known to be waiting.
-            waiting: s.demand.as_ref().map_or(0, |d| d.waiting),
-            // tehas says only how many wait, not which of them it could
-            // start, so every issue in line counts as startable. A factory
-            // whose line all waits on a person then reads as stuck rather
-            // than busy, which is the report a person can act on.
-            startable: s.demand.as_ref().map_or(0, |d| d.waiting),
-            room: s.room.and_then(|r| r.least()),
-            last_start: s.last_start().map(|t| t.timestamp()),
-        }),
-        _ => None,
-    };
+    let report = (!s.stale).then(|| Report {
+        // A limit that lasts until cleared starts nothing more, as a
+        // pause does, and the loop does not replace it. Nor one in a
+        // state industry does not know, which may hold the factory.
+        paused: s.is_paused() || s.limit.lasts() || !limit_known(&s.limit),
+        // The queue unread is nothing known to be waiting.
+        waiting: s.demand.as_ref().map_or(0, |d| d.waiting),
+        // tehas says only how many wait, not which of them it could
+        // start, so every issue in line counts as startable. A factory
+        // whose line all waits on a person then reads as stuck rather
+        // than busy, which is the report a person can act on.
+        startable: s.demand.as_ref().map_or(0, |d| d.waiting),
+        room: s.room.and_then(|r| r.least()),
+        last_start: s.last_start().map(|t| t.timestamp()),
+    });
     Factory {
         name: name.to_owned(),
         priority,
@@ -129,7 +123,6 @@ pub fn reason(why: Why) -> &'static str {
         Why::NothingWaiting => "industry: nothing waiting",
         Why::AtOwnLimit => "industry: at its own limits",
         Why::WipFull => "industry: cycles and pull requests awaiting review fill its wip",
-        Why::AllHands => "industry: another project is all-hands",
         Why::Given => "industry: room given",
         Why::WaitingLimit => "industry: room given after the waiting limit",
         Why::Priority => "industry: held for a higher-priority project",

@@ -54,7 +54,6 @@ fn factory(name: &str, running: u32) -> Factory {
         held: 600,
         passed_over: true,
         waiting: Some(3),
-        all_hands: Some(false),
         stuck: false,
         stuck_for: 0,
         blockers: Vec::new(),
@@ -107,7 +106,6 @@ fn the_schedule_is_the_factory_s_row_of_the_last_turn_and_its_pool() {
     assert_eq!(f["name"], "acme-web");
     assert_eq!(f["priority"], "normal");
     assert_eq!(f["waiting"], 3);
-    assert_eq!(f["all_hands"], false);
     assert_eq!(f["passed_over"], true, "the turn it takes with acme-api");
     assert_eq!(f["why"], "held for priority", "the decision's reason");
     assert_eq!(got["held_since"], at - 600);

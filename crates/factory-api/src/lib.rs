@@ -246,12 +246,6 @@ pub struct Status {
     pub state: String,
     pub reasons: Vec<String>,
     pub paused: Paused,
-    /// `tehas:all-hands` holds on the control issue. None when the last
-    /// snapshot could not read it or is older than ten minutes: the loop
-    /// must not read that as false, since a factory in all-hands would then
-    /// lose the pool.
-    #[serde(default)]
-    pub all_hands: Option<bool>,
     pub limit: Limit,
     pub running: Vec<Running>,
     /// None when the last poll could not read the queue.

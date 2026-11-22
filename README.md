@@ -12,8 +12,7 @@ What industry does:
 - Creates, upgrades and drains factories. Each factory is a plain tehas
   install on a machine of its own.
 - Shares the model servers between projects by priority, with a waiting
-  limit so low-priority projects still get work done, and all-hands for the
-  one project that needs everything.
+  limit so low-priority projects still get work done.
 - Puts each project's dashboard at a name of its own, behind a GitHub login.
 - Gives the factories one model gateway: it holds the real model tokens,
   counts token spend per project and holds each project to its daily and
