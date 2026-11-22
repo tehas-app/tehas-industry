@@ -439,7 +439,8 @@ usage text names some of them where it describes a command.
 - A key that was removed or renamed is refused with 78 and a message that
   names the fix, and `industry settings check` finds it first and lists
   every one, not the first (owner, 2026-11-19). The per-role apps' settings
-  and secrets are refused so. Still warned of in 1.0, and refused in 1.1:
+  are unknown keys, refused so, and `industry upgrade` unsets their
+  secrets and `INDUSTRY_MILLWRIGHT_TOKEN`. Still warned of in 1.0, and refused in 1.1:
   `INDUSTRY_GITHUB_APP_ID` while `[github]` is missing, `GH_CYCLE_TOKEN`, and
   `[disk] pause_*`. `[workshop] host_label` is taken only as `"-host"`, with
   a note, so a tree 0.37.x still reads can be upgraded from.

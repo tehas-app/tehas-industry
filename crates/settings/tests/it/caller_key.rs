@@ -20,12 +20,10 @@ fn the_caller_key_is_named_apart_from_every_other_key() {
         settings::WIZARD_KEY.to_owned(),
         settings::OBEYA_KEY.to_owned(),
         settings::GITHUB_APP_KEY.to_owned(),
-        settings::MILLWRIGHT_TOKEN.to_owned(),
         "INDUSTRY_WORKSHOP_APP_KEY".to_owned(),
         settings::FACTORY_APP_KEY.to_owned(),
         settings::WAREHOUSE_ARCHIVE_KEY.to_owned(),
         settings::DEPLOY_TOKEN.to_owned(),
-        "INDUSTRY_OAUTH_CLIENT_SECRET".to_owned(),
     ] {
         assert!(
             settings::other_key_of(&other, ["acme-web"], none).is_some(),

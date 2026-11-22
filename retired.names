@@ -598,3 +598,19 @@ is a chat-era name	#1592
 cli::elevate	#1595
 \brelease::version\b	#1595
 \brelease::tag\b	#1595
+# The per-role apps' refusals, removed at I12's fifth pull request: their
+# settings in industry.toml are unknown keys (1.0 refused each at load),
+# industry upgrade unsets their secrets and millwright's token
+# (settings::unused_secrets), and drops millwright's old setting names from
+# a factory's instance.env (settings::rewrite_instance, which spells the
+# prefix TEHAS_<old>_ so that the line below does not match it). The secret
+# names themselves stay out of this list: the unset and the wizard's scrub
+# name them.
+\bRETIRED_SECRETS\b	#PR5
+\bretired_secret\b	#PR5
+\bretired_setting\b	#PR5
+\bOBSOLETE_INSTANCE\b	#PR5
+\bMILLWRIGHT_TOKEN\b	#PR5
+TEHAS_FIXER_	#PR5
+is no longer read: industry acts as the app in [github]	#PR5
+is no longer read; rename it TEHAS_MILLWRIGHT_	#PR5

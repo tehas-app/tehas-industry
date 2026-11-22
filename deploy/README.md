@@ -198,7 +198,7 @@ nothing else on the host reads them in plain text.
 ```
 sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET < secret-file
 sudo industry secrets set ANOTHER_NAME --factory acme-web < value-file
-sudo industry secrets unset GH_CYCLE_TOKEN INDUSTRY_GITHUB_APP_INSTALLATION
+sudo industry secrets unset GH_CYCLE_TOKEN INDUSTRY_GITHUB_APP_ID
 sudo industry secrets list
 ```
 
@@ -770,25 +770,9 @@ with an app of its own on that factory's repositories alone;
 
 #### Names that are no longer used
 
-Industry acts as the one app of `[github]`. The names of the per-role apps
-before it are refused with 78, each with what to do, so a host stops before
-it touches a machine:
-
-- in the settings, `[workshop] app_id`, `installation` and `login`,
-  `[concierge] app_id`, `installation` and `login`, `[millwright] login`,
-  `[front] client_id`, and `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`
-  and `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`: take each out in
-  a pull request. `industry settings check` finds them;
-- in industry's secrets, `INDUSTRY_GITHUB_APP_INSTALLATION`,
-  `INDUSTRY_CONCIERGE_APP_KEY` and `INDUSTRY_OAUTH_CLIENT_SECRET`: take each
-  out with `sudo industry secrets unset`;
-- `INDUSTRY_WORKSHOP_APP_KEY`, `INDUSTRY_WORKSHOP_CLIENT_ID` and
-  `INDUSTRY_WORKSHOP_CLIENT_SECRET`, which up to 0.37.x stood in for
-  `INDUSTRY_GITHUB_APP_KEY`, `INDUSTRY_GITHUB_CLIENT_ID` and
-  `INDUSTRY_GITHUB_CLIENT_SECRET`: set the new name with `sudo industry
-  secrets set` if it is not set, then take the old one out;
-- `INDUSTRY_MILLWRIGHT_TOKEN`, and `GH_TOKEN` in `industry.env` or a factory's
-  layer.
+Industry acts as the one app of `[github]`, never as a user: `GH_TOKEN` in
+`industry.env` or a factory's layer is refused with 78, so a host stops
+before it touches a machine.
 
 Two are still warned of, with `; remove it with industry secrets unset
 <name>`: `INDUSTRY_GITHUB_APP_ID` once `[github] app_id` is set (without
@@ -797,15 +781,15 @@ which an older industry put in a factory's layer and `factory create` leaves
 out of a factory's tokens (tehas v0.27.0 refuses it there). A factory's
 `instance.env` must not set `TEHAS_CYCLE_LOGIN`: tehas v0.27.0 refuses it.
 
-Before the upgrade to 1.0, take these out while the host still runs 0.37.x,
-which warns of each and reads the new names.
+`industry upgrade` from 1.0.x unsets the secrets of the per-role apps
+before the one app, and `INDUSTRY_MILLWRIGHT_TOKEN`, from every layer that
+still holds one, and drops millwright's settings under its name before the
+rename from a factory's `instance.env`. The per-role apps' settings in
+`industry.toml` are unknown keys, refused with 78.
 
-`factory create` and `factory upgrade` never write
-`TEHAS_GITHUB_APP_INSTALLATION` or `TEHAS_BOT_LOGIN`, whatever the tag, and
-the copy of `instance.env` they push drops a line of either that the
-factory's copy still has: tehas 1.x refuses both. Millwright's
-unit also still loads each of its factories' layers, which the previous
-release's upgrade check expects; that is dropped in the next release.
+Millwright's unit also still loads each of its factories' layers, which the
+previous release's upgrade check expects; that is dropped in the next
+release.
 
 #### Moving an existing industry
 
@@ -821,8 +805,8 @@ release's upgrade check expects; that is dropped in the next release.
    client secret, and give it and the client ID to the wizard when it asks
    (values under the old `INDUSTRY_WORKSHOP_*` names are accepted as they are).
 3. In a pull request to the settings, add `[github] app_id = <id>` and remove
-   the names listed above from `industry.toml` and from each
-   `factories/*/instance.env`.
+   the per-role apps' names from `industry.toml` and from each
+   `factories/*/instance.env` (`docs/upgrade-1.0.md` lists them).
 4. After the merge reaches the host (`sudo systemctl start industry-pull`),
    move each factory to tehas v1.0.0 or later with `sudo industry factory
    upgrade <project>`, which drains it and waits for running cycles to end,
@@ -1712,9 +1696,7 @@ missing:
 
 `concierge create` checks them and hands them to the container on standard
 input, as files of mode 640 the service cannot write. The concierge has no GitHub App of its own. The
-industry's app in `[github]` is the only one; `app_id`, `installation` and
-`login` under `[concierge]`, and `INDUSTRY_CONCIERGE_APP_KEY`, are ignored with
-a warning.
+industry's app in `[github]` is the only one.
 
 For a factory that is not managed, the dashboard key must be the same on both
 sides. Make one, keep it in industry's secrets, and put the same value in that

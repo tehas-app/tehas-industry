@@ -25,10 +25,9 @@ const TOKEN: &str = "ghp_not_a_real_token_0123456789";
 /// What tehas requires of an instance, as a factory's instance.env sets it.
 const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
 PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
-/// What an instance.env named for the factory's own app, before the industry
-/// had one app of its own.
-const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_GITHUB_APP_INSTALLATION=174742089\n\
-TEHAS_BOT_LOGIN=tehas-app-bot[bot]\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
+/// A factory's own lines for the app ID and the millwright's app, which
+/// industry writes itself.
+const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-app\n";
 /// `[github].app_id` of the settings these tests use.
 const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
@@ -579,13 +578,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         sized.ends_with("TEHAS_MAX_CYCLES=3\n") && sized.starts_with(ENV),
         "the factory's file with the size's line: {sized:?}"
     );
-    // tehas 1.x looks the installation and the login up itself and refuses
-    // both as settings, so the copy names neither.
     assert!(sized.contains(ID_LINES), "{sized}");
-    assert!(
-        !sized.contains("TEHAS_GITHUB_APP_INSTALLATION") && !sized.contains("TEHAS_BOT_LOGIN"),
-        "{sized}"
-    );
     // A file the factory does not have is not pushed, and a symlink out of
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
@@ -2590,17 +2583,10 @@ const ID_LINES: &str = "# Set by industry: the app it acts as.\n\
 #[test]
 fn the_instance_env_names_only_the_industrys_app() {
     // The factory's own app lines go, and only the industry's app is
-    // written: tehas 1.x refuses the installation and the login as settings.
+    // written.
     let text = format!("{ENV}{OLD_APP_ENV}");
     let got = provision::create::with_app_id(&text, APP_ID, None);
     assert_eq!(got, format!("{ENV}{ID_LINES}"));
-    for gone in [
-        "TEHAS_GITHUB_APP_INSTALLATION",
-        "TEHAS_BOT_LOGIN",
-        "TEHAS_MILLWRIGHT_LOGIN",
-    ] {
-        assert!(!got.contains(gone), "{gone} in {got}");
-    }
 }
 
 #[test]
@@ -2620,14 +2606,11 @@ fn create_writes_only_the_app_id() {
         .filter(|l| l.starts_with("TEHAS_GITHUB_APP_ID="))
         .collect();
     assert_eq!(ids, ["TEHAS_GITHUB_APP_ID=5452597"], "{env}");
-    // The copy pushed in place of the machine's names neither the
-    // installation nor the login, and neither is looked up: tehas 1.x looks
-    // both up itself and refuses them as settings.
+    // The copy pushed names the industry's app alone, and neither the
+    // installation nor the login is looked up: tehas looks both up itself.
     assert!(env.contains(ID_LINES), "{env}");
     for gone in [
-        "TEHAS_GITHUB_APP_INSTALLATION",
-        "TEHAS_BOT_LOGIN",
-        "TEHAS_MILLWRIGHT_LOGIN",
+        "other-app",
         "GH_TOKEN",
         "older than",
     ] {
@@ -2756,28 +2739,10 @@ fn without_github_the_old_app_id_secret_is_the_app() {
 }
 
 #[test]
-fn the_old_workshop_key_name_stops_the_create_before_any_command() {
-    let d = Dirs::new();
-    d.layer(
-        SHARED,
-        &format!("INDUSTRY_WORKSHOP_APP_KEY={}\n", b64(APP_KEY)),
-    );
-    let fake = fresh_release_machine();
-    let e = run_create(&fake, &d, &d.release()).unwrap_err();
-    assert!(
-        e.contains("INDUSTRY_WORKSHOP_APP_KEY is no longer read")
-            && e.contains("sudo industry secrets set INDUSTRY_GITHUB_APP_KEY"),
-        "{e}"
-    );
-    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
-}
-
-#[test]
 fn a_user_token_stops_the_create_before_any_command() {
     for (file, name) in [
         ("acme-web.env", "GH_TOKEN"),
         (SHARED, "GH_TOKEN"),
-        (SHARED, "INDUSTRY_MILLWRIGHT_TOKEN"),
     ] {
         let d = Dirs::new();
         let text = format!("{}{name}=ghp_x\n", own_layer());

@@ -1056,22 +1056,14 @@ impl FactoryApp {
     }
 }
 
-/// `text`, a factory's `instance.env`, naming the industry's app and nothing
-/// of an app of the factory's own: the ID is `[github] app_id`, and the
-/// installation and logins are looked up by tehas itself, so the file names
-/// neither, even when the factory's copy still does: tehas 1.x refuses both
-/// (`renames-1.0.tsv`). tehas sources the file as shell, so the ID's line is
-/// last.
+/// `text`, a factory's `instance.env`, naming the industry's app: the ID is
+/// `[github] app_id`, and any line of the factory's own for the ID or the
+/// millwright's app is dropped. tehas looks up the installation and logins
+/// itself. tehas sources the file as shell, so the ID's line is last.
 pub fn with_app_id(text: &str, app_id: u64, millwright: Option<&str>) -> String {
     let mut out: String = text
         .lines()
-        .filter(|l| {
-            sets(l).is_none_or(|n| {
-                n != "TEHAS_GITHUB_APP_ID"
-                    && n != MILLWRIGHT_APP
-                    && !settings::OBSOLETE_INSTANCE.contains(&n)
-            })
-        })
+        .filter(|l| sets(l).is_none_or(|n| n != "TEHAS_GITHUB_APP_ID" && n != MILLWRIGHT_APP))
         .map(|l| format!("{l}\n"))
         .collect();
     out.push_str(&format!(

@@ -21,13 +21,23 @@
 //! - A secret under the workshop's names before the renames, foreman's or
 //!   the chat era's, in any layer: unset ([`unused_secrets`]). Nothing reads
 //!   one, and with none left, `[mcp] key_env` cannot name one.
+//! - A secret of the per-role apps before the one app in `[github]`, and
+//!   millwright's own token, in any layer: unset ([`unused_secrets`]). 1.0
+//!   refused each in the shared layer at upgrade and in a factory's tokens
+//!   at create, but `industry secrets set` took one and an upgrade read no
+//!   factory's layer, so a 1.0.x layer may still hold one.
+//! - A `TEHAS_FIXER_` setting, millwright's name before the rename, in a
+//!   factory's `instance.env`: dropped. 1.0 refused one only in a factory
+//!   millwright decides for, so another factory may still hold one, which
+//!   nothing reads.
 //!
-//! `[fleet]` lives in industry.toml, and no key here is in a fleet table, a
-//! unit or a factory's files, so the rewrite reads industry.toml only.
+//! `[fleet]` lives in industry.toml, and no key here is in a fleet table or
+//! a unit, so the rewrite reads industry.toml and each factory's
+//! `instance.env` only.
 //!
-//! The rewrite of a file's text is pure ([`rewrite_industry`]). [`rewrite`]
-//! reads a tree, and [`Rewrite::write`] and [`rewritten_copy`] are the
-//! places that write.
+//! The rewrite of a file's text is pure ([`rewrite_industry`],
+//! [`rewrite_instance`]). [`rewrite`] reads a tree, and [`Rewrite::write`]
+//! and [`rewritten_copy`] are the places that write.
 
 use std::fmt;
 use std::os::unix::fs::PermissionsExt;
@@ -106,6 +116,47 @@ pub fn rewrite_industry(text: &str) -> Rewritten {
     }
 }
 
+/// millwright's name before the rename, as a factory's setting carries it:
+/// `TEHAS_<old>_<rest>`. Spelled apart so that retired.names, which lists
+/// the whole prefix, does not match it.
+const OLD_MILLWRIGHT_NAME: &str = "FIXER";
+
+/// Whether `name` is a factory's setting under [`OLD_MILLWRIGHT_NAME`].
+fn under_old_millwright_name(name: &str) -> bool {
+    name.strip_prefix("TEHAS_")
+        .and_then(|r| r.split_once('_'))
+        .is_some_and(|(old, rest)| old == OLD_MILLWRIGHT_NAME && !rest.is_empty())
+}
+
+/// A factory's `instance.env` in the 2.0 form, and what changed: each line
+/// that sets a name under [`OLD_MILLWRIGHT_NAME`] is dropped, and every
+/// other line is kept as it was. A commented line sets nothing.
+pub fn rewrite_instance(text: &str) -> Rewritten {
+    let mut out = String::with_capacity(text.len());
+    let mut changes = Vec::new();
+    for line in text.split_inclusive('\n') {
+        match crate::envfile::sets(line.trim_end_matches(['\n', '\r'])) {
+            Some(name) if under_old_millwright_name(name) => changes.push(format!(
+                "{name} dropped: millwright's name before the rename, which nothing reads"
+            )),
+            _ => out.push_str(line),
+        }
+    }
+    Ok((out, changes))
+}
+
+/// The secrets of the per-role apps before the one app in `[github]`, and
+/// millwright's own token: industry acts as the app, never as a user.
+const ROLE_APP_SECRETS: [&str; 7] = [
+    "INDUSTRY_GITHUB_APP_INSTALLATION",
+    "INDUSTRY_WORKSHOP_APP_KEY",
+    "INDUSTRY_WORKSHOP_CLIENT_ID",
+    "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+    "INDUSTRY_CONCIERGE_APP_KEY",
+    "INDUSTRY_OAUTH_CLIENT_SECRET",
+    "INDUSTRY_MILLWRIGHT_TOKEN",
+];
+
 /// The workshop's names before the renames, as a secret's name carries them:
 /// `INDUSTRY_<old>_<rest>`. 1.0 refused such a secret with a workshop but not
 /// without one, so a 1.0.x layer may still hold one.
@@ -120,8 +171,9 @@ fn under_old_workshop_name(name: &str) -> bool {
 
 /// The names in a layer of industry's secrets that 2.0 does not read, each
 /// with what the upgrade says as it unsets it: `GH_CYCLE_TOKEN`, which tehas
-/// refuses since v0.27.0, and every secret under the workshop's names before
-/// the renames, which no release since 0.37.x reads. Taking them out leaves
+/// refuses since v0.27.0, every secret under the workshop's names before
+/// the renames, which no release since 0.37.x reads, and the secrets of the
+/// per-role apps ([`ROLE_APP_SECRETS`]), which 1.0 refused. Taking them out leaves
 /// no name another key could be mistaken for (`other_key_of`). A commented
 /// line sets nothing.
 pub fn unused_secrets(text: &str) -> Vec<(String, String)> {
@@ -138,6 +190,10 @@ pub fn unused_secrets(text: &str) -> Vec<(String, String)> {
             format!("{name} unset: tehas no longer takes it, and 2.0 does not read it")
         } else if under_old_workshop_name(name) {
             format!("{name} unset: the workshop's name before the renames, which 2.0 does not read")
+        } else if ROLE_APP_SECRETS.contains(&name) {
+            format!(
+                "{name} unset: industry acts as the one app in [github], and 2.0 does not read it"
+            )
         } else {
             continue;
         };
@@ -199,28 +255,44 @@ impl Rewrite {
 /// read, or is not TOML, or a factory directory the loader would refuse,
 /// stops it with the reason. It writes nothing.
 pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
-    let file = "industry.toml";
-    let text = std::fs::read_to_string(root.join(file)).map_err(|e| format!("{file}: {e}"))?;
-    let (new, said) = rewrite_industry(&text).map_err(|e| format!("{file}: {e}"))?;
     let (dirs, problems) = crate::factory_dirs(root);
     if !problems.is_empty() {
         return Err(problems.join("; "));
     }
-    let files = if said.is_empty() {
-        Vec::new()
-    } else {
-        vec![(file.to_owned(), root.join(file), new)]
-    };
+    let mut todo: Vec<(String, PathBuf, fn(&str) -> Rewritten)> = vec![(
+        "industry.toml".to_owned(),
+        root.join("industry.toml"),
+        rewrite_industry,
+    )];
+    for (name, dir) in &dirs {
+        let path = dir.join("instance.env");
+        // A factory without one is the loader's to refuse.
+        if path.is_file() {
+            todo.push((
+                format!("factories/{name}/instance.env"),
+                path,
+                rewrite_instance,
+            ));
+        }
+    }
+    let mut files = Vec::new();
+    let mut changes = Vec::new();
+    for (file, path, rewrite) in todo {
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
+        let (new, said) = rewrite(&text).map_err(|e| format!("{file}: {e}"))?;
+        if said.is_empty() {
+            continue;
+        }
+        changes.extend(said.into_iter().map(|what| Change {
+            file: file.clone(),
+            what,
+        }));
+        files.push((file, path, new));
+    }
     Ok(Rewrite {
         files,
         factories: dirs.into_iter().map(|(name, _)| name).collect(),
-        changes: said
-            .into_iter()
-            .map(|what| Change {
-                file: file.to_owned(),
-                what,
-            })
-            .collect(),
+        changes,
     })
 }
 

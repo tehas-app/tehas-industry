@@ -488,7 +488,7 @@ fn no_app_key_stops_the_upgrade() {
 
 #[test]
 fn a_user_token_stops_the_upgrade_before_any_command() {
-    for name in ["GH_TOKEN", "INDUSTRY_MILLWRIGHT_TOKEN"] {
+    for name in ["GH_TOKEN"] {
         let (_r, l, h) = host();
         h.answer(
             "systemd-creds decrypt",
@@ -582,14 +582,13 @@ fn without_github_and_without_the_old_id_the_upgrade_is_refused() {
 }
 
 #[test]
-fn the_old_workshop_key_name_stops_the_upgrade_before_any_change() {
+fn the_app_key_under_the_workshops_old_name_alone_stops_the_upgrade_before_any_change() {
     let (_r, l, h) = host();
     let key = app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY");
     h.answer("systemd-creds decrypt", 0, &key);
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
-        e.contains("INDUSTRY_WORKSHOP_APP_KEY is no longer read")
-            && e.contains("sudo industry secrets set INDUSTRY_GITHUB_APP_KEY"),
+        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
         "{e}"
     );
     assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
@@ -1596,6 +1595,41 @@ fn an_upgrade_unsets_the_workshops_old_secret_names() {
                 said.iter()
                     .any(|s| *s == format!("{old} removed from {layer}")),
                 "{old} in {layer}: {said:#?}"
+            );
+        }
+    }
+}
+
+/// The per-role apps' secrets and millwright's token are unset from the
+/// shared layer and each factory's, after the gates, as the cycle token is.
+#[test]
+fn an_upgrade_unsets_the_per_role_apps_secrets() {
+    let old = [
+        "INDUSTRY_GITHUB_APP_INSTALLATION",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+        "INDUSTRY_OAUTH_CLIENT_SECRET",
+        "INDUSTRY_MILLWRIGHT_TOKEN",
+    ];
+    let (_r, l, h) = host();
+    let layer: String = old.iter().map(|n| format!("{n}=old\n")).collect();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("{layer}{}", app_secrets()),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    for name in old {
+        assert!(
+            said.iter()
+                .any(|s| s.starts_with(&format!("{name} unset: "))),
+            "{name}: {said:#?}"
+        );
+        for layer in ["industry.env", "acme-web.env"] {
+            assert!(
+                said.iter()
+                    .any(|s| *s == format!("{name} removed from {layer}")),
+                "{name} in {layer}: {said:#?}"
             );
         }
     }

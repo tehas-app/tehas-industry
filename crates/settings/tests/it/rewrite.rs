@@ -1,6 +1,8 @@
 //! `industry upgrade`'s rewrite of a 1.0.x tree to the 2.0 form, on the
-//! cleaned fixtures in tests/fixtures/rewrite: each case is an industry.toml
-//! before, the file after and the changes said, one a line.
+//! cleaned fixtures in tests/fixtures: in rewrite/ each case is an
+//! industry.toml before, the file after and the changes said, one a line;
+//! rewrite-instance/ is the same of a factory's instance.env; and
+//! unused-secrets/ holds a layer of secrets and the names unset from it.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -167,7 +169,7 @@ fn a_rewritten_copy_leaves_the_tree_as_it_was() {
 }
 
 #[test]
-fn the_cycle_token_is_the_one_secret_to_unset() {
+fn the_cycle_token_is_unset() {
     let names = |text: &str| -> Vec<String> {
         settings::unused_secrets(text)
             .into_iter()
@@ -205,7 +207,7 @@ fn a_secret_under_an_old_workshop_name_is_unset() {
     for kept in [
         "INDUSTRY_FOREMAN_=a\n",
         "INDUSTRY_CHAT=a\n",
-        "INDUSTRY_WORKSHOP_APP_KEY=a\n",
+        "INDUSTRY_WORKSHOP_GATE_KEY=a\n",
         "MY_INDUSTRY_CHAT_KEY=a\n",
         "# INDUSTRY_CHAT_APP_KEY=a\n",
     ] {
@@ -216,4 +218,82 @@ fn a_secret_under_an_old_workshop_name_is_unset() {
         why.starts_with("INDUSTRY_CHAT_APP_KEY unset: the workshop's name before the renames"),
         "{why}"
     );
+}
+
+#[test]
+fn each_instance_fixture_gives_its_2_0_text_and_its_changes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rewrite-instance");
+    let mut cases: Vec<_> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    cases.sort();
+    assert!(cases.len() >= 2, "{cases:#?}");
+    for case in cases {
+        let name = case.file_name().unwrap().to_string_lossy().into_owned();
+        let before = read(&case.join("before.env"));
+        let (text, changes) =
+            settings::rewrite_instance(&before).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(text, read(&case.join("after.env")), "{name}");
+        let want: Vec<String> = read(&case.join("changes.txt"))
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(changes, want, "{name}");
+        let (again, more) = settings::rewrite_instance(&text).unwrap();
+        assert_eq!((again.as_str(), more.len()), (text.as_str(), 0), "{name}");
+    }
+}
+
+/// 1.0 refused a `TEHAS_FIXER_` setting only in a factory millwright decides
+/// for, so another factory's instance.env may hold one: the tree loads
+/// before and after, and the rewrite takes it out with the file's mode kept.
+#[test]
+fn an_old_millwright_name_in_a_factory_is_dropped() {
+    let dir = old_tree();
+    let env = dir.join("factories/acme-web/instance.env");
+    let text = format!("{}TEHAS_FIXER_LOGIN=acme-millwright\n", read(&env));
+    std::fs::write(&env, &text).unwrap();
+    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(settings::load(&dir).is_ok());
+
+    let rewrite = settings::rewrite(&dir).unwrap();
+    assert_eq!(
+        rewrite.files(),
+        ["industry.toml", "factories/acme-web/instance.env"]
+    );
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        said.last().unwrap(),
+        "factories/acme-web/instance.env: TEHAS_FIXER_LOGIN dropped: millwright's name \
+         before the rename, which nothing reads"
+    );
+    rewrite.write().unwrap();
+    assert_eq!(read(&env), text.replace("TEHAS_FIXER_LOGIN=acme-millwright\n", ""));
+    let mode = std::fs::metadata(&env).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "the mode is kept");
+    assert!(settings::load(&dir).is_ok());
+    assert!(settings::rewrite(&dir).unwrap().changes.is_empty());
+}
+
+/// The per-role apps' secrets and millwright's token: 1.0 refused each at
+/// upgrade only in the shared layer, and `industry secrets set` took one,
+/// so a 1.0.x layer may still hold one. GH_TOKEN stays refused, not unset.
+#[test]
+fn the_per_role_apps_secrets_are_unset() {
+    let case = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unused-secrets/role-apps");
+    let layer = read(&case.join("layer.env"));
+    let unset = settings::unused_secrets(&layer);
+    let names: Vec<&str> = unset.iter().map(|(n, _)| n.as_str()).collect();
+    let want = read(&case.join("unset.txt"));
+    assert_eq!(names, want.lines().collect::<Vec<_>>());
+    for (name, why) in &unset {
+        assert_eq!(
+            why,
+            &format!(
+                "{name} unset: industry acts as the one app in [github], and 2.0 does not read it"
+            )
+        );
+    }
+    assert!(!layer.is_empty() && unset.iter().all(|(_, why)| !why.contains("b2xk")));
 }
