@@ -148,7 +148,7 @@ impl App {
         let Some(o) = self.obeya.get() else {
             return error(StatusCode::UNAUTHORIZED, KEY_REFUSED);
         };
-        if !o.serves(f) || !self.tabs.contains_key(f) {
+        if !o.serves(f) || !self.board.tabs.contains_key(f) {
             return error(StatusCode::NOT_FOUND, o.not_on());
         }
         if let Err(r) = self.obeya_reader(&person, f).await {
@@ -208,7 +208,7 @@ impl App {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return Err(Box::new(error(StatusCode::UNAUTHORIZED, KEY_REFUSED)));
         };
-        let repos = lock(&self.known).repos.clone();
+        let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.obeya_kept,
             gh: auth.gh(),
@@ -334,7 +334,7 @@ impl App {
     /// preview is from the factory's status as last read, read again
     /// behind when it is old.
     fn obeya_tickets(self: Arc<Self>, f: &str) -> Response<Out> {
-        let Some(tab) = self.tabs.get(f) else {
+        let Some(tab) = self.board.tabs.get(f) else {
             return not_found();
         };
         let managed = self.managed(f);
@@ -344,7 +344,11 @@ impl App {
             Ok(o) => o,
             Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
         };
-        let repo = lock(&self.known).repos.get(f).cloned().unwrap_or_default();
+        let repo = lock(&self.board.known)
+            .repos
+            .get(f)
+            .cloned()
+            .unwrap_or_default();
         let s = lock(&tab.synced);
         let logins: BTreeSet<String> = s
             .open
@@ -377,7 +381,7 @@ impl App {
             tokio::spawn(async move {
                 let found = app.writers(&repo, &unknown).await;
                 if !found.is_empty() {
-                    let _ = app.changes.send(Change::Queue(f));
+                    let _ = app.board.changes.send(Change::Queue(f));
                 }
             });
         }
@@ -405,7 +409,7 @@ impl App {
         person: &auth::Person,
         req: Request<Incoming>,
     ) -> Response<Out> {
-        let Some(tab) = self.tabs.get(f) else {
+        let Some(tab) = self.board.tabs.get(f) else {
             return not_found();
         };
         let body = match read_body(req).await {
@@ -448,21 +452,21 @@ impl App {
     /// every stream of the factory. `releases` wakes the milestones pass.
     fn moved(&self, f: &str, note: &str, releases: bool) {
         self.note(f, note);
-        if let Some(tab) = self.tabs.get(f) {
+        if let Some(tab) = self.board.tabs.get(f) {
             tab.sink.input(Input::Moved(note.to_owned()));
             tab.sync.notify_one();
         }
         if releases && let Some(w) = self.milestones_wanted(f) {
             w.notify_one();
         }
-        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        let _ = self.board.changes.send(Change::Queue(f.to_owned()));
     }
 
     /// What the milestones pass of `f` makes Obeya's board from: the queue
     /// and the open issues as the last sync read them, and when that sync
     /// began. None before a sync has read GitHub.
     pub fn lineup(&self, f: &str) -> Option<crate::milestones::Lineup> {
-        let tab = self.tabs.get(f)?;
+        let tab = self.board.tabs.get(f)?;
         let managed = self.managed(f);
         let stored = self.store.order(f).ok()?;
         let s = lock(&tab.synced);
@@ -497,11 +501,12 @@ impl App {
                 named.join(", ")
             ),
         );
-        if let Some(tab) = self.tabs.get(f) {
+        if let Some(tab) = self.board.tabs.get(f) {
             tab.sync.notify_one();
         }
-        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        let _ = self.board.changes.send(Change::Queue(f.to_owned()));
         let _ = self
+            .board
             .changes
             .send(Change::Refill(f.to_owned(), r.release, r.tickets));
     }
@@ -524,6 +529,7 @@ impl App {
             _ => return Err(refusal(StatusCode::CONFLICT, UNREAD_RELEASES)),
         };
         let tab = self
+            .board
             .tabs
             .get(f)
             .ok_or_else(|| refusal(StatusCode::NOT_FOUND, NO_RELEASES))?;
@@ -631,7 +637,7 @@ impl App {
         if let Some(w) = self.milestones_wanted(f) {
             w.notify_one();
         }
-        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        let _ = self.board.changes.send(Change::Queue(f.to_owned()));
     }
 
     /// The kind of release a press names, and GitHub's client to make it
@@ -828,7 +834,7 @@ impl App {
             }
             done.push((w.issue, w.to, m.number));
         }
-        if let Some(tab) = self.tabs.get(f)
+        if let Some(tab) = self.board.tabs.get(f)
             && let Some(view) = lock(&tab.synced).view.as_mut()
         {
             for (issue, to, _) in &done {
@@ -848,7 +854,7 @@ impl App {
             Some(why) => {
                 // What was written stays written: every page reads it again.
                 if !done.is_empty() {
-                    let _ = self.changes.send(Change::Queue(f.to_owned()));
+                    let _ = self.board.changes.send(Change::Queue(f.to_owned()));
                 }
                 if signed_out {
                     return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
@@ -868,7 +874,11 @@ impl App {
         plan: &Plan,
         order_after: fn(&Order, &Plan) -> Order,
     ) -> Result<(), Box<Response<Out>>> {
-        let tab = self.tabs.get(f).ok_or_else(|| Box::new(not_found()))?;
+        let tab = self
+            .board
+            .tabs
+            .get(f)
+            .ok_or_else(|| Box::new(not_found()))?;
         let _moves = tab.moves.lock().await;
         let Some(view) = lock(&tab.synced).view.clone() else {
             return Err(refuse(StatusCode::CONFLICT, UNREAD_QUEUE));
@@ -898,7 +908,7 @@ impl App {
         let Some(basis) = asked["basis"].as_str() else {
             return error(StatusCode::BAD_REQUEST, "The press names no plan.");
         };
-        let Some(tab) = self.tabs.get(f) else {
+        let Some(tab) = self.board.tabs.get(f) else {
             return not_found();
         };
         let (p, plan) = {
@@ -980,7 +990,7 @@ impl App {
                 );
             }
         };
-        let Some(tab) = self.tabs.get(f) else {
+        let Some(tab) = self.board.tabs.get(f) else {
             return not_found();
         };
         let (p, plan, unit) = {
@@ -1050,7 +1060,7 @@ impl App {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return None;
         };
-        let repos = lock(&self.known).repos.clone();
+        let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.obeya_kept,
             gh: auth.gh(),
@@ -1288,6 +1298,7 @@ impl App {
         // "To the top" moves the work order too, which needs a sync first;
         // said here in Obeya's words, before anything is read.
         let unread = self
+            .board
             .tabs
             .get(f)
             .is_none_or(|tab| lock(&tab.synced).view.is_none());
@@ -1456,6 +1467,7 @@ impl App {
             Err(r) => return *r,
         };
         let Some(view) = self
+            .board
             .tabs
             .get(f)
             .and_then(|tab| lock(&tab.synced).view.clone())
@@ -1468,7 +1480,7 @@ impl App {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let repos = lock(&self.known).repos.clone();
+        let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.obeya_kept,
             gh: auth.gh(),
@@ -1491,6 +1503,7 @@ impl App {
         // afresh.
         let _ = self.read_issue(t, setup, number, Age::Now).await;
         let _ = self
+            .board
             .changes
             .send(Change::Ticket(setup.factory.clone(), number));
         json_answer(StatusCode::OK, &r.body)
@@ -1508,7 +1521,7 @@ impl App {
         let Some(issue) = issue else {
             return error(StatusCode::BAD_REQUEST, "The ticket is not a number.");
         };
-        let kept = lock(&self.activity);
+        let kept = lock(&self.board.activity);
         let Some(acts) = &kept.acts else {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1553,6 +1566,7 @@ impl App {
             None => r.slots.backlog,
             Some(e) => {
                 let tab = self
+                    .board
                     .tabs
                     .get(f)
                     .ok_or_else(|| refusal(StatusCode::NOT_FOUND, NO_RELEASES))?;
@@ -1690,7 +1704,7 @@ impl App {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let repos = lock(&self.known).repos.clone();
+        let repos = lock(&self.board.known).repos.clone();
         let Some(repo) = repos.get(f).cloned() else {
             return error(StatusCode::NOT_FOUND, o.not_on());
         };
@@ -1767,7 +1781,7 @@ impl App {
                 );
             }
         }
-        if let Some(tab) = self.tabs.get(f) {
+        if let Some(tab) = self.board.tabs.get(f) {
             tab.sync.notify_one();
         }
         let (head, subs) = match filing.epic.filter(|_| joins) {
@@ -1797,7 +1811,7 @@ impl App {
     /// a ticket again, and a hint of the person's own chat alone. It joins
     /// no presence. A session that ended ends it with `signed_out`.
     fn obeya_events(self: Arc<Self>, f: &str, login: String, session: String) -> Response<Out> {
-        let mut changes = self.changes.subscribe();
+        let mut changes = self.board.changes.subscribe();
         let (tx, rx) = mpsc::channel(16);
         let app = Arc::clone(&self);
         let f = f.to_owned();

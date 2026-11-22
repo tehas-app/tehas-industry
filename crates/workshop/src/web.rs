@@ -38,6 +38,7 @@ use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
 use crate::assistant::{self, Ask, Reads, Runs};
 use crate::auth::{self, Auth, Seat};
+use crate::board::{Board, Change, Lines, Tab};
 use crate::fragment;
 use crate::github::Gh;
 use crate::issues_kept::IssuesKept;
@@ -45,9 +46,9 @@ use crate::line::{Kind, Line};
 use crate::milestones::{self, Press, Refused, Setup};
 use crate::pacer::Input;
 use crate::pages::{self, Known};
-use crate::presence::{Act, Presence};
+use crate::presence::Act;
 use crate::progress;
-use crate::session::Session;
+use crate::session::{Keep, Session};
 use crate::store::{ChatKind, Store};
 use crate::terminal;
 use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
@@ -57,7 +58,6 @@ use crate::watch::Floor;
 use crate::wizard_api;
 use net::now;
 use wire::status::View as Status;
-use wire::usage::LiveLine;
 
 mod debug_output;
 mod fragments;
@@ -114,70 +114,6 @@ fn allowed_of(status: &Status, factory: &str) -> Option<u32> {
         .cycles
 }
 
-/// What the last sync of a factory's queue saw.
-#[derive(Default)]
-struct Synced {
-    /// None until GitHub was first read.
-    view: Option<View>,
-    /// When `view` was read, in Unix seconds: a failed sync leaves it, so
-    /// the queue's age says how old what it shows is.
-    read_at: Option<i64>,
-    next: Vec<u64>,
-    /// Each issue the overlap hold kept out of the start order on the last
-    /// sync, with why (`github::overlap_says`), for the page (#824).
-    held: BTreeMap<u64, String>,
-    /// Why the labels are left as they are, when the last sync failed.
-    paused: Option<String>,
-    /// What the line's record takes from the last sync: each open issue's
-    /// creation, and the cycles the factory said were running.
-    created: BTreeMap<u64, i64>,
-    running: u32,
-    /// Each open issue as the last sync read it: a ticket page's first view
-    /// is built from it with no call to GitHub.
-    open: BTreeMap<u64, Value>,
-    /// When the sync under way began its read, and when the one that gave
-    /// `view` began: what the milestones pass changed after it is not in
-    /// `view`.
-    started: Option<i64>,
-    read_from: Option<i64>,
-    /// What the queue rule learnt of the issues the factory keeps refusing
-    /// (`queue::stall`), for the next sync. A restart forgets it, which
-    /// stalls nothing.
-    stalls: queue::stall::Stalls,
-}
-
-struct Tab {
-    sink: Arc<dyn Sink>,
-    presence: Mutex<Presence>,
-    synced: Mutex<Synced>,
-    /// Held from reading the stored order to writing it, so two moves, or
-    /// a move and a sync, do not write over each other.
-    moves: tokio::sync::Mutex<()>,
-    /// A press asks for a sync through it, which runs at once.
-    sync: Arc<Notify>,
-    /// The factory's events ask for a sync through it, which waits for
-    /// `queue::budget::sync_wait`.
-    events: Arc<Notify>,
-}
-
-/// A change every open stream of the factory hears of.
-#[derive(Clone, Debug)]
-enum Change {
-    Queue(String),
-    Presence(String),
-    Waits(String),
-    /// A press on a ticket of a factory: every chat about it hears.
-    Ticket(String, u64),
-    /// A message in one person's chat about a ticket: only theirs hears.
-    Chat(String, u64, String),
-    /// A new answer of the gate's `usage --json`, which holds every
-    /// factory's tokens: every stream hears.
-    Usage,
-    /// The milestones pass filled a factory's next release from the
-    /// backlog: the release's title and the tickets moved into it.
-    Refill(String, String, Vec<u64>),
-}
-
 /// Whose checks and keeping a withdraw or change goes through: the
 /// wizard's, for the ticket page, or Obeya's.
 struct Walk<'a> {
@@ -202,59 +138,11 @@ const FLOOR_STATUS_FRESH: i64 = 10;
 /// How long one ticket's history is used again, in seconds: it changes only
 /// when a cycle or a planning turn ends.
 const FLOOR_HISTORY_FRESH: i64 = 60;
-/// How long a factory's plugin skills are used again, in seconds: they
-/// change only when a plugin is built or its grants change.
-const FLOOR_SKILLS_FRESH: i64 = 60;
 /// How long a page waits for the gate's answer before it is drawn without
 /// it.
 const FLOOR_WAIT: Duration = Duration::from_secs(5);
 /// The most ticket histories kept read.
 const HISTORIES_KEPT: usize = 256;
-
-/// What the gate last said of each factory and each ticket's history, and
-/// when, for the progress line. A failed read is kept as none for as long,
-/// so a gate that does not answer is not asked on every page.
-#[derive(Default)]
-struct FloorRead {
-    status: BTreeMap<String, (i64, Option<factory_api::Status>)>,
-    history: BTreeMap<(String, u64), (i64, Option<Lines>)>,
-    skills: SkillsRead,
-}
-
-/// Each factory's plugin skills for each chat host, and when they were read.
-/// Only a read that answered is kept: a host shown no skills because the
-/// gate failed would be told the factory has none.
-#[derive(Default)]
-struct SkillsRead(BTreeMap<(String, factory_api::ChatHost), (i64, factory_api::PluginSkills)>);
-
-impl SkillsRead {
-    /// The skills read for `f` and `chat` less than `FLOOR_SKILLS_FRESH`
-    /// before `at`.
-    fn fresh(
-        &self,
-        f: &str,
-        chat: factory_api::ChatHost,
-        at: i64,
-    ) -> Option<factory_api::PluginSkills> {
-        self.0
-            .get(&(f.to_owned(), chat))
-            .filter(|(when, _)| at - when < FLOOR_SKILLS_FRESH)
-            .map(|(_, s)| s.clone())
-    }
-
-    fn keep(
-        &mut self,
-        f: &str,
-        chat: factory_api::ChatHost,
-        at: i64,
-        s: factory_api::PluginSkills,
-    ) {
-        self.0.insert((f.to_owned(), chat), (at, s));
-    }
-}
-
-/// One ticket's lines of `tehas history`, oldest first.
-type Lines = Vec<factory_api::Cycle>;
 
 /// The previews a status lists, while it is not stale: a list from a
 /// factory that stopped polling may name a preview long gone.
@@ -338,45 +226,11 @@ struct Milestones {
     read: Mutex<BTreeMap<String, Result<milestones::View, String>>>,
 }
 
-/// The token use the landing page shows.
-#[derive(Default)]
-struct KeptUsage {
-    /// The gate's answer as read, and when, by the server's clock.
-    last: Option<(Usage, i64)>,
-    /// Whether the last time the gate was asked it gave no answer.
-    failed: bool,
-    book: Book,
-    /// The last line of the gate's `live --json`, and when it was read.
-    live: Option<(LiveLine, i64)>,
-}
-
-/// The oldest line of seconds still drawn, by the server's clock. The gate
-/// sends one a second, so this is a stream that has stopped, not a slow one.
-const LIVE_MAX_AGE: i64 = 30;
-
-impl KeptUsage {
-    fn live(&self) -> Option<&LiveLine> {
-        self.live
-            .as_ref()
-            .filter(|(_, at)| (now() - at).abs() <= LIVE_MAX_AGE)
-            .map(|(l, _)| l)
-    }
-}
-
 pub struct App {
     store: Arc<Store>,
-    notify: broadcast::Sender<(String, i64)>,
-    changes: broadcast::Sender<Change>,
-    tabs: BTreeMap<String, Tab>,
-    status: Mutex<Option<Status>>,
-    known: Mutex<Known>,
-    usage: Mutex<KeptUsage>,
-    /// Each new line of seconds, for the pages' live streams.
-    live: broadcast::Sender<()>,
-    activity: Mutex<activity::Kept>,
-    /// The achievements reads: the closed issues and the history lines of each
-    /// factory, each with the failure of its own.
-    achievements: Mutex<Achievements>,
+    /// What the App keeps between requests, and the channels its streams
+    /// hear on.
+    board: Board,
     /// The sign-in, once `serve` sets it. Without it the pages answer as
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
@@ -423,7 +277,6 @@ pub struct App {
     floor: OnceLock<Arc<dyn Floor>>,
     /// Each factory's runs and their consoles, through its MCP server.
     consoles: OnceLock<BTreeMap<String, Arc<dyn crate::console::Consoles>>>,
-    floor_read: Mutex<FloorRead>,
     /// The senders, once `serve` sets them. Without them every message is
     /// refused.
     senders: OnceLock<Vec<Sender>>,
@@ -938,23 +791,6 @@ impl App {
         notify: broadcast::Sender<(String, i64)>,
         tabs: Vec<(String, Arc<dyn Sink>)>,
     ) -> Arc<App> {
-        let (changes, _) = broadcast::channel(256);
-        let tabs = tabs
-            .into_iter()
-            .map(|(name, sink)| {
-                (
-                    name,
-                    Tab {
-                        sink,
-                        presence: Mutex::new(Presence::new()),
-                        synced: Mutex::new(Synced::default()),
-                        moves: tokio::sync::Mutex::new(()),
-                        sync: Arc::new(Notify::new()),
-                        events: Arc::new(Notify::new()),
-                    },
-                )
-            })
-            .collect();
         // Colours that do not read cost a repaint, not the page.
         let book = store.colours().unwrap_or_else(|e| {
             eprintln!("industry-workshop: {e}");
@@ -962,18 +798,7 @@ impl App {
         });
         Arc::new(App {
             store,
-            notify,
-            changes,
-            tabs,
-            status: Mutex::new(None),
-            known: Mutex::new(Known::default()),
-            usage: Mutex::new(KeptUsage {
-                book,
-                ..KeptUsage::default()
-            }),
-            live: broadcast::channel(16).0,
-            activity: Mutex::new(activity::Kept::default()),
-            achievements: Mutex::new(Achievements::default()),
+            board: Board::new(notify, tabs, book),
             auth: OnceLock::new(),
             wizard: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
@@ -990,7 +815,6 @@ impl App {
             milestones: OnceLock::new(),
             floor: OnceLock::new(),
             consoles: OnceLock::new(),
-            floor_read: Mutex::new(FloorRead::default()),
             senders: OnceLock::new(),
             sent: Mutex::new(BTreeMap::new()),
         })
@@ -1045,7 +869,7 @@ impl App {
     async fn floor_status(&self, f: &str) -> Option<factory_api::Status> {
         let floor = self.floor.get()?;
         let at = now();
-        if let Some((when, got)) = lock(&self.floor_read).status.get(f)
+        if let Some((when, got)) = lock(&self.board.floor_read).status.get(f)
             && at - when < FLOOR_STATUS_FRESH
         {
             return got.clone();
@@ -1058,7 +882,7 @@ impl App {
             }
             Err(_) => None,
         };
-        lock(&self.floor_read)
+        lock(&self.board.floor_read)
             .status
             .insert(f.to_owned(), (at, got.clone()));
         got
@@ -1076,13 +900,15 @@ impl App {
             .get()
             .ok_or_else(|| "the factory is not read here".to_owned())?;
         let at = now();
-        if let Some(s) = lock(&self.floor_read).skills.fresh(f, chat, at) {
+        if let Some(s) = lock(&self.board.floor_read).skills.fresh(f, chat, at) {
             return Ok(s);
         }
         let got = tokio::time::timeout(FLOOR_WAIT, floor.skills(f, chat))
             .await
             .map_err(|_| "the gate did not answer in time".to_owned())??;
-        lock(&self.floor_read).skills.keep(f, chat, at, got.clone());
+        lock(&self.board.floor_read)
+            .skills
+            .keep(f, chat, at, got.clone());
         Ok(got)
     }
 
@@ -1106,7 +932,7 @@ impl App {
     /// A read older than `FLOOR_STATUS_FRESH` is made again behind, and the
     /// factory's streams hear when the previews changed.
     fn kept_previews(self: &Arc<Self>, f: &str) -> Option<Vec<factory_api::Preview>> {
-        let (fresh, kept) = match lock(&self.floor_read).status.get(f) {
+        let (fresh, kept) = match lock(&self.board.floor_read).status.get(f) {
             Some((when, got)) => (now() - when < FLOOR_STATUS_FRESH, previews_of(got.as_ref())),
             None => (false, None),
         };
@@ -1117,7 +943,7 @@ impl App {
             tokio::spawn(async move {
                 let read = app.floor_status(&f).await;
                 if previews_of(read.as_ref()) != before {
-                    let _ = app.changes.send(Change::Queue(f));
+                    let _ = app.board.changes.send(Change::Queue(f));
                 }
             });
         }
@@ -1130,7 +956,7 @@ impl App {
         let floor = self.floor.get()?;
         let at = now();
         let key = (f.to_owned(), n);
-        if let Some((when, got)) = lock(&self.floor_read).history.get(&key)
+        if let Some((when, got)) = lock(&self.board.floor_read).history.get(&key)
             && at - when < FLOOR_HISTORY_FRESH
         {
             return got.clone();
@@ -1144,7 +970,7 @@ impl App {
             }
             Err(_) => None,
         };
-        let mut read = lock(&self.floor_read);
+        let mut read = lock(&self.board.floor_read);
         if read.history.len() >= HISTORIES_KEPT
             && !read.history.contains_key(&key)
             && let Some(oldest) = read
@@ -1162,7 +988,7 @@ impl App {
     /// The tokens the gateway counted for ticket `n` of `f`, input and
     /// output, when the gate's usage has a row for it.
     fn tokens_of(&self, f: &str, n: u64) -> Option<(u64, u64)> {
-        let usage = lock(&self.usage);
+        let usage = lock(&self.board.usage);
         let (answer, _) = usage.last.as_ref()?;
         let t = answer.by_issue.get(f)?.get(&n)?;
         Some((t.input, t.output))
@@ -1170,7 +996,7 @@ impl App {
 
     /// Where `n` stands in `f`'s line, as the last sync saw the queue.
     fn place_of(&self, f: &str, n: u64) -> Option<progress::Place> {
-        let tab = self.tabs.get(f)?;
+        let tab = self.board.tabs.get(f)?;
         let stored = self.store.order(f).ok()?;
         let s = lock(&tab.synced);
         progress::place_of(&stored, s.view.as_ref()?, n)
@@ -1457,7 +1283,7 @@ impl App {
         } else {
             Bytes::new()
         };
-        let repos = lock(&self.known).repos.clone();
+        let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.wizard_kept,
             gh: auth.gh(),
@@ -1541,7 +1367,7 @@ impl App {
             }
             (&Method::GET, "/obeya/who") => {
                 let query = req.uri().query().unwrap_or("").to_owned();
-                let repos = lock(&self.known).repos.clone();
+                let repos = lock(&self.board.known).repos.clone();
                 let env = wizard_api::Env {
                     kept: &self.obeya_kept,
                     gh: auth.gh(),
@@ -1807,13 +1633,13 @@ impl App {
 
     /// What the queue's keeper waits on: a move asks for a sync through it.
     pub fn sync_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
-        self.tabs.get(factory).map(|t| Arc::clone(&t.sync))
+        self.board.tabs.get(factory).map(|t| Arc::clone(&t.sync))
     }
 
     /// What the queue's keeper waits on for the factory's events, which ask
     /// for a sync no sooner than `queue::budget::sync_wait` lets.
     pub fn events_seen(&self, factory: &str) -> Option<Arc<Notify>> {
-        self.tabs.get(factory).map(|t| Arc::clone(&t.events))
+        self.board.tabs.get(factory).map(|t| Arc::clone(&t.events))
     }
 
     /// A sync of `factory` went through: the order is put in step with
@@ -1821,6 +1647,7 @@ impl App {
     /// lock a move takes, so a move made while GitHub was read is kept.
     pub async fn synced(&self, factory: &str, view: View, next: Vec<u64>) -> Result<(), String> {
         let tab = self
+            .board
             .tabs
             .get(factory)
             .ok_or_else(|| format!("{factory} is not a factory of [workshop]"))?;
@@ -1836,13 +1663,13 @@ impl App {
             s.next = next;
             s.paused = None;
         }
-        let _ = self.changes.send(Change::Queue(factory.to_owned()));
+        let _ = self.board.changes.send(Change::Queue(factory.to_owned()));
         Ok(())
     }
 
     /// A sync of `factory` begins its read of GitHub at `at`.
     pub fn sync_started(&self, factory: &str, at: i64) {
-        if let Some(tab) = self.tabs.get(factory) {
+        if let Some(tab) = self.board.tabs.get(factory) {
             lock(&tab.synced).started = Some(at);
         }
     }
@@ -1850,7 +1677,7 @@ impl App {
     /// The open issues the last sync of `factory` read, by number, for the
     /// first view of a ticket page.
     pub fn open_read(&self, factory: &str, open: BTreeMap<u64, Value>) {
-        if let Some(tab) = self.tabs.get(factory) {
+        if let Some(tab) = self.board.tabs.get(factory) {
             lock(&tab.synced).open = open;
         }
     }
@@ -1859,7 +1686,7 @@ impl App {
     /// last sync, each issue with why, for the queue's page. The next
     /// [`App::synced`] sends it.
     pub fn held_read(&self, factory: &str, held: BTreeMap<u64, String>) {
-        if let Some(tab) = self.tabs.get(factory) {
+        if let Some(tab) = self.board.tabs.get(factory) {
             lock(&tab.synced).held = held;
         }
     }
@@ -1867,7 +1694,8 @@ impl App {
     /// What the last sync of `factory` learnt of the issues the factory
     /// keeps refusing, for the next.
     pub fn stalls(&self, factory: &str) -> queue::stall::Stalls {
-        self.tabs
+        self.board
+            .tabs
             .get(factory)
             .map(|tab| lock(&tab.synced).stalls.clone())
             .unwrap_or_default()
@@ -1876,7 +1704,7 @@ impl App {
     /// Keeps what a sync of `factory` learnt of the issues the factory
     /// keeps refusing ([`App::stalls`]).
     pub fn stalls_read(&self, factory: &str, stalls: queue::stall::Stalls) {
-        if let Some(tab) = self.tabs.get(factory) {
+        if let Some(tab) = self.board.tabs.get(factory) {
             lock(&tab.synced).stalls = stalls;
         }
     }
@@ -1884,7 +1712,7 @@ impl App {
     /// What the last sync of `factory` read beside its view, for the line's
     /// record.
     pub fn line_read(&self, factory: &str, created: BTreeMap<u64, i64>, running: u32) {
-        if let Some(tab) = self.tabs.get(factory) {
+        if let Some(tab) = self.board.tabs.get(factory) {
             let mut s = lock(&tab.synced);
             s.created = created;
             s.running = running;
@@ -1904,10 +1732,10 @@ impl App {
         shift: Option<queue::line::Shift>,
         feed: queue::line::Feed,
     ) -> queue::line::Record {
-        let allowed = lock(&self.status)
+        let allowed = lock(&self.board.status)
             .as_ref()
             .and_then(|s| allowed_of(s, factory));
-        let synced = self.tabs.get(factory).map(|t| lock(&t.synced));
+        let synced = self.board.tabs.get(factory).map(|t| lock(&t.synced));
         let empty = BTreeMap::new();
         let read = synced.as_ref().and_then(|s| {
             let view = s.view.as_ref()?;
@@ -1932,11 +1760,11 @@ impl App {
 
     /// A sync of `factory` failed, so no label changed: the tab says why.
     pub fn paused(&self, factory: &str, why: String) {
-        let Some(tab) = self.tabs.get(factory) else {
+        let Some(tab) = self.board.tabs.get(factory) else {
             return;
         };
         lock(&tab.synced).paused = Some(why);
-        let _ = self.changes.send(Change::Queue(factory.to_owned()));
+        let _ = self.board.changes.send(Change::Queue(factory.to_owned()));
     }
 
     /// Keep what `industry status --json` printed last, for the landing
@@ -1946,13 +1774,13 @@ impl App {
     /// only.
     pub fn set_status(&self, status: Status) {
         let lines = {
-            let mut kept = lock(&self.status);
+            let mut kept = lock(&self.board.status);
             let lines = crate::alerts::said(kept.as_ref(), &status);
             *kept = Some(status);
             lines
         };
         for (factory, line) in lines {
-            if self.tabs.contains_key(&factory) {
+            if self.board.tabs.contains_key(&factory) {
                 self.note(&factory, &line);
             }
         }
@@ -1961,17 +1789,17 @@ impl App {
     /// What the settings say of the factories: the repositories of the ones
     /// the chat speaks to. Their tags come from the status, not from here.
     pub fn set_known(&self, known: Known) {
-        *lock(&self.known) = known;
+        *lock(&self.board.known) = known;
     }
 
     /// The factories the settings name, whose activity the page shows.
     pub fn known_factories(&self) -> std::collections::BTreeSet<String> {
-        lock(&self.known).factories.clone()
+        lock(&self.board.known).factories.clone()
     }
 
     /// What millwright's memory held of its actions, read just now.
     pub fn set_activity(&self, acts: Vec<activity::Act>) {
-        *lock(&self.activity) = activity::Kept {
+        *lock(&self.board.activity) = activity::Kept {
             acts: Some(acts),
             failed: None,
         };
@@ -1979,36 +1807,36 @@ impl App {
 
     /// The memory did not read this time: the last read stays, with why.
     pub fn activity_failed(&self, why: String) {
-        lock(&self.activity).failed = Some(why);
+        lock(&self.board.activity).failed = Some(why);
     }
 
     /// The closed issues `factory` has now, read at `at`: the last good read
     /// of the achievements panel, replacing the failure of an earlier one.
     pub fn closed_read(&self, factory: &str, closed: achievements::Closed, at: i64) {
-        lock(&self.achievements).set_closed(factory, closed, at);
+        lock(&self.board.achievements).set_closed(factory, closed, at);
     }
 
     /// The closed-issue read of `factory` failed: the cards it last gave stay,
     /// with the failure and its time.
     pub fn closed_failed(&self, factory: &str, why: String, at: i64) {
-        lock(&self.achievements).closed_failed(factory, why, at);
+        lock(&self.board.achievements).closed_failed(factory, why, at);
     }
 
     /// The history lines `factory` gave at `at`.
     pub fn history_read(&self, factory: &str, lines: achievements::Lines, at: i64) {
-        lock(&self.achievements).set_history(factory, lines, at);
+        lock(&self.board.achievements).set_history(factory, lines, at);
     }
 
     /// The history read of `factory` failed: the lines it last gave stay, with
     /// the failure and its time.
     pub fn history_failed(&self, factory: &str, why: String, at: i64) {
-        lock(&self.achievements).history_failed(factory, why, at);
+        lock(&self.board.achievements).history_failed(factory, why, at);
     }
 
     /// The history reads are off: industry.toml has no `[archive]`, so the
     /// gate would refuse each one. The panel says history is not set up.
     pub fn history_off(&self) {
-        lock(&self.achievements).history_off = true;
+        lock(&self.board.achievements).history_off = true;
     }
 
     /// What the page keeps of `factory`'s achievements: its closed issues and
@@ -2016,7 +1844,10 @@ impl App {
     /// None before the factory's first pass. This is the surface the page
     /// draws from: one factory per tab, with no clone of the other factories.
     pub fn achievements_view(&self, factory: &str) -> Option<achievements::Factory> {
-        lock(&self.achievements).factories.get(factory).cloned()
+        lock(&self.board.achievements)
+            .factories
+            .get(factory)
+            .cloned()
     }
 
     /// The achievements reads of every factory, for a view that walks them
@@ -2024,19 +1855,19 @@ impl App {
     /// is the surface a factory's own tab draws from, so a page that names
     /// one factory does not copy the store of every other.
     pub fn achievements_kept(&self) -> Achievements {
-        lock(&self.achievements).clone()
+        lock(&self.board.achievements).clone()
     }
 
     /// What `industry status --json` printed last, if it has been read.
     pub fn status(&self) -> Option<Status> {
-        lock(&self.status).clone()
+        lock(&self.board.status).clone()
     }
 
     /// What the gate's `usage --json` printed, read at `at`. An answer that
     /// does not read changes nothing and is the caller's failed read.
     pub fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
         let read = Usage::read(answer)?;
-        let mut k = lock(&self.usage);
+        let mut k = lock(&self.board.usage);
         let before = k.book.clone();
         usage::keep_colours(&mut k.book, &read);
         if k.book != before
@@ -2047,7 +1878,7 @@ impl App {
         k.last = Some((read, at));
         k.failed = false;
         drop(k);
-        let _ = self.changes.send(Change::Usage);
+        let _ = self.board.changes.send(Change::Usage);
         Ok(())
     }
 
@@ -2055,19 +1886,19 @@ impl App {
     /// not read changes nothing and is the caller's to report.
     pub fn set_live(&self, line: &str, at: i64) -> Result<(), String> {
         let live = usage::read_live(line)?;
-        lock(&self.usage).live = Some((live, at));
-        let _ = self.live.send(());
+        lock(&self.board.usage).live = Some((live, at));
+        let _ = self.board.live.send(());
         Ok(())
     }
 
     /// The gate gave no answer this time: the last one stays.
     pub fn usage_failed(&self) {
-        lock(&self.usage).failed = true;
+        lock(&self.board.usage).failed = true;
     }
 
     /// `then`, on the panel as it stands, with the kept answer and its age.
     fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<(&Usage, i64)>) -> T) -> T {
-        let k = lock(&self.usage);
+        let k = lock(&self.board.usage);
         match &k.last {
             Some((read, at)) => {
                 let age = now().saturating_sub(*at).max(0);
@@ -2091,7 +1922,7 @@ impl App {
     /// stored. If the narrowed answer does not read it is not available: the
     /// whole answer is never the way out.
     fn factory_view<T>(&self, factory: &str, then: impl FnOnce(&Panel<'_>) -> T) -> T {
-        let k = lock(&self.usage);
+        let k = lock(&self.board.usage);
         let Some((answer, at)) = &k.last else {
             return then(if k.failed {
                 &Panel::Unavailable
@@ -2127,14 +1958,14 @@ impl App {
         // reads. `by_issue` is keyed by factory, so each factory gets its own
         // rows and no other's. A factory the gate gave no rows for has none.
         let mut tokens = BTreeMap::new();
-        if let Some((answer, _)) = &lock(&self.usage).last {
+        if let Some((answer, _)) = &lock(&self.board.usage).last {
             for factory in &factories {
                 if let Some(rows) = answer.by_issue.get(factory) {
                     tokens.insert(factory.clone(), achievements::read_tokens(rows));
                 }
             }
         }
-        let kept = lock(&self.achievements);
+        let kept = lock(&self.board.achievements);
         if !factories.iter().any(|f| kept.known(f)) {
             return then(&achievements::Panel::Unread);
         }
@@ -2211,7 +2042,7 @@ impl App {
         match self.store.append(factory, line) {
             Ok(seq) => {
                 // No window listening is not an error.
-                let _ = self.notify.send((factory.to_owned(), seq));
+                let _ = self.board.notify.send((factory.to_owned(), seq));
                 Some(seq)
             }
             Err(e) => {
@@ -2226,7 +2057,7 @@ impl App {
     /// this server both reach, so there is one deck and not two. A row whose
     /// report has gone quiet is not sent, so the deck cannot grow for ever.
     fn waits_json(&self, f: &str) -> Option<Value> {
-        if !self.tabs.contains_key(f) {
+        if !self.board.tabs.contains_key(f) {
             return None;
         }
         let at = now();
@@ -2258,7 +2089,7 @@ impl App {
     /// the ask; nothing here claims to have settled it, and the row returns
     /// with the next report that names the wait again.
     fn pressed(&self, f: &str, issue: u64) -> Option<bool> {
-        if !self.tabs.contains_key(f) {
+        if !self.board.tabs.contains_key(f) {
             return None;
         }
         let mut held = match self.store.waits(f) {
@@ -2275,7 +2106,7 @@ impl App {
             eprintln!("industry-workshop: {f}: {e}");
             return Some(false);
         }
-        let _ = self.changes.send(Change::Waits(f.to_owned()));
+        let _ = self.board.changes.send(Change::Waits(f.to_owned()));
         Some(true)
     }
 
@@ -2364,7 +2195,7 @@ impl App {
                     ["factory", name, "releases.json"] => self.releases_json(name),
                     ["factory", name, "usage.json"] => self.factory_usage(name),
                     ["factory", name, "live"] => {
-                        if !lock(&self.known).factories.contains(*name) {
+                        if !lock(&self.board.known).factories.contains(*name) {
                             return Ok(not_found());
                         }
                         Arc::clone(&self).live_stream(Some((*name).to_owned()))
@@ -2396,7 +2227,7 @@ impl App {
             }
             (&Method::GET, ["api", f, "messages", id]) => self.message_answer(f, id, &req),
             (_, ["api", f, rest]) => {
-                let Some(tab) = self.tabs.get(*f) else {
+                let Some(tab) = self.board.tabs.get(*f) else {
                     return Ok(not_found());
                 };
                 let f = (*f).to_owned();
@@ -2539,12 +2370,12 @@ impl App {
     fn site_of(&self, host: &str) -> Option<Site> {
         site(
             host,
-            |f| self.tabs.contains_key(f),
+            |f| self.board.tabs.contains_key(f),
             |first| {
                 self.auth
                     .get()?
                     .host_factory(first)
-                    .filter(|f| self.tabs.contains_key(*f))
+                    .filter(|f| self.board.tabs.contains_key(*f))
                     .map(str::to_owned)
             },
         )
@@ -2841,7 +2672,7 @@ impl App {
         let setup = t
             .setups
             .get(f)
-            .filter(|_| self.tabs.contains_key(f))
+            .filter(|_| self.board.tabs.contains_key(f))
             .ok_or_else(|| Box::new(not_found()))?;
         let n = ticket_chat::issue_number(n).ok_or_else(|| {
             refuse(
@@ -2926,7 +2757,7 @@ impl App {
         let issues = Arc::clone(&t.issues);
         let read = Arc::clone(&t.read);
         let repo = setup.repo.clone();
-        let changes = self.changes.clone();
+        let changes = self.board.changes.clone();
         tokio::spawn(async move {
             let (started, at) = (read.start(), now());
             let changed = match issues.issue(&repo, n).await {
@@ -2949,7 +2780,7 @@ impl App {
     /// What `n` waits on, whether it is held on a blocker nobody can name,
     /// and where it sits in an epic, as the last sync saw.
     fn waits_of(&self, f: &str, n: u64) -> (Vec<u64>, bool, Option<(u64, usize)>) {
-        let Some(tab) = self.tabs.get(f) else {
+        let Some(tab) = self.board.tabs.get(f) else {
             return (Vec::new(), false, None);
         };
         let s = lock(&tab.synced);
@@ -3001,7 +2832,10 @@ impl App {
     /// the sync does not hold the issue, as a closed one.
     fn first_view(&self, f: &str, n: u64, login: &str) -> Option<Value> {
         let setup = self.tickets.get()?.setups.get(f)?;
-        let issue = lock(&self.tabs.get(f)?.synced).open.get(&n).cloned()?;
+        let issue = lock(&self.board.tabs.get(f)?.synced)
+            .open
+            .get(&n)
+            .cloned()?;
         let (mut v, _, _) = self.page_view(setup, n, login, &issue).ok()?;
         v["progress"] = Value::Null;
         v["partial"] = json!(true);
@@ -3201,7 +3035,7 @@ impl App {
         let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
             return None;
         };
-        let repos = lock(&self.known).repos.clone();
+        let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.wizard_kept,
             gh: auth.gh(),
@@ -3327,7 +3161,7 @@ impl App {
     ) -> Result<Value, Box<Response<Out>>> {
         asked["factory"] = json!(setup.factory);
         asked["number"] = json!(n);
-        let repos = lock(&self.known).repos.clone();
+        let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: walk.kept,
             gh: walk.auth.gh(),
@@ -3353,7 +3187,10 @@ impl App {
         }
         // GitHub changed: the page and every stream of it read it afresh.
         let _ = self.read_issue(t, setup, n, Age::Now).await;
-        let _ = self.changes.send(Change::Ticket(setup.factory.clone(), n));
+        let _ = self
+            .board
+            .changes
+            .send(Change::Ticket(setup.factory.clone(), n));
         Ok(r.body)
     }
 
@@ -3441,6 +3278,7 @@ impl App {
         }
         self.wake_assistant(f, n, &person.login);
         let _ = self
+            .board
             .changes
             .send(Change::Chat(f.to_owned(), n, person.login.clone()));
         self.view_for(t, setup, n, a).await
@@ -3552,17 +3390,20 @@ impl App {
                 busy.remove(&key);
                 drop(busy);
                 let _ = self
+                    .board
                     .changes
                     .send(Change::Chat(key.0.clone(), n, key.2.clone()));
                 return;
             }
             drop(busy);
             let _ = self
+                .board
                 .changes
                 .send(Change::Chat(key.0.clone(), n, key.2.clone()));
         }
         lock(&h.busy).remove(&key);
         let _ = self
+            .board
             .changes
             .send(Change::Chat(key.0.clone(), n, key.2.clone()));
     }
@@ -3906,7 +3747,7 @@ impl App {
         issue: &Value,
         of_found: bool,
     ) -> Option<queue::ticket::Closing> {
-        let view = self.tabs.get(f)?;
+        let view = self.board.tabs.get(f)?;
         let view = lock(&view.synced).view.clone()?;
         Some(queue::ticket::Closing {
             number: n,
@@ -3981,16 +3822,20 @@ impl App {
             eprintln!("industry-workshop: {f}: #{n}: {e}");
         }
         t.read.forget(&(f.to_owned(), n));
-        if let Some(tab) = self.tabs.get(f) {
+        if let Some(tab) = self.board.tabs.get(f) {
             tab.sync.notify_one();
         }
-        let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
+        let _ = self.board.changes.send(Change::Ticket(f.to_owned(), n));
         Ok(url)
     }
 
     /// "To the top": `n` first in Priority, as a drag there would put it.
     async fn to_top(&self, f: &str, n: u64) -> Result<(), Box<Response<Out>>> {
-        let tab = self.tabs.get(f).ok_or_else(|| Box::new(not_found()))?;
+        let tab = self
+            .board
+            .tabs
+            .get(f)
+            .ok_or_else(|| Box::new(not_found()))?;
         {
             let _moves = tab.moves.lock().await;
             let Some(view) = lock(&tab.synced).view.clone() else {
@@ -4015,7 +3860,7 @@ impl App {
                 .set_order(f, &after)
                 .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         }
-        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        let _ = self.board.changes.send(Change::Queue(f.to_owned()));
         Ok(())
     }
 
@@ -4037,7 +3882,7 @@ impl App {
             Ok(a) => a,
             Err(r) => return *r,
         };
-        let mut changes = self.changes.subscribe();
+        let mut changes = self.board.changes.subscribe();
         let (tx, rx) = mpsc::channel(16);
         let app = Arc::clone(&self);
         let f = f.to_owned();
@@ -4173,15 +4018,15 @@ impl App {
 
     fn landing(&self, domain: Option<&str>, login: Option<String>) -> Response<Out> {
         let status = self.status();
-        let known = lock(&self.known).clone();
-        let chat: Vec<String> = self.tabs.keys().cloned().collect();
+        let known = lock(&self.board.known).clone();
+        let chat: Vec<String> = self.board.tabs.keys().cloned().collect();
         let at = now();
         let site = self.landing_site();
         let links = pages::TicketLinks {
             landing: site.as_deref(),
             repos: &known.repos,
         };
-        let activity = activity::section(&lock(&self.activity), &known.factories, &links, at);
+        let activity = activity::section(&lock(&self.board.activity), &known.factories, &links, at);
         let opts = pages::Landing {
             now: at,
             domain: domain.map(str::to_owned),
@@ -4206,11 +4051,11 @@ impl App {
     /// `name`'s page, when the settings have such a factory. A name that is
     /// only in the usage rows gets no page.
     fn factory_page(&self, name: &str) -> Response<Out> {
-        if !lock(&self.known).factories.contains(name) {
+        if !lock(&self.board.known).factories.contains(name) {
             return not_found();
         }
         let at = now();
-        let known = lock(&self.known).clone();
+        let known = lock(&self.board.known).clone();
         // The whole section, not its body: a factory's page holds the panel in
         // its own template, which writes it out as it stands, and the poll's
         // swap looks the block up by its id.
@@ -4316,12 +4161,12 @@ impl App {
 
     /// What `name`'s page polls: the panel, and no rows.
     fn factory_usage(&self, name: &str) -> Response<Out> {
-        if !lock(&self.known).factories.contains(name) {
+        if !lock(&self.board.known).factories.contains(name) {
             return not_found();
         }
         let panel = self.factory_view(name, usage::body);
         let at = now();
-        let known = lock(&self.known).clone();
+        let known = lock(&self.board.known).clone();
         // The body alone: the page already holds the section, and the script
         // swaps the block inside it rather than the section around it.
         let achievements =
@@ -4345,7 +4190,7 @@ impl App {
     /// per second each time a live line comes, and a comment when none has for a while, so a
     /// proxy does not close a quiet stream.
     fn live_stream(self: Arc<Self>, factory: Option<String>) -> Response<Out> {
-        let mut lines = self.live.subscribe();
+        let mut lines = self.board.live.subscribe();
         let (tx, rx) = mpsc::channel(4);
         tokio::spawn(async move {
             let send = |block: Option<(String, String)>| {
@@ -4397,12 +4242,12 @@ impl App {
 
     fn factories(&self) -> Response<Out> {
         let mut out = Vec::new();
-        for f in self.tabs.keys() {
+        for f in self.board.tabs.keys() {
             let waiting = match self.store.waits_for_admin(f) {
                 Ok(w) => w,
                 Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
-            let repo = lock(&self.known).repos.get(f).cloned();
+            let repo = lock(&self.board.known).repos.get(f).cloned();
             // Where its tickets link: its own site, null without a sign-in.
             let origin = self.factory_origin(f);
             out.push(json!({"name": f, "waiting": waiting, "repo": repo, "origin": origin}));
@@ -4437,7 +4282,7 @@ impl App {
     /// seconds at this answer, so a reader can tell a fresh queue from one
     /// read minutes ago; both are null before the first read.
     fn queue_json(&self, f: &str) -> Result<Value, String> {
-        let tab = self.tabs.get(f).ok_or("no such factory")?;
+        let tab = self.board.tabs.get(f).ok_or("no such factory")?;
         let stored = self.store.order(f)?;
         let s = lock(&tab.synced);
         let order = match &s.view {
@@ -4467,7 +4312,7 @@ impl App {
     /// never a 0, which would say a run that never reported is a stalled one.
     /// Tokens of the factory only, so no page shows another's issues.
     fn activity_json(&self, f: &str) -> Option<Value> {
-        let tab = self.tabs.get(f)?;
+        let tab = self.board.tabs.get(f)?;
         let working: Vec<u64> = {
             let s = lock(&tab.synced);
             let Some(v) = &s.view else {
@@ -4482,7 +4327,7 @@ impl App {
                 .collect()
         };
         let tokens = {
-            let usage = lock(&self.usage);
+            let usage = lock(&self.board.usage);
             usage
                 .last
                 .as_ref()
@@ -4504,7 +4349,7 @@ impl App {
     }
 
     fn presence_json(&self, f: &str, you: &str) -> Value {
-        let Some(tab) = self.tabs.get(f) else {
+        let Some(tab) = self.board.tabs.get(f) else {
             return Value::Null;
         };
         let p = lock(&tab.presence);
@@ -4541,7 +4386,7 @@ impl App {
             Act::Ok { took } => {
                 if took {
                     self.note(f, &format!("{name} has control"));
-                    let _ = self.changes.send(Change::Presence(f.to_owned()));
+                    let _ = self.board.changes.send(Change::Presence(f.to_owned()));
                 }
                 Ok(())
             }
@@ -4623,7 +4468,7 @@ impl App {
                 "this sender may not message this factory",
             );
         }
-        let Some(tab) = self.tabs.get(f) else {
+        let Some(tab) = self.board.tabs.get(f) else {
             return not_found();
         };
         let body = match read_body(req).await {
@@ -4685,7 +4530,7 @@ impl App {
                 "this sender may not message this factory",
             );
         }
-        if !self.tabs.contains_key(f) {
+        if !self.board.tabs.contains_key(f) {
             return not_found();
         }
         let Ok(id) = id.parse::<i64>() else {
@@ -4842,7 +4687,7 @@ impl App {
             tab.sink.input(Input::Moved(note));
         }
         tab.sync.notify_one();
-        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        let _ = self.board.changes.send(Change::Queue(f.to_owned()));
         match self.queue_json(f) {
             Ok(v) => json_answer(StatusCode::OK, &v),
             Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -4865,7 +4710,7 @@ impl App {
         if lost.is_some() {
             self.note(f, &format!("{name} took control"));
         }
-        let _ = self.changes.send(Change::Presence(f.to_owned()));
+        let _ = self.board.changes.send(Change::Presence(f.to_owned()));
         json_answer(StatusCode::OK, &json!({"holder": name}))
     }
 
@@ -4904,13 +4749,13 @@ impl App {
             Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
         };
         // Subscribed before anything is read, so nothing falls between.
-        let lines = self.notify.subscribe();
-        let changes = self.changes.subscribe();
-        let name = match self.tabs.get(f) {
+        let lines = self.board.notify.subscribe();
+        let changes = self.board.changes.subscribe();
+        let name = match self.board.tabs.get(f) {
             Some(tab) => lock(&tab.presence).join(viewer, now()),
             None => return not_found(),
         };
-        let _ = self.changes.send(Change::Presence(f.to_owned()));
+        let _ = self.board.changes.send(Change::Presence(f.to_owned()));
         let (tx, rx) = mpsc::channel(64);
         let stream = Stream {
             app: Arc::clone(&self),
@@ -5046,11 +4891,12 @@ impl Stream {
         mut changes: broadcast::Receiver<Change>,
     ) {
         let _ = self.go(&mut lines, &mut changes).await;
-        if let Some(tab) = self.app.tabs.get(&self.factory) {
+        if let Some(tab) = self.app.board.tabs.get(&self.factory) {
             lock(&tab.presence).leave(&self.viewer, now());
         }
         let _ = self
             .app
+            .board
             .changes
             .send(Change::Presence(self.factory.clone()));
     }
@@ -5179,25 +5025,6 @@ pub fn plain_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn skills_read_are_used_again_for_a_minute_per_factory_and_host() {
-        use factory_api::{ChatHost, PluginSkills};
-        let mut read = SkillsRead::default();
-        assert_eq!(read.fresh("acme-web", ChatHost::Wizard, 1000), None);
-        read.keep(
-            "acme-web",
-            ChatHost::Wizard,
-            1000,
-            PluginSkills::none(ChatHost::Wizard),
-        );
-        let kept = read.fresh("acme-web", ChatHost::Wizard, 1000 + FLOOR_SKILLS_FRESH - 1);
-        assert_eq!(kept, Some(PluginSkills::none(ChatHost::Wizard)));
-        assert_eq!(FLOOR_SKILLS_FRESH, 60);
-        assert_eq!(read.fresh("acme-web", ChatHost::Wizard, 1060), None);
-        assert_eq!(read.fresh("acme-web", ChatHost::Assistant, 1001), None);
-        assert_eq!(read.fresh("acme-api", ChatHost::Wizard, 1001), None);
-    }
 
     #[test]
     fn a_page_carries_a_tag_of_its_bytes() {
