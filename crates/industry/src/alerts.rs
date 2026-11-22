@@ -14,19 +14,17 @@
 //! health, status, MCP and dashboard with the workshop down.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 
 use chrono::{DateTime, SecondsFormat};
 use decision::Seconds;
-use factory_api::{
-    HostMessageLevel, HostMessageSet, HostMessages, Status, host_message_clear,
-    host_message_link_ok, host_message_list,
-};
+use factory_api::{HostMessageLevel, HostMessageSet, HostMessages, Status, host_message_link_ok};
 use futures_util::future::join_all;
 use queue::ticket::label::PAUSE;
 use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Factory, Output};
 use crate::tick::Memory;
 
 /// A ticket that starts this many times within [`RESTART_WINDOW`] holds the
@@ -419,14 +417,13 @@ fn message_text(text: &str) -> String {
 /// stays when it was set. Fails closed: a list that cannot be read changes
 /// nothing. Returns why it did not all go, or None.
 async fn send_messages<B: Backend>(backend: &B, factory: &str, alerts: &[Alert]) -> Option<String> {
-    let run = |args: Vec<String>| async move {
-        match backend.run(factory, &args).await {
-            Ok(out) if out.ok() => Ok(out),
-            Ok(out) => Err(out.failure()),
-            Err(e) => Err(e.to_string()),
-        }
+    let factory = Factory::new(backend, factory);
+    let run = |asked: io::Result<Output>| match asked {
+        Ok(out) if out.ok() => Ok(out),
+        Ok(out) => Err(out.failure()),
+        Err(e) => Err(e.to_string()),
     };
-    let shown = match run(host_message_list()).await {
+    let shown = match run(factory.host_message_list().await) {
         Ok(out) => match std::str::from_utf8(&out.stdout)
             .map_err(|_| "not UTF-8".to_owned())
             .and_then(|t| HostMessages::parse(t).map_err(|e| e.to_string()))
@@ -448,10 +445,10 @@ async fn send_messages<B: Backend>(backend: &B, factory: &str, alerts: &[Alert])
         .iter()
         .filter(|m| m.id.starts_with(MESSAGE_PREFIX) && !wanted.iter().any(|w| w.id == m.id))
     {
-        let Some(args) = host_message_clear(&old.id) else {
+        let Some(asked) = factory.host_message_clear(&old.id) else {
             continue;
         };
-        if let Err(e) = run(args).await {
+        if let Err(e) = run(asked.run().await) {
             problems.push(format!("{} not cleared: {e}", old.id));
         }
     }
@@ -459,8 +456,8 @@ async fn send_messages<B: Backend>(backend: &B, factory: &str, alerts: &[Alert])
         .iter()
         .filter(|m| !shown.iter().any(|s| m.shown_by(s)))
     {
-        let result = match m.args() {
-            Some(args) => run(args).await.map(|_| ()),
+        let result = match factory.host_message_set(m) {
+            Some(asked) => run(asked.run().await).map(|_| ()),
             None => Err("tehas would refuse it".to_owned()),
         };
         if let Err(e) = result {

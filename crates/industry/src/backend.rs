@@ -1,117 +1,15 @@
 //! How industry reaches a factory: one factory API command, run as the
-//! factory's user on its machine (spec, "Backends", `run`). Everything the
-//! loop does goes through it.
+//! factory's user on its machine (spec, "Backends", `run`). The trait and
+//! the handle over it are factory-api's ([`factory_api::factory`]); this is
+//! the machine's side, Incus.
 
-use std::future::Future;
 use std::io;
 use std::process::Stdio;
 use std::time::Duration;
 
-use factory_api::Status;
 use tokio::process::Command;
 
-/// What a command gave back.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Output {
-    /// The exit status; None when a signal ended it.
-    pub status: Option<i32>,
-    pub stdout: Vec<u8>,
-    /// The first line of standard error, for the log.
-    pub stderr: String,
-}
-
-impl Output {
-    pub fn ok(&self) -> bool {
-        self.status == Some(0)
-    }
-
-    /// The command worked and its answer, printed, is no or not yet: exit 3
-    /// in tehas 1.x (its contract's "Exit statuses"). `tehas status --json`
-    /// says so when it is stale or `fail`, and `tehas drain` while cycles
-    /// still run. 1 is a command that failed.
-    pub fn not_yet(&self) -> bool {
-        self.status == Some(3)
-    }
-
-    /// Exit 0, or [`Output::not_yet`]: the answer is printed.
-    pub fn answered(&self) -> bool {
-        self.ok() || self.not_yet()
-    }
-
-    /// `tehas status --json` prints its object and exits [`Output::not_yet`]
-    /// when the status is stale or the state is `fail`: the command ran, the
-    /// answer is "not yet". Any other exit prints no object.
-    pub fn status(&self) -> Result<Status, String> {
-        if !self.answered() {
-            return Err(self.failure());
-        }
-        let text = std::str::from_utf8(&self.stdout).map_err(|_| "not UTF-8".to_owned())?;
-        match Status::parse(text) {
-            Ok(status) => Ok(status),
-            // A "not yet" with no object is a plain refusal; its message helps more.
-            Err(_) if self.not_yet() => Err(self.failure()),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-
-    /// Why it did not succeed, in a few words for the log.
-    pub fn failure(&self) -> String {
-        let status = match self.status {
-            Some(s) => format!("exit {s}"),
-            None => "ended by a signal".to_owned(),
-        };
-        if self.stderr.is_empty() {
-            status
-        } else {
-            format!("{status}: {}", self.stderr)
-        }
-    }
-}
-
-pub trait Backend {
-    /// Run `tehas <args>` as the factory's user on its machine.
-    fn run(
-        &self,
-        factory: &str,
-        args: &[String],
-    ) -> impl Future<Output = io::Result<Output>> + Send;
-
-    /// Run `tehasbot refresh --pr <pr>` as the factory's user: ask it to
-    /// refresh one pull request (`control::refresh`). A backend that cannot
-    /// says so, and the ask is made again next turn.
-    fn refresh(&self, factory: &str, pr: u64) -> impl Future<Output = io::Result<Output>> + Send {
-        let _ = (factory, pr);
-        async {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "this backend runs no tehasbot refresh",
-            ))
-        }
-    }
-
-    /// Run `tehas start <issue> --json` as the factory's user: approve the
-    /// issue from the host, for the factory's next poll (feature
-    /// `host-start`). A backend that cannot says so, and nothing starts.
-    fn start(&self, factory: &str, issue: u64) -> impl Future<Output = io::Result<Output>> + Send {
-        let _ = (factory, issue);
-        async {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "this backend runs no tehas start",
-            ))
-        }
-    }
-
-    /// Run `tehas disk [--full] --json` as the factory's user. A backend
-    /// with no bound of its own for the walk runs it as any other command.
-    fn disk(&self, factory: &str, full: bool) -> impl Future<Output = io::Result<Output>> + Send
-    where
-        Self: Sync,
-    {
-        let args = factory_api::disk::disk_args(full);
-        async move { self.run(factory, &args).await }
-    }
-}
+pub use factory_api::factory::{Backend, Factory, Output};
 
 /// Why `factory disk` printed no reading.
 #[derive(Debug, PartialEq, Eq)]
@@ -131,8 +29,9 @@ pub async fn read_disk<B: Backend + Sync>(
     full: bool,
 ) -> Result<Vec<String>, DiskUnread> {
     let failed = DiskUnread::Failed;
-    let api = backend
-        .run(factory, &["api".to_owned(), "--json".to_owned()])
+    let factory = Factory::new(backend, factory);
+    let api = factory
+        .api()
         .await
         .map_err(|e| failed(format!("tehas api: {e}")))?;
     if !api.ok() {
@@ -147,8 +46,8 @@ pub async fn read_disk<B: Backend + Sync>(
         return Err(DiskUnread::Lacks);
     }
     let shown = format!("tehas {}", factory_api::disk::disk_args(full).join(" "));
-    let out = backend
-        .disk(factory, full)
+    let out = factory
+        .disk(full)
         .await
         .map_err(|e| failed(format!("{shown}: {e}")))?;
     if !out.ok() {

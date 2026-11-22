@@ -70,7 +70,7 @@ building features.
 | `sends` | What industry posts to another service | The warehouse post of `crates/industry/src/analytics.rs` |
 | `obeya-sentence` | A sentence tehas-obeya matches in an answer's `"error"` | The string consts of `crates/workshop/src/obeya/says.rs`. See "Obeya's answers" |
 | `feature-word` | A feature word industry reads in a factory's `tehas api --json` | `NEEDED` and `OPTIONAL` of `factory-api` |
-| `factory-api` | A public item of the `factory-api` crate: const, static, fn, type, struct, field, enum, variant, method | The crate's four modules: `pub` items, `pub` fields, variants and the `pub` methods of inherent `impl`s. A `pub mod` in a file the generator does not read, or a `pub use`, stops it |
+| `factory-api` | A public item of the `factory-api` crate: const, static, fn, type, struct, field, enum, variant, method | The crate's five modules (lib.rs, `disk`, `factory`, `mcp`, `settings_rules`): `pub` items, `pub` fields, variants and the `pub` methods of inherent `impl`s. A `pub mod` in a file the generator does not read, or a `pub use`, stops it |
 
 A placeholder is written `<like-this>`. `ANY` is a route that takes any
 method. Which handler or const holds a kind of name is the generator's
@@ -92,7 +92,7 @@ stops the generator with its path rather than dropping names.
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses | Public. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status` |
 | The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
-| What Obeya reads in the answers of `/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
+| What Obeya reads in the answers of `/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
 | The concierge's panel URL `/f/<project>` and its `/health` | Public: `concierge create` prints the `tehas panel set` line that stores the URL in a factory | `concierge-route` |
 | Labels and markers industry writes on GitHub | Public: `cross-project`, `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
@@ -119,9 +119,10 @@ parser takes them.
 
 tehas-obeya reads industry's answers through its own client, from copies of
 the samples in `crates/workshop/tests/samples/obeya/`. The owner made what
-it reads public (2026-11-22): each pinned sample's status and its field
-names, and the four sentences it matches. The other parts of an answer, its
-values and the order of its fields, are not promised.
+it reads public (2026-11-22), from industry 2.0.0, the release
+`refactor/coding-standard-v2` ships as: each public sample's status and its
+field names, and the four sentences it matches. The other parts of an
+answer, its values and the order of its fields, are not promised.
 
 The samples are the list of the shapes, as `api/status.schema.json` is for
 `status --json`: each one is `{"status", "body"}` of one answer, written by
@@ -130,13 +131,13 @@ sample that differs from what its route answers fails its test, and
 `samples::ALL` with `the_directory_holds_every_sample_and_no_other` fails
 when a file no test writes is left in the directory.
 
-**The rule for a change.** A pinned shape or sentence changes only by
-expand, then contract. First an issue in tehas-obeya says what will change.
-Then industry adds the new field, status or sentence beside the old, and
-writes the samples again; Obeya takes the new one; a later release of
-industry drops the old one, once the Obeya release that reads the new one is
-deployed. A field is never renamed or retyped in one step, and an answer
-never takes another status in one step.
+**The rule for a change.** These terms follow this page's rules: within a
+major version they are only added to. A change is expand, then contract.
+First an issue in tehas-obeya says what will change. Then industry adds the
+new field, status or sentence beside the old, writes the samples again, and
+Obeya takes the new one. The old term goes only in a major release, as with
+every public name. A field is never renamed or retyped in place, and an
+answer never takes another status in place.
 
 **The four sentences**, `workshop::obeya::says`, each listed as
 `obeya-sentence` in `api/surface-1.0.txt`. Obeya compares them as they are,
@@ -150,8 +151,15 @@ so a change of a character is a change of the contract:
 | `Obeya is not on for that factory` | 404 | every route under `/obeya/f/<f>/`, and `GET /obeya/who?factory=<f>`, for a factory Obeya is not on for |
 
 `crates/workshop/tests/it/obeya_routes.rs`
-(`obeya_s_sentences_are_sent_where_it_matches_them`) holds each on every
-route Obeya calls.
+(`obeya_s_sentences_are_sent_where_it_matches_them`) holds each: the key
+sentence on 27 routes (`take`, `who`, `signout` and the 24 factory routes
+in its `FACTORY_ROUTES`: `events`, `tickets`, `queue` GET and POST,
+`activity`, `releases`, `releases/plan`, `apply`, `move`, `prepare`,
+`release`, `ticket/<n>`, its `session`, `debug`, `entry/<id>`, `act`,
+`text`, `change`, `withdraw` and `comment`, `file`, `report` GET and POST,
+and `skills`); "not on" and "cannot read" on the 24 factory routes, and
+"not on" on `who?factory=`; "plans no releases" on `GET releases` for
+milestones `none` and `hand`.
 
 **The samples.** The public set is the one tehas-obeya pins: the 51 files
 its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from

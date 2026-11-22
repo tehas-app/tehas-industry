@@ -28,7 +28,7 @@ use factory_api::HISTORY;
 use serde_json::{Value, json};
 
 use crate::archive::{self, Cursor};
-use crate::backend::{Backend, first_line};
+use crate::backend::{Backend, Factory, first_line};
 
 /// How long a line is kept: the window the panel asks about is 7 days, and
 /// the extra day is what lets a read made just before a close still show it.
@@ -141,10 +141,7 @@ fn next_of(next: Option<&str>) -> Result<Option<Cursor>, String> {
 /// call, so the answer of the factory's `api` is decided in the same place as
 /// the answer of its `history`.
 async fn features<B: Backend>(backend: &B, project: &str) -> Api {
-    let out = match backend
-        .run(project, &["api".to_owned(), "--json".to_owned()])
-        .await
-    {
+    let out = match Factory::new(backend, project).api().await {
         Ok(out) => out,
         Err(e) => return Api::Broken(format!("tehas api: {e}")),
     };
@@ -175,14 +172,14 @@ async fn ask<B: Backend>(backend: &B, project: &str, cursor: &Cursor, api: Api) 
     // ([`factory_api::cursor_shaped`]), so a Cursor that is not one cannot be
     // held here; the refusal is kept because the arguments are built by the
     // crate that owns that shape.
-    let Some(args) = factory_api::history_after(&cursor.to_string()) else {
+    let Some(asked) = Factory::new(backend, project).history_after(&cursor.to_string()) else {
         return Read::NoAnswer(format!("{cursor} is not a cursor"));
     };
     let why_api = match &api {
         Api::Named(_) => None,
         Api::Silent(why) | Api::Broken(why) => Some(why.clone()),
     };
-    match backend.run(project, &args).await {
+    match asked.run().await {
         Ok(out) => match (answer_of(&out), why_api) {
             (Read::NoAnswer(why), Some(api)) => Read::NoAnswer(format!("{why}; {api}")),
             (read, _) => read,

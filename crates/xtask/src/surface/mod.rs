@@ -28,10 +28,10 @@ use code::{Code, VisitNode, fill, literals, matched_literals};
 /// The surface list, from the repository's root.
 pub const FILE: &str = "api/surface-1.0.txt";
 
-/// What the file says first, before its names.
 /// The sentences tehas-obeya matches, each a string const.
 const OBEYA_SAYS: &str = "crates/workshop/src/obeya/says.rs";
 
+/// What the file says first, before its names.
 const HEADER: &str = "\
 # The public surface of industry 1.x: one name per line, its kind first.
 # Written by `cargo xtask surface` from the code; do not edit it by hand.

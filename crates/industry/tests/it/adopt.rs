@@ -8,8 +8,8 @@ use std::process;
 
 use common::Host;
 use industry::adopt::{
-    STATE_CHECK, adopt, adopt_steps, after_steps, enabled_units, read_store_schema, schema_of,
-    store_report, store_schema, valid_source,
+    adopt, adopt_steps, after_steps, enabled_units, read_store_schema, schema_of, store_report,
+    store_schema, valid_source,
 };
 use industry::backend::{Backend, Output};
 use industry::create::{Ids, Machine, Step};
@@ -573,7 +573,6 @@ fn an_analytics_answer_is_no_store_schema() {
     // `tehas analytics export` carries a schema too, of another database.
     let analytics = r#"{"api":1,"schema":3,"from":1792022400,"to":1792800000,"runs":42}"#;
     assert_eq!(store_schema(&answered(0, analytics, "")), Ok(None));
-    assert!(STATE_CHECK.iter().all(|a| !a.contains("analytics")));
 }
 
 #[tokio::test]

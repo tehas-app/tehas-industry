@@ -4303,9 +4303,12 @@ async fn a_long_output_is_filed_with_its_newest_lines() {
 
 /// Each route Obeya calls on a factory, as (method, the path under
 /// `/obeya/f/<factory>/`), with a body that reads.
-const FACTORY_ROUTES: [(&str, &str); 19] = [
+const FACTORY_ROUTES: [(&str, &str); 24] = [
     ("GET", "events"),
     ("GET", "tickets"),
+    ("GET", "queue"),
+    ("POST", "queue"),
+    ("GET", "activity?issue=431"),
     ("GET", "releases"),
     ("POST", "releases/plan"),
     ("POST", "releases/apply"),
@@ -4315,9 +4318,11 @@ const FACTORY_ROUTES: [(&str, &str); 19] = [
     ("GET", "ticket/431"),
     ("GET", "ticket/406/session"),
     ("GET", "ticket/431/debug"),
+    ("GET", "ticket/431/entry/1"),
     ("POST", "ticket/431/act"),
     ("POST", "ticket/431/text"),
     ("POST", "ticket/431/change"),
+    ("POST", "ticket/431/withdraw"),
     ("POST", "ticket/431/comment"),
     ("POST", "file"),
     ("GET", "report"),

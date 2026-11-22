@@ -98,22 +98,18 @@ impl Gated {
         }
     }
 
-    /// The `tehas` arguments of an order request, `--json` included. None
-    /// for another request, or an order tehas would refuse.
-    pub fn order_args(&self) -> Option<Vec<String>> {
+    /// What an order request asks of the factory. None for another request.
+    pub fn order_ask(&self) -> Option<factory_api::factory::OrderAsk> {
         match self {
-            Gated::Order(_) => Some(factory_api::order_show()),
-            Gated::OrderClear(_) => Some(factory_api::order_clear()),
+            Gated::Order(_) => Some(factory_api::factory::OrderAsk::Show),
+            Gated::OrderClear(_) => Some(factory_api::factory::OrderAsk::Clear),
             Gated::OrderSet { issues, .. } => {
-                let mut args = factory_api::OrderSet {
+                Some(factory_api::factory::OrderAsk::Set(factory_api::OrderSet {
                     issues: issues.clone(),
                     only: true,
                     for_seconds: None,
                     reason: Some(ORDER_REASON.to_owned()),
-                }
-                .args()?;
-                args.push("--json".to_owned());
-                Some(args)
+                }))
             }
             _ => None,
         }

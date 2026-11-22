@@ -4,6 +4,7 @@
 //! them from 1.0.
 
 mod disk;
+mod factory;
 mod factory_api;
 mod host_message;
 mod mcp;
