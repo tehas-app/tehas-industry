@@ -1,11 +1,12 @@
-//! Releases: the names of their files, their signatures, and `bootstrap`.
+//! Releases: the names of their files, industry's own key, and `bootstrap`.
+//! The check of a signature with a given key is provision's, and its tests
+//! are there (provision's tests/it/release.rs).
 
 use std::path::Path;
 
 use industry::host::bootstrap::{init_command, install_steps};
-use industry::host::release::{verify, verify_with};
-use provision::layout::release::{arch, files, obeya_files};
-use provision::layout::release::{is_key, verify_obeya};
+use industry::host::release::{PUBLIC_KEY, verify};
+use provision::layout::release::{arch, files, is_key, obeya_files};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -34,56 +35,6 @@ fn files_follow_the_release_names() {
 }
 
 #[test]
-fn verify_accepts_our_signature() {
-    let key = fixture("test-key.pub");
-    let data = fixture("release.txt");
-    let sig = fixture("release.txt.minisig");
-    verify_with(
-        &key,
-        data.as_bytes(),
-        &sig,
-        "v0.1.0",
-        "industry-v0.1.0-linux-x86_64.tar.gz",
-    )
-    .unwrap();
-    assert!(
-        verify_with(
-            &key,
-            b"something else",
-            &sig,
-            "v0.1.0",
-            "industry-v0.1.0-linux-x86_64.tar.gz"
-        )
-        .is_err(),
-        "other data"
-    );
-    assert!(
-        verify_with(
-            &key,
-            data.as_bytes(),
-            &sig,
-            "v0.2.0",
-            "industry-v0.2.0-linux-x86_64.tar.gz"
-        )
-        .is_err(),
-        "a signature of another release"
-    );
-}
-
-#[test]
-fn verify_refuses_another_products_file() {
-    let e = verify_with(
-        &fixture("test-key.pub"),
-        fixture("release.txt").as_bytes(),
-        &fixture("other.txt.minisig"),
-        "v0.1.0",
-        "industry-v0.1.0-linux-x86_64.tar.gz",
-    )
-    .unwrap_err();
-    assert!(e.contains("tehas v0.10.0 install"), "{e}");
-}
-
-#[test]
 fn the_release_key_is_not_the_test_key() {
     let e = verify(
         fixture("release.txt").as_bytes(),
@@ -97,6 +48,12 @@ fn the_release_key_is_not_the_test_key() {
     );
 }
 
+/// The key `verify` holds a release to reads as a minisign public key.
+#[test]
+fn the_release_key_is_a_key() {
+    assert!(is_key(PUBLIC_KEY));
+}
+
 #[test]
 fn obeya_files_follow_its_release_names() {
     assert_eq!(
@@ -107,88 +64,6 @@ fn obeya_files_follow_its_release_names() {
             "tehas-obeya-v0.1.0-linux-x86_64.tar.gz.minisig",
         ]
     );
-}
-
-const OBEYA_FILE: &str = "tehas-obeya-v0.1.0-linux-x86_64.tar.gz";
-
-#[test]
-fn verify_obeya_accepts_obeyas_signature_of_that_file_of_that_tag() {
-    let key = fixture("obeya-test-key.pub");
-    let data = fixture("obeya-release.txt");
-    let sig = fixture("obeya-release.txt.minisig");
-    verify_obeya(&key, data.as_bytes(), &sig, "v0.1.0", OBEYA_FILE).unwrap();
-    assert!(
-        verify_obeya(&key, b"something else", &sig, "v0.1.0", OBEYA_FILE).is_err(),
-        "other data"
-    );
-    let e = verify_obeya(
-        &key,
-        data.as_bytes(),
-        &sig,
-        "v0.2.0",
-        "tehas-obeya-v0.2.0-linux-x86_64.tar.gz",
-    )
-    .unwrap_err();
-    assert!(e.contains("not as \"tehas-obeya v0.2.0"), "{e}");
-    let e = verify_obeya(
-        &key,
-        data.as_bytes(),
-        &sig,
-        "v0.1.0",
-        "tehas-obeya-v0.1.0-linux-aarch64.tar.gz",
-    )
-    .unwrap_err();
-    assert!(e.contains("signed as"), "another architecture's file: {e}");
-}
-
-#[test]
-fn verify_obeya_refuses_industrys_files_and_industry_refuses_obeyas() {
-    let key = fixture("obeya-test-key.pub");
-    let data = fixture("obeya-release.txt");
-    // Obeya's key, the trusted comment industry's.
-    let e = verify_obeya(
-        &key,
-        data.as_bytes(),
-        &fixture("obeya-as-industry.txt.minisig"),
-        "v0.1.0",
-        OBEYA_FILE,
-    )
-    .unwrap_err();
-    assert!(e.contains("industry v0.1.0"), "{e}");
-    // Obeya's signature is not industry's, whatever the key.
-    let e = verify_with(
-        &key,
-        data.as_bytes(),
-        &fixture("obeya-release.txt.minisig"),
-        "v0.1.0",
-        OBEYA_FILE,
-    )
-    .unwrap_err();
-    assert!(e.contains("tehas-obeya v0.1.0"), "{e}");
-    // Industry's key does not hold for Obeya's signature.
-    assert!(
-        verify_obeya(
-            &fixture("test-key.pub"),
-            data.as_bytes(),
-            &fixture("obeya-release.txt.minisig"),
-            "v0.1.0",
-            OBEYA_FILE,
-        )
-        .is_err()
-    );
-}
-
-#[test]
-fn is_key_tells_a_public_key() {
-    assert!(is_key(&fixture("obeya-test-key.pub")));
-    assert!(is_key(release_key()));
-    assert!(!is_key("a placeholder\n"));
-    assert!(!is_key(""));
-    assert!(!is_key(&fixture("obeya-release.txt.minisig")));
-}
-
-fn release_key() -> &'static str {
-    industry::host::release::PUBLIC_KEY
 }
 
 #[test]

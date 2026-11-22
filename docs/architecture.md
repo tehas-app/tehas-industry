@@ -170,7 +170,7 @@ or the wrong one.
 | vipune | its CLI and `{results}` JSON | wizard/src/memory.rs |
 | tesseract, Office, PDF, RTF | the OCR program; `word/document.xml`, `ppt/slides`, `content.xml` | workshop/src/attach.rs |
 | OSV, OSV-Scanner, CISA KEV, slsa-verifier, cargo vendor | advisory URLs and JSON, scanner argv and output, KEV `cveID`, verifier argv | patrol |
-| minisign | trusted comments `tehas <tag> <file>`, `industry <tag> <file>` | xtask, provision/src/create.rs (industry's before I7 step 12), provision/src/layout/release.rs (`verify_signed`, the check of industry's and Obeya's; industry host/release.rs's before I7 step 13, which keeps industry's key), release.yml |
+| minisign | trusted comments `tehas <tag> <file>`, `industry <tag> <file>` | xtask, provision/src/create.rs (industry's before I7 step 12), provision/src/layout/release.rs (`verify_industry` and `verify_obeya`, the check of industry's and Obeya's; industry host/release.rs's before I7 step 13, which keeps industry's key and `verify`), release.yml |
 | tehas-obeya | `/obeya/*` routes it calls, its bridge fragment, its config.json and `serve` argv | workshop web.rs and web/obeya.rs, fragment.rs, service-containers obeya.rs (industry's before I7 step 13), deploy/obeya |
 | tehas-yokoten (the archive's reader, once "warehouse") | `[warehouse] url`, `POST /v1/analytics/<project>`, INDUSTRY_WAREHOUSE_ARCHIVE_KEY | provision/src/analytics.rs:200-262 (industry's before I7 step 12) |
 | tehas-om | its outbox drafts, the `om` labels and marker, the gateway route and keys | industry/src/om.rs (building), gateway |
@@ -338,9 +338,9 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - remanufacture (947; 739 before I7 step 10): queue, settings (since I7 step 10, which folded industry's remanufacture.rs into it as `remanufacture::factory`)
 - fleet (3,122; 3,199 before I7 step 12): factory-api, github-client, provision (since I7 step 12, for `provision::layout` and the release names, in place of its copies layout.rs and releases.rs's names), queue, settings (dev: testing; industry until I7 step 12, when its report test came to read industry's version from crates/industry/Cargo.toml; web-kit until I7 step 4)
 - industry-loop (654, since I7 step 11; crates/control renamed, its 649 lines as the `control` module and a lib.rs of 5): decision, factory-api, queue. The loop's modules come from industry at step 14
-- provision (8,650, since I7 step 12, 8,603 before step 13, which brought the check of a release file's signature, `layout::release::verify_signed`, from industry's host/release.rs; industry's create, adopt, lifecycle, hold, journal, archive, analytics, history, disk, backend.rs and github.rs, and the layout module): factory-api, github-client, industry-loop (`limit_known` alone, D3; held by `provision-loop`, 1), net, queue, settings, wire, and minisign-verify since step 13 (dev: testing, decision). It names no industry-host, service-containers, fleet or industry (`provision-inward`, 0)
+- provision (8,663, since I7 step 12, 8,603 before step 13, which brought the check of a release file's signature, `layout::release::verify_industry` and `verify_obeya`, from industry's host/release.rs; industry's create, adopt, lifecycle, hold, journal, archive, analytics, history, disk, backend.rs and github.rs, and the layout module): factory-api, github-client, industry-loop (`limit_known` alone, D3; held by `provision-loop`, 1), net, queue, settings, wire, and minisign-verify since step 13 (dev: testing, decision). It names no industry-host, service-containers, fleet or industry (`provision-inward`, 0)
 - service-containers (4,998, since I7 step 13; industry's workshop, wizard, obeya, concierge and toolchain, and host/names.rs as `names`, with each container's units): factory-api (the concierge reads the factories' MCP keys), github-client, net (`now`, for the workshop's App token, until R3), patrol, provision, queue (`login::is_repo`, the concierge's label), settings (dev: testing, base64, wizard, concierge). It names no site: nothing moved renders a page. It reads no host record: main.rs reads the skills repositories and passes them in as `workshop::Skills`. It names no industry-host, industry-loop or industry (`service-containers-inward`, 0). `workshop-skills` stays in crates/industry/src, read by relative path, beside `release-programs`, which the packer reads too
-- industry (15,129; 29,034 at the fork, 28,552 before I7 step 12, 20,124 before step 13): industry-loop (control until I7 step 11), decision, engineer, factory-api, fleet, gateway, github-client, millwright, net, provision (since I7 step 12), queue, remanufacture, service-containers (since I7 step 13), settings, site, ticket-text, wire (dev: mcp; concierge and wizard until I7 step 13, patrol a dependency until then; web-kit until I7 step 5)
+- industry (15,117; 29,034 at the fork, 28,552 before I7 step 12, 20,124 before step 13): industry-loop (control until I7 step 11), decision, engineer, factory-api, fleet, gateway, github-client, millwright, net, provision (since I7 step 12), queue, remanufacture, service-containers (since I7 step 13), settings, site, ticket-text, wire (dev: mcp; concierge and wizard until I7 step 13, patrol a dependency until then; web-kit until I7 step 5)
 - xtask (4,602; 4,428 before I12 PR 1): settings (since I12 PR 1, for the config check), site (web-kit until I7 step 5)
 
 **R8 breaks in the graph:**
@@ -673,8 +673,9 @@ settings), 0 since step 3 (net). The target graph, with its layers, is under
 ### R9 and R10
 
 Not graded at I0. R9: the 1.x list is held by `api/surface-1.0.txt`; there
-is no 2.0 list yet. Two couplings to watch: the surface generator reads 27
-source files of 9 crates by path and names about 29 functions and consts
+is no 2.0 list yet. Two couplings to watch: the surface generator reads 26
+source files of 12 crates by path (27 of 9 at I0; I7's new crates took
+some: provision, service-containers and workshop-sync) and names about 29 functions and consts
 (xtask/src/surface/mod.rs:105-1035), so any carve of those files moves the
 generator in the same pull request; and `wire::status::View` embeds other
 crates' types in the public `status --json`. `exit-outside-industry` (0)

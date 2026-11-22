@@ -1,10 +1,10 @@
 //! Industry's releases: the key each file of a tag is signed with
 //! (`deploy/minisign.pub`), not tehas's, this program's version, and the
 //! programs a release carries. The names of the releases and their files,
-//! and the check of a signature, are the layout's
+//! and the check of a signature with a given key, are the layout's
 //! ([`provision::layout::release`]), which Obeya's container asks too.
 
-use provision::layout::release::verify_signed;
+use provision::layout::release::verify_industry;
 
 /// The key every release is signed with.
 pub const PUBLIC_KEY: &str = include_str!("../../../../deploy/minisign.pub");
@@ -20,22 +20,10 @@ pub fn tag() -> String {
     format!("v{}", version())
 }
 
-/// `data` is the release's `file` of `tag`, signed with `key`: the
-/// signature is good and its trusted comment names that file of that tag,
-/// so a signed file of another release or another product is refused.
-pub fn verify_with(
-    key: &str,
-    data: &[u8],
-    signature: &str,
-    tag: &str,
-    file: &str,
-) -> Result<(), String> {
-    verify_signed(key, data, signature, "industry", tag, file)
-}
-
-/// `verify_with` the release key.
+/// `data` is industry's release `file` of `tag`, signed with the release
+/// key ([`verify_industry`]).
 pub fn verify(data: &[u8], signature: &str, tag: &str, file: &str) -> Result<(), String> {
-    verify_with(PUBLIC_KEY, data, signature, tag, file)
+    verify_industry(PUBLIC_KEY, data, signature, tag, file)
 }
 
 /// Where a program of a release goes.

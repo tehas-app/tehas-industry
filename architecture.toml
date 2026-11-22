@@ -739,7 +739,7 @@ why = "Added by I7 step 12 at 1, its own check because the brief's rule \"provis
 [[check]]
 id = "service-containers-inward"
 rule = "R8"
-what = "service-containers depends on no industry-host or industry-loop: the services' containers sit below the host's commands, which make them, and beside the loop, which neither makes nor reads them"
+what = "service-containers depends on no industry-host or industry-loop: the services' containers sit below the host's commands, which make them; the loop reads the workshop's container name and state until step 14 moves them, and the containers need nothing of the loop"
 pattern = '^\s*(industry-host|industry-loop|industry)\s*=|package\s*=\s*"(industry-host|industry-loop|industry)"'
 files = ["crates/service-containers/Cargo.toml"]
 comment = "#"

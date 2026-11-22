@@ -12,5 +12,6 @@ mod github;
 mod history;
 mod journal;
 mod lifecycle;
+mod release;
 mod supported_release;
 mod units;

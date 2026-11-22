@@ -269,6 +269,9 @@ struct World {
     repo: PathBuf,
     secrets: PathBuf,
     skills: PathBuf,
+    /// The skills repositories main.rs would pass in, read from the host's
+    /// record; none until [`with_repo_skill`] puts one there.
+    installed: std::cell::RefCell<Vec<settings::InstalledSkillRepo>>,
 }
 
 const CHAT: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
@@ -316,6 +319,7 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         repo,
         secrets: dir,
         skills,
+        installed: std::cell::RefCell::default(),
     }
 }
 
@@ -397,21 +401,13 @@ fn fix_repo_answers(f: &Fake, w: &World) {
     );
 }
 
-/// The skills repositories the host's record beside `skills` names, as main.rs
-/// reads it for `create`.
-fn installed(skills: &Path) -> Vec<settings::InstalledSkillRepo> {
-    std::fs::read_to_string(skills.join(settings::SKILL_REPOS_FILE))
-        .map(|t| settings::installed_skill_repos(&t))
-        .unwrap_or_default()
-}
-
 fn create(
     f: &Fake,
     w: &World,
     s: &settings::Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let installed = installed(&w.skills);
+    let installed = w.installed.borrow();
     let skills = workshop::Skills {
         dir: &w.skills,
         installed: &installed,
@@ -2067,15 +2063,15 @@ fn the_skills_commit_goes_in_when_the_release_has_one() {
 const SKILLS_COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
 
 /// A skill from another repository on the host, as `industry upgrade`
-/// leaves it: its directory beside the release's and the record naming it.
+/// leaves it: its directory beside the release's and the record naming it,
+/// which the container takes as a file. What main.rs would pass in is that
+/// record read with settings' parser.
 fn with_repo_skill(w: &World, name: &str) {
     std::fs::create_dir_all(w.skills.join(name)).unwrap();
     std::fs::write(w.skills.join(name).join("SKILL.md"), format!("# {name}\n")).unwrap();
-    std::fs::write(
-        w.skills.join("REPOS"),
-        format!("acme/skills {SKILLS_COMMIT} v1.0.0 {name}\n"),
-    )
-    .unwrap();
+    let record = format!("acme/skills {SKILLS_COMMIT} v1.0.0 {name}\n");
+    std::fs::write(w.skills.join(settings::SKILL_REPOS_FILE), &record).unwrap();
+    *w.installed.borrow_mut() = settings::installed_skill_repos(&record);
 }
 
 #[test]

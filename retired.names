@@ -478,3 +478,6 @@ act.answer.json	#1562
 \bhost::names\b	#1583
 \bhost::release::is_key\b	#1583
 \bhost::release::verify_obeya\b	#1583
+# verify_with folded into host::release::verify, which asks
+# provision::layout::release::verify_industry with industry's key.
+\bverify_with\b	#1583

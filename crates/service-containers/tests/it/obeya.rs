@@ -19,7 +19,7 @@ use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use service_containers::workshop::Stop;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../industry/tests/fixtures");
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/fixtures");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
 const OBEYA_KEY: &str = "obeya-key-0123456789abcdefghijklmnopqrstu";
 const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\

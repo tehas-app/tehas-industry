@@ -767,10 +767,13 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     and push the record file into the container, as before: those are the
     container's contents, not a host record it interprets. Obeya's
     container asked `host::release` for `is_key` and `verify_obeya`; the
-    check of a release file's signature (`verify_signed`, with those two)
-    went to `provision::layout::release`, beside the release names, and
-    host::release keeps industry's key, `verify_with` and `verify`, so
-    provision gains minisign-verify and industry drops it. Obeya's tests
+    check of a release file's signature went to `provision::layout::release`,
+    beside the release names, as `verify_industry`, `verify_obeya` and
+    `is_key` over one private `verify_signed`, with their tests
+    (provision's tests/it/release.rs) and fixtures. host::release keeps
+    industry's key and `verify`, which asks `verify_industry` with it;
+    `verify_with` folded into that (retired.names). provision gains
+    minisign-verify and industry drops it. Obeya's tests
     pass a version that is no crate's (9.8.7), and the two workshop tests
     that run the built program stayed in industry as workshop_command.rs.
     Then workshop, wizard, obeya, concierge, toolchain and host/names.rs (as
@@ -779,8 +782,9 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     provision's fake host (tests/it/common, about 80 lines), the third with
     industry's: `Runner` is provision's trait, which testing cannot name,
     and testing's `one_of_each` refuses a test that includes another
-    crate's test file by `#[path]`. Obeya's tests read
-    industry's signature fixtures, which host_release.rs shares. The crate
+    crate's test file by `#[path]`. It is one to fold at step 17, with
+    provision's and industry's, once a shared home for a `Runner` fake
+    exists. Obeya's tests read provision's signature fixtures. The crate
     depends on factory-api (the concierge reads each factory's MCP keys),
     github-client, net (`now`, for the workshop's App token, until R3
     injects clocks), patrol, provision, queue (`login::is_repo`, the
@@ -1384,4 +1388,4 @@ of main, each grade.
 | 2026-11-22 | #1562, `tehas question` and the contract step: tehas vendored at 08c6f5ff (tehas#2830); factory-api `QUESTION` and `Factory::question` with `QuestionOutcome`, `Question`, `Offered`, `QuestionKind` public; the gate's `factory question`, gate-client's `factory_question`, `Floor::question`; the view's `question.answers` and `stop.answers` in place of `question.choices`; the buttons, the terminal and proposals on the new press; the old press, the tick path and `act.answer.json` gone, the distinctive removed names in `retired.names`; `ticket.stopped.json` recorded; I12 items 16 and 18 done | #1562 |
 | 2026-11-22 | I12, pull request 1 (the annex's order): the 1.0.x-to-2.0 config rewrite in settings (`rewrite.rs`: `rewrite_industry` pure on industry.toml's text for `[disk] pause_*` and `[workshop] host_label` set to `-host`; `rewrite` reads a tree and fails closed; `Rewrite::write` writes atomically and names what it wrote when it stops; `rewritten_copy`, `is_instance`; `unused_secrets` names `GH_CYCLE_TOKEN` with its reason; `factory_dirs`, the one reading of `factories/` that `load_each` and the rewrite share). `industry upgrade` works it out first and applies it after every refusing gate, the new release judging the rewritten copy; `industry settings check` judges the rewritten copy too (decided), so 1.0.x's jump to 2.0 passes; `cargo xtask config-check --settings <path>` (`changed`, `pass`, `fail`; exit 1 on a failure, 78 without a directory). `retract_links` and `filed_per_day` are still read, so their rewrites go with their removals (annex 13 and 15). `api/surface-1.0.txt` unchanged | #1581 |
 | 2026-11-22 | I9, what tehas 2.0 removes: the Dropped, To a plugin and Renamed tables and their order, with the decisions of 2026-11-22 (every millwright start through `tehas start`; the bridge dock stays in core; the shared rules move to `pages.css`; `/<pool>/v1/cluster` retired; an explicit old `release_repo` rewritten, not refused); the box parser and the old `held.clear` text on I12's list; three rows in the contract's "Changed in 2.0" | this PR |
-| 2026-11-22 | I7 step 13, `service-containers` (a prep commit, a pure `git mv` commit, then the edits): workshop, wizard, obeya, concierge, toolchain and host/names.rs (as `names`) moved whole into the new crate, with each container's units and their tests; industry asks `service_containers::<module>`, with no re-export. `workshop::create` takes `Skills { dir, installed }`, main.rs reading the host's skills record, so the crate reads none of its own; the signature check (`verify_signed`, `is_key`, `verify_obeya`) went from host::release to `provision::layout::release`. `workshop-skills` stays in crates/industry/src, read by relative path; the generator's WORKSHOP_RS path moved. The crate depends on factory-api, github-client, net, patrol, provision, queue and settings (no site). New check `service-containers-inward` at 0; the crate joins `core-inward`, `adapters-inward` and `shared-inward`'s patterns; `github-statuses` follows concierge.rs and `industry-labels` reads the crate. Every count unchanged; public items 4643 to 4645 (`Skills`, `verify_signed`); `api/surface-1.0.txt` unchanged; eight names in retired.names | #1583 |
+| 2026-11-22 | I7 step 13, `service-containers` (a prep commit, a pure `git mv` commit, then the edits): workshop, wizard, obeya, concierge, toolchain and host/names.rs (as `names`) moved whole into the new crate, with each container's units and their tests; industry asks `service_containers::<module>`, with no re-export. `workshop::create` takes `Skills { dir, installed }`, main.rs reading the host's skills record, so the crate reads none of its own; the signature check went from host::release to `provision::layout::release` as `verify_industry`, `verify_obeya` and `is_key`, with its tests and fixtures, and `verify_with` folded into `host::release::verify`. `workshop-skills` stays in crates/industry/src, read by relative path; the generator's WORKSHOP_RS path moved. The crate depends on factory-api, github-client, net, patrol, provision, queue and settings (no site). New check `service-containers-inward` at 0; the crate joins `core-inward`, `adapters-inward` and `shared-inward`'s patterns; `github-statuses` follows concierge.rs and `industry-labels` reads the crate. Every count unchanged; public items 4643 to 4644 (`Skills`, and `verify_industry` for `verify_with`); `api/surface-1.0.txt` unchanged; nine names in retired.names | #1583 |

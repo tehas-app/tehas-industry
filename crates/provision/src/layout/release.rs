@@ -50,7 +50,7 @@ pub fn obeya_files(tag: &str, arch: &str) -> [String; 3] {
 /// trusted comment `<product> <tag> <file>`: the signature is good and names
 /// that file of that tag, so a signed file of another release or another
 /// product is refused.
-pub fn verify_signed(
+fn verify_signed(
     key: &str,
     data: &[u8],
     signature: &str,
@@ -75,6 +75,19 @@ pub fn verify_signed(
 /// Whether `key` reads as a minisign public key.
 pub fn is_key(key: &str) -> bool {
     PublicKey::decode(key).is_ok()
+}
+
+/// `data` is industry's release `file` of `tag`, signed with `key`: its
+/// trusted comment is `industry <tag> <file>`, so Obeya's files, and
+/// industry's of another tag, are refused.
+pub fn verify_industry(
+    key: &str,
+    data: &[u8],
+    signature: &str,
+    tag: &str,
+    file: &str,
+) -> Result<(), String> {
+    verify_signed(key, data, signature, "industry", tag, file)
 }
 
 /// `data` is Obeya's release `file` of `tag`, signed with Obeya's `key`: its
