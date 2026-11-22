@@ -1,7 +1,12 @@
 //! A cycle's record: the parts the models read, cut to their bounds.
 
 use engineer::record::{self, Comment, Cycle, FILES_MAX, LOG_BLOCK, Pr, PrFile};
-use serde_json::json;
+use factory_api::mcp::SessionDetail;
+use serde_json::{Value, json};
+
+fn detail(v: Value) -> SessionDetail {
+    serde_json::from_value(v).unwrap()
+}
 
 fn ids(c: &Cycle) -> Vec<String> {
     record::build(c).parts.into_iter().map(|p| p.id).collect()
@@ -19,7 +24,7 @@ fn text(c: &Cycle, id: &str) -> String {
 fn cycle() -> Cycle {
     Cycle {
         issue: 5,
-        session: json!({
+        session: detail(json!({
             "id": "work-5-1", "attempt": 2, "how": "label", "outcome": "pr",
             "seconds": 1800, "failedStep": "", "tehasVersion": "v0.25.6",
             "steps": [
@@ -28,7 +33,7 @@ fn cycle() -> Cycle {
             ],
             "roles": [{"role": "developer", "model": "qwen3.8-flash-next", "turns": 40,
                        "input": 90000, "output": 8000, "ms": 61000}],
-        }),
+        })),
         log: Some((1..=LOG_BLOCK + 2).map(|n| format!("line {n}\n")).collect()),
         pr: Pr {
             title: "Add the export button".to_owned(),
@@ -102,17 +107,14 @@ fn the_cost_and_context_come_from_the_session() {
     let c = cycle();
     assert_eq!(record::run_seconds(&c.session), Some(1800));
     assert_eq!(record::tokens(&c.session), Some(98000));
-    assert_eq!(record::tokens(&json!({"roles": []})), None);
+    assert_eq!(record::tokens(&detail(json!({"roles": []}))), None);
     assert_eq!(
         record::context(&c.session, &["lang=rust".to_owned()], "0.22.0"),
         json!({"tehas": "v0.25.6", "scored_by_release": "0.22.0",
                "traits_at_scoring": "lang=rust", "tool_counts": "missing"})
     );
-    assert!(record::has_log(
-        &json!({"logs": [{"file": "console"}]}),
-        "console"
-    ));
-    assert!(!record::has_log(&json!({"logs": []}), "console"));
+    assert!(detail(json!({"logs": [{"file": "console"}]})).has_log("console"));
+    assert!(!detail(json!({"logs": []})).has_log("console"));
 }
 
 #[test]
@@ -122,10 +124,11 @@ fn tool_call_counts_are_read_when_the_session_holds_them() {
     assert_eq!(record::tools(&c.session), None);
 
     // Per role only: the run's counts are the sum, and each role says its own.
-    c.session["roles"] = json!([
+    c.session.roles = serde_json::from_value(json!([
         {"role": "developer", "turns": 40, "toolCalls": 30, "toolErrors": 4},
         {"role": "reviewer", "turns": 3, "toolCalls": 5, "toolErrors": 0},
-    ]);
+    ]))
+    .unwrap();
     assert_eq!(
         record::tools(&c.session),
         Some(record::Tools {
@@ -144,18 +147,18 @@ fn tool_call_counts_are_read_when_the_session_holds_them() {
     );
 
     // One role without them: no sum that passes a part off as the whole.
-    c.session["roles"][1] = json!({"role": "reviewer", "turns": 3});
+    c.session.roles[1] = serde_json::from_value(json!({"role": "reviewer", "turns": 3})).unwrap();
     assert_eq!(record::tools(&c.session), None);
     assert_eq!(text(&c, "tools"), record::TOOLS_MISSING);
     assert_eq!(text(&c, "role.2"), "reviewer, 3 turns");
 
     // The run's own counts come first.
-    c.session["toolCalls"] = json!(50);
-    c.session["toolErrors"] = json!(9);
+    c.session.tool_calls = Some(50);
+    c.session.tool_errors = Some(9);
     assert_eq!(text(&c, "tools"), "50 tool calls, 9 failed");
 
     // A count without its pair is not read.
-    c.session = json!({"toolCalls": 5, "roles": [{"role": "developer", "toolErrors": 1}]});
+    c.session = detail(json!({"toolCalls": 5, "roles": [{"role": "developer", "toolErrors": 1}]}));
     assert_eq!(record::tools(&c.session), None);
     assert_eq!(
         record::context(&c.session, &[], "0.22.0")["tool_counts"],

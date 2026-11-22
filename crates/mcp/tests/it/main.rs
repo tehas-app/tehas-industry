@@ -4,6 +4,7 @@
 
 mod client;
 mod output;
+mod reads;
 mod records;
 mod scores;
 mod server;

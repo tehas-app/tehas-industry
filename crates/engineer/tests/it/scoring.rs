@@ -11,6 +11,7 @@ use engineer::finder::Target;
 use engineer::record::{Pr, PrFile};
 use engineer::scoring::{self, CycleApi, Factory, Models, PullApi};
 use engineer::store::Store;
+use factory_api::mcp::SessionDetail;
 use model_client::{Prompt, Reply};
 use rubrics::RubricSet;
 use serde_json::{Value, json};
@@ -69,14 +70,14 @@ impl Prompt for AutoModel {
 /// `no_log` refuses every log.
 #[derive(Default)]
 struct FakeFactory {
-    sessions: HashMap<String, Value>,
+    sessions: HashMap<String, SessionDetail>,
     down: bool,
     no_log: bool,
     logs: RefCell<Vec<(String, String, usize)>>,
 }
 
 impl CycleApi for FakeFactory {
-    async fn session(&self, id: &str) -> Result<Value, String> {
+    async fn session(&self, id: &str) -> Result<SessionDetail, String> {
         if self.down {
             return Err("connection refused".to_owned());
         }
@@ -139,11 +140,14 @@ fn target(name: &str) -> Target {
     }
 }
 
-fn session(id: &str, logs: bool) -> Value {
-    json!({"id": id, "issue": 5, "outcome": "pr", "seconds": 600,
+fn session(id: &str, logs: bool) -> SessionDetail {
+    serde_json::from_value(
+        json!({"id": id, "issue": 5, "outcome": "pr", "seconds": 600,
            "tehasVersion": "v0.25.6",
            "roles": [{"role": "developer", "input": 900, "output": 100}],
-           "logs": if logs { json!([{"file": "console", "bytes": 30}]) } else { json!([]) }})
+           "logs": if logs { json!([{"file": "console", "bytes": 30}]) } else { json!([]) }}),
+    )
+    .unwrap()
 }
 
 /// A store with a cycle of `factory` queued as pull request `pr`, merged
