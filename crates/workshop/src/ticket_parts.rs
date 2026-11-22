@@ -483,24 +483,32 @@ fn thread(v: &Value, n: u64) -> String {
     if v["assistant"]["thinking"] == true {
         out.push_str("<div class=\"tk-thinking\" role=\"status\"><span class=\"dots\" aria-hidden=\"true\"><i></i><i></i><i></i></span><span>The assistant is reading the ticket…</span></div>");
     }
-    let q = &v["question"];
-    if q.is_object() {
+    // A question's or a stop's answers as buttons, each pressing the answer
+    // press of its choice's word as the person signed in, all greyed out
+    // with the view's reason when it gives one.
+    for (block, asks) in [
+        ("question", "A question waits for an answer."),
+        ("stop", "The factory stopped and asks what to do."),
+    ] {
+        let q = &v[block];
+        if !q.is_object() {
+            continue;
+        }
         let why = &q["why"];
         let barred_by = why.as_str().is_some();
-        out.push_str("<div class=\"tk-question\"><p>A question waits for an answer.</p><div class=\"tk-choices\">");
-        for c in q["choices"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            let press = serde_json::json!({"kind": "answer", "choice": c}).to_string();
+        let _ = write!(
+            out,
+            "<div class=\"tk-question\"><p>{asks}</p><div class=\"tk-choices\">"
+        );
+        for a in q["answers"].as_array().into_iter().flatten() {
+            let press =
+                serde_json::json!({"issue": v["issue"], "choice": a["choice"], "by": v["you"]});
             let _ = write!(
                 out,
                 "<button class=\"tk-choice\" type=\"button\" data-press=\"{}\"{}>{}</button>",
-                escape(&press),
+                escape(&press.to_string()),
                 if barred_by { " disabled" } else { "" },
-                escape(c)
+                escape(text(a, "label"))
             );
         }
         let _ = write!(
@@ -508,7 +516,7 @@ fn thread(v: &Value, n: u64) -> String {
             "</div><div class=\"tk-note\">{}</div></div>",
             escape(
                 why.as_str()
-                    .unwrap_or("Pressing writes the answer in the logbook as you.")
+                    .unwrap_or("Pressing sends the answer to the factory as you.")
             )
         );
     }

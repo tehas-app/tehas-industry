@@ -1,6 +1,0 @@
-{
-  "status": 409,
-  "body": {
-    "error": "This factory reads no ticked box. Answer with the choice's word, as {issue, choice, by}."
-  }
-}

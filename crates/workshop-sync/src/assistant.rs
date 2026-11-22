@@ -89,7 +89,8 @@ const PAST_THE_ROUND: &str = "this call was not run: at most three run at a time
 const THIS_ONLY: &str = "a proposal is about this ticket only, and takes no number: \
      nothing can be done to another ticket from this chat";
 const BAD_PROPOSAL: &str = "kind must be one of start, hold, release, top, retry, plan, \
-     refine or answer; hold needs a reason and answer a choice, each of 1 to 300 characters";
+     refine or answer; hold needs a reason of 1 to 300 characters, and answer the choice word \
+     of one of the answers the ticket offers, such as option:1, update, end, retry or park";
 const NO_MORE: &str = "this turn has proposed all it may";
 const BAD_EDIT: &str = "a change takes a title, one line of 1 to 256 characters, and the \
      whole new text of at most 60000 bytes, and nothing else";
@@ -515,8 +516,11 @@ pub fn proposal_of(args: &Value) -> Result<Action, &'static str> {
         Some("retry") => Action::Retry,
         Some("plan") => Action::Plan,
         Some("refine") => Action::Refine,
+        // The word `tehas answer` takes, never a choice's label.
         Some("answer") => Action::Answer {
-            choice: words("choice").ok_or(BAD_PROPOSAL)?,
+            choice: words("choice")
+                .filter(|w| factory_api::factory::Choice::from_word(w).is_some())
+                .ok_or(BAD_PROPOSAL)?,
         },
         _ => return Err(BAD_PROPOSAL),
     };
@@ -627,7 +631,8 @@ fn ticket_context(view: &Value) -> Value {
         "state": view["state"]["says"],
         "lock": view["lock"],
         "waits": view["waits"]["text"],
-        "question": view["question"]["choices"],
+        "question": view["question"]["answers"],
+        "stop": view["stop"]["answers"],
         "presses": presses,
         "decisions": decisions,
         "logbook": entries(&logbook, ENTRIES_MAX),

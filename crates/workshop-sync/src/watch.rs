@@ -97,8 +97,9 @@ pub struct Ordering {
 pub struct Features {
     /// `start-order`: the queue hands it its start order.
     pub start_order: bool,
-    /// `answer`: it takes an answer press by `tehas answer`, and reads no
-    /// tick box.
+    /// `answer` and `question`: it takes an answer press by `tehas answer`
+    /// and tells the choices of a question by `tehas question`, as tehas 2.0
+    /// does, and reads no tick box.
     pub answer: bool,
 }
 
@@ -125,7 +126,7 @@ impl Ordering {
             Ok(api) => {
                 let has = Features {
                     start_order: api.has(factory_api::START_ORDER),
-                    answer: api.has(factory_api::ANSWER),
+                    answer: api.has(factory_api::ANSWER) && api.has(factory_api::QUESTION),
                 };
                 *self.known.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((has, std::time::Instant::now()));
@@ -717,6 +718,16 @@ impl Floor for GateFloor {
     ) -> crate::ticket_chat::Fut<'a, factory_api::PluginSkills> {
         Box::pin(async move {
             gate_client::plugin_skills(&self.gate, self.project(factory)?, chat).await
+        })
+    }
+
+    fn question<'a>(
+        &'a self,
+        factory: &'a str,
+        n: u64,
+    ) -> crate::ticket_chat::Fut<'a, factory_api::factory::QuestionOutcome> {
+        Box::pin(async move {
+            gate_client::factory_question(&self.gate, self.project(factory)?, n).await
         })
     }
 

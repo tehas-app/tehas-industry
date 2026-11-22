@@ -15,6 +15,7 @@
     "lock": null,
     "waits": null,
     "question": null,
+    "stop": null,
     "actions": [
       {
         "kind": "start",

@@ -144,7 +144,7 @@ findings merged into one row. "Public" means named in
 | creds `deploy_token` and `deploy_reader` | industry host/creds.rs:398-435; tests/it/host_creds.rs:620-710 | no | tests only | Waits on work-a7 (epic #415). Delete, together with `[[app]]`. |
 | Millwright Gh `own_token`, `tags` and `file_at` | millwright github.rs:502-560; tests/it/deploy_reader.rs | no | tests only | Delete. Check that Token::Given still has a reader, or clippy fails. |
 | `Factory::state_check` and adopt `store_schema` and `read_store_schema` | factory-api factory.rs:197, 347; tests/factory.rs; provision adopt.rs:250-267; api/surface-1.0.txt:369 | yes | tests only (tehas-e2e does not use it) | Delete, run `cargo xtask surface`, and add them to retired.names. Say in the PR that tehas-e2e needs no change. |
-| Unreachable tick path: question::tick and Refused, ticket::Tick and Step.tick, answer_tick, Issues::tick and save_tick, press_on's Answer branch, write_press's tick arms | queue question.rs:1-106, ticket.rs:385-411; workshop ticket_chat.rs:91-128, 426-449, github.rs:1490-1540, web.rs:3700-3735, 3948-3955 | no | tests and fakes only | Delete with the `tehas question` PR, as the owner said. Keep plan_turn and boxes while the view lists choices. |
+| Unreachable tick path: question::tick and Refused, ticket::Tick and Step.tick, answer_tick, Issues::tick and save_tick, press_on's Answer branch, write_press's tick arms | queue question.rs:1-106, ticket.rs:385-411; workshop ticket_chat.rs:91-128, 426-449, github.rs:1490-1540, web.rs:3700-3735, 3948-3955 | no | tests and fakes only | Done (#1562, the `tehas question` pull request): deleted with `queue::question` whole (`plan_turn` and `boxes` too, since the view now lists `tehas question`'s choices), `plan_question`, `choices`, `CHANGED` and `trusted`. |
 | Concierge filing remnants: add_draft, mark_filed, note_filed, draft, may_file, ADDRESS_FILED, draft::head, filed_body, reach::recheck, and the closed_outside_a_round arm | concierge store.rs:587-788, limits.rs:11, 137, draft.rs:14-19, reach.rs:233-263, keeper.rs:80 | no | tests only | Delete. Keep the store columns until the draft-card PR. |
 | Concierge draft cards and the fileDraft press to a 404 route | concierge web.rs:738, turn.rs:130, store.rs:44, 153, 545, draft.rs; assets wire.js:42, render.js:57, 340, model.js:52, 131 | no | old stored conversations | Delete, with a 1.0.x-to-2.0 store step that drops draft rows. Run `cargo xtask web`. See "Kept, and why". |
 | MCP server: mcp::server, `[mcp]` settings, INDUSTRY_GATEWAY_KEY_MCP_CALLER | mcp server.rs, lib.rs:12; settings lib.rs:677, 1622, 5743; xtask surface/mod.rs:75; docs/mcp.md | no (building) | tests only | Waits on work-a7: it was planned, not abandoned. If it goes, keep mcp::records and the industry-mcp client. |
@@ -198,12 +198,12 @@ before it comes. Each answer goes in the plan's Log and in this list.
 
 The skeptic's review keeps these, or keeps part of them.
 
-- **The old answer press** (`AnswerPress::Label`, `OldPress`,
-  `OLD_PRESS`, act.answer.json, the greyed buttons, answer_why). Obeya
-  still sends the label press today (obeya-text.js:238,
-  obeya-ticket.render.js:80, obeya-chat.render.js:115). Removing the press
-  now would give Obeya a parse error instead of a 409 with a reason. It
-  goes at I9's contract step, after Obeya's O4.6 and tehas T12.1d.
+- **The old answer press**: no longer kept. It went in #1562 with the
+  dead tick path, once tehas T12.1d (`tehas question`, tehas#2830) gave
+  the choices' words: the owner's no-compat rule, and Obeya moves to
+  `question.answers` and the new press inside the trio. A body without
+  `by` is now a 400. That pull request waits for Obeya's ack of the sample
+  changes before it is ready to merge.
 - **`LOWEST` and the tag-floor machinery** (below_lowest,
   check_supported, unsupported). This is how the floor fails closed (hard
   rule 2), not a 1.x path. Only the value changes, to v2.0.0, at the
@@ -302,7 +302,7 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     affected. Adds its rewrite and fixture to pull request 1's, reading
     each factory.toml.
 16. **Dead tick path,** in the `tehas question` pull request, as the owner
-    said.
+    said. Done in #1562.
 17. **At the trio's signed pull:** LOWEST v2.0.0, OPTIONAL folded into
     NEEDED (HOST_START, ANSWER and the rest), StartBy::Label, NoVerb, the
     start-order copy, NO_SUCH_VERB, the example tags, and the tehas 1.x
@@ -311,7 +311,8 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     not list answer" row, the adapter's exit 69.
 18. **The contract step,** after Obeya O4.6 and tehas T12.1d: the old
     press, act.answer.json, the greyed buttons, answer_why. 2.0 contract:
-    OLD_PRESS and the label body. A body without `by` becomes a 400.
+    OLD_PRESS and the label body. A body without `by` becomes a 400. Done
+    in #1562, with 16, in the `tehas question` pull request.
 19. **Docs sweep:** contract.md for 2.0 with api/surface-2.0.txt; the spec
     status lines (skills-evolve first); the plans that target v1.1.0;
     solid-ui; "names as of" headers; the README's "Building" section; the

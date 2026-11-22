@@ -317,6 +317,7 @@ fn every_command_built_is_one_tehas_lists() {
         let ask = AnswerAsk::new(12, choice, "alice").expect("accepted");
         now(f.answer(&ask).run()).unwrap();
     }
+    now(f.question(12).expect("accepted").run()).unwrap();
     let mut built: Vec<Vec<String>> = fake
         .ran
         .lock()

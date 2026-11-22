@@ -182,29 +182,21 @@ fn a_running_ticket_cannot_be_held() {
     );
 }
 
+/// An answer goes to the factory's `tehas answer`, never to the tracker:
+/// no state writes one.
 #[test]
-fn a_question_between_turns_takes_an_answer() {
-    let s = act(
-        &Ticket::Question,
-        &Action::Answer {
-            choice: "Update this issue".into(),
-        },
-        "janit",
-    )
-    .unwrap();
-    // An answer is a tick on the question, which the server adds: no
-    // comment, which tehas would read as a reply, and no label.
-    assert!(s.add.is_empty() && s.remove.is_empty());
-    assert_eq!(s.comment, "");
-    assert_eq!(s.tick, None);
-    assert!(
-        act(
-            &Ticket::NotReady,
-            &Action::Answer { choice: "a".into() },
-            "janit"
+fn no_answer_is_written_on_the_tracker() {
+    for now in [Ticket::Question, Ticket::NeedsPerson, Ticket::NotReady] {
+        let why = act(
+            &now,
+            &Action::Answer {
+                choice: "update".into(),
+            },
+            "janit",
         )
-        .is_err()
-    );
+        .unwrap_err();
+        assert_eq!(why, queue::ticket::ANSWER_UNWRITTEN, "{now:?}");
+    }
 }
 
 #[test]

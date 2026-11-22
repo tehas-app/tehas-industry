@@ -331,9 +331,10 @@ pub enum Action {
     Retry,
     Plan,
     Refine,
-    /// Answers the planning question that waits with one of its choices:
-    /// a tick on that box of the factory's question, as the person, and no
-    /// comment (see [`crate::question`]).
+    /// Answers the question that waits with the word of one of its
+    /// choices (`factory_api::factory::Choice`), by the factory's `tehas
+    /// answer`. It is the press as the chats and the pending record keep it;
+    /// nothing of it is written on the tracker, so [`act`] refuses it.
     Answer {
         choice: String,
     },
@@ -387,20 +388,8 @@ pub const NOTE_MAX: usize = 2000;
 /// The longest reply to the planner, in characters.
 pub const REPLY_MAX: usize = 4000;
 
-/// The tick an answer saves: the question comment by its id, its body as
-/// read, and the body with the chosen box ticked. The caller saves it only
-/// while the comment still reads `before`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tick {
-    pub comment: u64,
-    pub before: String,
-    pub after: String,
-}
-
 /// What one action does: the labels to add and remove, and the one comment
-/// to post, all as the person who acted. An answer posts no comment: it
-/// saves its [`Tick`] instead, which the caller adds from the question it
-/// read.
+/// to post, all as the person who acted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Step {
     pub add: Vec<&'static str>,
@@ -409,9 +398,6 @@ pub struct Step {
     /// Close the issue with this reason, after the comment and the labels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub close: Option<Reason>,
-    /// Save this tick in place of the comment.
-    #[serde(skip)]
-    pub tick: Option<Tick>,
 }
 
 /// The labels only the factory writes. One of them read on sync moves the
@@ -522,7 +508,6 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
             remove,
             comment,
             close: None,
-            tick: None,
         })
     };
     match action {
@@ -542,13 +527,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
                 format!("{by} moved this to the top of the queue."),
             ),
         },
-        // tehas takes `tehas:question` off itself once it reads the tick,
-        // so the answer changes no label.
-        Action::Answer { choice } => match now {
-            Ticket::Question if !choice.trim().is_empty() => step(vec![], vec![], String::new()),
-            Ticket::Question => Err("Pick one of the answers.".into()),
-            _ => Err("No question waits for an answer.".into()),
-        },
+        Action::Answer { .. } => Err(ANSWER_UNWRITTEN.into()),
         Action::Reply { text } => {
             let text = text.trim();
             match now {
@@ -737,11 +716,15 @@ pub fn close(
             remove: CLOSE_REMOVES.to_vec(),
             comment: lines.join("\n\n"),
             close: Some(reason),
-            tick: None,
         },
         said,
     })
 }
+
+/// Why an answer is not written on the tracker: it goes to the factory's
+/// `tehas answer`, by the word of its choice.
+pub const ANSWER_UNWRITTEN: &str =
+    "An answer goes to the factory by its choice's word, not to the tracker.";
 
 /// Why a ticket the factory holds on an unnamed blocker cannot be started.
 pub const BLOCKED_WHY: &str = "It is blocked on a ticket that cannot be named here: a link to \
