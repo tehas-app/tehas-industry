@@ -94,14 +94,6 @@
     "progress": {
       "stages": [
         {
-          "key": "proto",
-          "name": "Prototype",
-          "mark": "skip",
-          "fact": {
-            "text": "none"
-          }
-        },
-        {
           "key": "line",
           "name": "In line",
           "mark": "todo",

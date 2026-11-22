@@ -78,17 +78,10 @@ fn with(over: Value) -> Value {
     v
 }
 
-fn stages(marks: [&str; 6], facts: Vec<Value>, names: [Option<&str>; 6]) -> Value {
-    let keys = ["proto", "line", "plan", "prod", "review", "ship"];
-    let base = [
-        "Prototype",
-        "In line",
-        "Blueprint",
-        "Production",
-        "Review",
-        "Shipped",
-    ];
-    (0..6)
+fn stages(marks: [&str; 5], facts: Vec<Value>, names: [Option<&str>; 5]) -> Value {
+    let keys = ["line", "plan", "prod", "review", "ship"];
+    let base = ["In line", "Blueprint", "Production", "Review", "Shipped"];
+    (0..5)
         .map(|i| {
             json!({
                 "key": keys[i],
@@ -100,13 +93,13 @@ fn stages(marks: [&str; 6], facts: Vec<Value>, names: [Option<&str>; 6]) -> Valu
         .collect()
 }
 
-const NO_NAMES: [Option<&str>; 6] = [None; 6];
+const NO_NAMES: [Option<&str>; 5] = [None; 5];
 
 fn production() -> Value {
     json!({
-        "stages": stages(["skip", "done", "done", "now", "todo", "todo"], vec![json!({"text": "none"}), json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "step 9 of 11"})], NO_NAMES),
+        "stages": stages(["done", "done", "now", "todo", "todo"], vec![json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "step 9 of 11"})], NO_NAMES),
         "detail": {
-            "at": 3, "tone": "prod", "ask": false,
+            "at": 2, "tone": "prod", "ask": false,
             "rows": [[
                 {"kind": "what", "text": "Reviewing through lenses"},
                 {"kind": "round", "at": 2, "limit": 3, "stopped": false},
@@ -119,9 +112,9 @@ fn production() -> Value {
 
 fn stopped() -> Value {
     json!({
-        "stages": stages(["skip", "done", "done", "stop", "todo", "todo"], vec![json!({"text": "none"}), json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "at step 10 of 11", "ago": NOW - 3600})], [None, None, None, Some("Production · stopped"), None, None]),
+        "stages": stages(["done", "done", "stop", "todo", "todo"], vec![json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "at step 10 of 11", "ago": NOW - 3600})], [None, None, Some("Production · stopped"), None, None]),
         "detail": {
-            "at": 3, "tone": "stop", "ask": false,
+            "at": 2, "tone": "stop", "ask": false,
             "rows": [
                 [{"kind": "what", "text": "Stopped while fixing review findings"}, {"kind": "round", "at": 3, "limit": null, "stopped": true}],
                 [{"kind": "value", "pre": "", "value": "Waits on a person:", "post": " retry or change it from the chat"}],
@@ -133,9 +126,9 @@ fn stopped() -> Value {
 
 fn shipped() -> Value {
     json!({
-        "stages": stages(["skip", "done", "done", "done", "done", "done"], vec![json!({"text": "none"}), json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "11 steps"}), json!({"text": "merged"}), json!({"text": "", "at": NOW - 600})], NO_NAMES),
+        "stages": stages(["done", "done", "done", "done", "done"], vec![json!({"text": ""}), json!({"text": "3 turns"}), json!({"text": "11 steps"}), json!({"text": "merged"}), json!({"text": "", "at": NOW - 600})], NO_NAMES),
         "detail": {
-            "at": 5, "tone": "ship", "ask": false,
+            "at": 4, "tone": "ship", "ask": false,
             "rows": [
                 [{"kind": "what", "text": "Shipped"}, {"kind": "link", "pre": "merged ", "text": "#461", "href": "https://github.com/acme/acme-web/pull/461", "post": " by janit"}, {"kind": "value", "pre": "in ", "value": "0.9 Ripeä Ilves", "post": ""}],
                 [{"kind": "took", "pre": "blueprint ", "seconds": 2460}, {"kind": "took", "pre": "production ", "seconds": 8760}, {"kind": "tokens", "count": 1_800_000}],
@@ -147,15 +140,15 @@ fn shipped() -> Value {
 
 fn in_line() -> Value {
     json!({
-        "stages": stages(["skip", "now", "todo", "todo", "todo", "todo"], vec![json!({"text": "none"}), json!({"text": "3rd"})], NO_NAMES),
-        "detail": {"at": 1, "tone": "line", "ask": false, "rows": [[{"kind": "what", "text": "3rd in line"}, {"kind": "issues", "pre": "ahead: ", "issues": [401, 402], "more": 4}]], "ticks": null},
+        "stages": stages(["now", "todo", "todo", "todo", "todo"], vec![json!({"text": "3rd"})], NO_NAMES),
+        "detail": {"at": 0, "tone": "line", "ask": false, "rows": [[{"kind": "what", "text": "3rd in line"}, {"kind": "issues", "pre": "ahead: ", "issues": [401, 402], "more": 4}]], "ticks": null},
     })
 }
 
 fn review() -> Value {
     json!({
-        "stages": stages(["skip", "done", "done", "done", "wait", "todo"], vec![json!({"text": "none"}), json!({"text": ""}), json!({"text": "skipped"}), json!({"text": "11 steps"}), json!({"text": "waits on a person"})], NO_NAMES),
-        "detail": {"at": 4, "tone": "review", "ask": true, "rows": [[{"kind": "what", "text": "Waiting for a person to merge"}, {"kind": "link", "pre": "", "text": "#461", "href": "https://github.com/acme/acme-web/pull/461", "post": " is ready for review"}]], "ticks": null},
+        "stages": stages(["done", "done", "done", "wait", "todo"], vec![json!({"text": ""}), json!({"text": "skipped"}), json!({"text": "11 steps"}), json!({"text": "waits on a person"})], NO_NAMES),
+        "detail": {"at": 3, "tone": "review", "ask": true, "rows": [[{"kind": "what", "text": "Waiting for a person to merge"}, {"kind": "link", "pre": "", "text": "#461", "href": "https://github.com/acme/acme-web/pull/461", "post": " is ready for review"}]], "ticks": null},
     })
 }
 
@@ -165,8 +158,8 @@ fn hostile() -> Value {
     let mut bad = shipped();
     bad["detail"]["rows"][0][0]["text"] = json!("<img src=x onerror=window.pwned=1>");
     bad["detail"]["rows"][0][1]["href"] = json!("javascript:window.pwned=1");
-    bad["stages"][2]["fact"]["text"] = json!("<img src=x onerror=window.pwned=1>");
-    bad["stages"][3]["mark"] = json!("x onclick");
+    bad["stages"][1]["fact"]["text"] = json!("<img src=x onerror=window.pwned=1>");
+    bad["stages"][2]["mark"] = json!("x onclick");
     bad["detail"]["tone"] = json!("x onclick");
     bad
 }
@@ -179,7 +172,6 @@ fn progress_of(p: Value) -> String {
 fn production_draws_the_step_its_rounds_its_time_and_its_ticks() {
     let html = progress_of(production());
     for want in [
-        "<li class=\"tk-sn tk-m-skip tk-c-proto\">",
         "<li class=\"tk-sn tk-m-done tk-c-line\"><span class=\"tk-dot\" aria-hidden=\"true\">✓</span><b>In line</b><small>&nbsp;</small></li>",
         "<li class=\"tk-sn tk-m-now tk-c-prod\" aria-current=\"step\">",
         "<b>Production</b><small>step 9 of 11</small>",

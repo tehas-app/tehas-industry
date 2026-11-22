@@ -383,3 +383,20 @@ workshop_auth::authorize_url	#1571
 # builds `exec <container> --`, so industry passes no incus argv (#1572).
 \brun_incus\b	#1572
 \bliveness::exec_args\b	#1572
+# tehas 2.0 removes the Protolab (tehas step T14, tehas#2826): the
+# prototypes of `tehas status --json`, the tehas:prototype label and the
+# Protolab timer. Industry goes first. factory-api's Prototype and
+# Status::prototypes go, and the ticket page's Prototype stage with them.
+\bPrototype\b	#PRNUM
+.prototypes	#PRNUM
+tehas:prototype	#PRNUM
+label::PROTOTYPE	#PRNUM
+progress::Lab	#PRNUM
+\blab_url\b	#PRNUM
+\bproto_mark\b	#PRNUM
+Mark::Skip	#PRNUM
+Part::Ago	#PRNUM
+tk-m-skip	#PRNUM
+tk-c-proto	#PRNUM
+Protolab	#PRNUM
+protolab	#PRNUM

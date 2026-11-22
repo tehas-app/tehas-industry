@@ -28,11 +28,9 @@ use site::markdown::{self, Refs};
 pub const PARTS: [&str; 4] = ["head", "progress", "chat", "logbook"];
 
 /// The stages of the progress line, by place: their colour's key.
-const STAGE_KEYS: [&str; 6] = ["proto", "line", "plan", "prod", "review", "ship"];
-const MARKS: [&str; 7] = ["todo", "done", "now", "stop", "wait", "skip", "end"];
-const TONES: [&str; 8] = [
-    "proto", "line", "plan", "prod", "review", "ship", "stop", "idle",
-];
+const STAGE_KEYS: [&str; 5] = ["line", "plan", "prod", "review", "ship"];
+const MARKS: [&str; 6] = ["todo", "done", "now", "stop", "wait", "end"];
+const TONES: [&str; 7] = ["line", "plan", "prod", "review", "ship", "stop", "idle"];
 
 /// The id of the status box, which its Hide button controls.
 const STATUS_ID: &str = "tk-status";

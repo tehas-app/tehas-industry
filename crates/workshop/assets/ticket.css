@@ -36,7 +36,7 @@ a.mark { color: inherit; text-decoration: none; }
    read, and the panes before the first view. */
 .tk-progress.tk-pending { min-height: 58px; box-sizing: border-box; }
 .tk-pending { background: var(--surface-quiet); }
-.tk-c-proto, .tk-c-plan { --c: var(--stage-proto); --c-soft: var(--stage-proto-soft); }
+.tk-c-plan { --c: var(--stage-proto); --c-soft: var(--stage-proto-soft); }
 .tk-c-line { --c: var(--stage-line); --c-soft: var(--stage-line-soft); }
 .tk-c-prod { --c: var(--stage-build); --c-soft: var(--stage-build-soft); }
 .tk-c-review { --c: var(--stage-review); --c-soft: var(--stage-review-soft); }
@@ -62,11 +62,10 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-sn.tk-m-wait .tk-dot { border-color: var(--stage-review); background: var(--stage-review-soft); box-shadow: 0 0 0 4px var(--stage-review-soft); }
 .tk-sn.tk-m-wait .tk-dot::after { content: "⏸"; font-size: 10px; color: var(--stage-review); }
 .tk-sn.tk-m-wait b { color: var(--stage-review); }
-.tk-sn.tk-m-skip .tk-dot { border-style: dashed; }
 .tk-sn.tk-m-end .tk-dot { background: var(--line); border-color: var(--text-faint); }
 .tk-sn b { font-size: 12px; font-weight: 600; margin-top: 6px; white-space: nowrap; }
 .tk-sn small { font-size: 11px; color: var(--text-quiet); white-space: nowrap; }
-.tk-sn.tk-m-skip b, .tk-sn.tk-m-skip small, .tk-sn.tk-m-todo b, .tk-sn.tk-m-end b, .tk-sn.tk-m-end small { color: var(--text-faint); font-weight: 500; }
+.tk-sn.tk-m-todo b, .tk-sn.tk-m-end b, .tk-sn.tk-m-end small { color: var(--text-faint); font-weight: 500; }
 
 .tk-detail { position: relative; left: var(--x, 0px); display: grid; gap: 8px; align-content: center; box-sizing: border-box; width: max-content; min-width: calc(2 / 6 * 100%); max-width: 100%; height: 96px; margin-top: 16px; padding: 12px 14px; border-radius: 10px; background: var(--c-soft); border: 1.5px solid color-mix(in srgb, var(--c) 45%, transparent); }
 .tk-detail::before { content: ""; position: absolute; top: -8px; left: calc(var(--px, 50%) - 7px); width: 12px; height: 12px; background: var(--c-soft); border-left: 1.5px solid color-mix(in srgb, var(--c) 45%, transparent); border-top: 1.5px solid color-mix(in srgb, var(--c) 45%, transparent); transform: rotate(45deg); }

@@ -84,15 +84,6 @@ fn a_busy_factory() {
         Some(unix("2026-10-17T13:47:00Z"))
     );
     assert_eq!(s.planning[1].since, None);
-    let built: Vec<(u64, Option<i64>)> = s
-        .prototypes
-        .iter()
-        .map(|p| (p.issue, p.built_at.map(|t| t.timestamp())))
-        .collect();
-    assert_eq!(
-        built,
-        [(21, Some(unix("2026-10-17T09:12:00Z"))), (20, None)]
-    );
     assert_eq!(
         s.last_start().map(|t| t.timestamp()),
         Some(unix("2026-10-17T13:59:00Z"))
@@ -140,7 +131,6 @@ fn a_quiet_factory() {
     assert!(!s.limit.lasts());
     assert!(s.running.is_empty());
     assert!(s.planning.is_empty());
-    assert!(s.prototypes.is_empty());
     assert_eq!(s.last_start(), None);
     assert_eq!(s.demand, None);
     assert_eq!(s.hold, None);

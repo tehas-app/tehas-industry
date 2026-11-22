@@ -13,13 +13,28 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The names in the first column of the vendored `labels.tsv`, in order.
+/// The names in the first column of the vendored `labels.tsv`, in order,
+/// less those industry retired before tehas did: industry goes first, and
+/// the file keeps a label until the next tehas release is vendored.
 fn tsv() -> Vec<String> {
     let path = root().join("vendor/tehas/host/labels.tsv");
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let retired = retired();
     text.lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| l.split('\t').next().unwrap_or("").to_owned())
+        .filter(|l| !retired.contains(l))
+        .collect()
+}
+
+/// The patterns of `retired.names`.
+fn retired() -> Vec<String> {
+    let path = root().join("retired.names");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(p, _)| p.to_owned())
         .collect()
 }
 

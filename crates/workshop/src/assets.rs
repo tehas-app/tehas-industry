@@ -82,7 +82,7 @@ pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.89b39a07.css";
 /// `theme-industry.css` as the pages name it.
 pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
 /// `ticket.css` as the pages name it.
-pub const TICKET_CSS: &str = "/ticket.7cda66e0.css";
+pub const TICKET_CSS: &str = "/ticket.6f17267d.css";
 /// `ticket.js` as the pages name it.
 pub const TICKET_JS: &str = "/ticket.06b6d93f.js";
 

@@ -561,7 +561,6 @@ fn a_tehas_before_the_progress_fields_gives_none() {
     let s = status_with(|v| {
         v["running"] = json!([{"issue": 12, "since": "2026-10-17T11:20:00Z", "step": "ci"}]);
         v.as_object_mut().unwrap().remove("planning");
-        v.as_object_mut().unwrap().remove("prototypes");
     })
     .unwrap();
     let r = &s.running[0];
@@ -576,7 +575,6 @@ fn a_tehas_before_the_progress_fields_gives_none() {
         (None, None, None, None, None)
     );
     assert!(s.planning.is_empty());
-    assert!(s.prototypes.is_empty());
 }
 
 #[test]
@@ -587,7 +585,6 @@ fn a_damaged_progress_field_is_none_and_the_status_still_reads() {
             "stepSince": "soon"}]);
         v["planning"] = json!([{"issue": 7, "turn": 0}, {"issue": 8, "turn": 2, "since": 5},
             "junk", {"turn": 1}]);
-        v["prototypes"] = json!({"issue": 21});
     })
     .unwrap();
     let r = &s.running[0];
@@ -604,7 +601,6 @@ fn a_damaged_progress_field_is_none_and_the_status_still_reads() {
     let turns: Vec<(u64, u32)> = s.planning.iter().map(|p| (p.issue, p.turn)).collect();
     assert_eq!(turns, [(8, 2)], "a turn of 0 or no issue is not a turn");
     assert_eq!(s.planning[0].since, None);
-    assert!(s.prototypes.is_empty(), "a list that is not one is empty");
 }
 
 #[test]

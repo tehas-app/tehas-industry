@@ -62,7 +62,8 @@ conversation.
   `host/docs/api.md`). Industry sets the panel through the factory API
   (AGENTS.md rule 1).
 - It does not start work. Filing never applies `tehas:ready`, `tehas:plan` or
-  `tehas:prototype`. Asking for a plan is a separate press on the ticket page,
+  `tehas:prototype` (removed in industry 2.0 with the Protolab,
+  tehas#2826). Asking for a plan is a separate press on the ticket page,
   under the ticket state spec's rules.
 - It does not replace the ticket page or duplicate it. Planning, plan
   questions, the logbook and the progress line stay there

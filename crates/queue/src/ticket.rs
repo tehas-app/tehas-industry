@@ -19,7 +19,8 @@ pub use label::{
 /// tehas's labels, each named once. tehas owns them and lists them in
 /// `host/labels.tsv`, which the pull step vendors to `vendor/tehas/`; a test
 /// holds [`ALL`](label::ALL) to that file, so a label tehas adds or drops
-/// fails it until it is named or dropped here.
+/// fails it until it is named or dropped here. A label industry retired
+/// first (`retired.names`) may stay in the file until tehas drops it too.
 pub mod label {
     pub const READY: &str = "tehas:ready";
     pub const RUNNING: &str = "tehas:running";
@@ -45,8 +46,6 @@ pub mod label {
     pub const ALL_HANDS: &str = "tehas:all-hands";
     pub const EPIC: &str = "epic";
     pub const FINISH: &str = "tehas:finish";
-    /// At the prototype stage, published in the Protolab. A person applies it.
-    pub const PROTOTYPE: &str = "tehas:prototype";
     /// A finding of industry's cycle findings, filed in the backlog. tehas
     /// lists it since v1.0.0-beta.7.
     pub const IMPROVEMENT: &str = "tehas:improvement";
@@ -57,9 +56,9 @@ pub mod label {
     macro_rules! listed {
         ($($name:ident),+ $(,)?) => {
             /// Every label above, in the order of `labels.tsv`.
-            pub const ALL: [&str; 22] = [$($name),+];
+            pub const ALL: [&str; 21] = [$($name),+];
             /// Each label of [`ALL`] by the name of its const, for [`crate::fill`].
-            const NAMED: [(&str, &str); 22] = [$((stringify!($name), $name)),+];
+            const NAMED: [(&str, &str); 21] = [$((stringify!($name), $name)),+];
         };
     }
     listed!(
@@ -83,7 +82,6 @@ pub mod label {
         ALL_HANDS,
         EPIC,
         FINISH,
-        PROTOTYPE,
         IMPROVEMENT,
     );
 

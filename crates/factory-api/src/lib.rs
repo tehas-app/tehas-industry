@@ -252,10 +252,6 @@ pub struct Status {
     /// one must not cost the loop the factory.
     #[serde(default, deserialize_with = "readable_items")]
     pub planning: Vec<Planning>,
-    /// The issues with a Protolab page, from tehas v0.25.0. Empty when the
-    /// host runs no Protolab or the factory is older. Read as `planning` is.
-    #[serde(default, deserialize_with = "readable_items")]
-    pub prototypes: Vec<Prototype>,
     /// The start order the factory holds, from tehas v0.29.0 (feature
     /// `start-order`), when its health page has it; no order is `{"state":
     /// "none"}`. None from an older tehas, when the page lacks it, or when
@@ -428,16 +424,6 @@ pub struct Planning {
     pub turn: u32,
     #[serde(default, deserialize_with = "readable")]
     pub since: Option<DateTime<Utc>>,
-}
-
-/// An issue with a Protolab page.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Prototype {
-    pub issue: u64,
-    /// When its page was last built; none when tehas cannot read it.
-    #[serde(default, deserialize_with = "readable")]
-    pub built_at: Option<DateTime<Utc>>,
 }
 
 /// The word of a preview that is up, the only state whose `url` is given.

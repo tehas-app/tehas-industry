@@ -183,8 +183,6 @@ factory-api field PluginSkills::skills
 factory-api field Preview::number
 factory-api field Preview::state
 factory-api field Preview::url
-factory-api field Prototype::built_at
-factory-api field Prototype::issue
 factory-api field Room::cycles
 factory-api field Room::limit
 factory-api field Room::refreshes
@@ -219,7 +217,6 @@ factory-api field Status::order
 factory-api field Status::paused
 factory-api field Status::planning
 factory-api field Status::previews
-factory-api field Status::prototypes
 factory-api field Status::reasons
 factory-api field Status::room
 factory-api field Status::running
@@ -420,7 +417,6 @@ factory-api struct Planning
 factory-api struct PlatformVersion
 factory-api struct PluginSkills
 factory-api struct Preview
-factory-api struct Prototype
 factory-api struct Room
 factory-api struct RukasVersion
 factory-api struct Running

@@ -540,6 +540,38 @@ plan's Decisions say so.
    `freeze_after` take beside a span. A span itself (`2h`) is free text in
    a grammar, not a value from a set, so it has no line.
 
+## Changed in 2.0
+
+What industry 2.0 changes in this contract, with the readers of each
+change (plan `docs/plans/2026-11-21-coding-standard-v2.md`, step I9). The
+owner supports only the trio of versions that ship together, so a change
+here keeps no old form beside the new one.
+
+### The Protolab is gone
+
+tehas 2.0 removes the Protolab (tehas step T14, tehas#2826, the owner's
+decision of 2026-11-22). Industry goes first. Each removed name is in
+`retired.names`.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `Status::prototypes` | `factory-api` field | The workshop's ticket page (`web.rs`). tehas-e2e does not use it |
+| `Prototype` | `factory-api` struct | The same. tehas-e2e does not use it |
+| `Prototype::issue`, `Prototype::built_at` | `factory-api` field | The same. tehas-e2e does not use them |
+
+Not on the list, and gone with it:
+
+- `queue::ticket::label::PROTOTYPE`: industry never wrote `tehas:prototype`.
+  It no longer requires the label in tehas's `labels.tsv`, and a vendored
+  file that still lists it passes.
+- The ticket page's Prototype stage: the progress line starts at In line.
+  Obeya's answers that carry a progress line (`ticket*.json`, `act*.json`)
+  lose the stage with key `proto` and the mark `skip`, and each `at` moves
+  down by one. The field names stay; the values are not promised (see
+  "Obeya's answers").
+- `factory create` starts the edge router where `tehas-preview.timer` is
+  enabled. `tehas-protolab.timer` is no longer asked about.
+
 ## Appendix: notes from the first draft
 
 The first list was read by hand from origin/main at 600049ab on 2026-11-19
