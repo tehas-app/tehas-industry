@@ -326,9 +326,9 @@ impl Machine<'_> {
 /// missing.
 /// Machines on one bridge reach each other directly, past the host's
 /// firewall. With port isolation a factory's machine reaches only the host
-/// and the outside: a cycle in one factory cannot read another's dashboard,
-/// previews or Protolab, which listen without a login on the machine's
-/// address for the front proxy on the host.
+/// and the outside: a cycle in one factory cannot read another's dashboard
+/// or previews, which listen without a login on the machine's address for
+/// the front proxy on the host.
 const ISOLATION: &str = "security.port_isolation=true";
 const ISOLATED: &str = "eth0,security.port_isolation=true";
 
@@ -1635,8 +1635,8 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
         "enable the cleaner's timer",
         &["systemctl", "--user", "enable", CLEAN_TIMER],
     );
-    // tehas never starts the router, and it is what serves the Protolab and
-    // the previews (tehas host/docs/edge.md). Their timers say it is wanted.
+    // tehas never starts the router, and it is what serves the previews
+    // (tehas host/docs/edge.md). Their timer says it is wanted.
     // A router that runs is left alone unless its address changed.
     let start_router = as_user(
         m,
@@ -1647,7 +1647,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             "bash",
             "-c",
             &format!(
-                "systemctl --user is-enabled -q tehas-protolab.timer tehas-preview.timer || exit 0; \
+                "systemctl --user is-enabled -q tehas-preview.timer || exit 0; \
                  . {home}/tehas/env.sh && \
                  docker compose -f {home}/tehas/edge/router.compose.yaml up -d"
             ),

@@ -1099,16 +1099,6 @@ impl App {
         let fresh = status.as_ref().filter(|s| !s.stale);
         let run = fresh.and_then(|s| s.running.iter().find(|r| r.issue == n));
         let turn = fresh.and_then(|s| s.planning.iter().find(|p| p.issue == n));
-        let lab = status
-            .as_ref()
-            .and_then(|s| s.prototypes.iter().find(|p| p.issue == n))
-            .map(|p| progress::Lab {
-                url: self.auth.get().and_then(|a| {
-                    settings::dashboard_origin(&a.sites.site(false), f)
-                        .and_then(|o| progress::lab_url(&o, n))
-                }),
-                built_at: p.built_at.map(|t| t.timestamp()),
-            });
         let place = match now_is {
             Ticket::Queued => self.place_of(f, n),
             _ => None,
@@ -1128,7 +1118,6 @@ impl App {
             closed_by: closed_by.as_deref(),
             closed_at: ticket_chat::closed_at(issue),
             planning_labels: ticket_chat::planning_labels(issue),
-            prototype: lab.as_ref(),
             place: place.as_ref(),
             epic,
             run,

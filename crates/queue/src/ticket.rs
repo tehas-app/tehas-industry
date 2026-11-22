@@ -45,8 +45,6 @@ pub mod label {
     pub const ALL_HANDS: &str = "tehas:all-hands";
     pub const EPIC: &str = "epic";
     pub const FINISH: &str = "tehas:finish";
-    /// At the prototype stage, published in the Protolab. A person applies it.
-    pub const PROTOTYPE: &str = "tehas:prototype";
     /// A finding of industry's cycle findings, filed in the backlog. tehas
     /// lists it since v1.0.0-beta.7.
     pub const IMPROVEMENT: &str = "tehas:improvement";
@@ -57,9 +55,9 @@ pub mod label {
     macro_rules! listed {
         ($($name:ident),+ $(,)?) => {
             /// Every label above, in the order of `labels.tsv`.
-            pub const ALL: [&str; 22] = [$($name),+];
+            pub const ALL: [&str; 21] = [$($name),+];
             /// Each label of [`ALL`] by the name of its const, for [`crate::fill`].
-            const NAMED: [(&str, &str); 22] = [$((stringify!($name), $name)),+];
+            const NAMED: [(&str, &str); 21] = [$((stringify!($name), $name)),+];
         };
     }
     listed!(
@@ -83,9 +81,15 @@ pub mod label {
         ALL_HANDS,
         EPIC,
         FINISH,
-        PROTOTYPE,
         IMPROVEMENT,
     );
+
+    /// Labels tehas still ships in `labels.tsv` and industry has dropped,
+    /// ahead of the tehas release that drops them too. Only the labels test
+    /// reads it: it leaves these out of the file, and fails once the file
+    /// no longer has one, so the exemption goes when that release is
+    /// vendored. `tehas:prototype` goes with tehas 2.0's step T14.
+    pub const DROPPED_UPSTREAM: [&str; 1] = ["tehas:prototype"];
 
     /// The flows the dispatcher keeps a `tehas:blocked` issue out of its
     /// ready list for. A lone `tehas:blocked` starts once its blockers

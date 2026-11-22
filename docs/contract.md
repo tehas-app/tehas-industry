@@ -23,7 +23,13 @@ so the names are written down and a test holds them.
   contract until the release that ships it. Then its names join the list.
 - Until v1.0.0-rc.1, the freeze, a public name may still go or change: the
   plan's "Before the freeze" lists those that will. From rc.1 on, nothing on
-  the list goes.
+  the list goes in 1.x.
+- On `refactor/coding-standard-v2`, the branch industry 2.0 is made on, a
+  public name may go before step I9 when the owner's 2.0 decision removes
+  the thing it names and "Changed in 2.0" below lists it with its readers.
+  Such a pull request writes the list again and adds the name to
+  `retired.names`. The cases: #1550 (the owner allowed factory-api's new
+  items) and #1577 (the Protolab).
 
 ## How the list is kept
 
@@ -575,6 +581,47 @@ plan's Decisions say so.
    `[backend] kind`, and the `"off"` that `[alerts] pause_after` and
    `freeze_after` take beside a span. A span itself (`2h`) is free text in
    a grammar, not a value from a set, so it has no line.
+
+## Changed in 2.0
+
+What industry 2.0 changes in this contract, with the readers of each
+change (plan `docs/plans/2026-11-21-coding-standard-v2.md`, step I9). The
+owner supports only the trio of versions that ship together, so a change
+here keeps no old form beside the new one.
+
+### The Protolab is gone
+
+tehas 2.0 removes the Protolab (tehas step T14, tehas#2826, the owner's
+decision of 2026-11-22). Industry goes first. Each removed name is in
+`retired.names`, as parked: the owner means to bring the Protolab back,
+and `docs/specs/parked-protolab.md` records what industry had.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `Status::prototypes` | `factory-api` field | The workshop's ticket page (`web.rs`). tehas-e2e does not use it |
+| `Prototype` | `factory-api` struct | The same. tehas-e2e does not use it |
+| `Prototype::issue`, `Prototype::built_at` | `factory-api` field | The same. tehas-e2e does not use them |
+
+Not on the list, and gone with it:
+
+- `queue::ticket::label::PROTOTYPE`: industry never wrote `tehas:prototype`.
+  It no longer requires the label in tehas's `labels.tsv`.
+  `label::DROPPED_UPSTREAM` names it until tehas's T14 is vendored, and
+  the labels test fails once the file drops it, so the exemption goes then.
+- The ticket page's first stage is renamed Idea (the owner, 2026-11-22):
+  a ticket can be in development before it is in line, and nothing is
+  called Prototype. There are still six stages. Idea's key is `idea`, its
+  name "Idea", its mark `now` while the ticket is open and not yet in line
+  (the box then sits on Idea, tone `idea`), and `done` once it has gone in
+  line, closed ones included. Its fact is empty, since tehas keeps no
+  record of who shapes an idea. The mark `skip` goes, and tehas adds no
+  `tehas:idea` label. Obeya's answers that carry a progress line
+  (`ticket*.json`, `act*.json`) change the first stage's key, name, mark
+  and fact; `act.json`, a ticket not yet in line, has Idea `now` and
+  `detail.at` 0 (it was null), and the others keep every `at`. The field names stay; the values are not promised (see
+  "Obeya's answers"). Obeya's side is tehas-obeya#80.
+- `factory create` starts the edge router where `tehas-preview.timer` is
+  enabled. `tehas-protolab.timer` is no longer asked about.
 
 ## Appendix: notes from the first draft
 

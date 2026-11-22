@@ -576,7 +576,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/queue/src/ticket.rs", "crates/xtask/src/lib.rs"]
 comment = "//"
 max = 0
-why = "Added by #1552 at 0: queue::ticket::label reads tehas's labels.tsv (held to it by queue/tests/it/labels.rs). xtask/src/lib.rs names the file in its vendoring list, which fetches it, not its words."
+why = "Added by #1552 at 0: queue::ticket::label reads tehas's labels.tsv (held to it by queue/tests/it/labels.rs, less label::DROPPED_UPSTREAM, the labels industry dropped before tehas did, which the test holds still in the file; #1577). xtask/src/lib.rs names the file in its vendoring list, which fetches it, not its words."
 
 [[check]]
 id = "factory-api-types"

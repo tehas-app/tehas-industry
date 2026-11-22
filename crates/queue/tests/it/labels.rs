@@ -14,13 +14,35 @@ fn root() -> PathBuf {
 }
 
 /// The names in the first column of the vendored `labels.tsv`, in order.
-fn tsv() -> Vec<String> {
+fn vendored() -> Vec<String> {
     let path = root().join("vendor/tehas/host/labels.tsv");
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     text.lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| l.split('\t').next().unwrap_or("").to_owned())
         .collect()
+}
+
+/// The vendored names less [`label::DROPPED_UPSTREAM`]: industry drops a
+/// label first, and the file keeps it until the next tehas release is
+/// vendored.
+fn tsv() -> Vec<String> {
+    vendored()
+        .into_iter()
+        .filter(|l| !label::DROPPED_UPSTREAM.contains(&l.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_label_dropped_upstream_is_still_in_the_vendored_list() {
+    let vendored = vendored();
+    for l in label::DROPPED_UPSTREAM {
+        assert!(
+            vendored.iter().any(|v| v == l),
+            "{l} is gone from labels.tsv: remove it from label::DROPPED_UPSTREAM"
+        );
+        assert!(!ALL.contains(&l), "{l} is in label::ALL");
+    }
 }
 
 #[test]

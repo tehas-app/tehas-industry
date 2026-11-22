@@ -88,11 +88,11 @@
     "progress": {
       "stages": [
         {
-          "key": "proto",
-          "name": "Prototype",
-          "mark": "skip",
+          "key": "idea",
+          "name": "Idea",
+          "mark": "done",
           "fact": {
-            "text": "none"
+            "text": ""
           }
         },
         {

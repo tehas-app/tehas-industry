@@ -426,6 +426,13 @@ behind a switch.
 Review, Shipped. They are the factory dashboard's stages, with its Building
 named Production.
 
+> Changed in industry 2.0: tehas 2.0 has no Protolab (tehas#2826, T14),
+> and it is parked (`docs/specs/parked-protolab.md`). The first stage stays
+> and is renamed Idea (the owner, 2026-11-22): current while the ticket is
+> not yet in line, with the box on it, and done once it has gone in line,
+> closed or not. It has no dashed "none" and no box of a prototype. What follows about the
+> prototype is the record of 1.x.
+
 - Each stage is a dot on the line with its name and one short fact under it:
   done (✓), current, or not reached.
 - Prototype is drawn dashed with "none" when the ticket has no prototype.

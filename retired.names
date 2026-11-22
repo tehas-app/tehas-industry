@@ -383,10 +383,31 @@ workshop_auth::authorize_url	#1571
 # builds `exec <container> --`, so industry passes no incus argv (#1572).
 \brun_incus\b	#1572
 \bliveness::exec_args\b	#1572
-
 # Ordering::start_order, a pass-through to Ordering::features, deleted in #1576.
 fn start_order(	#1576
 .start_order()	#1576
+
+# tehas 2.0 removes the Protolab (tehas step T14, tehas#2826): the
+# prototypes of `tehas status --json`, the tehas:prototype label and the
+# Protolab timer. Industry goes first. factory-api's Prototype and
+# Status::prototypes go, and the ticket page's Prototype stage with them.
+# Parked, not abandoned: docs/specs/parked-protolab.md records what was
+# here. To bring the Protolab back, delete these entries first and start
+# from that record.
+# tehas:prototype is not here: tehas still ships it until T14 is vendored,
+# and queue's label::DROPPED_UPSTREAM names it until then.
+\bPrototype\b	#1577
+.prototypes	#1577
+label::PROTOTYPE	#1577
+progress::Lab	#1577
+\blab_url\b	#1577
+\bproto_mark\b	#1577
+Mark::Skip	#1577
+Part::Ago	#1577
+tk-m-skip	#1577
+tk-c-proto	#1577
+Protolab	#1577
+protolab	#1577
 
 # The workshop's GitHub sync, store, board and ports, moved to workshop-sync
 # in #1578: callers name workshop_sync::<module>. The stand-in traits and

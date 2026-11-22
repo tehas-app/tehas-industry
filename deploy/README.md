@@ -50,7 +50,7 @@ pool has no servers.
 
 With the answer `names` (a suffix such as `tehas`), each factory has a name
 on the tailnet: `<project>.tehas` is its dashboard and any name under it its
-edge router (previews, prototypes). The bridge's dnsmasq answers the suffix
+edge router (previews). The bridge's dnsmasq answers the suffix
 with the bridge's address and Caddy there picks the factory by name. The
 tailnet needs a split-DNS rule sending the suffix to the bridge's address,
 and the host must advertise the bridge's subnet route; both are the
@@ -269,8 +269,7 @@ every hour and makes the state store's daily backup in `state/backup/`.
 Before the push, `create` copies the factory's current instance directory,
 tokens and app key aside, as the factory's user, into
 `~/.config/tehas/industry-kept` on the machine. tehas reads the instance on
-every command, so a file it refuses would stop the factory's dispatcher and
-Protolab. When anything from the push through `tehas setup` fails, `create`
+every command, so a file it refuses would stop the factory's dispatcher. When anything from the push through `tehas setup` fails, `create`
 removes what it pushed, puts the copies back and says so; its error quotes
 the line tehas printed, such as `TEHAS_REPO is not valid`. On a
 first create there is nothing to put back: the files pushed are removed, so
@@ -364,8 +363,7 @@ Once the state has arrived, `adopt`:
 
 The timers and paths stay stopped. `sudo industry factory create <project>`
 again starts every enabled timer and path, the energy and top services, and
-the edge router where `tehas-protolab.timer` or `tehas-preview.timer` is
-enabled. The limit travels in `state/`: a source drained before it stopped
+the edge router where `tehas-preview.timer` is enabled. The limit travels in `state/`: a source drained before it stopped
 brings its drain, so the factory arrives held until `industry factory undrain
 <project>`, and a drain set on the machine is lost at the swap. Both are safe.
 `industry status --state /var/lib/industry/state/loop` then shows it among the

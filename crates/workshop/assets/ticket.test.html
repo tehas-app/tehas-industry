@@ -959,14 +959,14 @@ check("the_progress_line_sits_above_chat_and_logbook", async () => {
   const kids = [...root.children];
   assert(kids.indexOf(line) < kids.indexOf(root.querySelector(".tk-grid")), "the line is not above the chat and the logbook");
   const names = [...line.querySelectorAll(".tk-sn b")].map((b) => b.textContent);
-  assert(JSON.stringify(names) === JSON.stringify(["Prototype", "In line", "Blueprint", "Production", "Review", "Shipped"]), names.join(","));
+  assert(JSON.stringify(names) === JSON.stringify(["Idea", "In line", "Blueprint", "Production", "Review", "Shipped"]), names.join(","));
   noScroll();
 });
 
 check("production_draws_the_step_its_rounds_its_time_and_its_ticks", async () => {
   const { root } = await page("production", {}, shownStorage());
   const sns = [...root.querySelectorAll(".tk-sn")];
-  assert(sns[0].classList.contains("tk-m-skip") && sns[1].classList.contains("tk-m-done") && sns[3].classList.contains("tk-m-now"), "the marks are not drawn");
+  assert(sns[0].classList.contains("tk-m-done") && sns[1].classList.contains("tk-m-done") && sns[3].classList.contains("tk-m-now"), "the marks are not drawn");
   assert(sns[3].getAttribute("aria-current") === "step", "the current stage is not said");
   assert(sns[1].querySelector(".tk-dot").textContent === "✓", "a done stage has no tick");
   assert(sns[3].querySelector("small").textContent === "step 9 of 11", "the fact is not under the stage");
