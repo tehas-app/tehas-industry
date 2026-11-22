@@ -255,11 +255,11 @@ impl TicketLinks<'_> {
 }
 
 /// Whether `repo` may stand in a GitHub URL: `owner/name` as the settings check
-/// it, and neither segment carrying a dot. `settings::is_repo` lets a dot into
+/// it, and neither segment carrying a dot. `queue::login::is_repo` lets a dot into
 /// a segment, so it accepts a host-shaped owner such as `evil.com/x` and a `..`
 /// segment; both would walk a link off a GitHub repository.
 pub(crate) fn linkable(repo: &str) -> bool {
-    settings::is_repo(repo) && repo.split('/').all(|part| !part.contains('.'))
+    queue::login::is_repo(repo) && repo.split('/').all(|part| !part.contains('.'))
 }
 
 /// An issue number, linked to `href` when there is one. `class` is the class

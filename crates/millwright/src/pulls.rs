@@ -71,7 +71,7 @@ pub fn api_of(api: &str, repo: &str) -> Result<(), String> {
 
 /// A login: `<name>`, or `<slug>[bot]` for an app.
 pub fn is_login(login: &str) -> bool {
-    settings::is_login(login.strip_suffix("[bot]").unwrap_or(login))
+    queue::login::is_login(queue::login::login_slug(login))
 }
 
 impl Pull {

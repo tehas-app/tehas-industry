@@ -523,7 +523,6 @@ dependencies = [
  "settings",
  "testing",
  "tokio",
- "web-kit",
 ]
 
 [[package]]
@@ -624,7 +623,6 @@ dependencies = [
  "serde_json",
  "settings",
  "testing",
- "web-kit",
 ]
 
 [[package]]
@@ -1088,7 +1086,6 @@ dependencies = [
  "sha2",
  "testing",
  "tokio",
- "web-kit",
  "wire",
 ]
 
@@ -1206,7 +1203,6 @@ dependencies = [
  "testing",
  "tokio",
  "toml",
- "web-kit",
  "zip",
 ]
 
@@ -1540,6 +1536,7 @@ dependencies = [
  "decision",
  "net",
  "queue",
+ "ring",
  "serde",
  "serde_json",
  "testing",
@@ -1994,7 +1991,6 @@ dependencies = [
  "hyper",
  "ring",
  "serde_json",
- "testing",
 ]
 
 [[package]]
@@ -2184,6 +2180,7 @@ dependencies = [
  "hyper-util",
  "model-client",
  "net",
+ "queue",
  "rusqlite",
  "serde",
  "serde_json",

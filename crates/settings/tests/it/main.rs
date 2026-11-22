@@ -8,4 +8,5 @@ mod edit;
 mod envfile;
 mod release_gate;
 mod release_parse;
+mod secrets;
 mod settings;

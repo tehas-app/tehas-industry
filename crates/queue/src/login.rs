@@ -1,6 +1,7 @@
-//! Whether two GitHub logins are one account. The queue compares logins
-//! itself, so the rule lives here in the core, and every crate that compares
-//! logins asks it here.
+//! Whether two GitHub logins are one account, and the shapes of GitHub's
+//! account and repository names. The queue compares logins itself, so the
+//! rule lives here in the core, and every crate that compares or checks
+//! logins asks it here. The shapes move to the GitHub adapter at I4.
 
 /// Whether two GitHub logins are one account: GitHub's logins do not care for
 /// case, and an App is `<slug>[bot]` in REST and `<slug>` in GraphQL. This is
@@ -25,4 +26,25 @@ pub fn bot_login(slug: &str) -> String {
 /// the account where only `=` is at hand, such as in SQL.
 pub fn login_fold(login: &str) -> String {
     login_slug(login).to_ascii_lowercase()
+}
+
+/// A GitHub login: letters, digits and single hyphens, up to 39.
+pub fn is_login(s: &str) -> bool {
+    (1..=39).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.contains("--")
+}
+
+/// `owner/name` on GitHub, as industry's own settings name a repository.
+pub fn is_repo(s: &str) -> bool {
+    let ok = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
+    };
+    s.split_once('/').is_some_and(|(o, n)| ok(o) && ok(n))
 }

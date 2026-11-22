@@ -179,6 +179,29 @@ impl fmt::Display for Tag {
     }
 }
 
+/// A release tag as a factory's settings name one: `vX.Y.Z`, with an
+/// optional `-pre.release` part. It wants the `v`, and takes any pre-release
+/// words, where [`Tag::parse`] takes only alpha, beta and rc.
+pub fn is_tag(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix('v') else {
+        return false;
+    };
+    let (version, pre) = match rest.split_once('-') {
+        Some((v, p)) => (v, Some(p)),
+        None => (rest, None),
+    };
+    let numbers: Vec<&str> = version.split('.').collect();
+    numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && pre.is_none_or(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        })
+}
+
 /// Where a project's releases stand, from its highest release tag
 /// ([`standing`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
