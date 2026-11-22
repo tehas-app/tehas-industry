@@ -96,14 +96,6 @@ impl Scope {
     }
 }
 
-fn repo_part(s: &str) -> bool {
-    !s.is_empty()
-        && s != "."
-        && s != ".."
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-}
-
 /// The request for a token of `installation`, scoped or not: the path and
 /// the body.
 pub fn token_request(
@@ -113,21 +105,10 @@ pub fn token_request(
     (access_tokens_path(installation), scope.map(Scope::json))
 }
 
-/// The token of GitHub's answer and when it expires (seconds since the
-/// epoch).
-pub fn token_answer(body: &[u8]) -> Result<(String, u64), String> {
-    let token = installation_token(body)?;
-    let expires = token.expires()?;
-    Ok((token.value, expires))
-}
-
 /// The path that answers with the installation of the app on `repo`
 /// (`owner/name`).
 pub fn installation_path(repo: &str) -> Result<String, String> {
-    match repo.split_once('/') {
-        Some((o, n)) if repo_part(o) && repo_part(n) => Ok(format!("/repos/{o}/{n}/installation")),
-        _ => Err(format!("{repo:?} is not owner/name")),
-    }
+    crate::split_repo(repo).map(|(o, n)| format!("/repos/{o}/{n}/installation"))
 }
 
 /// The installation's ID in GitHub's answer.
@@ -145,7 +126,7 @@ pub fn login_answer(body: &[u8]) -> Result<String, String> {
     serde_json::from_slice::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v["slug"].as_str().map(str::to_owned))
-        .filter(|s| repo_part(s))
+        .filter(|s| crate::repo_part(s))
         .map(|s| format!("{s}[bot]"))
         .ok_or_else(|| "GitHub's answer has no app slug".to_owned())
 }

@@ -4,8 +4,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use github_client::app::{
-    App, Scope, installation_answer, installation_path, jwt, key_pair, login_answer, pem_of_base64,
-    token_answer, token_request,
+    App, Scope, installation_answer, installation_path, installation_token, jwt, key_pair,
+    login_answer, pem_of_base64, token_request,
 };
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 
@@ -97,9 +97,11 @@ fn token_request_with_and_without_scope() {
 }
 
 #[test]
-fn token_answer_needs_token_and_expiry() {
+fn the_mint_answer_needs_token_and_expiry() {
+    let t =
+        installation_token(br#"{"token":"ghs_x","expires_at":"1970-01-01T01:00:00Z"}"#).unwrap();
     assert_eq!(
-        token_answer(br#"{"token":"ghs_x","expires_at":"1970-01-01T01:00:00Z"}"#).unwrap(),
+        (t.value.clone(), t.expires().unwrap()),
         ("ghs_x".to_owned(), 3600)
     );
     for bad in [
@@ -109,7 +111,12 @@ fn token_answer_needs_token_and_expiry() {
         r#"{"token":"ghs_x","expires_at":"soon"}"#,
         "not json",
     ] {
-        assert!(token_answer(bad.as_bytes()).is_err(), "{bad}");
+        assert!(
+            installation_token(bad.as_bytes())
+                .and_then(|t| t.expires())
+                .is_err(),
+            "{bad}"
+        );
     }
 }
 

@@ -691,7 +691,8 @@ fn the_app_path_never_reads_the_github_app_or_the_shared_layer() {
         "INDUSTRY_GITHUB_APP_ID",
         "INDUSTRY_GITHUB_APP_INSTALLATION",
         github_client::app::KEY,
-        "github_client::app::",
+        "github_client::app",
+        "app::",
         "ambient",
         "GH_TOKEN\"",
     ] {

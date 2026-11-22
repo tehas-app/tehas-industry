@@ -37,10 +37,10 @@ or the wrong one.
 | github.com web URLs | none | `github-web-urls` 23 in 15 files (the fake's html_url since #1552) (the 9 `strip_prefix` parses are counted by `github-remote-parse` alone); JS again in workshop/assets/industry-chat-queue.model.js:73-86 and milestones.js:30 |
 | The `gh` CLI's token | none (should: github-client, in the check's `allowed`) | `gh-token` 3: fleet/src/github.rs:14, industry/src/github.rs:136, millwright/src/github.rs:632 |
 | gh's config.yml and hosts.yml text | none | industry/src/workshop.rs:783-789, workshop/src/github.rs:2732-2748 |
-| The App's JWT, token mint, installation, scopes | github-client `app` (github-app until I7) | github-client (mint, renew); since I7 `token_answer` reads the mint answer through `installation_token`, one parse (github-client/src/app.rs:118,274) |
+| The App's JWT, token mint, installation, scopes | github-client `app` (github-app until I7) | github-client (mint, renew); since I7 `installation_token` is the one parse of the mint answer (github-client/src/app.rs:255); `token_answer`, which had no caller, went |
 | Secret name INDUSTRY_GITHUB_APP_KEY | settings/src/lib.rs:1677 | github-client/src/app.rs:18 (a second const; github-client does not depend on settings) |
 | INDUSTRY_GITHUB_APP_ID | settings/src/lib.rs:1686 | settings/src/lib.rs:1839 (literal), industry/src/host/github_setup.rs:350 (own const), host/settings_phase.rs:328 (literal) |
-| owner/name validity | github-client `split_repo` | github-client `app::repo_part`, settings `is_repo`, wizard `valid_repo`, millwright main.rs:342 and factory/read.rs:385 |
+| owner/name validity | github-client `split_repo` | settings `is_repo`, wizard `valid_repo`, millwright main.rs:342 and factory/read.rs:385 |
 | Rate-limit signals and waits | github-client/src/limit.rs | meter.rs:62-75 (a second header parser), anonymous.rs:22-25,99-113 (a third, with its own waits) |
 | Request headers (x-github-api-version, Accept, Bearer) | github-client | lib.rs, repo.rs, download.rs, anonymous.rs (4 builders), millwright/src/github.rs |
 | The write budget per pass, refusal hold | queue/src/budget.rs, queue/src/fields.rs:183-262 | policy of the adapter held in the core (R6) |
@@ -518,9 +518,9 @@ factory-api; queue's settings went in I3).
 ### R9 and R10
 
 Not graded at I0. R9: the 1.x list is held by `api/surface-1.0.txt`; there
-is no 2.0 list yet. Two couplings to watch: the surface generator reads 28
-source files of 10 crates by path and names about 29 functions and consts
-(xtask/src/surface/mod.rs:105-1037), so any carve of those files moves the
+is no 2.0 list yet. Two couplings to watch: the surface generator reads 27
+source files of 9 crates by path and names about 29 functions and consts
+(xtask/src/surface/mod.rs:105-1035), so any carve of those files moves the
 generator in the same pull request; and `wire::status::View` embeds other
 crates' types in the public `status --json`.
 

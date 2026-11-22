@@ -131,17 +131,19 @@ pub fn encoded(text: &str) -> String {
 /// `repo` as its owner and name, each only letters, digits and `-_.`, so
 /// either can go into a URL path as it is.
 pub fn split_repo(repo: &str) -> Result<(&str, &str), String> {
-    let ok = |s: &str| {
-        !s.is_empty()
-            && s != "."
-            && s != ".."
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    };
     match repo.split_once('/') {
-        Some((owner, name)) if ok(owner) && ok(name) => Ok((owner, name)),
+        Some((owner, name)) if repo_part(owner) && repo_part(name) => Ok((owner, name)),
         _ => Err(format!("{repo:?} is not owner/name")),
     }
+}
+
+/// Whether `s` can be one half of `owner/name`, or an app's slug.
+pub(crate) fn repo_part(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 /// What GitHub answered to one request, read whole.
