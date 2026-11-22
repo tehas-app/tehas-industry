@@ -8,19 +8,25 @@ use crate::{Api, HOST_START, NEEDED, OPTIONAL, Start, StartAsk, start_args};
 
 const USAGE: &str = include_str!("../../tests/fixtures/start-usage.txt");
 
-/// The feature turns the host start on where a factory has it; a factory
-/// without it is still managed, and its millwright keeps the grant.
+/// Every millwright start is the factory's own `tehas start`, so a factory
+/// without the feature is not one industry manages: no label stands in.
 #[test]
-fn the_feature_is_optional() {
+fn the_feature_is_needed() {
     assert_eq!(HOST_START, "host-start");
-    assert!(OPTIONAL.contains(&HOST_START));
-    assert!(!NEEDED.contains(&HOST_START));
-    let api = Api::parse(
+    assert!(NEEDED.contains(&HOST_START));
+    assert!(!OPTIONAL.contains(&HOST_START));
+    let with = Api::parse(
         &serde_json::json!({"api": 1, "repo": "acme/web", "features": NEEDED}).to_string(),
     )
     .unwrap();
-    assert!(api.check_manageable().is_ok());
-    assert!(!api.has(HOST_START));
+    assert!(with.check_manageable().is_ok());
+    let rest: Vec<&str> = NEEDED.into_iter().filter(|f| *f != HOST_START).collect();
+    let without = Api::parse(
+        &serde_json::json!({"api": 1, "repo": "acme/web", "features": rest}).to_string(),
+    )
+    .unwrap();
+    let e = without.check_manageable().unwrap_err().to_string();
+    assert_eq!(e, "the factory lacks \"host-start\"");
 }
 
 #[test]

@@ -1000,6 +1000,12 @@ fn github(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
             fill(&f, &BTreeMap::new(), &[("issue", "<n>"), ("", "<action>")])?
         ));
     }
+    for f in code.formats(MARKER, "asked_line")? {
+        all.insert(format!(
+            "marker {}",
+            fill(&f, &BTreeMap::new(), &[("key", "<key>")])?
+        ));
+    }
     for w in literals(code.function(MARKER, "word")?.block) {
         all.insert(format!("marker-action {w}"));
     }

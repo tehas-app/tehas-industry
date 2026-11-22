@@ -650,6 +650,39 @@ sentence now names both verbs. Industry's tick code goes with them:
 (`choices`, `plan_question`, `answer_tick`). The distinctive removed
 names are in `retired.names`.
 
+### Every millwright start is `tehas start`
+
+tehas 2.0 drops the millwright's grant (plan I9, "What tehas 2.0
+removes"). Industry goes first: every start millwright asks for is the
+factory's own `tehas start`, run as its user, on the approval of the
+allowed person who applied `tehas:ready`. Authority stays with that
+person, and the decision comment names them. The batch millwright applies
+no `tehas:ready`; the chat millwright's (`MW_GRANT`) goes in a later pull
+request. Every tehas industry manages has `host-start` (since v0.30.2), so
+nothing that works today stops. A host start carries no comment to the
+cycle, so millwright no longer decides `change`.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory_api::NEEDED` holds `HOST_START` (`host-start`), and `OPTIONAL` no longer does. A factory whose `tehas api` lacks it is not managed: the loop says "not managed: the factory lacks \"host-start\"", and the batch millwright skips it | `factory-api` const (its value and array length); `feature-word` | The loop and every caller of `Api::check_manageable`; the batch millwright. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, and drive a tehas release that lists `host-start`, so they are not affected |
+| The decision comment for a retry says "Millwright approves it from the host now, with `tehas start`, for `<login>`'s approval". The line "Millwright applies `tehas:ready` now; the dispatcher starts the cycle within the millwright's grant." is gone | comment text, not promised | People reading the issue |
+| The marker action `change` is gone: millwright writes only `retry`, `person` and `ask`. A comment written before with `action=change` still reads as a start, so it still counts against the limit | `marker-action` | tehas's dispatcher, which read `change` under the grant and reads none under `tehas start`; the millwright skills (their text changes in the skills pull request, which adds `action=change` to `retired.names`) |
+| A question the script asks itself, not the model, ends with `<!-- tehas:millwright asked=<key> -->` (key `no-park`). Millwright knows it asked by that line, so the question's words may change. A comment from before the line is known by the words it was asked in until 2.0 ships | `marker` (added) | Millwright itself |
+
+Gone with it, all internal: the millwright crate's `StartBy` and
+`Factory::start_by`, `comment::render_by` (`comment::render` takes the
+approving person), industry's `millwright::start_by` and
+`millwright::ask_start_by` (now `can_start` and `ask_can_start`), and the
+label arm of the run; `Action::Change` with its check rules, `Decision::change`,
+`Facts::last_change`, `comment::change_of` and the model's `change`
+field; and the millwright's `Factory::gives_files`. The distinctive names
+are in `retired.names`. The settings side of `gives_files`
+(`TEHAS_WORK_IMAGES` and `TEHAS_WORK_FILES` read into the millwright
+settings) now has no reader and goes with I12's config rewrite. The
+grant's other parts (the feed, `MW_GRANT`, `TEHAS_MILLWRIGHT_APP`,
+`TEHAS_MILLWRIGHT_MAX_RETRIES`, the millwright skills' text) go in later
+pull requests.
+
 ### All hands is gone
 
 tehas 2.0 drops all-hands (`tehas:all-hands`, `status.allHands`, the
