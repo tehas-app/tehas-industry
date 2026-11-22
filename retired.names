@@ -605,6 +605,12 @@ cli::elevate	#1595
 /v1/cluster	#1597
 cluster is read-only	#1597
 tehas-energy.service	#1597
+
+# I8, first part: the factory's MCP reads are named and typed in the mcp
+# crate; the concierge gate's tool list is mcp's FactoryTool::DASHBOARD, and a
+# session's logs are read by factory-api's SessionDetail::has_log.
+gate::ALLOWED	#1599
+record::has_log	#1599
 # The per-role apps' refusals, removed at I12's fifth pull request: their
 # settings in industry.toml are unknown keys (1.0 refused each at load),
 # industry upgrade unsets their secrets and millwright's token

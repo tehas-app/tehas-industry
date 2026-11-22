@@ -943,6 +943,7 @@ fn chat_send_takes_a_name_text_and_a_bounded_wait() {
 /// long line is cut, and keys it does not show are named, not printed.
 #[test]
 fn status_lines_are_bounded() {
+    use factory_api::mcp::StatusLines;
     use mcp::verbs::{STATUS_ITEMS_MAX, STATUS_LINE_MAX, status_lines};
     let cycles: Vec<Value> = (1..=25)
         .map(|n| {
@@ -960,7 +961,7 @@ fn status_lines_are_bounded() {
         "prototypes": [{"issue": 1}],
         "stale": true,
     }));
-    let lines = status_lines(&answer).unwrap();
+    let lines = status_lines(&StatusLines::read(&answer).unwrap()).unwrap();
     let text = lines.join("\n");
     assert!(text.len() < 4000, "{} bytes:\n{text}", text.len());
     assert!(
@@ -1002,6 +1003,8 @@ fn status_lines_are_bounded() {
 
 #[test]
 fn status_lines_need_a_status() {
-    let err = mcp::verbs::status_lines(&json!({"queue": {"inLine": 1}})).unwrap_err();
+    use factory_api::mcp::StatusLines;
+    let answer = StatusLines::read(&json!({"queue": {"inLine": 1}})).unwrap();
+    let err = mcp::verbs::status_lines(&answer).unwrap_err();
     assert!(err.contains("no status"), "{err}");
 }

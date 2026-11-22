@@ -1,6 +1,7 @@
 //! `industry-concierge` as a program: what stops it, what it prints, and one
 //! message through the whole of it against fakes.
 
+use mcp::FactoryTool;
 use testing::fake_mcp;
 
 use testing::fake_http as fake;
@@ -300,8 +301,8 @@ fn a_start_ends_a_turn_the_last_stop_cut() {
     let github = fake::start();
     github.set("/repos/acme/web", 200, &json!({"private": false}));
     let script = fake_mcp::Script::default()
-        .tool("factory_status", json!({"repo": "acme/web"}))
-        .tool("factory_issues", json!({}));
+        .tool(FactoryTool::Status.name(), json!({"repo": "acme/web"}))
+        .tool(FactoryTool::Issues.name(), json!({}));
     let mcp = fake_mcp::start(script);
     let gateway = fake::start();
 
@@ -347,10 +348,10 @@ fn a_message_goes_through_the_program() {
     github.set("/repos/acme/web", 200, &json!({"private": false}));
     let script = fake_mcp::Script::default()
         .tool(
-            "factory_status",
+            FactoryTool::Status.name(),
             json!({"repo": "acme/web", "paused": false}),
         )
-        .tool("factory_issues", json!({}));
+        .tool(FactoryTool::Issues.name(), json!({}));
     let mcp = fake_mcp::start(script);
     let gateway = fake::start();
     gateway.set(

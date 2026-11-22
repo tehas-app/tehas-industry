@@ -3,6 +3,7 @@ use crate::facts;
 use concierge::store::{self, Kind, Secret, Store};
 use concierge::tools::{self, Scope};
 use facts::FakeFacts;
+use mcp::FactoryTool;
 use model_client::Call;
 use serde_json::{Value, json};
 use testing::TestDir;
@@ -276,7 +277,7 @@ async fn offer_wizard_is_not_offered_where_the_wizard_is_off() {
 async fn unknown_tool_is_an_error() {
     let s = setup();
     let facts = FakeFacts::default();
-    for name in ["shell", "", "ISSUE", "factory_log"] {
+    for name in ["shell", "", "ISSUE", FactoryTool::Log.name()] {
         let got = s.run(&facts, name, json!({"number": 12})).await;
         assert!(is_error(&got));
         if !name.is_empty() {
