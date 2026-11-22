@@ -4,8 +4,8 @@
 
 use settings::envfile::sets;
 
-use super::layout::Layout;
 use crate::create::Runner;
+use crate::layout::Layout;
 
 /// The layer a factory's own secrets are in, or the shared one.
 pub fn layer(factory: Option<&str>) -> String {

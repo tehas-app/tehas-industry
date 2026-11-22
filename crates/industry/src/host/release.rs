@@ -1,12 +1,13 @@
-//! Industry's releases: the files of a tag, and the signature each one
-//! carries, made with industry's own key (`deploy/minisign.pub`), not tehas's.
+//! Industry's releases: the signature each file of a tag carries, made
+//! with industry's own key (`deploy/minisign.pub`), not tehas's.
 //! Obeya's releases too, which come from their own repository signed with
 //! Obeya's own key, whose public half the settings name (`[obeya.release]`).
+//! The names of the releases and their files are the layout's
+//! ([`crate::layout::release`]).
 
 use minisign_verify::{PublicKey, Signature};
 
-/// Where the releases are.
-pub const REPO: &str = "tehas-app/tehas-industry";
+use crate::layout::release::OBEYA_PROGRAM;
 
 /// The key every release is signed with.
 pub const PUBLIC_KEY: &str = include_str!("../../../../deploy/minisign.pub");
@@ -20,26 +21,6 @@ pub fn version() -> &'static str {
 /// laptop asks a host which release it runs.
 pub fn tag() -> String {
     format!("v{}", version())
-}
-
-/// `uname -m` as a release's architecture.
-pub fn arch(uname_m: &str) -> Result<&'static str, String> {
-    match uname_m.trim() {
-        "x86_64" | "amd64" => Ok("x86_64"),
-        "aarch64" | "arm64" => Ok("aarch64"),
-        other => Err(format!("no release is built for {other}")),
-    }
-}
-
-/// The tarball of a tag for an architecture.
-pub fn tarball(tag: &str, arch: &str) -> String {
-    format!("industry-{tag}-linux-{arch}.tar.gz")
-}
-
-/// The tarball, its hash and its signature.
-pub fn files(tag: &str, arch: &str) -> [String; 3] {
-    let t = tarball(tag, arch);
-    [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
 }
 
 /// `data` is the release's `file` of `tag`, signed with `key`: the
@@ -82,23 +63,6 @@ fn verify_signed(
 /// `verify_with` the release key.
 pub fn verify(data: &[u8], signature: &str, tag: &str, file: &str) -> Result<(), String> {
     verify_with(PUBLIC_KEY, data, signature, tag, file)
-}
-
-/// Where Obeya's releases are.
-pub const OBEYA_REPO: &str = "tehas-app/tehas-obeya";
-
-/// Obeya's program, the one file its tarball must hold.
-pub const OBEYA_PROGRAM: &str = "tehas-obeya";
-
-/// Obeya's tarball of a tag for an architecture.
-pub fn obeya_tarball(tag: &str, arch: &str) -> String {
-    format!("{OBEYA_PROGRAM}-{tag}-linux-{arch}.tar.gz")
-}
-
-/// Obeya's tarball, its hash and its signature.
-pub fn obeya_files(tag: &str, arch: &str) -> [String; 3] {
-    let t = obeya_tarball(tag, arch);
-    [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
 }
 
 /// Whether `key` reads as a minisign public key.

@@ -224,12 +224,12 @@ impl std::fmt::Debug for FactorySecrets {
 pub type Reader = Arc<dyn Fn(&str) -> Result<Value, String> + Send + Sync>;
 
 /// The readers of industry's own records, one per tool that answers from
-/// them. `industry::mcp` holds the two the server is meant to be given: the
-/// scheduler's snapshot and the gateway's totals.
+/// them: the scheduler's snapshot and the gateway's totals (docs/mcp.md).
 pub struct Records {
-    /// What `industry_schedule` answers: `industry::mcp::schedule`.
+    /// What `industry_schedule` answers: the factory's row of the loop's
+    /// snapshot.
     pub schedule: Reader,
-    /// What `industry_spend` answers: `industry::mcp::spend`.
+    /// What `industry_spend` answers: the factory's token totals.
     pub spend: Reader,
 }
 

@@ -61,10 +61,10 @@ are one text.
 
 `crates/mcp/tests/it/output.rs` holds each sample to its schema, `tools/list`
 to the files, and each answer of the server in its tests to its schema.
-`crates/industry/tests/it/mcp_records.rs` runs the server with the real
-readers of the scheduler and the gateway, and holds their answers to the
-schemas and to the samples, so those two samples are answers and not
-hand-written.
+`crates/industry/tests/it/mcp_records.rs` runs the server with readers
+made of industry's own parts for the scheduler and the gateway, and holds
+their answers to the schemas and to the samples, so those two samples are
+answers and not hand-written.
 
 ## The scheduler and the gateway
 
@@ -74,10 +74,10 @@ it spends. Each takes `factory`, the one argument it declares, and is refused
 for a factory the key does not name the same way the factory tools are. Each
 answers from records industry already keeps and asks no factory anything.
 The server holds no paths and no clock for them: `Config::from_options` takes
-the two readers as `Records`, and `industry::mcp` holds the two it is meant to
-be given.
+the two readers as `Records`. Nothing starts the server yet; the test above
+makes the two it is meant to be given.
 
-`industry_schedule` is `industry::mcp::schedule`: the factory's row of the
+`industry_schedule` is `industry::status::schedule`: the factory's row of the
 snapshot the loop writes each turn (`status.json`, the file `industry status`
 reads), its pool, and what follows from the two.
 
@@ -104,7 +104,7 @@ with `version`, `latest` and `behind`). It is null when the factory did not
 answer, answered stale or runs a tehas before v0.25.1, and each value in it is
 null when the factory does not know it.
 
-`industry_spend` is `industry::mcp::spend`: the answer of `usage --json`, the
+`industry_spend` is `industry::usage_db::answer_at`: the answer of `usage --json`, the
 same reader the workshop's Token use panel is built from (#57), for the one
 factory. `hours` holds the last 24 hours and `days` the last 30, one row per
 pool, model, person and issue. A request whose usage the gateway could not read is

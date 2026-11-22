@@ -6,16 +6,15 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-pub use settings::bridge::{PREFIX, bridge, concierge_address, obeya_address, wizard_address};
 use settings::{Settings, envfile};
 
-use super::answers::Answers;
 use super::creds;
 use super::github_setup::{self, RealClock};
-use super::layout::{Layout, USER};
 use super::preflight::{self, BRIDGE, Facts};
 use super::prompt::Prompt;
 use crate::create::Runner;
+use crate::layout::answers::Answers;
+use crate::layout::{Layout, USER};
 
 /// What a preseeded run is left waiting for.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -445,7 +444,7 @@ pub fn run<R: Runner, P: Prompt>(
         });
     }
     let s = load(&settings_dir(l, a))?;
-    let b = bridge(&s)?;
+    let b = settings::bridge::bridge(&s)?;
     let clashes = preflight::clashes(facts, b);
     if !clashes.is_empty() {
         return Err(clashes.join("\n"));

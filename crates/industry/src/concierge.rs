@@ -39,13 +39,12 @@ use sha2::{Digest, Sha256};
 
 use crate::create::{self, Machine, Runner, Step, as_user, run_steps};
 use crate::github;
-use crate::host::layout::Layout;
-use crate::host::settings_phase::{self, concierge_address};
-use crate::host::units::concierge_units;
+use crate::layout::Layout;
 use crate::workshop::{
     PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
     put_in, strings, unless, word,
 };
+use settings::bridge::concierge_address;
 
 /// The container, and the user that runs the service in it.
 pub const CONTAINER: &str = "concierge";
@@ -326,7 +325,7 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
     // Caddy reaches the container from the bridge's own address and writes
     // `address_header` itself, so that is the one peer the header is
     // believed from (#1306).
-    let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let mut v = json!({"concierge": c, "gateway_url": g.url, "proxy": bridge});
     if !wizard.is_empty() {
         v["wizard"] = json!(wizard);
@@ -595,7 +594,7 @@ pub fn create<R: Runner>(
     let app = settings::app_id(s, &tokens)
         .and_then(|id| github_client::app::App::from(id, &settings::app_key(&tokens)?))
         .map_err(Stop::Settings)?;
-    let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let address = concierge_address(bridge);
     let bin = l.bin();
     if !bin.join(PROGRAM).is_file() {
@@ -692,4 +691,29 @@ pub fn status<R: Runner>(r: &R) -> Result<String, Stop> {
         )));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+const CONCIERGE: [(&str, &str); 2] = [
+    (
+        "industry-concierge.service",
+        include_str!("../../../deploy/concierge/industry-concierge.service"),
+    ),
+    (
+        "industry-concierge.service.d/zzzz-sandbox.conf",
+        include_str!("../../../deploy/concierge/zzzz-sandbox.conf"),
+    ),
+];
+
+/// The units inside the concierge's container, from `deploy/concierge/`, as
+/// (file name under `/etc/systemd/system`, contents).
+pub fn concierge_units() -> Vec<(String, String)> {
+    let fill = |text: &str| {
+        text.replace("@STATE@", STATE)
+            .replace("@CONFIG@", CONFIG)
+            .replace("@SECRETS@", SECRETS)
+    };
+    CONCIERGE
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
 }

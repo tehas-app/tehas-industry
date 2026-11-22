@@ -12,13 +12,13 @@ use crate::common;
 use std::net::Ipv4Addr;
 
 use common::Host;
-use industry::host::layout::Layout;
 use industry::host::names::{
     ConciergeNames, ObeyaNames, REFUSED, Sites, WizardNames, WorkshopNames, apply, caddyfile,
     caddyfile_of,
 };
-use industry::host::settings_phase::{PREFIX, concierge_address, obeya_address, wizard_address};
+use industry::layout::Layout;
 use industry::workshop::CONTAINER;
+use settings::bridge::{PREFIX, concierge_address, obeya_address, wizard_address};
 
 fn root() -> testing::TestDir {
     testing::TestDir::new("industry-names")

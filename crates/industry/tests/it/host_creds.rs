@@ -10,7 +10,7 @@ use industry::create::Runner;
 use industry::host::creds::{
     DEPLOY_TOKEN, deploy_reader, deploy_token, layer, names, set, set_value, unset,
 };
-use industry::host::layout::Layout;
+use industry::layout::Layout;
 
 #[derive(Default)]
 struct Fake {

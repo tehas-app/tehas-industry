@@ -1,13 +1,37 @@
 //! What the industry MCP server's `industry_schedule` and `industry_spend`
-//! read (`industry::mcp`, docs/mcp.md): the loop's snapshot and the gateway's
-//! records, one factory at a time, and an error rather than an empty answer
-//! when a record is not there.
+//! read (docs/mcp.md): the loop's snapshot and the gateway's records, one
+//! factory at a time, and an error rather than an empty answer when a record
+//! is not there. Nothing starts the server yet, so its two readers are
+//! written here, of industry's own parts (`status::schedule` over the
+//! snapshot, `usage_db::answer_at`), and held to the tools' samples.
+
+use std::path::Path;
 
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
 use industry::status::{Factory, Pool, STOPPED_AFTER, Snapshot};
+use serde_json::Value;
 use testing::TestDir;
+
+/// `factory`'s place in the schedule, from the snapshot the loop left in its
+/// state directory `state`, read at `now`. A snapshot that is not there or
+/// does not read, and a factory it does not hold, are each an error and not
+/// an empty answer: the loop has not decided anything for it yet.
+fn schedule(state: &Path, factory: &str, now: DateTime<Utc>) -> Result<Value, String> {
+    let snapshot = industry::load_status(state)?;
+    let answer = industry::status::schedule(&snapshot, factory, now.timestamp())
+        .ok_or_else(|| format!("{factory}: not in the loop's last snapshot"))?;
+    serde_json::to_value(answer).map_err(|e| e.to_string())
+}
+
+/// `factory`'s token totals from the gateway's records file `records`, read
+/// at `now`: `usage --json`'s answer. A records file that does not read is
+/// an error, never a total of zero.
+fn spend(records: &Path, factory: &str, now: DateTime<Utc>) -> Result<Value, String> {
+    let answer = industry::usage_db::answer_at(records, now, factory)?;
+    serde_json::to_value(answer).map_err(|e| e.to_string())
+}
 
 fn dir() -> TestDir {
     TestDir::new("industry-mcp-records")
@@ -71,7 +95,7 @@ fn the_schedule_is_the_factory_s_row_of_the_last_turn_and_its_pool() {
     let d = dir();
     industry::save_status(d.path(), &snapshot(30)).unwrap();
     let at = now().timestamp() - 30;
-    let got = industry::mcp::schedule(d.path(), "acme-web", now()).unwrap();
+    let got = schedule(d.path(), "acme-web", now()).unwrap();
     assert_eq!(got["at"], at);
     assert_eq!(got["age"], 30);
     assert_eq!(got["stopped"], false);
@@ -96,7 +120,7 @@ fn the_schedule_is_the_factory_s_row_of_the_last_turn_and_its_pool() {
     // The other factory's row is not in the answer.
     assert!(!got.to_string().contains("acme-api"), "{got}");
 
-    let other = industry::mcp::schedule(d.path(), "acme-api", now()).unwrap();
+    let other = schedule(d.path(), "acme-api", now()).unwrap();
     assert_eq!(other["limit_until"], serde_json::Value::Null, "never set");
     assert_eq!(other["limit_expired"], false);
 }
@@ -105,7 +129,7 @@ fn the_schedule_is_the_factory_s_row_of_the_last_turn_and_its_pool() {
 fn a_stopped_loop_says_so_and_its_limit_has_run_out() {
     let d = dir();
     industry::save_status(d.path(), &snapshot(STOPPED_AFTER + 1)).unwrap();
-    let got = industry::mcp::schedule(d.path(), "acme-web", now()).unwrap();
+    let got = schedule(d.path(), "acme-web", now()).unwrap();
     assert_eq!(got["stopped"], true);
     assert_eq!(got["limit_expired"], true, "{got}");
 }
@@ -113,10 +137,10 @@ fn a_stopped_loop_says_so_and_its_limit_has_run_out() {
 #[test]
 fn no_snapshot_and_a_factory_it_does_not_hold_are_errors() {
     let d = dir();
-    let err = industry::mcp::schedule(d.path(), "acme-web", now()).unwrap_err();
+    let err = schedule(d.path(), "acme-web", now()).unwrap_err();
     assert!(err.contains("has the loop run here"), "{err}");
     industry::save_status(d.path(), &snapshot(30)).unwrap();
-    let err = industry::mcp::schedule(d.path(), "acme-new", now()).unwrap_err();
+    let err = schedule(d.path(), "acme-new", now()).unwrap_err();
     assert!(err.contains("acme-new"), "{err}");
 }
 
@@ -159,7 +183,7 @@ fn the_spend_is_the_factory_s_hours_and_days_with_unknown_usage_counted() {
         .concat(),
     )
     .unwrap();
-    let got = industry::mcp::spend(&records, "acme-web", now()).unwrap();
+    let got = spend(&records, "acme-web", now()).unwrap();
     for span in ["hours", "days"] {
         let rows: Vec<&serde_json::Value> = got[span]
             .as_array()
@@ -184,16 +208,16 @@ fn a_records_file_that_does_not_read_is_an_error_not_a_zero() {
     let d = dir();
     let records = d.path().join("records.jsonl");
     std::fs::create_dir(&records).unwrap();
-    assert!(industry::mcp::spend(&records, "acme-web", now()).is_err());
+    assert!(spend(&records, "acme-web", now()).is_err());
     let gone = d.path().join("no-such-dir/records.jsonl");
-    let err = industry::mcp::spend(&gone, "acme-web", now()).unwrap_err();
+    let err = spend(&gone, "acme-web", now()).unwrap_err();
     assert!(err.contains("no state directory"), "{err}");
 }
 
 /// A caller key the server takes: 32 characters or more of `A-Za-z0-9_-`.
 const CALLER: &str = "callerkey-0123456789abcdef0123456789";
 
-/// The industry MCP server with the readers `industry::mcp` holds, over the
+/// The industry MCP server with the two readers above, over the
 /// snapshot and the records file in `d`, read at `now()`. The factory's own
 /// server is never asked, so its URL is one nothing answers.
 async fn server(d: &TestDir) -> mcp::Client {
@@ -202,8 +226,8 @@ async fn server(d: &TestDir) -> mcp::Client {
     let state = d.path().to_owned();
     let records_file = d.path().join("records.jsonl");
     let records = Records {
-        schedule: Arc::new(move |name: &str| industry::mcp::schedule(&state, name, now())),
-        spend: Arc::new(move |name: &str| industry::mcp::spend(&records_file, name, now())),
+        schedule: Arc::new(move |name: &str| schedule(&state, name, now())),
+        spend: Arc::new(move |name: &str| spend(&records_file, name, now())),
     };
     let options = settings::McpOptions {
         listen: "127.0.0.1:0".parse().unwrap(),

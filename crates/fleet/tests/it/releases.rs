@@ -326,12 +326,12 @@ fn the_arch_maps_as_arch_does_and_anything_else_is_refused_before_any_read() {
     }
 }
 
-// The copies against the originals in `industry::host::release`, so a
+// The copies against the originals in `industry::layout::release`, so a
 // change on either side fails here rather than drifting.
 
 #[test]
 fn repo_follows_industry() {
-    assert_eq!(releases::REPO, industry::host::release::REPO);
+    assert_eq!(releases::REPO, industry::layout::release::REPO);
 }
 
 #[test]
@@ -339,7 +339,11 @@ fn arch_follows_industry() {
     for m in [
         "x86_64", "amd64", "aarch64", "arm64", "x86_64\n", "riscv64", "",
     ] {
-        assert_eq!(releases::arch(m), industry::host::release::arch(m), "{m:?}");
+        assert_eq!(
+            releases::arch(m),
+            industry::layout::release::arch(m),
+            "{m:?}"
+        );
     }
 }
 
@@ -352,11 +356,11 @@ fn tarball_and_files_follow_industry() {
     ] {
         assert_eq!(
             releases::tarball(tag, arch),
-            industry::host::release::tarball(tag, arch)
+            industry::layout::release::tarball(tag, arch)
         );
         assert_eq!(
             releases::files(tag, arch),
-            industry::host::release::files(tag, arch)
+            industry::layout::release::files(tag, arch)
         );
     }
     assert_eq!(

@@ -4,7 +4,7 @@
 //! `github-client`. Nothing is downloaded: a check that fetched the tarball
 //! would become the thing it reports on.
 //!
-//! The names below are copies of `industry::host::release`, so this crate
+//! The names below are copies of `industry::layout::release`, so this crate
 //! does not depend on `industry`. The tests pin each copy against the
 //! original.
 

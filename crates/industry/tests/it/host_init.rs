@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use common::{Host, Script};
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::host::answers::{Answers, save};
 use industry::host::check;
 use industry::host::cli::{
     elevate, elevate_concierge, elevate_obeya, elevate_wizard, elevate_workshop, is_root,
 };
 use industry::host::init::{Outcome, Stop, run, units_only};
-use industry::host::layout::Layout;
 use industry::host::prompt::Never;
+use industry::layout::Layout;
+use industry::layout::answers::{Answers, save};
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -315,7 +315,7 @@ fn asked_answers_are_kept() {
     p.lines
         .extend(["git@github.com:acme/settings.git".into(), String::new()]);
     run(&h, &l, None, &mut p, &mut quiet()).unwrap();
-    let kept = industry::host::answers::load(&l).unwrap().unwrap();
+    let kept = industry::layout::answers::load(&l).unwrap().unwrap();
     assert_eq!(kept, answers());
 }
 
