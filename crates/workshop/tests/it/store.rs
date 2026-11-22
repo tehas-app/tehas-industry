@@ -6,7 +6,7 @@ use queue::{Order, Pin};
 use testing::TestDir;
 use workshop::line::{Kind, Line};
 use workshop::shift::{ShiftEnd, Why};
-use workshop::store::{HistoryRow, Store};
+use workshop::store::{ChangeRow, Filed, HistoryRow, Store};
 
 fn dir() -> TestDir {
     TestDir::new("chat-store")
@@ -458,4 +458,112 @@ fn guard_holds_are_counted_by_factory_and_day_and_survive_a_reopen() {
     assert_eq!(s.guard_holds("tehas", "2026-11-04").unwrap(), 2);
     assert_eq!(s.guard_holds("tehas", "2026-11-05").unwrap(), 1);
     assert_eq!(s.guard_holds("lab", "2026-11-04").unwrap(), 1);
+}
+
+/// A wizard draft's row, as `Store` and as the store kept it before the
+/// rows were typed: the JSON text is the same, so a kept row still reads.
+#[test]
+fn a_filed_draft_keeps_its_row_as_before() {
+    let d = dir();
+    let p = d.path().join("chat.db");
+    let s = open(&p);
+    assert_eq!(s.filed("acme-web", "Janit", "d1").unwrap(), None);
+    let pending = Filed::Pending { at: Some(1_700) };
+    s.set_filed("acme-web", "Janit", "d1", &pending).unwrap();
+    assert_eq!(s.filed("acme-web", "janit", "d1").unwrap(), Some(pending));
+    let issue = Filed::Issue {
+        number: 42,
+        url: "https://github.com/acme/acme-web/issues/42".into(),
+    };
+    s.set_filed("acme-web", "janit", "d2", &issue).unwrap();
+    s.set_filed("acme-web", "janit", "d3", &Filed::Pending { at: None })
+        .unwrap();
+    let kept = |key: &str| -> String {
+        rusqlite::Connection::open(&p)
+            .unwrap()
+            .query_row(
+                "SELECT value FROM kv WHERE factory = 'acme-web' AND key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        kept("wizard-draft:janit:d1"),
+        r#"{"pending":true,"at":1700}"#
+    );
+    assert_eq!(
+        kept("wizard-draft:janit:d2"),
+        r#"{"number":42,"url":"https://github.com/acme/acme-web/issues/42"}"#
+    );
+    assert_eq!(kept("wizard-draft:janit:d3"), r#"{"pending":true}"#);
+    assert_eq!(s.filed("acme-web", "janit", "d2").unwrap(), Some(issue));
+    s.forget_filed("acme-web", "janit", "d2").unwrap();
+    assert_eq!(s.filed("acme-web", "janit", "d2").unwrap(), None);
+}
+
+/// A kept row of neither shape reads as a press that recorded no issue,
+/// with its time when it has one, as the workshop read rows before they were
+/// typed: a retry then looks on GitHub, or files again once the press is old.
+#[test]
+fn a_filed_row_of_neither_shape_is_a_lost_press() {
+    let d = dir();
+    let p = d.path().join("chat.db");
+    let s = open(&p);
+    let db = rusqlite::Connection::open(&p).unwrap();
+    for (draft, row, at) in [
+        ("d1", "{}", None),
+        ("d2", r#"{"pending":false,"at":1700}"#, Some(1700)),
+        ("d3", r#"{"at":"soon"}"#, None),
+        ("d4", r#"{"number":"7","url":"u"}"#, None),
+        ("d6", "[]", None),
+        ("d7", "\"pending\"", None),
+    ] {
+        db.execute(
+            "INSERT INTO kv (factory, key, value) VALUES ('acme-web', ?1, ?2)",
+            [format!("wizard-draft:janit:{draft}"), row.to_owned()],
+        )
+        .unwrap();
+        assert_eq!(
+            s.filed("acme-web", "janit", draft).unwrap(),
+            Some(Filed::Pending { at }),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn changes_are_kept_oldest_first_as_before() {
+    let d = dir();
+    let p = d.path().join("chat.db");
+    let s = open(&p);
+    assert!(s.changes("acme-web", 7).unwrap().is_empty());
+    s.note_change("acme-web", 7, "janit", 100).unwrap();
+    s.note_change("acme-web", 7, "mona", 200).unwrap();
+    assert_eq!(
+        s.changes("acme-web", 7).unwrap(),
+        vec![
+            ChangeRow {
+                login: "janit".into(),
+                at: 100
+            },
+            ChangeRow {
+                login: "mona".into(),
+                at: 200
+            },
+        ]
+    );
+    let kept: String = rusqlite::Connection::open(&p)
+        .unwrap()
+        .query_row(
+            "SELECT value FROM kv WHERE factory = 'acme-web' AND key = 'wizard-change:7'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        kept,
+        r#"[{"login":"janit","at":100},{"login":"mona","at":200}]"#
+    );
+    assert!(s.changes("acme-web", 8).unwrap().is_empty());
 }

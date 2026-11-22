@@ -19,7 +19,7 @@
 //!   - `factory` `{from: "factory_sessions"|"factory_status", plan_line,
 //!     turn, started, ended, input}`, `plan_line` the factory's line whole.
 //!
-//!   Every text is masked (`console::mask_secrets`) and cut at 64 KiB; past
+//!   Every text is masked (`scrub::mask_secrets`) and cut at 64 KiB; past
 //!   2 MiB the oldest events are left out. `capped` says either happened.
 //!   `unread` names the reads that failed: `edits`, `states`, `presses`,
 //!   `factory_sessions`, `factory_status`.

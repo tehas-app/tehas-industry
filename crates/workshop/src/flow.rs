@@ -8,8 +8,8 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::console::mask_secrets;
 use crate::obeya::Machine;
+use crate::scrub::mask_secrets;
 use crate::store::{ChatRow, HistoryRow};
 
 /// The most of one text an event holds, in bytes.
