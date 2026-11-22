@@ -7,7 +7,10 @@
 //! copied whole to a scratch folder and rewritten there with
 //! `settings::rewritten_copy`, the upgrade's own rewrite, then loaded with
 //! `settings::load`, which checks every factory of it. The path itself
-//! is only read. An instance is named by its directory under the path.
+//! is only read. An instance is named by its directory under the path, and
+//! a factory by its instance and its directory under `factories/`: an
+//! instance that loads says `pass <instance>/<factory>` for each factory
+//! it loaded, then `pass <instance>`, so the lines show what was covered.
 
 use std::path::{Path, PathBuf};
 
@@ -56,9 +59,12 @@ pub fn config_check(settings: &Path, scratch: &Path) -> Checked {
         let name = instance_name(settings, dir);
         let copy = scratch.join(i.to_string());
         match check_one(dir, &copy) {
-            Ok(changes) => {
+            Ok((changes, factories)) => {
                 for c in changes {
                     out.lines.push(format!("changed {name}: {c}"));
+                }
+                for f in factories {
+                    out.lines.push(format!("pass {name}/{f}"));
                 }
                 out.lines.push(format!("pass {name}"));
             }
@@ -75,12 +81,13 @@ pub fn config_check(settings: &Path, scratch: &Path) -> Checked {
 
 type Failed = (Vec<settings::Change>, String);
 
-/// Copy `dir` to `copy` rewritten, and load it: the changes, or the changes
-/// made before the reason it fails.
-fn check_one(dir: &Path, copy: &Path) -> Result<Vec<settings::Change>, Failed> {
+/// Copy `dir` to `copy` rewritten, and load it: the changes and the
+/// factories loaded, in name order, or the changes made before the reason
+/// it fails.
+fn check_one(dir: &Path, copy: &Path) -> Result<(Vec<settings::Change>, Vec<String>), Failed> {
     let changes = settings::rewritten_copy(dir, copy).map_err(|e| (Vec::new(), e))?;
     match settings::load(copy) {
-        Ok(_) => Ok(changes),
+        Ok(s) => Ok((changes, s.factories.into_keys().collect())),
         Err(p) => Err((changes, one_line(&p.to_string()))),
     }
 }
