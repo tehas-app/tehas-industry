@@ -71,10 +71,10 @@ building features.
 | `field` | A field of the host bridge's answer | `bridge_answer` and Obeya's `fragment::merge_as` |
 | `bridge-menu-item` | A menu item the bridge adds to a dashboard | `WIZARD_ITEM`, `RELEASES_ITEM` and the fragment's `ITEM` |
 | `label`, `marker`, `marker-action` | What industry writes on GitHub | `queue::ticket`, `queue::blocked` and `millwright::marker` |
-| `release-tracker` | How a release's tracking issue is known | `workshop::obeya::release_tracker` and the millwright's `PARTS` |
+| `release-tracker` | How a release's tracking issue is known | `workshop_sync::obeya::release_tracker` and the millwright's `PARTS` |
 | `milestone-title`, `milestone-adjective`, `milestone-animal` | The milestone title's shape and its two name lists | `queue::milestone`: `title`, `parse_title` and `names/*.txt` |
 | `sends` | What industry posts to another service | The warehouse post of `crates/provision/src/analytics.rs` |
-| `obeya-sentence` | A sentence tehas-obeya matches in an answer's `"error"` | The string consts of `crates/workshop/src/obeya/says.rs`. See "Obeya's answers" |
+| `obeya-sentence` | A sentence tehas-obeya matches in an answer's `"error"` | The string consts of `crates/workshop-sync/src/obeya/says.rs`. See "Obeya's answers" |
 | `feature-word` | A feature word industry reads in a factory's `tehas api --json` | `NEEDED` and `OPTIONAL` of `factory-api` |
 | `factory-api` | A public item of the `factory-api` crate: const, static, fn, type, struct, field, enum, variant, method | The crate's five modules (lib.rs, `disk`, `factory`, `mcp`, `settings_rules`): `pub` items, `pub` fields, variants and the `pub` methods of inherent `impl`s. A `pub mod` in a file the generator does not read, or a `pub use`, stops it |
 
@@ -145,7 +145,7 @@ Obeya takes the new one. The old term goes only in a major release, as with
 every public name. A field is never renamed or retyped in place, and an
 answer never takes another status in place.
 
-**The four sentences**, `workshop::obeya::says`, each listed as
+**The four sentences**, `workshop_sync::obeya::says`, each listed as
 `obeya-sentence` in `api/surface-1.0.txt`. Obeya compares them as they are,
 so a change of a character is a change of the contract:
 

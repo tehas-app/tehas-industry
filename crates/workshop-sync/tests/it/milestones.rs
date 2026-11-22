@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex};
 
 use queue::milestone::{Closed, Version, history, next_name, title};
 use testing::TestDir;
-use workshop::milestones::{
-    As, Base, Bump, BumpRead, Buttons, Done, Epic, Forge, Held, InRelease, Kind, Lineup, Merge,
-    Milestone, Offers, Opened, Pending, Press, Pull, READ_MARGIN, Refilled, Refused, Releases,
-    Setup, Sort, Stage, Target, View, keep, keep_with, merge_gate, press, release_bump, sort_of,
-    view,
+use workshop_sync::milestones::{
+    As, Base, Bump, BumpRead, Buttons, Done, Epic, Held, InRelease, Kind, Lineup, Merge, Milestone,
+    Offers, Opened, Pending, Press, Pull, READ_MARGIN, Refilled, Refused, Releases, Setup, Sort,
+    Stage, Target, View, keep, keep_with, merge_gate, press, release_bump, sort_of, view,
 };
-use workshop::store::Store;
+use workshop_sync::ports::Forge;
+use workshop_sync::store::Store;
 
 const APP: &str = "app";
 const PERSON: &str = "gho_person";
@@ -489,7 +489,7 @@ async fn a_project_without_a_release_tag_starts_at_0_1() {
     assert_eq!(got.current, None);
     assert_eq!(got.next.as_ref().unwrap().title, first);
     assert_eq!(got.backlog.as_ref().unwrap().title, second);
-    let r = workshop::obeya::releases_of(&got).unwrap();
+    let r = workshop_sync::obeya::releases_of(&got).unwrap();
     assert_eq!(
         (r.slots.current, r.slots.next, r.slots.backlog),
         (None, v("0.1.0"), v("0.2.0"))
@@ -1164,19 +1164,19 @@ async fn an_extra_milestone_is_left_alone_and_named() {
         vec![extra.clone()]
     );
     assert_eq!(got.backlog.as_ref().unwrap().version, "0.12");
-    let r = workshop::obeya::releases_of(&got).unwrap();
+    let r = workshop_sync::obeya::releases_of(&got).unwrap();
     assert_eq!(r.slots.slot_of(v("0.11.0")), None);
     assert_eq!(r.slots.backlog, v("0.12.0"));
     // The pass writes it down where `industry doctor` reads it.
-    workshop::milestones::write_extra(d.path(), &setup(false), &got).unwrap();
-    let path = workshop::milestones::extra_path(d.path(), "acme-web");
+    workshop_sync::milestones::write_extra(d.path(), &setup(false), &got).unwrap();
+    let path = workshop_sync::milestones::extra_path(d.path(), "acme-web");
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         format!("{extra}\n")
     );
     // And empties it once there is none.
     let none = keep(&project(), &setup(false), &s, 1100).await.unwrap();
-    workshop::milestones::write_extra(d.path(), &setup(false), &none).unwrap();
+    workshop_sync::milestones::write_extra(d.path(), &setup(false), &none).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
 }
 
@@ -1497,7 +1497,7 @@ async fn kept_by_hand_a_pass_only_reads() {
         assert_eq!(got.target.as_deref(), Some("v1.2.0"));
         assert_eq!(got.buttons, Buttons::default());
         // Obeya has no slots to plan with here.
-        assert!(workshop::obeya::releases_of(&got).is_none());
+        assert!(workshop_sync::obeya::releases_of(&got).is_none());
     }
     for p in [
         Press::Patch,
@@ -1988,7 +1988,7 @@ fn offers(v: &View, release: bool, pending: Option<&Pending>) -> Offers {
         pending: pending.cloned(),
         ..Releases::default()
     };
-    workshop::milestones::offers(v, release.then_some(settings::Roll::Off), &kept)
+    workshop_sync::milestones::offers(v, release.then_some(settings::Roll::Off), &kept)
 }
 
 /// What the page reads for the project at 0.9.2: a patch of 0.9 and the
@@ -2300,7 +2300,7 @@ fn rolled(s: &Store) -> Offers {
         Vec::new(),
         kept.pending.clone(),
     );
-    workshop::milestones::offers(&v, Some(settings::Roll::Prepare), &kept)
+    workshop_sync::milestones::offers(&v, Some(settings::Roll::Prepare), &kept)
 }
 
 #[tokio::test]
@@ -2312,7 +2312,10 @@ async fn a_finished_release_does_not_roll_while_roll_is_off() {
     assert!(bumps(&f).is_empty());
     assert_eq!(f.hub().member_reads, 0, "nothing is read for it");
     let o = offers(&offered_view(), true, None);
-    assert_eq!(o.minor.roll.state, workshop::milestones::RollState::Off);
+    assert_eq!(
+        o.minor.roll.state,
+        workshop_sync::milestones::RollState::Off
+    );
     assert_eq!(o.minor.roll.mode, settings::Roll::Off);
 }
 
@@ -2335,7 +2338,7 @@ async fn a_finished_minor_is_prepared_as_the_app_with_what_was_read() {
     );
     assert!(bump.body.contains("#50 feat: part 50"), "{}", bump.body);
     let p = s.releases("acme-web").unwrap().pending.unwrap();
-    assert_eq!(p.pressed_by, workshop::milestones::INDUSTRY);
+    assert_eq!(p.pressed_by, workshop_sync::milestones::INDUSTRY);
     assert!(p.auto);
     assert_eq!((p.kind, p.version.as_str()), (Kind::Minor, "0.10.0"));
     assert_eq!(p.holds, vec![50, 51]);
@@ -2344,11 +2347,14 @@ async fn a_finished_minor_is_prepared_as_the_app_with_what_was_read() {
     let o = rolled(&s);
     assert_eq!(
         o.minor.roll.state,
-        workshop::milestones::RollState::Prepared
+        workshop_sync::milestones::RollState::Prepared
     );
     assert_eq!(o.minor.roll.at.as_deref(), Some("1970-01-01T00:16:40Z"));
     assert!(o.minor.roll.auto, "the roll prepared it");
-    assert_eq!(o.patch.roll.state, workshop::milestones::RollState::Waiting);
+    assert_eq!(
+        o.patch.roll.state,
+        workshop_sync::milestones::RollState::Waiting
+    );
     assert!(!o.patch.roll.auto, "no bump of a patch is open");
     // The same bump, had a person pressed Prepare, is not the roll's.
     s.update_releases("acme-web", |r| {
@@ -2393,7 +2399,10 @@ async fn an_issue_open_on_github_now_keeps_it_back_whatever_the_counts_said() {
     keep(&f, &rolling(), &s, 1000).await.unwrap();
     assert!(bumps(&f).is_empty());
     let o = rolled(&s);
-    assert_eq!(o.minor.roll.state, workshop::milestones::RollState::Waiting);
+    assert_eq!(
+        o.minor.roll.state,
+        workshop_sync::milestones::RollState::Waiting
+    );
     assert_eq!(
         o.minor.roll.why.as_deref(),
         Some("1 ticket in 0.10 is still open.")

@@ -12,7 +12,7 @@
 
 use serde_json::{Value, json};
 
-use crate::ticket_chat::Fut;
+use workshop_sync::ticket_chat::Fut;
 
 /// The log read: the console as written during the run.
 pub const LOG: &str = "console";

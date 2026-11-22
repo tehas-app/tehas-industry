@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use workshop::achievements::{self, Cards, History, IssueTokens, Lines, Mark, Tokens};
+use workshop_sync::achievements::{self, Cards, History, IssueTokens, Lines, Mark, Tokens};
 
 /// The fixture's window: 2026-11-03T12:00:00Z.
 fn at(text: &str) -> i64 {
@@ -1562,4 +1562,25 @@ fn a_factorys_head_counts_only_its_own_read() {
         ],
         "each factory's head is its own read, and All adds them"
     );
+}
+
+#[test]
+fn the_changed_lines_keys_are_the_four_the_reader_names() {
+    // `changed_lines` is the one owner of the shape of a closed pull request,
+    // so the keys it reads are named here: a rename fails a test rather than
+    // drawing blanks through the real path.
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/achievements.rs"),
+    )
+    .expect("achievements.rs");
+    let body = src
+        .split("fn changed_lines(issue: &Value) -> u64 {")
+        .nth(1)
+        .expect("changed_lines")
+        .split("\n}")
+        .next()
+        .expect("its body");
+    for key in ["merged", "mergedAt", "additions", "deletions"] {
+        assert!(body.contains(&format!("\"{key}\"")), "{key} is not read");
+    }
 }

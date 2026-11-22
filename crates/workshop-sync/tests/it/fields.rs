@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use queue::fields::Refused;
 use queue::{Epic, Item, State, Unnamed, View};
 use serde_json::{Value, json};
-use workshop::fields::{self, Org};
-use workshop::github::Gh;
+use workshop_sync::fields::{self, Org};
+use workshop_sync::github::Gh;
 
 use testing::fake_github;
 
@@ -847,7 +847,7 @@ fn what_the_markers_name_is_kept_by_number() {
 
 #[test]
 fn an_issue_whose_comments_the_read_did_not_all_see_names_nothing_known() {
-    let comments: Vec<Value> = (0..workshop::github::COMMENTS_READ)
+    let comments: Vec<Value> = (0..workshop_sync::github::COMMENTS_READ)
         .map(|_| json!({"body": "A run."}))
         .collect();
     let named = fields::named(&[json!({"number": 3, "body": "", "comments": {"nodes": comments}})]);

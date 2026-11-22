@@ -23,18 +23,19 @@ use testing::TestDir;
 use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::github::GitHubSignIn;
-use workshop::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
-use workshop::obeya::ObeyaAccess;
-use workshop::pages::Known;
-use workshop::store::Store;
-use workshop::ticket_chat::{Fut, Issues, Setup};
-use workshop::watch::Floor;
-use workshop::watch::{AnswerFault, Answering};
 use workshop::web::App;
 use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
+use workshop_sync::board::Known;
+use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
+use workshop_sync::obeya::ObeyaAccess;
+use workshop_sync::ports::AnswerFault;
+use workshop_sync::ports::Answering;
+use workshop_sync::ports::GitHubSignIn;
+use workshop_sync::ports::{Floor, Issues};
+use workshop_sync::store::Store;
+use workshop_sync::ticket_chat::{Fut, Setup};
 
 use crate::samples;
 
@@ -255,7 +256,7 @@ fn milestones() -> Milestones {
 /// offers a patch of 0.10 and the minor 0.11.
 fn offered() -> Milestones {
     Milestones {
-        buttons: workshop::milestones::Buttons {
+        buttons: workshop_sync::milestones::Buttons {
             patch: Some("0.10.1".into()),
             minor: Some("0.11.0".into()),
         },
@@ -571,7 +572,7 @@ async fn rig_kept(
         vec![(FACTORY.to_string(), sink)],
     );
     let ghc = Arc::new(
-        workshop::github::Gh::new(github_client::app::App {
+        workshop_sync::github::Gh::new(github_client::app::App {
             id: 1,
             pem: PEM.to_owned(),
         })
@@ -608,7 +609,7 @@ async fn rig_kept(
             repo: REPO.into(),
             tickets: settings::Tickets::Managed,
             markers: ["janit".to_owned()].into(),
-            machine: workshop::obeya::Machine {
+            machine: workshop_sync::obeya::Machine {
                 millwright: "acme-bot[bot]".into(),
                 factory: "acme-bot".into(),
             },
@@ -618,7 +619,7 @@ async fn rig_kept(
     let floor = Arc::new(Floors::default());
     app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>);
     // A tehas 2.0 factory, as the sync reads its features.
-    app.answer_read(FACTORY, true);
+    app.board().answer_read(FACTORY, true);
     let runs = Arc::new(Runs::default());
     app.keep_consoles(BTreeMap::from([(
         FACTORY.to_owned(),
@@ -641,7 +642,7 @@ async fn rig_kept(
     if read {
         app.milestones_read(FACTORY, Ok(if release { offered() } else { milestones() }));
         app.synced(FACTORY, view(), vec![431]).await.unwrap();
-        app.open_read(FACTORY, issues());
+        app.board().open_read(FACTORY, issues());
     }
     let id = auth
         .session_for(Person::new("janit".into(), TOKEN.into()), now())
@@ -1641,7 +1642,7 @@ async fn a_press_needs_an_account_the_factory_takes_work_from() {
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], workshop::ticket_chat::NOT_ALLOWED);
+    assert_eq!(body["error"], workshop_sync::ticket_chat::NOT_ALLOWED);
     assert!(r.tracker.writes().is_empty());
 }
 
@@ -2211,7 +2212,7 @@ async fn the_stream_ends_when_the_session_does() {
         .await;
     assert_eq!(status, 200);
     // The next change the stream hears finds the session gone.
-    r.app.paused(FACTORY, "a test".into());
+    r.app.board().paused(FACTORY, "a test".into());
     let ended = next_event(&mut body, &mut buf, "signed_out").await;
     assert_eq!(ended, json!({"error": "sign in first"}));
 }
@@ -2582,8 +2583,8 @@ async fn an_empty_or_long_point_or_another_persons_ticket_adds_nothing() {
     assert_eq!(body["error"], "The work order has not been read yet.");
 }
 
-fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop::activity::Act {
-    workshop::activity::Act {
+fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop_sync::activity::Act {
+    workshop_sync::activity::Act {
         seq,
         at,
         factory: factory.into(),
@@ -2599,7 +2600,7 @@ async fn the_millwrights_activity_on_one_ticket_newest_first() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
     assert_eq!(status, 503, "unread, never an empty list: {body}");
-    r.app.set_activity(vec![
+    r.app.board().set_activity(vec![
         act(1, 100, FACTORY, 431, "label"),
         act(2, 200, FACTORY, 431, "note"),
         act(3, 300, FACTORY, 432, "comment"),
@@ -2641,7 +2642,7 @@ async fn a_refill_reaches_the_stream_as_its_release_and_tickets() {
     next_event(&mut body, &mut buf, "queue").await;
     r.app.refilled(
         FACTORY,
-        workshop::milestones::Refilled {
+        workshop_sync::milestones::Refilled {
             release: "0.11 Kirkas Kettu".into(),
             tickets: vec![450, 452],
         },
@@ -2685,7 +2686,7 @@ async fn the_old_answer_press_is_refused_and_ticks_nothing() {
             )
             .await;
         assert_eq!(status, 409, "{label}: {v}");
-        assert_eq!(v["error"], workshop::ticket_chat::OLD_PRESS, "{label}");
+        assert_eq!(v["error"], workshop_sync::ticket_chat::OLD_PRESS, "{label}");
     }
     assert!(r.tracker.ticks().is_empty(), "no box is ticked");
     assert!(r.tracker.writes().is_empty());
@@ -2698,10 +2699,10 @@ async fn the_old_answer_press_is_refused_and_ticks_nothing() {
 /// before anything runs.
 #[tokio::test]
 async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
-    use workshop::ticket_chat as tc;
+    use workshop_sync::ticket_chat as tc;
     let r = rig().await;
     r.tracker.issues.lock().unwrap().insert(434, planning());
-    r.app.answer_read(FACTORY, false);
+    r.app.board().answer_read(FACTORY, false);
     let session = r.session().await;
     for press in [
         json!({"issue": 434, "choice": "end", "by": "janit"}),
@@ -2747,7 +2748,7 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
         )
         .await;
     assert_eq!(status, 200, "{v}");
-    assert_eq!(v["said"], workshop::ticket_chat::ANSWER_SAID);
+    assert_eq!(v["said"], workshop_sync::ticket_chat::ANSWER_SAID);
     assert_eq!(
         r.floor.answers(),
         [AnswerAsk::new(434, Choice::Option(2), "janit").unwrap()]
@@ -2769,7 +2770,7 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
         .obeya(&session, "POST", "ticket/434/act", Some(again))
         .await;
     assert_eq!(status, 409, "{v}");
-    assert_eq!(v["error"], workshop::ticket_chat::SENT);
+    assert_eq!(v["error"], workshop_sync::ticket_chat::SENT);
     assert_eq!(
         r.floor.answers().len(),
         1,
@@ -2817,7 +2818,7 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
 /// says of each answer of `tehas answer` that recorded nothing.
 #[tokio::test]
 async fn the_answer_press_says_why_not() {
-    use workshop::ticket_chat as tc;
+    use workshop_sync::ticket_chat as tc;
     let r = rig().await;
     let session = r.session().await;
     let press = |body: Value| async {
@@ -3010,7 +3011,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     // The sync sees the factory take the question label off: it acted.
     let at = now();
     let read = |labels: &[&str], events| {
-        workshop::tickets::Read::new(
+        workshop_sync::tickets::Read::new(
             434,
             labels.iter().map(|l| (*l).to_owned()).collect(),
             events,
@@ -3019,7 +3020,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
             None,
         )
     };
-    workshop::tickets::record(
+    workshop_sync::tickets::record(
         &r.store,
         FACTORY,
         &[read(&[label::QUESTION], vec![])],
@@ -3028,13 +3029,13 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     )
     .unwrap();
     // The person's own label change is not the factory acting.
-    let own = workshop::tickets::LabelEvent {
+    let own = workshop_sync::tickets::LabelEvent {
         at: at + 1,
         label: label::LEAN.to_owned(),
         added: true,
         actor: Some("janit".to_owned()),
     };
-    workshop::tickets::record(
+    workshop_sync::tickets::record(
         &r.store,
         FACTORY,
         &[read(&[label::QUESTION, label::LEAN], vec![own.clone()])],
@@ -3043,13 +3044,13 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     )
     .unwrap();
     assert!(r.store.pending(FACTORY, 434).unwrap().is_some());
-    let gone = workshop::tickets::LabelEvent {
+    let gone = workshop_sync::tickets::LabelEvent {
         at: at + 2,
         label: label::QUESTION.to_owned(),
         added: false,
         actor: Some("acme-bot".to_owned()),
     };
-    workshop::tickets::record(
+    workshop_sync::tickets::record(
         &r.store,
         FACTORY,
         &[read(&[label::LEAN], vec![own, gone])],
@@ -3070,7 +3071,7 @@ async fn a_pending_press_older_than_half_an_hour_is_stale_and_may_be_pressed_aga
         .set_pending(
             FACTORY,
             434,
-            &workshop::ticket_chat::Pending {
+            &workshop_sync::ticket_chat::Pending {
                 kind: "answer".into(),
                 choice: Some("end".into()),
                 by: "janit".into(),
@@ -3114,7 +3115,7 @@ async fn a_press_without_the_persons_own_sign_in_is_refused() {
         )
         .await;
     assert_eq!(status, 409, "{v}");
-    assert_eq!(v["error"], workshop::ticket_chat::NO_OWN_SIGN_IN);
+    assert_eq!(v["error"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
     assert!(r.tracker.ticks().is_empty() && r.tracker.writes().is_empty());
 }
 
@@ -3341,7 +3342,7 @@ async fn the_samples_are_what_the_routes_answer() {
     // The milestones pass filled the next release from the backlog.
     r.app.refilled(
         FACTORY,
-        workshop::milestones::Refilled {
+        workshop_sync::milestones::Refilled {
             release: shown(3, 11).title,
             tickets: vec![432],
         },
@@ -3390,6 +3391,7 @@ async fn the_samples_are_what_the_routes_answer() {
     let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
     samples::check("activity.unread.json", answer(status, body));
     r.app
+        .board()
         .set_activity(vec![act(1, 1_763_460_000, FACTORY, 431, "label")]);
     let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
     samples::check("activity.json", answer(status, body));
@@ -3398,7 +3400,7 @@ async fn the_samples_are_what_the_routes_answer() {
         .send("POST", "/obeya/signout", &person, Some(json!({})))
         .await;
     samples::check("signout.json", answer(status, body));
-    r.app.paused(FACTORY, "a test".into());
+    r.app.board().paused(FACTORY, "a test".into());
     let ended = next_event(&mut stream, &mut buf, "signed_out").await;
     sse.push_str(&sse_block("signed_out", &ended));
     samples::check_text("events.sse", &sse);
@@ -3549,9 +3551,9 @@ fn release_github(r: &Rig) {
 /// GitHub said of it.
 fn read_prepared(r: &Rig, state: &str) {
     let mut v = offered();
-    v.buttons = workshop::milestones::Buttons::default();
+    v.buttons = workshop_sync::milestones::Buttons::default();
     v.pending = r.app_pending();
-    v.bump = Some(workshop::milestones::BumpRead {
+    v.bump = Some(workshop_sync::milestones::BumpRead {
         number: 77,
         open: true,
         head: Some("commit1".into()),
@@ -3562,7 +3564,7 @@ fn read_prepared(r: &Rig, state: &str) {
 }
 
 impl Rig {
-    fn app_pending(&self) -> Option<workshop::milestones::Pending> {
+    fn app_pending(&self) -> Option<workshop_sync::milestones::Pending> {
         self.store.releases(FACTORY).unwrap().pending
     }
 
@@ -4080,8 +4082,8 @@ async fn the_rolling_sample_is_what_the_route_answers() {
     // request is open; 0.10 has nothing to patch.
     r.store
         .update_releases(FACTORY, |k| {
-            k.checked = vec![workshop::milestones::Checked {
-                kind: workshop::milestones::Kind::Minor,
+            k.checked = vec![workshop_sync::milestones::Checked {
+                kind: workshop_sync::milestones::Kind::Minor,
                 version: "0.11.0".into(),
                 at: 1_795_000_000,
                 why: "#407 is closed, but pull request #77 for it is still open.".into(),
@@ -4117,7 +4119,7 @@ async fn the_rolling_sample_is_what_the_route_answers() {
 const GHP: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
 fn at(t: &str) -> i64 {
-    workshop::flow::epoch(&format!("2026-11-20T{t}Z")).unwrap()
+    workshop_sync::flow::epoch(&format!("2026-11-20T{t}Z")).unwrap()
 }
 
 /// 431's flow: janit makes it ready, the factory asks with boxes, janit
@@ -4163,14 +4165,14 @@ fn flow_rig(r: &Rig) {
             &queue::ticket::Ticket::Question,
             None,
             &[
-                workshop::store::HistoryRow {
+                workshop_sync::store::HistoryRow {
                     at: at("10:01:00"),
                     before: "Not ready".into(),
                     after: "Queued".into(),
                     source: queue::ticket::Source::Person("janit".into()),
                     what: "janit added tehas:ready".into(),
                 },
-                workshop::store::HistoryRow {
+                workshop_sync::store::HistoryRow {
                     at: at("10:03:00"),
                     before: "Queued".into(),
                     after: "Question".into(),
@@ -4188,7 +4190,7 @@ fn flow_rig(r: &Rig) {
             431,
             "janit",
             at("10:06:00"),
-            workshop::store::ChatKind::Press,
+            workshop_sync::store::ChatKind::Press,
             "janit answered: Per address",
         )
         .unwrap();
@@ -4336,7 +4338,11 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
         .await;
     assert_eq!(resp.status(), 200);
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    assert!(bytes.len() <= workshop::flow::ANSWER_MAX, "{}", bytes.len());
+    assert!(
+        bytes.len() <= workshop_sync::flow::ANSWER_MAX,
+        "{}",
+        bytes.len()
+    );
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["capped"], true);
     let comments: Vec<&Value> = body["events"]
@@ -4352,8 +4358,8 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
     );
     assert_eq!(comments.last().unwrap()["id"], 39, "the newest is kept");
     let one = comments[0]["body"].as_str().unwrap();
-    assert!(one.len() <= workshop::flow::BODY_MAX);
-    assert!(one.ends_with(workshop::flow::CUT));
+    assert!(one.len() <= workshop_sync::flow::BODY_MAX);
+    assert!(one.ends_with(workshop_sync::flow::CUT));
 }
 
 /// tehas-obeya as the person sees it: `status` for the read of it, and
@@ -4551,11 +4557,11 @@ const FACTORY_ROUTES: [(&str, &str); 24] = [
 ];
 
 /// The four sentences tehas-obeya matches in an answer's "error"
-/// (`workshop::obeya::says`), on every route and status where it reads
+/// (`workshop_sync::obeya::says`), on every route and status where it reads
 /// them: its industry adapter compares them as they are.
 #[tokio::test]
 async fn obeya_s_sentences_are_sent_where_it_matches_them() {
-    use workshop::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
+    use workshop_sync::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
     let r = rig().await;
     let session = r.session().await;
     let mut every: Vec<(&str, String)> = vec![

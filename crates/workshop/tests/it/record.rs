@@ -11,10 +11,10 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
 use wire::status::View;
-use workshop::store::Store;
 use workshop::web::App;
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
+use workshop_sync::store::Store;
 
 const FACTORY: &str = "tehas";
 /// 2026-11-04T18:00:00Z.
@@ -47,7 +47,7 @@ fn created(issues: &[Value]) -> BTreeMap<u64, i64> {
         .map(|i| {
             (
                 i["number"].as_u64().unwrap(),
-                workshop::github::created(i).unwrap(),
+                workshop_sync::github::created(i).unwrap(),
             )
         })
         .collect()
@@ -63,7 +63,8 @@ fn feed() -> Feed {
 #[test]
 fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
     let issues = issues();
-    let view = workshop::github::view(&issues, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
+    let view =
+        workshop_sync::github::view(&issues, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
     let created = created(&issues);
     let slots = Slots {
         lanes: 3,
@@ -135,9 +136,10 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
         ] }],
     })));
     let issues = issues();
-    let view = workshop::github::view(&issues, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
+    let view =
+        workshop_sync::github::view(&issues, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
     app.synced(FACTORY, view, Vec::new()).await.unwrap();
-    app.line_read(FACTORY, created(&issues), 1);
+    app.board().line_read(FACTORY, created(&issues), 1);
     let r = app.line_record(FACTORY, NOW, 1800, 3, None, feed());
     let q = r.queue.expect("the sync read the queue");
     assert_eq!(

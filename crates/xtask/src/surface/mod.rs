@@ -29,7 +29,7 @@ use code::{Code, VisitNode, fill, literals, matched_literals};
 pub const FILE: &str = "api/surface-1.0.txt";
 
 /// The sentences tehas-obeya matches, each a string const.
-const OBEYA_SAYS: &str = "crates/workshop/src/obeya/says.rs";
+const OBEYA_SAYS: &str = "crates/workshop-sync/src/obeya/says.rs";
 
 /// What the file says first, before its names.
 const HEADER: &str = "\
@@ -171,7 +171,7 @@ const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
 const PROXY: &str = "crates/gateway/src/proxy.rs";
 const WEB: &str = "crates/workshop/src/web.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
-const OBEYA: &str = "crates/workshop/src/obeya.rs";
+const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
 const TICKET: &str = "crates/queue/src/ticket.rs";
 const BLOCKED: &str = "crates/queue/src/blocked.rs";
 const MILESTONE: &str = "crates/queue/src/milestone.rs";

@@ -89,7 +89,7 @@ enum Ask {
     Failed(String),
 }
 
-async fn ask_fragment(client: &Asker, o: &crate::obeya::ObeyaAccess, f: &str) -> Ask {
+async fn ask_fragment(client: &Asker, o: &workshop_sync::obeya::ObeyaAccess, f: &str) -> Ask {
     let failed = |kind: &str| Ask::Failed(kind.to_owned());
     // Told no door, nothing is asked: no key goes where it was not meant to.
     let Some(door) = o.door() else {

@@ -408,3 +408,39 @@ tk-m-skip	#1577
 tk-c-proto	#1577
 Protolab	#1577
 protolab	#1577
+
+# The workshop's GitHub sync, store, board and ports, moved to workshop-sync
+# in #1578: callers name workshop_sync::<module>. The stand-in traits and
+# GitHubSignIn went to workshop_sync::ports, Known from pages and the
+# usage answer's Book and SLOTS from usage to workshop_sync::board.
+\bworkshop::achievements\b	#1578
+\bworkshop::activity\b	#1578
+\bworkshop::assistant\b	#1578
+\bworkshop::board\b	#1578
+\bworkshop::fields\b	#1578
+\bworkshop::flow\b	#1578
+\bworkshop::github\b	#1578
+\bworkshop::liveness\b	#1578
+\bworkshop::milestones\b	#1578
+\bworkshop::news\b	#1578
+\bworkshop::obeya\b	#1578
+\bworkshop::ports\b	#1578
+\bworkshop::progress\b	#1578
+\bworkshop::store\b	#1578
+\bworkshop::ticket_chat\b	#1578
+\bworkshop::tickets\b	#1578
+\bworkshop::watch\b	#1578
+github::GitHubSignIn	#1578
+milestones::Forge	#1578
+ticket_chat::Issues	#1578
+github::Orders	#1578
+watch::Floor	#1578
+watch::Answering	#1578
+assistant::Reads	#1578
+pages::Known	#1578
+usage::Book	#1578
+usage::SLOTS	#1578
+crates/workshop/src/obeya	#1578
+workshop::usage::Usage	#1578
+watch::AnswerFault	#1578
+\bworkshop::usage::read_live\b	#1578

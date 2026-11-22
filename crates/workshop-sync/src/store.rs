@@ -15,7 +15,7 @@ use queue::ticket::{Hold, Source, Ticket};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::usage::Book;
+use crate::board::Book;
 use workshop_sessions::line::Line;
 use workshop_sessions::session::Keep;
 use workshop_sessions::shift::ShiftEnd;

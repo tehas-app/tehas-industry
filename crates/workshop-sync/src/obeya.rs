@@ -996,7 +996,7 @@ impl ObeyaAccess {
     }
 
     /// The key, for the workshop's own asks of Obeya: its bridge fragment.
-    pub(crate) fn key(&self) -> &str {
+    pub fn key(&self) -> &str {
         &self.key
     }
 }

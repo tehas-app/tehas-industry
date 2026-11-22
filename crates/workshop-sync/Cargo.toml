@@ -1,0 +1,34 @@
+[package]
+name = "workshop-sync"
+version = "0.1.0"
+description = "The workshop's GitHub sync: each factory's queue, tickets and milestones kept in step with GitHub, Obeya's answers, the store, and the board the passes write"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+factory-api = { path = "../factory-api" }
+gate-client = { path = "../gate-client" }
+github-client = { path = "../github-client" }
+mcp = { path = "../mcp" }
+model-client = { path = "../model-client" }
+net = { path = "../net" }
+queue = { path = "../queue" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+settings = { path = "../settings" }
+site = { path = "../site" }
+tokio.workspace = true
+wire = { path = "../wire" }
+workshop-auth = { path = "../workshop-auth" }
+workshop-sessions = { path = "../workshop-sessions" }
+
+[dev-dependencies]
+testing = { path = "../testing", features = ["fakes"] }
+
+[lints]
+workspace = true
