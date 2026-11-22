@@ -1066,7 +1066,7 @@ impl App {
             .and_then(|s| s.prototypes.iter().find(|p| p.issue == n))
             .map(|p| progress::Lab {
                 url: self.auth.get().and_then(|a| {
-                    settings::dashboard_origin(&a.oauth.site(false), f)
+                    settings::dashboard_origin(&a.sites.site(false), f)
                         .and_then(|o| progress::lab_url(&o, n))
                 }),
                 built_at: p.built_at.map(|t| t.timestamp()),
@@ -1139,7 +1139,7 @@ impl App {
     /// sign-in that names both sites.
     fn releases_frame(&self, factory: &str) -> Option<(String, String)> {
         self.milestone_setup(factory)?;
-        let site = self.auth.get()?.oauth.site(false);
+        let site = self.auth.get()?.sites.site(false);
         let dashboard = settings::dashboard_origin(&site, factory)?;
         Some((format!("{site}/factory/{factory}/releases"), dashboard))
     }
@@ -1508,7 +1508,7 @@ impl App {
                 Some(h) => h,
                 None => return Some(not_found()),
             },
-            _ => auth.oauth.site(*site == Site::Chat),
+            _ => auth.sites.site(*site == Site::Chat),
         };
         let host = matches!(site, Site::Host(_));
         match (method, path) {
@@ -2666,7 +2666,7 @@ impl App {
             .and_then(|h| h.to_str().ok())
             .unwrap_or("");
         let site = self.auth.get().and_then(|a| match self.site_of(host)? {
-            Site::Chat => Some(a.oauth.site(true)),
+            Site::Chat => Some(a.sites.site(true)),
             Site::Host(f) => a.host_site(&f),
             Site::Factory(_) | Site::Industry => None,
         });
@@ -2680,7 +2680,7 @@ impl App {
     /// The landing site's origin, which names each factory's own site,
     /// where its ticket pages are, once the sign-in is set up.
     fn landing_site(&self) -> Option<String> {
-        self.auth.get().map(|a| a.oauth.site(false))
+        self.auth.get().map(|a| a.sites.site(false))
     }
 
     /// `f`'s own site, where its ticket pages are, once the sign-in is set
@@ -2982,7 +2982,7 @@ impl App {
         if !w.serves(f) {
             return None;
         }
-        let dashboard = settings::dashboard_origin(&auth.oauth.site(false), f)?;
+        let dashboard = settings::dashboard_origin(&auth.sites.site(false), f)?;
         Some((dashboard, w.origin.as_str()))
     }
 
@@ -4151,7 +4151,7 @@ impl App {
             .headers()
             .get(header::ORIGIN)
             .and_then(|o| o.to_str().ok());
-        if !auth::same_origin(from, &auth.oauth.site(false)) {
+        if !auth::same_origin(from, &auth.sites.site(false)) {
             return error(StatusCode::FORBIDDEN, "press from the site itself");
         }
         let body = match read_body(req).await {

@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use workshop_auth::{
-    COOKIE, Exchange, IDLE, NONCE, Oauth, STATE_TTL, SignIn, back_of, callback, clear_cookie,
+    COOKIE, Exchange, IDLE, NONCE, STATE_TTL, SignIn, Sites, back_of, callback, clear_cookie,
     clear_nonce, form, nonce_cookie, same_origin, session_of, set_cookie, unform, wants_data,
 };
 
@@ -14,14 +14,14 @@ struct Forge {
 }
 
 impl SignIn for Forge {
-    fn authorize_url(&self, _: &Oauth, site: &str, state: &str) -> String {
+    fn authorize_url(&self, site: &str, state: &str) -> String {
         format!(
             "https://forge.example/authorize?state={state}&back={}",
             form(&callback(site))
         )
     }
 
-    fn exchange<'a>(&'a self, _: &'a Oauth, code: &'a str) -> Exchange<'a> {
+    fn exchange<'a>(&'a self, code: &'a str) -> Exchange<'a> {
         Box::pin(async move {
             self.codes.lock().unwrap().push(code.to_owned());
             if code == "good" {
@@ -33,19 +33,16 @@ impl SignIn for Forge {
     }
 }
 
-fn oauth() -> Oauth {
-    Oauth {
-        client_id: "Iv1.abc".into(),
-        client_secret: "never-shown".into(),
-        web: "https://github.com/".into(),
+fn sites() -> Sites {
+    Sites {
         origin: "http://industry.tehas".into(),
     }
 }
 
 #[test]
 fn each_site_has_its_own_origin_and_callback() {
-    assert_eq!(oauth().site(false), "http://industry.tehas");
-    assert_eq!(oauth().site(true), "http://chat.tehas");
+    assert_eq!(sites().site(false), "http://industry.tehas");
+    assert_eq!(sites().site(true), "http://chat.tehas");
     assert_eq!(
         callback("http://chat.tehas/"),
         "http://chat.tehas/auth/callback"
@@ -53,8 +50,7 @@ fn each_site_has_its_own_origin_and_callback() {
 }
 
 #[test]
-fn an_oauth_s_debug_holds_no_secret() {
-    assert!(!format!("{:?}", oauth()).contains("never-shown"));
+fn a_person_s_debug_holds_no_token() {
     let p = Person::new("janit".into(), "gho_secret".into());
     assert!(!format!("{p:?}").contains("gho_secret"));
 }
@@ -158,8 +154,8 @@ fn a_query_value_goes_and_comes_back() {
 
 #[test]
 fn a_flood_of_starts_drops_the_oldest_and_locks_no_one_out() {
-    let auth = Auth::new(oauth(), Arc::new(Forge::default()));
-    let site = oauth().site(false);
+    let auth = Auth::new(sites(), Arc::new(Forge::default()));
+    let site = sites().site(false);
     for _ in 0..workshop_auth::STATES_MAX + 50 {
         auth.start(&site, "/", 1_000).unwrap();
     }
@@ -188,7 +184,7 @@ fn started(a: &Auth) -> (String, String) {
 #[tokio::test]
 async fn a_sign_in_s_code_is_traded_through_its_sign_in() {
     let forge = Arc::new(Forge::default());
-    let a = Auth::new(oauth(), Arc::clone(&forge));
+    let a = Auth::new(sites(), Arc::clone(&forge));
     let (state, nonce) = started(&a);
     let (id, back) = a
         .finish("http://industry.tehas", "good", &state, Some(&nonce), 1_001)
@@ -203,7 +199,7 @@ async fn a_sign_in_s_code_is_traded_through_its_sign_in() {
 #[tokio::test]
 async fn a_code_the_sign_in_refuses_opens_no_session() {
     let forge = Arc::new(Forge::default());
-    let a = Auth::new(oauth(), Arc::clone(&forge));
+    let a = Auth::new(sites(), Arc::clone(&forge));
     let (state, nonce) = started(&a);
     let e = a
         .finish("http://industry.tehas", "bad", &state, Some(&nonce), 1_001)
@@ -216,7 +212,7 @@ async fn a_code_the_sign_in_refuses_opens_no_session() {
 #[tokio::test]
 async fn nothing_is_traded_for_a_code_of_another_shape_or_a_state_not_ours() {
     let forge = Arc::new(Forge::default());
-    let a = Auth::new(oauth(), Arc::clone(&forge));
+    let a = Auth::new(sites(), Arc::clone(&forge));
     let (state, nonce) = started(&a);
     let e = a
         .finish(
@@ -256,7 +252,7 @@ use workshop_auth::{Auth, HANDOFF_TTL, Person, Seat, challenge};
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 fn auth() -> Auth {
-    Auth::new(oauth(), Arc::new(Forge::default()))
+    Auth::new(sites(), Arc::new(Forge::default()))
 }
 
 fn janit() -> Person {
@@ -603,7 +599,7 @@ fn with_host_sites_only_a_host_site_and_the_chat_ask_for_a_hand_off() {
 
 #[test]
 fn an_https_host_site_reads_its_prefixed_cookie_alone() {
-    let mut o = oauth();
+    let mut o = sites();
     o.origin = "https://industry.example.org".into();
     let a = Auth::new(o, Arc::new(Forge::default()))
         .with_factories(["acme-web".to_owned()])

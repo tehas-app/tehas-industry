@@ -42,7 +42,8 @@
 //! The rules about cookies, states and where a person may be sent back to
 //! are pure, here, so they are tested without a browser. GitHub's side of
 //! the web flow, its sign-in page and the code's exchange, is a [`SignIn`],
-//! which the GitHub client implements, so these rules hold no GitHub client.
+//! which the workshop's GitHub adapter implements with the App's client id
+//! and secret, so this crate holds no GitHub client and no forge settings.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -112,18 +113,15 @@ impl fmt::Debug for Person {
     }
 }
 
-/// The App's side of the web flow, from the settings and the secrets.
-pub struct Oauth {
-    pub client_id: String,
-    pub client_secret: String,
-    /// Where people sign in: `https://github.com`, or a test's fake.
-    pub web: String,
+/// The workshop's sites as a browser reaches them, from the settings.
+#[derive(Debug, Clone)]
+pub struct Sites {
     /// The landing site's origin as a browser reaches it (`[workshop] url`).
     /// The chat's site is the same with `chat` for `industry`.
     pub origin: String,
 }
 
-impl Oauth {
+impl Sites {
     /// The origin of the landing site, or of the chat's.
     pub fn site(&self, chat: bool) -> String {
         let landing = self.origin.trim_end_matches('/').to_owned();
@@ -135,28 +133,21 @@ impl Oauth {
     }
 }
 
-// The secret is left out (rule 5).
-impl fmt::Debug for Oauth {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Oauth")
-            .field("client_id", &self.client_id)
-            .field("web", &self.web)
-            .field("origin", &self.origin)
-            .finish_non_exhaustive()
-    }
-}
-
 /// What a [`SignIn`]'s exchange answers, in time.
 pub type Exchange<'a> = Pin<Box<dyn Future<Output = Result<Person, String>> + Send + 'a>>;
 
 /// The forge's side of a sign-in: where a browser goes to sign in, and the
-/// code it comes back with traded for the person. The GitHub client
-/// implements it; the rules here name no forge.
+/// code it comes back with traded for the person. The workshop's GitHub
+/// adapter implements it and holds the forge's settings (where people sign
+/// in, the App's client id and secret). This crate holds no GitHub client,
+/// though its words still say GitHub (a person's login and token, the
+/// refusal of a code), until I4's ports name the identity.
 pub trait SignIn: Send + Sync {
-    /// The forge's sign-in page for `state`, coming back to `site`.
-    fn authorize_url(&self, oauth: &Oauth, site: &str, state: &str) -> String;
+    /// The forge's sign-in page for `state`, coming back to `site`, the
+    /// origin of the site the person signs in on.
+    fn authorize_url(&self, site: &str, state: &str) -> String;
     /// The person whose sign-in `code` is: their login and their token.
-    fn exchange<'a>(&'a self, oauth: &'a Oauth, code: &'a str) -> Exchange<'a>;
+    fn exchange<'a>(&'a self, code: &'a str) -> Exchange<'a>;
 }
 
 struct Pending {
@@ -239,7 +230,7 @@ pub enum TerminalPoll {
 
 /// The sign-ins under way and the sessions, in memory.
 pub struct Auth {
-    pub oauth: Oauth,
+    pub sites: Sites,
     sign_in: Arc<dyn SignIn>,
     states: Mutex<HashMap<String, Pending>>,
     sessions: Mutex<HashMap<String, Kept>>,
@@ -260,7 +251,7 @@ pub struct Auth {
 impl fmt::Debug for Auth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Auth")
-            .field("oauth", &self.oauth)
+            .field("sites", &self.sites)
             .finish_non_exhaustive()
     }
 }
@@ -278,9 +269,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Auth {
-    pub fn new<S: SignIn + 'static>(oauth: Oauth, sign_in: Arc<S>) -> Auth {
+    pub fn new<S: SignIn + 'static>(sites: Sites, sign_in: Arc<S>) -> Auth {
         Auth {
-            oauth,
+            sites,
             sign_in,
             states: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
@@ -320,7 +311,7 @@ impl Auth {
         if !self.host_sites || !self.factories.contains(factory) {
             return None;
         }
-        settings::host_origin(&self.oauth.site(false), factory)
+        settings::host_origin(&self.sites.site(false), factory)
     }
 
     /// The factory whose host site's first label is `first`, if any.
@@ -363,14 +354,14 @@ impl Auth {
         if !self.factories.contains(factory) {
             return None;
         }
-        settings::dashboard_origin(&self.oauth.site(false), factory)
+        settings::dashboard_origin(&self.sites.site(false), factory)
     }
 
     /// Where a site that may ask for a hand-off takes its code: the chat
     /// site's or a host site's `/auth/take`. None for any other origin, a
     /// factory's own site among them, which holds no session.
     fn take_path(&self, site: &str) -> Option<&'static str> {
-        (site == self.oauth.site(true) || self.is_host_site(site)).then_some("/auth/take")
+        (site == self.sites.site(true) || self.is_host_site(site)).then_some("/auth/take")
     }
 
     /// The person a request's `Cookie` header names, if their session is
@@ -403,7 +394,7 @@ impl Auth {
     pub fn start(&self, site: &str, path: &str, now: i64) -> Result<Started, String> {
         let (state, nonce) = self.pend(site, path, now)?;
         Ok(Started {
-            url: self.sign_in.authorize_url(&self.oauth, site, &state),
+            url: self.sign_in.authorize_url(site, &state),
             nonce,
         })
     }
@@ -447,7 +438,7 @@ impl Auth {
         }
         let (state, nonce) = self.pend(site, path, now)?;
         Ok(Started {
-            url: format!("{}/auth/pass?state={state}", self.oauth.site(false)),
+            url: format!("{}/auth/pass?state={state}", self.sites.site(false)),
             nonce,
         })
     }
@@ -596,7 +587,7 @@ impl Auth {
         {
             return Err("GitHub's answer holds no code".into());
         }
-        let person = self.sign_in.exchange(&self.oauth, code).await?;
+        let person = self.sign_in.exchange(code).await?;
         let id = self.open(person, None, now)?;
         Ok((id, pending.path))
     }

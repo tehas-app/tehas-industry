@@ -347,3 +347,8 @@ control = { path	#1569
 Auth::gh	#1571
 \bauth::authorize_url\b	#1571
 \bauth::ObeyaAccess\b	#1571
+workshop_auth::ObeyaAccess	#1571
+workshop_auth::authorize_url	#1571
+# Oauth became workshop_auth::Sites (the origin alone), and its forge
+# settings went to the workshop's github::GitHubSignIn.
+\bOauth\b	#1571

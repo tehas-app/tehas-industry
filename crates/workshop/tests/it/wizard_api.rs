@@ -17,11 +17,12 @@ use testing::TestDir;
 use testing::fake_github::{self, Call, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::github::GitHubSignIn;
 use workshop::pages::Known;
 use workshop::store::{Filed, Store};
 use workshop::web::App;
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
-use workshop_auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge};
+use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 
@@ -117,13 +118,15 @@ async fn rig_on(gh: Fake) -> Rig {
         .with_api(&gh.url),
     );
     let auth = Arc::new(Auth::new(
-        Oauth {
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            web: "https://github.com".into(),
+        Sites {
             origin: format!("http://{LANDING}"),
         },
-        Arc::clone(&ghc),
+        Arc::new(GitHubSignIn {
+            web: "https://github.com".into(),
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            gh: Arc::clone(&ghc),
+        }),
     ));
     app.sign_in_with(Arc::clone(&auth), ghc);
     app.wizard_with(

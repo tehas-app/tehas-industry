@@ -22,6 +22,7 @@ use testing::TestDir;
 use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::github::GitHubSignIn;
 use workshop::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
 use workshop::obeya::ObeyaAccess;
 use workshop::pages::Known;
@@ -29,7 +30,7 @@ use workshop::store::Store;
 use workshop::ticket_chat::{Fut, Issues, Setup};
 use workshop::watch::Floor;
 use workshop::web::App;
-use workshop_auth::{Auth, Oauth, Person, challenge, form};
+use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 
@@ -532,13 +533,15 @@ async fn rig_kept(
         .with_api(&gh.url),
     );
     let auth = Arc::new(Auth::new(
-        Oauth {
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            web: "https://github.com".into(),
+        Sites {
             origin: format!("http://{LANDING}"),
         },
-        Arc::clone(&ghc),
+        Arc::new(GitHubSignIn {
+            web: "https://github.com".into(),
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            gh: Arc::clone(&ghc),
+        }),
     ));
     app.sign_in_with(Arc::clone(&auth), Arc::clone(&ghc));
     app.obeya_with(

@@ -24,14 +24,14 @@ use workshop::assets::{
     TICKET_JS,
 };
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
-use workshop::github::Gh;
+use workshop::github::{Gh, GitHubSignIn};
 use workshop::pages;
 use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop::ticket_chat::{self, Fut, Issues, Setup};
 use workshop::ticket_parts;
 use workshop::watch::Floor;
 use workshop::web::{self, App};
-use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
+use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 
@@ -369,13 +369,15 @@ async fn server_full(
     }));
     let auth = Arc::new(
         Auth::new(
-            Oauth {
-                client_id: "client".into(),
-                client_secret: "secret".into(),
-                web: "https://github.com".into(),
+            Sites {
                 origin: landing.into(),
             },
-            Arc::clone(&gh),
+            Arc::new(GitHubSignIn {
+                web: "https://github.com".into(),
+                client_id: "client".into(),
+                client_secret: "secret".into(),
+                gh: Arc::clone(&gh),
+            }),
         )
         .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
         .with_host_sites(host_sites)

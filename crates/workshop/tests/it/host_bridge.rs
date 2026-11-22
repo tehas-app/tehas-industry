@@ -15,12 +15,12 @@ use serde_json::Value;
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::github::Gh;
+use workshop::github::{Gh, GitHubSignIn};
 use workshop::store::Store;
 use workshop::web::{
     App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
 };
-use workshop_auth::{Auth, Oauth};
+use workshop_auth::{Auth, Sites};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 
@@ -322,13 +322,15 @@ async fn server_full(
         app.sign_in_with(
             Arc::new(
                 Auth::new(
-                    Oauth {
-                        client_id: "client".into(),
-                        client_secret: "secret".into(),
-                        web: "https://github.com".into(),
+                    Sites {
                         origin: "http://industry.example.org".into(),
                     },
-                    Arc::clone(&gh),
+                    Arc::new(GitHubSignIn {
+                        web: "https://github.com".into(),
+                        client_id: "client".into(),
+                        client_secret: "secret".into(),
+                        gh: Arc::clone(&gh),
+                    }),
                 )
                 .with_factories([FACTORY.to_owned()])
                 .with_host_sites(true),

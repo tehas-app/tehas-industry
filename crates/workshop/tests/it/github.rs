@@ -3352,20 +3352,23 @@ async fn a_tick_is_saved_on_the_question_as_the_person_while_it_is_unchanged() {
 
 // --- GitHub's web flow, the sign-in's SignIn ---------------------------------
 
-#[test]
-fn the_authorize_url_sends_people_back_to_the_site_they_came_from() {
-    use workshop_auth::{Oauth, SignIn};
-    let oauth = Oauth {
+/// GitHub's web flow as a test's App has it.
+fn web_flow() -> github::GitHubSignIn {
+    github::GitHubSignIn {
+        web: "https://github.com/".into(),
         client_id: "Iv1.abc".into(),
         client_secret: "never-shown".into(),
-        web: "https://github.com/".into(),
-        origin: "http://industry.tehas".into(),
-    };
-    let gh = Gh::new(github_client::app::App {
-        id: 1,
-        pem: String::new(),
-    });
-    let u = gh.authorize_url(&oauth, "http://chat.tehas", "s123");
+        gh: std::sync::Arc::new(Gh::new(github_client::app::App {
+            id: 1,
+            pem: String::new(),
+        })),
+    }
+}
+
+#[test]
+fn the_authorize_url_sends_people_back_to_the_site_they_came_from() {
+    use workshop_auth::SignIn;
+    let u = web_flow().authorize_url("http://chat.tehas", "s123");
     assert!(
         u.starts_with("https://github.com/login/oauth/authorize?client_id=Iv1.abc&"),
         "{u}"
@@ -3376,4 +3379,9 @@ fn the_authorize_url_sends_people_back_to_the_site_they_came_from() {
     );
     assert!(u.contains("state=s123"));
     assert!(!u.contains("never-shown"), "the secret is in the URL");
+}
+
+#[test]
+fn the_web_flow_s_debug_holds_no_secret() {
+    assert!(!format!("{:?}", web_flow()).contains("never-shown"));
 }
