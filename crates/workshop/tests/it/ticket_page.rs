@@ -195,19 +195,26 @@ impl Floor for Floors {
         Box::pin(async move { got.ok_or_else(|| "not read here".to_owned()) })
     }
 
-    /// Recorded, as tehas's sample records a stop's retry.
+    /// Recorded, as tehas's sample records a stop's retry, read as the gate
+    /// reads what tehas printed.
     fn answer<'a>(
         &'a self,
         _: &'a str,
         ask: &'a factory_api::factory::AnswerAsk,
-    ) -> Fut<'a, factory_api::factory::AnswerOutcome> {
+    ) -> workshop::watch::Answering<'a> {
         self.0.answers.lock().unwrap().push(ask.clone());
         Box::pin(async move {
             const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
-            let mut answer =
-                factory_api::factory::Answered::parse(SAMPLE).map_err(|e| e.to_string())?;
-            answer.issue = ask.issue();
-            Ok(factory_api::factory::AnswerOutcome::Recorded { answer })
+            let printed = SAMPLE
+                .replace(r#""issue": 12"#, &format!(r#""issue": {}"#, ask.issue()))
+                .replace(r#""by": "alice""#, &format!(r#""by": "{}""#, ask.by()));
+            let out = factory_api::factory::Output {
+                status: Some(0),
+                stdout: printed.into_bytes(),
+                stderr: String::new(),
+            };
+            ask.outcome(&out)
+                .map_err(workshop::watch::AnswerFault::Failed)
         })
     }
 }

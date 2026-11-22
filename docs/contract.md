@@ -169,18 +169,19 @@ asked for, recorded with this rule (`report.can.json`,
 `releases.unplanned.json`, `skills.missing.json`): 57 in all. Four more
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.answer.json`, `act.pending.refused.json` and
-`act.reply.json`; and four of the answer press below, which Obeya takes
-when it moves to it. A recorded-only sample becomes public by the same rule,
-once Obeya pins it. The directory's `README.md` is no sample. The table
+`act.reply.json`. A recorded-only sample becomes public by the same rule,
+once Obeya pins it. The four samples of the answer press below
+(`act.answer.*.json` but `act.answer.json`) are public from 2.0.0, agreed in
+tehas-obeya#61, and Obeya pins them when it moves to the press. The directory's `README.md` is no sample. The table
 lists the top-level fields; the nested ones are as the sample holds them.
 
 | Sample | Status | Top-level fields of the body | Standing |
 | --- | --- | --- | --- |
 | `act.answer.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: not in Obeya's MANIFEST |
-| `act.answer.not-allowed.json` | 409 | `error` | public from 2.0.0: the answer press |
-| `act.answer.not-yours.json` | 403 | `error` | public from 2.0.0: the answer press |
-| `act.answer.nothing-waits.json` | 409 | `error` | public from 2.0.0: the answer press |
-| `act.answer.recorded.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0: the answer press |
+| `act.answer.not-allowed.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.not-yours.json` | 403 | `error` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.nothing-waits.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.recorded.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0 (tehas-obeya#61) |
 | `act.close.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public, in the MANIFEST |
 | `act.close.refused.json` | 409 | `error` | public, in the MANIFEST |
 | `act.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
@@ -251,24 +252,35 @@ its verb `tehas answer`. The answer action of `POST
 {"issue": 434, "choice": "option:2", "by": "janit"}
 ```
 
-- `issue` is the route's ticket; another is refused with 400.
+- `issue` is the route's ticket.
 - `choice` is `retry`, `retry-text` or `park` for a stopped ticket, and
   `option:<k>` (from 1), `update` or `end` for a planning question. `text`
-  with `"text": "<words>"` is an answer in words; it is refused with 400 for
-  now, since `tehas answer --text` reads a file on the factory's machine and
-  the workshop reaches the factory through the gate. A reply to the planner
+  with `"text": "<words>"` is an answer in words; it is refused for now,
+  since `tehas answer --text` reads a file on the factory's machine and the
+  workshop reaches the factory through the gate. A reply to the planner
   stays its own press, `{"kind": "reply", "text"}`.
-- `by` is the person signed in. Another account is refused with 403
-  (`act.answer.not-yours.json`), since tehas trusts `--by` as the host's
+- `by` is the person signed in, since tehas trusts `--by` as the host's
   caller. A `kind` of `answer` may come with the press.
 - The workshop runs the factory's `tehas answer <n> <choice> --by <by>
   --json`, as the factory's user, through `factory_api::factory::Factory`.
-  Recorded: 200 with the ticket and `said`, and the answer waits as
-  `pending` until the factory's next poll acts on it
-  (`act.answer.recorded.json`). An account the factory takes no work from:
-  409 (`act.answer.not-allowed.json`). No question of that kind waits, or it
-  does not offer that option: 409 (`act.answer.nothing-waits.json`). A store
-  that did not keep it, or a factory that did not answer: 502.
+  Once recorded, the answer waits as `pending` until the factory's next poll
+  acts on it, and the same answer sent again meanwhile is refused, as every
+  press is.
+
+Every status the press sends, each with `{"error"}` but 200:
+
+| Status | When | Sample |
+| --- | --- | --- |
+| 200 | Recorded: the ticket, with `said` | `act.answer.recorded.json` |
+| 400 | A body that is not the press (another field, a field of another type, another `kind`, `text` with a choice), a choice tehas does not take, another issue than the route's, or an answer in words | |
+| 403 | `by` is another account than the one signed in | `act.answer.not-yours.json` |
+| 409 | The person's account is not one the factory takes work from (checked here, and tehas's 78) | `act.answer.not-allowed.json` |
+| 409 | The factory is kept by labels alone | |
+| 409 | The same answer waits already | |
+| 409 | No question of that kind waits, or it does not offer that option (tehas's 3) | `act.answer.nothing-waits.json` |
+| 502 | The factory did not keep it: its store failed (tehas's 1), it refused an argument (64), or the gate failed | |
+| 503 | The workshop has no way to the factory | |
+| 504 | The gate did not answer in time: the answer may be recorded, and the ticket shows it on its next look | |
 
 The press is public from industry 2.0.0. The ticket page's own press,
 `POST /api/<factory>/ticket/<n>/act`, takes the same body. The old answer

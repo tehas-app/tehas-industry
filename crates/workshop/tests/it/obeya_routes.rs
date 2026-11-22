@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use factory_api::factory::{AnswerAsk, AnswerOutcome, Answered, Choice};
+use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice, Output};
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
@@ -29,6 +29,7 @@ use workshop::pages::Known;
 use workshop::store::Store;
 use workshop::ticket_chat::{Fut, Issues, Setup};
 use workshop::watch::Floor;
+use workshop::watch::{AnswerFault, Answering};
 use workshop::web::App;
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
@@ -332,7 +333,7 @@ const PREVIEW: &str = "https://uat-512.acme.example/";
 #[derive(Default)]
 struct Floors {
     answers: Mutex<Vec<AnswerAsk>>,
-    says: Mutex<Option<Result<AnswerOutcome, String>>>,
+    says: Mutex<Option<Result<AnswerOutcome, AnswerFault>>>,
 }
 
 /// tehas's samples of `tehas answer --json`: a stop's retry, and a planning
@@ -345,7 +346,7 @@ impl Floors {
         self.answers.lock().unwrap().clone()
     }
 
-    fn will_say(&self, says: Result<AnswerOutcome, String>) {
+    fn will_say(&self, says: Result<AnswerOutcome, AnswerFault>) {
         *self.says.lock().unwrap() = Some(says);
     }
 }
@@ -397,20 +398,36 @@ impl Floor for Floors {
         })
     }
 
-    fn answer<'a>(&'a self, _: &'a str, ask: &'a AnswerAsk) -> Fut<'a, AnswerOutcome> {
+    /// tehas's sample for the kind of question asked, as that issue's and
+    /// that account's, read as the gate reads what tehas printed.
+    fn answer<'a>(&'a self, _: &'a str, ask: &'a AnswerAsk) -> Answering<'a> {
         Box::pin(async move {
             self.answers.lock().unwrap().push(ask.clone());
             if let Some(says) = self.says.lock().unwrap().take() {
                 return says;
             }
+            let word = ask.choice().word().unwrap();
             let sample = match ask.choice() {
-                Choice::Option(_) => ANSWER_OPTION,
-                _ => ANSWER_SAMPLE,
+                Choice::Option(_) => ANSWER_OPTION.to_owned(),
+                Choice::Update => {
+                    ANSWER_OPTION.replace(r#""choice": "option""#, r#""choice": "update""#)
+                }
+                Choice::End => ANSWER_OPTION
+                    .replace(r#""choice": "option""#, r#""choice": "end""#)
+                    .replace(r#""option": 2"#, r#""option": null"#),
+                _ => {
+                    ANSWER_SAMPLE.replace(r#""choice": "retry""#, &format!(r#""choice": "{word}""#))
+                }
             };
-            let mut answer = Answered::parse(sample).map_err(|e| e.to_string())?;
-            answer.issue = ask.issue();
-            answer.answer.by = ask.by().to_owned();
-            Ok(AnswerOutcome::Recorded { answer })
+            let printed = sample
+                .replace(r#""issue": 12"#, &format!(r#""issue": {}"#, ask.issue()))
+                .replace(r#""by": "alice""#, &format!(r#""by": "{}""#, ask.by()));
+            let out = Output {
+                status: Some(0),
+                stdout: printed.into_bytes(),
+                stderr: String::new(),
+            };
+            ask.outcome(&out).map_err(AnswerFault::Failed)
         })
     }
 }
@@ -2812,6 +2829,23 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
     assert_eq!(v["pending"]["by"], "janit");
     let said = v["chat"].as_array().unwrap().last().unwrap()["text"].clone();
     assert_eq!(said, "janit answered: option:2");
+    // The same answer again while it waits is refused, as every press is;
+    // another is sent, and tehas takes it in the first one's place.
+    let again = json!({"issue": 434, "choice": "option:2", "by": "janit"});
+    let (status, v) = r
+        .obeya(&session, "POST", "ticket/434/act", Some(again))
+        .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(v["error"], workshop::ticket_chat::SENT);
+    assert_eq!(
+        r.floor.answers().len(),
+        1,
+        "a repeat asks the factory nothing"
+    );
+    let end = json!({"issue": 434, "choice": "end", "by": "janit"});
+    let (status, v) = r.obeya(&session, "POST", "ticket/434/act", Some(end)).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["pending"]["choice"], "end");
     // A stop's choice, with the kind beside it, the same way.
     let (status, v) = r
         .obeya(
@@ -2900,10 +2934,11 @@ async fn the_answer_press_says_why_not() {
         (Ok(AnswerOutcome::BadArgument), 502, tc::NOT_KEPT),
         (Ok(AnswerOutcome::StoreFailed), 502, tc::NOT_KEPT),
         (
-            Err("the gate did not answer in time".to_owned()),
+            Err(AnswerFault::Failed("exit 1".to_owned())),
             502,
             tc::NOT_KEPT,
         ),
+        (Err(AnswerFault::Unknown), 504, tc::ANSWER_UNKNOWN),
     ] {
         r.floor.will_say(outcome.clone());
         let (got, v) = press(retry.clone()).await;
@@ -2913,7 +2948,7 @@ async fn the_answer_press_says_why_not() {
             "{outcome:?}"
         );
     }
-    assert_eq!(r.floor.answers().len(), 5);
+    assert_eq!(r.floor.answers().len(), 6);
     assert_eq!(
         r.store.pending(FACTORY, 434).unwrap(),
         None,

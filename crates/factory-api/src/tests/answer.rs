@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use crate::factory::{
-    AnswerAsk, AnswerOutcome, Answered, Backend, Choice, ChoiceWord, Factory, OPTION_MAX, Output,
-    QuestionKind,
+    AnswerAsk, AnswerOutcome, Answered, Backend, Choice, ChoiceWord, Factory, LOGIN_MAX,
+    OPTION_MAX, Output, QuestionKind,
 };
 
 const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
@@ -238,15 +238,18 @@ fn each_exit_is_a_named_outcome() {
         stderr: "why".to_owned(),
     };
     let retry = ask(12, Choice::Retry);
-    match retry.outcome(&out(Some(0), SAMPLE)).unwrap() {
-        AnswerOutcome::Recorded { answer } => assert_eq!(answer, Answered::parse(SAMPLE).unwrap()),
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(
+        retry.outcome(&out(Some(0), SAMPLE)),
+        Ok(AnswerOutcome::Recorded { replaced: false })
+    );
     let option = ask(12, Choice::Option(2));
-    assert!(matches!(
+    assert_eq!(
         option.outcome(&out(Some(0), OPTION)),
-        Ok(AnswerOutcome::Recorded { .. })
-    ));
+        Ok(AnswerOutcome::Recorded { replaced: true })
+    );
+    // A retry recorded to a planning question is not the answer asked.
+    let planned = SAMPLE.replace(r#""kind": "park""#, r#""kind": "plan""#);
+    assert!(retry.outcome(&out(Some(0), &planned)).is_err());
     for (code, want) in [
         (78, AnswerOutcome::NotAllowed),
         (3, AnswerOutcome::NothingWaits),
@@ -288,11 +291,9 @@ fn each_exit_is_a_named_outcome() {
 /// The outcome goes over the gate as JSON and reads back the same.
 #[test]
 fn an_outcome_reads_back_as_it_was_written() {
-    let recorded = AnswerOutcome::Recorded {
-        answer: Answered::parse(OPTION).unwrap(),
-    };
     for o in [
-        recorded,
+        AnswerOutcome::Recorded { replaced: true },
+        AnswerOutcome::Recorded { replaced: false },
         AnswerOutcome::NotAllowed,
         AnswerOutcome::NothingWaits,
         AnswerOutcome::BadArgument,
@@ -309,5 +310,23 @@ fn an_outcome_reads_back_as_it_was_written() {
         serde_json::to_string(&AnswerOutcome::NothingWaits).unwrap(),
         r#"{"outcome":"nothing-waits"}"#
     );
+    assert_eq!(
+        serde_json::to_string(&AnswerOutcome::Recorded { replaced: true }).unwrap(),
+        r#"{"outcome":"recorded","replaced":true}"#
+    );
     assert!(serde_json::from_str::<AnswerOutcome>(r#"{"outcome":"later"}"#).is_err());
+    assert!(serde_json::from_str::<AnswerOutcome>(r#"{"outcome":"recorded"}"#).is_err());
+}
+
+/// The bounds the ask is checked by are the schema's: an option's maximum
+/// and the longest account name.
+#[test]
+fn the_bounds_are_the_schema_s() {
+    let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
+    let answer = &schema["properties"]["answer"]["properties"];
+    assert_eq!(answer["option"]["maximum"], u64::from(OPTION_MAX));
+    assert_eq!(answer["option"]["minimum"], 1);
+    assert_eq!(answer["by"]["maxLength"], LOGIN_MAX as u64);
+    assert!(AnswerAsk::new(12, Choice::Retry, &"a".repeat(LOGIN_MAX)).is_some());
+    assert!(AnswerAsk::new(12, Choice::Retry, &"a".repeat(LOGIN_MAX + 1)).is_none());
 }

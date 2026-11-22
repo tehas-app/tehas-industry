@@ -66,47 +66,37 @@ async fn plugin_skills_reads_the_gate_s_answer_for_its_chat_host() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_goes_as_the_gate_s_words_and_reads_its_outcome() {
-    use factory_api::factory::{AnswerAsk, AnswerOutcome, Answered, Choice};
-    const SAMPLE: &str = include_str!("../../../vendor/tehas/api/answer.option.json");
-    let recorded = serde_json::to_string(&AnswerOutcome::Recorded {
-        answer: Answered::parse(SAMPLE).unwrap(),
-    })
-    .unwrap();
-    let dir = TestDir::new("gate-client-answer");
-    let file = dir.path().join("outcome.json");
-    std::fs::write(&file, &recorded).unwrap();
-    let script = format!(
-        r#"[ "$*" = "factory answer tehas 12 option:2 --by alice" ] || exit 77; cat '{}'"#,
-        file.display()
-    );
+    use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice};
+    use gate_client::AnswerFault;
+    let script = r#"[ "$*" = "factory answer tehas 12 option:2 --by alice" ] || exit 77; echo '{"outcome":"recorded","replaced":true}'"#;
     let ask = AnswerAsk::new(12, Choice::Option(2), "alice").unwrap();
-    let got = gate_client::factory_answer(&gate_running(&script), "tehas", &ask)
-        .await
-        .unwrap();
-    assert_eq!(serde_json::to_string(&got).unwrap(), recorded);
+    assert_eq!(
+        gate_client::factory_answer(&gate_running(script), "tehas", &ask).await,
+        Ok(AnswerOutcome::Recorded { replaced: true })
+    );
     let nothing = gate_running(r#"echo '{"outcome":"nothing-waits"}'"#);
     assert_eq!(
         gate_client::factory_answer(&nothing, "tehas", &ask).await,
         Ok(AnswerOutcome::NothingWaits)
     );
-    // An outcome it does not know, and every failure of the gate, are errors.
-    let later = gate_running(r#"echo '{"outcome":"later"}'"#);
-    assert!(
-        gate_client::factory_answer(&later, "tehas", &ask)
-            .await
-            .is_err()
-    );
-    for code in [1, 64, 77, 78] {
-        let r = gate_client::factory_answer(&gate_running(&format!("exit {code}")), "tehas", &ask)
-            .await;
-        assert!(r.is_err(), "{code}: {r:?}");
+    // An outcome it does not know, and every failure of the gate, recorded
+    // nothing that reads.
+    for script in [
+        r#"echo '{"outcome":"later"}'"#.to_owned(),
+        r#"echo '{"outcome":"recorded"}'"#.to_owned(),
+        "exit 1".to_owned(),
+        "exit 64".to_owned(),
+        "exit 77".to_owned(),
+        "exit 78".to_owned(),
+    ] {
+        let r = gate_client::factory_answer(&gate_running(&script), "tehas", &ask).await;
+        assert!(matches!(r, Err(AnswerFault::Failed(_))), "{script}: {r:?}");
     }
     // Words are not sent: nothing runs.
     let text = AnswerAsk::new(12, Choice::Text("/home/a/t".into()), "alice").unwrap();
     let never = gate_running("exit 0");
-    assert!(
-        gate_client::factory_answer(&never, "tehas", &text)
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        gate_client::factory_answer(&never, "tehas", &text).await,
+        Err(AnswerFault::Failed(_))
+    ));
 }

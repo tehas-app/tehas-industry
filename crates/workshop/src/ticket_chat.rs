@@ -466,6 +466,10 @@ pub const NOTHING_WAITS: &str =
 /// write. A reply to the planner is the press for words.
 pub const NO_WORDS_YET: &str =
     "An answer in words cannot be sent from here yet. Reply to the planner instead.";
+/// What the answer press says when the gate gave no answer in time: the
+/// answer may have been recorded, and the ticket shows it on its next look.
+pub const ANSWER_UNKNOWN: &str = "The factory did not say in time whether it has the answer. \
+     The ticket shows it on its next look.";
 /// What the answer press says when the factory did not keep the answer.
 pub const NOT_KEPT: &str = "The factory could not keep the answer. Try again.";
 

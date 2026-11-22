@@ -1350,7 +1350,7 @@ fn gate_on_incus(command: &str, stdout: &str, status: i32) -> ((i32, String, Str
 /// the one asked, exits 1 and prints nothing.
 #[test]
 fn gate_answer_runs_tehas_answer_as_the_factorys_user_and_settles_its_exit() {
-    use factory_api::factory::{AnswerOutcome, Answered};
+    use factory_api::factory::AnswerOutcome;
     const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
     let asked = "factory answer acme-web 12 retry --by alice";
     let ((code, out, err), ran) = gate_on_incus(asked, SAMPLE, 0);
@@ -1367,12 +1367,7 @@ fn gate_answer_runs_tehas_answer_as_the_factorys_user_and_settles_its_exit() {
         ["answer", "12", "retry", "--by", "alice", "--json"]
     );
     let o: AnswerOutcome = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(
-        o,
-        AnswerOutcome::Recorded {
-            answer: Answered::parse(SAMPLE).unwrap()
-        }
-    );
+    assert_eq!(o, AnswerOutcome::Recorded { replaced: false });
     assert!(err.contains(&format!("{asked:?}: recorded")), "{err}");
     for (status, want) in [
         (78, AnswerOutcome::NotAllowed),

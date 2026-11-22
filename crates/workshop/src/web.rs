@@ -3720,6 +3720,21 @@ impl App {
         if !setup.markers.contains(login) {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::NOT_ALLOWED));
         }
+        // The press as the chats and the pending record name it: the
+        // choice's word, beside the old press's box labels until it goes.
+        let action = queue::ticket::Action::Answer {
+            choice: ask.choice().word().unwrap_or_default(),
+        };
+        let pending = self
+            .store
+            .pending(f, n)
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        if pending
+            .as_ref()
+            .is_some_and(|p| ticket_chat::repeats(p, &action, now()))
+        {
+            return Err(refuse(StatusCode::CONFLICT, ticket_chat::SENT));
+        }
         let Some(floor) = self.floor.get() else {
             return Err(refuse(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -3739,38 +3754,19 @@ impl App {
             Ok(AnswerOutcome::BadArgument | AnswerOutcome::StoreFailed) => {
                 return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
-            Err(e) => {
+            Err(crate::watch::AnswerFault::Unknown) => {
+                eprintln!("industry-workshop: {f}: #{n}: tehas answer: no answer in time");
+                return Err(refuse(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    ticket_chat::ANSWER_UNKNOWN,
+                ));
+            }
+            Err(crate::watch::AnswerFault::Failed(e)) => {
                 eprintln!("industry-workshop: {f}: #{n}: tehas answer: {e}");
                 return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
         }
-        let at = now();
-        let word = ask.choice().word().unwrap_or_default();
-        let action = queue::ticket::Action::Answer {
-            choice: word.clone(),
-        };
-        let words = ticket_chat::pressed(&action, login);
-        if let Err(e) = self
-            .store
-            .chat_add(f, n, login, at, ChatKind::Press, &words)
-        {
-            // The factory has the answer; only the chat's copy of it is lost.
-            eprintln!("industry-workshop: {f}: #{n}: {e}");
-        }
-        let pending = ticket_chat::Pending {
-            kind: "answer".to_owned(),
-            choice: Some(word),
-            by: login.to_owned(),
-            at,
-        };
-        if let Err(e) = self.store.set_pending(f, n, &pending) {
-            eprintln!("industry-workshop: {f}: #{n}: {e}");
-        }
-        t.read.forget(&(f.to_owned(), n));
-        if let Some(tab) = self.board.tabs.get(f) {
-            tab.sync.notify_one();
-        }
-        let _ = self.board.changes.send(Change::Ticket(f.to_owned(), n));
+        self.keep_press(t, f, n, login, &action, None, None);
         Ok(())
     }
 
@@ -3899,15 +3895,37 @@ impl App {
                 return Err(refuse(StatusCode::BAD_GATEWAY, &e));
             }
         };
+        self.keep_press(t, f, n, login, action, Some(&url), logs);
+        Ok(url)
+    }
+
+    /// The tail of every press once the factory or GitHub has it: the press
+    /// in the chats about ticket `n`, logged at `url` when it posted a
+    /// comment (and the chat row `logs` with it), what now waits, and every
+    /// page told.
+    #[allow(clippy::too_many_arguments)]
+    fn keep_press(
+        &self,
+        t: &Tickets,
+        f: &str,
+        n: u64,
+        login: &str,
+        action: &queue::ticket::Action,
+        url: Option<&str>,
+        logs: Option<i64>,
+    ) {
         let at = now();
         let words = ticket_chat::pressed(action, login);
         let kept = self
             .store
             .chat_add(f, n, login, at, ChatKind::Press, &words)
-            .and_then(|id| self.store.chat_logged(id, &url))
-            .and_then(|()| logs.map_or(Ok(()), |id| self.store.chat_logged(id, &url)));
+            .and_then(|id| url.map_or(Ok(()), |u| self.store.chat_logged(id, u)))
+            .and_then(|()| match (logs, url) {
+                (Some(id), Some(u)) => self.store.chat_logged(id, u),
+                _ => Ok(()),
+            });
         if let Err(e) = kept {
-            // GitHub has the press; only the chat's copy of it is lost.
+            // The press is made; only the chat's copy of it is lost.
             eprintln!("industry-workshop: {f}: #{n}: {e}");
         }
         // Whatever waited before, this press is now what waits.
@@ -3921,7 +3939,6 @@ impl App {
             tab.sync.notify_one();
         }
         let _ = self.board.changes.send(Change::Ticket(f.to_owned(), n));
-        Ok(url)
     }
 
     /// "To the top": `n` first in Priority, as a drag there would put it.

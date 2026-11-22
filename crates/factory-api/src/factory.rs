@@ -377,10 +377,10 @@ fn words(w: &[&str]) -> Vec<String> {
 
 /// The most options a planning question lists, and so the highest `k` of
 /// `option:<k>` (tehas's `api/answer.schema.json`, `answer.option`).
-pub const OPTION_MAX: u8 = 20;
+pub(crate) const OPTION_MAX: u8 = 20;
 
 /// The longest account name `--by` takes: GitHub's 39.
-const LOGIN_MAX: usize = 39;
+pub(crate) const LOGIN_MAX: usize = 39;
 
 /// What a person answers the question an issue waits on, for `tehas answer`
 /// (tehas host/docs/api.md, "tehas answer"). A stop takes `Retry`,
@@ -437,6 +437,14 @@ impl Choice {
                 Choice::Option(k).checked()?
             }
         })
+    }
+
+    /// The kind of question this choice answers.
+    fn asks(&self) -> QuestionKind {
+        match self {
+            Choice::Retry | Choice::RetryText | Choice::Park => QuestionKind::Park,
+            _ => QuestionKind::Plan,
+        }
     }
 
     /// The word tehas records for this choice in its answer.
@@ -530,6 +538,7 @@ impl AnswerAsk {
         let answer = Answered::parse(text.trim()).map_err(|e| format!("tehas answer: {e}"))?;
         let r = &answer.answer;
         let same = answer.issue == self.issue
+            && answer.question.kind == self.choice.asks()
             && r.choice == self.choice.recorded()
             && r.by.eq_ignore_ascii_case(&self.by)
             && match self.choice {
@@ -543,7 +552,9 @@ impl AnswerAsk {
                 self.choice.word().unwrap_or_else(|| "--text".to_owned())
             ));
         }
-        Ok(AnswerOutcome::Recorded { answer })
+        Ok(AnswerOutcome::Recorded {
+            replaced: answer.replaced,
+        })
     }
 }
 
@@ -563,11 +574,15 @@ pub(crate) fn answer_args(ask: &AnswerAsk) -> Vec<String> {
 }
 
 /// What `tehas answer` said. Each answer but `Recorded` recorded nothing.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// It is what crosses the gate, so it holds only what
+/// [`AnswerAsk::outcome`] checked: what tehas printed stays here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case")]
 pub enum AnswerOutcome {
-    /// 0: the answer is recorded, for the next poll to act on.
-    Recorded { answer: Answered },
+    /// 0: the answer asked is recorded, for the next poll to act on.
+    /// `replaced`: an answer given before to the same question was
+    /// waiting, and this one took its place.
+    Recorded { replaced: bool },
     /// 78: `--by` may not authorise work on this factory.
     NotAllowed,
     /// 3: no question of that kind waits on the issue, or it does not offer
@@ -583,28 +598,27 @@ pub enum AnswerOutcome {
 /// version 1): the answer recorded to the question on record of the issue.
 /// A field it does not know is passed over; a required one missing, a value
 /// out of the schema's range, or another version, does not read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Answered {
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct Answered {
+    #[allow(dead_code)] // read to hold the version, as every answer's
     pub(crate) api: crate::V1,
-    pub issue: u64,
-    pub question: AnswerQuestion,
-    pub answer: AnswerRecord,
-    /// An answer given before to the same question was waiting, and this one
-    /// took its place.
-    pub replaced: bool,
+    pub(crate) issue: u64,
+    pub(crate) question: AnswerQuestion,
+    pub(crate) answer: AnswerRecord,
+    pub(crate) replaced: bool,
 }
 
 /// The question answered: its comment's id, and whether it is a stop's or a
 /// planning question.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AnswerQuestion {
-    pub id: u64,
-    pub kind: QuestionKind,
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct AnswerQuestion {
+    pub(crate) id: u64,
+    pub(crate) kind: QuestionKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum QuestionKind {
+pub(crate) enum QuestionKind {
     /// A stopped ticket's.
     Park,
     /// A planning session's.
@@ -612,22 +626,24 @@ pub enum QuestionKind {
 }
 
 /// What tehas recorded.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AnswerRecord {
-    pub choice: ChoiceWord,
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct AnswerRecord {
+    pub(crate) choice: ChoiceWord,
     /// The number of the option, from 1, of `option` and `update`; None
     /// for the rest. Present in every answer, as null when it is none.
     #[serde(deserialize_with = "present")]
-    pub option: Option<u8>,
-    pub by: String,
+    pub(crate) option: Option<u8>,
+    pub(crate) by: String,
+    #[allow(dead_code)] // read to hold that it is `answer`
     pub(crate) how: How,
-    pub at: DateTime<Utc>,
+    #[allow(dead_code)] // read to hold that it is a time
+    pub(crate) at: DateTime<Utc>,
 }
 
 /// A choice as tehas records it, with no option number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ChoiceWord {
+pub(crate) enum ChoiceWord {
     Retry,
     RetryText,
     Park,
@@ -638,7 +654,7 @@ pub enum ChoiceWord {
 }
 
 /// `"how": "answer"`, and nothing else.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum How {
     Answer,
@@ -651,7 +667,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
 }
 
 impl Answered {
-    pub fn parse(json: &str) -> Result<Self, crate::Error> {
+    pub(crate) fn parse(json: &str) -> Result<Self, crate::Error> {
         let a: Answered = serde_json::from_str(json)?;
         let r = &a.answer;
         let numbered = matches!(r.choice, ChoiceWord::Option | ChoiceWord::Update);
