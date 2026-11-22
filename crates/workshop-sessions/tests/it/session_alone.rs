@@ -384,3 +384,10 @@ fn an_administrators_line_is_kept_over_newer_pass_reports() {
 fn resume_lines_of_only_reading_give_nothing() {
     assert_eq!(resume(&[line(Kind::Working, "reading")]), None);
 }
+
+/// The in-memory keeper keeps by the store's rules
+/// (`testing::keeps_as_the_store_does`), which the workshop's store is held to as well.
+#[test]
+fn kept_keeps_as_the_store_does() {
+    testing::keeps_as_the_store_does(&Kept::default(), super::support::some_waits());
+}

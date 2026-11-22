@@ -5,6 +5,7 @@ use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
 use testing::TestDir;
 use workshop::store::{ChangeRow, Filed, HistoryRow, Store};
+use workshop_sessions::ask::{Waits, waits_of};
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::session::Keep;
 use workshop_sessions::shift::{ShiftEnd, Why};
@@ -567,4 +568,43 @@ fn changes_are_kept_oldest_first_as_before() {
         r#"[{"login":"janit","at":100},{"login":"mona","at":200}]"#
     );
     assert!(s.changes("acme-web", 8).unwrap().is_empty());
+}
+
+/// The store in the words of the rules the session tests' in-memory keeper
+/// copies from it (`testing::keeps_as_the_store_does`).
+struct Rules(Store);
+
+impl testing::Keeper for Rules {
+    type Waits = Waits;
+    fn append(&self, factory: &str, text: &str) -> i64 {
+        Keep::append(&self.0, factory, &line(Kind::Millwright, text, 1)).unwrap()
+    }
+    fn recent(&self, factory: &str, limit: u32) -> Vec<String> {
+        let lines = Keep::recent(&self.0, factory, limit).unwrap();
+        lines.into_iter().map(|l| l.text).collect()
+    }
+    fn set_answer(&self, factory: &str, id: i64, answer: &str) {
+        Keep::set_answer(&self.0, factory, id, answer).unwrap();
+    }
+    fn answer(&self, factory: &str, id: i64) -> Option<String> {
+        self.0.answer(factory, id).unwrap()
+    }
+    fn waits(&self, factory: &str) -> Waits {
+        Keep::waits(&self.0, factory).unwrap()
+    }
+    fn set_waits(&self, factory: &str, w: &Waits) {
+        Keep::set_waits(&self.0, factory, w).unwrap();
+    }
+}
+
+/// The store keeps by the rules the session's in-memory keeper copies.
+#[test]
+fn the_store_keeps_by_the_keep_rules() {
+    let d = dir();
+    let mut some = Waits::default();
+    some.record(waits_of(
+        include_str!("../../../workshop-sessions/tests/fixtures/waits-report.md"),
+        1000,
+    ));
+    testing::keeps_as_the_store_does(&Rules(open(&d.join("chat.db"))), some);
 }

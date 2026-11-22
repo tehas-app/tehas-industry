@@ -248,3 +248,37 @@ impl Keep for Kept {
         Ok(())
     }
 }
+
+/// `Kept` in the words of the store's rules (`testing::keeps_as_the_store_does`).
+impl testing::Keeper for Kept {
+    type Waits = Waits;
+    fn append(&self, factory: &str, text: &str) -> i64 {
+        Keep::append(self, factory, &line(Kind::Millwright, text)).unwrap()
+    }
+    fn recent(&self, factory: &str, limit: u32) -> Vec<String> {
+        let lines = Keep::recent(self, factory, limit).unwrap();
+        lines.into_iter().map(|l| l.text).collect()
+    }
+    fn set_answer(&self, factory: &str, id: i64, answer: &str) {
+        Keep::set_answer(self, factory, id, answer).unwrap();
+    }
+    fn answer(&self, factory: &str, id: i64) -> Option<String> {
+        Kept::answer(self, factory, id).unwrap()
+    }
+    fn waits(&self, factory: &str) -> Waits {
+        Keep::waits(self, factory).unwrap()
+    }
+    fn set_waits(&self, factory: &str, w: &Waits) {
+        Keep::set_waits(self, factory, w).unwrap();
+    }
+}
+
+/// A deck of two waits, from the report the waits tests read.
+pub fn some_waits() -> Waits {
+    let mut w = Waits::default();
+    w.record(workshop_sessions::ask::waits_of(
+        include_str!("../fixtures/waits-report.md"),
+        1000,
+    ));
+    w
+}

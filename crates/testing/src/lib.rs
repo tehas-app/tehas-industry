@@ -26,9 +26,12 @@ pub mod fake_host;
 pub mod fake_http;
 #[cfg(feature = "fakes")]
 pub mod fake_mcp;
+mod keep_rules;
 pub mod node;
 #[cfg(feature = "schema")]
 pub mod schema;
+
+pub use keep_rules::{Keeper, keeps_as_the_store_does};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
