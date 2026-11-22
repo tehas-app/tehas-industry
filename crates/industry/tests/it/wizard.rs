@@ -15,7 +15,7 @@ use industry::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use industry::workshop::Stop;
 use serde_json::json;
 
-const APP_KEY: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
 const WIZARD_KEY: &str = "wizard-key-0123456789abcdefghijklmnopqrst";
 const SANDBOXED: &str = "Name:\tindustry-wizard\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\

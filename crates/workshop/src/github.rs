@@ -12,7 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use factory_api::OrderShow;
-use github_app::{App, Scope, epoch_of};
+use github_client::app::{App, Scope, epoch_of};
 use github_client::{Bytes, Client, Method, parse};
 pub use github_client::{agent_scope, split_repo};
 use queue::blocked::{Held, Marker, held_by, last_marker, links};

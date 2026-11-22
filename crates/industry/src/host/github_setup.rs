@@ -317,7 +317,7 @@ pub fn convert<R: Runner>(r: &R, code: &str) -> Result<Converted, String> {
         client_id: text("client_id")?,
         client_secret: text("client_secret")?,
     };
-    github_app::key_pair(&c.pem).map_err(|e| format!("{what}: {e}"))?;
+    github_client::app::key_pair(&c.pem).map_err(|e| format!("{what}: {e}"))?;
     if !is_login(&c.slug) {
         return Err(format!("{what}: GitHub's answer has no app slug"));
     }
@@ -441,7 +441,7 @@ fn github_repo(url: &str) -> Option<String> {
         .or_else(|| url.strip_prefix("https://github.com/"))?;
     let rest = rest.trim_end_matches('/');
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
-    github_app::installation_path(rest).ok()?;
+    github_client::app::installation_path(rest).ok()?;
     Some(rest.to_owned())
 }
 
@@ -452,7 +452,7 @@ fn github_repo(url: &str) -> Option<String> {
 pub fn repos(s: &Settings, dir: &Path, settings_url: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |r: &str| {
-        if github_app::installation_path(r).is_ok() && !out.iter().any(|o| o == r) {
+        if github_client::app::installation_path(r).is_ok() && !out.iter().any(|o| o == r) {
             out.push(r.to_owned());
         }
     };
@@ -489,7 +489,7 @@ pub fn release_repos(s: &Settings) -> Vec<String> {
 pub fn factory_repos(name: &str, f: &settings::Factory, dir: &Path) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |r: &str| {
-        if github_app::installation_path(r).is_ok() && !out.iter().any(|o| o == r) {
+        if github_client::app::installation_path(r).is_ok() && !out.iter().any(|o| o == r) {
             out.push(r.to_owned());
         }
     };
@@ -529,7 +529,7 @@ fn app_info<R: Runner>(
 ) -> Result<(String, serde_json::Map<String, serde_json::Value>), String> {
     let what = "the app";
     let body = github::get_as_app(r, app, "/app", what)?;
-    let login = github_app::login_answer(&body).map_err(|e| format!("{what}: {e}"))?;
+    let login = github_client::app::login_answer(&body).map_err(|e| format!("{what}: {e}"))?;
     let slug = login.trim_end_matches("[bot]").to_owned();
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
     let permissions = v["permissions"].as_object().cloned().unwrap_or_default();

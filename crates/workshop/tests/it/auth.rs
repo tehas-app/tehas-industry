@@ -144,7 +144,7 @@ fn a_query_value_goes_and_comes_back() {
 #[test]
 fn a_flood_of_starts_drops_the_oldest_and_locks_no_one_out() {
     use std::sync::Arc;
-    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
+    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));
@@ -169,7 +169,7 @@ use workshop::auth::{Auth, HANDOFF_TTL, Person, Seat, challenge};
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 fn auth() -> Auth {
-    let gh = std::sync::Arc::new(workshop::github::Gh::new(github_app::App {
+    let gh = std::sync::Arc::new(workshop::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));
@@ -555,7 +555,7 @@ fn with_host_sites_only_a_host_site_and_the_chat_ask_for_a_hand_off() {
 
 #[test]
 fn an_https_host_site_reads_its_prefixed_cookie_alone() {
-    let gh = std::sync::Arc::new(workshop::github::Gh::new(github_app::App {
+    let gh = std::sync::Arc::new(workshop::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));

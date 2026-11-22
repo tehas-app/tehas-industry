@@ -21,7 +21,7 @@ use testing::fake_mcp;
 
 /// A well-formed App key for the fake GitHub API: it checks the JWT's shape,
 /// not its signature.
-const FAKE_PEM: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const FAKE_PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
 const FACTORY: &str = "acme-web";
 /// Workshop's App login as the settings name it; GitHub's events name it
@@ -201,12 +201,12 @@ fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
         })
     });
     let gh = Arc::new(match &github {
-        Some(f) => Gh::new(github_app::App {
+        Some(f) => Gh::new(github_client::app::App {
             id: 1,
             pem: FAKE_PEM.to_owned(),
         })
         .with_api(&f.url),
-        None => Gh::new(github_app::App {
+        None => Gh::new(github_client::app::App {
             id: 1,
             pem: FAKE_PEM.to_owned(),
         }),
@@ -906,7 +906,7 @@ fn setup_queue_of(
         ..Default::default()
     });
     let gh = Arc::new(
-        Gh::new(github_app::App {
+        Gh::new(github_client::app::App {
             id: 1,
             pem: FAKE_PEM.to_owned(),
         })
@@ -1121,7 +1121,7 @@ async fn the_start_order_goes_through_the_gate_in_its_own_words() {
 
 fn app_gh(fake: &fake_github::Fake) -> Arc<Gh> {
     Arc::new(
-        Gh::new(github_app::App {
+        Gh::new(github_client::app::App {
             id: 1,
             pem: FAKE_PEM.to_owned(),
         })
@@ -1158,7 +1158,7 @@ async fn chat_agent_token_is_scoped() {
     .await
     .unwrap();
     assert_eq!(t, fake_github::TOKEN);
-    let want = github_app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]);
+    let want = github_client::app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]);
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
     assert_eq!(bodies, vec![(77, want.json())]);
     // The scoped token is what pi's gh holds.
@@ -1188,7 +1188,7 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
         vec![
             (
                 77,
-                github_app::Scope::agents(&["acme-web".to_owned()]).json()
+                github_client::app::Scope::agents(&["acme-web".to_owned()]).json()
             ),
             (
                 77,
@@ -1258,7 +1258,7 @@ async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
     minted(&fake, 1).await;
     task.abort();
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
-    let want = github_app::Scope::agents(&["acme-web".to_owned()]).json();
+    let want = github_client::app::Scope::agents(&["acme-web".to_owned()]).json();
     assert_eq!(bodies[0], (77, want));
 }
 
@@ -1280,7 +1280,7 @@ async fn keep_token_refreshes_the_scoped_token() {
     ));
     minted(&fake, 3).await;
     task.abort();
-    let want = github_app::Scope::agents(&["acme-web".to_owned()]).json();
+    let want = github_client::app::Scope::agents(&["acme-web".to_owned()]).json();
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
     assert!(bodies.len() >= 3, "{bodies:?}");
     assert!(bodies.iter().all(|(_, b)| *b == want), "{bodies:?}");

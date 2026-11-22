@@ -9,7 +9,7 @@ use serde_json::json;
 
 use testing::fake_github;
 
-const PEM: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
 fn client(fake: &fake_github::Fake) -> Client {
     Client::new(
@@ -116,7 +116,7 @@ async fn a_narrowed_token_names_one_repository() {
     let t = c.narrowed_token("acme/acme-web", read()).await.unwrap();
     assert_eq!(t.value, fake_github::TOKEN);
     assert_eq!(t.at, "2099-01-01T00:00:00Z");
-    assert_eq!(Some(t.expires), github_app::epoch_of(&t.at));
+    assert_eq!(Some(t.expires), github_client::app::epoch_of(&t.at));
     assert!(!format!("{t:?}").contains(fake_github::TOKEN));
     c.narrowed_token("acme/acme-web", read()).await.unwrap();
     assert_eq!(fake.mints(), 1);

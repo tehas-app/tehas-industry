@@ -3,15 +3,15 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use github_app::{
+use github_client::app::{
     App, Scope, installation_answer, installation_path, jwt, key_pair, login_answer, pem_of_base64,
     token_answer, token_request,
 };
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 
 /// A key made for these tests alone, as GitHub hands one out and as PKCS#8.
-const KEY: &str = include_str!("fixtures/test-app-key.pem");
-const KEY_PKCS8: &str = include_str!("fixtures/test-app-key-pkcs8.pem");
+const KEY: &str = include_str!("../fixtures/test-app-key.pem");
+const KEY_PKCS8: &str = include_str!("../fixtures/test-app-key-pkcs8.pem");
 const NOW: u64 = 1_793_000_000;
 
 fn part(jwt: &str, n: usize) -> serde_json::Value {
@@ -129,14 +129,14 @@ fn installation_answer_reads_id() {
 #[test]
 fn the_mint_is_asked_at_the_installation_path() {
     assert_eq!(
-        github_app::access_tokens_path(174742089),
+        github_client::app::access_tokens_path(174742089),
         "/app/installations/174742089/access_tokens"
     );
 }
 
 #[test]
 fn the_token_and_its_expiry_are_read_from_the_answer() {
-    let t = github_app::installation_token(
+    let t = github_client::app::installation_token(
         br#"{"token":"ghs_one","expires_at":"2026-10-29T12:30:05Z"}"#,
     )
     .unwrap();
@@ -144,7 +144,7 @@ fn the_token_and_its_expiry_are_read_from_the_answer() {
     assert_eq!(t.expires(), Ok(1_793_277_005));
     assert!(!format!("{t:?}").contains("ghs_one"));
 
-    let bare = github_app::installation_token(br#"{"token":"ghs_one"}"#).unwrap();
+    let bare = github_client::app::installation_token(br#"{"token":"ghs_one"}"#).unwrap();
     assert_eq!(bare.expires_at, None);
     assert!(bare.expires().is_err());
 }
@@ -158,7 +158,7 @@ fn an_answer_without_a_good_token_is_refused() {
         br#"{"token":"two words"}"#,
         br#"{"token":7}"#,
     ] {
-        let e = github_app::installation_token(answer).unwrap_err();
+        let e = github_client::app::installation_token(answer).unwrap_err();
         assert!(e.starts_with("GitHub's answer"), "{e}");
     }
 }
@@ -200,7 +200,7 @@ fn the_settings_pull_scope_only_reads_code() {
 
 #[test]
 fn github_times_are_read() {
-    use github_app::epoch_of;
+    use github_client::app::epoch_of;
     assert_eq!(epoch_of("1970-01-01T00:00:00Z"), Some(0));
     assert_eq!(epoch_of("2026-10-29T12:30:05Z"), Some(1_793_277_005));
     assert_eq!(epoch_of("2000-02-29T00:00:00Z"), Some(951_782_400));

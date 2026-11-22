@@ -128,7 +128,7 @@ impl Setup {
         std::fs::create_dir_all(&s).unwrap();
         let pem = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../github-app/tests/fixtures/test-app-key.pem"),
+                .join("../github-client/tests/fixtures/test-app-key.pem"),
         )
         .unwrap();
         write_mode(&s.join("INDUSTRY_GITHUB_APP_KEY"), &pem, 0o600);

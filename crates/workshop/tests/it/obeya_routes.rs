@@ -42,7 +42,7 @@ const OBEYA: &str = "http://obeya.tehas";
 const OBEYA_KEY: &str = "obeya-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const TOKEN: &str = fake_github::USER_TOKEN;
-const PEM: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
 /// What the millwright's session heard.
 #[derive(Default)]
@@ -523,7 +523,7 @@ async fn rig_kept(
         vec![(FACTORY.to_string(), sink)],
     );
     let ghc = Arc::new(
-        workshop::github::Gh::new(github_app::App {
+        workshop::github::Gh::new(github_client::app::App {
             id: 1,
             pem: PEM.to_owned(),
         })

@@ -1164,7 +1164,7 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 /// cookie.
 async fn signed_server() -> (Server, Arc<Auth>, String) {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
+    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));
@@ -1457,7 +1457,7 @@ async fn a_landing_sign_out_ends_the_frame_session() {
 #[tokio::test]
 async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
+    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));
@@ -1932,7 +1932,7 @@ async fn the_message_route_stands_outside_the_sign_in_and_nothing_else_does() {
             web: "https://github.com".into(),
             origin: "http://industry.example.org".into(),
         },
-        Arc::new(Gh::new(github_app::App {
+        Arc::new(Gh::new(github_client::app::App {
             id: 1,
             pem: String::new(),
         })),
@@ -2035,7 +2035,7 @@ async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
 #[tokio::test]
 async fn serves_needs_the_wizard_s_key_and_names_what_is_served() {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
+    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));
@@ -2131,7 +2131,7 @@ async fn skills_of(s: &Server, query: &str, headers: &[(&str, &str)]) -> (u16, S
 #[tokio::test]
 async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
+    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));
@@ -2419,7 +2419,7 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
     let late: Labels = Arc::default();
     let (url, calls) = rest_github(Arc::clone(&labels), Arc::clone(&late), rest).await;
     let gh = Arc::new(
-        workshop::github::Gh::new(github_app::App {
+        workshop::github::Gh::new(github_client::app::App {
             id: 1,
             pem: String::new(),
         })

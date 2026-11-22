@@ -409,7 +409,7 @@ fn a_swap_that_fails_halfway_puts_the_first_program_back() {
 /// The shared secrets, naming industry's own app.
 fn app_secrets() -> String {
     use base64::Engine;
-    let key = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+    let key = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
     format!(
         "INDUSTRY_GITHUB_APP_KEY={}\n",
         base64::engine::general_purpose::STANDARD.encode(key)
