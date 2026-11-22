@@ -5,17 +5,16 @@
 //! are told apart by marker, not by author. Its gateway key comes from
 //! industry's secrets.
 //!
-//! A start goes by the factory's `tehas api` (tehas-industry#819): where it
-//! lists `host-start`, millwright runs the factory's `tehas start <n>` as
-//! its user and its own limits are the only check; where it does not,
-//! millwright applies `tehas:ready` under the factory's grant, as before;
-//! where the answer does not read, the factory is skipped and nothing
-//! starts there this run.
+//! Every start is the factory's own `tehas start <n>`, run as its user
+//! (tehas-industry#819), on the approval of the person whose act it is:
+//! authority stays with a person. Millwright applies no `tehas:ready`. A
+//! factory whose `tehas api` lacks `host-start`, or whose answer does not
+//! read, is skipped and nothing starts there this run.
 
 use std::io;
 use std::path::Path;
 
-use millwright::facts::{Factory, StartBy};
+use millwright::facts::Factory;
 use millwright::github::Gh;
 use millwright::run::{self, HostStart};
 use millwright::tickets::Index;
@@ -93,8 +92,6 @@ pub fn factories(b: &settings::Millwright, me: &str) -> Vec<Factory> {
             allowed: d.allowed.clone(),
             control: d.control,
             max_starts: d.max_starts,
-            gives_files: d.gives_files,
-            start_by: StartBy::Label,
         })
         .collect()
 }
@@ -110,27 +107,27 @@ pub fn skipped(s: &Settings, name: &str) -> Option<String> {
         .map(|e| format!("{name}: skipped: {e}; upgrade the factory"))
 }
 
-/// How millwright starts work at a factory, from what its `tehas api
-/// --json` gave: `host-start` listed is [`StartBy::Host`], not listed is
-/// [`StartBy::Label`]. A command that failed, or an answer that does not
-/// read, is an error, and nothing starts at that factory (rule 2).
-pub fn start_by(answer: io::Result<Output>) -> Result<StartBy, String> {
+/// Whether millwright may start work at a factory, from what its `tehas api
+/// --json` gave: only where it lists every feature in
+/// [`factory_api::NEEDED`], `host-start` among them, since every start is
+/// the factory's `tehas start`. A command that failed, an answer that does
+/// not read or a factory that lacks a feature is an error, and nothing
+/// starts there: no label stands in (rule 2).
+pub fn can_start(answer: io::Result<Output>) -> Result<(), String> {
     let out = answer.map_err(|e| format!("tehas api: {e}"))?;
     if !out.ok() {
         return Err(format!("tehas api: {}", out.failure()));
     }
     let text = std::str::from_utf8(&out.stdout).map_err(|_| "tehas api: not UTF-8".to_owned())?;
     let api = factory_api::Api::parse(text.trim()).map_err(|e| format!("tehas api: {e}"))?;
-    Ok(if api.has(factory_api::HOST_START) {
-        StartBy::Host
-    } else {
-        StartBy::Label
-    })
+    api.check_manageable()
+        .map_err(|e| format!("tehas api: {e}"))
 }
 
-/// Ask factory `project` how it starts work, by its `tehas api --json`.
-pub async fn ask_start_by<B: Backend>(backend: &B, project: &str) -> Result<StartBy, String> {
-    start_by(
+/// Ask factory `project` whether millwright may start work there, by its
+/// `tehas api --json`.
+pub async fn ask_can_start<B: Backend>(backend: &B, project: &str) -> Result<(), String> {
+    can_start(
         provision::backend::Factory::new(backend, project)
             .api()
             .await,
@@ -219,16 +216,13 @@ pub async fn once(
             say(&line);
             continue;
         }
-        match ask_start_by(&backend, &f.project).await {
-            Ok(by) => f.start_by = by,
-            Err(e) => {
-                say(&format!(
-                    "{}: skipped: {e}, so nothing starts there this run",
-                    f.project
-                ));
-                all = false;
-                continue;
-            }
+        if let Err(e) = ask_can_start(&backend, &f.project).await {
+            say(&format!(
+                "{}: skipped: {e}, so nothing starts there this run",
+                f.project
+            ));
+            all = false;
+            continue;
         }
         match run::sync(&gh, &mut index, &f.project, &f.repo) {
             Ok((t, c)) => say(&format!(

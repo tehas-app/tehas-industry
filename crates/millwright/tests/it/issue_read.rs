@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use millwright::facts::{self, EventKind, Factory, Issue, Read, StartBy};
+use millwright::facts::{self, EventKind, Factory, Issue, Read};
 use millwright::github::{Gh, GitHub};
 use serde_json::{Value, json};
 use testing::fake_http::Answer;
@@ -21,8 +21,6 @@ fn factory() -> Factory {
         allowed: vec!["alice".into()],
         control: 1,
         max_starts: 2,
-        gives_files: true,
-        start_by: StartBy::Label,
     }
 }
 

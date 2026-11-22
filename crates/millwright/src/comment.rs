@@ -5,10 +5,8 @@
 use queue::ticket::label::{ESCALATED, READY};
 
 use crate::check::Decision;
-use crate::facts::StartBy;
 use crate::marker::{self, Action};
 
-const CHANGE_HEAD: &str = "**What the next cycle does differently**";
 const NOTE_HEAD: &str = "**What a person needs to decide**";
 const QUESTION_HEAD: &str = "**The question**";
 const OPTIONS_HEAD: &str = "**The answers I see**";
@@ -35,14 +33,10 @@ fn quoted(text: &str) -> String {
         .join("\n")
 }
 
-/// The comment for `d` on an issue of `repo`, read by `model`, for a
-/// factory that starts on millwright's `tehas:ready`.
-pub fn render(d: &Decision, repo: &str, model: &str) -> String {
-    render_by(d, repo, model, StartBy::Label)
-}
-
-/// The comment for `d`, saying how the start is asked for: `by`.
-pub fn render_by(d: &Decision, repo: &str, model: &str, by: StartBy) -> String {
+/// The comment for `d` on an issue of `repo`, read by `model`. A start is
+/// the factory's `tehas start`, on the approval of `approved_by`: the
+/// comment names the person whose act it carries out.
+pub fn render(d: &Decision, repo: &str, model: &str, approved_by: &str) -> String {
     let mut out = vec![
         marker::line(d.issue, d.action),
         format!(
@@ -53,7 +47,6 @@ pub fn render_by(d: &Decision, repo: &str, model: &str, by: StartBy) -> String {
     out.push(
         match d.action {
             Action::Retry => "**Decision:** start this issue again as it is.",
-            Action::Change => "**Decision:** start this issue again, and work differently.",
             Action::Person => "**Decision:** leave this issue to a person.",
             Action::Ask => "**Decision:** ask a person before going on.",
         }
@@ -62,14 +55,6 @@ pub fn render_by(d: &Decision, repo: &str, model: &str, by: StartBy) -> String {
     out.push(String::new());
     out.push(defuse(&d.why));
     out.push(String::new());
-    if let Some(change) = d.change.as_deref().filter(|_| d.action == Action::Change) {
-        out.extend([
-            CHANGE_HEAD.to_owned(),
-            String::new(),
-            quoted(change),
-            String::new(),
-        ]);
-    }
     if let Some(note) = d.note.as_deref().filter(|_| d.action == Action::Person) {
         out.extend([
             NOTE_HEAD.to_owned(),
@@ -109,9 +94,9 @@ pub fn render_by(d: &Decision, repo: &str, model: &str, by: StartBy) -> String {
         out.push(String::new());
     }
     out.push(match d.action {
-        Action::Retry | Action::Change if by == StartBy::Host => "Millwright approves it from the host now, with `tehas start`; the dispatcher starts the cycle at a poll, under the holds every start passes.".to_owned(),
-        Action::Retry | Action::Change => format!(
-            "Millwright applies `{READY}` now; the dispatcher starts the cycle within the millwright's grant."
+        Action::Retry => format!(
+            "Millwright approves it from the host now, with `tehas start`, for `{}`'s approval; the dispatcher starts the cycle at a poll, under the holds every start passes.",
+            defuse(approved_by).replace('`', "")
         ),
         Action::Person => format!(
             "To hand it back to millwright, take `{ESCALATED}` off. To start a cycle, apply `{READY}`."
@@ -120,6 +105,9 @@ pub fn render_by(d: &Decision, repo: &str, model: &str, by: StartBy) -> String {
             "Reply in a comment: an answer from an account in the factory's allowed labellers with write access to this repository, other than the factory's bot, hands it back. Millwright carries the answer into its next decision, and takes `{ESCALATED}` off when it starts the issue again. Or edit the body and apply `{READY}` yourself."
         ),
     });
+    if let Some(key) = d.asked {
+        out.push(marker::asked_line(key));
+    }
     out.join("\n")
 }
 
@@ -137,11 +125,6 @@ fn block(body: &str, head: &str) -> Option<String> {
         }
     }
     (!got.is_empty()).then(|| got.join("\n"))
-}
-
-/// The change an earlier comment of millwright's asked for.
-pub fn change_of(body: &str) -> Option<String> {
-    block(body, CHANGE_HEAD)
 }
 
 /// The question an earlier comment of millwright's asked.
