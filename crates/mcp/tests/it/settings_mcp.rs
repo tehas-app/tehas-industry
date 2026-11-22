@@ -244,6 +244,23 @@ fn mcp_refuses_a_key_env_that_holds_any_other_key() {
     refused(&repo, "a model server's token");
 }
 
+/// A name `industry upgrade` unsets would lose its value on the next
+/// upgrade, so the caller's key may not live there.
+#[test]
+fn mcp_refuses_a_key_env_the_upgrade_unsets() {
+    let repo = Repo::new();
+    repo.factories();
+    for var in ["INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_MILLWRIGHT_TOKEN"] {
+        repo.industry(&format!(
+            "{INDUSTRY}\n[mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"{var}\"\nfactories = [\"acme-web\"]\n"
+        ));
+        refused(
+            &repo,
+            &format!("mcp key_env \"{var}\" holds a name industry upgrade unsets"),
+        );
+    }
+}
+
 /// The key is a secret, so the section holds a variable name and nothing
 /// else: a name of a factory's variable would push it to a factory.
 #[test]

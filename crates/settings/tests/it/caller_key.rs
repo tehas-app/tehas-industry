@@ -20,12 +20,9 @@ fn the_caller_key_is_named_apart_from_every_other_key() {
         settings::WIZARD_KEY.to_owned(),
         settings::OBEYA_KEY.to_owned(),
         settings::GITHUB_APP_KEY.to_owned(),
-        settings::MILLWRIGHT_TOKEN.to_owned(),
-        "INDUSTRY_WORKSHOP_APP_KEY".to_owned(),
         settings::FACTORY_APP_KEY.to_owned(),
         settings::WAREHOUSE_ARCHIVE_KEY.to_owned(),
         settings::DEPLOY_TOKEN.to_owned(),
-        "INDUSTRY_OAUTH_CLIENT_SECRET".to_owned(),
     ] {
         assert!(
             settings::other_key_of(&other, ["acme-web"], none).is_some(),
@@ -45,6 +42,41 @@ fn the_caller_key_is_named_apart_from_every_other_key() {
         settings::other_key_of("INDUSTRY_MODEL_TOKEN_MAIN", none, none),
         None
     );
+}
+
+/// A name `industry upgrade` unsets holds no live key: the upgrade would
+/// delete it. The per-role apps' secrets, millwright's token and every
+/// secret under the workshop's names before the renames are each refused.
+#[test]
+fn a_name_the_upgrade_unsets_is_named() {
+    let none: [&str; 0] = [];
+    for unset in [
+        "INDUSTRY_GITHUB_APP_INSTALLATION",
+        "INDUSTRY_WORKSHOP_APP_KEY",
+        "INDUSTRY_WORKSHOP_CLIENT_ID",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+        "INDUSTRY_CONCIERGE_APP_KEY",
+        "INDUSTRY_OAUTH_CLIENT_SECRET",
+        "INDUSTRY_MILLWRIGHT_TOKEN",
+        "INDUSTRY_FOREMAN_APP_KEY",
+        "INDUSTRY_CHAT_ANYTHING",
+    ] {
+        assert!(settings::is_unused_secret(unset), "{unset}");
+        let held = settings::other_key_of(unset, ["acme-web"], none);
+        assert_eq!(
+            held.as_deref(),
+            Some("a name industry upgrade unsets, which 2.0 does not read"),
+            "{unset}"
+        );
+    }
+    assert!(settings::is_unused_secret("GH_CYCLE_TOKEN"));
+    for kept in [
+        "INDUSTRY_WORKSHOP_GATE_KEY",
+        "INDUSTRY_CHAT",
+        "INDUSTRY_MODEL_TOKEN_MAIN",
+    ] {
+        assert!(!settings::is_unused_secret(kept), "{kept}");
+    }
 }
 
 /// A factory named `mcp-caller` folds to the caller's own name, so that

@@ -169,14 +169,6 @@
 //! (`INDUSTRY_WORKSHOP_SENDER_WORK_SESSION`), never a setting (spec
 //! `2026-11-01-chat-messages.md`, "Senders").
 //!
-//! Industry acts as the one app of `[github]`, so the settings of the
-//! per-role apps before it are refused, each with what to do: `[workshop]`
-//! and `[concierge]` `app_id`, `installation` and `login`, `[millwright]
-//! login`, `[front] client_id`, and a factory's
-//! `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN` and
-//! `TEHAS_MILLWRIGHT_LOGIN`. So are those apps' secrets
-//! ([`refused_secrets`]).
-//!
 //! A factory's `factory.toml` may hold `[workshop]` with `tickets`, `wizard`,
 //! `obeya`, `milestones` and `retract_links` only, to set them for that
 //! factory (specs `2026-11-05-ticket-state.md`, `2026-11-06-ticket-wizard.md`
@@ -429,8 +421,8 @@ pub mod secrets;
 pub use atomic::write_atomic;
 pub use lock::{Held, Locked, lock_as};
 pub use rewrite::{
-    Change, Rewrite, is_instance, rewrite, rewrite_industry, rewrite_instance_env, rewritten_copy,
-    unused_secrets,
+    Change, Rewrite, is_instance, is_unused_secret, rewrite, rewrite_industry,
+    rewrite_instance_env, rewritten_copy, unused_secrets,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1600,8 +1592,8 @@ pub struct McpOptions {
 /// factories = ["acme-web"]        # the factories it decides for
 /// ```
 ///
-/// Its token is `INDUSTRY_MILLWRIGHT_TOKEN` in industry's secrets, and its key
-/// for the gateway `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`.
+/// It acts as the app in `[github]`, and its key for the gateway is
+/// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Millwright {
     pub model: String,
@@ -1622,8 +1614,6 @@ pub struct Decides {
 
 /// Millwright's name as the gateway's caller.
 pub const MILLWRIGHT: &str = "millwright";
-/// The variable in industry's secrets that holds millwright's GitHub token.
-pub const MILLWRIGHT_TOKEN: &str = "INDUSTRY_MILLWRIGHT_TOKEN";
 
 /// `[github]`: the one GitHub App industry acts as. Its private key is a
 /// secret, [`GITHUB_APP_KEY`]; the installation is looked up per repository.
@@ -1667,44 +1657,6 @@ pub const DEPLOY_TOKEN: &str = "INDUSTRY_DEPLOY_TOKEN";
 /// `factory create` leaves it out of the factory's tokens.
 pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
 
-/// The names in industry's secrets of the per-role apps before the one app,
-/// each refused, with the name that took its place when one did.
-const RETIRED_SECRETS: [(&str, Option<&str>); 6] = [
-    ("INDUSTRY_GITHUB_APP_INSTALLATION", None),
-    ("INDUSTRY_WORKSHOP_APP_KEY", Some(GITHUB_APP_KEY)),
-    ("INDUSTRY_WORKSHOP_CLIENT_ID", Some(GITHUB_CLIENT_ID)),
-    (
-        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-        Some(GITHUB_CLIENT_SECRET),
-    ),
-    ("INDUSTRY_CONCIERGE_APP_KEY", None),
-    ("INDUSTRY_OAUTH_CLIENT_SECRET", None),
-];
-
-/// The refusal of a secret of the per-role apps, None for any other.
-fn retired_secret(name: &str) -> Option<String> {
-    let (_, new) = RETIRED_SECRETS.iter().find(|(n, _)| *n == name)?;
-    Some(match new {
-        Some(new) => format!(
-            "{name} is no longer read: industry acts as the app in [github], whose name for it \
-             is {new}; sudo industry secrets set {new} with its value if it is not set, then \
-             sudo industry secrets unset {name}"
-        ),
-        None => format!(
-            "{name} is no longer read: industry acts as the app in [github]; \
-             sudo industry secrets unset {name}"
-        ),
-    })
-}
-
-/// What a setting of the per-role apps is told: where it is, and that it goes.
-fn retired_setting(at: &str, name: &str) -> String {
-    format!(
-        "{at}: {name} is no longer read: industry acts as the app in [github]; take it out in \
-         a pull request"
-    )
-}
-
 /// The warnings about what is no longer used, from `secrets` (industry's
 /// shared layer as text): `INDUSTRY_GITHUB_APP_ID`, used while `[github]` is
 /// missing, where `industry github setup` keeps the ID until the settings
@@ -1735,8 +1687,8 @@ pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
 }
 
 /// What `secrets` holds that industry refuses: every line the secrets
-/// file's grammar does not take ([`envfile`]), then a token of a person or
-/// of a per-role identity, where the app is the only identity.
+/// file's grammar does not take ([`envfile`]), then a person's token, where
+/// the app is the only identity.
 pub fn refused_secrets(secrets: &str) -> Vec<String> {
     let mut out: Vec<String> = envfile::problems(secrets)
         .into_iter()
@@ -1751,15 +1703,10 @@ pub fn refused_secrets(secrets: &str) -> Vec<String> {
 pub fn refused_names(secrets: &str) -> Vec<String> {
     assignments(secrets)
         .iter()
-        .filter_map(|(name, _)| match name.as_str() {
-            MILLWRIGHT_TOKEN => Some(format!(
-                "{MILLWRIGHT_TOKEN} is refused: industry acts as the app in [github], never as a user; take it out"
-            )),
-            "GH_TOKEN" => Some(
-                "GH_TOKEN is refused: industry acts as the app in [github], never as a user; take it out"
-                    .to_owned(),
-            ),
-            name => retired_secret(name),
+        .filter(|(name, _)| name == "GH_TOKEN")
+        .map(|_| {
+            "GH_TOKEN is refused: industry acts as the app in [github], never as a user; take it out"
+                .to_owned()
         })
         .collect()
 }
@@ -2720,10 +2667,6 @@ struct WorkshopFile {
     pass_minutes: Option<u32>,
     shift_hours: Option<u32>,
     shift_context_tokens: Option<u64>,
-    // Refused, each with what to do (see `retired_setting`).
-    app_id: Option<toml::Value>,
-    installation: Option<toml::Value>,
-    login: Option<toml::Value>,
     model: String,
     pool: String,
     vision_model: Option<String>,
@@ -2820,10 +2763,6 @@ struct ConciergeFile {
     label: Option<String>,
     model: String,
     pool: String,
-    // Refused, each with what to do (see `retired_setting`).
-    app_id: Option<toml::Value>,
-    installation: Option<toml::Value>,
-    login: Option<toml::Value>,
     limits: Option<LimitsFile>,
     #[serde(default)]
     factory: BTreeMap<String, ConciergeFactoryFile>,
@@ -2849,7 +2788,6 @@ struct ConciergeFactoryFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MillwrightFile {
-    login: Option<toml::Value>,
     model: String,
     pool: String,
     tickets: PathBuf,
@@ -2869,7 +2807,6 @@ struct GatewayFile {
 struct FrontFile {
     domain: String,
     listen: String,
-    client_id: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -4004,7 +3941,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     };
 
     let mut notes = Vec::new();
-    let mut obsolete = Vec::new();
     let workshop_file = file.workshop;
     if let Some(label) = workshop_file
         .as_ref()
@@ -4027,34 +3963,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
                  sites become <factory>{HOST_LABEL}.<suffix>, so update their DNS and links)"
             ));
         }
-    }
-    if let Some(w) = &workshop_file {
-        for (name, set) in [
-            ("[workshop] app_id", w.app_id.is_some()),
-            ("[workshop] installation", w.installation.is_some()),
-            ("[workshop] login", w.login.is_some()),
-        ] {
-            if set {
-                obsolete.push(name.to_owned());
-            }
-        }
-    }
-    if let Some(c) = &file.concierge {
-        for (name, set) in [
-            ("[concierge] app_id", c.app_id.is_some()),
-            ("[concierge] installation", c.installation.is_some()),
-            ("[concierge] login", c.login.is_some()),
-        ] {
-            if set {
-                obsolete.push(name.to_owned());
-            }
-        }
-    }
-    if file.millwright.as_ref().is_some_and(|m| m.login.is_some()) {
-        obsolete.push("[millwright] login".to_owned());
-    }
-    if file.front.as_ref().is_some_and(|f| f.client_id.is_some()) {
-        obsolete.push("[front] client_id".to_owned());
     }
     let github = file.github.map(|g| {
         if g.app_id == 0 {
@@ -4337,9 +4245,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     );
     let apps = apps(file.apps, &factories, &refused, &mut notes);
     let skills = skill_repos(file.skills, &mut problems);
-    let mut seen = BTreeSet::new();
-    obsolete.retain(|n| seen.insert(n.clone()));
-    problems.extend(obsolete.iter().map(|n| retired_setting("industry.toml", n)));
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -4692,11 +4597,6 @@ fn factory(name: &str, at: &str, path: &Path, given: &Given<'_>) -> Result<Facto
 
     let env = text("instance.env", &mut problems);
     if let Some(env) = &env {
-        for name in OBSOLETE_INSTANCE {
-            if assignments(env).iter().any(|(n, _)| n == name) {
-                problems.push(retired_setting(&format!("{at}/instance.env"), name));
-            }
-        }
         if !env_is_readable(env) {
             problems.push(format!("{at}/instance.env: {UNREADABLE}"));
         }
@@ -5094,14 +4994,6 @@ fn key_url_problems(
     out
 }
 
-/// What a factory's `instance.env` set for the app of its own, before the
-/// industry had one. Each is refused.
-pub const OBSOLETE_INSTANCE: [&str; 3] = [
-    "TEHAS_GITHUB_APP_INSTALLATION",
-    "TEHAS_BOT_LOGIN",
-    "TEHAS_MILLWRIGHT_LOGIN",
-];
-
 /// A variable in industry's secrets: `INDUSTRY_` and upper case. Nothing
 /// named so is ever pushed to a factory.
 pub fn is_industry_env(s: &str) -> bool {
@@ -5126,6 +5018,13 @@ fn server_problems(pool: &str, server: &Server) -> Vec<String> {
     {
         problems.push(format!(
             "industry.toml: pool {pool}: token_env {var:?} must be INDUSTRY_<NAME>, a variable in industry's secrets"
+        ));
+    } else if let Some(var) = &server.token_env
+        && is_unused_secret(var)
+    {
+        problems.push(format!(
+            "industry.toml: pool {pool}: token_env {var:?} is a name industry upgrade unsets, \
+             which 2.0 does not read; name another INDUSTRY_<NAME>"
         ));
     }
     match &server.models {
@@ -5290,13 +5189,6 @@ pub fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
         .collect();
     if allowed.is_empty() {
         problems.push("TEHAS_ALLOWED_LABELERS is empty; no person can approve work".to_owned());
-    }
-    for key in ["LOGIN", "MAX_RETRIES", "MAX_PLAN_ANSWERS"] {
-        if env_value(text, &format!("TEHAS_FIXER_{key}")).is_some() {
-            problems.push(format!(
-                "TEHAS_FIXER_{key} is no longer read; rename it TEHAS_MILLWRIGHT_{key}"
-            ));
-        }
     }
     let max_starts = match env_value(text, "TEHAS_MILLWRIGHT_MAX_RETRIES") {
         None => 2,
@@ -6010,8 +5902,8 @@ pub fn is_mcp_key_env(var: &str) -> bool {
 /// [`CONCIERGE_MCP_KEY_PREFIX`] (the concierge's), of [`GATEWAY_KEY_PREFIX`]
 /// but [`mcp_caller_key_env`] itself (a gateway caller's), the workshop's
 /// secrets, the fixed names of the apps, the wizard, Obeya, the engineer,
-/// millwright, the warehouse and the deploy token, and those no longer
-/// used, each `token_env` of a model server, and the gateway key
+/// the warehouse and the deploy token, the names `industry upgrade` unsets
+/// ([`is_unused_secret`]), each `token_env` of a model server, and the gateway key
 /// of each factory in `factories`, which a factory named `mcp-caller` would
 /// share with the caller.
 pub fn other_key_of<'a>(
@@ -6019,19 +5911,21 @@ pub fn other_key_of<'a>(
     factories: impl IntoIterator<Item = &'a str>,
     token_envs: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
-    const FIXED: [&str; 11] = [
+    const FIXED: [&str; 10] = [
         GITHUB_APP_KEY,
         GITHUB_CLIENT_ID,
         GITHUB_CLIENT_SECRET,
         GITHUB_APP_ID,
         FACTORY_APP_KEY,
-        MILLWRIGHT_TOKEN,
         ENGINEER_GATEWAY_KEY,
         WIZARD_KEY,
         OBEYA_KEY,
         WAREHOUSE_ARCHIVE_KEY,
         DEPLOY_TOKEN,
     ];
+    if is_unused_secret(var) {
+        return Some("a name industry upgrade unsets, which 2.0 does not read".to_owned());
+    }
     if is_mcp_key_env(var) {
         return Some("a factory's MCP key".to_owned());
     }
@@ -6047,7 +5941,7 @@ pub fn other_key_of<'a>(
     if var.starts_with(WORKSHOP_SECRET_PREFIX) {
         return Some("a secret of the workshop".to_owned());
     }
-    if FIXED.contains(&var) || RETIRED_SECRETS.iter().any(|(n, _)| *n == var) {
+    if FIXED.contains(&var) {
         return Some("a key of industry's own".to_owned());
     }
     if token_envs.into_iter().any(|t| t == var) {

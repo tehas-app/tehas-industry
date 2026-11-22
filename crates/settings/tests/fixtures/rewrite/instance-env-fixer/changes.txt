@@ -1,0 +1,3 @@
+TEHAS_FIXER_LOGIN dropped: millwright's name before the rename, which nothing reads
+TEHAS_FIXER_MAX_RETRIES dropped: millwright's name before the rename, which nothing reads
+TEHAS_FIXER_MAX_PLAN_ANSWERS dropped: millwright's name before the rename, which nothing reads

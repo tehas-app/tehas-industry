@@ -616,6 +616,22 @@ record::has_log	#1599
 # TEHAS_WORK_FILES: unread since millwright stopped deciding change (#1585),
 # and tehas 2.0 gives a cycle images only (tehas#2875).
 \bgives_files\b	#1601
+# The per-role apps' refusals, removed at I12's fifth pull request: their
+# settings in industry.toml are unknown keys (1.0 refused each at load),
+# industry upgrade unsets their secrets and millwright's token
+# (settings::unused_secrets), and drops millwright's old setting names from
+# a factory's instance.env (settings::rewrite_instance_env, which spells the
+# prefix TEHAS_<old>_ so that the line below does not match it). The secret
+# names themselves stay out of this list: the unset and the wizard's scrub
+# name them.
+\bRETIRED_SECRETS\b	#1598
+\bretired_secret\b	#1598
+\bretired_setting\b	#1598
+\bOBSOLETE_INSTANCE\b	#1598
+\bMILLWRIGHT_TOKEN\b	#1598
+TEHAS_FIXER_	#1598
+is no longer read: industry acts as the app in [github]	#1598
+is no longer read; rename it TEHAS_MILLWRIGHT_	#1598
 
 # I8, second part: gate-client reads industry's own status, usage and the
 # gate's history by name and type (industry_status, industry_usage,
