@@ -542,15 +542,6 @@ impl Store {
         }
     }
 
-    pub fn set_releases(
-        &self,
-        factory: &str,
-        r: &crate::milestones::Releases,
-    ) -> Result<(), String> {
-        let json = serde_json::to_string(r).map_err(|e| format!("store: {e}"))?;
-        self.set(factory, RELEASES, &json)
-    }
-
     /// Changes `factory`'s releases as they are now, in one step: nothing
     /// else writes them between the read and the write. A pass and a press
     /// each change only their own fields this way, so neither puts back what

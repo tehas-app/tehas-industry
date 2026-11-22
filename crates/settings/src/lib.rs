@@ -6848,11 +6848,6 @@ pub fn is_domain(s: &str) -> bool {
     s.len() <= 253 && s.split('.').count() >= 2 && s.split('.').all(is_name)
 }
 
-/// A GitHub OAuth app's client id: letters, digits and dots.
-pub fn is_client_id(s: &str) -> bool {
-    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
-}
-
 fn front_problems(f: &FrontFile) -> Vec<String> {
     let mut problems = Vec::new();
     if !is_domain(&f.domain) {

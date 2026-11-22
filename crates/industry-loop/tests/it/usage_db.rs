@@ -843,7 +843,7 @@ fn a_database_of_version_3_keeps_every_total_and_has_no_issue_before() {
         .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
         .unwrap();
     assert_eq!(today(&d).input, 50, "the row of no issue");
-    let rows = store.issue_days("2026-11-01", "acme-web").unwrap();
+    let rows = issue_rows(&store, "acme-web");
     assert_eq!(rows.len(), 1, "the new record's row");
     assert_eq!(
         (rows[0].issue, rows[0].input, rows[0].output),
@@ -903,7 +903,7 @@ fn a_database_of_version_3_as_released_keeps_every_total() {
 
 /// A factory's own counted record of `input` and `output` tokens on issue
 /// `issue`, at `time`.
-fn issue_line_at(time: DateTime<Utc>, issue: u64, input: u64, output: u64) -> String {
+fn issue_line(time: DateTime<Utc>, issue: u64, input: u64, output: u64) -> String {
     let line = serde_json::to_string(&Record {
         time,
         caller: "acme-web".to_owned(),
@@ -924,8 +924,11 @@ fn issue_line_at(time: DateTime<Utc>, issue: u64, input: u64, output: u64) -> St
     format!("{line}\n")
 }
 
-fn issue_line(time: DateTime<Utc>, issue: u64, input: u64, output: u64) -> String {
-    issue_line_at(time, issue, input, output)
+/// The day rows of `factory` that name an issue, as the answer reads them
+/// before `by_issue` adds them up.
+fn issue_rows(store: &Store, factory: &str) -> Vec<Group> {
+    let days = store.stored(now(), factory).unwrap().days;
+    days.into_iter().filter(|g| g.issue.is_some()).collect()
 }
 
 #[test]
@@ -942,7 +945,7 @@ fn a_records_issue_makes_its_own_row_and_two_of_them_add_up() {
     // The row of no issue keeps the factory's rows that name none, and is not
     // the sum of the issues: a record that names none belongs to no ticket.
     assert_eq!((today(&d).input, today(&d).issue), (10, None));
-    let rows = store.issue_days("2026-10-01", "acme-web").unwrap();
+    let rows = issue_rows(&store, "acme-web");
     let got: Vec<(u64, u64, u64)> = rows
         .iter()
         .map(|g| (g.issue.unwrap(), g.input, g.output))
@@ -966,7 +969,7 @@ fn a_persons_record_never_becomes_a_row_of_an_issue() {
     store
         .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
         .unwrap();
-    let rows = store.issue_days("2026-10-01", "acme-web").unwrap();
+    let rows = issue_rows(&store, "acme-web");
     assert_eq!(
         rows.iter()
             .map(|g| (g.person.as_str(), g.issue.unwrap(), g.input))
@@ -984,29 +987,7 @@ fn a_persons_record_never_becomes_a_row_of_an_issue() {
 }
 
 #[test]
-fn issue_days_reads_only_the_day_rows_at_or_after_the_day_it_is_given() {
-    let d = dir();
-    append(
-        &d.join("records.jsonl"),
-        &issue_line_at(now() - chrono::TimeDelta::days(9), 7, 1, 1),
-    );
-    append(&d.join("records.jsonl"), &issue_line(now(), 8, 2, 2));
-    let mut store = Store::open(&d.join("usage.db")).unwrap();
-    store
-        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
-        .unwrap();
-    let rows = store.issue_days("2026-10-25", "acme-web").unwrap();
-    assert_eq!(
-        rows.iter()
-            .map(|g| (g.at.as_str(), g.issue.unwrap()))
-            .collect::<Vec<_>>(),
-        [("2026-11-01", 8)],
-        "the day nine days back is below the day asked for"
-    );
-}
-
-#[test]
-fn issue_days_reads_one_factorys_rows_and_no_other_names() {
+fn the_issue_rows_of_one_factory_name_no_other() {
     let d = dir();
     // The records of a mesh hold every caller that used the gateway, so the
     // other factory's issue rows are there to be read. A query that takes no
@@ -1019,7 +1000,7 @@ fn issue_days_reads_one_factorys_rows_and_no_other_names() {
     store
         .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
         .unwrap();
-    let rows = store.issue_days("2026-10-01", "acme-web").unwrap();
+    let rows = issue_rows(&store, "acme-web");
     assert_eq!(
         rows.iter()
             .map(|g| (g.factory.as_str(), g.issue.unwrap(), g.input))
@@ -1027,7 +1008,7 @@ fn issue_days_reads_one_factorys_rows_and_no_other_names() {
         [("acme-web", 9, 3)],
         "no row of the factory that was not asked for"
     );
-    let rows = store.issue_days("2026-10-01", "acme-api").unwrap();
+    let rows = issue_rows(&store, "acme-api");
     assert_eq!(
         rows.iter()
             .map(|g| (g.factory.as_str(), g.issue.unwrap(), g.input))
