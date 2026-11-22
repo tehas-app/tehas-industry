@@ -5111,6 +5111,7 @@ fn key_url_problems(
     factories: &BTreeMap<String, Factory>,
 ) -> Vec<String> {
     let names = safe_hosts::Names::Under(safe_hosts::local_suffix(
+        INDUSTRY_NAME,
         workshop.and_then(|w| w.url.as_deref()),
     ));
     let mut out = Vec::new();

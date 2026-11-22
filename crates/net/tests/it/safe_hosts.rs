@@ -70,18 +70,27 @@ fn local_addresses_are_this_machine_the_private_networks_and_the_documentation_r
 
 #[test]
 fn the_local_suffix_is_a_plain_http_landing_site_s() {
-    assert_eq!(local_suffix(Some("http://industry.tehas")), Some("tehas"));
-    assert_eq!(local_suffix(Some("http://industry.lan:8080")), Some("lan"));
     assert_eq!(
-        local_suffix(Some("http://industry.corp.example")),
+        local_suffix("industry", Some("http://industry.tehas")),
+        Some("tehas")
+    );
+    assert_eq!(
+        local_suffix("industry", Some("http://industry.lan:8080")),
+        Some("lan")
+    );
+    assert_eq!(
+        local_suffix("industry", Some("http://industry.corp.example")),
         Some("corp.example")
     );
     // An https landing site says nothing about plain http, and a landing
     // site that is not `industry.` names no suffix.
-    assert_eq!(local_suffix(Some("https://industry.example.org")), None);
-    assert_eq!(local_suffix(Some("http://dash.tehas")), None);
-    assert_eq!(local_suffix(Some("http://industry")), None);
-    assert_eq!(local_suffix(None), None);
+    assert_eq!(
+        local_suffix("industry", Some("https://industry.example.org")),
+        None
+    );
+    assert_eq!(local_suffix("industry", Some("http://dash.tehas")), None);
+    assert_eq!(local_suffix("industry", Some("http://industry")), None);
+    assert_eq!(local_suffix("industry", None), None);
 }
 
 #[test]

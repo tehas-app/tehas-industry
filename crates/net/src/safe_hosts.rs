@@ -32,10 +32,6 @@
 
 use std::net::IpAddr;
 
-/// The landing site's name, settings' `INDUSTRY_NAME`, whose tests hold the
-/// two the same: net depends on no settings.
-const INDUSTRY_NAME: &str = "industry";
-
 /// How a plain-http name is judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Names<'a> {
@@ -69,13 +65,14 @@ pub fn is_local_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// The suffix whose names are local: what follows `industry.` in a plain
-/// `http://` `[workshop] url`, without its port. None for an https landing
+/// The suffix whose names are local: what follows `<landing>.` in a plain
+/// `http://` `[workshop] url`, without its port, where `landing` is the
+/// landing site's name, which the caller gives. None for an https landing
 /// site or none at all: then no name but `localhost` is.
-pub fn local_suffix(workshop_url: Option<&str>) -> Option<&str> {
+pub fn local_suffix<'a>(landing: &str, workshop_url: Option<&'a str>) -> Option<&'a str> {
     let rest = workshop_url?
         .strip_prefix("http://")?
-        .strip_prefix(INDUSTRY_NAME)?
+        .strip_prefix(landing)?
         .strip_prefix('.')?;
     let suffix = rest.split([':', '/']).next().unwrap_or("");
     (!suffix.is_empty()).then_some(suffix)

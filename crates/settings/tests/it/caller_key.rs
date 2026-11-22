@@ -1,11 +1,4 @@
-//! The names the industry MCP server's caller key may not take (#1196), and
-//! the landing site's name net's rule of where a key may travel reads.
-
-#[test]
-fn net_reads_the_landing_site_s_name_settings_gives() {
-    let url = format!("http://{}.lan:8480", settings::INDUSTRY_NAME);
-    assert_eq!(net::safe_hosts::local_suffix(Some(&url)), Some("lan"));
-}
+//! The names the industry MCP server's caller key may not take (#1196).
 
 /// The rule asks the names industry makes, from the functions that make
 /// them, so a change to any of them is seen here.
