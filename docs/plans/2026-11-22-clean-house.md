@@ -92,6 +92,7 @@ findings merged into one row. "Public" means named in
 | `OPTIONAL` feature fallbacks for words every 2.0 factory lists: settings-rules (NO_SUCH_VERB), cycle-writes and history/clean (Via::Feature), disk (DiskUnread::Lacks, exit 69), history (Read::NoHistory), state-move, analytics, mcp-dashboard-keys | factory-api lib.rs:52-133, settings_rules.rs:4-26; provision create.rs:2803-2835, 2986, disk.rs:250-254, 775-785, 865-873, 1095-1168, backend.rs:23-47, history.rs:56-185, adopt.rs:302, archive.rs:410; industry main.rs:1765-1775, concierge.rs:89-90, 465-490 | yes (OPTIONAL, the constants, NO_SUCH_VERB) | create/upgrade settings check, disk guard, gate exit 69 (millwright adapter), adopt, archive, concierge create | At the trio, fold the words into NEEDED so that check_manageable refuses an older factory once. Then delete the has() branches. Keep the Api::Silent failure path, the constants the argument builders use, and Option on `previews`. Change the adapter's exit-69 handling in the same PR. |
 | Millwright's label start: `StartBy::Label` when `host-start` is missing, `comment::render`, and `Action::Change` offered only under Label | millwright facts.rs:25-39, 416-418, run.rs:290-296, comment.rs:38-42; industry millwright.rs:97-129, 222 | no | industry millwright batch, millwright run and decide, rules.rs tests | Move HOST_START into NEEDED and delete StartBy::Label and render(). Decide whether Action::Change goes or gets a host form: this changes what millwright offers. |
 | `answer` feature fallback: `AnswerRefused::NoVerb`, `NO_VERB`, the Option in answer_read and answer_of, `has_answer` | workshop watch.rs:95-123, 388; web.rs:1709-1720; ticket_chat.rs:473-584, 911-926 | yes (the 409 row "features do not list answer") | both act routes, the ticket view | After ANSWER is in NEEDED, delete NoVerb and the Some(false) arm. Update the contract's 409 row. |
+| The box parser: `flow::checkbox`, `has_boxes`, `ticked` and `edit_events`' box edits, and the ticket chat's `question` kind found by boxes. tehas#2843 (T12.2, T12.3) makes factories write no boxes and read no ticks, so nothing is left to parse | workshop-sync flow.rs:75-102, 155-200; ticket_chat.rs:548 (lines as at b82e214a) | no | the ticket page's flow and chat | Delete them with their tests once tehas T12.2 and T12.3 are vendored. Mark a factory's question from `tehas question`, not from a box. `millwright::release`'s own `checkbox` stays: it reads industry's release tracker, not a factory's question. |
 | The workshop sync's own `start-order` check, a second copy of NEEDED | workshop watch.rs:90-124, 384-395 | no | queue_pass | Drop Features.start_order and the check. Have the api read call check_manageable. |
 | Example tags below 2.0: acme-web `v1.0.0`, fleet example `v0.10.2` | example/factories/acme-web/factory.toml:1; example/industry.toml:176 | no | settings tests, retired.rs | Change to v2.0.0 in the same PR as the LOWEST raise. |
 | Docs that assume tehas 1.x: the deploy README tehas notes, the adapter README ("tehas 1.x only", "every tehas 1.x", v0.18.0, v0.14.5), the 2026-10-17 industry spec's version history, the v0.25.1 clause in docs/mcp.md | deploy/README.md:283, 656, 801-831, 1062, 1408; skills/millwright/adapters/tehas/README.md:91, 227, 236, 250, 528; triage.md:47; docs/specs/2026-10-17-industry.md:3-1008; docs/mcp.md:104 | no | operators, millwright sessions, code doc comments | Rewrite as plain 2.0 statements, with the LOWEST raise. Leave the tick guidance until T12.1d. |
@@ -164,6 +165,7 @@ findings merged into one row. "Public" means named in
 | Built specs that use the pre-rename names (millwright-chat, chat-shifts, liveness, ticket-state, ticket-wizard, achievements, live-token-line, factory-token-view, the install spec, and others) | docs/specs/* | no | code doc comments | Add one "names as of" header line. Fix the install spec's program table. |
 | Plans that target v1.1.0 (github-reads, change-feed) | docs/plans/2026-11-19-github-reads-v1.1.0.md, 2026-11-17-change-feed.md | no | coding-standard-v2 plan, ports-needs | Retarget to after 2.0. Rename the file and update the three citing paths. |
 | solid-ui plan: the "no import map" design contradicts AGENTS.md | docs/plans/2026-11-19-solid-ui.md:3, 19 | no | workshop page work | Mark it superseded. Drop 0.41 and the v1.1.0 kit. |
+| Quotes of tehas's old `held.clear` text ("ticking Retry on the park comment") and words that tell a person to tick a box. The new `held.clear` text is "edit the body, or reply `retry` to the park comment" | skills/millwright/adapters/tehas/planning.md:19, 29 and README.md:295 (as at b82e214a); any page or test that quotes `held.clear` | no | people, the millwright skill | Quote the new text, or none, at the pull that brings tehas#2843. Say that a person answers in words or with `retry`. |
 | Deploy README one-off notes: the milestones note, the panel from before v0.20.0, the old wizard key | deploy/README.md:1450, 1610, 1619 | no | operators | Delete the first two. Keep the wizard key note while the wizard scrub stays (see Kept). |
 
 ## Waiting on the trio's program manager
@@ -292,11 +294,15 @@ contract" marks one that also adds to the "Changed in 2.0" section of
 16. **Dead tick path,** in the `tehas question` pull request, as the owner
     said. Done in #1562.
 17. **At the trio's signed pull:** LOWEST v2.0.0, OPTIONAL folded into
-    NEEDED (HOST_START, ANSWER and the rest), StartBy::Label, NoVerb, the
-    start-order copy, NO_SUCH_VERB, the example tags, and the tehas 1.x
-    docs (deploy README, adapter README, the industry spec, mcp.md). 2.0
+    NEEDED (ANSWER and the rest), NoVerb, the start-order copy,
+    NO_SUCH_VERB, the example tags, and the tehas 1.x docs (deploy
+    README, adapter README, the industry spec, mcp.md). 2.0
     contract: LOWEST's value, OPTIONAL, NO_SUCH_VERB, the 409 "features do
     not list answer" row, the adapter's exit 69.
+    HOST_START into NEEDED and StartBy::Label go earlier, before tehas's
+    grant step: every tehas industry manages has `host-start`, and every
+    millwright start goes through `tehas start` (I9, "What tehas 2.0
+    removes").
 18. **The contract step,** after Obeya O4.6 and tehas T12.1d: the old
     press, act.answer.json, the greyed buttons, answer_why. 2.0 contract:
     OLD_PRESS and the label body. A body without `by` becomes a 400. Done
@@ -306,6 +312,10 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     solid-ui; "names as of" headers; the README's "Building" section; the
     serde default comments.
 20. **xtask `Why::Old`,** once no entry is left.
+21. **The box parser and the old `held.clear` text,** at the pull that
+    brings tehas#2843 (T12.2, T12.3). The answer path itself is done
+    (#1580): industry answers only through `tehas answer` and reads
+    `tehas question`.
 
 Each item of "Waiting on the trio's program manager" gets its pull
 request once work-a7 answers, placed by what it touches: the deploy-epic

@@ -235,13 +235,13 @@ reused for a get-started repository, which ends GitHub's redirect. Every
 reference in industry moves before that. A step, I10, after I9:
 
 - Grep the whole tree for `tehas-app/tehas` (not a list): the constants
-  in `crates/industry/src/host/front.rs`, `crates/industry/src/host/release.rs`,
-  `crates/fleet/src/releases.rs`, `crates/xtask/src/lib.rs` and the
-  settings' `RELEASE_REPO_DEFAULT`; each `api/*.schema.json` id; AGENTS.md;
-  and the tests.
-- The settings default is a contract change (I9 lists it): a host's
-  settings that name the old repository keep working until the redirect
-  ends, and `settings check` says so.
+  in `crates/industry/src/host/front.rs` and `crates/xtask/src/lib.rs`
+  and the settings' `RELEASE_REPO_DEFAULT`, the docs and skills, and the
+  tests. Industry's own `api/*.schema.json` ids name tehas-industry and
+  stay. I9's "What tehas 2.0 removes" has the full list.
+- The settings default is a contract change (I9 lists it): the I12
+  config rewrite turns a host's explicit `tehas-app/tehas` into
+  `tehas-app/tehas-factory` and reports it.
 - tehas-industry-infra-example follows the 2.0 schema and adapters in one
   pull request of its own.
 
@@ -1016,6 +1016,119 @@ floors.
     holds choice words only. The pull request waits for Obeya's ack of the
     sample changes.
 
+#### What tehas 2.0 removes
+
+tehas 2.0 drops some features, moves some to plugins in 2.1 and renames
+its repository. This lists each one that touches industry, what industry
+reads of it, and what industry does. "Public" means the name is in
+`api/surface-1.0.txt` or `docs/contract.md`. Every public name that goes
+is listed in the contract's "Changed in 2.0", with its readers, in the
+pull request that removes it. Paths are as at b82e214a.
+
+The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and
+`LimitState` from `factory-api`. No item below changes those, so no row
+needs a pull request there on industry's account.
+
+Settled on 2026-11-22 (work-a7, tehas-9d, tehas T16), and written into
+the tables below:
+
+- Every millwright start goes through `tehas start`. A millwright in chat
+  starts work only by `tehas start` from industry, acting for the
+  signed-in person. tehas T9's contract names `tehas start` as that one
+  entry.
+- The bridge dock stays in tehas core at `host/fun/dock.js` (tehas T16),
+  and `open: dock` and `open: page` keep their meaning. Industry's bridge
+  items do not change.
+- The 17 shared rules of `business.css` move to `host/fun/pages.css` in
+  tehas core (owner tehas). `business.css` and the Business page leave
+  core for a 2.1 plugin. Industry keeps no copy of its own.
+- The gateway route `/<pool>/v1/cluster` is retired in 2.0, since Energy
+  leaves tehas core.
+- An explicit `[backend] release_repo = "tehas-app/tehas"` is rewritten
+  to `tehas-app/tehas-factory` by the I12 config rewrite (`industry
+  upgrade` and `cargo xtask config-check`), which reports it. It is not
+  refused.
+- The answer path is done (#1580): industry answers only through `tehas
+  answer` and reads `tehas question`. tehas#2843 (T12.2, T12.3) makes
+  factories write no boxes and read no ticks. What is left is on I12's
+  list.
+
+##### Dropped
+
+| Feature | Industry's reads | Public? | Readers | Industry's plan |
+|---|---|---|---|---|
+| All hands (`tehas:all-hands`, `status.allHands`, feature word `all-hands`) | `factory_api::Status::all_hands`; the decision's pool rule (`decision::Report::all_hands`, `Why::AllHands`); the loop's limit reason "industry: another project is all-hands" (`industry-loop`, control/mod.rs); `wire::status` and the status row's `all_hands`; `queue::ticket::label::ALL_HANDS`; `api/status.schema.json` and its samples; the MCP schedule schema and sample | Yes (`Status::all_hands`, the `all_hands` field of `industry status --json`) | The priority decision and the loop; `industry status --json`; factory dashboards (the limit reason); the MCP schedule | Industry goes first, before tehas's All hands step. The field is an `Option` with a serde default, so a tehas without it still parses. One pull request drops the pool rule, the field, the why value, the label from `label::ALL` (into `label::DROPPED_UPSTREAM` until the pull) and the docs, runs `cargo xtask surface`, adds the names to `retired.names` and lists them in "Changed in 2.0". Priority and the person's hold stay. Ask tehas to name industry's decision as a reader in T9. |
+| Outsource (`TEHAS_OUTSOURCE*`, `tehas outsource`, `flags.outsource`) | None in code. The contract's building list names the contractors view (#1387). `crates/factory-api/src/tests/factory_api.rs:985-991` reads `vendor/tehas/api/status.lab.json` | No | None. #1387 was building, not built | Drop the #1387 line from the contract and close #1387 as not planned (the owner, 2026-11-22, tehas#2838). At the pull, delete or repoint the lab-sample test if the sample goes. No `retired.names` entry. |
+| Model proxy (`TEHAS_OUTSOURCE_PROXY_*`) | None. Vendored settings only | No | None | Leaves with the Outsource pull. Add nothing about "proxy" to `retired.names`: the word is live in industry's gateway and concierge. |
+| Contractor (`TEHAS_OUTSOURCE_CONTRACTORS`, `status.contractors`) | None. `Status` has no such field | No | None | Same as Outsource. |
+| Millwright's grant (`tehas:ready` by the millwright, `TEHAS_MILLWRIGHT_*`, `millwright-grant`, `api.millwright`) | `StartBy::Label` and its path in millwright's `run.rs`, `facts.rs` and `comment::render`; `max_starts` from `TEHAS_MILLWRIGHT_MAX_RETRIES` (settings); `TEHAS_MILLWRIGHT_APP`, written by provision (`create::MILLWRIGHT_APP`); the feed (`TEHAS_MILLWRIGHT_FEED`, `MW_FEED`, `queue::line::Feed`); `MW_GRANT=millwright` in chat sessions (industry's workshop.rs); the millwright skills (`references/grant.md` and others); the deploy README | Yes (`marker-action change`, `tehas:millwright-escalated`, `HOST_START`) | Batch and chat millwright; the millwright skills; `industry status --line`; factory create and upgrade; the queue and the workshop (blocked markers) | Every start goes through `tehas start`. Before tehas's grant step: fold `HOST_START` into `NEEDED` and delete `StartBy::Label`. Every tehas industry manages has `host-start` (since v0.30.2), so this can land now. Drop `Action::Change` (recommended) or propose `tehas start --note`. `max_starts` becomes an industry constant of 2. Drop the feed and `MW_GRANT`. Provision stops writing `TEHAS_MILLWRIGHT_APP`, and the config rewrite strips it. Update the skills and docs, and add the names to `retired.names`. Ask tehas whether the millwright identity survives. |
+| Spec marks (`Spec:` line, `TEHAS_SPEC_PIPE`, `flags.spec-pipe`) | None. Vendored files only | No | None | Leaves with the pull. No test edits, no `retired.names` entry. |
+
+##### To a plugin in 2.1
+
+| Feature | Industry's reads | Public? | Readers | Industry's plan |
+|---|---|---|---|---|
+| Panels (`tehas panel`, `live/panels.json`, `panels`, `host/fun/panels.js`) | `concierge create` prints a `tehas panel set` line (`concierge::panel_lines`); `[concierge] label` and `CONCIERGE_LABEL_MAX` (settings). The bridge dock moves to `host/fun/dock.js` and stays in core | Yes (the contract's row for `/f/<project>`, `[concierge] label`) | Concierge visitors; operators (deploy README) | Industry's bridge items do not change. After the pull (I12): `panel_lines` goes, the workshop answers a `concierge` bridge item per factory, and the owner decides whether `[concierge] label` stays. If it goes, the config rewrite takes it out. Rewrite the contract row and the deploy README, run `cargo xtask surface`, fix the tests. |
+| Business page (`/business`, `business.css`) | `site::theme` takes 17 shared rules from vendored `business.css` (`BUSINESS`, `BUSINESS_NAME`); xtask `RELEASE_FILES` and `web.rs`; the workshop's `BUSINESS_CSS` and its pages; the chat test page | No | Workshop pages; `cargo xtask web` | The 17 rules move to `host/fun/pages.css` in tehas core. At the pull that brings T16, rename the constants, link the pages to `pages.css`, update `RELEASE_FILES` and run `cargo xtask web`. No fallback copy. Ask whether `TEHAS_SITE_CONSOLE` goes too; industry does not read it. |
+| Energy use (`tehas-energy.service`, `TEHAS_ENERGY*`) | The gateway route `/<pool>/v1/cluster`; provision's `adopt::STOPPED` and create's start list name `tehas-energy.service` | Yes (the gateway route) | tehas's energy view through the gateway; adopt and create; operators | The route is retired in 2.0: delete it, run `cargo xtask surface`, add it to `retired.names` and list it in "Changed in 2.0". It comes back in 2.1 only if the plugin needs it. After the pull, drop the unit from provision, the tests and the deploy README. |
+| Host panel (`tehas-top.service`, `TEHAS_TOP`; `tehas top` stays) | Create's start list names `tehas-top.service` | No | Create after adopt; operators | After the pull, drop the unit, two tests and the deploy README line. |
+| Review loop (`TEHAS_REVIEW*`, `flags.review`) | None in code. One spec table row | No | None | After the pull, update the spec row in I12. |
+| Product wiki (`TEHAS_WIKI`, `tehas wiki`, `flags.wiki`) | None. Vendored files only | No | None | Pull again and run the gate. Other "wiki" hits in industry mean tehas-docs or the millwright archive. |
+| A cycle's describe, text files, zips, comments (`TEHAS_WORK_DESCRIBE`, `_FILES`, `_ZIPS`, `_COMMENTS`; images stay) | `facts::Factory::gives_files` reads `TEHAS_WORK_FILES` (settings); the millwright's `change` action rests on it | No | The millwright and its tehas adapter; operators | After the pull, `gives_files` reads images only (renamed), or goes with `Action::Change` if the grant row drops it. Update the tests, the adapter README and the deploy README. |
+
+The I12 config rewrite drops any removed `TEHAS_*` setting from the
+`instance.env` files industry pushes. None is set in the current
+settings.
+
+##### Renamed
+
+tehas's T10 renames the repository `tehas-app/tehas` to
+`tehas-app/tehas-factory`. The product and the `tehas` command keep their
+names. The constants change in one I10 pull request, after T10 and the
+owner's GitHub rename.
+
+| Feature | Industry's reads | Public? | Readers | Industry's plan |
+|---|---|---|---|---|
+| `[backend] release_repo` default | `settings::RELEASE_REPO_DEFAULT`; the GitHub App check; provision's release download | Yes (the setting; its default changes) | Hosts' `industry.toml`, most of which ride the default | I10. The new default is `tehas-app/tehas-factory`. The I12 config rewrite turns an explicit `tehas-app/tehas` into `tehas-app/tehas-factory` and reports it. Listed in "Changed in 2.0". |
+| xtask `REPO` (vendor pulls, the front pin) | `crates/xtask/src/lib.rs:45` and its URLs | No | Developers and agents | I10, the same pull request. The next commit pull checks that the name resolves. |
+| The host front's `REPO` | `crates/industry/src/host/front.rs:18` | No | Every host at init and upgrade | I10, the same pull request. One shared constant instead of three copies. |
+| The `tehas` command, homes, units, adapter id, `Api::tehas` | provision, front, the millwright adapter, `factory-api` | Yes | The end-to-end tests, millwright, hosts, Obeya | No change. Check T9's contract again before I10 merges. |
+| Release asset names and signature comments | provision, xtask, front, the front pin | No | The end-to-end tests, hosts | No change: tehas names them with a fixed prefix. Check after the first signed tehas-factory release. |
+| `vendor/tehas`, `cargo xtask tehas`, vendored schema ids | xtask `VENDOR`, `FRONT_PIN`, and some 410 references | No | The gate; AGENTS.md | Keep the names. A fresh commit pull rewrites the ids inside. No hand edit. |
+| Industry's own schema ids | `api/*.schema.json` name tehas-industry | Yes | Obeya, MCP clients | No change. |
+| Docs, skills, comments naming `tehas-app/tehas` | The skills' adapter, `retired.names` comments, `tehas#N` links | No | The millwright skill; agents | I10, the same pull request. Live links become `tehas-app/tehas-factory#N`. Docs history and test data stay. AGENTS.md names no repository by its full name; any change to its wording is the owner's. |
+| A guard against the old name | None yet | No | The gate | I10: a test module in `crates/xtask/tests/it/` refuses `tehas-app/tehas` not followed by `-` or a letter. |
+| Hosts' settings (the settings checkout) | `MW_COMPONENTS`, `MW_REPO`, the patrol target, `TEHAS_REPO` | Yes | Millwright, patrol, the factory that builds tehas | One pull request to the settings after the GitHub rename. Rolling it out is the owner's. |
+| The copies in the end-to-end tests and in Obeya | None in industry | No | The end-to-end tests, Obeya | Each repository moves its own constant. Industry only flags them. |
+
+##### Order
+
+Each industry step follows its tehas step. Each one runs `cargo xtask
+tehas pull --commit <sha>` at that tehas commit, so the vendored files and
+the tests move together. Never hand-edit `vendor/tehas`.
+
+1. **Now, before any tehas step.** All hands goes from industry. The
+   millwright moves every start to `tehas start` (`HOST_START` into
+   `NEEDED`, `StartBy::Label` out). The contract drops #1387. One question
+   goes to the tehas repository: does the millwright identity survive.
+2. **After each T16 drop.** Pull at that commit. All hands: drop the
+   label from `DROPPED_UPSTREAM` and the `allHands` test asserts.
+   Outsource, proxy and contractor: one pull, and the lab-sample test.
+   Grant: the rest of the millwright plan and the factory-api fixtures.
+   Spec marks: the pull alone.
+3. **After each T16 move to a plugin.** Pull at that commit, then I12:
+   the concierge's `tehas panel set` line and `[concierge] label`, the
+   stylesheet rename to `pages.css`, the energy and top units, the gateway
+   route, `gives_files`, the spec rows, and the config rewrite.
+4. **After T10 and the owner's GitHub rename.** Pull at T10's commit,
+   then I10 in one pull request: the repository constants, the
+   release_repo default and its rewrite, live links, the guard test, and
+   the plan and architecture text. Then the pull request to the settings.
+5. **At the trio.** The pull moves to the signed tehas v2.0.0 tag. Adopt
+   it only once the end-to-end tests are green with it. Every removed
+   public name is in `retired.names` and in the contract's "Changed in
+   2.0".
+
 Done when: the surface test holds the 2.0 list, and each reader of a
 changed term has its change open or merged.
 
@@ -1208,3 +1321,4 @@ of main, each grade.
 | 2026-11-22 | I7 step 9, `workshop-sync` (a prep commit, a pure `git mv` commit, then the edits): github, fields, milestones, ticket_chat, tickets, progress, flow, obeya with obeya/says.rs and `ObeyaAccess`, assistant, news, watch, store, the read halves achievements, activity and liveness, board and the new ports moved whole into the new crate, with their tests and fixtures; every caller asks `workshop_sync::<module>`, with no re-export left. First, in the workshop: `Known`, `Usage`, `Book` and `SLOTS` moved beside `Board`, the stand-in traits and `GitHubSignIn` into `ports`, the one place I4 swaps, and the passes reach the App through `watch::Hub`, so workshop-sync names no workshop; after review the Hub holds the 8 calls that need the App and `board()`, the 20 calls on the kept state alone are `Board`'s, the live line is read into a `LiveLine` in the pass, `AnswerFault` is `ports::AnswerFault` (in retired.names as `watch::AnswerFault`), and the passes' tests run in workshop-sync on `Hubbed`, an in-memory `Hub`. The OBEYA and OBEYA_SAYS paths moved, with `obeya-sentences`' allowed path, what and why, and contract.md's `obeya-sentence` and release-tracker rows and the path under its sentences heading. New check `workshop-sync-inward` at 0; workshop-sync in the patterns of `core-inward`, `adapters-inward` and `shared-inward`, and in `pi-wire`'s files; `foreign-sql` and `github-statuses` read the moved files. `tests-reach` 262 to 264 (board and ports public; workshop 33 to 18 at the root, workshop-sync 17), `untyped-fields` 53 to 54 (board's `Synced::open`, now `pub`); every other count unchanged. Tests 1,106 before and after (workshop 670, workshop-sync 436). Public items 4605 to 4628; `api/surface-1.0.txt` unchanged | #1578 |
 | 2026-11-22 | I12, clean house: the owner's rule (no backwards compatibility, through work-a7), `cargo xtask config-check`, the annex `docs/plans/2026-11-22-clean-house.md` with the inventory, what is kept, six items waiting on work-a7 and the order of pull requests; work-a7 named the trio's program manager, with the leads | #1579 |
 | 2026-11-22 | #1562, `tehas question` and the contract step: tehas vendored at 08c6f5ff (tehas#2830); factory-api `QUESTION` and `Factory::question` with `QuestionOutcome`, `Question`, `Offered`, `QuestionKind` public; the gate's `factory question`, gate-client's `factory_question`, `Floor::question`; the view's `question.answers` and `stop.answers` in place of `question.choices`; the buttons, the terminal and proposals on the new press; the old press, the tick path and `act.answer.json` gone, the distinctive removed names in `retired.names`; `ticket.stopped.json` recorded; I12 items 16 and 18 done | #1562 |
+| 2026-11-22 | I9, what tehas 2.0 removes: the Dropped, To a plugin and Renamed tables and their order, with the decisions of 2026-11-22 (every millwright start through `tehas start`; the bridge dock stays in core; the shared rules move to `pages.css`; `/<pool>/v1/cluster` retired; an explicit old `release_repo` rewritten, not refused); the box parser and the old `held.clear` text on I12's list; three rows in the contract's "Changed in 2.0" | this PR |
