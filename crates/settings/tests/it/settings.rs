@@ -875,10 +875,7 @@ fn an_array_element_names_its_variable_in_every_check() {
         &format!("{ENV}API_TOKEN[0]=the-value-itself\n"),
     );
     refused(&repo, "API_TOKEN looks like a secret");
-    assert_eq!(
-        concurrency_in_env("TEHAS_TICKET_CONCURRENCY[0]=2", 1).len(),
-        1
-    );
+    assert_eq!(concurrency_in_env("TEHAS_MAX_CYCLES[0]=2", 1).len(), 1);
     assert_eq!(
         env_value("TEHAS_REPO[0]=a/b", "TEHAS_REPO").as_deref(),
         Some("a/b")
@@ -916,7 +913,7 @@ fn every_setting_after_a_here_document_is_read() {
         "((1<<2))\n",
         ": ${X:-<<EOF}\n",
     ] {
-        let env = format!("{doc}TEHAS_REPO=a/b\nTEHAS_TICKET_CONCURRENCY=2\nTEHAS_CONCURRENCY=8\n");
+        let env = format!("{doc}TEHAS_REPO=a/b\nTEHAS_MAX_CYCLES=2\nTEHAS_CONCURRENCY=8\n");
         assert_eq!(
             env_value(&env, "TEHAS_REPO").as_deref(),
             Some("a/b"),
@@ -1033,30 +1030,16 @@ fn values_are_read_as_the_shell_reads_them() {
 
 // --- The size sets the concurrency -----------------------------------------
 
-#[test]
-fn ticket_concurrency_in_instance_env_is_refused() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}export TEHAS_TICKET_CONCURRENCY=3\n"),
-    );
-    refused(
-        &repo,
-        "TEHAS_TICKET_CONCURRENCY is set by the factory's size",
-    );
-}
-
-/// tehas v0.31.0's name for the same setting is the size's too.
+/// The size sets how many cycles run side by side, so the factory's file
+/// may not, exported or not.
 #[test]
 fn max_cycles_in_instance_env_is_refused() {
     let repo = Repo::new();
     repo.factory("acme-web");
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}TEHAS_MAX_CYCLES=3\n"),
-    );
-    refused(&repo, "TEHAS_MAX_CYCLES is set by the factory's size");
+    for line in ["TEHAS_MAX_CYCLES=3", "export TEHAS_MAX_CYCLES=3"] {
+        repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
+        refused(&repo, "TEHAS_MAX_CYCLES is set by the factory's size");
+    }
 }
 
 #[test]
@@ -1077,14 +1060,11 @@ fn concurrency_above_one_needs_a_size_of_one() {
 
 #[test]
 fn which_concurrency_settings_are_refused() {
-    let env = "TEHAS_CONCURRENCY=\"1\"\n# TEHAS_TICKET_CONCURRENCY=2\n";
+    let env = "TEHAS_CONCURRENCY=\"1\"\n# TEHAS_MAX_CYCLES=2\n";
     assert!(concurrency_in_env(env, 4).is_empty());
     assert_eq!(concurrency_in_env("TEHAS_CONCURRENCY=3\n", 2).len(), 1);
     assert!(concurrency_in_env("TEHAS_CONCURRENCY=3\n", 1).is_empty());
-    assert_eq!(
-        concurrency_in_env(" TEHAS_TICKET_CONCURRENCY=1\n", 1).len(),
-        1
-    );
+    assert_eq!(concurrency_in_env(" TEHAS_MAX_CYCLES=1\n", 1).len(), 1);
 }
 
 #[test]
