@@ -798,6 +798,44 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     those two names move down (to provision's layout, or passed in) before
     the loop modules go.
 14. industry-loop takes the loop modules.
+    Done as a move with a prep commit first. The prep, in industry, so the
+    loop's modules name no provision and no service-containers (provision
+    names industry-loop for D3, so cargo refuses the other edge): they reach
+    a factory through factory-api's `factory::{Backend, Factory, Output}`,
+    which provision's backend only re-exported; `tick` takes the disk guard's
+    hold from its caller in `tick::StateDir { path, disk }`, which main.rs
+    reads with `provision::disk::hold_beside` (tick.rs's private `disk_hold`
+    before); `REFRESH_TIMEOUT` went from provision's backend to
+    `factory_api::factory`, beside `Backend::refresh`, whose bound it is
+    (a factory-api public item, at the review of #1590: wire holds JSON
+    only. D1's "factory-api gains no item" was about the gate's fold; this
+    is a constant of the backend's that existed already), which the backend
+    and the loop's `REFRESH_WITHIN` both read, and `frozen_line` became `wire::disk::Frozen::line`. The two
+    names step 13 left, `service_containers::workshop::{CONTAINER, STATE}`,
+    are passed in, not moved down: the liveness `Probe` says where the
+    workshop keeps its state (`Probe::state`), and its Incus impl is
+    industry's `WorkshopProbe`, beside main.rs, so the loop names neither
+    and no layout crate gains the workshop's paths (provision, the plan's
+    first idea, is the crate the loop cannot name). Tests: the Incus
+    command lines went to provision's tests/it/backend.rs, the reading of
+    the finding beside the loop's state to provision's disk.rs, and the
+    loop's disk tests give the turn a hold; the tests that run the built
+    program stay in industry (status.rs, refused_command.rs,
+    status_view_command.rs), with workshop_probe.rs for `WorkshopProbe`.
+    Then tick, status, alerts, liveness, line, reviews, usage, usage_db and
+    refused went whole, still public, with their tests (refresh.rs as
+    tick_refresh.rs, beside control's refresh.rs), and lib.rs's loop lock
+    and files (`lock`, `load`, `save`, `save_status`, `save_liveness`,
+    `load_status`, `LOCK`, `SAVED`) went to industry-loop's lib.rs. The
+    crate depends on chrono, decision, factory-api, futures-util, gateway,
+    github-client (the reviews read, until I4), queue, rusqlite, serde,
+    serde_json, settings, tokio and wire; not net, which nothing moved
+    reads. industry drops decision and wire, and gateway and rusqlite
+    become its dev-dependencies. The plan names no edge rule for
+    industry-loop, so the new check `industry-loop-inward` (0) is the shell
+    crate's: no industry-host, service-containers or industry. The modules
+    moved still public, so the crate's surface is about 200 items (160 outside control), not the
+    table's 20, until its tests are written against its root.
 15. industry-host. The CREDS path and the contract.md "file" row move
     with it. `host/upgrade.rs` still reads `release::version()` (the
     current version it compares a release with): pass it in first, as
@@ -1405,4 +1443,5 @@ of main, each grade.
 | 2026-11-22 | I12, pull request 2 (the annex's order): the test-only helpers go, `store::set_releases`, `wizard::tools::READING`, `patrol::SYNC_AFTER`, `settings::is_client_id`, `Kept::age_of`, `achievements::CARDS_DAYS`, `usage_db::Store::issue_days`, engineer's `Store::copy_to` and `service_containers::names::caddyfile`, with millwright's `MW_MEM_SCRIPT` lever in tests/it/mem.rs; the names tests call `caddyfile_of`, the usage_db tests read the issue rows through `stored`, the older-of-two read rule is tested at the panel (`read_at`); no behaviour change; the distinctive names in retired.names; every checked count unchanged, public items 4643 to 4634 | #1586 |
 | 2026-11-22 | I9, tehas vendored at 8f5678e5, the tip of tehas's v2 branch (from 08c6f5ff; 22 commits, tehas#2829 to tehas#2858). What the pull changed: `host/versions.env` follows pi-rukas's 0.15 line (`PI_RUKAS_FOLLOW=release:0.15`, tehas#2834 and tehas#2844), and the descriptions of `api/disk.schema.json` and `api/disk-cycles.schema.json` name `console/tests/disk.rs` for the shell test (tehas T15); no field, sample, feature word or label changed. The workshop tests' pi-rukas tags gain a 0.15 release (v0.15.50) so the vendored line resolves, line 0.14 is held to its own newest tag, and a branch pull is held to follow a minor line that the tags answer. Nothing was dropped yet (All hands, `tehas:prototype`, Outsource, the grant and Spec marks are all still there), so Order step 2 waits. No public item changed; `api/surface-1.0.txt` unchanged | this PR |
 | 2026-11-22 | I12, pull request 3 (the annex's order): `Factory::state_check` goes, a public factory-api method that only tests read, with factory-api's `STATE_CHECK` and `state_check_args`, and provision's `adopt::store_schema`, `adopt::read_store_schema` and `adopt::schema_of`, whose only reader outside tests was `store_schema`; adopt still checks the store through `store check` on both sides; docs/contract.md's "Changed in 2.0" gains "The state check is gone"; the end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they need no change; `api/surface-1.0.txt` loses `factory::Factory::state_check` (1339 names to 1338); the distinctive names in retired.names; every checked count unchanged, public items 4633 to 4631 | #1591 |
+| 2026-11-22 | I7 step 14, `industry-loop` takes the loop (a prep commit, a pure `git mv` commit, then the edits): tick, status, alerts, liveness, line, reviews, usage, usage_db and refused moved whole into industry-loop with their tests, and industry's lib.rs lock and files with them; industry asks `industry_loop::<item>`, with no re-export. The loop names no provision or service-containers: factory-api's `factory::Backend`, the disk hold passed in as `tick::StateDir` (`provision::disk::hold_beside`), `factory_api::factory::REFRESH_TIMEOUT`, `wire::disk::Frozen::line`, and the workshop's container and state through the liveness `Probe` (`Probe::state`, industry's `WorkshopProbe`). New check `industry-loop-inward` at 0; `industry-labels` reads the crate. Every count unchanged; public items 4631 to 4634 on the merged base (0e1b8b3a); `api/surface-1.0.txt` gains `factory-api const factory::REFRESH_TIMEOUT` (1338 to 1339 names); nineteen names in retired.names | #1590 |
 | 2026-11-22 | I9, tehas vendored at 05a95a1c, the tip of tehas's v2 branch (from 8f5678e5; 3 commits, tehas#2859, tehas#2860, tehas#2862). What the pull changed: the product wiki leaves core (tehas#2862), so `TEHAS_WIKI` goes from `api/settings-rules.json`, `wiki` and `wiki build` from `api/commands.txt`, `flags.wiki` from `api/api.schema.json` and the three api samples, and the `wiki.json` row from `host/docs/api.md`'s live files; the description of `api/host-bridge.schema.json` names `console/tests/host_bridge.rs` for the shell test (tehas#2859), with no field changed, so the workshop's bridge items stay as they are. Industry read none of it: no code, test or fixture changed, and the I9 Product wiki row is done. No public item changed; `api/surface-1.0.txt` unchanged; no name for `retired.names`, since industry never had one | this PR |

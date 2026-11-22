@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use industry::ops::Op;
-use industry::tick::{Memory, tick};
-use industry::usage;
+use industry_loop::tick::{Memory, tick};
+use industry_loop::usage;
 use net::now;
 use provision::backend::Incus;
 use provision::lifecycle;
@@ -2084,10 +2084,10 @@ fn gate_words(issue: u64, by: &str) -> Result<factory_api::factory::AnswerAsk, S
 
 /// What `industry status --state DIR --json` prints.
 fn status_json(state: &Path) -> Result<String, String> {
-    industry::load_status(state).map(|snapshot| {
+    industry_loop::load_status(state).map(|snapshot| {
         let skills = provision::layout::Layout::system().skills();
         let installed = industry::host::skill_repos::installed(&skills);
-        json_value(&industry::status::view(snapshot, installed), None)
+        json_value(&industry_loop::status::view(snapshot, installed), None)
     })
 }
 
@@ -2102,8 +2102,8 @@ fn usage_json(
 ) -> Result<String, String> {
     let gateway = gateway.ok_or("no [gateway] in the settings")?;
     let records = usage::records_path(gateway.records.as_deref(), state)?;
-    industry::usage_db::check_records(&records, state)?;
-    let answer = industry::usage_db::answer_at(&records, now, name)?;
+    industry_loop::usage_db::check_records(&records, state)?;
+    let answer = industry_loop::usage_db::answer_at(&records, now, name)?;
     Ok(serde_json::to_string(&answer).expect("an answer is JSON"))
 }
 
@@ -2183,7 +2183,7 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &settings::edit::FactoryChang
 /// snapshot, the day and the hour of the totals are one instant. The two
 /// views are put together here, so `status` stays the snapshot's own view.
 fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> ExitCode {
-    let snapshot = match industry::load_status(state) {
+    let snapshot = match industry_loop::load_status(state) {
         Ok(s) => s,
         Err(e) => {
             log(&e);
@@ -2193,7 +2193,8 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
     // The host's own record of what is installed, which the loop does not
     // keep: on a machine that is no host there is none, and nothing shows.
     let skills = provision::layout::Layout::system().skills();
-    let view = industry::status::view(snapshot, industry::host::skill_repos::installed(&skills));
+    let view =
+        industry_loop::status::view(snapshot, industry::host::skill_repos::installed(&skills));
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,
@@ -2214,7 +2215,7 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
     let text = if json {
         json_value(&view, totals.as_ref())
     } else {
-        let mut text = industry::status::render(&view, t, totals.as_ref());
+        let mut text = industry_loop::status::render(&view, t, totals.as_ref());
         let factories: Vec<String> = view
             .pools
             .iter()
@@ -2297,7 +2298,7 @@ fn engineer_scores(factory: Option<&str>, rubric: Option<&str>, engineer: &Path)
 /// `industry status --line`: the line's record of each factory of
 /// `[workshop]`, as the loop last read them, in one Markdown table.
 fn status_line(state: &Path) -> ExitCode {
-    let snapshot = match industry::load_status(state) {
+    let snapshot = match industry_loop::load_status(state) {
         Ok(s) => s,
         Err(e) => {
             log(&e);
@@ -2308,14 +2309,14 @@ fn status_line(state: &Path) -> ExitCode {
         log("the status holds no line records: the loop reads them only with [workshop]");
         return ExitCode::from(1);
     }
-    let columns = industry::line::columns(&snapshot.lines);
+    let columns = industry_loop::line::columns(&snapshot.lines);
     print!("{}", queue::line::table(&columns, now()));
     ExitCode::SUCCESS
 }
 
 /// The view of the snapshot, with the totals under `usage` when the records
 /// were read. `usage::Totals` owns that part's shape.
-fn json_value(view: &industry::status::View, totals: Option<&usage::Totals>) -> String {
+fn json_value(view: &industry_loop::status::View, totals: Option<&usage::Totals>) -> String {
     match totals {
         Some(t) => t.merged_with(view),
         None => serde_json::to_value(view).expect("a view is JSON"),
@@ -2341,14 +2342,13 @@ fn reviews_reader(
     settings: &Settings,
     secrets: &Path,
     repo: &Path,
-) -> Result<industry::reviews::Reader, String> {
+) -> Result<industry_loop::reviews::Reader, String> {
     let shared = provision::create::shared_tokens(secrets, repo)?;
     let id = settings::app_id(settings, &shared)?;
     let app = github_client::App::from(id, &settings::app_key(&shared)?)?;
-    Ok(industry::reviews::Reader::new(github_client::Client::new(
-        provision::github::AGENT,
-        app,
-    )))
+    Ok(industry_loop::reviews::Reader::new(
+        github_client::Client::new(provision::github::AGENT, app),
+    ))
 }
 
 async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool) -> ExitCode {
@@ -2367,14 +2367,14 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         log(&format!("{}: {e}", state.display()));
         return ExitCode::from(78);
     }
-    let _lock = match industry::lock(state) {
+    let _lock = match industry_loop::lock(state) {
         Ok(l) => l,
         Err(e) => {
             log(&e);
             return ExitCode::from(1);
         }
     };
-    let mut memory = match industry::load(state) {
+    let mut memory = match industry_loop::load(state) {
         Ok(saved) => Memory {
             saved,
             ..Memory::default()
@@ -2385,9 +2385,9 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         }
     };
 
-    let mut live = industry::liveness::load(state).unwrap_or_else(|e| {
+    let mut live = industry_loop::liveness::load(state).unwrap_or_else(|e| {
         log(&format!("{e}; the liveness check starts afresh"));
-        industry::liveness::State::default()
+        industry_loop::liveness::State::default()
     });
 
     // The App that reads the factories' pull requests awaiting review, for
@@ -2396,7 +2396,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     // changed secret is taken by the restart `industry secrets set` does
     // (`host::creds::readers`); until the App can be made, it is tried
     // again each turn from the same files, with no network.
-    let mut reader: Result<industry::reviews::Reader, String> =
+    let mut reader: Result<industry_loop::reviews::Reader, String> =
         Err("no secrets: the loop was started without --secrets".to_owned());
 
     // The settings of the last turn that set limits, for the factories a
@@ -2433,12 +2433,12 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             }
         };
         if current.refused != said_refused {
-            for line in industry::refused::lines(&current.refused) {
+            for line in industry_loop::refused::lines(&current.refused) {
                 log(&line);
             }
             said_refused.clone_from(&current.refused);
         }
-        if let Err(missing) = industry::refused::keep_last(&mut current, last.as_ref()) {
+        if let Err(missing) = industry_loop::refused::keep_last(&mut current, last.as_ref()) {
             log(&format!(
                 "no limits set this turn: this loop has not loaded {} before, so what it runs cannot be counted",
                 missing.join(", ")
@@ -2476,30 +2476,37 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 .await;
             }
             Err(why) => {
-                industry::reviews::unreadable(&current, &mut memory.reviews, &refresh, t, why);
+                industry_loop::reviews::unreadable(&current, &mut memory.reviews, &refresh, t, why);
             }
         }
-        for line in tick(&backend, &current, Some(state), &mut memory, t).await {
+        let state_dir = industry_loop::tick::StateDir {
+            path: state,
+            disk: provision::disk::hold_beside(state, t),
+        };
+        for line in tick(&backend, &current, Some(state_dir), &mut memory, t).await {
             log(&line);
         }
         // Off the turn: a slow ask delays no limit, of this turn or the
         // next. A later turn keeps the answers; one turn waits for them.
-        industry::tick::send_refreshes(&backend, &mut memory);
+        industry_loop::tick::send_refreshes(&backend, &mut memory);
         if once {
-            industry::tick::wait_refreshes(&mut memory).await;
-            for line in industry::tick::land_refreshes(&current, &mut memory) {
+            industry_loop::tick::wait_refreshes(&mut memory).await;
+            for line in industry_loop::tick::land_refreshes(&current, &mut memory) {
                 log(&line);
             }
         }
         // After the turn, so a slow container never holds a limit back.
-        let verdicts = match industry::liveness::gather(&backend, &current).await {
-            Some(reading) => industry::liveness::verdicts(&reading, &mut live.restarts, t),
-            None => Vec::new(),
-        };
-        for line in industry::liveness::step(&mut live, &verdicts, t) {
+        let verdicts =
+            match industry_loop::liveness::gather(&industry::WorkshopProbe(&backend), &current)
+                .await
+            {
+                Some(reading) => industry_loop::liveness::verdicts(&reading, &mut live.restarts, t),
+                None => Vec::new(),
+            };
+        for line in industry_loop::liveness::step(&mut live, &verdicts, t) {
             log(&line);
         }
-        if let Err(e) = industry::save_liveness(state, &live) {
+        if let Err(e) = industry_loop::save_liveness(state, &live) {
             log(&format!("{}: {e}", state.display()));
         }
         // Each liveness failure goes on the pages of the factories it
@@ -2509,22 +2516,23 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             .as_ref()
             .map(|w| w.factories.clone())
             .unwrap_or_default();
-        let live_alerts = industry::liveness::factory_alerts(&live, &workshop_factories, |name| {
-            current.factories.get(name).map(|f| {
-                industry::alerts::Links {
-                    repo: &f.repo,
-                    domain: f.domain.as_deref(),
-                }
-                .page()
-            })
-        });
-        for line in industry::alerts::write_all(&backend, &mut memory, &live_alerts).await {
+        let live_alerts =
+            industry_loop::liveness::factory_alerts(&live, &workshop_factories, |name| {
+                current.factories.get(name).map(|f| {
+                    industry_loop::alerts::Links {
+                        repo: &f.repo,
+                        domain: f.domain.as_deref(),
+                    }
+                    .page()
+                })
+            });
+        for line in industry_loop::alerts::write_all(&backend, &mut memory, &live_alerts).await {
             log(&line);
         }
-        if let Err(e) = industry::save(state, &memory.saved) {
+        if let Err(e) = industry_loop::save(state, &memory.saved) {
             log(&format!("{}: {e}", state.display()));
         }
-        let mut snapshot = industry::status::snapshot(&current, &memory, t);
+        let mut snapshot = industry_loop::status::snapshot(&current, &memory, t);
         snapshot.set_holds(|name| {
             provision::hold::read(&provision::create::System, name).unwrap_or_else(|e| {
                 log(&e);
@@ -2542,16 +2550,17 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 )
             });
         }
-        snapshot.liveness = industry::liveness::parts(&live, &verdicts);
+        snapshot.liveness = industry_loop::liveness::parts(&live, &verdicts);
         snapshot.alerts.clone_from(&live.alerts);
-        snapshot.lines = industry::line::gather(&backend, &current).await;
+        snapshot.lines =
+            industry_loop::line::gather(&industry::WorkshopProbe(&backend), &current).await;
         if let Some(d) = &mut snapshot.disk {
             d.host = std::fs::read_to_string("/proc/sys/kernel/hostname")
                 .ok()
                 .map(|h| h.trim().to_owned())
                 .filter(|h| !h.is_empty());
         }
-        if let Err(e) = industry::save_status(state, &snapshot) {
+        if let Err(e) = industry_loop::save_status(state, &snapshot) {
             log(&format!("{}: {e}", state.display()));
         }
         if once {

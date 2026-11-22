@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 
 use crate::tick::Memory;
-use provision::backend::{Backend, Factory, Output};
+use factory_api::factory::{Backend, Factory, Output};
 
 /// A ticket that starts this many times within [`RESTART_WINDOW`] holds the
 /// factory: its cycles park or fail and it takes the lane again.
@@ -128,7 +128,7 @@ fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
         };
         return Some((reason, end));
     }
-    if !industry_loop::control::limit_known(&status.limit) {
+    if !crate::control::limit_known(&status.limit) {
         return Some((
             "its limit is in a state industry does not know, so industry sends it none".to_owned(),
             "an industry that reads the state, or tehas limit clear on the factory".to_owned(),

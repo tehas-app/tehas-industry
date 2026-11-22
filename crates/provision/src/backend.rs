@@ -7,6 +7,7 @@ use std::io;
 use std::process::Stdio;
 use std::time::Duration;
 
+use factory_api::factory::REFRESH_TIMEOUT;
 use tokio::process::Command;
 
 pub use factory_api::factory::{Backend, Factory, Output};
@@ -75,10 +76,6 @@ const FACTORY_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/s
 /// A command that takes longer is taken as no answer. Reading makes no
 /// network call and takes no lock, so this is generous.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// How long `tehasbot refresh --pr N` may take. Its own calls to GitHub wait
-/// up to 20 s, and the exec into the machine comes on top.
-pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long `tehas start <issue>` may take. It reads the issue from GitHub
 /// once and writes one row of the state store.

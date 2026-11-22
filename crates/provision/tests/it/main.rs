@@ -5,6 +5,7 @@ mod common;
 
 mod adopt;
 mod archive;
+mod backend;
 mod create;
 mod disk;
 mod factory_disk;

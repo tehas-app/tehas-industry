@@ -456,17 +456,6 @@ pub fn freeze_line(f: &Freezing) -> String {
     format!("{}: {hand} {what}: {word}: {line}", f.factory)
 }
 
-/// One cycle an earlier guard froze, in a line.
-pub fn frozen_line(f: &Frozen) -> String {
-    format!(
-        "{}: #{} ({}) is frozen by an earlier disk guard since {}; this one thaws it",
-        f.factory,
-        f.issue,
-        f.container,
-        wire::stamp(f.at)
-    )
-}
-
 impl Finding {
     /// Whether the finding is recent enough to stand for the host now.
     pub fn fresh(&self, now: i64) -> bool {
@@ -685,7 +674,7 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
             ));
         }
     }
-    out.extend(finding.frozen.iter().map(frozen_line));
+    out.extend(finding.frozen.iter().map(Frozen::line));
     out.extend(
         finding
             .unread
@@ -1331,6 +1320,20 @@ pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
         frozen: f.frozen.clone(),
         freezes: f.freezes.iter().map(freeze_line).collect(),
     }
+}
+
+/// The hold at `now`, from the finding beside the loop's `loop_state`
+/// (`dir_beside`), which the loop's caller passes into each turn. A
+/// directory that cannot be found is a finding that does not read, which
+/// holds.
+pub fn hold_beside(loop_state: &Path, now: i64) -> Hold {
+    let loaded = dir_beside(loop_state)
+        .ok_or_else(|| format!("{}: no state directory above it", loop_state.display()))
+        .and_then(|dir| load(&dir));
+    hold(
+        loaded.as_ref().map(Option::as_ref).map_err(String::as_str),
+        now,
+    )
 }
 
 /// The last finding, or None when there is none.

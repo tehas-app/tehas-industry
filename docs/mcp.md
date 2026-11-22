@@ -77,7 +77,7 @@ The server holds no paths and no clock for them: `Config::from_options` takes
 the two readers as `Records`. Nothing starts the server yet; the test above
 makes the two it is meant to be given.
 
-`industry_schedule` is `industry::status::schedule`: the factory's row of the
+`industry_schedule` is `industry_loop::status::schedule`: the factory's row of the
 snapshot the loop writes each turn (`status.json`, the file `industry status`
 reads), its pool, and what follows from the two.
 
@@ -104,7 +104,7 @@ with `version`, `latest` and `behind`). It is null when the factory did not
 answer, answered stale or runs a tehas before v0.25.1, and each value in it is
 null when the factory does not know it.
 
-`industry_spend` is `industry::usage_db::answer_at`: the answer of `usage --json`, the
+`industry_spend` is `industry_loop::usage_db::answer_at`: the answer of `usage --json`, the
 same reader the workshop's Token use panel is built from (#57), for the one
 factory. `hours` holds the last 24 hours and `days` the last 30, one row per
 pool, model, person and issue. A request whose usage the gateway could not read is

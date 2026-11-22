@@ -762,7 +762,7 @@ fn gate_status_prints_the_view() {
     let v: serde_json::Value = serde_json::from_str(&out).expect(&out);
     assert_eq!(
         v["api"],
-        industry::status::API,
+        industry_loop::status::API,
         "the view, not the loop's file"
     );
     assert_eq!(v["at"], 1763000000);
@@ -864,8 +864,8 @@ fn gate_usage_finds_the_records_of_a_host_from_the_loops_state() {
         .iter()
         .find(|(name, _)| name == "industry-gateway.service")
         .unwrap();
-    let records =
-        industry::usage::records_path(None, Some(&l.state("loop"))).expect("beside the loop's");
+    let records = industry_loop::usage::records_path(None, Some(&l.state("loop")))
+        .expect("beside the loop's");
     assert!(
         unit.contains(&format!("--records {}\n", records.display())),
         "the path the gateway's unit names: {} in {unit}",
