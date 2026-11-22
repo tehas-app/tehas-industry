@@ -1095,6 +1095,30 @@ rewrite and the config check, which every later removal of a key 1.0
 accepts builds on. The last ones wait for the trio's signed pull and for
 I9's contract step.
 
+Pull request 1 is done. `settings::rewrite` takes out only keys no
+release reads for what it does: `[disk] pause_*` and `[workshop]
+host_label` set to `-host`, which 1.0 loads only to say they are unused,
+and `GH_CYCLE_TOKEN`, which `factory create` already keeps from every
+factory. A key that is still read (`[workshop] retract_links`,
+`[concierge.limits] filed_per_day`) gets its rewrite in the pull request
+that removes it. `[[app]]`, `terminal_chat` and `INDUSTRY_GITHUB_APP_ID`
+wait on work-a7.
+
+`industry upgrade` works the rewrite out first and writes nothing until
+every gate that refuses has passed (not newer, the oldest release, the
+download and its signature, and the new release's `settings check` on the
+rewritten copy). Decided (2026-11-22): 2.0's `industry settings check`
+runs the rewrite on a copy before it loads. A 1.0.x release upgrading to
+2.0 asks that check, so the jump passes on a host that still holds the
+old keys, with no 1.x patch release.
+
+The deploy order: run `cargo xtask config-check` on the settings
+repository, merge the changes it names there, then upgrade. The upgrade
+then finds nothing to rewrite. A rewrite on the host changes the
+checkout, and `industry-pull` (`git pull --ff-only`) cannot move a
+checkout with a changed file, even when the commit it pulls holds the
+same change.
+
 Done when: every item of the inventory is removed, or recorded in the
 annex as kept with its reason; `cargo xtask config-check` passes on the
 settings checkout; and the final review's grep for leftovers finds none.
@@ -1208,3 +1232,4 @@ of main, each grade.
 | 2026-11-22 | I7 step 9, `workshop-sync` (a prep commit, a pure `git mv` commit, then the edits): github, fields, milestones, ticket_chat, tickets, progress, flow, obeya with obeya/says.rs and `ObeyaAccess`, assistant, news, watch, store, the read halves achievements, activity and liveness, board and the new ports moved whole into the new crate, with their tests and fixtures; every caller asks `workshop_sync::<module>`, with no re-export left. First, in the workshop: `Known`, `Usage`, `Book` and `SLOTS` moved beside `Board`, the stand-in traits and `GitHubSignIn` into `ports`, the one place I4 swaps, and the passes reach the App through `watch::Hub`, so workshop-sync names no workshop; after review the Hub holds the 8 calls that need the App and `board()`, the 20 calls on the kept state alone are `Board`'s, the live line is read into a `LiveLine` in the pass, `AnswerFault` is `ports::AnswerFault` (in retired.names as `watch::AnswerFault`), and the passes' tests run in workshop-sync on `Hubbed`, an in-memory `Hub`. The OBEYA and OBEYA_SAYS paths moved, with `obeya-sentences`' allowed path, what and why, and contract.md's `obeya-sentence` and release-tracker rows and the path under its sentences heading. New check `workshop-sync-inward` at 0; workshop-sync in the patterns of `core-inward`, `adapters-inward` and `shared-inward`, and in `pi-wire`'s files; `foreign-sql` and `github-statuses` read the moved files. `tests-reach` 262 to 264 (board and ports public; workshop 33 to 18 at the root, workshop-sync 17), `untyped-fields` 53 to 54 (board's `Synced::open`, now `pub`); every other count unchanged. Tests 1,106 before and after (workshop 670, workshop-sync 436). Public items 4605 to 4628; `api/surface-1.0.txt` unchanged | #1578 |
 | 2026-11-22 | I12, clean house: the owner's rule (no backwards compatibility, through work-a7), `cargo xtask config-check`, the annex `docs/plans/2026-11-22-clean-house.md` with the inventory, what is kept, six items waiting on work-a7 and the order of pull requests; work-a7 named the trio's program manager, with the leads | #1579 |
 | 2026-11-22 | #1562, `tehas question` and the contract step: tehas vendored at 08c6f5ff (tehas#2830); factory-api `QUESTION` and `Factory::question` with `QuestionOutcome`, `Question`, `Offered`, `QuestionKind` public; the gate's `factory question`, gate-client's `factory_question`, `Floor::question`; the view's `question.answers` and `stop.answers` in place of `question.choices`; the buttons, the terminal and proposals on the new press; the old press, the tick path and `act.answer.json` gone, the distinctive removed names in `retired.names`; `ticket.stopped.json` recorded; I12 items 16 and 18 done | #1562 |
+| 2026-11-22 | I12, pull request 1 (the annex's order): the 1.0.x-to-2.0 config rewrite in settings (`rewrite.rs`: `rewrite_industry` pure on industry.toml's text for `[disk] pause_*` and `[workshop] host_label` set to `-host`; `rewrite` reads a tree and fails closed; `Rewrite::write` writes atomically and names what it wrote when it stops; `rewritten_copy`, `is_instance`; `unused_secrets` names `GH_CYCLE_TOKEN` with its reason; `factory_dirs`, the one reading of `factories/` that `load_each` and the rewrite share). `industry upgrade` works it out first and applies it after every refusing gate, the new release judging the rewritten copy; `industry settings check` judges the rewritten copy too (decided), so 1.0.x's jump to 2.0 passes; `cargo xtask config-check --settings <path>` (`changed`, `pass`, `fail`; exit 1 on a failure, 78 without a directory). `retract_links` and `filed_per_day` are still read, so their rewrites go with their removals (annex 13 and 15). `api/surface-1.0.txt` unchanged | #1581 |

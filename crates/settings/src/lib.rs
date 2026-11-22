@@ -428,10 +428,14 @@ pub mod edit;
 pub mod envfile;
 mod lock;
 pub mod release_parse;
+mod rewrite;
 pub mod secrets;
 
 pub use atomic::write_atomic;
 pub use lock::{Held, Locked, lock_as};
+pub use rewrite::{
+    Change, Rewrite, is_instance, rewrite, rewrite_industry, rewritten_copy, unused_secrets,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -3853,6 +3857,59 @@ fn foreman_table(file: &str, table: &toml::Table) -> Option<String> {
     })
 }
 
+/// The factories of the tree under `root`, by name and directory, in name
+/// order, and what refuses the rest: the one reading of `factories/` that
+/// [`load_each`] and [`rewrite`] share. An entry is a factory when it is a
+/// directory (a link to one counts), its name is a project name and the
+/// name is none of industry's own. A tree without `factories/` has none.
+fn factory_dirs(root: &Path) -> (Vec<(String, PathBuf)>, Vec<String>) {
+    let mut problems = Vec::new();
+    let entries = match std::fs::read_dir(root.join("factories")) {
+        Ok(e) => e.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    };
+    let entries = entries.unwrap_or_else(|e| {
+        problems.push(format!("factories: {e}"));
+        Vec::new()
+    });
+    let mut named: Vec<(Result<String, String>, PathBuf)> = entries
+        .iter()
+        .map(|e| {
+            let name = e.file_name();
+            let lossy = name.to_string_lossy().into_owned();
+            (name.into_string().map_err(|_| lossy), e.path())
+        })
+        .collect();
+    named.sort();
+    let mut dirs = Vec::new();
+    for (name, path) in named {
+        let shown = match &name {
+            Ok(n) | Err(n) => n.clone(),
+        };
+        let at = format!("factories/{shown}");
+        if !path.is_dir() {
+            problems.push(format!("{at}: not a directory"));
+            continue;
+        }
+        let name = match name {
+            Ok(n) if is_name(&n) => n,
+            _ => {
+                problems.push(format!(
+                    "{at}: not a project name (lowercase letters, digits and -)"
+                ));
+                continue;
+            }
+        };
+        if let Some(why) = reserved_factory_name(&name) {
+            problems.push(format!("{at}: {why}"));
+            continue;
+        }
+        dirs.push((name, path));
+    }
+    (dirs, problems)
+}
+
 /// Read the settings under `root`, the repository's top. Any problem,
 /// industry's or one factory's, refuses them all: for the commands that
 /// check, deploy or change the industry. See [`load_each`].
@@ -4104,40 +4161,10 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     }
 
     let mut factories = BTreeMap::new();
-    let dir = root.join("factories");
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e.to_string()),
-    };
-    let entries = match entries {
-        Ok(e) => e,
-        Err(e) => {
-            problems.push(format!("factories: {e}"));
-            Vec::new()
-        }
-    };
-    let mut names: Vec<(String, PathBuf)> = entries
-        .iter()
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-        .collect();
-    names.sort();
-    for (name, path) in names {
+    let (dirs, dir_problems) = factory_dirs(root);
+    problems.extend(dir_problems);
+    for (name, path) in dirs {
         let at = format!("factories/{name}");
-        if !path.is_dir() {
-            problems.push(format!("{at}: not a directory"));
-            continue;
-        }
-        if !is_name(&name) {
-            problems.push(format!(
-                "{at}: not a project name (lowercase letters, digits and -)"
-            ));
-            continue;
-        }
-        if let Some(why) = reserved_factory_name(&name) {
-            problems.push(format!("{at}: {why}"));
-            continue;
-        }
         // A factory's machine is the Incus container of its name, so a
         // factory under one of these would be taken for the workshop's.
         if workshop_file.is_some() && WORKSHOP_CONTAINERS.contains(&name.as_str()) {

@@ -103,7 +103,7 @@ or the wrong one.
 
 | Piece of knowledge | Owner | Also known in (counts) |
 | --- | --- | --- |
-| industry.toml and factory.toml layout | settings/src/lib.rs reads them, settings/src/edit.rs writes them (since I5) | `settings-files` 0 (12 before I5: industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs, fleet/src/push.rs); xtask surface walks the structs |
+| industry.toml and factory.toml layout | settings/src/lib.rs reads them, settings/src/edit.rs writes them (since I5), settings/src/rewrite.rs rewrites a 1.0.x tree to the 2.0 form for `industry upgrade`, `industry settings check` and `cargo xtask config-check`, and says what an instance is (`is_instance`) (I12, pull request 1) | `settings-files` 0 (12 before I5: industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs, fleet/src/push.rs); xtask surface walks the structs |
 | A factory directory's files | settings `FACTORY_FILES`, `instance_files`, `workshop_files` (since I5) | 11 joins of `instance.env` and 3 of `millwright.env` outside settings |
 | instance.env keys | none in settings (no constant); settings/src/lib.rs is the check's `allowed` | `instance-env-keys` 23: factory-api/src/tests/settings_rules.rs 16 (tehas's rules sample), workshop/src/config.rs 3, provision/src/create.rs (industry's before I7 step 12), industry host/github_setup.rs and wizard.rs, remanufacture factory.rs (industry/src/remanufacture.rs before I7 step 10); inside settings 14 literals |
 | The secrets file grammar | settings/src/envfile.rs | a second reader `env_value` (lib.rs:6931, used 10 times outside), millwright.rs:32-44 (a third parser) |
@@ -311,7 +311,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 
 - factory-api (5,707): none
 - wire (722; 713 before I7 step 12, which added `stamp`, the alerts' time stamp the disk guard and the status view write too): factory-api, queue (and chrono)
-- settings (8,143; 7,777 at the fork, 8,023 at I7 step 3, 8,069 before step 12): decision, queue (since I3, for `bot_login`; since I7 step 4 also `is_login`, `is_repo`, `is_tag`), net (since I7 step 3, for the safe hosts). It holds web-kit's secret readers as `settings::secrets` since I7 step 4, and the file lock (`lock_as`, `Held`, `Locked`, industry's lib.rs before) since step 12, beside `write_atomic`: the loop, om, the millwright, the remanufacture send, the archive and the history take theirs there
+- settings (8,414; 8,143 before I12 PR 1, 7,777 at the fork, 8,023 at I7 step 3, 8,069 before step 12): decision, queue (since I3, for `bot_login`; since I7 step 4 also `is_login`, `is_repo`, `is_tag`), net (since I7 step 3, for the safe hosts). It holds web-kit's secret readers as `settings::secrets` since I7 step 4, and the file lock (`lock_as`, `Held`, `Locked`, industry's lib.rs before) since step 12, beside `write_atomic`: the loop, om, the millwright, the remanufacture send, the archive and the history take theirs there. Since I12's first pull request it owns the 1.0.x-to-2.0 config rewrite (`settings::rewrite`, `rewrite_industry`, `rewritten_copy`, `unused_secrets`) and what an instance is (`is_instance`), and one private reading of a tree's factories (`factory_dirs`) that `load_each` and the rewrite share: industry's upgrade and settings check and xtask's config-check call it, and hold no copy of the keys
 - net (416, since I7 step 3; web-kit's connector and clock, settings' safe hosts): none
 - site (1,146, since I7 step 5; web-kit's replies, gzip, modules and theme, 563 lines, and the workshop's markdown.rs, 581): none. web-kit (911 at the fork, 644 at I7 step 3) is gone; it named settings at the fork, none since step 3
 - testing (3,192; 2,903 at the fork, 3,009 before I7 step 12, which moved the fake GitHub of industry's tests/it/common in as `fake_github_app`, so provision's tests and industry's share it): none (dev only)
@@ -340,7 +340,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - industry-loop (654, since I7 step 11; crates/control renamed, its 649 lines as the `control` module and a lib.rs of 5): decision, factory-api, queue. The loop's modules come from industry at step 14
 - provision (8,595, since I7 step 12; industry's create, adopt, lifecycle, hold, journal, archive, analytics, history, disk, backend.rs and github.rs, and the layout module): factory-api, github-client, industry-loop (`limit_known` alone, D3; held by `provision-loop`, 1), net, queue, settings, wire (dev: testing, decision). It names no industry-host, service-containers, fleet or industry (`provision-inward`, 0)
 - industry (19,921; 29,034 at the fork, 28,552 before I7 step 12): industry-loop (control until I7 step 11), decision, engineer, factory-api, fleet, gateway, github-client, millwright, net, patrol, provision (since I7 step 12), queue, remanufacture, settings, site, ticket-text, wire (dev: concierge, wizard, mcp; web-kit until I7 step 5)
-- xtask (4,071): site (web-kit until I7 step 5)
+- xtask (4,602; 4,428 before I12 PR 1): settings (since I12 PR 1, for the config check), site (web-kit until I7 step 5)
 
 **R8 breaks in the graph:**
 

@@ -1,0 +1,52 @@
+# A 1.0.x industry, cleaned of real names, that holds every key the 2.0
+# rewrite takes out.
+[github]
+app_id = 1
+
+[backend]
+kind = "incus"
+user = "tehas"
+
+[pool.main]
+ceiling = 2
+servers = [{ url = "http://models.example.org/v1" }]
+
+[size.small]
+cpus = 4
+memory_gib = 8
+concurrency = 1
+
+[gateway]
+listen = "192.0.2.1:8480"
+url = "http://192.0.2.1:8480"
+
+[workshop]
+listen = "0.0.0.0:8490"
+factories = ["acme-web"]
+model = "qwen3.8-flash-next"
+pool = "main"
+url = "https://industry.example.org"
+# The host site's label end, from 0.37.x.
+host_label = "-host"
+
+[disk]
+prune_above = 80
+# The pause step, gone in #828.
+pause_above = 92
+pause_undo = 87
+pause_free_bytes = 8589934592
+
+[concierge]
+listen = "0.0.0.0:8491"
+url = "https://concierge.example.org"
+address_header = "cf-connecting-ip"
+model = "qwen3.8-flash-next"
+pool = "main"
+
+[concierge.limits]
+tokens_per_day = 500000
+
+[concierge.factory.acme-web]
+repo = "acme/web"
+dashboard = "https://acme-web.example.org"
+mcp_url = "https://acme-web.example.org/mcp"

@@ -154,6 +154,114 @@ pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<Optio
     provision::github::release_token(r, &app, provision::layout::release::REPO)
 }
 
+/// A folder removed when the upgrade returns, whichever way.
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A layer's names to unset, each with what is said of it.
+type Unset = Vec<(&'static str, String)>;
+
+/// The rewrite of a 1.0.x configuration to the 2.0 form: worked out before
+/// any gate, and applied only once every gate has passed, so a refused
+/// upgrade leaves the settings and the secrets as they were.
+struct Pending {
+    rewrite: settings::Rewrite,
+    /// Each layer's names to unset: `None` is the shared layer, else the
+    /// factory's, under the name the settings checked.
+    unset: Vec<(Option<String>, Unset)>,
+    /// The settings rewritten, on a copy: what this release loads and the
+    /// new release's check judges.
+    copy: Scratch,
+}
+
+/// Work out the rewrite of the settings in `dir` and of the secrets'
+/// layers, writing neither. A file or a layer that cannot be read stops it.
+fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, String> {
+    let stop = |e: String| {
+        format!(
+            "the settings in {}: {e}; nothing was changed",
+            dir.display()
+        )
+    };
+    let rewrite = settings::rewrite(dir).map_err(stop)?;
+    let mut unset = Vec::new();
+    let layers = std::iter::once(None).chain(rewrite.factories().iter().map(Some));
+    for factory in layers {
+        let layer = creds::layer(factory.map(String::as_str));
+        let text = creds::read(r, l, &layer).map_err(|e| format!("{e}; nothing was changed"))?;
+        let names = settings::unused_secrets(&text);
+        if !names.is_empty() {
+            unset.push((factory.cloned(), names));
+        }
+    }
+    let copy = Scratch(l.home().join("upgrade-settings"));
+    let _ = std::fs::remove_dir_all(&copy.0);
+    settings::rewritten_copy(dir, &copy.0).map_err(stop)?;
+    Ok(Pending {
+        rewrite,
+        unset,
+        copy,
+    })
+}
+
+/// Apply the rewrite: the files, then each layer's names. Every change is
+/// said. A failure on the way says what was done and what was not.
+fn apply_rewrite<R: Runner>(
+    r: &R,
+    l: &Layout,
+    dir: &Path,
+    p: &Pending,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    p.rewrite
+        .write()
+        .map_err(|e| format!("rewriting the settings in {}: {e}", dir.display()))?;
+    for change in &p.rewrite.changes {
+        say(&format!("settings rewritten: {change}"));
+    }
+    if !p.rewrite.changes.is_empty() {
+        // industry-pull fast-forwards only, and a changed file stops it.
+        say(&format!(
+            "the settings checkout {} now differs from its repository: make the same change \
+             there in a pull request, and put these files back with git checkout once it is \
+             merged, or industry-pull cannot move the checkout",
+            dir.display()
+        ));
+    }
+    let mut done: Vec<String> = p.rewrite.files().iter().map(|f| (*f).to_owned()).collect();
+    for (i, (factory, names)) in p.unset.iter().enumerate() {
+        for (_, why) in names {
+            say(why);
+        }
+        let only: Vec<&str> = names.iter().map(|(n, _)| *n).collect();
+        if let Err(e) = creds::unset(r, l, factory.as_deref(), &only, say) {
+            let left: Vec<String> = p.unset[i..]
+                .iter()
+                .map(|(f, _)| creds::layer(f.as_deref()))
+                .collect();
+            let done = if done.is_empty() {
+                "nothing".to_owned()
+            } else {
+                done.join(", ")
+            };
+            return Err(format!(
+                "{e}; the rewrite stopped part way: done {done}; not done {}",
+                left.join(", ")
+            ));
+        }
+        done.push(creds::layer(factory.as_deref()));
+    }
+    if p.rewrite.changes.is_empty() && p.unset.is_empty() {
+        say("the settings and secrets are in the 2.0 form already: nothing to rewrite");
+    }
+    Ok(())
+}
+
 /// Upgrade to `wanted`, or the newest release. `verify` checks the
 /// downloaded files of a tag and an architecture in a directory: the
 /// release key in use, a stub in the tests.
@@ -167,6 +275,7 @@ pub fn run<R: Runner>(
 ) -> Result<(), String> {
     let a = answers::load(l)?.ok_or("init has not run on this host")?;
     let dir = settings_phase::settings_dir(l, &a);
+    let pending = plan_rewrite(r, l, &dir)?;
     let tokens = creds::read(r, l, &creds::layer(None))?;
     // Settings this program cannot read (a table a newer release added,
     // merged before the upgrade) do not stop it before the new release's
@@ -174,11 +283,21 @@ pub fn run<R: Runner>(
     // secret meanwhile. Settings without `[github]` read, and the old ID
     // stands in with `obsolete`'s warning. What is no longer used is said
     // only of settings this program read.
-    let loaded = settings_phase::load(&dir);
+    // This release reads the settings as the rewrite leaves them.
+    let loaded = settings_phase::load(&pending.copy.0);
     let app_id = match &loaded {
         Ok(s) => {
-            for line in settings::obsolete(s, &tokens) {
-                say(&line);
+            // A name the rewrite unsets is not told to a person to unset.
+            let unsets = |line: &String| {
+                pending
+                    .unset
+                    .iter()
+                    .filter(|(f, _)| f.is_none())
+                    .flat_map(|(_, names)| names)
+                    .any(|(n, _)| line.starts_with(n))
+            };
+            for line in settings::obsolete(s, &tokens).iter().filter(|l| !unsets(l)) {
+                say(line);
             }
             settings::app_id(s, &tokens)?
         }
@@ -289,11 +408,12 @@ pub fn run<R: Runner>(
         )],
         say,
     )?;
+    // The new release judges the settings as the rewrite leaves them.
     let check_settings = vec![
         "settings".to_owned(),
         "check".to_owned(),
         "--repo".to_owned(),
-        dir.display().to_string(),
+        pending.copy.0.display().to_string(),
     ];
     let accepted = r
         .ask(&new.join("industry").display().to_string(), &check_settings)
@@ -362,6 +482,9 @@ pub fn run<R: Runner>(
             }),
         skills: l.skills().is_dir(),
     };
+    // Every gate that refuses has passed: only now are the settings and the
+    // secrets rewritten.
+    apply_rewrite(r, l, &dir, &pending, say)?;
     let (keep, mut put) = swap(l, &new, &tag, &kept, &added);
     // In the same list as the release's skills, after them: the release's
     // copy clears the directory, and a failure here puts the old skills,

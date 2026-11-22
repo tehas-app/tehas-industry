@@ -254,6 +254,16 @@ contract" marks one that also adds to the "Changed in 2.0" section of
    config-check --settings <path>` as in "The config check", with the
    cleaned fixtures in the gate. Every later pull request that removes a
    key 1.0 accepts adds its rewrite and a fixture here.
+   Done (#1581): the rewrite takes out `[disk] pause_*` and `[workshop]
+   host_label` set to `-host`, each said with what 2.0 does instead, and
+   upgrade unsets `GH_CYCLE_TOKEN`. These are read only to say they are
+   unused, so taking them out changes nothing that runs. The upgrade
+   applies the rewrite only after every gate that refuses, and
+   `industry settings check` judges a rewritten copy, so 1.0.x's jump to
+   2.0 passes. Deploy order: config-check on the settings repository,
+   merge there, then upgrade. A key still read (13 and 15) and those
+   waiting on work-a7 add their rewrite in the pull request that removes
+   them.
 2. **Test-only helpers and MW_MEM_SCRIPT.** No behaviour change.
 3. **`Factory::state_check` and store_schema.** 2.0 contract: a
    factory-api public item. The pull request says tehas-e2e needs no
@@ -284,11 +294,13 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     `[disk] pause_*`, `[workshop] host_label`, and `GH_CYCLE_TOKEN`'s
     warning (the filter stays until upgrade has unset it).
 13. **`[concierge.limits] filed_per_day` and the concierge filing
-    remnants.** 2.0 contract: a public setting goes.
+    remnants.** 2.0 contract: a public setting goes. Adds its rewrite and
+    fixture to pull request 1's (dropped: the concierge files no issues).
 14. **Concierge draft cards,** with the store step that drops draft rows.
 15. **`[workshop] retract_links`.** 2.0 contract: a public setting goes
     and behaviour changes. The upgrade report names the factories
-    affected.
+    affected. Adds its rewrite and fixture to pull request 1's, reading
+    each factory.toml.
 16. **Dead tick path,** in the `tehas question` pull request, as the owner
     said. Done in #1562.
 17. **At the trio's signed pull:** LOWEST v2.0.0, OPTIONAL folded into
