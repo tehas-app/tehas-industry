@@ -340,19 +340,6 @@ fn a_store_of_a_newer_schema_is_refused() {
     assert!(e.contains("newer than this build"), "{e}");
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn the_store_copies_whole_for_the_archive() {
-    let dir = TestDir::new("engineer-copy");
-    let s = found(&dir, NOW).await;
-    let to = dir.join("copy.db");
-    s.copy_to(&to).unwrap();
-    let mode = std::fs::metadata(&to).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
-    let copy = Store::open(&to).unwrap();
-    assert_eq!(copy.found("acme-web").unwrap().len(), 3);
-    assert_eq!(copy.cursor("acme-web").unwrap(), Some(NOW));
-}
-
 #[test]
 fn a_score_outside_zero_to_one_is_refused_by_the_schema() {
     let dir = TestDir::new("engineer-scores");

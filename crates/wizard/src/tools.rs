@@ -28,15 +28,6 @@ pub const OFFER: &str = "offer_choices";
 /// The most buttons one reply offers, and the longest one.
 pub const CHOICES_MAX: usize = 3;
 pub const CHOICE_CHARS: usize = 60;
-/// The tools that only read, which the last call of a turn is not given.
-pub const READING: [&str; 6] = [
-    "search_memory",
-    "search_code",
-    "search_docs",
-    "read_file",
-    "search_issues",
-    "issue",
-];
 const SOURCE: &str = "wizard";
 const ISSUE_MAX: u64 = 999_999_999;
 const PART_CHARS: usize = 80;

@@ -455,29 +455,6 @@ impl Store {
             .map(|row| row.map_err(failed)?.group(&self.name))
             .collect()
     }
-
-    /// The day rows of `factory` that name an issue, from `from` on: the rows
-    /// `by_issue` could be made of. A person's work is not among them, and
-    /// neither is a row of no issue: `issue` is only ever set for a factory's
-    /// own request (`usage::rows_of`). `factory` is required because a reader
-    /// of issue rows wants one factory's, as `rows` takes it for every span.
-    pub fn issue_days(&self, from: &str, factory: &str) -> Result<Vec<Group>, String> {
-        let failed = |e: rusqlite::Error| format!("{}: {e}", self.name);
-        let mut query = self
-            .db
-            .prepare_cached(
-                "SELECT at, factory, person, issue, pool, model, requests, unknown, input, output,
-                        cached, timed, rate_sum
-                 FROM totals WHERE span = 'day' AND at >= ?1 AND factory = ?2 AND issue <> '-'
-                 ORDER BY at, factory, person, MAX(issue, '-'), pool, model",
-            )
-            .map_err(failed)?;
-        query
-            .query_map(params![from, factory], TotalsRow::read)
-            .map_err(failed)?
-            .map(|row| row.map_err(failed)?.group(&self.name))
-            .collect()
-    }
 }
 
 /// WAL on, the tables made if nobody has made them, and a database of an

@@ -680,17 +680,4 @@ impl Store {
             .map_err(sqlerr)?;
         Ok(())
     }
-
-    /// A whole copy of the store at `to`, consistent while the service
-    /// writes: what the archive keeps. `to` must not exist yet.
-    pub fn copy_to(&self, to: &Path) -> Result<(), String> {
-        let to_text = to
-            .to_str()
-            .ok_or_else(|| format!("{}: not a path SQLite can take", to.display()))?;
-        self.db
-            .execute("VACUUM INTO ?1", [to_text])
-            .map_err(|e| format!("{}: {e}", to.display()))?;
-        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("{}: {e}", to.display()))
-    }
 }
