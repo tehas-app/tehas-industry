@@ -25,6 +25,12 @@
 //!   factory's `instance.env`: dropped ([`rewrite_instance_env`]). Energy use
 //!   left tehas core in 2.0 (tehas#2864): a 2.0 factory loads such a line with
 //!   a warning and drops it, and its rules no longer name the settings.
+//! - `TEHAS_WORK_DESCRIBE`, `TEHAS_WORK_FILES`, `TEHAS_WORK_ZIPS`,
+//!   `TEHAS_WORK_COMMENTS`, `TEHAS_REVIEW` and `TEHAS_REVIEW_REPO` in a
+//!   factory's `instance.env`: dropped ([`rewrite_instance_env`]). A cycle's
+//!   describe, text files, zips and comment links (tehas#2875) and the review
+//!   loop (tehas#2857) left tehas core in 2.0 the same way. A cycle is given
+//!   images only, so `TEHAS_WORK_IMAGES` stays.
 //! - A setting under millwright's name before the rename
 //!   ([`OLD_MILLWRIGHT_NAME`]) in a factory's `instance.env`: dropped
 //!   ([`rewrite_instance_env`]). 1.0 refused one only in a factory
@@ -129,6 +135,25 @@ const ENERGY_SETTINGS: [&str; 3] = [
     "TEHAS_ENERGY_SOURCE_URL",
 ];
 
+/// The settings of the features that left tehas core in 2.0 for a plugin,
+/// besides energy use, each with the feature as the change names it.
+const PLUGIN_SETTINGS: [(&str, &str); 6] = [
+    ("TEHAS_WORK_DESCRIBE", "a cycle's describe"),
+    ("TEHAS_WORK_FILES", "a cycle's text files"),
+    ("TEHAS_WORK_ZIPS", "a cycle's zips"),
+    ("TEHAS_WORK_COMMENTS", "a cycle's comment links"),
+    ("TEHAS_REVIEW", "the review loop"),
+    ("TEHAS_REVIEW_REPO", "the review loop"),
+];
+
+/// What is said of a line that sets one of [`PLUGIN_SETTINGS`], or None.
+fn dropped_plugin_setting(name: &str) -> Option<String> {
+    let (_, feature) = PLUGIN_SETTINGS.iter().find(|(n, _)| *n == name)?;
+    Some(format!(
+        "{name} dropped: {feature} left tehas core in 2.0, and tehas no longer reads it"
+    ))
+}
+
 /// millwright's name before the rename, as a factory's setting carries it:
 /// `TEHAS_<old>_<rest>`. Spelled apart so that retired.names, which lists
 /// the whole prefix, does not match it.
@@ -153,14 +178,14 @@ fn dropped_from_instance_env(name: &str) -> Option<String> {
             "{name} dropped: millwright's name before the rename, which nothing reads"
         ))
     } else {
-        None
+        dropped_plugin_setting(name)
     }
 }
 
 /// A factory's `instance.env` in the 2.0 form, and what changed: every line
-/// that sets one of [`ENERGY_SETTINGS`] or a name under
-/// [`OLD_MILLWRIGHT_NAME`] goes, and every other line stays as it was. A
-/// commented line sets nothing and stays.
+/// that sets one of [`ENERGY_SETTINGS`] or [`PLUGIN_SETTINGS`], or a name
+/// under [`OLD_MILLWRIGHT_NAME`], goes, and every other line stays as it
+/// was. A commented line sets nothing and stays.
 pub fn rewrite_instance_env(text: &str) -> (String, Vec<String>) {
     let mut changes: Vec<String> = Vec::new();
     let mut kept = String::with_capacity(text.len());

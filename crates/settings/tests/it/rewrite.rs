@@ -25,7 +25,7 @@ fn each_fixture_gives_its_2_0_text_and_its_changes() {
         .map(|e| e.unwrap().path())
         .collect();
     cases.sort();
-    assert!(cases.len() >= 7, "{cases:#?}");
+    assert!(cases.len() >= 8, "{cases:#?}");
     fn env(text: &str) -> Rewritten {
         Ok(settings::rewrite_instance_env(text))
     }

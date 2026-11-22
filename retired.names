@@ -611,6 +611,11 @@ tehas-energy.service	#1597
 # session's logs are read by factory-api's SessionDetail::has_log.
 gate::ALLOWED	#1599
 record::has_log	#1599
+
+# settings' Decides::gives_files, read from TEHAS_WORK_IMAGES and
+# TEHAS_WORK_FILES: unread since millwright stopped deciding change (#1585),
+# and tehas 2.0 gives a cycle images only (tehas#2875).
+\bgives_files\b	#1601
 # The per-role apps' refusals, removed at I12's fifth pull request: their
 # settings in industry.toml are unknown keys (1.0 refused each at load),
 # industry upgrade unsets their secrets and millwright's token

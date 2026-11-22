@@ -682,7 +682,7 @@ label arm of the run; `Action::Change` with its check rules, `Decision::change`,
 field; and the millwright's `Factory::gives_files`. The distinctive names
 are in `retired.names`. The settings side of `gives_files`
 (`TEHAS_WORK_IMAGES` and `TEHAS_WORK_FILES` read into the millwright
-settings) now has no reader and goes with I12's config rewrite. The
+settings) went when tehas 2.0 took text files out of core (below). The
 grant's other parts (the feed, `MW_GRANT`, `TEHAS_MILLWRIGHT_APP`,
 `TEHAS_MILLWRIGHT_MAX_RETRIES`, the millwright skills' text) go in later
 pull requests.
@@ -770,6 +770,23 @@ Not on the list, and gone with it: provision no longer stops
 and `industry upgrade` drops a line setting one of the three energy
 settings from each factory's `instance.env` (`settings::rewrite_instance_env`).
 No `factory-api` item changes. The distinctive names are in `retired.names`.
+
+### Text files, zips, comment links and the review loop leave tehas core
+
+tehas 2.0 gives a cycle images only (tehas#2875): a cycle's describe, text
+files, zips and comment links leave core for a 2.1 plugin, and so does the
+review loop (tehas#2857). tehas loads a line setting `TEHAS_WORK_DESCRIBE`,
+`TEHAS_WORK_FILES`, `TEHAS_WORK_ZIPS`, `TEHAS_WORK_COMMENTS`,
+`TEHAS_REVIEW` or `TEHAS_REVIEW_REPO` with a warning and reads nothing of
+it. `TEHAS_WORK_IMAGES` stays.
+
+No public name of industry changes, and no `factory-api` item. Gone with
+it: `settings::Decides::gives_files`, which read `TEHAS_WORK_IMAGES` and
+`TEHAS_WORK_FILES` and had no reader since millwright stopped deciding
+`change`. `industry upgrade` and `cargo xtask config-check` drop a line
+setting one of the six from each factory's `instance.env`
+(`settings::rewrite_instance_env`) and say so. `gives_files` is in
+`retired.names`.
 
 ### The per-role apps' refusals are gone
 
