@@ -12,8 +12,19 @@ What industry hands tehas-obeya, as the tests make it:
   `releases.rolling.json`, a factory with `[release] roll = "prepare"`,
   from `the_rolling_sample_is_what_the_route_answers`; `debug.json`, a
   ticket's flow for its debug output, from
-  `a_tickets_debug_output_is_its_flow_in_order`). Read times, ages, the frame
-  session and the person's own chat times are made steady.
+  `a_tickets_debug_output_is_its_flow_in_order`; `report.can.json` (`can`
+  true) and `report.json` from
+  `a_debug_output_is_filed_in_obeya_as_the_person`; `report.can.false.json`
+  (`can` false) and `report.refused.json` from
+  `a_person_without_access_cannot_file`; `releases.unplanned.json` and
+  `skills.missing.json` from
+  `obeya_s_sentences_are_sent_where_it_matches_them`). Read times, ages,
+  the frame session and the person's own chat times are made steady.
+- `skills.missing.json` is the one 404 the skills route sends: for a
+  factory Obeya is not on for. For a factory it serves, the route answers
+  200, or 503 when the factory's skills cannot be read.
+- `samples::ALL` names every file here. A sample no test writes any more
+  fails `samples::the_directory_holds_every_sample_and_no_other`.
 - `events.sse` is the stream of `/obeya/f/<factory>/events`, event by
   event as it was written.
 - `fragment.json` is a bridge fragment the workshop takes whole
@@ -28,9 +39,12 @@ is meant, write them again and copy them into tehas-obeya, where its tests
 parse each one through Obeya's own client:
 
 ```
-UPDATE_OBEYA_SAMPLES=1 cargo test -p workshop --test it -- obeya_routes::the_samples obeya_routes::the_release_samples obeya_routes::the_rolling_sample obeya_routes::release_is_refused obeya_routes::a_tickets_debug_output fragment::the_sample
+UPDATE_OBEYA_SAMPLES=1 cargo test -p workshop --test it -- obeya_routes::the_samples obeya_routes::the_release_samples obeya_routes::the_rolling_sample obeya_routes::release_is_refused obeya_routes::a_tickets_debug_output obeya_routes::a_debug_output_is_filed obeya_routes::a_person_without_access_cannot_file obeya_routes::obeya_s_sentences fragment::the_sample
 UPDATE_OBEYA_SAMPLES=1 cargo test -p industry --test it -- obeya::the_samples
 ```
+
+The gateway's answers are kept beside the gateway's tests, in
+`crates/gateway/tests/samples/` (its README says which is which).
 
 In tehas-obeya, `crates/obeya/tests/industry-samples/refresh.sh` copies
 them and records this repository's commit and each file's SHA-256.

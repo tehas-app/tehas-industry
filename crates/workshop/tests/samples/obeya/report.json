@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": {
+    "url": "https://github.example/tehas-app/tehas-obeya/issues/1",
+    "number": 1,
+    "repo": "tehas-app/tehas-obeya",
+    "private": false
+  }
+}

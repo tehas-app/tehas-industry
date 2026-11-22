@@ -28,6 +28,9 @@ use code::{Code, VisitNode, fill, literals, matched_literals};
 /// The surface list, from the repository's root.
 pub const FILE: &str = "api/surface-1.0.txt";
 
+/// The sentences tehas-obeya matches, each a string const.
+const OBEYA_SAYS: &str = "crates/workshop/src/obeya/says.rs";
+
 /// What the file says first, before its names.
 const HEADER: &str = "\
 # The public surface of industry 1.x: one name per line, its kind first.
@@ -265,6 +268,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         WEB,
         FRAGMENT,
         OBEYA,
+        OBEYA_SAYS,
         TICKET,
         BLOCKED,
         MILESTONE,
@@ -306,6 +310,10 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         .chain(code.str_list(factory_api::MODULES[0].0, "OPTIONAL")?)
     {
         all.insert(format!("feature-word {w}"));
+    }
+    // The sentences tehas-obeya matches in an answer's "error".
+    for s in code.str_consts(OBEYA_SAYS)?.into_values() {
+        all.insert(format!("obeya-sentence {s}"));
     }
     all.extend(factory_api::lines(&code)?);
 

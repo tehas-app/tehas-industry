@@ -17,10 +17,10 @@ rule = "R1"
 what = "GitHub's REST paths, its /graphql and its API hosts are written only in the GitHub adapter (github-client, github-app)"
 pattern = '"(\{\})?/?repos/|format!\("(\{\})?/?repos/|"(\{\})?/(app|user|users|search|graphql|app-manifests|login/oauth)\b|\bapi\.github\.com|uploads\.github\.com|codeload\.github\.com'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+allowed = ["crates/github-client/**", "crates/github-app/**"]
 comment = "//"
-max = 96
-why = "At e0c2fdae: workshop/src/github.rs 38, millwright/src/github.rs 24, workshop/src/wizard_api.rs 8, industry/src/host/github_setup.rs 4, engineer/src/main.rs 3, industry/src/om.rs 3, millwright/src/factory/mod.rs 3, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, industry/src/concierge.rs 2, and 5 in 5 more files (concierge/src/main.rs, industry/src/github.rs, workshop/src/auth.rs, workshop/src/main.rs, xtask/src/lib.rs). A path written after a `{}` base counts too. Outside the glob, and so not counted: deploy/install mints an App token by REST (lines 77 and 81), and release.yml and advisories.yml call api.github.com and uploads.github.com; docs/architecture.md names them. Aim 0. I4: the tracker and code host ports take the paths into the adapter."
+max = 109
+why = "At e0c2fdae: workshop/src/github.rs 38, millwright/src/github.rs 24, workshop/src/wizard_api.rs 8, industry/src/host/github_setup.rs 4, engineer/src/main.rs 3, industry/src/om.rs 3, millwright/src/factory/mod.rs 3, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, industry/src/concierge.rs 2, and 5 in 5 more files (concierge/src/main.rs, industry/src/github.rs, workshop/src/auth.rs, workshop/src/main.rs, xtask/src/lib.rs). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture: testing/src/fake_github.rs 13, so 96 to 109. A path written after a `{}` base counts too. Outside the glob, and so not counted: deploy/install mints an App token by REST (lines 77 and 81), and release.yml and advisories.yml call api.github.com and uploads.github.com; docs/architecture.md names them. Aim 0. I4: the tracker and code host ports take the paths into the adapter; I1: the fake answers the ports."
 
 [[check]]
 id = "github-graphql"
@@ -28,35 +28,35 @@ rule = "R1"
 what = "GitHub GraphQL documents are written only in the GitHub adapter; the check counts each document once, on the line where its operation opens"
 pattern = '(^\s*|")(query|mutation)\s*(\(\s*\$|\{)'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+allowed = ["crates/github-client/**", "crates/github-app/**"]
 comment = "//"
 max = 30
-why = "At e0c2fdae: millwright/src/github.rs 9, workshop/src/github.rs 8, workshop/src/fields.rs 5, millwright/src/factory/read.rs 4, industry/src/reviews.rs 2, millwright/src/approvals.rs 1, millwright/src/stale.rs 1. Aim 0. I4: each document moves into the adapter behind a named read."
+why = "At e0c2fdae: millwright/src/github.rs 9, workshop/src/github.rs 8, workshop/src/fields.rs 5, millwright/src/factory/read.rs 4, industry/src/reviews.rs 2, millwright/src/approvals.rs 1, millwright/src/stale.rs 1. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; the fake writes no document (it routes by query text, counted by fake-github-shapes), so its share is 0. Aim 0. I4: each document moves into the adapter behind a named read."
 
 [[check]]
 id = "github-calls"
 rule = "R2"
 what = "no code outside the GitHub adapter reaches GitHub through a call(method, path, Value) shape: as_person, graphql, mutation, connection, ask_named, a Method-taking call, the industry::github path helpers or a Repo post by path"
-pattern = '\.(as_person|graphql|graphql_kept|mutation|connection|ask_named|merged_pulls)\(|\.call\(\s*(&[a-z_]+,\s*)?(Method::|method\b)|github::(get_as_app|get_anonymous|post_anonymous|repo_get)\(|\.post\("/'
+pattern = '\.(as_person|graphql|graphql_kept|mutation|connection|ask_named|merged_pulls)\(|\.(call|ask)\(\s*(&[a-z_]+,\s*)?(Method::|method\b)|\.list\(\s*(self\.)?repo\b|github::(get_as_app|get_anonymous|post_anonymous|repo_get)\(|\.post\("/'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+allowed = ["crates/github-client/**", "crates/github-app/**"]
 comment = "//"
-max = 52
-why = "At e0c2fdae: workshop/src/github.rs 12, workshop/src/wizard_api.rs 8, wizard/src/workshop.rs 5, workshop/src/fields.rs 5, industry/src/host/github_setup.rs 4, millwright/src/factory/mod.rs 4, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, and 8 in 6 more files. A `.call(` split over lines is not seen here; github-calls-split counts those. Aim 0. I4: callers ask the ports by what they need."
+max = 64
+why = "At e0c2fdae, 52: workshop/src/github.rs 12, workshop/src/wizard_api.rs 8, wizard/src/workshop.rs 5, workshop/src/fields.rs 5, industry/src/host/github_setup.rs 4, millwright/src/factory/mod.rs 4, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, and 8 in 6 more files. The review of I0 found Client::ask (a Method-taking ask) and Client::list (a REST list by path) missing; with them, 64: workshop/src/github.rs 24 (11 asks on one line, `.list(repo, ...)` once, and the 12 before). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. A call split over lines is not seen here; github-calls-split counts those. Aim 0. I4: callers ask the ports by what they need."
 
 [[check]]
 id = "github-calls-split"
 rule = "R2"
 what = "the same as github-calls, for a Method-taking `.call(` that rustfmt split over lines, which a lines check cannot see; the check counts each call once, from `.call(` to the line that closes it"
 mode = "spans"
-start = '\.call\(\s*$'
+start = '\.(call|ask|list)\(\s*$'
 end = '^\s*\)'
-pattern = 'Method::|\bmethod\b'
+pattern = 'Method::|\bmethod\b|"/repos/'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+allowed = ["crates/github-client/**", "crates/github-app/**"]
 comment = "//"
-max = 24
-why = "At e0c2fdae: workshop/src/github.rs 18, industry/src/om.rs 3, engineer/src/main.rs 2, industry/src/concierge.rs 1. Aim 0. I4: callers ask the ports by what they need."
+max = 31
+why = "At e0c2fdae, 24: workshop/src/github.rs 18, industry/src/om.rs 3, engineer/src/main.rs 2, industry/src/concierge.rs 1. With Client::ask and Client::list split over lines (a span that holds Method, method or a /repos/ path), 31: workshop/src/github.rs 24 (6 asks and lists more), industry/src/om.rs 4 (its list of the om issues). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. Aim 0. I4: callers ask the ports by what they need."
 
 [[check]]
 id = "github-state-words"
@@ -64,10 +64,10 @@ rule = "R1"
 what = "GitHub's state and mergeable words (OPEN, CLOSED, MERGED, CONFLICTING, MERGEABLE, COMPLETED, NOT_PLANNED) are read only in the GitHub adapter"
 pattern = '"(OPEN|CLOSED|MERGED|CONFLICTING|MERGEABLE|COMPLETED|NOT_PLANNED)"'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+allowed = ["crates/github-client/**", "crates/github-app/**"]
 comment = "//"
 max = 71
-why = "At e0c2fdae: millwright/src/mem/subject.rs 23, queue/src/blocked.rs 9, workshop/src/github.rs 9, millwright/src/factory/read.rs 5, millwright/src/release.rs 4, millwright/src/stale.rs 3, workshop/src/obeya.rs 3, workshop/src/ticket_chat.rs 3, and 12 in 9 more files. 26 of the 71 are test fixtures in inline #[cfg(test)] modules: mem/subject.rs 17, queue/src/blocked.rs 8, millwright/src/github.rs 1; the code reads the words on 45 lines. Aim 0. I4: the adapter parses them into our enums, and the tests take the enums."
+why = "At e0c2fdae: millwright/src/mem/subject.rs 23, queue/src/blocked.rs 9, workshop/src/github.rs 9, millwright/src/factory/read.rs 5, millwright/src/release.rs 4, millwright/src/stale.rs 3, workshop/src/obeya.rs 3, workshop/src/ticket_chat.rs 3, and 12 in 9 more files. 26 of the 71 are test fixtures in inline #[cfg(test)] modules: mem/subject.rs 17, queue/src/blocked.rs 8, millwright/src/github.rs 1; the code reads the words on 45 lines. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. Aim 0. I4: the adapter parses them into our enums, and the tests take the enums."
 
 [[check]]
 id = "github-error-text"
@@ -75,10 +75,10 @@ rule = "R6"
 what = "no caller classifies a GitHub failure by matching the adapter's error text; the adapter answers named outcomes"
 pattern = 'contains\("GitHub answered|starts_with\("GitHub answered|contains\("answered 401|\bis_spent\(|ends_with\("\([0-9]{3}\)"\)'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+allowed = ["crates/github-client/**", "crates/github-app/**"]
 comment = "//"
 max = 7
-why = "At e0c2fdae: millwright/src/github.rs 3, industry/src/host/github_setup.rs 1, industry/src/reviews.rs 1, workshop/src/github.rs 1, workshop/src/obeya.rs 1. Aim 0. I4: the ports' named outcomes (refused, not found, spent, failed) replace the text."
+why = "At e0c2fdae: millwright/src/github.rs 3, industry/src/host/github_setup.rs 1, industry/src/reviews.rs 1, workshop/src/github.rs 1, workshop/src/obeya.rs 1. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. Aim 0. I4: the ports' named outcomes (refused, not found, spent, failed) replace the text."
 
 [[check]]
 id = "github-remote-parse"
@@ -97,10 +97,10 @@ rule = "R1"
 what = "github.com web URLs are built only in the GitHub adapter"
 pattern = '(?<!strip_prefix\()"https://github\.com/'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/github-client/**", "crates/github-app/**", "crates/testing/**"]
+allowed = ["crates/github-client/**", "crates/github-app/**"]
 comment = "//"
-max = 22
-why = "At e0c2fdae: industry/src/host/github_setup.rs 5, xtask/src/lib.rs 3, industry/src/alerts.rs 2, patrol/src/provenance.rs 2, and 10 in 10 more files (concierge/src/draft.rs, factory-api/src/tests/host_message.rs, factory-api/src/tests/tehas_samples.rs, industry/src/toolchain.rs, industry/src/workshop.rs, millwright/src/comment.rs, patrol/src/lib.rs, wizard/src/web.rs, workshop/src/pages.rs, workshop/src/rpc.rs). A strip_prefix of the URL is a parse, counted by github-remote-parse, so it is left out here. Aim 0 outside the adapter; xtask's vendoring download and patrol's pinned release URLs may stay as a written floor. I4."
+max = 23
+why = "At e0c2fdae: industry/src/host/github_setup.rs 5, xtask/src/lib.rs 3, industry/src/alerts.rs 2, patrol/src/provenance.rs 2, and 10 in 10 more files (concierge/src/draft.rs, factory-api/src/tests/host_message.rs, factory-api/src/tests/tehas_samples.rs, industry/src/toolchain.rs, industry/src/workshop.rs, millwright/src/comment.rs, patrol/src/lib.rs, wizard/src/web.rs, workshop/src/pages.rs, workshop/src/rpc.rs). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture: testing/src/fake_github.rs 1 (the filed issue's html_url), so 22 to 23. A strip_prefix of the URL is a parse, counted by github-remote-parse, so it is left out here. Aim 0 outside the adapter; xtask's vendoring download (3) and patrol's pinned release URLs (3) are a written floor (docs/architecture.md, Floors). I4."
 
 [[check]]
 id = "gh-token"
@@ -108,9 +108,10 @@ rule = "R1"
 what = "the gh CLI's token is read in one place"
 pattern = '"auth"(\.to_owned\(\))?,\s*"token"'
 files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/github-client/**"]
 comment = "//"
 max = 3
-why = "At e0c2fdae: fleet/src/github.rs 1, industry/src/github.rs 1, millwright/src/github.rs 1. Aim 1. I4: one credential source in the GitHub adapter."
+why = "At e0c2fdae: fleet/src/github.rs 1, industry/src/github.rs 1, millwright/src/github.rs 1. No module owns the token today; github-client, its should owner, is in allowed since #1552, so the aim is 0 outside it (it was 1, the owner's own read, before). I4: one credential source in the GitHub adapter."
 
 [[check]]
 id = "tests-github-paths"
@@ -275,10 +276,10 @@ rule = "R1"
 what = "instance.env's keys (TEHAS_REPO, TEHAS_DOMAIN, TEHAS_ALLOWED_LABELERS, TEHAS_CONTROL_ISSUE) are constants in settings, which hands the parsed values on"
 pattern = '"TEHAS_REPO"|"TEHAS_DOMAIN"|"TEHAS_ALLOWED_LABELERS"|"TEHAS_CONTROL_ISSUE"'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/factory-api/**"]
+allowed = ["crates/settings/src/lib.rs"]
 comment = "//"
-max = 21
-why = "At e0c2fdae: settings/src/lib.rs 14, workshop/src/config.rs 3, industry/src/create.rs 1, industry/src/host/github_setup.rs 1, industry/src/remanufacture.rs 1, industry/src/wizard.rs 1. Aim 4 (one constant each, in settings). I5: settings owns its files and hands on parsed values."
+max = 23
+why = "At e0c2fdae, 21 with factory-api allowed and settings counted: settings/src/lib.rs 14, workshop/src/config.rs 3, industry/src/create.rs 1, industry/src/host/github_setup.rs 1, industry/src/remanufacture.rs 1, industry/src/wizard.rs 1. factory-api was beyond the named owner, so since #1552 allowed is settings/src/lib.rs, the owner, and factory-api counts: factory-api/src/tests/settings_rules.rs 16 (a test module holding tehas's settings-rules sample, which names the keys as tehas does). 23 now: settings_rules.rs 16, workshop/src/config.rs 3, industry 4 (create.rs, host/github_setup.rs, remanufacture.rs, wizard.rs). settings still writes the keys as 14 literals with no constant (the map's row). Aim 0 outside settings; the sample's 16 may read tehas's names from the vendored rules once factory-api's tests do (I6). I5 and I6."
 
 [[check]]
 id = "settings-files"
@@ -329,9 +330,10 @@ rule = "R1"
 what = "the workshop's liveness beat file has one type, in wire"
 pattern = '\bstruct\s+Beat\b'
 files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/workshop/src/session.rs"]
 comment = "//"
-max = 2
-why = "At e0c2fdae: industry/src/liveness.rs 1, workshop/src/session.rs 1. Aim 1. I8."
+max = 1
+why = "At e0c2fdae: industry/src/liveness.rs 1, workshop/src/session.rs 1. session.rs, the owner today (the map's row), is in allowed since #1552, so the check counts the copy: industry/src/liveness.rs 1. Aim 0; I8 moves the type into wire, and allowed moves with it."
 
 [[check]]
 id = "live-json"
@@ -368,13 +370,13 @@ why = "At e0c2fdae: workshop/src/session.rs 8. Aim 0. I7, the workshop's carve."
 [[check]]
 id = "chat-wire"
 rule = "R2"
-what = "the chat-completions wire (tool_calls, tool_call_id, tool definitions) is written only in model-client"
-pattern = '"(tool_call_id|tool_calls)"|"type":\s*"function"'
+what = "the chat-completions wire (role, choices, tool_calls, tool_call_id, tool definitions) is written only in its two adapters: model-client, the client, and the gateway, which relays it to the upstreams and reads their usage"
+pattern = '"(role|choices|tool_calls|tool_call_id)"|"type":\s*"function"'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/model-client/**"]
+allowed = ["crates/model-client/**", "crates/gateway/**"]
 comment = "//"
-max = 18
-why = "At e0c2fdae: wizard/src/turn.rs 6, concierge/src/tools.rs 4, workshop/src/assistant.rs 4, concierge/src/turn.rs 3, wizard/src/tools.rs 1. Aim 0. I8: a typed message and tool in model-client."
+max = 52
+why = "At e0c2fdae, 18 on tool_call_id, tool_calls and type function. The review of I0 widened it to the fields tehas-obeya's gateway-wire counts (role, choices, tool_calls, tool_call_id) and named the gateway, the relay side of the same wire, an adapter beside model-client. 52: workshop/src/assistant.rs 15, wizard/src/turn.rs 10, wizard/src/tools.rs 7, concierge/src/turn.rs 6, concierge/src/tools.rs 5, workshop/src/rpc.rs 2, workshop/src/terminal.rs 2, and 5 in 5 more files (engineer/src/record.rs, wizard/src/store.rs, workshop/src/attach.rs, workshop/src/ticket_chat.rs, workshop/src/ticket_parts.rs). Not all are the chat wire: a question's \"choices\" (wizard tools.rs 6, terminal.rs 2, ticket_chat.rs 1, ticket_parts.rs 1, assistant.rs 1, wizard store.rs's column 1), pi's record role (rpc.rs 2) and the engineer's run role (record.rs 1) match the same words, 15 in all; I8 types the message and narrows the pattern. Aim 0 on the wire. I8: a typed message and tool in model-client."
 
 [[check]]
 id = "exit-literals"
@@ -395,10 +397,9 @@ start = '\bfn\s+\w+'
 end = '[{;]'
 pattern = '\bValue\b'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/testing/**"]
 comment = "//"
-max = 544
-why = "At e0c2fdae: workshop/src/github.rs 50, workshop/src/web.rs 31, millwright/src/github.rs 26, workshop/src/ticket_parts.rs 26, workshop/src/obeya.rs 22, workshop/src/assistant.rs 21, workshop/src/ticket_chat.rs 21, wizard/src/tools.rs 19, and 328 in 79 more files. 11 are not serde_json's Value: rubrics/src/lib.rs 6 (its own enum Value), patrol/src/binaries.rs 1 and settings/src/lib.rs 1 (toml::Value), settings/src/edit.rs 1 (toml_edit; industry/src/edit.rs until I5), millwright/src/mem/mod.rs 2 (rusqlite). They are a written floor of 11 until a step renames them. Aim 0 serde_json Value, or a floor written in docs/architecture.md. I8."
+max = 570
+why = "At e0c2fdae: workshop/src/github.rs 50, workshop/src/web.rs 31, millwright/src/github.rs 26, workshop/src/ticket_parts.rs 26, workshop/src/obeya.rs 22, workshop/src/assistant.rs 21, workshop/src/ticket_chat.rs 21, wizard/src/tools.rs 19, and 328 in 79 more files: 544. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture: testing/src/fake_github.rs 18, schema.rs 4, fake_mcp.rs 3, fake_http.rs 1, so 570. 15 are a written floor (docs/architecture.md, Floors): 11 not serde_json's Value (rubrics/src/lib.rs 6, its own enum Value; patrol/src/binaries.rs 1 and settings/src/lib.rs 1, toml::Value; settings/src/edit.rs 1, toml_edit; millwright/src/mem/mod.rs 2, rusqlite), and testing/src/schema.rs 4, a JSON Schema check, whose subject is any JSON. Aim 0 serde_json Value outside the floor. I8, and I1 for the fakes."
 
 [[check]]
 id = "untyped-fields"
@@ -406,10 +407,9 @@ rule = "R4"
 what = "no serde_json Value in a public field of a type"
 pattern = '^\s*pub\s+\w+\s*:.*\bValue\b'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/testing/**"]
 comment = "//"
-max = 20
-why = "At e0c2fdae: factory-api/src/mcp.rs 6, engineer/src/record.rs 1, engineer/src/report.rs 1, engineer/src/score.rs 1, engineer/src/store.rs 1, factory-api/src/lib.rs 1, github-client/src/cache.rs 1, model-client/src/chat.rs 1, and 7 in 7 more files. Aim 0, or a floor written. I8."
+max = 53
+why = "At e0c2fdae: factory-api/src/mcp.rs 6, engineer/src/record.rs 1, engineer/src/report.rs 1, engineer/src/score.rs 1, engineer/src/store.rs 1, factory-api/src/lib.rs 1, github-client/src/cache.rs 1, model-client/src/chat.rs 1, and 7 in 7 more files: 20. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture: testing/src/fake_github.rs 29 (its Tracker's pub Value fields a test sets), fake_mcp.rs 4, so 53. Aim 0. I8, and I1 for the fakes."
 
 [[check]]
 id = "untyped-fakes"
@@ -417,10 +417,9 @@ rule = "R4"
 what = "the shared fakes take and give typed values, not Value"
 pattern = '\bValue\b'
 files = ["crates/testing/src/**/*.rs"]
-allowed = ["crates/testing/src/schema.rs"]
 comment = "//"
-max = 91
-why = "At e0c2fdae: testing/src/fake_github.rs 79, testing/src/fake_mcp.rs 10, testing/src/fake_http.rs 2. Aim a floor for fake_http and fake_mcp's tool content; 0 for fake_github once I1 replaces it. I1."
+max = 108
+why = "At e0c2fdae: testing/src/fake_github.rs 79, testing/src/fake_mcp.rs 10, testing/src/fake_http.rs 2. schema.rs was in allowed with no why; since #1552 it counts: 17, a JSON Schema check of what industry prints against api/*.schema.json, whose subject is any JSON, so it is a written floor (docs/architecture.md, Floors). 108 now. Its signatures and fields count in untyped-signatures and untyped-fields too. Aim a floor for schema.rs 17, fake_http 2 and fake_mcp's tool content; 0 for fake_github once I1 replaces it. I1."
 
 [[check]]
 id = "core-effects"
@@ -468,10 +467,9 @@ rule = "R4"
 what = "a field read from untyped JSON is required and refused when missing, not defaulted with unwrap_or"
 pattern = '\["[A-Za-z_]+"\].*\.(unwrap_or|unwrap_or_default|unwrap_or_else)\(|\.get\("[a-z_][A-Za-z_]*"\).*\.(unwrap_or|unwrap_or_default|unwrap_or_else)\(|\.pointer\(.*\.(unwrap_or|unwrap_or_default)\('
 files = ["crates/*/src/**/*.rs"]
-allowed = ["crates/testing/**"]
 comment = "//"
-max = 137
-why = "Added after the I0 grade, which found the map listed about 12 of these. At the fork: workshop assistant.rs 17, github.rs 14, terminal.rs 10, wizard_api.rs 9, ticket_parts.rs 9, ticket_chat.rs 8; industry reviews.rs 9; millwright github.rs 8, and 53 more in 19 other files. A get of an upper-case key (an env map) is not counted. The check reads lines, so a chain rustfmt split over lines is not seen; the review found about 17 of those. Steps I4 and I8 parse each answer into a type with required fields at the adapter, which lowers this to 0."
+max = 141
+why = "Added after the I0 grade, which found the map listed about 12 of these. At the fork, 137: workshop assistant.rs 17, github.rs 14, terminal.rs 10, wizard_api.rs 9, ticket_parts.rs 9, ticket_chat.rs 8; industry reviews.rs 9; millwright github.rs 8, and 53 more in 19 other files. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture: testing/src/fake_mcp.rs 3, fake_github.rs 1, so 141. A get of an upper-case key (an env map) is not counted. The check reads lines, so a chain rustfmt split over lines is not seen; the review found about 17 of those. Steps I4 and I8 parse each answer into a type with required fields at the adapter, and I1 types the fakes, which lowers this to 0."
 
 [[report]]
 id = "public-items"
@@ -482,3 +480,122 @@ files = ["crates/*/src/**/*.rs"]
 comment = "//"
 top = 20
 why = "Added after the I0 grade: R5 is judged in review from public items per module. Step I7 carves the modules at the top of this list."
+
+[[check]]
+id = "github-statuses"
+rule = "R6"
+what = "GitHub's HTTP statuses are branched on only in the GitHub adapter, which answers named outcomes; a match or a matches! counts once, not per arm"
+pattern = '\b(status|\w+\.status)\s*(==|!=|>=|<=|>|<)\s*[0-9]{3}\b|\bmatch\s+(\w+\.)?status\s*\{|matches!\(\s*(\w+\.)?status\s*,\s*[0-9]{3}'
+files = ["crates/workshop/src/github.rs", "crates/workshop/src/wizard_api.rs", "crates/workshop/src/web.rs", "crates/workshop/src/web/obeya.rs", "crates/workshop/src/web/debug_output.rs", "crates/industry/src/concierge.rs", "crates/industry/src/host/github_setup.rs", "crates/industry/src/host/skill_repos.rs", "crates/fleet/src/pull_request.rs"]
+comment = "//"
+max = 47
+why = "Added by #1552 (the review of I0), at today's count, after tehas-obeya's industry-statuses. Callers branch on GitHub's 200, 201, 204, 401, 403, 404, 405, 409 and 422 themselves; a match counts once, not per arm. The files are the GitHub callers; wizard/src/web.rs and wizard/src/workshop.rs branch on the workshop's answers, not GitHub's, and are left out. workshop/src/github.rs 18, workshop/src/web/obeya.rs 10, workshop/src/wizard_api.rs 7, workshop/src/web.rs 5 (wizard_api's relayed 401), fleet/src/pull_request.rs 2, industry/src/host/github_setup.rs 2, industry/src/concierge.rs 1, industry/src/host/skill_repos.rs 1, workshop/src/web/debug_output.rs 1. Aim 0. I4: the ports answer named outcomes (refused, not found, spent, failed)."
+
+[[check]]
+id = "tests-incus-argv"
+rule = "R7"
+what = "tests drive the machine port, not Incus's command line; the Incus adapter's own tests are the exception"
+pattern = '(?<!kind = )"incus"|"incus |\bincus (exec|launch|file|config|query|storage|info|list|start|stop|delete|snapshot|copy|init|restart)\b'
+files = ["crates/**/tests/**/*.rs"]
+comment = "//"
+max = 326
+why = "Added by #1552, at today's count. Fakes match `incus exec` strings and argv: industry/tests/it/create.rs 77, lifecycle.rs 73, obeya.rs 27, wizard.rs 27, concierge.rs 18, host_settings.rs 17, workshop.rs 16, host_init.rs 15, disk.rs 13, host_check.rs 10, archive.rs 9, and 24 in 9 more files (fleet/tests/it/report.rs 5, industry adopt.rs 5, host_upgrade.rs 5, host_machine.rs 3, github_setup.rs 2, gate.rs, host_creds.rs, host_preflight.rs, journal.rs 1 each). `kind = \"incus\"`, the backend setting, is left out. There is no Incus adapter yet, so no test is allowed. Aim 0 outside the adapter's own tests. I6 and I7: the machine side of Backend, with a fake in our terms."
+
+[[check]]
+id = "tests-tehas-argv"
+rule = "R7"
+what = "tests outside factory-api drive the factory client, not the arguments after `tehas`"
+pattern = '(?<!\.run\(&\[)(?<!-json", &\[)(?<!-refused", &\[)"(api|status|limit|drain|history|export|update|start|disk|order|thaw|freeze|state|setup)"(\.to_owned\(\)|\.into\(\)|\.to_string\(\))?\s*,\s*"(--json|--wait|clear|--to|--after|check|pack|unpack|copy|--repo)"|"(analytics|plugin)",\s*"(copy|skills)"|"tehas (api|status|limit|drain|history|export|update|start|disk|order|thaw|freeze|state|setup|refresh|host-message|plugin|analytics)(\s+[-\w./={}]+)*"'
+files = ["crates/**/tests/**/*.rs"]
+allowed = ["crates/factory-api/**"]
+comment = "//"
+max = 66
+why = "Added by #1552, at today's count. Backend fakes answer by tehas's command line (`f.containing(\"tehas api --json\", ...)`), and tests assert it: industry/tests/it/lifecycle.rs 33, archive.rs 22, create.rs 4, concierge.rs 3, adopt.rs 1, gate.rs 1, millwright/tests/it/factory.rs 1 and run.rs 1 (an error that names the command): 66 on the merged base. It was 68 before I6 (#1550), which took gate.rs's two order-argument asserts. factory-api's own tests are allowed. Industry's own `status --json` (mcp's verbs, millwright's adapter verb) is left out by the lookbehinds. Aim 0. I6: the tests drive the one factory client, with a fake in our terms."
+
+[[check]]
+id = "tests-chat-wire"
+rule = "R7"
+what = "tests outside model-client and the gateway drive the model port, not the chat-completions wire (role, choices, tool_calls, tool_call_id, type function)"
+pattern = '"(role|choices|tool_calls|tool_call_id)"|"type":\s*"function"'
+files = ["crates/**/tests/**/*.rs"]
+allowed = ["crates/model-client/tests/**", "crates/gateway/tests/**"]
+comment = "//"
+max = 63
+why = "Added by #1552, at today's count, on chat-wire's fields. model-client's and the gateway's tests are allowed. concierge/tests/it/turn.rs 15, workshop/tests/it/ticket_page.rs 10, wizard/tests/it/turn.rs 8, workshop/tests/it/rpc.rs 7, workshop/tests/it/terminal.rs 6, engineer/tests/it/record.rs 5, workshop/tests/it/ticket_parts.rs 4, and 8 in 6 more files. As in chat-wire, some are not the wire: a question's \"choices\" (wizard turn.rs 8, terminal.rs 6, ticket_parts.rs 4, ticket_page.rs 4), pi's record role (rpc.rs 7, session.rs 2, serve.rs 1) and the engineer's run role (record.rs 5, program.rs 1, scoring.rs 1). Aim 0 on the wire. I8: the tests take model-client's typed message."
+
+[[check]]
+id = "tests-graphql-text"
+rule = "R7"
+what = "tests outside the GitHub adapter hold no GraphQL text: no document, no query text a fake routes by"
+pattern = '(^\s*|"|\\")(query|mutation)\s*(\(\s*\$|\{)|"query":\s*"|\["query"\]|\.contains\("[a-z][A-Za-z]*\((first|last|owner|number|states|after|before|query|name|labels)\b'
+files = ["crates/**/tests/**/*.rs"]
+allowed = ["crates/github-client/tests/**", "crates/github-app/tests/**"]
+comment = "//"
+max = 25
+why = "Added by #1552, at today's count. Tests read the query a fake was sent and match its text: workshop/tests/it/github.rs 10, industry/tests/it/reviews.rs 5, millwright/tests/it/issue_read.rs 3, millwright/tests/it/industry.rs 2, and 5 in 5 more millwright test files (factory.rs, factory_read.rs, github_reach/mod.rs, mem.rs, release.rs). The adapter's contract tests (github-client, github-app) are allowed. Aim 0. I1 with I4: the fake tracker answers named reads."
+
+[[check]]
+id = "pages-untyped"
+rule = "R4"
+what = "the pages' JSDoc types say what crosses a seam, never any or object"
+pattern = '@(param|returns?|type|typedef|property|prop)\s*\{[^}]*\b(any|object|Object)\b'
+files = ["crates/*/assets/**/*.js"]
+allowed = ["crates/*/assets/**/*.test.js"]
+comment = "//"
+max = 23
+why = "Added by #1552, at today's count, after tehas-obeya's pages-untyped; tests (*.test.js) are left out, and no page script is generated. wizard/assets/industry-wizard.state.js 5, wizard/assets/industry-wizard.render.js 4, workshop/assets/industry-chat.state.js 4, workshop/assets/industry-ask.render.js 2, and 8 in 8 more modules (concierge model, state and wire; wizard model and wire; workshop chat wire, ticket render, kit.js). Aim 0. I8: the answers typed in Rust get JSDoc types of their own."
+
+[[check]]
+id = "pages-json-parse"
+rule = "R4"
+what = "the pages parse JSON only in their one client, the page's wire module (*.wire.js), at the edge"
+pattern = '\bJSON\.parse\('
+files = ["crates/*/assets/**/*.js"]
+allowed = ["crates/*/assets/*.wire.js", "crates/*/assets/**/*.test.js"]
+comment = "//"
+max = 4
+why = "Added by #1552, at today's count, after tehas-obeya's pages-json-parse. Each page's one client is its *.wire.js module, allowed. concierge/assets/industry-concierge.model.js 1, wizard/assets/industry-wizard.model.js 1 (an answer's text again), workshop/assets/industry-ticket.render.js 1 (a press from a data attribute), workshop/assets/landing.js 1 (an event's data). Aim 0. I8: the readings move into the wire modules."
+
+[[check]]
+id = "feature-words"
+rule = "R1"
+what = "tehas's feature words (NEEDED, OPTIONAL) are written only in factory-api"
+pattern = '"(NEEDED|OPTIONAL)"'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/factory-api/**", "crates/xtask/src/surface/**"]
+comment = "//"
+max = 0
+why = "Added by #1552 at 0, so a new break in an owned piece fails: factory-api owns the feature words. xtask's surface walker is left out: it reads factory-api's source and lists the words in api/surface-1.0.txt."
+
+[[check]]
+id = "labels-tsv"
+rule = "R1"
+what = "tehas's labels.tsv is read only by queue::ticket::label (and fetched only by xtask's vendoring)"
+pattern = 'labels\.tsv'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/queue/src/ticket.rs", "crates/xtask/src/lib.rs"]
+comment = "//"
+max = 0
+why = "Added by #1552 at 0: queue::ticket::label reads tehas's labels.tsv (held to it by queue/tests/it/labels.rs). xtask/src/lib.rs names the file in its vendoring list, which fetches it, not its words."
+
+[[check]]
+id = "factory-api-types"
+rule = "R1"
+what = "tehas's answer types (Versions, LimitShow, LimitState, LimitSet, StartAsk, RefreshAsk) are declared only in factory-api"
+pattern = '\b(struct|enum)\s+(Versions|LimitShow|LimitState|LimitSet|StartAsk|RefreshAsk)\b'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/factory-api/**"]
+comment = "//"
+max = 0
+why = "Added by #1552 at 0: tehas's answer types are factory-api's, and none is declared again elsewhere. The list is of the distinctive names; factory-api's two Planning types (lib.rs and mcp.rs) are inside the owner and named in the map."
+
+[[check]]
+id = "obeya-sentences"
+rule = "R1"
+what = "the sentences tehas-obeya matches in an answer's error are written only in workshop::obeya::says (crates/workshop/src/obeya/says.rs)"
+pattern = '"Obeya.s key is missing or wrong"|"Your account cannot read this factory|"This factory plans no releases|"Obeya is not on for that factory'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/workshop/src/obeya/says.rs"]
+comment = "//"
+max = 0
+why = "Added by #1552 at 0: the four sentences tehas-obeya matches are consts of workshop::obeya::says (crates/workshop/src/obeya/says.rs), public from industry 2.0.0 (docs/contract.md, Obeya's answers). The copies in src are at 0. Tests are outside the check's files: the new sentence test names the consts, and older tests (obeya_routes.rs, obeya_api.rs) still write the literal text, which guards the public wording against a change of the const."

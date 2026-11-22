@@ -1,0 +1,24 @@
+{
+  "status": 200,
+  "body": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 1,
+    "model": "chat",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Ticket 431 waits for"
+        },
+        "finish_reason": "length"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 120,
+      "completion_tokens": 8,
+      "total_tokens": 128
+    }
+  }
+}

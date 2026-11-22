@@ -1,0 +1,8 @@
+{
+  "status": 200,
+  "body": {
+    "can": false,
+    "repo": "tehas-app/tehas-obeya",
+    "private": true
+  }
+}
