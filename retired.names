@@ -245,4 +245,4 @@ industry::edit	#1549
 \bSTART_FILES\b	#1549
 
 # github-app folded into github-client as github_client::app in I7.
-\bgithub_app\b	#PRNUM
+\bgithub_app\b	#1555

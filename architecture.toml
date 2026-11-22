@@ -20,7 +20,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**"]
 comment = "//"
 max = 109
-why = "At e0c2fdae: workshop/src/github.rs 38, millwright/src/github.rs 24, workshop/src/wizard_api.rs 8, industry/src/host/github_setup.rs 4, engineer/src/main.rs 3, industry/src/om.rs 3, millwright/src/factory/mod.rs 3, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, industry/src/concierge.rs 2, and 5 in 5 more files (concierge/src/main.rs, industry/src/github.rs, workshop/src/auth.rs, workshop/src/main.rs, xtask/src/lib.rs). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture: testing/src/fake_github.rs 13, so 96 to 109. A path written after a `{}` base counts too. Outside the glob, and so not counted: deploy/install mints an App token by REST (lines 77 and 81), and release.yml and advisories.yml call api.github.com and uploads.github.com; docs/architecture.md names them. Aim 0. I4: the tracker and code host ports take the paths into the adapter; I1: the fake answers the ports. Since I7 (#PRNUM) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
+why = "At e0c2fdae: workshop/src/github.rs 38, millwright/src/github.rs 24, workshop/src/wizard_api.rs 8, industry/src/host/github_setup.rs 4, engineer/src/main.rs 3, industry/src/om.rs 3, millwright/src/factory/mod.rs 3, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, industry/src/concierge.rs 2, and 5 in 5 more files (concierge/src/main.rs, industry/src/github.rs, workshop/src/auth.rs, workshop/src/main.rs, xtask/src/lib.rs). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture: testing/src/fake_github.rs 13, so 96 to 109. A path written after a `{}` base counts too. Outside the glob, and so not counted: deploy/install mints an App token by REST (lines 77 and 81), and release.yml and advisories.yml call api.github.com and uploads.github.com; docs/architecture.md names them. Aim 0. I4: the tracker and code host ports take the paths into the adapter; I1: the fake answers the ports. Since I7 (#1555) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
 
 [[check]]
 id = "github-graphql"
@@ -31,7 +31,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**"]
 comment = "//"
 max = 30
-why = "At e0c2fdae: millwright/src/github.rs 9, workshop/src/github.rs 8, workshop/src/fields.rs 5, millwright/src/factory/read.rs 4, industry/src/reviews.rs 2, millwright/src/approvals.rs 1, millwright/src/stale.rs 1. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; the fake writes no document (it routes by query text, counted by fake-github-shapes), so its share is 0. Aim 0. I4: each document moves into the adapter behind a named read. Since I7 (#PRNUM) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
+why = "At e0c2fdae: millwright/src/github.rs 9, workshop/src/github.rs 8, workshop/src/fields.rs 5, millwright/src/factory/read.rs 4, industry/src/reviews.rs 2, millwright/src/approvals.rs 1, millwright/src/stale.rs 1. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; the fake writes no document (it routes by query text, counted by fake-github-shapes), so its share is 0. Aim 0. I4: each document moves into the adapter behind a named read. Since I7 (#1555) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
 
 [[check]]
 id = "github-calls"
@@ -42,7 +42,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**"]
 comment = "//"
 max = 64
-why = "At e0c2fdae, 52: workshop/src/github.rs 12, workshop/src/wizard_api.rs 8, wizard/src/workshop.rs 5, workshop/src/fields.rs 5, industry/src/host/github_setup.rs 4, millwright/src/factory/mod.rs 4, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, and 8 in 6 more files. The review of I0 found Client::ask (a Method-taking ask) and Client::list (a REST list by path) missing; with them, 64: workshop/src/github.rs 24 (11 asks on one line, `.list(repo, ...)` once, and the 12 before). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. A call split over lines is not seen here; github-calls-split counts those. Aim 0. I4: callers ask the ports by what they need. Since I7 (#PRNUM) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
+why = "At e0c2fdae, 52: workshop/src/github.rs 12, workshop/src/wizard_api.rs 8, wizard/src/workshop.rs 5, workshop/src/fields.rs 5, industry/src/host/github_setup.rs 4, millwright/src/factory/mod.rs 4, workshop/src/web/debug_output.rs 3, workshop/src/web/obeya.rs 3, and 8 in 6 more files. The review of I0 found Client::ask (a Method-taking ask) and Client::list (a REST list by path) missing; with them, 64: workshop/src/github.rs 24 (11 asks on one line, `.list(repo, ...)` once, and the 12 before). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. A call split over lines is not seen here; github-calls-split counts those. Aim 0. I4: callers ask the ports by what they need. Since I7 (#1555) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
 
 [[check]]
 id = "github-calls-split"
@@ -56,7 +56,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**"]
 comment = "//"
 max = 31
-why = "At e0c2fdae, 24: workshop/src/github.rs 18, industry/src/om.rs 3, engineer/src/main.rs 2, industry/src/concierge.rs 1. With Client::ask and Client::list split over lines (a span that holds Method, method or a /repos/ path), 31: workshop/src/github.rs 24 (6 asks and lists more), industry/src/om.rs 4 (its list of the om issues). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. Aim 0. I4: callers ask the ports by what they need. Since I7 (#PRNUM) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
+why = "At e0c2fdae, 24: workshop/src/github.rs 18, industry/src/om.rs 3, engineer/src/main.rs 2, industry/src/concierge.rs 1. With Client::ask and Client::list split over lines (a span that holds Method, method or a /repos/ path), 31: workshop/src/github.rs 24 (6 asks and lists more), industry/src/om.rs 4 (its list of the om issues). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. Aim 0. I4: callers ask the ports by what they need. Since I7 (#1555) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
 
 [[check]]
 id = "github-state-words"
@@ -67,7 +67,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**"]
 comment = "//"
 max = 71
-why = "At e0c2fdae: millwright/src/mem/subject.rs 23, queue/src/blocked.rs 9, workshop/src/github.rs 9, millwright/src/factory/read.rs 5, millwright/src/release.rs 4, millwright/src/stale.rs 3, workshop/src/obeya.rs 3, workshop/src/ticket_chat.rs 3, and 12 in 9 more files. 26 of the 71 are test fixtures in inline #[cfg(test)] modules: mem/subject.rs 17, queue/src/blocked.rs 8, millwright/src/github.rs 1; the code reads the words on 45 lines. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. Aim 0. I4: the adapter parses them into our enums, and the tests take the enums. Since I7 (#PRNUM) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
+why = "At e0c2fdae: millwright/src/mem/subject.rs 23, queue/src/blocked.rs 9, workshop/src/github.rs 9, millwright/src/factory/read.rs 5, millwright/src/release.rs 4, millwright/src/stale.rs 3, workshop/src/obeya.rs 3, workshop/src/ticket_chat.rs 3, and 12 in 9 more files. 26 of the 71 are test fixtures in inline #[cfg(test)] modules: mem/subject.rs 17, queue/src/blocked.rs 8, millwright/src/github.rs 1; the code reads the words on 45 lines. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. Aim 0. I4: the adapter parses them into our enums, and the tests take the enums. Since I7 (#1555) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
 
 [[check]]
 id = "github-error-text"
@@ -78,7 +78,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**"]
 comment = "//"
 max = 7
-why = "At e0c2fdae: millwright/src/github.rs 3, industry/src/host/github_setup.rs 1, industry/src/reviews.rs 1, workshop/src/github.rs 1, workshop/src/obeya.rs 1. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. Aim 0. I4: the ports' named outcomes (refused, not found, spent, failed) replace the text. Since I7 (#PRNUM) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
+why = "At e0c2fdae: millwright/src/github.rs 3, industry/src/host/github_setup.rs 1, industry/src/reviews.rs 1, workshop/src/github.rs 1, workshop/src/obeya.rs 1. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. Aim 0. I4: the ports' named outcomes (refused, not found, spent, failed) replace the text. Since I7 (#1555) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
 
 [[check]]
 id = "github-remote-parse"
@@ -89,7 +89,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**"]
 comment = "//"
 max = 16
-why = "At e0c2fdae: industry/src/workshop.rs 4, industry/src/host/github_setup.rs 3, remanufacture/src/lib.rs 3, workshop/src/ask.rs 2, workshop/src/github.rs 2, workshop/src/progress.rs 1, workshop/src/ticket_parts.rs 1. Aim 0. I4: one parser in the adapter. Since I7 (#PRNUM) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
+why = "At e0c2fdae: industry/src/workshop.rs 4, industry/src/host/github_setup.rs 3, remanufacture/src/lib.rs 3, workshop/src/ask.rs 2, workshop/src/github.rs 2, workshop/src/progress.rs 1, workshop/src/ticket_parts.rs 1. Aim 0. I4: one parser in the adapter. Since I7 (#1555) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
 
 [[check]]
 id = "github-web-urls"
@@ -100,7 +100,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**"]
 comment = "//"
 max = 23
-why = "At e0c2fdae: industry/src/host/github_setup.rs 5, xtask/src/lib.rs 3, industry/src/alerts.rs 2, patrol/src/provenance.rs 2, and 10 in 10 more files (concierge/src/draft.rs, factory-api/src/tests/host_message.rs, factory-api/src/tests/tehas_samples.rs, industry/src/toolchain.rs, industry/src/workshop.rs, millwright/src/comment.rs, patrol/src/lib.rs, wizard/src/web.rs, workshop/src/pages.rs, workshop/src/rpc.rs). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture: testing/src/fake_github.rs 1 (the filed issue's html_url), so 22 to 23. A strip_prefix of the URL is a parse, counted by github-remote-parse, so it is left out here. Aim 0 outside the adapter; xtask's vendoring download (3) and patrol's pinned release URLs (3) are a written floor (docs/architecture.md, Floors). I4. Since I7 (#PRNUM) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
+why = "At e0c2fdae: industry/src/host/github_setup.rs 5, xtask/src/lib.rs 3, industry/src/alerts.rs 2, patrol/src/provenance.rs 2, and 10 in 10 more files (concierge/src/draft.rs, factory-api/src/tests/host_message.rs, factory-api/src/tests/tehas_samples.rs, industry/src/toolchain.rs, industry/src/workshop.rs, millwright/src/comment.rs, patrol/src/lib.rs, wizard/src/web.rs, workshop/src/pages.rs, workshop/src/rpc.rs). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture: testing/src/fake_github.rs 1 (the filed issue's html_url), so 22 to 23. A strip_prefix of the URL is a parse, counted by github-remote-parse, so it is left out here. Aim 0 outside the adapter; xtask's vendoring download (3) and patrol's pinned release URLs (3) are a written floor (docs/architecture.md, Floors). I4. Since I7 (#1555) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
 
 [[check]]
 id = "gh-token"
@@ -122,7 +122,7 @@ files = ["crates/**/tests/**/*.rs"]
 allowed = ["crates/github-client/tests/**"]
 comment = "//"
 max = 192
-why = "At e0c2fdae: millwright/tests/it/github.rs 21, industry/tests/it/host_upgrade.rs 18, workshop/tests/it/github.rs 14, industry/tests/it/github_setup.rs 13, industry/tests/it/concierge.rs 11, industry/tests/it/github.rs 10, millwright/tests/it/file_issue.rs 10, workshop/tests/it/obeya_routes.rs 10, and 85 in 28 more files. Local paths that hold repos/ (repos/web, repos/0) are not counted. Aim 0. I1 with I4: a crate's tests move to the fake before its calls move. Since I7 (#PRNUM) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
+why = "At e0c2fdae: millwright/tests/it/github.rs 21, industry/tests/it/host_upgrade.rs 18, workshop/tests/it/github.rs 14, industry/tests/it/github_setup.rs 13, industry/tests/it/concierge.rs 11, industry/tests/it/github.rs 10, millwright/tests/it/file_issue.rs 10, workshop/tests/it/obeya_routes.rs 10, and 85 in 28 more files. Local paths that hold repos/ (repos/web, repos/0) are not counted. Aim 0. I1 with I4: a crate's tests move to the fake before its calls move. Since I7 (#1555) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same."
 
 [[check]]
 id = "fake-github-shapes"
@@ -459,7 +459,7 @@ pattern = '^\s*(settings|factory-api|wire|github-client|web-kit|gate-client|mcp|
 files = ["crates/decision/Cargo.toml", "crates/queue/Cargo.toml", "crates/control/Cargo.toml", "crates/ticket-text/Cargo.toml", "crates/rubrics/Cargo.toml"]
 comment = "#"
 max = 1
-why = "At e0c2fdae: control/Cargo.toml 1, queue/Cargo.toml 1. I3: the login rule moved into queue::login, so queue's settings went. Left: control's factory-api, for tehas's Status, Limit and RefreshAsk; a type of control's own would copy most of Status, so I7 (which folds control) takes it. Aim 0. Since I7 (#PRNUM) the pattern no longer names github-app, a crate that is gone (no core crate named it); the count is the same."
+why = "At e0c2fdae: control/Cargo.toml 1, queue/Cargo.toml 1. I3: the login rule moved into queue::login, so queue's settings went. Left: control's factory-api, for tehas's Status, Limit and RefreshAsk; a type of control's own would copy most of Status, so I7 (which folds control) takes it. Aim 0. Since I7 (#1555) the pattern no longer names github-app, a crate that is gone (no core crate named it); the count is the same."
 
 [[check]]
 id = "untyped-defaults"
