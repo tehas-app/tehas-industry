@@ -12,9 +12,10 @@ use workshop::github::Gh;
 use workshop::line::Kind;
 use workshop::pacer::Input;
 use workshop::scrub::Scrub;
+use workshop::session::Sink;
 use workshop::store::Store;
 use workshop::watch::{self, Gate, NO_WATCH, Watched};
-use workshop::web::{App, Sink};
+use workshop::web::App;
 
 use testing::fake_github;
 use testing::fake_mcp;

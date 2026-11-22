@@ -2,7 +2,8 @@
 //! line comes with its HTML, and no page script renders Markdown or makes
 //! HTML of its own.
 
-use workshop::line::{self, Kind, Line};
+use workshop::line::{Kind, Line};
+use workshop::web;
 
 fn line(kind: Kind, text: &str) -> Line {
     Line {
@@ -17,7 +18,7 @@ fn line(kind: Kind, text: &str) -> Line {
 #[test]
 fn a_chat_line_written_in_markdown_comes_as_html() {
     for kind in [Kind::Millwright, Kind::Question, Kind::Admin, Kind::Sender] {
-        let v = line::shown(4, &line(kind, "**#9** <img>"));
+        let v = web::shown(4, &line(kind, "**#9** <img>"));
         assert_eq!(v["seq"], 4);
         assert_eq!(v["line"]["text"], "**#9** <img>");
         assert_eq!(
@@ -26,7 +27,7 @@ fn a_chat_line_written_in_markdown_comes_as_html() {
         );
     }
     for kind in [Kind::Factory, Kind::Folded, Kind::Working, Kind::Note] {
-        let v = line::shown(4, &line(kind, "**x**"));
+        let v = web::shown(4, &line(kind, "**x**"));
         assert!(v.get("html").is_none(), "{kind:?}: {v}");
     }
 }

@@ -27,12 +27,12 @@ use workshop::record;
 use workshop::relay::{self, Relay};
 use workshop::scratch;
 use workshop::scrub::Scrub;
-use workshop::session::{self, Passed, Reach, Session, Spec};
+use workshop::session::{self, Passed, Reach, Session, Sink, Spec};
 use workshop::shell::{self as pi_shell, PiShell};
 use workshop::shift::{self, Shift};
 use workshop::store::Store;
 use workshop::watch::{self, Gate, Watched};
-use workshop::web::{self, App, Sink};
+use workshop::web::{self, App};
 
 const USAGE: &str =
     "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]

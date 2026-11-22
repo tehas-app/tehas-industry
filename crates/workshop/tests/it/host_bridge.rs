@@ -18,9 +18,10 @@ use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth};
 use workshop::github::Gh;
 use workshop::pacer::Input;
+use workshop::session::Sink;
 use workshop::store::Store;
 use workshop::web::{
-    App, RELEASES_ITEM, RELEASES_LABEL, Sink, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
+    App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
 };
 
 const FULL: &str = include_str!("../../../../vendor/tehas/api/host-bridge.full.json");

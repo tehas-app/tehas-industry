@@ -26,10 +26,11 @@ use workshop::auth::{Auth, Oauth, ObeyaAccess, Person, challenge, form};
 use workshop::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
 use workshop::pacer::Input;
 use workshop::pages::Known;
+use workshop::session::Sink;
 use workshop::store::Store;
 use workshop::ticket_chat::{Fut, Issues, Setup};
 use workshop::watch::Floor;
-use workshop::web::{App, Sink};
+use workshop::web::App;
 
 use crate::samples;
 

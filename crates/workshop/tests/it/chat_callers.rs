@@ -19,8 +19,9 @@ use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth, Person};
 use workshop::line::Kind;
 use workshop::pacer::Input;
+use workshop::session::Sink;
 use workshop::store::Store;
-use workshop::web::{App, NOT_AN_OPERATOR, Sink};
+use workshop::web::{App, NOT_AN_OPERATOR};
 
 const FACTORY: &str = "acme-web";
 const CHAT: &str = "chat.example.org";

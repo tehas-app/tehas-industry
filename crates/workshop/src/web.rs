@@ -49,7 +49,7 @@ use crate::pacer::Input;
 use crate::pages::{self, Known};
 use crate::presence::Act;
 use crate::progress;
-use crate::session::{Keep, Session};
+use crate::session::{Keep, Sink};
 use crate::store::{ChatKind, Store};
 use crate::terminal;
 use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
@@ -58,6 +58,7 @@ use crate::usage::{self, Book, Panel, Usage};
 use crate::watch::Floor;
 use crate::wizard_api;
 use net::now;
+use site::markdown::{Refs, render};
 use wire::status::View as Status;
 
 mod debug_output;
@@ -87,16 +88,19 @@ const STREAM_TICK: Duration = Duration::from_secs(15);
 
 type Out = BoxBody<Bytes, Infallible>;
 
-/// What a factory's session is handed. A trait, so tests can stand in for
-/// pi.
-pub trait Sink: Send + Sync {
-    fn input(&self, i: Input);
-}
-
-impl Sink for Session {
-    fn input(&self, i: Input) {
-        Session::input(self, i);
+/// Line `seq` as the chat page takes it. What millwright, the
+/// administrator or a sender wrote is Markdown, so it comes as `html` too,
+/// from the one Markdown renderer; the page shows that and never renders
+/// the text itself.
+pub fn shown(seq: i64, line: &Line) -> serde_json::Value {
+    let mut v = serde_json::json!({ "seq": seq, "line": line });
+    if matches!(
+        line.kind,
+        Kind::Millwright | Kind::Question | Kind::Admin | Kind::Sender
+    ) {
+        v["html"] = render(&line.text, Refs::Plain).into();
     }
+    v
 }
 
 /// A std mutex's guard, poison or not: every value behind one here is whole
@@ -4277,7 +4281,7 @@ impl App {
                 &Value::Array(
                     lines
                         .into_iter()
-                        .map(|(seq, line)| crate::line::shown(seq, &line))
+                        .map(|(seq, line)| shown(seq, &line))
                         .collect(),
                 ),
             ),
@@ -5017,7 +5021,7 @@ impl Stream {
             }
             for (seq, line) in got {
                 self.last = seq;
-                self.send(event("line", Some(seq), &crate::line::shown(seq, &line)))
+                self.send(event("line", Some(seq), &shown(seq, &line)))
                     .await?;
             }
         }

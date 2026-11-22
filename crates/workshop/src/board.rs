@@ -18,8 +18,8 @@ use crate::achievements::Kept as Achievements;
 use crate::activity;
 use crate::pages::Known;
 use crate::presence::Presence;
+use crate::session::Sink;
 use crate::usage::{Book, Usage};
-use crate::web::Sink;
 use net::now;
 
 /// The App's kept state and its channels.

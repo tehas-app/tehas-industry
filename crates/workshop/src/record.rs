@@ -30,12 +30,6 @@ pub struct Setup {
     pub feed: Feed,
 }
 
-/// The UTC day of `at`, in seconds since the epoch, as `YYYY-MM-DD`: the day
-/// the merge guard's holds are counted by.
-pub fn day(at: i64) -> Option<String> {
-    chrono::DateTime::from_timestamp(at, 0).map(|t| t.format("%Y-%m-%d").to_string())
-}
-
 /// The directory under the workshop's `state` the records are kept in.
 pub fn dir(state: &Path) -> PathBuf {
     state.join("line")

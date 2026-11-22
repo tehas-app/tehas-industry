@@ -20,8 +20,9 @@ use workshop::assets::{
 };
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
+use workshop::session::Sink;
 use workshop::store::Store;
-use workshop::web::{App, Sink};
+use workshop::web::App;
 
 const FACTORY: &str = "acme-web";
 const HOST: &str = "industry.example.org";

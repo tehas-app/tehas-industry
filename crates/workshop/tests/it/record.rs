@@ -12,8 +12,9 @@ use testing::TestDir;
 use tokio::sync::broadcast;
 use wire::status::View;
 use workshop::pacer::Input;
+use workshop::session::Sink;
 use workshop::store::Store;
-use workshop::web::{App, Sink};
+use workshop::web::App;
 
 const FACTORY: &str = "tehas";
 /// 2026-11-04T18:00:00Z.

@@ -20,8 +20,9 @@ use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge};
 use workshop::pacer::Input;
 use workshop::pages::Known;
+use workshop::session::Sink;
 use workshop::store::{Filed, Store};
-use workshop::web::{App, Sink};
+use workshop::web::App;
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 
 const FACTORY: &str = "acme-web";

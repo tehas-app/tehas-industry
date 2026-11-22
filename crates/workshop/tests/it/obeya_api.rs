@@ -20,8 +20,9 @@ use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth, ObeyaAccess, Person, Seat, WizardAccess, challenge, form};
 use workshop::pacer::Input;
 use workshop::pages::Known;
+use workshop::session::Sink;
 use workshop::store::Store;
-use workshop::web::{App, Sink};
+use workshop::web::App;
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";

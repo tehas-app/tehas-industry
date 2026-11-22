@@ -11,9 +11,9 @@ use wire::status::View;
 use workshop::alerts;
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
-use workshop::session::Keep;
+use workshop::session::{Keep, Sink};
 use workshop::store::Store;
-use workshop::web::{App, Sink};
+use workshop::web::App;
 
 const NOW: i64 = 1_793_280_000;
 
