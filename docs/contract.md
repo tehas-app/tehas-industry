@@ -170,7 +170,7 @@ asked for, recorded with this rule (`report.can.json`,
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.answer.json`, `act.pending.refused.json` and
 `act.reply.json`. A recorded-only sample becomes public by the same rule,
-once Obeya pins it. The four samples of the answer press below
+once Obeya pins it. The five samples of the answer press below
 (`act.answer.*.json` but `act.answer.json`) are public from 2.0.0, agreed in
 tehas-obeya#61, and Obeya pins them when it moves to the press. The directory's `README.md` is no sample. The table
 lists the top-level fields; the nested ones are as the sample holds them.
@@ -182,6 +182,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `act.answer.not-yours.json` | 403 | `error` | public from 2.0.0 (tehas-obeya#61) |
 | `act.answer.nothing-waits.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
 | `act.answer.recorded.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.words.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0 (tehas-obeya#61) |
 | `act.close.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public, in the MANIFEST |
 | `act.close.refused.json` | 409 | `error` | public, in the MANIFEST |
 | `act.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
@@ -255,14 +256,17 @@ its verb `tehas answer`. The answer action of `POST
 - `issue` is the route's ticket.
 - `choice` is `retry`, `retry-text` or `park` for a stopped ticket, and
   `option:<k>` (from 1), `update` or `end` for a planning question. `text`
-  with `"text": "<words>"` is an answer in words; it is refused for now,
-  since `tehas answer --text` reads a file on the factory's machine and the
-  workshop reaches the factory through the gate. A reply to the planner
-  stays its own press, `{"kind": "reply", "text"}`.
+  with `"text": "<words>"` is a planning question's answer in words, an
+  answer of its own: `text` comes with no other choice. The words are at
+  least one byte and at most 1 MiB, as tehas reads them
+  (`factory_api::factory::TEXT_MAX`). A reply to the planner stays its own
+  press, `{"kind": "reply", "text"}`.
 - `by` is the person signed in, since tehas trusts `--by` as the host's
   caller. A `kind` of `answer` may come with the press.
 - The workshop runs the factory's `tehas answer <n> <choice> --by <by>
-  --json`, as the factory's user, through `factory_api::factory::Factory`.
+  --json`, or `tehas answer <n> --text - --by <by> --json` with the words on
+  standard input (through the gate's, never in an argument), as the
+  factory's user, through `factory_api::factory::Factory`.
   Once recorded, the answer waits as `pending` until the factory's next poll
   acts on it, and the same answer sent again meanwhile is refused, as every
   press is.
@@ -271,8 +275,8 @@ Every status the press sends, each with `{"error"}` but 200:
 
 | Status | When | Sample |
 | --- | --- | --- |
-| 200 | Recorded: the ticket, with `said` | `act.answer.recorded.json` |
-| 400 | A body that is not the press (another field, a field of another type, another `kind`, `text` with a choice), a choice tehas does not take, another issue than the route's, or an answer in words | |
+| 200 | Recorded: the ticket, with `said` | `act.answer.recorded.json`, and in words `act.answer.words.json` |
+| 400 | A body that is not the press (another field, a field of another type, another `kind`, `text` with another choice, or `text` as the choice with no words), a choice tehas does not take, another issue than the route's, or words that are empty or over 1 MiB | |
 | 403 | `by` is another account than the one signed in | `act.answer.not-yours.json` |
 | 409 | The person's account is not one the factory takes work from (checked here, and tehas's 78) | `act.answer.not-allowed.json` |
 | 409 | The factory is kept by labels alone | |

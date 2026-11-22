@@ -43,9 +43,30 @@ impl Backend for Fake {
             })
         }
     }
+
+    fn run_input(
+        &self,
+        factory: &str,
+        args: &[String],
+        _: &[u8],
+    ) -> impl Future<Output = io::Result<Output>> + Send {
+        let out = self.input_too(factory, args);
+        async { out }
+    }
 }
 
 impl Fake {
+    fn input_too(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        self.ran
+            .lock()
+            .unwrap()
+            .push((factory.to_owned(), args.to_vec()));
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
+    }
+
     fn last(&self) -> Vec<String> {
         let ran = self.ran.lock().unwrap();
         let (factory, args) = ran.last().expect("a command ran");
@@ -291,7 +312,7 @@ fn every_command_built_is_one_tehas_lists() {
         Choice::Option(1),
         Choice::Update,
         Choice::End,
-        Choice::Text("/home/acme/answer.txt".into()),
+        Choice::Text("Yes, both.".to_owned()),
     ] {
         let ask = AnswerAsk::new(12, choice, "alice").expect("accepted");
         now(f.answer(&ask).run()).unwrap();

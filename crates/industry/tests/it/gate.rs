@@ -243,8 +243,9 @@ fn gate_allows_the_plugin_skills_of_each_chat_host_only() {
 }
 
 /// The answer to a ticket's question: an issue, a choice word of
-/// `factory_api::factory::Choice` and the account it is for. Nothing else,
-/// and never an answer in words, which takes a file on the machine.
+/// `factory_api::factory::Choice` and the account it is for, or `--text -`
+/// for words on standard input, never beside a choice and never a file.
+/// Nothing else.
 #[test]
 fn gate_allows_an_answer_to_a_question_of_a_factory_of_workshop_only() {
     use factory_api::factory::{AnswerAsk, Choice};
@@ -265,6 +266,14 @@ fn gate_allows_an_answer_to_a_question_of_a_factory_of_workshop_only() {
             })
         );
     }
+    assert_eq!(
+        parse("factory answer acme-web 12 --text - --by janit", &c),
+        Ok(Gated::AnswerWords {
+            name: "acme-web".to_owned(),
+            issue: 12,
+            by: "janit".to_owned(),
+        })
+    );
     for command in [
         "factory answer other 12 retry --by janit",
         "factory answer acme-web 0 retry --by janit",
@@ -274,6 +283,10 @@ fn gate_allows_an_answer_to_a_question_of_a_factory_of_workshop_only() {
         "factory answer acme-web 12 option:21 --by janit",
         "factory answer acme-web 12 text --by janit",
         "factory answer acme-web 12 --text /tmp/a --by janit",
+        "factory answer acme-web 12 --text - --by -janit",
+        "factory answer acme-web 12 --text - --by janit --json",
+        "factory answer acme-web 12 update --text - --by janit",
+        "factory answer acme-web 0 --text - --by janit",
         "factory answer acme-web 12 retry --by -janit",
         "factory answer acme-web 12 retry --by jan;it",
         "factory answer acme-web 12 retry --by",
@@ -1315,24 +1328,44 @@ fn gate_refuses_an_order_it_does_not_build() {
 /// The gate with `command`, and an `incus` of the test's that records its
 /// arguments in `ran`, one per line, prints `stdout` and exits `status`.
 fn gate_on_incus(command: &str, stdout: &str, status: i32) -> ((i32, String, String), Vec<String>) {
+    let (out, ran, _) = gate_on_incus_with(command, stdout, status, b"");
+    (out, ran)
+}
+
+/// [`gate_on_incus`] with `words` on the gate's standard input, and what
+/// the machine's command read on its own.
+fn gate_on_incus_with(
+    command: &str,
+    stdout: &str,
+    status: i32,
+    words: &[u8],
+) -> ((i32, String, String), Vec<String>, Vec<u8>) {
+    use std::io::Write as _;
     let d = dir();
     let repo = settings_repo(&d, true);
     let ran = d.path().join("ran");
     let printed = d.path().join("printed");
     std::fs::write(&printed, stdout).unwrap();
+    let input = d.path().join("input");
     let machine = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat '{}'\nexit {status}\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat > '{}'\ncat '{}'\nexit {status}\n",
         ran.display(),
+        input.display(),
         printed.display()
     );
     let (bin, _) = fake_bin_with(&d, &machine);
-    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+    let mut child = process::Command::new(env!("CARGO_BIN_EXE_industry"))
         .arg("millwright-gate")
         .args([Path::new("--repo"), &repo])
         .env("SSH_ORIGINAL_COMMAND", command)
         .env("PATH", on_path(&bin))
-        .output()
+        .stdin(process::Stdio::piped())
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::piped())
+        .spawn()
         .expect("the command runs");
+    child.stdin.take().unwrap().write_all(words).unwrap();
+    let out = child.wait_with_output().unwrap();
     let ran = std::fs::read_to_string(&ran).unwrap_or_default();
     (
         (
@@ -1341,7 +1374,52 @@ fn gate_on_incus(command: &str, stdout: &str, status: i32) -> ((i32, String, Str
             String::from_utf8_lossy(&out.stderr).into_owned(),
         ),
         ran.lines().map(str::to_owned).collect(),
+        std::fs::read(&input).unwrap_or_default(),
     )
+}
+
+/// An answer in words comes on the gate's standard input and goes on to
+/// `tehas answer --text -` on the machine's, never in an argument. Words
+/// tehas would refuse stop at the gate, with nothing run.
+#[test]
+fn gate_answer_in_words_passes_them_on_standard_input() {
+    use factory_api::factory::{AnswerOutcome, TEXT_MAX};
+    const OPTION: &str = include_str!("../../../../vendor/tehas/api/answer.option.json");
+    let printed = OPTION
+        .replace(r#""choice": "option""#, r#""choice": "text""#)
+        .replace(r#""option": 2"#, r#""option": null"#);
+    let asked = "factory answer acme-web 12 --text - --by alice";
+    let words = "Yes, both, and the ball stays round.";
+    let ((code, out, err), ran, read) = gate_on_incus_with(asked, &printed, 0, words.as_bytes());
+    assert_eq!(code, 0, "{err}");
+    let tehas = ran
+        .iter()
+        .position(|a| a.ends_with("/tehas/bin/tehas"))
+        .unwrap();
+    assert_eq!(
+        ran[tehas + 1..],
+        ["answer", "12", "--text", "-", "--by", "alice", "--json"]
+    );
+    assert_eq!(read, words.as_bytes());
+    assert!(!ran.iter().any(|a| a.contains("ball")), "{ran:?}");
+    assert_eq!(
+        serde_json::from_str::<AnswerOutcome>(out.trim()).unwrap(),
+        AnswerOutcome::Recorded { replaced: true }
+    );
+    assert!(
+        !err.contains("ball"),
+        "the words stay out of the log: {err}"
+    );
+    let over = vec![b'a'; TEXT_MAX + 1];
+    for refused in [&b""[..], &[0xff, 0xfe][..], &over[..]] {
+        let ((code, out, err), ran, _) = gate_on_incus_with(asked, &printed, 0, refused);
+        assert_eq!(code, 77, "{err}");
+        assert!(out.is_empty() && ran.is_empty(), "{out} {ran:?}");
+    }
+    let at_most = vec![b'a'; TEXT_MAX];
+    let ((code, _, err), _, read) = gate_on_incus_with(asked, &printed, 0, &at_most);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(read.len(), TEXT_MAX);
 }
 
 /// `tehas answer` runs as the factory's user, and the gate prints what it

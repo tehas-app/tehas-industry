@@ -4,23 +4,25 @@
 
 use std::future::Future;
 use std::io;
-use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use crate::factory::{
     AnswerAsk, AnswerOutcome, Answered, Backend, Choice, ChoiceWord, Factory, LOGIN_MAX,
-    OPTION_MAX, Output, QuestionKind,
+    OPTION_MAX, Output, QuestionKind, TEXT_MAX,
 };
 
 const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
 const OPTION: &str = include_str!("../../../../vendor/tehas/api/answer.option.json");
 const SCHEMA: &str = include_str!("../../../../vendor/tehas/api/answer.schema.json");
+const API_MD: &str = include_str!("../../../../vendor/tehas/host/docs/api.md");
 
-/// Records each command and answers with what it was given.
+/// Records each command, with its standard input when it has one, and
+/// answers with what it was given.
 struct Fake {
     ran: Mutex<Vec<Vec<String>>>,
+    inputs: Mutex<Vec<Option<Vec<u8>>>>,
     answer: Output,
 }
 
@@ -28,6 +30,7 @@ impl Fake {
     fn answering(status: i32, stdout: &str) -> Fake {
         Fake {
             ran: Mutex::new(Vec::new()),
+            inputs: Mutex::new(Vec::new()),
             answer: Output {
                 status: Some(status),
                 stdout: stdout.as_bytes().to_vec(),
@@ -45,6 +48,20 @@ impl Backend for Fake {
     ) -> impl Future<Output = io::Result<Output>> + Send {
         assert_eq!(factory, "acme-web");
         self.ran.lock().unwrap().push(args.to_vec());
+        self.inputs.lock().unwrap().push(None);
+        let out = self.answer.clone();
+        async move { Ok(out) }
+    }
+
+    fn run_input(
+        &self,
+        factory: &str,
+        args: &[String],
+        input: &[u8],
+    ) -> impl Future<Output = io::Result<Output>> + Send {
+        assert_eq!(factory, "acme-web");
+        self.ran.lock().unwrap().push(args.to_vec());
+        self.inputs.lock().unwrap().push(Some(input.to_vec()));
         let out = self.answer.clone();
         async move { Ok(out) }
     }
@@ -74,18 +91,54 @@ fn the_handle_runs_the_answer_asked() {
         (Choice::Option(2), vec!["option:2"]),
         (Choice::Update, vec!["update"]),
         (Choice::End, vec!["end"]),
-        (
-            Choice::Text(PathBuf::from("/home/acme/answer.txt")),
-            vec!["--text", "/home/acme/answer.txt"],
-        ),
+        (Choice::Text("Yes, both.".to_owned()), vec!["--text", "-"]),
     ];
     for (choice, words) in cases {
+        let text = matches!(choice, Choice::Text(_));
         now(f.answer(&ask(12, choice)).run()).unwrap();
         let mut want = vec!["answer", "12"];
         want.extend(words);
         want.extend(["--by", "alice", "--json"]);
         assert_eq!(fake.ran.lock().unwrap().last().unwrap(), &want);
+        // The words go on standard input alone, never in the arguments; every
+        // other answer runs with none.
+        let input = fake.inputs.lock().unwrap().last().unwrap().clone();
+        assert_eq!(input, text.then(|| b"Yes, both.".to_vec()));
     }
+    assert!(
+        fake.ran
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .all(|a| !a.contains("Yes"))
+    );
+}
+
+/// The words' bound is the one tehas names, once, in its api.md: empty or
+/// past it, nothing is built.
+#[test]
+fn the_words_are_bound_as_tehas_binds_them() {
+    let section = API_MD
+        .split("\n## tehas answer\n")
+        .nth(1)
+        .and_then(|t| t.split("\n## ").next())
+        .expect("api.md has tehas answer");
+    let line = section
+        .lines()
+        .find(|l| l.starts_with("| `--text -`"))
+        .expect("api.md names --text -");
+    assert!(line.contains("At most 1 MiB, as a file"), "{line}");
+    assert!(line.contains("empty input or more stops with 64"), "{line}");
+    assert_eq!(TEXT_MAX, 1024 * 1024);
+    let words = |n: usize| AnswerAsk::new(12, Choice::Text("a".repeat(n)), "alice");
+    assert!(words(0).is_none());
+    assert!(words(1).is_some());
+    assert!(words(TEXT_MAX).is_some());
+    assert!(words(TEXT_MAX + 1).is_none());
+    // Bytes, not characters: four-byte characters count four each.
+    let wide = "\u{1F600}".repeat(TEXT_MAX / 4 + 1);
+    assert!(AnswerAsk::new(12, Choice::Text(wide), "alice").is_none());
 }
 
 /// An answer tehas would refuse with 64 is never built.
@@ -101,12 +154,7 @@ fn an_answer_tehas_would_refuse_is_not_built() {
         assert!(AnswerAsk::new(12, Choice::Retry, by).is_none(), "{by:?}");
     }
     assert!(AnswerAsk::new(12, Choice::Retry, &"a".repeat(39)).is_some());
-    for path in ["answer.txt", "", "/tmp/a\nb"] {
-        assert!(
-            AnswerAsk::new(12, Choice::Text(PathBuf::from(path)), "alice").is_none(),
-            "{path:?}"
-        );
-    }
+    assert!(AnswerAsk::new(12, Choice::Text(String::new()), "alice").is_none());
 }
 
 #[test]
@@ -123,7 +171,7 @@ fn a_choice_reads_from_its_word_and_back() {
         let word = c.word().unwrap();
         assert_eq!(Choice::from_word(&word), Some(c), "{word}");
     }
-    assert_eq!(Choice::Text(PathBuf::from("/a")).word(), None);
+    assert_eq!(Choice::Text("words".to_owned()).word(), None);
     for word in [
         "",
         "Retry",
@@ -247,6 +295,17 @@ fn each_exit_is_a_named_outcome() {
         option.outcome(&out(Some(0), OPTION)),
         Ok(AnswerOutcome::Recorded { replaced: true })
     );
+    // Words, as tehas records them: the choice `text` with no option, to a
+    // planning question.
+    let words = OPTION
+        .replace(r#""choice": "option""#, r#""choice": "text""#)
+        .replace(r#""option": 2"#, r#""option": null"#);
+    let said = ask(12, Choice::Text("Yes, both.".to_owned()));
+    assert_eq!(
+        said.outcome(&out(Some(0), &words)),
+        Ok(AnswerOutcome::Recorded { replaced: true })
+    );
+    assert!(said.outcome(&out(Some(0), OPTION)).is_err());
     // A retry recorded to a planning question is not the answer asked.
     let planned = SAMPLE.replace(r#""kind": "park""#, r#""kind": "plan""#);
     assert!(retry.outcome(&out(Some(0), &planned)).is_err());

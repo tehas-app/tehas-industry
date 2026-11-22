@@ -3723,7 +3723,10 @@ impl App {
         // The press as the chats and the pending record name it: the
         // choice's word, beside the old press's box labels until it goes.
         let action = queue::ticket::Action::Answer {
-            choice: ask.choice().word().unwrap_or_default(),
+            choice: ask
+                .choice()
+                .word()
+                .unwrap_or_else(|| ticket_chat::TEXT.to_owned()),
         };
         let pending = self
             .store

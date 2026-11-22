@@ -461,11 +461,11 @@ pub const ANSWER_OTHER_TICKET: &str = "The answer names another ticket than this
 /// question does not offer the option (tehas answer's exit 3).
 pub const NOTHING_WAITS: &str =
     "No question waits on this ticket for that answer, or it does not offer that choice.";
-/// What the answer press says of an answer in words, for now: tehas reads
-/// one from a file on the factory's machine, which the workshop cannot
-/// write. A reply to the planner is the press for words.
-pub const NO_WORDS_YET: &str =
-    "An answer in words cannot be sent from here yet. Reply to the planner instead.";
+/// What the answer press says of words that are empty or longer than tehas
+/// reads (`factory_api::factory::TEXT_MAX`).
+pub const WORDS_BOUND: &str = "An answer in words holds some words, and at most 1 MiB of them.";
+/// The choice word an answer in words is pressed with, and waits as.
+pub const TEXT: &str = "text";
 /// What the answer press says when the gate gave no answer in time: the
 /// answer may have been recorded, and the ticket shows it on its next look.
 pub const ANSWER_UNKNOWN: &str = "The factory did not say in time whether it has the answer. \
@@ -506,13 +506,21 @@ pub fn answer_press(
     if body.issue != n {
         return Err(ANSWER_OTHER_TICKET);
     }
+    use factory_api::factory::{AnswerAsk, Choice};
+    // Words are an answer of their own, never beside another choice.
     match (body.choice.as_str(), &body.text) {
-        ("text", Some(_)) => return Err(NO_WORDS_YET),
-        ("text", None) | (_, Some(_)) => return Err(NOT_A_PRESS),
-        _ => {}
+        (TEXT, Some(words)) => {
+            if words.is_empty() || words.len() > factory_api::factory::TEXT_MAX {
+                return Err(WORDS_BOUND);
+            }
+            AnswerAsk::new(n, Choice::Text(words.clone()), &body.by).ok_or(NOT_A_PRESS)
+        }
+        (TEXT, None) | (_, Some(_)) => Err(NOT_A_PRESS),
+        (word, None) => {
+            let choice = Choice::from_word(word).ok_or(NOT_A_CHOICE)?;
+            AnswerAsk::new(n, choice, &body.by).ok_or(NOT_A_PRESS)
+        }
     }
-    let choice = factory_api::factory::Choice::from_word(&body.choice).ok_or(NOT_A_CHOICE)?;
-    factory_api::factory::AnswerAsk::new(n, choice, &body.by).ok_or(NOT_A_PRESS)
 }
 
 /// A press sent and not acted on yet: its kind, its choice for an answer,

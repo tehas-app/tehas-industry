@@ -216,6 +216,10 @@ impl Backend for Incus {
         incus(&self.args(factory, args), RUN_TIMEOUT).await
     }
 
+    async fn run_input(&self, factory: &str, args: &[String], input: &[u8]) -> io::Result<Output> {
+        incus_with(&self.args(factory, args), RUN_TIMEOUT, Some(input)).await
+    }
+
     async fn refresh(&self, factory: &str, pr: u64) -> io::Result<Output> {
         let Some(args) = self.refresh_pr_args(factory, pr) else {
             return Err(io::Error::new(
@@ -248,15 +252,39 @@ impl crate::liveness::Probe for Incus {
 }
 
 async fn incus(args: &[String], timeout: Duration) -> io::Result<Output> {
-    let child = Command::new("incus")
+    incus_with(args, timeout, None).await
+}
+
+/// [`incus`] with `input` on the command's standard input, which `incus
+/// exec` passes on to the factory's user. With none it is null, as for
+/// every command but an answer in words.
+async fn incus_with(
+    args: &[String],
+    timeout: Duration,
+    input: Option<&[u8]>,
+) -> io::Result<Output> {
+    use tokio::io::AsyncWriteExt as _;
+    let mut child = Command::new("incus")
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("incus: {e}")))?;
-    let out = tokio::time::timeout(timeout, child.wait_with_output())
+    let run = async {
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            stdin.write_all(input).await?;
+            // Closed, so the command reads to its end.
+            drop(stdin);
+        }
+        child.wait_with_output().await
+    };
+    let out = tokio::time::timeout(timeout, run)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))??;
     Ok(Output {

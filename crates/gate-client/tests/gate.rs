@@ -92,11 +92,17 @@ async fn an_answer_goes_as_the_gate_s_words_and_reads_its_outcome() {
         let r = gate_client::factory_answer(&gate_running(&script), "tehas", &ask).await;
         assert!(matches!(r, Err(AnswerFault::Failed(_))), "{script}: {r:?}");
     }
-    // Words are not sent: nothing runs.
-    let text = AnswerAsk::new(12, Choice::Text("/home/a/t".into()), "alice").unwrap();
-    let never = gate_running("exit 0");
-    assert!(matches!(
-        gate_client::factory_answer(&never, "tehas", &text).await,
-        Err(AnswerFault::Failed(_))
-    ));
+}
+
+/// Words go on the gate's standard input, and the request names only
+/// `--text -`.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_in_words_goes_on_the_gate_s_standard_input() {
+    use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice};
+    let script = r#"[ "$*" = "factory answer tehas 12 --text - --by alice" ] || exit 77; [ "$(cat)" = "Yes, both." ] || exit 76; echo '{"outcome":"recorded","replaced":false}'"#;
+    let ask = AnswerAsk::new(12, Choice::Text("Yes, both.".to_owned()), "alice").unwrap();
+    assert_eq!(
+        gate_client::factory_answer(&gate_running(script), "tehas", &ask).await,
+        Ok(AnswerOutcome::Recorded { replaced: false })
+    );
 }

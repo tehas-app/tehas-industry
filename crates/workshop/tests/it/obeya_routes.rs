@@ -406,12 +406,15 @@ impl Floor for Floors {
             if let Some(says) = self.says.lock().unwrap().take() {
                 return says;
             }
-            let word = ask.choice().word().unwrap();
+            let word = ask.choice().word().unwrap_or_default();
             let sample = match ask.choice() {
                 Choice::Option(_) => ANSWER_OPTION.to_owned(),
                 Choice::Update => {
                     ANSWER_OPTION.replace(r#""choice": "option""#, r#""choice": "update""#)
                 }
+                Choice::Text(_) => ANSWER_OPTION
+                    .replace(r#""choice": "option""#, r#""choice": "text""#)
+                    .replace(r#""option": 2"#, r#""option": null"#),
                 Choice::End => ANSWER_OPTION
                     .replace(r#""choice": "option""#, r#""choice": "end""#)
                     .replace(r#""option": 2"#, r#""option": null"#),
@@ -2846,6 +2849,24 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
     let (status, v) = r.obeya(&session, "POST", "ticket/434/act", Some(end)).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["pending"]["choice"], "end");
+    // An answer in words, its own answer: the words go to the factory whole.
+    r.store.clear_pending(FACTORY, 434).unwrap();
+    let words =
+        json!({"issue": 434, "choice": "text", "text": "Yes, both.\nAnd round.", "by": "janit"});
+    let (status, v) = r
+        .obeya(&session, "POST", "ticket/434/act", Some(words))
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        r.floor.answers().last().unwrap(),
+        &AnswerAsk::new(
+            434,
+            Choice::Text("Yes, both.\nAnd round.".to_owned()),
+            "janit"
+        )
+        .unwrap()
+    );
+    assert_eq!(v["pending"]["choice"], "text");
     // A stop's choice, with the kind beside it, the same way.
     let (status, v) = r
         .obeya(
@@ -2895,9 +2916,19 @@ async fn the_answer_press_says_why_not() {
             tc::NOT_A_CHOICE,
         ),
         (
-            json!({"issue": 434, "choice": "text", "text": "Yes, both.", "by": "janit"}),
+            json!({"issue": 434, "choice": "text", "text": "", "by": "janit"}),
             400,
-            tc::NO_WORDS_YET,
+            tc::WORDS_BOUND,
+        ),
+        (
+            json!({"issue": 434, "choice": "text", "by": "janit"}),
+            400,
+            "the body is not a press",
+        ),
+        (
+            json!({"issue": 434, "choice": "update", "text": "Yes.", "by": "janit"}),
+            400,
+            "the body is not a press",
         ),
         (
             json!({"issue": 434, "choice": "retry", "text": "Yes.", "by": "janit"}),
@@ -3511,6 +3542,17 @@ async fn the_samples_are_what_the_routes_answer() {
         .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
         .await;
     samples::check("act.answer.recorded.json", answer(status, body));
+    r.store.clear_pending(FACTORY, 434).unwrap();
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/434/act",
+            Some(json!({"issue": 434, "choice": "text",
+                        "text": "Adopt both, and keep the ball round.", "by": "janit"})),
+        )
+        .await;
+    samples::check("act.answer.words.json", answer(status, body));
     r.store.clear_pending(FACTORY, 434).unwrap();
     r.floor.will_say(Ok(AnswerOutcome::NotAllowed));
     let (status, body) = r

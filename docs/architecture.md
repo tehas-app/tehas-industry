@@ -202,7 +202,7 @@ or the wrong one.
 | `auth::Served` (workshop) | whether the wizard or Obeya is on | WizardAccess, ObeyaAccess | none | ours |
 | gate-client `ask`, `ask_ok` (no trait) | industry's services asking industry | gate-client over ssh | /bin/sh scripts | half: the factory's reads are named and typed (I6); industry's own take the caller's words and give an `Answer`, read into the caller's type, which holds a `Value` until I8 |
 | `create::Runner` (industry create.rs:106) | every host program; also names the GitHub API root | `System` (create.rs:183) | about 20 test fakes matching argv | the supplier's: program and argv |
-| `factory_api::factory::Backend`, under the `Factory` handle (factory-api factory.rs; re-exported as industry `backend::Backend`) | a factory API command as the factory's user; callers use the handle's named methods (`factory-one-way` 0) | `Incus` (industry backend.rs); fleet `Ssh` (fleet/src/report.rs:251), `sudo incus` over ssh, since I6's second part | factory-api tests/factory.rs; 8 industry test fakes dispatching on tehas argv; fleet's report tests through testing::fake_host | half: callers say `api()`, `limit_set(&LimitSet)`; the trait is still `run(factory, &[String]) -> Output` |
+| `factory_api::factory::Backend`, under the `Factory` handle (factory-api factory.rs; re-exported as industry `backend::Backend`) | a factory API command as the factory's user; callers use the handle's named methods (`factory-one-way` 0) | `Incus` (industry backend.rs); fleet `Ssh` (fleet/src/report.rs:251), `sudo incus` over ssh, since I6's second part | factory-api tests/factory.rs; 8 industry test fakes dispatching on tehas argv; fleet's report tests through testing::fake_host | half: callers say `api()`, `limit_set(&LimitSet)`; the trait is still `run(factory, &[String]) -> Output`, with `run_input` beside it since #1562 for the one command that takes standard input, an answer in words (`Incus` has it; a backend without it says so) |
 | `liveness::Probe` (industry) | a command in the workshop container | backend `Incus` | tests/it/liveness.rs | the supplier's: argv |
 | `millwright::run::HostStart` | approve an issue from the host | industry `ByBackend`, `NoHostStart` | millwright tests | ours |
 | `host::prompt::Prompt` (industry) | asking a person on the terminal | Terminal, Never | common Script | ours |
@@ -471,7 +471,7 @@ and six new), and the four sentences of `workshop::obeya::says`, listed as
 `obeya-sentence` in `api/surface-1.0.txt`. Four more Obeya samples and the
 8 gateway samples are recorded only. The answer press of 2.0 (#1562, the
 expand step), `{issue, choice, text?, by}` on the act route's answer
-action, is public from 2.0.0 with its four samples (`act.answer.*.json`),
+action, is public from 2.0.0 with its five samples (`act.answer.*.json`),
 beside the old press, which goes in 2.0.0 once Obeya 1.0 has moved. `docs/contract.md`, "Obeya's answers",
 has the list, the sentences with their routes and statuses, and the rule
 for a change.

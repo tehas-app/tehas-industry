@@ -1804,6 +1804,16 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Gated::Answer { name, ask } => {
             return gate_answer(&backend, name, ask, &asked, record).await;
         }
+        Gated::AnswerWords { name, issue, by } => {
+            let ask = match gate_words(*issue, by) {
+                Ok(ask) => ask,
+                Err(why) => {
+                    record(&format!("{asked}: refused: {why}"));
+                    return ExitCode::from(industry::gate::REFUSED);
+                }
+            };
+            return gate_answer(&backend, name, &ask, &asked, record).await;
+        }
         Gated::Order(name) | Gated::OrderClear(name) | Gated::OrderSet { name, .. } => {
             // The gate's parse took only lists this builds arguments for.
             let factory = industry::backend::Factory::new(&backend, name);
@@ -1995,6 +2005,25 @@ async fn gate_answer(
             ExitCode::FAILURE
         }
     }
+}
+
+/// The answer in words the gate's standard input holds, for `issue` by
+/// `by`: UTF-8, not empty, at most `factory_api::factory::TEXT_MAX` bytes,
+/// as tehas takes it. One byte more is read only to tell that it is over.
+fn gate_words(issue: u64, by: &str) -> Result<factory_api::factory::AnswerAsk, String> {
+    use std::io::Read as _;
+    let max = factory_api::factory::TEXT_MAX;
+    let mut words = Vec::new();
+    std::io::stdin()
+        .take(max as u64 + 1)
+        .read_to_end(&mut words)
+        .map_err(|e| format!("the words did not read: {e}"))?;
+    if words.len() > max {
+        return Err(format!("the words are more than {max} bytes"));
+    }
+    let words = String::from_utf8(words).map_err(|_| "the words are not UTF-8".to_owned())?;
+    factory_api::factory::AnswerAsk::new(issue, factory_api::factory::Choice::Text(words), by)
+        .ok_or_else(|| "no words came".to_owned())
 }
 
 /// What `industry status --state DIR --json` prints.

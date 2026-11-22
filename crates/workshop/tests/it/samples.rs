@@ -21,6 +21,7 @@ pub const ALL: &[&str] = &[
     "act.answer.not-yours.json",
     "act.answer.nothing-waits.json",
     "act.answer.recorded.json",
+    "act.answer.words.json",
     "act.close.json",
     "act.close.refused.json",
     "act.json",

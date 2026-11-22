@@ -97,7 +97,7 @@ pub async fn ask_ok(
     ok: &[i32],
     busy: &[(i32, &str)],
 ) -> Result<Answer, String> {
-    asked(gate, words, ok, busy, TIMEOUT)
+    asked(gate, words, ok, busy, TIMEOUT, None)
         .await
         .map_err(|e| match e {
             Unanswered::Late => LATE.to_owned(),
@@ -121,15 +121,32 @@ async fn asked(
     ok: &[i32],
     busy: &[(i32, &str)],
     limit: Duration,
+    input: Option<&[u8]>,
 ) -> Result<Answer, Unanswered> {
+    use tokio::io::AsyncWriteExt as _;
     let failed = Unanswered::Failed;
     let mut command = tokio::process::Command::new(&gate.program);
     command
         .args(&gate.args)
         .args(words)
-        .stdin(std::process::Stdio::null())
+        .stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(limit, command.output())
+    let run = async {
+        let mut child = command.spawn()?;
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            stdin.write_all(input).await?;
+            // Closed, so the gate reads to its end.
+            drop(stdin);
+        }
+        child.wait_with_output().await
+    };
+    let out = tokio::time::timeout(limit, run)
         .await
         .map_err(|_| Unanswered::Late)?
         .map_err(|e| failed(format!("{}: {e}", gate.program.display())))?;
@@ -221,8 +238,8 @@ pub enum AnswerFault {
 /// the gate's `factory answer <p> <n> <choice> --by <login>`, which runs the
 /// factory's `tehas answer` and prints what it said as an
 /// [`factory_api::factory::AnswerOutcome`], checked there. An answer in
-/// words is not sent: it takes a file on the factory's machine, which the
-/// gate does not write.
+/// words goes as `factory answer <p> <n> --text - --by <login>`, with the
+/// words on the gate's standard input.
 pub async fn factory_answer(
     gate: &Gate,
     project: &str,
@@ -237,14 +254,31 @@ async fn answer_within(
     ask: &factory_api::factory::AnswerAsk,
     limit: Duration,
 ) -> Result<factory_api::factory::AnswerOutcome, AnswerFault> {
-    let Some(choice) = ask.choice().word() else {
-        return Err(AnswerFault::Failed(
-            "an answer in words does not go through the gate".to_owned(),
-        ));
-    };
+    use factory_api::factory::Choice;
     let n = ask.issue().to_string();
-    let words = ["factory", "answer", project, &n, &choice, "--by", ask.by()];
-    let answer = asked(gate, &words, &[OK], &[], limit)
+    let choice = ask.choice().word();
+    let (words, input): (Vec<&str>, Option<&[u8]>) = match (ask.choice(), &choice) {
+        // The words go on the gate's standard input, never in the request.
+        (Choice::Text(text), _) => (
+            vec![
+                "factory",
+                "answer",
+                project,
+                &n,
+                "--text",
+                "-",
+                "--by",
+                ask.by(),
+            ],
+            Some(text.as_bytes()),
+        ),
+        (_, Some(word)) => (
+            vec!["factory", "answer", project, &n, word, "--by", ask.by()],
+            None,
+        ),
+        (_, None) => return Err(AnswerFault::Failed("a choice with no word".to_owned())),
+    };
+    let answer = asked(gate, &words, &[OK], &[], limit, input)
         .await
         .map_err(|e| match e {
             Unanswered::Late => AnswerFault::Unknown,

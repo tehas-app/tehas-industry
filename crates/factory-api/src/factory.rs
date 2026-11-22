@@ -82,6 +82,24 @@ pub trait Backend {
         args: &[String],
     ) -> impl Future<Output = io::Result<Output>> + Send;
 
+    /// Run `tehas <args>` as the factory's user with `input` on its
+    /// standard input, for an answer in words (`tehas answer --text -`). A
+    /// backend that cannot says so, and nothing runs.
+    fn run_input(
+        &self,
+        factory: &str,
+        args: &[String],
+        input: &[u8],
+    ) -> impl Future<Output = io::Result<Output>> + Send {
+        let _ = (factory, args, input);
+        async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this backend sends no standard input",
+            ))
+        }
+    }
+
     /// Run `tehasbot refresh --pr <pr>` as the factory's user: ask it to
     /// refresh one pull request (`control::refresh`). A backend that cannot
     /// says so, and the ask is made again next turn.
@@ -248,13 +266,18 @@ impl<'a, B: Backend> Factory<'a, B> {
     /// issue waits on, for the next poll. Read what it said with
     /// [`AnswerAsk::outcome`].
     pub fn answer(&self, ask: &AnswerAsk) -> Asked<'a, B> {
-        self.ask(answer_args(ask))
+        let mut asked = self.ask(answer_args(ask));
+        if let Choice::Text(words) = &ask.choice {
+            asked.input = Some(words.clone().into_bytes());
+        }
+        asked
     }
 
     fn ask(&self, args: Vec<String>) -> Asked<'a, B> {
         Asked {
             factory: *self,
             args,
+            input: None,
         }
     }
 }
@@ -265,14 +288,18 @@ impl<'a, B: Backend> Factory<'a, B> {
 pub struct Asked<'a, B> {
     factory: Factory<'a, B>,
     args: Vec<String>,
+    /// What goes on the command's standard input; None for every command
+    /// but an answer in words, which runs as before with none.
+    input: Option<Vec<u8>>,
 }
 
 impl<B: Backend> Asked<'_, B> {
     pub async fn run(self) -> io::Result<Output> {
-        self.factory
-            .backend
-            .run(self.factory.name, &self.args)
-            .await
+        let (backend, name) = (self.factory.backend, self.factory.name);
+        match &self.input {
+            None => backend.run(name, &self.args).await,
+            Some(input) => backend.run_input(name, &self.args, input).await,
+        }
     }
 }
 
@@ -379,6 +406,10 @@ fn words(w: &[&str]) -> Vec<String> {
 /// `option:<k>` (tehas's `api/answer.schema.json`, `answer.option`).
 pub(crate) const OPTION_MAX: u8 = 20;
 
+/// The most bytes of words `tehas answer --text -` reads: 1 MiB, as a
+/// file (tehas host/docs/api.md, "tehas answer"). More, or none, exits 64.
+pub const TEXT_MAX: usize = 1 << 20;
+
 /// The longest account name `--by` takes: GitHub's 39.
 pub(crate) const LOGIN_MAX: usize = 39;
 
@@ -399,14 +430,15 @@ pub enum Choice {
     Update,
     /// End the planning session.
     End,
-    /// A reply in words, which tehas reads from this file on the factory's
-    /// machine, never from standard input. The caller writes the file.
-    Text(std::path::PathBuf),
+    /// A planning question's answer in words, its own answer and never
+    /// beside another choice. It goes to tehas on standard input
+    /// (`--text -`), never in the arguments, at most [`TEXT_MAX`] bytes.
+    Text(String),
 }
 
 impl Choice {
     /// The choice as the word tehas takes, `option:<k>` for an option. None
-    /// for [`Choice::Text`], which is a flag and a file, not a word.
+    /// for [`Choice::Text`], which is a flag and the words, not a word.
     pub fn word(&self) -> Option<String> {
         Some(match self {
             Choice::Retry => "retry".to_owned(),
@@ -460,17 +492,13 @@ impl Choice {
         }
     }
 
-    /// The choice, when tehas would take it: an option in range, a file by
-    /// an absolute path tehas reads as one argument.
+    /// The choice, when tehas would take it: an option in range, words
+    /// that are not empty and at most [`TEXT_MAX`] bytes. A `String` is
+    /// UTF-8 already, which tehas asks too.
     fn checked(self) -> Option<Choice> {
         let ok = match &self {
             Choice::Option(k) => (1..=OPTION_MAX).contains(k),
-            Choice::Text(path) => {
-                path.is_absolute()
-                    && path
-                        .to_str()
-                        .is_some_and(|p| !p.chars().any(char::is_control))
-            }
+            Choice::Text(words) => !words.is_empty() && words.len() <= TEXT_MAX,
             _ => true,
         };
         ok.then_some(self)
@@ -490,7 +518,7 @@ pub struct AnswerAsk {
 
 impl AnswerAsk {
     /// None for an issue number past [`crate::ISSUE_MAX`] or 0, an option
-    /// out of range, a text file not named by an absolute path, or a `by`
+    /// out of range, words that are empty or past [`TEXT_MAX`], or a `by`
     /// that is not a GitHub account name. tehas trusts `--by` as the host's
     /// caller, so the caller names the person it acts for.
     pub fn new(issue: u64, choice: Choice, by: &str) -> Option<AnswerAsk> {
@@ -559,14 +587,12 @@ impl AnswerAsk {
 }
 
 /// The arguments after `tehas` for `ask`: `answer <issue> <choice> --by
-/// <login> --json`, or `answer <issue> --text <file> --by <login> --json`.
+/// <login> --json`, or `answer <issue> --text - --by <login> --json` for
+/// words, which go on standard input.
 pub(crate) fn answer_args(ask: &AnswerAsk) -> Vec<String> {
     let mut out = vec!["answer".to_owned(), ask.issue.to_string()];
     match &ask.choice {
-        Choice::Text(path) => {
-            out.push("--text".to_owned());
-            out.push(path.to_string_lossy().into_owned());
-        }
+        Choice::Text(_) => out.extend(["--text".to_owned(), "-".to_owned()]),
         other => out.extend(other.word()),
     }
     out.extend(["--by".to_owned(), ask.by.clone(), "--json".to_owned()]);

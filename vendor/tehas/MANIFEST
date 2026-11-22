@@ -6,7 +6,7 @@
 # `cargo xtask tehas check --branch --again` pulls the commit
 # again and compares.
 branch refactor/coding-standard-v2
-commit d1953bb18ef2e04734759553960f3d05ff3a4793
+commit eb3f9f58655e10737f24385e3f813dcefb3b901d
 unsigned
 file a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 api/LICENSE
 file 7d192cb48cfb435bed622239c74cbd0fb22d33dd98a1e7cd8e2951bc5f438f52 api/analytics-copy.empty.json
@@ -14,7 +14,7 @@ file 17edfbaff5e15f8001bed94b392010d005800aa8d6923800365c9137ce421151 api/analyt
 file 08b180a213a1f159e9f61ba276a0de6dd34c606725249c90486adcb090fc4b77 api/analytics-copy.schema.json
 file 727be7750f29411e7fbcf9dc96f2da6c5f0fa0a6b32c582f613174bec0d03653 api/answer.option.json
 file be66c235e25ba9f72acd1f95567941a922d357c7c27137a6ec6163cff1a61f21 api/answer.sample.json
-file 4a6bf3485b19a4d35b06a8dd7950307c5600b33b2297bb52845cca4169b39b0f api/answer.schema.json
+file a3b4c826aabe126638328ce2e0b8f231c82e408c1261ccb0d3f88e3091d52075 api/answer.schema.json
 file 73d91cb38064e3a9ec524643835464248bab61254d09e79277e6265237debeb2 api/api.nolog.json
 file 5100cf857f089ee53de725d96554702e7bd591175f9783620a5b934fbe176086 api/api.nopoll.json
 file 34c4bcbffbba6a1bbaeedf0f438e008ee9e7f0f04491c902549feb1bfda8d25c api/api.sample.json
@@ -114,6 +114,7 @@ file f6b59b48151854640983f9ebacec27ffb87ef56bd258e2cc5e5da7de88d4955a api/status
 file 51d6d0dcd55ecd59c4acd2cc4c27317653b5ea9d84d860fd3d5ca36426c1356b api/surface-1.0.txt
 file dc512ed43e8db4dfc31704c2aa66af8c98b8319da4ba23206aabfffa5b70419c api/wake.sample.json
 file f3e923690ef9ace4e19c214fdc36772312ba77d6526b3f0456bc69debdab56e4 api/wake.schema.json
+file 1892bf58d858f3afb52e99a1cf8905c3aae4dc8680082ea115ea6e23292da11d host/docs/api.md
 file d0283623ef57e722fd0eb688a8041589670c608ab780cd3612d06ba6f153d3fd host/fun/IBMPlex-OFL.txt
 file 08949f728dc52d528e69b1667d15c89a5686a4ee9a296ff90983985f99c380f7 host/fun/IBMPlexMono-400.woff2
 file 01d285447409c8a588692162439a038b8cbd7871309ee20267b0d2d91c6e8e22 host/fun/IBMPlexMono-500.woff2
