@@ -359,7 +359,7 @@ why = "At e0c2fdae: mcp/src/main.rs 11, mcp/src/scores.rs 4, millwright/src/mem/
 [[check]]
 id = "pi-wire"
 rule = "R1"
-what = "pi's RPC records are read only in workshop::rpc"
+what = "pi's RPC records are read only in workshop_sessions::rpc"
 pattern = '"(tool_execution_(start|end|update)|message_(update|start|end)|agent_settled|queue_update|extension_ui_request)"|v\["(command|success)"\]'
 files = ["crates/workshop/src/**/*.rs", "crates/workshop-sessions/src/**/*.rs"]
 allowed = ["crates/workshop-sessions/src/rpc.rs"]

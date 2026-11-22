@@ -283,3 +283,18 @@ web_kit::random	#1559
 crates/web-kit	#1564
 web-kit = 	#1564
 \bworkshop::markdown\b	#1564
+
+# The workshop's session modules, moved to workshop-sessions in #1566:
+# callers name them workshop_sessions::<module>.
+\bworkshop::session\b	#1566
+\bworkshop::rpc\b	#1566
+\bworkshop::pacer\b	#1566
+\bworkshop::shift\b	#1566
+\bworkshop::ask\b	#1566
+\bworkshop::scrub\b	#1566
+\bworkshop::scratch\b	#1566
+\bworkshop::shell\b	#1566
+\bworkshop::leftovers\b	#1566
+\bworkshop::feed\b	#1566
+\bworkshop::relay\b	#1566
+\bworkshop::line\b	#1566
