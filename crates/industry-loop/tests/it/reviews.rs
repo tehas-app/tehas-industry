@@ -4,14 +4,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use industry::reviews::{
+use industry_loop::control::refresh::{Closing, Mergeable, Pull};
+use industry_loop::reviews::{
     EVERY, PAGE_MAX, PULLS_MAX, Read, STALE_AFTER, bodies, bodies_query, count, fresh, joined,
     next_page, pulls, query, query_after, refused, unreadable, waiting,
 };
-use industry_loop::control::refresh::{Closing, Mergeable, Pull};
 use serde_json::{Value, json};
 
 const APP: &str = "acme-industry[bot]";
+/// The user agent the reader's client sends, industry's.
+const AGENT: &str = "industry";
 
 /// An open pull request from `branch` by `author`, with its own labels and
 /// those of the issue it closes.
@@ -197,14 +199,12 @@ fn a_count_is_fresh_until_it_is_stale() {
 
 const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
-fn reader(fake: &testing::fake_github::Fake) -> industry::reviews::Reader {
+fn reader(fake: &testing::fake_github::Fake) -> industry_loop::reviews::Reader {
     let app = github_client::App {
         id: 12345,
         pem: KEY.to_owned(),
     };
-    industry::reviews::Reader::new(
-        github_client::Client::new(provision::github::AGENT, app).with_api(&fake.url),
-    )
+    industry_loop::reviews::Reader::new(github_client::Client::new(AGENT, app).with_api(&fake.url))
 }
 
 /// Settings with one factory on `acme/acme-web`, with a `wip` when given.
@@ -345,10 +345,9 @@ async fn a_github_that_does_not_answer_is_waited_on_only_so_long() {
         id: 12345,
         pem: KEY.to_owned(),
     };
-    let mut r = industry::reviews::Reader::new(
-        github_client::Client::new(provision::github::AGENT, app).with_api(&url),
-    )
-    .with_within(Duration::from_millis(200));
+    let mut r =
+        industry_loop::reviews::Reader::new(github_client::Client::new(AGENT, app).with_api(&url))
+            .with_within(Duration::from_millis(200));
     let s = settings_with(Some(3));
     let mut reads = BTreeMap::new();
     let started = std::time::Instant::now();
@@ -373,7 +372,9 @@ fn no_reader_marks_the_wip_unread_and_keeps_the_time_of_the_first_mark() {
     unreadable(&s, &mut reads, &BTreeSet::new(), 1_000, "no secrets");
     unreadable(&s, &mut reads, &BTreeSet::new(), 1_030, "no secrets");
     assert_eq!(reads["web"].at, 1_000);
-    assert!(industry::reviews::due(&s, &reads, &BTreeSet::new(), 1_000 + EVERY).contains(&"web"));
+    assert!(
+        industry_loop::reviews::due(&s, &reads, &BTreeSet::new(), 1_000 + EVERY).contains(&"web")
+    );
     unreadable(&s, &mut reads, &BTreeSet::new(), 1_060, "another reason");
     assert_eq!(reads["web"].at, 1_060);
 }
@@ -494,9 +495,12 @@ fn a_bot_pull_request_from_any_branch_is_asked_for() {
 fn a_factory_industry_refreshes_is_due_without_a_wip() {
     let s = settings_with(None);
     let reads = BTreeMap::new();
-    assert!(industry::reviews::due(&s, &reads, &BTreeSet::new(), 1_000).is_empty());
+    assert!(industry_loop::reviews::due(&s, &reads, &BTreeSet::new(), 1_000).is_empty());
     let refresh = BTreeSet::from(["web".to_owned()]);
-    assert_eq!(industry::reviews::due(&s, &reads, &refresh, 1_000), ["web"]);
+    assert_eq!(
+        industry_loop::reviews::due(&s, &reads, &refresh, 1_000),
+        ["web"]
+    );
 }
 
 /// #824: the bodies of the issues that run or may start are read in a query

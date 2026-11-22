@@ -17,13 +17,12 @@ use std::io;
 use std::path::Path;
 
 use decision::Seconds;
+use factory_api::factory::Output;
 use serde::{Deserialize, Serialize};
 use settings::Settings;
 pub use wire::liveness::{Alert, Part};
 
 use crate::alerts;
-use provision::backend::Output;
-use service_containers::workshop::{CONTAINER, STATE};
 
 /// The check's file in the loop's state directory. It is apart from
 /// `memory.json` so that a part failing when the loop restarts is not
@@ -64,9 +63,10 @@ pub struct Beat {
     pub waiting: Option<Seconds>,
 }
 
-/// Where the workshop's session of `factory` keeps its [`Beat`], in its container.
-pub fn beat_path(factory: &str) -> String {
-    format!("{STATE}/liveness/{factory}.json")
+/// Where the workshop's session of `factory` keeps its [`Beat`], in its
+/// container, whose workshop keeps its state in `state` ([`Probe::state`]).
+pub fn beat_path(state: &str, factory: &str) -> String {
+    format!("{state}/liveness/{factory}.json")
 }
 
 /// One of [`SERVICES`] as systemd says it.
@@ -363,15 +363,13 @@ pub fn factory_alerts(
     out
 }
 
-/// A command in the workshop's container, as root.
+/// A command in the workshop's container, as root. The container is the
+/// host's to name, so the caller gives the probe (industry's
+/// `WorkshopProbe`).
 pub trait Probe {
+    /// Where the workshop keeps its state in its container.
+    fn state(&self) -> &str;
     fn exec(&self, args: &[String]) -> impl Future<Output = io::Result<Output>> + Send;
-}
-
-impl Probe for provision::backend::Incus {
-    async fn exec(&self, args: &[String]) -> io::Result<Output> {
-        self.exec_in(CONTAINER, args).await
-    }
 }
 
 /// What the check reads this turn, of the factories of `[workshop]`. None
@@ -392,7 +390,7 @@ pub async fn gather<P: Probe>(probe: &P, settings: &Settings) -> Option<Reading>
     let mut factories = Vec::new();
     for name in &workshop.factories {
         let max_age = max_age(settings, name, workshop.pass_minutes);
-        let cat = ["cat".to_owned(), beat_path(name)];
+        let cat = ["cat".to_owned(), beat_path(probe.state(), name)];
         let beat = match probe.exec(&cat).await {
             Ok(out) if out.ok() => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
             Ok(out) => Err(format!(

@@ -94,6 +94,7 @@ factory-api const QUESTION
 factory-api const SETTINGS_RULES
 factory-api const START_ORDER
 factory-api const STATE_MOVE
+factory-api const factory::REFRESH_TIMEOUT
 factory-api const factory::TEXT_MAX
 factory-api const settings_rules::CONSOLE
 factory-api const settings_rules::NO_SUCH_VERB
