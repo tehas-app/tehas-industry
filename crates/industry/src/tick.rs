@@ -28,9 +28,9 @@ use serde::{Deserialize, Serialize};
 use settings::{Budget, Settings};
 
 use crate::alerts;
-use crate::backend::{Backend, Factory, Output};
 use crate::reviews;
 use crate::usage;
+use provision::backend::{Backend, Factory, Output};
 
 /// What one factory or pool spent, and what was said when it could not be
 /// read: `None` is not zero, and a budget set with no total to compare is
@@ -62,7 +62,7 @@ pub const API_EVERY: Seconds = 300;
 /// short is no answer, not a failed try, and is made again at the next
 /// read.
 pub const REFRESH_WITHIN: Duration =
-    Duration::from_secs(crate::backend::REFRESH_TIMEOUT.as_secs() + 5);
+    Duration::from_secs(provision::backend::REFRESH_TIMEOUT.as_secs() + 5);
 
 /// What the loop keeps between turns.
 #[derive(Debug, Default)]
@@ -112,7 +112,7 @@ pub struct Memory {
     pub versions: BTreeMap<String, factory_api::Versions>,
     /// Whether the disk guard holds every factory, as this turn read its
     /// finding. None when the loop has no `--state` to find it beside.
-    pub disk: Option<crate::disk::Hold>,
+    pub disk: Option<provision::disk::Hold>,
     /// The factories whose status answered this turn: they are sent
     /// their alerts (`alerts::write_all`).
     pub answered: BTreeSet<String>,
@@ -1168,11 +1168,11 @@ pub fn why_text(why: Why) -> &'static str {
 /// The disk guard's hold at `now`, from the finding beside the loop's
 /// `state`. A directory that cannot be found is a finding that does not
 /// read, which holds.
-fn disk_hold(state: &Path, now: Seconds) -> crate::disk::Hold {
-    let loaded = crate::disk::dir_beside(state)
+fn disk_hold(state: &Path, now: Seconds) -> provision::disk::Hold {
+    let loaded = provision::disk::dir_beside(state)
         .ok_or_else(|| format!("{}: no state directory above it", state.display()))
-        .and_then(|dir| crate::disk::load(&dir));
-    crate::disk::hold(
+        .and_then(|dir| provision::disk::load(&dir));
+    provision::disk::hold(
         loaded.as_ref().map(Option::as_ref).map_err(String::as_str),
         now,
     )

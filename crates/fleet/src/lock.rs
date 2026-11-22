@@ -3,7 +3,7 @@
 //! laptops, or a laptop and a run on the host, cannot move the same
 //! industry at once.
 //!
-//! A copy of `industry::lock_as`, which this crate does not depend on: an
+//! The shape of `settings::lock_as`, with a record of who holds it: an
 //! `flock` on an open file, refused rather than queued. The kernel drops it
 //! when the process ends, however it ends, so a dead unit holds no lock and
 //! nothing here ever clears one. The file also records who took it, so a
@@ -14,7 +14,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::Seconds;
-use crate::layout::Layout;
+use provision::layout::Layout;
 
 /// The lock's file in the fleet state directory. Beside `loop.lock`,
 /// `archive.lock`, `millwright.lock` and `history.lock`, and named apart

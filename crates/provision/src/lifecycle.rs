@@ -872,10 +872,10 @@ async fn move_at<R: Runner, B: Backend>(
     // daily job moves the cursor under it.
     let _lock = match job {
         Some(job) => Some(archive::lock(&job.dir, name).map_err(|e| match e {
-            crate::Locked::Held(path) => {
+            settings::Locked::Held(path) => {
                 format!("another archive holds {path}; upgrade {name} once it has ended")
             }
-            crate::Locked::Failed(e) => e,
+            settings::Locked::Failed(e) => e,
         })?),
         None => None,
     };

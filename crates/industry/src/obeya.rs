@@ -32,13 +32,13 @@ use settings::Settings;
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
-use crate::create::{self, Runner, Step, run_steps};
 use crate::host::release;
-use crate::layout::Layout;
 use crate::workshop::{
     PUT_SH, Put, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program, put_in,
     strings, unless, word,
 };
+use provision::create::{self, Runner, Step, run_steps};
+use provision::layout::Layout;
 use settings::bridge::obeya_address;
 
 /// The container, and the user that runs the service in it.
@@ -59,7 +59,7 @@ pub const KEY_FILE: &str = "/etc/tehas-obeya/key.env";
 /// The digest of what the last run wrote, last of all.
 const APPLIED: &str = "/var/lib/tehas-obeya.applied";
 /// The program, from Obeya's release.
-pub const PROGRAM: &str = crate::layout::release::OBEYA_PROGRAM;
+pub const PROGRAM: &str = provision::layout::release::OBEYA_PROGRAM;
 const UNIT: &str = "tehas-obeya.service";
 /// The filter that keeps the container at its address: Caddy trusts it.
 const FILTERED: &str = "security.ipv4_filtering=true";
@@ -432,7 +432,7 @@ pub fn releases(l: &Layout) -> PathBuf {
 /// Whether the release files of `tag` for `arch` in `dir` are there and
 /// signed with Obeya's `key`.
 fn signed(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<(), String> {
-    let [tarball, _, sig] = crate::layout::release::obeya_files(tag, arch);
+    let [tarball, _, sig] = provision::layout::release::obeya_files(tag, arch);
     let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
     let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| format!("{sig}: {e}"))?;
     release::verify_obeya(key, &data, &signature, tag, &tarball)
@@ -441,12 +441,12 @@ fn signed(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<(), String> {
 /// What Obeya's releases are read with: none when its repository is public,
 /// else a read-only token of industry's app, as for industry's own.
 fn release_token<R: Runner>(r: &R, s: &Settings, tokens: &str) -> Result<Option<String>, String> {
-    if crate::github::is_public(r, crate::layout::release::OBEYA_REPO) {
+    if provision::github::is_public(r, provision::layout::release::OBEYA_REPO) {
         return Ok(None);
     }
     let app =
         github_client::app::App::from(settings::app_id(s, tokens)?, &settings::app_key(tokens)?)?;
-    crate::github::release_token(r, &app, crate::layout::release::OBEYA_REPO)
+    provision::github::release_token(r, &app, provision::layout::release::OBEYA_REPO)
 }
 
 /// The program of the pinned release, unpacked into a directory of its own
@@ -463,7 +463,7 @@ fn program<R: Runner>(
 ) -> Result<PathBuf, Stop> {
     let failed = |e: String| Stop::Failed(format!("Obeya {}: {e}", rel.tag));
     let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
-    let arch = crate::layout::release::arch(&machine).map_err(failed)?;
+    let arch = provision::layout::release::arch(&machine).map_err(failed)?;
     let dir = releases(l).join(&rel.tag);
     if signed(&dir, key, &rel.tag, arch).is_err() {
         // A file left from a broken download, or one changed since, goes.
@@ -473,11 +473,11 @@ fn program<R: Runner>(
         make_private(&dir).map_err(failed)?;
         let token = release_token(r, s, tokens).map_err(failed)?;
         say(&format!("download Obeya {} for {arch}", rel.tag));
-        crate::github::download_release(
+        provision::github::download_release(
             r,
-            crate::layout::release::OBEYA_REPO,
+            provision::layout::release::OBEYA_REPO,
             &rel.tag,
-            &crate::layout::release::obeya_files(&rel.tag, arch),
+            &provision::layout::release::obeya_files(&rel.tag, arch),
             &dir,
             token.as_deref(),
         )
@@ -486,7 +486,7 @@ fn program<R: Runner>(
     }
     say(&format!(
         "{}: signed with Obeya's key",
-        crate::layout::release::obeya_tarball(&rel.tag, arch)
+        provision::layout::release::obeya_tarball(&rel.tag, arch)
     ));
     // Unpacked again on every run, from the tarball just checked.
     let bin = dir.join("bin");
@@ -494,7 +494,7 @@ fn program<R: Runner>(
         std::fs::remove_dir_all(&bin).map_err(|e| failed(format!("{}: {e}", bin.display())))?;
     }
     make_private(&bin).map_err(failed)?;
-    let tarball = dir.join(crate::layout::release::obeya_tarball(&rel.tag, arch));
+    let tarball = dir.join(provision::layout::release::obeya_tarball(&rel.tag, arch));
     run_steps(
         r,
         &[Step::new(
@@ -789,7 +789,7 @@ pub fn create<R: Runner>(
     let container = match (&s.obeya, on.is_empty()) {
         (Some(o), false) => {
             let config = config_json(s, industry_version)?;
-            let answers = crate::layout::answers::load(l).map_err(Stop::Settings)?;
+            let answers = provision::layout::answers::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
                 let problems = names_problems(s, &suffix);
                 if !problems.is_empty() {

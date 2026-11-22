@@ -39,10 +39,10 @@ use std::path::{Path, PathBuf};
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
-use crate::backend::Output;
-use crate::create::{self, Runner, Step, boot_step, run_steps};
-use crate::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::toolchain::{self, Toolchain};
+use provision::backend::Output;
+use provision::create::{self, Runner, Step, boot_step, run_steps};
+use provision::layout::{GATE_USER, Layout, USER as HOST_USER};
 
 /// The container, and the user that runs the workshop in it. The user keeps
 /// millwright's name: the sessions it runs are millwright's.
@@ -1496,7 +1496,7 @@ fn gate_user<R: Runner>(r: &R) -> Result<(), Stop> {
         return Err(Stop::Settings(format!(
             "the {GATE_USER} user's shell is {shell:?}, and sshd runs the gate's command \
              through it; run sudo industry init, which makes it with {}",
-            crate::layout::GATE_SHELL
+            provision::layout::GATE_SHELL
         )));
     }
     let groups = asked(r, "id", &strings(&["-nG", GATE_USER])).unwrap_or_default();
@@ -1713,7 +1713,7 @@ pub fn create<R: Runner>(
             .unwrap_or_default();
         let scope = github_client::app::Scope::read(&[name.to_owned()]);
         let token =
-            crate::github::mint(r, &app, settings_repo, Some(&scope)).map_err(Stop::Failed)?;
+            provision::github::mint(r, &app, settings_repo, Some(&scope)).map_err(Stop::Failed)?;
         run_steps(r, &clone_steps(&c, &token), say).map_err(Stop::Failed)?;
     }
     let public = asked(
@@ -1755,7 +1755,7 @@ pub(crate) fn names_again<R: Runner>(
     s: &settings::Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let Some(domain) = crate::layout::answers::load(l)
+    let Some(domain) = provision::layout::answers::load(l)
         .ok()
         .flatten()
         .and_then(|a| a.names)

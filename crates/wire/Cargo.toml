@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+chrono.workspace = true
 factory-api = { path = "../factory-api" }
 queue = { path = "../queue" }
 serde.workspace = true

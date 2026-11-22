@@ -59,7 +59,7 @@ pub struct Step {
 }
 
 impl Step {
-    pub(crate) fn new(what: &str, program: &'static str, args: Vec<String>) -> Step {
+    pub fn new(what: &str, program: &'static str, args: Vec<String>) -> Step {
         Step {
             what: what.to_owned(),
             program,
@@ -74,14 +74,14 @@ impl Step {
     }
 
     /// Skip it when `program args` exits 0.
-    pub(crate) fn unless_cmd(mut self, program: &'static str, args: &[&str]) -> Step {
+    pub fn unless_cmd(mut self, program: &'static str, args: &[&str]) -> Step {
         self.check = program;
         self.unless = Some(args.iter().map(|a| (*a).to_owned()).collect());
         self
     }
 
     /// Give it `text` on its standard input.
-    pub(crate) fn input(mut self, text: String) -> Step {
+    pub fn input(mut self, text: String) -> Step {
         self.stdin = Some(text);
         self
     }
@@ -688,7 +688,7 @@ const TIMED_OUT: [i32; 2] = [124, 137];
 /// Wait until `container` has booted, see [`boot_state`]. `--wait` cannot do
 /// this: it blocks for as long as the boot lasts, and it returns at once
 /// when the bus is not up yet.
-pub(crate) fn boot_step(container: &str) -> Step {
+pub fn boot_step(container: &str) -> Step {
     let args = [
         BOOT_KILL,
         BOOT_ASK,
@@ -2998,7 +2998,7 @@ fn fetch_release<R: Runner>(
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    pub(crate) fn new(name: &str) -> io::Result<Scratch> {
+    pub fn new(name: &str) -> io::Result<Scratch> {
         static N: AtomicU32 = AtomicU32::new(0);
         // A factory's name is what callers pass; keep the name out of the
         // path if it is not one, so the recursive delete cannot be pointed

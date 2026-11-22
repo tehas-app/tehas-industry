@@ -6,3 +6,5 @@
 # A local memory tool's files.
 /.claude/mind.mv2*
 .superpowers/
+# Python caches, from running scripts/architecture.py.
+__pycache__/

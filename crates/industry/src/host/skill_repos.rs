@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use settings::{InstalledSkillRepo, SKILL_REPOS_FILE, SkillRepo};
 
-use crate::create::{Runner, Step, run_steps};
+use provision::create::{Runner, Step, run_steps};
 
 /// How many annotated tags deep a tag may point before its commit.
 const TAG_DEPTH: usize = 4;
@@ -72,7 +72,7 @@ pub fn resolve<R: Runner>(r: &R, repo: &SkillRepo, token: Option<&str>) -> Resul
         return Ok(repo.git_ref.clone());
     }
     let ask = |path: String| -> Result<Vec<u8>, String> {
-        let (status, body) = crate::github::repo_get(r, &repo.repo, &path, token)
+        let (status, body) = provision::github::repo_get(r, &repo.repo, &path, token)
             .map_err(|e| format!("skills {}: {e}", repo.repo))?;
         if status == 200 {
             Ok(body.to_vec())
@@ -125,7 +125,7 @@ pub fn fetch<R: Runner>(
         let tarball = work.join(format!("{i}.tar.gz"));
         let unpacked = work.join(i.to_string());
         std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
-        crate::github::tarball(r, &repo.repo, &commit, &tarball, token)
+        provision::github::tarball(r, &repo.repo, &commit, &tarball, token)
             .map_err(|e| format!("skills {}: {e}", repo.repo))?;
         run_steps(
             r,

@@ -23,6 +23,9 @@ fleet = { path = "../fleet" }
 gateway = { path = "../gateway" }
 # The patrol's scan user and sudoers rule, which `workshop create` makes.
 patrol = { path = "../patrol" }
+# A factory's machine: create, adopt, the lifecycle, the disk guard, the
+# archive, and the host's layout.
+provision = { path = "../provision" }
 chrono.workspace = true
 futures-util.workspace = true
 serde.workspace = true

@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 use factory_api::Status;
 use industry::alerts::{self, Alert, Change, Kind, Links, Watch};
-use industry::backend::{Backend, Output};
 use industry::tick::Memory;
+use provision::backend::{Backend, Output};
 use serde_json::{Value, json};
 
 /// 2026-11-05T08:00:00Z.
@@ -22,7 +22,7 @@ const LINKS: Links = Links {
 };
 
 fn at(t: i64) -> String {
-    alerts::stamp(t)
+    wire::stamp(t)
 }
 
 /// A status as tehas prints it: not paused, an expiring limit of industry's,
@@ -471,7 +471,7 @@ impl Backend for FakeFactory {
                 let list: Vec<Value> = messages
                     .iter()
                     .map(|(id, level, text, link, at)| {
-                        json!({"id": id, "level": level, "text": text, "link": link, "at": alerts::stamp(*at)})
+                        json!({"id": id, "level": level, "text": text, "link": link, "at": wire::stamp(*at)})
                     })
                     .collect();
                 done(json!({"api": 1, "messages": list}).to_string())

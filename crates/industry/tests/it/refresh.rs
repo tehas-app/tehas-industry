@@ -7,10 +7,10 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use industry::backend::{Backend, Incus, Output};
 use industry::reviews::Read;
 use industry::tick::{Memory, Saved, land_refreshes, send_refreshes, tick, wait_refreshes};
 use industry_loop::control::refresh::{Closing, Mergeable, Outcome, Pull};
+use provision::backend::{Backend, Incus, Output};
 use serde_json::{Value, json};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
@@ -501,8 +501,8 @@ async fn a_slow_runner_does_not_hold_the_limit_back() {
 /// tehasbot's own 20 s on GitHub.
 #[test]
 fn the_asks_wait_out_one_whole_refresh() {
-    assert!(industry::backend::REFRESH_TIMEOUT > Duration::from_secs(20));
-    assert!(industry::tick::REFRESH_WITHIN > industry::backend::REFRESH_TIMEOUT);
+    assert!(provision::backend::REFRESH_TIMEOUT > Duration::from_secs(20));
+    assert!(industry::tick::REFRESH_WITHIN > provision::backend::REFRESH_TIMEOUT);
 }
 
 #[test]

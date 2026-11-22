@@ -7,9 +7,9 @@ use std::path::Path;
 
 use common::Host;
 use industry::host::upgrade::{newer, run};
-use industry::layout::Layout;
-use industry::layout::answers::{Answers, save};
-use industry::layout::release;
+use provision::layout::Layout;
+use provision::layout::answers::{Answers, save};
+use provision::layout::release;
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();

@@ -9,8 +9,8 @@ use std::ops::Deref;
 use std::path::Path;
 
 use fleet::hex::hex;
-use fleet::layout::Layout;
 use fleet::run::{Output, Runner};
+use provision::layout::Layout;
 use testing::fake_host::{self, Reply};
 
 #[derive(Default)]

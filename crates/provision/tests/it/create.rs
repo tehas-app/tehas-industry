@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use crate::common;
 
 use decision::Priority;
-use industry::backend::Output;
-use industry::create::{
+use provision::backend::Output;
+use provision::create::{
     Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
     Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
     forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
@@ -34,6 +34,9 @@ const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const APP_TOKEN: &str = common::MINTED;
+/// The version of industry an install is given: the binary's, passed in,
+/// and no crate's, so a read of a crate's own version fails the tests.
+const INDUSTRY_VERSION: &str = "9.8.7";
 /// How industry asks GitHub for a token of the app's installation.
 const MINT: &str = "POST /app/installations/174742089/access_tokens";
 /// How industry looks up the app's installation on the release repository's owner.
@@ -559,7 +562,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // The copy with the size's concurrency, in the directory the guard owns:
     // the steps name it only while `src` is alive. The prefix is the temp
     // directory the code under test writes into, which is what `create` uses
-    // (crates/industry/src/create.rs:3008): a host with TMPDIR set elsewhere,
+    // (crates/provision/src/create.rs:3008): a host with TMPDIR set elsewhere,
     // as a factory's sandbox has, puts the copy there, and naming `/tmp` here
     // fails on where the file was rather than on what it holds.
     let owned = format!(
@@ -1129,7 +1132,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |l: &str| ran.push(l.to_owned()),
     )
     .unwrap();
@@ -1174,7 +1177,7 @@ fn a_failing_install_check_fails_the_create() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1192,7 +1195,7 @@ fn a_failed_clone_touches_no_machine() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1210,7 +1213,7 @@ fn an_unknown_factory_touches_nothing() {
         &d.repo,
         &d.secrets,
         "nope",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1300,7 +1303,7 @@ fn the_tokens_files_are_private_and_outside_the_repository() {
         &d.repo,
         &inside,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1347,7 +1350,7 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap();
@@ -1388,7 +1391,7 @@ fn create_again_keeps_adopted_state() {
             &d.repo,
             &d.secrets,
             "acme-web",
-            industry::host::release::version(),
+            INDUSTRY_VERSION,
             &mut |_: &str| {},
         )
         .unwrap();
@@ -1428,7 +1431,7 @@ fn create_puts_what_the_machine_table_names_on_the_machine_from_either_source() 
             &d.repo,
             &d.secrets,
             "acme-web",
-            industry::host::release::version(),
+            INDUSTRY_VERSION,
             &mut |_: &str| {},
         )
         .unwrap();
@@ -1656,7 +1659,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap();
@@ -1682,7 +1685,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1783,7 +1786,7 @@ fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<Strin
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |l: &str| {
             said.push(l.to_owned());
         },
@@ -1938,7 +1941,7 @@ fn machine_with_rules(rules: &str) -> Fake {
 
 /// How the create asks the machine's console for its rules.
 fn rules_step() -> Step {
-    industry::create::as_user(
+    provision::create::as_user(
         &machine(),
         Ids {
             uid: 1001,
@@ -2429,22 +2432,8 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
 }
 
 #[test]
-fn secrets_dir_prefers_flag_then_credentials() {
-    let creds = |v: &str| (v == "CREDENTIALS_DIRECTORY").then(|| "/run/credentials/x".to_owned());
-    assert_eq!(
-        industry::secrets_dir(Some(PathBuf::from("/flag")), creds),
-        Some(PathBuf::from("/flag"))
-    );
-    assert_eq!(
-        industry::secrets_dir(None, creds),
-        Some(PathBuf::from("/run/credentials/x"))
-    );
-    assert_eq!(industry::secrets_dir(None, |_| None), None);
-}
-
-#[test]
 fn a_tokens_file_readable_by_root_alone_is_private() {
-    use industry::create::readable_by_others;
+    use provision::create::readable_by_others;
     assert!(!readable_by_others(0o600, 1000));
     assert!(!readable_by_others(0o400, 1000));
     assert!(
@@ -2511,7 +2500,7 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
     let files = ["instance.env".to_owned()];
     let mut setup = setup();
     setup.app_id = Some(APP_ID);
-    setup.app_key = Some(industry::create::app_key_for_setup("tehas"));
+    setup.app_key = Some(provision::create::app_key_for_setup("tehas"));
     let mut src = sources(&files, From::Release { setup: &setup });
     src.app_key = Some(Path::new("/tmp/x/github-app.pem"));
     let steps = install_steps(
@@ -2603,7 +2592,7 @@ fn the_instance_env_names_only_the_industrys_app() {
     // The factory's own app lines go, and only the industry's app is
     // written: tehas 1.x refuses the installation and the login as settings.
     let text = format!("{ENV}{OLD_APP_ENV}");
-    let got = industry::create::with_app_id(&text, APP_ID, None);
+    let got = provision::create::with_app_id(&text, APP_ID, None);
     assert_eq!(got, format!("{ENV}{ID_LINES}"));
     for gone in [
         "TEHAS_GITHUB_APP_INSTALLATION",
@@ -2805,7 +2794,7 @@ fn a_user_token_stops_the_create_before_any_command() {
 /// is no release; it is the owner's to place.
 #[test]
 fn a_tehas_older_than_lowest_is_refused_before_anything_is_touched() {
-    use industry::lifecycle::check_supported;
+    use provision::lifecycle::check_supported;
     assert_eq!(factory_api::LOWEST, "v1.0.0");
     for ok in ["v1.0.0", "v1.0.1", "v1.2.0-beta.2", "v2.0.0", "main"] {
         assert!(check_supported(ok).is_ok(), "{ok}");
@@ -3276,7 +3265,7 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |l: &str| said.push(l.to_owned()),
     )
     .unwrap_err();
@@ -3865,7 +3854,7 @@ fn still_running(program: &str, arg: &str) -> usize {
         head = &program[..1],
         tail = &program[1..],
     );
-    let out = industry::create::System
+    let out = provision::create::System
         .ask("sh", &line(&["-c", &probe]))
         .unwrap();
     String::from_utf8_lossy(&out.stdout)
@@ -3909,20 +3898,20 @@ fn a_question_that_never_answers_times_out_within_the_bound() {
             (
                 "ask",
                 "61",
-                s.spawn(|| timed(|| industry::create::System.ask("sleep", &line(&["61"])))),
+                s.spawn(|| timed(|| provision::create::System.ask("sleep", &line(&["61"])))),
             ),
             (
                 "ask_env",
                 "62",
                 s.spawn(|| {
-                    timed(|| industry::create::System.ask_env("sleep", &line(&["62"]), &env))
+                    timed(|| provision::create::System.ask_env("sleep", &line(&["62"]), &env))
                 }),
             ),
             (
                 "input",
                 "63",
                 s.spawn(|| {
-                    timed(|| industry::create::System.input("sleep", &line(&["63"]), &payload))
+                    timed(|| provision::create::System.input("sleep", &line(&["63"]), &payload))
                 }),
             ),
         ];
@@ -3953,14 +3942,14 @@ fn a_question_of_the_real_runner_is_still_answered() {
     // The bound covers `ask`, `ask_env` and `input`: what they printed before
     // the timeout still comes back, exit status and first line of error
     // among them.
-    let out = industry::create::System
+    let out = provision::create::System
         .ask("sh", &line(&["-c", "printf 'one\\ntwo\\n'"]))
         .unwrap();
     assert_eq!(out.status, Some(0));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "one\ntwo\n");
     assert!(out.stderr.is_empty());
 
-    let out = industry::create::System
+    let out = provision::create::System
         .ask_env(
             "sh",
             &line(&["-c", "printf '%s' \"$ANSWER\""]),
@@ -3969,12 +3958,12 @@ fn a_question_of_the_real_runner_is_still_answered() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "the answer");
 
-    let out = industry::create::System
+    let out = provision::create::System
         .input("cat", &line(&[]), b"a secret\n")
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "a secret\n");
 
-    let out = industry::create::System
+    let out = provision::create::System
         .ask("sh", &line(&["-c", "echo no good >&2; exit 3"]))
         .unwrap();
     assert_eq!(out.status, Some(3));
@@ -3988,7 +3977,7 @@ fn a_question_of_the_real_runner_is_still_answered() {
 fn input_within_waits_its_own_bound() {
     let short = Duration::from_secs(1);
     let began = Instant::now();
-    let e = industry::create::System
+    let e = provision::create::System
         .input_within("sleep", &line(&["65"]), b"", short)
         .unwrap_err();
     let spent = began.elapsed();
@@ -4004,7 +3993,7 @@ fn input_within_waits_its_own_bound() {
 
     let past = ASK_BOUND + Duration::from_secs(2);
     let began = Instant::now();
-    let out = industry::create::System
+    let out = provision::create::System
         .input_within(
             "sh",
             &line(&["-c", &format!("sleep {}; cat", past.as_secs())]),
@@ -4028,7 +4017,7 @@ fn input_within_waits_its_own_bound() {
 fn a_question_given_more_than_a_pipe_holds_is_still_answered() {
     let want = "the whole of a preseed\n".repeat(64 * 1024);
     assert!(want.len() > 1024 * 1024, "only {} bytes", want.len());
-    let out = industry::create::System
+    let out = provision::create::System
         .input("cat", &line(&[]), want.as_bytes())
         .unwrap();
     assert_eq!(out.status, Some(0));
@@ -4044,7 +4033,7 @@ fn a_question_given_more_than_a_pipe_holds_is_still_answered() {
 #[test]
 fn a_child_that_ends_without_taking_its_input_still_gives_its_status() {
     let payload = vec![b'x'; 2 * 1024 * 1024 + 7];
-    let out = industry::create::System
+    let out = provision::create::System
         .input("sh", &line(&["-c", "exit 3"]), &payload)
         .unwrap();
     assert_eq!(out.status, Some(3), "the child's own answer was lost");
@@ -4297,7 +4286,7 @@ fn a_create_over_a_release_at_its_pins_does_not_bootstrap() {
 
 #[test]
 fn a_factory_is_given_industrys_version_whatever_the_secrets_set() {
-    use industry::create::with_industry_version;
+    use provision::create::with_industry_version;
     assert_eq!(
         with_industry_version(
             "GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\nTEHAS_MANAGER_VERSION=v0.0.2\n",
@@ -4319,7 +4308,7 @@ fn create_hands_the_factory_industrys_version() {
     assert!(
         env.ends_with(&format!(
             "# Set by industry: the industry that runs this factory.\nTEHAS_MANAGER_VERSION=v{0}\n",
-            env!("CARGO_PKG_VERSION")
+            INDUSTRY_VERSION
         )),
         "{env}"
     );
@@ -4331,7 +4320,7 @@ fn create_hands_the_factory_industrys_version() {
 /// read of the crate's own fails here.
 #[test]
 fn an_install_writes_the_version_it_is_given() {
-    let version = "9.8.7";
+    let version = INDUSTRY_VERSION;
     let d = Dirs::new();
     let fake = fresh_release_machine();
     create(
@@ -4437,7 +4426,7 @@ fn with_factory_app(d: &Dirs, tag: &str, key: bool) -> settings::Settings {
 #[test]
 fn the_instance_env_of_a_factory_app_names_industrys_app_as_its_millwright() {
     let text = format!("{ENV}TEHAS_MILLWRIGHT_APP=someone[bot]\n");
-    let got = industry::create::with_app_id(&text, 77, Some("acme-industry[bot]"));
+    let got = provision::create::with_app_id(&text, 77, Some("acme-industry[bot]"));
     assert_eq!(
         got,
         format!(
@@ -4448,7 +4437,7 @@ fn the_instance_env_of_a_factory_app_names_industrys_app_as_its_millwright() {
     );
     // Without an app of its own the factory's line goes too: its millwright
     // is the app it acts as.
-    let got = industry::create::with_app_id(&text, APP_ID, None);
+    let got = provision::create::with_app_id(&text, APP_ID, None);
     assert_eq!(got, format!("{ENV}{ID_LINES}"));
 }
 

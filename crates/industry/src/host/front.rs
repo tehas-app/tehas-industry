@@ -11,8 +11,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::create::Runner;
-use crate::layout::Layout;
+use provision::create::Runner;
+use provision::layout::Layout;
 
 /// Where tehas's releases are.
 pub const REPO: &str = "tehas-app/tehas";
@@ -162,7 +162,7 @@ fn fetch<R: Runner>(r: &R, dir: &Path, pin: &Pin) -> Result<(), String> {
     let part = dir.join(".download");
     let _ = std::fs::remove_dir_all(&part);
     let what = format!("download the front of tehas {}", pin.tag);
-    let got = crate::github::download_release(
+    let got = provision::github::download_release(
         r,
         REPO,
         &pin.tag,

@@ -1,0 +1,16 @@
+//! provision's integration tests, one binary: each file here is a module.
+//! The tests that run the built `industry` program stay in industry's.
+
+mod common;
+
+mod adopt;
+mod archive;
+mod create;
+mod disk;
+mod factory_disk;
+mod github;
+mod history;
+mod journal;
+mod lifecycle;
+mod supported_release;
+mod units;

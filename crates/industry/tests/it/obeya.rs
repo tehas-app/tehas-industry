@@ -11,12 +11,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use industry::backend::Output;
-use industry::create::Runner;
 use industry::host::release;
-use industry::layout::Layout;
 use industry::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use industry::workshop::Stop;
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::layout::Layout;
 use serde_json::json;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
@@ -308,11 +308,11 @@ fn world() -> World {
 /// The release of [`TAG`] on the fake GitHub, its tarball signed as
 /// `signature` says.
 fn released(f: &Fake, signature: &str) {
-    let [tarball, sum, sig] = industry::layout::release::obeya_files(TAG, "x86_64");
+    let [tarball, sum, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
     let data = fixture("obeya-release.txt");
     let signature = fixture(signature);
     f.github.release(
-        industry::layout::release::OBEYA_REPO,
+        provision::layout::release::OBEYA_REPO,
         TAG,
         &[
             (tarball.as_str(), data.as_str()),
@@ -401,7 +401,7 @@ fn the_program_comes_from_the_pinned_release_signed_with_obeyas_key() {
     let f = Fake::default();
     fresh(&f);
     let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let [tarball, sum, sig] = industry::layout::release::obeya_files(TAG, "x86_64");
+    let [tarball, sum, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
     assert_eq!(
         f.downloads(),
         [
@@ -481,7 +481,7 @@ fn a_kept_tarball_changed_since_is_downloaded_again() {
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let tarball = w
         .kept()
-        .join(industry::layout::release::obeya_tarball(TAG, "x86_64"));
+        .join(provision::layout::release::obeya_tarball(TAG, "x86_64"));
     std::fs::write(&tarball, "something else").unwrap();
     let again = Fake::default();
     fresh(&again);
@@ -902,9 +902,9 @@ fn a_matching_digest_with_the_unit_stopped_applies_again() {
 }
 
 fn with_names(w: &World, suffix: &str) {
-    industry::layout::answers::save(
+    provision::layout::answers::save(
         &w.l,
-        &industry::layout::answers::Answers {
+        &provision::layout::answers::Answers {
             settings_url: "git@github.com:acme/settings.git".to_owned(),
             settings_dir: None,
             names: Some(suffix.to_owned()),
@@ -1137,7 +1137,7 @@ fn the_samples_are_what_obeya_create_writes() {
             .unwrap_or_else(|| panic!("no {head} in the unit"))
             .to_owned()
     };
-    let files = ["x86_64", "aarch64"].map(|a| industry::layout::release::obeya_files("v1.2.3", a));
+    let files = ["x86_64", "aarch64"].map(|a| provision::layout::release::obeya_files("v1.2.3", a));
     let install = json!({
         "exec_start": line("ExecStart="),
         "environment_file": line("EnvironmentFile="),
@@ -1149,12 +1149,12 @@ fn the_samples_are_what_obeya_create_writes() {
             "{SECRETS}/{}",
             settings::gateway_key_env(settings::MILLWRIGHT)
         ),
-        "program": industry::layout::release::OBEYA_PROGRAM,
+        "program": provision::layout::release::OBEYA_PROGRAM,
         "release": {
             "files": files,
             // As `release::verify_obeya` wants it: product, tag, file.
-            "trusted_comment": format!("{} v1.2.3 {}", industry::layout::release::OBEYA_PROGRAM, files[0][0]),
-            "program_in_tarball": industry::layout::release::OBEYA_PROGRAM,
+            "trusted_comment": format!("{} v1.2.3 {}", provision::layout::release::OBEYA_PROGRAM, files[0][0]),
+            "program_in_tarball": provision::layout::release::OBEYA_PROGRAM,
         },
     });
     sample(

@@ -16,7 +16,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use chrono::{DateTime, SecondsFormat};
 use decision::Seconds;
 use factory_api::{HostMessageLevel, HostMessageSet, HostMessages, Status, host_message_link_ok};
 use futures_util::future::join_all;
@@ -24,8 +23,8 @@ use queue::ticket::label::PAUSE;
 use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 
-use crate::backend::{Backend, Factory, Output};
 use crate::tick::Memory;
+use provision::backend::{Backend, Factory, Output};
 
 /// A ticket that starts this many times within [`RESTART_WINDOW`] holds the
 /// factory: its cycles park or fail and it takes the lane again.
@@ -327,7 +326,7 @@ impl Change {
             Change::Ended(a) => format!(
                 "{name}: alert {} ended; it held since {}",
                 a.kind.word(),
-                stamp(a.since)
+                wire::stamp(a.since)
             ),
         }
     }
@@ -347,14 +346,6 @@ pub fn changes(prev: &[Alert], next: &[Alert]) -> Vec<Change> {
         }
     }
     out
-}
-
-/// A moment as the journal says it: RFC 3339 in UTC, to the second, the way
-/// tehas stamps its own `status --json`.
-pub fn stamp(at: Seconds) -> String {
-    DateTime::from_timestamp(at, 0)
-        .map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true))
-        .unwrap_or_default()
 }
 
 /// The host message an alert is sent as. Its id is

@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Duration;
 
-use industry::analytics;
-use industry::archive::{self, FIRST_CURSOR, archive, check_dir};
-use industry::backend::Output;
-use industry::create::{Machine, Runner, quote};
+use provision::analytics;
+use provision::archive::{self, FIRST_CURSOR, archive, check_dir};
+use provision::backend::Output;
+use provision::create::{Machine, Runner, quote};
 use testing::TestDir;
 
 /// The one shell escaper of the workspace, tested where it can be reached:
@@ -588,11 +588,11 @@ fn an_archive_that_is_not_there_is_refused_before_the_runner_is_asked() {
 fn one_run_of_a_project_holds_its_archive_lock() {
     let d = dir();
     std::fs::create_dir_all(archive::history_dir(d.path(), "acme-web")).unwrap();
-    let held = industry::lock_as(&archive::history_dir(d.path(), "acme-web"), archive::LOCK)
+    let held = settings::lock_as(&archive::history_dir(d.path(), "acme-web"), archive::LOCK)
         .expect("the lock is free to start with");
 
-    match industry::lock_as(&archive::history_dir(d.path(), "acme-web"), archive::LOCK) {
-        Err(industry::Locked::Held(path)) => {
+    match settings::lock_as(&archive::history_dir(d.path(), "acme-web"), archive::LOCK) {
+        Err(settings::Locked::Held(path)) => {
             assert!(
                 path.ends_with("history/acme-web/archive.lock"),
                 "the holder is named: {path}"
@@ -602,11 +602,11 @@ fn one_run_of_a_project_holds_its_archive_lock() {
             drop(second);
             panic!("a second run took the lock of the first")
         }
-        Err(industry::Locked::Failed(e)) => panic!("the lock could not be tried: {e}"),
+        Err(settings::Locked::Failed(e)) => panic!("the lock could not be tried: {e}"),
     }
     drop(held);
     assert!(
-        industry::lock_as(&archive::history_dir(d.path(), "acme-web"), archive::LOCK).is_ok(),
+        settings::lock_as(&archive::history_dir(d.path(), "acme-web"), archive::LOCK).is_ok(),
         "the lock is free again once the run ends"
     );
 }

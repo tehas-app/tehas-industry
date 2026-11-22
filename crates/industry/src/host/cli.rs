@@ -17,9 +17,9 @@ use super::release;
 use super::settings_phase::{self, Needs};
 use super::skill_repos;
 use super::upgrade;
-use crate::create::{Runner, System, run_steps};
-use crate::layout::answers;
-use crate::layout::{Layout, USER};
+use provision::create::{Runner, System, run_steps};
+use provision::layout::answers;
+use provision::layout::{Layout, USER};
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
@@ -707,8 +707,8 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
     match settings::load(&dir) {
         Ok(s) => {
             s.notes.iter().for_each(|n| say(n));
-            let mut refused = crate::lifecycle::unsupported(&s);
-            refused.extend(crate::lifecycle::unset_required(&s));
+            let mut refused = provision::lifecycle::unsupported(&s);
+            refused.extend(provision::lifecycle::unset_required(&s));
             refused.extend(match &secrets {
                 Some(secrets) => secrets_refused_in(&s, &dir, secrets),
                 None => host_secrets_refused(&s),
@@ -745,7 +745,7 @@ fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Ve
     }
     checked_layers(s)
         .iter()
-        .flat_map(|file| crate::create::refused_in(secrets, repo, file))
+        .flat_map(|file| provision::create::refused_in(secrets, repo, file))
         .collect()
 }
 
@@ -792,7 +792,7 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
         .ok();
     let mut args = vec![format!(
         "--setenv=INDUSTRY_BY={}",
-        crate::hold::who(by.as_deref())
+        provision::hold::who(by.as_deref())
     )];
     args.extend(elevate(&l, &dir, rest));
     let ran = std::process::Command::new("systemd-run")
@@ -838,13 +838,13 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
     if !uname.ok() {
         return Err(format!("ssh {target}: {}", uname.failure()));
     }
-    let arch = crate::layout::release::arch(&String::from_utf8_lossy(&uname.stdout))?;
+    let arch = provision::layout::release::arch(&String::from_utf8_lossy(&uname.stdout))?;
     let dir = std::env::temp_dir().join(format!("industry-bootstrap-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let done = (|| {
         say(&format!("download {tag} for {arch}"));
         bootstrap::download(&r, tag, arch, &dir)?;
-        let [tarball, _, sig] = crate::layout::release::files(tag, arch);
+        let [tarball, _, sig] = provision::layout::release::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         release::verify(&data, &signature, tag, &tarball)?;
@@ -883,7 +883,7 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
         return Some(c);
     }
     let verify = |dir: &Path, tag: &str, arch: &str| {
-        let [tarball, _, sig] = crate::layout::release::files(tag, arch);
+        let [tarball, _, sig] = provision::layout::release::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         release::verify(&data, &signature, tag, &tarball)
@@ -918,7 +918,7 @@ fn fleet_command(rest: &[String]) -> ExitCode {
         }
     };
     let now = net::now();
-    match fleet::unlock::host(&fleet::layout::Layout::system(), &form, now) {
+    match fleet::unlock::host(&provision::layout::Layout::system(), &form, now) {
         Ok((lines, code)) => {
             lines.iter().for_each(|l| println!("{l}"));
             ExitCode::from(code)

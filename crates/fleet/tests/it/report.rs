@@ -299,6 +299,17 @@ fn a_factory_toml_with_no_tag_or_a_malformed_one_is_a_settings_problem() {
     }
 }
 
+/// The version industry-fleet ships with, industry's, as
+/// crates/industry/Cargo.toml names it: read from the file, since fleet does
+/// not depend on industry.
+fn industry_version() -> String {
+    include_str!("../../../industry/Cargo.toml")
+        .lines()
+        .find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"'))
+        .expect("industry's Cargo.toml names its version")
+        .to_owned()
+}
+
 #[test]
 fn the_hosts_release_is_what_the_host_says_never_this_programs_version() {
     let dir = settings(FLEET);
@@ -323,7 +334,7 @@ fn the_hosts_release_is_what_the_host_says_never_this_programs_version() {
     );
     // The host answering this program's own version is shown as that, and
     // a host that answers something else is never shown as this version.
-    let own = format!("v{}", industry::host::release::version());
+    let own = format!("v{}", industry_version());
     assert_ne!(own, "v0.10.1");
     // Only the host lines: a factory's tehas tag may be the same number.
     let lines = r.lines();

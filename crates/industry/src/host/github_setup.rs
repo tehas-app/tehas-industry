@@ -26,10 +26,10 @@ use settings::{Backend, Settings, Source, envfile};
 use super::creds;
 use super::prompt::Prompt;
 use super::settings_phase;
-use crate::create::Runner;
-use crate::github::{self, App};
-use crate::layout::Layout;
-use crate::layout::release;
+use provision::create::Runner;
+use provision::github::{self, App};
+use provision::layout::Layout;
+use provision::layout::release;
 
 /// The app's repository permissions (spec, "App permissions"): the same
 /// seven a standalone factory's app holds. No workflows, no administration,

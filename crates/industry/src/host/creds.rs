@@ -4,8 +4,8 @@
 
 use settings::envfile::sets;
 
-use crate::create::Runner;
-use crate::layout::Layout;
+use provision::create::Runner;
+use provision::layout::Layout;
 
 /// The layer a factory's own secrets are in, or the shared one.
 pub fn layer(factory: Option<&str>) -> String {
@@ -369,7 +369,7 @@ fn restart_readers<R: Runner>(
 /// Whether a failed `systemctl` said the unit hit its start limit. systemctl
 /// says so in words only: "start of the service was attempted too often",
 /// or "start-limit-hit" from the unit's result.
-fn start_limit_hit(out: &crate::backend::Output) -> bool {
+fn start_limit_hit(out: &provision::backend::Output) -> bool {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), out.stderr);
     text.contains("attempted too often") || text.contains("start-limit-hit")
 }

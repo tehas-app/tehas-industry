@@ -1,6 +1,6 @@
 //! The host industry runs on: the secrets, and `init`, `bootstrap` and
 //! `upgrade`, which set it up and keep it, on the host's layout
-//! ([`crate::layout`]; docs/specs/2026-10-23-install.md). Each part returns
+//! ([`provision::layout`]; docs/specs/2026-10-23-install.md). Each part returns
 //! the commands to run, as `create` does, so the tests run them against a
 //! fake.
 
