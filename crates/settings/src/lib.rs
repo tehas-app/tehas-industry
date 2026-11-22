@@ -4092,7 +4092,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     for (name, path) in dirs {
         let at = format!("factories/{name}");
         // A factory's machine is the Incus container of its name, so a
-        // factory under one of these would be taken for the workshop's.
+        // factory under that name would be taken for the workshop's.
         if workshop_file.is_some() && name == WORKSHOP_CONTAINER {
             problems.push(format!(
                 "{at}: {name} is the workshop's container; pick another project name"

@@ -46,7 +46,7 @@ use provision::layout::{GATE_USER, Layout, USER as HOST_USER};
 
 /// The container, and the user that runs the workshop in it. The user keeps
 /// millwright's name: the sessions it runs are millwright's.
-pub const CONTAINER: &str = "workshop";
+pub const CONTAINER: &str = settings::WORKSHOP_CONTAINER;
 pub const USER: &str = "millwright";
 pub const HOME: &str = "/home/millwright";
 /// The workshop's state: transcripts, shift records, its database, gh's files and
@@ -843,11 +843,10 @@ pub fn sudoers(command: &str) -> String {
     )
 }
 
-/// Whether the workshop's container is here: [`CONTAINER`], or none yet.
-pub fn container_here<R: Runner>(r: &R) -> Option<&'static str> {
+/// Whether the workshop's container, [`CONTAINER`], is here yet.
+pub fn has_container<R: Runner>(r: &R) -> bool {
     r.ask("incus", &strings(&["info", CONTAINER]))
         .is_ok_and(|o| o.ok())
-        .then_some(CONTAINER)
 }
 
 fn is_gate_line(l: &str) -> bool {

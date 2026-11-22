@@ -526,8 +526,10 @@ TEHAS_TICKET_CONCURRENCY	#1587
 \bstore_schema\b	#1591
 \bread_store_schema\b	#1591
 # The workshop's names before the renames, foreman's and the chat era's,
-# and their refusals, removed at I12's fourth pull request: 1.0 refuses each
-# at load or on its own upgrade, so no host comes to 2.0 under them.
+# and their refusals, removed at I12's fourth pull request: 1.0 refuses the
+# tables at load, and industry upgrade unsets any secret under the old names
+# (settings::unused_secrets, which spells them INDUSTRY_<old>_ so that these
+# lines do not match it).
 INDUSTRY_FOREMAN_	#1592
 INDUSTRY_CHAT_APP_KEY	#1592
 \bforeman_secret\b	#1592

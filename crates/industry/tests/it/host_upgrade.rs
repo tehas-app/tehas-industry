@@ -1497,6 +1497,37 @@ fn an_upgrade_unsets_the_cycle_token() {
     );
 }
 
+/// A secret under the workshop's names before the renames is unset from the
+/// shared layer and each factory's, after the gates, as the cycle token is.
+#[test]
+fn an_upgrade_unsets_the_workshops_old_secret_names() {
+    let (_r, l, h) = host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!(
+            "INDUSTRY_FOREMAN_APP_KEY=old\nINDUSTRY_CHAT_APP_KEY=older\n{}",
+            app_secrets()
+        ),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    for old in ["INDUSTRY_FOREMAN_APP_KEY", "INDUSTRY_CHAT_APP_KEY"] {
+        assert!(
+            said.iter()
+                .any(|s| s.starts_with(&format!("{old} unset: "))),
+            "{old}: {said:#?}"
+        );
+        for layer in ["industry.env", "acme-web.env"] {
+            assert!(
+                said.iter()
+                    .any(|s| *s == format!("{old} removed from {layer}")),
+                "{old} in {layer}: {said:#?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_rewrite_that_stops_part_way_says_what_it_did() {
     let (_r, l, h) = host();

@@ -164,7 +164,7 @@ impl Drop for Scratch {
 }
 
 /// A layer's names to unset, each with what is said of it.
-type Unset = Vec<(&'static str, String)>;
+type Unset = Vec<(String, String)>;
 
 /// The rewrite of a 1.0.x configuration to the 2.0 form: worked out before
 /// any gate, and applied only once every gate has passed, so a refused
@@ -238,7 +238,7 @@ fn apply_rewrite<R: Runner>(
         for (_, why) in names {
             say(why);
         }
-        let only: Vec<&str> = names.iter().map(|(n, _)| *n).collect();
+        let only: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
         if let Err(e) = creds::unset(r, l, factory.as_deref(), &only, say) {
             let left: Vec<String> = p.unset[i..]
                 .iter()
@@ -696,7 +696,7 @@ fn workshop<R: Runner>(
     if current.workshop.is_none() {
         return Ok(());
     }
-    if service_containers::workshop::container_here(r).is_none() {
+    if !service_containers::workshop::has_container(r) {
         say("no workshop container here; workshop create makes it");
         return Ok(());
     }

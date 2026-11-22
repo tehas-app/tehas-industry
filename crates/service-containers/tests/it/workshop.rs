@@ -2346,13 +2346,6 @@ fn put_writes_its_standard_input() {
     assert_eq!(names, ["secret"], "nothing left beside it");
 }
 
-// --- The container's name -----------------------------------------------
-
-#[test]
-fn no_factory_can_take_the_workshops_container_name() {
-    assert_eq!(settings::WORKSHOP_CONTAINER, workshop::CONTAINER);
-}
-
 #[test]
 fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
     let mut s = all_secrets();
@@ -2370,22 +2363,32 @@ fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
 }
 
 /// The names from before the workshop rename are read by nothing: a host
-/// that still holds one starts the workshop, and the container gets none.
+/// that still holds one starts the workshop, and neither its name nor its
+/// value reaches any command line, environment or input.
 #[test]
 fn a_secret_under_an_old_name_is_handed_to_no_one() {
+    let old = [
+        ("INDUSTRY_FOREMAN_APP_KEY", "foreman-sentinel-6d1f"),
+        ("INDUSTRY_CHAT_APP_KEY", "chat-sentinel-93ab"),
+    ];
     let mut s = all_secrets();
-    s.push(("INDUSTRY_FOREMAN_APP_KEY", app_key_b64()));
-    s.push(("INDUSTRY_CHAT_APP_KEY", app_key_b64()));
+    s.extend(old.iter().map(|(k, v)| (*k, (*v).to_owned())));
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
     let f = Fake::default();
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
-    for old in ["INDUSTRY_FOREMAN_APP_KEY", "INDUSTRY_CHAT_APP_KEY"] {
-        let file = format!("/var/lib/industry-workshop/secrets/{old}");
-        assert!(f.input_of(&file).is_none(), "{old}");
-        assert!(!f.ran().iter().any(|c| c.contains(old)), "{old}");
+    let mut seen = f.every_line();
+    for (line, text) in f.inputs.borrow().iter() {
+        seen.push(line.clone());
+        seen.push(text.clone());
+    }
+    for (name, value) in old {
+        for text in &seen {
+            assert!(!text.contains(name), "{name}: {text}");
+            assert!(!text.contains(value), "{name}'s value: {text}");
+        }
     }
 }
 
