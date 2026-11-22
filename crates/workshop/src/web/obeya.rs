@@ -1293,8 +1293,11 @@ impl App {
                 Err(_) => error(StatusCode::BAD_REQUEST, "the body is not a press"),
             };
         }
+        // An answer is the press with `by`, above: `{"kind": "answer"}`
+        // alone names no word and is no press.
         let action = match serde_json::from_value::<queue::ticket::Action>(asked) {
-            Ok(queue::ticket::Action::Log { .. }) | Err(_) => {
+            Ok(queue::ticket::Action::Log { .. } | queue::ticket::Action::Answer { .. })
+            | Err(_) => {
                 return error(StatusCode::BAD_REQUEST, "the body is not a press");
             }
             Ok(a) => a,
@@ -1312,14 +1315,6 @@ impl App {
             .is_none_or(|tab| lock(&tab.synced).view.is_none());
         if action == queue::ticket::Action::Top && unread {
             return error(StatusCode::CONFLICT, UNREAD_QUEUE);
-        }
-        if let queue::ticket::Action::Answer { choice } = &action {
-            let press = ticket_chat::AnswerPress::Label(choice);
-            if let Err(r) = self.answer_routed(t, setup, number, person, press).await {
-                return *r;
-            }
-            let said = Some(ticket_chat::ANSWER_SAID.to_owned());
-            return self.obeya_ticket_saying(f, n, person, said).await;
         }
         if let queue::ticket::Action::Close { .. } = action {
             let said = match self.close_on(t, setup, number, person, &action).await {
@@ -1341,9 +1336,7 @@ impl App {
 
     /// The answer action of `POST .../ticket/<n>/act` from industry 2.0:
     /// `{"issue", "choice", "text"?, "by"}` (tehas-obeya#61), sent to the
-    /// factory's `tehas answer` ([`App::answer_routed`]). The old answer
-    /// press, `{"kind": "answer", "choice": "<box>"}`, is refused with 409
-    /// there, and goes at the contract step.
+    /// factory's `tehas answer` ([`App::answer_routed`]).
     async fn obeya_answer(
         &self,
         f: &str,
@@ -1359,8 +1352,7 @@ impl App {
             Ok(ask) => ask,
             Err(why) => return error(StatusCode::BAD_REQUEST, why),
         };
-        let press = ticket_chat::AnswerPress::Ask(&ask);
-        if let Err(r) = self.answer_routed(t, setup, number, person, press).await {
+        if let Err(r) = self.answer_routed(t, setup, number, person, &ask).await {
             return *r;
         }
         let said = Some(ticket_chat::ANSWER_SAID.to_owned());

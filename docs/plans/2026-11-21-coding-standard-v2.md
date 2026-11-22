@@ -993,29 +993,28 @@ floors.
     label, come greyed out with the refusal in `question.why`, until
     `tehas question` (tehas T12.1d) lets the next pull request move them
     onto the new press. `act.answer.json` is now the old press's 409.
-  - **Open: `question.answers` and `stop.answers`** (asked by Obeya). The
-    ticket view is to give each box its choice word, `[{label, choice}]`,
-    and a stop its choices, from tehas's question record, the list `tehas
-    answer` checks against, never from box places. At 783f84f0 no factory
-    read gives that record: it is the state store's `options_json`
-    (`plan-show`), internal to tehas. tehas's `tehas question` (T12.1d,
-    coming) is that read (hard rule 1). Until then the ticket page's
-    answer buttons and the terminal's answers send the old press, which a
-    tehas 2.0 factory refuses, so the view greys them out with the reason;
-    the reply press still works.
-  - **Contract step: open.** Once Obeya 1.0 sends the new press, the old
-    answer press, `ticket_chat::answer_tick`, `queue::question::tick`,
-    `Issues::tick` and `act.answer.json` go, with `retired.names`. The tick
-    path stays in the code until then, though no answer press reaches it.
-    From #1576 on this branch the old press is refused before Obeya moves:
-    Obeya's switch comes after its O4.6, and its answer buttons get 409
-    until then. The owner's call of 2026-11-22 (the trio only): nothing
-    from the branch is deployed, and Obeya's branch moves before the
-    trio. Until
-    then `Pending.choice` holds the old press's box labels and the new
-    press's choice words together (`End this planning session` beside
-    `end`), and a repeat is told by the same text; the contract step leaves
-    only the choice words.
+  - **`question.answers` and `stop.answers`: done** (#1562, after tehas
+    T12.1d, tehas#2830 at 08c6f5ff). factory-api's `Factory::question`
+    runs `tehas question <n> --json` and reads it into `QuestionOutcome`
+    (`Waits { question }`, exit 3 `NothingWaits`, anything else an
+    error), feature word `question` in `OPTIONAL`. The gate's `factory
+    question <p> <n>` and gate-client's `factory_question` carry it, and
+    `Floor::question` reads it for the ticket view while a question or a
+    stop shows. The view gives `question.answers` and `stop.answers`,
+    `[{label, choice}]`, from it alone; `question.choices` went (Obeya
+    reads only `answers`). A factory answers only with both `answer` and
+    `question`.
+  - **Contract step: done** (#1562, the same pull request). The old answer
+    press is no press (400), and `queue::question`, `Tick`, `Step::tick`,
+    `Issues::tick`, `Gh::save_tick`, `ticket_chat::answer_tick`,
+    `plan_question`, `choices`, `AnswerPress`, `OLD_PRESS` and
+    `act.answer.json` went; the distinctive removed names are in
+    `retired.names`. The workshop's buttons,
+    the terminal and the assistant's proposals send the new press with
+    the words of `answers`. "Changed in 2.0" lists the old press and the
+    box labels, with Obeya as reader (tehas-obeya#61, #81). `Pending.choice`
+    holds choice words only. The pull request waits for Obeya's ack of the
+    sample changes.
 
 Done when: the surface test holds the 2.0 list, and each reader of a
 changed term has its change open or merged.
@@ -1208,3 +1207,4 @@ of main, each grade.
 | 2026-11-22 | I9, the Protolab (tehas T14, tehas#2826; tehas-obeya#80): factory-api's `Status::prototypes` and `Prototype` go (4 lines of `api/surface-1.0.txt`, listed in the contract's "Changed in 2.0"); `label::PROTOTYPE` goes and `label::DROPPED_UPSTREAM` holds `tehas:prototype` apart for the labels test until tehas's T14 is vendored; the ticket page's first stage is renamed Idea (key `idea`, `now` with the box on it until in line, `done` after), and `progress::Lab`, `lab_url`, `Mark::Skip` and `Part::Ago` go, with the renderer's part kind `ago` (a stage fact's `ago` stays); the Obeya samples with a progress line re-recorded, `act.json` at Idea with `detail.at` 0 and the rest with every `at` unchanged; the Protolab parked in `docs/specs/parked-protolab.md`; `factory create` asks only `tehas-preview.timer` before it starts the edge router; the contract's rules let a public name go before I9 when the owner's 2.0 decision removes its thing (#1550, #1577); every check's count unchanged | #1577 |
 | 2026-11-22 | I7 step 9, `workshop-sync` (a prep commit, a pure `git mv` commit, then the edits): github, fields, milestones, ticket_chat, tickets, progress, flow, obeya with obeya/says.rs and `ObeyaAccess`, assistant, news, watch, store, the read halves achievements, activity and liveness, board and the new ports moved whole into the new crate, with their tests and fixtures; every caller asks `workshop_sync::<module>`, with no re-export left. First, in the workshop: `Known`, `Usage`, `Book` and `SLOTS` moved beside `Board`, the stand-in traits and `GitHubSignIn` into `ports`, the one place I4 swaps, and the passes reach the App through `watch::Hub`, so workshop-sync names no workshop; after review the Hub holds the 8 calls that need the App and `board()`, the 20 calls on the kept state alone are `Board`'s, the live line is read into a `LiveLine` in the pass, `AnswerFault` is `ports::AnswerFault` (in retired.names as `watch::AnswerFault`), and the passes' tests run in workshop-sync on `Hubbed`, an in-memory `Hub`. The OBEYA and OBEYA_SAYS paths moved, with `obeya-sentences`' allowed path, what and why, and contract.md's `obeya-sentence` and release-tracker rows and the path under its sentences heading. New check `workshop-sync-inward` at 0; workshop-sync in the patterns of `core-inward`, `adapters-inward` and `shared-inward`, and in `pi-wire`'s files; `foreign-sql` and `github-statuses` read the moved files. `tests-reach` 262 to 264 (board and ports public; workshop 33 to 18 at the root, workshop-sync 17), `untyped-fields` 53 to 54 (board's `Synced::open`, now `pub`); every other count unchanged. Tests 1,106 before and after (workshop 670, workshop-sync 436). Public items 4605 to 4628; `api/surface-1.0.txt` unchanged | #1578 |
 | 2026-11-22 | I12, clean house: the owner's rule (no backwards compatibility, through work-a7), `cargo xtask config-check`, the annex `docs/plans/2026-11-22-clean-house.md` with the inventory, what is kept, six items waiting on work-a7 and the order of pull requests; work-a7 named the trio's program manager, with the leads | #1579 |
+| 2026-11-22 | #1562, `tehas question` and the contract step: tehas vendored at 08c6f5ff (tehas#2830); factory-api `QUESTION` and `Factory::question` with `QuestionOutcome`, `Question`, `Offered`, `QuestionKind` public; the gate's `factory question`, gate-client's `factory_question`, `Floor::question`; the view's `question.answers` and `stop.answers` in place of `question.choices`; the buttons, the terminal and proposals on the new press; the old press, the tick path and `act.answer.json` gone, the distinctive removed names in `retired.names`; `ticket.stopped.json` recorded; I12 items 16 and 18 done | #1562 |

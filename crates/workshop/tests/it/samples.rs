@@ -16,7 +16,6 @@ pub const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/obeya"
 /// tehas-obeya to read as current. `config.json` and `install.json` are
 /// written by service-containers' tests (`crates/service-containers/tests/it/obeya.rs`).
 pub const ALL: &[&str] = &[
-    "act.answer.json",
     "act.answer.not-allowed.json",
     "act.answer.not-yours.json",
     "act.answer.nothing-waits.json",
@@ -76,6 +75,7 @@ pub const ALL: &[&str] = &[
     "ticket.missing.json",
     "ticket.ready.json",
     "ticket.running.json",
+    "ticket.stopped.json",
     "tickets.json",
     "tickets.unread.json",
     "who.factory.json",

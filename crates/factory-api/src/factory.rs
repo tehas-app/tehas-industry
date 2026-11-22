@@ -273,6 +273,14 @@ impl<'a, B: Backend> Factory<'a, B> {
         asked
     }
 
+    /// `tehas question <issue> --json`: the question the issue waits on and
+    /// the choices it offers, each in the word [`Factory::answer`] takes.
+    /// None, and nothing run, for an issue number tehas would refuse. Read
+    /// what it said with [`QuestionOutcome::read`].
+    pub fn question(&self, issue: u64) -> Option<Asked<'a, B>> {
+        Some(self.ask(question_args(issue)?))
+    }
+
     fn ask(&self, args: Vec<String>) -> Asked<'a, B> {
         Asked {
             factory: *self,
@@ -642,9 +650,10 @@ pub(crate) struct AnswerQuestion {
     pub(crate) kind: QuestionKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+/// The kind of question that waits on an issue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum QuestionKind {
+pub enum QuestionKind {
     /// A stopped ticket's.
     Park,
     /// A planning session's.
@@ -714,5 +723,223 @@ impl Answered {
             Some(p) => Err(<serde_json::Error as serde::de::Error>::custom(p).into()),
             None => Ok(a),
         }
+    }
+}
+
+/// The arguments after `tehas` for `question <issue> --json`. None for an
+/// issue number past [`crate::ISSUE_MAX`] or 0.
+pub(crate) fn question_args(issue: u64) -> Option<Vec<String>> {
+    (1..=crate::ISSUE_MAX)
+        .contains(&issue)
+        .then(|| words(&["question", &issue.to_string(), "--json"]))
+}
+
+/// What `tehas question` said of an issue (tehas host/docs/api.md, "tehas
+/// question"). It is what crosses the gate. A [`Question`] in it, read by
+/// [`QuestionOutcome::read`] or read back from the gate, has passed the
+/// same checks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case")]
+pub enum QuestionOutcome {
+    /// 0: this question waits on the issue.
+    Waits { question: Question },
+    /// 3: no question waits on the issue.
+    NothingWaits,
+}
+
+/// The question an issue waits on, as `tehas question` gives it. Its fields
+/// are read through its methods, and it is made only from what passes
+/// [`Question::checked`]: by [`QuestionOutcome::read`], or by reading it
+/// back as JSON.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "QuestionWire")]
+pub struct Question {
+    issue: u64,
+    id: u64,
+    kind: QuestionKind,
+    asked_at: DateTime<Utc>,
+    choices: Vec<Offered>,
+}
+
+/// A [`Question`] as JSON gives it, before its checks.
+#[derive(Deserialize)]
+struct QuestionWire {
+    issue: u64,
+    id: u64,
+    kind: QuestionKind,
+    asked_at: DateTime<Utc>,
+    choices: Vec<Offered>,
+}
+
+impl TryFrom<QuestionWire> for Question {
+    type Error = String;
+
+    fn try_from(w: QuestionWire) -> Result<Question, String> {
+        Question::checked(w)
+    }
+}
+
+impl Question {
+    /// The question `w` holds, when it is one tehas would give: an issue
+    /// and an id from 1, and choices of its own kind, each offered once.
+    /// The one check of a question, whichever way it is read.
+    fn checked(w: QuestionWire) -> Result<Question, String> {
+        let problem = if w.issue == 0 {
+            Some("issue 0")
+        } else if w.id == 0 {
+            Some("question id 0")
+        } else if w.choices.iter().any(|c| c.choice.asks() != w.kind) {
+            Some("a choice of another kind of question")
+        } else if w
+            .choices
+            .iter()
+            .enumerate()
+            .any(|(i, c)| w.choices[..i].iter().any(|o| o.choice == c.choice))
+        {
+            Some("a choice offered twice")
+        } else {
+            None
+        };
+        match problem {
+            Some(p) => Err(p.to_owned()),
+            None => Ok(Question {
+                issue: w.issue,
+                id: w.id,
+                kind: w.kind,
+                asked_at: w.asked_at,
+                choices: w.choices,
+            }),
+        }
+    }
+
+    pub fn issue(&self) -> u64 {
+        self.issue
+    }
+
+    /// The id of its comment.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn kind(&self) -> QuestionKind {
+        self.kind
+    }
+
+    pub fn asked_at(&self) -> DateTime<Utc> {
+        self.asked_at
+    }
+
+    /// Exactly the choices it offers, in the order it lists them. An answer
+    /// in words, which a planning question always takes, is not among them.
+    pub fn choices(&self) -> &[Offered] {
+        &self.choices
+    }
+}
+
+/// One choice a question offers: the words a person sees, and the choice
+/// [`Factory::answer`] sends for it, written as its word. It reads only with
+/// words and a word [`Choice::from_word`] takes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "OfferedWire")]
+pub struct Offered {
+    label: String,
+    #[serde(serialize_with = "choice_word")]
+    choice: Choice,
+}
+
+/// An [`Offered`] as JSON gives it, before its checks.
+#[derive(Deserialize)]
+struct OfferedWire {
+    label: String,
+    choice: String,
+}
+
+impl TryFrom<OfferedWire> for Offered {
+    type Error = String;
+
+    fn try_from(w: OfferedWire) -> Result<Offered, String> {
+        if w.label.is_empty() {
+            return Err("a choice with no words".to_owned());
+        }
+        let choice = Choice::from_word(&w.choice)
+            .ok_or_else(|| format!("{:?} is not a choice tehas takes", w.choice))?;
+        Ok(Offered {
+            label: w.label,
+            choice,
+        })
+    }
+}
+
+impl Offered {
+    /// The words a person sees.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// The choice the answer press sends; never [`Choice::Text`].
+    pub fn choice(&self) -> &Choice {
+        &self.choice
+    }
+}
+
+/// A [`Choice`] as its word. An offered choice is never words, which have
+/// none.
+fn choice_word<S: serde::Serializer>(c: &Choice, s: S) -> Result<S::Ok, S::Error> {
+    match c.word() {
+        Some(w) => s.serialize_str(&w),
+        None => Err(serde::ser::Error::custom(
+            "an answer in words is no choice offered",
+        )),
+    }
+}
+
+/// What `tehas question --json` printed (tehas `api/question.schema.json`,
+/// version 1). A field it does not know is passed over; a required one
+/// missing, or another version, does not read.
+#[derive(Deserialize)]
+struct Printed {
+    #[allow(dead_code)] // read to hold the version, as every answer's
+    api: crate::V1,
+    issue: u64,
+    question: PrintedQuestion,
+}
+
+#[derive(Deserialize)]
+struct PrintedQuestion {
+    id: u64,
+    kind: QuestionKind,
+    asked_at: DateTime<Utc>,
+    choices: Vec<Offered>,
+}
+
+impl QuestionOutcome {
+    /// What `tehas question <issue> --json` said, from its exit status and
+    /// what it printed. An exit tehas does not name for an answer, or a
+    /// question that does not read, fails [`Question::checked`] or is not
+    /// this issue's, is an error: nothing is offered that tehas did not say
+    /// it offers.
+    pub fn read(issue: u64, out: &Output) -> Result<QuestionOutcome, String> {
+        match out.status {
+            Some(0) => {}
+            Some(3) => return Ok(QuestionOutcome::NothingWaits),
+            _ => return Err(format!("tehas question: {}", out.failure())),
+        }
+        let text = std::str::from_utf8(&out.stdout)
+            .map_err(|_| "tehas question: its answer is not UTF-8".to_owned())?;
+        let printed: Printed =
+            serde_json::from_str(text.trim()).map_err(|e| format!("tehas question: {e}"))?;
+        if printed.issue != issue {
+            return Err("tehas question: it names another issue".to_owned());
+        }
+        let p = printed.question;
+        let question = Question::checked(QuestionWire {
+            issue: printed.issue,
+            id: p.id,
+            kind: p.kind,
+            asked_at: p.asked_at,
+            choices: p.choices,
+        })
+        .map_err(|e| format!("tehas question: {e}"))?;
+        Ok(QuestionOutcome::Waits { question })
     }
 }

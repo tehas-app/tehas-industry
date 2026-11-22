@@ -15,6 +15,7 @@
     "lock": "A cycle runs on it. Nothing can be added to the logbook until it stops.",
     "waits": null,
     "question": null,
+    "stop": null,
     "actions": [
       {
         "kind": "start",

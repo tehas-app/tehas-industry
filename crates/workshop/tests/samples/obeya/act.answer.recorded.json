@@ -15,12 +15,23 @@
     "lock": null,
     "waits": null,
     "question": {
-      "choices": [
-        "Update this issue",
-        "End this planning session"
+      "answers": [
+        {
+          "label": "Adopt all",
+          "choice": "option:1"
+        },
+        {
+          "label": "Update this issue",
+          "choice": "update"
+        },
+        {
+          "label": "End this planning session",
+          "choice": "end"
+        }
       ],
-      "why": "This factory reads no ticked box. Answer with the choice's word, as {issue, choice, by}."
+      "why": null
     },
+    "stop": null,
     "actions": [
       {
         "kind": "start",
@@ -76,7 +87,7 @@
         "at": 0,
         "kind": "press",
         "who": "janit",
-        "text": "janit answered: option:2",
+        "text": "janit answered: option:1",
         "logged": null
       }
     ],
@@ -118,7 +129,7 @@
     ],
     "pending": {
       "kind": "answer",
-      "choice": "option:2",
+      "choice": "option:1",
       "by": "janit",
       "at": 0,
       "stale": false

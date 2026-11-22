@@ -15,6 +15,10 @@
     "lock": null,
     "waits": null,
     "question": null,
+    "stop": {
+      "answers": [],
+      "why": "The question is answered already."
+    },
     "actions": [
       {
         "kind": "start",
