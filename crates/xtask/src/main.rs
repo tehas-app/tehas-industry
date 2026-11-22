@@ -23,6 +23,10 @@
 //! `cargo xtask surface` writes `api/surface-1.0.txt`, the public names of
 //! industry 1.x, from the code; `cargo xtask surface check` fails when the
 //! file is not what it would write.
+//! `cargo xtask config-check --settings <path>` copies each instance of a
+//! settings checkout, rewrites the copy as `industry upgrade` does and loads
+//! it as 2.0 ([`xtask::config_check`]). It exits 1 when any instance fails,
+//! and 78 when `--settings` is missing or names no directory.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
@@ -44,11 +48,15 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas front <tag>
        cargo xtask web [check]
        cargo xtask surface [check]
+       cargo xtask config-check --settings <path>
        cargo xtask quick [base]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if args.first() == Some(&"config-check") {
+        return config_check(&args[1..]);
+    }
     let done = match args.as_slice() {
         ["tehas", "pull", "--commit", commit] => commit_to_vendor(commit, None),
         ["tehas", "pull", "--commit", commit, "--key", key] => commit_to_vendor(commit, Some(key)),
@@ -78,6 +86,38 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `config-check --settings <path>`: 78 before anything is read when the
+/// path is not given or is no directory, 1 when an instance fails.
+fn config_check(args: &[&str]) -> ExitCode {
+    let path = match args {
+        ["--settings", path] => std::path::Path::new(path),
+        _ => {
+            eprintln!("usage: cargo xtask config-check --settings <path>");
+            return ExitCode::from(78);
+        }
+    };
+    if !path.is_dir() {
+        eprintln!(
+            "config-check: --settings {} is not a directory",
+            path.display()
+        );
+        return ExitCode::from(78);
+    }
+    let scratch =
+        std::env::temp_dir().join(format!("industry-config-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let checked = xtask::config_check(path, &scratch);
+    let _ = std::fs::remove_dir_all(&scratch);
+    for line in &checked.lines {
+        println!("{line}");
+    }
+    if checked.failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

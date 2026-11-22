@@ -1,0 +1,6 @@
+tag = "v1.0.0"
+pool = "main"
+size = "small"
+
+[workshop]
+tickets = "managed"

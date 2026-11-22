@@ -1,0 +1,1 @@
+[workshop] retract_links = true dropped: the workshop always retracts the "blocked by" links its app wrote that no blocked marker names

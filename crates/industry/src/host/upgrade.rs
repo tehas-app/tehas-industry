@@ -154,6 +154,59 @@ pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<Optio
     provision::github::release_token(r, &app, provision::layout::release::REPO)
 }
 
+/// Rewrite a 1.0.x configuration to the 2.0 form, before anything else
+/// the upgrade does: the settings files in `dir` (`settings::rewrite`),
+/// each written atomically, and the secrets 2.0 does not read, unset in the
+/// shared layer and in each factory's own. Every change is said. A file or
+/// a layer that cannot be read stops the upgrade before anything is
+/// written.
+fn rewrite_settings<R: Runner>(
+    r: &R,
+    l: &Layout,
+    dir: &Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let stop = |e: String| {
+        format!(
+            "the settings in {}: {e}; nothing was changed",
+            dir.display()
+        )
+    };
+    let rewrite = settings::rewrite(dir).map_err(stop)?;
+    let mut unset = Vec::new();
+    for factory in std::iter::once(None).chain(rewrite.factories().iter().map(|f| Some(f.as_str())))
+    {
+        let text = creds::read(r, l, &creds::layer(factory)).map_err(stop)?;
+        let names = settings::unused_secrets(&text);
+        if !names.is_empty() {
+            unset.push((factory, names));
+        }
+    }
+    rewrite.write().map_err(stop)?;
+    for change in &rewrite.changes {
+        say(&format!("settings rewritten: {change}"));
+    }
+    if !rewrite.changes.is_empty() {
+        // industry-pull fast-forwards only, and a changed file stops it.
+        say(&format!(
+            "the settings checkout {} now differs from its repository: make the same change \
+             there in a pull request, and put these files back with git checkout once it is \
+             merged, or industry-pull cannot move the checkout",
+            dir.display()
+        ));
+    }
+    for (factory, names) in &unset {
+        for name in names {
+            say(&settings::unused_secret_why(name));
+        }
+        creds::unset(r, l, *factory, names, say)?;
+    }
+    if rewrite.changes.is_empty() && unset.is_empty() {
+        say("the settings and secrets are in the 2.0 form already: nothing to rewrite");
+    }
+    Ok(())
+}
+
 /// Upgrade to `wanted`, or the newest release. `verify` checks the
 /// downloaded files of a tag and an architecture in a directory: the
 /// release key in use, a stub in the tests.
@@ -167,6 +220,7 @@ pub fn run<R: Runner>(
 ) -> Result<(), String> {
     let a = answers::load(l)?.ok_or("init has not run on this host")?;
     let dir = settings_phase::settings_dir(l, &a);
+    rewrite_settings(r, l, &dir, say)?;
     let tokens = creds::read(r, l, &creds::layer(None))?;
     // Settings this program cannot read (a table a newer release added,
     // merged before the upgrade) do not stop it before the new release's

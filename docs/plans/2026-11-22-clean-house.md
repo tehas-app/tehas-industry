@@ -254,6 +254,12 @@ contract" marks one that also adds to the "Changed in 2.0" section of
    config-check --settings <path>` as in "The config check", with the
    cleaned fixtures in the gate. Every later pull request that removes a
    key 1.0 accepts adds its rewrite and a fixture here.
+   Done: the rewrite (`settings::rewrite`) takes out `[disk] pause_*`,
+   `[workshop] host_label = "-host"`, `[concierge.limits] filed_per_day`
+   and a factory's `[workshop] retract_links`, each said with what 2.0
+   does instead, and upgrade unsets `GH_CYCLE_TOKEN`. The keys waiting on
+   work-a7 (`[[app]]`, `terminal_chat`, `INDUSTRY_GITHUB_APP_ID`) add
+   their rewrite here when they go.
 2. **Test-only helpers and MW_MEM_SCRIPT.** No behaviour change.
 3. **`Factory::state_check` and store_schema.** 2.0 contract: a
    factory-api public item. The pull request says tehas-e2e needs no

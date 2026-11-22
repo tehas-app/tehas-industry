@@ -428,10 +428,14 @@ pub mod edit;
 pub mod envfile;
 mod lock;
 pub mod release_parse;
+mod rewrite;
 pub mod secrets;
 
 pub use atomic::write_atomic;
 pub use lock::{Held, Locked, lock_as};
+pub use rewrite::{
+    Change, Rewrite, rewrite, rewrite_factory, rewrite_industry, unused_secret_why, unused_secrets,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

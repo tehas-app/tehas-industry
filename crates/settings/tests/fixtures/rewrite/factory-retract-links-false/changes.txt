@@ -1,0 +1,1 @@
+[workshop] retract_links = false dropped: the workshop now retracts the "blocked by" links its app wrote that no blocked marker names on this factory's tickets too, which the key held off

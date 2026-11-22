@@ -1404,3 +1404,107 @@ fn unreadable_settings_without_the_old_id_cannot_read_the_release() {
     assert!(e.contains("INDUSTRY_GITHUB_APP_ID"), "{e}");
     assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
 }
+
+/// What an upgrade said, to the error or the end.
+fn said_by(h: &Host, l: &Layout) -> (Result<(), String>, Vec<String>) {
+    let mut said = Vec::new();
+    let done = run(h, l, Some("v9.0.0"), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    });
+    (done, said)
+}
+
+#[test]
+fn an_upgrade_first_rewrites_a_1_0_configuration_and_says_each_change() {
+    let (_r, l, h) = host();
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}\n[disk]\npause_above = 92\n")).unwrap();
+    let factory = l.settings().join("factories/acme-web/factory.toml");
+    let ftext = std::fs::read_to_string(&factory).unwrap();
+    std::fs::write(
+        &factory,
+        format!("{ftext}\n[workshop]\nretract_links = false\n"),
+    )
+    .unwrap();
+
+    let (done, said) = said_by(&h, &l);
+    done.unwrap();
+    assert!(
+        said[0].starts_with("settings rewritten: industry.toml: [disk] pause_above dropped"),
+        "{said:#?}"
+    );
+    assert!(
+        said[1].starts_with(
+            "settings rewritten: factories/acme-web/factory.toml: [workshop] retract_links = false dropped"
+        ),
+        "{said:#?}"
+    );
+    assert!(
+        said[2].contains("now differs from its repository"),
+        "{said:#?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&toml).unwrap(),
+        format!("{text}\n[disk]\n")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&factory).unwrap(),
+        format!("{ftext}\n[workshop]\n")
+    );
+}
+
+#[test]
+fn an_upgrade_says_when_there_is_nothing_to_rewrite() {
+    let (_r, l, h) = host();
+    let (done, said) = said_by(&h, &l);
+    done.unwrap();
+    assert_eq!(
+        said[0],
+        "the settings and secrets are in the 2.0 form already: nothing to rewrite"
+    );
+    assert!(
+        !said.iter().any(|s| s.starts_with("settings rewritten")),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn an_upgrade_unsets_the_cycle_token() {
+    let (_r, l, h) = host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("GH_CYCLE_TOKEN=old\n{}", app_secrets()),
+    );
+    let (_, said) = said_by(&h, &l);
+    assert!(
+        said.iter().any(|s| s.starts_with("GH_CYCLE_TOKEN unset: ")),
+        "{said:#?}"
+    );
+    assert!(
+        said.iter()
+            .any(|s| s == "GH_CYCLE_TOKEN removed from industry.env"),
+        "{said:#?}"
+    );
+    assert!(
+        h.ran("systemd-creds encrypt --name=industry.env"),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+#[test]
+fn settings_the_rewrite_cannot_read_stop_the_upgrade_before_anything() {
+    let (_r, l, h) = host();
+    std::fs::remove_file(l.settings().join("factories/acme-web/factory.toml")).unwrap();
+    let (done, said) = said_by(&h, &l);
+    let e = done.unwrap_err();
+    assert!(
+        e.contains("factories/acme-web/factory.toml: ") && e.contains("nothing was changed"),
+        "{e}"
+    );
+    assert!(said.is_empty(), "{said:#?}");
+    assert!(h.calls.borrow().is_empty(), "{:#?}", h.calls.borrow());
+    assert!(h.1.seen().is_empty());
+}
