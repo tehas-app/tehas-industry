@@ -640,7 +640,9 @@ settings), 0 since step 3 (net). The target graph, with its layers, is under
   check counts 0. The use did not change: it is written here, not fixed. A
   status type of control's own would copy most of `Status`. The module's
   other uses are held at 0 by `loop-control-inward` (no settings, adapter,
-  wire, net, site or sibling module) and by the core globs of
+  wire, net, site or sibling module, by path, `use` or `extern crate`;
+  `loop-control-packages` 0 refuses a renamed dependency that would hide one)
+  and by the core globs of
   `core-effects`, `core-untyped` and `core-supplier-words`.
 
 ### R9 and R10

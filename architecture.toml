@@ -322,7 +322,7 @@ pattern = '\bstruct\s+(Pull|Pr|PullRef|PullRequest)\b'
 files = ["crates/**/src/**/*.rs"]
 comment = "//"
 max = 8
-why = "At e0c2fdae: workshop/src/milestones.rs 2 (Pull, PullRef), control/src/refresh.rs 1, engineer/src/decide.rs 1, engineer/src/record.rs 1 (Pr), millwright/src/overlap.rs 1, millwright/src/pulls.rs 1, workshop/src/progress.rs 1 (Pr). Aim 1. I4."
+why = "At e0c2fdae: workshop/src/milestones.rs 2 (Pull, PullRef), control/src/refresh.rs 1, engineer/src/decide.rs 1, engineer/src/record.rs 1 (Pr), millwright/src/overlap.rs 1, millwright/src/pulls.rs 1, workshop/src/progress.rs 1 (Pr). Aim 1. I4. I7 step 11 renamed crates/control to industry-loop, with control's code as its `control` module, so its `Pull` is now at industry-loop/src/control/refresh.rs: 8 before and after."
 
 [[check]]
 id = "beat-type"
@@ -659,11 +659,21 @@ why = "Added by I7's first pull request at 1: web-kit/Cargo.toml names settings,
 id = "loop-control-inward"
 rule = "R8"
 what = "industry-loop's control module, the core in a shell crate, uses no settings, adapter, wire or helper crate, and no sibling module of industry-loop"
-pattern = '(?<![\w:])(settings|gateway|github_client|gate_client|mcp|model_client|wire|net|site|web_kit)\s*::|\buse\s+(settings|gateway|github_client|gate_client|mcp|model_client|wire|net|site|web_kit)\b|\bcrate\s*::\s*(?!control\b)|\bsuper\s*::\s*(?!\*)'
+pattern = '(?<![\w:])(::\s*)?(settings|gateway|github_client|gate_client|mcp|model_client|wire|net|site|web_kit)\s*::|\buse\s+(::\s*)?(settings|gateway|github_client|gate_client|mcp|model_client|wire|net|site|web_kit)\b|\bextern\s+crate\s+(settings|gateway|github_client|gate_client|mcp|model_client|wire|net|site|web_kit)\b|\bcrate\s*::\s*(?!control\b)|\bsuper\s*::\s*(?!\*)'
 files = ["crates/industry-loop/src/control/**"]
 comment = "//"
 max = 0
-why = "Added by I7 step 11 (#1569) at 0, when crates/control became industry-loop's `control` module (plan, I7, step 11). control was a core crate, and its Cargo.toml kept it pure: core-inward read it. As a module of a shell crate, which will depend on settings, gateway, github-client and net when the loop's modules come at step 14, its Cargo.toml no longer guards it, so this reads its source. The core globs (core-effects, core-untyped, core-supplier-words) follow it too. A use of an adapter, settings, wire or a helper (net, site, web_kit) counts, written as a path or a `use`; so does a path to the rest of the crate: `crate::` to anything but `control`, and `super::` but `use super::*`. A `super::` inside control's own submodules that stays in control counts as well, an over-count that fails closed: write it `crate::control::`. `use super::*` is a test module's idiom; in control/mod.rs it would name the crate root, which holds only `pub mod control`. Its factory-api and queue uses are not counted: factory-api is control's core-inward break, written in docs/architecture.md as an R8 departure, and queue is core. Aim 0."
+why = "Added by I7 step 11 (#1569) at 0, when crates/control became industry-loop's `control` module (plan, I7, step 11). control was a core crate, and its Cargo.toml kept it pure: core-inward read it. As a module of a shell crate, which will depend on settings, gateway, github-client and net when the loop's modules come at step 14, its Cargo.toml no longer guards it, so this reads its source. The core globs (core-effects, core-untyped, core-supplier-words) follow it too. A use of an adapter, settings, wire or a helper (net, site, web_kit) counts, written as a path or a `use`, relative or absolute (`::settings::`, `use ::net::now;`), or as `extern crate`; a renamed dependency would hide the name, so loop-control-packages refuses one in industry-loop's Cargo.toml; so does a path to the rest of the crate: `crate::` to anything but `control`, and `super::` but `use super::*`. A `super::` inside control's own submodules that stays in control counts as well, an over-count that fails closed: write it `crate::control::`. `use super::*` is a test module's idiom; in control/mod.rs it would name the crate root, which holds only `pub mod control`. Its factory-api and queue uses are not counted: factory-api is control's core-inward break, written in docs/architecture.md as an R8 departure, and queue is core. Aim 0."
+
+[[check]]
+id = "loop-control-packages"
+rule = "R8"
+what = "industry-loop's Cargo.toml renames none of the crates loop-control-inward names, so a use of one under another name cannot pass that check"
+pattern = 'package\s*=\s*"(settings|gateway|github-client|gate-client|mcp|model-client|wire|net|site|web-kit)"'
+files = ["crates/industry-loop/Cargo.toml"]
+comment = "#"
+max = 0
+why = "Added by I7 step 11 (#1569) at 0, beside loop-control-inward, which reads the control module's source for the crates' names. A dependency line such as `cfg = { package = \"settings\", ... }` would let the module write `cfg::` and pass it. industry-loop may depend on these crates when the loop's modules come at step 14; it names each by its own name. Aim 0."
 
 [[check]]
 id = "exit-outside-industry"
