@@ -216,3 +216,16 @@ async fn a_tool_the_key_lacks_stays_unavailable() {
     let err = client(&fake).events(None).await.unwrap_err();
     assert_eq!(err, McpError::Unavailable("factory_events".into()));
 }
+
+#[tokio::test]
+async fn a_status_that_is_not_an_object_does_not_read() {
+    for answer in [json!([1, 2]), json!("pass"), json!(null)] {
+        let fake = fake::start(Script::default().tool("factory_status", answer.clone()));
+        let err = client(&fake).status().await.unwrap_err();
+        assert_eq!(
+            err,
+            McpError::Unreadable("factory_status: the answer is not an object".into()),
+            "{answer}"
+        );
+    }
+}

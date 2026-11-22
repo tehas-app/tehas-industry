@@ -1,8 +1,8 @@
 //! The answers of a factory's read-only MCP server (tehas
 //! `host/docs/mcp-server.md`, "Tools"), as industry reads them:
-//! `factory_status`, `factory_sessions`, `factory_events` and
-//! `factory_decisions`, and the health page the server serves beside them
-//! (`GET /health`).
+//! `factory_status`, `factory_sessions`, `factory_session`, `factory_log`,
+//! `factory_events` and `factory_decisions`, and the health page the
+//! server serves beside them (`GET /health`).
 //!
 //! These answers carry no `"api"`. A field shown to a person or used as a
 //! hint reads as none when it does not read. A count a decision rests on,

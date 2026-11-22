@@ -308,28 +308,17 @@ fn once_finds_a_merged_cycle_and_scores_it() {
         "{:?}",
         gh.requests()
     );
-    let asked = |tool: &str| -> Vec<serde_json::Value> {
+    // One page of the issue's runs, the session, and the log twice: its size,
+    // then its tail. What each call carries is mcp's to pin (tests/it/reads.rs).
+    let calls = |tool: FactoryTool| {
         mcp.seen()
             .iter()
-            .filter(|s| s.body["params"]["name"] == tool)
-            .map(|s| s.body["params"]["arguments"].clone())
-            .collect()
+            .filter(|s| s.body["params"]["name"] == tool.name())
+            .count()
     };
-    assert_eq!(
-        asked(FactoryTool::Sessions.name()),
-        [json!({"issue": 5, "kind": "work", "limit": 200})]
-    );
-    assert_eq!(
-        asked(FactoryTool::Session.name()),
-        [json!({"id": "work-5-1"})]
-    );
-    assert_eq!(
-        asked(FactoryTool::Log.name()),
-        [
-            json!({"id": "work-5-1", "file": "console", "bytes": 1}),
-            json!({"id": "work-5-1", "file": "console", "offset": 0, "bytes": 32768}),
-        ]
-    );
+    assert_eq!(calls(FactoryTool::Sessions), 1);
+    assert_eq!(calls(FactoryTool::Session), 1);
+    assert_eq!(calls(FactoryTool::Log), 2);
     // Three rubrics, each scored and checked, under the engineer's key, in
     // the settings' pool.
     let calls = gw.seen();

@@ -18,7 +18,7 @@ use engineer::scoring::{self, CycleApi, Factory, Models, PullApi};
 use engineer::store::Store;
 use factory_api::mcp::SessionDetail;
 use github_client::Method;
-use mcp::SessionsAsk;
+use mcp::{FactoryTool, McpError, SessionsAsk};
 use model_client::Gateway;
 use net::now;
 use rubrics::RubricSet;
@@ -167,6 +167,18 @@ impl PullApi for AppGithub {
 /// A factory's read-only MCP server.
 struct Mcp(mcp::Client);
 
+const SESSIONS: &str = FactoryTool::Sessions.name();
+const LOG: &str = FactoryTool::Log.name();
+
+/// A read's failure, named by its tool as the reads always were. An answer
+/// that does not read names its tool already.
+fn said(tool: FactoryTool, e: McpError) -> String {
+    match e {
+        McpError::Unreadable(why) => why,
+        e => format!("{}: {e}", tool.name()),
+    }
+}
+
 impl FactoryApi for Mcp {
     async fn work_runs(&self, issue: u64) -> Result<Vec<Run>, String> {
         let mut runs = Vec::new();
@@ -180,9 +192,9 @@ impl FactoryApi for Mcp {
                 ..SessionsAsk::default()
             };
             let page = self.0.sessions(&ask).await.map_err(|e| e.to_string())?;
-            let sessions = page.sessions.ok_or(format!(
-                "the runs of issue {issue}: the answer has no sessions"
-            ))?;
+            let sessions = page
+                .sessions
+                .ok_or(format!("{SESSIONS}: the answer has no sessions"))?;
             runs.extend(sessions.iter().filter_map(Run::from_session));
             match page.next {
                 Some(n) if before.as_deref() != Some(n.as_str()) => before = Some(n),
@@ -190,7 +202,7 @@ impl FactoryApi for Mcp {
             }
         }
         Err(format!(
-            "the runs of issue {issue}: more than {SESSION_PAGES_MAX} pages"
+            "{SESSIONS}: issue {issue} runs past {SESSION_PAGES_MAX} pages"
         ))
     }
 }
@@ -200,7 +212,7 @@ impl CycleApi for Mcp {
         self.0
             .session(id)
             .await
-            .map_err(|e| format!("the session {id}: {e}"))
+            .map_err(|e| said(FactoryTool::Session, e))
     }
 
     async fn log_tail(&self, id: &str, word: &str, bytes: usize) -> Result<String, String> {
@@ -210,18 +222,18 @@ impl CycleApi for Mcp {
             .0
             .log(id, word, None, 1)
             .await
-            .map_err(|e| format!("the log {word} of {id}: {e}"))?;
+            .map_err(|e| said(FactoryTool::Log, e))?;
         let size = first
             .size
-            .ok_or(format!("the log {word} of {id}: the answer has no size"))?;
+            .ok_or(format!("{LOG} {id} {word}: the answer has no size"))?;
         let offset = size.saturating_sub(bytes as u64);
         let tail = self
             .0
             .log(id, word, Some(offset), bytes)
             .await
-            .map_err(|e| format!("the log {word} of {id}: {e}"))?;
+            .map_err(|e| said(FactoryTool::Log, e))?;
         tail.text
-            .ok_or(format!("the log {word} of {id}: the answer has no text"))
+            .ok_or(format!("{LOG} {id} {word}: the answer has no text"))
     }
 }
 
@@ -288,10 +300,15 @@ impl FactoryReads for Reads<'_> {
                     before: before.clone(),
                     ..SessionsAsk::default()
                 };
-                let page = self.mcp.0.sessions(&ask).await.map_err(|e| e.to_string())?;
+                let page = self
+                    .mcp
+                    .0
+                    .sessions(&ask)
+                    .await
+                    .map_err(|e| said(FactoryTool::Sessions, e))?;
                 let sessions = page
                     .sessions
-                    .ok_or(format!("the {outcome} runs: the answer has no sessions"))?;
+                    .ok_or(format!("{SESSIONS}: the answer has no sessions"))?;
                 let read: Vec<Stopped> =
                     sessions.iter().filter_map(Stopped::from_session).collect();
                 // Newest first: a page that reaches back to the cursor is the last.

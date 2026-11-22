@@ -95,8 +95,19 @@ impl SessionsAsk {
 
 impl Client {
     /// `factory_status`.
+    /// `factory_status`. An answer that is not an object does not read: it
+    /// says nothing of the factory to any of the readers.
     pub async fn status(&self) -> Result<StatusAnswer, McpError> {
-        self.read(FactoryTool::Status, json!({})).await
+        let tool = FactoryTool::Status;
+        let answer = self.call(tool.name(), json!({})).await?;
+        if !answer.is_object() {
+            return Err(McpError::Unreadable(format!(
+                "{}: the answer is not an object",
+                tool.name()
+            )));
+        }
+        serde_json::from_value(answer)
+            .map_err(|e| McpError::Unreadable(format!("{}: {e}", tool.name())))
     }
 
     /// A page of `factory_sessions`, newest first.
@@ -154,8 +165,7 @@ impl Client {
         args: Value,
     ) -> Result<T, McpError> {
         let answer = self.call(tool.name(), args).await?;
-        serde_json::from_value(answer).map_err(|e| {
-            McpError::Unreadable(format!("{}: the answer does not read: {e}", tool.name()))
-        })
+        serde_json::from_value(answer)
+            .map_err(|e| McpError::Unreadable(format!("{}: {e}", tool.name())))
     }
 }
