@@ -142,7 +142,7 @@ a trio".
 The owner decided on 2026-11-21 that the three releases completing coding
 standard v2 are tagged together: tehas-obeya 1.0.0, tehas-industry 2.0.0
 and tehas 2.0.0 (tehas-docs, `wiki/decisions/architecture-method.md`,
-§10.1). For industry that changes this plan in five ways.
+§10.1). For industry that changes this plan in six ways.
 
 1. **2.0.0 carries everything.** Coding standard v2, the GitHub adapter
    on the split ports (tehas-docs, `wiki/decisions/adapters.md`), the
@@ -171,6 +171,17 @@ and tehas 2.0.0 (tehas-docs, `wiki/decisions/architecture-method.md`,
 5. **Coordination.** A session in tehas-docs oversees the three. Each
    point above where industry meets another repository is settled with
    it before it merges.
+6. **tehas 2.0's files before its tag.** Since nothing is tagged from
+   tehas's `refactor/coding-standard-v2` before the trio, industry tracks
+   tehas 2.0's `api/` files (`tehas answer`, the shared ports, the event
+   schemas) with `cargo xtask tehas pull --commit <sha>`: one commit on
+   that branch, by its full sha, unsigned, with a MANIFEST naming the
+   branch, the commit and `unsigned`, as tehas-obeya does for its kit
+   (tehas-obeya#64). The vendored job takes that form only on a pull
+   request into this branch (`check --branch --again`); a pull request
+   into main runs the plain check, which refuses it, so the merge into main
+   waits for the folder to be pulled from tehas's signed v2.0.0. Pull again
+   whenever industry needs a newer tehas commit.
 
 ### The adapters
 
@@ -933,3 +944,4 @@ of main, each grade.
 | 2026-11-22 | The owner chose I7's carve ("ports first"; D1 gate-client stays its own crate, so the brief's fold is dropped; D2 web-kit into net, site and `settings::secrets`; D3 to D6 as the brief). I7, first part: the carve, the order of pull requests, what waits for I4, the contract effects and the risks written in I7; tehas#2782 added to I9; the target crate graph in R8's layers in docs/architecture.md; new checks `tests-reach` 259 (every `pub mod` under src, with the reports `tests-reach-crates` 220 and `tests-reach-nested` 39), `adapters-inward` 2, `shared-inward` 1, `exit-outside-industry` 0. After review: fleet onto `provision::layout`, patterns move with names, `loop-control-inward` at the rename, tests before moves, move pull requests merged with a merge commit, `is_login`, `is_repo` and `is_tag` to queue, tehas#2782's confirmed verb `tehas answer` in I9. No code changed | #1554 |
 | 2026-11-22 | I7, first carve: github-app folds into `github_client::app` (a pure `git mv`, then the edits); its callers ask `github_client::app`, the wizard's unused dependency goes, `token_answer`, which had no caller, goes, so `installation_token` is the one mint parse; `installation_path` checks owner/name through `split_repo`, one rule, the generator's `GITHUB_APP` path goes; `github_app` in retired.names; `api/surface-1.0.txt` unchanged; every check's count unchanged but `tests-reach`, 259 to 260 (github-app had no module, and github-client gains `pub mod app`); `adapters-inward` and `shared-inward` drop github-app at 2 and 1 | #1556 |
 | 2026-11-22 | I7 step 3, `net`: web-kit's connector (`https`, `https_only`, `https_tuned`, `Https`, `Resolver`, `Addrs`, `Tuning`), settings' `safe_hosts` with `is_server_url`, and `now` moved into the new crate `net` (a pure `git mv` commit, then the edits); every caller asks net, with no re-export left in web-kit or settings. web-kit's settings edge went with the connector, so `shared-inward` 1 to 0 here, not at step 4; `tests-reach` 260 to 259; `local_suffix` takes the landing site's name from its caller, so net holds no copy of it; `core-effects` reads `net::now` (0), `core-inward` names net (1); every other count unchanged. Surface unchanged | #1557 |
+| 2026-11-22 | `cargo xtask tehas pull --commit <sha>`: tehas's files from one commit on tehas's `refactor/coding-standard-v2`, unsigned, the branch checked by git (`merge-base --is-ancestor` on a treeless fetch); a MANIFEST of `branch`, `commit` and `unsigned`, as tehas-obeya#64; a plain `check` refuses it, `check --branch [--again]` takes it, and the vendored job asks `--branch` only on a pull request into this branch. AGENTS.md names both forms; vendor/tehas unchanged (still v1.2.0); every check's count unchanged | ind-v2-pull PR |

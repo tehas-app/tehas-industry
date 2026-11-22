@@ -1,6 +1,11 @@
 //! `cargo xtask tehas pull <tag> [--key <file>]` takes the factory's files at
 //! that tehas release into `vendor/tehas/`. `cargo xtask tehas check` pulls
 //! the tag the folder names again and fails when any file differs.
+//! `cargo xtask tehas pull --commit <sha> [--key <file>]` takes them,
+//! unsigned, from a commit on tehas's refactor/coding-standard-v2, for
+//! industry's branch of that name until the trio is tagged. A plain check
+//! refuses that folder; `cargo xtask tehas check --branch` holds the files
+//! to its manifest, and with `--again` pulls the commit again and compares.
 //! `cargo xtask tehas kit <checkout> [<commit>]` takes the front-end kit
 //! from the committed files of a local tehas checkout, at its HEAD or at
 //! the commit named, until a tag ships it; the check fails while it does.
@@ -21,12 +26,15 @@
 use std::process::ExitCode;
 
 use xtask::{
-    FRONT_PIN, KEY, MANIFEST, VENDOR, check_folder, differences, kit_pin_refused, pull, pull_front,
-    pull_kit, read_folder, root, with_kit, without_kit, write,
+    FRONT_PIN, KEY, MANIFEST, Pin, VENDOR, check_folder, differences, kit_pin_refused, pin_refused,
+    pull, pull_commit, pull_front, pull_kit, read_folder, root, with_kit, with_scratch,
+    without_kit, write,
 };
 
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
+       cargo xtask tehas pull --commit <40-hex sha> [--key <file>]
        cargo xtask tehas check
+       cargo xtask tehas check --branch [--again]
        cargo xtask tehas kit <tehas checkout> [<commit>]
        cargo xtask tehas front <tag>
        cargo xtask web [check]
@@ -37,9 +45,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match args.as_slice() {
+        ["tehas", "pull", "--commit", commit] => commit_to_vendor(commit, None),
+        ["tehas", "pull", "--commit", commit, "--key", key] => commit_to_vendor(commit, Some(key)),
         ["tehas", "pull", tag] => pull_to_vendor(tag, None),
         ["tehas", "pull", tag, "--key", key] => pull_to_vendor(tag, Some(key)),
         ["tehas", "check"] => check(),
+        ["tehas", "check", "--branch"] => check_branch(false),
+        ["tehas", "check", "--branch", "--again"] => check_branch(true),
         ["tehas", "front", tag] => front_to_vendor(tag),
         ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
         ["tehas", "kit", checkout, commit] => kit_to_vendor(checkout, Some(commit)),
@@ -89,6 +101,18 @@ fn pull_to_vendor(tag: &str, key: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+fn commit_to_vendor(commit: &str, key: Option<&str>) -> Result<(), String> {
+    let key = trusted_key(key)?;
+    let (manifest, files) = with_scratch(|s| pull_commit(commit, &key, s))?;
+    write(&root().join(VENDOR), &manifest, &files)?;
+    println!(
+        "{VENDOR}: {} files from tehas's {} at {commit}, unsigned, NOT A RELEASE",
+        files.len(),
+        xtask::TEHAS_BRANCH
+    );
+    Ok(())
+}
+
 fn front_to_vendor(tag: &str) -> Result<(), String> {
     let pin = pull_front(tag, &trusted_key(None)?)?;
     let to = root().join(FRONT_PIN);
@@ -102,7 +126,7 @@ fn kit_to_vendor(checkout: &str, at: Option<&str>) -> Result<(), String> {
     let have =
         check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
     let (commit, kit) = pull_kit(std::path::Path::new(checkout), at)?;
-    let (manifest, files) = with_kit(&have, &read_folder(&dir)?, &kit, &commit);
+    let (manifest, files) = with_kit(&have, &read_folder(&dir)?, &kit, &commit)?;
     write(&dir, &manifest, &files)?;
     println!(
         "{VENDOR}: the kit, {} files, from tehas commit {commit}; pull a tag that ships it to repin",
@@ -115,7 +139,10 @@ fn check() -> Result<(), String> {
     let dir = root().join(VENDOR);
     let mut have =
         check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
-    let (want, mut files) = pull(&have.tag, &trusted_key(None)?)?;
+    let Pin::Tag { tag, release } = have.pin.clone() else {
+        return Err(pin_refused(&have, false).unwrap_or_default());
+    };
+    let (want, mut files) = pull(&tag, &trusted_key(None)?)?;
     let refused = kit_pin_refused(&have);
     if refused.is_some() {
         have.files = without_kit(&have.files);
@@ -124,21 +151,45 @@ fn check() -> Result<(), String> {
     let mut diff = differences(&have, &files);
     diff.extend(refused);
     if want.commit != have.commit {
-        diff.push(format!("{} is now commit {}", have.tag, want.commit));
+        diff.push(format!("{tag} is now commit {}", want.commit));
     }
-    if want.release != have.release {
-        diff.push(format!("the {} tarball has changed", have.tag));
+    if !matches!(&want.pin, Pin::Tag { release: r, .. } if *r == release) {
+        diff.push(format!("the {tag} tarball has changed"));
     }
     if diff.is_empty() {
-        println!("{VENDOR} matches tehas {}", have.tag);
+        println!("{VENDOR} matches tehas {tag}");
         Ok(())
     } else {
         Err(format!(
-            "{VENDOR} does not match tehas {}:\n{}",
-            have.tag,
+            "{VENDOR} does not match tehas {tag}:\n{}",
             diff.join("\n")
         ))
     }
+}
+
+/// The check of a commit pull: the files hold to the manifest, and with
+/// `again` the commit is still on tehas's branch and its files the same.
+fn check_branch(again: bool) -> Result<(), String> {
+    let dir = root().join(VENDOR);
+    let have =
+        check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
+    if let Some(why) = pin_refused(&have, true) {
+        return Err(why);
+    }
+    let name = have.name();
+    if again {
+        let key = trusted_key(None)?;
+        let (_, files) = with_scratch(|s| pull_commit(&have.commit, &key, s))?;
+        let diff = differences(&have, &files);
+        if !diff.is_empty() {
+            return Err(format!(
+                "{VENDOR} does not match tehas {name}:\n{}",
+                diff.join("\n")
+            ));
+        }
+    }
+    println!("{VENDOR} matches tehas {name}, unsigned, NOT A RELEASE");
+    Ok(())
 }
 
 /// Writes each crate's `assets.rs`, or with `check` only compares them.

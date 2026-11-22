@@ -610,10 +610,12 @@ pub fn unset_required(s: &settings::Settings) -> Vec<String> {
 /// are said too, so the check fails closed.
 pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
     let at = format!("factories/{name}/instance.env");
-    let tag = PULLED_MANIFEST
-        .lines()
-        .find_map(|l| l.strip_prefix("tag "))
-        .unwrap_or("the pulled release");
+    // A commit pull, unsigned, names no tag: say its commit.
+    let lines = || PULLED_MANIFEST.lines();
+    let tag = lines()
+        .find_map(|l| l.strip_prefix("tag ").map(str::to_owned))
+        .or_else(|| lines().find_map(|l| l.strip_prefix("commit ").map(|c| format!("commit {c}"))))
+        .unwrap_or_else(|| "the pulled release".into());
     let rules = match factory_api::settings_rules::Rules::parse(PULLED_RULES) {
         Ok(r) => r,
         Err(e) => return vec![format!("tehas {tag}'s settings rules: {e}")],
