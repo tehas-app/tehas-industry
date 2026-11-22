@@ -74,7 +74,15 @@ fn each_instance_is_rewritten_on_a_copy_and_loaded() {
          on a low disk the factory's own cycle stop acts"
     );
     assert!(changed[3].starts_with("changed acme: industry.toml: [workshop] host_label dropped"));
-    assert_eq!(checked.lines[4..], ["pass acme", "pass example-org"]);
+    assert_eq!(
+        checked.lines[4..],
+        [
+            "pass acme/acme-web",
+            "pass acme",
+            "pass example-org/web",
+            "pass example-org"
+        ]
+    );
     assert_eq!(files(&dir), before, "the checkout is only read");
 }
 
@@ -88,6 +96,29 @@ fn an_instance_that_does_not_load_fails_with_its_reason() {
         checked.lines,
         [
             "fail broken: industry.toml: no [backend]",
+            "pass example-org/web",
+            "pass example-org"
+        ]
+    );
+}
+
+/// Each factory loaded has its own line, in name order, before its
+/// instance's, so the lines show what the check covered.
+#[test]
+fn each_factory_loaded_has_its_line_before_the_instance() {
+    let dir = checkout(&["example-org"]);
+    let factories = dir.join("example-org/factories");
+    copy(&factories.join("web"), &factories.join("api"));
+    let env = factories.join("api/instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(&env, text.replace("example-org/web", "example-org/api")).unwrap();
+    let scratch = testing::TestDir::new("xtask-config-check-scratch");
+    let checked = xtask::config_check(&dir, &scratch.join("copies"));
+    assert_eq!(
+        checked.lines,
+        [
+            "pass example-org/api",
+            "pass example-org/web",
             "pass example-org"
         ]
     );
@@ -112,11 +143,11 @@ fn the_instance_is_named_by_its_directory() {
     let one = dir.join("example-org");
     let scratch = testing::TestDir::new("xtask-config-check-scratch");
     let checked = xtask::config_check(&one, &scratch.join("copies"));
-    assert_eq!(checked.lines, ["pass example-org"]);
+    assert_eq!(checked.lines, ["pass example-org/web", "pass example-org"]);
     // A directory under an instance is not searched for another.
     copy(&fixtures().join("broken"), &one.join("docs/nested"));
     let checked = xtask::config_check(&dir, &scratch.join("again"));
-    assert_eq!(checked.lines, ["pass example-org"]);
+    assert_eq!(checked.lines, ["pass example-org/web", "pass example-org"]);
 }
 
 #[test]
@@ -135,7 +166,10 @@ fn the_exit_status_says_pass_fail_or_no_settings() {
 
     let good = checkout(&["example-org"]);
     let (code, out) = xtask(&["config-check", "--settings", &good.display().to_string()]);
-    assert_eq!((code, out.as_str()), (Some(0), "pass example-org\n"));
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), "pass example-org/web\npass example-org\n")
+    );
 
     let bad = checkout(&["broken"]);
     let (code, out) = xtask(&["config-check", "--settings", &bad.display().to_string()]);
