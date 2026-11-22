@@ -147,7 +147,7 @@ findings merged into one row. "Public" means named in
 | `settings::deploy_gate` and `settings::release_parse` | settings deploy_gate.rs, release_parse.rs, lib.rs:426, 430; tests/it/release_gate.rs, release_parse.rs | no | tests only | Waits on work-a7 (epic #415). Delete the modules and their tests. Update architecture.md:611. Add them to retired.names. |
 | creds `deploy_token` and `deploy_reader` | industry host/creds.rs:398-435; tests/it/host_creds.rs:620-710 | no | tests only | Waits on work-a7 (epic #415). Delete, together with `[[app]]`. |
 | Millwright Gh `own_token`, `tags` and `file_at` | millwright github.rs:502-560; tests/it/deploy_reader.rs | no | tests only | Delete. Check that Token::Given still has a reader, or clippy fails. |
-| `Factory::state_check` and adopt `store_schema` and `read_store_schema` | factory-api factory.rs:197, 347; tests/factory.rs; provision adopt.rs:250-267; api/surface-1.0.txt:369 | yes | tests only (tehas-e2e does not use it) | Delete, run `cargo xtask surface`, and add them to retired.names. Say in the PR that tehas-e2e needs no change. |
+| `Factory::state_check` and adopt `store_schema` and `read_store_schema` | factory-api factory.rs:197, 347; tests/factory.rs; provision adopt.rs:250-267; api/surface-1.0.txt:369 | yes | tests only (tehas-e2e does not use it) | Delete, run `cargo xtask surface`, and add them to retired.names. Say in the PR that tehas-e2e needs no change. Done (#1590), with factory-api's `STATE_CHECK` and `state_check_args` and adopt's `schema_of`, whose only other reader was `store_schema`. |
 | Unreachable tick path: question::tick and Refused, ticket::Tick and Step.tick, answer_tick, Issues::tick and save_tick, press_on's Answer branch, write_press's tick arms | queue question.rs:1-106, ticket.rs:385-411; workshop ticket_chat.rs:91-128, 426-449, github.rs:1490-1540, web.rs:3700-3735, 3948-3955 | no | tests and fakes only | Done (#1562, the `tehas question` pull request): deleted with `queue::question` whole (`plan_turn` and `boxes` too, since the view now lists `tehas question`'s choices), `plan_question`, `choices`, `CHANGED` and `trusted`. |
 | Concierge filing remnants: add_draft, mark_filed, note_filed, draft, may_file, ADDRESS_FILED, draft::head, filed_body, reach::recheck, and the closed_outside_a_round arm | concierge store.rs:587-788, limits.rs:11, 137, draft.rs:14-19, reach.rs:233-263, keeper.rs:80 | no | tests only | Delete. Keep the store columns until the draft-card PR. |
 | Concierge draft cards and the fileDraft press to a 404 route | concierge web.rs:738, turn.rs:130, store.rs:44, 153, 545, draft.rs; assets wire.js:42, render.js:57, 340, model.js:52, 131 | no | old stored conversations | Delete, with a 1.0.x-to-2.0 store step that drops draft rows. Run `cargo xtask web`. See "Kept, and why". |
@@ -274,6 +274,7 @@ contract" marks one that also adds to the "Changed in 2.0" section of
 3. **`Factory::state_check` and store_schema.** 2.0 contract: a
    factory-api public item. The pull request says tehas-e2e needs no
    change.
+   Done (#1590).
 4. **Foreman-era and chat-era refusals:** the commands, tables, secrets,
    `OLD_CONTAINERS`, `WORKSHOP_CONTAINERS`, and the two deploy README
    sections.
