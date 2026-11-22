@@ -613,11 +613,11 @@ tehas-energy.service	#1597
 # prefix TEHAS_<old>_ so that the line below does not match it). The secret
 # names themselves stay out of this list: the unset and the wizard's scrub
 # name them.
-\bRETIRED_SECRETS\b	#PR5
-\bretired_secret\b	#PR5
-\bretired_setting\b	#PR5
-\bOBSOLETE_INSTANCE\b	#PR5
-\bMILLWRIGHT_TOKEN\b	#PR5
-TEHAS_FIXER_	#PR5
-is no longer read: industry acts as the app in [github]	#PR5
-is no longer read; rename it TEHAS_MILLWRIGHT_	#PR5
+\bRETIRED_SECRETS\b	#1598
+\bretired_secret\b	#1598
+\bretired_setting\b	#1598
+\bOBSOLETE_INSTANCE\b	#1598
+\bMILLWRIGHT_TOKEN\b	#1598
+TEHAS_FIXER_	#1598
+is no longer read: industry acts as the app in [github]	#1598
+is no longer read; rename it TEHAS_MILLWRIGHT_	#1598
