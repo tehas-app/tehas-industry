@@ -1,5 +1,15 @@
 //! Where industry keeps its programs, settings, state and secrets on a host
 //! `init` set up. Rooted, so the tests can put the host in a directory.
+//! With it, what else names the host's layout: the answers `init` keeps,
+//! the system units, and the names of a release's files. The units inside
+//! the containers are each container's, so this names no container. One module, which the
+//! provision crate takes whole (docs/plans/2026-11-21-coding-standard-v2.md,
+//! I7). The services' addresses on the bridge are `settings::bridge`'s,
+//! since the workshop reads them too.
+
+pub mod answers;
+pub mod release;
+pub mod units;
 
 use std::path::{Path, PathBuf};
 

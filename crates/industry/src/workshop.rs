@@ -41,9 +41,7 @@ use sha2::{Digest, Sha256};
 
 use crate::backend::Output;
 use crate::create::{self, Runner, Step, boot_step, run_steps};
-use crate::host::layout::{GATE_USER, Layout, USER as HOST_USER};
-use crate::host::settings_phase;
-use crate::host::units::workshop_units;
+use crate::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::toolchain::{self, Toolchain};
 
 /// The container, and the user that runs the workshop in it. The user keeps
@@ -1498,7 +1496,7 @@ fn gate_user<R: Runner>(r: &R) -> Result<(), Stop> {
         return Err(Stop::Settings(format!(
             "the {GATE_USER} user's shell is {shell:?}, and sshd runs the gate's command \
              through it; run sudo industry init, which makes it with {}",
-            crate::host::layout::GATE_SHELL
+            crate::layout::GATE_SHELL
         )));
     }
     let groups = asked(r, "id", &strings(&["-nG", GATE_USER])).unwrap_or_default();
@@ -1541,7 +1539,7 @@ pub fn create<R: Runner>(
         .gateway
         .as_ref()
         .ok_or_else(|| Stop::Settings("industry.toml has no [gateway]".to_owned()))?;
-    let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let app_id = settings::app_id(s, &tokens).map_err(Stop::Settings)?;
@@ -1757,16 +1755,55 @@ pub(crate) fn names_again<R: Runner>(
     s: &settings::Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let Some(domain) = crate::host::answers::load(l)
+    let Some(domain) = crate::layout::answers::load(l)
         .ok()
         .flatten()
         .and_then(|a| a.names)
     else {
         return Ok(());
     };
-    let bridge = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let sites = crate::host::names::Sites::of(s, bridge.0);
     crate::host::names::apply(r, l, &domain, bridge, &sites, say)
         .map(|_| ())
         .map_err(Stop::Failed)
+}
+
+const WORKSHOP: [(&str, &str); 4] = [
+    (
+        "industry-workshop.service",
+        include_str!("../../../deploy/workshop/industry-workshop.service"),
+    ),
+    (
+        "industry-workshop-relay.service",
+        include_str!("../../../deploy/workshop/industry-workshop-relay.service"),
+    ),
+    (
+        "industry-workshop-pull.service",
+        include_str!("../../../deploy/workshop/industry-workshop-pull.service"),
+    ),
+    (
+        "industry-workshop-pull.timer",
+        include_str!("../../../deploy/workshop/industry-workshop-pull.timer"),
+    ),
+];
+
+/// The units inside the workshop's container, from `deploy/workshop/`, as (file
+/// name, contents). `settings` is the directory with `industry.toml` in the
+/// container's clone, the clone itself or a directory in it. `gateway` is
+/// the gateway's URL, which the relay forwards to.
+pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
+    let fill = |text: &str| {
+        text.replace("@SETTINGS@", settings)
+            .replace("@CLONE@", CLONE)
+            .replace("@STATE@", STATE)
+            .replace("@RELAY_USER@", RELAY_USER)
+            .replace("@RELAY_LISTEN@", RELAY_LISTEN)
+            .replace("@RELAY_KEY@", RELAY_KEY)
+            .replace("@GATEWAY@", gateway)
+    };
+    WORKSHOP
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
 }

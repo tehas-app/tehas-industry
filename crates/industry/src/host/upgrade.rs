@@ -6,15 +6,15 @@
 
 use std::path::Path;
 
-use super::answers;
 use super::check;
 use super::cli::elevate_workshop;
 use super::creds;
-use super::layout::Layout;
 use super::release;
 use super::settings_phase;
 use super::skill_repos;
 use crate::create::{Runner, Step, run_steps};
+use crate::layout::Layout;
+use crate::layout::answers;
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
@@ -151,7 +151,7 @@ fn old_app_id(tokens: &str) -> Result<u64, String> {
 /// (`INDUSTRY_GITHUB_APP_KEY`, else the workshop's old name for it).
 pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<Option<String>, String> {
     let app = github_client::app::App::from(app_id, &settings::app_key(tokens)?)?;
-    crate::github::release_token(r, &app, release::REPO)
+    crate::github::release_token(r, &app, crate::layout::release::REPO)
 }
 
 /// Upgrade to `wanted`, or the newest release. `verify` checks the
@@ -202,7 +202,7 @@ pub fn run<R: Runner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => crate::github::latest_release(r, release::REPO, token.as_deref())
+        None => crate::github::latest_release(r, crate::layout::release::REPO, token.as_deref())
             .map_err(|e| format!("the newest release: {e}"))?,
     };
     let current = release::version();
@@ -226,7 +226,7 @@ pub fn run<R: Runner>(
             "{tag} is older than {OLDEST}, the oldest release this one moves to; nothing was changed"
         ));
     }
-    let arch = release::arch(&output(
+    let arch = crate::layout::release::arch(&output(
         r,
         "the architecture",
         "uname",
@@ -237,7 +237,7 @@ pub fn run<R: Runner>(
     let work = l.home().join("upgrade");
     let new = work.join("new");
     let bin = l.bin();
-    let tarball = work.join(release::tarball(&tag, arch));
+    let tarball = work.join(crate::layout::release::tarball(&tag, arch));
     run_steps(
         r,
         &[
@@ -265,9 +265,9 @@ pub fn run<R: Runner>(
     say(&format!("download {tag} for {arch}"));
     crate::github::download_release(
         r,
-        release::REPO,
+        crate::layout::release::REPO,
         &tag,
-        &release::files(&tag, arch),
+        &crate::layout::release::files(&tag, arch),
         &work,
         token.as_deref(),
     )

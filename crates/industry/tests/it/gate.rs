@@ -11,8 +11,8 @@ use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
 use industry::backend::Incus;
 use industry::gate::{Gated, parse};
-use industry::host::layout::Layout;
-use industry::host::units::units;
+use industry::layout::Layout;
+use industry::layout::units::units;
 use testing::TestDir;
 
 fn chat() -> settings::Workshop {

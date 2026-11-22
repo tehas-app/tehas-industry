@@ -288,6 +288,32 @@ web-kit = 	#1564
 # since I7 step 10, so the loop's module reads no secrets.
 \bReader::from_secrets\b	#1565
 
+# industry's dead MCP readers, its remanufacture glue (now
+# remanufacture::factory) and the host's layout, answers and units (now
+# industry::layout), I7 step 10.
+industry::mcp	#1567
+industry::remanufacture	#1567
+\bhost::layout\b	#1567
+\bhost::answers\b	#1567
+\bhost::units\b	#1567
+
+# The release names moved from host::release to layout::release, and
+# settings_phase no longer re-exports the bridge's addresses: callers ask
+# settings::bridge.
+\bhost::release::REPO\b	#1567
+\bhost::release::arch\b	#1567
+\bhost::release::tarball\b	#1567
+\bhost::release::files\b	#1567
+\bhost::release::OBEYA_REPO\b	#1567
+\bhost::release::OBEYA_PROGRAM\b	#1567
+\bhost::release::obeya_tarball\b	#1567
+\bhost::release::obeya_files\b	#1567
+\bsettings_phase::bridge\b	#1567
+\bsettings_phase::PREFIX\b	#1567
+\bsettings_phase::concierge_address\b	#1567
+\bsettings_phase::wizard_address\b	#1567
+\bsettings_phase::obeya_address\b	#1567
+
 # The workshop's session modules, moved to workshop-sessions in #1566:
 # callers name them workshop_sessions::<module>.
 \bworkshop::session\b	#1566

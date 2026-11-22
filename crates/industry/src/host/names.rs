@@ -71,11 +71,11 @@
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use super::layout::Layout;
-use super::settings_phase::{concierge_address, obeya_address, wizard_address};
 use crate::concierge::CONTAINER as CONCIERGE_CONTAINER;
 use crate::create::{Runner, Step, run_steps};
+use crate::layout::Layout;
 use crate::workshop::CONTAINER;
+use settings::bridge::{concierge_address, obeya_address, wizard_address};
 
 /// What the names need of `[workshop]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,7 +206,7 @@ pub const REFUSED: &str = "refused";
 /// `2026-11-01-chat-messages.md`, "The door"; the rule and its limits are in
 /// `deploy/README.md`).
 ///
-/// `ip` and `prefix` are the pair `settings_phase::bridge` reports, so the
+/// `ip` and `prefix` are the pair `settings::bridge::bridge` reports, so the
 /// refused network is the one the bridge is actually built with. Passing any
 /// other pair writes a door that refuses the wrong addresses: `settings_phase`
 /// checks the bridge is at `{ip}/{prefix}` before `init` gets here.

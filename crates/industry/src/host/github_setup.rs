@@ -24,12 +24,12 @@ use queue::login::is_login;
 use settings::{Backend, Settings, Source, envfile};
 
 use super::creds;
-use super::layout::Layout;
 use super::prompt::Prompt;
-use super::release;
 use super::settings_phase;
 use crate::create::Runner;
 use crate::github::{self, App};
+use crate::layout::Layout;
+use crate::layout::release;
 
 /// The app's repository permissions (spec, "App permissions"): the same
 /// seven a standalone factory's app holds. No workflows, no administration,

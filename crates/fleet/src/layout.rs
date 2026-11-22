@@ -1,6 +1,6 @@
 //! Where industry keeps its state on a host, as far as the fleet needs it.
 //! Rooted, so a test puts the host in a directory. A copy of the shape of
-//! `industry::host::Layout`, which this crate does not depend on.
+//! `industry::layout::Layout`, which this crate does not depend on.
 
 use std::path::{Path, PathBuf};
 

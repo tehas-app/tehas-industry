@@ -90,14 +90,14 @@ or the wrong one.
 | Incus command line | none | tests pin it 326 times (`tests-incus-argv`: industry create.rs 77, lifecycle.rs 73, obeya.rs 27, wizard.rs 27); `incus-argv` 192, each call of an `incus(` step helper included: industry 190 (workshop.rs 50, create.rs 44, obeya.rs 22, wizard.rs 22, concierge.rs 17, host/check.rs 8, lifecycle.rs 8, host/settings_phase.rs 7, disk.rs 5, others 7), fleet/src/report.rs 2 |
 | Incus instance state JSON and "not found" text | none | lifecycle.rs:101-119, disk.rs:499-504,758, hold.rs:289, fleet/src/report.rs:223-240 |
 | The process port (Runner) | industry/src/create.rs:106 | used by 25 modules; a second Runner in fleet (run.rs:31, and a second `System` in fleet/src/main.rs:28) |
-| Host layout (/usr/local/bin, /var/lib/industry...) | industry/src/host/layout.rs | fleet/src/layout.rs (a declared copy), front.rs:81, names.rs:534,537, settings_phase.rs:65, bootstrap.rs:99 |
-| systemd unit names | industry/src/host/units.rs | host/check.rs, init.rs:20, creds.rs:244, preflight.rs, machine.rs, liveness.rs:43-44, workshop.rs, fleet unit.rs:42 and lock.rs:32 |
+| Host layout (/usr/local/bin, /var/lib/industry...) | industry/src/layout/mod.rs (host/layout.rs before I7 step 10; the module provision takes whole, with the answers, the units and the release names) | fleet/src/layout.rs (a declared copy), front.rs:81, names.rs:534,537, settings_phase.rs:65, bootstrap.rs:99 |
+| systemd unit names | industry/src/layout/units.rs (host/units.rs before I7 step 10) | host/check.rs, init.rs:20, creds.rs:244, preflight.rs, machine.rs, liveness.rs:43-44, workshop.rs, fleet unit.rs:42 and lock.rs:32 |
 | Secret layers and LoadCredentialEncrypted lines | industry/src/host/creds.rs | host/cli.rs 5 lines, units.rs:88, check.rs:79, fleet/src/unit.rs:48,78,82, gateway/src/config.rs:177, create.rs:2063 |
 | Release programs and tarball layout | crates/industry/src/release-programs, scripts/pack-release.sh | host/upgrade.rs:20 (own list), release.yml (unchecked `-p` list) |
-| Industry release asset names and repo | industry/src/host/release.rs | fleet/src/releases.rs:18-38 (pinned by a test), scripts/pack-release.sh, deploy/install |
+| Industry release asset names and repo | industry/src/layout/release.rs (host/release.rs before I7 step 10) | fleet/src/releases.rs:18-38 (pinned by a test), scripts/pack-release.sh, deploy/install |
 | Service container recipe (boot, filter, sandbox, digest) | none | industry wizard.rs, obeya.rs and concierge.rs are near copies (396 differing lines of about 1600), digest four times |
 | Unit ExecStart flags of every binary | deploy/**/*.service | the binaries' own parsers; no test ties them |
-| tehas-app repository names | none | `repo-names` 7: host/release.rs 2, fleet/src/releases.rs, host/front.rs, settings lib.rs:2334, workshop/src/report.rs, xtask/src/lib.rs |
+| tehas-app repository names | none | `repo-names` 7: layout/release.rs 2 (host/release.rs before I7 step 10), fleet/src/releases.rs, host/front.rs, settings lib.rs:2334, workshop/src/report.rs, xtask/src/lib.rs |
 
 ### Settings and secrets
 
@@ -105,7 +105,7 @@ or the wrong one.
 | --- | --- | --- |
 | industry.toml and factory.toml layout | settings/src/lib.rs reads them, settings/src/edit.rs writes them (since I5) | `settings-files` 0 (12 before I5: industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs, fleet/src/push.rs); xtask surface walks the structs |
 | A factory directory's files | settings `FACTORY_FILES`, `instance_files`, `workshop_files` (since I5) | 11 joins of `instance.env` and 3 of `millwright.env` outside settings |
-| instance.env keys | none in settings (no constant); settings/src/lib.rs is the check's `allowed` | `instance-env-keys` 23: factory-api/src/tests/settings_rules.rs 16 (tehas's rules sample), workshop/src/config.rs 3, industry create.rs, host/github_setup.rs, remanufacture.rs, wizard.rs; inside settings 14 literals |
+| instance.env keys | none in settings (no constant); settings/src/lib.rs is the check's `allowed` | `instance-env-keys` 23: factory-api/src/tests/settings_rules.rs 16 (tehas's rules sample), workshop/src/config.rs 3, industry create.rs, host/github_setup.rs, wizard.rs, remanufacture factory.rs (industry/src/remanufacture.rs before I7 step 10); inside settings 14 literals |
 | The secrets file grammar | settings/src/envfile.rs | a second reader `env_value` (lib.rs:6931, used 10 times outside), millwright.rs:32-44 (a third parser) |
 | models.json shape | settings Models | industry/src/create.rs:2293-2361 (Value) |
 | GitHub login rules ([bot], case) | queue::login `same_login`, `login_fold`, `bot_login` (since I3; settings at the fork) | 20 code lines elsewhere, among them SQL in mcp/src/main.rs:822,825,1005,1008 |
@@ -226,7 +226,7 @@ or the wrong one.
 | `mcp::Client` (no trait) | a factory's MCP server | itself | testing::fake_mcp | the supplier's: `call(tool, Value) -> Value` |
 | `mcp::chat::Chat` | a sender's message to the workshop | itself | a fake chat server | ours |
 | `mcp::records::Records` | millwright's decisions and inbox | `Store` in main.rs, raw SQL against millwright's schema | none | ours, but the adapter is in the wrong crate |
-| `mcp::server::Reader` | industry's records for the MCP server (building) | industry::mcp `schedule`, `spend` | closures | the supplier's: `Fn(&str) -> Result<Value>` |
+| `mcp::server::Reader` | industry's records for the MCP server (building) | none since I7 step 10, which deleted industry::mcp, unused but by a test; industry/tests/it/mcp_records.rs builds the two | closures | the supplier's: `Fn(&str) -> Result<Value>` |
 | gateway model servers (no trait) | forwarding a pool's calls | hyper Client | fake model servers | the supplier's (adapter) |
 | gateway records sink | appending usage records | a tokio writer | a channel | ours |
 | `net::Resolver` (web-kit's before I7 step 3) | DNS lookup | GaiResolver | tests | ours |
@@ -331,7 +331,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - wizard (4,823): factory-api, github-client, model-client, net, queue (since I7 step 4, for `is_repo`), settings, site, ticket-text (web-kit until I7 step 5)
 - concierge (3,832): factory-api, github-client, mcp, model-client, net, queue, settings, site (web-kit until I7 step 5)
 - patrol (4,034): net, settings (web-kit until I7 step 4)
-- remanufacture (739): none
+- remanufacture (947; 739 before I7 step 10): queue, settings (since I7 step 10, which folded industry's remanufacture.rs into it as `remanufacture::factory`)
 - fleet (3,182): factory-api, github-client, queue, settings (dev: industry; web-kit until I7 step 4)
 - industry (29,034): control, decision, engineer, factory-api, fleet, gateway, github-client, millwright, net, patrol, queue, remanufacture, settings, site, ticket-text, wire (dev: concierge, wizard, mcp; web-kit until I7 step 5)
 - xtask (4,071): site (web-kit until I7 step 5)
@@ -500,7 +500,7 @@ is in its check's `why` too.
 | `github-web-urls` | 4 | xtask/src/lib.rs 1, `repo_url`, from which the vendoring builds every tehas release and git URL (3 before #1563); patrol/src/provenance.rs 2 and lib.rs 1, pinned release URLs that are the check's subject |
 | `markers` | 1 | workshop/assets/industry-chat-queue.model.js: the blocked marker's sentence as the page shows it, held equal to queue/src/order.rs by a test. A page cannot import Rust |
 | `industry-headers` | 3 | one constant per header, in one module, once I7 names the module; no owner today, so the check has no `allowed` and counts the constants too |
-| `repo-names` | 3 | tehas, tehas-industry and tehas-obeya, each once; no single owner today (settings, host/release.rs, workshop report.rs) |
+| `repo-names` | 3 | tehas, tehas-industry and tehas-obeya, each once; no single owner today (settings, layout/release.rs (host/release.rs before I7 step 10), workshop report.rs) |
 | `instance-env-keys` | 0 outside settings; settings' own 14 literals become 4 constants | settings is `allowed`, so the four constants it should define are not counted |
 
 The R1 checks with no `allowed` count occurrences, not owners. Since
@@ -528,7 +528,7 @@ the departure is named.
 - Markers restated (`markers` 7): workshop/src/obeya.rs:47,49, mcp/src/main.rs:1283, mcp/src/records.rs:35, millwright/src/pulls.rs:17. workshop and mcp read millwright's and the park marker without depending on millwright, and the surface generator reads it at millwright::marker, so moving them is a step of its own.
 - The issue bound restated eight times (`issue-max` 8), beside factory-api/src/lib.rs:912: `ISSUE_MAX` at concierge/src/tools.rs:20, wizard/src/tools.rs:41, workshop/src/fragment.rs:50, workshop/src/ticket_chat.rs:31, and as text at concierge/src/tools.rs:31, wizard/src/tools.rs:51, workshop/src/assistant.rs:81, workshop/src/web.rs:2849.
 - Release tags parsed or checked in six modules that disagree, beside queue::milestone (`tag-order` 10, 11 before settings' `is_tag` moved there at I7 step 4; millwright/src/release.rs:170-191 among them): industry/src/lifecycle.rs:535-553 (one rank for every pre-release) against host/upgrade.rs:103-111.
-- Release asset names and repos twice: fleet/src/releases.rs:18-38 against industry/src/host/release.rs:9-41; industry/src/create.rs:901 against xtask/src/lib.rs:167; host/front.rs:64 against xtask/src/lib.rs:244; OBEYA_REPO and workshop report::REPO (`repo-names` 7).
+- Release asset names and repos twice: fleet/src/releases.rs:18-38 against industry/src/layout/release.rs (host/release.rs before I7 step 10); industry/src/create.rs:901 against xtask/src/lib.rs:167; host/front.rs:64 against xtask/src/lib.rs:244; OBEYA_REPO and workshop report::REPO (`repo-names` 7).
 - Two liveness beats (`beat-type` 1, the owner workshop-sessions/src/session.rs:474 allowed): industry/src/liveness.rs:58.
 - live.json read through a private copy (`live-json` 8): industry/src/usage.rs:626-745.
 - Foreign SQL (`foreign-sql` 17): mcp/src/main.rs:808-1036, mcp/src/scores.rs:30-278, workshop/src/activity.rs:49-100, millwright/src/mem/stats.rs:134.
@@ -575,7 +575,7 @@ the departure is named.
 
 ### R4 Typed seams
 
-- `Value` in 562 function signatures in `src` (`untyped-signatures`; 536 outside `crates/testing`, whose 26 count since #1552; 570 and 544 before I6's second part typed gate-client and the workshop's gate readers, 566 before I7's workshop prep typed the store's wizard rows): workshop 247, millwright 61, mcp 37, concierge 31, wizard 31, factory-api 25, github-client 25, engineer 24, industry 20, model-client 10, queue 9, rubrics 6, and 10 in 5 more crates. 253 of them are public. 11 are not serde_json's `Value`: rubrics 6 (its own enum), patrol/src/binaries.rs:123 and settings/src/lib.rs:4604 (`toml::Value`), settings/src/edit.rs (`toml_edit`, industry/src/edit.rs:42 at the fork), millwright/src/mem/mod.rs:512,721 (`rusqlite`); they are a written floor of 11 until renamed, with testing/src/schema.rs 4 (see Floors).
+- `Value` in 560 function signatures in `src` (`untyped-signatures`; 534 outside `crates/testing`, whose 26 count since #1552; 570 and 544 before I6's second part typed gate-client and the workshop's gate readers, 566 before I7's workshop prep typed the store's wizard rows, 562 before I7 step 10 deleted industry/src/mcp.rs): workshop 247, millwright 61, mcp 37, concierge 31, wizard 31, factory-api 25, github-client 25, engineer 24, industry 18, model-client 10, queue 9, rubrics 6, and 10 in 5 more crates. 253 of them are public. 11 are not serde_json's `Value`: rubrics 6 (its own enum), patrol/src/binaries.rs:123 and settings/src/lib.rs:4604 (`toml::Value`), settings/src/edit.rs (`toml_edit`, industry/src/edit.rs:42 at the fork), millwright/src/mem/mod.rs:512,721 (`rusqlite`); they are a written floor of 11 until renamed, with testing/src/schema.rs 4 (see Floors).
 - The workshop's store keeps typed records only since I7's workshop prep: a wizard draft's row is `store::Filed` and a change `store::ChangeRow`, each read and written in the JSON text the store kept before, so kept rows still read. No stored JSON of a shape industry does not read is left in store.rs.
 - `Value` in 53 public fields (`untyped-fields`; 20 outside `crates/testing`, fake_github 29 and fake_mcp 4): factory-api/src/mcp.rs 6 and lib.rs:1240, workshop SyncReport.open (github.rs:2298), ticket_chat Page.issue (763), flow Event.fields (28), wizard_api Reply.body (52), console Run.logs (85), fragment Kept.fragment (56); engineer record.rs:103, score.rs:258, store.rs:144, report.rs:30; model-client Call.args (chat.rs:46); github-client cache.rs:59; wizard workshop::Answer.body (39).
 - The fakes carry `Value` (`untyped-fakes` 108: fake_github 79, schema.rs 17, fake_mcp 10, fake_http 2).
@@ -588,7 +588,7 @@ the departure is named.
 
 ### R5 Deep modules
 
-- `tests-reach` (259 at I7's first PR, 260 since #1556 added github-client's `app`, 259 since step 3, net, #1557, and at step 4, where web-kit's `util` became settings' `secrets`, 262 at step 5, site, where web-kit's three modules and the workshop's `markdown` moved into site, 262 since step 6's third part made the panels' HTML halves modules of their own: `achievements_panel`, `activity_panel`, `liveness_panel`. That is 3 more until workshop-sync's surface is narrowed: step 9 moves the read halves there, still public, and I4's workshop step puts them behind `Board` and the ports; 262 at step 7, where the workshop's twelve session modules became workshop-sessions' own, still public) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
+- `tests-reach` (259 at I7's first PR, 260 since #1556 added github-client's `app`, 259 since step 3, net, #1557, and at step 4, where web-kit's `util` became settings' `secrets`, 262 at step 5, site, where web-kit's three modules and the workshop's `markdown` moved into site, 262 since step 6's third part made the panels' HTML halves modules of their own: `achievements_panel`, `activity_panel`, `liveness_panel`. That is 3 more until workshop-sync's surface is narrowed: step 9 moves the read halves there, still public, and I4's workshop step puts them behind `Board` and the ports; 262 at step 7, where the workshop's twelve session modules became workshop-sessions' own, still public; 262 at step 10, where industry's `mcp` went, its `remanufacture` became remanufacture's `factory`, and host's `layout`, `answers` and `units` became `layout` with `answers`, `release` and `units`) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
 - God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45; 48 since the panels' HTML halves split from their reads, I7 step 6; 47 and 36,073 lines since markdown.rs went to site, step 5; 35 and 31,408 lines since the sessions went to workshop-sessions, step 7) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
 - God modules: workshop/src/web.rs (5,351 lines at the fork; `App` had 29 fields and 48 pub methods, and has 20 fields since I7's workshop prep gathered its kept state and channels in workshop/src/board.rs, a private module, as one `Board`), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter); workshop/src/milestones.rs (2,144), session.rs (1,482); industry/src/workshop.rs (1,807), tick.rs (1,376); mcp/src/main.rs (1,369). The `public-items` report lists the widest modules.
 - mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit was a grab-bag (replies, theme, gzip, modules; the connector and the clock went to net at I7 step 3, random bytes and the secret readers to `settings::secrets` at step 4). What was left went to site at step 5, with the workshop's Markdown renderer, so site holds what the web servers share and web-kit is gone.
@@ -596,7 +596,7 @@ the departure is named.
 - Wide all-pub data: tick::Memory 24 pub fields, built 93 times in tests; Settings 24 pub fields; engineer 167 pub fields; queue's structs.
 - workshop-sessions (since I7 step 7) is twelve modules moved whole: 12 `pub mod` and about 150 public items, where the plan's table names about 25 (`Session`, `Spec`, `Keep`, `Passed`, `Waits`, `Line`, `Kind`, `PASS_PROMPT` and the like). Its tests name the modules, so they stay public. Aim 5 modules or fewer; narrowed at I7 step 17, when its tests are written against the crate's root.
 - `settings::secrets` holds hex, `random` and `random_id` beside the secret readers, and callers that hold no secret use them: workshop terminal.rs (`hex` of a line's digest, for its key), fleet hex.rs (a pass-through of `hex`), patrol `sha256_hex`, and millwright pseudonym.rs (`random_id` for a pseudonym). They came with web-kit's util.rs at I7 step 4, as the plan's table puts them; a home of their own for the helpers that are not about secrets is still open.
-- Dead or test-only code: settings deploy_gate.rs and release_parse.rs; concierge's filing remnants (store.rs:587,639,788, limits.rs:137, draft.rs:14,19); fleet's approval, unit, rollout, push, pull_request, releases and report entry points; industry/src/mcp.rs. (wizard's unused github-app dependency went at I7.)
+- Dead or test-only code: settings deploy_gate.rs and release_parse.rs; concierge's filing remnants (store.rs:587,639,788, limits.rs:137, draft.rs:14,19); fleet's approval, unit, rollout, push, pull_request, releases and report entry points. (wizard's unused github-app dependency went at I7, and industry/src/mcp.rs at I7 step 10.)
 
 ### R6 Failures in the adapter
 

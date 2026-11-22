@@ -6,10 +6,10 @@
 
 use std::path::Path;
 
-use super::layout::{GATE_SHELL, GATE_USER, Layout, SHELL, USER};
 use super::preflight::{self, BRIDGE, Fix, Report};
-use super::units::units;
 use crate::create::Step;
+use crate::layout::units::units;
+use crate::layout::{GATE_SHELL, GATE_USER, Layout, SHELL, USER};
 
 /// The storage and the default profile's disk. The network is the settings
 /// phase's.
