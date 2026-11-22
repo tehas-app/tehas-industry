@@ -289,6 +289,13 @@ fn num(n: &str) -> Result<u64, Next> {
     }
 }
 
+/// `tehas history --json --issue <n>` as a shell line, spelled here and not
+/// by `factory_api::history_issue`, which refuses a number past its bound
+/// that this has always sent on to tehas. A known departure until I9.
+fn history_issue_line(n: u64) -> String {
+    format!("tehas/bin/tehas history --json --issue {n}")
+}
+
 /// A verb the MCP server has no tool for: say which tool tehas lacks.
 fn no_mcp(verb: &str, tool: &str) -> Next {
     say(format!(
@@ -455,6 +462,13 @@ impl<'a> Tehas<'a> {
         let mut c = self.ssh();
         c.arg(format!("source ~/tehas/env.sh; {remote}"));
         c
+    }
+
+    /// `tehas <args>` on the factory's host, the arguments built by
+    /// factory-api. They are words with no shell meaning, so they are
+    /// joined as they are.
+    fn tehas_on_host(&self, args: &[String]) -> Command {
+        self.on_host(&format!("tehas/bin/tehas {}", args.join(" ")))
     }
 
     /// Industry's gate, the SSH host `industry workshop create` writes.
@@ -805,10 +819,13 @@ impl<'a> Tehas<'a> {
 
     fn status(&self, arg: &str) -> Next {
         match arg {
-            "--json" => exit(inherit(&mut self.on_host("tehas/bin/tehas status --json"))),
+            "--json" => exit(inherit(
+                &mut self.tehas_on_host(&factory_api::factory::status_args()),
+            )),
             "--sweep" => self.sweep(),
             "" => exit(
-                if inherit(&mut self.on_host("tehas/bin/tehas status")) == 0 {
+                if inherit(&mut self.tehas_on_host(&factory_api::factory::status_text_args())) == 0
+                {
                     0
                 } else {
                     1
@@ -826,7 +843,7 @@ impl<'a> Tehas<'a> {
         // and still prints the object, so the output decides, not the exit
         // status.
         let status = capture(
-            &mut self.on_host("tehas/bin/tehas status --json"),
+            &mut self.tehas_on_host(&factory_api::factory::status_args()),
             None,
             false,
         );
@@ -890,7 +907,7 @@ impl<'a> Tehas<'a> {
             // comment. The word is all the history adds, so a history that
             // cannot be read leaves the stops as they are.
             let history = capture(
-                &mut self.on_host("tehas/bin/tehas history --json"),
+                &mut self.tehas_on_host(&factory_api::history_all()),
                 None,
                 true,
             );
@@ -902,15 +919,15 @@ impl<'a> Tehas<'a> {
     }
 
     fn history(&self, issue: &str) -> Next {
-        let remote = if issue.is_empty() {
-            "tehas/bin/tehas history --json".to_owned()
+        let mut c = if issue.is_empty() {
+            self.tehas_on_host(&factory_api::history_all())
         } else {
             match num(issue) {
-                Ok(n) => format!("tehas/bin/tehas history --json --issue {n}"),
+                Ok(n) => self.on_host(&history_issue_line(n)),
                 Err(next) => return next,
             }
         };
-        let r = capture(&mut self.on_host(&remote), None, false);
+        let r = capture(&mut c, None, false);
         let lines = Some(&r)
             .filter(|r| r.ok())
             .ok_or(())
@@ -932,11 +949,7 @@ impl<'a> Tehas<'a> {
         print_lines(&["== disk now (bytes: mount, free, total, floor)"]);
         print_lines(&self.disk_line(&self.disk_brief()));
         print_lines(&["== last runs"]);
-        let history = capture(
-            &mut self.on_host(&format!("tehas/bin/tehas history --json --issue {n}")),
-            None,
-            false,
-        );
+        let history = capture(&mut self.on_host(&history_issue_line(n)), None, false);
         let history = read::cycles(&history.out);
         print_lines(&read::last_runs(&history));
         // A person who took tehas:ready off after the run ended took the
@@ -1093,7 +1106,12 @@ impl<'a> Tehas<'a> {
                 // The verb reads the features and holds the rule. No answer
                 // is an empty input, and it then writes no title.
                 let api = if !self.mcp {
-                    capture(&mut self.on_host("tehas/bin/tehas api --json"), None, false).out
+                    capture(
+                        &mut self.tehas_on_host(&factory_api::factory::api_args()),
+                        None,
+                        false,
+                    )
+                    .out
                 } else if self.has_gate() {
                     capture(
                         &mut self.gate(&format!("factory api {}", self.factory)),
@@ -1160,7 +1178,7 @@ impl<'a> Tehas<'a> {
             f => PathBuf::from(f),
         };
         let history = capture(
-            &mut self.on_host("tehas/bin/tehas history --json"),
+            &mut self.tehas_on_host(&factory_api::history_all()),
             None,
             false,
         );

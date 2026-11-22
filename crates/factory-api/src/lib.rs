@@ -11,7 +11,8 @@
 //! tehas#1145, tehas#1918, tehas#1873 and tehas#1967.
 //! [`mcp`] reads the answers of the factory's MCP server,
 //! [`settings_rules`] the console's check of the instance settings, and
-//! [`disk`] `tehas disk [--full] --json`.
+//! [`disk`] `tehas disk [--full] --json`. [`factory`] is the one way to
+//! reach a factory: a handle over a backend, a named method per command.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
 //! that speaks another version is never managed by guesswork. Within version
@@ -31,6 +32,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 pub mod disk;
+pub mod factory;
 pub mod mcp;
 pub mod settings_rules;
 

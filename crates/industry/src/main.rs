@@ -1585,7 +1585,6 @@ fn concierge_status() -> ExitCode {
 /// since they wait. What a drain says while it waits, a read of the disk and
 /// what the cleaner removed go to stdout, for the workshop to read.
 async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
-    use industry::backend::Backend as _;
     use industry::gate::{Gated, REFUSED, parse, shown};
     let record = |line: &str| {
         journal(industry::journal::GATE, "industry millwright-gate", line);
@@ -1724,8 +1723,8 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             };
         }
         Gated::Api(name) => {
-            let args = ["api", "--json"].map(str::to_owned);
-            return pass_through(backend.run(name, &args).await, &asked, record);
+            let factory = industry::backend::Factory::new(&backend, name);
+            return pass_through(factory.api().await, &asked, record);
         }
         Gated::Disk { name, full } => {
             use industry::backend::{DiskUnread, read_disk};
@@ -1759,27 +1758,29 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             return gate_history(&backend, name, &s, &asked, record).await;
         }
         Gated::FactoryStatus(name) => {
-            let args = ["status", "--json"].map(str::to_owned);
-            return pass_through(backend.run(name, &args).await, &asked, record);
+            let factory = industry::backend::Factory::new(&backend, name);
+            return pass_through(factory.status().await, &asked, record);
         }
         Gated::IssueHistory { name, issue } => {
             // The gate's parse took only a number this builds arguments for.
-            let Some(args) = factory_api::history_issue(*issue) else {
+            let factory = industry::backend::Factory::new(&backend, name);
+            let Some(issue_history) = factory.history_issue(*issue) else {
                 record(&format!("{asked}: refused: not an issue number"));
                 return ExitCode::from(industry::gate::REFUSED);
             };
-            return pass_through(backend.run(name, &args).await, &asked, record);
+            return pass_through(issue_history.run().await, &asked, record);
         }
         Gated::PluginSkills { name, chat } => {
             return gate_plugin_skills(&backend, name, *chat, &asked, record).await;
         }
         Gated::Order(name) | Gated::OrderClear(name) | Gated::OrderSet { name, .. } => {
             // The gate's parse took only lists this builds arguments for.
-            let Some(args) = request.order_args() else {
+            let factory = industry::backend::Factory::new(&backend, name);
+            let Some(order) = request.order_ask().and_then(|ask| factory.order(&ask)) else {
                 record(&format!("{asked}: refused: tehas would refuse this order"));
                 return ExitCode::from(industry::gate::REFUSED);
             };
-            return pass_through(backend.run(name, &args).await, &asked, record);
+            return pass_through(order.run().await, &asked, record);
         }
     };
     match done {
@@ -1900,10 +1901,8 @@ async fn gate_plugin_skills(
     asked: &str,
     record: impl Fn(&str),
 ) -> ExitCode {
-    let out = match backend
-        .run(name, &factory_api::plugin_skills_args(chat))
-        .await
-    {
+    let factory = industry::backend::Factory::new(backend, name);
+    let out = match factory.plugin_skills(chat).await {
         Ok(out) => out,
         Err(e) => {
             record(&format!("{asked}: failed: {e}"));

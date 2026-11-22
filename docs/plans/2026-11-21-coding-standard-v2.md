@@ -233,10 +233,14 @@ docs' history names `tehas-app/tehas` as the factory's repository.
   tehas-docs commit. CI as Obeya does it (tehas-obeya PR #45): pull
   requests into the branch run the test with `--force --base`, main is
   unchanged. That is a gate change, the owner's.
-- **I6.** "No caller builds `tehas` arguments" removes
-  `factory_api::LimitSet::args`, which tehas-e2e's `tests/allowance.rs`
-  uses with `Api`, `LimitShow` and `LimitState`. Its tehas-e2e pull request
-  goes with I6, not later.
+- **I6.** "No caller builds `tehas` arguments" adds the `Factory` handle
+  and moves every caller onto it or onto factory-api's builders (expand).
+  It removes nothing: `factory_api::LimitSet::args`, which tehas-e2e's
+  `tests/allowance.rs` uses with `Api`, `LimitShow` and `LimitState`,
+  stays until I9.
+- **I9, the builders.** The old argument builders of factory-api
+  (`LimitSet::args` and the rest) go once nothing uses them, and their
+  tehas-e2e pull request goes with that removal (the owner, 2026-11-21).
 - **I9.** The readers of a changed term are Obeya, tehas-e2e,
   tehas-yokoten (the archive wire), tehas-om (the gateway route and its
   keys), the dashboards and the skills. Any change to `/obeya/*`, the host
@@ -592,3 +596,4 @@ of main, each grade.
 | 2026-11-21 | I2: label words in text and prompts filled from `queue::ticket::label` by `queue::fill!` (`label-words` 19 to 0, `label-words-prompts` 11 to 0); the labels industry writes are consts of `queue::ticket::industry` (`industry-labels` 7 to 0); `markers` stays 7 | #1547 |
 | 2026-11-21 | I5: `industry/src/edit.rs` moves into `settings::edit`, with fleet's retag (`Retag`), the workshop's files (`settings::workshop_files`), `factory_file` and `instance_files`; new check `settings-files` 12 to 0; the per-consumer views of settings move to I7, the carve | #1549 |
 | 2026-11-22 | The owner's decisions: no tags from the branch, release candidates included, until the owner says; three ports (tickets, blueprints, the code host), only the GitHub adapter built; the event system as I11; the bands read as extent and listing, the rubric's §9.2 from tehas-docs 7a281f3, I0 regraded below adopting; the ports' needs split into ticket and blueprint level | #1551 |
+| 2026-11-21 | I6, first part: `factory_api::factory` holds `Backend`, `Output` and a `Factory` handle with named methods; industry and fleet callers moved; `tehas-argv` 21 to 0; new check `factory-one-way` 20 to 0; `tehas-argv` widened to shell lines (millwright's, adopt's pack, the update), at 1: millwright's `history --issue`, a departure until I9; `tehas-install-layout` 40 to 33; a contract test holds each built command to `commands.txt`. Left: gate-client, engineer's factory traits, fleet over Backend, the install layout | #1550 |

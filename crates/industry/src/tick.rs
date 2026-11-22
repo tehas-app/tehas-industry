@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use settings::{Budget, Settings};
 
 use crate::alerts;
-use crate::backend::{Backend, Output};
+use crate::backend::{Backend, Factory, Output};
 use crate::reviews;
 use crate::usage;
 
@@ -650,8 +650,8 @@ pub async fn tick<B: Backend + Sync>(
         .filter_map(|(n, a)| Some((n, limit_to_send(a, memory.sent.get(n).copied(), now)?)))
         .collect();
     let results = join_all(due.iter().map(|(name, limit)| async move {
-        match limit.args() {
-            Some(args) => backend.run(name, &args).await.map_err(|e| e.to_string()),
+        match Factory::new(backend, name.as_str()).limit_set(limit) {
+            Some(asked) => asked.run().await.map_err(|e| e.to_string()),
             None => Err("tehas would refuse this limit".to_owned()),
         }
     }))
@@ -885,7 +885,8 @@ async fn ask_refreshes<B: Backend>(
 ) -> (Vec<RefreshAnswer>, Option<Ask>) {
     let mut out = Vec::new();
     for ask in asks {
-        let Ok(answer) = tokio::time::timeout_at(deadline, backend.refresh(name, ask.pr)).await
+        let Ok(answer) =
+            tokio::time::timeout_at(deadline, Factory::new(backend, name).refresh(ask.pr)).await
         else {
             return (out, Some(ask.clone()));
         };
@@ -980,9 +981,8 @@ fn usable_tag(tag: &str) -> bool {
 
 /// Run `tehas api --json` and say what the factory reports it runs.
 async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<Runs, AskFailed> {
-    let args = ["api", "--json"].map(str::to_owned);
-    let out: Output = backend
-        .run(name, &args)
+    let out: Output = Factory::new(backend, name)
+        .api()
         .await
         .map_err(|e| AskFailed::Unreadable(e.to_string()))?;
     if !out.ok() {
@@ -1016,9 +1016,8 @@ fn off_tag(memory: &Memory, settings: &Settings, name: &str) -> bool {
 }
 
 async fn read_status<B: Backend>(backend: &B, name: &str) -> Result<Status, String> {
-    let args = ["status", "--json"].map(str::to_owned);
-    backend
-        .run(name, &args)
+    Factory::new(backend, name)
+        .status()
         .await
         .map_err(|e| e.to_string())?
         .status()
@@ -1026,8 +1025,10 @@ async fn read_status<B: Backend>(backend: &B, name: &str) -> Result<Status, Stri
 
 /// The factory's limit as `tehas limit --json` shows it.
 async fn read_limit<B: Backend>(backend: &B, name: &str) -> Result<Limit, String> {
-    let args = ["limit", "--json"].map(str::to_owned);
-    let out = backend.run(name, &args).await.map_err(|e| e.to_string())?;
+    let out = Factory::new(backend, name)
+        .limit()
+        .await
+        .map_err(|e| e.to_string())?;
     if !out.ok() {
         return Err(out.failure());
     }

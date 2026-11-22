@@ -1149,8 +1149,7 @@ fn tehas<R: Runner>(
 /// `tehas api --json` as the factory's user, or the line that says why it
 /// could not be read.
 fn api_of<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Result<Api, String> {
-    let args = ["api", "--json"].map(str::to_owned);
-    let text = tehas(r, incus, factory, &args)?;
+    let text = tehas(r, incus, factory, &factory_api::factory::api_args())?;
     Api::parse(&text).map_err(|e| format!("tehas api --json: {e}"))
 }
 
