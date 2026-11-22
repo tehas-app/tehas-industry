@@ -353,6 +353,7 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
         &w.settings(),
         &w.repo,
         &w.secrets,
+        release::version(),
         &mut |l: &str| {
             said.push(l.to_owned());
         },
@@ -656,7 +657,15 @@ fn a_bad_setting_stops_create_before_any_machine() {
     std::fs::remove_file(w.repo.join("obeya-minisign.pub")).unwrap();
     let f = Fake::default();
     fresh(&f);
-    match obeya::create(&f, &w.l, &loaded, &w.repo, &w.secrets, &mut |_| {}) {
+    match obeya::create(
+        &f,
+        &w.l,
+        &loaded,
+        &w.repo,
+        &w.secrets,
+        release::version(),
+        &mut |_| {},
+    ) {
         Err(Stop::Settings(e)) => assert!(e.contains("obeya-minisign.pub"), "{e}"),
         other => panic!("not refused as a setting: {other:?}"),
     }
@@ -776,7 +785,8 @@ fn no_secret_is_on_a_command_line() {
 #[test]
 fn the_config_has_the_specs_names_and_no_more() {
     let w = world();
-    let text = obeya::config_json(&w.settings()).unwrap_or_else(|e| panic!("{e:?}"));
+    let text =
+        obeya::config_json(&w.settings(), release::version()).unwrap_or_else(|e| panic!("{e:?}"));
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         v,
@@ -1094,7 +1104,8 @@ fn sample(name: &str, text: &str) {
 #[test]
 fn the_samples_are_what_obeya_create_writes() {
     let w = world();
-    let text = obeya::config_json(&w.settings()).unwrap_or_else(|e| panic!("{e:?}"));
+    let text =
+        obeya::config_json(&w.settings(), release::version()).unwrap_or_else(|e| panic!("{e:?}"));
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["industry_version"] = json!("0.0.0");
     sample(

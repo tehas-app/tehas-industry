@@ -249,14 +249,17 @@ fn the_status_lists_each_skills_repository_with_its_commit() {
     .unwrap();
     let s: industry::status::Snapshot =
         serde_json::from_str(r#"{"at": 100, "pools": []}"#).unwrap();
-    let none = industry::status::view(s.clone(), &d.join("elsewhere"));
+    let none = industry::status::view(
+        s.clone(),
+        industry::host::skill_repos::installed(&d.join("elsewhere")),
+    );
     let plain = serde_json::to_value(&none).unwrap();
     assert_eq!(
         plain["skill_repos"],
         serde_json::json!([]),
         "none, an empty list"
     );
-    let s = industry::status::view(s, &d);
+    let s = industry::status::view(s, industry::host::skill_repos::installed(&d));
     let text = industry::status::render(&s, 100, None);
     assert!(
         text.contains(&format!(

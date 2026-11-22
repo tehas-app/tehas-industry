@@ -646,7 +646,10 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
 13. service-containers. The WORKSHOP_RS path moves with it.
 14. industry-loop takes the loop modules.
 15. industry-host. The CREDS path and the contract.md "file" row move
-    with it.
+    with it. `host/upgrade.rs` still reads `release::version()` (the
+    current version it compares a release with): pass it in first, as
+    step 10 did for create and Obeya, or industry-host would compare
+    with 0.1.0.
 16. Settings views, one pull request per consumer, once that consumer's
     crate exists.
 17. Close: `tests-reach` at 5 or under in every crate, the edge checks at

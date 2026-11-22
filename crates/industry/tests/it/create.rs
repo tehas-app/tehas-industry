@@ -1129,6 +1129,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |l: &str| ran.push(l.to_owned()),
     )
     .unwrap();
@@ -1173,6 +1174,7 @@ fn a_failing_install_check_fails_the_create() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1190,6 +1192,7 @@ fn a_failed_clone_touches_no_machine() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1207,6 +1210,7 @@ fn an_unknown_factory_touches_nothing() {
         &d.repo,
         &d.secrets,
         "nope",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1296,6 +1300,7 @@ fn the_tokens_files_are_private_and_outside_the_repository() {
         &d.repo,
         &inside,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1342,6 +1347,7 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap();
@@ -1382,6 +1388,7 @@ fn create_again_keeps_adopted_state() {
             &d.repo,
             &d.secrets,
             "acme-web",
+            industry::host::release::version(),
             &mut |_: &str| {},
         )
         .unwrap();
@@ -1421,6 +1428,7 @@ fn create_puts_what_the_machine_table_names_on_the_machine_from_either_source() 
             &d.repo,
             &d.secrets,
             "acme-web",
+            industry::host::release::version(),
             &mut |_: &str| {},
         )
         .unwrap();
@@ -1648,6 +1656,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap();
@@ -1673,6 +1682,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1767,9 +1777,17 @@ fn downloads(fake: &Fake) -> Vec<testing::fake_http::Seen> {
 
 fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
-    create(fake, s, &d.repo, &d.secrets, "acme-web", &mut |l: &str| {
-        said.push(l.to_owned());
-    })
+    create(
+        fake,
+        s,
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        industry::host::release::version(),
+        &mut |l: &str| {
+            said.push(l.to_owned());
+        },
+    )
     .map(|()| said)
 }
 
@@ -3258,6 +3276,7 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
         &d.repo,
         &d.secrets,
         "acme-web",
+        industry::host::release::version(),
         &mut |l: &str| said.push(l.to_owned()),
     )
     .unwrap_err();
@@ -4302,6 +4321,43 @@ fn create_hands_the_factory_industrys_version() {
             "# Set by industry: the industry that runs this factory.\nTEHAS_MANAGER_VERSION=v{0}\n",
             env!("CARGO_PKG_VERSION")
         )),
+        "{env}"
+    );
+}
+
+/// The version in `crates/industry/Cargo.toml`, the one a release of
+/// industry is tagged with. Read by its path, so it is the same from the
+/// tests of any crate.
+fn industry_release_version() -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../industry/Cargo.toml");
+    let text = std::fs::read_to_string(path).unwrap();
+    let file: toml::Table = toml::from_str(&text).unwrap();
+    file["package"]["version"].as_str().unwrap().to_owned()
+}
+
+/// An install writes the version of industry's release, which the binary
+/// passes in, and not 0.1.0: the version of every library crate, which
+/// `create`'s own `CARGO_PKG_VERSION` becomes once it moves out of the
+/// binary's crate (I7).
+#[test]
+fn an_install_writes_industrys_release_version_not_0_1_0() {
+    let version = industry_release_version();
+    assert_ne!(version, "0.1.0", "a library crate's version");
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    create(
+        &fake,
+        &d.release(),
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        &version,
+        &mut |_: &str| {},
+    )
+    .unwrap();
+    let env = fake.pushed.borrow()[ENV_AT].clone();
+    assert!(
+        env.ends_with(&format!("\nTEHAS_MANAGER_VERSION=v{version}\n")),
         "{env}"
     );
 }

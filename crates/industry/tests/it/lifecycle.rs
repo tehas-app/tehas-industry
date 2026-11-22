@@ -1196,6 +1196,7 @@ async fn run_at(
             name: "a",
             no_drain,
             tag,
+            industry_version: industry::host::release::version(),
         },
         &mut |l: &str| said.push(l.to_owned()),
     )
