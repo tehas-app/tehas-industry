@@ -684,9 +684,9 @@ label tehas:millwright-escalated
 marker <!-- industry:hold by=<login> -->
 marker <!-- industry:hold by=<login> waited_on=<n>,<n> -->
 marker <!-- tehas:blocked by=<n>,<n> -->
+marker <!-- tehas:millwright asked=<key> -->
 marker <!-- tehas:millwright issue=<n> action=<action> -->
 marker-action ask
-marker-action change
 marker-action person
 marker-action retry
 milestone-adjective aamuinen
