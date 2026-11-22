@@ -21,11 +21,17 @@
 //! - A secret under the workshop's names before the renames, foreman's or
 //!   the chat era's, in any layer: unset ([`unused_secrets`]). Nothing reads
 //!   one, and with none left, `[mcp] key_env` cannot name one.
+//! - `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` in a
+//!   factory's `instance.env`: dropped ([`rewrite_instance_env`]). Energy use
+//!   left tehas core in 2.0 (tehas#2864): a 2.0 factory loads such a line with
+//!   a warning and drops it, and its rules no longer name the settings.
 //!
-//! `[fleet]` lives in industry.toml, and no key here is in a fleet table, a
-//! unit or a factory's files, so the rewrite reads industry.toml only.
+//! `[fleet]` lives in industry.toml, and no key here is in a fleet table or a
+//! unit, so the rewrite reads industry.toml and each factory's
+//! `instance.env`.
 //!
-//! The rewrite of a file's text is pure ([`rewrite_industry`]). [`rewrite`]
+//! The rewrite of a file's text is pure ([`rewrite_industry`],
+//! [`rewrite_instance_env`]). [`rewrite`]
 //! reads a tree, and [`Rewrite::write`] and [`rewritten_copy`] are the
 //! places that write.
 
@@ -104,6 +110,35 @@ pub fn rewrite_industry(text: &str) -> Rewritten {
     } else {
         Ok((doc.to_string(), changes))
     }
+}
+
+/// The settings of energy use, which left tehas core in 2.0.
+const ENERGY_SETTINGS: [&str; 3] = [
+    "TEHAS_ENERGY",
+    "TEHAS_ENERGY_URL",
+    "TEHAS_ENERGY_SOURCE_URL",
+];
+
+/// A factory's `instance.env` in the 2.0 form, and what changed: every line
+/// that sets one of [`ENERGY_SETTINGS`] goes, and every other line stays as
+/// it was. A commented line sets nothing and stays.
+pub fn rewrite_instance_env(text: &str) -> (String, Vec<String>) {
+    let mut changes: Vec<String> = Vec::new();
+    let mut kept = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        match crate::envfile::sets(line).filter(|n| ENERGY_SETTINGS.contains(n)) {
+            Some(name) => {
+                let what = format!(
+                    "{name} dropped: energy use left tehas core in 2.0, and tehas no longer reads it"
+                );
+                if !changes.contains(&what) {
+                    changes.push(what);
+                }
+            }
+            None => kept.push_str(line),
+        }
+    }
+    (kept, changes)
 }
 
 /// The workshop's names before the renames, as a secret's name carries them:
@@ -206,22 +241,38 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
     if !problems.is_empty() {
         return Err(problems.join("; "));
     }
-    let files = if said.is_empty() {
-        Vec::new()
-    } else {
-        vec![(file.to_owned(), root.join(file), new)]
+    let mut out = Rewrite {
+        files: Vec::new(),
+        factories: Vec::new(),
+        changes: Vec::new(),
     };
-    Ok(Rewrite {
-        files,
-        factories: dirs.into_iter().map(|(name, _)| name).collect(),
-        changes: said
-            .into_iter()
-            .map(|what| Change {
-                file: file.to_owned(),
-                what,
-            })
-            .collect(),
-    })
+    out.add(file.to_owned(), root.join(file), new, said);
+    for (name, dir) in dirs {
+        let file = format!("factories/{name}/instance.env");
+        let path = dir.join("instance.env");
+        // A factory with no instance.env of its own is the loader's to judge.
+        if path.is_file() {
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
+            let (new, said) = rewrite_instance_env(&text);
+            out.add(file, path, new, said);
+        }
+        out.factories.push(name);
+    }
+    Ok(out)
+}
+
+impl Rewrite {
+    /// A file's rewrite, kept only when it changed something.
+    fn add(&mut self, file: String, path: PathBuf, text: String, said: Vec<String>) {
+        if said.is_empty() {
+            return;
+        }
+        self.changes.extend(said.into_iter().map(|what| Change {
+            file: file.clone(),
+            what,
+        }));
+        self.files.push((file, path, text));
+    }
 }
 
 /// Whether `dir` is an instance of industry's settings: it holds

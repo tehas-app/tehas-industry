@@ -1606,7 +1606,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
     let prepare = std::mem::take(&mut steps);
     let mut finish = Vec::new();
     // Starts what `adopt` stopped, as tehas's operating.md does after a
-    // restore: every enabled timer and path, and the energy service. A unit
+    // restore: every enabled timer and path, and the top service. A unit
     // that runs is left alone. The MCP unit is not in the list: it is
     // started below, with its key.
     let start_units = as_user(
@@ -1618,7 +1618,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Parts {
             "bash",
             "-c",
             "systemctl --user list-unit-files --state=enabled --plain --no-legend \
-             'tehas-*.timer' 'tehas-*.path' tehas-energy.service tehas-top.service \
+             'tehas-*.timer' 'tehas-*.path' tehas-top.service \
              | cut -d' ' -f1 | xargs -r systemctl --user start",
         ],
     );
