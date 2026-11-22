@@ -5,7 +5,8 @@
 //! `cards` is the whole rule and is pure: it takes the issues of the
 //! closed-issues query and the lines of `factory history` as plain values,
 //! and the moment the panel is drawn as `now`. No network, clock or files:
-//! the reads are #376 and the drawing #377, in `achievements_panel.rs`.
+//! the reads are #376, and the drawing #377 is the module
+//! `achievements_panel`, which reads this one and is not read by it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,10 +18,6 @@ use crate::github;
 #[path = "achievements_kept.rs"]
 mod kept;
 pub use kept::*;
-
-#[path = "achievements_panel.rs"]
-mod panel;
-pub use panel::{GROUP_MAX, Panel, body, section};
 
 /// The window: work closed in the `DAYS` before `now`, in seconds since the
 /// epoch. `cards` filters on this; the read that feeds it must be wider, see

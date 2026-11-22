@@ -4,61 +4,17 @@
 //! change as a note in the chat of the factory it is about, at once and not
 //! in the hourly report. The loop decides; the workshop only shows what
 //! `industry status --json` says, so one change is one note.
+//!
+//! This is the read: what to note and the mark that keeps it once. The
+//! panel is drawn by `liveness_panel`.
 
-use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use wire::status::View;
 
-use crate::pages::escape;
-
 /// The file in the workshop's state that holds the time of the last change put
 /// in the chat, so a restart of the workshop does not say it again.
 pub const NOTED: &str = "liveness-noted";
-
-fn duration(seconds: i64) -> String {
-    let s = seconds.max(0);
-    match s {
-        0..=119 => format!("{s} s"),
-        120..=7199 => format!("{} min", s / 60),
-        7200..=172_799 => format!("{} h", s / 3600),
-        _ => format!("{} days", s / 86_400),
-    }
-}
-
-/// The landing page's panel, from the status read at `now`. Nothing without
-/// parts: industry checks none without `[workshop]`, and an older loop says
-/// nothing of them.
-pub fn panel(status: Option<&View>, now: i64) -> String {
-    let parts = status.map_or(&[][..], |s| s.liveness.as_slice());
-    if parts.is_empty() {
-        return String::new();
-    }
-    let failing = parts.iter().filter(|p| p.failing_since.is_some()).count();
-    let head = if failing == 0 {
-        "every part working".to_owned()
-    } else {
-        format!("{failing} of {} failing", parts.len())
-    };
-    let mut rows = String::new();
-    for p in parts {
-        let name = escape(&p.name);
-        let state = match p.failing_since {
-            Some(since) => format!(
-                "<span class=\"problem\">failing for {}: {}</span>",
-                duration(now - since),
-                escape(p.why.as_deref().unwrap_or(""))
-            ),
-            None => "working".to_owned(),
-        };
-        let _ = writeln!(rows, "<tr><td>{name}</td><td>{state}</td></tr>");
-    }
-    format!(
-        "<section class=\"panel\" id=\"liveness\">\n<div class=\"panel-head\"><h2>Liveness</h2>\
-         <span>{head}</span></div>\n<div class=\"table-wrap\"><table>\n\
-         <thead><tr><th>Part</th><th>State</th></tr></thead>\n<tbody>\n{rows}</tbody></table></div>\n</section>\n"
-    )
-}
 
 /// The changes in `status` after `mark` to put in the chat: each as the
 /// factory's chat and its text. A change about no one factory goes to every

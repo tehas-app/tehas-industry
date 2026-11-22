@@ -35,6 +35,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Notify, broadcast, mpsc};
 
 use crate::achievements::{self, Kept as Achievements};
+use crate::achievements_panel;
 use crate::activity;
 use crate::assistant::{self, Ask, Reads, Runs};
 use crate::auth::{self, Auth, Seat};
@@ -2121,7 +2122,7 @@ impl App {
         factories: Vec<String>,
         tabs: bool,
         at: i64,
-        then: impl FnOnce(&achievements::Panel<'_>) -> T,
+        then: impl FnOnce(&achievements_panel::Panel<'_>) -> T,
     ) -> T {
         // The gate's tokens come from the usage read, not the achievements
         // reads. `by_issue` is keyed by factory, so each factory gets its own
@@ -2136,7 +2137,7 @@ impl App {
         }
         let kept = lock(&self.achievements);
         if !factories.iter().any(|f| kept.known(f)) {
-            return then(&achievements::Panel::Unread);
+            return then(&achievements_panel::Panel::Unread);
         }
         let lines: BTreeMap<String, achievements::History> = factories
             .iter()
@@ -2156,7 +2157,7 @@ impl App {
             .collect();
         let cards = achievements::cards(&issues, &lines, &tokens, at);
         let landing = self.landing_site();
-        then(&achievements::Panel::Read {
+        then(&achievements_panel::Panel::Read {
             cards: &cards,
             kept: &kept,
             links: pages::TicketLinks {
@@ -4181,7 +4182,8 @@ impl App {
             landing: site.as_deref(),
             repos: &known.repos,
         };
-        let activity = activity::section(&lock(&self.activity), &known.factories, &links, at);
+        let activity =
+            crate::activity_panel::section(&lock(&self.activity), &known.factories, &links, at);
         let opts = pages::Landing {
             now: at,
             domain: domain.map(str::to_owned),
@@ -4192,7 +4194,7 @@ impl App {
                 known.factories.iter().cloned().collect(),
                 true,
                 at,
-                achievements::section,
+                achievements_panel::section,
             ),
             login,
             obeya: self.obeya.get().map(|o| pages::ObeyaLinks {
@@ -4219,7 +4221,7 @@ impl App {
             vec![name.to_owned()],
             false,
             at,
-            achievements::section,
+            achievements_panel::section,
         );
         page(pages::factory(
             name,
@@ -4324,8 +4326,13 @@ impl App {
         let known = lock(&self.known).clone();
         // The body alone: the page already holds the section, and the script
         // swaps the block inside it rather than the section around it.
-        let achievements =
-            self.achievements_panel(&known, vec![name.to_owned()], false, at, achievements::body);
+        let achievements = self.achievements_panel(
+            &known,
+            vec![name.to_owned()],
+            false,
+            at,
+            achievements_panel::body,
+        );
         json_answer(
             StatusCode::OK,
             &json!({ "panel": panel, "achievements": achievements }),

@@ -3,7 +3,9 @@
 //! `docs/plans/2026-11-07-workshop-rename.md`.
 
 pub mod achievements;
+pub mod achievements_panel;
 pub mod activity;
+pub mod activity_panel;
 pub mod alerts;
 pub mod ask;
 pub mod assets;
@@ -21,6 +23,7 @@ pub mod issues_kept;
 pub mod leftovers;
 pub mod line;
 pub mod liveness;
+pub mod liveness_panel;
 pub mod markdown;
 pub mod milestones;
 pub mod news;
