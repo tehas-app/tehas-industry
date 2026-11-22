@@ -653,7 +653,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     // first and tehas sources it as shell.
     std::fs::write(
         dir.join("instance.env"),
-        format!("{ENV}TEHAS_TICKET_CONCURRENCY=99\n"),
+        format!("{ENV}TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
     let e = match upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[]) {
@@ -661,7 +661,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         Err(e) => e,
     };
     assert!(
-        e.contains("TEHAS_TICKET_CONCURRENCY") && e.contains("take it out"),
+        e.contains("TEHAS_MAX_CYCLES") && e.contains("take it out"),
         "named as the size's variable: {e}"
     );
     // The copy itself is checked too, from the file that would be pushed:

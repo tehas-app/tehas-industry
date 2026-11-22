@@ -60,13 +60,12 @@ fn park_line(line: &str, issue: u64) -> Option<Park> {
     })
 }
 
-/// What millwright decided. tehas reads `retry` and `change`; `person` and
-/// `ask` are industry's, and tehas leaves them alone.
+/// What millwright decided. A `retry` is a start from the host, by
+/// `tehas start`; `person` and `ask` leave the issue to a person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Action {
     Retry,
-    Change,
     Person,
     Ask,
 }
@@ -75,7 +74,6 @@ impl Action {
     pub fn word(self) -> &'static str {
         match self {
             Action::Retry => "retry",
-            Action::Change => "change",
             Action::Person => "person",
             Action::Ask => "ask",
         }
@@ -84,7 +82,6 @@ impl Action {
     pub fn from_word(s: &str) -> Option<Action> {
         match s {
             "retry" => Some(Action::Retry),
-            "change" => Some(Action::Change),
             "person" => Some(Action::Person),
             "ask" => Some(Action::Ask),
             _ => None,
@@ -100,13 +97,34 @@ pub fn line(issue: u64, action: Action) -> String {
     )
 }
 
+/// The line that marks a question the script asked, not the model, by
+/// `key`. Millwright knows its own question by this line, not by its words,
+/// so the words may change without asking a live issue again.
+pub fn asked_line(key: &str) -> String {
+    format!("<!-- tehas:millwright asked={key} -->")
+}
+
+/// The key of the script's question `body` carries, if any.
+pub fn asked(body: &str) -> Option<&str> {
+    body.lines().find_map(|l| {
+        l.trim_end()
+            .strip_prefix("<!-- tehas:millwright asked=")?
+            .strip_suffix(" -->")
+    })
+}
+
 /// The action of millwright's comment on `issue`: its first line is the marker.
 pub fn decision(body: &str, issue: u64) -> Option<Action> {
     let first = body.lines().next()?.trim_end();
     let inner = first
         .strip_prefix(&format!("<!-- tehas:millwright issue={issue} action="))?
         .strip_suffix(" -->")?;
-    Action::from_word(inner)
+    match inner {
+        // An older comment's `change` was a start too, so it counts as one:
+        // reading it as nothing would count fewer starts.
+        "change" => Some(Action::Retry),
+        _ => Action::from_word(inner),
+    }
 }
 
 /// Whether `body` carries a millwright marker on a line of its own. Under

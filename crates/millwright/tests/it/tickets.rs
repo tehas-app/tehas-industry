@@ -240,7 +240,7 @@ fn past_decisions_say_what_came_of_them() {
     assert_eq!(
         got,
         [
-            (7, "change", "parked again"),
+            (7, "retry", "parked again"),
             (3, "retry", "shipped: a merged pull request closed it"),
         ]
     );

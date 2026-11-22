@@ -45,6 +45,7 @@ const V029: &[&str] = &[
     "host-message-health",
     "refresh-pr",
     "refresh-pr-starts",
+    "host-start",
 ];
 
 /// One factory, `web`. Its refresh answers come from `answers` in turn,

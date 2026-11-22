@@ -38,7 +38,10 @@ real configurations. It was agreed with tehas's session.
   checkout.
 - It loads the result with the 2.0 loader.
 - It prints one line per instance: `pass <instance>`, `fail <instance>:
-  <reason>`, or `changed <instance>: <what>`.
+  <reason>`, or `changed <instance>: <what>`. Before an instance's
+  `pass <instance>` line, it prints `pass <instance>/<factory>` for each
+  factory it loaded, in name order, so the lines show the coverage. A
+  failure keeps its one `fail <instance>: <reason>` line.
 - It exits 1 on any failure, and 78 when `--settings` is missing or names
   no directory. It never skips.
 
@@ -88,9 +91,9 @@ findings merged into one row. "Public" means named in
 |---|---|---|---|---|
 | Refresh runs `tehasbot refresh --pr N`, the 1.x alias | provision backend.rs:79, 159-175; factory-api lib.rs:1089-1096, factory.rs:103-112; industry-loop control/refresh.rs:3, 164, 470-478; adapter README:451 | yes (refresh_pr_args docs, the arguments built) | industry-loop refresh asks, tehas-e2e | Run `<home>/tehas/bin/tehas refresh --pr N`. Optionally add `--json` and read the refresh object. Fix the docs and log texts. Note the change for tehas-e2e. `tehasbot clean` stays. |
 | `hoist_progress` lets the pre-1.0 top-level step fields win over `progress` | factory-api lib.rs:376-427, 1300-1352 | yes (Running step fields) | Running::deserialize, history line deserializer | Read `progress` only, through a nested struct or a hoist where `progress` wins. Check against status.busy.json and history.sample.json. Do not touch top-level fields such as `cap`. |
-| `TEHAS_TICKET_CONCURRENCY` (RENAMED_MAX_CYCLES) | provision create.rs:1398-1426, 1996-2000; settings lib.rs:3652-3662 | no | create push check, concurrency_in_env | Drop the constant and the arm. Keep the TEHAS_MAX_CYCLES checks. |
+| `TEHAS_TICKET_CONCURRENCY` (RENAMED_MAX_CYCLES) | provision create.rs:1398-1426, 1996-2000; settings lib.rs:3652-3662 | no | create push check, concurrency_in_env | Drop the constant and the arm. Keep the TEHAS_MAX_CYCLES checks. Done (#1587): 1.0 refuses the name in a factory's instance.env at load, and it is no key of industry.toml, so no 1.0.x tree holds it and the rewrite needs no case. |
 | `OPTIONAL` feature fallbacks for words every 2.0 factory lists: settings-rules (NO_SUCH_VERB), cycle-writes and history/clean (Via::Feature), disk (DiskUnread::Lacks, exit 69), history (Read::NoHistory), state-move, analytics, mcp-dashboard-keys | factory-api lib.rs:52-133, settings_rules.rs:4-26; provision create.rs:2803-2835, 2986, disk.rs:250-254, 775-785, 865-873, 1095-1168, backend.rs:23-47, history.rs:56-185, adopt.rs:302, archive.rs:410; industry main.rs:1765-1775, concierge.rs:89-90, 465-490 | yes (OPTIONAL, the constants, NO_SUCH_VERB) | create/upgrade settings check, disk guard, gate exit 69 (millwright adapter), adopt, archive, concierge create | At the trio, fold the words into NEEDED so that check_manageable refuses an older factory once. Then delete the has() branches. Keep the Api::Silent failure path, the constants the argument builders use, and Option on `previews`. Change the adapter's exit-69 handling in the same PR. |
-| Millwright's label start: `StartBy::Label` when `host-start` is missing, `comment::render`, and `Action::Change` offered only under Label | millwright facts.rs:25-39, 416-418, run.rs:290-296, comment.rs:38-42; industry millwright.rs:97-129, 222 | no | industry millwright batch, millwright run and decide, rules.rs tests | Move HOST_START into NEEDED and delete StartBy::Label and render(). Decide whether Action::Change goes or gets a host form: this changes what millwright offers. |
+| Millwright's label start: `StartBy::Label` when `host-start` is missing, `comment::render`, and `Action::Change` offered only under Label | millwright facts.rs:25-39, 416-418, run.rs:290-296, comment.rs:38-42; industry millwright.rs:97-129, 222 | no | industry millwright batch, millwright run and decide, rules.rs tests | Move HOST_START into NEEDED and delete StartBy::Label and render(). Decide whether Action::Change goes or gets a host form: this changes what millwright offers. Done in #1585, `Action::Change` with it. |
 | `answer` feature fallback: `AnswerRefused::NoVerb`, `NO_VERB`, the Option in answer_read and answer_of, `has_answer` | workshop watch.rs:95-123, 388; web.rs:1709-1720; ticket_chat.rs:473-584, 911-926 | yes (the 409 row "features do not list answer") | both act routes, the ticket view | After ANSWER is in NEEDED, delete NoVerb and the Some(false) arm. Update the contract's 409 row. |
 | The box parser: `flow::checkbox`, `has_boxes`, `ticked` and `edit_events`' box edits, and the ticket chat's `question` kind found by boxes. tehas#2843 (T12.2, T12.3) makes factories write no boxes and read no ticks, so nothing is left to parse | workshop-sync flow.rs:75-102, 155-200; ticket_chat.rs:548 (lines as at b82e214a) | no | the ticket page's flow and chat | Delete them with their tests once tehas T12.2 and T12.3 are vendored. Mark a factory's question from `tehas question`, not from a box. `millwright::release`'s own `checkbox` stays: it reads industry's release tracker, not a factory's question. |
 | The workshop sync's own `start-order` check, a second copy of NEEDED | workshop watch.rs:90-124, 384-395 | no | queue_pass | Drop Features.start_order and the check. Have the api read call check_manageable. |
@@ -280,7 +283,8 @@ contract" marks one that also adds to the "Changed in 2.0" section of
 6. **The upgrade floor:** OLDEST v1.0.0, OLD_WORKSHOP_COPY, the
    pack-release comment, the skill test. docs/upgrade-2.0.md replaces
    docs/upgrade-1.0.md. 2.0 contract: "update from 0.37.x" becomes 1.0.x.
-7. **TEHAS_TICKET_CONCURRENCY.**
+7. **TEHAS_TICKET_CONCURRENCY.** Done (#1587), with no rewrite: 1.0
+   refuses it already.
 8. **Store migrations,** in three small pull requests: usage_db, then
    mem.db with its probe, then the wizard and workshop stores.
 9. **The disk guard's thaw and Earlier, factory-api's Freeze, thaw_args
@@ -314,7 +318,7 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     HOST_START into NEEDED and StartBy::Label go earlier, before tehas's
     grant step: every tehas industry manages has `host-start`, and every
     millwright start goes through `tehas start` (I9, "What tehas 2.0
-    removes").
+    removes"). That part is done in #1585.
 18. **The contract step,** after Obeya O4.6 and tehas T12.1d: the old
     press, act.answer.json, the greyed buttons, answer_why. 2.0 contract:
     OLD_PRESS and the label body. A body without `by` becomes a 400. Done

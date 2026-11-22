@@ -25,7 +25,8 @@
 //! file is not what it would write.
 //! `cargo xtask config-check --settings <path>` copies each instance of a
 //! settings checkout, rewrites the copy as `industry upgrade` does and loads
-//! it as 2.0 ([`xtask::config_check`]). It exits 1 when any instance fails,
+//! it as 2.0 ([`xtask::config_check`]), with a `pass` line for each factory
+//! loaded and one for its instance. It exits 1 when any instance fails,
 //! and 78 when `--settings` is missing or names no directory.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`

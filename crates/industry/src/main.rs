@@ -158,10 +158,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
   millwright        one run of millwright: bring its tickets index up to date,
                   read each of its factories' parked issues, ask the model
                   through the gateway and act on GitHub as its account. A
-                  start is the factory's tehas start, as its user, where
-                  its tehas api lists host-start, and {label::READY} where it
-                  does not; a factory whose tehas api does not read is
-                  skipped
+                  start is the factory's tehas start, as its user, on a
+                  person's approval; a factory whose tehas api lacks
+                  host-start or does not read is skipped
   millwright-gate the forced command of workshop's SSH key: runs
                   SSH_ORIGINAL_COMMAND when it is exactly status --json,
                   live --json, usage --json <project>, or factory drain,

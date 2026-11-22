@@ -22,22 +22,6 @@ use queue::ticket::label::{PLAN, PLANNING, RUNNING};
 /// A cycle or a planning session owns the issue, or a start is asked for.
 pub const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
 
-/// How the factory is asked to start an issue millwright decided to start
-/// again (tehas-industry#819).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StartBy {
-    /// Millwright applies `tehas:ready`, which the factory takes only within
-    /// its millwright grant: a factory whose `tehas api` lacks `host-start`.
-    #[default]
-    Label,
-    /// Millwright runs the factory's `tehas start <n>` as its user (feature
-    /// `host-start`). The factory checks no grant on that, so the limits
-    /// here are the check: a person's approval, the text unchanged since,
-    /// fewer starts than `max_starts`. The approval carries no comment to
-    /// the cycle, so `change` is not offered.
-    Host,
-}
-
 /// The factory, as millwright deals with it.
 #[derive(Clone, Debug)]
 pub struct Factory {
@@ -53,10 +37,6 @@ pub struct Factory {
     pub control: u64,
     /// `TEHAS_MILLWRIGHT_MAX_RETRIES`.
     pub max_starts: u32,
-    /// The factory gives a cycle images or files, so a change reaches it.
-    pub gives_files: bool,
-    /// How a start is asked for.
-    pub start_by: StartBy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +141,10 @@ pub struct Facts {
     pub number: u64,
     /// The label of the person's approval: `tehas:ready` or `tehas:refine`.
     pub approval: String,
+    /// The allowed person who applied it. A start millwright asks for is
+    /// this person's act, carried out from the host: authority stays with a
+    /// person, and millwright starts nothing no person approved.
+    pub approved_by: String,
     pub actions: Vec<Action>,
     /// Millwright's starts since the person's approval, and the limit.
     pub starts: u32,
@@ -171,8 +155,6 @@ pub struct Facts {
     pub parks: Vec<ParkAt>,
     /// Why only a person may decide, when that is so.
     pub only_person: Option<String>,
-    /// The change millwright asked for last on this issue.
-    pub last_change: Option<String>,
     /// The questions millwright asked on this issue before.
     pub asked: Vec<String>,
     pub answer: Option<Answer>,
@@ -186,13 +168,24 @@ pub struct Facts {
 /// Asked when the bot's park comment carries no marker.
 pub const NO_PARK_QUESTION: &str = "The factory's park comment for the last cycle carries no park marker, so millwright cannot tell how the cycle stopped, or whether it stopped the same way before. Should it start the issue again as it is, or does a person take it?";
 pub const NO_PARK_OPTIONS: [&str; 2] = [
-    queue::fill!("Start it again as it is: reply so, and millwright applies `{label::READY}`."),
+    "Start it again as it is: reply so, and millwright starts it from the host with `tehas start`, on the approval it rests on.",
     "A person takes it: reply so, and millwright leaves it.",
 ];
 
 /// Asked instead when a person's `tehas:refine` is the approval: the stop
-/// was a planning session's, and millwright's grant starts none.
+/// was a planning session's, and millwright's `tehas start` starts none.
 pub const NO_PARK_REFINE_QUESTION: &str = queue::fill!(
+    "A person's `{label::REFINE}` asked for a refining session on this issue, and the factory's last comment carries no park marker, so millwright cannot tell how the session stopped. Millwright's `tehas start` starts no planning session. Should a person apply `{label::REFINE}` again as it is, or change the request first?"
+);
+
+/// The key of either question above, in the comment's
+/// [`marker::asked_line`]: millwright knows it asked by that line.
+pub const NO_PARK_KEY: &str = "no-park";
+
+/// The refining question's words before the asked line existed. A comment
+/// written then carries no asked line, so it is known by these words until
+/// industry 2.0 ships (I12 removes this).
+const NO_PARK_REFINE_QUESTION_BEFORE: &str = queue::fill!(
     "A person's `{label::REFINE}` asked for a refining session on this issue, and the factory's last comment carries no park marker, so millwright cannot tell how the session stopped. Millwright's grant starts no planning session. Should a person apply `{label::REFINE}` again as it is, or change the request first?"
 );
 pub const NO_PARK_REFINE_OPTIONS: [&str; 2] = [
@@ -278,8 +271,8 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         return Read::Skip(Skip::Held);
     }
 
-    // The person's approval the grant rests on: the newest tehas:ready or
-    // tehas:refine from an allowed labeller.
+    // The person's approval a start rests on: the newest tehas:ready or
+    // tehas:refine from an allowed labeller. Without one, nothing starts.
     let approved = issue.events.iter().rev().find_map(|e| match &e.kind {
         EventKind::Labeled(l) if (l == READY || l == REFINE) && f.allows(&e.actor) => {
             Some((e, l.as_str()))
@@ -290,7 +283,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         return Read::Skip(Skip::NotApproved);
     };
     let refine = approval == REFINE;
-    // The grant needs the body the person approved: any edit since breaks it.
+    // The start needs the body the person approved: any edit since breaks it.
     // A rename counts only from outside the allowed list, as in tehas.
     let edited = issue.edited_at.as_ref().is_some_and(|t| *t > approved.at);
     let renamed = issue
@@ -350,7 +343,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     // start failed counts, which only leaves more to a person.
     let decided = mine
         .iter()
-        .filter(|m| matches!(m.action, Action::Retry | Action::Change) && m.at > approved.at)
+        .filter(|m| m.action == Action::Retry && m.at > approved.at)
         .count();
     let starts = labelled.max(decided) as u32;
     let escalated = issue.labels.iter().any(|l| l == ESCALATED);
@@ -360,7 +353,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     if let Some(m) = last {
         match m.action {
             // A start should follow; one that did not is a person's to see.
-            Action::Retry | Action::Change => return Read::Skip(Skip::Decided),
+            Action::Retry => return Read::Skip(Skip::Decided),
             Action::Person if escalated => return Read::Skip(Skip::Waiting),
             Action::Ask => {
                 answer = issue
@@ -406,16 +399,11 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         None
     };
     let mut actions = Vec::new();
-    // A refine's stop was a planning session's. Millwright's tehas:ready would
-    // build the unrefined request, and its tehas:refine counts for nothing
-    // under tehas's grant, so it picks the issue up with a note or a question.
-    if only_person.is_none() && !refine {
-        if starts == 0 {
-            actions.push(Action::Retry);
-        }
-        if f.gives_files && f.start_by == StartBy::Label {
-            actions.push(Action::Change);
-        }
+    // A refine's stop was a planning session's. Millwright's `tehas start`
+    // would build the unrefined request and starts no planning session, so
+    // it picks the issue up with a note or a question.
+    if only_person.is_none() && !refine && starts == 0 {
+        actions.push(Action::Retry);
     }
     actions.push(Action::Person);
     if only_person.is_none() && answer.is_none() {
@@ -432,27 +420,29 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     } else {
         NO_PARK_QUESTION
     };
-    let script_question = (parks.is_empty()
-        && answer.is_none()
-        && !asked
-            .iter()
-            .any(|q| comment::norm(q) == comment::norm(no_park)))
-    .then(|| no_park.to_owned());
+    // Known by the asked line; a comment from before that line by the
+    // words it was asked in.
+    let asked_no_park = mine
+        .iter()
+        .any(|m| m.action == Action::Ask && marker::asked(&m.body) == Some(NO_PARK_KEY))
+        || asked.iter().any(|q| {
+            [NO_PARK_QUESTION, NO_PARK_REFINE_QUESTION_BEFORE]
+                .iter()
+                .any(|old| comment::norm(q) == comment::norm(old))
+        });
+    let script_question =
+        (parks.is_empty() && answer.is_none() && !asked_no_park).then(|| no_park.to_owned());
 
     Read::Decide(Box::new(Facts {
         number: issue.number,
         approval: approval.to_owned(),
+        approved_by: approved.actor.clone(),
         actions,
         starts,
         max: f.max_starts,
         outage,
         parks,
         only_person,
-        last_change: mine
-            .iter()
-            .rev()
-            .filter(|m| m.action == Action::Change)
-            .find_map(|m| comment::change_of(&m.body)),
         asked,
         answer,
         since,
