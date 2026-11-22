@@ -285,21 +285,6 @@ fn mark_stale(path: PathBuf) -> Result<(), String> {
     std::fs::write(&path, "").map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The refusal of a secret under a chat-era name: this release does not know
-/// those names. One under a foreman name is refused before this, with the
-/// rest of [`settings::refused_secrets`].
-fn chat_era_secrets(text: &str) -> Result<(), String> {
-    let chat_era: Vec<String> = envfile::parse(text)
-        .keys()
-        .filter_map(|name| settings::chat_era_secret(name))
-        .collect();
-    if chat_era.is_empty() {
-        Ok(())
-    } else {
-        Err(chat_era.join("\n"))
-    }
-}
-
 /// The secrets the settings name: asked when a person can give them,
 /// generated when they are keys, listed when no one is there. Without
 /// `[github]` and without the ID an earlier industry kept as a secret, the
@@ -336,9 +321,6 @@ fn secrets<R: Runner, P: Prompt>(
     let before = creds::read(r, l, &layer)?;
     let mut gateway_reads: Vec<String> = Vec::new();
     let mut text = before.clone();
-    if s.workshop.is_some() {
-        chat_era_secrets(&text)?;
-    }
     let mut asked = Vec::new();
     if !no_app {
         if settings::app_key(&text).is_err() {

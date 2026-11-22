@@ -550,3 +550,23 @@ TEHAS_TICKET_CONCURRENCY	#1587
 \bindustry::SAVED\b	#1590
 \bfrozen_line\b	#1590
 backend::REFRESH_TIMEOUT	#1590
+# The workshop's names before the renames, foreman's and the chat era's,
+# and their refusals, removed at I12's fourth pull request: 1.0 refuses the
+# tables at load, and industry upgrade unsets any secret under the old names
+# (settings::unused_secrets, which spells them INDUSTRY_<old>_ so that these
+# lines do not match it).
+INDUSTRY_FOREMAN_	#1592
+INDUSTRY_CHAT_APP_KEY	#1592
+\bforeman_secret\b	#1592
+\bchat_era_secret\b	#1592
+\bchat_era_secrets\b	#1592
+\bforeman_table\b	#1592
+\bold_workshop_tables\b	#1592
+\bCHAT_ERA_UPGRADE\b	#1592
+\bFOREMAN_SECRET_PREFIX\b	#1592
+\bCHAT_ERA_SECRET_PREFIX\b	#1592
+\bOLD_CONTAINERS\b	#1592
+\bWORKSHOP_CONTAINERS\b	#1592
+is the workshop's old name and is no longer	#1592
+is the chat era's name for workshop create	#1592
+is a chat-era name	#1592

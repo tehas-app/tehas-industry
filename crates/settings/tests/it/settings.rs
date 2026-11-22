@@ -2025,33 +2025,28 @@ fn workshop_loads_with_no_notes() {
     assert!(workshop_repo().load().unwrap().notes.is_empty());
 }
 
+/// `[chat]` and `[foreman]`, `[workshop]`'s names before the renames, are
+/// tables industry.toml does not have, refused as any unknown one is.
 #[test]
-fn chat_is_refused_with_the_way_on() {
-    let repo = workshop_repo();
-    rewrite_industry(&repo, "\n[workshop]\n", "\n[chat]\n");
-    refused(
-        &repo,
-        "[chat] is [workshop]'s chat-era name and is no longer read",
-    );
-    refused(
-        &repo,
-        "upgrade to v0.13.1 first and finish its foreman migration",
-    );
-    refused(&repo, "\"From the chat to foreman\"");
-}
-
-#[test]
-fn chat_is_refused_whatever_it_holds() {
-    for table in [
-        "\n[chat]\n",
-        "\n[chat]\nlisten = 7\n",
-        "\n[chat]\nnot_a_key = 1\n",
-    ] {
+fn the_workshops_old_tables_are_unknown() {
+    for old in ["chat", "foreman"] {
+        let repo = workshop_repo();
+        rewrite_industry(&repo, "\n[workshop]\n", &format!("\n[{old}]\n"));
+        refused(&repo, &format!("unknown field `{old}`"));
         let repo = workshop_repo();
         let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-        repo.write("industry.toml", &format!("{text}{table}"));
-        refused(&repo, "upgrade to v0.13.1 first");
+        repo.write(
+            "industry.toml",
+            &format!("{text}\n[{old}]\nnot_a_key = 1\n"),
+        );
+        refused(&repo, &format!("unknown field `{old}`"));
     }
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\n"),
+    );
+    refused(&repo, "unknown field `foreman`");
 }
 
 #[test]
@@ -2110,17 +2105,6 @@ fn a_malformed_sender_is_refused() {
         );
         refused(&repo, says);
     }
-}
-
-#[test]
-fn chat_beside_workshop_is_refused_as_chat() {
-    let repo = workshop_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}{}", WORKSHOP.replace("[workshop]", "[chat]")),
-    );
-    refused(&repo, "upgrade to v0.13.1 first");
 }
 
 #[test]
@@ -2758,19 +2742,17 @@ fn workshop_refuses_a_factory_named_millwright() {
 
 #[test]
 fn workshop_refuses_a_factory_named_after_its_container() {
-    for name in ["workshop", "foreman"] {
-        let repo = workshop_repo();
-        repo.factory(name);
-        refused(
-            &repo,
-            &format!("factories/{name}: {name} is the workshop's container"),
-        );
-    }
+    let repo = workshop_repo();
+    repo.factory("workshop");
+    refused(
+        &repo,
+        "factories/workshop: workshop is the workshop's container",
+    );
 }
 
 #[test]
-fn a_factory_may_be_named_foreman_without_the_workshop() {
-    let repo = Repo::new();
+fn a_factory_may_be_named_foreman() {
+    let repo = workshop_repo();
     repo.factory("foreman");
     repo.load().unwrap();
 }
@@ -2824,61 +2806,16 @@ fn mcp_key_env_forms_name() {
     );
 }
 
+/// The workshop's secret names before the renames are read by nothing,
+/// so nothing refuses them either.
 #[test]
-fn a_secret_under_its_foreman_name_is_refused_with_the_new_name() {
-    for (old, workshop, new) in [
-        (
-            "INDUSTRY_FOREMAN_APP_KEY",
-            "INDUSTRY_WORKSHOP_APP_KEY",
-            "INDUSTRY_GITHUB_APP_KEY",
-        ),
-        (
-            "INDUSTRY_FOREMAN_CLIENT_ID",
-            "INDUSTRY_WORKSHOP_CLIENT_ID",
-            "INDUSTRY_GITHUB_CLIENT_ID",
-        ),
-        (
-            "INDUSTRY_FOREMAN_GATE_KEY",
-            "INDUSTRY_WORKSHOP_GATE_KEY",
-            "INDUSTRY_WORKSHOP_GATE_KEY",
-        ),
-        (
-            "INDUSTRY_FOREMAN_SENDER_WORK_SESSION",
-            "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
-            "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
-        ),
-    ] {
-        let e = settings::foreman_secret(old).unwrap();
+fn a_secret_under_an_old_workshop_name_is_not_refused() {
+    for old in ["INDUSTRY_FOREMAN_APP_KEY", "INDUSTRY_CHAT_APP_KEY"] {
         assert!(
-            e.contains(&format!("{old} is the workshop's old name for {workshop}"))
-                && e.contains(&format!("sudo industry secrets set {new}"))
-                && e.contains(&format!("sudo industry secrets unset {old}")),
-            "{e}"
+            settings::refused_secrets(&format!("{old}=secret-a\n")).is_empty(),
+            "{old}"
         );
-        let refused = settings::refused_secrets(&format!("{old}=secret-a\n"));
-        assert_eq!(refused, vec![e], "{old}");
-        assert!(!refused[0].contains("secret-a"), "names only: {refused:?}");
     }
-    for name in [
-        "INDUSTRY_FOREMAN_",
-        "INDUSTRY_WORKSHOP_APP_KEY",
-        "INDUSTRY_CHAT_APP_KEY",
-        "FOREMAN_APP_KEY",
-    ] {
-        assert_eq!(settings::foreman_secret(name), None, "{name}");
-    }
-}
-
-#[test]
-fn a_chat_era_secret_is_refused_with_the_way_on() {
-    let e = settings::chat_era_secret("INDUSTRY_CHAT_APP_KEY").unwrap();
-    assert!(
-        e.contains("INDUSTRY_CHAT_APP_KEY is a chat-era name")
-            && e.contains("upgrade to v0.13.1 first and finish its foreman migration"),
-        "{e}"
-    );
-    assert_eq!(settings::chat_era_secret("INDUSTRY_FOREMAN_APP_KEY"), None);
-    assert_eq!(settings::chat_era_secret("INDUSTRY_WORKSHOP_APP_KEY"), None);
 }
 
 #[test]
@@ -6512,53 +6449,6 @@ fn app_key_reads_the_apps_name_alone() {
     assert!(
         e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
         "{e}"
-    );
-}
-
-// --- [foreman] is refused ---------------------------------------------------
-
-#[test]
-fn foreman_is_refused_with_the_rename() {
-    let repo = workshop_repo();
-    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
-    refused(
-        &repo,
-        "industry.toml: [foreman] is [workshop]'s old name and is no longer read: rename it [workshop]",
-    );
-    // Its senders too, which the message names.
-    let repo = workshop_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[foreman.senders.work-session]\nfactories = [\"acme-web\"]\n"),
-    );
-    refused(
-        &repo,
-        "[foreman.senders.<name>] to [workshop.senders.<name>]",
-    );
-}
-
-#[test]
-fn foreman_beside_workshop_is_refused_as_well() {
-    let repo = workshop_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[foreman]\nnot_a_key = 1\n"),
-    );
-    refused(&repo, "[foreman] is [workshop]'s old name");
-}
-
-#[test]
-fn a_factory_foreman_table_is_refused_with_the_rename() {
-    let repo = workshop_repo();
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\n"),
-    );
-    refused(
-        &repo,
-        "factories/acme-web/factory.toml: [foreman] is [workshop]'s old name and is no longer read: rename it [workshop]",
     );
 }
 
