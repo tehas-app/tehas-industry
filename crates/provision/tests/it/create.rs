@@ -2609,11 +2609,7 @@ fn create_writes_only_the_app_id() {
     // The copy pushed names the industry's app alone, and neither the
     // installation nor the login is looked up: tehas looks both up itself.
     assert!(env.contains(ID_LINES), "{env}");
-    for gone in [
-        "other-app",
-        "GH_TOKEN",
-        "older than",
-    ] {
+    for gone in ["other-app", "GH_TOKEN", "older than"] {
         assert!(!env.contains(gone), "{gone} in {env}");
     }
     let asked = fake.github.lines();
@@ -2740,10 +2736,7 @@ fn without_github_the_old_app_id_secret_is_the_app() {
 
 #[test]
 fn a_user_token_stops_the_create_before_any_command() {
-    for (file, name) in [
-        ("acme-web.env", "GH_TOKEN"),
-        (SHARED, "GH_TOKEN"),
-    ] {
+    for (file, name) in [("acme-web.env", "GH_TOKEN"), (SHARED, "GH_TOKEN")] {
         let d = Dirs::new();
         let text = format!("{}{name}=ghp_x\n", own_layer());
         d.layer(file, &text);

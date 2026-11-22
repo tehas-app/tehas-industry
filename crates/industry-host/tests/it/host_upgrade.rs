@@ -488,17 +488,15 @@ fn no_app_key_stops_the_upgrade() {
 
 #[test]
 fn a_user_token_stops_the_upgrade_before_any_command() {
-    for name in ["GH_TOKEN"] {
-        let (_r, l, h) = host();
-        h.answer(
-            "systemd-creds decrypt",
-            0,
-            &format!("{}{name}=ghp_x\n", app_secrets()),
-        );
-        let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-        assert!(e.contains(&format!("{name} is refused")), "{e}");
-        assert!(h.1.seen().is_empty() && !h.ran("gh "), "{:#?}", h.1.lines());
-    }
+    let (_r, l, h) = host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("{}GH_TOKEN=ghp_x\n", app_secrets()),
+    );
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("GH_TOKEN is refused"), "{e}");
+    assert!(h.1.seen().is_empty() && !h.ran("gh "), "{:#?}", h.1.lines());
 }
 
 #[test]

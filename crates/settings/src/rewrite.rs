@@ -26,10 +26,10 @@
 //!   refused each in the shared layer at upgrade and in a factory's tokens
 //!   at create, but `industry secrets set` took one and an upgrade read no
 //!   factory's layer, so a 1.0.x layer may still hold one.
-//! - A `TEHAS_FIXER_` setting, millwright's name before the rename, in a
-//!   factory's `instance.env`: dropped. 1.0 refused one only in a factory
-//!   millwright decides for, so another factory may still hold one, which
-//!   nothing reads.
+//! - A setting under millwright's name before the rename
+//!   ([`OLD_MILLWRIGHT_NAME`]), in a factory's `instance.env`: dropped. 1.0
+//!   refused one only in a factory millwright decides for, so another
+//!   factory may still hold one, which nothing reads.
 //!
 //! `[fleet]` lives in industry.toml, and no key here is in a fleet table or
 //! a unit, so the rewrite reads industry.toml and each factory's
@@ -47,6 +47,10 @@ use toml_edit::{DocumentMut, Item};
 
 /// A file's text in the 2.0 form, and what changed, or why it is refused.
 type Rewritten = Result<(String, Vec<String>), String>;
+
+/// A file of the tree to rewrite: its path in the tree, on disk, and the
+/// rewrite of its text.
+type ToRewrite = (String, PathBuf, fn(&str) -> Rewritten);
 
 /// One change the rewrite made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,7 +263,7 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
     if !problems.is_empty() {
         return Err(problems.join("; "));
     }
-    let mut todo: Vec<(String, PathBuf, fn(&str) -> Rewritten)> = vec![(
+    let mut todo: Vec<ToRewrite> = vec![(
         "industry.toml".to_owned(),
         root.join("industry.toml"),
         rewrite_industry,

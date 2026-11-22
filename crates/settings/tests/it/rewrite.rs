@@ -269,7 +269,10 @@ fn an_old_millwright_name_in_a_factory_is_dropped() {
          before the rename, which nothing reads"
     );
     rewrite.write().unwrap();
-    assert_eq!(read(&env), text.replace("TEHAS_FIXER_LOGIN=acme-millwright\n", ""));
+    assert_eq!(
+        read(&env),
+        text.replace("TEHAS_FIXER_LOGIN=acme-millwright\n", "")
+    );
     let mode = std::fs::metadata(&env).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "the mode is kept");
     assert!(settings::load(&dir).is_ok());
@@ -281,7 +284,8 @@ fn an_old_millwright_name_in_a_factory_is_dropped() {
 /// so a 1.0.x layer may still hold one. GH_TOKEN stays refused, not unset.
 #[test]
 fn the_per_role_apps_secrets_are_unset() {
-    let case = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unused-secrets/role-apps");
+    let case =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unused-secrets/role-apps");
     let layer = read(&case.join("layer.env"));
     let unset = settings::unused_secrets(&layer);
     let names: Vec<&str> = unset.iter().map(|(n, _)| n.as_str()).collect();

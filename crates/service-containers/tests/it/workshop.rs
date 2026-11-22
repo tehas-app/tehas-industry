@@ -2373,8 +2373,14 @@ fn a_secret_under_an_old_name_is_handed_to_no_one() {
         ("INDUSTRY_CHAT_APP_KEY", "chat-sentinel-93ab"),
         ("INDUSTRY_WORKSHOP_APP_KEY", "workshop-key-sentinel-4c2e"),
         ("INDUSTRY_WORKSHOP_CLIENT_ID", "workshop-id-sentinel-81fa"),
-        ("INDUSTRY_WORKSHOP_CLIENT_SECRET", "workshop-secret-sentinel-0b7d"),
-        ("INDUSTRY_GITHUB_APP_INSTALLATION", "installation-sentinel-5e90"),
+        (
+            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+            "workshop-secret-sentinel-0b7d",
+        ),
+        (
+            "INDUSTRY_GITHUB_APP_INSTALLATION",
+            "installation-sentinel-5e90",
+        ),
         ("INDUSTRY_OAUTH_CLIENT_SECRET", "oauth-sentinel-27c4"),
         ("INDUSTRY_MILLWRIGHT_TOKEN", "millwright-sentinel-d3a1"),
     ];

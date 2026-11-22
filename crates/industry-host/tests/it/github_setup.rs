@@ -970,11 +970,7 @@ fn init_with_github_asks_only_the_app_key() {
 fn init_refuses_a_user_token() {
     let (_root, l) = host();
     let h = init_host();
-    h.answer(
-        "systemd-creds decrypt",
-        0,
-        "GH_TOKEN=ghp_x\n",
-    );
+    h.answer("systemd-creds decrypt", 0, "GH_TOKEN=ghp_x\n");
     let e =
         industry_host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
             .unwrap_err();
