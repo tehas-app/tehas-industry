@@ -1008,6 +1008,10 @@ milestone-animal viirupöllö
 milestone-animal viitasammakko
 milestone-animal västäräkki
 milestone-title <major>.<minor> <Adjective> <Animal>
+obeya-sentence Obeya is not on for that factory
+obeya-sentence Obeya's key is missing or wrong
+obeya-sentence This factory plans no releases.
+obeya-sentence Your account cannot read this factory's repository.
 release-tracker section ## Parts
 release-tracker title vX.Y.Z
 route GET /api/<factory>/messages/<id>

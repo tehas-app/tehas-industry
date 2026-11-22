@@ -1499,7 +1499,7 @@ impl App {
         path: &str,
         req: Request<Incoming>,
     ) -> Response<Out> {
-        let unknown = || error(StatusCode::UNAUTHORIZED, "Obeya's key is missing or wrong");
+        let unknown = || error(StatusCode::UNAUTHORIZED, crate::obeya::says::KEY_REFUSED);
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return unknown();
         };

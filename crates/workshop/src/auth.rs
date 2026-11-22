@@ -1223,7 +1223,7 @@ impl Served for ObeyaAccess {
         ObeyaAccess::serves(self, factory)
     }
     fn not_on(&self) -> &'static str {
-        "Obeya is not on for that factory"
+        crate::obeya::says::NOT_ON
     }
 }
 

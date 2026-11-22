@@ -6,4 +6,5 @@ mod binary;
 mod config;
 mod live;
 mod proxy;
+mod samples;
 mod usage;

@@ -68,6 +68,7 @@ building features.
 | `release-tracker` | How a release's tracking issue is known | `workshop::obeya::release_tracker` and the millwright's `PARTS` |
 | `milestone-title`, `milestone-adjective`, `milestone-animal` | The milestone title's shape and its two name lists | `queue::milestone`: `title`, `parse_title` and `names/*.txt` |
 | `sends` | What industry posts to another service | The warehouse post of `crates/industry/src/analytics.rs` |
+| `obeya-sentence` | A sentence tehas-obeya matches in an answer's `"error"` | The string consts of `crates/workshop/src/obeya/says.rs`. See "Obeya's answers" |
 | `feature-word` | A feature word industry reads in a factory's `tehas api --json` | `NEEDED` and `OPTIONAL` of `factory-api` |
 | `factory-api` | A public item of the `factory-api` crate: const, static, fn, type, struct, field, enum, variant, method | The crate's four modules: `pub` items, `pub` fields, variants and the `pub` methods of inherent `impl`s. A `pub mod` in a file the generator does not read, or a `pub use`, stops it |
 
@@ -91,6 +92,7 @@ stops the generator with its path rather than dropping names.
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses | Public. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status` |
 | The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
+| What Obeya reads in the answers of `/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
 | The concierge's panel URL `/f/<project>` and its `/health` | Public: `concierge create` prints the `tehas panel set` line that stores the URL in a factory | `concierge-route` |
 | Labels and markers industry writes on GitHub | Public: `cross-project`, `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
@@ -112,6 +114,121 @@ The token budgets ship (Decisions): `[budget]` in `factory.toml`,
 `--no-budget` on `factory add`, `factory set` and `pool set`. The usage
 text's synopsis now names them, and the app flags on `factory add`, as the
 parser takes them.
+
+## Obeya's answers
+
+tehas-obeya reads industry's answers through its own client, from copies of
+the samples in `crates/workshop/tests/samples/obeya/`. The owner made what
+it reads public (2026-11-22): each pinned sample's status and its field
+names, and the four sentences it matches. The other parts of an answer, its
+values and the order of its fields, are not promised.
+
+The samples are the list of the shapes, as `api/status.schema.json` is for
+`status --json`: each one is `{"status", "body"}` of one answer, written by
+the test that makes the call (the samples' README names each test). A
+sample that differs from what its route answers fails its test, and
+`samples::ALL` with `the_directory_holds_every_sample_and_no_other` fails
+when a file no test writes is left in the directory.
+
+**The rule for a change.** A pinned shape or sentence changes only by
+expand, then contract. First an issue in tehas-obeya says what will change.
+Then industry adds the new field, status or sentence beside the old, and
+writes the samples again; Obeya takes the new one; a later release of
+industry drops the old one, once the Obeya release that reads the new one is
+deployed. A field is never renamed or retyped in one step, and an answer
+never takes another status in one step.
+
+**The four sentences**, `workshop::obeya::says`, each listed as
+`obeya-sentence` in `api/surface-1.0.txt`. Obeya compares them as they are,
+so a change of a character is a change of the contract:
+
+| Sentence | Status | Where |
+| --- | --- | --- |
+| `Obeya's key is missing or wrong` | 401 | every `/obeya/*` route, when Obeya's key is missing or wrong; Obeya then does not sign the person out |
+| `Your account cannot read this factory's repository.` | 403 | every route under `/obeya/f/<f>/`, the stream included, when the person's account cannot read the factory's repository |
+| `This factory plans no releases.` | 404 | `GET /obeya/f/<f>/releases`, when industry does not keep the factory's milestones |
+| `Obeya is not on for that factory` | 404 | every route under `/obeya/f/<f>/`, and `GET /obeya/who?factory=<f>`, for a factory Obeya is not on for |
+
+`crates/workshop/tests/it/obeya_routes.rs`
+(`obeya_s_sentences_are_sent_where_it_matches_them`) holds each on every
+route Obeya calls.
+
+**The samples.** 53 were pinned when the owner made them public (every
+sample then in the directory but `debug.json` and `serves.json`); six more
+were recorded with this rule and are public too. The top-level fields are
+listed here; the nested ones are as the sample holds them.
+
+| Sample | Status | Top-level fields of the body | Standing |
+| --- | --- | --- | --- |
+| `act.answer.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public |
+| `act.close.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public |
+| `act.close.refused.json` | 409 | `error` | public |
+| `act.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public |
+| `act.pending.refused.json` | 409 | `error` | public |
+| `act.refused.json` | 409 | `error` | public |
+| `act.reply.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public |
+| `activity.json` | 200 | list | public |
+| `activity.unread.json` | 503 | `error` | public |
+| `apply.json` | 200 | `ok`, `said`, `moved` | public |
+| `apply.stale.json` | 409 | `error` | public |
+| `change.json` | 200 | `number`, `changed` | public |
+| `comment.ask.json` | 409 | `error`, `ask` | public |
+| `comment.json` | 200 | `url` | public |
+| `config.json` | file | `obeya`, `gateway_url`, `workshop`, `industry_version`, `factories` | public |
+| `debug.json` | 200 | `api`, `issue`, `events`, `capped`, `unread` | recorded only: the debug output, which Obeya shows only with `[obeya] experimental` |
+| `error.key.json` | 401 | `error` | public |
+| `error.not-on.json` | 404 | `error` | public |
+| `error.reader.json` | 403 | `error` | public |
+| `error.session.json` | 401 | `error` | public |
+| `events.sse` | stream | event kinds: `queue`, `tickets`, `releases`, `ticket`, `refill` | public |
+| `file.json` | 200 | `number`, `url`, `subs`, `epic`, `release` | public |
+| `file.problem.json` | 200 | `number`, `url`, `subs`, `epic`, `release` | public |
+| `fragment.json` | file | `fragment`, `factory`, `time`, `menu`, `ticketNotes` | public |
+| `install.json` | file | `exec_start`, `environment_file`, `config`, `secrets`, `key_file`, `key_variable`, `gateway_key_file`, `program`, `release` | public |
+| `move.json` | 200 | `ok`, `said` | public |
+| `plan.json` | 200 | `plan`, `moved`, `urgent` | public |
+| `prepare.json` | 200 | `ok`, `said`, `version`, `pull` | public |
+| `prepare.refused.json` | 409 | `error` | public |
+| `queue.json` | 200 | `order`, `view`, `next`, `held`, `paused`, `generatedAt`, `age` | public |
+| `release.gained.json` | 409 | `error` | public |
+| `release.json` | 200 | `ok`, `said`, `version`, `pull` | public |
+| `release.refused.json` | 409 | `error` | public |
+| `releases.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public |
+| `releases.prepared.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public |
+| `releases.rolling.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public |
+| `releases.unplanned.json` | 404 | `error` | public, recorded by this change |
+| `releases.unread.json` | 200 | `error` | public |
+| `report.can.false.json` | 200 | `can`, `repo`, `private` | public, recorded by this change |
+| `report.can.json` | 200 | `can`, `repo`, `private` | public, recorded by this change |
+| `report.json` | 200 | `url`, `number`, `repo`, `private` | public, recorded by this change |
+| `report.refused.json` | 403 | `error` | public, recorded by this change |
+| `serves.json` | 200 | `factories` | recorded only: Obeya does not call `/obeya/serves` |
+| `session.json` | 200 | `run`, `live`, `offset`, `next`, `size`, `text` | public |
+| `signout.json` | 200 | `signed_out` | public |
+| `skills.json` | 200 | `api`, `chat`, `skills` | public |
+| `skills.missing.json` | 404 | `error` | public, recorded by this change |
+| `take.json` | 200 | `session` | public |
+| `take.refused.json` | 401 | `error` | public |
+| `text.frozen.json` | 409 | `error` | public |
+| `text.json` | 200 | `ok`, `url` | public |
+| `ticket.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public |
+| `ticket.missing.json` | 404 | `error` | public |
+| `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public |
+| `ticket.running.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public |
+| `tickets.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public |
+| `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public |
+| `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public |
+| `who.json` | 200 | `login` | public |
+| `who.not-on.json` | 404 | `error` | public |
+| `withdraw.json` | 200 | `number`, `closed` | public |
+
+The gateway's answers to Obeya are recorded in
+`crates/gateway/tests/samples/` (`crates/gateway/tests/it/samples.rs`):
+stop, tool calls with their arguments as text and as an object, `length`,
+no usage, a 429 and a 503 passed on, and the gateway's own 503. They are
+recorded only. The gateway passes a model server's answer on as it came, so
+their bodies are the server's; the gateway's statuses are public already
+(`gateway-status`).
 
 ## What is internal
 

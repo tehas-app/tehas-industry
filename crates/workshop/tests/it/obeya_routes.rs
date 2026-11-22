@@ -495,6 +495,16 @@ async fn rig_of(read: bool, release: bool) -> Rig {
 
 /// [`rig_of`] with `roll` as the factory's `[release] roll`.
 async fn rig_rolling(read: bool, release: bool, roll: settings::Roll) -> Rig {
+    rig_kept(read, release, roll, settings::Milestones::Industry).await
+}
+
+/// [`rig_rolling`] with `mode` as the factory's milestones.
+async fn rig_kept(
+    read: bool,
+    release: bool,
+    roll: settings::Roll,
+    mode: settings::Milestones,
+) -> Rig {
     let dir = TestDir::new("obeya-routes");
     let gh = fake_github::start(fake_github::Script::default());
     gh.tracker(|g| {
@@ -570,7 +580,7 @@ async fn rig_rolling(read: bool, release: bool, roll: settings::Roll) -> Rig {
                 pattern: "version = \"{version}\"".into(),
                 roll,
             }),
-            mode: settings::Milestones::Industry,
+            mode,
             control: Some(1),
         }],
         release.then_some(ghc),
@@ -4153,12 +4163,13 @@ async fn a_debug_output_is_filed_in_obeya_as_the_person() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "report", None).await;
     assert_eq!(
-        (status, body),
+        (status, &body),
         (
             200,
-            json!({"can": true, "repo": "tehas-app/tehas-obeya", "private": false})
+            &json!({"can": true, "repo": "tehas-app/tehas-obeya", "private": false})
         )
     );
+    samples::check("report.can.json", answer(status, body));
     let output = format!("10:00:00Z janit label added tehas:ready\nGITHUB_TOKEN={GHP}\n");
     let (status, body) = r
         .obeya(
@@ -4174,6 +4185,7 @@ async fn a_debug_output_is_filed_in_obeya_as_the_person() {
         json!({"url": "https://github.example/tehas-app/tehas-obeya/issues/1", "number": 1,
                "repo": "tehas-app/tehas-obeya", "private": false})
     );
+    samples::check("report.json", answer(status, body));
     let filed = r.gh.tracker_read(|g| g.filed_elsewhere.clone());
     assert_eq!(filed.len(), 1);
     let (repo, token, sent) = &filed[0];
@@ -4229,12 +4241,13 @@ async fn a_person_without_access_cannot_file() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "report", None).await;
     assert_eq!(
-        (status, body),
+        (status, &body),
         (
             200,
-            json!({"can": false, "repo": "tehas-app/tehas-obeya", "private": true})
+            &json!({"can": false, "repo": "tehas-app/tehas-obeya", "private": true})
         )
     );
+    samples::check("report.can.false.json", answer(status, body));
     let (status, body) = r
         .obeya(&session, "POST", "report", Some(filing("E", "out")))
         .await;
@@ -4243,6 +4256,7 @@ async fn a_person_without_access_cannot_file() {
         body["error"],
         "Your account cannot open issues in tehas-app/tehas-obeya."
     );
+    samples::check("report.refused.json", answer(status, body));
     // GitHub refuses the filing itself.
     let r = rig().await;
     obeya_repo(&r, 200, false);
@@ -4285,4 +4299,111 @@ async fn a_long_output_is_filed_with_its_newest_lines() {
     assert!(sent.contains("<details>"));
     assert!(sent.contains("event 19999\n```"));
     assert!(!sent.contains("\nevent 0\n"));
+}
+
+/// Each route Obeya calls on a factory, as (method, the path under
+/// `/obeya/f/<factory>/`), with a body that reads.
+const FACTORY_ROUTES: [(&str, &str); 19] = [
+    ("GET", "events"),
+    ("GET", "tickets"),
+    ("GET", "releases"),
+    ("POST", "releases/plan"),
+    ("POST", "releases/apply"),
+    ("POST", "releases/move"),
+    ("POST", "releases/prepare"),
+    ("POST", "releases/release"),
+    ("GET", "ticket/431"),
+    ("GET", "ticket/406/session"),
+    ("GET", "ticket/431/debug"),
+    ("POST", "ticket/431/act"),
+    ("POST", "ticket/431/text"),
+    ("POST", "ticket/431/change"),
+    ("POST", "ticket/431/comment"),
+    ("POST", "file"),
+    ("GET", "report"),
+    ("POST", "report"),
+    ("GET", "skills"),
+];
+
+/// The four sentences tehas-obeya matches in an answer's "error"
+/// (`workshop::obeya::says`), on every route and status where it reads
+/// them: its industry adapter compares them as they are.
+#[tokio::test]
+async fn obeya_s_sentences_are_sent_where_it_matches_them() {
+    use workshop::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
+    let r = rig().await;
+    let session = r.session().await;
+    let mut every: Vec<(&str, String)> = vec![
+        ("POST", "/obeya/take".to_owned()),
+        ("GET", "/obeya/who".to_owned()),
+        ("POST", "/obeya/signout".to_owned()),
+    ];
+    every.extend(
+        FACTORY_ROUTES
+            .iter()
+            .map(|(m, rest)| (*m, format!("/obeya/f/{FACTORY}/{rest}"))),
+    );
+    // Obeya's key missing, or another, with the person's session or not.
+    for (method, path) in &every {
+        for headers in [
+            vec![],
+            vec![("x-industry-session", session.as_str())],
+            vec![
+                ("x-industry-obeya", "not-obeya-s-key"),
+                ("x-industry-session", session.as_str()),
+            ],
+        ] {
+            let (status, body) = r.send(method, path, &headers, Some(json!({}))).await;
+            assert_eq!(
+                (status, &body["error"]),
+                (401, &json!(KEY_REFUSED)),
+                "{method} {path}"
+            );
+        }
+    }
+    let person = [
+        ("x-industry-obeya", OBEYA_KEY),
+        ("x-industry-session", session.as_str()),
+    ];
+    // A factory Obeya is not on for.
+    for (method, rest) in FACTORY_ROUTES {
+        let path = format!("/obeya/f/{OFF}/{rest}");
+        let (status, body) = r.send(method, &path, &person, Some(json!({}))).await;
+        assert_eq!(
+            (status, &body["error"]),
+            (404, &json!(NOT_ON)),
+            "{method} {path}"
+        );
+    }
+    let path = format!("/obeya/who?factory={OFF}");
+    let (status, body) = r.send("GET", &path, &person, None).await;
+    assert_eq!((status, &body["error"]), (404, &json!(NOT_ON)), "{path}");
+    let (status, body) = r
+        .send("GET", &format!("/obeya/f/{OFF}/skills"), &person, None)
+        .await;
+    samples::check("skills.missing.json", answer(status, body));
+    // A person whose account cannot read the factory's repository.
+    r.gh.tracker(|g| g.repo_status = 404);
+    for (method, rest) in FACTORY_ROUTES {
+        let (status, body) = r.obeya(&session, method, rest, Some(json!({}))).await;
+        assert_eq!(
+            (status, &body["error"]),
+            (403, &json!(NOT_A_READER)),
+            "{method} {rest}"
+        );
+    }
+    // A factory whose milestones industry does not keep.
+    for mode in [settings::Milestones::None, settings::Milestones::Hand] {
+        let r = rig_kept(true, false, settings::Roll::Off, mode).await;
+        let session = r.session().await;
+        let (status, body) = r.obeya(&session, "GET", "releases", None).await;
+        assert_eq!(
+            (status, &body["error"]),
+            (404, &json!(NO_RELEASES)),
+            "{mode:?}"
+        );
+        if mode == settings::Milestones::None {
+            samples::check("releases.unplanned.json", answer(status, body));
+        }
+    }
 }
