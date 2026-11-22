@@ -59,7 +59,7 @@ fn the_adversarial_child_timeout_has_a_row_with_its_tells_and_cases() {
         "self-killed:child-bound",
         "adversarial-loop",
         "PI_ENSEMBLE_ADVERSARIAL_BOUND_MS",
-        "Retry from a clean start",
+        "tehas answer <issue> retry",
         "tehas-industry #281",
         "#297",
         "#303",
