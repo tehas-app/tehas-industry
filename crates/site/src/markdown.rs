@@ -3,11 +3,11 @@
 //! replies with it, the ticket page its logbook and the assistant's answers.
 //!
 //! The sanitiser is the renderer itself. Every run of text goes through
-//! web-kit's one escape, so markup in the text is shown as that text; the
+//! the site's one escape, so markup in the text is shown as that text; the
 //! only elements are the ones this file writes, and a link goes to http and
 //! https only. No HTML from the text, GitHub or a model reaches the page.
 
-use web_kit::escape;
+use crate::escape;
 
 /// What a run of plain text may hold besides text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

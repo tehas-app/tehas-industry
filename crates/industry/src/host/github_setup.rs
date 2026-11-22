@@ -211,9 +211,9 @@ pub fn page(manifest: &str, action: &str, state: &str) -> String {
          <input type=\"hidden\" name=\"manifest\" value=\"{}\">\n\
          <p>Sending the app's manifest to GitHub. <button type=\"submit\">Go on to GitHub</button></p>\n\
          </form>\n</body></html>\n",
-        web_kit::escape(action),
-        web_kit::escape(state),
-        web_kit::escape(manifest)
+        site::escape(action),
+        site::escape(state),
+        site::escape(manifest)
     )
 }
 

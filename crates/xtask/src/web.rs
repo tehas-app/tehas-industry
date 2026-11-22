@@ -21,7 +21,7 @@ use crate::sha256_hex;
 /// Where a crate's pages find their files: a folder, from the repository's
 /// root, and the names taken from it, or every file when `only` is empty.
 /// With `pick`, a stylesheet is served as only its rules with those
-/// selectors ([`web_kit::theme::pick`]), and its name holds the hash of what
+/// selectors ([`site::theme::pick`]), and its name holds the hash of what
 /// is served.
 #[derive(Clone, Copy, Debug)]
 pub struct Source {
@@ -60,8 +60,8 @@ pub const THEME: Source = Source {
 /// differs.
 pub const BUSINESS: Source = Source {
     dir: "vendor/tehas/host/fun",
-    only: &[web_kit::theme::BUSINESS_NAME],
-    pick: &web_kit::theme::SHARED,
+    only: &[site::theme::BUSINESS_NAME],
+    pick: &site::theme::SHARED,
     keep_path: false,
 };
 
@@ -608,7 +608,7 @@ pub fn target_files(root: &Path, target: &Target) -> Result<Vec<File>, String> {
                 } else {
                     let css = String::from_utf8(bytes)
                         .map_err(|e| format!("{}/{name}: {e}", source.dir))?;
-                    web_kit::theme::pick(&css, source.pick)
+                    site::theme::pick(&css, source.pick)
                         .map_err(|e| format!("{}/{name}: {e}", source.dir))?
                         .into_bytes()
                 };

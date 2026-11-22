@@ -4,7 +4,7 @@
 //!
 //! Each page is an askama template under `assets/`, checked when the crate
 //! compiles. The template escapes every value it writes with
-//! `web_kit::Html` (`askama.toml`), and a panel built here in code escapes
+//! `site::Html` (`askama.toml`), and a panel built here in code escapes
 //! with `escape`, the same function: a factory's problem is text from a log,
 //! and must not become markup. Only a field marked `safe` in a template is
 //! written as it is, and each such field is markup drawn here.
@@ -136,15 +136,15 @@ pub fn signin(href: &str) -> String {
 /// path the import asks for, under its plain name
 /// ([`crate::assets::PLAIN`]); the fonts,
 /// the favicon and the wordmark keep their names. The theme, its fonts, the
-/// favicon and the wordmark are the pinned tehas release's ([`web_kit::theme`]), and the theme names its
+/// favicon and the wordmark are the pinned tehas release's ([`site::theme`]), and the theme names its
 /// fonts under `/fonts/`, where this server keeps them. The dashboard's
 /// stylesheet is served as only the rules the pages share with it, the bytes
 /// its name holds the hash of.
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     static THEME: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/fonts/"));
+        std::sync::LazyLock::new(|| site::theme::theme_at("/fonts/"));
     static BUSINESS: std::sync::LazyLock<Option<String>> =
-        std::sync::LazyLock::new(|| web_kit::theme::business().ok());
+        std::sync::LazyLock::new(|| site::theme::business().ok());
     if path == crate::assets::THEME_BEESKNEES26_CSS {
         return Some(("text/css; charset=utf-8", THEME.as_bytes()));
     }
@@ -159,12 +159,12 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         return asset(to);
     }
     if path == "/favicon.svg" {
-        return Some(("image/svg+xml", web_kit::theme::FAVICON));
+        return Some(("image/svg+xml", site::theme::FAVICON));
     }
     if path == "/tehas-logotype.svg" {
-        return Some(("image/svg+xml", web_kit::theme::LOGOTYPE));
+        return Some(("image/svg+xml", site::theme::LOGOTYPE));
     }
-    web_kit::theme::font_file(path.strip_prefix("/fonts/")?)
+    site::theme::font_file(path.strip_prefix("/fonts/")?)
 }
 
 /// `path` names a file by the hash of its bytes, on any site: its bytes
@@ -201,7 +201,7 @@ pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 }
 
 /// `s` as HTML text, safe in an element and in a quoted attribute.
-pub use web_kit::escape;
+pub use site::escape;
 
 /// A moment as a `<time>`, with how long ago it was: the one rendering the
 /// activity rows and the achievements cards share, so a page cannot hold two

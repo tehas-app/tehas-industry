@@ -510,7 +510,7 @@ fn frame_policy(dashboard: &str, wizard: &str) -> String {
 }
 
 /// `r` with the workshop's headers: checked before each use, never sniffed.
-/// The reply's shape is web-kit's.
+/// The reply's shape is site's.
 fn kit(r: Response<Full<Bytes>>) -> Response<Out> {
     let mut r = r.map(BodyExt::boxed);
     r.headers_mut()
@@ -523,7 +523,7 @@ fn kit(r: Response<Full<Bytes>>) -> Response<Out> {
 }
 
 fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
-    kit(web_kit::reply(status, kind, body))
+    kit(site::reply(status, kind, body))
 }
 
 /// A file a page loads. One named by the hash of its bytes never changes,
@@ -537,7 +537,7 @@ fn asset_reply(
     bytes: Bytes,
     request: &hyper::HeaderMap,
 ) -> Response<Out> {
-    static PACKED: web_kit::gzip::Packed = web_kit::gzip::Packed::new();
+    static PACKED: site::gzip::Packed = site::gzip::Packed::new();
     if !pages::hashed(path) {
         let tag = tag_of(&bytes);
         let mut r = full(StatusCode::OK, kind, bytes);
@@ -683,11 +683,11 @@ fn frame_page(origin: &str, code: &str) -> Response<Out> {
 }
 
 fn json_answer(status: StatusCode, v: &Value) -> Response<Out> {
-    kit(web_kit::json(status, v))
+    kit(site::json(status, v))
 }
 
 fn error(status: StatusCode, why: &str) -> Response<Out> {
-    kit(web_kit::error(status, why))
+    kit(site::error(status, why))
 }
 
 /// `error`, boxed: what a helper returns when it refuses the request.
@@ -725,7 +725,7 @@ fn redirect(to: &str, cookies: &[String]) -> Response<Out> {
 }
 
 fn not_found() -> Response<Out> {
-    kit(web_kit::not_found())
+    kit(site::not_found())
 }
 
 /// The first letter in lower case, so a note from `queue::describe` reads
@@ -1424,7 +1424,7 @@ impl App {
         // millwright on this machine moves the queue through
         // `industry-workshop queue`, with no window and no sign-in, as
         // `mover_of` takes it; windows never come from the loopback.
-        let parts = web_kit::segments(path);
+        let parts = site::segments(path);
         if *site == Site::Chat
             && matches!(parts.as_slice(), ["api", _, "queue"])
             && matches!(
@@ -2175,14 +2175,14 @@ impl App {
                 (&Method::GET, "/") => self.landing(domain.as_deref(), self.login(&req)),
                 (&Method::GET, "/usage.json") => json_answer(StatusCode::OK, &self.usage_json()),
                 (&Method::GET, "/live") => Arc::clone(&self).live_stream(None),
-                (&Method::POST, p) => match web_kit::segments(p).as_slice() {
+                (&Method::POST, p) => match site::segments(p).as_slice() {
                     ["factory", name, "milestones"] => {
                         let name = (*name).to_owned();
                         self.press_milestone(&name, req).await
                     }
                     _ => not_found(),
                 },
-                (&Method::GET, p) => match web_kit::segments(p).as_slice() {
+                (&Method::GET, p) => match site::segments(p).as_slice() {
                     ["factory", name] => self.factory_page(name),
                     ["factory", name, "milestones"] => match self.milestone_setup(name) {
                         Some(_) => page(pages::milestones(
@@ -2206,7 +2206,7 @@ impl App {
                 _ => not_found(),
             });
         }
-        let parts = web_kit::segments(&path);
+        let parts = site::segments(&path);
         Ok(match (&method, parts.as_slice()) {
             (&Method::GET, [""]) => self.chat_page(self.login(&req)),
             (&Method::GET, ["api", "factories"]) => self.factories(),
@@ -2307,8 +2307,7 @@ impl App {
         let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
         // An Obeya note's link: tehas takes a note link only as a path under
         // /host/ or an https:// address, and Obeya may be on http://.
-        if let (&Method::GET, ["obeya", "ticket", n]) = (method, web_kit::segments(rest).as_slice())
-        {
+        if let (&Method::GET, ["obeya", "ticket", n]) = (method, site::segments(rest).as_slice()) {
             return match self.obeya.get().filter(|o| o.serves(f)) {
                 Some(o) if digits(n) => redirect(&format!("{}/f/{f}/t/{n}", o.origin), &[]),
                 _ => not_found(),
@@ -2317,7 +2316,7 @@ impl App {
         // The dashboard's ticket link (tehas's contract takes a path under
         // /host/ alone) goes on to the host site.
         let to = self.auth.get().and_then(|a| a.host_site(f));
-        match (method, web_kit::segments(rest).as_slice(), to) {
+        match (method, site::segments(rest).as_slice(), to) {
             (&Method::GET, ["ticket", n], Some(to)) if digits(n) => {
                 redirect(&format!("{to}/ticket/{n}"), &[])
             }
@@ -2350,7 +2349,7 @@ impl App {
         if framed(query) {
             return not_found();
         }
-        match (method, web_kit::segments(path).as_slice()) {
+        match (method, site::segments(path).as_slice()) {
             (&Method::GET, ["ticket", n]) => {
                 let login = self.login(&req);
                 self.host_ticket_page(f, n, login)
@@ -2399,7 +2398,7 @@ impl App {
         if !self.tickets.get().is_some_and(|t| t.setups.contains_key(f)) {
             return not_found();
         }
-        let mut r = match (method, web_kit::segments(rest).as_slice()) {
+        let mut r = match (method, site::segments(rest).as_slice()) {
             (&Method::POST, ["sign-in"]) => {
                 let Some(url) = self.approve_url(f) else {
                     return not_found();
@@ -4576,7 +4575,7 @@ impl App {
     /// The sender whose key `req` carries. Every key is compared, in
     /// constant time, so the time taken says nothing of which one is near.
     fn sender_of(&self, req: &Request<Incoming>) -> Option<&Sender> {
-        let key = web_kit::bearer(req.headers())?;
+        let key = site::bearer(req.headers())?;
         let mut found = None;
         for s in self.senders.get()? {
             if settings::secrets::same(s.key.as_bytes(), key.as_bytes()) {
@@ -4794,7 +4793,7 @@ impl App {
 /// The page that approves a terminal of `f`: what was said, if anything,
 /// and the form for the code unless `form` is false. Plain HTML, no script.
 fn terminal_page(f: &str, said: Option<&str>, form: bool) -> String {
-    let esc = web_kit::escape;
+    let esc = site::escape;
     let said = said
         .map(|s| format!("<p><b>{}</b></p>\n", esc(s)))
         .unwrap_or_default();
@@ -5116,7 +5115,7 @@ mod tests {
     #[test]
     fn only_a_tickets_page_and_routes_have_a_frame_form() {
         let form = |path: &str, query: &str| {
-            let parts = web_kit::segments(path);
+            let parts = site::segments(path);
             is_frame_form(&parts, query)
         };
         for path in [

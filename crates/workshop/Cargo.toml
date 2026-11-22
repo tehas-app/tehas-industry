@@ -33,7 +33,7 @@ serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
 tokio.workspace = true
-web-kit = { path = "../web-kit" }
+site = { path = "../site" }
 zip.workspace = true
 quick-xml.workspace = true
 calamine.workspace = true

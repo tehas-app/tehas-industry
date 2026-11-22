@@ -11,7 +11,7 @@
      tests/it/ticket_parts.rs); the title ends as PASS or FAIL and the body
      lists every check. Not served by industry-workshop. It loads the whole
      of the dashboard's business.css, of which the server serves only the
-     rules the pages share (web_kit::theme::SHARED).
+     rules the pages share (site::theme::SHARED).
      tests/it/browser.rs runs it in the gate, at both widths. -->
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/theme-beesknees26.css">
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/business.css">
@@ -218,7 +218,8 @@ check("the_logbook_has_no_box_and_no_buttons", async () => {
 });
 
 // The server renders the logbook, its Markdown by the one renderer
-// (src/markdown.rs, tested in tests/it/markdown.rs); the page puts it in place.
+// (crates/site/src/markdown.rs, tested in its tests/it/markdown.rs); the page
+// puts it in place.
 check("the_logbook_shows_the_markdown_the_server_rendered", async () => {
   const { root } = await page("markdown");
   const entry = root.querySelector(".tk-logbook .tk-md");

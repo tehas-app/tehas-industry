@@ -21,9 +21,9 @@ use std::pin::Pin;
 use queue::ticket::{self, Action, Step, Ticket, label};
 use queue::{State, View};
 use serde_json::{Value, json};
+use site::markdown::{self, Refs};
 
 use crate::github::{self, Gh};
-use crate::markdown::{self, Refs};
 use crate::store::{ChatKind, ChatRow, HistoryRow};
 
 /// The largest issue number a page is asked for: nine digits, which

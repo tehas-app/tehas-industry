@@ -3,7 +3,7 @@
 
    The base, the top bar, the logo mark, the panels and the foot are the
    factory dashboard's, the rules of the pinned release's business.css that
-   the server serves before this file (web_kit::theme::SHARED), so the chat
+   the server serves before this file (site::theme::SHARED), so the chat
    looks of a piece with a factory's dashboard. What follows them here only
    tightens their sizes for a page that holds two panels side by side. The
    chat and the queue follow the agreed mockup,

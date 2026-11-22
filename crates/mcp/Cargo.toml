@@ -31,7 +31,7 @@ tokio.workspace = true
 # hyper-util's sealed `Connect` through it. A major move by either of them
 # would leave this crate implementing a trait the client does not ask for.
 tower-service.workspace = true
-web-kit = { path = "../web-kit" }
+site = { path = "../site" }
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes", "schema"] }

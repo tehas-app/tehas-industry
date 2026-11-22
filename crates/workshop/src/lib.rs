@@ -25,7 +25,6 @@ pub mod leftovers;
 pub mod line;
 pub mod liveness;
 pub mod liveness_panel;
-pub mod markdown;
 pub mod milestones;
 pub mod news;
 pub mod obeya;

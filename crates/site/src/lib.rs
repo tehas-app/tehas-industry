@@ -2,11 +2,13 @@
 //! definition: the reply helpers, bearer parsing, the path segments a
 //! server routes on and HTML escaping, in [`theme`] the factory's theme,
 //! fonts and favicon, in [`gzip`] the compressed form of the scripts and
-//! styles, and in [`modules`] how the pages' scripts are found. The
-//! connector and the clock are net's; the secret readers, hex, the
-//! constant-time compare and random bytes are `settings::secrets`.
+//! styles, in [`modules`] how the pages' scripts are found, and in
+//! [`markdown`] the one Markdown renderer. The connector and the clock are
+//! net's; the secret readers, hex, the constant-time compare and random
+//! bytes are `settings::secrets`.
 
 pub mod gzip;
+pub mod markdown;
 pub mod modules;
 pub mod theme;
 

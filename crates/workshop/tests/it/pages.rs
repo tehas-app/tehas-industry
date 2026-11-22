@@ -296,7 +296,7 @@ async fn chat_page_is_served() {
     // with it, which is what its name holds the hash of.
     let business = s.get(BUSINESS_CSS, "chat.example.org").await;
     assert_eq!(business.cache, "public, max-age=31536000, immutable");
-    assert_eq!(business.text(), web_kit::theme::business().unwrap());
+    assert_eq!(business.text(), site::theme::business().unwrap());
     assert!(business.text().starts_with("* { box-sizing: border-box; }"));
     assert!(!business.text().contains(".topbar nav"));
     // The theme is the pinned tehas release's, naming its fonts where this
@@ -305,8 +305,8 @@ async fn chat_page_is_served() {
         .get(THEME_BEESKNEES26_CSS, "chat.example.org")
         .await
         .text();
-    assert_eq!(theme, web_kit::theme::theme_at("/fonts/"));
-    for (font, bytes) in web_kit::theme::FONTS {
+    assert_eq!(theme, site::theme::theme_at("/fonts/"));
+    for (font, bytes) in site::theme::FONTS {
         assert!(theme.contains(&format!("url(\"/fonts/{font}\")")), "{font}");
         let a = s.get(&format!("/fonts/{font}"), "chat.example.org").await;
         assert_eq!(a.status, 200, "{font}");
@@ -326,7 +326,7 @@ async fn chat_page_is_served() {
         let word = s.get("/tehas-logotype.svg", host).await;
         assert_eq!(word.status, 200, "{host}");
         assert_eq!(word.kind, "image/svg+xml", "{host}");
-        assert_eq!(word.body, web_kit::theme::LOGOTYPE, "{host}");
+        assert_eq!(word.body, site::theme::LOGOTYPE, "{host}");
     }
 
     // The landing page uses the same theme and fonts.
@@ -352,7 +352,7 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
     assert_eq!(js.encoding, "gzip");
     assert_eq!(js.vary, "accept-encoding");
     assert_eq!(js.cache, "public, max-age=31536000, immutable");
-    assert_eq!(js.body, web_kit::gzip::gzip(plain).unwrap());
+    assert_eq!(js.body, site::gzip::gzip(plain).unwrap());
     // Asked again, the same bytes: compressed once.
     let again = s.get_with(CHAT_JS, "chat.example.org", &gzip).await;
     assert_eq!(again.body, js.body);
@@ -370,11 +370,8 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
         .get_with(THEME_BEESKNEES26_CSS, "chat.example.org", &gzip)
         .await;
     assert_eq!(theme.encoding, "gzip");
-    let rewritten = web_kit::theme::theme_at("/fonts/");
-    assert_eq!(
-        theme.body,
-        web_kit::gzip::gzip(rewritten.as_bytes()).unwrap()
-    );
+    let rewritten = site::theme::theme_at("/fonts/");
+    assert_eq!(theme.body, site::gzip::gzip(rewritten.as_bytes()).unwrap());
 
     // A page, a font and the favicon are not packed here.
     for path in [

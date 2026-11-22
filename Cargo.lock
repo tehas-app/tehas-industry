@@ -309,10 +309,10 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "site",
  "testing",
  "ticket-text",
  "tokio",
- "web-kit",
 ]
 
 [[package]]
@@ -697,10 +697,10 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "site",
  "testing",
  "tokio",
  "toml",
- "web-kit",
 ]
 
 [[package]]
@@ -942,11 +942,11 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "site",
  "testing",
  "ticket-text",
  "tokio",
  "toml",
- "web-kit",
  "wire",
  "wizard",
 ]
@@ -1045,10 +1045,10 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "site",
  "testing",
  "tokio",
  "tower-service",
- "web-kit",
 ]
 
 [[package]]
@@ -1584,6 +1584,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "site"
+version = "0.1.0"
+dependencies = [
+ "askama",
+ "base64",
+ "bytes",
+ "flate2",
+ "http-body-util",
+ "hyper",
+ "ring",
+ "serde_json",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1980,20 +1994,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "web-kit"
-version = "0.1.0"
-dependencies = [
- "askama",
- "base64",
- "bytes",
- "flate2",
- "http-body-util",
- "hyper",
- "ring",
- "serde_json",
-]
-
-[[package]]
 name = "webpki-roots"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2185,10 +2185,10 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "site",
  "testing",
  "ticket-text",
  "tokio",
- "web-kit",
 ]
 
 [[package]]
@@ -2218,9 +2218,9 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "site",
  "testing",
  "tokio",
- "web-kit",
  "wire",
  "zip",
 ]
@@ -2234,10 +2234,10 @@ dependencies = [
  "proc-macro2",
  "serde_json",
  "sha2",
+ "site",
  "syn 2.0.119",
  "tar",
  "testing",
- "web-kit",
 ]
 
 [[package]]

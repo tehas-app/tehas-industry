@@ -7,10 +7,10 @@
 //! [`Sent`] keeps what a stream sent, so a change re-sends only the parts it
 //! changed.
 //!
-//! Every value from GitHub, the factory or a person goes through web-kit's
+//! Every value from GitHub, the factory or a person goes through site's
 //! one escape; the Markdown of the logbook and the assistant is the one
 //! renderer's
-//! (src/markdown.rs), which escapes its text itself. A link goes out only to
+//! (`site::markdown`), which escapes its text itself. A link goes out only to
 //! an address of the web, and a link to a ticket of the same factory is the
 //! relative `N`, as in the Markdown, so one part serves every site the page
 //! is at. Times are left for the page to say against its own clock and
@@ -21,9 +21,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use serde_json::Value;
-use web_kit::escape;
-
-use crate::markdown::{self, Refs};
+use site::escape;
+use site::markdown::{self, Refs};
 
 /// The parts the server renders, in the order a stream sends them.
 pub const PARTS: [&str; 4] = ["head", "progress", "chat", "logbook"];

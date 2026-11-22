@@ -3,7 +3,7 @@ use std::io::Read as _;
 use bytes::Bytes;
 use flate2::read::GzDecoder;
 use hyper::header::{self, HeaderMap, HeaderValue};
-use web_kit::gzip::{Packed, accepts_gzip, gzip};
+use site::gzip::{Packed, accepts_gzip, gzip};
 
 fn asking(accept: &str) -> HeaderMap {
     let mut h = HeaderMap::new();

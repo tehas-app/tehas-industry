@@ -24,7 +24,7 @@ mod islands;
 mod issues_kept;
 mod kit;
 mod liveness;
-mod markdown;
+mod markdown_shown;
 mod milestones;
 mod news;
 mod obeya;

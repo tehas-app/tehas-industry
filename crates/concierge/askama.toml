@@ -1,8 +1,8 @@
 # The page is a template among the files it loads, and every value it
-# writes goes through the one HTML escape, web-kit's.
+# writes goes through the one HTML escape, site's.
 [general]
 dirs = ["assets"]
 
 [[escaper]]
-path = "web_kit::Html"
+path = "site::Html"
 extensions = ["html"]
