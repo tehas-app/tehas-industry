@@ -8,12 +8,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use industry::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
-use industry::workshop::Stop;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 use serde_json::json;
+use service_containers::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
+use service_containers::workshop::Stop;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
