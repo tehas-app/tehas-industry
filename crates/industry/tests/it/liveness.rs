@@ -384,7 +384,7 @@ async fn the_services_and_each_factory_s_file_are_read_in_workshop_s_container()
         ]
     );
     assert_eq!(
-        industry::liveness::exec_args(&["cat".to_owned()]),
+        provision::backend::Incus::exec_in_args(industry::workshop::CONTAINER, &["cat".to_owned()]),
         ["exec", "workshop", "--", "cat"]
     );
 }

@@ -379,3 +379,7 @@ workshop_auth::authorize_url	#1571
 \breleases::arch\b	#1572
 \breleases::tarball\b	#1572
 \breleases::files\b	#1572
+# The probe's raw incus argv went back into the adapter: Incus::exec_in
+# builds `exec <container> --`, so industry passes no incus argv (#1572).
+\brun_incus\b	#1572
+\bliveness::exec_args\b	#1572

@@ -370,15 +370,8 @@ pub trait Probe {
 
 impl Probe for provision::backend::Incus {
     async fn exec(&self, args: &[String]) -> io::Result<Output> {
-        self.run_incus(&exec_args(args)).await
+        self.exec_in(CONTAINER, args).await
     }
-}
-
-/// `incus exec <workshop> -- <args>`.
-pub fn exec_args(args: &[String]) -> Vec<String> {
-    let mut out = vec!["exec".to_owned(), CONTAINER.to_owned(), "--".to_owned()];
-    out.extend(args.iter().cloned());
-    out
 }
 
 /// What the check reads this turn, of the factories of `[workshop]`. None
