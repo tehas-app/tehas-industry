@@ -415,11 +415,11 @@ protolab	#1577
 # allHands is here: tehas still ships both until its All hands step is
 # vendored, queue's label::DROPPED_UPSTREAM names the label until then, and
 # a factory-api test holds that a status carrying the field still parses.
-\ball_hands\b	#PRNUM
-\bAllHands\b	#PRNUM
-\bALL_HANDS\b	#PRNUM
-another project is all-hands	#PRNUM
-another factory is all-hands	#PRNUM
+\ball_hands\b	#1584
+\bAllHands\b	#1584
+\bALL_HANDS\b	#1584
+another project is all-hands	#1584
+another factory is all-hands	#1584
 
 # The workshop's GitHub sync, store, board and ports, moved to workshop-sync
 # in #1578: callers name workshop_sync::<module>. The stand-in traits and
