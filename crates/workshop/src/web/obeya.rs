@@ -19,6 +19,7 @@ use super::*;
 use crate::auth::Served as _;
 use crate::milestones::{As, Forge as _, Kind, Offer, Offers, Press, Pressed, Refused, Stage};
 use crate::obeya as rules;
+use crate::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
 
 /// What a comment on a ticket with an open millwright ask is told first:
 /// posted, it would be taken as the answer.
@@ -32,8 +33,6 @@ pub const BOARD_STALE: &str =
 /// A filing pressed again while GitHub may still be making the first one.
 const FILING_UNDER_WAY: &str =
     "The last press may still be filing this ticket. Look for it before pressing File again.";
-/// A person who may not read the factory's repository.
-const NOT_A_READER: &str = "Your account cannot read this factory's repository.";
 /// A ticket the session console is asked of that is not open here.
 const NO_OPEN_TICKET: &str = "There is no such open ticket here.";
 /// A console the factory did not give.
@@ -43,7 +42,6 @@ const CONSOLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const UNREAD_QUEUE: &str = "The work order has not been read yet.";
 const UNREAD_RELEASES: &str = "The releases have not been read yet.";
 const NOT_MADE: &str = "The next release and the backlog are not both made yet.";
-const NO_RELEASES: &str = "This factory plans no releases.";
 /// A prepare GitHub's state refused after the offer allowed it.
 const PREPARE_REFUSED: &str = "The release cannot be prepared now. Look at the releases again.";
 const NO_CURRENT: &str =
@@ -148,7 +146,7 @@ impl App {
         };
         let f = *f;
         let Some(o) = self.obeya.get() else {
-            return error(StatusCode::UNAUTHORIZED, "Obeya's key is missing or wrong");
+            return error(StatusCode::UNAUTHORIZED, KEY_REFUSED);
         };
         if !o.serves(f) || !self.tabs.contains_key(f) {
             return error(StatusCode::NOT_FOUND, o.not_on());
@@ -208,10 +206,7 @@ impl App {
     /// sessions, as `/obeya/who` does.
     async fn obeya_reader(&self, person: &auth::Person, f: &str) -> Result<(), Box<Response<Out>>> {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
-            return Err(Box::new(error(
-                StatusCode::UNAUTHORIZED,
-                "Obeya's key is missing or wrong",
-            )));
+            return Err(Box::new(error(StatusCode::UNAUTHORIZED, KEY_REFUSED)));
         };
         let repos = lock(&self.known).repos.clone();
         let env = wizard_api::Env {

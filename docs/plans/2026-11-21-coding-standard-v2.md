@@ -244,8 +244,9 @@ docs' history names `tehas-app/tehas` as the factory's repository.
   R8). Its reads are typed instead: the factory's are named in gate-client
   with factory-api's types, and industry's own (status, usage, the gate's
   history) read an `Answer` into the caller's type. `Answer` still holds a
-  `Value` inside until I8 types those three. I7 folds the crate with the
-  other shallow crates. engineer's factory traits stay: they read MCP, not
+  `Value` inside until I8 types those three. The owner decided on
+  2026-11-22 that gate-client stays separate and typed, as done here: I7
+  does not fold it into factory-api. engineer's factory traits stay: they read MCP, not
   the command line, and are already in engineer's terms; their adapter
   moves with the typed MCP reads into the `mcp` crate at I8. Both reasons
   are in `docs/architecture.md`, under Ports.
@@ -466,7 +467,9 @@ seams (see the I6 note above).
 - workshop into GitHub sync (which goes to the ports), web, sessions and
   auth.
 - industry into the loop, provisioning and the host.
-- Fold the shallow crates: control, github-app, web-kit, gate-client.
+- Fold the shallow crates: control, github-app, web-kit. gate-client
+  stays a crate of its own, separate and typed, and is not folded into
+  factory-api (the owner, 2026-11-22; see "I6, second part").
 - settings into a few views per consumer, in place of 230 public items
   in one lib.rs (from I5).
 
@@ -629,4 +632,5 @@ of main, each grade.
 | 2026-11-21 | I5: `industry/src/edit.rs` moves into `settings::edit`, with fleet's retag (`Retag`), the workshop's files (`settings::workshop_files`), `factory_file` and `instance_files`; new check `settings-files` 12 to 0; the per-consumer views of settings move to I7, the carve | #1549 |
 | 2026-11-22 | The owner's decisions: no tags from the branch, release candidates included, until the owner says; three ports (tickets, blueprints, the code host), only the GitHub adapter built; the event system as I11; the bands read as extent and listing, the rubric's §9.2 from tehas-docs 7a281f3, I0 regraded below adopting; the ports' needs split into ticket and blueprint level | #1551 |
 | 2026-11-21 | I6, first part: `factory_api::factory` holds `Backend`, `Output` and a `Factory` handle with named methods; industry and fleet callers moved; `tehas-argv` 21 to 0; new check `factory-one-way` 20 to 0; `tehas-argv` widened to shell lines (millwright's, adopt's pack, the update), at 1: millwright's `history --issue`, a departure until I9; `tehas-install-layout` 40 to 33; a contract test holds each built command to `commands.txt`. Left: gate-client, engineer's factory traits, fleet over Backend, the install layout | #1550 |
+| 2026-11-22 | The I0 review's checks: the fakes count, `github-calls` sees `ask` and `list`, `chat-wire` widened, new `github-statuses`, four R7 test checks, two page checks, locks at 0, Floors; Obeya's answers pinned by tests and public (`docs/contract.md`, the owner's call), the four sentences in `workshop::obeya::says`, new Obeya and gateway samples | #1552 |
 | 2026-11-22 | I6, second part: fleet's report reaches a factory through `Backend` (its `Ssh` backend, the same words); the cleaner's command and a host step's `tehas` line written once in backend.rs; gate-client's factory reads named and typed, industry's own through an `Answer` (a `Value` inside until I8), and the gate history read into `GateAnswer`; gate-client and engineer's factory traits stay, the reasons in architecture.md, the MCP reads added to I8; `tehas-install-layout` widened to `{}/tehas/` paths, 35 at the base to 32, `tehasbot-commands` 4 to 3, `untyped-signatures` 544 to 540; no factory-api item added or changed. "Done when" holds for industry and fleet, not for millwright's ssh lines | #1553 |

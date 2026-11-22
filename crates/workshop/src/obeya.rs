@@ -23,6 +23,9 @@ use crate::github;
 use crate::milestones;
 use crate::ticket_chat;
 
+/// The sentences tehas-obeya matches in an answer's `"error"`.
+pub mod says;
+
 /// The kind of a ticket's state, the variant of `queue::ticket::Ticket` in
 /// snake case, so Obeya need not read the sentence that says it.
 pub fn kind(t: &Ticket) -> &'static str {
