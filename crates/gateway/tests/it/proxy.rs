@@ -51,7 +51,7 @@ struct Upstream {
     addr: SocketAddr,
     seen: Arc<Mutex<Vec<Seen>>>,
     /// The `slow` stream waits on this between its first and second chunk,
-    /// `stall` before its headers, and `cluster?stall` before answering.
+    /// and `stall` before its headers.
     gate: Arc<Notify>,
     /// A front proxy whose model server is down: 502 to everything.
     down: Arc<std::sync::atomic::AtomicBool>,
@@ -140,9 +140,6 @@ async fn answer(
         return full(200, MODELS, &[]);
     }
     if parts.uri.path().ends_with("/cluster") {
-        if parts.uri.query() == Some("stall") {
-            up.gate.notified().await;
-        }
         return full(200, CLUSTER, &[]);
     }
     let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -787,24 +784,6 @@ async fn a_caller_that_leaves_before_the_headers_records_the_issue_too() {
 }
 
 #[tokio::test]
-async fn a_read_of_the_cluster_records_nothing_whatever_the_header() {
-    let up = upstream().await;
-    let mut gw = gateway(&[up.addr]).await;
-    let resp = send_with(
-        &gw,
-        "GET",
-        "/main/v1/cluster",
-        Some(KEY),
-        &[("x-tehas-issue", "378")],
-        "",
-    )
-    .await;
-    assert_eq!(resp.status(), 200);
-    text(resp).await;
-    gw.no_record().await;
-}
-
-#[tokio::test]
 async fn a_busy_answer_does_not_move_to_the_next_server() {
     let first = upstream().await;
     let second = upstream().await;
@@ -1243,30 +1222,29 @@ async fn a_pool_with_no_server_still_wants_a_key() {
     assert_eq!(resp.status(), 401);
 }
 
-// --- The energy panel -----------------------------------------------------------
+// --- The retired cluster route ---------------------------------------------------
 
+/// `/v1/cluster` was passed through read-only and not counted, for tehas's
+/// energy view. Energy use left tehas core in 2.0 and the route was retired:
+/// it is now a request like any other, forwarded and recorded.
 #[tokio::test]
-async fn cluster_is_passed_through_read_only_and_not_counted() {
+async fn cluster_is_a_request_like_any_other() {
     let up = upstream().await;
     let mut gw = gateway(&[up.addr]).await;
-    let resp = send(&gw, "GET", "/main/v1/cluster", Some(KEY), "").await;
+    let resp = send_with(
+        &gw,
+        "POST",
+        "/main/v1/cluster",
+        Some(KEY),
+        &[("x-tehas-issue", "378")],
+        "{}",
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     assert_eq!(text(resp).await, CLUSTER);
-    assert_eq!(up.seen()[0].method, "GET");
-    gw.no_record().await;
-
-    let resp = send(&gw, "POST", "/main/v1/cluster", Some(KEY), "{}").await;
-    assert_eq!(resp.status(), 405);
-    let resp = send(&gw, "GET", "/main/v1/cluster", None, "").await;
-    assert_eq!(resp.status(), 401);
-    assert_eq!(up.seen().len(), 1);
-}
-
-#[tokio::test]
-async fn cluster_on_a_pool_with_no_server_is_503_and_not_counted() {
-    let mut gw = gateway(&[]).await;
-    let resp = send(&gw, "GET", "/main/v1/cluster", Some(KEY), "").await;
-    assert_eq!(resp.status(), 503);
+    assert_eq!(up.seen()[0].method, "POST");
+    let r = gw.record().await;
+    assert_eq!((r.status, r.issue), (200, Some(378)));
     gw.no_record().await;
 }
 
@@ -1397,22 +1375,6 @@ async fn a_caller_that_hangs_up_before_the_headers_is_unknown() {
 }
 
 #[tokio::test]
-async fn a_caller_that_hangs_up_on_a_read_of_the_cluster_leaves_no_record() {
-    let up = upstream().await;
-    let mut gw = gateway(&[up.addr]).await;
-    let mut socket = TcpStream::connect(gw.addr).await.unwrap();
-    let head = format!(
-        "GET /main/v1/cluster?stall HTTP/1.1\r\nhost: gw\r\nauthorization: Bearer {KEY}\r\n\r\n"
-    );
-    socket.write_all(head.as_bytes()).await.unwrap();
-    while up.seen().is_empty() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    drop(socket);
-    gw.no_record().await;
-}
-
-#[tokio::test]
 async fn a_request_whose_body_never_arrives_is_not_counted() {
     let up = upstream().await;
     let gw = gateway(&[up.addr]).await;
@@ -1468,29 +1430,11 @@ async fn refused_requests_are_not_counted() {
     for (method, path, key, status) in [
         ("POST", "/main/v1/chat/completions", None, 401),
         ("POST", "/nowhere/v1/chat/completions", Some(KEY), 404),
-        ("POST", "/main/v1/cluster", Some(KEY), 405),
     ] {
         let resp = send(&gw, method, path, key, "{}").await;
         assert_eq!(resp.status(), status);
         assert_eq!(gw.live.rows(), NOTHING);
     }
-}
-
-#[tokio::test]
-async fn a_read_of_the_cluster_is_not_counted_even_while_it_is_open() {
-    let up = upstream().await;
-    let mut gw = gateway(&[up.addr]).await;
-    let path = "/main/v1/cluster?stall";
-    let (resp, ()) = tokio::join!(send(&gw, "GET", path, Some(KEY), ""), async {
-        while up.seen().is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(gw.live.rows(), NOTHING);
-        up.gate.notify_one();
-    });
-    assert_eq!(text(resp).await, CLUSTER);
-    assert_eq!(gw.live.rows(), NOTHING);
-    gw.no_record().await;
 }
 
 /// Run a gateway's traffic beside a writer of `live.json` at `path`, and check

@@ -1,9 +1,13 @@
 //! `industry upgrade`'s rewrite of a 1.0.x tree to the 2.0 form, on the
 //! cleaned fixtures in tests/fixtures/rewrite: each case is an industry.toml
-//! before, the file after and the changes said, one a line.
+//! (`before.toml`) or a factory's instance.env (`before.env`) before, the
+//! file after and the changes said, one a line.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+/// A file's text in the 2.0 form and the changes said, or why it is refused.
+type Rewritten = Result<(String, Vec<String>), String>;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rewrite")
@@ -20,13 +24,20 @@ fn each_fixture_gives_its_2_0_text_and_its_changes() {
         .map(|e| e.unwrap().path())
         .collect();
     cases.sort();
-    assert!(cases.len() >= 5, "{cases:#?}");
+    assert!(cases.len() >= 7, "{cases:#?}");
+    fn env(text: &str) -> Rewritten {
+        Ok(settings::rewrite_instance_env(text))
+    }
     for case in cases {
         let name = case.file_name().unwrap().to_string_lossy().into_owned();
-        let rewrite = settings::rewrite_industry;
-        let before = read(&case.join("before.toml"));
+        let (rewrite, ext): (fn(&str) -> Rewritten, _) = if case.join("before.env").is_file() {
+            (env, "env")
+        } else {
+            (settings::rewrite_industry, "toml")
+        };
+        let before = read(&case.join(format!("before.{ext}")));
         let (text, changes) = rewrite(&before).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(text, read(&case.join("after.toml")), "{name}");
+        assert_eq!(text, read(&case.join(format!("after.{ext}"))), "{name}");
         let want: Vec<String> = read(&case.join("changes.txt"))
             .lines()
             .map(str::to_owned)
@@ -63,7 +74,7 @@ fn old_tree() -> testing::TestDir {
     );
     write(
         "factories/acme-web/instance.env",
-        "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n",
+        "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ENERGY=on\nTEHAS_ALLOWED_LABELERS=\"alice\"\n",
     );
     write(
         "factories/acme-web/models.json",
@@ -82,12 +93,20 @@ fn a_rewritten_tree_loads_and_says_nothing_of_the_old_keys() {
 
     let rewrite = settings::rewrite(&dir).unwrap();
     assert_eq!(rewrite.factories(), ["acme-web".to_owned()]);
-    assert_eq!(rewrite.files(), ["industry.toml"]);
+    assert_eq!(
+        rewrite.files(),
+        ["industry.toml", "factories/acme-web/instance.env"]
+    );
     let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
-    assert_eq!(said.len(), 2, "{said:#?}");
+    assert_eq!(said.len(), 3, "{said:#?}");
     assert!(said[0].starts_with("industry.toml: [disk] pause_above dropped"));
     assert!(said[1].starts_with("industry.toml: [disk] pause_undo dropped"));
+    assert!(said[2].starts_with("factories/acme-web/instance.env: TEHAS_ENERGY dropped"));
     rewrite.write().unwrap();
+    assert_eq!(
+        read(&dir.join("factories/acme-web/instance.env")),
+        "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n"
+    );
 
     let after = settings::load(&dir).unwrap();
     assert!(
@@ -106,6 +125,8 @@ fn a_tree_that_loads_as_it_is_is_left_as_it_is() {
     let industry = read(&dir.join("industry.toml"))
         .replace("\n[disk]\npause_above = 92\npause_undo = 87\n", "");
     std::fs::write(dir.join("industry.toml"), &industry).unwrap();
+    let env = dir.join("factories/acme-web/instance.env");
+    std::fs::write(&env, read(&env).replace("TEHAS_ENERGY=on\n", "")).unwrap();
     let rewrite = settings::rewrite(&dir).unwrap();
     assert!(rewrite.changes.is_empty(), "{:#?}", rewrite.changes);
     assert!(rewrite.files().is_empty());
@@ -155,9 +176,12 @@ fn a_rewritten_copy_leaves_the_tree_as_it_was() {
     let scratch = testing::TestDir::new("settings-rewrite-copy");
     let copy = scratch.join("copy");
     let changes = settings::rewritten_copy(&dir, &copy).unwrap();
-    assert_eq!(changes.len(), 2);
+    assert_eq!(changes.len(), 3);
     assert_eq!(read(&dir.join("industry.toml")), industry);
     assert!(!read(&copy.join("industry.toml")).contains("pause_"));
+    let env = "factories/acme-web/instance.env";
+    assert!(read(&dir.join(env)).contains("TEHAS_ENERGY=on"));
+    assert!(!read(&copy.join(env)).contains("TEHAS_ENERGY"));
     assert!(!copy.join(".git").exists());
     assert!(settings::load(&copy).is_ok());
     assert!(settings::is_instance(&copy));

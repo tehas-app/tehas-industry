@@ -39,12 +39,7 @@ pub fn valid_source(from: &str) -> bool {
 /// The units tehas's own procedure stops before a restore. No glob matches
 /// a `.service`, so a running cycle (`tehas-cycle@N.service`) stays up and
 /// `unpack` refuses with its name.
-pub const STOPPED: [&str; 4] = [
-    "tehas-*.timer",
-    "tehas-*.path",
-    "tehas-energy.service",
-    "tehas-mcp.service",
-];
+pub const STOPPED: [&str; 3] = ["tehas-*.timer", "tehas-*.path", "tehas-mcp.service"];
 
 /// Stop the factory's timers and paths, then pipe the source's state into
 /// the machine. Nothing starts or enables a unit.

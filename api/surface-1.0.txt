@@ -713,12 +713,10 @@ flag industry workshop create --skills
 gateway-header authorization
 gateway-header x-tehas-issue
 gateway-route ANY /<pool>/v1/<path>
-gateway-route ANY /<pool>/v1/cluster
 gateway-route GET /<pool>/v1/models
 gateway-status 400
 gateway-status 401
 gateway-status 404
-gateway-status 405
 gateway-status 413
 gateway-status 502
 gateway-status 503
