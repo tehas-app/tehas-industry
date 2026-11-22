@@ -99,7 +99,7 @@ pub struct Features {
     pub start_order: bool,
     /// `answer` and `question`: it takes an answer press by `tehas answer`
     /// and tells the choices of a question by `tehas question`, as tehas 2.0
-    /// does, and reads no tick box.
+    /// does.
     pub answer: bool,
 }
 

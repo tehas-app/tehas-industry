@@ -292,8 +292,10 @@ a stop takes one of three paths:
   the issue's timeline.
 - **After a park**, any park but a provider outage: do not comment or label.
   Hand the issue to the owner in the chat with its link, with the guidance
-  or the body change you propose, so they can edit the body or tick the
-  park's `Retry from a clean start`, which is never held.
+  or the body change you propose, so they can edit the body, or reply to
+  the park comment with the word of one of its retries (`retry` or
+  `retry-text`), or answer through `tehas answer <issue> retry --by
+  <login>`. A retry answered lifts the park's hold.
 - **After any other stop**, guidance only, the same work run differently:
   write it as the `action=change` comment, which keeps the person's
   approval, then apply `tehas:ready`. The comment's first line is the
@@ -354,7 +356,7 @@ The parts are the sub-issues, in `factory chain` order. A part is planned
 when its body is a cycle's issue (`writing-issues.md`: Deliverables with
 paths, Acceptance criteria). One that is not is planned as `planning.md`
 says: its body made the brief, then `tehas:plan`, and **Update this issue**
-ticked when the draft is right, so the plan becomes the part's text and no
+answered when the draft is right (a reply with its number, or `update`), so the plan becomes the part's text and no
 second issue is filed. Then `tehas:ready`, with a blocked marker only when
 the part needs an earlier part's merged code: it names those parts and says
 why (`references/epics.md`, step 2).

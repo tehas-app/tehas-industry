@@ -119,16 +119,6 @@ const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!)
         ... on CrossReferencedEvent { source { __typename } } } }
     } } }";
 
-/// The comments of one issue with what GitHub keeps of their edits, for a
-/// ticket's debug output. The edits' `diff` is the body as that edit left
-/// it.
-const COMMENT_EDITS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $number) {
-      comments(last: 100) { nodes { databaseId body lastEditedAt editor { login }
-        userContentEdits(last: 20) { nodes { editedAt editor { login } diff } } } }
-    } } }";
-
 /// The achievements read: the issues closed since `$since`, with what a card
 /// needs and the merged pull requests that closed each. One query a factory,
 /// paged, as `issues` is. GitHub can neither order issues by their close nor
@@ -1408,24 +1398,6 @@ impl Gh {
             .and_then(|e| e["message"].as_str())
             .unwrap_or("no issue in the answer");
         Err(format!("the issue query failed: {why}"))
-    }
-
-    /// The last 100 comments of issue `n` of `repo` with their edit
-    /// history, as the App reads them: each one's `databaseId`, body,
-    /// `lastEditedAt`, `editor` and its last 20 `userContentEdits`, oldest
-    /// first. For a ticket's debug output (`crate::flow::edit_events`).
-    pub async fn comment_edits(&self, repo: &str, n: u64) -> Result<Vec<Value>, String> {
-        let (owner, name) = split_repo(repo)?;
-        let number = i32::try_from(n).map_err(|_| format!("#{n} is out of range"))?;
-        let query = json!({
-            "query": COMMENT_EDITS_QUERY,
-            "variables": {"owner": owner, "name": name, "number": number},
-        });
-        let data = self.graphql(repo, query, "comment edits query").await?;
-        data["repository"]["issue"]["comments"]["nodes"]
-            .as_array()
-            .cloned()
-            .ok_or_else(|| "the comment edits query gave no comments".to_owned())
     }
 
     /// What one press on a ticket page writes to issue `n` of `repo`, as

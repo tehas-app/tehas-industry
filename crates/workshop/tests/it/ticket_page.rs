@@ -828,7 +828,7 @@ async fn the_first_and_the_full_view_agree_on_state() {
     let hold = queue::ticket::hold_comment("janit", "not now", &[]);
     s.fake
         .put(issue(399, &["tehas:ready"], vec![comment("janit", &hold)]));
-    let ask = "Which one?\n\n- [ ] the first\n- [ ] the second";
+    let ask = "Which one, the first or the second?";
     s.fake.put(issue(
         423,
         &["tehas:ready", "tehas:question"],
@@ -1216,6 +1216,39 @@ async fn a_decision_by_anyone_shows_in_every_chat() {
     );
 }
 
+/// The logbook marks as the question the one comment `tehas question` names
+/// by its id, and no other: a comment that looks like a question is not one.
+#[tokio::test]
+async fn the_logbook_marks_the_comment_tehas_question_names() {
+    let s = server().await;
+    let at = |id: u64, body: &str| {
+        let mut c = comment("tehas-app[bot]", body);
+        c["url"] = json!(format!(
+            "https://github.com/acme/acme-web/issues/398#issuecomment-{id}"
+        ));
+        c
+    };
+    s.fake.put(issue(
+        398,
+        &["tehas:question"],
+        vec![
+            at(4001, "An earlier question, answered?"),
+            at(4002, "The plan has one open point."),
+        ],
+    ));
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let kinds: Vec<(&str, &str)> = v["logbook"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["id"].as_str().unwrap(), e["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [("opened", "opened"), ("4001", ""), ("4002", "question")]
+    );
+}
+
 /// The page offers the choices the factory's `tehas question` gives, each
 /// a button that sends the answer press of its word as the person; only an
 /// account the factory takes work from may press them. The old press, a
@@ -1224,7 +1257,7 @@ async fn a_decision_by_anyone_shows_in_every_chat() {
 async fn the_choices_are_tehas_question_s_and_press_their_words() {
     use factory_api::factory::{AnswerAsk, Choice};
     let s = server().await;
-    let body = "The plan has one open point.\n\n- [ ] Update this issue\n- [ ] End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
+    let body = "The plan has one open point.\n\n1. Update this issue\n2. End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
     let question = comment("tehas-app[bot]", body);
     s.fake.put(issue(398, &["tehas:question"], vec![question]));
     let offered = json!([
@@ -1349,7 +1382,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
 #[tokio::test]
 async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
     let s = server_read(None, "http://industry.example.org", false, false, None).await;
-    let body = "The plan has one open point.\n\n- [ ] Update this issue\n- [ ] End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
+    let body = "The plan has one open point.\n\n1. Update this issue\n2. End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
     s.fake.put(issue(
         398,
         &["tehas:question"],
@@ -1725,7 +1758,10 @@ async fn the_page_names_no_label() {
     s.fake.put(issue(
         399,
         &["tehas:question", "needs-human-attention", "tehas:blocked"],
-        vec![comment("tehas-app[bot]", "- [ ] Retry\n- [ ] Leave it")],
+        vec![comment(
+            "tehas-app[bot]",
+            "- retry: Retry\n- park: Leave it parked",
+        )],
     ));
     s.store
         .set_ticket(

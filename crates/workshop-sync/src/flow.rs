@@ -72,35 +72,6 @@ fn login(v: &Value) -> Option<&str> {
     v["login"].as_str().filter(|l| !l.is_empty())
 }
 
-/// A checkbox line: whether it is ticked, and its text.
-fn checkbox(line: &str) -> Option<(bool, &str)> {
-    let rest = line.trim_start().strip_prefix(['-', '*'])?.trim_start();
-    let (ticked, rest) = match rest.strip_prefix("[ ]") {
-        Some(r) => (false, r),
-        None => (
-            true,
-            rest.strip_prefix("[x]")
-                .or_else(|| rest.strip_prefix("[X]"))?,
-        ),
-    };
-    let text = rest.trim();
-    (!text.is_empty()).then_some((ticked, text))
-}
-
-/// Whether a comment is a question with boxes: it has a checkbox line.
-pub fn has_boxes(body: &str) -> bool {
-    body.lines().any(|l| checkbox(l).is_some())
-}
-
-/// The labels of the ticked boxes of a question comment, in its order.
-pub fn ticked(body: &str) -> Vec<String> {
-    body.lines()
-        .filter_map(checkbox)
-        .filter(|(t, _)| *t)
-        .map(|(_, text)| text.to_owned())
-        .collect()
-}
-
 /// The label and comment events of the forge's REST timeline of an issue.
 /// An event of another kind, or one without a time, is left out: the flow
 /// lists what it can place.
@@ -150,53 +121,6 @@ fn is_machine(login: &str, m: &Machine) -> bool {
         || [&m.millwright, &m.factory]
             .iter()
             .any(|x| !x.is_empty() && bare(x) == bare(login))
-}
-
-/// The edits of the question comments, from the forge's GraphQL answer of
-/// the issue's comments: each `userContentEdits` entry after the first, which
-/// is the comment as it was written, with the boxes ticked in that version.
-/// A comment edited with no history given has one edit, at its
-/// `lastEditedAt` by its `editor`, with the boxes ticked now.
-pub fn edit_events(comments: &[Value]) -> Vec<Event> {
-    let mut out = Vec::new();
-    for c in comments {
-        let body = c["body"].as_str().unwrap_or("");
-        if !has_boxes(body) {
-            continue;
-        }
-        let id = &c["databaseId"];
-        let mut history: Vec<&Value> = c["userContentEdits"]["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|e| e["editedAt"].as_str().and_then(epoch).is_some())
-            .collect();
-        history.sort_by_key(|e| e["editedAt"].as_str().and_then(epoch));
-        if history.len() > 1 {
-            for e in &history[1..] {
-                let at = e["editedAt"].as_str().and_then(epoch).unwrap_or_default();
-                let editor = login(&e["editor"]);
-                let text = e["diff"].as_str().unwrap_or("");
-                out.push(Event::new(
-                    at,
-                    editor,
-                    "edit",
-                    json!({"comment_id": id, "editor": editor, "ticked": ticked(text),
-                           "from": "history"}),
-                ));
-            }
-        } else if let Some(at) = c["lastEditedAt"].as_str().and_then(epoch) {
-            let editor = login(&c["editor"]);
-            out.push(Event::new(
-                at,
-                editor,
-                "edit",
-                json!({"comment_id": id, "editor": editor, "ticked": ticked(body),
-                       "from": "last_edit"}),
-            ));
-        }
-    }
-    out
 }
 
 /// Every state industry derived and kept for the ticket, with what it read
@@ -382,17 +306,7 @@ mod tests {
         }
     }
 
-    const QUESTION: &str = "Which one?\n\n- [ ] Per account\n- [x] Per address\n* [X] Both";
-
-    #[test]
-    fn ticked_reads_the_ticked_boxes_in_order() {
-        assert_eq!(ticked(QUESTION), vec!["Per address", "Both"]);
-        assert!(ticked("- [ ] One\n- [ ] Two").is_empty());
-        assert!(ticked("no boxes [x] here").is_empty());
-        assert!(ticked("- [x]   ").is_empty());
-        assert!(has_boxes(QUESTION));
-        assert!(!has_boxes("plain words\n- a list"));
-    }
+    const QUESTION: &str = "Which one, per account or per address?";
 
     #[test]
     fn the_timeline_gives_labels_and_comments_with_their_accounts() {
@@ -424,37 +338,6 @@ mod tests {
                        "action": "removed", "label": READY}),
                 json!({"at": "2026-11-20T10:07:00Z", "who": "janit", "kind": "comment",
                        "id": 8, "url": "u8", "body": "fine", "by_bot": false}),
-            ]
-        );
-    }
-
-    #[test]
-    fn edits_come_from_the_history_or_else_the_last_edit() {
-        let comments = vec![
-            json!({"databaseId": 7, "body": QUESTION, "lastEditedAt": "2026-11-20T11:00:00Z",
-            "editor": {"login": "janit"},
-            "userContentEdits": {"nodes": [
-                {"editedAt": "2026-11-20T11:00:00Z", "editor": {"login": "janit"},
-                 "diff": QUESTION},
-                {"editedAt": "2026-11-20T10:05:00Z", "editor": {"login": "acme-bot"},
-                 "diff": "Which one?\n\n- [ ] Per account\n- [ ] Per address"},
-            ]}}),
-            json!({"databaseId": 9, "body": "- [x] Yes\n- [ ] No",
-                   "lastEditedAt": "2026-11-20T12:00:00Z", "editor": {"login": "ann"},
-                   "userContentEdits": {"nodes": []}}),
-            json!({"databaseId": 10, "body": "- [ ] Never edited", "lastEditedAt": null}),
-            json!({"databaseId": 11, "body": "no boxes", "lastEditedAt": "2026-11-20T12:00:00Z"}),
-        ];
-        let got: Vec<Value> = edit_events(&comments).iter().map(Event::to_json).collect();
-        assert_eq!(
-            got,
-            vec![
-                json!({"at": "2026-11-20T11:00:00Z", "who": "janit", "kind": "edit",
-                       "comment_id": 7, "editor": "janit",
-                       "ticked": ["Per address", "Both"], "from": "history"}),
-                json!({"at": "2026-11-20T12:00:00Z", "who": "ann", "kind": "edit",
-                       "comment_id": 9, "editor": "ann",
-                       "ticked": ["Yes"], "from": "last_edit"}),
             ]
         );
     }
