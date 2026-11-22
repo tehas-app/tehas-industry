@@ -302,3 +302,6 @@ web-kit = 	#1564
 \bworkshop::feed\b	#1566
 \bworkshop::relay\b	#1566
 \bworkshop::line\b	#1566
+# Sink went to session.rs and record::day to session::day in #1566.
+\bweb::Sink\b	#1566
+\brecord::day\b	#1566
