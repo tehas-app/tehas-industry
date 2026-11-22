@@ -317,7 +317,7 @@ fn a_token_over_plain_http_off_the_network_is_refused() {
             "listen = \"127.0.0.1:8480\"\nrecords = \"/tmp/r.jsonl\"\n[[pool]]\nname = \"main\"\nservers = [{servers}]\n"
         )
     };
-    // A name is judged where the gateway connects, by its address: web-kit's
+    // A name is judged where the gateway connects, by its address: net's
     // `connect` tests hold the connector to that.
     for bad in [
         "{ url = \"http://8.8.8.8/v1\", token_env = \"TOKEN\" }",

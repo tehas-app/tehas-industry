@@ -132,7 +132,7 @@ impl Gateway {
         let Some(pool) = self.config.pools.get(pool_name) else {
             return Ok(refuse(StatusCode::NOT_FOUND, "no such pool"));
         };
-        let caller = match web_kit::bearer(req.headers()).and_then(|k| self.config.caller(k)) {
+        let caller = match site::bearer(req.headers()).and_then(|k| self.config.caller(k)) {
             Some(c) if c.pool == pool.name => c.clone(),
             _ => {
                 return Ok(refuse(

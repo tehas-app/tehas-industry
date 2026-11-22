@@ -7,7 +7,7 @@
      own script against a stand-in server; the title ends as PASS or FAIL and
      the body lists every check. Not served by industry-workshop. It loads
      the whole of the dashboard's business.css, of which the server serves
-     only the rules the pages share (web_kit::theme::SHARED).
+     only the rules the pages share (site::theme::SHARED).
      tests/it/browser.rs runs it in the gate. -->
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/theme-beesknees26.css">
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/business.css">
@@ -43,7 +43,7 @@ function fakeServer(routes) {
 }
 
 // The kinds of line whose text is Markdown, and text as one paragraph the
-// way the server's renderer (src/markdown.rs) sends plain text: escaped. A
+// way the server's renderer (crates/site/src/markdown.rs) sends plain text: escaped. A
 // stand-in for the server, not a renderer.
 const MARKDOWN = ["millwright", "question", "admin", "sender"];
 const para = (t) => "<p>" + t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + "</p>";
@@ -386,8 +386,8 @@ const tests = {
     check(tag && tag.tagName === "SMALL" && tag.textContent === "industry", "the tag after the wordmark: " + (tag && tag.outerHTML));
   },
 
-  // The server renders the Markdown (src/markdown.rs, tested in
-  // tests/it/markdown.rs) and sends it as `html`; the page puts it in place.
+  // The server renders the Markdown (crates/site/src/markdown.rs, tested in
+  // crates/site/tests/it/markdown.rs) and sends it as `html`; the page puts it in place.
   async replies_show_the_markdown_the_server_rendered() {
     const p = await page();
     const text = [

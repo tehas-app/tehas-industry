@@ -9,7 +9,7 @@
 //! `UPDATE_TICKET_PARTS=1 cargo test -p workshop --test it ticket_parts::`.
 
 use serde_json::{Value, json};
-use workshop::markdown::{self, Refs};
+use site::markdown::{self, Refs};
 use workshop::pages;
 use workshop::ticket_parts::{self, Sent};
 

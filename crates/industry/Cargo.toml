@@ -39,7 +39,7 @@ minisign-verify.workspace = true
 github-client = { path = "../github-client" }
 rusqlite.workspace = true
 sha2.workspace = true
-web-kit = { path = "../web-kit" }
+site = { path = "../site" }
 # `industry github setup` keeps the app's key as the base64 of its .pem.
 base64.workspace = true
 

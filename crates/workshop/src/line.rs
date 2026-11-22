@@ -1,8 +1,7 @@
 //! What the page shows: one line of a factory's conversation.
 
 use serde::{Deserialize, Serialize};
-
-use crate::markdown::{Refs, render};
+use site::markdown::{Refs, render};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

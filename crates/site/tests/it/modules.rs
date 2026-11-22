@@ -1,6 +1,6 @@
 //! A script another imports is answered at the path the import asks for.
 
-use web_kit::modules::plain;
+use site::modules::plain;
 
 /// A script under the plain name an import asks for is checked before each
 /// use, and costs a 304 with no body while it reads the same.

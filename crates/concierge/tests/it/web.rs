@@ -1908,7 +1908,7 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
         js.header("cache-control"),
         Some("public, max-age=31536000, immutable")
     );
-    let packed = web_kit::gzip::gzip(plain).unwrap();
+    let packed = site::gzip::gzip(plain).unwrap();
     assert_eq!(
         js.header("content-length"),
         Some(packed.len().to_string().as_str())
@@ -1981,12 +1981,12 @@ async fn page_script_keeps_the_secret_out_of_urls() {
 async fn page_look_comes_from_the_factory_release() {
     let s = site().await;
     let theme = s.get(assets::THEME_BEESKNEES26_CSS, None).await.body;
-    assert_eq!(theme, web_kit::theme::theme_at("/assets/"));
+    assert_eq!(theme, site::theme::theme_at("/assets/"));
     let page = s.get(&format!("/f/{F}"), None).await.body;
     let first = page.find(assets::THEME_BEESKNEES26_CSS).unwrap();
     let added = page.find(assets::THEME_INDUSTRY_CSS).unwrap();
     assert!(first < added, "industry's additions follow the theme");
-    for (name, bytes) in web_kit::theme::FONTS {
+    for (name, bytes) in site::theme::FONTS {
         let got = s.get(&format!("/assets/{name}"), None).await;
         assert_eq!(got.status, 200, "{name}");
         assert_eq!(got.header("content-type"), Some("font/woff2"), "{name}");

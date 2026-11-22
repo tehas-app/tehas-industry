@@ -422,7 +422,7 @@ impl Server {
         if req.method() != Method::POST {
             return empty(StatusCode::METHOD_NOT_ALLOWED);
         }
-        let Some(key) = web_kit::bearer(req.headers()) else {
+        let Some(key) = site::bearer(req.headers()) else {
             return empty(StatusCode::UNAUTHORIZED);
         };
         // The strength rule holds where a key is admitted, not only where

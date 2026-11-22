@@ -258,15 +258,12 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
         js.headers["cache-control"],
         "public, max-age=31536000, immutable"
     );
-    assert_eq!(js.bytes, web_kit::gzip::gzip(plain).unwrap());
+    assert_eq!(js.bytes, site::gzip::gzip(plain).unwrap());
 
     let theme = s.get_with(assets::THEME_BEESKNEES26_CSS, &gzip).await;
-    let rewritten = web_kit::theme::theme_at("/assets/");
+    let rewritten = site::theme::theme_at("/assets/");
     assert_eq!(theme.headers["content-encoding"], "gzip");
-    assert_eq!(
-        theme.bytes,
-        web_kit::gzip::gzip(rewritten.as_bytes()).unwrap()
-    );
+    assert_eq!(theme.bytes, site::gzip::gzip(rewritten.as_bytes()).unwrap());
 
     let js = s.get(assets::WIZARD_JS).await;
     assert!(js.headers.get("content-encoding").is_none());
@@ -300,13 +297,13 @@ async fn the_page_wears_the_factory_s_theme() {
     let theme = s.get(assets::THEME_BEESKNEES26_CSS).await;
     assert_eq!(theme.status, 200);
     assert_eq!(theme.headers["content-type"], "text/css; charset=utf-8");
-    assert_eq!(theme.text, web_kit::theme::theme_at("/assets/"));
+    assert_eq!(theme.text, site::theme::theme_at("/assets/"));
     let added = s.get(assets::THEME_INDUSTRY_CSS).await;
     assert_eq!(
         added.text,
         include_str!("../../../workshop/assets/theme-industry.css")
     );
-    for (name, bytes) in web_kit::theme::FONTS {
+    for (name, bytes) in site::theme::FONTS {
         let font = s.get(&format!("/assets/{name}")).await;
         assert_eq!(font.status, 200, "{name}");
         assert_eq!(font.headers["content-type"], "font/woff2", "{name}");

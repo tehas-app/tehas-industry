@@ -88,7 +88,7 @@ pub struct App<M> {
 }
 
 /// `r` with the wizard's headers: never kept, never sniffed, no referrer,
-/// and nothing loaded or framed. The reply's shape is web-kit's.
+/// and nothing loaded or framed. The reply's shape is site's.
 fn kit(r: Response<http_body_util::Full<Bytes>>) -> Response<Out> {
     let mut r = r.map(BodyExt::boxed);
     let h = r.headers_mut();
@@ -109,15 +109,15 @@ fn kit(r: Response<http_body_util::Full<Bytes>>) -> Response<Out> {
 }
 
 fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
-    kit(web_kit::reply(status, kind, body))
+    kit(site::reply(status, kind, body))
 }
 
 fn answer(status: StatusCode, v: &Value) -> Response<Out> {
-    kit(web_kit::json(status, v))
+    kit(site::json(status, v))
 }
 
 fn error(status: StatusCode, why: &str) -> Response<Out> {
-    kit(web_kit::error(status, why))
+    kit(site::error(status, why))
 }
 
 /// A draft that is not there, or not the asker's: the same answer for both.
@@ -135,7 +135,7 @@ fn broken(e: &str) -> Response<Out> {
 }
 
 /// The page of one factory, an askama template under `assets/`. Each value
-/// it writes is escaped by `web_kit::Html` (`askama.toml`).
+/// it writes is escaped by `site::Html` (`askama.toml`).
 #[derive(Template)]
 #[template(path = "wizard.html")]
 struct Page<'a> {
@@ -213,14 +213,14 @@ fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
 /// hash of their bytes, and the theme's fonts. A new release names a changed
 /// script or style anew, so a browser may keep each for good; `full` already
 /// sends nosniff. The theme is the pinned tehas release's
-/// ([`web_kit::theme`]); its font paths are rewritten here to `/assets/`,
+/// ([`site::theme`]); its font paths are rewritten here to `/assets/`,
 /// and its name follows the source bytes, as the rewrite is fixed in the
 /// binary. The scripts and styles go out gzip, compressed once, to a browser
 /// that takes that; the fonts are compressed already.
 fn asset(path: &str, request: &HeaderMap) -> Option<Response<Out>> {
     static THEME: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/assets/"));
-    static PACKED: web_kit::gzip::Packed = web_kit::gzip::Packed::new();
+        std::sync::LazyLock::new(|| site::theme::theme_at("/assets/"));
+    static PACKED: site::gzip::Packed = site::gzip::Packed::new();
     let hashed = if path == crate::assets::THEME_BEESKNEES26_CSS {
         Some(("text/css; charset=utf-8", Bytes::from(THEME.as_str())))
     } else {
@@ -230,7 +230,7 @@ fn asset(path: &str, request: &HeaderMap) -> Option<Response<Out>> {
             .map(|a| (a.kind, Bytes::from_static(a.bytes)))
     };
     let Some((kind, bytes)) = hashed else {
-        let (kind, bytes) = web_kit::theme::font_file(path.strip_prefix("/assets/")?)?;
+        let (kind, bytes) = site::theme::font_file(path.strip_prefix("/assets/")?)?;
         let mut r = full(StatusCode::OK, kind, Bytes::from_static(bytes));
         r.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(FONT_CACHE));
@@ -256,7 +256,7 @@ fn plain(path: &str, request: &HeaderMap) -> Option<Response<Out>> {
             .find(|a| a.path == to)
             .map(|a| (a.kind, Bytes::from_static(a.bytes)))
     };
-    let mut r = kit(web_kit::modules::plain(
+    let mut r = kit(site::modules::plain(
         path,
         &crate::assets::PLAIN,
         file,
@@ -475,7 +475,7 @@ impl<M: Model + 'static> App<M> {
         {
             return r;
         }
-        let parts = web_kit::segments(&path);
+        let parts = site::segments(&path);
         match parts.as_slice() {
             ["f", factory] if method == Method::GET => match self.sites.get(*factory) {
                 Some(site) => page(factory, site, self.workshop.landing()),

@@ -57,7 +57,7 @@ pub fn factory_config(
     let mcp_url = match settings::factory_mcp_url(millwright_env, domain.as_deref()) {
         Some(u) => {
             // The factory's MCP key goes there. A name is judged where the
-            // connection is made: `web_kit` sends plain http only to a local
+            // connection is made: `net` sends plain http only to a local
             // address.
             if let Some(p) = net::safe_hosts::problem(&u, net::safe_hosts::Names::AtConnect) {
                 problems.push(format!("the MCP URL: {p}"));

@@ -143,6 +143,8 @@ or the wrong one.
 | Exit statuses of `industry` | docs/contract.md (meanings) | `exit-literals` 87: industry/src/main.rs 73, host/cli.rs 14 |
 | Refresh outcome words | control::refresh::Outcome | industry/src/status.rs:111-157, wire/src/refreshes.rs:64,72 (as text); ASKED_HOLDS restates 2*RECHECK |
 | decision::Why texts | none | industry/src/tick.rs:1150-1165, control/src/lib.rs:125-140 |
+| What the web servers share: the reply helpers, the one HTML escape (`Html`, every askama.toml's escaper), path segments, bearer parsing, the theme, gzip and the pages' modules | site (since I7 step 5; web-kit before) | asked by workshop, wizard, concierge, mcp, gateway, industry host/github_setup.rs and xtask's web generator |
+| Markdown to HTML on the server, the one renderer | `site::markdown` (since I7 step 5; workshop/src/markdown.rs before) | workshop line.rs, ticket_chat.rs, ticket_parts.rs; no page script renders Markdown (workshop tests/it/markdown_shown.rs) |
 | Rubric files and trait vocabulary | rubrics | engineer/src/scoring.rs:40-51 (file list), skills/millwright/scripts/mw-env.sh:69-82 (traits in bash) |
 
 ## Outside systems
@@ -155,7 +157,7 @@ or the wrong one.
 | gh CLI | `gh auth token`, config.yml, hosts.yml | fleet, industry, millwright; industry workshop.rs, workshop github.rs; skills |
 | tehas, the factory (CLI) | `tehas api/status/limit/drain/history/order/start/disk/thaw/host-message/plugin skills/export/analytics copy/update/state/setup`, `tehasbot refresh/clean`, `libexec/console`, `libexec/store` | factory-api (owner), industry backend, lifecycle, tick, disk, adopt, archive, create, millwright factory adapter, fleet report |
 | tehas, the factory (MCP server) | `factory_status`, `factory_sessions`, `factory_session`, `factory_log`, `factory_events`, `factory_decisions`, `factory_park`, `factory_issues`, `factory_endings`, `factory_stats`; `/health` | mcp::Client, factory-api::mcp; workshop, millwright, engineer, concierge |
-| tehas releases and the vendored files | `vendor/tehas`, MANIFEST (a signed tag, or on this branch an unsigned commit of tehas's `refactor/coding-standard-v2`), PIN (the one line industry includes), `vendor/tehas-front.pin`, `commands.txt`, `features.txt`, `renames-1.0.tsv`, labels.tsv, the kit | xtask (pull, `pull --commit`), web-kit theme, workshop assets, factory-api tests, industry create and host/front |
+| tehas releases and the vendored files | `vendor/tehas`, MANIFEST (a signed tag, or on this branch an unsigned commit of tehas's `refactor/coding-standard-v2`), PIN (the one line industry includes), `vendor/tehas-front.pin`, `commands.txt`, `features.txt`, `renames-1.0.tsv`, labels.tsv, the kit | xtask (pull, `pull --commit`), site theme (web-kit's before I7 step 5), workshop assets, factory-api tests, industry create and host/front |
 | Incus | `launch`, `exec`, `file push/pull`, `config`, `query /1.0/instances/<n>/state`, `storage get`, user keys `user.industry.drain`, `user.industry.hold` | industry create, lifecycle, hold, disk, backend, host, the service modules; fleet report |
 | systemd | units, `systemd-run`, `systemd-creds`, `LoadCredentialEncrypted`, `systemctl show` | industry host, liveness, create, adopt; fleet unit, lock; deploy/ |
 | The host OS | `ip -j`, `/proc/self/status`, `/proc/<pid>/environ`, apt, useradd, sudoers, ufw, firewalld, iptables, ssh, scp | industry host, workshop leftovers.rs, patrol sandbox |
@@ -309,7 +311,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - wire (713): factory-api, queue
 - settings (8,069; 7,777 at the fork, 8,023 at I7 step 3): decision, queue (since I3, for `bot_login`; since I7 step 4 also `is_login`, `is_repo`, `is_tag`), net (since I7 step 3, for the safe hosts). It holds web-kit's secret readers as `settings::secrets` since I7 step 4
 - net (416, since I7 step 3; web-kit's connector and clock, settings' safe hosts): none
-- web-kit (563; 911 at the fork, 644 at I7 step 3): none since I7 step 3 (settings at the fork)
+- site (1,146, since I7 step 5; web-kit's replies, gzip, modules and theme, 563 lines, and the workshop's markdown.rs, 581): none. web-kit (911 at the fork, 644 at I7 step 3) is gone; it named settings at the fork, none since step 3
 - testing (2,903): none (dev only)
 
 **Adapters:**
@@ -317,21 +319,21 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - github-client (3,142): net (github-app folded in as `app` at I7; web-kit before I7 step 3)
 - gate-client (134): factory-api
 - model-client (400): net (web-kit before I7 step 3)
-- mcp (4,569): factory-api, net, queue, settings, web-kit (it also holds a CLI and a server)
-- gateway (2,250): net, settings, web-kit
+- mcp (4,569): factory-api, net, queue, settings, site (web-kit until I7 step 5; it also holds a CLI and a server)
+- gateway (2,250): net, settings, site (web-kit until I7 step 5)
 
 **Shell and features:**
 
 - millwright (15,796): factory-api, github-client, model-client, net, queue, rubrics, settings, wire (web-kit until I7 step 4)
 - engineer (4,438): factory-api, github-client, mcp, millwright, model-client, net, queue, rubrics, settings (web-kit until I7 step 4)
-- workshop (36,685): factory-api, gate-client, github-client, mcp, model-client, net, queue, settings, web-kit, wire (dev: millwright)
-- wizard (4,823): factory-api, github-client, model-client, net, queue (since I7 step 4, for `is_repo`), settings, ticket-text, web-kit
-- concierge (3,832): factory-api, github-client, mcp, model-client, net, queue, settings, web-kit
+- workshop (36,073; 36,685 at the fork, 36,658 before markdown.rs went to site at I7 step 5): factory-api, gate-client, github-client, mcp, model-client, net, queue, settings, site, wire (dev: millwright; web-kit until I7 step 5)
+- wizard (4,823): factory-api, github-client, model-client, net, queue (since I7 step 4, for `is_repo`), settings, site, ticket-text (web-kit until I7 step 5)
+- concierge (3,832): factory-api, github-client, mcp, model-client, net, queue, settings, site (web-kit until I7 step 5)
 - patrol (4,034): net, settings (web-kit until I7 step 4)
 - remanufacture (739): none
 - fleet (3,182): factory-api, github-client, queue, settings (dev: industry; web-kit until I7 step 4)
-- industry (29,034): control, decision, engineer, factory-api, fleet, gateway, github-client, millwright, net, patrol, queue, remanufacture, settings, ticket-text, web-kit, wire (dev: concierge, wizard, mcp)
-- xtask (4,071): web-kit
+- industry (29,034): control, decision, engineer, factory-api, fleet, gateway, github-client, millwright, net, patrol, queue, remanufacture, settings, site, ticket-text, wire (dev: concierge, wizard, mcp; web-kit until I7 step 5)
+- xtask (4,071): site (web-kit until I7 step 5)
 
 **R8 breaks in the graph:**
 
@@ -377,7 +379,7 @@ edge checks of a new crate come in the pull request that creates it.
   markdown): none
 - testing (dev only): none
 
-web-kit goes (D2). Its break web-kit -> settings went at step 3, with the connector, which was the edge's only reader.
+web-kit goes (D2), and went at step 5. Its break web-kit -> settings went at step 3, with the connector, which was the edge's only reader.
 
 **3. Adapters, and settings beside them** (an adapter names no settings
 and no shell crate, `adapters-inward`; settings names no adapter or shell
@@ -585,11 +587,11 @@ the departure is named.
 
 ### R5 Deep modules
 
-- `tests-reach` (259 at I7's first PR, 260 since #1556 added github-client's `app`, 259 since step 3, net, #1557, and at step 4, where web-kit's `util` became settings' `secrets`, 262 since step 6's third part made the panels' HTML halves modules of their own: `achievements_panel`, `activity_panel`, `liveness_panel`. That is 3 more until workshop-sync's surface is narrowed: step 9 moves the read halves there, still public, and I4's workshop step puts them behind `Board` and the ports) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
-- God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45; 48 since the panels' HTML halves split from their reads, I7 step 6) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
+- `tests-reach` (259 at I7's first PR, 260 since #1556 added github-client's `app`, 259 since step 3, net, #1557, and at step 4, where web-kit's `util` became settings' `secrets`, 262 at step 5, site, where web-kit's three modules and the workshop's `markdown` moved into site, 262 since step 6's third part made the panels' HTML halves modules of their own: `achievements_panel`, `activity_panel`, `liveness_panel`. That is 3 more until workshop-sync's surface is narrowed: step 9 moves the read halves there, still public, and I4's workshop step puts them behind `Board` and the ports) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
+- God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45; 48 since the panels' HTML halves split from their reads, I7 step 6; 47 and 36,073 lines since markdown.rs went to site, step 5) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
 - God modules: workshop/src/web.rs (5,351 lines at the fork; `App` had 29 fields and 48 pub methods, and has 20 fields since I7's workshop prep gathered its kept state and channels in workshop/src/board.rs, a private module, as one `Board`), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter); workshop/src/milestones.rs (2,144), session.rs (1,482); industry/src/workshop.rs (1,807), tick.rs (1,376); mcp/src/main.rs (1,369). The `public-items` report lists the widest modules.
-- mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (replies, theme, gzip, modules; the connector and the clock went to net at I7 step 3, random bytes and the secret readers to `settings::secrets` at step 4).
-- Pass-throughs: workshop `Gh` (11 forwarding methods, github.rs:799-870), github-client (lib.rs:447-449,589-597,897-912), industry/src/github.rs (6 wrappers, each building `Http::new` again, lines 114-241), settings `pub use atomic::write_atomic`, fleet hex.rs:3, web-kit's double paths.
+- mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit was a grab-bag (replies, theme, gzip, modules; the connector and the clock went to net at I7 step 3, random bytes and the secret readers to `settings::secrets` at step 4). What was left went to site at step 5, with the workshop's Markdown renderer, so site holds what the web servers share and web-kit is gone.
+- Pass-throughs: workshop `Gh` (11 forwarding methods, github.rs:799-870), github-client (lib.rs:447-449,589-597,897-912), industry/src/github.rs (6 wrappers, each building `Http::new` again, lines 114-241), settings `pub use atomic::write_atomic`, fleet hex.rs:3, web-kit's double paths (gone with web-kit at I7 step 5).
 - Wide all-pub data: tick::Memory 24 pub fields, built 93 times in tests; Settings 24 pub fields; engineer 167 pub fields; queue's structs.
 - `settings::secrets` holds hex, `random` and `random_id` beside the secret readers, and callers that hold no secret use them: workshop terminal.rs (`hex` of a line's digest, for its key), fleet hex.rs (a pass-through of `hex`), patrol `sha256_hex`, and millwright pseudonym.rs (`random_id` for a pseudonym). They came with web-kit's util.rs at I7 step 4, as the plan's table puts them; a home of their own for the helpers that are not about secrets is still open.
 - Dead or test-only code: settings deploy_gate.rs and release_parse.rs; concierge's filing remnants (store.rs:587,639,788, limits.rs:137, draft.rs:14,19); fleet's approval, unit, rollout, push, pull_request, releases and report entry points; industry/src/mcp.rs. (wizard's unused github-app dependency went at I7.)

@@ -276,3 +276,10 @@ web_kit::random	#1559
 \bsettings::is_login\b	#1559
 \bsettings::is_repo\b	#1559
 \bsettings::is_tag\b	#1559
+
+# web-kit's replies, gzip, modules and theme, and the workshop's markdown.rs,
+# moved into site in I7 step 5; web-kit is gone.
+\bweb_kit\b	#1564
+crates/web-kit	#1564
+web-kit = 	#1564
+\bworkshop::markdown\b	#1564

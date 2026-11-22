@@ -1,6 +1,6 @@
 use hyper::StatusCode;
 use hyper::header::{self, HeaderMap, HeaderValue};
-use web_kit::{bearer, bearer_value, error, escape, not_found, segments};
+use site::{bearer, bearer_value, error, escape, not_found, segments};
 
 #[test]
 fn bearer_takes_a_trimmed_key_and_refuses_an_empty_one() {

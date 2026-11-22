@@ -29,7 +29,7 @@ serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 tokio.workspace = true
-web-kit = { path = "../web-kit" }
+site = { path = "../site" }
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes"] }

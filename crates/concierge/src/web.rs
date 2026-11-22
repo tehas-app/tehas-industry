@@ -20,10 +20,10 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 use settings::ConciergeFactory;
+use site::{error, json, not_found, reply};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::Instant;
-use web_kit::{error, json, not_found, reply};
 
 use crate::config::Config;
 use crate::draft;
@@ -66,7 +66,7 @@ const TOO_SLOW: &str = "That request took too long.";
 const BROKEN: &str = "Something went wrong here. Please try again.";
 
 /// The page of one factory, an askama template under `assets/`. Each value
-/// it writes is escaped by `web_kit::Html` (`askama.toml`).
+/// it writes is escaped by `site::Html` (`askama.toml`).
 #[derive(Template)]
 #[template(path = "concierge.html")]
 struct Page<'a> {
@@ -195,7 +195,7 @@ pub struct App<M, F> {
     /// seats bound what all factories together can hold of the 256. The
     /// bounds in here keep one address or one factory from taking those.
     waits: Arc<Mutex<Waits>>,
-    /// The factory's theme ([`web_kit::theme`]) with its fonts where this
+    /// The factory's theme ([`site::theme`]) with its fonts where this
     /// service keeps them.
     theme: String,
 }
@@ -312,7 +312,7 @@ fn plain(path: &str, request: &HeaderMap) -> Option<Response<Out>> {
             .find(|a| a.path == to)
             .map(|a| (a.kind, Bytes::from_static(a.bytes)))
     };
-    web_kit::modules::plain(path, &crate::assets::PLAIN, file, request)
+    site::modules::plain(path, &crate::assets::PLAIN, file, request)
 }
 
 /// What an address counts as. One person holds a whole IPv6 /64, so that is
@@ -427,7 +427,7 @@ where
                 ended,
             }),
             waits: Arc::new(Mutex::new(Waits::default())),
-            theme: web_kit::theme::theme_at("/assets/"),
+            theme: site::theme::theme_at("/assets/"),
         })
     }
 
@@ -480,7 +480,7 @@ where
         peer: SocketAddr,
     ) -> Result<Response<Out>, Infallible> {
         let path = req.uri().path().to_owned();
-        let parts = web_kit::segments(&path);
+        let parts = site::segments(&path);
         let get = req.method() == Method::GET;
         let post = req.method() == Method::POST;
         let mut r = match parts.as_slice() {
@@ -500,7 +500,7 @@ where
     /// and styles by their hashed names, gzip to a browser that takes it,
     /// then the fonts and their licence.
     fn asset(&self, path: &str, file: &str, request: &HeaderMap) -> Response<Out> {
-        static PACKED: web_kit::gzip::Packed = web_kit::gzip::Packed::new();
+        static PACKED: site::gzip::Packed = site::gzip::Packed::new();
         if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
             // The theme's font paths are rewritten here; its name follows
             // the source bytes, and the rewrite is fixed in the binary.
@@ -518,7 +518,7 @@ where
             );
             return r;
         }
-        let mut r = match web_kit::theme::font_file(file) {
+        let mut r = match site::theme::font_file(file) {
             Some((kind, bytes)) => reply(StatusCode::OK, kind, Bytes::from_static(bytes)),
             None => return not_found(),
         };
@@ -562,7 +562,7 @@ where
         let Some(value) = headers.get(header::AUTHORIZATION) else {
             return Ok(None);
         };
-        let hash = Secret::hash(web_kit::bearer_value(value).ok_or(Barred::Stranger)?);
+        let hash = Secret::hash(site::bearer_value(value).ok_or(Barred::Stranger)?);
         match self.store.conversation(project, &hash)? {
             Some(c) => Ok(Some(c)),
             None if self.store.secret_is_known(&hash)? => Err(Barred::OtherFactory),
