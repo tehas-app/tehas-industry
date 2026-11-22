@@ -3349,3 +3349,31 @@ async fn a_tick_is_saved_on_the_question_as_the_person_while_it_is_unchanged() {
         1
     );
 }
+
+// --- GitHub's web flow, the sign-in's SignIn ---------------------------------
+
+#[test]
+fn the_authorize_url_sends_people_back_to_the_site_they_came_from() {
+    use workshop::auth::{Oauth, SignIn};
+    let oauth = Oauth {
+        client_id: "Iv1.abc".into(),
+        client_secret: "never-shown".into(),
+        web: "https://github.com/".into(),
+        origin: "http://industry.tehas".into(),
+    };
+    let gh = Gh::new(github_client::app::App {
+        id: 1,
+        pem: String::new(),
+    });
+    let u = gh.authorize_url(&oauth, "http://chat.tehas", "s123");
+    assert!(
+        u.starts_with("https://github.com/login/oauth/authorize?client_id=Iv1.abc&"),
+        "{u}"
+    );
+    assert!(
+        u.contains("redirect_uri=http%3A%2F%2Fchat.tehas%2Fauth%2Fcallback"),
+        "{u}"
+    );
+    assert!(u.contains("state=s123"));
+    assert!(!u.contains("never-shown"), "the secret is in the URL");
+}

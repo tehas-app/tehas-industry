@@ -1177,11 +1177,11 @@ async fn signed_server() -> (Server, Arc<Auth>, String) {
                 web: "https://github.com".into(),
                 origin: format!("http://{LANDING}"),
             },
-            gh,
+            Arc::clone(&gh),
         )
         .with_factories([FACTORY.to_owned()]),
     );
-    s.app.sign_in_with(Arc::clone(&auth));
+    s.app.sign_in_with(Arc::clone(&auth), gh);
     s.app
         .wizard_with(WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()));
     let now = std::time::SystemTime::now()
@@ -1469,9 +1469,9 @@ async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
             web: "https://github.com".into(),
             origin: format!("http://{LANDING}"),
         },
-        gh,
+        Arc::clone(&gh),
     ));
-    s.app.sign_in_with(Arc::clone(&auth));
+    s.app.sign_in_with(Arc::clone(&auth), gh);
     let id = auth
         .session_for(Person::new("janit".into(), "gho_secret".into()), net::now())
         .unwrap();
@@ -1923,18 +1923,22 @@ async fn the_message_route_stands_outside_the_sign_in_and_nothing_else_does() {
     use workshop::auth::{Auth, Oauth};
     use workshop::github::Gh;
     let s = server().await;
-    s.app.sign_in_with(Arc::new(Auth::new(
-        Oauth {
-            client_id: "client".into(),
-            client_secret: "secret".into(),
-            web: "https://github.com".into(),
-            origin: "http://industry.example.org".into(),
-        },
-        Arc::new(Gh::new(github_client::app::App {
-            id: 1,
-            pem: String::new(),
-        })),
-    )));
+    let gh = Arc::new(Gh::new(github_client::app::App {
+        id: 1,
+        pem: String::new(),
+    }));
+    s.app.sign_in_with(
+        Arc::new(Auth::new(
+            Oauth {
+                client_id: "client".into(),
+                client_secret: "secret".into(),
+                web: "https://github.com".into(),
+                origin: "http://industry.example.org".into(),
+            },
+            Arc::clone(&gh),
+        )),
+        gh,
+    );
     let (status, body) = s.message(Some(KEY), None, "hold #12").await;
     assert_eq!(status, 202);
     assert_eq!(s.message(None, None, "hold #12").await.0, 401);
@@ -2044,9 +2048,9 @@ async fn serves_needs_the_wizard_s_key_and_names_what_is_served() {
             web: "https://github.com".into(),
             origin: format!("http://{LANDING}"),
         },
-        gh,
+        Arc::clone(&gh),
     ));
-    s.app.sign_in_with(auth);
+    s.app.sign_in_with(auth, gh);
     s.app.wizard_with(
         WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
             .with_factories(["acme-web".to_owned(), "acme-api".to_owned()]),
@@ -2133,15 +2137,18 @@ async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
         id: 1,
         pem: String::new(),
     }));
-    s.app.sign_in_with(Arc::new(Auth::new(
-        Oauth {
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            web: "https://github.com".into(),
-            origin: format!("http://{LANDING}"),
-        },
+    s.app.sign_in_with(
+        Arc::new(Auth::new(
+            Oauth {
+                client_id: "Iv1.abc".into(),
+                client_secret: "never-shown".into(),
+                web: "https://github.com".into(),
+                origin: format!("http://{LANDING}"),
+            },
+            Arc::clone(&gh),
+        )),
         gh,
-    )));
+    );
     s.app.wizard_with(
         WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
             .with_factories(["acme-web", "acme-api", "acme-old"].map(str::to_owned)),
@@ -2430,9 +2437,9 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
             web: "https://github.com".into(),
             origin: format!("http://{LANDING}"),
         },
-        gh,
+        Arc::clone(&gh),
     ));
-    s.app.sign_in_with(Arc::clone(&auth));
+    s.app.sign_in_with(Arc::clone(&auth), gh);
     let on: Vec<String> = if wizard_on {
         vec![FACTORY.to_owned()]
     } else {

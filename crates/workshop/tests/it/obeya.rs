@@ -10,7 +10,7 @@ use queue::ticket::{Hold, Ticket, label};
 use queue::{Epic, Item, Order, Pin, State, View};
 use serde_json::{Value, json};
 use workshop::milestones::{Shown, View as Milestones};
-use workshop::obeya::{self, Ask, Machine, Rows};
+use workshop::obeya::{self, Ask, Machine, ObeyaAccess, Rows};
 
 fn v(major: u64, minor: u64) -> Version {
     Version {
@@ -1044,4 +1044,40 @@ fn a_ticket_or_an_epic_being_planned_or_built_keeps_its_text() {
     let mut refreshing = frozen_view();
     refreshing.refreshing.insert(431, 600);
     assert!(obeya::text_frozen(&refreshing, 431).is_some());
+}
+
+// --- Obeya's access ------------------------------------------------------------
+
+#[test]
+fn obeyas_key_is_compared_whole_and_never_shown() {
+    let o = ObeyaAccess::new("http://obeya.tehas".into(), "k-secret".into())
+        .with_factories(["acme-web".to_owned()]);
+    assert!(o.admits(Some("k-secret")));
+    for bad in [
+        None,
+        Some(""),
+        Some("k-secre"),
+        Some("k-secret "),
+        Some("K-SECRET"),
+    ] {
+        assert!(!o.admits(bad), "{bad:?}");
+    }
+    assert!(!format!("{o:?}").contains("k-secret"));
+    assert!(o.serves("acme-web"));
+    assert!(!o.serves("acme-api"));
+    assert_eq!(o.served().collect::<Vec<_>>(), ["acme-web"]);
+    let none = ObeyaAccess::new("http://obeya.tehas".into(), String::new());
+    assert!(!none.admits(Some("")), "an empty key admits nothing");
+    assert!(!none.serves("acme-web"), "none given, none served");
+}
+
+#[test]
+fn obeya_is_asked_at_its_door_under_its_own_name() {
+    let o = ObeyaAccess::new("https://obeya.example.org".into(), "k".into());
+    assert_eq!(o.door(), None, "none given, nothing is asked");
+    assert_eq!(o.authority(), "obeya.example.org");
+    let door: std::net::SocketAddr = "192.0.2.252:8493".parse().unwrap();
+    let o = ObeyaAccess::new("http://obeya.tehas:8080".into(), "k".into()).with_door(door);
+    assert_eq!(o.door(), Some(door));
+    assert_eq!(o.authority(), "obeya.tehas:8080");
 }

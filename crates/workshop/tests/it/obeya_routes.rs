@@ -22,8 +22,9 @@ use testing::TestDir;
 use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::auth::{Auth, Oauth, ObeyaAccess, Person, challenge, form};
+use workshop::auth::{Auth, Oauth, Person, challenge, form};
 use workshop::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
+use workshop::obeya::ObeyaAccess;
 use workshop::pages::Known;
 use workshop::store::Store;
 use workshop::ticket_chat::{Fut, Issues, Setup};
@@ -539,7 +540,7 @@ async fn rig_kept(
         },
         Arc::clone(&ghc),
     ));
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Arc::clone(&auth), Arc::clone(&ghc));
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );

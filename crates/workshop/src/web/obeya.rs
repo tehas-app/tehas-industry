@@ -1608,7 +1608,7 @@ impl App {
     /// One linked by an earlier press of the same filing is linked already.
     async fn link_sub(
         &self,
-        auth: &auth::Auth,
+        auth: &SignedIn,
         repo: &str,
         person: &auth::Person,
         parent: u64,
@@ -1650,7 +1650,7 @@ impl App {
     /// on it already is fine.
     async fn mark_problem(
         &self,
-        auth: &auth::Auth,
+        auth: &SignedIn,
         repo: &str,
         person: &auth::Person,
         n: u64,

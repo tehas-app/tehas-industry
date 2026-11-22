@@ -124,7 +124,31 @@ fn allowed_of(status: &Status, factory: &str) -> Option<u32> {
 struct Walk<'a> {
     access: &'a dyn auth::Served,
     kept: &'a wizard_api::Kept,
-    auth: &'a Auth,
+    auth: &'a SignedIn,
+}
+
+/// The sign-in as the App holds it: the sessions, and GitHub, which a
+/// signed-in person's calls are made through with their token. The sign-in
+/// holds no GitHub client of its own (its [`auth::SignIn`] is only the web
+/// flow), so the App keeps the one its routes write with beside it.
+pub(crate) struct SignedIn {
+    auth: Arc<Auth>,
+    gh: Arc<Gh>,
+}
+
+impl SignedIn {
+    /// GitHub, for the calls made as a signed-in person.
+    pub(crate) fn gh(&self) -> &Gh {
+        &self.gh
+    }
+}
+
+impl std::ops::Deref for SignedIn {
+    type Target = Auth;
+
+    fn deref(&self) -> &Auth {
+        &self.auth
+    }
 }
 
 /// A ticket page's JSON, with the state it shows and its place in an epic.
@@ -239,7 +263,7 @@ pub struct App {
     /// The sign-in, once `serve` sets it. Without it the pages answer as
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
-    auth: OnceLock<Arc<Auth>>,
+    auth: OnceLock<SignedIn>,
     /// The ticket wizard's access, once `serve` sets it. Without it there is
     /// no frame page and every `/wizard/` route is 401.
     wizard: OnceLock<auth::WizardAccess>,
@@ -247,7 +271,7 @@ pub struct App {
     wizard_kept: wizard_api::Kept,
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/obeya/` route is 401.
-    obeya: OnceLock<auth::ObeyaAccess>,
+    obeya: OnceLock<crate::obeya::ObeyaAccess>,
     /// Who may write to each repository, as GitHub said and when, by
     /// (repository, login in lower case): whose comment answers the
     /// millwright's ask.
@@ -1162,9 +1186,10 @@ impl App {
         }
     }
 
-    /// From now on nothing is served without a GitHub sign-in.
-    pub fn sign_in_with(&self, auth: Arc<Auth>) {
-        let _ = self.auth.set(auth);
+    /// From now on nothing is served without a GitHub sign-in, and a
+    /// signed-in person's calls go to GitHub through `gh`.
+    pub fn sign_in_with(&self, auth: Arc<Auth>, gh: Arc<Gh>) {
+        let _ = self.auth.set(SignedIn { auth, gh });
     }
 
     /// From now on the ticket wizard's frame may sign in through the landing
@@ -1175,7 +1200,7 @@ impl App {
 
     /// From now on Obeya may sign people in through the landing site, and
     /// call the `/obeya/` routes.
-    pub fn obeya_with(&self, obeya: auth::ObeyaAccess) {
+    pub fn obeya_with(&self, obeya: crate::obeya::ObeyaAccess) {
         let _ = self.obeya.set(obeya);
     }
 

@@ -315,22 +315,26 @@ async fn server_full(
             .unwrap();
     }
     if signin {
-        app.sign_in_with(Arc::new(
-            Auth::new(
-                Oauth {
-                    client_id: "client".into(),
-                    client_secret: "secret".into(),
-                    web: "https://github.com".into(),
-                    origin: "http://industry.example.org".into(),
-                },
-                Arc::new(Gh::new(github_client::app::App {
-                    id: 1,
-                    pem: String::new(),
-                })),
-            )
-            .with_factories([FACTORY.to_owned()])
-            .with_host_sites(true),
-        ));
+        let gh = Arc::new(Gh::new(github_client::app::App {
+            id: 1,
+            pem: String::new(),
+        }));
+        app.sign_in_with(
+            Arc::new(
+                Auth::new(
+                    Oauth {
+                        client_id: "client".into(),
+                        client_secret: "secret".into(),
+                        web: "https://github.com".into(),
+                        origin: "http://industry.example.org".into(),
+                    },
+                    Arc::clone(&gh),
+                )
+                .with_factories([FACTORY.to_owned()])
+                .with_host_sites(true),
+            ),
+            gh,
+        );
     }
     if let Some(on) = wizard {
         app.wizard_with(
@@ -645,7 +649,7 @@ async fn server_obeya_at(
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
-    let mut access = workshop::auth::ObeyaAccess::new(origin.to_owned(), key.to_owned())
+    let mut access = workshop::obeya::ObeyaAccess::new(origin.to_owned(), key.to_owned())
         .with_factories(on.iter().map(|f| (*f).to_owned()));
     if let Some(door) = door {
         access = access.with_door(door);

@@ -123,9 +123,9 @@ async fn rig_on(gh: Fake) -> Rig {
             web: "https://github.com".into(),
             origin: format!("http://{LANDING}"),
         },
-        ghc,
+        Arc::clone(&ghc),
     ));
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Arc::clone(&auth), ghc);
     app.wizard_with(
         WizardAccess::new("http://wizard.tehas".into(), KEY.into())
             .with_factories([FACTORY.to_string()]),

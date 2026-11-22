@@ -363,6 +363,10 @@ async fn server_full(
     );
     app.synced(MANAGED, view(), Vec::new()).await.unwrap();
     app.synced(LABELS, view(), Vec::new()).await.unwrap();
+    let gh = Arc::new(Gh::new(github_client::app::App {
+        id: 1,
+        pem: String::new(),
+    }));
     let auth = Arc::new(
         Auth::new(
             Oauth {
@@ -371,10 +375,7 @@ async fn server_full(
                 web: "https://github.com".into(),
                 origin: landing.into(),
             },
-            Arc::new(Gh::new(github_client::app::App {
-                id: 1,
-                pem: String::new(),
-            })),
+            Arc::clone(&gh),
         )
         .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
         .with_host_sites(host_sites)
@@ -387,7 +388,7 @@ async fn server_full(
     let mate = auth
         .open_session(Person::new("teammate".into(), "tok-mate".into()), at)
         .unwrap();
-    app.sign_in_with(auth);
+    app.sign_in_with(auth, gh);
     let fake = Arc::new(Fake::default());
     for n in [398, 399, 423, 424, 425] {
         fake.put(issue(n, &["tehas:ready"], Vec::new()));

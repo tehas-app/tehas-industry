@@ -110,9 +110,9 @@ async fn rig() -> Rig {
             web: "https://github.com".into(),
             origin: format!("http://{LANDING}"),
         },
-        gh,
+        Arc::clone(&gh),
     ));
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Arc::clone(&auth), gh);
     app.keep_tickets(
         vec![workshop::ticket_chat::Setup {
             factory: FACTORY.into(),

@@ -392,7 +392,7 @@ struct Ready {
     scrub: Scrub,
     oauth: auth::Oauth,
     wizard: Option<auth::WizardAccess>,
-    obeya: Option<auth::ObeyaAccess>,
+    obeya: Option<workshop::obeya::ObeyaAccess>,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<workshop::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
@@ -524,7 +524,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let key = secret(settings::OBEYA_KEY, &mut problems);
         let on = settings.factories.keys().filter(|f| settings.obeya(f));
         Some(
-            auth::ObeyaAccess::new(o.url.clone(), key?)
+            workshop::obeya::ObeyaAccess::new(o.url.clone(), key?)
                 .with_door(door?)
                 .with_factories(on.cloned()),
         )
@@ -890,12 +890,15 @@ async fn serve(s: Serve) -> ExitCode {
     if history.is_none() {
         app.history_off();
     }
-    app.sign_in_with(Arc::new(
-        auth::Auth::new(r.oauth, Arc::clone(&gh))
-            .with_factories(sites)
-            .with_host_sites(r.workshop.url.is_some())
-            .with_terminals(r.workshop.terminal_chat),
-    ));
+    app.sign_in_with(
+        Arc::new(
+            auth::Auth::new(r.oauth, Arc::clone(&gh))
+                .with_factories(sites)
+                .with_host_sites(r.workshop.url.is_some())
+                .with_terminals(r.workshop.terminal_chat),
+        ),
+        Arc::clone(&gh),
+    );
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {
         app.wizard_with(w);

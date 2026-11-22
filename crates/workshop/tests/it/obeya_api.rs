@@ -17,7 +17,8 @@ use testing::TestDir;
 use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::auth::{Auth, Oauth, ObeyaAccess, Person, Seat, WizardAccess, challenge, form};
+use workshop::auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge, form};
+use workshop::obeya::ObeyaAccess;
 use workshop::pages::Known;
 use workshop::store::Store;
 use workshop::web::App;
@@ -102,9 +103,9 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
             web: "https://github.com".into(),
             origin: format!("http://{LANDING}"),
         },
-        ghc,
+        Arc::clone(&ghc),
     ));
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Arc::clone(&auth), ghc);
     if wizard {
         app.wizard_with(
             WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())

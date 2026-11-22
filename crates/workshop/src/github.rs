@@ -21,6 +21,7 @@ use queue::ticket::{self, Hold};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use serde_json::{Value, json};
 
+use crate::auth;
 use crate::tickets::{LabelEvent, Read};
 
 use queue::ticket::label::{self, BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
@@ -1585,6 +1586,29 @@ impl Gh {
             200 | 201 => Ok(()),
             s => Err(format!("GitHub answered {s} to {label} on #{n}")),
         }
+    }
+}
+
+/// GitHub's web flow, the sign-in's [`auth::SignIn`]: its authorize page,
+/// and a code traded for the person's token and then their login.
+impl auth::SignIn for Gh {
+    fn authorize_url(&self, oauth: &auth::Oauth, site: &str, state: &str) -> String {
+        format!(
+            "{}/login/oauth/authorize?client_id={}&redirect_uri={}&state={state}&allow_signup=false",
+            oauth.web.trim_end_matches('/'),
+            auth::form(&oauth.client_id),
+            auth::form(&auth::callback(site)),
+        )
+    }
+
+    fn exchange<'a>(&'a self, oauth: &'a auth::Oauth, code: &'a str) -> auth::Exchange<'a> {
+        Box::pin(async move {
+            let token = self
+                .user_token(&oauth.web, &oauth.client_id, &oauth.client_secret, code)
+                .await?;
+            let login = self.user_login(&token).await?;
+            Ok(auth::Person::new(login, token))
+        })
     }
 }
 
