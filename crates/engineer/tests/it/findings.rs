@@ -10,6 +10,7 @@ use engineer::findings::{
 use engineer::report;
 use engineer::scoring::CycleApi;
 use engineer::store::Store;
+use factory_api::mcp::{Session, SessionDetail, SessionLog};
 use millwright::file_issue::{self, Found, Tracker};
 use model_client::{Prompt, Reply};
 use serde_json::{Value, json};
@@ -161,7 +162,8 @@ fn a_session_list_entry_reads_only_as_a_stopped_work_run() {
     let s = json!({"id": "work-7-1792240000", "kind": "work", "issue": 7,
         "ended": "2026-10-16T12:30:00Z", "outcome": "parked", "parkReason": "checks",
         "failureCause": "cargo test failed"});
-    let got = Stopped::from_session(&s).unwrap();
+    let read = |v: &Value| serde_json::from_value::<Session>(v.clone()).unwrap();
+    let got = Stopped::from_session(&read(&s)).unwrap();
     assert_eq!(got.issue, 7);
     assert_eq!(got.park_reason.as_deref(), Some("checks"));
     for change in [
@@ -173,7 +175,7 @@ fn a_session_list_entry_reads_only_as_a_stopped_work_run() {
         for (k, x) in change.as_object().unwrap() {
             v[k] = x.clone();
         }
-        assert_eq!(Stopped::from_session(&v), None, "{change}");
+        assert_eq!(Stopped::from_session(&read(&v)), None, "{change}");
     }
 }
 
@@ -210,8 +212,13 @@ impl FakeFactory {
 }
 
 impl CycleApi for FakeFactory {
-    async fn session(&self, _id: &str) -> Result<Value, String> {
-        Ok(json!({"logs": [{"file": "console", "size": 10}]}))
+    async fn session(&self, _id: &str) -> Result<SessionDetail, String> {
+        Ok(SessionDetail {
+            logs: vec![SessionLog {
+                file: Some("console".to_owned()),
+            }],
+            ..SessionDetail::default()
+        })
     }
 
     async fn log_tail(&self, _id: &str, _word: &str, _bytes: usize) -> Result<String, String> {

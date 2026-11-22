@@ -7,10 +7,13 @@
 //! not on the list or a call fails.
 
 pub mod chat;
+mod reads;
 pub mod records;
 pub mod scores;
 pub mod server;
 pub mod verbs;
+
+pub use reads::{FactoryTool, SessionsAsk};
 
 use std::error::Error;
 use std::fmt;
@@ -76,6 +79,9 @@ pub enum McpError {
     /// while the factory may well be up: its health page is read apart.
     Refused(u16),
     Failed(String),
+    /// The server answered, and the answer is not in the shape the tool's
+    /// type reads.
+    Unreadable(String),
 }
 
 impl fmt::Display for McpError {
@@ -85,7 +91,7 @@ impl fmt::Display for McpError {
             McpError::Refused(status) => {
                 write!(f, "the MCP server refused the request: {status}")
             }
-            McpError::Failed(why) => f.write_str(why),
+            McpError::Failed(why) | McpError::Unreadable(why) => f.write_str(why),
         }
     }
 }
@@ -819,11 +825,7 @@ mod tests {
         let client =
             Client::with_lookup("http://factory.example:8080/mcp", "k".into(), hangs).unwrap();
         let began = std::time::Instant::now();
-        let why = client
-            .call("factory_status", json!({}))
-            .await
-            .unwrap_err()
-            .to_string();
+        let why = client.status().await.unwrap_err().to_string();
         assert!(began.elapsed() < CONNECT_TIMEOUT, "{:?}", began.elapsed());
         assert!(
             why.contains("the name lookup of factory.example:8080"),

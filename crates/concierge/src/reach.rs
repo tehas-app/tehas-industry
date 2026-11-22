@@ -9,18 +9,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use mcp::Client;
+use mcp::{Client, FactoryTool};
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
 use crate::config::Config;
-use crate::gate::{self, ALLOWED, Look, Seen, State};
-use factory_api::mcp::{overview, status_repo};
+use crate::gate::{self, Look, Seen, State};
 use github_client::anonymous::Anonymous;
 use queue::ticket;
 
 const KEEP_SECS: i64 = 60;
-const STATUS: &str = "factory_status";
 const CLOSED: &str = "the concierge is closed for this project";
 const UNREAD: &str = "the factory could not be read";
 
@@ -210,10 +208,10 @@ impl Live {
             let tools = site.client.tools().await.ok();
             let scoped = tools
                 .as_ref()
-                .is_some_and(|t| t.iter().all(|n| ALLOWED.contains(&n.as_str())));
+                .is_some_and(|t| t.iter().all(|n| FactoryTool::on_dashboard(n)));
             let repo_said = if scoped {
-                let status = site.client.call(STATUS, json!({})).await.ok();
-                status.as_ref().and_then(status_repo)
+                let status = site.client.status().await.ok();
+                status.and_then(|s| s.repo())
             } else {
                 None
             };
@@ -292,12 +290,8 @@ impl Facts for Live {
         if let Some(v) = self.kept(factory, "overview") {
             return Ok(v);
         }
-        let status = site
-            .client
-            .call(STATUS, json!({}))
-            .await
-            .map_err(|_| UNREAD.to_owned())?;
-        let v = marked(Value::Object(overview(&status)), STATUS);
+        let status = site.client.status().await.map_err(|_| UNREAD.to_owned())?;
+        let v = marked(Value::Object(status.overview()), FactoryTool::Status.name());
         self.keep(factory, "overview", &v);
         Ok(v)
     }

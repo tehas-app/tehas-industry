@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use mcp::FactoryTool;
 use serde_json::json;
 use testing::TestDir;
 
@@ -229,7 +230,7 @@ fn factory() -> fake_mcp::Fake {
     fake_mcp::start(
         fake_mcp::Script::default()
             .tool(
-                "factory_sessions",
+                FactoryTool::Sessions.name(),
                 json!({"api": 1, "sessions": [
                     {"id": "work-5-1", "kind": "work", "issue": 5, "prUrl": URL,
                      "started": "2099-01-01T00:00:00Z", "ended": "2099-01-01T01:00:00Z",
@@ -237,7 +238,7 @@ fn factory() -> fake_mcp::Fake {
                 ]}),
             )
             .tool(
-                "factory_session",
+                FactoryTool::Session.name(),
                 json!({"api": 1, "stale": false, "session": {
                     "id": "work-5-1", "kind": "work", "issue": 5, "outcome": "pr",
                     "seconds": 1800, "tehasVersion": "v0.25.6",
@@ -248,7 +249,7 @@ fn factory() -> fake_mcp::Fake {
                 }}),
             )
             .tool(
-                "factory_log",
+                FactoryTool::Log.name(),
                 json!({"api": 1, "id": "work-5-1", "file": "console", "size": 40,
                        "offset": 0, "text": "cargo test\n12 passed\n"}),
             ),
@@ -315,12 +316,15 @@ fn once_finds_a_merged_cycle_and_scores_it() {
             .collect()
     };
     assert_eq!(
-        asked("factory_sessions"),
+        asked(FactoryTool::Sessions.name()),
         [json!({"issue": 5, "kind": "work", "limit": 200})]
     );
-    assert_eq!(asked("factory_session"), [json!({"id": "work-5-1"})]);
     assert_eq!(
-        asked("factory_log"),
+        asked(FactoryTool::Session.name()),
+        [json!({"id": "work-5-1"})]
+    );
+    assert_eq!(
+        asked(FactoryTool::Log.name()),
         [
             json!({"id": "work-5-1", "file": "console", "bytes": 1}),
             json!({"id": "work-5-1", "file": "console", "offset": 0, "bytes": 32768}),

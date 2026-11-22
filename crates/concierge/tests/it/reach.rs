@@ -1,5 +1,6 @@
 use testing::fake_mcp;
 
+use mcp::FactoryTool;
 use testing::fake_http as fake;
 
 use net::now;
@@ -58,8 +59,8 @@ fn issues() -> Value {
 
 fn dashboard_script() -> Script {
     Script::default()
-        .tool("factory_status", status())
-        .tool("factory_issues", issues())
+        .tool(FactoryTool::Status.name(), status())
+        .tool(FactoryTool::Issues.name(), issues())
 }
 
 fn config(mcp_url: &str) -> Config {
@@ -147,7 +148,7 @@ async fn check_opens_a_public_factory_with_a_dashboard_key() {
 #[tokio::test]
 async fn a_full_key_closes_the_factory() {
     let s = setup_with(
-        dashboard_script().tool("factory_log", json!({})),
+        dashboard_script().tool(FactoryTool::Log.name(), json!({})),
         fake_mcp::KEY,
     );
     s.live.check(now()).await;
@@ -172,7 +173,7 @@ async fn a_key_the_server_refuses_stays_closed() {
 #[tokio::test]
 async fn another_factory_s_repo_closes_it() {
     let s = setup_with(
-        dashboard_script().tool("factory_status", json!({"repo": "acme/other"})),
+        dashboard_script().tool(FactoryTool::Status.name(), json!({"repo": "acme/other"})),
         fake_mcp::KEY,
     );
     s.live.check(now()).await;
@@ -182,7 +183,8 @@ async fn another_factory_s_repo_closes_it() {
 #[tokio::test]
 async fn the_gate_sees_a_new_scope_on_the_next_round() {
     let s = open().await;
-    s.mcp.set(dashboard_script().tool("factory_log", json!({})));
+    s.mcp
+        .set(dashboard_script().tool(FactoryTool::Log.name(), json!({})));
     s.live.check(now()).await;
     assert!(matches!(s.live.state(F), State::Closed { .. }));
 }
@@ -463,7 +465,7 @@ async fn overview_gives_hold_when_tehas_does() {
     let mut with_hold = status();
     with_hold["hold"] = json!({"why": "slots", "text": "5 cycles are running"});
     let s = setup_with(
-        Script::default().tool("factory_status", with_hold),
+        Script::default().tool(FactoryTool::Status.name(), with_hold),
         fake_mcp::KEY,
     );
     s.live.check(now()).await;
@@ -525,7 +527,7 @@ async fn issue_gives_its_stage_from_github_alone() {
         .mcp
         .seen()
         .iter()
-        .filter(|c| c.body["params"]["name"] == "factory_issues")
+        .filter(|c| c.body["params"]["name"] == FactoryTool::Issues.name())
         .count();
     assert_eq!(asked, 0);
 }
@@ -612,7 +614,7 @@ async fn results_are_kept_a_minute() {
         .mcp
         .seen()
         .iter()
-        .filter(|c| c.body["params"]["name"] == "factory_status")
+        .filter(|c| c.body["params"]["name"] == FactoryTool::Status.name())
         .count();
     // One for the gate, one for the overview.
     assert_eq!(status_calls, 2);

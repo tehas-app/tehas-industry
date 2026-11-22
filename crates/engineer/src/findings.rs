@@ -22,6 +22,7 @@ use std::future::Future;
 use std::path::Path;
 
 use chrono::DateTime;
+use factory_api::mcp::Session;
 use millwright::file_issue::{self, Tracker, Verb};
 use model_client::Prompt;
 use serde::Deserialize;
@@ -68,23 +69,23 @@ pub struct Stopped {
 impl Stopped {
     /// One session of a `factory_sessions` answer, when it is a work run that
     /// parked or failed and says when it ended.
-    pub fn from_session(s: &Value) -> Option<Stopped> {
-        let word = |k: &str| s[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
-        if s["kind"].as_str().is_some_and(|k| k != "work") {
+    pub fn from_session(s: &Session) -> Option<Stopped> {
+        let word = |w: Option<&str>| w.filter(|v| !v.is_empty()).map(str::to_owned);
+        if !s.is_work() {
             return None;
         }
-        let outcome = word("outcome").filter(|o| STOPPED.contains(&o.as_str()))?;
-        let ended = DateTime::parse_from_rfc3339(s["ended"].as_str()?)
+        let outcome = word(s.outcome()).filter(|o| STOPPED.contains(&o.as_str()))?;
+        let ended = DateTime::parse_from_rfc3339(s.ended.as_deref()?)
             .ok()?
             .timestamp();
         Some(Stopped {
-            id: word("id")?,
-            issue: s["issue"].as_u64()?,
+            id: word(s.id.as_deref())?,
+            issue: s.issue?,
             ended,
             outcome,
-            failure_kind: word("failureKind"),
-            cause: word("failureCause"),
-            park_reason: word("parkReason"),
+            failure_kind: word(s.failure_kind.as_deref()),
+            cause: word(s.failure_cause.as_deref()),
+            park_reason: word(s.park_reason.as_deref()),
         })
     }
 }
@@ -430,7 +431,7 @@ pub async fn pass<A: FactoryReads>(
     let mut reads = Vec::new();
     for s in stopped {
         let log = match target.api.session(&s.id).await {
-            Ok(session) if record::has_log(&session, record::LOG) => target
+            Ok(session) if session.has_log(record::LOG) => target
                 .api
                 .log_tail(&s.id, record::LOG, LOG_BYTES)
                 .await
