@@ -528,7 +528,7 @@ the departure is named.
 - Release asset names and repos twice: fleet/src/releases.rs:18-38 against industry/src/host/release.rs:9-41; industry/src/create.rs:901 against xtask/src/lib.rs:167; host/front.rs:64 against xtask/src/lib.rs:244; OBEYA_REPO and workshop report::REPO (`repo-names` 7).
 - Two liveness beats (`beat-type` 1, the owner session.rs:402 allowed): industry/src/liveness.rs:58.
 - live.json read through a private copy (`live-json` 8): industry/src/usage.rs:626-745.
-- Foreign SQL (`foreign-sql` 17): mcp/src/main.rs:808-1036, mcp/src/scores.rs:30-278, workshop/src/activity.rs:55-106, millwright/src/mem/stats.rs:134.
+- Foreign SQL (`foreign-sql` 17): mcp/src/main.rs:808-1036, mcp/src/scores.rs:30-278, workshop/src/activity.rs:49-100, millwright/src/mem/stats.rs:134.
 - pi's records read in session.rs (`pi-wire` 8): workshop/src/session.rs:1347-1401.
 - x-industry headers as literals (`industry-headers` 12): workshop/src/web.rs:1417,1446,1508,1522,3144; the pages wizard/assets/industry-wizard.state.js:144, workshop/assets/industry-ticket.state.js:23.
 - instance.env keys with no constant (`instance-env-keys` 23, settings allowed): settings/src/lib.rs 14 literals, workshop/src/config.rs:40-56, factory-api/src/tests/settings_rules.rs 16.
@@ -565,7 +565,7 @@ the departure is named.
 
 - The core reads no files since I3 (`core-effects` 0): rubrics takes its files from its caller.
 - industry tick.rs reads the gateway's SQLite and disk.json inside the turn (tick.rs:1286,1170-1177); status::view reads the disk (status.rs:245-256).
-- Effects beside the pure parts in one module: workshop milestones.rs:703-720, feed.rs:49, activity.rs:55-106, liveness.rs:506-516, record.rs:224-249; github.rs:2732-2748; industry usage.rs:70-100, om.rs; gateway records.rs:461-474 (`rotated_name` probes the filesystem); mcp scores.rs:246-301.
+- Effects beside the pure parts in one module: workshop milestones.rs:703-720, feed.rs:49, activity.rs:49-100, liveness.rs:50-60 (`read_mark` and `write_mark`, beside the pure `due` at 23-41), record.rs:224-249; github.rs:2732-2748; industry usage.rs:70-100, om.rs; gateway records.rs:461-474 (`rotated_name` probes the filesystem); mcp scores.rs:246-301.
 - Mixed rules and effects: workshop auth.rs:388-596 (rules with random and network); session.rs:179-181 reads HOME in path builders; industry create.rs:755 reads the wall clock while `pause` is injected; lifecycle.rs:890 calls `net::now()` (`web_kit::now()` before I7 step 3).
 - No plan and execute split in long flows: industry create.rs:2536-2763 (install), fleet push.rs:440-502 (a crash between `switch -c` and the switch back leaves the checkout on the branch).
 - The turn loops of the concierge and the wizard mix decisions with store writes and calls (concierge/src/turn.rs:193-307, wizard/src/turn.rs:203-344).
@@ -585,8 +585,8 @@ the departure is named.
 
 ### R5 Deep modules
 
-- `tests-reach` (259 at I7's first PR, 260 since #1556 added github-client's `app`, 259 since step 3, net, #1557, and at step 4, where web-kit's `util` became settings' `secrets`) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
-- God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
+- `tests-reach` (259 at I7's first PR, 260 since #1556 added github-client's `app`, 259 since step 3, net, #1557, and at step 4, where web-kit's `util` became settings' `secrets`, 262 since step 6's third part made the panels' HTML halves modules of their own: `achievements_panel`, `activity_panel`, `liveness_panel`. That is 3 more until workshop-sync's surface is narrowed: step 9 moves the read halves there, still public, and I4's workshop step puts them behind `Board` and the ports) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
+- God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45; 48 since the panels' HTML halves split from their reads, I7 step 6) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
 - God modules: workshop/src/web.rs (5,351 lines at the fork; `App` had 29 fields and 48 pub methods, and has 20 fields since I7's workshop prep gathered its kept state and channels in workshop/src/board.rs, a private module, as one `Board`), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter); workshop/src/milestones.rs (2,144), session.rs (1,482); industry/src/workshop.rs (1,807), tick.rs (1,376); mcp/src/main.rs (1,369). The `public-items` report lists the widest modules.
 - mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (replies, theme, gzip, modules; the connector and the clock went to net at I7 step 3, random bytes and the secret readers to `settings::secrets` at step 4).
 - Pass-throughs: workshop `Gh` (11 forwarding methods, github.rs:799-870), github-client (lib.rs:447-449,589-597,897-912), industry/src/github.rs (6 wrappers, each building `Http::new` again, lines 114-241), settings `pub use atomic::write_atomic`, fleet hex.rs:3, web-kit's double paths.
@@ -611,7 +611,7 @@ the departure is named.
 
 - Tests name GitHub paths in 36 files (`tests-github-paths` 192). The fakes in `crates/testing` count in the GitHub and R4 checks since #1552: a fake shaped by the supplier's wire is an R7 break, as tehas-obeya counts its fixture: industry 77, millwright 54, workshop 37, concierge 9, wizard 5, testing 5, fleet 4, engineer 1.
 - The fake GitHub answers by path and query text, and its pages are hand-written JSON (testing/src/fake_github.rs), as are the workshop fixtures issues-pages.json, closed-issues-pages.json and ticket-pages.json.
-- A live bug the fixtures hide: workshop/src/achievements.rs:799 counts a PR's lines only when `merged == true`, but CLOSED_QUERY (workshop/src/github.rs:149) never asks for `merged`, so the cards' lines and throughput are never shown with real answers. It changes behaviour, so it is the owner's call.
+- A live bug the fixtures hide: workshop/src/achievements.rs:796 counts a PR's lines only when `merged == true`, but CLOSED_QUERY (workshop/src/github.rs:149) never asks for `merged`, so the cards' lines and throughput are never shown with real answers. It changes behaviour, so it is the owner's call.
 - Tests pin Incus's command line (`tests-incus-argv` 326), tehas's (`tests-tehas-argv` 68), the chat wire (`tests-chat-wire` 63) and GraphQL text (`tests-graphql-text` 25), all added by #1552 at their counts.
 - Hand-copied tehas samples (`hand-copied-tehas-fixtures` 24), and about 60 vendored samples no test reads.
 - Fakes in supplier terms: Backend fakes dispatch on tehas argv (industry/tests/it/loop.rs:113-130, rewritten in 8 files), about 20 Runner fakes match argv, container tests match `incus exec` strings, the wizard tests drive the workshop's `/wizard/*` paths (49 literals).
@@ -644,7 +644,7 @@ generator's walk of industry's exit statuses stays whole as I7 carves it.
 Not refactoring. Each changes behaviour, so each is the owner's before a
 step takes it:
 
-- workshop/src/achievements.rs:799 and github.rs:149: the `merged` field the query never asks for (above, R7).
+- workshop/src/achievements.rs:796 and github.rs:149: the `merged` field the query never asks for (above, R7).
 - industry/src/lifecycle.rs:544: `tag_key` gives every pre-release one rank, so `newer` (lifecycle.rs:535) cannot order v1.1.0-rc.9 against v1.1.0-rc.10; host/upgrade.rs orders them. `below_lowest` is unaffected while `LOWEST` is a release (v1.0.0).
 - industry/src/om.rs:269: a failed state write is dropped.
 - settings/src/lib.rs:7003: an unreadable factory.toml reads as not public.
