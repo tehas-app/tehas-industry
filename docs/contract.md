@@ -438,9 +438,8 @@ usage text names some of them where it describes a command.
   message that names the file, the key and what is wrong.
 - A key that was removed or renamed is refused with 78 and a message that
   names the fix, and `industry settings check` finds it first and lists
-  every one, not the first (owner, 2026-11-19). `[foreman]`, the
-  `INDUSTRY_FOREMAN_*` secrets and the per-role apps' settings and secrets
-  are refused so. Still warned of in 1.0, and refused in 1.1:
+  every one, not the first (owner, 2026-11-19). The per-role apps' settings
+  and secrets are refused so. Still warned of in 1.0, and refused in 1.1:
   `INDUSTRY_GITHUB_APP_ID` while `[github]` is missing, `GH_CYCLE_TOKEN`, and
   `[disk] pause_*`. `[workshop] host_label` is taken only as `"-host"`, with
   a note, so a tree 0.37.x still reads can be upgraded from.

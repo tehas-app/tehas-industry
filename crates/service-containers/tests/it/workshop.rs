@@ -359,11 +359,8 @@ fn fresh(f: &Fake) {
     host_answers(f);
 }
 
-/// What the host and the container answer on every run. No container has
-/// an old name unless a test says so.
+/// What the host and the container answer on every run.
 fn host_answers(f: &Fake) {
-    f.answer("incus info millwright", 1, "");
-    f.answer("incus info foreman", 1, "");
     f.answer(
         "getent passwd industry-gate",
         0,
@@ -2349,47 +2346,6 @@ fn put_writes_its_standard_input() {
     assert_eq!(names, ["secret"], "nothing left beside it");
 }
 
-// --- Containers from before 0.37.x ------------------------------------------
-
-#[test]
-fn no_factory_can_take_the_workshops_container_names() {
-    for name in [workshop::CONTAINER, "foreman"] {
-        assert!(settings::WORKSHOP_CONTAINERS.contains(&name), "{name}");
-    }
-}
-
-#[test]
-fn a_container_under_a_name_from_before_0_37_stops_before_any_step() {
-    for (there, says) in [
-        (&["foreman"][..], "the foreman container is"),
-        (&["millwright"], "the millwright container is"),
-        (&["foreman", "workshop"], "the foreman container is"),
-        (
-            &["millwright", "foreman", "workshop"],
-            "the foreman and the millwright containers are",
-        ),
-    ] {
-        let w = full_world();
-        let f = Fake::default();
-        host_answers(&f);
-        fix_repo_answers(&f, &w);
-        for c in ["millwright", "foreman", "workshop"] {
-            f.answer(
-                &format!("incus info {c}"),
-                i32::from(!there.contains(&c)),
-                "",
-            );
-        }
-        let Err(Stop::Failed(e)) = run(&f, &w) else {
-            panic!("{there:?} must stop the run");
-        };
-        assert!(e.contains(says), "{there:?}: {e}");
-        assert!(e.contains("from before 0.37.x"), "{there:?}: {e}");
-        assert!(e.contains("docs/upgrade-1.0.md"), "{there:?}: {e}");
-        assert!(f.ran().is_empty(), "{there:?}: {:#?}", f.ran());
-    }
-}
-
 #[test]
 fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
     let mut s = all_secrets();
@@ -2406,51 +2362,34 @@ fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
     assert_eq!(pem.trim_end(), APP_KEY.trim_end());
 }
 
+/// The names from before the workshop rename are read by nothing: a host
+/// that still holds one starts the workshop, and neither its name nor its
+/// value reaches any command line, environment or input.
 #[test]
-fn a_secret_under_its_foreman_name_is_78() {
-    for (old, new) in [
-        ("INDUSTRY_FOREMAN_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY"),
-        ("INDUSTRY_FOREMAN_CLIENT_ID", "INDUSTRY_WORKSHOP_CLIENT_ID"),
-        (
-            "INDUSTRY_FOREMAN_SENDER_WORK_SESSION",
-            "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
-        ),
-    ] {
-        let mut s = all_secrets();
-        s.push((old, "sender-key-0123456789abcdef".to_owned()));
-        let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let w = world(true, &pairs);
-        with_sender(&w);
-        let f = Fake::default();
-        fresh(&f);
-        fix_repo_answers(&f, &w);
-        let Err(Stop::Settings(e)) = run(&f, &w) else {
-            panic!("{old} must stop the run");
-        };
-        assert!(
-            e.contains(&format!("{old} is the workshop's old name for {new}")),
-            "{e}"
-        );
-        assert!(!e.contains("sender-key-"), "names only: {e}");
-        assert!(f.ran().is_empty(), "{:#?}", f.ran());
-    }
-}
-
-#[test]
-fn a_secret_under_a_chat_era_name_is_78() {
+fn a_secret_under_an_old_name_is_handed_to_no_one() {
+    let old = [
+        ("INDUSTRY_FOREMAN_APP_KEY", "foreman-sentinel-6d1f"),
+        ("INDUSTRY_CHAT_APP_KEY", "chat-sentinel-93ab"),
+    ];
     let mut s = all_secrets();
-    s.push(("INDUSTRY_CHAT_APP_KEY", app_key_b64()));
+    s.extend(old.iter().map(|(k, v)| (*k, (*v).to_owned())));
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
     let f = Fake::default();
     fresh(&f);
     fix_repo_answers(&f, &w);
-    let Err(Stop::Settings(e)) = run(&f, &w) else {
-        panic!("a chat-era secret must stop the run");
-    };
-    assert!(e.contains("INDUSTRY_CHAT_APP_KEY"), "{e}");
-    assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
-    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+    run(&f, &w).unwrap();
+    let mut seen = f.every_line();
+    for (line, text) in f.inputs.borrow().iter() {
+        seen.push(line.clone());
+        seen.push(text.clone());
+    }
+    for (name, value) in old {
+        for text in &seen {
+            assert!(!text.contains(name), "{name}: {text}");
+            assert!(!text.contains(value), "{name}'s value: {text}");
+        }
+    }
 }
 
 #[test]

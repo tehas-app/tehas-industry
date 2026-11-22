@@ -787,8 +787,6 @@ it touches a machine:
   `INDUSTRY_GITHUB_APP_KEY`, `INDUSTRY_GITHUB_CLIENT_ID` and
   `INDUSTRY_GITHUB_CLIENT_SECRET`: set the new name with `sudo industry
   secrets set` if it is not set, then take the old one out;
-- `[foreman]` and every `INDUSTRY_FOREMAN_*` secret (see "From foreman to the
-  workshop");
 - `INDUSTRY_MILLWRIGHT_TOKEN`, and `GH_TOKEN` in `industry.env` or a factory's
   layer.
 
@@ -1285,52 +1283,6 @@ incus exec workshop -- systemctl restart industry-workshop
 
 The old value stays in industry's secrets but goes nowhere while no sender of
 that name is listed. Set a new key there before listing the name again.
-
-### From foreman to the workshop
-
-Up to industry 0.13.x, the workshop was called foreman: the program
-`industry-foreman`, the command `industry foreman create`, the section
-`[foreman]`, the container `foreman`, the state in `/var/lib/industry-foreman`
-and `/var/lib/industry-foreman-relay`, the relay's user `foreman-relay`, the
-units `industry-foreman*.service` and `industry-foreman-pull.timer`, and the
-secrets `INDUSTRY_FOREMAN_*` (plan `docs/plans/2026-11-07-workshop-rename.md`).
-
-Industry 1.0 upgrades from 0.37.x only, which knows the workshop's names, and
-no longer reads the old ones:
-
-- `[foreman]` in industry.toml or a factory's `factory.toml` is refused with
-  78: rename it `[workshop]`, and `[foreman.senders.<name>]` to
-  `[workshop.senders.<name>]`, in a pull request. `industry settings check`
-  finds it.
-- A secret named `INDUSTRY_FOREMAN_<rest>` is refused with 78: set it as
-  `INDUSTRY_WORKSHOP_<rest>` with `sudo industry secrets set`, then take the
-  old one out with `sudo industry secrets unset`.
-- `industry foreman create` is refused with 78: run `sudo industry workshop
-  create`.
-- The release no longer carries `industry-foreman`, and `industry upgrade`
-  moves to no release older than v0.37.0.
-
-`workshop create` and `industry upgrade` refuse a host with a container
-under a name from before 0.37.x, `foreman` or `millwright`, alone or beside
-`workshop`, before any step: industry 1.0 upgrades from 0.37.x only, which
-already moved every container to its new name (`docs/upgrade-1.0.md`). A
-factory may not be called `workshop` or `foreman` while the settings have the
-workshop: a factory's machine is the Incus container of its name.
-
-This release no longer reads the chat names either. A secret named
-`INDUSTRY_CHAT_*` in industry's secrets is refused, as is a container
-`millwright`.
-
-### From the chat to foreman
-
-Up to industry 0.7.x, foreman was called the chat: the program `industry-chat`, the
-command `industry chat create`, the section `[chat]`, the container
-`millwright` and the secret `INDUSTRY_CHAT_APP_KEY`. v0.13.1 moves a host
-from those names to foreman's, in `sudo industry upgrade` (twice: the second
-run is its own program), `sudo industry init` and a pull request that
-renames `[chat]` to `[foreman]`; its own `deploy/README.md` gives the steps.
-This release refuses a host still under the chat names, as "From foreman to
-the workshop" lists.
 
 ### A factory's token use
 

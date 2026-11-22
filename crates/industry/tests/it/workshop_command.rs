@@ -1,5 +1,5 @@
-//! `industry workshop create` under its old names, from the command line:
-//! refused before it reads the settings or the secrets.
+//! `industry workshop create` from the command line: its old names are
+//! unknown, and main.rs hands it the host's skills record.
 
 use std::path::PathBuf;
 
@@ -25,40 +25,23 @@ impl World {
     }
 }
 
+/// The workshop's names before the renames are no commands: each falls
+/// to the usage, as any unknown command does.
 #[test]
-fn foreman_create_is_refused_with_the_new_name() {
+fn foreman_and_chat_create_are_unknown_commands() {
     let w = World::new();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
-        .args(["foreman", "create", "--repo"])
-        .arg(&w.repo)
-        .arg("--secrets")
-        .arg(&w.secrets)
-        .output()
-        .unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(78), "{err}");
-    assert!(
-        err.contains("foreman is the workshop's old name and is no longer known"),
-        "{err}"
-    );
-    assert!(err.contains("sudo industry workshop create"), "{err}");
-}
-
-#[test]
-fn chat_create_is_refused_with_the_way_on() {
-    let w = World::new();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
-        .args(["chat", "create", "--repo"])
-        .arg(&w.repo)
-        .arg("--secrets")
-        .arg(&w.secrets)
-        .output()
-        .unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(78), "{err}");
-    assert!(err.contains("chat create is the chat era's name"), "{err}");
-    assert!(err.contains("upgrade to v0.13.1 first"), "{err}");
-    assert!(err.contains("From the chat to foreman"), "{err}");
+    for old in ["foreman", "chat"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args([old, "create", "--repo"])
+            .arg(&w.repo)
+            .arg("--secrets")
+            .arg(&w.secrets)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(64), "{old}: {err}");
+        assert!(!err.contains("old name"), "{old}: {err}");
+    }
 }
 
 /// main.rs reads the host's record of the skills repositories,

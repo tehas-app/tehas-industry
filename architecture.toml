@@ -385,8 +385,8 @@ what = "industry's exit statuses are named constants, not literals"
 pattern = 'ExitCode::from\([0-9]+\)'
 files = ["crates/industry/src/**/*.rs"]
 comment = "//"
-max = 87
-why = "At e0c2fdae: industry/src/main.rs 73, industry/src/host/cli.rs 14. Aim 0. I7, the industry crate's carve."
+max = 85
+why = "At e0c2fdae: industry/src/main.rs 73, industry/src/host/cli.rs 14. Aim 0. I7, the industry crate's carve. 85 at #1592: the `industry foreman` and `industry chat` refusals went from host/cli.rs."
 
 [[check]]
 id = "untyped-signatures"
@@ -498,8 +498,8 @@ what = "tests drive the machine port, not Incus's command line; the Incus adapte
 pattern = '(?<!kind = )"incus"|"incus |\bincus (exec|launch|file|config|query|storage|info|list|start|stop|delete|snapshot|copy|init|restart)\b'
 files = ["crates/**/tests/**/*.rs"]
 comment = "//"
-max = 326
-why = "Added by #1552, at today's count. Fakes match `incus exec` strings and argv: industry/tests/it/create.rs 77, lifecycle.rs 73, obeya.rs 27, wizard.rs 27, concierge.rs 18, host_settings.rs 17, workshop.rs 16, host_init.rs 15, disk.rs 13, host_check.rs 10, archive.rs 9, and 24 in 9 more files (fleet/tests/it/report.rs 5, industry adopt.rs 5, host_upgrade.rs 5, host_machine.rs 3, github_setup.rs 2, gate.rs, host_creds.rs, host_preflight.rs, journal.rs 1 each). `kind = \"incus\"`, the backend setting, is left out. There is no Incus adapter yet, so no test is allowed. Aim 0 outside the adapter's own tests. I6 and I7: the machine side of Backend, with a fake in our terms. I7 step 12 (#1572) moved industry's create, adopt, lifecycle, hold, journal, archive, analytics, history, disk, backend.rs, github.rs and layout into crates/provision/src, and their tests into crates/provision/tests/it, so the industry paths above for those files read crates/provision now; the count is the same. I7 step 13 (#1583) moved industry's workshop.rs, wizard.rs, obeya.rs, concierge.rs, toolchain.rs and host/names.rs into crates/service-containers/src, and their tests into crates/service-containers/tests/it (host_names.rs as names.rs), so the industry paths above for those files read crates/service-containers now; the count is the same."
+max = 321
+why = "Added by #1552, at today's count. Fakes match `incus exec` strings and argv: industry/tests/it/create.rs 77, lifecycle.rs 73, obeya.rs 27, wizard.rs 27, concierge.rs 18, host_settings.rs 17, workshop.rs 16, host_init.rs 15, disk.rs 13, host_check.rs 10, archive.rs 9, and 24 in 9 more files (fleet/tests/it/report.rs 5, industry adopt.rs 5, host_upgrade.rs 5, host_machine.rs 3, github_setup.rs 2, gate.rs, host_creds.rs, host_preflight.rs, journal.rs 1 each). `kind = \"incus\"`, the backend setting, is left out. There is no Incus adapter yet, so no test is allowed. Aim 0 outside the adapter's own tests. I6 and I7: the machine side of Backend, with a fake in our terms. I7 step 12 (#1572) moved industry's create, adopt, lifecycle, hold, journal, archive, analytics, history, disk, backend.rs, github.rs and layout into crates/provision/src, and their tests into crates/provision/tests/it, so the industry paths above for those files read crates/provision now; the count is the same. I7 step 13 (#1583) moved industry's workshop.rs, wizard.rs, obeya.rs, concierge.rs, toolchain.rs and host/names.rs into crates/service-containers/src, and their tests into crates/service-containers/tests/it (host_names.rs as names.rs), so the industry paths above for those files read crates/service-containers now; the count is the same. 321 at #1592: the tests of the workshop's containers from before 0.37.x went, service-containers/tests/it/workshop.rs 3 and industry/tests/it/host_upgrade.rs 2."
 
 [[check]]
 id = "tests-tehas-argv"
