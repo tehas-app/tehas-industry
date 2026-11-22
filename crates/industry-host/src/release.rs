@@ -8,7 +8,7 @@
 use provision::layout::release::verify_industry;
 
 /// The key every release is signed with.
-pub const PUBLIC_KEY: &str = include_str!("../../../../deploy/minisign.pub");
+pub const PUBLIC_KEY: &str = include_str!("../../../deploy/minisign.pub");
 
 /// `data` is industry's release `file` of `tag`, signed with the release
 /// key ([`verify_industry`]).
@@ -30,7 +30,7 @@ pub enum Goes {
 /// A line that names no place is refused, so the list cannot drift into a
 /// shape nothing reads.
 pub fn programs() -> Result<Vec<(&'static str, Goes)>, String> {
-    include_str!("../release-programs")
+    include_str!("../../industry/src/release-programs")
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))

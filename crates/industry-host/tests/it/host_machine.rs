@@ -1,8 +1,8 @@
 //! init's machine phase: what it installs and makes, in order, and that a
 //! second run finds it done.
 
-use industry::host::machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
-use industry::host::preflight::{Fix, Report};
+use industry_host::machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
+use industry_host::preflight::{Fix, Report};
 use provision::layout::Layout;
 use std::path::Path;
 

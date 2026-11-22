@@ -6,9 +6,9 @@ use crate::common;
 use std::path::Path;
 
 use common::{Host, Script};
-use industry::host::preflight::Facts;
-use industry::host::prompt::Never;
-use industry::host::settings_phase::run;
+use industry_host::preflight::Facts;
+use industry_host::prompt::Never;
+use industry_host::settings_phase::run;
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, parse};
 
@@ -132,7 +132,7 @@ fn a_clash_with_the_host_stops_before_the_bridge() {
     let h = Host::default();
     absent_bridge(&h);
     let mut f = facts();
-    f.nets.push(industry::host::preflight::Net {
+    f.nets.push(industry_host::preflight::Net {
         name: "wg0".into(),
         addr: "192.0.2.0".parse().unwrap(),
         prefix: 24,

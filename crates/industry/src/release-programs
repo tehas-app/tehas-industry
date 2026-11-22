@@ -5,8 +5,8 @@
 #           place by industry upgrade
 #   laptop  the laptop's; a host does not install it
 #
-# crates/industry/src/host/release.rs reads this list, and the tests in
-# crates/industry/tests/it/host_release.rs hold the packer, the pack's own
+# crates/industry-host/src/release.rs reads this list, and the tests in
+# crates/industry-host/tests/it/host_release.rs hold the packer, the pack's own
 # test, deploy/install, bootstrap and upgrade to it.
 industry host
 industry-gateway host

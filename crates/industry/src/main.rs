@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
-use industry::ops::Op;
+use industry_host::ops::Op;
 use industry_loop::tick::{Memory, tick};
 use industry_loop::usage;
 use net::now;
@@ -1492,7 +1492,7 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
     let runner = provision::create::System;
     let mut say = |line: &str| log(&format!("workshop: {line}"));
     // The host's record of the skills repositories is the host's to read.
-    let installed = industry::host::skill_repos::installed(skills);
+    let installed = industry_host::skill_repos::installed(skills);
     let skills = service_containers::workshop::Skills {
         dir: skills,
         installed: &installed,
@@ -2086,7 +2086,7 @@ fn gate_words(issue: u64, by: &str) -> Result<factory_api::factory::AnswerAsk, S
 fn status_json(state: &Path) -> Result<String, String> {
     industry_loop::load_status(state).map(|snapshot| {
         let skills = provision::layout::Layout::system().skills();
-        let installed = industry::host::skill_repos::installed(&skills);
+        let installed = industry_host::skill_repos::installed(&skills);
         json_value(&industry_loop::status::view(snapshot, installed), None)
     })
 }
@@ -2194,7 +2194,7 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
     // keep: on a machine that is no host there is none, and nothing shows.
     let skills = provision::layout::Layout::system().skills();
     let view =
-        industry_loop::status::view(snapshot, industry::host::skill_repos::installed(&skills));
+        industry_loop::status::view(snapshot, industry_host::skill_repos::installed(&skills));
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,

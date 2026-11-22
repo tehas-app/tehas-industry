@@ -914,6 +914,7 @@ dependencies = [
  "futures-util",
  "gateway",
  "github-client",
+ "industry-host",
  "industry-loop",
  "mcp",
  "millwright",
@@ -921,17 +922,34 @@ dependencies = [
  "provision",
  "queue",
  "remanufacture",
- "rpassword",
  "rusqlite",
  "serde",
  "serde_json",
  "service-containers",
  "settings",
  "sha2",
- "site",
  "testing",
  "ticket-text",
  "tokio",
+]
+
+[[package]]
+name = "industry-host"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "github-client",
+ "millwright",
+ "net",
+ "provision",
+ "queue",
+ "rpassword",
+ "serde_json",
+ "service-containers",
+ "settings",
+ "sha2",
+ "site",
+ "testing",
  "toml",
 ]
 

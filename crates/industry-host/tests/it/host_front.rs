@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use industry::host::front::{self, Pin, REPO};
+use industry_host::front::{self, Pin, REPO};
 use provision::layout::Layout;
 use sha2::{Digest, Sha256};
 

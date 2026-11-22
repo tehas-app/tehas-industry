@@ -1,7 +1,7 @@
 //! The factory commands: the one list, [`Op::ALL`], of what
-//! `industry factory <op>` accepts. `main.rs` parses it and `host::cli` asks
-//! it for the commands a host may run, so neither keeps its own copy of the
-//! names: `host::cli` had a hand-written array of eight names beside a
+//! `industry factory <op>` accepts. industry's `main.rs` parses it and
+//! `host::cli` asks it for the commands a host may run, so neither keeps its
+//! own copy of the names: `host::cli` had a hand-written array of eight names beside a
 //! nine-variant enum, and nothing in the workspace said they agreed.
 
 /// What a factory command does.

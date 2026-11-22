@@ -6,19 +6,19 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::bootstrap;
-use super::check;
-use super::creds::{
+use industry_host::bootstrap;
+use industry_host::check;
+use industry_host::creds::{
     self, elevate, elevate_concierge, elevate_obeya, elevate_wizard, elevate_workshop,
 };
-use super::github_setup::{self, RealClock};
-use super::init::{self, Outcome, Stop};
-use super::preflight;
-use super::prompt::{Never, Terminal};
-use super::release;
-use super::settings_phase::{self, Needs};
-use super::skill_repos;
-use super::upgrade;
+use industry_host::github_setup::{self, RealClock};
+use industry_host::init::{self, Outcome, Stop};
+use industry_host::preflight;
+use industry_host::prompt::{Never, Terminal};
+use industry_host::release;
+use industry_host::settings_phase::{self, Needs};
+use industry_host::skill_repos;
+use industry_host::upgrade;
 use provision::create::{Runner, System, run_steps};
 use provision::layout::Layout;
 use provision::layout::answers;
@@ -192,12 +192,12 @@ fn concierge(rest: &[String]) -> Option<ExitCode> {
 }
 
 /// The factory commands a host's `industry factory …` may run: the names
-/// `main.rs` parses, taken from the one list in [`industry::ops`](crate::ops)
+/// `main.rs` parses, taken from the one list in `industry_host::ops`
 /// so the two cannot drift apart. A name added to `Op` is the host's name
 /// too; a hand-kept array here would be a command the host refused and no
 /// test noticed.
 pub fn factory_ops() -> [&'static str; 9] {
-    crate::ops::Op::NAMES
+    industry_host::ops::Op::NAMES
 }
 
 fn code(c: u8) -> Option<ExitCode> {

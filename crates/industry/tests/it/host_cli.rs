@@ -3,7 +3,7 @@
 //! `ops`. The commands themselves have tests of their own.
 
 use industry::host::cli::{factory_ops, is_root};
-use industry::ops::Op;
+use industry_host::ops::Op;
 
 #[test]
 fn not_root_is_seen_in_proc_status() {

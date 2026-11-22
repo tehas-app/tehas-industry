@@ -6,14 +6,14 @@ use crate::common;
 use std::path::Path;
 
 use common::Host;
-use industry::host::upgrade::{newer, run};
+use industry_host::upgrade::{newer, run};
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::layout::release;
 
 /// The version the upgrade is told this program has: no crate's, so an
 /// upgrade that read its own crate's version (0.1.0) or the binary's would
-/// fail these tests. main.rs gives it `industry::version()`.
+/// fail these tests. industry's host::cli gives it `industry::version()`.
 const CURRENT: &str = "1.2.3";
 
 fn copy(from: &Path, to: &Path) {
@@ -997,7 +997,7 @@ fn with_millwright(l: &Layout) {
     let text = std::fs::read_to_string(&env).unwrap();
     std::fs::write(&env, text).unwrap();
     let factories = vec!["acme-web".to_owned()];
-    industry::host::machine::write_units(l, &l.settings(), Some(&factories)).unwrap();
+    industry_host::machine::write_units(l, &l.settings(), Some(&factories)).unwrap();
 }
 
 #[test]
