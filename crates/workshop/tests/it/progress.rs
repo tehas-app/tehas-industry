@@ -655,7 +655,7 @@ fn no_waiting_time_anywhere() {
         let v = shown(&f);
         for p in parts(&v) {
             assert!(
-                !matches!(p["kind"].as_str(), Some("since" | "ago" | "took")),
+                !matches!(p["kind"].as_str(), Some("since" | "took")),
                 "{now:?}: {p}"
             );
         }

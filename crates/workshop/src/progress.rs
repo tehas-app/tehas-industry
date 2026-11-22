@@ -173,8 +173,8 @@ pub struct Stage {
     pub fact: Fact,
 }
 
-/// One piece of a row of the box. Times are moments (`since`, `ago`) the
-/// page counts up from, or lengths (`took`); none is a wait.
+/// One piece of a row of the box. Times are moments (`since`) the page
+/// counts up from, or lengths (`took`); none is a wait.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Part {

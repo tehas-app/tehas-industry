@@ -337,9 +337,9 @@ fn part(p: &Value, ask: bool) -> String {
             };
             q(format!("{pre}{}{more}", links.join(", ")))
         }
-        kind @ ("since" | "ago") => match p["at"].as_i64() {
+        "since" => match p["at"].as_i64() {
             Some(at) => q(format!(
-                "{pre}<b class=\"tk-live\" data-kind=\"{kind}\" data-at=\"{at}\"></b>"
+                "{pre}<b class=\"tk-live\" data-kind=\"since\" data-at=\"{at}\"></b>"
             )),
             None => String::new(),
         },

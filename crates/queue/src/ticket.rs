@@ -19,8 +19,7 @@ pub use label::{
 /// tehas's labels, each named once. tehas owns them and lists them in
 /// `host/labels.tsv`, which the pull step vendors to `vendor/tehas/`; a test
 /// holds [`ALL`](label::ALL) to that file, so a label tehas adds or drops
-/// fails it until it is named or dropped here. A label industry retired
-/// first (`retired.names`) may stay in the file until tehas drops it too.
+/// fails it until it is named or dropped here.
 pub mod label {
     pub const READY: &str = "tehas:ready";
     pub const RUNNING: &str = "tehas:running";
@@ -84,6 +83,13 @@ pub mod label {
         FINISH,
         IMPROVEMENT,
     );
+
+    /// Labels tehas still ships in `labels.tsv` and industry has dropped,
+    /// ahead of the tehas release that drops them too. Only the labels test
+    /// reads it: it leaves these out of the file, and fails once the file
+    /// no longer has one, so the exemption goes when that release is
+    /// vendored. `tehas:prototype` goes with tehas 2.0's Protolab (T14).
+    pub const DROPPED_UPSTREAM: [&str; 1] = ["tehas:prototype"];
 
     /// The flows the dispatcher keeps a `tehas:blocked` issue out of its
     /// ready list for. A lone `tehas:blocked` starts once its blockers

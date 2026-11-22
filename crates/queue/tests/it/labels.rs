@@ -13,29 +13,36 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The names in the first column of the vendored `labels.tsv`, in order,
-/// less those industry retired before tehas did: industry goes first, and
-/// the file keeps a label until the next tehas release is vendored.
-fn tsv() -> Vec<String> {
+/// The names in the first column of the vendored `labels.tsv`, in order.
+fn vendored() -> Vec<String> {
     let path = root().join("vendor/tehas/host/labels.tsv");
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let retired = retired();
     text.lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| l.split('\t').next().unwrap_or("").to_owned())
-        .filter(|l| !retired.contains(l))
         .collect()
 }
 
-/// The patterns of `retired.names`.
-fn retired() -> Vec<String> {
-    let path = root().join("retired.names");
-    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    text.lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| l.split_once('\t'))
-        .map(|(p, _)| p.to_owned())
+/// The vendored names less [`label::DROPPED_UPSTREAM`]: industry drops a
+/// label first, and the file keeps it until the next tehas release is
+/// vendored.
+fn tsv() -> Vec<String> {
+    vendored()
+        .into_iter()
+        .filter(|l| !label::DROPPED_UPSTREAM.contains(&l.as_str()))
         .collect()
+}
+
+#[test]
+fn a_label_dropped_upstream_is_still_in_the_vendored_list() {
+    let vendored = vendored();
+    for l in label::DROPPED_UPSTREAM {
+        assert!(
+            vendored.iter().any(|v| v == l),
+            "{l} is gone from labels.tsv: remove it from label::DROPPED_UPSTREAM"
+        );
+        assert!(!ALL.contains(&l), "{l} is in label::ALL");
+    }
 }
 
 #[test]

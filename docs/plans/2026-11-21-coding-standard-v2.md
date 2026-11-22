@@ -103,7 +103,10 @@ Every pull request: `scripts/verify.sh`, the whole gate, as AGENTS.md
 says. During a change, `cargo xtask quick`. The vendored tehas files stay
 as `cargo xtask tehas pull` wrote them. The surface test
 (`crates/xtask/tests/it/surface.rs`) holds `api/surface-1.0.txt` until
-step I9. **The tests decide what the behaviour is**: a step that changes
+step I9. A public name may go before I9 when the owner's 2.0 decision
+removes the thing it names and the contract's "Changed in 2.0" lists it
+with its readers; the file is then written again and the name added to
+`retired.names` (#1550, #1577). **The tests decide what the behaviour is**: a step that changes
 what a test asserts, other than moving a test to a port's fake, is wrong.
 
 Hard rules that bind every step (AGENTS.md):
@@ -281,6 +284,16 @@ docs' history names `tehas-app/tehas` as the factory's repository.
   bridge, the gateway. Industry writes what e2e lacks today: a way to
   build or fetch industry and run it in a throwaway home. The scenarios
   come from the Obeya session.
+- **I9, the Protolab.** tehas 2.0 removes the Protolab (tehas step T14,
+  tehas#2826, the owner's decision of 2026-11-22), and industry goes
+  first (#1577). What goes: factory-api's `Status::prototypes` and
+  `Prototype` (`issue`, `built_at`), queue's `tehas:prototype` label
+  (held apart in `label::DROPPED_UPSTREAM` until tehas's T14 is vendored),
+  and the ticket page's Prototype stage. Its readers: the workshop's
+  ticket page, and Obeya, whose progress lines lose the stage
+  (tehas-obeya#80). `factory create` starts the edge router where
+  `tehas-preview.timer` is enabled, no longer asking for
+  `tehas-protolab.timer`. tehas-e2e uses none of it.
 
 ## The rules (coding standard v2)
 
@@ -839,7 +852,10 @@ floors.
 - `api/surface-2.0.txt` from `cargo xtask surface`. The old terms that
   went are in `retired.names`.
 - `docs/contract.md` for 2.x, with a section "Changed in 2.0" listing
-  every change and its readers.
+  every change and its readers. Among them: `factory_api::LOWEST` rises to
+  tehas v2.0.0 at the trio's signed pull. Industry 2.0 manages tehas 2.0
+  factories only, with no mixed versions (the owner, 2026-11-22); adopters
+  upgrade industry, Obeya and the factories together, as the trio.
 - A tehas-e2e pull request where factory-api changed, and an Obeya
   issue where its routes did.
 - **The tick boxes go** (tehas#2782, open; tehas step T12). tehas 2.0
@@ -916,9 +932,42 @@ floors.
     still sends the old press: its choices are box labels, not choice
     words. `millwright::release::tick_body` stays: it ticks the parts of
     a release tracker of industry's own, not a factory's question.
+  - **Only by the verb: done** (#1562, after the expand step; the owner,
+    2026-11-22: industry 2.0 manages tehas 2.0 factories only, no mixed
+    versions). tehas vendored at 783f84f0 (tehas#2813, T12.1c: `tehas api
+    --json` lists `answer` last). factory-api's `ANSWER` is an `OPTIONAL`
+    word, and a test holds every `NEEDED` and `OPTIONAL` word to the
+    vendored `api/features.txt`. The sync reads `answer` with the start
+    order in one read (`watch::Ordering::features`) and tells the App
+    (`App::answer_read`). One pure decision, `ticket_chat::answer_route`,
+    takes both shapes on both act routes (`App::answer_routed`): the new
+    press goes to `tehas answer`; a factory without `answer` is refused
+    with 409 (`NO_VERB`, said by the feature, not a version), the old press
+    with 409 (`OLD_PRESS`), and a press before the features are read with
+    503. No answer press ticks a box. The ticket view runs the same
+    decision: the answer buttons and proposed answers, which send a box's
+    label, come greyed out with the refusal in `question.why`, until
+    `tehas question` (tehas T12.1d) lets the next pull request move them
+    onto the new press. `act.answer.json` is now the old press's 409.
+  - **Open: `question.answers` and `stop.answers`** (asked by Obeya). The
+    ticket view is to give each box its choice word, `[{label, choice}]`,
+    and a stop its choices, from tehas's question record, the list `tehas
+    answer` checks against, never from box places. At 783f84f0 no factory
+    read gives that record: it is the state store's `options_json`
+    (`plan-show`), internal to tehas. tehas's `tehas question` (T12.1d,
+    coming) is that read (hard rule 1). Until then the ticket page's
+    answer buttons and the terminal's answers send the old press, which a
+    tehas 2.0 factory refuses, so the view greys them out with the reason;
+    the reply press still works.
   - **Contract step: open.** Once Obeya 1.0 sends the new press, the old
     answer press, `ticket_chat::answer_tick`, `queue::question::tick`,
-    `Issues::tick` and `act.answer.json` go, with `retired.names`. Until
+    `Issues::tick` and `act.answer.json` go, with `retired.names`. The tick
+    path stays in the code until then, though no answer press reaches it.
+    From #1576 on this branch the old press is refused before Obeya moves:
+    Obeya's switch comes after its O4.6, and its answer buttons get 409
+    until then. The owner's call of 2026-11-22 (the trio only): nothing
+    from the branch is deployed, and Obeya's branch moves before the
+    trio. Until
     then `Pending.choice` holds the old press's box labels and the new
     press's choice words together (`End this planning session` beside
     `end`), and a repeat is told by the same text; the contract step leaves
@@ -1066,3 +1115,5 @@ of main, each grade.
 | 2026-11-22 | #1562, expand step (tehas-obeya#61): tehas vendored at eb3f9f58 (`tehas answer`, and its `--text -` from tehas#2808), with `host/docs/api.md` vendored too; factory-api `Factory::answer` with `AnswerAsk`, `Choice` and `AnswerOutcome`, the printed answer crate-private, `TEXT_MAX` (24 public names added, none removed), and `Backend::run_input`, the one command with standard input; `factory-api-types` widened to `AnswerAsk` and `AnswerOutcome`, at 0; the gate's `factory answer`, gate-client's `factory_answer`, `watch::Floor::answer`; the new press `{issue, choice, text?, by}` on the Obeya and ticket page act routes beside the old tick, with five `act.answer.*` samples; an answer in words on standard input through the gate; `millwright::release::tick_body` stays (a release tracker of industry's own); two tests adjusted for the branch's versions.env and commit naming; every check's count unchanged | #1570 |
 | 2026-11-22 | I7 step 8, `workshop-auth` (a prep commit, a pure `git mv` commit, then the edits): auth.rs and presence.rs moved whole into the new crate, with their tests. `SignIn { authorize_url(site, state), exchange(code) }` is workshop-auth's seam, which the workshop's `GitHubSignIn` implements in github.rs, holding the forge's settings (web, client id and secret, taken out of `Oauth`, now `Sites` with the origin alone) and GitHub's authorize URL; `Auth::new` takes `Sites` and a `SignIn`, and `Auth::gh` went: the App keeps the GitHub client a signed-in person's calls go through beside the sign-in (`web::SignedIn`), and `sign_in_with` takes both. `ObeyaAccess` stayed in the workshop as `workshop::obeya::ObeyaAccess`, beside `NOT_ON`. The auth tests run on a SignIn fake (`Forge`) with the same inputs, and three new ones drive `finish` through it; the authorize URL test moved to the workshop's github.rs tests and Obeya's access tests to its obeya.rs tests. New check `workshop-auth-inward` at 0; `workshop-auth` in the patterns of `core-inward`, `adapters-inward` and `shared-inward`; `tests-reach` 263 to 262 (workshop 35 to 33 at the root, workshop-auth 1); `github-rest-paths` 109, auth.rs's one now github.rs's; every other count unchanged; public items 4563 before and after; `api/surface-1.0.txt` unchanged. retired.names: `workshop::auth`, `workshop::presence`, `Auth::gh`, `auth::authorize_url`, `auth::ObeyaAccess`, `workshop_auth::ObeyaAccess`, `workshop_auth::authorize_url`, `Oauth` | #1571 |
 | 2026-11-22 | I7 step 12, `provision` (a tests-first commit, a pure `git mv` commit, then the edits): create (with Runner and System), adopt, lifecycle, hold, journal, archive, analytics, history, disk, backend.rs, github.rs and the layout module moved whole into the new crate, with their tests; industry asks `provision::<module>`, with no re-export left. The file lock went to settings (`settings::lock_as`, `Held`, `Locked`), `alerts::stamp` to `wire::stamp`, and the liveness probe's impl on `Incus` to industry's liveness.rs (on `Incus::exec_in`, which builds `exec <container> --` in the adapter, so no incus argv leaves backend.rs), so provision names no loop module; `Step::new`, `unless_cmd`, `input` and `boot_step` are public. The tests that run the built program stay in industry (adopt_command, disk_command, journal_command, lifecycle_command, supported, bootstrap_download), and industry's common fake GitHub went to `testing::fake_github_app`. fleet asks `provision::layout` (the fleet's directory and plan file joined it) and its release names, drops layout.rs, releases.rs' copies and its dev-dependency on industry. The ANALYTICS path and contract.md's sends row moved. New checks `provision-inward` 0 and `provision-loop` 1 (D3); provision in the patterns of `core-inward`, `adapters-inward` and `shared-inward`; `repo-names` 7 to 6, `tests-github-paths` 192 to 186, `github-rest-paths` 109 to 112, `fake-github-shapes` 25 to 31 (rescoped to the moved fake), `untyped-fakes` 108 to 111; `tests-reach` 262. Public items 4588 to 4595; `api/surface-1.0.txt` unchanged. The gate on this host (128 cores, warm): 198 s, 176 s under `taskset -c 0-15` | #1572 |
+| 2026-11-22 | #1562, only by the verb (the owner: industry 2.0 manages tehas 2.0 factories only): tehas vendored at 783f84f0 (tehas#2813, `answer` in `tehas api --json`); factory-api `ANSWER` in `OPTIONAL`, a test holding `NEEDED` and `OPTIONAL` to the vendored `features.txt`; the sync reads `answer` with the start order (`watch::Ordering::features`); one decision, `ticket_chat::answer_route`: the new press to `tehas answer`, a factory without `answer` 409 (said by the feature), the old press 409, before the read 503, never a tick; the ticket view and proposals greyed by the same decision; `Ordering::start_order` went, its test on `features()`; `act.answer.json` re-recorded as the 409; `question.answers` left open, since no factory read gives tehas's question record; I9 says `LOWEST` rises to v2.0.0 at the trio | #1576 |
+| 2026-11-22 | I9, the Protolab (tehas T14, tehas#2826; tehas-obeya#80): factory-api's `Status::prototypes` and `Prototype` go (4 lines of `api/surface-1.0.txt`, listed in the contract's "Changed in 2.0"); `label::PROTOTYPE` goes and `label::DROPPED_UPSTREAM` holds `tehas:prototype` apart for the labels test until tehas's T14 is vendored; the ticket page's Prototype stage, `progress::Lab`, `lab_url`, `Mark::Skip` and `Part::Ago` go, and the renderer's part kind `ago` with them (a stage fact's `ago` stays); the Obeya samples with a progress line re-recorded; `factory create` asks only `tehas-preview.timer` before it starts the edge router; the contract's rules let a public name go before I9 when the owner's 2.0 decision removes its thing (#1550, #1577); every check's count unchanged | #1577 |

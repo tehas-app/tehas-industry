@@ -23,7 +23,13 @@ so the names are written down and a test holds them.
   contract until the release that ships it. Then its names join the list.
 - Until v1.0.0-rc.1, the freeze, a public name may still go or change: the
   plan's "Before the freeze" lists those that will. From rc.1 on, nothing on
-  the list goes.
+  the list goes in 1.x.
+- On `refactor/coding-standard-v2`, the branch industry 2.0 is made on, a
+  public name may go before step I9 when the owner's 2.0 decision removes
+  the thing it names and "Changed in 2.0" below lists it with its readers.
+  Such a pull request writes the list again and adds the name to
+  `retired.names`. The cases: #1550 (the owner allowed factory-api's new
+  items) and #1577 (the Protolab).
 
 ## How the list is kept
 
@@ -177,7 +183,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 
 | Sample | Status | Top-level fields of the body | Standing |
 | --- | --- | --- | --- |
-| `act.answer.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: not in Obeya's MANIFEST |
+| `act.answer.json` | 409 | `error` | recorded only: not in Obeya's MANIFEST; the old press refused (#1562), goes at the contract step |
 | `act.answer.not-allowed.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
 | `act.answer.not-yours.json` | 403 | `error` | public from 2.0.0 (tehas-obeya#61) |
 | `act.answer.nothing-waits.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
@@ -247,7 +253,8 @@ lists the top-level fields; the nested ones are as the sample holds them.
 **The answer press** (tehas-obeya#61, tehas#2782). tehas 2.0 retires the
 tick box as a way to answer the factory, and a question is answered through
 its verb `tehas answer`. The answer action of `POST
-/obeya/f/<factory>/ticket/<n>/act` takes the new press beside the old one:
+/obeya/f/<factory>/ticket/<n>/act` takes the new press. The old press is
+refused with 409 until the contract step removes it (below):
 
 ```json
 {"issue": 434, "choice": "option:2", "by": "janit"}
@@ -271,6 +278,39 @@ its verb `tehas answer`. The answer action of `POST
   acts on it, and the same answer sent again meanwhile is refused, as every
   press is.
 
+**Only by `tehas answer`.** Industry 2.0 answers a question through the verb
+alone. Whether a factory has it is read from its feature word `answer`
+(`factory_api::ANSWER`) in `tehas api --json`, never from its version; the
+sync reads the features with the factory's start order, at most every ten
+minutes. `factory_api::LOWEST` stays v1.0.0 until the trio's signed pull,
+where it rises to tehas v2.0.0; until then a factory is managed from
+v1.0.0, but answered only when it has `answer`. Before anything runs:
+
+- every answer press to a factory whose features do not list `answer`, of
+  either shape, is refused with 409, "This factory has no `tehas answer`;
+  industry 2.0 needs tehas 2.0, whose factories do.";
+- the old press, `{"kind": "answer", "choice": "<box>"}`, is refused with
+  409, "This factory reads no ticked box. Answer with the choice's word, as
+  {issue, choice, by}." A box's label is not mapped to a choice word: tehas
+  exposes no read of its question record, the list `tehas answer` checks a
+  choice against, and a box's place is not taken for it;
+- before the sync has read the features, an answer press is refused with
+  503, "The factory's features have not been read yet. Try again in a
+  minute."
+
+No answer press writes a tick on GitHub. The ticket view runs the same
+decision: its answer buttons and a proposed answer send a box's label, so
+they come greyed out, with the refusal's sentence in `question.why` (and in
+the proposal's `why`), until `tehas question` (tehas T12.1d) gives each box
+its choice word and the buttons move onto the new press.
+
+**Refused before Obeya moves.** From #1576 on `refactor/coding-standard-v2`
+the old press is refused before Obeya 1.0 sends the new one: its switch
+comes after its O4.6, so Obeya's answer buttons get 409 until then. That is
+the owner's call of 2026-11-22: industry 2.0 ships only as the trio, with
+industry, Obeya and the factories upgraded together; nothing from the
+branch is deployed, and Obeya's branch moves before the trio.
+
 Every status the press sends, each with `{"error"}` but 200:
 
 | Status | When | Sample |
@@ -282,14 +322,16 @@ Every status the press sends, each with `{"error"}` but 200:
 | 409 | The factory is kept by labels alone | |
 | 409 | The same answer waits already | |
 | 409 | No question of that kind waits, or it does not offer that option (tehas's 3) | `act.answer.nothing-waits.json` |
+| 409 | The factory's features do not list `answer` | |
+| 409 | The old press, a box's label | `act.answer.json` (recorded only) |
 | 502 | The factory did not keep it: its store failed (tehas's 1), it refused an argument (64), or the gate failed | |
-| 503 | The workshop has no way to the factory | |
+| 503 | The workshop has no way to the factory, or has not read its features yet | |
 | 504 | The gate did not answer in time: the answer may be recorded, and the ticket shows it on its next look | |
 
 The press is public from industry 2.0.0. The ticket page's own press,
 `POST /api/<factory>/ticket/<n>/act`, takes the same body. The old answer
-press, `{"kind": "answer", "choice": "<box>"}`, which ticks the box on
-GitHub, and its `act.answer.json` go in 2.0.0, once Obeya 1.0 has moved to
+press, `{"kind": "answer", "choice": "<box>"}`, refused as above, goes with
+its `act.answer.json` and the tick code in 2.0.0, once Obeya 1.0 has moved to
 the new press: that is the contract step, a later pull request, with
 `retired.names`.
 
@@ -562,13 +604,14 @@ decision of 2026-11-22). Industry goes first. Each removed name is in
 Not on the list, and gone with it:
 
 - `queue::ticket::label::PROTOTYPE`: industry never wrote `tehas:prototype`.
-  It no longer requires the label in tehas's `labels.tsv`, and a vendored
-  file that still lists it passes.
+  It no longer requires the label in tehas's `labels.tsv`.
+  `label::DROPPED_UPSTREAM` names it until tehas's T14 is vendored, and
+  the labels test fails once the file drops it, so the exemption goes then.
 - The ticket page's Prototype stage: the progress line starts at In line.
   Obeya's answers that carry a progress line (`ticket*.json`, `act*.json`)
   lose the stage with key `proto` and the mark `skip`, and each `at` moves
   down by one. The field names stay; the values are not promised (see
-  "Obeya's answers").
+  "Obeya's answers"). Obeya took it in tehas-obeya#80.
 - `factory create` starts the edge router where `tehas-preview.timer` is
   enabled. `tehas-protolab.timer` is no longer asked about.
 

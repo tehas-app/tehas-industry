@@ -374,6 +374,18 @@ async fn server_full(
     host_sites: bool,
     terminals: bool,
 ) -> Server {
+    server_read(assistant, landing, host_sites, terminals, Some(true)).await
+}
+
+/// [`server_full`], with the factory's features read as `answer` says:
+/// whether they list `answer`, or None for a sync that has not read them.
+async fn server_read(
+    assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
+    landing: &str,
+    host_sites: bool,
+    terminals: bool,
+    answer: Option<bool>,
+) -> Server {
     let d = dir();
     let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
@@ -448,6 +460,10 @@ async fn server_full(
         app.keep_assistant(ask, [(MANAGED.to_owned(), runs)].into());
     }
     app.keep_floor(Arc::new(Floors(fake.clone())));
+    // A tehas 2.0 factory, as the sync reads its features.
+    if let Some(has) = answer {
+        app.answer_read(MANAGED, has);
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.clone().serve(listener));
@@ -1157,7 +1173,7 @@ async fn a_decision_by_anyone_shows_in_every_chat() {
 }
 
 #[tokio::test]
-async fn an_answer_counts_only_from_an_account_the_factory_takes_work_from() {
+async fn the_choices_are_offered_greyed_and_the_old_press_is_refused() {
     let s = server().await;
     let body = "The plan has one open point.\n\n- [ ] Update this issue\n- [ ] End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
     let question = comment("tehas-app[bot]", body);
@@ -1167,46 +1183,102 @@ async fn an_answer_counts_only_from_an_account_the_factory_takes_work_from() {
         theirs["question"]["choices"],
         json!(["Update this issue", "End this planning session"])
     );
-    assert_eq!(theirs["question"]["why"], json!(ticket_chat::NOT_ALLOWED));
-    let (status, _) = s
-        .act(
-            &s.mate,
+    // The buttons send a box's label, which the route refuses for everyone,
+    // so they are greyed out with its reason, before who may answer.
+    for who in [&s.mate, &s.janit] {
+        let v = s.view(who, MANAGED, 398).await;
+        assert_eq!(v["question"]["why"], json!(ticket_chat::OLD_PRESS));
+    }
+    // The old press, a box's label, is refused for everyone: a tehas 2.0
+    // factory reads no ticked box.
+    for who in [&s.mate, &s.janit] {
+        let (status, v) = s
+            .act(
+                who,
+                MANAGED,
+                398,
+                json!({"kind": "answer", "choice": "Update this issue"}),
+            )
+            .await;
+        assert_eq!(status, 409, "{v}");
+        assert_eq!(v["error"], ticket_chat::OLD_PRESS);
+    }
+    assert!(s.fake.writes().is_empty() && s.fake.ticks.lock().unwrap().is_empty());
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+}
+
+/// From the sync's read of the features to the press and the page: a pass
+/// of a factory that lists `answer` lets the new press through to `tehas
+/// answer`, and one of a factory that does not refuses it with 409. The
+/// page's answer buttons, which send a box's label, and a proposed answer
+/// are greyed out with the route's own reason either way, and before any
+/// read.
+#[tokio::test]
+async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
+    let s = server().await;
+    let body = "The plan has one open point.\n\n- [ ] Update this issue\n- [ ] End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
+    s.fake.put(issue(
+        398,
+        &["tehas:question"],
+        vec![comment("tehas-app[bot]", body)],
+    ));
+    let proposed = json!({"kind": "answer", "choice": "Update this issue"});
+    s.store
+        .chat_turn(
             MANAGED,
             398,
-            json!({"kind": "answer", "choice": "Update this issue"}),
+            "janit",
+            seconds(),
+            ChatKind::Propose,
+            &proposed.to_string(),
+            false,
         )
-        .await;
-    assert_eq!(status, 409);
-    let (status, v) = s
-        .act(
-            &s.janit,
-            MANAGED,
-            398,
-            json!({"kind": "answer", "choice": "Something else"}),
+        .unwrap();
+    let press = json!({"issue": 398, "choice": "retry", "by": "janit"});
+    let says = |v: &Value| {
+        let row = v["chat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "propose")
+            .cloned()
+            .unwrap();
+        (
+            v["question"]["why"].clone(),
+            row["enabled"].clone(),
+            row["why"].clone(),
         )
-        .await;
-    assert_eq!(status, 409);
-    assert_eq!(v["error"], ticket_chat::NOT_A_CHOICE);
+    };
+    let unread = server_read(None, "http://industry.example.org", false, false, None).await;
+    unread.fake.put(issue(
+        398,
+        &["tehas:question"],
+        vec![comment("tehas-app[bot]", body)],
+    ));
+    let v = unread.view(&unread.janit, MANAGED, 398).await;
+    assert_eq!(v["question"]["why"], ticket_chat::ANSWERS_UNREAD, "{v}");
+
+    crate::watch::pass_on(&s.app, &s.store, vec!["status", "limit", "start-order"]).await;
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let why = json!(ticket_chat::NO_VERB);
+    assert_eq!(says(&v), (why.clone(), json!(false), why), "{v}");
+    let (status, v) = s.act(&s.janit, MANAGED, 398, press.clone()).await;
+    assert_eq!((status, &v["error"]), (409, &json!(ticket_chat::NO_VERB)));
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+
+    crate::watch::pass_on(
+        &s.app,
+        &s.store,
+        vec!["status", "limit", "start-order", "answer"],
+    )
+    .await;
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let why = json!(ticket_chat::OLD_PRESS);
+    assert_eq!(says(&v), (why.clone(), json!(false), why), "{v}");
+    let (status, v) = s.act(&s.janit, MANAGED, 398, press).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(s.fake.answers.lock().unwrap().len(), 1);
     assert!(s.fake.ticks.lock().unwrap().is_empty());
-    let (status, _) = s
-        .act(
-            &s.janit,
-            MANAGED,
-            398,
-            json!({"kind": "answer", "choice": "Update this issue"}),
-        )
-        .await;
-    assert_eq!(status, 200);
-    // The answer is the person's tick on the factory's question, and no
-    // comment, which tehas would read as a reply.
-    assert!(s.fake.writes().is_empty());
-    let ticks = s.fake.ticks.lock().unwrap().clone();
-    assert_eq!(ticks.len(), 1);
-    assert_eq!(
-        ticks[0].0.after,
-        body.replace("- [ ] Update this issue", "- [x] Update this issue")
-    );
-    assert_eq!(ticks[0].1, "tok-janit");
 }
 
 /// The ticket page's answer press of industry 2.0 goes to the factory's
@@ -3805,7 +3877,7 @@ fn routes(page: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_label_with_odd_spacing_is_offered_as_tehas_reads_it_and_ticks() {
+async fn a_label_with_odd_spacing_is_offered_as_tehas_reads_it() {
     let s = server().await;
     let body = "Which?\n\n- [ ]  Draw  it by hand \n- [ ] End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
     s.fake.put(issue(
@@ -3819,29 +3891,6 @@ async fn a_label_with_odd_spacing_is_offered_as_tehas_reads_it_and_ticks() {
         v["question"]["choices"],
         json!([label, "End this planning session"])
     );
-    // The trimmed words are not the box.
-    let (status, e) = s
-        .act(
-            &s.janit,
-            MANAGED,
-            398,
-            json!({"kind": "answer", "choice": "Draw it by hand"}),
-        )
-        .await;
-    assert_eq!(status, 409);
-    assert_eq!(e["error"], ticket_chat::NOT_A_CHOICE);
-    let (status, _) = s
-        .act(
-            &s.janit,
-            MANAGED,
-            398,
-            json!({"kind": "answer", "choice": label}),
-        )
-        .await;
-    assert_eq!(status, 200);
-    let ticks = s.fake.ticks.lock().unwrap().clone();
-    assert_eq!(ticks.len(), 1);
-    assert_eq!(ticks[0].0.after, body.replace("- [ ]  Draw", "- [x]  Draw"));
 }
 
 // --- the planning question and pending presses, pure --------------------
@@ -3878,6 +3927,27 @@ fn the_question_ticked_is_the_factorys_newest_of_this_ticket() {
     assert_eq!(q.id, 5);
     assert_eq!(q.body, Q2);
     assert_eq!(ticket_chat::plan_question(&i, 9, &machine()), None);
+}
+
+/// The one decision of an answer press: by `tehas answer` on a factory
+/// whose features list `answer`, and refused otherwise, before anything
+/// runs.
+#[test]
+fn an_answer_goes_by_tehas_answer_or_nowhere() {
+    use factory_api::factory::{AnswerAsk, Choice};
+    use ticket_chat::{AnswerPress, AnswerRefused, answer_route};
+    let ask = AnswerAsk::new(7, Choice::End, "janit").unwrap();
+    let new = AnswerPress::Ask(&ask);
+    let old = AnswerPress::Label("End this planning session");
+    assert_eq!(answer_route(Some(true), new), Ok(&ask));
+    assert_eq!(answer_route(Some(true), old), Err(AnswerRefused::OldPress));
+    for press in [new, old] {
+        assert_eq!(answer_route(Some(false), press), Err(AnswerRefused::NoVerb));
+        assert_eq!(answer_route(None, press), Err(AnswerRefused::Unread));
+    }
+    assert_eq!(AnswerRefused::NoVerb.says(), ticket_chat::NO_VERB);
+    assert_eq!(AnswerRefused::OldPress.says(), ticket_chat::OLD_PRESS);
+    assert_eq!(AnswerRefused::Unread.says(), ticket_chat::ANSWERS_UNREAD);
 }
 
 #[test]
