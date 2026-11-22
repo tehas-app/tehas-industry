@@ -31,7 +31,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**"]
 comment = "//"
 max = 30
-why = "At e0c2fdae: millwright/src/github.rs 9, workshop/src/github.rs 8, workshop/src/fields.rs 5, millwright/src/factory/read.rs 4, industry/src/reviews.rs 2, millwright/src/approvals.rs 1, millwright/src/stale.rs 1. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; the fake writes no document (it routes by query text, counted by fake-github-shapes), so its share is 0. Aim 0. I4: each document moves into the adapter behind a named read. Since I7 (#1556) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same. I7 step 9 moved the workshop's fields.rs, github.rs into crates/workshop-sync/src, so the workshop paths above for those files read workshop-sync now; the count is the same."
+why = "At e0c2fdae: millwright/src/github.rs 9, workshop/src/github.rs 8, workshop/src/fields.rs 5, millwright/src/factory/read.rs 4, industry/src/reviews.rs 2, millwright/src/approvals.rs 1, millwright/src/stale.rs 1. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; the fake writes no document (it routes by query text, counted by fake-github-shapes), so its share is 0. Aim 0. I4: each document moves into the adapter behind a named read. Since I7 (#1556) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same. I7 step 9 moved the workshop's fields.rs, github.rs into crates/workshop-sync/src, so the workshop paths above for those files read workshop-sync now; the count is the same. I7 step 14 moved industry's reviews.rs into crates/industry-loop/src, so the industry paths above for those files read crates/industry-loop now; the count is the same."
 
 [[check]]
 id = "github-calls"
@@ -78,7 +78,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**"]
 comment = "//"
 max = 7
-why = "At e0c2fdae: millwright/src/github.rs 3, industry/src/host/github_setup.rs 1, industry/src/reviews.rs 1, workshop/src/github.rs 1, workshop/src/obeya.rs 1. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. Aim 0. I4: the ports' named outcomes (refused, not found, spent, failed) replace the text. Since I7 (#1556) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same. I7 step 9 moved the workshop's github.rs, obeya.rs into crates/workshop-sync/src, so the workshop paths above for those files read workshop-sync now; the count is the same."
+why = "At e0c2fdae: millwright/src/github.rs 3, industry/src/host/github_setup.rs 1, industry/src/reviews.rs 1, workshop/src/github.rs 1, workshop/src/obeya.rs 1. Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture; its share is 0. Aim 0. I4: the ports' named outcomes (refused, not found, spent, failed) replace the text. Since I7 (#1556) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same. I7 step 9 moved the workshop's github.rs, obeya.rs into crates/workshop-sync/src, so the workshop paths above for those files read workshop-sync now; the count is the same. I7 step 14 moved industry's reviews.rs into crates/industry-loop/src, so the industry paths above for those files read crates/industry-loop now; the count is the same."
 
 [[check]]
 id = "github-remote-parse"
@@ -100,7 +100,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/github-client/**"]
 comment = "//"
 max = 21
-why = "At e0c2fdae: industry/src/host/github_setup.rs 5, xtask/src/lib.rs 3, industry/src/alerts.rs 2, patrol/src/provenance.rs 2, and 10 in 10 more files (concierge/src/draft.rs, factory-api/src/tests/host_message.rs, factory-api/src/tests/tehas_samples.rs, industry/src/toolchain.rs, industry/src/workshop.rs, millwright/src/comment.rs, patrol/src/lib.rs, wizard/src/web.rs, workshop/src/pages.rs, workshop/src/rpc.rs). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture: testing/src/fake_github.rs 1 (the filed issue's html_url), so 22 to 23. A strip_prefix of the URL is a parse, counted by github-remote-parse, so it is left out here. Aim 0 outside the adapter; xtask's vendoring download (3) and patrol's pinned release URLs (3) are a written floor (docs/architecture.md, Floors). I4. Since I7 (#1556) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same. Since #1563 xtask builds its release download URLs from one `repo_url`, so xtask 3 to 1 and 23 to 21. I7 step 13 (#1583) moved industry's workshop.rs, wizard.rs, obeya.rs, concierge.rs, toolchain.rs and host/names.rs into crates/service-containers/src, and their tests into crates/service-containers/tests/it (host_names.rs as names.rs), so the industry paths above for those files read crates/service-containers now; the count is the same."
+why = "At e0c2fdae: industry/src/host/github_setup.rs 5, xtask/src/lib.rs 3, industry/src/alerts.rs 2, patrol/src/provenance.rs 2, and 10 in 10 more files (concierge/src/draft.rs, factory-api/src/tests/host_message.rs, factory-api/src/tests/tehas_samples.rs, industry/src/toolchain.rs, industry/src/workshop.rs, millwright/src/comment.rs, patrol/src/lib.rs, wizard/src/web.rs, workshop/src/pages.rs, workshop/src/rpc.rs). Since #1552 the shared fakes count (R7: a fake shaped by the supplier's wire is a break), as tehas-obeya counts its fixture: testing/src/fake_github.rs 1 (the filed issue's html_url), so 22 to 23. A strip_prefix of the URL is a parse, counted by github-remote-parse, so it is left out here. Aim 0 outside the adapter; xtask's vendoring download (3) and patrol's pinned release URLs (3) are a written floor (docs/architecture.md, Floors). I4. Since I7 (#1556) github-app is github-client's `app` module, so `allowed` names github-client alone; the count is the same. Since #1563 xtask builds its release download URLs from one `repo_url`, so xtask 3 to 1 and 23 to 21. I7 step 13 (#1583) moved industry's workshop.rs, wizard.rs, obeya.rs, concierge.rs, toolchain.rs and host/names.rs into crates/service-containers/src, and their tests into crates/service-containers/tests/it (host_names.rs as names.rs), so the industry paths above for those files read crates/service-containers now; the count is the same. I7 step 14 moved industry's alerts.rs into crates/industry-loop/src, so the industry paths above for those files read crates/industry-loop now; the count is the same."
 
 [[check]]
 id = "gh-token"
@@ -207,7 +207,7 @@ pattern = '(factory-api|\.\./\.\.)/tests/fixtures/'
 files = ["crates/**/*.rs"]
 comment = "//"
 max = 24
-why = "At e0c2fdae: factory-api/src/tests/factory_api.rs 7, wizard/tests/it/web.rs 3, workshop/tests/it/ticket_page.rs 3, industry/tests/it/loop.rs 2, control/tests/it/control.rs 1, factory-api/src/tests/order.rs 1, factory-api/src/tests/plugin_skills.rs 1, factory-api/src/tests/refresh.rs 1, and 5 in 5 more files. Aim 0. I6: the tests read the vendor/tehas/api samples; the copies go."
+why = "At e0c2fdae: factory-api/src/tests/factory_api.rs 7, wizard/tests/it/web.rs 3, workshop/tests/it/ticket_page.rs 3, industry/tests/it/loop.rs 2, control/tests/it/control.rs 1, factory-api/src/tests/order.rs 1, factory-api/src/tests/plugin_skills.rs 1, factory-api/src/tests/refresh.rs 1, and 5 in 5 more files. Aim 0. I6: the tests read the vendor/tehas/api samples; the copies go. I7 step 14 moved the test file loop.rs into crates/industry-loop/tests/it, so the industry paths above for those files read crates/industry-loop now; the count is the same."
 
 [[check]]
 id = "label-words"
@@ -234,10 +234,10 @@ id = "industry-labels"
 rule = "R1"
 what = "every label industry writes on GitHub is a constant of queue::ticket::industry"
 pattern = '"name":\s*settings::CONCIERGE|const LABEL: &str|"from:millwright"|"untriaged"|format!\("(component|severity):|format!\("\{LABEL\}:'
-files = ["crates/industry/src/**/*.rs", "crates/provision/src/**/*.rs", "crates/service-containers/src/**/*.rs", "crates/millwright/src/**/*.rs"]
+files = ["crates/industry/src/**/*.rs", "crates/industry-loop/src/**/*.rs", "crates/provision/src/**/*.rs", "crates/service-containers/src/**/*.rs", "crates/millwright/src/**/*.rs"]
 comment = "//"
 max = 0
-why = "0 since I2 (7 at e0c2fdae): concierge, om, om:<priority>, component:, severity:, from:millwright, untriaged and security are consts and builders of queue::ticket::industry. They stay out of its ALL, the public list: whether concierge and the backlog labels are public is the owner's (om's are building). I7 step 12 (#1572) reads crates/provision/src too, since the modules that moved there from industry write to GitHub through the same code; 0 before and after. I7 step 13 (#1583) reads crates/service-containers/src too, where the concierge's container writes its label with `queue::ticket::industry::CONCIERGE`; 0 before and after."
+why = "0 since I2 (7 at e0c2fdae): concierge, om, om:<priority>, component:, severity:, from:millwright, untriaged and security are consts and builders of queue::ticket::industry. They stay out of its ALL, the public list: whether concierge and the backlog labels are public is the owner's (om's are building). I7 step 12 (#1572) reads crates/provision/src too, since the modules that moved there from industry write to GitHub through the same code; 0 before and after. I7 step 13 (#1583) reads crates/service-containers/src too, where the concierge's container writes its label with `queue::ticket::industry::CONCIERGE`; 0 before and after. I7 step 14 reads crates/industry-loop/src too, where the loop's alerts went (they set the pause label's word through `queue::ticket::label::PAUSE`); 0 before and after."
 
 [[check]]
 id = "markers"
@@ -333,7 +333,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/workshop-sessions/src/session.rs"]
 comment = "//"
 max = 1
-why = "At e0c2fdae: industry/src/liveness.rs 1, workshop/src/session.rs 1. session.rs, the owner today (the map's row), is in allowed since #1552, so the check counts the copy: industry/src/liveness.rs 1. Aim 0; I8 moves the type into wire, and allowed moves with it. Since I7 step 7 session.rs is workshop-sessions' (crates/workshop-sessions/src/session.rs), and allowed moved with it; the count is the same."
+why = "At e0c2fdae: industry/src/liveness.rs 1, workshop/src/session.rs 1. session.rs, the owner today (the map's row), is in allowed since #1552, so the check counts the copy: industry/src/liveness.rs 1. Aim 0; I8 moves the type into wire, and allowed moves with it. Since I7 step 7 session.rs is workshop-sessions' (crates/workshop-sessions/src/session.rs), and allowed moved with it; the count is the same. I7 step 14 moved industry's liveness.rs into crates/industry-loop/src, so the industry paths above for those files read crates/industry-loop now; the count is the same."
 
 [[check]]
 id = "live-json"
@@ -344,7 +344,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/gateway/src/live.rs"]
 comment = "//"
 max = 8
-why = "At e0c2fdae: industry/src/usage.rs 5, industry/src/usage_db.rs 2, industry/src/main.rs 1. Aim 0. I8."
+why = "At e0c2fdae: industry/src/usage.rs 5, industry/src/usage_db.rs 2, industry/src/main.rs 1. Aim 0. I8. I7 step 14 moved industry's usage.rs, usage_db.rs into crates/industry-loop/src, so the industry paths above for those files read crates/industry-loop now; the count is the same."
 
 [[check]]
 id = "foreign-sql"
@@ -532,7 +532,7 @@ files = ["crates/**/tests/**/*.rs"]
 allowed = ["crates/github-client/tests/**"]
 comment = "//"
 max = 25
-why = "Added by #1552, at today's count. Tests read the query a fake was sent and match its text: workshop/tests/it/github.rs 10, industry/tests/it/reviews.rs 5, millwright/tests/it/issue_read.rs 3, millwright/tests/it/industry.rs 2, and 5 in 5 more millwright test files (factory.rs, factory_read.rs, github_reach/mod.rs, mem.rs, release.rs). The adapter's contract tests (github-client) are allowed. Aim 0. I1 with I4: the fake tracker answers named reads."
+why = "Added by #1552, at today's count. Tests read the query a fake was sent and match its text: workshop/tests/it/github.rs 10, industry/tests/it/reviews.rs 5, millwright/tests/it/issue_read.rs 3, millwright/tests/it/industry.rs 2, and 5 in 5 more millwright test files (factory.rs, factory_read.rs, github_reach/mod.rs, mem.rs, release.rs). The adapter's contract tests (github-client) are allowed. Aim 0. I1 with I4: the fake tracker answers named reads. I7 step 14 moved the test file reviews.rs into crates/industry-loop/tests/it, so the industry paths above for those files read crates/industry-loop now; the count is the same."
 
 [[check]]
 id = "pages-untyped"
@@ -737,11 +737,21 @@ max = 1
 why = "Added by I7 step 12 at 1, its own check because the brief's rule \"provision names no loop\" and the owner's D3 cannot both be 0: `limit_known` stays in industry_loop::control (D3, 2026-11-22), and provision/src/lifecycle.rs:161 is its one use in provision. The Cargo line cannot say which items are used, so review holds the use to that one; any other use of industry_loop in provision is a new edge and needs the owner's word. Aim 1 while D3 holds; 0 if `limit_known` ever moves below both crates."
 
 [[check]]
+id = "industry-loop-inward"
+rule = "R8"
+what = "industry-loop depends on no industry-host, service-containers or industry: the loop sits below the host's commands and the binary, and what only they have comes in as an argument"
+pattern = '^\s*(industry-host|service-containers|industry)\s*=|package\s*=\s*"(industry-host|service-containers|industry)"'
+files = ["crates/industry-loop/Cargo.toml"]
+comment = "#"
+max = 0
+why = "Added by I7 step 14, the pull request that brings the loop's modules into industry-loop, at 0 (plan, I7, \"The edge rules of the new crates\": the plan names none for industry-loop, so this one is the shell crate's, as steps 12 and 13 added theirs). Dev-dependencies count too: testing is the only one. What the loop read of the binary's crates comes in from main.rs: the workshop's container and state through industry's `WorkshopProbe` (the liveness `Probe` impl), and the disk guard's hold in `tick::StateDir`, which main.rs reads with `provision::disk::hold_beside`. provision is not named here, and cannot be: it names industry-loop for D3 (`provision-loop`), so cargo refuses the cycle. industry-host does not exist yet (step 15); it is named now so the rule holds from the start."
+
+[[check]]
 id = "service-containers-inward"
 rule = "R8"
-what = "service-containers depends on no industry-host or industry-loop: the services' containers sit below the host's commands, which make them; the loop reads the workshop's container name and state until step 14 moves them, and the containers need nothing of the loop"
+what = "service-containers depends on no industry-host or industry-loop: the services' containers sit below the host's commands, which make them, and the containers need nothing of the loop"
 pattern = '^\s*(industry-host|industry-loop|industry)\s*=|package\s*=\s*"(industry-host|industry-loop|industry)"'
 files = ["crates/service-containers/Cargo.toml"]
 comment = "#"
 max = 0
-why = "Added by I7 step 13 (#1583), the pull request that creates service-containers, at 0 (plan, I7, \"The edge rules of the new crates\"). Dev-dependencies count too: testing, base64, and the wizard and concierge crates, whose config readers the tests hold the written configs to. industry-host depends on service-containers (init applies the names, upgrade asks whether the workshop's container is there), so naming it would make a cycle. industry-loop is named because the loop reads the workshop's state and container name (liveness.rs, line.rs), the other way, and the containers need nothing of the loop; provision names industry-loop for D3 alone, which reaches service-containers only through provision. industry, the binary it was carved from, is named too: the host's skills record (`host::skill_repos::installed`) is read in main.rs and passed in as `workshop::Skills`, industry's version is passed to Obeya (step 10), and the signature check Obeya asks is provision's (`layout::release::verify_obeya`), not host::release's. industry-host does not exist yet (step 15); it is named now so the rule holds from the start."
+why = "Added by I7 step 13 (#1583), the pull request that creates service-containers, at 0 (plan, I7, \"The edge rules of the new crates\"). Dev-dependencies count too: testing, base64, and the wizard and concierge crates, whose config readers the tests hold the written configs to. industry-host depends on service-containers (init applies the names, upgrade asks whether the workshop's container is there), so naming it would make a cycle. industry-loop is named because the containers need nothing of the loop; since I7 step 14 the loop does not name the workshop's container or state either: industry's `WorkshopProbe` gives them to it; provision names industry-loop for D3 alone, which reaches service-containers only through provision. industry, the binary it was carved from, is named too: the host's skills record (`host::skill_repos::installed`) is read in main.rs and passed in as `workshop::Skills`, industry's version is passed to Obeya (step 10), and the signature check Obeya asks is provision's (`layout::release::verify_obeya`), not host::release's. industry-host does not exist yet (step 15); it is named now so the rule holds from the start."
