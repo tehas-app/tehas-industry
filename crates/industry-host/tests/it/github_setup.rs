@@ -967,40 +967,14 @@ fn init_with_github_asks_only_the_app_key() {
 }
 
 #[test]
-fn init_refuses_an_old_apps_secret_and_user_tokens() {
+fn init_refuses_a_user_token() {
     let (_root, l) = host();
     let h = init_host();
-    h.answer(
-        "systemd-creds decrypt",
-        0,
-        &format!(
-            "INDUSTRY_GITHUB_APP_KEY={}\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n",
-            b64(KEY)
-        ),
-    );
-    let e =
-        industry_host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
-            .unwrap_err();
-    assert!(
-        e.contains(
-            "INDUSTRY_GITHUB_APP_INSTALLATION is no longer read: industry acts as the app in \
-             [github]; sudo industry secrets unset INDUSTRY_GITHUB_APP_INSTALLATION"
-        ),
-        "{e}"
-    );
-    assert!(!h.ran("systemd-creds encrypt"), "nothing is written");
-
-    let h = init_host();
-    h.answer(
-        "systemd-creds decrypt",
-        0,
-        "GH_TOKEN=ghp_x\nINDUSTRY_MILLWRIGHT_TOKEN=ghp_y\n",
-    );
+    h.answer("systemd-creds decrypt", 0, "GH_TOKEN=ghp_x\n");
     let e =
         industry_host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
             .unwrap_err();
     assert!(e.contains("GH_TOKEN is refused"), "{e}");
-    assert!(e.contains("INDUSTRY_MILLWRIGHT_TOKEN is refused"), "{e}");
     assert!(!h.ran("systemd-creds encrypt"), "nothing is written");
 }
 

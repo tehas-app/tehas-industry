@@ -147,7 +147,7 @@ fn old_app_id(tokens: &str) -> Result<u64, String> {
 /// repository is public, else a token of its app's installation on the
 /// releases' owner that can read code and nothing else. `app_id` is `[github] app_id`, or
 /// the old ID secret; the key is in the shared secrets
-/// (`INDUSTRY_GITHUB_APP_KEY`, else the workshop's old name for it).
+/// (`INDUSTRY_GITHUB_APP_KEY`).
 pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<Option<String>, String> {
     let app = github_client::app::App::from(app_id, &settings::app_key(tokens)?)?;
     provision::github::release_token(r, &app, provision::layout::release::REPO)

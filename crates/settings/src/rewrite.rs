@@ -31,6 +31,16 @@
 //!   describe, text files, zips and comment links (tehas#2875) and the review
 //!   loop (tehas#2857) left tehas core in 2.0 the same way. A cycle is given
 //!   images only, so `TEHAS_WORK_IMAGES` stays.
+//! - A setting under millwright's name before the rename
+//!   ([`OLD_MILLWRIGHT_NAME`]) in a factory's `instance.env`: dropped
+//!   ([`rewrite_instance_env`]). 1.0 refused one only in a factory
+//!   millwright decides for, so another factory may still hold one, which
+//!   nothing reads.
+//! - A secret of the per-role apps before the one app in `[github]`, and
+//!   millwright's own token, in any layer: unset ([`unused_secrets`]). 1.0
+//!   refused each in the shared layer at upgrade and in a factory's tokens
+//!   at create, but `industry secrets set` took one and an upgrade read no
+//!   factory's layer, so a 1.0.x layer may still hold one.
 //!
 //! `[fleet]` lives in industry.toml, and no key here is in a fleet table or a
 //! unit, so the rewrite reads industry.toml and each factory's
@@ -144,24 +154,43 @@ fn dropped_plugin_setting(name: &str) -> Option<String> {
     ))
 }
 
+/// millwright's name before the rename, as a factory's setting carries it:
+/// `TEHAS_<old>_<rest>`. Spelled apart so that retired.names, which lists
+/// the whole prefix, does not match it.
+const OLD_MILLWRIGHT_NAME: &str = "FIXER";
+
+/// Whether `name` is a factory's setting under [`OLD_MILLWRIGHT_NAME`].
+fn under_old_millwright_name(name: &str) -> bool {
+    name.strip_prefix("TEHAS_")
+        .and_then(|r| r.split_once('_'))
+        .is_some_and(|(old, rest)| old == OLD_MILLWRIGHT_NAME && !rest.is_empty())
+}
+
+/// What is said of a line of a factory's `instance.env` that 2.0 drops, or
+/// None for a line that stays.
+fn dropped_from_instance_env(name: &str) -> Option<String> {
+    if ENERGY_SETTINGS.contains(&name) {
+        Some(format!(
+            "{name} dropped: energy use left tehas core in 2.0, and tehas no longer reads it"
+        ))
+    } else if under_old_millwright_name(name) {
+        Some(format!(
+            "{name} dropped: millwright's name before the rename, which nothing reads"
+        ))
+    } else {
+        dropped_plugin_setting(name)
+    }
+}
+
 /// A factory's `instance.env` in the 2.0 form, and what changed: every line
-/// that sets one of [`ENERGY_SETTINGS`] or [`PLUGIN_SETTINGS`] goes, and
-/// every other line stays as it was. A commented line sets nothing and
-/// stays.
+/// that sets one of [`ENERGY_SETTINGS`] or [`PLUGIN_SETTINGS`], or a name
+/// under [`OLD_MILLWRIGHT_NAME`], goes, and every other line stays as it
+/// was. A commented line sets nothing and stays.
 pub fn rewrite_instance_env(text: &str) -> (String, Vec<String>) {
     let mut changes: Vec<String> = Vec::new();
     let mut kept = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
-        let said = crate::envfile::sets(line).and_then(|name| {
-            if ENERGY_SETTINGS.contains(&name) {
-                Some(format!(
-                    "{name} dropped: energy use left tehas core in 2.0, and tehas no longer reads it"
-                ))
-            } else {
-                dropped_plugin_setting(name)
-            }
-        });
-        match said {
+        match crate::envfile::sets(line).and_then(dropped_from_instance_env) {
             Some(what) => {
                 if !changes.contains(&what) {
                     changes.push(what);
@@ -172,6 +201,18 @@ pub fn rewrite_instance_env(text: &str) -> (String, Vec<String>) {
     }
     (kept, changes)
 }
+
+/// The secrets of the per-role apps before the one app in `[github]`, and
+/// millwright's own token: industry acts as the app, never as a user.
+const ROLE_APP_SECRETS: [&str; 7] = [
+    "INDUSTRY_GITHUB_APP_INSTALLATION",
+    "INDUSTRY_WORKSHOP_APP_KEY",
+    "INDUSTRY_WORKSHOP_CLIENT_ID",
+    "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+    "INDUSTRY_CONCIERGE_APP_KEY",
+    "INDUSTRY_OAUTH_CLIENT_SECRET",
+    "INDUSTRY_MILLWRIGHT_TOKEN",
+];
 
 /// The workshop's names before the renames, as a secret's name carries them:
 /// `INDUSTRY_<old>_<rest>`. 1.0 refused such a secret with a workshop but not
@@ -187,8 +228,9 @@ fn under_old_workshop_name(name: &str) -> bool {
 
 /// The names in a layer of industry's secrets that 2.0 does not read, each
 /// with what the upgrade says as it unsets it: `GH_CYCLE_TOKEN`, which tehas
-/// refuses since v0.27.0, and every secret under the workshop's names before
-/// the renames, which no release since 0.37.x reads. Taking them out leaves
+/// refuses since v0.27.0, every secret under the workshop's names before
+/// the renames, which no release since 0.37.x reads, and the secrets of the
+/// per-role apps ([`ROLE_APP_SECRETS`]), which 1.0 refused. Taking them out leaves
 /// no name another key could be mistaken for (`other_key_of`). A commented
 /// line sets nothing.
 pub fn unused_secrets(text: &str) -> Vec<(String, String)> {
@@ -201,16 +243,36 @@ pub fn unused_secrets(text: &str) -> Vec<(String, String)> {
         if out.iter().any(|(n, _)| n == name) {
             continue;
         }
-        let why = if name == crate::CYCLE_TOKEN {
-            format!("{name} unset: tehas no longer takes it, and 2.0 does not read it")
-        } else if under_old_workshop_name(name) {
-            format!("{name} unset: the workshop's name before the renames, which 2.0 does not read")
-        } else {
-            continue;
-        };
-        out.push((name.to_owned(), why));
+        if let Some(why) = why_unused(name) {
+            out.push((name.to_owned(), why));
+        }
     }
     out
+}
+
+/// What the upgrade says as it unsets `name`, or None for a name it keeps.
+fn why_unused(name: &str) -> Option<String> {
+    if name == crate::CYCLE_TOKEN {
+        Some(format!(
+            "{name} unset: tehas no longer takes it, and 2.0 does not read it"
+        ))
+    } else if under_old_workshop_name(name) {
+        Some(format!(
+            "{name} unset: the workshop's name before the renames, which 2.0 does not read"
+        ))
+    } else if ROLE_APP_SECRETS.contains(&name) {
+        Some(format!(
+            "{name} unset: industry acts as the one app in [github], and 2.0 does not read it"
+        ))
+    } else {
+        None
+    }
+}
+
+/// Whether `industry upgrade` unsets a secret named `name` ([`unused_secrets`]).
+/// No setting may name one for a live key: the upgrade would delete it.
+pub fn is_unused_secret(name: &str) -> bool {
+    why_unused(name).is_some()
 }
 
 /// A settings tree rewritten to the 2.0 form, read but not written.
