@@ -550,18 +550,14 @@ impl<'a> Tehas<'a> {
             "follow" => self.mcp_follow(),
             "decisions" => {
                 // The tool's own answer, newest last, as status gives
-                // factory_status. Its limit is 1 to 200; the SSH path's
-                // default of 15 holds here too.
-                let n = if arg.is_empty() { "15" } else { arg };
-                let n = match num(n) {
-                    Ok(n) => n,
-                    Err(next) => return Some(next),
-                };
-                if n > 200 {
-                    say(format!("decisions reads at most 200, not {n}"));
-                    return Some(exit(64));
+                // factory_status. industry-mcp owns the limit, its default
+                // and its bounds: a number it refuses exits 64 with its own
+                // words.
+                let mut words = vec!["decisions"];
+                if !arg.is_empty() {
+                    words.push(arg);
                 }
-                match inherit(&mut self.mcp(&["decisions", &n.to_string()])) {
+                match inherit(&mut self.mcp(&words)) {
                     69 => no_mcp("decisions", "a tool of decisions"),
                     rc => exit(rc),
                 }

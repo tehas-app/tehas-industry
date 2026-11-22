@@ -208,3 +208,92 @@ async fn an_answer_that_is_not_the_gate_s_history_is_a_failed_read() {
         assert!(!err.contains("finished") && !err.contains("api"), "{err}");
     }
 }
+
+/// Industry's status is asked for as `status --json`. JSON that is not a
+/// status, a refused request and a body that is not JSON are failed reads,
+/// not an empty page.
+#[tokio::test(flavor = "current_thread")]
+async fn industry_s_status_is_asked_for_as_json() {
+    let gate = gate_running(
+        r#"[ "$*" = "status --json" ] || exit 77; echo '{"api":1,"at":1793280000,"pools":[]}'"#,
+    );
+    let v = gate_client::industry_status(&gate).await.unwrap();
+    assert_eq!(v.at, 1_793_280_000);
+    for script in [
+        r#"echo '{"asked":"status --json"}'"#,
+        "exit 77",
+        "echo hello",
+    ] {
+        let got = gate_client::industry_status(&gate_running(script)).await;
+        assert!(got.is_err(), "{script}");
+    }
+}
+
+/// The least answer `usage --json` gives: nothing read yet.
+const USAGE: &str = r#"{"at":"2026-11-01T12:00:07Z","behind_bytes":0,"last_5m":[],"hours":[],"days":[],"unreadable":0}"#;
+
+/// A factory's token use is asked for by its name, as three arguments and
+/// nothing after them: the gate splits the request on single spaces and
+/// matches it whole, so `usage --json acme-web --json` is refused with 77
+/// (tehas-industry#450). JSON that is not an answer, and a gate that does not
+/// know the form, as an older gate, are failed reads.
+#[tokio::test(flavor = "current_thread")]
+async fn a_factory_s_usage_is_asked_for_of_that_factory() {
+    let gate = gate_running(&format!(
+        r#"[ $# = 3 ] && [ "$1" = usage ] && [ "$2" = --json ] && [ "$3" = acme-web ] || exit 77; echo '{USAGE}'"#
+    ));
+    let v = gate_client::industry_usage(&gate, "acme-web")
+        .await
+        .unwrap();
+    assert_eq!(v.at, "2026-11-01T12:00:07Z");
+    for script in [r#"echo '{"n":3}'"#, "exit 77"] {
+        let got = gate_client::industry_usage(&gate_running(script), "acme-web").await;
+        assert!(got.is_err(), "{script}");
+    }
+}
+
+/// The exit code of a lock belongs to the one read that takes one. `status`
+/// and `usage` hold nothing, so a gate that answered 75 to them is a read
+/// that exited 75, not a history read someone else is running.
+#[tokio::test(flavor = "current_thread")]
+async fn a_gate_that_exits_busy_on_status_or_usage_says_so_and_not_history() {
+    let busy = gate_running("exit 75");
+    for (asked, err) in [
+        (
+            "status --json",
+            gate_client::industry_status(&busy).await.unwrap_err(),
+        ),
+        (
+            "usage --json acme-web",
+            gate_client::industry_usage(&busy, "acme-web")
+                .await
+                .unwrap_err(),
+        ),
+    ] {
+        assert!(
+            err.contains(&format!("the gate's {asked} exited 75")),
+            "{err}"
+        );
+        assert!(!err.contains("history"), "{asked}: {err}");
+    }
+}
+
+/// A history read that exits otherwise is a failed read: 75 is another read
+/// of the project holding its lock. A reason never holds what the gate
+/// printed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_history_read_that_exits_otherwise_is_a_failed_read() {
+    for (script, word) in [
+        ("exit 77", "exited 77"),
+        ("exit 78", "exited 78"),
+        ("exit 75", "another history read"),
+        ("echo not json", "not JSON"),
+        ("echo 'Bearer x'; exit 77", "exited 77"),
+    ] {
+        let err = gate_client::factory_history(&gate_running(script), "acme-web")
+            .await
+            .unwrap_err();
+        assert!(err.contains(word), "{script}: {err}");
+        assert!(!err.contains("Bearer"), "{err}");
+    }
+}

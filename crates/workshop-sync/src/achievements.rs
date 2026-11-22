@@ -235,9 +235,9 @@ pub struct Cards {
 }
 
 /// The history of one factory: its lines, as the caller owns them, read as
-/// `factory_api::Cycle` by [`Lines::read`]. #376 reads them and hands the
-/// pure function a list to borrow; nothing needs a `'static` lifetime to
-/// call [`cards`].
+/// `factory_api::Cycle` by gate-client and kept by [`Lines::of`]. #376 reads
+/// them and hands the pure function a list to borrow; nothing needs a
+/// `'static` lifetime to call [`cards`].
 ///
 /// `None` when the factory has no history: the gate answered
 /// `{"api":1,"lines":null}`, or exited non-zero, which is not an empty list.

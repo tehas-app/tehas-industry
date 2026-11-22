@@ -4,7 +4,7 @@
 //! those readers bring back and hold.
 
 use serde_json::{Value, json};
-use workshop_sync::achievements::{self, Closed, Kept, Lines};
+use workshop_sync::achievements::{self, Closed, Kept};
 
 fn history_fixture() -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/history.json");
@@ -22,7 +22,7 @@ fn issue(n: u64) -> Value {
 fn the_gate_answer_of_a_factory_with_history_is_its_lines() {
     let answer = history_fixture();
     let lines = answer["lines"].as_array().unwrap().clone();
-    let kept = Lines::read(lines, false);
+    let kept = crate::support::history_lines(lines, false);
     assert_eq!(kept.lines().len(), 5);
     assert!(!kept.none(), "a factory with history is not one without");
     assert_eq!(kept.failure(), None);
@@ -60,7 +60,7 @@ fn both_reads_of_a_pass_are_kept_with_their_moment() {
     );
     kept.set_history(
         "acme-web",
-        Lines::read(vec![json!({"kind": "work", "issue": 1})], false),
+        crate::support::history_lines(vec![json!({"kind": "work", "issue": 1})], false),
         1005,
     );
     let f = kept.factories["acme-web"].clone();
@@ -116,7 +116,7 @@ fn the_two_reads_fail_apart() {
     kept.set_closed("acme-web", Closed::read(vec![issue(1)], 500), 1000);
     kept.set_history(
         "acme-web",
-        Lines::read(vec![json!({"kind": "work", "issue": 1})], false),
+        crate::support::history_lines(vec![json!({"kind": "work", "issue": 1})], false),
         1000,
     );
 
@@ -158,7 +158,11 @@ fn a_failure_of_a_factory_never_read_has_nothing_to_show() {
 
     // A factory whose history said it has none, though, is known: the panel
     // says so in place of hours.
-    kept.set_history("acme-web", Lines::read(Vec::new(), true), 2100);
+    kept.set_history(
+        "acme-web",
+        crate::support::history_lines(Vec::new(), true),
+        2100,
+    );
     assert!(kept.known("acme-web"));
 }
 
@@ -170,7 +174,11 @@ fn a_failure_of_a_factory_never_read_has_nothing_to_show() {
 fn a_successful_read_of_nothing_is_known_and_a_failed_one_is_not() {
     let mut kept = Kept::default();
     kept.set_closed("acme-web", Closed::read(Vec::new(), 500), 1000);
-    kept.set_history("acme-web", Lines::read(Vec::new(), false), 1000);
+    kept.set_history(
+        "acme-web",
+        crate::support::history_lines(Vec::new(), false),
+        1000,
+    );
     assert!(
         kept.known("acme-web"),
         "an empty read is the truth about a quiet window"
@@ -214,7 +222,7 @@ fn each_factory_is_kept_on_its_own() {
     kept.set_closed("acme-web", Closed::read(vec![issue(1)], 500), 1000);
     kept.set_history(
         "acme-api",
-        Lines::read(vec![json!({"issue": 2})], false),
+        crate::support::history_lines(vec![json!({"issue": 2})], false),
         1000,
     );
     assert_eq!(kept.factories.len(), 2);

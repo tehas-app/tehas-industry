@@ -391,84 +391,6 @@ async fn no_events_tool_is_one_note_and_no_event() {
     assert!(s.session.0.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn gate_status_is_asked_for_as_json() {
-    let gate = gate_running(
-        r#"[ "$*" = "status --json" ] || exit 77; echo '{"api":1,"at":1793280000,"pools":[]}'"#,
-    );
-    let v = watch::status_once(&gate).await.unwrap();
-    assert_eq!(v.at, 1_793_280_000);
-
-    // JSON that is not a status is a failed read, not an empty page.
-    let other = gate_running(r#"echo '{"asked":"status --json"}'"#);
-    assert!(watch::status_once(&other).await.is_err());
-
-    let refused = Gate {
-        program: "/bin/sh".into(),
-        args: vec!["-c".into(), "exit 77".into(), "sh".into()],
-    };
-    assert!(watch::status_once(&refused).await.is_err());
-    let not_json = Gate {
-        program: "/bin/sh".into(),
-        args: vec!["-c".into(), "echo hello".into(), "sh".into()],
-    };
-    assert!(watch::status_once(&not_json).await.is_err());
-}
-
-/// The exit code of a lock belongs to the one read that takes one. `status`
-/// and `usage` hold nothing, so a gate that answered 75 to them is a read that
-/// exited 75 - not a history read someone else is running, which is what the
-/// page would log and send a person to the wrong file for.
-#[tokio::test]
-async fn a_gate_that_exits_busy_on_status_or_usage_says_so_and_not_history() {
-    let busy = gate_running("exit 75");
-    for (asked, err) in [
-        (
-            "status --json",
-            watch::status_once(&busy).await.unwrap_err(),
-        ),
-        (
-            "usage --json acme-web",
-            watch::usage_once(&busy, FACTORY).await.unwrap_err(),
-        ),
-    ] {
-        assert!(
-            err.contains(&format!("the gate's {asked} exited 75")),
-            "{err}"
-        );
-        assert!(!err.contains("history"), "{asked}: {err}");
-    }
-}
-
-#[tokio::test]
-async fn gate_usage_is_asked_for_of_one_factory() {
-    // The verb names the factory, because the gate answers for one factory's
-    // settings only and cannot print a factory the caller did not ask about.
-    // The three words are three arguments, not one, and nothing follows
-    // them: the gate splits the request on single spaces and matches it
-    // whole, so `usage --json acme-web --json` is refused with 77
-    // (tehas-industry#450).
-    let gate = gate_running(&format!(
-        r#"[ $# = 3 ] && [ "$1" = usage ] && [ "$2" = --json ] && [ "$3" = acme-web ] || exit 77; echo '{USAGE}'"#
-    ));
-    let v = watch::usage_once(&gate, FACTORY).await.unwrap();
-    assert_eq!(v.at, "2026-11-01T12:00:07Z");
-
-    // JSON that is not an answer is a failed read.
-    let other = gate_running(r#"echo '{"n":3}'"#);
-    assert!(watch::usage_once(&other, FACTORY).await.is_err());
-
-    // A gate that does not know the form is a failed read, as an older gate is.
-    let refused = Gate {
-        program: "/bin/sh".into(),
-        args: vec!["-c".into(), "exit 77".into(), "sh".into()],
-    };
-    assert!(watch::usage_once(&refused, FACTORY).await.is_err());
-}
-
-/// The least answer `usage --json` gives: nothing read yet.
-const USAGE: &str = r#"{"at":"2026-11-01T12:00:07Z","behind_bytes":0,"last_5m":[],"hours":[],"days":[],"unreadable":0}"#;
-
 fn gate_running(script: &str) -> Gate {
     Gate {
         program: "/bin/sh".into(),
@@ -489,7 +411,9 @@ async fn pass_of(s: &Setup, answer: &str) -> Result<(), String> {
     std::fs::write(&path, answer).expect("the answer is written");
     let gate = gate_running(&format!("cat {}", shell_quote(&path.display().to_string())));
     // The read of a pass, so what a test asserts is what the pass keeps.
-    let got = watch::history_once(&gate, &s.watched.project).await;
+    let got = gate_client::factory_history(&gate, &s.watched.project)
+        .await
+        .map(achievements::Lines::of);
     match got {
         Ok(lines) => {
             s.app.board().history_read(&s.watched.name, lines, 0);
@@ -509,85 +433,6 @@ fn shell_quote(s: &str) -> String {
 
 // --- the achievements reads ---------------------------------------------------
 
-/// The gate's `factory history <p>` is asked for by the project's name, and
-/// what it printed is kept. The answer names the gate's API version, as
-/// `industry` prints it: an answer that does not is not kept (see
-/// [`a_history_answer_of_another_api_version_is_a_failed_read`]).
-#[tokio::test]
-async fn gate_history_is_asked_for_by_project() {
-    let gate = Gate {
-        program: "/bin/sh".into(),
-        args: vec![
-            "-c".into(),
-            r#"[ "$*" = "factory history acme-web" ] || exit 77; echo '{"api":1,"lines":[]}'"#
-                .into(),
-            "sh".into(),
-        ],
-    };
-    let v = watch::history_once(&gate, "acme-web").await.unwrap();
-    // The gate was asked exactly its form, with nothing after the name, and what it printed of that
-    // factory is what this read holds: an empty window, and not "no history".
-    assert!(v.lines().is_empty(), "the window the gate printed");
-}
-
-/// A factory whose tehas has no history answers `lines: null` with exit 1:
-/// that is an answer, not a failed read, and it says so rather than 0 hours.
-#[tokio::test]
-async fn gate_history_without_history_is_an_answer_and_not_a_failure() {
-    let gate = gate_running(r#"echo '{"api":1,"lines":null}'; exit 1"#);
-    let kept = watch::history_once(&gate, "acme-web").await.unwrap();
-    assert!(kept.none(), "{kept:?}");
-    assert!(kept.lines().is_empty());
-    assert_eq!(kept.failure(), None);
-}
-
-#[tokio::test]
-async fn gate_history_that_exits_otherwise_is_a_failed_read() {
-    for (script, word) in [
-        ("exit 77", "exited 77"),
-        ("exit 78", "exited 78"),
-        ("exit 75", "another history read"),
-        ("echo not json", "not JSON"),
-    ] {
-        let err = watch::history_once(&gate_running(script), "acme-web")
-            .await
-            .unwrap_err();
-        assert!(err.contains(word), "{script}: {err}");
-        // A reason never holds what the gate printed, let alone a token.
-        assert!(!err.contains("Bearer"), "{err}");
-    }
-}
-
-/// A host fault, a wrapper or a gate of another version that prints
-/// `{"lines":null}` on exit 1 for a reason that is not "this factory has no
-/// history" is a failed read, not a factory that finished nothing: the exit
-/// code alone would have said the factory has no history and shown no hours.
-/// `industry`/`history.rs` makes the same split for the answer it reads from
-/// the factory; this is workshop's side of it.
-#[tokio::test]
-async fn a_history_answer_of_another_api_version_is_a_failed_read() {
-    for answer in [
-        r#"{"api":2,"lines":null}"#,
-        r#"{"lines":null}"#,
-        r#"{"api":"1","lines":null}"#,
-        r#"{"api":2,"lines":[{"finished":3}]}"#,
-        r#"{"api":2,"not":"what the gate gives"}"#,
-    ] {
-        let err = watch::history_once(
-            &gate_running(&format!("echo {}; exit 1", shell_quote(answer))),
-            "acme-web",
-        )
-        .await
-        .unwrap_err();
-        // The read itself checks the body, so it fails rather than handing a
-        // body the panel cannot use to the caller.
-        assert!(err.contains("workshop reads"), "{answer}: {err}");
-        // The body is not quoted back: it could hold what a person typed.
-        assert!(!err.contains("finished"), "{err}");
-        assert!(!err.contains("api"), "{err}");
-    }
-}
-
 /// The same read through a pass: what the panel keeps is the failure, and the
 /// `none` flag stays false, so the page never says "no history" for a factory
 /// whose read broke.
@@ -596,7 +441,7 @@ async fn a_history_answer_of_another_api_version_is_kept_as_a_failure() {
     let s = setup(fake_mcp::Script::default());
     s.app.board().history_read(
         FACTORY,
-        achievements::Lines::read(vec![json!({"kind": "work", "issue": 7})], false),
+        crate::support::history_lines(vec![json!({"kind": "work", "issue": 7})], false),
         100,
     );
     pass_of(&s, r#"{"api":2,"lines":null}"#).await.unwrap_err();
@@ -664,7 +509,7 @@ async fn a_failed_history_read_keeps_the_last_lines() {
     let s = setup(fake_mcp::Script::default());
     s.app.board().history_read(
         FACTORY,
-        achievements::Lines::read(vec![json!({"kind": "work", "issue": 7})], false),
+        crate::support::history_lines(vec![json!({"kind": "work", "issue": 7})], false),
         100,
     );
     let task = tokio::spawn(watch::keep_achievements(

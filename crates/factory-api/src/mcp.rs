@@ -838,13 +838,7 @@ pub struct SessionLog {
 fn items_or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::Array(items)) => items
-            .into_iter()
-            .map(|v| serde_json::from_value(v).unwrap_or_default())
-            .collect(),
-        _ => Vec::new(),
-    })
+    items_or_none(d).map(Option::unwrap_or_default)
 }
 
 /// The same, or none when the field is left out or is not a list.

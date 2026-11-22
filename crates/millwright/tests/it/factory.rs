@@ -873,25 +873,26 @@ fn over_mcp_the_reads_go_through_industry_mcp() {
 fn over_mcp_decisions_and_park_evidence_ask_their_verbs() {
     let f = F::new();
     f.mcp(&[]);
-    assert_eq!(f.run(&["decisions"]).lines(), "mcp decisions 15");
+    // industry-mcp owns the limit: its default when none is given, and
+    // whatever is given, passed on for it to check.
+    assert_eq!(f.run(&["decisions"]).lines(), "mcp decisions");
     assert_eq!(f.run(&["decisions", "40"]).lines(), "mcp decisions 40");
+    assert_eq!(f.run(&["decisions", "201"]).lines(), "mcp decisions 201");
     assert_eq!(
         f.run(&["park-evidence", "12"]).lines(),
         "mcp park-evidence 12"
     );
-    for args in [
-        &["decisions", "201"][..],
-        &["decisions", "x"],
-        &["park-evidence"],
-        &["park-evidence", "0"],
-    ] {
+    for args in [&["park-evidence"][..], &["park-evidence", "0"]] {
         assert_eq!(f.run(args).code, 64, "{args:?}");
     }
     assert_eq!(
         f.read("mcp.log").lines().count(),
-        3,
+        4,
         "nothing else was asked"
     );
+    // A number industry-mcp refuses is its 64, passed on.
+    let o = f.run_with(&["decisions", "x"], &[("MCP_CALL_RC", "64")]);
+    assert_eq!(o.code, 64);
     for args in [&["decisions"][..], &["park-evidence", "12"]] {
         let o = f.run_with(args, &[("MCP_CALL_RC", "69")]);
         assert_eq!(o.code, 69);

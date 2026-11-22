@@ -761,24 +761,6 @@ impl Orders for GateOrders {
     }
 }
 
-/// Industry's status once, as the gate prints it.
-pub async fn status_once(gate: &Gate) -> Result<wire::status::View, String> {
-    gate_client::industry_status(gate).await
-}
-
-/// The token use of one factory once, as the gate prints it.
-pub async fn usage_once(gate: &Gate, factory: &str) -> Result<wire::usage::Answer, String> {
-    gate_client::industry_usage(gate, factory).await
-}
-
-/// One factory's history once, as the gate's `factory history <p>` prints
-/// it, kept as the achievements panel reads it.
-pub async fn history_once(gate: &Gate, project: &str) -> Result<achievements::Lines, String> {
-    gate_client::factory_history(gate, project)
-        .await
-        .map(achievements::Lines::of)
-}
-
 /// Reads industry's status every `STATUS_EVERY` for the landing page. A
 /// failed read keeps the last one.
 ///
@@ -789,7 +771,7 @@ pub async fn keep_status(app: Arc<impl Hub>, gate: Gate, state: PathBuf, factori
     let noted = crate::liveness::noted_path(&state);
     let mut mark = crate::liveness::read_mark(&noted, net::now());
     loop {
-        match status_once(&gate).await {
+        match gate_client::industry_status(&gate).await {
             Ok(v) => {
                 let (notes, latest) = crate::liveness::due(&v, mark, &factories);
                 for (factory, text) in notes {
@@ -816,7 +798,7 @@ pub async fn keep_status(app: Arc<impl Hub>, gate: Gate, state: PathBuf, factori
 pub async fn keep_usage(app: Arc<impl Hub>, gate: Gate, factory: String) {
     loop {
         let at = net::now();
-        let read = usage_once(&gate, &factory).await;
+        let read = gate_client::industry_usage(&gate, &factory).await;
         if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
             eprintln!("industry-workshop: token use: {e}");
             app.board().usage_failed();
@@ -946,7 +928,11 @@ pub async fn achievements_pass(
     let closed = gh.closed_issues(&f.repo, since);
     let history = async {
         match history {
-            Some(gate) => Some(history_once(gate, &f.project).await),
+            Some(gate) => Some(
+                gate_client::factory_history(gate, &f.project)
+                    .await
+                    .map(achievements::Lines::of),
+            ),
             None => None,
         }
     };

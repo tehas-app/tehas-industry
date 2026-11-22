@@ -9,7 +9,7 @@
 //! Achievements epic; this module holds what those readers keep.
 //!
 //! The types here hold what a read gave, and only that: their fields are
-//! private, [`Closed::read`] and [`Lines::read`] build a read that worked, and
+//! private, [`Closed::read`] and [`Lines::of`] build a read that worked, and
 //! the two `failed` constructors are the readers' own, reached through
 //! [`Kept::closed_failed`] and [`Kept::history_failed`] - so a value the panel
 //! holds passed the gate's history read (`gate_client::factory_history`), and
@@ -136,27 +136,11 @@ impl Closed {
 }
 
 impl Lines {
-    /// The lines of a read that worked, as the gate printed them, each read
-    /// as a `factory_api::Cycle`: a line that does not read, or of a kind
-    /// that is neither a cycle nor a planning turn, is counted, not kept.
-    /// `none` says the factory has no history at all, which the panel draws
-    /// in place of hours.
-    pub fn read(lines: Vec<Value>, none: bool) -> Lines {
-        let all = lines.len();
-        let cycles: Vec<factory_api::Cycle> = lines
-            .into_iter()
-            .filter_map(|l| serde_json::from_value::<factory_api::Cycle>(l).ok())
-            .collect();
-        Lines::of(gate_client::GateHistory {
-            unreadable: all - cycles.len(),
-            cycles,
-            none,
-        })
-    }
-
-    /// The lines of the gate's history read, as [`Lines::read`] keeps them:
-    /// a cycle of a kind that is neither work nor a planning turn is
-    /// counted, not kept.
+    /// The lines of a history read that worked, as gate-client read them
+    /// (`gate_client::factory_history`): a line that did not read as a cycle,
+    /// or a cycle of a kind that is neither work nor a planning turn, is
+    /// counted, not kept. `none` says the factory has no history at all,
+    /// which the panel draws in place of hours.
     pub fn of(history: gate_client::GateHistory) -> Lines {
         use factory_api::CycleKind;
         let all = history.cycles.len() + history.unreadable;

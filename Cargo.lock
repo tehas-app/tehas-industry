@@ -2269,6 +2269,7 @@ dependencies = [
  "calamine",
  "chrono",
  "factory-api",
+ "gate-client",
  "github-client",
  "http-body-util",
  "hyper",

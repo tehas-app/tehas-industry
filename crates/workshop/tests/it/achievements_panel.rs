@@ -90,7 +90,7 @@ fn reads_from(f: &Value) -> Reads {
 /// `runs` as one factory's read of its history, leaked so a test's map can
 /// hold it for as long as it likes.
 fn leaked(runs: &[Value]) -> &'static Lines {
-    Box::leak(Box::new(Lines::read(runs.to_vec(), false)))
+    Box::leak(Box::new(history_lines(runs.to_vec(), false)))
 }
 
 fn object<T>(v: &Value, f: impl Fn(&Value) -> T) -> BTreeMap<String, T> {
@@ -131,7 +131,7 @@ fn fixture_kept() -> Kept {
     }
     for (factory, runs) in &answered {
         let none = fixture()["lines"][factory.as_str()].is_null();
-        kept.set_history(factory, Lines::read(runs.clone(), none), at);
+        kept.set_history(factory, history_lines(runs.clone(), none), at);
     }
     kept
 }
@@ -205,7 +205,7 @@ fn drawn_with(v: &Value) -> String {
     }
     for (factory, runs) in &answered {
         let none = v["lines"][factory.as_str()].is_null();
-        kept.set_history(factory, Lines::read(runs.clone(), none), at);
+        kept.set_history(factory, history_lines(runs.clone(), none), at);
     }
     landing(&cards, &kept)
 }
@@ -849,7 +849,7 @@ fn the_note_of_a_fresh_read_is_one_sentence_and_no_more() {
     // one, and not run into the age the way a fragment without its period does.
     let mut kept = Kept::default();
     kept.set_closed(WEB, Closed::read(vec![closed(1)], now()), now());
-    kept.set_history(WEB, Lines::read(Vec::new(), false), now());
+    kept.set_history(WEB, history_lines(Vec::new(), false), now());
     let html = landing(&fixture_cards(), &kept);
     assert!(
         html.contains("<p class=\"usage-note\">Read 0 s ago.</p>"),
@@ -865,7 +865,7 @@ fn the_note_of_an_old_read_names_the_age_and_no_failure() {
         Closed::read(vec![closed(1)], now() - 7_200),
         now() - 7_200,
     );
-    kept.set_history(WEB, Lines::read(Vec::new(), false), now() - 7_200);
+    kept.set_history(WEB, history_lines(Vec::new(), false), now() - 7_200);
     let html = landing(&fixture_cards(), &kept);
     assert!(
         html.contains("<p class=\"usage-note\">Read 2 h ago.</p>"),
@@ -879,13 +879,13 @@ fn the_note_of_an_old_read_names_the_age_and_no_failure() {
 fn the_note_names_the_older_of_the_two_reads() {
     let mut kept = Kept::default();
     kept.set_closed(WEB, Closed::read(vec![closed(1)], now()), now() - 3_600);
-    kept.set_history(WEB, Lines::read(Vec::new(), false), now() - 7_200);
+    kept.set_history(WEB, history_lines(Vec::new(), false), now() - 7_200);
     let html = landing(&fixture_cards(), &kept);
     assert!(
         html.contains("<p class=\"usage-note\">Read 2 h ago.</p>"),
         "{html}"
     );
-    kept.set_history(WEB, Lines::read(Vec::new(), false), now());
+    kept.set_history(WEB, history_lines(Vec::new(), false), now());
     let html = landing(&fixture_cards(), &kept);
     assert!(
         html.contains("<p class=\"usage-note\">Read 60 min ago.</p>"),
@@ -1017,7 +1017,7 @@ fn a_factory_head_lines_only_its_own_rows_of_by_issue() {
 fn a_factory_kept_as_having_no_history_gives_the_cards_no_hours() {
     let mut kept = Kept::default();
     kept.set_closed(WEB, Closed::read(vec![closed(1)], now()), now());
-    kept.set_history(WEB, Lines::read(Vec::new(), true), now());
+    kept.set_history(WEB, history_lines(Vec::new(), true), now());
     let mut issues = BTreeMap::new();
     issues.insert(WEB.to_owned(), vec![closed(1)]);
     let mut lines = BTreeMap::new();
@@ -1604,4 +1604,20 @@ fn with_the_landing_site_known_the_title_links_to_the_ticket_page() {
     let page = format!("href=\"https://{WEB}.example.org/host/ticket/1\"");
     assert!(html.contains(&page), "{html}");
     assert!(!html.contains("github.com"), "{html}");
+}
+
+/// The gate's history of `lines`, lines of tehas history as the gate prints
+/// them, kept as a pass keeps it (`Lines::of`). A line that does not read as
+/// a cycle is counted, as gate-client counts it.
+pub(crate) fn history_lines(lines: Vec<serde_json::Value>, none: bool) -> Lines {
+    let all = lines.len();
+    let cycles: Vec<factory_api::Cycle> = lines
+        .into_iter()
+        .filter_map(|l| serde_json::from_value(l).ok())
+        .collect();
+    Lines::of(gate_client::GateHistory {
+        unreadable: all - cycles.len(),
+        cycles,
+        none,
+    })
 }

@@ -627,3 +627,10 @@ gate_client::ask_ok	#1602
 \bGateAnswer\b	#1602
 \bGATE_HISTORY_API\b	#1602
 achievements::gate_history	#1602
+# workshop-sync's status, usage and history reads, pass-throughs to
+# gate-client's named reads, and Lines::read, a second reader of the gate's
+# lines beside gate-client's: the passes call gate-client and Lines::of.
+\bstatus_once\b	#1602
+\busage_once\b	#1602
+\bhistory_once\b	#1602
+\bLines::read\b	#1602
