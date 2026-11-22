@@ -2481,22 +2481,21 @@ fn models_for(
 
 /// The factory's `~/.config/tehas/env` from industry's tokens (`all`), as
 /// `create` pushes it: [`factory_tokens`], the MCP switch and keys when
-/// `[workshop]` or `[concierge]` reads the factory, and industry's version.
+/// `[workshop]` or `[concierge]` reads the factory, and `industry_version`,
+/// the release industry runs.
 fn env_tokens(
     settings: &settings::Settings,
     name: &str,
     all: &str,
     gateway: Option<&[String]>,
+    industry_version: &str,
 ) -> Result<String, String> {
     let mut tokens = factory_tokens(all, name, gateway)?;
     let (chat, concierge) = mcp_readers(settings, name);
     if chat || concierge {
         tokens = with_mcp(&tokens, all, name, chat, concierge)?;
     }
-    Ok(with_industry_version(
-        &tokens,
-        crate::host::release::version(),
-    ))
+    Ok(with_industry_version(&tokens, industry_version))
 }
 
 /// What `factory upgrade` pushes as the factory's tokens before `tehas
@@ -2504,10 +2503,12 @@ fn env_tokens(
 /// can hold a name the new tehas refuses (`GH_CYCLE_TOKEN` from v0.27.0),
 /// and `tehas update` reads it. `all` is industry's tokens for the factory
 /// ([`tokens`]); a name the settings refuse stops here, as it stops `create`.
+/// `industry_version` is the release industry runs, as for `create`.
 pub fn upgrade_tokens(
     settings: &settings::Settings,
     f: &settings::Factory,
     all: &str,
+    industry_version: &str,
 ) -> Result<String, String> {
     let refused = settings::refused_secrets(all);
     if !refused.is_empty() {
@@ -2517,22 +2518,35 @@ pub fn upgrade_tokens(
         Some(text) => Some(providers(&text)?),
         None => None,
     };
-    env_tokens(settings, &f.name, all, gateway.as_deref())
+    env_tokens(settings, &f.name, all, gateway.as_deref(), industry_version)
 }
 
 /// Make or bring up to date the machine of factory `name`.
+/// `industry_version` is the release industry runs, which the factory's env
+/// is given: the binary's version, passed in, since this crate's own is
+/// not the release's once the code moves out of the binary's crate.
 pub fn create<R: Runner>(
     runner: &R,
     settings: &settings::Settings,
     repo: &Path,
     secrets: &Path,
     name: &str,
+    industry_version: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     if let Some(f) = settings.factories.get(name) {
         crate::lifecycle::check_supported(&f.tag).map_err(|e| format!("{name}: {e}"))?;
     }
-    install(runner, settings, repo, secrets, name, false, say)
+    install(
+        runner,
+        settings,
+        repo,
+        secrets,
+        name,
+        false,
+        industry_version,
+        say,
+    )
 }
 
 /// `create`, and with `upgrade` a factory moved to its tag: from a checkout,
@@ -2540,6 +2554,7 @@ pub fn create<R: Runner>(
 /// machine; from a release, `tehas update --to` has moved the machine already
 /// (lifecycle) and the install only applies the files and runs `tehas setup`
 /// again.
+#[allow(clippy::too_many_arguments)]
 pub fn install<R: Runner>(
     runner: &R,
     settings: &settings::Settings,
@@ -2547,6 +2562,7 @@ pub fn install<R: Runner>(
     secrets: &Path,
     name: &str,
     upgrade: bool,
+    industry_version: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let f = settings
@@ -2597,7 +2613,13 @@ pub fn install<R: Runner>(
     // tehas setup, after the machine.
     let apps = FactoryApp::of(runner, settings, f, &all_tokens)?;
     let app = apps.app.clone();
-    let tokens = env_tokens(settings, name, &all_tokens, gateway_providers.as_deref())?;
+    let tokens = env_tokens(
+        settings,
+        name,
+        &all_tokens,
+        gateway_providers.as_deref(),
+        industry_version,
+    )?;
     let (chat, concierge) = mcp_readers(settings, name);
     let mcp = chat || concierge;
     let instance_files = instance_files(f, via_gateway);

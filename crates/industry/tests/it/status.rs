@@ -240,23 +240,23 @@ fn a_status_without_line_records_has_no_table() {
 
 #[test]
 fn the_status_lists_each_skills_repository_with_its_commit() {
-    let d = testing::TestDir::new("industry-status-skills");
     let commit = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
-    std::fs::write(
-        d.join("REPOS"),
-        format!("# a comment\nacme/skills {commit} v1.0.0 deploy review\nbroken line\n"),
-    )
-    .unwrap();
     let s: industry::status::Snapshot =
         serde_json::from_str(r#"{"at": 100, "pools": []}"#).unwrap();
-    let none = industry::status::view(s.clone(), &d.join("elsewhere"));
+    let none = industry::status::view(s.clone(), Vec::new());
     let plain = serde_json::to_value(&none).unwrap();
     assert_eq!(
         plain["skill_repos"],
         serde_json::json!([]),
         "none, an empty list"
     );
-    let s = industry::status::view(s, &d);
+    let installed = vec![settings::InstalledSkillRepo {
+        repo: "acme/skills".to_owned(),
+        commit: commit.to_owned(),
+        git_ref: "v1.0.0".to_owned(),
+        skills: vec!["deploy".to_owned(), "review".to_owned()],
+    }];
+    let s = industry::status::view(s, installed);
     let text = industry::status::render(&s, 100, None);
     assert!(
         text.contains(&format!(

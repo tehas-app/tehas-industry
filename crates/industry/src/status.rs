@@ -239,11 +239,11 @@ pub fn schedule(s: &Snapshot, factory: &str, now: Seconds) -> Option<Schedule> {
     })
 }
 
-/// What `industry status` shows of `snapshot`: its view, with the skills
-/// repositories the host's record, beside the skills in `skills`, says are
-/// in place. On a machine that is no host there is no record, and none.
-pub fn view(snapshot: Snapshot, skills: &std::path::Path) -> View {
-    let repos = crate::host::skill_repos::installed(skills)
+/// What `industry status` shows of `snapshot`: its view, with `installed`,
+/// the skills repositories the host's record says are in place. The caller
+/// reads the record; on a machine that is no host there is none.
+pub fn view(snapshot: Snapshot, installed: Vec<settings::InstalledSkillRepo>) -> View {
+    let repos = installed
         .into_iter()
         .map(|r| SkillRepo {
             repo: r.repo,

@@ -1271,8 +1271,16 @@ async fn factory(
                 .map_or(Ok(()), |f| lifecycle::check_supported(&f.tag))
                 .map_err(|e| lifecycle::Stop::Settings(format!("{name}: {e}")))
                 .and_then(|()| {
-                    industry::create::create(&runner, &s, repo, secrets, name, &mut say)
-                        .map_err(lifecycle::Stop::Failed)
+                    industry::create::create(
+                        &runner,
+                        &s,
+                        repo,
+                        secrets,
+                        name,
+                        industry::host::release::version(),
+                        &mut say,
+                    )
+                    .map_err(lifecycle::Stop::Failed)
                 })
                 .map(|()| {
                     say("installed; install.sh --check passed");
@@ -1286,6 +1294,7 @@ async fn factory(
                 name,
                 no_drain,
                 tag,
+                industry_version: industry::host::release::version(),
             };
             lifecycle::upgrade(&runner, &backend, &s, target, &mut say).await
         }
@@ -1559,7 +1568,15 @@ fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
     let l = industry::layout::Layout::system();
     let runner = industry::create::System;
     let mut say = |line: &str| log(&format!("obeya: {line}"));
-    match industry::obeya::create(&runner, &l, &s, repo, secrets, &mut say) {
+    match industry::obeya::create(
+        &runner,
+        &l,
+        &s,
+        repo,
+        secrets,
+        industry::host::release::version(),
+        &mut say,
+    ) {
         Ok(()) => {
             say("Obeya is up to date");
             ExitCode::SUCCESS
@@ -1939,7 +1956,8 @@ async fn gate_plugin_skills(
 fn status_json(state: &Path) -> Result<String, String> {
     industry::load_status(state).map(|snapshot| {
         let skills = industry::layout::Layout::system().skills();
-        json_value(&industry::status::view(snapshot, &skills), None)
+        let installed = industry::host::skill_repos::installed(&skills);
+        json_value(&industry::status::view(snapshot, installed), None)
     })
 }
 
@@ -2044,7 +2062,8 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
     };
     // The host's own record of what is installed, which the loop does not
     // keep: on a machine that is no host there is none, and nothing shows.
-    let view = industry::status::view(snapshot, &industry::layout::Layout::system().skills());
+    let skills = industry::layout::Layout::system().skills();
+    let view = industry::status::view(snapshot, industry::host::skill_repos::installed(&skills));
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,
@@ -2186,6 +2205,22 @@ fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
     })
 }
 
+/// The App that reads the factories' pull requests, from industry's shared
+/// secrets in `secrets`, and `settings`.
+fn reviews_reader(
+    settings: &Settings,
+    secrets: &Path,
+    repo: &Path,
+) -> Result<industry::reviews::Reader, String> {
+    let shared = industry::create::shared_tokens(secrets, repo)?;
+    let id = settings::app_id(settings, &shared)?;
+    let app = github_client::App::from(id, &settings::app_key(&shared)?)?;
+    Ok(industry::reviews::Reader::new(github_client::Client::new(
+        industry::github::AGENT,
+        app,
+    )))
+}
+
 async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool) -> ExitCode {
     // Industry's own problems stop the loop before it starts; one factory's
     // refuse that factory, each turn, below.
@@ -2292,7 +2327,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             && (current.factories.values().any(|f| f.wip.is_some())
                 || !memory.managed_names().is_empty())
         {
-            reader = industry::reviews::Reader::from_secrets(&current, dir, repo);
+            reader = reviews_reader(&current, dir, repo);
         }
         let refresh = memory.managed_names();
         let busy = memory.busy_issues();
