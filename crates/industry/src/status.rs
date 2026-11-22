@@ -401,7 +401,7 @@ pub fn render(s: &View, now: Seconds, usage: Option<&usage::Totals>) -> String {
             out.push(format!("disk{on}: no hold: {}", d.hold.why));
         }
         for f in &d.hold.frozen {
-            out.push(format!("disk{on}: {}", provision::disk::frozen_line(f)));
+            out.push(format!("disk{on}: {}", f.line()));
         }
         for l in &d.hold.freezes {
             out.push(format!("disk{on}: {l}"));

@@ -5,9 +5,16 @@
 //! and the workshop's overlap hold the asks still pending
 //! (tehas-industry#824).
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 use crate::Seconds;
+
+/// How long `tehasbot refresh --pr N` may take. Its own calls to GitHub wait
+/// up to 20 s, and the exec into the machine comes on top. The backend runs
+/// the ask with it, and the loop bounds a flight of asks by it.
+pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One factory's refreshes. Default, so a snapshot written before this
 /// existed still reads.

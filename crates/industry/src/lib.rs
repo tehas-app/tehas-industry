@@ -87,6 +87,23 @@ fn write_whole<T: serde::Serialize>(dir: &Path, name: &str, value: &T) -> io::Re
     settings::write_atomic(&dir.join(name), &serde_json::to_vec_pretty(value)?, 0o666)
 }
 
+/// The workshop's container on Incus, as the loop's liveness check and line
+/// read it: the container and its state directory are the host's names
+/// (`service_containers::workshop`), which the loop does not depend on.
+pub struct WorkshopProbe<'a>(pub &'a provision::backend::Incus);
+
+impl liveness::Probe for WorkshopProbe<'_> {
+    fn state(&self) -> &str {
+        service_containers::workshop::STATE
+    }
+
+    async fn exec(&self, args: &[String]) -> io::Result<provision::backend::Output> {
+        self.0
+            .exec_in(service_containers::workshop::CONTAINER, args)
+            .await
+    }
+}
+
 /// Where industry's secrets are: the `--secrets` directory, or else the
 /// credentials systemd loaded for the unit (`CREDENTIALS_DIRECTORY`), each
 /// a file named as the layer it holds. None when neither is there.

@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 
 use crate::tick::Memory;
-use provision::backend::{Backend, Factory, Output};
+use factory_api::factory::{Backend, Factory, Output};
 
 /// A ticket that starts this many times within [`RESTART_WINDOW`] holds the
 /// factory: its cycles park or fail and it takes the lane again.

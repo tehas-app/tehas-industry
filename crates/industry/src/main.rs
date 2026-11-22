@@ -2480,7 +2480,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 industry::reviews::unreadable(&current, &mut memory.reviews, &refresh, t, why);
             }
         }
-        for line in tick(&backend, &current, Some(state), &mut memory, t).await {
+        let state_dir = industry::tick::StateDir {
+            path: state,
+            disk: provision::disk::hold_beside(state, t),
+        };
+        for line in tick(&backend, &current, Some(state_dir), &mut memory, t).await {
             log(&line);
         }
         // Off the turn: a slow ask delays no limit, of this turn or the
@@ -2493,10 +2497,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             }
         }
         // After the turn, so a slow container never holds a limit back.
-        let verdicts = match industry::liveness::gather(&backend, &current).await {
-            Some(reading) => industry::liveness::verdicts(&reading, &mut live.restarts, t),
-            None => Vec::new(),
-        };
+        let verdicts =
+            match industry::liveness::gather(&industry::WorkshopProbe(&backend), &current).await {
+                Some(reading) => industry::liveness::verdicts(&reading, &mut live.restarts, t),
+                None => Vec::new(),
+            };
         for line in industry::liveness::step(&mut live, &verdicts, t) {
             log(&line);
         }
@@ -2545,7 +2550,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         }
         snapshot.liveness = industry::liveness::parts(&live, &verdicts);
         snapshot.alerts.clone_from(&live.alerts);
-        snapshot.lines = industry::line::gather(&backend, &current).await;
+        snapshot.lines = industry::line::gather(&industry::WorkshopProbe(&backend), &current).await;
         if let Some(d) = &mut snapshot.disk {
             d.host = std::fs::read_to_string("/proc/sys/kernel/hostname")
                 .ok()

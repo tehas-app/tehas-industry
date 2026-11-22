@@ -7,9 +7,9 @@ use std::io;
 use std::sync::Mutex;
 
 use factory_api::Status;
+use factory_api::factory::{Backend, Output};
 use industry::alerts::{self, Alert, Change, Kind, Links, Watch};
 use industry::tick::Memory;
-use provision::backend::{Backend, Output};
 use serde_json::{Value, json};
 
 /// 2026-11-05T08:00:00Z.

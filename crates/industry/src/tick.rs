@@ -27,10 +27,13 @@ use industry_loop::control::{Answer, Sent, limit_known, limit_to_send, observe};
 use serde::{Deserialize, Serialize};
 use settings::{Budget, Settings};
 
+use factory_api::factory::{Backend, Factory, Output};
+use wire::disk::Hold;
+use wire::refreshes::REFRESH_TIMEOUT;
+
 use crate::alerts;
 use crate::reviews;
 use crate::usage;
-use provision::backend::{Backend, Factory, Output};
 
 /// What one factory or pool spent, and what was said when it could not be
 /// read: `None` is not zero, and a budget set with no total to compare is
@@ -58,11 +61,10 @@ pub const API_EVERY: Seconds = 300;
 /// The longest one flight of refresh asks waits on the factories'
 /// answers. The asks run off the turn, so this bounds only how long new
 /// asks wait: while a flight is out, no other is decided. It leaves the
-/// first ask its whole `backend::REFRESH_TIMEOUT`. An ask the bound cuts
+/// first ask its whole `REFRESH_TIMEOUT`. An ask the bound cuts
 /// short is no answer, not a failed try, and is made again at the next
 /// read.
-pub const REFRESH_WITHIN: Duration =
-    Duration::from_secs(provision::backend::REFRESH_TIMEOUT.as_secs() + 5);
+pub const REFRESH_WITHIN: Duration = Duration::from_secs(REFRESH_TIMEOUT.as_secs() + 5);
 
 /// What the loop keeps between turns.
 #[derive(Debug, Default)]
@@ -112,7 +114,7 @@ pub struct Memory {
     pub versions: BTreeMap<String, factory_api::Versions>,
     /// Whether the disk guard holds every factory, as this turn read its
     /// finding. None when the loop has no `--state` to find it beside.
-    pub disk: Option<provision::disk::Hold>,
+    pub disk: Option<Hold>,
     /// The factories whose status answered this turn: they are sent
     /// their alerts (`alerts::write_all`).
     pub answered: BTreeSet<String>,
@@ -261,13 +263,22 @@ pub struct RefreshHold {
     pub since: Seconds,
 }
 
+/// The loop's `--state`, with the disk guard's hold the caller read beside
+/// it for this turn. The guard's finding is provision's to read
+/// (`provision::disk::hold_beside`), so the hold comes in.
+#[derive(Clone, Debug)]
+pub struct StateDir<'a> {
+    pub path: &'a Path,
+    pub disk: Hold,
+}
+
 /// Run one turn at `now`. Returns the lines to log. `state` is the loop's
 /// `--state`: with no `[gateway] records` the budgets are read from the file
 /// the gateway's unit writes, found from it as the gate finds it.
 pub async fn tick<B: Backend + Sync>(
     backend: &B,
     settings: &Settings,
-    state: Option<&Path>,
+    state: Option<StateDir<'_>>,
     memory: &mut Memory,
     now: Seconds,
 ) -> Vec<String> {
@@ -502,12 +513,18 @@ pub async fn tick<B: Backend + Sync>(
     // budget set and totals that
     // cannot be read count as spent: industry starts nothing it cannot pay
     // for (AGENTS.md rule 2), and the factory keeps what runs.
-    let spent = spent_totals(settings, state, now, &mut log, memory);
+    let spent = spent_totals(
+        settings,
+        state.as_ref().map(|s| s.path),
+        now,
+        &mut log,
+        memory,
+    );
 
     // The disk guard's finding, read outside the decision as the totals are.
     // While its hold is on, or cannot be shown off, every factory gets a
     // limit of 0: no new cycle starts, and what runs keeps running.
-    let disk = state.map(|st| disk_hold(st, now));
+    let disk = state.map(|st| st.disk);
     if let Some(d) = &disk {
         let was = memory.disk.as_ref().map(|d| d.holding);
         match (was, d.holding) {
@@ -1162,19 +1179,6 @@ pub fn why_text(why: Why) -> &'static str {
         Why::BudgetSpent => "token budget spent",
         Why::DiskHeld => "held by the disk guard",
     }
-}
-
-/// The disk guard's hold at `now`, from the finding beside the loop's
-/// `state`. A directory that cannot be found is a finding that does not
-/// read, which holds.
-fn disk_hold(state: &Path, now: Seconds) -> provision::disk::Hold {
-    let loaded = provision::disk::dir_beside(state)
-        .ok_or_else(|| format!("{}: no state directory above it", state.display()))
-        .and_then(|dir| provision::disk::load(&dir));
-    provision::disk::hold(
-        loaded.as_ref().map(Option::as_ref).map_err(String::as_str),
-        now,
-    )
 }
 
 /// An allowance in a few words, for the log.

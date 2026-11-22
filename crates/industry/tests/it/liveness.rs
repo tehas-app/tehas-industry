@@ -5,11 +5,11 @@ use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 
+use factory_api::factory::Output;
 use industry::liveness::{
     ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, Probe, RESTART_WINDOW, RESTARTS, Reading,
     Restarts, Service, State, Verdict, factory_alerts, gather, parts, read_show, step, verdicts,
 };
-use provision::backend::Output;
 use testing::TestDir;
 
 /// What workshop's session writes; `crates/workshop/tests` checks the writer
@@ -257,6 +257,10 @@ struct Fake {
 }
 
 impl Probe for Fake {
+    fn state(&self) -> &str {
+        "/var/lib/industry-workshop"
+    }
+
     async fn exec(&self, args: &[String]) -> io::Result<Output> {
         self.asked.lock().unwrap().push(args.to_vec());
         let line = args.join(" ");
@@ -382,13 +386,6 @@ async fn the_services_and_each_factory_s_file_are_read_in_workshop_s_container()
             ],
             vec!["cat", "/var/lib/industry-workshop/liveness/acme-web.json"],
         ]
-    );
-    assert_eq!(
-        provision::backend::Incus::exec_in_args(
-            service_containers::workshop::CONTAINER,
-            &["cat".to_owned()]
-        ),
-        ["exec", "workshop", "--", "cat"]
     );
 }
 

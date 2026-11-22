@@ -12,6 +12,8 @@ use industry_loop::control::refresh::{Closing, Mergeable, Pull};
 use serde_json::{Value, json};
 
 const APP: &str = "acme-industry[bot]";
+/// The user agent the reader's client sends, industry's.
+const AGENT: &str = "industry";
 
 /// An open pull request from `branch` by `author`, with its own labels and
 /// those of the issue it closes.
@@ -202,9 +204,7 @@ fn reader(fake: &testing::fake_github::Fake) -> industry::reviews::Reader {
         id: 12345,
         pem: KEY.to_owned(),
     };
-    industry::reviews::Reader::new(
-        github_client::Client::new(provision::github::AGENT, app).with_api(&fake.url),
-    )
+    industry::reviews::Reader::new(github_client::Client::new(AGENT, app).with_api(&fake.url))
 }
 
 /// Settings with one factory on `acme/acme-web`, with a `wip` when given.
@@ -345,10 +345,9 @@ async fn a_github_that_does_not_answer_is_waited_on_only_so_long() {
         id: 12345,
         pem: KEY.to_owned(),
     };
-    let mut r = industry::reviews::Reader::new(
-        github_client::Client::new(provision::github::AGENT, app).with_api(&url),
-    )
-    .with_within(Duration::from_millis(200));
+    let mut r =
+        industry::reviews::Reader::new(github_client::Client::new(AGENT, app).with_api(&url))
+            .with_within(Duration::from_millis(200));
     let s = settings_with(Some(3));
     let mut reads = BTreeMap::new();
     let started = std::time::Instant::now();

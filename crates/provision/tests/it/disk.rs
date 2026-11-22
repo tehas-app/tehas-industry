@@ -1735,3 +1735,122 @@ fn a_cycles_finding_reads_back() {
     assert_eq!(web.containers[1].issue, Some(1873));
     assert!(web.containers[1].why.is_some());
 }
+
+/// A finding at `at` of a 100 GiB pool at `percent` in use, whose hold step
+/// is `hold`, written where the guard's unit writes it: `disk/disk.json`
+/// beside the loop's state, `loop`, under `d`.
+fn guard_wrote(d: &std::path::Path, at: i64, percent: u64, hold: State) -> Finding {
+    let total = 100 * GIB;
+    let f = Finding {
+        at,
+        pool: "default".to_owned(),
+        fs: Some(Fs {
+            source: SOURCE.to_owned(),
+            mount: "/mnt/pool".to_owned(),
+            total,
+            free: total * (100 - percent) / 100,
+        }),
+        steps: Steps { prune: hold, hold },
+        factories: Vec::new(),
+        writer: None,
+        unread: Vec::new(),
+        actions: Vec::new(),
+        acted: None,
+        frozen: Vec::new(),
+        freezes: Vec::new(),
+        cursors: Default::default(),
+        stops: Vec::new(),
+        owed: Vec::new(),
+        lines: Vec::new(),
+    };
+    std::fs::create_dir_all(d.join("disk")).unwrap();
+    disk::save(&d.join("disk"), &f).unwrap();
+    f
+}
+
+/// The loop's caller reads the hold from the finding beside the loop's
+/// state: none there holds nothing, and a finding that does not read, a
+/// disk the guard could not read and a stale finding hold. A state with no
+/// directory above it is a finding that does not read.
+#[test]
+fn the_hold_beside_the_loop_s_state_is_the_finding_s() {
+    let d = testing::TestDir::new("industry-disk-beside");
+    let state = d.join("loop");
+
+    let none = disk::hold_beside(&state, T);
+    assert!(!none.holding && none.at.is_none(), "{none:?}");
+
+    std::fs::create_dir_all(d.join("disk")).unwrap();
+    std::fs::write(d.join("disk").join(disk::FINDING), "{").unwrap();
+    let h = disk::hold_beside(&state, T);
+    assert!(h.holding, "{h:?}");
+    assert!(
+        h.why.contains("the disk guard's finding does not read"),
+        "{h:?}"
+    );
+
+    guard_wrote(&d, T - 30, 86, On);
+    let h = disk::hold_beside(&state, T);
+    assert!(h.holding && !h.stale && h.at == Some(T - 30), "{h:?}");
+    assert!(h.why.starts_with("the pool's disk is 86% in use"), "{h:?}");
+
+    guard_wrote(&d, T - 30, 50, Unknown);
+    assert!(disk::hold_beside(&state, T).holding);
+
+    guard_wrote(&d, T - 3600, 90, On);
+    let h = disk::hold_beside(&state, T);
+    assert!(
+        h.holding && h.stale && h.why.contains("3600 s ago"),
+        "{h:?}"
+    );
+
+    // A guard that stopped while the disk had room holds too, until it
+    // reports again (#1313).
+    guard_wrote(&d, T - 3600, 50, Off);
+    let h = disk::hold_beside(&state, T);
+    assert!(h.holding && h.stale, "{h:?}");
+    assert!(h.why.contains("until it reports again"), "{h:?}");
+
+    guard_wrote(&d, T - 30, 50, Off);
+    assert!(!disk::hold_beside(&state, T).holding);
+
+    let h = disk::hold_beside(std::path::Path::new("loop"), T);
+    assert!(
+        h.holding && h.why.contains("no state directory above it"),
+        "{h:?}"
+    );
+}
+
+/// What an earlier guard froze, and what the last turn did to it, come with
+/// the hold, one line each, for `industry status`.
+#[test]
+fn the_hold_beside_carries_what_an_earlier_guard_froze() {
+    let d = testing::TestDir::new("industry-disk-frozen");
+    let mut f = guard_wrote(&d, T - 30, 93, On);
+    f.frozen = vec![Frozen {
+        factory: "acme-web".to_owned(),
+        issue: 12,
+        container: "tehas-work-12".to_owned(),
+        at: T - 30,
+    }];
+    f.freezes = vec![disk::Freezing {
+        factory: "acme-web".to_owned(),
+        container: "tehas-work-12".to_owned(),
+        issue: Some(12),
+        hand: Hand::Freeze,
+        outcome: Outcome::Done("frozen".to_owned()),
+    }];
+    disk::save(&d.join("disk"), &f).unwrap();
+    let h = disk::hold_beside(&d.join("loop"), T);
+    assert_eq!(h.frozen, f.frozen);
+    assert_eq!(
+        h.freezes,
+        ["acme-web: freeze #12 (tehas-work-12): done: frozen"]
+    );
+    assert!(
+        h.frozen[0]
+            .line()
+            .starts_with("acme-web: #12 (tehas-work-12) is frozen by an earlier disk guard since"),
+        "{h:?}"
+    );
+}
