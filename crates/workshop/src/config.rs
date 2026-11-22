@@ -27,9 +27,9 @@ pub use settings::reserved;
 /// `millwright.env`, with every problem listed. The MCP URL is
 /// [`settings::factory_mcp_url`]: `MW_MCP_URL` from `millwright.env` when it
 /// sets one, else the factory's dashboard name, where tehas serves `/mcp`.
-/// That name is plain http: the host's Caddy file (`host/names.rs`) has
-/// `auto_https off` and nothing on 443. It is a local name, on the bridge
-/// (`net::safe_hosts`).
+/// That name is plain http: the host's Caddy file
+/// (`service_containers::names`) has `auto_https off` and nothing on 443. It
+/// is a local name, on the bridge (`net::safe_hosts`).
 pub fn factory_config(
     name: &str,
     instance_env: &str,

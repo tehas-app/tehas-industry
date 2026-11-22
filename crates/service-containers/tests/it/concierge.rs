@@ -11,11 +11,13 @@ use std::path::{Path, PathBuf};
 
 use crate::common;
 
-use industry::concierge::{self, CONFIG, CONTAINER, SECRETS, STATE, USER, public, sandbox_holds};
-use industry::workshop::Stop;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
+use service_containers::concierge::{
+    self, CONFIG, CONTAINER, SECRETS, STATE, USER, public, sandbox_holds,
+};
+use service_containers::workshop::Stop;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-concierge-0123456789abcdefghijklmnop";
@@ -1318,7 +1320,7 @@ fn a_new_program_is_applied_again() {
 
 #[test]
 fn the_unit_runs_serve_as_the_concierge() {
-    let units = industry::concierge::concierge_units();
+    let units = service_containers::concierge::concierge_units();
     let (name, unit) = &units[0];
     assert_eq!(name, "industry-concierge.service");
     assert!(unit.contains("\nUser=concierge\n"), "{unit}");
@@ -1342,7 +1344,7 @@ fn the_unit_runs_serve_as_the_concierge() {
 
 #[test]
 fn the_unit_lets_the_service_write_its_store_and_nothing_else() {
-    let units = industry::concierge::concierge_units();
+    let units = service_containers::concierge::concierge_units();
     let unit = &units[0].1;
     for line in [
         "ProtectSystem=strict",
@@ -1365,7 +1367,7 @@ fn the_sandbox_comes_after_what_the_image_turns_off() {
     // The image's generator writes service.d/zzz-lxc-service.conf, with
     // NoNewPrivileges=no for every service. systemd reads drop-ins by file
     // name, whichever directory they are in, and the last word holds.
-    let units = industry::concierge::concierge_units();
+    let units = service_containers::concierge::concierge_units();
     let (name, text) = &units[1];
     let (dir, file) = name.split_once('/').unwrap();
     assert_eq!(dir, "industry-concierge.service.d");

@@ -13,10 +13,10 @@
 //!   as this repository names no private address (`scripts/check-generic.sh`);
 //! - a name under the landing site's suffix, when `[workshop] url` is
 //!   `http://industry.<suffix>`. The host's Caddy serves those names in plain
-//!   http on the bridge (`host/names.rs`), and the factories' MCP servers are
-//!   read there (`http://<factory>.<suffix>/mcp`). The operator who serves
-//!   the landing site's sign-in over plain http has already said that suffix
-//!   is a local zone.
+//!   http on the bridge (`service_containers::names`), and the factories'
+//!   MCP servers are read there (`http://<factory>.<suffix>/mcp`). The
+//!   operator who serves the landing site's sign-in over plain http has
+//!   already said that suffix is a local zone.
 //!
 //! Nothing else is local: not a link-local address (a cloud's metadata
 //! service is one), not the unspecified address, not a name under a public

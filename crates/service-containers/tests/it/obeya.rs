@@ -11,16 +11,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use industry::host::release;
-use industry::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
-use industry::workshop::Stop;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 use serde_json::json;
+use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
+use service_containers::workshop::Stop;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/fixtures");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
 const OBEYA_KEY: &str = "obeya-key-0123456789abcdefghijklmnopqrstu";
 const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
@@ -28,6 +27,8 @@ const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000
 /// Obeya's fixed address on the example's bridge, below the wizard's.
 const ADDRESS: &str = "192.0.2.252";
 const TAG: &str = "v0.1.0";
+/// The version main.rs passes in, industry's; a version that is no crate's.
+const INDUSTRY_VERSION: &str = "9.8.7";
 /// What the fake `tar` unpacks as the program.
 const PROGRAM: &str = "the program";
 
@@ -353,7 +354,7 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
         &w.settings(),
         &w.repo,
         &w.secrets,
-        release::version(),
+        INDUSTRY_VERSION,
         &mut |l: &str| {
             said.push(l.to_owned());
         },
@@ -665,7 +666,7 @@ fn a_bad_setting_stops_create_before_any_machine() {
         &loaded,
         &w.repo,
         &w.secrets,
-        release::version(),
+        INDUSTRY_VERSION,
         &mut |_| {},
     ) {
         Err(Stop::Settings(e)) => assert!(e.contains("obeya-minisign.pub"), "{e}"),
@@ -1062,8 +1063,8 @@ fn sandbox_lines(unit: &str) -> Vec<&str> {
 
 #[test]
 fn the_units_sandbox_is_the_wizards_line_for_line() {
-    use industry::obeya::obeya_units;
-    use industry::wizard::wizard_units;
+    use service_containers::obeya::obeya_units;
+    use service_containers::wizard::wizard_units;
     let wizard = wizard_units();
     let obeya = obeya_units();
     assert_eq!(wizard.len(), obeya.len());
@@ -1118,14 +1119,14 @@ fn sample(name: &str, text: &str) {
 fn the_samples_are_what_obeya_create_writes() {
     let w = world();
     let text =
-        obeya::config_json(&w.settings(), release::version()).unwrap_or_else(|e| panic!("{e:?}"));
+        obeya::config_json(&w.settings(), INDUSTRY_VERSION).unwrap_or_else(|e| panic!("{e:?}"));
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["industry_version"] = json!("0.0.0");
     sample(
         "config.json",
         &format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
     );
-    let units = industry::obeya::obeya_units();
+    let units = service_containers::obeya::obeya_units();
     let unit = &units
         .iter()
         .find(|(name, _)| name == "tehas-obeya.service")

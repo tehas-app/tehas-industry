@@ -32,7 +32,6 @@ use settings::Settings;
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
-use crate::host::release;
 use crate::workshop::{
     PUT_SH, Put, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program, put_in,
     strings, unless, word,
@@ -414,7 +413,7 @@ fn release_key<'a>(
     let path = repo.join(&r.key);
     let key = std::fs::read_to_string(&path)
         .map_err(|e| Stop::Settings(format!("{}: {e}", path.display())))?;
-    if !release::is_key(&key) {
+    if !provision::layout::release::is_key(&key) {
         return Err(Stop::Settings(format!(
             "{}: not a minisign public key; it is the public half of the key Obeya's \
              releases are signed with",
@@ -435,7 +434,7 @@ fn signed(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<(), String> {
     let [tarball, _, sig] = provision::layout::release::obeya_files(tag, arch);
     let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
     let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| format!("{sig}: {e}"))?;
-    release::verify_obeya(key, &data, &signature, tag, &tarball)
+    provision::layout::release::verify_obeya(key, &data, &signature, tag, &tarball)
 }
 
 /// What Obeya's releases are read with: none when its repository is public,
