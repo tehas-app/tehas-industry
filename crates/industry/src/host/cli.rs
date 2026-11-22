@@ -975,24 +975,6 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
-        // The workshop's name before the rename. Every release it is upgraded
-        // from knows the new name.
-        "foreman" => {
-            say(
-                "foreman is the workshop's old name and is no longer known: run sudo industry workshop create",
-            );
-            return Some(ExitCode::from(78));
-        }
-        // The chat era's name. A host's upgrade from it runs this, and is
-        // told the way on.
-        "chat" => {
-            say(&format!(
-                "chat create is the chat era's name for workshop create, which this release \
-                 no longer knows; {}",
-                settings::CHAT_ERA_UPGRADE
-            ));
-            return Some(ExitCode::from(78));
-        }
         "concierge" => return concierge(rest),
         "wizard" => return wizard(rest),
         "obeya" => return obeya(rest),

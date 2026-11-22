@@ -81,9 +81,6 @@ pub const RELAY_HOME: &str = "/var/lib/industry-workshop-relay";
 /// The gateway key, as the relay reads it.
 pub const RELAY_KEY: &str = "/var/lib/industry-workshop-relay/gateway-key";
 
-/// The workshop's container under the names it had before 0.37.x: a host
-/// that still has one was not upgraded through 0.37.x, which renamed it.
-const OLD_CONTAINERS: [&str; 2] = ["foreman", "millwright"];
 /// The patrol's scan user and its sudoers drop-in (`crates/patrol`, the
 /// night guard's decided question 3): the scan runs as that user, which
 /// owns nothing and cannot enter [`STATE`].
@@ -847,25 +844,10 @@ pub fn sudoers(command: &str) -> String {
 }
 
 /// Whether the workshop's container is here: [`CONTAINER`], or none yet.
-/// A container under a name from before 0.37.x is refused, beside it or
-/// alone: 1.0 moves only a host that 0.37.x already renamed, and a person
-/// decides which container is real.
-pub fn container_here<R: Runner>(r: &R) -> Result<Option<&'static str>, String> {
-    let there = |name: &str| {
-        r.ask("incus", &strings(&["info", name]))
-            .is_ok_and(|o| o.ok())
-    };
-    let old: Vec<&str> = OLD_CONTAINERS.into_iter().filter(|n| there(n)).collect();
-    if !old.is_empty() {
-        return Err(format!(
-            "the {} container{} the workshop's under a name from before 0.37.x, which this \
-             release does not move: a host comes to 1.0 from 0.37.x (docs/upgrade-1.0.md). \
-             Upgrade it to 0.37.x first, or, beside a {CONTAINER} container, delete the old one",
-            old.join(" and the "),
-            if old.len() == 1 { " is" } else { "s are" }
-        ));
-    }
-    Ok(there(CONTAINER).then_some(CONTAINER))
+pub fn container_here<R: Runner>(r: &R) -> Option<&'static str> {
+    r.ask("incus", &strings(&["info", CONTAINER]))
+        .is_ok_and(|o| o.ok())
+        .then_some(CONTAINER)
 }
 
 fn is_gate_line(l: &str) -> bool {
@@ -1236,11 +1218,7 @@ fn workshop_secrets(
     wizard: bool,
     obeya: bool,
 ) -> Result<Vec<(String, String)>, Stop> {
-    let mut problems: Vec<String> = settings::envfile::parse(tokens)
-        .keys()
-        .filter_map(|name| settings::chat_era_secret(name))
-        .collect();
-    problems.extend(settings::refused_secrets(tokens));
+    let mut problems = settings::refused_secrets(tokens);
     let mut out = Vec::new();
     let missing = |name: &str| format!("{name} is not in industry's secrets");
     // The app's key is the industry's.
@@ -1711,8 +1689,6 @@ pub fn create<R: Runner>(
     };
     let digest = digest(&c).map_err(Stop::Failed)?;
 
-    // Before any change: a container under an old name is a person's.
-    container_here(r).map_err(Stop::Failed)?;
     names_again(r, l, s, say)?;
     run_steps(r, &container_steps(&c), say).map_err(Stop::Failed)?;
     rukas(r, &tools, say)?;

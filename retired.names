@@ -518,3 +518,21 @@ TEHAS_TICKET_CONCURRENCY	#1587
 \bCARDS_DAYS\b	#1586
 \bissue_days\b	#1586
 \bMW_MEM_SCRIPT\b	#1586
+# The workshop's names before the renames, foreman's and the chat era's,
+# and their refusals, removed at I12's fourth pull request: 1.0 refuses each
+# at load or on its own upgrade, so no host comes to 2.0 under them.
+INDUSTRY_FOREMAN_	#1591
+INDUSTRY_CHAT_APP_KEY	#1591
+\bforeman_secret\b	#1591
+\bchat_era_secret\b	#1591
+\bchat_era_secrets\b	#1591
+\bforeman_table\b	#1591
+\bold_workshop_tables\b	#1591
+\bCHAT_ERA_UPGRADE\b	#1591
+\bFOREMAN_SECRET_PREFIX\b	#1591
+\bCHAT_ERA_SECRET_PREFIX\b	#1591
+\bOLD_CONTAINERS\b	#1591
+\bWORKSHOP_CONTAINERS\b	#1591
+is the workshop's old name and is no longer	#1591
+is the chat era's name for workshop create	#1591
+is a chat-era name	#1591
