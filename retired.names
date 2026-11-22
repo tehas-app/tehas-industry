@@ -518,3 +518,10 @@ TEHAS_TICKET_CONCURRENCY	#1587
 \bCARDS_DAYS\b	#1586
 \bissue_days\b	#1586
 \bMW_MEM_SCRIPT\b	#1586
+# The state check, whose only readers were tests, removed at I12's third
+# pull request: factory-api's method and provision's adopt readers.
+\bstate_check\b	#1591
+\bstate_check_args\b	#1591
+\bSTATE_CHECK\b	#1591
+\bstore_schema\b	#1591
+\bread_store_schema\b	#1591

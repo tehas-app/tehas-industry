@@ -712,6 +712,23 @@ Not on the list, and gone with it:
   `labels.tsv`. `label::DROPPED_UPSTREAM` names it until tehas's All hands
   step is vendored.
 
+### The state check is gone
+
+`Factory::state_check` ran `tehas state check --json` for one reader,
+`factory adopt`'s `store_schema` and `read_store_schema`, and nothing but
+tests read those. Adopt checks the store through the store's own `store
+check` on both sides, as before. The feature word `state-check` stays
+tehas's; industry no longer asks it (#1591).
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `Factory::state_check` | `factory-api` method | Tests only. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+
+Not on the list, and gone with it, all internal: factory-api's
+`STATE_CHECK` and `state_check_args`, and provision's `adopt::store_schema`,
+`adopt::read_store_schema` and `adopt::schema_of`. The distinctive names
+are in `retired.names`.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

@@ -12,7 +12,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::backend::{Backend, Factory, Output};
 use crate::create::{
     CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, ids, quote, run_steps, tehas_cmd,
 };
@@ -232,48 +231,6 @@ fn on_source<R: Runner>(runner: &R, from: &str, what: &str, cmd: &str) -> Result
 /// The store's check, as tehas's restore steps run it (host/docs/operating.md).
 /// tehas#1185 asks for a command of the API in its place.
 const STORE_CHECK: &str = "TEHAS_HOME=$HOME/tehas $HOME/tehas/libexec/store check";
-
-/// The state store's schema version in a `store check` answer, or why the
-/// answer holds none. It is read by the same parser `store_report` uses, so
-/// the two never disagree; a negative number is no version either.
-pub fn schema_of(answer: &str) -> Result<i64, String> {
-    let s = store("the factory", answer)?;
-    if s.schema < 0 {
-        return Err(format!(
-            "store check on the factory answered schema {}, which is no version",
-            s.schema
-        ));
-    }
-    Ok(s.schema)
-}
-
-/// What `tehas state check --json` gave back: an error when the factory
-/// refused to answer (any exit but 0), None when it answered without a
-/// schema that can be used, else the schema. A store that fails its check
-/// exits 1 with nothing on standard output, so it lands on the error.
-pub fn store_schema(out: &Output) -> Result<Option<i64>, String> {
-    if !out.ok() {
-        return Err(format!("tehas state check: {}", out.failure()));
-    }
-    let Ok(text) = std::str::from_utf8(&out.stdout) else {
-        return Ok(None);
-    };
-    Ok(schema_of(text).ok())
-}
-
-/// Ask `factory` for its state store's schema through the backend, as the
-/// factory's user. A command that could not run or did not answer in time
-/// is the error, as a refusal is.
-pub async fn read_store_schema<B: Backend>(
-    backend: &B,
-    factory: &str,
-) -> Result<Option<i64>, String> {
-    let out = Factory::new(backend, factory)
-        .state_check()
-        .await
-        .map_err(|e| format!("tehas state check: {e}"))?;
-    store_schema(&out)
-}
 
 /// Move `from`'s state into `m`, then what the move leaves behind: `tree` is
 /// the tehas tree on the machine. Refuses a machine whose tehas lacks
