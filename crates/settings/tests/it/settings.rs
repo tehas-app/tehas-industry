@@ -2035,7 +2035,10 @@ fn the_workshops_old_tables_are_unknown() {
         refused(&repo, &format!("unknown field `{old}`"));
         let repo = workshop_repo();
         let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-        repo.write("industry.toml", &format!("{text}\n[{old}]\nnot_a_key = 1\n"));
+        repo.write(
+            "industry.toml",
+            &format!("{text}\n[{old}]\nnot_a_key = 1\n"),
+        );
         refused(&repo, &format!("unknown field `{old}`"));
     }
     let repo = workshop_repo();
@@ -2741,7 +2744,10 @@ fn workshop_refuses_a_factory_named_millwright() {
 fn workshop_refuses_a_factory_named_after_its_container() {
     let repo = workshop_repo();
     repo.factory("workshop");
-    refused(&repo, "factories/workshop: workshop is the workshop's container");
+    refused(
+        &repo,
+        "factories/workshop: workshop is the workshop's container",
+    );
 }
 
 #[test]
