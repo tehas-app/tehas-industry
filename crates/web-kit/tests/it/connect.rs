@@ -119,6 +119,27 @@ async fn https_only_refuses_plain_http_even_to_this_machine() {
     assert!(seen.try_recv().is_err());
 }
 
+/// A tuned connector holds the same rule: plain http to this machine, none
+/// off the network.
+#[tokio::test]
+async fn a_tuned_connector_holds_the_same_rule() {
+    let tuning = Tuning {
+        connect_timeout: Some(Duration::from_secs(5)),
+        happy_eyeballs_timeout: None,
+        nodelay: true,
+    };
+    let (addr, mut seen) = answers().await;
+    assert_eq!(
+        get(web_kit::https_tuned(&tuning), &format!("http://{addr}/x")).await,
+        Ok(204)
+    );
+    assert!(seen.try_recv().is_ok());
+    let e = get(web_kit::https_tuned(&tuning), "http://8.8.8.8:9/v1")
+        .await
+        .unwrap_err();
+    assert!(e.contains("use https"), "{e}");
+}
+
 #[tokio::test]
 async fn https_is_dialled_to_any_address() {
     // Nothing here speaks TLS, so only the dial counts.

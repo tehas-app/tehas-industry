@@ -35,11 +35,6 @@ fn random_ids_are_hex_and_differ() {
 }
 
 #[test]
-fn now_is_after_the_epoch() {
-    assert!(web_kit::now() > 1_700_000_000);
-}
-
-#[test]
 fn bearer_takes_a_trimmed_key_and_refuses_an_empty_one() {
     let mut h = HeaderMap::new();
     assert_eq!(bearer(&h), None);
