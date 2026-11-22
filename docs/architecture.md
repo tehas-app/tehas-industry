@@ -571,7 +571,7 @@ the departure is named.
 
 ### R5 Deep modules
 
-- `tests-reach` (259 at its start, 260 since #1555 added github-client's `app`) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
+- `tests-reach` (259 at its start, 260 since #1556 added github-client's `app`) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
 - God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
 - God modules: workshop/src/web.rs (5,351 lines; `App` has 29 fields and 48 pub methods), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter); workshop/src/milestones.rs (2,144), session.rs (1,482); industry/src/workshop.rs (1,807), tick.rs (1,376); mcp/src/main.rs (1,369). The `public-items` report lists the widest modules.
 - mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (connector, replies, theme, gzip, modules, clock, random).

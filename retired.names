@@ -246,7 +246,7 @@ industry::edit	#1549
 
 # github-app folded into github-client as github_client::app in I7: its path,
 # its manifest forms, and token_answer, which had no caller.
-\bgithub_app\b	#1555
-crates/github-app	#1555
-github-app = 	#1555
-\btoken_answer\b	#1555
+\bgithub_app\b	#1556
+crates/github-app	#1556
+github-app = 	#1556
+\btoken_answer\b	#1556

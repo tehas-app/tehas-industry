@@ -52,10 +52,11 @@ Keep it light: no rules on function length or naming, and no rewrite.
 2. **Work in pull requests into the branch.** Each step below is one or
    more pull requests whose base is `refactor/coding-standard-v2`, each
    small, behaviour-keeping and through the gate on its own. Merge them
-   into the branch as they pass (squash is fine there). I7's move pull
-   requests are the exception: they merge with a merge commit, not a
-   squash, so the pure `git mv` commit stays in the branch's history and
-   a 1.0.x patch port can follow the rename (the owner, 2026-11-22).
+   into the branch as they pass, by squash: the repository allows squash
+   merges only. A move pull request keeps its edits to the moved files
+   small, so git's rename detection follows the move inside the squashed
+   commit and a 1.0.x patch port can follow the rename (decided
+   2026-11-22, after a merge commit was refused).
 3. **New work stays off industry meanwhile** (the owner, 2026-11-21: a
    branch with a freeze). From the tag v1.0.0 until the branch merges,
    nothing new starts on main. 1.0.x patch releases continue from main
@@ -69,9 +70,11 @@ Keep it light: no rules on function length or naming, and no rewrite.
    1. The last pull request into the branch writes `v2` in
       `.tehas/coding-standard` (see "Done").
    2. Once the trio is ready (see "Released as a trio"), one pull
-      request from `refactor/coding-standard-v2` into `main`, merged with
-      **a merge commit**, not squashed, so the steps stay in main's
-      history.
+      request from `refactor/coding-standard-v2` into `main`. The
+      repository allows squash merges only, so main is fast-forwarded to
+      the branch's tip, which has main merged in by the last "Port main",
+      with a plain push (no force), and the pull request shows as merged.
+      Every step's commit stays in main's history.
    3. The version becomes 2.0.0 in `crates/industry/Cargo.toml` and
       `Cargo.lock`, in a bump pull request (AGENTS.md, "Releasing
       industry").
@@ -550,9 +553,10 @@ draws today's graph and the target.
 #### The order of pull requests
 
 Each move is a pure `git mv` commit, with the edits in a separate commit,
-so 1.0.x patch ports follow the renames. A move pull request merges with a
-merge commit, not a squash, so that commit stays in the branch's history
-(see "How the work runs"). Each pull request shows `cargo xtask surface
+for review. The pull request merges by squash (the repository allows no
+other), so the edits to moved files stay small: git's rename detection then
+follows the move, and 1.0.x patch ports follow the renames (see "How the
+work runs"). Each pull request shows `cargo xtask surface
 check` clean and every `architecture.toml` "Now" count it does not mean to
 move unchanged, before and after.
 
@@ -725,7 +729,7 @@ opens or closes.
 | `core-inward` reaches 0 by moving control, not by typing the break away | The core globs on `industry-loop/src/control/**` keep its effects and words checked, and `loop-control-inward` (step 11, max 0) keeps it from using an adapter, settings, wire, the helpers or its sibling modules. Its factory-api use stays, written in the R8 departures |
 | Edges kept until I4: industry-host -> millwright, workshop's use of workshop-sync's `Gh` | The crate's own edge check holds the first at 1 with its reason; the second is a use, not a Cargo edge, and is written in the R5 departure until I4 |
 | `tests-reach` counts what a crate exposes, so a crate could meet it with few modules and a wide root of re-exports | The `public-items` report shows a wide root; review reads both |
-| Renames make 1.0.x patch ports harder | Pure `git mv` commits kept by a merge commit, one crate per pull request, and pending patches ported first |
+| Renames make 1.0.x patch ports harder | Small edits to moved files, so rename detection follows a squashed move; one crate per pull request; pending patches ported first |
 | A move breaks behaviour that only a test of the old layout saw | Tests before moves: the tests of the target surface and fakes are green in the old crate before the `git mv` |
 | Conflicts with I4, I8 and the settings views | One view per pull request. Workshop steps land before I4's workshop step |
 | Tests that run the built binaries cannot move | Each splits into a library test in the new crate and a command test left in the binary crate |
@@ -895,7 +899,7 @@ All of these, in the last pull request into the branch:
   specified.
 
 Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
-1. the pull request into main, merged with a merge commit;
+1. the pull request into main: main fast-forwarded to the branch's tip;
 2. the bump to 2.0.0;
 3. the tag, when the owner says, with the trio's. Nothing is tagged
    before.
@@ -926,4 +930,4 @@ of main, each grade.
 | 2026-11-22 | The I0 review's checks: the fakes count, `github-calls` sees `ask` and `list`, `chat-wire` widened, new `github-statuses`, four R7 test checks, two page checks, locks at 0, Floors; Obeya's answers pinned by tests and public (`docs/contract.md`, the owner's call), the four sentences in `workshop::obeya::says`, new Obeya and gateway samples | #1552 |
 | 2026-11-22 | I6, second part: fleet's report reaches a factory through `Backend` (its `Ssh` backend, the same words); the cleaner's command and a host step's `tehas` line written once in backend.rs; gate-client's factory reads named and typed, industry's own through an `Answer` (a `Value` inside until I8), and the gate history read into `GateAnswer`; gate-client and engineer's factory traits stay, the reasons in architecture.md, the MCP reads added to I8; `tehas-install-layout` widened to `{}/tehas/` paths, 35 at the base to 32, `tehasbot-commands` 4 to 3, `untyped-signatures` 544 to 540; no factory-api item added or changed. "Done when" holds for industry and fleet, not for millwright's ssh lines | #1553 |
 | 2026-11-22 | The owner chose I7's carve ("ports first"; D1 gate-client stays its own crate, so the brief's fold is dropped; D2 web-kit into net, site and `settings::secrets`; D3 to D6 as the brief). I7, first part: the carve, the order of pull requests, what waits for I4, the contract effects and the risks written in I7; tehas#2782 added to I9; the target crate graph in R8's layers in docs/architecture.md; new checks `tests-reach` 259 (every `pub mod` under src, with the reports `tests-reach-crates` 220 and `tests-reach-nested` 39), `adapters-inward` 2, `shared-inward` 1, `exit-outside-industry` 0. After review: fleet onto `provision::layout`, patterns move with names, `loop-control-inward` at the rename, tests before moves, move pull requests merged with a merge commit, `is_login`, `is_repo` and `is_tag` to queue, tehas#2782's confirmed verb `tehas answer` in I9. No code changed | #1554 |
-| 2026-11-22 | I7, first carve: github-app folds into `github_client::app` (a pure `git mv`, then the edits); its callers ask `github_client::app`, the wizard's unused dependency goes, `token_answer`, which had no caller, goes, so `installation_token` is the one mint parse; `installation_path` checks owner/name through `split_repo`, one rule, the generator's `GITHUB_APP` path goes; `github_app` in retired.names; `api/surface-1.0.txt` unchanged; every check's count unchanged but `tests-reach`, 259 to 260 (github-app had no module, and github-client gains `pub mod app`); `adapters-inward` and `shared-inward` drop github-app at 2 and 1 | #1555 |
+| 2026-11-22 | I7, first carve: github-app folds into `github_client::app` (a pure `git mv`, then the edits); its callers ask `github_client::app`, the wizard's unused dependency goes, `token_answer`, which had no caller, goes, so `installation_token` is the one mint parse; `installation_path` checks owner/name through `split_repo`, one rule, the generator's `GITHUB_APP` path goes; `github_app` in retired.names; `api/surface-1.0.txt` unchanged; every check's count unchanged but `tests-reach`, 259 to 260 (github-app had no module, and github-client gains `pub mod app`); `adapters-inward` and `shared-inward` drop github-app at 2 and 1 | #1556 |
