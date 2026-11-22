@@ -15,12 +15,12 @@ use serde_json::Value;
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::auth::{Auth, Oauth};
-use workshop::github::Gh;
+use workshop::github::{Gh, GitHubSignIn};
 use workshop::store::Store;
 use workshop::web::{
     App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
 };
+use workshop_auth::{Auth, Sites};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 
@@ -315,26 +315,32 @@ async fn server_full(
             .unwrap();
     }
     if signin {
-        app.sign_in_with(Arc::new(
-            Auth::new(
-                Oauth {
-                    client_id: "client".into(),
-                    client_secret: "secret".into(),
-                    web: "https://github.com".into(),
-                    origin: "http://industry.example.org".into(),
-                },
-                Arc::new(Gh::new(github_client::app::App {
-                    id: 1,
-                    pem: String::new(),
-                })),
-            )
-            .with_factories([FACTORY.to_owned()])
-            .with_host_sites(true),
-        ));
+        let gh = Arc::new(Gh::new(github_client::app::App {
+            id: 1,
+            pem: String::new(),
+        }));
+        app.sign_in_with(
+            Arc::new(
+                Auth::new(
+                    Sites {
+                        origin: "http://industry.example.org".into(),
+                    },
+                    Arc::new(GitHubSignIn {
+                        web: "https://github.com".into(),
+                        client_id: "client".into(),
+                        client_secret: "secret".into(),
+                        gh: Arc::clone(&gh),
+                    }),
+                )
+                .with_factories([FACTORY.to_owned()])
+                .with_host_sites(true),
+            ),
+            gh,
+        );
     }
     if let Some(on) = wizard {
         app.wizard_with(
-            workshop::auth::WizardAccess::new("http://wizard.example".into(), "k".into())
+            workshop_auth::WizardAccess::new("http://wizard.example".into(), "k".into())
                 .with_factories(on.iter().map(|f| (*f).to_owned())),
         );
     }
@@ -645,7 +651,7 @@ async fn server_obeya_at(
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
-    let mut access = workshop::auth::ObeyaAccess::new(origin.to_owned(), key.to_owned())
+    let mut access = workshop::obeya::ObeyaAccess::new(origin.to_owned(), key.to_owned())
         .with_factories(on.iter().map(|f| (*f).to_owned()));
     if let Some(door) = door {
         access = access.with_door(door);

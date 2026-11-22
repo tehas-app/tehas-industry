@@ -17,10 +17,12 @@ use testing::TestDir;
 use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::auth::{Auth, Oauth, ObeyaAccess, Person, Seat, WizardAccess, challenge, form};
+use workshop::github::GitHubSignIn;
+use workshop::obeya::ObeyaAccess;
 use workshop::pages::Known;
 use workshop::store::Store;
 use workshop::web::App;
+use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge, form};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 
@@ -96,15 +98,17 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
         .with_api(&gh.url),
     );
     let auth = Arc::new(Auth::new(
-        Oauth {
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            web: "https://github.com".into(),
+        Sites {
             origin: format!("http://{LANDING}"),
         },
-        ghc,
+        Arc::new(GitHubSignIn {
+            web: "https://github.com".into(),
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            gh: Arc::clone(&ghc),
+        }),
     ));
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Arc::clone(&auth), ghc);
     if wizard {
         app.wizard_with(
             WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())

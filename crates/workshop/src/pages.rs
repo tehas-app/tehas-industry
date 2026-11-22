@@ -232,7 +232,7 @@ pub(crate) fn when(at: i64, now: i64) -> String {
 /// pages; any other has no link.
 #[derive(Clone, Copy, Debug)]
 pub struct TicketLinks<'a> {
-    /// The landing site's origin, as `auth::Oauth::site(false)` gives it.
+    /// The landing site's origin, as `auth::Sites::site(false)` gives it.
     pub landing: Option<&'a str>,
     /// Each factory's `owner/name`.
     pub repos: &'a BTreeMap<String, String>,

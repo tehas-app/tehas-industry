@@ -16,9 +16,10 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::auth::{Auth, Oauth, Person};
+use workshop::github::GitHubSignIn;
 use workshop::store::Store;
 use workshop::web::{App, NOT_AN_OPERATOR};
+use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::line::Kind;
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
@@ -104,15 +105,17 @@ async fn rig() -> Rig {
         pem: String::new(),
     }));
     let auth = Arc::new(Auth::new(
-        Oauth {
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            web: "https://github.com".into(),
+        Sites {
             origin: format!("http://{LANDING}"),
         },
-        gh,
+        Arc::new(GitHubSignIn {
+            web: "https://github.com".into(),
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            gh: Arc::clone(&gh),
+        }),
     ));
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Arc::clone(&auth), gh);
     app.keep_tickets(
         vec![workshop::ticket_chat::Setup {
             factory: FACTORY.into(),

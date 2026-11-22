@@ -24,14 +24,14 @@ use workshop::assets::{
     TICKET_JS,
 };
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
-use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
-use workshop::github::Gh;
+use workshop::github::{Gh, GitHubSignIn};
 use workshop::pages;
 use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop::ticket_chat::{self, Fut, Issues, Setup};
 use workshop::ticket_parts;
 use workshop::watch::Floor;
 use workshop::web::{self, App};
+use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 
@@ -388,18 +388,21 @@ async fn server_full(
     );
     app.synced(MANAGED, view(), Vec::new()).await.unwrap();
     app.synced(LABELS, view(), Vec::new()).await.unwrap();
+    let gh = Arc::new(Gh::new(github_client::app::App {
+        id: 1,
+        pem: String::new(),
+    }));
     let auth = Arc::new(
         Auth::new(
-            Oauth {
-                client_id: "client".into(),
-                client_secret: "secret".into(),
-                web: "https://github.com".into(),
+            Sites {
                 origin: landing.into(),
             },
-            Arc::new(Gh::new(github_client::app::App {
-                id: 1,
-                pem: String::new(),
-            })),
+            Arc::new(GitHubSignIn {
+                web: "https://github.com".into(),
+                client_id: "client".into(),
+                client_secret: "secret".into(),
+                gh: Arc::clone(&gh),
+            }),
         )
         .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
         .with_host_sites(host_sites)
@@ -412,7 +415,7 @@ async fn server_full(
     let mate = auth
         .open_session(Person::new("teammate".into(), "tok-mate".into()), at)
         .unwrap();
-    app.sign_in_with(auth);
+    app.sign_in_with(auth, gh);
     let fake = Arc::new(Fake::default());
     for n in [398, 399, 423, 424, 425] {
         fake.put(issue(n, &["tehas:ready"], Vec::new()));

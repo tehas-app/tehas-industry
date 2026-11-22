@@ -10,6 +10,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use factory_api::OrderShow;
 use github_client::app::{App, Scope, epoch_of};
@@ -22,6 +23,7 @@ use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use serde_json::{Value, json};
 
 use crate::tickets::{LabelEvent, Read};
+use workshop_auth as auth;
 
 use queue::ticket::label::{self, BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
 
@@ -1585,6 +1587,50 @@ impl Gh {
             200 | 201 => Ok(()),
             s => Err(format!("GitHub answered {s} to {label} on #{n}")),
         }
+    }
+}
+
+/// GitHub's web flow, the sign-in's [`auth::SignIn`]: its authorize page,
+/// and a code traded for the person's token and then their login, as the
+/// App's client from the settings and the secrets.
+pub struct GitHubSignIn {
+    /// Where people sign in: `https://github.com`, or a test's fake.
+    pub web: String,
+    pub client_id: String,
+    pub client_secret: String,
+    /// The client that trades the code and asks who signed in.
+    pub gh: Arc<Gh>,
+}
+
+impl auth::SignIn for GitHubSignIn {
+    fn authorize_url(&self, site: &str, state: &str) -> String {
+        format!(
+            "{}/login/oauth/authorize?client_id={}&redirect_uri={}&state={state}&allow_signup=false",
+            self.web.trim_end_matches('/'),
+            auth::form(&self.client_id),
+            auth::form(&auth::callback(site)),
+        )
+    }
+
+    fn exchange<'a>(&'a self, code: &'a str) -> auth::Exchange<'a> {
+        Box::pin(async move {
+            let token = self
+                .gh
+                .user_token(&self.web, &self.client_id, &self.client_secret, code)
+                .await?;
+            let login = self.gh.user_login(&token).await?;
+            Ok(auth::Person::new(login, token))
+        })
+    }
+}
+
+// The secret is left out (rule 5).
+impl fmt::Debug for GitHubSignIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitHubSignIn")
+            .field("client_id", &self.client_id)
+            .field("web", &self.web)
+            .finish_non_exhaustive()
     }
 }
 

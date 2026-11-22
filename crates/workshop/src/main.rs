@@ -19,14 +19,14 @@ use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use tokio::sync::{broadcast, mpsc};
-use workshop::auth;
 use workshop::config::{self, FactoryConfig};
-use workshop::github::Gh;
+use workshop::github::{Gh, GitHubSignIn};
 use workshop::pages::Known;
 use workshop::record;
 use workshop::store::Store;
 use workshop::watch::{self, Gate, Watched};
 use workshop::web::{self, App};
+use workshop_auth as auth;
 use workshop_sessions::relay::{self, Relay};
 use workshop_sessions::scratch;
 use workshop_sessions::scrub::Scrub;
@@ -374,6 +374,13 @@ struct ReadyFactory {
     own_login: Option<String>,
 }
 
+/// GitHub's web flow as the settings and the secrets give it.
+struct WebFlow {
+    web: String,
+    client_id: String,
+    client_secret: String,
+}
+
 /// Everything serve needs, read and checked before anything starts.
 struct Ready {
     workshop: settings::Workshop,
@@ -390,9 +397,12 @@ struct Ready {
     /// patrol's own token reads them. Empty without a `[patrol]`.
     patrol: Vec<String>,
     scrub: Scrub,
-    oauth: auth::Oauth,
+    sites: auth::Sites,
+    /// The App's side of GitHub's web flow: where people sign in, and its
+    /// client id and secret, for the sign-in's [`GitHubSignIn`].
+    web_flow: WebFlow,
     wizard: Option<auth::WizardAccess>,
-    obeya: Option<auth::ObeyaAccess>,
+    obeya: Option<workshop::obeya::ObeyaAccess>,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<workshop::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
@@ -524,7 +534,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let key = secret(settings::OBEYA_KEY, &mut problems);
         let on = settings.factories.keys().filter(|f| settings.obeya(f));
         Some(
-            auth::ObeyaAccess::new(o.url.clone(), key?)
+            workshop::obeya::ObeyaAccess::new(o.url.clone(), key?)
                 .with_door(door?)
                 .with_factories(on.cloned()),
         )
@@ -672,19 +682,22 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         gh = gh.with_api(api);
     }
     let shift = shift::millwright(workshop.shift_hours, workshop.shift_context_tokens);
-    let oauth = auth::Oauth {
+    let web_flow = WebFlow {
         client_id: client_id.unwrap_or_default(),
         client_secret: client_secret.unwrap_or_default(),
         web: s
             .github_web
             .clone()
             .unwrap_or_else(|| "https://github.com".to_owned()),
+    };
+    let sites = auth::Sites {
         origin: workshop.url.clone().unwrap_or_default(),
     };
     Ok(Ready {
         senders,
         milestones,
-        oauth,
+        sites,
+        web_flow,
         wizard,
         obeya,
         gh,
@@ -890,12 +903,23 @@ async fn serve(s: Serve) -> ExitCode {
     if history.is_none() {
         app.history_off();
     }
-    app.sign_in_with(Arc::new(
-        auth::Auth::new(r.oauth, Arc::clone(&gh))
+    app.sign_in_with(
+        Arc::new(
+            auth::Auth::new(
+                r.sites,
+                Arc::new(GitHubSignIn {
+                    web: r.web_flow.web,
+                    client_id: r.web_flow.client_id,
+                    client_secret: r.web_flow.client_secret,
+                    gh: Arc::clone(&gh),
+                }),
+            )
             .with_factories(sites)
             .with_host_sites(r.workshop.url.is_some())
             .with_terminals(r.workshop.terminal_chat),
-    ));
+        ),
+        Arc::clone(&gh),
+    );
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {
         app.wizard_with(w);

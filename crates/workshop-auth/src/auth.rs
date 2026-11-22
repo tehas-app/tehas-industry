@@ -40,17 +40,20 @@
 //! program's routes take it.
 //!
 //! The rules about cookies, states and where a person may be sent back to
-//! are pure, here, so they are tested without a browser.
+//! are pure, here, so they are tested without a browser. GitHub's side of
+//! the web flow, its sign-in page and the code's exchange, is a [`SignIn`],
+//! which the workshop's GitHub adapter implements with the App's client id
+//! and secret, so this crate holds no GitHub client and no forge settings.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use settings::secrets::{random_id, same};
 use sha2::{Digest, Sha256};
-
-use crate::github::Gh;
 
 /// The cookie that holds a session id.
 pub const COOKIE: &str = "industry_session";
@@ -110,18 +113,15 @@ impl fmt::Debug for Person {
     }
 }
 
-/// The App's side of the web flow, from the settings and the secrets.
-pub struct Oauth {
-    pub client_id: String,
-    pub client_secret: String,
-    /// Where people sign in: `https://github.com`, or a test's fake.
-    pub web: String,
+/// The workshop's sites as a browser reaches them, from the settings.
+#[derive(Debug, Clone)]
+pub struct Sites {
     /// The landing site's origin as a browser reaches it (`[workshop] url`).
     /// The chat's site is the same with `chat` for `industry`.
     pub origin: String,
 }
 
-impl Oauth {
+impl Sites {
     /// The origin of the landing site, or of the chat's.
     pub fn site(&self, chat: bool) -> String {
         let landing = self.origin.trim_end_matches('/').to_owned();
@@ -133,15 +133,21 @@ impl Oauth {
     }
 }
 
-// The secret is left out (rule 5).
-impl fmt::Debug for Oauth {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Oauth")
-            .field("client_id", &self.client_id)
-            .field("web", &self.web)
-            .field("origin", &self.origin)
-            .finish_non_exhaustive()
-    }
+/// What a [`SignIn`]'s exchange answers, in time.
+pub type Exchange<'a> = Pin<Box<dyn Future<Output = Result<Person, String>> + Send + 'a>>;
+
+/// The forge's side of a sign-in: where a browser goes to sign in, and the
+/// code it comes back with traded for the person. The workshop's GitHub
+/// adapter implements it and holds the forge's settings (where people sign
+/// in, the App's client id and secret). This crate holds no GitHub client,
+/// though its words still say GitHub (a person's login and token, the
+/// refusal of a code), until I4's ports name the identity.
+pub trait SignIn: Send + Sync {
+    /// The forge's sign-in page for `state`, coming back to `site`, the
+    /// origin of the site the person signs in on.
+    fn authorize_url(&self, site: &str, state: &str) -> String;
+    /// The person whose sign-in `code` is: their login and their token.
+    fn exchange<'a>(&'a self, code: &'a str) -> Exchange<'a>;
 }
 
 struct Pending {
@@ -224,8 +230,8 @@ pub enum TerminalPoll {
 
 /// The sign-ins under way and the sessions, in memory.
 pub struct Auth {
-    pub oauth: Oauth,
-    gh: Arc<Gh>,
+    pub sites: Sites,
+    sign_in: Arc<dyn SignIn>,
     states: Mutex<HashMap<String, Pending>>,
     sessions: Mutex<HashMap<String, Kept>>,
     handoffs: Mutex<HashMap<String, Handoff>>,
@@ -245,7 +251,7 @@ pub struct Auth {
 impl fmt::Debug for Auth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Auth")
-            .field("oauth", &self.oauth)
+            .field("sites", &self.sites)
             .finish_non_exhaustive()
     }
 }
@@ -263,10 +269,10 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Auth {
-    pub fn new(oauth: Oauth, gh: Arc<Gh>) -> Auth {
+    pub fn new<S: SignIn + 'static>(sites: Sites, sign_in: Arc<S>) -> Auth {
         Auth {
-            oauth,
-            gh,
+            sites,
+            sign_in,
             states: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             handoffs: Mutex::new(HashMap::new()),
@@ -305,7 +311,7 @@ impl Auth {
         if !self.host_sites || !self.factories.contains(factory) {
             return None;
         }
-        settings::host_origin(&self.oauth.site(false), factory)
+        settings::host_origin(&self.sites.site(false), factory)
     }
 
     /// The factory whose host site's first label is `first`, if any.
@@ -348,14 +354,14 @@ impl Auth {
         if !self.factories.contains(factory) {
             return None;
         }
-        settings::dashboard_origin(&self.oauth.site(false), factory)
+        settings::dashboard_origin(&self.sites.site(false), factory)
     }
 
     /// Where a site that may ask for a hand-off takes its code: the chat
     /// site's or a host site's `/auth/take`. None for any other origin, a
     /// factory's own site among them, which holds no session.
     fn take_path(&self, site: &str) -> Option<&'static str> {
-        (site == self.oauth.site(true) || self.is_host_site(site)).then_some("/auth/take")
+        (site == self.sites.site(true) || self.is_host_site(site)).then_some("/auth/take")
     }
 
     /// The person a request's `Cookie` header names, if their session is
@@ -388,7 +394,7 @@ impl Auth {
     pub fn start(&self, site: &str, path: &str, now: i64) -> Result<Started, String> {
         let (state, nonce) = self.pend(site, path, now)?;
         Ok(Started {
-            url: authorize_url(&self.oauth, site, &state),
+            url: self.sign_in.authorize_url(site, &state),
             nonce,
         })
     }
@@ -432,7 +438,7 @@ impl Auth {
         }
         let (state, nonce) = self.pend(site, path, now)?;
         Ok(Started {
-            url: format!("{}/auth/pass?state={state}", self.oauth.site(false)),
+            url: format!("{}/auth/pass?state={state}", self.sites.site(false)),
             nonce,
         })
     }
@@ -581,17 +587,8 @@ impl Auth {
         {
             return Err("GitHub's answer holds no code".into());
         }
-        let token = self
-            .gh
-            .user_token(
-                &self.oauth.web,
-                &self.oauth.client_id,
-                &self.oauth.client_secret,
-                code,
-            )
-            .await?;
-        let login = self.gh.user_login(&token).await?;
-        let id = self.open(Person::new(login, token), None, now)?;
+        let person = self.sign_in.exchange(code).await?;
+        let id = self.open(person, None, now)?;
         Ok((id, pending.path))
     }
 
@@ -848,11 +845,6 @@ impl Auth {
         Some(t.person.clone())
     }
 
-    /// GitHub, for the calls made as a signed-in person.
-    pub fn gh(&self) -> &Gh {
-        &self.gh
-    }
-
     /// A landing session for `person` without GitHub's web flow: for a test.
     pub fn session_for(&self, person: Person, now: i64) -> Result<String, String> {
         self.open(person, None, now)
@@ -887,16 +879,6 @@ fn normal_code(code: &str) -> String {
     } else {
         plain
     }
-}
-
-/// GitHub's authorize URL for `state`, coming back to `site`.
-pub fn authorize_url(oauth: &Oauth, site: &str, state: &str) -> String {
-    format!(
-        "{}/login/oauth/authorize?client_id={}&redirect_uri={}&state={state}&allow_signup=false",
-        oauth.web.trim_end_matches('/'),
-        form(&oauth.client_id),
-        form(&callback(site)),
-    )
 }
 
 /// Where GitHub sends a person back to on `site`.
@@ -1141,96 +1123,6 @@ impl Served for WizardAccess {
 impl fmt::Debug for WizardAccess {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WizardAccess")
-            .field("origin", &self.origin)
-            .finish_non_exhaustive()
-    }
-}
-
-/// What lets Obeya call the workshop's `/obeya/` routes, and the one origin
-/// besides the wizard's that a frame's code may be posted to.
-pub struct ObeyaAccess {
-    /// `[obeya] url`.
-    pub origin: String,
-    key: String,
-    /// The factories Obeya is on for. None given, none served.
-    on: BTreeSet<String>,
-    /// Where the workshop asks Obeya itself: its fixed address on the
-    /// bridge and `[obeya] listen`'s port. None given, nothing is asked.
-    door: Option<std::net::SocketAddr>,
-}
-
-impl ObeyaAccess {
-    pub fn new(origin: String, key: String) -> ObeyaAccess {
-        ObeyaAccess {
-            origin,
-            key,
-            on: BTreeSet::new(),
-            door: None,
-        }
-    }
-
-    /// The same access, asking Obeya at `door` on the host's bridge.
-    pub fn with_door(mut self, door: std::net::SocketAddr) -> ObeyaAccess {
-        self.door = Some(door);
-        self
-    }
-
-    /// Where the workshop asks Obeya itself, if it was told.
-    pub fn door(&self) -> Option<std::net::SocketAddr> {
-        self.door
-    }
-
-    /// The `Host` an ask of Obeya at its door names: `[obeya] url`'s
-    /// authority, the name Obeya is served under.
-    pub fn authority(&self) -> &str {
-        let rest = self
-            .origin
-            .split_once("://")
-            .map_or(self.origin.as_str(), |(_, r)| r);
-        rest.split('/').next().unwrap_or(rest)
-    }
-
-    /// The same access for these factories.
-    pub fn with_factories(mut self, on: impl IntoIterator<Item = String>) -> ObeyaAccess {
-        self.on = on.into_iter().collect();
-        self
-    }
-
-    /// The factories Obeya is on for, as this run of the workshop read them
-    /// when it started.
-    pub fn served(&self) -> impl Iterator<Item = &str> {
-        self.on.iter().map(String::as_str)
-    }
-
-    /// Whether Obeya is on for `factory`.
-    pub fn serves(&self, factory: &str) -> bool {
-        self.on.contains(factory)
-    }
-
-    /// Whether an `X-Industry-Obeya` header holds Obeya's key.
-    pub fn admits(&self, header: Option<&str>) -> bool {
-        !self.key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), self.key.as_bytes()))
-    }
-
-    /// The key, for the workshop's own asks of Obeya: its bridge fragment.
-    pub(crate) fn key(&self) -> &str {
-        &self.key
-    }
-}
-
-impl Served for ObeyaAccess {
-    fn serves(&self, factory: &str) -> bool {
-        ObeyaAccess::serves(self, factory)
-    }
-    fn not_on(&self) -> &'static str {
-        crate::obeya::says::NOT_ON
-    }
-}
-
-// The key is left out (rule 5).
-impl fmt::Debug for ObeyaAccess {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ObeyaAccess")
             .field("origin", &self.origin)
             .finish_non_exhaustive()
     }

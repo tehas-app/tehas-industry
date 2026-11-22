@@ -1,21 +1,48 @@
-use workshop::auth::{
-    COOKIE, IDLE, NONCE, Oauth, STATE_TTL, authorize_url, back_of, callback, clear_cookie,
+use std::sync::{Arc, Mutex};
+
+use workshop_auth::{
+    COOKIE, Exchange, IDLE, NONCE, STATE_TTL, SignIn, Sites, back_of, callback, clear_cookie,
     clear_nonce, form, nonce_cookie, same_origin, session_of, set_cookie, unform, wants_data,
 };
 
-fn oauth() -> Oauth {
-    Oauth {
-        client_id: "Iv1.abc".into(),
-        client_secret: "never-shown".into(),
-        web: "https://github.com/".into(),
+/// The forge's side of a sign-in, faked: its page names the state as
+/// GitHub's does, and the code `good` is janit's; any other is refused.
+/// It keeps the codes it was asked to trade.
+#[derive(Default)]
+struct Forge {
+    codes: Mutex<Vec<String>>,
+}
+
+impl SignIn for Forge {
+    fn authorize_url(&self, site: &str, state: &str) -> String {
+        format!(
+            "https://forge.example/authorize?state={state}&back={}",
+            form(&callback(site))
+        )
+    }
+
+    fn exchange<'a>(&'a self, code: &'a str) -> Exchange<'a> {
+        Box::pin(async move {
+            self.codes.lock().unwrap().push(code.to_owned());
+            if code == "good" {
+                Ok(Person::new("janit".into(), "gho_secret".into()))
+            } else {
+                Err("the forge refused the sign-in".to_owned())
+            }
+        })
+    }
+}
+
+fn sites() -> Sites {
+    Sites {
         origin: "http://industry.tehas".into(),
     }
 }
 
 #[test]
 fn each_site_has_its_own_origin_and_callback() {
-    assert_eq!(oauth().site(false), "http://industry.tehas");
-    assert_eq!(oauth().site(true), "http://chat.tehas");
+    assert_eq!(sites().site(false), "http://industry.tehas");
+    assert_eq!(sites().site(true), "http://chat.tehas");
     assert_eq!(
         callback("http://chat.tehas/"),
         "http://chat.tehas/auth/callback"
@@ -23,24 +50,8 @@ fn each_site_has_its_own_origin_and_callback() {
 }
 
 #[test]
-fn the_authorize_url_sends_people_back_to_the_site_they_came_from() {
-    let u = authorize_url(&oauth(), "http://chat.tehas", "s123");
-    assert!(
-        u.starts_with("https://github.com/login/oauth/authorize?client_id=Iv1.abc&"),
-        "{u}"
-    );
-    assert!(
-        u.contains("redirect_uri=http%3A%2F%2Fchat.tehas%2Fauth%2Fcallback"),
-        "{u}"
-    );
-    assert!(u.contains("state=s123"));
-    assert!(!u.contains("never-shown"), "the secret is in the URL");
-}
-
-#[test]
-fn an_oauth_s_debug_holds_no_secret() {
-    assert!(!format!("{:?}", oauth()).contains("never-shown"));
-    let p = workshop::auth::Person::new("janit".into(), "gho_secret".into());
+fn a_person_s_debug_holds_no_token() {
+    let p = Person::new("janit".into(), "gho_secret".into());
     assert!(!format!("{p:?}").contains("gho_secret"));
 }
 
@@ -143,37 +154,105 @@ fn a_query_value_goes_and_comes_back() {
 
 #[test]
 fn a_flood_of_starts_drops_the_oldest_and_locks_no_one_out() {
-    use std::sync::Arc;
-    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
-        id: 1,
-        pem: String::new(),
-    }));
-    let auth = workshop::auth::Auth::new(oauth(), gh);
-    let site = oauth().site(false);
-    for _ in 0..workshop::auth::STATES_MAX + 50 {
+    let auth = Auth::new(sites(), Arc::new(Forge::default()));
+    let site = sites().site(false);
+    for _ in 0..workshop_auth::STATES_MAX + 50 {
         auth.start(&site, "/", 1_000).unwrap();
     }
-    assert_eq!(auth.pending(), workshop::auth::STATES_MAX);
+    assert_eq!(auth.pending(), workshop_auth::STATES_MAX);
     // A real person's start still goes through, after the flood.
     assert!(auth.start(&site, "/", 1_100).is_ok());
-    assert_eq!(auth.pending(), workshop::auth::STATES_MAX);
+    assert_eq!(auth.pending(), workshop_auth::STATES_MAX);
     // Expired starts are swept before any is dropped.
     auth.start(&site, "/", 1_100 + STATE_TTL + 1).unwrap();
     assert_eq!(auth.pending(), 1);
 }
 
+// --- The forge's side, through SignIn ----------------------------------------
+
+/// A sign-in started on the landing site: its state, and the browser's
+/// cookie that holds its nonce.
+fn started(a: &Auth) -> (String, String) {
+    let s = a
+        .start("http://industry.tehas", "/acme-web", 1_000)
+        .unwrap();
+    let state = s.url.split("state=").nth(1).unwrap();
+    let state = state[..state.find('&').unwrap()].to_owned();
+    (state, format!("{NONCE}={}", s.nonce))
+}
+
+#[tokio::test]
+async fn a_sign_in_s_code_is_traded_through_its_sign_in() {
+    let forge = Arc::new(Forge::default());
+    let a = Auth::new(sites(), Arc::clone(&forge));
+    let (state, nonce) = started(&a);
+    let (id, back) = a
+        .finish("http://industry.tehas", "good", &state, Some(&nonce), 1_001)
+        .await
+        .unwrap();
+    assert_eq!(back, "/acme-web");
+    let p = a.person(Some(&format!("{COOKIE}={id}")), 1_002).unwrap();
+    assert_eq!((p.login.as_str(), p.token()), ("janit", "gho_secret"));
+    assert_eq!(*forge.codes.lock().unwrap(), ["good"]);
+}
+
+#[tokio::test]
+async fn a_code_the_sign_in_refuses_opens_no_session() {
+    let forge = Arc::new(Forge::default());
+    let a = Auth::new(sites(), Arc::clone(&forge));
+    let (state, nonce) = started(&a);
+    let e = a
+        .finish("http://industry.tehas", "bad", &state, Some(&nonce), 1_001)
+        .await
+        .unwrap_err();
+    assert_eq!(e, "the forge refused the sign-in");
+    assert_eq!(*forge.codes.lock().unwrap(), ["bad"]);
+}
+
+#[tokio::test]
+async fn nothing_is_traded_for_a_code_of_another_shape_or_a_state_not_ours() {
+    let forge = Arc::new(Forge::default());
+    let a = Auth::new(sites(), Arc::clone(&forge));
+    let (state, nonce) = started(&a);
+    let e = a
+        .finish(
+            "http://industry.tehas",
+            "go od",
+            &state,
+            Some(&nonce),
+            1_001,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e, "GitHub's answer holds no code");
+    let (state, nonce) = started(&a);
+    assert!(
+        a.finish("http://chat.tehas", "good", &state, Some(&nonce), 1_001)
+            .await
+            .is_err(),
+        "another site's state"
+    );
+    let (state, _) = started(&a);
+    assert!(
+        a.finish("http://industry.tehas", "good", &state, None, 1_001)
+            .await
+            .is_err(),
+        "no nonce"
+    );
+    assert!(
+        forge.codes.lock().unwrap().is_empty(),
+        "the forge was asked"
+    );
+}
+
 // --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
 
-use workshop::auth::{Auth, HANDOFF_TTL, Person, Seat, challenge};
+use workshop_auth::{Auth, HANDOFF_TTL, Person, Seat, challenge};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 fn auth() -> Auth {
-    let gh = std::sync::Arc::new(workshop::github::Gh::new(github_client::app::App {
-        id: 1,
-        pem: String::new(),
-    }));
-    Auth::new(oauth(), gh)
+    Auth::new(sites(), Arc::new(Forge::default()))
 }
 
 fn janit() -> Person {
@@ -302,7 +381,7 @@ fn a_frame_session_is_no_cookie_session() {
 
 #[test]
 fn the_wizard_key_is_compared_whole_and_never_shown() {
-    let w = workshop::auth::WizardAccess::new("http://wizard.tehas".into(), "k-secret".into());
+    let w = workshop_auth::WizardAccess::new("http://wizard.tehas".into(), "k-secret".into());
     assert!(w.admits(Some("k-secret")));
     for bad in [
         None,
@@ -314,41 +393,6 @@ fn the_wizard_key_is_compared_whole_and_never_shown() {
         assert!(!w.admits(bad), "{bad:?}");
     }
     assert!(!format!("{w:?}").contains("k-secret"));
-}
-
-#[test]
-fn obeyas_key_is_compared_whole_and_never_shown() {
-    let o = workshop::auth::ObeyaAccess::new("http://obeya.tehas".into(), "k-secret".into())
-        .with_factories(["acme-web".to_owned()]);
-    assert!(o.admits(Some("k-secret")));
-    for bad in [
-        None,
-        Some(""),
-        Some("k-secre"),
-        Some("k-secret "),
-        Some("K-SECRET"),
-    ] {
-        assert!(!o.admits(bad), "{bad:?}");
-    }
-    assert!(!format!("{o:?}").contains("k-secret"));
-    assert!(o.serves("acme-web"));
-    assert!(!o.serves("acme-api"));
-    assert_eq!(o.served().collect::<Vec<_>>(), ["acme-web"]);
-    let none = workshop::auth::ObeyaAccess::new("http://obeya.tehas".into(), String::new());
-    assert!(!none.admits(Some("")), "an empty key admits nothing");
-    assert!(!none.serves("acme-web"), "none given, none served");
-}
-
-#[test]
-fn obeya_is_asked_at_its_door_under_its_own_name() {
-    let o = workshop::auth::ObeyaAccess::new("https://obeya.example.org".into(), "k".into());
-    assert_eq!(o.door(), None, "none given, nothing is asked");
-    assert_eq!(o.authority(), "obeya.example.org");
-    let door: std::net::SocketAddr = "192.0.2.252:8493".parse().unwrap();
-    let o = workshop::auth::ObeyaAccess::new("http://obeya.tehas:8080".into(), "k".into())
-        .with_door(door);
-    assert_eq!(o.door(), Some(door));
-    assert_eq!(o.authority(), "obeya.tehas:8080");
 }
 
 #[test]
@@ -475,7 +519,7 @@ fn a_github_sign_in_s_state_is_no_hand_off() {
 
 // --- The host site (spec 2026-11-08-host-bridge.md, "The host site") ---------
 
-use workshop::auth::{
+use workshop_auth::{
     HOST_COOKIE, HOST_NONCE, clear_host_site_cookie, clear_host_site_nonce, host_names,
     host_site_cookie, host_site_nonce_cookie,
 };
@@ -555,13 +599,9 @@ fn with_host_sites_only_a_host_site_and_the_chat_ask_for_a_hand_off() {
 
 #[test]
 fn an_https_host_site_reads_its_prefixed_cookie_alone() {
-    let gh = std::sync::Arc::new(workshop::github::Gh::new(github_client::app::App {
-        id: 1,
-        pem: String::new(),
-    }));
-    let mut o = oauth();
+    let mut o = sites();
     o.origin = "https://industry.example.org".into();
-    let a = Auth::new(o, gh)
+    let a = Auth::new(o, Arc::new(Forge::default()))
         .with_factories(["acme-web".to_owned()])
         .with_host_sites(true);
     let site = "https://acme-web-host.example.org";
@@ -609,7 +649,7 @@ fn an_https_host_site_reads_its_prefixed_cookie_alone() {
 
 #[test]
 fn a_terminal_code_reads_plainly() {
-    use workshop::auth::terminal_code;
+    use workshop_auth::terminal_code;
     assert_eq!(terminal_code(&[0, 1, 2, 3, 28, 29, 30, 31]), "ABCD-6789");
     // Each byte picks one of 32 letters, so every byte value is a letter.
     assert_eq!(terminal_code(&[32, 255, 64, 96, 0, 0, 0, 0]), "A9AA-AAAA");

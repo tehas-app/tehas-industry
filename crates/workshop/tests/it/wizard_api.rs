@@ -17,11 +17,12 @@ use testing::TestDir;
 use testing::fake_github::{self, Call, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge};
+use workshop::github::GitHubSignIn;
 use workshop::pages::Known;
 use workshop::store::{Filed, Store};
 use workshop::web::App;
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
+use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 
@@ -117,15 +118,17 @@ async fn rig_on(gh: Fake) -> Rig {
         .with_api(&gh.url),
     );
     let auth = Arc::new(Auth::new(
-        Oauth {
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            web: "https://github.com".into(),
+        Sites {
             origin: format!("http://{LANDING}"),
         },
-        ghc,
+        Arc::new(GitHubSignIn {
+            web: "https://github.com".into(),
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            gh: Arc::clone(&ghc),
+        }),
     ));
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Arc::clone(&auth), ghc);
     app.wizard_with(
         WizardAccess::new("http://wizard.tehas".into(), KEY.into())
             .with_factories([FACTORY.to_string()]),
@@ -979,7 +982,7 @@ async fn a_401_from_github_ends_the_persons_sessions() {
         .frame_take(Seat::Wizard, &code, VERIFIER, now())
         .unwrap();
     let landing = r.auth.session_for(stale, now()).unwrap();
-    let cookie = format!("{}={landing}", workshop::auth::COOKIE);
+    let cookie = format!("{}={landing}", workshop_auth::COOKIE);
     assert!(r.auth.person(Some(&cookie), now()).is_some());
     let body = json!({"factory": FACTORY, "draft": "d", "title": "t", "body": "b"});
     let (s, v) = r

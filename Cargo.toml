@@ -28,6 +28,7 @@ members = [
     "crates/wire",
     "crates/wizard",
     "crates/workshop",
+    "crates/workshop-auth",
     "crates/workshop-sessions",
     "crates/xtask",
 ]

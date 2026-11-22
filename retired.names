@@ -337,3 +337,18 @@ control = { path	#1569
 # Sink went to session.rs and record::day to session::day in #1566.
 \bweb::Sink\b	#1566
 \brecord::day\b	#1566
+
+# The workshop's sign-in, moved to workshop-auth in #1571: callers name
+# workshop_auth::<item> and workshop_auth::presence. Auth hands out no
+# GitHub client, GitHub's authorize URL is Gh's SignIn, and ObeyaAccess is
+# workshop::obeya's.
+\bworkshop::auth\b	#1571
+\bworkshop::presence\b	#1571
+Auth::gh	#1571
+\bauth::authorize_url\b	#1571
+\bauth::ObeyaAccess\b	#1571
+workshop_auth::ObeyaAccess	#1571
+workshop_auth::authorize_url	#1571
+# Oauth became workshop_auth::Sites (the origin alone), and its forge
+# settings went to the workshop's github::GitHubSignIn.
+\bOauth\b	#1571

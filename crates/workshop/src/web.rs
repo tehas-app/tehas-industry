@@ -38,14 +38,12 @@ use crate::achievements::{self, Kept as Achievements};
 use crate::achievements_panel;
 use crate::activity;
 use crate::assistant::{self, Ask, Reads, Runs};
-use crate::auth::{self, Auth, Seat};
 use crate::board::{Board, Change, Lines, Tab};
 use crate::fragment;
 use crate::github::Gh;
 use crate::issues_kept::IssuesKept;
 use crate::milestones::{self, Press, Refused, Setup};
 use crate::pages::{self, Known};
-use crate::presence::Act;
 use crate::progress;
 use crate::store::{ChatKind, Store};
 use crate::terminal;
@@ -57,6 +55,8 @@ use crate::wizard_api;
 use net::now;
 use site::markdown::{Refs, render};
 use wire::status::View as Status;
+use workshop_auth::presence::Act;
+use workshop_auth::{self as auth, Auth, Seat};
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::{Keep, Sink};
@@ -124,7 +124,31 @@ fn allowed_of(status: &Status, factory: &str) -> Option<u32> {
 struct Walk<'a> {
     access: &'a dyn auth::Served,
     kept: &'a wizard_api::Kept,
-    auth: &'a Auth,
+    auth: &'a SignedIn,
+}
+
+/// The sign-in as the App holds it: the sessions, and GitHub, which a
+/// signed-in person's calls are made through with their token. The sign-in
+/// holds no GitHub client of its own (its [`auth::SignIn`] is only the web
+/// flow), so the App keeps the one its routes write with beside it.
+pub(crate) struct SignedIn {
+    auth: Arc<Auth>,
+    gh: Arc<Gh>,
+}
+
+impl SignedIn {
+    /// GitHub, for the calls made as a signed-in person.
+    pub(crate) fn gh(&self) -> &Gh {
+        &self.gh
+    }
+}
+
+impl std::ops::Deref for SignedIn {
+    type Target = Auth;
+
+    fn deref(&self) -> &Auth {
+        &self.auth
+    }
 }
 
 /// A ticket page's JSON, with the state it shows and its place in an epic.
@@ -239,7 +263,7 @@ pub struct App {
     /// The sign-in, once `serve` sets it. Without it the pages answer as
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
-    auth: OnceLock<Arc<Auth>>,
+    auth: OnceLock<SignedIn>,
     /// The ticket wizard's access, once `serve` sets it. Without it there is
     /// no frame page and every `/wizard/` route is 401.
     wizard: OnceLock<auth::WizardAccess>,
@@ -247,7 +271,7 @@ pub struct App {
     wizard_kept: wizard_api::Kept,
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/obeya/` route is 401.
-    obeya: OnceLock<auth::ObeyaAccess>,
+    obeya: OnceLock<crate::obeya::ObeyaAccess>,
     /// Who may write to each repository, as GitHub said and when, by
     /// (repository, login in lower case): whose comment answers the
     /// millwright's ask.
@@ -1042,7 +1066,7 @@ impl App {
             .and_then(|s| s.prototypes.iter().find(|p| p.issue == n))
             .map(|p| progress::Lab {
                 url: self.auth.get().and_then(|a| {
-                    settings::dashboard_origin(&a.oauth.site(false), f)
+                    settings::dashboard_origin(&a.sites.site(false), f)
                         .and_then(|o| progress::lab_url(&o, n))
                 }),
                 built_at: p.built_at.map(|t| t.timestamp()),
@@ -1115,7 +1139,7 @@ impl App {
     /// sign-in that names both sites.
     fn releases_frame(&self, factory: &str) -> Option<(String, String)> {
         self.milestone_setup(factory)?;
-        let site = self.auth.get()?.oauth.site(false);
+        let site = self.auth.get()?.sites.site(false);
         let dashboard = settings::dashboard_origin(&site, factory)?;
         Some((format!("{site}/factory/{factory}/releases"), dashboard))
     }
@@ -1162,9 +1186,10 @@ impl App {
         }
     }
 
-    /// From now on nothing is served without a GitHub sign-in.
-    pub fn sign_in_with(&self, auth: Arc<Auth>) {
-        let _ = self.auth.set(auth);
+    /// From now on nothing is served without a GitHub sign-in, and a
+    /// signed-in person's calls go to GitHub through `gh`.
+    pub fn sign_in_with(&self, auth: Arc<Auth>, gh: Arc<Gh>) {
+        let _ = self.auth.set(SignedIn { auth, gh });
     }
 
     /// From now on the ticket wizard's frame may sign in through the landing
@@ -1175,7 +1200,7 @@ impl App {
 
     /// From now on Obeya may sign people in through the landing site, and
     /// call the `/obeya/` routes.
-    pub fn obeya_with(&self, obeya: auth::ObeyaAccess) {
+    pub fn obeya_with(&self, obeya: crate::obeya::ObeyaAccess) {
         let _ = self.obeya.set(obeya);
     }
 
@@ -1483,7 +1508,7 @@ impl App {
                 Some(h) => h,
                 None => return Some(not_found()),
             },
-            _ => auth.oauth.site(*site == Site::Chat),
+            _ => auth.sites.site(*site == Site::Chat),
         };
         let host = matches!(site, Site::Host(_));
         match (method, path) {
@@ -2641,7 +2666,7 @@ impl App {
             .and_then(|h| h.to_str().ok())
             .unwrap_or("");
         let site = self.auth.get().and_then(|a| match self.site_of(host)? {
-            Site::Chat => Some(a.oauth.site(true)),
+            Site::Chat => Some(a.sites.site(true)),
             Site::Host(f) => a.host_site(&f),
             Site::Factory(_) | Site::Industry => None,
         });
@@ -2655,7 +2680,7 @@ impl App {
     /// The landing site's origin, which names each factory's own site,
     /// where its ticket pages are, once the sign-in is set up.
     fn landing_site(&self) -> Option<String> {
-        self.auth.get().map(|a| a.oauth.site(false))
+        self.auth.get().map(|a| a.sites.site(false))
     }
 
     /// `f`'s own site, where its ticket pages are, once the sign-in is set
@@ -2957,7 +2982,7 @@ impl App {
         if !w.serves(f) {
             return None;
         }
-        let dashboard = settings::dashboard_origin(&auth.oauth.site(false), f)?;
+        let dashboard = settings::dashboard_origin(&auth.sites.site(false), f)?;
         Some((dashboard, w.origin.as_str()))
     }
 
@@ -4237,7 +4262,7 @@ impl App {
             .headers()
             .get(header::ORIGIN)
             .and_then(|o| o.to_str().ok());
-        if !auth::same_origin(from, &auth.oauth.site(false)) {
+        if !auth::same_origin(from, &auth.sites.site(false)) {
             return error(StatusCode::FORBIDDEN, "press from the site itself");
         }
         let body = match read_body(req).await {
