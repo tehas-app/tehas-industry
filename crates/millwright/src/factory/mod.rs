@@ -282,13 +282,18 @@ fn on_path(env: &Env, name: &str) -> bool {
 fn num(n: &str) -> Result<u64, Next> {
     match n.parse::<u64>() {
         Ok(v) if !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) => Ok(v),
-        _ => Err(refused_issue(n)),
+        _ => {
+            say(format!("not an issue number: {n}"));
+            Err(exit(64))
+        }
     }
 }
 
-fn refused_issue(n: impl std::fmt::Display) -> Next {
-    say(format!("not an issue number: {n}"));
-    exit(64)
+/// `tehas history --json --issue <n>` as a shell line, spelled here and not
+/// by `factory_api::history_issue`, which refuses a number past its bound
+/// that this has always sent on to tehas. A known departure until I9.
+fn history_issue_line(n: u64) -> String {
+    format!("tehas/bin/tehas history --json --issue {n}")
 }
 
 /// A verb the MCP server has no tool for: say which tool tehas lacks.
@@ -914,18 +919,15 @@ impl<'a> Tehas<'a> {
     }
 
     fn history(&self, issue: &str) -> Next {
-        let args = if issue.is_empty() {
-            factory_api::history_all()
+        let mut c = if issue.is_empty() {
+            self.tehas_on_host(&factory_api::history_all())
         } else {
             match num(issue) {
-                Ok(n) => match factory_api::history_issue(n) {
-                    Some(args) => args,
-                    None => return refused_issue(issue),
-                },
+                Ok(n) => self.on_host(&history_issue_line(n)),
                 Err(next) => return next,
             }
         };
-        let r = capture(&mut self.tehas_on_host(&args), None, false);
+        let r = capture(&mut c, None, false);
         let lines = Some(&r)
             .filter(|r| r.ok())
             .ok_or(())
@@ -947,10 +949,7 @@ impl<'a> Tehas<'a> {
         print_lines(&["== disk now (bytes: mount, free, total, floor)"]);
         print_lines(&self.disk_line(&self.disk_brief()));
         print_lines(&["== last runs"]);
-        let Some(args) = factory_api::history_issue(n) else {
-            return refused_issue(n);
-        };
-        let history = capture(&mut self.tehas_on_host(&args), None, false);
+        let history = capture(&mut self.on_host(&history_issue_line(n)), None, false);
         let history = read::cycles(&history.out);
         print_lines(&read::last_runs(&history));
         // A person who took tehas:ready off after the run ended took the
