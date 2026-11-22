@@ -13,8 +13,8 @@ The last commit that had all of it is #1577's base,
 
 ## What a person saw
 
-A ticket's progress line had six stages: Prototype, In line, Blueprint,
-Production, Review, Shipped. Prototype came first.
+Up to #1577, a ticket's progress line had six stages: Prototype, In line,
+Blueprint, Production, Review, Shipped. Prototype came first.
 
 - With no Protolab page, the stage was drawn dashed, with "none" under it
   (the mark `skip`), and the line went on from In line.
@@ -22,6 +22,11 @@ Production, Review, Shipped. Prototype came first.
   under it, and the box said "A prototype is up", a link "open it in the
   lab" and when the page was built.
 - Once the ticket moved on, Prototype stayed done.
+
+From #1577 the first stage is Idea (the owner, 2026-11-22): current, with
+the box on it, while the ticket is open and not yet in line, and done once
+it has gone in line. Nothing is called Prototype, and there is no `skip`
+mark.
 
 ## Where it lived
 
@@ -42,9 +47,11 @@ Production, Review, Shipped. Prototype came first.
   vendored, `label::DROPPED_UPSTREAM` names it, so the labels test passes
   on a `labels.tsv` that still lists it.
 - **The Prototype stage** (`crates/workshop/src/progress.rs`): `STAGES`
-  began with `("proto", "Prototype")`, with `PROTO = 0` and every other
-  index one higher. `Lab { url, built_at }` and `Facts::prototype` carried
-  the page; `Read::proto_mark` drew the stage done or `Mark::Skip` with
+  began with `("proto", "Prototype")`, at `PROTO = 0`. #1577 keeps the
+  stage and renames it Idea (`("idea", "Idea")`, the owner, 2026-11-22):
+  current, with the box on it, until the ticket is in line, done after. What
+  went is the Protolab's part of it. `Lab { url, built_at }` and
+  `Facts::prototype` carried the page; `Read::proto_mark` drew the stage done or `Mark::Skip` with
   "none"; `not_assigned` drew the lab's box, with `Part::Link` and
   `Part::Ago` ("built ... ago"). The renderer
   (`crates/workshop/src/ticket_parts.rs`) had `proto` in `STAGE_KEYS` and
@@ -73,9 +80,11 @@ Production, Review, Shipped. Prototype came first.
 2. Delete the parked entries in `retired.names` first (the block under
    #1577). They hold the names out of the code while the Protolab is
    parked, and the gate fails on each one that comes back.
-3. Start from this page and the files at 235fb31a. Reverting #1577's code
-   changes (not this page) gives back what was there. Put the Prototype
-   stage back in the Obeya samples through an Obeya issue, under the rules
-   of `docs/contract.md`, "Obeya's answers".
-4. A new public name goes on `api/surface-1.0.txt` with `cargo xtask
+3. Start from this page and the files at 235fb31a. A returning Protolab
+   shows inside Idea's box (the page's link and when it was built), never
+   as a Prototype stage or a `skip` mark. The status field, `Lab`,
+   `lab_url` and the router's timer gate can come back as they were.
+4. What Idea's box shows reaches Obeya through its samples, by an Obeya
+   issue, under the rules of `docs/contract.md`, "Obeya's answers".
+5. A new public name goes on `api/surface-1.0.txt` with `cargo xtask
    surface`.

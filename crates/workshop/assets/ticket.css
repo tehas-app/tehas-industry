@@ -36,7 +36,7 @@ a.mark { color: inherit; text-decoration: none; }
    read, and the panes before the first view. */
 .tk-progress.tk-pending { min-height: 58px; box-sizing: border-box; }
 .tk-pending { background: var(--surface-quiet); }
-.tk-c-plan { --c: var(--stage-proto); --c-soft: var(--stage-proto-soft); }
+.tk-c-idea, .tk-c-plan { --c: var(--stage-proto); --c-soft: var(--stage-proto-soft); }
 .tk-c-line { --c: var(--stage-line); --c-soft: var(--stage-line-soft); }
 .tk-c-prod { --c: var(--stage-build); --c-soft: var(--stage-build-soft); }
 .tk-c-review { --c: var(--stage-review); --c-soft: var(--stage-review-soft); }

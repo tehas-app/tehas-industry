@@ -19,7 +19,8 @@ use serde::Serialize;
 
 /// The stages, left to right: the factory dashboard's, with its Building
 /// named Production. The key is the stage's colour on the page.
-pub const STAGES: [(&str, &str); 5] = [
+pub const STAGES: [(&str, &str); 6] = [
+    ("idea", "Idea"),
     ("line", "In line"),
     ("plan", "Blueprint"),
     ("prod", "Production"),
@@ -27,11 +28,12 @@ pub const STAGES: [(&str, &str); 5] = [
     ("ship", "Shipped"),
 ];
 
-const LINE: usize = 0;
-const PLAN: usize = 1;
-const PROD: usize = 2;
-const REVIEW: usize = 3;
-const SHIP: usize = 4;
+const IDEA: usize = 0;
+const LINE: usize = 1;
+const PLAN: usize = 2;
+const PROD: usize = 3;
+const REVIEW: usize = 4;
+const SHIP: usize = 5;
 
 /// How many tickets ahead the box names; the rest are counted.
 const AHEAD_NAMED: usize = 5;
@@ -507,17 +509,12 @@ pub fn line(f: &Facts<'_>) -> Line {
     }
 }
 
-/// A ticket on no stage yet: every stage greyed, the box on none.
 fn not_assigned(r: &Read<'_>) -> Line {
+    // tehas keeps no record of who shapes an idea or since when, so the
+    // stage has no fact.
     Line {
-        stages: r.stages(LINE, Mark::Todo, Fact::default()),
-        detail: Detail {
-            at: None,
-            tone: "idle",
-            ask: false,
-            rows: vec![vec![what("Not assigned to be worked on yet")]],
-            ticks: None,
-        },
+        stages: r.stages(IDEA, Mark::Now, Fact::default()),
+        detail: Detail::on(IDEA, vec![vec![what("Not assigned to be worked on yet")]]),
     }
 }
 

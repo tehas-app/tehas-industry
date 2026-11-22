@@ -1531,12 +1531,12 @@ async fn the_page_has_its_progress_line_from_the_factory() {
         .iter()
         .map(|s| s["mark"].as_str().unwrap())
         .collect();
-    assert_eq!(marks, ["done", "done", "now", "todo", "todo"]);
+    assert_eq!(marks, ["done", "done", "done", "now", "todo", "todo"]);
     assert_eq!(
-        p["stages"][1]["fact"]["text"], "1 turn",
+        p["stages"][2]["fact"]["text"], "1 turn",
         "only #400's lines"
     );
-    assert_eq!(p["stages"][2]["fact"]["text"], "step 9 of 11");
+    assert_eq!(p["stages"][3]["fact"]["text"], "step 9 of 11");
     assert_eq!(
         p["detail"]["rows"][0][0]["text"],
         "Reviewing through lenses"
@@ -1548,7 +1548,11 @@ async fn the_page_has_its_progress_line_from_the_factory() {
     // loose ticket, and nothing is ahead of it.
     let queued = s.view(&s.janit, MANAGED, 398).await;
     let p = &queued["progress"];
-    assert_eq!(p["detail"]["at"], 0);
+    assert_eq!(p["detail"]["at"], 1);
+    assert_eq!(
+        p["stages"][0]["mark"], "done",
+        "it is in line, so the idea is done"
+    );
     assert_eq!(
         p["detail"]["rows"],
         json!([[{"kind": "what", "text": "1st in line"}]])
@@ -1560,7 +1564,7 @@ async fn the_page_has_its_progress_line_from_the_factory() {
         .put(issue(400, &["tehas:ready", "tehas:running"], Vec::new()));
     let labels = s.view(&s.janit, LABELS, 400).await;
     let p = &labels["progress"];
-    assert_eq!(p["stages"][2]["mark"], "now");
+    assert_eq!(p["stages"][3]["mark"], "now");
     assert_eq!(p["detail"]["rows"][0][0]["text"], "At work");
     assert_eq!(p["detail"]["ticks"], Value::Null);
 }

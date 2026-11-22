@@ -608,11 +608,18 @@ Not on the list, and gone with it:
   It no longer requires the label in tehas's `labels.tsv`.
   `label::DROPPED_UPSTREAM` names it until tehas's T14 is vendored, and
   the labels test fails once the file drops it, so the exemption goes then.
-- The ticket page's Prototype stage: the progress line starts at In line.
-  Obeya's answers that carry a progress line (`ticket*.json`, `act*.json`)
-  lose the stage with key `proto` and the mark `skip`, and each `at` moves
-  down by one. The field names stay; the values are not promised (see
-  "Obeya's answers"). Obeya took it in tehas-obeya#80.
+- The ticket page's first stage is renamed Idea (the owner, 2026-11-22):
+  a ticket can be in development before it is in line, and nothing is
+  called Prototype. There are still six stages. Idea's key is `idea`, its
+  name "Idea", its mark `now` while the ticket is open and not yet in line
+  (the box then sits on Idea, tone `idea`), and `done` once it has gone in
+  line, closed ones included. Its fact is empty, since tehas keeps no
+  record of who shapes an idea. The mark `skip` goes, and tehas adds no
+  `tehas:idea` label. Obeya's answers that carry a progress line
+  (`ticket*.json`, `act*.json`) change the first stage's key, name, mark
+  and fact; `act.json`, a ticket not yet in line, has Idea `now` and
+  `detail.at` 0 (it was null), and the others keep every `at`. The field names stay; the values are not promised (see
+  "Obeya's answers"). Obeya's side is tehas-obeya#80.
 - `factory create` starts the edge router where `tehas-preview.timer` is
   enabled. `tehas-protolab.timer` is no longer asked about.
 

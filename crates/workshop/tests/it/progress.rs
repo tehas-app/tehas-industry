@@ -147,17 +147,33 @@ fn the_stages_are_the_dashboards_with_building_named_production() {
         .collect();
     assert_eq!(
         names,
-        ["In line", "Blueprint", "Production", "Review", "Shipped"]
+        [
+            "Idea",
+            "In line",
+            "Blueprint",
+            "Production",
+            "Review",
+            "Shipped"
+        ]
     );
 }
 
 #[test]
-fn not_assigned_has_a_box_of_its_own_on_no_stage() {
+fn the_idea_is_done_once_the_ticket_is_in_line() {
+    let v = shown(&facts(&Ticket::Queued));
+    assert_eq!(marks(&v)[0], "done");
+    assert_eq!(facts_under(&v)[0], "");
+}
+
+#[test]
+fn not_assigned_is_an_idea_with_its_box_on_idea() {
     let v = shown(&facts(&Ticket::NotReady));
-    assert_eq!(marks(&v), ["todo", "todo", "todo", "todo", "todo"]);
-    assert_eq!(v["detail"]["at"], Value::Null);
-    assert_eq!(v["detail"]["tone"], "idle");
+    assert_eq!(marks(&v), ["now", "todo", "todo", "todo", "todo", "todo"]);
+    assert_eq!(facts_under(&v)[0], "", "tehas does not say who shapes it");
+    assert_eq!(v["detail"]["at"], 0);
+    assert_eq!(v["detail"]["tone"], "idea");
     assert_eq!(what(&v), "Not assigned to be worked on yet");
+    assert!(!v.to_string().contains("Prototype"), "{v}");
 }
 
 #[test]
@@ -171,9 +187,9 @@ fn in_line_its_place_and_the_tickets_ahead() {
         ..facts(&Ticket::Queued)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["now", "todo", "todo", "todo", "todo"]);
-    assert_eq!(facts_under(&v)[0], "3rd");
-    assert_eq!(v["detail"]["at"], 0);
+    assert_eq!(marks(&v), ["done", "now", "todo", "todo", "todo", "todo"]);
+    assert_eq!(facts_under(&v)[1], "3rd");
+    assert_eq!(v["detail"]["at"], 1);
     assert_eq!(v["detail"]["tone"], "line");
     assert_eq!(what(&v), "3rd in line");
     let p = parts(&v);
@@ -203,7 +219,7 @@ fn in_line_with_many_ahead_links_a_few_and_counts_the_rest() {
 fn in_line_without_a_place_says_so_and_names_none() {
     let v = shown(&facts(&Ticket::Queued));
     assert_eq!(what(&v), "In line");
-    assert_eq!(facts_under(&v)[0], "");
+    assert_eq!(facts_under(&v)[1], "");
     assert!(part(&parts(&v), "issues").is_none());
 }
 
@@ -237,9 +253,9 @@ fn planning_a_turn_runs() {
         ..facts(&Ticket::Planning)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["done", "now", "todo", "todo", "todo"]);
-    assert_eq!(facts_under(&v), ["", "turn 2", "", "", ""]);
-    assert_eq!(v["detail"]["at"], 1);
+    assert_eq!(marks(&v), ["done", "done", "now", "todo", "todo", "todo"]);
+    assert_eq!(facts_under(&v), ["", "", "turn 2", "", "", ""]);
+    assert_eq!(v["detail"]["at"], 2);
     assert_eq!(v["detail"]["tone"], "plan");
     assert_eq!(what(&v), "Drafting the plan");
     let p = parts(&v);
@@ -257,7 +273,7 @@ fn planning_from_a_factory_that_does_not_report_the_turn() {
     let p = parts(&v);
     assert!(part(&p, "value").is_none());
     assert!(part(&p, "since").is_none());
-    assert_eq!(facts_under(&v)[1], "");
+    assert_eq!(facts_under(&v)[2], "");
 }
 
 #[test]
@@ -268,9 +284,9 @@ fn planning_a_question_waits() {
         ..facts(&Ticket::Question)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["done", "now", "todo", "todo", "todo"]);
-    assert_eq!(facts_under(&v)[1], "turn 3");
-    assert_eq!(v["detail"]["at"], 1);
+    assert_eq!(marks(&v), ["done", "done", "now", "todo", "todo", "todo"]);
+    assert_eq!(facts_under(&v)[2], "turn 3");
+    assert_eq!(v["detail"]["at"], 2);
     assert_eq!(v["detail"]["tone"], "plan");
     assert_eq!(v["detail"]["ask"], true);
     assert_eq!(what(&v), "Waiting on an answer.");
@@ -287,10 +303,10 @@ fn a_question_with_no_history_read_is_a_planning_one_by_its_labels() {
         planning_labels: true,
         ..facts(&Ticket::Question)
     };
-    assert_eq!(shown(&f)["detail"]["at"], 1);
+    assert_eq!(shown(&f)["detail"]["at"], 2);
     let v = shown(&facts(&Ticket::Question));
     assert_eq!(
-        v["detail"]["at"], 2,
+        v["detail"]["at"], 3,
         "without a plan label it is production's"
     );
 }
@@ -305,9 +321,9 @@ fn production_a_step_runs() {
         ..facts(&Ticket::Running)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["done", "done", "now", "todo", "todo"]);
-    assert_eq!(facts_under(&v), ["", "3 turns", "step 9 of 11", "", ""]);
-    assert_eq!(v["detail"]["at"], 2);
+    assert_eq!(marks(&v), ["done", "done", "done", "now", "todo", "todo"]);
+    assert_eq!(facts_under(&v), ["", "", "3 turns", "step 9 of 11", "", ""]);
+    assert_eq!(v["detail"]["at"], 3);
     assert_eq!(v["detail"]["tone"], "prod");
     assert_eq!(what(&v), "Reviewing through lenses");
     let p = parts(&v);
@@ -343,7 +359,7 @@ fn production_without_rounds_or_a_step_count_leaves_them_out() {
         Value::Null,
         "no step count, no tick row"
     );
-    assert_eq!(facts_under(&v)[2], "step 9");
+    assert_eq!(facts_under(&v)[3], "step 9");
 }
 
 #[test]
@@ -379,13 +395,13 @@ fn a_factory_on_an_older_tehas_shows_the_step_name_only() {
     assert_eq!(what(&v), "Reviewing through lenses");
     assert_eq!(parts(&v).len(), 1, "{v}");
     assert_eq!(v["detail"]["ticks"], Value::Null);
-    assert_eq!(facts_under(&v)[2], "");
+    assert_eq!(facts_under(&v)[3], "");
 }
 
 #[test]
 fn a_run_the_status_does_not_name_is_still_production() {
     let v = shown(&facts(&Ticket::Running));
-    assert_eq!(marks(&v)[2], "now");
+    assert_eq!(marks(&v)[3], "now");
     assert_eq!(what(&v), "At work");
     assert_eq!(parts(&v).len(), 1);
 }
@@ -464,12 +480,12 @@ fn review_waiting_for_a_person_to_merge() {
         ..facts(&Ticket::InReview)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["done", "done", "done", "wait", "todo"]);
+    assert_eq!(marks(&v), ["done", "done", "done", "done", "wait", "todo"]);
     assert_eq!(
         facts_under(&v),
-        ["", "skipped", "11 steps", "waits on a person", ""]
+        ["", "", "skipped", "11 steps", "waits on a person", ""]
     );
-    assert_eq!(v["detail"]["at"], 3);
+    assert_eq!(v["detail"]["at"], 4);
     assert_eq!(v["detail"]["tone"], "review");
     assert_eq!(v["detail"]["ask"], true);
     assert_eq!(what(&v), "Waiting for a person to merge");
@@ -497,11 +513,11 @@ fn stopped_in_production() {
         ..facts(&Ticket::NeedsPerson)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["done", "done", "stop", "todo", "todo"]);
-    assert_eq!(v["stages"][2]["name"], "Production · stopped");
-    assert_eq!(v["stages"][2]["fact"]["text"], "at step 10 of 11");
-    assert_eq!(v["stages"][2]["fact"]["ago"], T0 + 9000);
-    assert_eq!(v["detail"]["at"], 2);
+    assert_eq!(marks(&v), ["done", "done", "done", "stop", "todo", "todo"]);
+    assert_eq!(v["stages"][3]["name"], "Production · stopped");
+    assert_eq!(v["stages"][3]["fact"]["text"], "at step 10 of 11");
+    assert_eq!(v["stages"][3]["fact"]["ago"], T0 + 9000);
+    assert_eq!(v["detail"]["at"], 3);
     assert_eq!(v["detail"]["tone"], "stop");
     assert_eq!(what(&v), "Stopped while fixing review findings");
     let p = parts(&v);
@@ -530,10 +546,10 @@ fn stopped_in_planning() {
         ..facts(&Ticket::NeedsPerson)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["done", "stop", "todo", "todo", "todo"]);
-    assert_eq!(v["stages"][1]["name"], "Blueprint · stopped");
-    assert_eq!(v["stages"][1]["fact"]["ago"], T0 + 3660);
-    assert_eq!(v["detail"]["at"], 1);
+    assert_eq!(marks(&v), ["done", "done", "stop", "todo", "todo", "todo"]);
+    assert_eq!(v["stages"][2]["name"], "Blueprint · stopped");
+    assert_eq!(v["stages"][2]["fact"]["ago"], T0 + 3660);
+    assert_eq!(v["detail"]["at"], 2);
     assert_eq!(what(&v), "Stopped while planning");
 }
 
@@ -548,18 +564,18 @@ fn a_line_of_an_unknown_kind_does_not_say_where_it_stopped() {
         ..facts(&Ticket::NeedsPerson)
     };
     let v = shown(&f);
-    assert_eq!(v["stages"][1]["name"], "Blueprint · stopped");
+    assert_eq!(v["stages"][2]["name"], "Blueprint · stopped");
     assert_eq!(what(&v), "Stopped while planning");
 }
 
 #[test]
 fn stopped_with_no_history_read_says_where_it_cannot() {
     let v = shown(&facts(&Ticket::NeedsPerson));
-    assert_eq!(marks(&v)[2], "stop");
+    assert_eq!(marks(&v)[3], "stop");
     assert_eq!(what(&v), "Stopped");
     assert!(part(&parts(&v), "round").is_none());
-    assert_eq!(v["stages"][2]["fact"]["text"], "");
-    assert_eq!(v["stages"][2]["fact"]["ago"], Value::Null);
+    assert_eq!(v["stages"][3]["fact"]["text"], "");
+    assert_eq!(v["stages"][3]["fact"]["ago"], Value::Null);
 }
 
 #[test]
@@ -579,10 +595,13 @@ fn shipped_with_its_times_and_tokens() {
         ..facts(&Ticket::Done)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["done", "done", "done", "done", "done"]);
-    assert_eq!(facts_under(&v), ["", "3 turns", "11 steps", "merged", ""]);
-    assert_eq!(v["stages"][4]["fact"]["at"], T0 + 9000);
-    assert_eq!(v["detail"]["at"], 4);
+    assert_eq!(marks(&v), ["done", "done", "done", "done", "done", "done"]);
+    assert_eq!(
+        facts_under(&v),
+        ["", "", "3 turns", "11 steps", "merged", ""]
+    );
+    assert_eq!(v["stages"][5]["fact"]["at"], T0 + 9000);
+    assert_eq!(v["detail"]["at"], 5);
     assert_eq!(v["detail"]["tone"], "ship");
     assert_eq!(what(&v), "Shipped");
     let p = parts(&v);
@@ -620,8 +639,8 @@ fn shipped_with_nothing_known_but_the_close() {
     let v = shown(&f);
     assert_eq!(what(&v), "Shipped");
     assert_eq!(parts(&v).len(), 1, "{v}");
-    assert_eq!(v["stages"][4]["fact"]["at"], T0);
-    assert_eq!(facts_under(&v)[1], "", "planning unknown, not skipped");
+    assert_eq!(v["stages"][5]["fact"]["at"], T0);
+    assert_eq!(facts_under(&v)[2], "", "planning unknown, not skipped");
 }
 
 #[test]
@@ -674,9 +693,9 @@ fn held_by_a_person_with_the_reason() {
     };
     let now = Ticket::Held(hold);
     let v = shown(&facts(&now));
-    assert_eq!(marks(&v), ["now", "todo", "todo", "todo", "todo"]);
-    assert_eq!(facts_under(&v)[0], "held");
-    assert_eq!(v["detail"]["at"], 0);
+    assert_eq!(marks(&v), ["done", "now", "todo", "todo", "todo", "todo"]);
+    assert_eq!(facts_under(&v)[1], "held");
+    assert_eq!(v["detail"]["at"], 1);
     assert_eq!(what(&v), "Held by janit");
     assert!(
         parts(&v).iter().any(|p| p["text"] == "waits for the spec"),
@@ -692,8 +711,8 @@ fn waiting_on_other_tickets_names_them() {
         ..facts(&now)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v)[0], "now");
-    assert_eq!(facts_under(&v)[0], "waits");
+    assert_eq!(marks(&v)[1], "now");
+    assert_eq!(facts_under(&v)[1], "waits");
     assert_eq!(what(&v), "Waits on other tickets");
     let issues: Vec<Value> = parts(&v)
         .into_iter()
@@ -713,8 +732,8 @@ fn a_question_during_production_is_paused_in_the_review_colour() {
         ..facts(&Ticket::Question)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["done", "done", "wait", "todo", "todo"]);
-    assert_eq!(v["detail"]["at"], 2);
+    assert_eq!(marks(&v), ["done", "done", "done", "wait", "todo", "todo"]);
+    assert_eq!(v["detail"]["at"], 3);
     assert_eq!(v["detail"]["tone"], "review");
     assert_eq!(v["detail"]["ask"], true);
     assert_eq!(what(&v), "Waiting on an answer.");
@@ -736,8 +755,8 @@ fn the_factory_updating_its_pull_request() {
         ..facts(&Ticket::Refreshing)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["done", "done", "done", "now", "todo"]);
-    assert_eq!(v["detail"]["at"], 3);
+    assert_eq!(marks(&v), ["done", "done", "done", "done", "now", "todo"]);
+    assert_eq!(v["detail"]["at"], 4);
     assert_eq!(v["detail"]["tone"], "review");
     assert_eq!(what(&v), "The factory is updating the pull request");
     assert_eq!(part(&parts(&v), "since").unwrap()["at"], T0);
@@ -780,8 +799,8 @@ fn closed_without_shipping_ends_where_it_reached() {
         ..facts(&Ticket::Done)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["done", "done", "end", "todo", "todo"]);
-    assert_eq!(v["detail"]["at"], 2);
+    assert_eq!(marks(&v), ["done", "done", "done", "end", "todo", "todo"]);
+    assert_eq!(v["detail"]["at"], 3);
     assert_eq!(v["detail"]["tone"], "idle");
     assert_eq!(what(&v), "Closed without shipping");
     assert!(parts(&v).iter().any(|p| p["value"] == "janit"), "{v}");
@@ -793,7 +812,7 @@ fn closed_without_shipping_ends_where_it_reached() {
         ..facts(&Ticket::Done)
     };
     let v = shown(&f);
-    assert_eq!(marks(&v), ["end", "todo", "todo", "todo", "todo"]);
+    assert_eq!(marks(&v), ["done", "end", "todo", "todo", "todo", "todo"]);
     // Nobody named: no closer is guessed.
     let v = shown(&facts(&Ticket::Done));
     assert!(!parts(&v).iter().any(|p| p["pre"] == "closed by "), "{v}");
@@ -806,7 +825,10 @@ fn a_planning_turn_line_closed_in_planning_ends_there() {
         history: Some(&history),
         ..facts(&Ticket::Done)
     };
-    assert_eq!(marks(&shown(&f)), ["done", "end", "todo", "todo", "todo"]);
+    assert_eq!(
+        marks(&shown(&f)),
+        ["done", "done", "end", "todo", "todo", "todo"]
+    );
 }
 
 // --- what the line is read from ---------------------------------------------
