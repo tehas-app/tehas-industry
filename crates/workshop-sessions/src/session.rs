@@ -264,6 +264,24 @@ pub trait Keep: Send + Sync {
     fn set_waits(&self, factory: &str, w: &Waits) -> Result<(), String>;
 }
 
+/// The UTC day of `at`, in seconds since the epoch, as `YYYY-MM-DD`: the day
+/// the merge guard's holds are counted by.
+pub fn day(at: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(at, 0).map(|t| t.format("%Y-%m-%d").to_string())
+}
+
+/// What a factory's session is handed. A trait, so tests can stand in for
+/// pi.
+pub trait Sink: Send + Sync {
+    fn input(&self, i: Input);
+}
+
+impl Sink for Session {
+    fn input(&self, i: Input) {
+        Session::input(self, i);
+    }
+}
+
 /// A running session. Dropping it stops the session and its pi.
 pub struct Session {
     tx: mpsc::UnboundedSender<Input>,
@@ -872,7 +890,7 @@ impl Keeper {
         if !rpc::guard_hold(raw) {
             return;
         }
-        let Some(day) = crate::record::day(now()) else {
+        let Some(day) = day(now()) else {
             return;
         };
         if let Err(e) = self.store.add_guard_hold(&self.spec.factory, &day) {
@@ -882,7 +900,7 @@ impl Keeper {
 
     /// The merge guard's holds on the day of `at`, as the store counted them.
     fn guard_holds(&self, at: i64) -> Option<queue::line::Holds> {
-        let day = crate::record::day(at)?;
+        let day = day(at)?;
         match self.store.guard_holds(&self.spec.factory, &day) {
             Ok(count) => Some(queue::line::Holds { day, count }),
             Err(e) => {

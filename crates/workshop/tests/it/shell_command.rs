@@ -1,15 +1,15 @@
 //! `industry-workshop -c`, the shell that bounds each command a
-//! millwright's pi runs, and the leftovers a stopped pi is cleared of.
+//! millwright's pi runs: run as the built program, so here beside it.
 
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use testing::TestDir;
-use workshop::leftovers::{self, MARK_ENV};
-use workshop::shell::{self, BOUND_ENV, PiShell};
+use workshop_sessions::leftovers::{self, MARK_ENV};
+use workshop_sessions::shell::BOUND_ENV;
 
 fn dir() -> TestDir {
     TestDir::new("workshop-shell")
@@ -54,25 +54,6 @@ fn until_none_marked(mark: &str) {
         assert!(Instant::now() < by, "still running: {left:?}");
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-#[test]
-fn the_bound_defaults_to_ten_minutes_and_refuses_a_bad_value() {
-    assert_eq!(shell::bound(None), Ok(Duration::from_secs(600)));
-    assert_eq!(shell::bound(Some("45")), Ok(Duration::from_secs(45)));
-    for bad in ["", "5", "3601", "10m", "060", "-1"] {
-        let e = shell::bound(Some(bad)).unwrap_err();
-        assert!(e.starts_with("MW_COMMAND_TIMEOUT"), "{bad}: {e}");
-    }
-}
-
-#[test]
-fn leading_a_group_is_read_after_the_command_name() {
-    assert!(shell::leads_group("42 (bash) S 1 42 42 0 -1", 42));
-    assert!(!shell::leads_group("42 (bash) S 1 7 7 0 -1", 42));
-    // A name with a space and a parenthesis cannot shift the fields.
-    assert!(shell::leads_group("42 (a) b 1 9) S 1 42 42 0", 42));
-    assert!(!shell::leads_group("", 42));
 }
 
 #[test]
@@ -136,62 +117,4 @@ fn a_shell_in_its_callers_group_runs_nothing() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("process group of its own"));
     assert!(!touched.exists());
-}
-
-#[test]
-fn pi_settings_name_the_shell_and_keep_the_rest() {
-    let d = dir();
-    let settings = d.path().join("agent/settings.json");
-    let shell = PiShell {
-        settings: settings.clone(),
-        program: PathBuf::from("/usr/local/bin/industry-workshop"),
-    };
-    shell.install().unwrap();
-    let read = || -> serde_json::Value {
-        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap()
-    };
-    assert_eq!(read()["shellPath"], "/usr/local/bin/industry-workshop");
-    std::fs::write(&settings, r#"{"theme":"dark","shellPath":"/bin/zsh"}"#).unwrap();
-    shell.install().unwrap();
-    assert_eq!(read()["shellPath"], "/usr/local/bin/industry-workshop");
-    assert_eq!(read()["theme"], "dark");
-}
-
-#[test]
-fn pi_settings_that_are_not_an_object_are_refused_and_left() {
-    let d = dir();
-    let settings = d.path().join("settings.json");
-    let shell = PiShell {
-        settings: settings.clone(),
-        program: PathBuf::from("/usr/local/bin/industry-workshop"),
-    };
-    for bad in ["{not json", "[]"] {
-        std::fs::write(&settings, bad).unwrap();
-        let e = shell.install().unwrap_err();
-        assert!(e.contains("not a JSON object"), "{e}");
-        assert_eq!(std::fs::read_to_string(&settings).unwrap(), bad);
-    }
-}
-
-#[test]
-fn leftovers_with_the_mark_are_killed_and_others_left() {
-    let mark = unique_mark("left");
-    let other = unique_mark("other");
-    let mut left = Command::new("sleep")
-        .arg("600")
-        .env(MARK_ENV, &mark)
-        .spawn()
-        .unwrap();
-    let mut kept = Command::new("sleep")
-        .arg("600")
-        .env(MARK_ENV, &other)
-        .spawn()
-        .unwrap();
-    let found = leftovers::marked(Path::new("/proc"), &mark, std::process::id());
-    assert_eq!(found, vec![left.id()]);
-    assert_eq!(leftovers::kill(&mark), 1);
-    assert_eq!(left.wait().unwrap().signal(), Some(9));
-    assert_eq!(kept.try_wait().unwrap(), None);
-    let _ = kept.kill();
-    let _ = kept.wait();
 }

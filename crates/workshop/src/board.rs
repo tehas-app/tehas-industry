@@ -19,8 +19,8 @@ use crate::activity;
 use crate::pages::Known;
 use crate::presence::Presence;
 use crate::usage::{Book, Usage};
-use crate::web::Sink;
 use net::now;
+use workshop_sessions::session::Sink;
 
 /// The App's kept state and its channels.
 pub(crate) struct Board {

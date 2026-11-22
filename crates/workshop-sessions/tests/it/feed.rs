@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use workshop::feed::{Reading, pass_prompt, reading};
+use workshop_sessions::feed::{Reading, pass_prompt, reading};
 
 const PASS: &str = "Run one millwright pass.";
 
@@ -43,7 +43,7 @@ fn a_reading_names_its_source() {
 
 #[test]
 fn a_file_that_does_not_read_is_off() {
-    let gone = workshop::feed::read(Path::new("/nonexistent/instance.env"));
+    let gone = workshop_sessions::feed::read(Path::new("/nonexistent/instance.env"));
     assert!(!gone.on);
     assert!(gone.from.contains("does not read"), "{}", gone.from);
 }

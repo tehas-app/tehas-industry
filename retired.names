@@ -319,3 +319,21 @@ industry::remanufacture	#1567
 # forms are retired, not the name control.
 crates/control	#1569
 control = { path	#1569
+
+# The workshop's session modules, moved to workshop-sessions in #1566:
+# callers name them workshop_sessions::<module>.
+\bworkshop::session\b	#1566
+\bworkshop::rpc\b	#1566
+\bworkshop::pacer\b	#1566
+\bworkshop::shift\b	#1566
+\bworkshop::ask\b	#1566
+\bworkshop::scrub\b	#1566
+\bworkshop::scratch\b	#1566
+\bworkshop::shell\b	#1566
+\bworkshop::leftovers\b	#1566
+\bworkshop::feed\b	#1566
+\bworkshop::relay\b	#1566
+\bworkshop::line\b	#1566
+# Sink went to session.rs and record::day to session::day in #1566.
+\bweb::Sink\b	#1566
+\brecord::day\b	#1566

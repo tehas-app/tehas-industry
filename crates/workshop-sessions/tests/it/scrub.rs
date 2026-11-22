@@ -1,6 +1,6 @@
 //! The second layer: known secrets are taken out of what is written down.
 
-use workshop::scrub::{REMOVED, Scrub};
+use workshop_sessions::scrub::{REMOVED, Scrub};
 
 const KEY: &str = "mcp-key-0123456789abcdef0123456789abcdef";
 

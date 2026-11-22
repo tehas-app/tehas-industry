@@ -43,13 +43,10 @@ use crate::board::{Board, Change, Lines, Tab};
 use crate::fragment;
 use crate::github::Gh;
 use crate::issues_kept::IssuesKept;
-use crate::line::{Kind, Line};
 use crate::milestones::{self, Press, Refused, Setup};
-use crate::pacer::Input;
 use crate::pages::{self, Known};
 use crate::presence::Act;
 use crate::progress;
-use crate::session::{Keep, Session};
 use crate::store::{ChatKind, Store};
 use crate::terminal;
 use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
@@ -58,7 +55,11 @@ use crate::usage::{self, Book, Panel, Usage};
 use crate::watch::Floor;
 use crate::wizard_api;
 use net::now;
+use site::markdown::{Refs, render};
 use wire::status::View as Status;
+use workshop_sessions::line::{Kind, Line};
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::{Keep, Sink};
 
 mod debug_output;
 mod fragments;
@@ -87,16 +88,19 @@ const STREAM_TICK: Duration = Duration::from_secs(15);
 
 type Out = BoxBody<Bytes, Infallible>;
 
-/// What a factory's session is handed. A trait, so tests can stand in for
-/// pi.
-pub trait Sink: Send + Sync {
-    fn input(&self, i: Input);
-}
-
-impl Sink for Session {
-    fn input(&self, i: Input) {
-        Session::input(self, i);
+/// Line `seq` as the chat page takes it. What millwright, the
+/// administrator or a sender wrote is Markdown, so it comes as `html` too,
+/// from the one Markdown renderer; the page shows that and never renders
+/// the text itself.
+pub fn shown(seq: i64, line: &Line) -> serde_json::Value {
+    let mut v = serde_json::json!({ "seq": seq, "line": line });
+    if matches!(
+        line.kind,
+        Kind::Millwright | Kind::Question | Kind::Admin | Kind::Sender
+    ) {
+        v["html"] = render(&line.text, Refs::Plain).into();
     }
+    v
 }
 
 /// A std mutex's guard, poison or not: every value behind one here is whole
@@ -2066,7 +2070,7 @@ impl App {
             Ok(h) => h,
             Err(e) => {
                 eprintln!("industry-workshop: {f}: {e}");
-                crate::ask::Waits::default()
+                workshop_sessions::ask::Waits::default()
             }
         };
         Some(Value::Array(
@@ -4277,7 +4281,7 @@ impl App {
                 &Value::Array(
                     lines
                         .into_iter()
-                        .map(|(seq, line)| crate::line::shown(seq, &line))
+                        .map(|(seq, line)| shown(seq, &line))
                         .collect(),
                 ),
             ),
@@ -5017,7 +5021,7 @@ impl Stream {
             }
             for (seq, line) in got {
                 self.last = seq;
-                self.send(event("line", Some(seq), &crate::line::shown(seq, &line)))
+                self.send(event("line", Some(seq), &shown(seq, &line)))
                     .await?;
             }
         }

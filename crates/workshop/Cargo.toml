@@ -21,6 +21,7 @@ factory-api = { path = "../factory-api" }
 gate-client = { path = "../gate-client" }
 net = { path = "../net" }
 wire = { path = "../wire" }
+workshop-sessions = { path = "../workshop-sessions" }
 github-client = { path = "../github-client" }
 http-body-util.workspace = true
 hyper.workspace = true

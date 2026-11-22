@@ -17,10 +17,11 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth, Person};
-use workshop::line::Kind;
-use workshop::pacer::Input;
 use workshop::store::Store;
-use workshop::web::{App, NOT_AN_OPERATOR, Sink};
+use workshop::web::{App, NOT_AN_OPERATOR};
+use workshop_sessions::line::Kind;
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
 
 const FACTORY: &str = "acme-web";
 const CHAT: &str = "chat.example.org";
@@ -194,7 +195,7 @@ impl Rig {
         .await
     }
 
-    fn admin_lines(&self) -> Vec<workshop::line::Line> {
+    fn admin_lines(&self) -> Vec<workshop_sessions::line::Line> {
         self.store
             .since(FACTORY, 0, 1000)
             .unwrap()

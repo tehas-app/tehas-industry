@@ -9,11 +9,11 @@ use testing::TestDir;
 use tokio::sync::broadcast;
 use wire::status::View;
 use workshop::alerts;
-use workshop::pacer::Input;
 use workshop::pages::{self, Known};
-use workshop::session::Keep;
 use workshop::store::Store;
-use workshop::web::{App, Sink};
+use workshop::web::App;
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::{Keep, Sink};
 
 const NOW: i64 = 1_793_280_000;
 

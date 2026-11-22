@@ -11,9 +11,10 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
 use wire::status::View;
-use workshop::pacer::Input;
 use workshop::store::Store;
-use workshop::web::{App, Sink};
+use workshop::web::App;
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
 
 const FACTORY: &str = "tehas";
 /// 2026-11-04T18:00:00Z.

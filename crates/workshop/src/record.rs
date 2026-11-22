@@ -16,8 +16,8 @@ use tokio::sync::mpsc;
 use wire::status::View;
 
 use crate::pages::escape;
-use crate::session::Passed;
 use crate::web::App;
+use workshop_sessions::session::Passed;
 
 /// What the workshop knows of one factory for its record, from the settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,12 +28,6 @@ pub struct Setup {
     pub lanes: u32,
     /// The feed flag its session was given, and where it came from.
     pub feed: Feed,
-}
-
-/// The UTC day of `at`, in seconds since the epoch, as `YYYY-MM-DD`: the day
-/// the merge guard's holds are counted by.
-pub fn day(at: i64) -> Option<String> {
-    chrono::DateTime::from_timestamp(at, 0).map(|t| t.format("%Y-%m-%d").to_string())
 }
 
 /// The directory under the workshop's `state` the records are kept in.

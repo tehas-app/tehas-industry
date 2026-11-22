@@ -25,14 +25,14 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::net::TcpListener;
 
-use crate::config;
+use settings::secrets::secret;
 
 type Out = BoxBody<Bytes, hyper::Error>;
 
 /// The gateway key from its file: readable by its owner only, and a key.
 /// The error names the file, never what is in it.
 pub fn key(path: &Path) -> Result<String, String> {
-    let key = config::secret(path)?;
+    let key = secret(path)?;
     if key.len() < settings::GATEWAY_KEY_MIN || !key.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(format!(
             "{}: a gateway key is at least {} characters with no spaces",

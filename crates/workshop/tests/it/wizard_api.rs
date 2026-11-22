@@ -18,11 +18,12 @@ use testing::fake_github::{self, Call, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge};
-use workshop::pacer::Input;
 use workshop::pages::Known;
 use workshop::store::{Filed, Store};
-use workshop::web::{App, Sink};
+use workshop::web::App;
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
+use workshop_sessions::pacer::Input;
+use workshop_sessions::session::Sink;
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";

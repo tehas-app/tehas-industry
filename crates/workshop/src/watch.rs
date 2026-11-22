@@ -17,12 +17,13 @@ use crate::activity;
 use crate::fields;
 use crate::github::{self, Gh};
 use crate::news::News;
-use crate::pacer::Input;
-use crate::scratch::{self, Reading};
-use crate::scrub::Scrub;
 use crate::store::Store;
 use crate::tickets;
-use crate::web::{App, Sink};
+use crate::web::App;
+use workshop_sessions::pacer::Input;
+use workshop_sessions::scratch::{self, Reading};
+use workshop_sessions::scrub::Scrub;
+use workshop_sessions::session::Sink;
 
 /// How often the factory's events are read.
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);

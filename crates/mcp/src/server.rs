@@ -21,7 +21,7 @@
 //! say which half of it the code there enforces.
 //!
 //! The accept loop here is the fourth copy of it in the workspace, after
-//! `gateway::proxy`, `workshop::relay` and `workshop::web`. It is
+//! `gateway::proxy`, `workshop_sessions::relay` and `workshop::web`. It is
 //! named so on purpose: the place a bearer is checked is the place a
 //! reviewer should not have to read four times, and lifting it is a step for
 //! whoever touches two of them together.

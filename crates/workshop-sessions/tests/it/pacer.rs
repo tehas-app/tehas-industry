@@ -1,9 +1,9 @@
-use workshop::pacer::{
+use workshop_sessions::pacer::{
     Action, DONE_PROMPT, HELD_LABEL, IMPROVE_PROMPT, Input, Pacer, REPORT_PROMPT, Schedule,
     TRIAGE_PROMPT, UNANSWERED_PROMPT, sender_frame,
 };
-use workshop::rpc::ToPi;
-use workshop::shift::{FIRST_TOOLS, SHORT_NOTE, Shift, ShiftEnd, ToolSize, Why};
+use workshop_sessions::rpc::ToPi;
+use workshop_sessions::shift::{FIRST_TOOLS, SHORT_NOTE, Shift, ShiftEnd, ToolSize, Why};
 
 const PASS: &str = "Run one millwright pass.";
 const HOUR: i64 = 3600;
@@ -441,7 +441,7 @@ fn a_stranded_steer_starts_a_turn_when_idle() {
     let mut p = idle_at(0);
     assert_eq!(
         p.on(Input::Stranded),
-        vec![prompt(workshop::pacer::STRANDED_PROMPT)]
+        vec![prompt(workshop_sessions::pacer::STRANDED_PROMPT)]
     );
     // That turn runs, so a second notice of the same steer starts nothing.
     assert!(p.on(Input::Stranded).is_empty());

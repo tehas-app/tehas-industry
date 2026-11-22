@@ -6,7 +6,7 @@ use testing::TestDir;
 use wire::status::View;
 use workshop::liveness::{due, noted_path, read_mark, write_mark};
 use workshop::liveness_panel::panel;
-use workshop::session::Beat;
+use workshop_sessions::session::Beat;
 
 const T: i64 = 1_763_000_000;
 
@@ -132,7 +132,7 @@ fn the_mark_survives_a_restart_and_starts_at_now() {
 
 #[test]
 fn a_restart_carries_the_last_pass_the_wait_and_a_start_with_no_pass() {
-    use workshop::session::carried;
+    use workshop_sessions::session::carried;
     let fresh = Beat {
         started: T,
         pass: None,

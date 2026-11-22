@@ -2224,7 +2224,26 @@ dependencies = [
  "testing",
  "tokio",
  "wire",
+ "workshop-sessions",
  "zip",
+]
+
+[[package]]
+name = "workshop-sessions"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "net",
+ "queue",
+ "serde",
+ "serde_json",
+ "settings",
+ "testing",
+ "tokio",
 ]
 
 [[package]]
