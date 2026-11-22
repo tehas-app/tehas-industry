@@ -1,12 +1,13 @@
-# What industry needs of the tracker and code host ports
+# What industry needs of the ticket, blueprint and code host ports
 
 ## 1. Purpose and status
 
 This is a draft for tehas's session that writes the one shared set of ports
 (tehas T4) and the adapter API under them. Industry adopts that set at its
-I4, with GitHub as the first adapter. GitLab must be able to answer the same
-ports later. The ports should be general enough for those two sites, and no
-more general than that.
+I4, with GitHub as the only adapter built (the owner, 2026-11-22). Jira must
+be able to answer the ticket port later, and GitLab or Bitbucket the
+blueprint and code host ports. The ports should be general enough for those
+suppliers, and no more general than that.
 
 It is written from the code at the fork of `refactor/coding-standard-v2`,
 033fd78a, whose code is industry 1.0.0 (47bd7d6a). Line numbers are at that commit.
@@ -14,18 +15,30 @@ A few marked `~` were worked out from unnumbered reads and may be off by a
 few lines. Nothing here is decided. It says what industry calls today, in
 industry's terms, so the ports can be drawn around it.
 
-Two ports:
+Three ports, as the owner set them on 2026-11-22 (tehas-docs,
+`wiki/decisions/adapters.md`, "Tickets and issues"):
 
-- **Tracker**: tickets, their labels, comments, links, types, history and
-  release targets (milestones today).
+- **Tickets**, the work level: epics and their parts, stories, states,
+  approval, priority, types, blockers, release targets (milestones today),
+  and the history of who changed what.
+- **Blueprints**, the issues: technical design, the plan, technical
+  discussion; an issue's body, its comments and their editors.
 - **Code host**: changes (pull requests), their files, checks and merges;
   branches, commits, tags, releases and file contents; repository facts.
 
-Identity and authorization sit beside both. Several of today's GraphQL
-queries read both ports in one document (the queue read, the review read,
-millwright's stale and overlap reads). Splitting the ports splits those
-queries, and section 7 says why the adapter, not the caller, must then own
-the cost.
+Tickets and blueprints were one tracker in the first draft of this file.
+In the code they are one thing today: a GitHub issue is both, and every
+tracker read and write goes to issues. Section 3 marks each tracker
+operation ticket level, blueprint level or both, and says how they link.
+The allowed setups: a code host always (GitHub, GitLab or Bitbucket);
+tickets from that code host or from Jira; never Jira alone. Blueprints are
+always the code host's issues.
+
+Identity and authorization sit beside all three. Several of today's GraphQL
+queries read more than one port in one document (the queue read, the review
+read, millwright's stale and overlap reads). Splitting the ports splits
+those queries, and section 7 says why the adapter, not the caller, must then
+own the cost.
 
 ## 2. The consumers
 
@@ -97,7 +110,7 @@ whether an asker's login may write, and write as the person: file tickets
 with sub-tickets, comment, mark a problem, move release targets, prepare and
 merge a release.
 
-## 3. The tracker
+## 3. Tickets and blueprints
 
 Types used below. `Ticket` is a number in one project. `Login` is an
 account name as the site gives it (section 5 on the App's two forms). `At`
@@ -105,47 +118,117 @@ is a time in seconds. `Label` is a name. `Target` is a release target
 (milestone): number, title, due, open, open and closed counts. "Whole" means
 the adapter says whether a list was cut.
 
-| Operation | Inputs | Needs back | As whom | R/W | Cost today |
-| --- | --- | --- | --- | --- | --- |
-| List open tickets (the queue read) | project | per ticket: number, kind (ticket or change), title, body, author, created, updated (opaque, compared for equality), type, target, labels, sub-tickets, blockers (below), last 100 comments (below), last 100 label events (below), open changes that close it (number, head branch, labels) | App | R | The heaviest read: 64% of points before v0.37.6. 50 a page, up to 40 pages. Floored to one per 120 s unless a person pressed |
-| Read one ticket whole | project, number | number, title, state, url, body, author, created, closed time, target title, labels, blockers (as above), last 100 comments, last 100 label and close events, cross-references from changes, up to 5 closing changes (open or closed) with state, merged time and merger; or NotFound. Millwright's read: every comment (id, author, created, last edit, editor, body) and every label and rename event, paged whole | App (page, millwright batch) | R | Kept 15 s per ticket, single-flight. Every press reads it again |
-| Read one ticket, cut | project, number | number, title, state, labels, body (cut), last 5 comments (cut), whether it is a change; or NotFound. The wizard's routes also read its history, 100 events a page, up to 10 pages | anonymous (concierge), read token (wizard), person (wizard's routes, Obeya) | R | Per tool call; per wizard route |
-| Comments of a ticket | ticket | id, author, last editor (none when unedited), created, edited, body, url | App | R | Inside the queue read today, last 100; a full window of 100 is taken as possibly cut (`workshop/src/fields.rs:196`). Millwright reads them all, paged |
-| Comment edit history | ticket | per comment: each edit's time, editor, diff | App | R | Debug output only |
-| Blockers of a ticket | ticket | total count, and each: number, open, project; whole | App | R | Inside the queue read, 50, cut detected |
-| Change history | ticket | per event: kind (label added/removed, type set/changed/removed, blocker added, renamed, closed), the label or value, actor (may be none: deleted account), time; whole | App | R | Inside the queue read (100) and the fields read (20 and 25); millwright pages it |
-| Changed since | project, cursor | tickets and changes updated since: number, kind, merged, title, body, state, close reason, labels, created, updated, closed; and comments updated since: ticket, id, author, created, updated, body; a new cursor | App | R | Millwright index, once a run, incremental |
-| Changed at all (check) | project, last token | changed or not, new token | App | R | Planned (plan doc phase 2): one REST conditional request, a 304 is free |
-| Tickets by label | project, label, open | numbers | App or caller | R | Millwright parked list, sweep's ready count |
-| Several tickets by number | project, numbers | per number: kind, state, updated, labels; or Unread for that number alone | caller | R | Millwright asks, approvals; 50 a query |
-| Closed since | project, time | number, title, type, close reason, labels, sub-ticket count, target, closed time, closing changes merged with size | App | R | Achievements every 600 s; milestones pass |
-| Members of a target | project, target | every ticket: number, title, open, close reason, type, labels, closing change numbers; refuse a node it cannot name | App | R | Only when counts say a release may be done |
-| Search tickets | project, words, open or closed | number, title, open | anonymous, App, person | R | Concierge and wizard per tool call; engineer per finding; search budget |
-| Find my recent filing | project, creator, since | number, url, title, first body line | person | R | Lost-press recovery only |
-| Find by marker | project, label, marker text | number | App | R | `om` retry only |
-| List types | organisation or project | id, name | App | R | Kept 600 s |
-| List targets | project | number, title, due, open, open count, closed count | App | R | Several a milestones pass (300 s); ETag 304 is free |
-| Add and remove labels | ticket or change, add set, remove set | done; removing an absent label is done | person (press, Obeya), App (the sync's `epic` label, millwright batch, `om`) | W | One per press, plus one per removed label |
-| Ensure a label exists | project, name, colour, description | done; already there is done | App, person | W | Rare |
-| Post a comment | ticket, body | comment id, url | person, App | W | One per press |
-| Edit a comment if unchanged | comment id, before, after | done, or Conflict (changed, gone) | person | W | Two calls; GitHub has no conditional update, a window remains |
-| Close with a reason | ticket, completed, not planned, or duplicate of n | done | person | W | One per press; a refused duplicate (422) is retried as not planned |
-| Edit title and body | ticket, title, body | url | person (wizard, Obeya), caller (millwright release, as `gh` is signed in) | W | Not conditional today; an edit between read and write is lost |
-| Open a ticket | project, title, body, labels | number, url | person (wizard, Obeya, debug), App (`om`, engineer), caller (millwright `file`, as `gh` is signed in) | W | Once per draft, made idempotent by the caller |
-| Set type | ticket, type | done, or Refused | App | W | Within 20 writes per 120 s |
-| Add and remove a blocker link | ticket, blocker (same project) | done, or Refused (for example a cycle) | App | W | Within 20 writes per 120 s; a refusal held 24 h |
-| Make a sub-ticket | parent, child | done; already linked is done | person | W | Two calls (the child's internal id) |
-| Create a target | project, title | number | App | W | Rare |
-| Retitle, close or reopen a target | target, title or state | done | App, person (Drop) | W | Rare |
-| Set a ticket's target | ticket, target | done | App (passes), person (moves) | W | Strays within 20 a pass |
-| May this login write | project, login | yes or no | App | R | Per unknown login; kept 5 min in Obeya, not cached in millwright |
+Level says which port an operation belongs to. **Ticket**: queue states,
+approval, priority, types, blockers, release targets, epics and their
+parts, and the history of those. **Blueprint**: technical design, the plan,
+discussion threads, comments on a blueprint. **Both**: the operation reads
+or writes the two at once today, because one GitHub issue holds both. The
+queue's issue read is the main case: in one query it reads the labels,
+type, target, parts, blockers and label events (ticket), the title, body
+and last 100 comments (blueprint), and the open changes that close the
+issue (code host). Split, it becomes a ticket read and a blueprint read,
+joined by the link below.
+
+Priority is barely on the site today. Industry's order of work is its own
+(`queue::Order`, `crates/queue/src/pick.rs:82`), kept in the workshop's
+store (`crates/workshop/src/store.rs:193`) and handed to the factory with
+`tehas factory order` (`crates/workshop/src/watch.rs:717-748`). The site
+gives only the `urgent` label and the Bug type, read by
+`queue::release::urgent` (`crates/queue/src/release.rs:477`). Both are
+ticket level.
+
+| Operation | Level | Inputs | Needs back | As whom | R/W | Cost today |
+| --- | --- | --- | --- | --- | --- | --- |
+| List open tickets (the queue read) | both, and the code host | project | per ticket: number, kind (ticket or change), title, body, author, created, updated (opaque, compared for equality), type, target, labels, sub-tickets, blockers (below), last 100 comments (below), last 100 label events (below), open changes that close it (number, head branch, labels) | App | R | The heaviest read: 64% of points before v0.37.6. 50 a page, up to 40 pages. Floored to one per 120 s unless a person pressed |
+| Read one ticket whole | both, and the code host | project, number | number, title, state, url, body, author, created, closed time, target title, labels, blockers (as above), last 100 comments, last 100 label and close events, cross-references from changes, up to 5 closing changes (open or closed) with state, merged time and merger; or NotFound. Millwright's read: every comment (id, author, created, last edit, editor, body) and every label and rename event, paged whole | App (page, millwright batch) | R | Kept 15 s per ticket, single-flight. Every press reads it again |
+| Read one ticket, cut | both | project, number | number, title, state, labels, body (cut), last 5 comments (cut), whether it is a change; or NotFound. The wizard's routes also read its history, 100 events a page, up to 10 pages | anonymous (concierge), read token (wizard), person (wizard's routes, Obeya) | R | Per tool call; per wizard route |
+| Comments of a ticket | blueprint; the markers in them are read as ticket facts | ticket | id, author, last editor (none when unedited), created, edited, body, url | App | R | Inside the queue read today, last 100; a full window of 100 is taken as possibly cut (`workshop/src/fields.rs:196`). Millwright reads them all, paged |
+| Comment edit history | blueprint | ticket | per comment: each edit's time, editor, diff | App | R | Debug output only |
+| Blockers of a ticket | ticket | ticket | total count, and each: number, open, project; whole | App | R | Inside the queue read, 50, cut detected |
+| Change history | ticket | ticket | per event: kind (label added/removed, type set/changed/removed, blocker added, renamed, closed), the label or value, actor (may be none: deleted account), time; whole | App | R | Inside the queue read (100) and the fields read (20 and 25); millwright pages it |
+| Changed since | both | project, cursor | tickets and changes updated since: number, kind, merged, title, body, state, close reason, labels, created, updated, closed; and comments updated since: ticket, id, author, created, updated, body; a new cursor | App | R | Millwright index, once a run, incremental |
+| Changed at all (check) | both, a token per port | project, last token | changed or not, new token | App | R | Planned (plan doc phase 2): one REST conditional request, a 304 is free |
+| Tickets by label | ticket | project, label, open | numbers | App or caller | R | Millwright parked list, sweep's ready count |
+| Several tickets by number | ticket | project, numbers | per number: kind, state, updated, labels; or Unread for that number alone | caller | R | Millwright asks, approvals; 50 a query |
+| Closed since | ticket, and the code host | project, time | number, title, type, close reason, labels, sub-ticket count, target, closed time, closing changes merged with size | App | R | Achievements every 600 s; milestones pass |
+| Members of a target | ticket, and the code host | project, target | every ticket: number, title, open, close reason, type, labels, closing change numbers; refuse a node it cannot name | App | R | Only when counts say a release may be done |
+| Search tickets | both | project, words, open or closed | number, title, open | anonymous, App, person | R | Concierge and wizard per tool call; engineer per finding; search budget |
+| Find my recent filing | both | project, creator, since | number, url, title, first body line | person | R | Lost-press recovery only |
+| Find by marker | ticket | project, label, marker text | number | App | R | `om` retry only |
+| List types | ticket | organisation or project | id, name | App | R | Kept 600 s |
+| List targets | ticket | project | number, title, due, open, open count, closed count | App | R | Several a milestones pass (300 s); ETag 304 is free |
+| Add and remove labels | ticket | ticket or change, add set, remove set | done; removing an absent label is done | person (press, Obeya), App (the sync's `epic` label, millwright batch, `om`) | W | One per press, plus one per removed label |
+| Ensure a label exists | ticket | project, name, colour, description | done; already there is done | App, person | W | Rare |
+| Post a comment | both: a hold or decision is a ticket act, a reply in a discussion is blueprint | ticket, body | comment id, url | person, App | W | One per press |
+| Edit a comment if unchanged | blueprint; a question's tick is read as a ticket fact | comment id, before, after | done, or Conflict (changed, gone) | person | W | Two calls; GitHub has no conditional update, a window remains |
+| Close with a reason | ticket | ticket, completed, not planned, or duplicate of n | done | person | W | One per press; a refused duplicate (422) is retried as not planned |
+| Edit title and body | both: the title is the ticket's, the body the blueprint's | ticket, title, body | url | person (wizard, Obeya), caller (millwright release, as `gh` is signed in) | W | Not conditional today; an edit between read and write is lost |
+| Open a ticket | both | project, title, body, labels | number, url | person (wizard, Obeya, debug), App (`om`, engineer), caller (millwright `file`, as `gh` is signed in) | W | Once per draft, made idempotent by the caller |
+| Set type | ticket | ticket, type | done, or Refused | App | W | Within 20 writes per 120 s |
+| Add and remove a blocker link | ticket | ticket, blocker (same project) | done, or Refused (for example a cycle) | App | W | Within 20 writes per 120 s; a refusal held 24 h |
+| Make a sub-ticket | ticket | parent, child | done; already linked is done | person | W | Two calls (the child's internal id) |
+| Create a target | ticket | project, title | number | App | W | Rare |
+| Retitle, close or reopen a target | ticket | target, title or state | done | App, person (Drop) | W | Rare |
+| Set a ticket's target | ticket | ticket, target | done | App (passes), person (moves) | W | Strays within 20 a pass |
+| May this login write | identity, on the project of either port | project, login | yes or no | App | R | Per unknown login; kept 5 min in Obeya, not cached in millwright |
 
 The writes the queue decides for a person's press come as one `Step`
 (`crates/queue/src/ticket.rs:247-262`): a comment (or, for an answer, a
 tick saved in place of it), labels to remove, labels to add, an optional
 close. Today the workshop applies them in
 that order and not atomically, so a later failure leaves the comment posted.
-A port can keep the order but should report which parts were applied.
+A port can keep the order but should report which parts were applied. With
+tickets apart from blueprints, a `Step` can touch both: the labels and the
+close are ticket writes, and the comment goes to whichever holds it (a hold
+is a ticket act). On a Jira setup the parts land in two systems, which makes
+the report of applied parts a must.
+
+### The links
+
+**Ticket to blueprint.** On GitHub alone a ticket and its blueprint are the
+same issue, so the link is the issue number and nothing stores it. The
+ports should carry it as a value all the same (a ticket's blueprints, a
+blueprint's ticket), so no caller assumes the two numbers are equal. Where
+the link is kept when they are not the same thing (by tehas, not by one
+supplier), and whether a cycle takes a blueprint, or a ticket directly when
+there is none, are open for tehas's session (tehas-docs,
+`wiki/decisions/adapters.md`). A ticket may have more than one blueprint;
+industry's code never needs that today.
+
+**Change to blueprint.** A change names the issue it closes: GitHub's
+`closingIssuesReferences` and `closedByPullRequestsReferences`, read in
+the queue read, the review read and millwright's reads, and the cycle's
+branch `feature/issue-<n>` (`crates/queue/src/pull.rs:13`, `:60`). That
+issue is the blueprint, and both ends are on the code host, so this link
+stays inside one supplier in every allowed setup. The queue's "open changes
+that close it" is then ticket to blueprint to change. A merge closes the
+blueprint on GitHub by itself; on a Jira setup the ticket's move to done
+is a ticket write someone has to make (open for tehas's session: the
+factory, industry or the ticket adapter).
+
+### The Jira setup
+
+Tickets in Jira; blueprints and changes in GitHub. Not built in 2.0.0, but
+the ports must not rule it out:
+
+- **Ticket level in Jira:** states and approval (a workflow transition or a
+  field, where GitHub has a label), priority (Jira's field, where GitHub
+  has `urgent`), types, blockers (issue links), release targets (fix
+  versions, where GitHub has milestones), epics and their children, and the
+  changelog with its actors.
+- **Blueprint level in GitHub:** the issue's body and comments: the design,
+  the plan, the factory's questions and their ticks, discussion.
+- **Code host in GitHub:** changes, checks, merges, tags, releases.
+- **Identity:** one person may have two accounts, a Jira one and a GitHub
+  one. The authorization rule (section 5) reads the actor of a ticket act
+  from Jira and of a blueprint comment from GitHub. Matching them is open
+  for tehas's session.
+- **Markers:** a hold marker is a ticket act and goes with the ticket; a
+  question marker is the factory's, written where it works, on the
+  blueprint. Where each kind lives is question 4 of section 9.
+- **Budget:** the queue read crosses two suppliers, each with a budget of
+  its own. Each adapter owns its own (section 7); the join by the link is
+  the caller's or a thin layer's over both.
 
 ## 4. The code host
 
@@ -343,7 +426,7 @@ budget), because that is policy and is tested in the pure queue.
 | milestones named `X.Y Adjective Animal` | release targets current, next, backlog | `Target { number, title, due, open, counts }`; GitLab has milestones at project and group level |
 | close reasons completed, not planned, duplicate | why a ticket closed | `CloseReason`; GitLab has none native, so the adapter may record it with a label or note |
 | "Duplicate of #m." first in a comment | GitHub marks the duplicate | `close(ticket, Duplicate(m))`, the adapter writes what its site needs |
-| `closedByPullRequestsReferences` / `closingIssuesReferences`, `feature/issue-<n>` branches | the link between a ticket and a change | `ChangeLink { ticket, change, closes: bool }` in both directions, kept as one fact. GitLab: "closes" in the merge request description and related merge requests. Across systems (tracker on one site, code on another) the head branch name is the only link both ends hold, so the port should treat it as a fallback the adapter may use |
+| `closedByPullRequestsReferences` / `closingIssuesReferences`, `feature/issue-<n>` branches | the link between a blueprint and a change | `ChangeLink { blueprint, change, closes: bool }` in both directions, kept as one fact. GitLab: "closes" in the merge request description and related merge requests. Both ends are on the code host in every allowed setup; a ticket in Jira is reached through its blueprint (section 3, "The links"). Where a cycle takes a ticket with no blueprint, the head branch name is the only link both ends hold, so the port should treat it as a fallback the adapter may use |
 | `mergeable` CONFLICTING / MERGEABLE / UNKNOWN | can the change merge | `Mergeable::{Yes, Conflict, Unknown}` |
 | `<slug>[bot]` vs `<slug>` | the App's login | `Actor { login, kind }` (section 5) |
 | `owner/name#n`, github.com links, `@` mentions | references that leave back-links (`ticket-text`) | the adapter renders neutral text for its site; `ticket-text` already has the rules |
@@ -353,14 +436,14 @@ budget), because that is policy and is tested in the pure queue.
 
 ## 9. Open questions for tehas's session
 
-1. One adapter crate per site under both ports, or one per port per site?
-   The budget argues for one per site, because the cheap form of the queue
-   read crosses both ports.
+1. One adapter crate per site under all three ports, or one per port per
+   site? The budget argues for one per site, because the cheap form of the
+   queue read crosses all three on GitHub.
 2. Does the port hand the queue raw records and let the pure code decide, as
    now, or does it give derived facts (for example "newest counted marker")?
    Industry prefers raw, typed records, so rule 4 holds.
 3. Should factory state (`tehas:running` and friends) stay labels the
-   tracker reports, or come from the factory API only?
+   ticket port reports, or come from the factory API only?
 4. Where do markers live: still in comment text, or as a port value the
    adapter stores however its site allows?
 5. Close reasons and the duplicate link on a site without them: a label, a
@@ -380,40 +463,49 @@ budget), because that is policy and is tested in the pure queue.
     host port, or a separate fetch port with only a credential from it?
 12. The `gh` commands in the millwright skill (below): does the port give
     the agent a CLI, or does the agent keep `gh` and `glab`?
+13. Where is the ticket-to-blueprint link kept when they are not one issue,
+    and does a cycle take a blueprint, or a ticket when there is none
+    (section 3, "The links")?
+14. On a Jira setup, who moves the ticket when its change merges: the
+    factory, industry, or the ticket adapter on its own?
+15. One person with a Jira account and a GitHub account: how does the
+    authorization rule (section 5) know they are one?
 
 ## Appendix: callers by operation
 
-T: tracker. C: code host. I: identity. Paths are under `crates/` unless
+T: ticket. B: blueprint. C: code host. I: identity. Where an operation is
+both T and B, it reads or writes one GitHub issue for both today (section
+3). Paths are under `crates/` unless
 they start with `skills/`, `deploy/` or `.github/`.
 
 | Operation | Port | Callers (file:line) |
 | --- | --- | --- |
-| List open tickets (queue read) | T+C | workshop/src/github.rs:2636, :1325, :1772, :43 (query); watch.rs:393, :225; queue/src/ticket.rs:100, :121, :305; pick.rs:1-150; stall.rs:59-61, :118; line.rs:50; epic.rs:12, :42; paths.rs:1-30; release.rs:477 |
-| Read one ticket whole | T+C | workshop/src/web.rs:2913, :2932, :2981, :3355, :3421, :3806, :3860, :3868, :4064, :316; github.rs:105 (query); ticket_chat.rs:108; assistant.rs:561, :581; web/obeya.rs:1091, :1180, :1214, :1357, :1497; web/debug_output.rs:78; queue/src/ticket.rs:490-505, :615; millwright/src/run.rs:195, :273; millwright/src/main.rs:694, :701; millwright/src/github.rs:828 |
-| Read one ticket, cut | T | github-client/src/anonymous.rs:283, :308, :322; concierge/src/tools.rs:183; concierge/src/reach.rs:305; wizard/src/tools.rs:289, :475; wizard/src/issues.rs:50; wizard_api.rs:353; web/obeya.rs:1610; millwright/src/github.rs:1120 |
-| Comments, markers | T | queue/src/blocked.rs:130, :147, :206; ticket.rs:703, :719; fields.rs:28-32; millwright/src/factory/read.rs:314 |
-| Comment edit history | T | workshop/src/web/debug_output.rs:104; github.rs:124 |
+| List open tickets (queue read) | T+B+C | workshop/src/github.rs:2636, :1325, :1772, :43 (query); watch.rs:393, :225; queue/src/ticket.rs:100, :121, :305; pick.rs:1-150; stall.rs:59-61, :118; line.rs:50; epic.rs:12, :42; paths.rs:1-30; release.rs:477 |
+| Read one ticket whole | T+B+C | workshop/src/web.rs:2913, :2932, :2981, :3355, :3421, :3806, :3860, :3868, :4064, :316; github.rs:105 (query); ticket_chat.rs:108; assistant.rs:561, :581; web/obeya.rs:1091, :1180, :1214, :1357, :1497; web/debug_output.rs:78; queue/src/ticket.rs:490-505, :615; millwright/src/run.rs:195, :273; millwright/src/main.rs:694, :701; millwright/src/github.rs:828 |
+| Read one ticket, cut | T+B | github-client/src/anonymous.rs:283, :308, :322; concierge/src/tools.rs:183; concierge/src/reach.rs:305; wizard/src/tools.rs:289, :475; wizard/src/issues.rs:50; wizard_api.rs:353; web/obeya.rs:1610; millwright/src/github.rs:1120 |
+| Comments, markers | B; markers read as T | queue/src/blocked.rs:130, :147, :206; ticket.rs:703, :719; fields.rs:28-32; millwright/src/factory/read.rs:314 |
+| Comment edit history | B | workshop/src/web/debug_output.rs:104; github.rs:124 |
 | Blockers | T | queue/src/blocked.rs:265, :280, :319; fields.rs:35-56; ticket.rs:143-146; millwright/src/factory/read.rs:628, :711 |
 | Change history | T | queue/src/ticket.rs:291, :654, :719; epic.rs:24-34; fields.rs:41-44, :51; wizard_api.rs:371; web/debug_output.rs:322; millwright/src/factory/read.rs:274; skills/millwright/adapters/tehas/README.md:346 |
-| Changed since (index) | T | millwright/src/run.rs:55, :61; github.rs:916, :947; industry/src/millwright.rs:229 |
-| Changed at all (check) | T | planned: docs/plans/2026-11-19-github-reads-v1.1.0.md phase 2 |
+| Changed since (index) | T+B | millwright/src/run.rs:55, :61; github.rs:916, :947; industry/src/millwright.rs:229 |
+| Changed at all (check) | T+B | planned: docs/plans/2026-11-19-github-reads-v1.1.0.md phase 2 |
 | Tickets by label | T | millwright/src/run.rs:194; github.rs:816; factory/read.rs:119, :141; factory/mod.rs:611, :854 |
 | Several by number | T | millwright/src/github.rs:1471; mem/ask.rs:165, :216, :311; approvals.rs:191, :208 |
 | Closed since | T+C | workshop/src/watch.rs:960; github.rs:142, :1780; milestones.rs:952; queue/src/milestone.rs:427-439, :445 |
 | Members of a target | T+C | workshop/src/milestones.rs:1039, :1133; github.rs:1685, :2171; queue/src/release.rs:450-455, :844-857, :916, :939; web/obeya.rs:767 |
 | Closed members of a target | T | workshop/src/milestones.rs:234, :1550, :1671, :1684; github.rs:1820, :1829 |
-| Search tickets | T | github-client/src/anonymous.rs:357; concierge/src/tools.rs:187; reach.rs:320; wizard/src/tools.rs:463; issues.rs:35; millwright/src/github.rs:1291; file_issue.rs:324, :369; engineer/src/findings.rs:419, :466, :528, :538, :552 |
-| Find my recent filing | T | workshop/src/wizard_api.rs:620, :705 |
+| Search tickets | T+B | github-client/src/anonymous.rs:357; concierge/src/tools.rs:187; reach.rs:320; wizard/src/tools.rs:463; issues.rs:35; millwright/src/github.rs:1291; file_issue.rs:324, :369; engineer/src/findings.rs:419, :466, :528, :538, :552 |
+| Find my recent filing | T+B | workshop/src/wizard_api.rs:620, :705 |
 | Find by marker | T | industry/src/om.rs:246, :322 |
 | List types | T | workshop/src/fields.rs:31, :479; queue/src/fields.rs:64-72, :153, :178 |
 | List targets | T | workshop/src/milestones.rs:841, :894, :929, :947, :973, :992, :1129, :1596, :2111; github.rs:1731; queue/src/milestone.rs:295, :307, :340, :361, :384, :400, :420; release.rs:384, :404, :433 |
 | Add and remove labels | T | queue/src/ticket.rs:351, :433-479, :517, :584; workshop/src/web.rs:3946; github.rs:1433, :2650; web/obeya.rs:1652, :1754; millwright/src/run.rs:295, :297, :305; github.rs:977, :1011; industry/src/om.rs:369; skills/millwright/adapters/tehas/README.md:558-575 |
 | Ensure a label | T | millwright/src/run.rs:261; github.rs:989, :1320; file_issue.rs:389; industry/src/concierge.rs:511, :655 |
-| Post a comment | T | queue/src/ticket.rs:376-409, :447, :570-576, :684; workshop/src/web.rs:2669, :3756, :3894, :3946; web/obeya.rs:1303, :1310, :1382; wizard_api.rs:788; millwright/src/run.rs:285; github.rs:968, :1355; file_issue.rs:422; engineer/src/findings.rs:489; industry/src/om.rs:291, :359 |
-| Edit a comment if unchanged | T | queue/src/question.rs:33, :56, :84; ticket.rs:237-245; workshop/src/web.rs:3939; ticket_chat.rs:127; github.rs:1493 |
+| Post a comment | T+B | queue/src/ticket.rs:376-409, :447, :570-576, :684; workshop/src/web.rs:2669, :3756, :3894, :3946; web/obeya.rs:1303, :1310, :1382; wizard_api.rs:788; millwright/src/run.rs:285; github.rs:968, :1355; file_issue.rs:422; engineer/src/findings.rs:489; industry/src/om.rs:291, :359 |
+| Edit a comment if unchanged | B | queue/src/question.rs:33, :56, :84; ticket.rs:237-245; workshop/src/web.rs:3939; ticket_chat.rs:127; github.rs:1493 |
 | Close with a reason | T | queue/src/ticket.rs:209-230, :256-258, :524; workshop/src/web.rs:3894, :3946; wizard_api.rs:803 |
-| Edit title and body | T | workshop/src/wizard_api.rs:848, :880, :936; web/obeya.rs:1485; web.rs:3341; millwright/src/release.rs:765, :797, :823, :841, :843; github.rs:1129; skills/millwright/adapters/tehas/writing-issues.md:122-123 |
-| Open a ticket | T | workshop/src/wizard_api.rs:651; web.rs:1474; web/obeya.rs:1727; web/debug_output.rs:276; wizard/src/web.rs:1056; millwright/src/file_issue.rs:390; github.rs:1339; engineer/src/findings.rs:500, :565; industry/src/om.rs:287, :340 |
+| Edit title and body | T+B | workshop/src/wizard_api.rs:848, :880, :936; web/obeya.rs:1485; web.rs:3341; millwright/src/release.rs:765, :797, :823, :841, :843; github.rs:1129; skills/millwright/adapters/tehas/writing-issues.md:122-123 |
+| Open a ticket | T+B | workshop/src/wizard_api.rs:651; web.rs:1474; web/obeya.rs:1727; web/debug_output.rs:276; wizard/src/web.rs:1056; millwright/src/file_issue.rs:390; github.rs:1339; engineer/src/findings.rs:500, :565; industry/src/om.rs:287, :340 |
 | Set type | T | queue/src/fields.rs:119-133; workshop/src/fields.rs:605 |
 | Blocker links | T | queue/src/fields.rs:96-147, :187, :196-269; graph.rs:45; workshop/src/fields.rs:499, :615, :634 |
 | Sub-ticket | T | workshop/src/web/obeya.rs:1622, :1748 |
@@ -422,8 +514,8 @@ they start with `skills/`, `deploy/` or `.github/`.
 | Set a ticket's target | T | queue/src/release.rs:~600, :633, :644, :671, :692, :~810; milestone.rs:445; workshop/src/milestones.rs:955, :986, :1441, :1491, :1619; github.rs:1910; web/obeya.rs:823, :922, :1028, :1761 |
 | May this login write | I | workshop/src/web/obeya.rs:254, :301, :383, :1106, :1113, :1360, :1366; github.rs:947; millwright/src/run.rs:80; github.rs:893 |
 | Standing of a person | I | workshop/src/wizard_api.rs:211, :301, :530, :561, :604, :746; web.rs:1472, :1553, :3213, :3341; web/obeya.rs:225, :1067, :1485, :1727; web/debug_output.rs:199, :231, :268 |
-| List open changes | C+T | industry/src/reviews.rs:441, :521; main.rs:2291; control/src/refresh.rs:47-119, :~265, :~360, :~440; decision/src/lib.rs:~59-74, :~155; millwright/src/main.rs:488; pulls.rs:111; github.rs:744 |
-| Bodies of chosen tickets | T | industry/src/reviews.rs:199, :545 |
+| List open changes | C+T+B | industry/src/reviews.rs:441, :521; main.rs:2291; control/src/refresh.rs:47-119, :~265, :~360, :~440; decision/src/lib.rs:~59-74, :~155; millwright/src/main.rs:488; pulls.rs:111; github.rs:744 |
+| Bodies of chosen tickets | B | industry/src/reviews.rs:199, :545 |
 | Labels of open changes | C | workshop/src/github.rs:64, :74, :1210 |
 | Changed files | C | workshop/src/github.rs:2459, :2667; millwright/src/github.rs:561; main.rs:718 |
 | Change label and title in step | C | queue/src/pull.rs:17, :31, :43, :52, :62; millwright/src/pulls.rs:123, :128, :141; github.rs:782, :791, :795 |
