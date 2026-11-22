@@ -5,7 +5,7 @@ page, and for R10 the pull requests since the last grade. Nothing else:
 not the plan, not the session that wrote the code.
 
 Copied from tehas-docs, `wiki/decisions/architecture-method.md` at
-commit ee303f1: §3 (the rules) and §9.2 (grading). The bodies are
+commit 7a281f3: §3 (the rules) and §9.2 (grading). The bodies are
 verbatim. Only the headings were renamed: "3. The rules" is "The rules
 (§3)", and "9.2 Grading a repository" is "Grading (§9.2)", one level up.
 The relative links in the copy resolve against tehas-docs
@@ -134,8 +134,8 @@ Each rule is graded on four bands:
 | Band | Score | What it means |
 | --- | --- | --- |
 | `absent` | 0 | The code breaks the rule widely, and nothing measures it |
-| `partial` | 0.25 | The rule holds in some modules; the breaks are not listed |
-| `mostly` | 0.75 | The rule holds except listed breaks, each with its count in the architecture test or a line in `docs/architecture.md` |
+| `partial` | 0.25 | The rule holds in some modules only, or its breaks are not all listed |
+| `mostly` | 0.75 | The rule holds in most modules, and every break is listed, each with its count in the architecture test or a line in `docs/architecture.md`. Widespread breaks are `partial` even when listed |
 | `met` | 1 | The rule holds, or holds to a written floor, and CI checks it where it can be checked |
 
 What each band asks, rule by rule:
@@ -152,6 +152,8 @@ What each band asks, rule by rule:
 | R8 Inward dependencies | `cargo metadata` or the module check | CI holds the direction |
 | R9 Expand, then contract | The contract file | Every frozen term is listed with its release; nothing removed outside a major |
 | R10 Small steps | Review of the pull requests since the last grade | The moves since the last grade were behaviour-keeping and reviewable alone |
+
+How far the rule holds and whether its breaks are listed both count: listing alone does not lift a band [FROM owner, 2026-11-22, after two sets of graders read `mostly` differently at tehas-industry's I0].
 
 **The grade is the ten bands, not a sum** [SPEC]. A total would let a
 `met` hide an `absent`. Two pass lines:

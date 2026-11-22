@@ -68,12 +68,17 @@ Keep it light: no rules on function length or naming, and no rewrite.
    2. Once the trio is ready (see "Released as a trio"), one pull
       request from `refactor/coding-standard-v2` into `main`, merged with
       **a merge commit**, not squashed, so the steps stay in main's
-      history. Release candidates `2.0.0-rc.N` come from the branch
-      before that.
+      history.
    3. The version becomes 2.0.0 in `crates/industry/Cargo.toml` and
       `Cargo.lock`, in a bump pull request (AGENTS.md, "Releasing
       industry").
-   4. The final tag waits for the owner's go-ahead, with the trio's.
+   4. The tag waits for the owner's word, with the trio's.
+
+**No tags from the branch** (the owner, 2026-11-22). Nothing is tagged
+from `refactor/coding-standard-v2`, release candidates included. The work
+goes on in the branch, and the owner says when anything is tagged. This
+replaces the release candidates allowed on 2026-11-21. Main's 1.0.x patch
+releases go on as before.
 
 The architecture test reaches industry in step I0. While the branch is
 open, `.tehas/coding-standard` says `v1`, so the test is skipped. Run it
@@ -120,10 +125,11 @@ and each change is:
 A change to the factory API, which is tehas's, is proposed in tehas, as
 hard rule 1 says.
 
-**Out of this work:** a GitLab or other second adapter, unless the owner
-says otherwise. The ports are built general enough for GitHub and GitLab
-both (R2), with GitHub as the only adapter. The adapters themselves are
-in this work: see "Released as a trio".
+**Out of this work:** every adapter but GitHub's (the owner, 2026-11-22).
+The ports are built general enough for a second supplier and no further
+(R2): the ticket port for GitHub and Jira, the blueprint and code host
+ports for GitHub and GitLab. GitHub is the only adapter. See "Released as
+a trio".
 
 ## Released as a trio
 
@@ -132,17 +138,21 @@ standard v2 are tagged together: tehas-obeya 1.0.0, tehas-industry 2.0.0
 and tehas 2.0.0 (tehas-docs, `wiki/decisions/architecture-method.md`,
 §10.1). For industry that changes this plan in five ways.
 
-1. **2.0.0 carries everything.** Coding standard v2, the adapters
-   (tehas-docs, `wiki/decisions/adapters.md`) and the rename of tehas to
-   tehas-factory. See "The adapters" and "The rename" below.
+1. **2.0.0 carries everything.** Coding standard v2, the GitHub adapter
+   on the split ports (tehas-docs, `wiki/decisions/adapters.md`), the
+   event system (tehas-docs, `wiki/interactions/plugins.md`, "Events in
+   2.0.0") and the rename of tehas to tehas-factory. See "The adapters",
+   I11 and "The rename" below.
 2. **The branch stays unmerged until the trio is tagged.** Main stays the
    stable line and ships 1.0.x patches; each is ported into the branch.
-   Release candidates `2.0.0-rc.N` are tagged from the branch. The merge
-   into main, the bump and the final tag wait for the trio, and the final
-   tag for the owner's go-ahead.
+   Nothing is tagged from the branch, release candidates included, until
+   the owner says (2026-11-22, replacing the release candidates allowed on
+   2026-11-21). The merge into main, the bump and the tag wait for the
+   trio, and the tag for the owner's word.
 3. **One set of ports, from tehas.** The owner decided on 2026-11-21:
-   one shared set of tracker and code host ports, defined in tehas at T4
-   with the adapter API, and adopted here at I4 (tehas-docs §10.1). I4
+   one shared set of ports, defined in tehas at T4 with the adapter API,
+   and adopted here at I4 (tehas-docs §10.1). Since 2026-11-22 they are
+   three: tickets, blueprints and the code host (see "The adapters"). I4
    waits for T4. What industry needs of the ports is written in
    `docs/specs/2026-11-21-ports-needs.md`, which tehas reads before it
    drafts.
@@ -161,20 +171,37 @@ and tehas 2.0.0 (tehas-docs, `wiki/decisions/architecture-method.md`,
 v2.0.0 abstracts GitHub so one codebase reaches it and its peers through
 adapters, with code and tickets possibly in different tools. For industry:
 
-- The I4 ports are that abstraction: the ticket tracker and the code host
-  are separate ports, since they can sit in different systems.
+- **Three ports** (the owner, 2026-11-22). The I4 ports are that
+  abstraction, and tehas's are three:
+  - **tickets**, the work level: epics, stories, approval, priority,
+    release targets;
+  - **blueprints**, the issues: technical design, the plan, technical
+    discussion;
+  - **the code host**: changes, checks, merges, tags, releases.
+
+  Tickets and blueprints are close but kept apart in the API, since many
+  organisations keep tickets in Jira and build in GitHub. The split is
+  drawn at tehas T4, so 2.x does not break it.
+- **The setups.** A code host is always there (GitHub, GitLab or
+  Bitbucket). Tickets come from that code host or from Jira. Never Jira
+  alone. Blueprints are always the code host's issues.
+- **Only the GitHub adapter is built** (the owner, 2026-11-22). It answers
+  all three ports: tickets from issues, labels and milestones, blueprints
+  from the same issues, and the code host. No other adapter is in 2.0.0.
 - **The contract names the act, not the label.** Approve, block, plan,
-  refine are tracker terms; labels are the GitHub adapter's answer.
+  refine are ticket terms; labels are the GitHub adapter's answer, a
+  transition would be Jira's.
 - **Identity per adapter per industry.** The authorisation rule (the
   account behind a change, checked against an allowed list, with the
-  history of changes) is a question every tracker adapter answers.
+  history of changes) is a question every ticket adapter answers.
 - **The adapter API is defined in tehas.** Industry either vendors it, as
   it vendors tehas's files with `cargo xtask tehas pull`, or keeps ports
   of its own in the same terms (point 3 above).
 - **Settings at two levels.** The industry's choice of adapter is set in
   settings (I5), with a factory's own adapters in its settings winning.
-- GitHub stays the only adapter written here. GitLab comes first after it,
-  and whether its adapter is in 2.0.0 is the owner's to say.
+- What industry needs of the three ports, and which operations are
+  ticket level and which blueprint level, is in
+  `docs/specs/2026-11-21-ports-needs.md`.
 
 ### The rename
 
@@ -300,7 +327,8 @@ in I0 before it counts.
 In this order, except that I4 waits for tehas's T4 (point 3 of
 "Released as a trio"). Meanwhile the steps that do not need the ports go
 first, in parallel where they do not touch the same files: I2, I3, I5,
-I6, and the parts of I1 and I8 that do not touch GitHub. I3 to I8 may
+I6, the parts of I1 and I8 that do not touch GitHub, and the part of I11
+that needs no port. I3 to I8 may
 overlap where a type and its port go together. Each "Done when" is
 checked before the next step leans on it.
 
@@ -330,8 +358,9 @@ outside system and every port, and the baseline is graded.
 
 ### I1. Fakes and tests at the ports
 
-A fake tracker and a fake code host, written against the ports of I4 and
-used by the tests in place of recorded GitHub calls. Done with I4, in the
+A fake of each port (tickets, blueprints, the code host), written
+against the ports of I4 and used by the tests in place of recorded
+GitHub calls. Done with I4, in the
 same pull requests: a port and its fake change together. Before a crate's
 GitHub calls move, its tests move to the fake. The adapter's own tests
 keep GitHub's shapes, as contract tests on recorded samples.
@@ -353,12 +382,23 @@ Done when: `core-effects` is 0.
 
 ### I4. Adopt tehas's ports, with the GitHub adapter
 
-- **A ticket tracker port:** tickets, states, the account behind a change
-  and its history, comments, blockers, milestones.
-- **A code host port:** pull requests, branches, checks, releases,
-  tokens.
+Three ports, as tehas draws them at T4 (the owner, 2026-11-22):
 
-Both replace github-client's raw calls, github-app's and the consumers'
+- **A ticket port**, the work level: epics and their parts, stories,
+  states, approval, priority, release targets (milestones today),
+  blockers, the account behind a change and its history.
+- **A blueprint port**, the issues: technical design, the plan,
+  technical discussion; an issue's body, its comments and their editors.
+- **A code host port:** changes (pull requests), branches, checks,
+  merges, tags, releases, tokens.
+
+Only the GitHub adapter is built, and it answers all three: a GitHub issue
+is a ticket and its blueprint at once. The ticket and blueprint ports stay
+separate traits all the same, so a Jira adapter for tickets can come later
+without changing them. Allowed setups: a code host always, tickets from it
+or from Jira, never Jira alone.
+
+The three replace github-client's raw calls, github-app's and the consumers'
 11 traits, and the 5 `Pull` types become one. The GitHub adapter owns
 every path, document and field, the paging, the retries, the time limits
 and the **points budget** (R6). An outage or a rate limit is handled
@@ -374,8 +414,9 @@ GitHub adapter answers them. Move one consumer crate at a time: engineer,
 millwright, workshop, industry.
 
 Done when: `github-paths` and `github-graphql` are 0, `pull-structs` is 1,
-and a fake code host that times out or rate-limits leaves the queue and
-the workshop running, with one report.
+a fake code host that times out or rate-limits leaves the queue and
+the workshop running, with one report, and a test runs the queue with
+tickets from one fake and blueprints and changes from another.
 
 ### I5. settings owns its files
 
@@ -431,6 +472,44 @@ floors.
 Done when: the surface test holds the 2.0 list, and each reader of a
 changed term has its change open or merged.
 
+### I11. Events
+
+The owner wants an event system like Symfony's EventDispatcher, shipped in
+2.0.0 with the GitHub adapter (2026-11-22; tehas-docs,
+`wiki/interactions/plugins.md`, "Events in 2.0.0").
+
+- **In Rust, in process.** A small typed dispatcher: named events,
+  listeners called in order, an event a listener can stop. Its design is
+  shared with tehas's. Whether industry takes tehas's dispatcher or copies
+  its design is settled with tehas's session, as for the ports. The pure
+  crates return what happened; the shell raises the event, so R3 holds.
+- **Names in the ports' words,** never GitHub's: `ticket.approved`,
+  `change.merged`, `cycle.after-work`. One listener then works on any
+  supplier.
+- **In the pages,** the kit's front-end rule: events reach a page as
+  `CustomEvent`s on an `EventTarget`, named `tehas:<event>`, and server
+  events come over SSE. A component's own events (`industry-chat-bar:open`
+  in `chat.js`) stay as they are.
+- **Plugin events are specified, not delivered.** Plugins stay off in
+  2.0.0. How an event reaches a plugin (as JSON with a schema in `api/`;
+  notify after the fact, or a gate that may stop the step, with a
+  timeout), and that each event is a grant a person reviews and that is
+  checked again whenever a plugin is installed, enabled or its pin moves,
+  is written in a spec under `docs/specs/` and in the 2.0 contract.
+
+Order: the dispatcher and the events that need no port (`cycle.*`, from
+the factory API) can start before I4, once the design is settled with
+tehas's session. The events named for the ports' acts (`ticket.*`,
+`change.*`) follow I4, since their names and payloads are the ports'
+types.
+
+Done when: the dispatcher has its own tests (listeners in order, a stopped
+event reaches no later listener); every event industry raises is a type,
+named in the ports' words, with no GitHub word in a name, and a check in
+`architecture.toml` holds that; the pages take server events over SSE as
+`tehas:<event>`; and the plugin delivery and its grants are written in a
+spec and listed in the 2.0 contract.
+
 ## Grading
 
 Each rule gets one band. The grade is the ten bands, never a sum.
@@ -438,8 +517,8 @@ Each rule gets one band. The grade is the ten bands, never a sum.
 | Band | Score | Means |
 | --- | --- | --- |
 | `absent` | 0 | The code breaks the rule widely, and nothing measures it |
-| `partial` | 0.25 | Holds in some modules; the breaks are not listed |
-| `mostly` | 0.75 | Holds except listed breaks, each counted in the test or written in `docs/architecture.md` |
+| `partial` | 0.25 | Holds in some modules only, or its breaks are not all listed |
+| `mostly` | 0.75 | Holds in most modules, and every break is listed, each counted in the test or written in `docs/architecture.md`; widespread breaks are `partial` even when listed |
 | `met` | 1 | Holds, or holds to a written floor, and CI checks it where it can |
 
 Pass lines:
@@ -480,16 +559,18 @@ All of these, in the last pull request into the branch:
 - a fresh grade at **conformant**, confirmed by the owner;
 - `.tehas/coding-standard` says `v2`, and the architecture test passes
   without `--force`, against the base;
-- `scripts/verify.sh` passes, and the surface test holds the 2.0 list.
+- `scripts/verify.sh` passes, and the surface test holds the 2.0 list;
+- I11's "Done when" holds: the events dispatched, the plugin delivery
+  specified.
 
 Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 1. the pull request into main, merged with a merge commit;
 2. the bump to 2.0.0;
-3. the tag, on the owner's go-ahead, with the trio's.
+3. the tag, when the owner says, with the trio's. Nothing is tagged
+   before.
 
 ## Open, for the owner
 
-- Whether a GitLab adapter is in 2.0.0.
 - The carve of I7, once the map shows the crates.
 - Each contract change I9 lists, before it is made.
 
@@ -510,3 +591,4 @@ of main, each grade.
 | 2026-11-21 | I3: rubrics takes its files from its caller (`RubricSet::from_files`, `load_dir` gone); the login rule moves into queue::login and its callers ask it there, so queue drops settings; `core-effects` 2 to 0, `core-inward` 2 to 1 | #1545 |
 | 2026-11-21 | I2: label words in text and prompts filled from `queue::ticket::label` by `queue::fill!` (`label-words` 19 to 0, `label-words-prompts` 11 to 0); the labels industry writes are consts of `queue::ticket::industry` (`industry-labels` 7 to 0); `markers` stays 7 | #1547 |
 | 2026-11-21 | I5: `industry/src/edit.rs` moves into `settings::edit`, with fleet's retag (`Retag`), the workshop's files (`settings::workshop_files`), `factory_file` and `instance_files`; new check `settings-files` 12 to 0; the per-consumer views of settings move to I7, the carve | #1549 |
+| 2026-11-22 | The owner's decisions: no tags from the branch, release candidates included, until the owner says; three ports (tickets, blueprints, the code host), only the GitHub adapter built; the event system as I11; the bands read as extent and listing, the rubric's §9.2 from tehas-docs 7a281f3, I0 regraded below adopting; the ports' needs split into ticket and blueprint level | #PR |
