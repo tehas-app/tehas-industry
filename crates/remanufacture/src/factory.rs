@@ -81,25 +81,36 @@ impl From<Stop> for NotSent {
     }
 }
 
-/// Record that `module` of `factory`'s product went out as backlog issue
-/// `backlog`, with the module's tree at the commit the clone is read at.
+/// What a work order went out for: `module` of `factory`'s product, as
+/// backlog issue `backlog`.
+#[derive(Clone, Copy, Debug)]
+pub struct Order<'a> {
+    pub factory: &'a str,
+    pub module: &'a str,
+    pub backlog: u64,
+}
+
+/// Record that `order`'s module went out as its backlog issue, with the
+/// module's tree at the commit the clone is read at.
 /// Refused before anything is written: an unknown factory, a record that
 /// does not read, a clone [`count`] would refuse, and a module that is not
 /// one of the product's modules at that commit. A module sent before and
 /// unchanged since is [`NotSent::Already`]. `lock` takes the lock of a name
 /// in the state directory, held while it lives, or says why it was not
 /// taken: the caller's, as one sent at a time is the command's rule.
-#[allow(clippy::too_many_arguments)]
 pub fn record_sent<L>(
     s: &Settings,
-    factory: &str,
-    module: &str,
-    backlog: u64,
+    order: Order<'_>,
     clone: &Path,
     state: &Path,
     now: Seconds,
     lock: impl FnOnce(&Path, &str) -> Result<L, String>,
 ) -> Result<Sent, NotSent> {
+    let Order {
+        factory,
+        module,
+        backlog,
+    } = order;
     let f = factory_of(s, factory)?;
     // Checked before the lock, which makes a file in the directory.
     load(state, factory)?;

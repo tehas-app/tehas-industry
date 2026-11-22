@@ -458,3 +458,54 @@ fn a_record_that_does_not_read_stops_both_with_78_and_is_kept() {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
     }
 }
+
+/// The lock is the caller's: one `record_sent` is given, and a lock it
+/// cannot take is refused with the lock's own words, before the record is
+/// read again or written.
+#[test]
+fn a_lock_not_taken_is_refused_and_nothing_is_written() {
+    use remanufacture::factory::{NotSent, Order, record_sent};
+    use remanufacture::read::Stop;
+    let d = dir();
+    let (repo, clone) = setup(&d);
+    let st = state(&d);
+    let s = settings::load(&repo).unwrap();
+    let order = Order {
+        factory: "acme-web",
+        module: "crates/old",
+        backlog: 12,
+    };
+    let mut asked = None;
+    let got = record_sent(&s, order, &clone, &st, now(), |dir: &Path, name: &str| {
+        asked = Some((dir.to_owned(), name.to_owned()));
+        Err::<(), _>("held elsewhere".to_owned())
+    });
+    assert_eq!(
+        got,
+        Err(NotSent::Stop(Stop::Refused("held elsewhere".to_owned())))
+    );
+    assert_eq!(
+        asked,
+        Some((st.clone(), "remanufacture-acme-web.lock".to_owned()))
+    );
+    assert_eq!(std::fs::read_dir(&st).unwrap().count(), 0);
+}
+
+/// The command holds the lock as before: while another holds it, a sent
+/// exits 78 with the same words and writes no record.
+#[test]
+fn sent_refuses_while_another_holds_the_lock() {
+    let d = dir();
+    let (repo, clone) = setup(&d);
+    let st = state(&d);
+    let held = industry::lock_as(&st, "remanufacture-acme-web.lock").unwrap();
+    let out = sent(&repo, &["acme-web", "crates/old", "12"], &clone, &st);
+    drop(held);
+    assert_eq!(out.status.code(), Some(78));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("another remanufacture sent holds it"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!st.join("remanufacture-acme-web.json").exists());
+}

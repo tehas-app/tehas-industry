@@ -32,7 +32,6 @@ use sha2::{Digest, Sha256};
 
 use crate::create::{self, Runner, Step, run_steps};
 use crate::layout::Layout;
-use crate::layout::units::wizard_units;
 use crate::workshop::{
     PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
     put_in, strings, unless, word,
@@ -750,4 +749,30 @@ pub fn create<R: Runner>(
     } else {
         Err(Stop::Failed(problems.join("; ")))
     }
+}
+
+const WIZARD: [(&str, &str); 2] = [
+    (
+        "industry-wizard.service",
+        include_str!("../../../deploy/wizard/industry-wizard.service"),
+    ),
+    (
+        "industry-wizard.service.d/zzzz-sandbox.conf",
+        include_str!("../../../deploy/wizard/zzzz-sandbox.conf"),
+    ),
+];
+
+/// The units inside the wizard's container, from `deploy/wizard/`, as
+/// (file name under `/etc/systemd/system`, contents).
+pub fn wizard_units() -> Vec<(String, String)> {
+    let fill = |text: &str| {
+        text.replace("@STATE@", STATE)
+            .replace("@CONFIG@", CONFIG)
+            .replace("@SECRETS@", SECRETS)
+            .replace("@KEY_FILE@", KEY_FILE)
+    };
+    WIZARD
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
 }

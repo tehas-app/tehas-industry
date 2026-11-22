@@ -35,7 +35,6 @@ use sha2::{Digest, Sha256};
 use crate::create::{self, Runner, Step, run_steps};
 use crate::host::release;
 use crate::layout::Layout;
-use crate::layout::units::obeya_units;
 use crate::workshop::{
     PUT_SH, Put, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program, put_in,
     strings, unless, word,
@@ -853,4 +852,30 @@ pub fn create<R: Runner>(
     } else {
         Err(Stop::Failed(problems.join("; ")))
     }
+}
+
+const OBEYA: [(&str, &str); 2] = [
+    (
+        "tehas-obeya.service",
+        include_str!("../../../deploy/obeya/tehas-obeya.service"),
+    ),
+    (
+        "tehas-obeya.service.d/zzzz-sandbox.conf",
+        include_str!("../../../deploy/obeya/zzzz-sandbox.conf"),
+    ),
+];
+
+/// The units inside Obeya's container, from `deploy/obeya/`, as (file name
+/// under `/etc/systemd/system`, contents).
+pub fn obeya_units() -> Vec<(String, String)> {
+    let fill = |text: &str| {
+        text.replace("@STATE@", STATE)
+            .replace("@CONFIG@", CONFIG)
+            .replace("@SECRETS@", SECRETS)
+            .replace("@KEY_FILE@", KEY_FILE)
+    };
+    OBEYA
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
 }

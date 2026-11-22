@@ -94,10 +94,10 @@ or the wrong one.
 | systemd unit names | industry/src/layout/units.rs (host/units.rs before I7 step 10) | host/check.rs, init.rs:20, creds.rs:244, preflight.rs, machine.rs, liveness.rs:43-44, workshop.rs, fleet unit.rs:42 and lock.rs:32 |
 | Secret layers and LoadCredentialEncrypted lines | industry/src/host/creds.rs | host/cli.rs 5 lines, units.rs:88, check.rs:79, fleet/src/unit.rs:48,78,82, gateway/src/config.rs:177, create.rs:2063 |
 | Release programs and tarball layout | crates/industry/src/release-programs, scripts/pack-release.sh | host/upgrade.rs:20 (own list), release.yml (unchecked `-p` list) |
-| Industry release asset names and repo | industry/src/host/release.rs | fleet/src/releases.rs:18-38 (pinned by a test), scripts/pack-release.sh, deploy/install |
+| Industry release asset names and repo | industry/src/layout/release.rs (host/release.rs before I7 step 10) | fleet/src/releases.rs:18-38 (pinned by a test), scripts/pack-release.sh, deploy/install |
 | Service container recipe (boot, filter, sandbox, digest) | none | industry wizard.rs, obeya.rs and concierge.rs are near copies (396 differing lines of about 1600), digest four times |
 | Unit ExecStart flags of every binary | deploy/**/*.service | the binaries' own parsers; no test ties them |
-| tehas-app repository names | none | `repo-names` 7: host/release.rs 2, fleet/src/releases.rs, host/front.rs, settings lib.rs:2334, workshop/src/report.rs, xtask/src/lib.rs |
+| tehas-app repository names | none | `repo-names` 7: layout/release.rs 2 (host/release.rs before I7 step 10), fleet/src/releases.rs, host/front.rs, settings lib.rs:2334, workshop/src/report.rs, xtask/src/lib.rs |
 
 ### Settings and secrets
 
@@ -499,7 +499,7 @@ is in its check's `why` too.
 | `github-web-urls` | 4 | xtask/src/lib.rs 1, `repo_url`, from which the vendoring builds every tehas release and git URL (3 before #1563); patrol/src/provenance.rs 2 and lib.rs 1, pinned release URLs that are the check's subject |
 | `markers` | 1 | workshop/assets/industry-chat-queue.model.js: the blocked marker's sentence as the page shows it, held equal to queue/src/order.rs by a test. A page cannot import Rust |
 | `industry-headers` | 3 | one constant per header, in one module, once I7 names the module; no owner today, so the check has no `allowed` and counts the constants too |
-| `repo-names` | 3 | tehas, tehas-industry and tehas-obeya, each once; no single owner today (settings, host/release.rs, workshop report.rs) |
+| `repo-names` | 3 | tehas, tehas-industry and tehas-obeya, each once; no single owner today (settings, layout/release.rs (host/release.rs before I7 step 10), workshop report.rs) |
 | `instance-env-keys` | 0 outside settings; settings' own 14 literals become 4 constants | settings is `allowed`, so the four constants it should define are not counted |
 
 The R1 checks with no `allowed` count occurrences, not owners. Since
@@ -527,7 +527,7 @@ the departure is named.
 - Markers restated (`markers` 7): workshop/src/obeya.rs:47,49, mcp/src/main.rs:1283, mcp/src/records.rs:35, millwright/src/pulls.rs:17. workshop and mcp read millwright's and the park marker without depending on millwright, and the surface generator reads it at millwright::marker, so moving them is a step of its own.
 - The issue bound restated eight times (`issue-max` 8), beside factory-api/src/lib.rs:912: `ISSUE_MAX` at concierge/src/tools.rs:20, wizard/src/tools.rs:41, workshop/src/fragment.rs:50, workshop/src/ticket_chat.rs:31, and as text at concierge/src/tools.rs:31, wizard/src/tools.rs:51, workshop/src/assistant.rs:81, workshop/src/web.rs:2849.
 - Release tags parsed or checked in six modules that disagree, beside queue::milestone (`tag-order` 10, 11 before settings' `is_tag` moved there at I7 step 4; millwright/src/release.rs:170-191 among them): industry/src/lifecycle.rs:535-553 (one rank for every pre-release) against host/upgrade.rs:103-111.
-- Release asset names and repos twice: fleet/src/releases.rs:18-38 against industry/src/host/release.rs:9-41; industry/src/create.rs:901 against xtask/src/lib.rs:167; host/front.rs:64 against xtask/src/lib.rs:244; OBEYA_REPO and workshop report::REPO (`repo-names` 7).
+- Release asset names and repos twice: fleet/src/releases.rs:18-38 against industry/src/layout/release.rs (host/release.rs before I7 step 10); industry/src/create.rs:901 against xtask/src/lib.rs:167; host/front.rs:64 against xtask/src/lib.rs:244; OBEYA_REPO and workshop report::REPO (`repo-names` 7).
 - Two liveness beats (`beat-type` 1, the owner session.rs:402 allowed): industry/src/liveness.rs:58.
 - live.json read through a private copy (`live-json` 8): industry/src/usage.rs:626-745.
 - Foreign SQL (`foreign-sql` 17): mcp/src/main.rs:808-1036, mcp/src/scores.rs:30-278, workshop/src/activity.rs:49-100, millwright/src/mem/stats.rs:134.

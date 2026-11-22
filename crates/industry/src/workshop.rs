@@ -41,7 +41,6 @@ use sha2::{Digest, Sha256};
 
 use crate::backend::Output;
 use crate::create::{self, Runner, Step, boot_step, run_steps};
-use crate::layout::units::workshop_units;
 use crate::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::toolchain::{self, Toolchain};
 
@@ -1768,4 +1767,43 @@ pub(crate) fn names_again<R: Runner>(
     crate::host::names::apply(r, l, &domain, bridge, &sites, say)
         .map(|_| ())
         .map_err(Stop::Failed)
+}
+
+const WORKSHOP: [(&str, &str); 4] = [
+    (
+        "industry-workshop.service",
+        include_str!("../../../deploy/workshop/industry-workshop.service"),
+    ),
+    (
+        "industry-workshop-relay.service",
+        include_str!("../../../deploy/workshop/industry-workshop-relay.service"),
+    ),
+    (
+        "industry-workshop-pull.service",
+        include_str!("../../../deploy/workshop/industry-workshop-pull.service"),
+    ),
+    (
+        "industry-workshop-pull.timer",
+        include_str!("../../../deploy/workshop/industry-workshop-pull.timer"),
+    ),
+];
+
+/// The units inside the workshop's container, from `deploy/workshop/`, as (file
+/// name, contents). `settings` is the directory with `industry.toml` in the
+/// container's clone, the clone itself or a directory in it. `gateway` is
+/// the gateway's URL, which the relay forwards to.
+pub fn workshop_units(settings: &str, gateway: &str) -> Vec<(String, String)> {
+    let fill = |text: &str| {
+        text.replace("@SETTINGS@", settings)
+            .replace("@CLONE@", CLONE)
+            .replace("@STATE@", STATE)
+            .replace("@RELAY_USER@", RELAY_USER)
+            .replace("@RELAY_LISTEN@", RELAY_LISTEN)
+            .replace("@RELAY_KEY@", RELAY_KEY)
+            .replace("@GATEWAY@", gateway)
+    };
+    WORKSHOP
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
 }

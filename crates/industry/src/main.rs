@@ -1013,8 +1013,12 @@ fn remanufacture_sent(
             industry::Locked::Failed(e) => e,
         })
     };
-    match remanufacture::factory::record_sent(&s, name, module, backlog, clone, state, now(), lock)
-    {
+    let order = remanufacture::factory::Order {
+        factory: name,
+        module,
+        backlog,
+    };
+    match remanufacture::factory::record_sent(&s, order, clone, state, now(), lock) {
         Ok(sent) => {
             println!(
                 "{name} {module}: sent as #{backlog} at {} ({})",

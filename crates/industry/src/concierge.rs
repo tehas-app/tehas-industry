@@ -40,7 +40,6 @@ use sha2::{Digest, Sha256};
 use crate::create::{self, Machine, Runner, Step, as_user, run_steps};
 use crate::github;
 use crate::layout::Layout;
-use crate::layout::units::concierge_units;
 use crate::workshop::{
     PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
     put_in, strings, unless, word,
@@ -692,4 +691,29 @@ pub fn status<R: Runner>(r: &R) -> Result<String, Stop> {
         )));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+const CONCIERGE: [(&str, &str); 2] = [
+    (
+        "industry-concierge.service",
+        include_str!("../../../deploy/concierge/industry-concierge.service"),
+    ),
+    (
+        "industry-concierge.service.d/zzzz-sandbox.conf",
+        include_str!("../../../deploy/concierge/zzzz-sandbox.conf"),
+    ),
+];
+
+/// The units inside the concierge's container, from `deploy/concierge/`, as
+/// (file name under `/etc/systemd/system`, contents).
+pub fn concierge_units() -> Vec<(String, String)> {
+    let fill = |text: &str| {
+        text.replace("@STATE@", STATE)
+            .replace("@CONFIG@", CONFIG)
+            .replace("@SECRETS@", SECRETS)
+    };
+    CONCIERGE
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
 }

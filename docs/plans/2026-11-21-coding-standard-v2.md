@@ -539,7 +539,7 @@ owner. The owner chose:
 | workshop-auth (new) | `auth.rs`, `presence.rs`. The GitHub exchange sits behind `SignIn { authorize_url, exchange }`. `Auth::gh()` (17 callers) goes | `Auth`, `Person`, `Seat`, `Served`, `WizardAccess`, `ObeyaAccess`, `Cookies`; about 20 items, from 86 | site, settings |
 | workshop-sync (new) | github.rs and fields.rs (both whole until I4), milestones, ticket_chat, tickets, progress, flow, `obeya.rs` (with `obeya/says.rs`), assistant, news, watch, `store.rs` (typed blobs; implements `Keep`), the read halves of achievements, activity and liveness. New: `board.rs` (App's kept state and channels, the one place for I11's dispatcher) and `ports.rs` (Forge, Issues, Orders, Floor, Reads, the `SignIn` impl: the one place I4 swaps) | `Board`, `spawn`, `ports::*`, `Releases`, `release_tracker`. Wide until I4, written as an R5 departure | workshop-sessions, workshop-auth, github-client, gate-client, factory-api, mcp, model-client, queue, wire, settings, net |
 | workshop (kept, binary and web) | Stays at `crates/workshop`: main, web.rs and web/*, wizard_api, pages, assets, fragment, the panels, attach, terminal, console, report. So ROUTES, WEB, FRAGMENT, `xtask web` and the import maps do not move | `industry-workshop`, plus `App` and `serve` for its own tests | workshop-sync, workshop-sessions, workshop-auth, site, net and the rest |
-| provision (new) | create (with Runner and System), adopt, lifecycle, hold, journal, archive, analytics, history, disk, `backend.rs` (Incus), `github.rs` (whole until I4), and `provision::layout` (host layout, units, answers, release REPO and files, service addresses, fleet's `layout.rs` and `releases.rs` copies) | `Runner`, `Step`, `Machine`, `create`, `adopt`, `lifecycle::*`, `Incus`, `disk::*`, `archive`, `layout::*`; about 60 items, from 88 in create.rs alone | factory-api, settings, wire, queue, github-client, net, industry-loop (D3 only) |
+| provision (new) | create (with Runner and System), adopt, lifecycle, hold, journal, archive, analytics, history, disk, `backend.rs` (Incus), `github.rs` (whole until I4), and `provision::layout` (host layout, units, answers, release REPO and files, fleet's `layout.rs` and `releases.rs` copies) | `Runner`, `Step`, `Machine`, `create`, `adopt`, `lifecycle::*`, `Incus`, `disk::*`, `archive`, `layout::*`; about 60 items, from 88 in create.rs alone | factory-api, settings, wire, queue, github-client, net, industry-loop (D3 only) |
 | fleet (kept) | Nothing new. It drops its copies (`layout.rs`, `releases.rs`) for `provision::layout` and the release names there, and its dev-dependency on industry, in step 12 | As today, less the copies | factory-api, github-client, queue, settings, net, provision |
 | service-containers (new) | The workshop, wizard, obeya and concierge containers, toolchain, `host/names.rs`, their units. `workshop-skills` stays where it is, included by relative path | `*::create`, `names::apply`, `Toolchain`; about 15 items | provision, settings, github-client, patrol, site |
 | industry-loop (crates/control renamed) | control (as pure `control/` modules), tick, status, alerts, liveness, line, reviews, usage, usage_db, refused, lock/load/save. `status::view` takes the installed skill repos as an argument. `Reader::from_secrets` moves to main.rs | `run`, `status::{Snapshot, View}`, `usage::Totals`, `lock`, `control::*` for tests; about 20 items | decision, factory-api, queue, wire, settings, gateway, github-client (reviews, until I4), net |
@@ -643,10 +643,10 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
 12. provision. The ANALYTICS path and the contract.md "sends" row move
     with it. fleet moves onto `provision::layout` and its release names,
     drops `layout.rs`, `releases.rs` and its dev-dependency on industry.
-13. service-containers. The WORKSHOP_RS path moves with it. Step 10
-    moved `host/units.rs` whole into `layout::units`; the containers' units
-    (`workshop_units`, `concierge_units`, `wizard_units`, `obeya_units` and
-    their files) leave it for service-containers here.
+13. service-containers. The WORKSHOP_RS path moves with it. Since step
+    10 each container's units (`workshop_units`, `concierge_units`,
+    `wizard_units`, `obeya_units`, with their tables) sit in its own module,
+    not in `layout::units`, so they move with the containers.
 14. industry-loop takes the loop modules.
 15. industry-host. The CREDS path and the contract.md "file" row move
     with it.

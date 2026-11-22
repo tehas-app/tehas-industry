@@ -1498,7 +1498,7 @@ fn settings_not_on_github_are_78() {
 
 #[test]
 fn the_unit_runs_serve_as_millwright() {
-    let units = industry::layout::units::workshop_units(
+    let units = industry::workshop::workshop_units(
         "/var/lib/industry-workshop/settings",
         "http://192.0.2.1:8480",
     );

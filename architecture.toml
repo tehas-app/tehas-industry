@@ -268,7 +268,7 @@ pattern = '"tehas-app/[a-z-]+"'
 files = ["crates/**/src/**/*.rs"]
 comment = "//"
 max = 7
-why = "At e0c2fdae: industry/src/host/release.rs 2, fleet/src/releases.rs 1, industry/src/host/front.rs 1, settings/src/lib.rs 1, workshop/src/report.rs 1, xtask/src/lib.rs 1. Aim 3 (tehas, tehas-industry, tehas-obeya, each once). I10, the rename."
+why = "At e0c2fdae: industry/src/host/release.rs 2, fleet/src/releases.rs 1, industry/src/host/front.rs 1, settings/src/lib.rs 1, workshop/src/report.rs 1, xtask/src/lib.rs 1. Now (I7 step 10) the two of host/release.rs are in industry/src/layout/release.rs, the release names cut out with the layout; 7 still. Aim 3 (tehas, tehas-industry, tehas-obeya, each once). I10, the rename."
 
 [[check]]
 id = "instance-env-keys"

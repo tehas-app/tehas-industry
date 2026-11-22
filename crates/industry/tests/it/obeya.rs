@@ -1042,7 +1042,8 @@ fn sandbox_lines(unit: &str) -> Vec<&str> {
 
 #[test]
 fn the_units_sandbox_is_the_wizards_line_for_line() {
-    use industry::layout::units::{obeya_units, wizard_units};
+    use industry::obeya::obeya_units;
+    use industry::wizard::wizard_units;
     let wizard = wizard_units();
     let obeya = obeya_units();
     assert_eq!(wizard.len(), obeya.len());
@@ -1103,7 +1104,7 @@ fn the_samples_are_what_obeya_create_writes() {
         "config.json",
         &format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
     );
-    let units = industry::layout::units::obeya_units();
+    let units = industry::obeya::obeya_units();
     let unit = &units
         .iter()
         .find(|(name, _)| name == "tehas-obeya.service")
