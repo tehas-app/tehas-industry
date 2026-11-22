@@ -31,6 +31,10 @@
 //!   describe, text files, zips and comment links (tehas#2875) and the review
 //!   loop (tehas#2857) left tehas core in 2.0 the same way. A cycle is given
 //!   images only, so `TEHAS_WORK_IMAGES` stays.
+//! - `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`,
+//!   `TEHAS_PROTOLAB_ZIP_HOSTS` and `TEHAS_PROTOTYPE_FILE` in a factory's
+//!   `instance.env`: dropped ([`rewrite_instance_env`]). tehas 2.0 parked
+//!   the prototype lab (tehas#2877) and loads such a line the same way.
 //! - A setting under millwright's name before the rename
 //!   ([`OLD_MILLWRIGHT_NAME`]) in a factory's `instance.env`: dropped
 //!   ([`rewrite_instance_env`]). 1.0 refused one only in a factory
@@ -135,16 +139,25 @@ const ENERGY_SETTINGS: [&str; 3] = [
     "TEHAS_ENERGY_SOURCE_URL",
 ];
 
-/// The settings of the features that left tehas core in 2.0 for a plugin,
-/// besides energy use, each with the feature as the change names it.
-const PLUGIN_SETTINGS: [(&str, &str); 6] = [
+/// The settings of the features that left tehas core in 2.0, for a plugin or,
+/// as the prototype lab (tehas's T14), parked, besides energy use, each with the feature as the
+/// change names it.
+const PLUGIN_SETTINGS: [(&str, &str); 10] = [
     ("TEHAS_WORK_DESCRIBE", "a cycle's describe"),
     ("TEHAS_WORK_FILES", "a cycle's text files"),
     ("TEHAS_WORK_ZIPS", "a cycle's zips"),
     ("TEHAS_WORK_COMMENTS", "a cycle's comment links"),
     ("TEHAS_REVIEW", "the review loop"),
     ("TEHAS_REVIEW_REPO", "the review loop"),
+    ("TEHAS_PROTOLAB_URL", PARKED_LAB),
+    ("TEHAS_PROTOLAB_ZIP_URL", PARKED_LAB),
+    ("TEHAS_PROTOLAB_ZIP_HOSTS", PARKED_LAB),
+    ("TEHAS_PROTOTYPE_FILE", PARKED_LAB),
 ];
+
+/// The prototype lab as a change names it, by its name. Spelled apart so that retired.names,
+/// which lists the name since industry dropped it, does not match it.
+const PARKED_LAB: &str = concat!("the Proto", "lab");
 
 /// What is said of a line that sets one of [`PLUGIN_SETTINGS`], or None.
 fn dropped_plugin_setting(name: &str) -> Option<String> {

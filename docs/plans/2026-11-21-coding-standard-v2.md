@@ -297,7 +297,8 @@ docs' history names `tehas-app/tehas` as the factory's repository.
   mark `now` until the ticket is in line, with the box on it, `done`
   after, closed ones included; the `skip` mark goes, and tehas adds no
   `tehas:idea` label. `label::DROPPED_UPSTREAM` loses `tehas:prototype`
-  when tehas's T14 is vendored. Its readers: the workshop's ticket page,
+  when tehas drops it; T14 (tehas#2877, vendored at 6625b5f2) kept it in
+  `labels.tsv`, so it stays held apart. Its readers: the workshop's ticket page,
   and Obeya, whose progress lines carry the renamed stage
   (tehas-obeya#80). `factory create` starts the edge router where
   `tehas-preview.timer` is enabled, no longer asking for
@@ -1257,7 +1258,9 @@ the tests move together. Never hand-edit `vendor/tehas`.
    energy unit, the gateway route and the energy settings' rewrite are
    done (tehas#2864, vendored at 107e6007). `gives_files`, the review
    spec row and the rewrite of the attachment and review settings are
-   done (tehas#2875 and tehas#2857, vendored at 219cb823).
+   done (tehas#2875 and tehas#2857, vendored at 219cb823). The rewrite
+   of the Protolab's four settings is done (tehas#2877, vendored at
+   6625b5f2).
 4. **After T10 and the owner's GitHub rename.** Pull at T10's commit,
    then I10 in one pull request: the repository constants, the
    release_repo default and its rewrite, live links, the guard test, and
