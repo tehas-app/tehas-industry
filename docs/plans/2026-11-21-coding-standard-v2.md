@@ -293,7 +293,9 @@ docs' history names `tehas-app/tehas` as the factory's repository.
   ticket page, and Obeya, whose progress lines lose the stage
   (tehas-obeya#80). `factory create` starts the edge router where
   `tehas-preview.timer` is enabled, no longer asking for
-  `tehas-protolab.timer`. tehas-e2e uses none of it.
+  `tehas-protolab.timer`. tehas-e2e uses none of it. The Protolab is
+  parked, not abandoned: `docs/specs/parked-protolab.md` records what
+  industry had and how to bring it back.
 
 ## The rules (coding standard v2)
 

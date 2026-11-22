@@ -593,7 +593,8 @@ here keeps no old form beside the new one.
 
 tehas 2.0 removes the Protolab (tehas step T14, tehas#2826, the owner's
 decision of 2026-11-22). Industry goes first. Each removed name is in
-`retired.names`.
+`retired.names`, as parked: the owner means to bring the Protolab back,
+and `docs/specs/parked-protolab.md` records what industry had.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |

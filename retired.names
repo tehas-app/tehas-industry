@@ -391,6 +391,9 @@ fn start_order(	#1576
 # prototypes of `tehas status --json`, the tehas:prototype label and the
 # Protolab timer. Industry goes first. factory-api's Prototype and
 # Status::prototypes go, and the ticket page's Prototype stage with them.
+# Parked, not abandoned: docs/specs/parked-protolab.md records what was
+# here. To bring the Protolab back, delete these entries first and start
+# from that record.
 # tehas:prototype is not here: tehas still ships it until T14 is vendored,
 # and queue's label::DROPPED_UPSTREAM names it until then.
 \bPrototype\b	#1577
