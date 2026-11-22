@@ -2969,6 +2969,33 @@ async fn the_signal_follows_the_factorys_features() {
     assert_eq!(old.start_order().await, Ok(false));
 }
 
+/// One read of the features says both what the queue hands the factory and
+/// whether it takes an answer press: by `tehas answer`, where it lists
+/// `answer`.
+#[tokio::test]
+async fn the_answer_backend_follows_the_factorys_features() {
+    use std::sync::Arc;
+    use workshop::watch::{Features, Ordering};
+    let two = Ordering::new(Arc::new(FakeOrders {
+        features: vec!["status", "limit", "start-order", "answer"],
+        ..Default::default()
+    }));
+    let got = two.features().await.unwrap();
+    assert_eq!(
+        got,
+        Features {
+            start_order: true,
+            answer: true
+        }
+    );
+    let one = Ordering::new(Arc::new(FakeOrders {
+        features: vec!["status", "limit", "start-order"],
+        ..Default::default()
+    }));
+    let got = one.features().await.unwrap();
+    assert!(!got.answer);
+}
+
 #[tokio::test]
 async fn a_linked_block_keeps_an_issue_out_of_the_start_order() {
     // As sync_reads_the_links_and_starts_no_linked_issue, on a factory with

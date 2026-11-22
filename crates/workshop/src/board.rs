@@ -115,6 +115,9 @@ pub(crate) struct Synced {
     /// (`queue::stall`), for the next sync. A restart forgets it, which
     /// stalls nothing.
     pub(crate) stalls: queue::stall::Stalls,
+    /// Whether the factory's features list `answer`, as the sync read them
+    /// last. None until read: an answer press then waits for the read.
+    pub(crate) answer: Option<bool>,
 }
 
 pub(crate) struct Tab {

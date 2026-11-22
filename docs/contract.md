@@ -177,7 +177,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 
 | Sample | Status | Top-level fields of the body | Standing |
 | --- | --- | --- | --- |
-| `act.answer.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: not in Obeya's MANIFEST |
+| `act.answer.json` | 409 | `error` | recorded only: not in Obeya's MANIFEST; the old press refused (#1562), goes at the contract step |
 | `act.answer.not-allowed.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
 | `act.answer.not-yours.json` | 403 | `error` | public from 2.0.0 (tehas-obeya#61) |
 | `act.answer.nothing-waits.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
@@ -271,6 +271,26 @@ its verb `tehas answer`. The answer action of `POST
   acts on it, and the same answer sent again meanwhile is refused, as every
   press is.
 
+**Only by `tehas answer`.** Industry 2.0 manages tehas 2.0 factories only,
+and answers a question through the verb alone. Whether a factory has it is
+read from its feature word `answer` (`factory_api::ANSWER`) in `tehas api
+--json`, never from its version; the sync reads the features with the
+factory's start order, at most every ten minutes. Before anything runs:
+
+- a factory whose features do not list `answer` is tehas 1.x, and every
+  answer press to it, of either shape, is refused with 409, "This factory is
+  tehas 1.x; industry 2.0 needs tehas 2.0.";
+- the old press, `{"kind": "answer", "choice": "<box>"}`, is refused with
+  409, "This factory reads no ticked box. Answer with the choice's word, as
+  {issue, choice, by}." A box's label is not mapped to a choice word: tehas
+  exposes no read of its question record, the list `tehas answer` checks a
+  choice against, and a box's place is not taken for it;
+- before the sync has read the features, an answer press is refused with
+  503, "The factory's features have not been read yet. Try again in a
+  minute."
+
+No answer press writes a tick on GitHub.
+
 Every status the press sends, each with `{"error"}` but 200:
 
 | Status | When | Sample |
@@ -283,13 +303,15 @@ Every status the press sends, each with `{"error"}` but 200:
 | 409 | The same answer waits already | |
 | 409 | No question of that kind waits, or it does not offer that option (tehas's 3) | `act.answer.nothing-waits.json` |
 | 502 | The factory did not keep it: its store failed (tehas's 1), it refused an argument (64), or the gate failed | |
-| 503 | The workshop has no way to the factory | |
+| 409 | The factory's features do not list `answer`: tehas 1.x | |
+| 409 | The old press, a box's label | `act.answer.json` (recorded only) |
+| 503 | The workshop has no way to the factory, or has not read its features yet | |
 | 504 | The gate did not answer in time: the answer may be recorded, and the ticket shows it on its next look | |
 
 The press is public from industry 2.0.0. The ticket page's own press,
 `POST /api/<factory>/ticket/<n>/act`, takes the same body. The old answer
-press, `{"kind": "answer", "choice": "<box>"}`, which ticks the box on
-GitHub, and its `act.answer.json` go in 2.0.0, once Obeya 1.0 has moved to
+press, `{"kind": "answer", "choice": "<box>"}`, refused as above, goes with
+its `act.answer.json` and the tick code in 2.0.0, once Obeya 1.0 has moved to
 the new press: that is the contract step, a later pull request, with
 `retired.names`.
 

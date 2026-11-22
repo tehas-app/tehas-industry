@@ -389,3 +389,25 @@ fn the_bounds_are_the_schema_s() {
     assert!(AnswerAsk::new(12, Choice::Retry, &"a".repeat(LOGIN_MAX)).is_some());
     assert!(AnswerAsk::new(12, Choice::Retry, &"a".repeat(LOGIN_MAX + 1)).is_none());
 }
+
+/// `answer` is a word industry reads where a factory has it, and tehas lists
+/// it last in the vendored `api/features.txt` and in what `tehas api --json`
+/// printed. Every other word industry reads is in that list too.
+#[test]
+fn answer_is_an_optional_feature_word_of_the_vendored_list() {
+    const FEATURES: &str = include_str!("../../../../vendor/tehas/api/features.txt");
+    const API_SAMPLE: &str = include_str!("../../../../vendor/tehas/api/api.sample.json");
+    let words: Vec<&str> = FEATURES
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .collect();
+    assert_eq!(words.last(), Some(&crate::ANSWER));
+    assert!(crate::OPTIONAL.contains(&crate::ANSWER));
+    assert!(!crate::NEEDED.contains(&crate::ANSWER));
+    for w in crate::NEEDED.iter().chain(&crate::OPTIONAL) {
+        assert!(words.contains(w), "{w} is not in the vendored features.txt");
+    }
+    let api = crate::Api::parse(API_SAMPLE).unwrap();
+    assert!(api.has(crate::ANSWER));
+    assert_eq!(api.features.last().map(String::as_str), Some(crate::ANSWER));
+}
