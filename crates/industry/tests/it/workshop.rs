@@ -397,6 +397,28 @@ fn fix_repo_answers(f: &Fake, w: &World) {
     );
 }
 
+/// The skills repositories the host's record beside `skills` names, as main.rs
+/// reads it for `create`.
+fn installed(skills: &Path) -> Vec<settings::InstalledSkillRepo> {
+    std::fs::read_to_string(skills.join(settings::SKILL_REPOS_FILE))
+        .map(|t| settings::installed_skill_repos(&t))
+        .unwrap_or_default()
+}
+
+fn create(
+    f: &Fake,
+    w: &World,
+    s: &settings::Settings,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let installed = installed(&w.skills);
+    let skills = workshop::Skills {
+        dir: &w.skills,
+        installed: &installed,
+    };
+    workshop::create(f, &w.l, s, &w.repo, &w.secrets, skills, say)
+}
+
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     let mut said = Vec::new();
     let s = settings::load(&w.repo);
@@ -404,16 +426,7 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
         Ok(s) => s,
         Err(p) => panic!("{p}"),
     };
-    workshop::create(
-        f,
-        &w.l,
-        &s,
-        &w.repo,
-        &w.secrets,
-        &w.skills,
-        &mut |l: &str| said.push(l.to_owned()),
-    )
-    .map(|()| said)
+    create(f, w, &s, &mut |l: &str| said.push(l.to_owned())).map(|()| said)
 }
 
 fn position(lines: &[String], contains: &str) -> usize {
@@ -1195,7 +1208,7 @@ fn no_chat_is_78() {
     let w = world(false, &[]);
     let f = Fake::default();
     let s = settings::load(&w.repo).unwrap();
-    let got = workshop::create(&f, &w.l, &s, &w.repo, &w.secrets, &w.skills, &mut |_| {});
+    let got = create(&f, &w, &s, &mut |_| {});
     assert!(matches!(got, Err(Stop::Settings(_))), "{got:?}");
     assert!(f.ran().is_empty() && f.asked.borrow().is_empty());
 }
@@ -2421,42 +2434,6 @@ fn a_secret_under_a_chat_era_name_is_78() {
     assert!(e.contains("INDUSTRY_CHAT_APP_KEY"), "{e}");
     assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
     assert!(f.ran().is_empty(), "{:#?}", f.ran());
-}
-
-#[test]
-fn foreman_create_is_refused_with_the_new_name() {
-    let w = world(true, &[]);
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
-        .args(["foreman", "create", "--repo"])
-        .arg(&w.repo)
-        .arg("--secrets")
-        .arg(&w.secrets)
-        .output()
-        .unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(78), "{err}");
-    assert!(
-        err.contains("foreman is the workshop's old name and is no longer known"),
-        "{err}"
-    );
-    assert!(err.contains("sudo industry workshop create"), "{err}");
-}
-
-#[test]
-fn chat_create_is_refused_with_the_way_on() {
-    let w = world(true, &[]);
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
-        .args(["chat", "create", "--repo"])
-        .arg(&w.repo)
-        .arg("--secrets")
-        .arg(&w.secrets)
-        .output()
-        .unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(78), "{err}");
-    assert!(err.contains("chat create is the chat era's name"), "{err}");
-    assert!(err.contains("upgrade to v0.13.1 first"), "{err}");
-    assert!(err.contains("From the chat to foreman"), "{err}");
 }
 
 #[test]

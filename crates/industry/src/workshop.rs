@@ -110,16 +110,26 @@ pub fn skill_names() -> impl Iterator<Item = &'static str> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
 
-/// The skills from other repositories on the host, beside the release's in
-/// `skills`, as `industry upgrade` recorded them: installed in the container
-/// beside [`skill_names`], and read only to industry (spec
+/// The skills from other repositories on the host, beside the release's,
+/// from `installed`, the repositories `industry upgrade` recorded: installed
+/// in the container beside [`skill_names`], and read only to industry (spec
 /// `2026-11-05-skills-repos.md`): nothing in the container writes them back.
-pub fn repo_skill_names(skills: &Path) -> Vec<String> {
-    crate::host::skill_repos::installed(skills)
-        .into_iter()
-        .flat_map(|r| r.skills)
+/// The caller reads the host's record, so this crate reads none of its own.
+pub fn repo_skill_names(installed: &[settings::InstalledSkillRepo]) -> Vec<String> {
+    installed
+        .iter()
+        .flat_map(|r| r.skills.iter().cloned())
         .filter(|s| !skill_names().any(|n| n == s))
         .collect()
+}
+
+/// The skills on the host: the directory that holds them, one each, and the
+/// repositories other than the release's that put some there, as the host's
+/// record names them.
+#[derive(Clone, Copy)]
+pub struct Skills<'a> {
+    pub dir: &'a Path,
+    pub installed: &'a [settings::InstalledSkillRepo],
 }
 
 /// Where the container keeps pi's skills.
@@ -223,6 +233,9 @@ pub struct WorkshopMachine<'a> {
     pub bin: &'a Path,
     /// The skills on the host, one directory each.
     pub skills: &'a Path,
+    /// The skills from other repositories among them, from
+    /// [`repo_skill_names`].
+    pub repo_skills: Vec<String>,
     /// The settings repository, as the clone reaches it.
     pub settings_url: String,
     /// The gate as industry runs it, from [`gate_command`].
@@ -970,9 +983,11 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
             exec(&["rm", "-rf", "--", &format!("{skills}/{s}")]),
         ));
     }
-    let repo_skills = repo_skill_names(c.skills);
-    let repo_skill = |s: &str| repo_skills.iter().any(|r| r == s);
-    for s in skill_names().map(str::to_owned).chain(repo_skills.clone()) {
+    let repo_skill = |s: &str| c.repo_skills.iter().any(|r| r == s);
+    for s in skill_names()
+        .map(str::to_owned)
+        .chain(c.repo_skills.clone())
+    {
         let s = s.as_str();
         let at = format!("{skills}/{s}");
         // Cleared first, so a file a release removed does not stay.
@@ -1149,7 +1164,7 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
     }
     for s in skill_names()
         .map(str::to_owned)
-        .chain(repo_skill_names(c.skills))
+        .chain(c.repo_skills.iter().cloned())
     {
         let mut files = Vec::new();
         walk(&c.skills.join(&s), &mut files)?;
@@ -1528,9 +1543,14 @@ pub fn create<R: Runner>(
     s: &settings::Settings,
     repo: &Path,
     secrets: &Path,
-    skills: &Path,
+    skills: Skills<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
+    let Skills {
+        dir: skills,
+        installed,
+    } = skills;
+    let repo_skills = repo_skill_names(installed);
     let chat = s
         .workshop
         .as_ref()
@@ -1585,12 +1605,12 @@ pub fn create<R: Runner>(
             )));
         }
     }
-    for k in repo_skill_names(skills) {
-        if !skills.join(&k).join("SKILL.md").is_file() {
+    for k in &repo_skills {
+        if !skills.join(k).join("SKILL.md").is_file() {
             return Err(Stop::Failed(format!(
                 "{}: no SKILL.md, though {} names it a skill from another repository; \
                  sudo industry upgrade puts the skills repositories in place again",
-                skills.join(&k).display(),
+                skills.join(k).display(),
                 skills.join(settings::SKILL_REPOS_FILE).display()
             )));
         }
@@ -1665,6 +1685,7 @@ pub fn create<R: Runner>(
         bun: (&bun_url, &bun_sha),
         bin: &bin,
         skills,
+        repo_skills,
         settings_url,
         gate_command,
         gate_keys: gate_keys_at,

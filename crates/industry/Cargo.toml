@@ -38,7 +38,6 @@ remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
 toml.workspace = true
 rpassword.workspace = true
-minisign-verify.workspace = true
 github-client = { path = "../github-client" }
 rusqlite.workspace = true
 sha2.workspace = true

@@ -43,3 +43,4 @@ mod usage_answer;
 mod usage_db;
 mod wizard;
 mod workshop;
+mod workshop_command;

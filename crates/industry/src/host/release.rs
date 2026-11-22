@@ -1,13 +1,10 @@
-//! Industry's releases: the signature each file of a tag carries, made
-//! with industry's own key (`deploy/minisign.pub`), not tehas's.
-//! Obeya's releases too, which come from their own repository signed with
-//! Obeya's own key, whose public half the settings name (`[obeya.release]`).
-//! The names of the releases and their files are the layout's
-//! ([`provision::layout::release`]).
+//! Industry's releases: the key each file of a tag is signed with
+//! (`deploy/minisign.pub`), not tehas's, this program's version, and the
+//! programs a release carries. The names of the releases and their files,
+//! and the check of a signature, are the layout's
+//! ([`provision::layout::release`]), which Obeya's container asks too.
 
-use minisign_verify::{PublicKey, Signature};
-
-use provision::layout::release::OBEYA_PROGRAM;
+use provision::layout::release::verify_signed;
 
 /// The key every release is signed with.
 pub const PUBLIC_KEY: &str = include_str!("../../../../deploy/minisign.pub");
@@ -36,51 +33,9 @@ pub fn verify_with(
     verify_signed(key, data, signature, "industry", tag, file)
 }
 
-/// `data` is `product`'s release `file` of `tag`, signed with `key`, its
-/// trusted comment `<product> <tag> <file>`.
-fn verify_signed(
-    key: &str,
-    data: &[u8],
-    signature: &str,
-    product: &str,
-    tag: &str,
-    file: &str,
-) -> Result<(), String> {
-    let key = PublicKey::decode(key).map_err(|e| format!("the release key: {e}"))?;
-    let sig = Signature::decode(signature).map_err(|e| format!("{file}'s signature: {e}"))?;
-    key.verify(data, &sig, false)
-        .map_err(|e| format!("{file}: the signature does not hold: {e}"))?;
-    let want = format!("{product} {tag} {file}");
-    if sig.trusted_comment() != want {
-        return Err(format!(
-            "{file}: signed as {:?}, not as {want:?}",
-            sig.trusted_comment()
-        ));
-    }
-    Ok(())
-}
-
 /// `verify_with` the release key.
 pub fn verify(data: &[u8], signature: &str, tag: &str, file: &str) -> Result<(), String> {
     verify_with(PUBLIC_KEY, data, signature, tag, file)
-}
-
-/// Whether `key` reads as a minisign public key.
-pub fn is_key(key: &str) -> bool {
-    PublicKey::decode(key).is_ok()
-}
-
-/// `data` is Obeya's release `file` of `tag`, signed with Obeya's `key`: its
-/// trusted comment is `tehas-obeya <tag> <file>`, so industry's own files,
-/// and Obeya's of another tag, are refused.
-pub fn verify_obeya(
-    key: &str,
-    data: &[u8],
-    signature: &str,
-    tag: &str,
-    file: &str,
-) -> Result<(), String> {
-    verify_signed(key, data, signature, OBEYA_PROGRAM, tag, file)
 }
 
 /// Where a program of a release goes.

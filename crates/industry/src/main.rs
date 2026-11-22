@@ -1492,6 +1492,12 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
     let l = provision::layout::Layout::system();
     let runner = provision::create::System;
     let mut say = |line: &str| log(&format!("workshop: {line}"));
+    // The host's record of the skills repositories is the host's to read.
+    let installed = industry::host::skill_repos::installed(skills);
+    let skills = industry::workshop::Skills {
+        dir: skills,
+        installed: &installed,
+    };
     match industry::workshop::create(&runner, &l, &s, &repo, secrets, skills, &mut say) {
         Ok(()) => {
             say("workshop's container is up to date");

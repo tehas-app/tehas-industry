@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use industry::host::bootstrap::{init_command, install_steps};
-use industry::host::release::{is_key, verify, verify_obeya, verify_with};
+use industry::host::release::{verify, verify_with};
 use provision::layout::release::{arch, files, obeya_files};
+use provision::layout::release::{is_key, verify_obeya};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 

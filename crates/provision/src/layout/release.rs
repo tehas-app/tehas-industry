@@ -1,7 +1,10 @@
 //! The names of industry's releases and their files, and Obeya's: where
 //! each is released, and what a tag's files are called for an
-//! architecture. The signatures and this program's own version are
-//! `host::release`'s.
+//! architecture, and the signature each file carries: industry's made with
+//! industry's own key, Obeya's with Obeya's. This program's own version and
+//! industry's key are `host::release`'s.
+
+use minisign_verify::{PublicKey, Signature};
 
 /// Where the releases are.
 pub const REPO: &str = "tehas-app/tehas-industry";
@@ -41,4 +44,48 @@ pub fn obeya_tarball(tag: &str, arch: &str) -> String {
 pub fn obeya_files(tag: &str, arch: &str) -> [String; 3] {
     let t = obeya_tarball(tag, arch);
     [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
+}
+
+/// `data` is `product`'s release `file` of `tag`, signed with `key`, its
+/// trusted comment `<product> <tag> <file>`: the signature is good and names
+/// that file of that tag, so a signed file of another release or another
+/// product is refused.
+pub fn verify_signed(
+    key: &str,
+    data: &[u8],
+    signature: &str,
+    product: &str,
+    tag: &str,
+    file: &str,
+) -> Result<(), String> {
+    let key = PublicKey::decode(key).map_err(|e| format!("the release key: {e}"))?;
+    let sig = Signature::decode(signature).map_err(|e| format!("{file}'s signature: {e}"))?;
+    key.verify(data, &sig, false)
+        .map_err(|e| format!("{file}: the signature does not hold: {e}"))?;
+    let want = format!("{product} {tag} {file}");
+    if sig.trusted_comment() != want {
+        return Err(format!(
+            "{file}: signed as {:?}, not as {want:?}",
+            sig.trusted_comment()
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `key` reads as a minisign public key.
+pub fn is_key(key: &str) -> bool {
+    PublicKey::decode(key).is_ok()
+}
+
+/// `data` is Obeya's release `file` of `tag`, signed with Obeya's `key`: its
+/// trusted comment is `tehas-obeya <tag> <file>`, so industry's own files,
+/// and Obeya's of another tag, are refused.
+pub fn verify_obeya(
+    key: &str,
+    data: &[u8],
+    signature: &str,
+    tag: &str,
+    file: &str,
+) -> Result<(), String> {
+    verify_signed(key, data, signature, OBEYA_PROGRAM, tag, file)
 }
