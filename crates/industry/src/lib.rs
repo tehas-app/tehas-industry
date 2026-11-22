@@ -7,12 +7,21 @@ pub mod gate;
 pub mod host;
 pub mod millwright;
 pub mod om;
-/// The factory commands, as `industry factory <op>` names them. Lives here
-/// rather than in `main.rs` so `host::cli` can take its host command set from
-/// the same list (`host::cli::factory_ops`).
-pub mod ops;
 
 use std::io;
+
+/// This program's version; its release is `v<version>`. The binary's
+/// crate's, so it is the release's: the host, provision and the services
+/// are given it, since their own crates are 0.1.0.
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// This program's release tag, as `industry version` prints it: how a
+/// laptop asks a host which release it runs.
+pub fn tag() -> String {
+    format!("v{}", version())
+}
 
 /// The workshop's container on Incus, as the loop's liveness check and line
 /// read it: the container and its state directory are the host's names

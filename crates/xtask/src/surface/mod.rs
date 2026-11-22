@@ -164,7 +164,7 @@ pub const ROUTES: [RouteSource; 7] = [
 
 const MAIN: &str = "crates/industry/src/main.rs";
 const HOST_CLI: &str = "crates/industry/src/host/cli.rs";
-const CREDS: &str = "crates/industry/src/host/creds.rs";
+const CREDS: &str = "crates/industry-host/src/creds.rs";
 const ANALYTICS: &str = "crates/provision/src/analytics.rs";
 const WORKSHOP_RS: &str = "crates/service-containers/src/workshop.rs";
 const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";

@@ -20,7 +20,7 @@ pub const REPO: &str = "tehas-app/tehas";
 /// The command a person types.
 pub const PROGRAM: &str = "tehas";
 
-const PIN: &str = include_str!("../../../../vendor/tehas-front.pin");
+const PIN: &str = include_str!("../../../vendor/tehas-front.pin");
 
 /// The front a pin names: its tag, its file in that release, and the file's
 /// SHA-256 in lowercase hex.

@@ -576,10 +576,32 @@ is a chat-era name	#1592
 \bedit_events\b	#1596
 \bcomment_edits\b	#1596
 \bCOMMENT_EDITS_QUERY\b	#1596
+# I7 step 15 moved industry's host modules, all but cli, and ops.rs into
+# industry-host: callers name industry_host::<module>. The binary's version
+# and tag are industry::version() and industry::tag(); a crate's own
+# release::version() would read 0.1.0, so the old names stay retired. The
+# elevate lines went from host::cli to industry_host::creds.
+\bindustry::host::bootstrap\b	#1595
+\bindustry::host::check\b	#1595
+\bindustry::host::creds\b	#1595
+\bindustry::host::front\b	#1595
+\bindustry::host::github_setup\b	#1595
+\bindustry::host::init\b	#1595
+\bindustry::host::machine\b	#1595
+\bindustry::host::preflight\b	#1595
+\bindustry::host::prompt\b	#1595
+\bindustry::host::release\b	#1595
+\bindustry::host::settings_phase\b	#1595
+\bindustry::host::skill_repos\b	#1595
+\bindustry::host::upgrade\b	#1595
+\bindustry::ops\b	#1595
+cli::elevate	#1595
+\brelease::version\b	#1595
+\brelease::tag\b	#1595
 
 # The gateway's cluster route, passed through read-only and uncounted for
 # tehas's energy view, and the energy unit adopt stopped and create
 # started: energy use left tehas core in 2.0 (tehas#2864).
-/v1/cluster	tehas#2864
-cluster is read-only	tehas#2864
-tehas-energy.service	tehas#2864
+/v1/cluster	#1597
+cluster is read-only	#1597
+tehas-energy.service	#1597

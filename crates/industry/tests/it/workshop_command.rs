@@ -57,7 +57,7 @@ fn main_gives_the_workshop_the_hosts_skills_record() {
     let end = at + 1 + main[at + 1..].find("\nfn ").unwrap();
     let body = &main[at..end];
     let read = body
-        .find("industry::host::skill_repos::installed(skills)")
+        .find("industry_host::skill_repos::installed(skills)")
         .expect("workshop_create reads the host's skills record");
     let given = body
         .find("installed: &installed")

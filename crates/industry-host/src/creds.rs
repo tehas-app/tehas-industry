@@ -1,11 +1,13 @@
 //! `industry secrets`: each layer of industry's secrets is one credential,
 //! encrypted with `systemd-creds` in the layout's credstore. A value only
-//! ever travels on standard input.
+//! ever travels on standard input. The `elevate` lines run a command as
+//! another user with the layers it reads loaded.
 
 use settings::envfile::sets;
 
 use provision::create::Runner;
-use provision::layout::Layout;
+use provision::layout::{Layout, USER};
+use std::path::Path;
 
 /// The layer a factory's own secrets are in, or the shared one.
 pub fn layer(factory: Option<&str>) -> String {
@@ -432,4 +434,115 @@ pub fn deploy_reader<R: Runner>(
     app: &str,
 ) -> Result<millwright::github::Gh, String> {
     deploy_token(r, l, app).map(millwright::github::Gh::new)
+}
+
+/// `systemd-run`'s arguments for a factory command as the industry user,
+/// with the shared layer and the factory's own. `rest` is the command after
+/// `factory`, its project second.
+pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "--pipe",
+        "--wait",
+        "--collect",
+        "--quiet",
+        &format!("--uid={USER}"),
+        "-p",
+        "SupplementaryGroups=incus-admin",
+        "-p",
+        &format!("LoadCredentialEncrypted={}", layer(None)),
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    if let Some(project) = rest.get(1) {
+        a.push("-p".to_owned());
+        a.push(format!("LoadCredentialEncrypted={}", layer(Some(project))));
+    }
+    a.push("--".to_owned());
+    a.push(l.bin().join("industry").display().to_string());
+    a.push("factory".to_owned());
+    a.extend_from_slice(rest);
+    a.push("--repo".to_owned());
+    a.push(settings.display().to_string());
+    a
+}
+
+/// `systemd-run`'s arguments for `workshop create` as root, with the shared
+/// layer and, when the host has one, millwright's: the workshop shares
+/// millwright's gateway key. Root, not industry: it writes the gate's
+/// sudoers rule and the gate user's key, which only root may change.
+/// industry is in incus-admin, root on the host, so this gives nothing
+/// away.
+pub fn elevate_workshop(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
+    elevate_root(l, settings, millwright_layer, "workshop")
+}
+
+/// `systemd-run`'s arguments for `wizard create`, as `workshop create`'s: the
+/// wizard's keys are millwright's and the workshop's, and it writes Caddy's names,
+/// which are root's.
+pub fn elevate_wizard(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
+    elevate_root(l, settings, millwright_layer, "wizard")
+}
+
+/// `systemd-run`'s arguments for `obeya create`, as `wizard create`'s: Obeya
+/// shares millwright's gateway key, and it writes Caddy's names, which are
+/// root's.
+pub fn elevate_obeya(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
+    elevate_root(l, settings, millwright_layer, "obeya")
+}
+
+fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &str) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "--pipe",
+        "--wait",
+        "--collect",
+        "--quiet",
+        "--uid=root",
+        "-p",
+        &format!("LoadCredentialEncrypted={}", layer(None)),
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    if millwright_layer {
+        a.push("-p".to_owned());
+        a.push(format!(
+            "LoadCredentialEncrypted={}",
+            layer(Some(settings::MILLWRIGHT))
+        ));
+    }
+    a.push("--".to_owned());
+    a.push(l.bin().join("industry").display().to_string());
+    a.extend([command.to_owned(), "create".to_owned(), "--repo".to_owned()]);
+    a.push(settings.display().to_string());
+    a
+}
+
+/// `systemd-run`'s arguments for `concierge create` as the industry user,
+/// with the shared layer, where init puts the concierge's keys. Unlike `workshop
+/// create` it changes nothing that is root's on the host.
+pub fn elevate_concierge(l: &Layout, settings: &Path) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "--pipe",
+        "--wait",
+        "--collect",
+        "--quiet",
+        &format!("--uid={USER}"),
+        "-p",
+        "SupplementaryGroups=incus-admin",
+        "-p",
+        &format!("LoadCredentialEncrypted={}", layer(None)),
+        "--",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    a.push(l.bin().join("industry").display().to_string());
+    a.extend([
+        "concierge".to_owned(),
+        "create".to_owned(),
+        "--repo".to_owned(),
+    ]);
+    a.push(settings.display().to_string());
+    a
 }

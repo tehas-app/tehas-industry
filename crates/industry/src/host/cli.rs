@@ -6,20 +6,22 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::bootstrap;
-use super::check;
-use super::creds;
-use super::github_setup::{self, RealClock};
-use super::init::{self, Outcome, Stop};
-use super::preflight;
-use super::prompt::{Never, Terminal};
-use super::release;
-use super::settings_phase::{self, Needs};
-use super::skill_repos;
-use super::upgrade;
+use industry_host::bootstrap;
+use industry_host::check;
+use industry_host::creds::{
+    self, elevate, elevate_concierge, elevate_obeya, elevate_wizard, elevate_workshop,
+};
+use industry_host::github_setup::{self, RealClock};
+use industry_host::init::{self, Outcome, Stop};
+use industry_host::preflight;
+use industry_host::prompt::{Never, Terminal};
+use industry_host::release;
+use industry_host::settings_phase::{self, Needs};
+use industry_host::skill_repos;
+use industry_host::upgrade;
 use provision::create::{Runner, System, run_steps};
+use provision::layout::Layout;
 use provision::layout::answers;
-use provision::layout::{Layout, USER};
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
@@ -123,120 +125,6 @@ fn root() -> Result<(), ExitCode> {
     }
 }
 
-/// `systemd-run`'s arguments for a factory command as the industry user,
-/// with the shared layer and the factory's own. `rest` is the command after
-/// `factory`, its project second.
-pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
-    let mut a: Vec<String> = [
-        "--pipe",
-        "--wait",
-        "--collect",
-        "--quiet",
-        &format!("--uid={USER}"),
-        "-p",
-        "SupplementaryGroups=incus-admin",
-        "-p",
-        &format!("LoadCredentialEncrypted={}", creds::layer(None)),
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
-    if let Some(project) = rest.get(1) {
-        a.push("-p".to_owned());
-        a.push(format!(
-            "LoadCredentialEncrypted={}",
-            creds::layer(Some(project))
-        ));
-    }
-    a.push("--".to_owned());
-    a.push(l.bin().join("industry").display().to_string());
-    a.push("factory".to_owned());
-    a.extend_from_slice(rest);
-    a.push("--repo".to_owned());
-    a.push(settings.display().to_string());
-    a
-}
-
-/// `systemd-run`'s arguments for `workshop create` as root, with the shared
-/// layer and, when the host has one, millwright's: the workshop shares
-/// millwright's gateway key. Root, not industry: it writes the gate's
-/// sudoers rule and the gate user's key, which only root may change.
-/// industry is in incus-admin, root on the host, so this gives nothing
-/// away.
-pub fn elevate_workshop(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "workshop")
-}
-
-/// `systemd-run`'s arguments for `wizard create`, as `workshop create`'s: the
-/// wizard's keys are millwright's and the workshop's, and it writes Caddy's names,
-/// which are root's.
-pub fn elevate_wizard(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "wizard")
-}
-
-/// `systemd-run`'s arguments for `obeya create`, as `wizard create`'s: Obeya
-/// shares millwright's gateway key, and it writes Caddy's names, which are
-/// root's.
-pub fn elevate_obeya(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "obeya")
-}
-
-fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &str) -> Vec<String> {
-    let mut a: Vec<String> = [
-        "--pipe",
-        "--wait",
-        "--collect",
-        "--quiet",
-        "--uid=root",
-        "-p",
-        &format!("LoadCredentialEncrypted={}", creds::layer(None)),
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
-    if millwright_layer {
-        a.push("-p".to_owned());
-        a.push(format!(
-            "LoadCredentialEncrypted={}",
-            creds::layer(Some(settings::MILLWRIGHT))
-        ));
-    }
-    a.push("--".to_owned());
-    a.push(l.bin().join("industry").display().to_string());
-    a.extend([command.to_owned(), "create".to_owned(), "--repo".to_owned()]);
-    a.push(settings.display().to_string());
-    a
-}
-
-/// `systemd-run`'s arguments for `concierge create` as the industry user,
-/// with the shared layer, where init puts the concierge's keys. Unlike `workshop
-/// create` it changes nothing that is root's on the host.
-pub fn elevate_concierge(l: &Layout, settings: &Path) -> Vec<String> {
-    let mut a: Vec<String> = [
-        "--pipe",
-        "--wait",
-        "--collect",
-        "--quiet",
-        &format!("--uid={USER}"),
-        "-p",
-        "SupplementaryGroups=incus-admin",
-        "-p",
-        &format!("LoadCredentialEncrypted={}", creds::layer(None)),
-        "--",
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
-    a.push(l.bin().join("industry").display().to_string());
-    a.extend([
-        "concierge".to_owned(),
-        "create".to_owned(),
-        "--repo".to_owned(),
-    ]);
-    a.push(settings.display().to_string());
-    a
-}
-
 /// `workshop create` on a host init set up: run as root, without `--repo`.
 fn workshop(rest: &[String]) -> Option<ExitCode> {
     as_root(rest, elevate_workshop)
@@ -304,12 +192,12 @@ fn concierge(rest: &[String]) -> Option<ExitCode> {
 }
 
 /// The factory commands a host's `industry factory …` may run: the names
-/// `main.rs` parses, taken from the one list in [`industry::ops`](crate::ops)
+/// `main.rs` parses, taken from the one list in `industry_host::ops`
 /// so the two cannot drift apart. A name added to `Op` is the host's name
 /// too; a hand-kept array here would be a command the host refused and no
 /// test noticed.
 pub fn factory_ops() -> [&'static str; 9] {
-    crate::ops::Op::NAMES
+    industry_host::ops::Op::NAMES
 }
 
 fn code(c: u8) -> Option<ExitCode> {
@@ -833,7 +721,7 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
 
 fn bootstrap(args: &[String]) -> Option<ExitCode> {
     let (target, rest) = args.split_first()?;
-    let (mut preseed, mut tag) = (None, format!("v{}", release::version()));
+    let (mut preseed, mut tag) = (None, crate::tag());
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -916,6 +804,7 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
         match upgrade::run(
             &System,
             &Layout::system(),
+            crate::version(),
             wanted.as_deref(),
             force,
             verify,
@@ -979,7 +868,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "wizard" => return wizard(rest),
         "obeya" => return obeya(rest),
         "version" if rest.is_empty() => {
-            println!("{}", release::tag());
+            println!("{}", crate::tag());
             Some(ExitCode::SUCCESS)
         }
         "fleet" => return Some(fleet_command(rest)),

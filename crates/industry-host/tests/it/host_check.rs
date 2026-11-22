@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use industry::host::check::{extra_milestones, sizes};
+use industry_host::check::{extra_milestones, sizes};
 use provision::backend::Output;
 use provision::create::Runner;
 

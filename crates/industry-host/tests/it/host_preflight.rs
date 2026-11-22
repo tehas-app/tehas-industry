@@ -3,7 +3,7 @@
 
 use std::net::Ipv4Addr;
 
-use industry::host::preflight::{
+use industry_host::preflight::{
     Facts, Fix, Net, check, fix_steps, forward_unit, parse_incus, parse_kernel, parse_nets,
     parse_systemd,
 };
