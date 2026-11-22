@@ -313,3 +313,9 @@ industry::remanufacture	#1567
 \bsettings_phase::concierge_address\b	#1567
 \bsettings_phase::wizard_address\b	#1567
 \bsettings_phase::obeya_address\b	#1567
+
+# crates/control became the industry-loop package in I7 step 11. Its code
+# lives on as the module industry_loop::control, so only the Cargo path
+# forms are retired, not the name control.
+crates/control	#PR
+control = { path	#PR

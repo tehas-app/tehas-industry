@@ -29,7 +29,7 @@ or the wrong one.
 | REST paths, `/graphql`, the API hosts | should: github-client (`github-rest-paths` 109, the fake's 13 counted since #1552) | workshop 54 (github.rs 38, wizard_api.rs 8, web/debug_output.rs 3, web/obeya.rs 3, auth.rs 1, main.rs 1), millwright 27 (github.rs 24, factory/mod.rs 3), industry 10 (host/github_setup.rs 4, om.rs 3, concierge.rs 2, github.rs 1), engineer/src/main.rs 3, concierge 1, xtask 1; the fake testing/src/fake_github.rs 13 (and 25 by `fake-github-shapes`). Outside the check's glob: deploy/install:77,81 (the installation and the token mint, a second mint in bash), .github/workflows/release.yml:164,177 and advisories.yml:51 |
 | GraphQL documents | should: github-client (`github-graphql` 30 documents) | millwright/src/github.rs 9, workshop/src/github.rs 8, workshop/src/fields.rs 5, millwright/src/factory/read.rs 4, industry/src/reviews.rs 2, millwright/src/approvals.rs 1, millwright/src/stale.rs 1; the fake routes 12 of them by query text (fake_github.rs:633-790) |
 | GitHub's answer shapes (issue node, PR, timeline, repo, release) | should: github-client, typed | read from `Value` in workshop (github.rs about 30 pub readers, ticket_chat.rs, ticket_parts.rs, fields.rs, obeya.rs 22 fns, wizard_api.rs, assistant.rs, achievements.rs), millwright (stale, approvals, release, pulls, factory/read 13 pub fns), engineer (decide.rs:37, record.rs:68), industry (reviews.rs 21 fields, host/github_setup.rs, concierge.rs:446, om.rs), queue/src/blocked.rs (22 index expressions, in the core) |
-| State and mergeable words (OPEN, CLOSED, MERGED, CONFLICTING, MERGEABLE) | should: the GitHub adapter, as enums | `github-state-words` 71: millwright 38 (mem/subject.rs 23), workshop 22, queue 9, control 2 |
+| State and mergeable words (OPEN, CLOSED, MERGED, CONFLICTING, MERGEABLE) | should: the GitHub adapter, as enums | `github-state-words` 71: millwright 38 (mem/subject.rs 23), workshop 22, queue 9, control 2 (industry-loop's control module since I7 step 11) |
 | The generic call shape `call(method, path, Value)` | github-client `Client::call`, `ask`, `list`, `graphql`, `mutation`; workshop `Gh::as_person` | `github-calls` 64 (52 before `ask` and `list` were counted): workshop 43 (github.rs 24), industry 8, millwright 6, wizard 5, engineer 1, fleet 1; and `github-calls-split` 31, a `.call(`, `.ask(` or `.list(` split over lines: workshop/src/github.rs 24, industry om.rs 4, concierge.rs 1, engineer/src/main.rs 2 |
 | GitHub's HTTP statuses branched on | should: github-client, as named outcomes | `github-statuses` 47: workshop/src/github.rs 18, web/obeya.rs 10, wizard_api.rs 7, web.rs 5 (the relayed 401), web/debug_output.rs 1; industry host/github_setup.rs 2, concierge.rs 1, host/skill_repos.rs 1; fleet/src/pull_request.rs 2 |
 | Failures read from error text ("GitHub answered 401", `is_spent`, "(404)") | github-client's message text | `github-error-text` 7: millwright/src/github.rs 3, industry/src/reviews.rs 1, host/github_setup.rs 1, workshop/src/github.rs 1, workshop/src/obeya.rs 1; the 401 test is then used at 5 more web sites (web.rs:3957,4308, web/obeya.rs:674,827,1765) |
@@ -45,7 +45,7 @@ or the wrong one.
 | Request headers (x-github-api-version, Accept, Bearer) | github-client | lib.rs, repo.rs, download.rs, anonymous.rs (4 builders), millwright/src/github.rs |
 | The write budget per pass, refusal hold | queue/src/budget.rs, queue/src/fields.rs:183-262 | policy of the adapter held in the core (R6) |
 | GitHub time format | github-client `app::epoch_of` | engineer/src/decide.rs:77, millwright/src/factory/read.rs:51, workshop flow.rs:58,65, milestones.rs:1810, github.rs:758, ticket_chat.rs:871,893; 9 `parse_from_rfc3339` in workshop |
-| Pull request type | none | `pull-structs` 8: control/src/refresh.rs:78, engineer/src/decide.rs:23, engineer/src/record.rs:52 (`Pr`), millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95 and :1756 (`PullRef`), workshop/src/progress.rs:109 (`Pr`) |
+| Pull request type | none | `pull-structs` 8: industry-loop/src/control/refresh.rs:78 (control/src/refresh.rs before I7 step 11), engineer/src/decide.rs:23, engineer/src/record.rs:52 (`Pr`), millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95 and :1756 (`PullRef`), workshop/src/progress.rs:109 (`Pr`) |
 
 ### Labels, markers and ticket words
 
@@ -141,8 +141,8 @@ or the wrong one.
 | The sentences Obeya matches in an answer's error | workshop::obeya::says (since #1552; public, docs/contract.md) | `obeya-sentences` 0; held on every route by obeya_routes.rs |
 | The turn loop (rounds, cuts, last call) | none | concierge/src/turn.rs:193-307 and wizard/src/turn.rs:203-344 |
 | Exit statuses of `industry` | docs/contract.md (meanings) | `exit-literals` 87: industry/src/main.rs 73, host/cli.rs 14 |
-| Refresh outcome words | control::refresh::Outcome | industry/src/status.rs:111-157, wire/src/refreshes.rs:64,72 (as text); ASKED_HOLDS restates 2*RECHECK |
-| decision::Why texts | none | industry/src/tick.rs:1150-1165, control/src/lib.rs:125-140 |
+| Refresh outcome words | industry_loop::control::refresh::Outcome (control::refresh before I7 step 11) | industry/src/status.rs:111-157, wire/src/refreshes.rs:64,72 (as text); ASKED_HOLDS restates 2*RECHECK |
+| decision::Why texts | none | industry/src/tick.rs:1150-1165, industry-loop/src/control/mod.rs:125-140 (control/src/lib.rs before I7 step 11) |
 | What the web servers share: the reply helpers, the one HTML escape (`Html`, every askama.toml's escaper), path segments, bearer parsing, the theme, gzip and the pages' modules | site (since I7 step 5; web-kit before) | asked by workshop, wizard, concierge, mcp, gateway, industry host/github_setup.rs and xtask's web generator |
 | Markdown to HTML on the server, the one renderer | `site::markdown` (since I7 step 5; workshop/src/markdown.rs before) | workshop line.rs, ticket_chat.rs, ticket_parts.rs; no page script renders Markdown (workshop tests/it/markdown_shown.rs) |
 | Rubric files and trait vocabulary | rubrics | engineer/src/scoring.rs:40-51 (file list), skills/millwright/scripts/mw-env.sh:69-82 (traits in bash) |
@@ -303,7 +303,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - ticket-text (565): none
 - rubrics (586): none; since I3 its caller reads the files
 - queue (5,381; 5,116 at the fork, 5,336 at I7 step 3): none since I3 (settings at the fork)
-- control (649): decision, factory-api (break), queue
+- control (649) is industry-loop's `control` module since I7 step 11, a module of a shell crate: see industry-loop below. The core globs follow it, and `loop-control-inward` holds it to the core's uses
 
 **Shared types and helpers:**
 
@@ -332,14 +332,15 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - patrol (4,034): net, settings (web-kit until I7 step 4)
 - remanufacture (947; 739 before I7 step 10): queue, settings (since I7 step 10, which folded industry's remanufacture.rs into it as `remanufacture::factory`)
 - fleet (3,182): factory-api, github-client, queue, settings (dev: industry; web-kit until I7 step 4)
-- industry (29,034): control, decision, engineer, factory-api, fleet, gateway, github-client, millwright, net, patrol, queue, remanufacture, settings, site, ticket-text, wire (dev: concierge, wizard, mcp; web-kit until I7 step 5)
+- industry-loop (654, since I7 step 11; crates/control renamed, its 649 lines as the `control` module and a lib.rs of 5): decision, factory-api, queue. The loop's modules come from industry at step 14
+- industry (29,034): industry-loop (control until I7 step 11), decision, engineer, factory-api, fleet, gateway, github-client, millwright, net, patrol, queue, remanufacture, settings, site, ticket-text, wire (dev: concierge, wizard, mcp; web-kit until I7 step 5)
 - xtask (4,071): site (web-kit until I7 step 5)
 
 **R8 breaks in the graph:**
 
 - At the fork queue depended on settings for `same_login` alone (queue/src/blocked.rs:217,229, ticket.rs:293). I3 moved the login rule into queue::login and every caller asks it there, so the break is gone.
-- control depends on factory-api and reads tehas's `Status` fields in `observe` (control/src/lib.rs:11,35-84), its `Limit` and `LimitSet` (lib.rs:97-140) and tehasbot's exit outcomes in `refresh` (refresh.rs:23,413-472) (`core-inward` 1). A status type of control's own would copy most of `Status`, so I3 left it to I7, which folds control.
-- queue takes GitHub's issue node as `Value` (blocked.rs:130-319) and control parses GitHub's mergeable words (refresh.rs:54-66): supplier shapes inside the core, though no import shows it (`core-untyped` 8, `core-supplier-words` 23).
+- control depends on factory-api and reads tehas's `Status` fields in `observe` (industry-loop/src/control/mod.rs:11,35-84, control/src/lib.rs before I7 step 11), its `Limit` and `LimitSet` (mod.rs:97-140) and tehasbot's exit outcomes in `refresh` (refresh.rs:23,413-472). A status type of control's own would copy most of `Status`, so I3 left it to I7, which folds control. At I7 step 11 crates/control became industry-loop, a shell crate, with its code as the `control` module, so the edge is industry-loop's and `core-inward` fell from 1 to 0. That is a move, not a fix: the module still reads tehas's types, and the use stays as a written R8 departure (under "Departures", R8). `loop-control-inward` (0) holds that the module uses nothing else outside the core.
+- queue takes GitHub's issue node as `Value` (blocked.rs:130-319) and control parses GitHub's mergeable words (industry-loop/src/control/refresh.rs:54-66): supplier shapes inside the core, though no import shows it (`core-untyped` 8, `core-supplier-words` 23).
 - At the fork rubrics read its directory itself (`load_dir`), and only tests called it. Since I3 the caller reads the files and `RubricSet::from_files` parses them (`core-effects` 0).
 - At the fork web-kit, a helper every adapter uses, depended on settings, the shell's loader, for its connector's rule (`settings::safe_hosts::is_local_ip`). Since I7 step 3 the connector and the safe hosts are net's, so the break is gone (`shared-inward` 0). web-kit/src/util.rs was grouped by kind (hex, the constant-time compare, random bytes); the clock went to net at step 3, and the rest, with the secret readers, to `settings::secrets` at step 4.
 - The adapters gateway and mcp depend on settings directly, so a supplier's adapter reads the industry's files.
@@ -361,14 +362,14 @@ edge checks of a new crate come in the pull request that creates it.
 
 - decision, ticket-text, rubrics, queue: none
 - control's pure modules, as `industry-loop/src/control/` (a module of a
-  shell crate, step 11). Its Cargo.toml no longer guards it, so two kinds
+  shell crate since step 11). Its Cargo.toml no longer guards it, so two kinds
   of check do: the core globs follow it there (`core-effects`,
   `core-untyped`, `core-supplier-words`), and a source check added with
   the rename, `loop-control-inward` at max 0, finds no use of settings,
   gateway, github_client, gate_client, mcp, model_client, wire, net, site
   or web_kit in it, and no path to the crate's sibling modules. Its use of
-  factory-api, control's `core-inward` break today, stays as a written
-  R8 departure.
+  factory-api, control's `core-inward` break before step 11, stays as a
+  written R8 departure.
 
 **2. Shared types and helpers** (depend on the core only; `shared-inward`):
 
@@ -519,7 +520,7 @@ the departure is named.
 
 - GitHub paths and documents in six crates (`github-rest-paths` 109, 13 of them the fake's, `github-graphql` 30): workshop/src/github.rs:43-2473, fields.rs:31-75, wizard_api.rs:303-882, web/obeya.rs:1613-1654, web/debug_output.rs:201-322; millwright/src/github.rs:200-1398, stale.rs:252, approvals.rs:201, factory/read.rs:141-712, factory/mod.rs:855,949,956; industry/src/reviews.rs:136-217, om.rs:324-372, concierge.rs:457,514, host/github_setup.rs:293-689, host/skill_repos.rs:89,97; engineer/src/main.rs:136-156.
 - GitHub state words read outside the adapter (`github-state-words` 71, of which 26 are test fixtures in `#[cfg(test)]` modules), most in millwright/src/mem/subject.rs:19-90.
-- Eight pull request types (`pull-structs` 8): `Pull` at control/src/refresh.rs:78, engineer/src/decide.rs:23, millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95; `Pr` at engineer/src/record.rs:52 and workshop/src/progress.rs:109; `PullRef` at workshop/src/milestones.rs:1756.
+- Eight pull request types (`pull-structs` 8): `Pull` at industry-loop/src/control/refresh.rs:78, engineer/src/decide.rs:23, millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95; `Pr` at engineer/src/record.rs:52 and workshop/src/progress.rs:109; `PullRef` at workshop/src/milestones.rs:1756.
 - Factory MCP tool names in 13 files (`mcp-tool-names` 38), e.g. workshop/src/console.rs:43-70, engineer/src/main.rs:172-301.
 - The gate's request words (industry's own `status --json`) restated outside industry/src/gate.rs: workshop/src/watch.rs:713 and millwright/src/factory/mod.rs:533-534. `tehas-argv` leaves them out by its lookbehinds, as they are not tehas's argv; they are a departure of the gate's piece.
 - The factory's install layout in 9 files (`tehas-install-layout` 32, with the pattern widened at I6 to `{}/tehas/`; 40 at the fork with the narrower one): millwright/src/factory/mod.rs:296-803, industry/src/adopt.rs:69-330, create.rs:308-2891, host/settings_phase.rs:104-158, fleet/src/report.rs:266-268 (its `Ssh` Backend), concierge.rs:185, workshop.rs:306, factory-api/src/settings_rules.rs:22 and its test module src/tests/settings_rules.rs:44.
@@ -541,7 +542,7 @@ the departure is named.
 - gh token and config files: fleet/src/github.rs:14, industry/src/github.rs:136, millwright/src/github.rs:632 (`gh-token` 3); industry/src/workshop.rs:783-789, workshop/src/github.rs:2745.
 - Exit statuses as literals (`exit-literals` 87): industry/src/main.rs (73), host/cli.rs (14).
 - Refresh outcome words as text: industry/src/status.rs:111-157, wire/src/refreshes.rs:54-72; `ASKED_HOLDS` restates `RECHECK` (wire/src/refreshes.rs:32).
-- decision::Why rendered twice: industry/src/tick.rs:1150-1165, control/src/lib.rs:125-140.
+- decision::Why rendered twice: industry/src/tick.rs:1150-1165, industry-loop/src/control/mod.rs:125-140.
 - MW_* grammar in bash and Rust: skills/millwright/scripts/mw-env.sh:65-255 against settings/src/lib.rs:6911, rubrics/src/lib.rs:124.
 - Secret token shapes known three times, and the three disagree: workshop/src/scrub.rs `SHAPES` (since I7's workshop prep; console.rs before), 11 prefixes with a least length after them (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` 16, `glpat-` 16, `xoxb-` and `xoxp-` 10, `sk-` 16, `AKIA` 16); millwright/src/audit_agent.rs:437 `TOKEN_PREFIXES`, GitHub's six prefixes with no length; millwright/src/file_issue.rs:252 `TOKEN_RE`, GitHub's prefixes with 20 or more after them, `sk-` with 20 or more, and private key blocks, which neither of the others knows. scrub is the workshop's one owner of its masking rules, not the workspace's. Home: step 7 of I7 (workshop-sessions, which takes scrub) puts the shapes in `settings::secrets`, which both workshop-sessions and millwright depend on, and millwright's two ask it there.
 - The fake GitHub restates about 40 REST shapes and routes 12 documents by query text: testing/src/fake_github.rs:529-1231 (`fake-github-shapes` 25).
@@ -561,7 +562,7 @@ the departure is named.
 - millwright `release::Tracker::node -> Value` (release.rs:538); `file_issue::Tracker` takes search syntax and a body file path (file_issue.rs:152-177).
 - fleet's `Ssh` Backend spells its own `incus exec` and the install layout (fleet/src/report.rs:251-281), since it cannot depend on industry's `Incus`; the machine's state is still read with `incus query` (report.rs:229-246); fleet opens PRs through `Repo.post("/pulls", &json!)` (pull_request.rs:145-161).
 - `tehasbot` run directly, not a public tehas command (`tehasbot-commands` 3); `libexec/store check` in industry/src/adopt.rs:233,335.
-- The core reads GitHub's fields (`core-supplier-words` 23): queue/src/blocked.rs:35-326, control/src/refresh.rs:58-63.
+- The core reads GitHub's fields (`core-supplier-words` 23): queue/src/blocked.rs:35-326, industry-loop/src/control/refresh.rs:58-63.
 
 ### R3 Pure core
 
@@ -587,7 +588,7 @@ the departure is named.
 
 ### R5 Deep modules
 
-- `tests-reach` (259 at I7's first PR, 260 since #1556 added github-client's `app`, 259 since step 3, net, #1557, and at step 4, where web-kit's `util` became settings' `secrets`, 262 at step 5, site, where web-kit's three modules and the workshop's `markdown` moved into site, 262 since step 6's third part made the panels' HTML halves modules of their own: `achievements_panel`, `activity_panel`, `liveness_panel`. That is 3 more until workshop-sync's surface is narrowed: step 9 moves the read halves there, still public, and I4's workshop step puts them behind `Board` and the ports; 262 at step 10, where industry's `mcp` went, its `remanufacture` became remanufacture's `factory`, and host's `layout`, `answers` and `units` became `layout` with `answers`, `release` and `units`) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
+- `tests-reach` (259 at I7's first PR, 260 since #1556 added github-client's `app`, 259 since step 3, net, #1557, and at step 4, where web-kit's `util` became settings' `secrets`, 262 at step 5, site, where web-kit's three modules and the workshop's `markdown` moved into site, 262 since step 6's third part made the panels' HTML halves modules of their own: `achievements_panel`, `activity_panel`, `liveness_panel`. That is 3 more until workshop-sync's surface is narrowed: step 9 moves the read halves there, still public, and I4's workshop step puts them behind `Board` and the ports; 262 at step 10, where industry's `mcp` went, its `remanufacture` became remanufacture's `factory`, and host's `layout`, `answers` and `units` became `layout` with `answers`, `release` and `units`; 263 at step 11, where crates/control became industry-loop and its `refresh` is nested in the `control` module, one more) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
 - God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45; 48 since the panels' HTML halves split from their reads, I7 step 6; 47 and 36,073 lines since markdown.rs went to site, step 5) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
 - God modules: workshop/src/web.rs (5,351 lines at the fork; `App` had 29 fields and 48 pub methods, and has 20 fields since I7's workshop prep gathered its kept state and channels in workshop/src/board.rs, a private module, as one `Board`), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter); workshop/src/milestones.rs (2,144), session.rs (1,482); industry/src/workshop.rs (1,807), tick.rs (1,376); mcp/src/main.rs (1,369). The `public-items` report lists the widest modules.
 - mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit was a grab-bag (replies, theme, gzip, modules; the connector and the clock went to net at I7 step 3, random bytes and the secret readers to `settings::secrets` at step 4). What was left went to site at step 5, with the workshop's Markdown renderer, so site holds what the web servers share and web-kit is gone.
@@ -624,11 +625,23 @@ the departure is named.
 
 ### R8 Inward dependencies
 
-See "R8 breaks in the graph" under "Crate graph" (`core-inward` 1, control's
-factory-api; queue's settings went in I3). Since I7's first pull request two
-more edge checks hold the graph: `adapters-inward` 2 (gateway and mcp name
-settings) and `shared-inward` 1 (web-kit named settings), 0 since step 3 (net). The target graph,
-with its layers, is under "Crate graph", "The target (I7)".
+See "R8 breaks in the graph" under "Crate graph" (`core-inward` 1 until
+I7 step 11, control's factory-api; queue's settings went in I3). Since I7's
+first pull request two more edge checks hold the graph: `adapters-inward` 2
+(gateway and mcp name settings) and `shared-inward` 1 (web-kit named
+settings), 0 since step 3 (net). The target graph, with its layers, is under
+"Crate graph", "The target (I7)".
+
+- The core's use of tehas's types (`core-inward` 0 since I7 step 11, by a
+  move): control reads factory-api's `Status`, `Limit`, `LimitSet` and
+  `RefreshAsk` (industry-loop/src/control/mod.rs:11,
+  control/refresh.rs:23). Step 11 made control a module of industry-loop, a
+  shell crate, so no core crate's Cargo.toml names factory-api and the
+  check counts 0. The use did not change: it is written here, not fixed. A
+  status type of control's own would copy most of `Status`. The module's
+  other uses are held at 0 by `loop-control-inward` (no settings, adapter,
+  wire, net, site or sibling module) and by the core globs of
+  `core-effects`, `core-untyped` and `core-supplier-words`.
 
 ### R9 and R10
 
