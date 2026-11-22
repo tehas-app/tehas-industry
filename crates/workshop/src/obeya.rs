@@ -22,10 +22,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use settings::secrets::same;
 
-use crate::auth::Served;
 use crate::github;
 use crate::milestones;
 use crate::ticket_chat;
+use workshop_auth::Served;
 
 /// The sentences tehas-obeya matches in an answer's `"error"`.
 pub mod says;

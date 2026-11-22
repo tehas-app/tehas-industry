@@ -15,12 +15,12 @@ use serde_json::Value;
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::auth::{Auth, Oauth};
 use workshop::github::Gh;
 use workshop::store::Store;
 use workshop::web::{
     App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
 };
+use workshop_auth::{Auth, Oauth};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 
@@ -338,7 +338,7 @@ async fn server_full(
     }
     if let Some(on) = wizard {
         app.wizard_with(
-            workshop::auth::WizardAccess::new("http://wizard.example".into(), "k".into())
+            workshop_auth::WizardAccess::new("http://wizard.example".into(), "k".into())
                 .with_factories(on.iter().map(|f| (*f).to_owned())),
         );
     }

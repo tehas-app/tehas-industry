@@ -18,9 +18,9 @@ use hyper::Method;
 use queue::ticket::{self, Ticket, label};
 use serde_json::{Value, json};
 
-use crate::auth::{Person, Served};
 use crate::github::{Gh, split_repo};
 use crate::store::{Filed, Store};
+use workshop_auth::{Person, Served};
 
 /// The line a filed issue's body starts with.
 pub const SHAPED: &str = "Shaped with the ticket wizard.";

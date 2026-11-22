@@ -22,7 +22,6 @@ use testing::TestDir;
 use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::auth::{Auth, Oauth, Person, challenge, form};
 use workshop::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
 use workshop::obeya::ObeyaAccess;
 use workshop::pages::Known;
@@ -30,6 +29,7 @@ use workshop::store::Store;
 use workshop::ticket_chat::{Fut, Issues, Setup};
 use workshop::watch::Floor;
 use workshop::web::App;
+use workshop_auth::{Auth, Oauth, Person, challenge, form};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 

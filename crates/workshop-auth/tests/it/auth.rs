@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use workshop::auth::{
+use workshop_auth::{
     COOKIE, Exchange, IDLE, NONCE, Oauth, STATE_TTL, SignIn, back_of, callback, clear_cookie,
     clear_nonce, form, nonce_cookie, same_origin, session_of, set_cookie, unform, wants_data,
 };
@@ -160,13 +160,13 @@ fn a_query_value_goes_and_comes_back() {
 fn a_flood_of_starts_drops_the_oldest_and_locks_no_one_out() {
     let auth = Auth::new(oauth(), Arc::new(Forge::default()));
     let site = oauth().site(false);
-    for _ in 0..workshop::auth::STATES_MAX + 50 {
+    for _ in 0..workshop_auth::STATES_MAX + 50 {
         auth.start(&site, "/", 1_000).unwrap();
     }
-    assert_eq!(auth.pending(), workshop::auth::STATES_MAX);
+    assert_eq!(auth.pending(), workshop_auth::STATES_MAX);
     // A real person's start still goes through, after the flood.
     assert!(auth.start(&site, "/", 1_100).is_ok());
-    assert_eq!(auth.pending(), workshop::auth::STATES_MAX);
+    assert_eq!(auth.pending(), workshop_auth::STATES_MAX);
     // Expired starts are swept before any is dropped.
     auth.start(&site, "/", 1_100 + STATE_TTL + 1).unwrap();
     assert_eq!(auth.pending(), 1);
@@ -251,7 +251,7 @@ async fn nothing_is_traded_for_a_code_of_another_shape_or_a_state_not_ours() {
 
 // --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
 
-use workshop::auth::{Auth, HANDOFF_TTL, Person, Seat, challenge};
+use workshop_auth::{Auth, HANDOFF_TTL, Person, Seat, challenge};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
@@ -385,7 +385,7 @@ fn a_frame_session_is_no_cookie_session() {
 
 #[test]
 fn the_wizard_key_is_compared_whole_and_never_shown() {
-    let w = workshop::auth::WizardAccess::new("http://wizard.tehas".into(), "k-secret".into());
+    let w = workshop_auth::WizardAccess::new("http://wizard.tehas".into(), "k-secret".into());
     assert!(w.admits(Some("k-secret")));
     for bad in [
         None,
@@ -523,7 +523,7 @@ fn a_github_sign_in_s_state_is_no_hand_off() {
 
 // --- The host site (spec 2026-11-08-host-bridge.md, "The host site") ---------
 
-use workshop::auth::{
+use workshop_auth::{
     HOST_COOKIE, HOST_NONCE, clear_host_site_cookie, clear_host_site_nonce, host_names,
     host_site_cookie, host_site_nonce_cookie,
 };
@@ -653,7 +653,7 @@ fn an_https_host_site_reads_its_prefixed_cookie_alone() {
 
 #[test]
 fn a_terminal_code_reads_plainly() {
-    use workshop::auth::terminal_code;
+    use workshop_auth::terminal_code;
     assert_eq!(terminal_code(&[0, 1, 2, 3, 28, 29, 30, 31]), "ABCD-6789");
     // Each byte picks one of 32 letters, so every byte value is a letter.
     assert_eq!(terminal_code(&[32, 255, 64, 96, 0, 0, 0, 0]), "A9AA-AAAA");

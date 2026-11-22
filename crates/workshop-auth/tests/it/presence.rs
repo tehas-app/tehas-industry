@@ -1,4 +1,4 @@
-use workshop::presence::{Act, Presence};
+use workshop_auth::presence::{Act, Presence};
 
 #[test]
 fn names_count_up_per_factory() {

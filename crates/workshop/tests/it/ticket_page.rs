@@ -24,7 +24,6 @@ use workshop::assets::{
     TICKET_JS,
 };
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
-use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
 use workshop::github::Gh;
 use workshop::pages;
 use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
@@ -32,6 +31,7 @@ use workshop::ticket_chat::{self, Fut, Issues, Setup};
 use workshop::ticket_parts;
 use workshop::watch::Floor;
 use workshop::web::{self, App};
+use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 

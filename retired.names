@@ -337,3 +337,13 @@ control = { path	#1569
 # Sink went to session.rs and record::day to session::day in #1566.
 \bweb::Sink\b	#1566
 \brecord::day\b	#1566
+
+# The workshop's sign-in, moved to workshop-auth in I7 step 8: callers name
+# workshop_auth::<item> and workshop_auth::presence. Auth hands out no
+# GitHub client, GitHub's authorize URL is Gh's SignIn, and ObeyaAccess is
+# workshop::obeya's.
+\bworkshop::auth\b	I7 step 8
+\bworkshop::presence\b	I7 step 8
+Auth::gh	I7 step 8
+\bauth::authorize_url\b	I7 step 8
+\bauth::ObeyaAccess\b	I7 step 8

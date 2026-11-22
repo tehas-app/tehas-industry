@@ -21,8 +21,8 @@ use queue::ticket::{self, Hold};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use serde_json::{Value, json};
 
-use crate::auth;
 use crate::tickets::{LabelEvent, Read};
+use workshop_auth as auth;
 
 use queue::ticket::label::{self, BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
 

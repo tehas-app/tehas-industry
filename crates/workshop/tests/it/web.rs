@@ -1154,7 +1154,7 @@ async fn queue_cli_fails_closed() {
 // --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
 
 use testing::TestDir;
-use workshop::auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge};
+use workshop_auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge};
 
 const LANDING: &str = "industry.example.org";
 const WIZARD: &str = "http://wizard.tehas";
@@ -1228,7 +1228,7 @@ async fn raw(
 fn frame_path(origin: &str, challenge: &str) -> String {
     format!(
         "/auth/frame?origin={}&challenge={challenge}",
-        workshop::auth::form(origin)
+        workshop_auth::form(origin)
     )
 }
 
@@ -1298,7 +1298,7 @@ async fn the_frame_page_posts_only_to_the_wizard_origin() {
     assert!(
         page.contains(&format!(
             "/auth/signin?back={}",
-            workshop::auth::form(&path).replace('&', "&amp;")
+            workshop_auth::form(&path).replace('&', "&amp;")
         )),
         "{page}"
     );
@@ -1920,8 +1920,8 @@ async fn a_message_while_a_person_holds_control_is_taken_and_they_keep_it() {
 
 #[tokio::test]
 async fn the_message_route_stands_outside_the_sign_in_and_nothing_else_does() {
-    use workshop::auth::{Auth, Oauth};
     use workshop::github::Gh;
+    use workshop_auth::{Auth, Oauth};
     let s = server().await;
     let gh = Arc::new(Gh::new(github_client::app::App {
         id: 1,

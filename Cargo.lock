@@ -2224,8 +2224,19 @@ dependencies = [
  "testing",
  "tokio",
  "wire",
+ "workshop-auth",
  "workshop-sessions",
  "zip",
+]
+
+[[package]]
+name = "workshop-auth"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "settings",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

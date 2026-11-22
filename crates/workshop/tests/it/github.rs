@@ -3354,7 +3354,7 @@ async fn a_tick_is_saved_on_the_question_as_the_person_while_it_is_unchanged() {
 
 #[test]
 fn the_authorize_url_sends_people_back_to_the_site_they_came_from() {
-    use workshop::auth::{Oauth, SignIn};
+    use workshop_auth::{Oauth, SignIn};
     let oauth = Oauth {
         client_id: "Iv1.abc".into(),
         client_secret: "never-shown".into(),

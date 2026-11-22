@@ -17,11 +17,11 @@ use testing::TestDir;
 use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge, form};
 use workshop::obeya::ObeyaAccess;
 use workshop::pages::Known;
 use workshop::store::Store;
 use workshop::web::App;
+use workshop_auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge, form};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 

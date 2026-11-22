@@ -17,11 +17,11 @@ use testing::TestDir;
 use testing::fake_github::{self, Call, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge};
 use workshop::pages::Known;
 use workshop::store::{Filed, Store};
 use workshop::web::App;
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
+use workshop_auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 
@@ -979,7 +979,7 @@ async fn a_401_from_github_ends_the_persons_sessions() {
         .frame_take(Seat::Wizard, &code, VERIFIER, now())
         .unwrap();
     let landing = r.auth.session_for(stale, now()).unwrap();
-    let cookie = format!("{}={landing}", workshop::auth::COOKIE);
+    let cookie = format!("{}={landing}", workshop_auth::COOKIE);
     assert!(r.auth.person(Some(&cookie), now()).is_some());
     let body = json!({"factory": FACTORY, "draft": "d", "title": "t", "body": "b"});
     let (s, v) = r
