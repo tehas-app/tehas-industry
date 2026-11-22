@@ -1,10 +1,12 @@
 //! The stand-ins for what the workshop reaches outside itself: GitHub as the
-//! milestones, the ticket pages and the assistant's tools reach it, the
-//! factory's start order and its own reads through the gate, and GitHub's
-//! web flow behind the sign-in. Each is a trait, so tests can stand in, and
-//! each is implemented beside its adapter (`Gh`, the gate). This is the one
-//! place I4 swaps for tehas's ports (plan
+//! milestones, the ticket pages and the assistant's tools reach it, and the
+//! factory's start order and its own reads through the gate. Each is a
+//! trait, so tests can stand in, and each is implemented beside its adapter
+//! (`Gh`, the gate). This is the one place I4 swaps for tehas's ports (plan
 //! `docs/plans/2026-11-21-coding-standard-v2.md`, I7, "What waits for I4").
+//!
+//! One adapter is kept here: `GitHubSignIn`, GitHub's web flow behind the
+//! sign-in's [`auth::SignIn`], until I4 moves it into the GitHub adapter.
 
 use std::fmt;
 use std::future::Future;
@@ -12,7 +14,6 @@ use std::sync::Arc;
 
 use factory_api::OrderShow;
 use factory_api::factory::{AnswerAsk, AnswerOutcome};
-use gate_client::AnswerFault;
 use queue::milestone::Closed;
 use queue::ticket::{self, Step};
 use serde_json::Value;
@@ -188,6 +189,10 @@ pub trait Orders: Send + Sync {
     /// to starting ready issues by its own rule.
     fn clear(&self) -> Fut<'_, OrderShow>;
 }
+
+/// Why a factory gave no outcome to a person's answer: the gate's own
+/// words, which [`Floor::answer`] hands on.
+pub use gate_client::AnswerFault;
 
 /// What [`Floor::answer`] gives: the factory's outcome, or why there is none.
 pub type Answering<'a> = std::pin::Pin<

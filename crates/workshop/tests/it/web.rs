@@ -822,6 +822,7 @@ async fn the_queue_says_what_the_overlap_hold_keeps_out() {
     let q = a.next_named("queue").await;
     assert_eq!(q["held"], json!({}));
     s.app
+        .board()
         .held_read(FACTORY, [(10, "it changes src/q.rs too".to_owned())].into());
     s.app.synced(FACTORY, view(), vec![2]).await.unwrap();
     let q = a.next_named("queue").await;
@@ -914,6 +915,7 @@ async fn queue_route_says_paused_and_why() {
     assert_eq!(q["paused"], Value::Null);
     assert_eq!(q["order"]["loose"], json!([9, 10]));
     s.app
+        .board()
         .paused(FACTORY, "the factory's status could not be read".into());
     let (_, body) = s
         .ask("GET", &format!("/api/{FACTORY}/queue"), None, None)
@@ -939,7 +941,9 @@ async fn queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it() {
     assert!(at.ends_with('Z') && at.len() == 20, "{at}");
     let age = q["age"].as_i64().expect("an age in seconds");
     assert!((0..60).contains(&age), "{age}");
-    s.app.paused(FACTORY, "GitHub did not answer".into());
+    s.app
+        .board()
+        .paused(FACTORY, "GitHub did not answer".into());
     let after = get().await;
     assert_eq!(
         after["generatedAt"], q["generatedAt"],
@@ -950,7 +954,7 @@ async fn queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it() {
 #[tokio::test]
 async fn a_move_asks_for_a_sync() {
     let s = server().await;
-    let wanted = s.app.sync_wanted(FACTORY).unwrap();
+    let wanted = s.app.board().sync_wanted(FACTORY).unwrap();
     let waiting = tokio::spawn(async move { wanted.notified().await });
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(s.queue("w1", pin9(0)).await.0, 200);
@@ -2885,7 +2889,7 @@ async fn a_queue_change_reads_nothing_with_the_persons_token() {
     // nothing is sent; a message after them comes as the next view, once the
     // stream has built it for each change before.
     for i in 0..3 {
-        f.s.app.paused(FACTORY, format!("pause {i}"));
+        f.s.app.board().paused(FACTORY, format!("pause {i}"));
     }
     let (status, got) = f
         .ask(

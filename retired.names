@@ -420,3 +420,6 @@ pages::Known	#1578
 usage::Book	#1578
 usage::SLOTS	#1578
 crates/workshop/src/obeya	#1578
+workshop::usage::Usage	#1578
+watch::AnswerFault	#1578
+\bworkshop::usage::read_live\b	#1578

@@ -6,20 +6,22 @@
 //! events of I11 will be raised from.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use queue::View;
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast};
 use wire::status::View as Status;
-use wire::usage::{Answer, LiveLine};
+use wire::usage::{Answer, LIVE_SECONDS, LiveLine};
 
-use crate::achievements::Kept as Achievements;
+use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
+use crate::store::Store;
 use net::now;
 use workshop_auth::presence::Presence;
-use workshop_sessions::session::Sink;
+use workshop_sessions::line::{Kind, Line};
+use workshop_sessions::session::{Keep as _, Sink};
 
 /// The App's kept state and its channels.
 pub struct Board {
@@ -82,6 +84,248 @@ impl Board {
             floor_read: Mutex::new(FloorRead::default()),
         }
     }
+}
+
+/// What the passes write and the routes read: each call touches the kept
+/// state alone.
+impl Board {
+    /// What the queue's keeper waits on: a move asks for a sync through it.
+    pub fn sync_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
+        self.tabs.get(factory).map(|t| Arc::clone(&t.sync))
+    }
+
+    /// What the queue's keeper waits on for the factory's events, which ask
+    /// for a sync no sooner than `queue::budget::sync_wait` lets.
+    pub fn events_seen(&self, factory: &str) -> Option<Arc<Notify>> {
+        self.tabs.get(factory).map(|t| Arc::clone(&t.events))
+    }
+
+    /// A sync of `factory` begins its read of GitHub at `at`.
+    pub fn sync_started(&self, factory: &str, at: i64) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).started = Some(at);
+        }
+    }
+
+    /// Whether `factory`'s features list `answer`, as the sync read them
+    /// (`watch::Ordering::features`).
+    pub fn answer_read(&self, factory: &str, has: bool) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).answer = Some(has);
+        }
+    }
+
+    /// The open issues the last sync of `factory` read, by number, for the
+    /// first view of a ticket page.
+    pub fn open_read(&self, factory: &str, open: BTreeMap<u64, Value>) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).open = open;
+        }
+    }
+
+    /// What the overlap hold kept out of `factory`'s start order on its
+    /// last sync, each issue with why, for the queue's page. The next
+    /// [`crate::watch::Hub::synced`] sends it.
+    pub fn held_read(&self, factory: &str, held: BTreeMap<u64, String>) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).held = held;
+        }
+    }
+
+    /// What the last sync of `factory` learnt of the issues the factory
+    /// keeps refusing, for the next.
+    pub fn stalls(&self, factory: &str) -> queue::stall::Stalls {
+        self.tabs
+            .get(factory)
+            .map(|tab| lock(&tab.synced).stalls.clone())
+            .unwrap_or_default()
+    }
+
+    /// Keeps what a sync of `factory` learnt of the issues the factory
+    /// keeps refusing ([`Board::stalls`]).
+    pub fn stalls_read(&self, factory: &str, stalls: queue::stall::Stalls) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).stalls = stalls;
+        }
+    }
+
+    /// What the last sync of `factory` read beside its view, for the line's
+    /// record.
+    pub fn line_read(&self, factory: &str, created: BTreeMap<u64, i64>, running: u32) {
+        if let Some(tab) = self.tabs.get(factory) {
+            let mut s = lock(&tab.synced);
+            s.created = created;
+            s.running = running;
+        }
+    }
+
+    /// A sync of `factory` failed, so no label changed: the tab says why.
+    pub fn paused(&self, factory: &str, why: String) {
+        let Some(tab) = self.tabs.get(factory) else {
+            return;
+        };
+        lock(&tab.synced).paused = Some(why);
+        let _ = self.changes.send(Change::Queue(factory.to_owned()));
+    }
+
+    /// What `industry status --json` printed last, if it has been read.
+    pub fn status(&self) -> Option<Status> {
+        lock(&self.status).clone()
+    }
+
+    /// The factories the settings name, whose activity the page shows.
+    pub fn known_factories(&self) -> BTreeSet<String> {
+        lock(&self.known).factories.clone()
+    }
+
+    /// What millwright's memory held of its actions, read just now.
+    pub fn set_activity(&self, acts: Vec<activity::Act>) {
+        *lock(&self.activity) = activity::Kept {
+            acts: Some(acts),
+            failed: None,
+        };
+    }
+
+    /// The memory did not read this time: the last read stays, with why.
+    pub fn activity_failed(&self, why: String) {
+        lock(&self.activity).failed = Some(why);
+    }
+
+    /// The closed issues `factory` has now, read at `at`: the last good read
+    /// of the achievements panel, replacing the failure of an earlier one.
+    pub fn closed_read(&self, factory: &str, closed: achievements::Closed, at: i64) {
+        lock(&self.achievements).set_closed(factory, closed, at);
+    }
+
+    /// The closed-issue read of `factory` failed: the cards it last gave stay,
+    /// with the failure and its time.
+    pub fn closed_failed(&self, factory: &str, why: String, at: i64) {
+        lock(&self.achievements).closed_failed(factory, why, at);
+    }
+
+    /// The history lines `factory` gave at `at`.
+    pub fn history_read(&self, factory: &str, lines: achievements::Lines, at: i64) {
+        lock(&self.achievements).set_history(factory, lines, at);
+    }
+
+    /// The history read of `factory` failed: the lines it last gave stay, with
+    /// the failure and its time.
+    pub fn history_failed(&self, factory: &str, why: String, at: i64) {
+        lock(&self.achievements).history_failed(factory, why, at);
+    }
+
+    /// The gate gave no answer this time: the last one stays.
+    pub fn usage_failed(&self) {
+        lock(&self.usage).failed = true;
+    }
+
+    /// A sync of `factory` went through, kept in `store`: the order is put in step with
+    /// `view` and Priority loses what it no longer holds back, under the
+    /// lock a move takes, so a move made while GitHub was read is kept.
+    pub async fn synced(
+        &self,
+        store: &Store,
+        factory: &str,
+        view: View,
+        next: Vec<u64>,
+    ) -> Result<(), String> {
+        let tab = self
+            .tabs
+            .get(factory)
+            .ok_or_else(|| format!("{factory} is not a factory of [workshop]"))?;
+        {
+            let _moves = tab.moves.lock().await;
+            let order = store.order(factory)?;
+            let order = queue::settle(&queue::reconcile(&order, &view), &view);
+            store.set_order(factory, &order)?;
+            let mut s = lock(&tab.synced);
+            s.view = Some(view);
+            s.read_at = Some(now());
+            s.read_from = s.started.take();
+            s.next = next;
+            s.paused = None;
+        }
+        let _ = self.changes.send(Change::Queue(factory.to_owned()));
+        Ok(())
+    }
+
+    /// A quiet note in `factory`'s chat, kept in `store`.
+    pub fn note(&self, store: &Store, factory: &str, text: &str) {
+        self.append(
+            store,
+            factory,
+            &Line {
+                kind: Kind::Note,
+                text: text.to_owned(),
+                links: Vec::new(),
+                at: now(),
+                from: None,
+            },
+        );
+    }
+
+    /// Keeps `line` in `store` and tells the windows. Its sequence number, unless the
+    /// store refused it.
+    pub fn append(&self, store: &Store, factory: &str, line: &Line) -> Option<i64> {
+        match store.append(factory, line) {
+            Ok(seq) => {
+                // No window listening is not an error.
+                let _ = self.notify.send((factory.to_owned(), seq));
+                Some(seq)
+            }
+            Err(e) => {
+                eprintln!("industry-workshop: {factory}: {e}");
+                None
+            }
+        }
+    }
+
+    /// What the page keeps of `factory`'s achievements: its closed issues and
+    /// history lines, each with its own failure, and when they were read.
+    /// None before the factory's first pass. This is the surface the page
+    /// draws from: one factory per tab, with no clone of the other factories.
+    pub fn achievements_view(&self, factory: &str) -> Option<achievements::Factory> {
+        lock(&self.achievements).factories.get(factory).cloned()
+    }
+
+    /// The achievements reads of every factory, for a view that walks them
+    /// all: the panel's All tab. The per-factory [`Self::achievements_view`]
+    /// is the surface a factory's own tab draws from, so a page that names
+    /// one factory does not copy the store of every other.
+    pub fn achievements_kept(&self) -> Achievements {
+        lock(&self.achievements).clone()
+    }
+
+    /// A line of the gate's `live --json`, read at `at` ([`read_live`]):
+    /// the streams hear of it.
+    pub fn set_live(&self, live: LiveLine, at: i64) {
+        lock(&self.usage).live = Some((live, at));
+        let _ = self.live.send(());
+    }
+}
+
+/// A std mutex's guard, poison or not: every value behind one here is whole
+/// between statements.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A line of the gate's `live --json`, or why it is not one: a line that
+/// does not read, or a row of the wrong length.
+pub fn read_live(line: &str) -> Result<LiveLine, String> {
+    let live: LiveLine = serde_json::from_str(line)
+        .map_err(|_| "a line of the gate's live stream does not read".to_owned())?;
+    if let Some(s) = &live.seconds {
+        if DateTime::parse_from_rfc3339(&s.end).is_err() {
+            return Err("the gate's live line: its end is not a time".to_owned());
+        }
+        if s.rows.iter().any(|r| r.tokens.len() != LIVE_SECONDS) {
+            return Err(format!(
+                "the gate's live line: a row is not {LIVE_SECONDS} seconds"
+            ));
+        }
+    }
+    Ok(live)
 }
 
 /// What the last sync of a factory's queue saw.

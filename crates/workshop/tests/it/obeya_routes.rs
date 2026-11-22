@@ -30,12 +30,12 @@ use workshop_sessions::session::Sink;
 use workshop_sync::board::Known;
 use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
 use workshop_sync::obeya::ObeyaAccess;
+use workshop_sync::ports::AnswerFault;
 use workshop_sync::ports::Answering;
 use workshop_sync::ports::GitHubSignIn;
 use workshop_sync::ports::{Floor, Issues};
 use workshop_sync::store::Store;
 use workshop_sync::ticket_chat::{Fut, Setup};
-use workshop_sync::watch::AnswerFault;
 
 use crate::samples;
 
@@ -619,7 +619,7 @@ async fn rig_kept(
     let floor = Arc::new(Floors::default());
     app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>);
     // A tehas 2.0 factory, as the sync reads its features.
-    app.answer_read(FACTORY, true);
+    app.board().answer_read(FACTORY, true);
     let runs = Arc::new(Runs::default());
     app.keep_consoles(BTreeMap::from([(
         FACTORY.to_owned(),
@@ -642,7 +642,7 @@ async fn rig_kept(
     if read {
         app.milestones_read(FACTORY, Ok(if release { offered() } else { milestones() }));
         app.synced(FACTORY, view(), vec![431]).await.unwrap();
-        app.open_read(FACTORY, issues());
+        app.board().open_read(FACTORY, issues());
     }
     let id = auth
         .session_for(Person::new("janit".into(), TOKEN.into()), now())
@@ -2212,7 +2212,7 @@ async fn the_stream_ends_when_the_session_does() {
         .await;
     assert_eq!(status, 200);
     // The next change the stream hears finds the session gone.
-    r.app.paused(FACTORY, "a test".into());
+    r.app.board().paused(FACTORY, "a test".into());
     let ended = next_event(&mut body, &mut buf, "signed_out").await;
     assert_eq!(ended, json!({"error": "sign in first"}));
 }
@@ -2600,7 +2600,7 @@ async fn the_millwrights_activity_on_one_ticket_newest_first() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
     assert_eq!(status, 503, "unread, never an empty list: {body}");
-    r.app.set_activity(vec![
+    r.app.board().set_activity(vec![
         act(1, 100, FACTORY, 431, "label"),
         act(2, 200, FACTORY, 431, "note"),
         act(3, 300, FACTORY, 432, "comment"),
@@ -2702,7 +2702,7 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
     use workshop_sync::ticket_chat as tc;
     let r = rig().await;
     r.tracker.issues.lock().unwrap().insert(434, planning());
-    r.app.answer_read(FACTORY, false);
+    r.app.board().answer_read(FACTORY, false);
     let session = r.session().await;
     for press in [
         json!({"issue": 434, "choice": "end", "by": "janit"}),
@@ -3391,6 +3391,7 @@ async fn the_samples_are_what_the_routes_answer() {
     let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
     samples::check("activity.unread.json", answer(status, body));
     r.app
+        .board()
         .set_activity(vec![act(1, 1_763_460_000, FACTORY, 431, "label")]);
     let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
     samples::check("activity.json", answer(status, body));
@@ -3399,7 +3400,7 @@ async fn the_samples_are_what_the_routes_answer() {
         .send("POST", "/obeya/signout", &person, Some(json!({})))
         .await;
     samples::check("signout.json", answer(status, body));
-    r.app.paused(FACTORY, "a test".into());
+    r.app.board().paused(FACTORY, "a test".into());
     let ended = next_event(&mut stream, &mut buf, "signed_out").await;
     sse.push_str(&sse_block("signed_out", &ended));
     samples::check_text("events.sse", &sse);

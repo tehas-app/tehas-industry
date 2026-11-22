@@ -17,10 +17,11 @@ use wire::status::View as Status;
 
 use crate::achievements;
 use crate::activity;
+use crate::board::{Board, read_live};
 use crate::fields;
 use crate::github::{self, Gh};
 use crate::news::News;
-use crate::ports::{Answering, Floor, Orders};
+use crate::ports::{AnswerFault, Answering, Floor, Orders};
 use crate::store::Store;
 use crate::ticket_chat::Fut;
 use crate::tickets;
@@ -147,52 +148,17 @@ impl Ordering {
 /// App implements it, so the passes name no route or page. At I11 its
 /// writes become Board's events.
 pub trait Hub: Send + Sync {
+    /// The kept state the passes write that needs nothing else of the App.
+    fn board(&self) -> &Board;
     /// A quiet note in `factory`'s chat.
     fn note(&self, factory: &str, text: &str);
-    /// What the queue's keeper waits on: a move asks for a sync through it.
-    fn sync_wanted(&self, factory: &str) -> Option<Arc<Notify>>;
-    /// What the queue's keeper waits on for the factory's events.
-    fn events_seen(&self, factory: &str) -> Option<Arc<Notify>>;
     /// A sync of `factory` went through: the order is put in step with
     /// `view`.
     fn synced<'a>(&'a self, factory: &'a str, view: View, next: Vec<u64>) -> Fut<'a, ()>;
-    /// A sync of `factory` begins its read of GitHub at `at`.
-    fn sync_started(&self, factory: &str, at: i64);
-    /// Whether `factory`'s features list `answer`, as the sync read them.
-    fn answer_read(&self, factory: &str, has: bool);
-    /// The open issues the last sync of `factory` read, by number.
-    fn open_read(&self, factory: &str, open: BTreeMap<u64, Value>);
-    /// What the overlap hold kept out of `factory`'s start order, with why.
-    fn held_read(&self, factory: &str, held: BTreeMap<u64, String>);
-    /// What the last sync of `factory` learnt of the issues the factory
-    /// keeps refusing, for the next.
-    fn stalls(&self, factory: &str) -> queue::stall::Stalls;
-    fn stalls_read(&self, factory: &str, stalls: queue::stall::Stalls);
-    /// What the last sync of `factory` read beside its view, for the line's
-    /// record.
-    fn line_read(&self, factory: &str, created: BTreeMap<u64, i64>, running: u32);
-    /// A sync of `factory` failed, so no label changed.
-    fn paused(&self, factory: &str, why: String);
     /// What `industry status --json` printed last.
     fn set_status(&self, status: Status);
-    fn status(&self) -> Option<Status>;
-    /// The factories the settings name, whose activity the page shows.
-    fn known_factories(&self) -> BTreeSet<String>;
-    /// What millwright's memory held of its actions, read just now.
-    fn set_activity(&self, acts: Vec<activity::Act>);
-    fn activity_failed(&self, why: String);
-    /// The closed issues `factory` has now, read at `at`.
-    fn closed_read(&self, factory: &str, closed: achievements::Closed, at: i64);
-    fn closed_failed(&self, factory: &str, why: String, at: i64);
-    /// The history lines `factory` gave at `at`.
-    fn history_read(&self, factory: &str, lines: achievements::Lines, at: i64);
-    fn history_failed(&self, factory: &str, why: String, at: i64);
     /// What the gate's `usage --json` printed, read at `at`.
     fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String>;
-    /// A line of the gate's `live --json`, read at `at`.
-    fn set_live(&self, line: &str, at: i64) -> Result<(), String>;
-    /// The gate gave no answer this time: the last one stays.
-    fn usage_failed(&self);
     /// What wakes `factory`'s milestones pass, when it has one.
     fn milestones_wanted(&self, factory: &str) -> Option<Arc<Notify>>;
     /// What `factory`'s milestones pass read last.
@@ -270,7 +236,7 @@ pub async fn watch(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, sink:
             eprintln!("industry-workshop: {}: {e}", f.name);
         }
         if !events.is_empty()
-            && let Some(seen) = app.events_seen(&f.name)
+            && let Some(seen) = app.board().events_seen(&f.name)
         {
             seen.notify_one();
         }
@@ -290,7 +256,10 @@ pub async fn watch(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, sink:
 /// requests, the log says so when the hold starts and when it ends, not on
 /// every sync.
 pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Watched>) {
-    let (Some(wanted), Some(events)) = (app.sync_wanted(&f.name), app.events_seen(&f.name)) else {
+    let (Some(wanted), Some(events)) = (
+        app.board().sync_wanted(&f.name),
+        app.board().events_seen(&f.name),
+    ) else {
         return;
     };
     let mut queue = Notice::default();
@@ -361,7 +330,7 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, gh: Arc<Gh>, f: A
                 if let Some(said) = queue.failed(&why) {
                     eprintln!("industry-workshop: {}: queue paused: {said}", f.name);
                 }
-                app.paused(&f.name, why);
+                app.board().paused(&f.name, why);
             }
         }
         next_sync(&wanted, &events, began).await;
@@ -455,7 +424,7 @@ pub async fn queue_pass(
     // A factory without `start-order` is older than industry manages
     // (`factory_api::LOWEST`): its queue waits, and nothing is written.
     let features = f.ordering.features().await?;
-    app.answer_read(&f.name, features.answer);
+    app.board().answer_read(&f.name, features.answer);
     if !features.start_order {
         return Err(format!(
             "the factory lacks {:?}: industry needs tehas {} or later",
@@ -463,9 +432,9 @@ pub async fn queue_pass(
             factory_api::LOWEST
         ));
     }
-    app.sync_started(&f.name, net::now());
-    let refreshes = refreshes_asked(app.status().as_ref(), &f.name, net::now());
-    let stalls = app.stalls(&f.name);
+    app.board().sync_started(&f.name, net::now());
+    let refreshes = refreshes_asked(app.board().status().as_ref(), &f.name, net::now());
+    let stalls = app.board().stalls(&f.name);
     let rules = github::Rules {
         lanes: f.lanes,
         reserved: &f.reserved,
@@ -477,7 +446,7 @@ pub async fn queue_pass(
         stalls: &stalls,
     };
     let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
-    app.stalls_read(&f.name, r.stalls.clone());
+    app.board().stalls_read(&f.name, r.stalls.clone());
     for why in r.unlabelled.iter().chain(&r.files_unread) {
         eprintln!("industry-workshop: {}: {why}", f.name);
     }
@@ -489,10 +458,10 @@ pub async fn queue_pass(
     }
     let kept = r.view.clone();
     let held = held_says(&r.held, &r.skipped);
-    app.open_read(&f.name, r.open);
-    app.held_read(&f.name, held.clone());
+    app.board().open_read(&f.name, r.open);
+    app.board().held_read(&f.name, held.clone());
     app.synced(&f.name, r.view, r.next).await?;
-    app.line_read(&f.name, r.created, r.running);
+    app.board().line_read(&f.name, r.created, r.running);
     Ok(Pass {
         view: kept,
         held,
@@ -701,7 +670,7 @@ async fn keep(
 }
 
 use factory_api::factory::AnswerAsk;
-pub use gate_client::{AnswerFault, Gate};
+pub use gate_client::Gate;
 
 use gate_client::{OK as GATE_OK, ask, ask_ok};
 
@@ -875,7 +844,7 @@ pub async fn keep_usage(app: Arc<impl Hub>, gate: Gate, factory: String) {
         let read = usage_once(&gate, &factory).await;
         if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
             eprintln!("industry-workshop: token use: {e}");
-            app.usage_failed();
+            app.board().usage_failed();
         }
         tokio::time::sleep(STATUS_EVERY).await;
     }
@@ -934,7 +903,7 @@ async fn live_once(app: &dyn Hub, gate: &Gate) -> Result<Option<i32>, String> {
         .map_err(|e| format!("the gate's live stream: {e}"))?
     {
         let at = net::now();
-        app.set_live(&line, at)?;
+        app.board().set_live(read_live(&line)?, at);
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
     Ok((!status.success()).then(|| status.code().unwrap_or(-1)))
@@ -1014,23 +983,24 @@ pub async fn achievements_pass(
             if let Some(said) = notice.worked() {
                 eprintln!("industry-workshop: {}: closed issues: {said}", f.name);
             }
-            app.closed_read(&f.name, achievements::Closed::read(issues, since), at);
+            app.board()
+                .closed_read(&f.name, achievements::Closed::read(issues, since), at);
         }
         Err(e) => {
             let why = scrub.clean(&e);
             if let Some(said) = notice.failed(&why) {
                 eprintln!("industry-workshop: {}: closed issues: {said}", f.name);
             }
-            app.closed_failed(&f.name, why, at);
+            app.board().closed_failed(&f.name, why, at);
         }
     }
     match history {
         None => {}
-        Some(Ok(lines)) => app.history_read(&f.name, lines, at),
+        Some(Ok(lines)) => app.board().history_read(&f.name, lines, at),
         Some(Err(e)) => {
             let why = scrub.clean(&e);
             eprintln!("industry-workshop: {}: history: {why}", f.name);
-            app.history_failed(&f.name, why, at);
+            app.board().history_failed(&f.name, why, at);
         }
     }
 }
@@ -1041,16 +1011,16 @@ pub async fn achievements_pass(
 pub async fn keep_activity(app: Arc<impl Hub>, memory: PathBuf) {
     let memory: Arc<Path> = memory.into();
     loop {
-        let factories = app.known_factories();
+        let factories = app.board().known_factories();
         let path = Arc::clone(&memory);
         let read = tokio::task::spawn_blocking(move || activity::read(&path, &factories))
             .await
             .unwrap_or_else(|e| Err(format!("read: {e}")));
         match read {
-            Ok(acts) => app.set_activity(acts),
+            Ok(acts) => app.board().set_activity(acts),
             Err(e) => {
                 eprintln!("industry-workshop: millwright activity: {e}");
-                app.activity_failed(e);
+                app.board().activity_failed(e);
             }
         }
         tokio::time::sleep(STATUS_EVERY).await;
@@ -1069,7 +1039,7 @@ pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
             && let Some(said) = watch.on(reading)
         {
             eprintln!("industry-workshop: {said}");
-            for f in app.known_factories() {
+            for f in app.board().known_factories() {
                 app.note(&f, &said);
             }
         }

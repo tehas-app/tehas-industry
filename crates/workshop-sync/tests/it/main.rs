@@ -11,5 +11,7 @@ mod news;
 mod obeya;
 mod progress;
 mod store;
+mod support;
 mod tickets;
 mod waits_store;
+mod watch;

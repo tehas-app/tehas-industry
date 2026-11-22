@@ -139,7 +139,7 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     let view =
         workshop_sync::github::view(&issues, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
     app.synced(FACTORY, view, Vec::new()).await.unwrap();
-    app.line_read(FACTORY, created(&issues), 1);
+    app.board().line_read(FACTORY, created(&issues), 1);
     let r = app.line_record(FACTORY, NOW, 1800, 3, None, feed());
     let q = r.queue.expect("the sync read the queue");
     assert_eq!(

@@ -215,7 +215,7 @@ impl Floor for Floors {
                 stderr: String::new(),
             };
             ask.outcome(&out)
-                .map_err(workshop_sync::watch::AnswerFault::Failed)
+                .map_err(workshop_sync::ports::AnswerFault::Failed)
         })
     }
 }
@@ -463,7 +463,7 @@ async fn server_read(
     app.keep_floor(Arc::new(Floors(fake.clone())));
     // A tehas 2.0 factory, as the sync reads its features.
     if let Some(has) = answer {
-        app.answer_read(MANAGED, has);
+        app.board().answer_read(MANAGED, has);
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -752,7 +752,7 @@ fn synced_as_github(s: &Server, numbers: &[u64]) {
         .iter()
         .map(|&n| (n, s.fake.issues.lock().unwrap()[&n].clone()))
         .collect();
-    s.app.open_read(MANAGED, open);
+    s.app.board().open_read(MANAGED, open);
 }
 
 #[tokio::test]

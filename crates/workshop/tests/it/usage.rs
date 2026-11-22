@@ -29,7 +29,7 @@ fn narrow(v: &Value, factory: &str) -> Value {
 
 /// `v`, a line of `live --json`, as the workshop reads it.
 fn live_read(v: &Value) -> Result<LiveLine, String> {
-    usage::read_live(&v.to_string())
+    workshop_sync::board::read_live(&v.to_string())
 }
 
 fn draw(v: &Value, age: i64, failed: bool) -> String {

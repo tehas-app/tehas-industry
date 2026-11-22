@@ -82,24 +82,6 @@ impl Row for Flow {
     }
 }
 
-/// A line of the gate's `live --json`, or why it is not one: a line that
-/// does not read, or a row of the wrong length.
-pub fn read_live(line: &str) -> Result<LiveLine, String> {
-    let live: LiveLine = serde_json::from_str(line)
-        .map_err(|_| "a line of the gate's live stream does not read".to_owned())?;
-    if let Some(s) = &live.seconds {
-        if DateTime::parse_from_rfc3339(&s.end).is_err() {
-            return Err("the gate's live line: its end is not a time".to_owned());
-        }
-        if s.rows.iter().any(|r| r.tokens.len() != LIVE_SECONDS) {
-            return Err(format!(
-                "the gate's live line: a row is not {LIVE_SECONDS} seconds"
-            ));
-        }
-    }
-    Ok(live)
-}
-
 /// `live` with the rows of `factory` only.
 pub fn live_of(live: &LiveLine, factory: &str) -> LiveLine {
     LiveLine {
