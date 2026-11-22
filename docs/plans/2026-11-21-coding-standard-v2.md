@@ -578,8 +578,9 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
 3. `net`. Add `crates/net/Cargo.toml` to `shared-inward`'s files and
    `net` to `core-inward`'s pattern. `core-effects` reads `net::now` in
    place of `web_kit::now`.
-4. `settings::secrets`. web-kit's settings edge goes: `shared-inward` 1
-   to 0. `is_login` moves to `queue::login` (github_setup.rs's private
+4. `settings::secrets`. (web-kit's settings edge went at step 3, not
+   here: the connector was its only reader, so `shared-inward` fell 1 to
+   0 with net.) `is_login` moves to `queue::login` (github_setup.rs's private
    copy goes, and millwright's `pulls::is_login` asks queue), `is_tag` to
    `queue::milestone` and `is_repo` to `queue::login`; their callers move
    with them.
@@ -926,3 +927,4 @@ of main, each grade.
 | 2026-11-22 | The I0 review's checks: the fakes count, `github-calls` sees `ask` and `list`, `chat-wire` widened, new `github-statuses`, four R7 test checks, two page checks, locks at 0, Floors; Obeya's answers pinned by tests and public (`docs/contract.md`, the owner's call), the four sentences in `workshop::obeya::says`, new Obeya and gateway samples | #1552 |
 | 2026-11-22 | I6, second part: fleet's report reaches a factory through `Backend` (its `Ssh` backend, the same words); the cleaner's command and a host step's `tehas` line written once in backend.rs; gate-client's factory reads named and typed, industry's own through an `Answer` (a `Value` inside until I8), and the gate history read into `GateAnswer`; gate-client and engineer's factory traits stay, the reasons in architecture.md, the MCP reads added to I8; `tehas-install-layout` widened to `{}/tehas/` paths, 35 at the base to 32, `tehasbot-commands` 4 to 3, `untyped-signatures` 544 to 540; no factory-api item added or changed. "Done when" holds for industry and fleet, not for millwright's ssh lines | #1553 |
 | 2026-11-22 | The owner chose I7's carve ("ports first"; D1 gate-client stays its own crate, so the brief's fold is dropped; D2 web-kit into net, site and `settings::secrets`; D3 to D6 as the brief). I7, first part: the carve, the order of pull requests, what waits for I4, the contract effects and the risks written in I7; tehas#2782 added to I9; the target crate graph in R8's layers in docs/architecture.md; new checks `tests-reach` 259 (every `pub mod` under src, with the reports `tests-reach-crates` 220 and `tests-reach-nested` 39), `adapters-inward` 2, `shared-inward` 1, `exit-outside-industry` 0. After review: fleet onto `provision::layout`, patterns move with names, `loop-control-inward` at the rename, tests before moves, move pull requests merged with a merge commit, `is_login`, `is_repo` and `is_tag` to queue, tehas#2782's confirmed verb `tehas answer` in I9. No code changed | #1554 |
+| 2026-11-22 | I7 step 3, `net`: web-kit's connector (`https`, `https_only`, `https_tuned`, `Https`, `Resolver`, `Addrs`, `Tuning`), settings' `safe_hosts` with `is_server_url`, and `now` moved into the new crate `net` (a pure `git mv` commit, then the edits); every caller asks net, with no re-export left in web-kit or settings. web-kit's settings edge went with the connector, so `shared-inward` 1 to 0 here, not at step 4; `tests-reach` 259 to 258; `core-effects` reads `net::now` (0), `core-inward` names net (1); every other count unchanged. Surface unchanged | #1557 |

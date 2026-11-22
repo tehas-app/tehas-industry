@@ -243,3 +243,15 @@ pub const OFF: i32	#1534
 # settings::workshop_files, in I5.
 industry::edit	#1549
 \bSTART_FILES\b	#1549
+
+# web-kit's connector and clock, and settings' safe hosts with is_server_url,
+# moved into net in I7 step 3.
+settings::safe_hosts	#1557
+settings::is_server_url	#1557
+web_kit::connect	#1557
+web_kit::https	#1557
+web_kit::Https	#1557
+web_kit::Resolver	#1557
+web_kit::Addrs	#1557
+web_kit::Tuning	#1557
+web_kit::now	#1557
