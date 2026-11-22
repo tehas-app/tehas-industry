@@ -8,13 +8,13 @@ use super::check;
 use super::creds;
 use super::front;
 use super::machine;
-use super::names;
 use super::preflight;
 use super::prompt::Prompt;
 use super::settings_phase::{self, Needs};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::layout::answers::{self, Answers};
+use service_containers::names;
 
 /// The loop's unit, which reads the App's key and ID from the shared layer.
 const LOOP: &str = "industry-loop.service";

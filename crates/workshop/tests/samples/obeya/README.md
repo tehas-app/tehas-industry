@@ -37,7 +37,7 @@ What industry hands tehas-obeya, as the tests make it:
   (`crates/workshop/tests/it/fragment.rs`).
 - `config.json` and `install.json` are what `industry obeya create` writes
   and where it puts the secrets, the key and the program
-  (`crates/industry/tests/it/obeya.rs`). `industry_version` is steadied to
+  (`crates/service-containers/tests/it/obeya.rs`). `industry_version` is steadied to
   `0.0.0`.
 
 A test fails when what it makes differs from the file here. When the change
