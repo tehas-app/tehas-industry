@@ -671,6 +671,24 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
 12. provision. The ANALYTICS path and the contract.md "sends" row move
     with it. fleet moves onto `provision::layout` and its release names,
     drops `layout.rs`, `releases.rs` and its dev-dependency on industry.
+    Done as a move: the eleven modules and the layout went whole, with
+    their tests. Three things they reached in industry went first, so
+    provision names no loop module: the file lock (`lock_as`, `Held`,
+    `Locked`) to settings beside `write_atomic`, since the loop, om, the
+    millwright, the remanufacture send, the archive and the history take
+    one (and industry-loop, which takes the loop's lock at step 14, cannot
+    depend on provision); the alerts' `stamp` to `wire::stamp`, which the
+    disk guard and the status view write too; and the liveness probe's impl
+    on `Incus`, now industry's, on `Incus::run_incus`. fleet's releases.rs
+    keeps its check of a release on GitHub, less the copied names; the
+    fleet's directory and plan file join `provision::layout`. The tests that
+    run the built program stay in industry (adopt_command.rs,
+    disk_command.rs, journal_command.rs, lifecycle_command.rs,
+    supported.rs, bootstrap_download.rs), and the fake GitHub of industry's
+    tests/it/common went to `testing::fake_github_app`, so both crates' tests
+    share it. Each container's steps still come from `provision::create`
+    (`Step::new`, `unless_cmd`, `input`, `boot_step`, public now), so
+    service-containers depends on provision as the table says.
 13. service-containers. The WORKSHOP_RS path moves with it. Since step
     10 each container's units (`workshop_units`, `concierge_units`,
     `wizard_units`, `obeya_units`, with their tables) sit in its own module,

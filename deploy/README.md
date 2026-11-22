@@ -425,7 +425,7 @@ What it does, in order:
    75 and is worth running again later;
 2. reads the cursor from `<dir>/history/<project>/cursor`, or tehas's own
    start when there is no file (the value is `FIRST_CURSOR` in
-   `crates/industry/src/archive.rs`, and the command refuses a line that is
+   `crates/provision/src/archive.rs`, and the command refuses a line that is
    not a cursor); then asks the machine for its ids, so a factory that is not
    up is said before anything is written here;
 3. makes a directory under `/tmp` on the machine with `mktemp -d`, as the
