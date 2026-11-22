@@ -277,8 +277,12 @@ its own, separate and typed: I7 does not fold it into factory-api.
 
 ## Crate graph
 
+Today's graph, then the target of step I7.
+
+### Today
+
 Normal dependencies on workspace crates, from each `Cargo.toml` at the
-fork. Lines of `src/` in brackets.
+fork, with the changes since named. Lines of `src/` in brackets.
 
 **Core** (pure decisions):
 
@@ -330,6 +334,85 @@ fork. Lines of `src/` in brackets.
 - fleet dev-depends on industry, which depends on fleet.
 - Module cycles inside crates: workshop github and ticket_chat, github and fields, github and milestones (the adapter implements a domain trait and uses domain types); industry create and lifecycle; industry host and workshop, wizard, obeya, concierge.
 - The core's modules in the shell crates use adapter modules: workshop obeya.rs and wizard_api.rs (`walk_back`, said to be pure) use `crate::github`; industry tick.rs and liveness.rs use `backend::Output`.
+
+### The target (I7)
+
+The carve the owner chose on 2026-11-22 ("ports first"; plan, I7). The
+crates are in R8's layers, and a crate depends only on crates in its own
+layer or the layers above it in this list, as each layer's rule says. The
+`architecture.toml` check that holds each rule is named beside it; the
+edge checks of a new crate come in the pull request that creates it.
+
+**1. Core** (pure decisions; `core-effects`, `core-untyped`,
+`core-supplier-words`, `core-inward`):
+
+- decision, ticket-text, rubrics, queue: none
+- control's pure modules, as `industry-loop/src/control/` (a module of a
+  shell crate, step 11). The core globs follow them there, so the module
+  is held pure as the crate is now.
+
+**2. Shared types and helpers** (depend on the core only; `shared-inward`):
+
+- factory-api: none. No item added in I7 (D1)
+- wire: factory-api, queue
+- net (new; web-kit's connector, the safe hosts, `now`): none
+- site (new; web-kit's replies, gzip, modules and theme, the workshop's
+  markdown): none
+- testing (dev only): none
+
+web-kit goes (D2), so the break web-kit -> settings goes with it.
+
+**3. Adapters, and settings beside them** (an adapter names no settings
+and no shell crate, `adapters-inward`; settings names no adapter or shell
+crate, `shared-inward`):
+
+- github-client (with github-app as `app`): net
+- gate-client (kept, typed; D1): factory-api
+- model-client: net
+- mcp: factory-api, queue, net, site (its settings edge goes with its
+  settings view)
+- gateway: net, site (likewise)
+- settings (with `settings::secrets`): decision, queue, net
+
+**4. Shell libraries** (features; the edges between them below):
+
+- workshop-sessions: site, net, settings, queue, wire, factory-api
+- workshop-auth: site, settings
+- workshop-sync: workshop-sessions, workshop-auth, github-client,
+  gate-client, factory-api, mcp, model-client, queue, wire, settings, net
+- industry-loop (crates/control renamed): decision, factory-api, queue,
+  wire, settings, gateway, github-client (reviews, until I4), net
+- provision: factory-api, settings, wire, queue, github-client, net,
+  industry-loop (`limit_known` only, D3)
+- service-containers: provision, settings, github-client, patrol, site
+- industry-host: provision, service-containers, fleet, github-client,
+  settings, net, millwright (`creds.rs:433`, until I4)
+- millwright, engineer, fleet, patrol, remanufacture: as today, with
+  web-kit read as net, site or settings. fleet drops its dev-dependency on
+  industry
+
+Edges inside this layer, each held by a check over the new crate's
+`Cargo.toml`, added with the crate: workshop-sessions and workshop-auth
+name no workshop-sync, workshop or github-client (0); provision names no
+industry-host or service-containers (0), and industry-loop once (D3);
+service-containers names no industry-host or industry-loop (0);
+industry-host names millwright once until I4.
+
+**5. Binaries** (the shell's entry points; ExitCode for `industry` only
+here, `exit-outside-industry`):
+
+- industry: everything above it needs (main.rs, `host/cli.rs`,
+  `release::version()`, om, the millwright glue, the gate dispatch)
+- workshop (`industry-workshop`): workshop-sync, workshop-sessions,
+  workshop-auth, site, net and the rest
+- wizard, concierge, xtask: as today, with web-kit read as net, site or
+  settings
+
+Two edges stay until I4 and are written as departures: industry-host ->
+millwright, and the workshop's use of workshop-sync's `Gh` (14
+`as_person` calls), which the ports' calls replace. Whether each crate's
+tests reach 5 of its modules or fewer (D4) is `tests-reach`, listed per
+crate by the `tests-reach-crates` report.
 
 ## Contract
 
@@ -514,7 +597,10 @@ the departure is named.
 ### R8 Inward dependencies
 
 See "R8 breaks in the graph" under "Crate graph" (`core-inward` 1, control's
-factory-api; queue's settings went in I3).
+factory-api; queue's settings went in I3). Since I7's first pull request two
+more edge checks hold the graph: `adapters-inward` 2 (gateway and mcp name
+settings) and `shared-inward` 1 (web-kit names settings). The target graph,
+with its layers, is under "Crate graph", "The target (I7)".
 
 ### R9 and R10
 

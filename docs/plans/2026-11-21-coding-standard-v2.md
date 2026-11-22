@@ -473,12 +473,205 @@ seams (see the I6 note above).
 - settings into a few views per consumer, in place of 230 public items
   in one lib.rs (from I5).
 
-Each piece gets a small public surface, and its tests move to it. The
-cut is the step's to settle from the map. Ask the owner before the first
-carve.
+Each piece gets a small public surface, and its tests move to it.
 
 Done when: no crate's tests reach into more than a few of its modules,
 and the crate graph holds R8.
+
+#### The owner's choices (2026-11-22)
+
+The session drafted three carves ("fewest moves", "knowledge first",
+"ports first"), had two judges rank them, and put a decision brief to the
+owner. The owner chose:
+
+- **The carve:** "ports first", as the brief wrote it, with the grafts
+  from the other two. It is the table below.
+- **D1, gate-client:** it stays its own crate, typed, as #1553 left it.
+  The brief proposed folding it into factory-api as a `Gate` backend; the
+  owner did not take that. So the brief's step 3 is dropped, with the
+  typed gate words in `wire::gate` that came with it, and factory-api
+  gains no item in I7.
+- **D2, web-kit:** split by knowledge into `net`, `site` and
+  `settings::secrets`. web-kit goes.
+- **D3, `limit_known`:** it stays in industry-loop (it is in
+  control/src/lib.rs today, so the rename of step 11 takes it there), and
+  provision depends on industry-loop for it. It does not become a
+  factory-api item.
+- **D4, "a few modules":** at most 5 of a crate's modules named by its
+  tests. The check `tests-reach` measures it (see "Checks" below).
+- **D5, names:** `net`, `site`, `workshop-sessions`, `workshop-auth`,
+  `workshop-sync`, `provision`, `service-containers`, `industry-loop`
+  (`loop` is a keyword), `industry-host`.
+- **D6, the fallback:** if the 210 s gate budget breaks, merge pairs:
+  workshop-sessions with workshop-auth, provision with
+  service-containers.
+
+#### The target crates
+
+| Crate | Takes | Public surface | Depends on |
+| --- | --- | --- | --- |
+| net (new) | web-kit `connect.rs`, `settings/src/safe_hosts.rs`, `now()` (until R3 injects clocks) | `https`, `https_only`, `https_tuned`, `Https`, `Resolver`, `safe_hosts::*`, `now`; about 12 items | none |
+| site (new) | The rest of web-kit (reply, gzip, modules, theme) and workshop `markdown.rs`. `kit.js` stays in `crates/workshop/assets` | The answer helpers, `gzip`, `modules::plain`, `theme::*`, `markdown::render`; about 30 items | none |
+| settings | web-kit's secret readers (`secret`, `group_secret`, `group_mode_ok`, `hex`, `same`, `random`, `random_id`) as `settings::secrets`, and one view per consumer (the I5 hand-off). `is_repo`, `is_login` and `is_tag` go to their owners | `load`, `check`, `edit`, `secrets`, one `view::<consumer>` each. The file structs and `*_key_env` stay in lib.rs, where the generator reads them. Under 60 items at the root, from 230 | net, decision, queue |
+| github-client | github-app as `app` (one KEY const, one mint parse) | Today's `Client` plus `app::{App, Scope, ...}`. It becomes the ports' GitHub adapter at I4 | net |
+| gate-client (kept) | Nothing: as #1553 left it, the gate's reads typed (D1) | As today | factory-api |
+| factory-api (kept) | Nothing (D1) | As today; no item added | none |
+| workshop-sessions (new) | session, rpc, pacer, shift, ask, scrub, scratch, shell, leftovers, feed, relay, `line` (Line, Kind), and `Sink`/`Input` from `web.rs`. It does not own `store.rs`: a `Keep` trait holds the nine store calls it makes | `Session`, `Spec`, `Keep`, `Passed`, `Waits`, `Line`, `Kind`, `PASS_PROMPT`; about 25 items | site, net, settings, queue, wire, factory-api |
+| workshop-auth (new) | `auth.rs`, `presence.rs`. The GitHub exchange sits behind `SignIn { authorize_url, exchange }`. `Auth::gh()` (17 callers) goes | `Auth`, `Person`, `Seat`, `Served`, `WizardAccess`, `ObeyaAccess`, `Cookies`; about 20 items, from 86 | site, settings |
+| workshop-sync (new) | github.rs and fields.rs (both whole until I4), milestones, ticket_chat, tickets, progress, flow, `obeya.rs` (with `obeya/says.rs`), assistant, news, watch, `store.rs` (typed blobs; implements `Keep`), the read halves of achievements, activity and liveness. New: `board.rs` (App's kept state and channels, the one place for I11's dispatcher) and `ports.rs` (Forge, Issues, Orders, Floor, Reads, the `SignIn` impl: the one place I4 swaps) | `Board`, `spawn`, `ports::*`, `Releases`, `release_tracker`. Wide until I4, written as an R5 departure | workshop-sessions, workshop-auth, github-client, gate-client, factory-api, mcp, model-client, queue, wire, settings, net |
+| workshop (kept, binary and web) | Stays at `crates/workshop`: main, web.rs and web/*, wizard_api, pages, assets, fragment, the panels, attach, terminal, console, report. So ROUTES, WEB, FRAGMENT, `xtask web` and the import maps do not move | `industry-workshop`, plus `App` and `serve` for its own tests | workshop-sync, workshop-sessions, workshop-auth, site, net and the rest |
+| provision (new) | create (with Runner and System), adopt, lifecycle, hold, journal, archive, analytics, history, disk, `backend.rs` (Incus), `github.rs` (whole until I4), and `provision::layout` (host layout, units, answers, release REPO and files, service addresses, fleet's `layout.rs` and `releases.rs` copies) | `Runner`, `Step`, `Machine`, `create`, `adopt`, `lifecycle::*`, `Incus`, `disk::*`, `archive`, `layout::*`; about 60 items, from 88 in create.rs alone | factory-api, settings, wire, queue, github-client, net, industry-loop (D3 only) |
+| service-containers (new) | The workshop, wizard, obeya and concierge containers, toolchain, `host/names.rs`, their units. `workshop-skills` stays where it is, included by relative path | `*::create`, `names::apply`, `Toolchain`; about 15 items | provision, settings, github-client, patrol, site |
+| industry-loop (crates/control renamed) | control (as pure `control/` modules), tick, status, alerts, liveness, line, reviews, usage, usage_db, refused, lock/load/save. `status::view` takes the installed skill repos as an argument. `Reader::from_secrets` moves to main.rs | `run`, `status::{Snapshot, View}`, `usage::Totals`, `lock`, `control::*` for tests; about 20 items | decision, factory-api, queue, wire, settings, gateway, github-client (reviews, until I4), net |
+| industry-host (new) | `host/*` except `cli.rs` and `release.rs`'s `version`; `ops.rs` | `init`, `check`, `upgrade`, `secrets`, `github::setup`, `creds::layer`, `Op`; each returns `Result<_, Stop>` | provision, service-containers, fleet, github-client, settings, net, millwright (`creds.rs:433`, until I4) |
+| industry (kept, binary) | main.rs, `host/cli.rs` (USAGE, parse), `release::version()` (stays: `env!("CARGO_PKG_VERSION")`), om, the millwright glue, the gate dispatch. ExitCode is built only here | The `industry` binary | all of the above |
+
+Also: `industry/src/mcp.rs` is dead code and is deleted.
+`industry/src/remanufacture.rs` folds into the remanufacture crate. fleet
+drops its copies and its dev-dependency on industry. The other crates
+(decision, ticket-text, rubrics, queue, wire, model-client, mcp, gateway,
+millwright, engineer, wizard, concierge, patrol, remanufacture, fleet,
+testing, xtask) keep their place; `docs/architecture.md`, "Crate graph",
+draws today's graph and the target.
+
+#### The order of pull requests
+
+Each move is a pure `git mv` commit, with the edits in a separate commit,
+so 1.0.x patch ports follow the renames. Each pull request shows `cargo
+xtask surface check` clean and every `architecture.toml` "Now" count it
+does not mean to move unchanged, before and after.
+
+1. **Docs and checks** (this section, the target graph, and the checks
+   below at today's counts).
+2. Fold github-app into `github_client::app`. Drop `GITHUB_APP` from the
+   generator. Add `github_app` to retired.names.
+3. `net`. Add `crates/net/Cargo.toml` to `shared-inward`'s files.
+4. `settings::secrets`. web-kit's settings edge goes: `shared-inward` 1
+   to 0.
+5. `site`. Delete web-kit. Add `web_kit` to retired.names, and
+   `crates/site/Cargo.toml` to `shared-inward`'s files in place of
+   web-kit's.
+6. Workshop prep inside the crate, so no crate yet: the store keeps typed
+   blobs; add the `Keep` trait and `board.rs`; split the read and HTML
+   halves of the panels; move `mask_secrets` into scrub.
+7. workshop-sessions. Measure the time budget here and write it in the
+   pull request.
+8. workshop-auth, with `SignIn`.
+9. workshop-sync, with `ports.rs`. The OBEYA and OBEYA_SAYS paths move,
+   with `obeya-sentences`' allowed path and the contract.md
+   release-tracker row.
+10. Industry prep inside the crate: pass the version in (`create.rs:2498`,
+    `obeya.rs:319`), with a test that an install writes 1.0.0, not 0.1.0;
+    move `status::view`'s skill repos and `from_secrets` as in the table;
+    delete mcp.rs and move remanufacture.rs; build the layout module.
+11. Rename crates/control to industry-loop. The core globs point at
+    `industry-loop/src/control/**`. `core-inward` goes from 1 to 0, and
+    the pull request says this is a move.
+12. provision. The ANALYTICS path and the contract.md "sends" row move
+    with it.
+13. service-containers. The WORKSHOP_RS path moves with it.
+14. industry-loop takes the loop modules.
+15. industry-host. The CREDS path and the contract.md "file" row move
+    with it.
+16. Settings views, one pull request per consumer, once that consumer's
+    crate exists.
+17. Close: `tests-reach` at 5 or under in every crate, the edge checks at
+    0 or at written departures, the crate graph redrawn, and the result
+    graded under R5 and R8.
+
+Steps 6 to 9 should land before I4 reaches the workshop. Plan that with
+the I4 session.
+
+**The edge rules of the new crates** are added in the pull request that
+creates each crate, not here: a check whose files match nothing yet
+counts 0 and holds, which hides a hole. Each is an R8 check over the new
+crate's `Cargo.toml` lines, in the form of `core-inward`:
+
+- step 7 and 8: workshop-sessions and workshop-auth name no
+  workshop-sync, workshop or github-client (max 0);
+- step 12: provision names no industry-host or service-containers (max
+  0). It names industry-loop once, for `limit_known` (D3); its own check
+  holds that at 1 with the reason, since the brief's rule "provision
+  names no loop" and D3 cannot both be 0;
+- step 13: service-containers names no industry-host or industry-loop
+  (max 0);
+- step 15: industry-host names millwright once, at `creds.rs:433`, until
+  I4 (max 1, with that reason).
+
+Each new adapter or shared crate goes into the files of `adapters-inward`
+or `shared-inward` in the same pull request.
+
+#### Checks
+
+Added in step 1, at the counts of 9e84884c, each with a why and its aim
+in `architecture.toml`:
+
+| Check | Rule | Now | Aim | What it counts |
+| --- | --- | --- | --- | --- |
+| `tests-reach` | R5 | 220 | 5 or under in each crate | `pub mod` lines in each crate's lib.rs, factory-api and wire aside |
+| `tests-reach-crates` (a report) | R5 | 220 | as above | the same, listed per crate |
+| `adapters-inward` | R8 | 2 | 0 | an adapter's `Cargo.toml` naming settings or a shell crate: gateway and mcp name settings |
+| `shared-inward` | R8 | 1 | 0 | a shared crate's or settings' `Cargo.toml` naming settings, an adapter or a shell crate: web-kit names settings |
+| `exit-outside-industry` | R9 | 0 | 0 | `ExitCode` in library code outside crates/industry |
+
+`tests-reach` counts the modules a crate exposes, not the modules its
+tests name, because the architecture test counts lines that match and
+cannot count distinct names. A `pub mod` line is one module, once, and an
+integration test can name no other. The count is close to the reach:
+today the tests name every public module but a few (workshop 45 of 45,
+industry 30 of 32, millwright 17 of 21; the why lists each). A sum cannot
+say "5 in each crate", so the report lists each crate and the ratchet
+makes every change of the sum a reviewed one. Counting `use
+<crate>::<module>` lines in the tests was the other way; it counts lines,
+so a crate would move when a test file adds an import, not when a module
+opens or closes.
+
+#### What waits for I4
+
+- github.rs (2,783 lines) and fields.rs split into the GitHub adapter.
+  Until then they move whole.
+- milestones' `Forge`, ticket_chat's `Issues` and assistant's `Reads`
+  become port calls. Their stand-ins sit in `workshop_sync::ports`.
+- The 14 `Gh::as_person` calls become port calls with a Person actor.
+  This is when the workshop's use of workshop-sync's `Gh` goes.
+- `SignIn` gives way to the ports' identity.
+- The 401 read from error text becomes a named failure.
+- `pull-structs` falls from 8 to 1, and control's mergeable words leave
+  `core-supplier-words`.
+- reviews.rs, om's tracker, provision's github.rs, github_setup,
+  skill_repos and create's release download move onto the ports.
+- The industry-host -> millwright edge (`creds.rs:433`) goes with the
+  adapter.
+- Board's channels become I11's dispatcher. Their typed events need the
+  ports' types.
+
+#### Contract effects, and how each is kept
+
+| Effect | How it is kept |
+| --- | --- |
+| `api/surface-1.0.txt` | No line changes, with no exception: D1 adds no factory-api item. Every pull request runs `cargo xtask surface check` with no diff. tehas-e2e, which pins `factory-api` by tag, needs no change |
+| Generator paths | Five consts move, each in its own pull request: ANALYTICS, WORKSHOP_RS, CREDS, OBEYA and OBEYA_SAYS. GITHUB_APP is deleted. These stay put: MAIN, HOST_CLI, ROUTES, WEB, FRAGMENT, settings SOURCE and `secrets()` |
+| Exit statuses | ExitCode stays in crates/industry, so the generator's exits walk stays true. `exit-outside-industry` fails if a library crate names ExitCode |
+| Release version | `version()` stays in the 1.0.0 crate and is passed into provision and the services. A test checks the installed version |
+| Binaries, release, deploy | `industry` and `industry-workshop` keep their packages. release.yml's `-p` list, release-programs, workshop-skills, pack-release.sh, deploy/install and the units do not change. The version bump stays in crates/industry/Cargo.toml |
+| Assets | `kit.js` and `industry-ask.render.js` stay in crates/workshop/assets. The concierge's and wizard's import maps and the tsc check do not change |
+| docs/contract.md | Path text only, in the pull request that moves each path: "sends", "file" and the release-tracker row |
+| architecture.toml | Globs move with their files, and the counts are shown before and after |
+| Workspace and retired.names | Members change (testing's workspace_members test holds this). retired.names gains `github_app` and `web_kit`; `gate_client` stays a name in use. For control, only its Cargo path line, since `control::` lives on as a module name |
+
+#### Risks, and the fallback
+
+| Risk | Answer |
+| --- | --- |
+| The gate is at 202 of 210 s, and eight new crates add test binaries and link time | Measure from step 3. If it goes over, merge the pairs of D6 (workshop-sessions with workshop-auth, provision with service-containers) and say so in the pull request |
+| A stale glob drops a check's count to 0 while it still "holds" | Compare every "Now" count before and after each move. New crates' edge checks come with the crate, not before it |
+| The workshop and workshop-sync stay wide until I4 | Written as an R5 departure. "Done when" is met for tests first, then for public items after I4 |
+| `core-inward` reaches 0 by moving control, not by typing the break away | The core globs on `industry-loop/src/control/**` keep its purity checked. Written in the R8 departures |
+| Edges kept until I4: industry-host -> millwright, workshop's use of workshop-sync's `Gh` | The crate's own edge check holds the first at 1 with its reason; the second is a use, not a Cargo edge, and is written in the R5 departure until I4 |
+| `tests-reach` counts what a crate exposes, so a crate could meet it with few modules and a wide root of re-exports | The `public-items` report shows a wide root; review reads both |
+| Renames make 1.0.x patch ports harder | Pure `git mv` commits, one crate per pull request, and pending patches ported first |
+| Conflicts with I4, I8 and the settings views | One view per pull request. Workshop steps land before I4's workshop step |
+| Tests that run the built binaries cannot move | Each splits into a library test in the new crate and a command test left in the binary crate |
 
 ### I8. Typed seams
 
@@ -507,6 +700,29 @@ floors.
   every change and its readers.
 - A tehas-e2e pull request where factory-api changed, and an Obeya
   issue where its routes did.
+- **The tick boxes go** (tehas#2782, open; tehas step T12). tehas 2.0
+  retires the tick box as a way to answer the factory: no comment holds a
+  box, nothing reads a tick, and an answer comes in words, by approving
+  again, or through a new factory API verb (drafted as `tehas answer`)
+  that says who answered and when. In industry it changes:
+  - the tick route, and the ticks behind it: the workshop's, which ticks
+    a planning question's box for the person (`queue::question::tick`,
+    called from `crates/workshop/src/ticket_chat.rs`), and millwright's,
+    on a release tracker (`millwright::release::tick_body`). They move to
+    the new verb through factory-api;
+  - Obeya's answer presses, which go through industry's tick and are
+    public since #1552 (`docs/contract.md`, "Obeya's answers");
+  - the act and answer samples (`act.json`, `act.answer.json`,
+    `act.reply.json` and their refusals) that pin those answers.
+
+  Readers: tehas-obeya (its presses, the samples it pins, and its
+  helper's `system-ticket.md`, told "an answer ticks one"), tehas-e2e
+  (the new verb in `factory-api`), and the docs and skills that tell a
+  person to tick. Order, from tehas#2782: tehas's verb first, then
+  industry moves to it, then tehas removes the boxes. An Obeya issue is
+  opened before anything here merges. 2.0.0 may drop the old press if
+  Obeya 1.0 moves to the new one in the trio; until then industry answers
+  both.
 
 Done when: the surface test holds the 2.0 list, and each reader of a
 changed term has its change open or merged.
@@ -610,7 +826,6 @@ Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 
 ## Open, for the owner
 
-- The carve of I7, once the map shows the crates.
 - Each contract change I9 lists, before it is made.
 
 ## Log
