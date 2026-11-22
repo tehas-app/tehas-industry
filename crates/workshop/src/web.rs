@@ -4568,7 +4568,7 @@ impl App {
         let key = web_kit::bearer(req.headers())?;
         let mut found = None;
         for s in self.senders.get()? {
-            if web_kit::same(s.key.as_bytes(), key.as_bytes()) {
+            if settings::secrets::same(s.key.as_bytes(), key.as_bytes()) {
                 found.get_or_insert(s);
             }
         }

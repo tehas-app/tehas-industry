@@ -1200,3 +1200,73 @@ fn a_factory_without_an_app_of_its_own_has_none_to_check() {
     let e = github_setup::check_factory(&r, &s, &l.settings(), "nope", "").unwrap_err();
     assert!(e.contains("no factory nope"), "{e}");
 }
+
+// GitHub's logins have single hyphens only, so a `--` is refused before any
+// call: the App's slug, and the owner of a new app, industry's or a factory's.
+
+#[test]
+fn a_conversion_whose_slug_has_a_double_hyphen_is_refused() {
+    let r = Fake::default();
+    let answer = conversion().replace("example-org-industry", "acme--industry");
+    r.on("app-manifests", 0, &answer, "");
+    let e = github_setup::convert(&r, "abc123").unwrap_err();
+    assert!(e.contains("GitHub's answer has no app slug"), "{e}");
+}
+
+#[test]
+fn a_new_apps_owner_with_a_double_hyphen_is_refused_before_github_is_asked() {
+    let (_root, l) = host();
+    without_github(&l);
+    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let r = Fake::default();
+    let mut p = Script::default();
+    p.lines.push_back("new".into());
+    let o = Options {
+        owner: Some("acme--org".to_owned()),
+        ..Options::default()
+    };
+    let e = github_setup::setup(
+        &r,
+        &l,
+        &s,
+        &l.settings(),
+        &answers().settings_url,
+        &o,
+        &mut p,
+        &mut ticks(),
+        &mut |_| {},
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("is not a GitHub account"), "{e}");
+    assert_eq!(r.count("/users/"), 0, "GitHub is not asked");
+    assert_eq!(r.count("app-manifests"), 0);
+}
+
+#[test]
+fn a_factory_apps_owner_with_a_double_hyphen_is_refused_before_github_is_asked() {
+    let (_root, l) = host();
+    factory_app_id(&l, None);
+    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let r = Fake::default();
+    let o = Options {
+        owner: Some("acme--org".to_owned()),
+        ..factory_options()
+    };
+    let e = github_setup::setup(
+        &r,
+        &l,
+        &s,
+        &l.settings(),
+        &answers().settings_url,
+        &o,
+        &mut Never,
+        &mut ticks(),
+        &mut |_| {},
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("is not a GitHub account"), "{e}");
+    assert_eq!(r.count("/users/"), 0, "GitHub is not asked");
+    assert_eq!(r.count("app-manifests"), 0);
+}

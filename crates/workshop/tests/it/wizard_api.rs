@@ -20,7 +20,7 @@ use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge};
 use workshop::pacer::Input;
 use workshop::pages::Known;
-use workshop::store::Store;
+use workshop::store::{Filed, Store};
 use workshop::web::{App, Sink};
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 
@@ -725,8 +725,8 @@ async fn change_edits_as_the_person_and_posts_no_comment() {
     assert_eq!(w[0].3["body"], format!("{SHAPED}\n\nNew text"));
     let noted = r.store.changes(FACTORY, 7).unwrap();
     assert_eq!(noted.len(), 1);
-    assert_eq!(noted[0]["login"], "janit");
-    assert!(noted[0]["at"].as_i64().unwrap() > 0);
+    assert_eq!(noted[0].login, "janit");
+    assert!(noted[0].at > 0);
     for (_, _, auth, _) in &w {
         assert_eq!(auth, &format!("Bearer {PERSON_TOKEN}"));
     }
@@ -890,7 +890,9 @@ async fn an_old_lost_press_with_no_issue_files_again() {
             FACTORY,
             "janit",
             "d",
-            &json!({"pending": true, "at": now() - 301}),
+            &Filed::Pending {
+                at: Some(now() - 301),
+            },
         )
         .unwrap();
     let (s, v) = r.file("d").await;
@@ -906,7 +908,7 @@ async fn an_old_lost_press_with_no_issue_files_again() {
 async fn a_lost_press_with_no_time_counts_as_old() {
     let r = rig().await;
     r.store
-        .set_filed(FACTORY, "janit", "d", &json!({"pending": true}))
+        .set_filed(FACTORY, "janit", "d", &Filed::Pending { at: None })
         .unwrap();
     let (s, v) = r.file("d").await;
     assert_eq!(s, 200, "{v}");

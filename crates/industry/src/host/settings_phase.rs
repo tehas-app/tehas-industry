@@ -267,7 +267,7 @@ pub fn new_key() -> Result<String, String> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut key = String::new();
     while key.len() < 40 {
-        let buf = web_kit::random::<64>()?;
+        let buf = settings::secrets::random::<64>()?;
         // 248 is the largest multiple of 62 below 256: no letter is likelier.
         key.extend(
             buf.iter()

@@ -191,6 +191,75 @@ pub struct ChatRow {
 /// The most rows of a chat one read gives: the newest of them.
 pub const CHAT_MAX: u32 = 500;
 
+/// What the wizard did for one draft of one person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(into = "FiledRow")]
+pub enum Filed {
+    /// The issue it filed.
+    Issue { number: u64, url: String },
+    /// A press began and no issue was recorded: GitHub may have made one.
+    /// `at` is when the press began; a row kept with no time has none.
+    Pending { at: Option<i64> },
+}
+
+/// A [`Filed`] as the store keeps it: `{number, url}` or `{pending: true,
+/// at}`.
+#[derive(Serialize)]
+struct FiledRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    number: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for Filed {
+    /// Any JSON reads: a row with an issue's number and address is that
+    /// issue, and every other row is a press that recorded none, with its
+    /// time when the row has one, as the workshop has always read a row.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Filed, D::Error> {
+        let row = serde_json::Value::deserialize(d)?;
+        Ok(match (row["number"].as_u64(), row["url"].as_str()) {
+            (Some(number), Some(url)) => Filed::Issue {
+                number,
+                url: url.to_owned(),
+            },
+            _ => Filed::Pending {
+                at: row["at"].as_i64(),
+            },
+        })
+    }
+}
+
+impl From<Filed> for FiledRow {
+    fn from(f: Filed) -> FiledRow {
+        match f {
+            Filed::Issue { number, url } => FiledRow {
+                pending: None,
+                at: None,
+                number: Some(number),
+                url: Some(url),
+            },
+            Filed::Pending { at } => FiledRow {
+                pending: Some(true),
+                at,
+                number: None,
+                url: None,
+            },
+        }
+    }
+}
+
+/// One change the wizard made to an issue: who, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeRow {
+    pub login: String,
+    pub at: i64,
+}
+
 const ORDER: &str = "order";
 const CURSOR: &str = "cursor";
 /// The waits the last reports named, as JSON, so the page and a restart see
@@ -430,15 +499,9 @@ impl Store {
     }
 
     /// What the wizard did for `draft` of `login` on `factory`: the issue it
-    /// filed, `{number, url}`, or `{pending: true}` when a press began and no
-    /// issue was recorded. A retry returns the first and checks GitHub for
-    /// the second.
-    pub fn filed(
-        &self,
-        factory: &str,
-        login: &str,
-        draft: &str,
-    ) -> Result<Option<serde_json::Value>, String> {
+    /// filed, or a press that began and recorded no issue. A retry returns
+    /// the first and checks GitHub for the second.
+    pub fn filed(&self, factory: &str, login: &str, draft: &str) -> Result<Option<Filed>, String> {
         match self.get(factory, &Self::draft_key(login, draft))? {
             Some(v) => serde_json::from_str(&v)
                 .map(Some)
@@ -452,9 +515,10 @@ impl Store {
         factory: &str,
         login: &str,
         draft: &str,
-        row: &serde_json::Value,
+        row: &Filed,
     ) -> Result<(), String> {
-        self.set(factory, &Self::draft_key(login, draft), &row.to_string())
+        let json = serde_json::to_string(row).map_err(|e| format!("store: {e}"))?;
+        self.set(factory, &Self::draft_key(login, draft), &json)
     }
 
     /// Drops a draft's row: GitHub refused, so nothing was filed.
@@ -874,16 +938,16 @@ impl Store {
         at: i64,
     ) -> Result<(), String> {
         let mut all = self.changes(factory, number)?;
-        all.push(serde_json::json!({ "login": login, "at": at }));
-        self.set(
-            factory,
-            &format!("wizard-change:{number}"),
-            &serde_json::Value::Array(all).to_string(),
-        )
+        all.push(ChangeRow {
+            login: login.to_owned(),
+            at,
+        });
+        let json = serde_json::to_string(&all).map_err(|e| format!("store: {e}"))?;
+        self.set(factory, &format!("wizard-change:{number}"), &json)
     }
 
     /// The changes noted for issue `number`, oldest first.
-    pub fn changes(&self, factory: &str, number: u64) -> Result<Vec<serde_json::Value>, String> {
+    pub fn changes(&self, factory: &str, number: u64) -> Result<Vec<ChangeRow>, String> {
         match self.get(factory, &format!("wizard-change:{number}"))? {
             Some(v) => serde_json::from_str(&v).map_err(|e| format!("store: changes: {e}")),
             None => Ok(Vec::new()),
