@@ -40,7 +40,7 @@ or the wrong one.
 | The App's JWT, token mint, installation, scopes | github-client `app` (github-app until I7) | github-client (mint, renew); since I7 `installation_token` is the one parse of the mint answer (github-client/src/app.rs:255); `token_answer`, which had no caller, went |
 | Secret name INDUSTRY_GITHUB_APP_KEY | settings/src/lib.rs:1677 | github-client/src/app.rs:18 (a second const; github-client does not depend on settings) |
 | INDUSTRY_GITHUB_APP_ID | settings/src/lib.rs:1686 | settings/src/lib.rs:1839 (literal), industry/src/host/github_setup.rs:350 (own const), host/settings_phase.rs:328 (literal) |
-| owner/name validity | github-client `split_repo` | settings `is_repo`, wizard `valid_repo`, millwright main.rs:342 and factory/read.rs:385 |
+| owner/name validity | github-client `split_repo` | queue::login `is_repo` (since I7 step 4; settings `is_repo` before), the shape of industry's own settings until I4 gives it to the adapter; wizard `valid_repo`, millwright main.rs:342 and factory/read.rs:385 |
 | Rate-limit signals and waits | github-client/src/limit.rs | meter.rs:62-75 (a second header parser), anonymous.rs:22-25,99-113 (a third, with its own waits) |
 | Request headers (x-github-api-version, Accept, Bearer) | github-client | lib.rs, repo.rs, download.rs, anonymous.rs (4 builders), millwright/src/github.rs |
 | The write budget per pass, refusal hold | queue/src/budget.rs, queue/src/fields.rs:183-262 | policy of the adapter held in the core (R6) |
@@ -60,7 +60,7 @@ or the wrong one.
 | Checkbox question grammar | queue/src/question.rs | workshop ticket_chat.rs:204, flow.rs:76 |
 | Comment id from `#issuecomment-` | none | workshop ticket_chat.rs:413,554, millwright/src/comment.rs |
 | Issue number bound 999_999_999 | factory-api/src/lib.rs:912 | `issue-max` 8: `const ISSUE_MAX` in concierge tools.rs:20, wizard tools.rs:41, workshop fragment.rs:50, ticket_chat.rs:31, and the bound as text ("from 1 to 999999999") in concierge tools.rs:31, wizard tools.rs:51, workshop assistant.rs:81, web.rs:2849; other bounds: gate.rs:215 1-9 digits, gateway proxy.rs:511 1-20 digits with 0, millwright main.rs:355 any u64, 6 issue-argument parsers in millwright |
-| Release tag shape and order | queue::milestone::Tag | `tag-order` 11: industry lifecycle.rs 3 (`newer`, `tag_key`, `newest_release`; one rank for every pre-release), millwright release.rs 3 (`version_at`, `version_in`, `is_version`), host/upgrade.rs 1, patrol scan.rs 1 (v optional), remanufacture 1 (no pre-release), settings `is_tag`, xtask `check_tag` |
+| Release tag shape and order | queue::milestone::Tag | `tag-order` 10: industry lifecycle.rs 3 (`newer`, `tag_key`, `newest_release`; one rank for every pre-release), millwright release.rs 3 (`version_at`, `version_in`, `is_version`), host/upgrade.rs 1, patrol scan.rs 1 (v optional), remanufacture 1 (no pre-release), xtask `check_tag`. `is_tag`, the shape of a tag a factory's settings name (any pre-release words), sits beside `Tag` in queue::milestone since I7 step 4 (settings before; 11 then) |
 | Cycle branch `feature/issue-<n>` | queue/src/pull.rs:13 | millwright/src/factory/mod.rs:1214 (a shell glob) |
 | Milestone titles, the three slots, roll and refill | queue/src/milestone.rs, release.rs | settings/src/lib.rs:2545 checks `{version}` again |
 
@@ -109,6 +109,8 @@ or the wrong one.
 | The secrets file grammar | settings/src/envfile.rs | a second reader `env_value` (lib.rs:6931, used 10 times outside), millwright.rs:32-44 (a third parser) |
 | models.json shape | settings Models | industry/src/create.rs:2293-2361 (Value) |
 | GitHub login rules ([bot], case) | queue::login `same_login`, `login_fold`, `bot_login` (since I3; settings at the fork) | 20 code lines elsewhere, among them SQL in mcp/src/main.rs:822,825,1005,1008 |
+| A GitHub login's shape | queue::login `is_login` (since I7 step 4; settings `is_login` before, and a private copy in industry host/github_setup.rs that let `--` through) | millwright `pulls::is_login` asks it for a login with the App's `[bot]` cut; mcp main.rs and workshop github.rs ask it; settings checks the App's slug with it |
+| A secret's file (mode 600, or 640 and root's for a service's group, never empty), hex, the constant-time compare, random bytes and ids | settings::secrets `secret`, `group_secret`, `group_mode_ok`, `hex`, `same`, `random`, `random_id` (since I7 step 4; web-kit lib.rs and util.rs before) | asked in 13 files of 9 crates: concierge config.rs and store.rs, engineer main.rs, fleet hex.rs (a pass-through) and keys.rs, industry host/settings_phase.rs, millwright pseudonym.rs, patrol lib.rs, wizard config.rs, workshop auth.rs, config.rs, terminal.rs and web.rs |
 | millwright.env keys (MW_*) | settings for some, bash for the rest | skills/millwright/scripts/mw-env.sh (255 lines of bash), millwright reserved.rs, mem/mod.rs; the default config dir in 5 places |
 | Key minimum length | settings `GATEWAY_KEY_MIN` | industry/src/obeya.rs:362 and wizard.rs:382 `KEY_MIN` |
 
@@ -304,9 +306,9 @@ fork, with the changes since named. Lines of `src/` in brackets.
 
 - factory-api (5,707): none
 - wire (713): factory-api, queue
-- settings (7,777): decision, queue (since I3, for `bot_login`), net (since I7 step 3, for the safe hosts)
+- settings (7,777): decision, queue (since I3, for `bot_login`; since I7 step 4 also `is_login`, `is_repo`, `is_tag`), net (since I7 step 3, for the safe hosts). It holds web-kit's secret readers as `settings::secrets` since I7 step 4
 - net (416, since I7 step 3; web-kit's connector and clock, settings' safe hosts): none
-- web-kit (644; 911 at the fork): none since I7 step 3 (settings at the fork)
+- web-kit (563; 911 at the fork, 644 at I7 step 3): none since I7 step 3 (settings at the fork)
 - testing (2,903): none (dev only)
 
 **Adapters:**
@@ -319,14 +321,14 @@ fork, with the changes since named. Lines of `src/` in brackets.
 
 **Shell and features:**
 
-- millwright (15,796): factory-api, github-client, model-client, net, queue, rubrics, settings, web-kit, wire
-- engineer (4,438): factory-api, github-client, mcp, millwright, model-client, net, queue, rubrics, settings, web-kit
+- millwright (15,796): factory-api, github-client, model-client, net, queue, rubrics, settings, wire (web-kit until I7 step 4)
+- engineer (4,438): factory-api, github-client, mcp, millwright, model-client, net, queue, rubrics, settings (web-kit until I7 step 4)
 - workshop (36,685): factory-api, gate-client, github-client, mcp, model-client, net, queue, settings, web-kit, wire (dev: millwright)
-- wizard (4,823): factory-api, github-client, model-client, net, settings, ticket-text, web-kit
+- wizard (4,823): factory-api, github-client, model-client, net, queue (since I7 step 4, for `is_repo`), settings, ticket-text, web-kit
 - concierge (3,832): factory-api, github-client, mcp, model-client, net, queue, settings, web-kit
-- patrol (4,034): net, settings, web-kit
+- patrol (4,034): net, settings (web-kit until I7 step 4)
 - remanufacture (739): none
-- fleet (3,182): factory-api, github-client, queue, settings, web-kit (dev: industry)
+- fleet (3,182): factory-api, github-client, queue, settings (dev: industry; web-kit until I7 step 4)
 - industry (29,034): control, decision, engineer, factory-api, fleet, gateway, github-client, millwright, net, patrol, queue, remanufacture, settings, ticket-text, web-kit, wire (dev: concierge, wizard, mcp)
 - xtask (4,071): web-kit
 
@@ -336,7 +338,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - control depends on factory-api and reads tehas's `Status` fields in `observe` (control/src/lib.rs:11,35-84), its `Limit` and `LimitSet` (lib.rs:97-140) and tehasbot's exit outcomes in `refresh` (refresh.rs:23,413-472) (`core-inward` 1). A status type of control's own would copy most of `Status`, so I3 left it to I7, which folds control.
 - queue takes GitHub's issue node as `Value` (blocked.rs:130-319) and control parses GitHub's mergeable words (refresh.rs:54-66): supplier shapes inside the core, though no import shows it (`core-untyped` 8, `core-supplier-words` 23).
 - At the fork rubrics read its directory itself (`load_dir`), and only tests called it. Since I3 the caller reads the files and `RubricSet::from_files` parses them (`core-effects` 0).
-- At the fork web-kit, a helper every adapter uses, depended on settings, the shell's loader, for its connector's rule (`settings::safe_hosts::is_local_ip`). Since I7 step 3 the connector and the safe hosts are net's, so the break is gone (`shared-inward` 0). web-kit/src/util.rs is grouped by kind (hex, the constant-time compare, random bytes; the clock went to net).
+- At the fork web-kit, a helper every adapter uses, depended on settings, the shell's loader, for its connector's rule (`settings::safe_hosts::is_local_ip`). Since I7 step 3 the connector and the safe hosts are net's, so the break is gone (`shared-inward` 0). web-kit/src/util.rs was grouped by kind (hex, the constant-time compare, random bytes); the clock went to net at step 3, and the rest, with the secret readers, to `settings::secrets` at step 4.
 - The adapters gateway and mcp depend on settings directly, so a supplier's adapter reads the industry's files.
 - engineer and industry depend on millwright, a feature crate, for more than its general GitHub client. industry runs the millwright pass itself (industry/src/millwright.rs uses `millwright::run`, `facts` and `tickets`; main.rs:1442) and uses `millwright::github::Gh` at host/creds.rs:433. engineer uses `millwright::file_issue` (findings.rs:25, config.rs:23,58) and `Gh` (main.rs:243-254). Moving `Gh` into github-client alone does not break either dependency.
 - fleet dev-depends on industry, which depends on fleet.
@@ -521,7 +523,7 @@ the departure is named.
 - `bug` and `urgent` written outside queue::ticket::industry, at queue/src/release.rs:482,484. The label words in text and the other labels industry writes moved to their owner in I2 (`label-words`, `label-words-prompts`, `industry-labels` 0).
 - Markers restated (`markers` 7): workshop/src/obeya.rs:47,49, mcp/src/main.rs:1283, mcp/src/records.rs:35, millwright/src/pulls.rs:17. workshop and mcp read millwright's and the park marker without depending on millwright, and the surface generator reads it at millwright::marker, so moving them is a step of its own.
 - The issue bound restated eight times (`issue-max` 8), beside factory-api/src/lib.rs:912: `ISSUE_MAX` at concierge/src/tools.rs:20, wizard/src/tools.rs:41, workshop/src/fragment.rs:50, workshop/src/ticket_chat.rs:31, and as text at concierge/src/tools.rs:31, wizard/src/tools.rs:51, workshop/src/assistant.rs:81, workshop/src/web.rs:2849.
-- Release tags parsed or checked in seven modules that disagree (`tag-order` 11, millwright/src/release.rs:170-191 among them): industry/src/lifecycle.rs:535-553 (one rank for every pre-release) against host/upgrade.rs:103-111.
+- Release tags parsed or checked in six modules that disagree, beside queue::milestone (`tag-order` 10, 11 before settings' `is_tag` moved there at I7 step 4; millwright/src/release.rs:170-191 among them): industry/src/lifecycle.rs:535-553 (one rank for every pre-release) against host/upgrade.rs:103-111.
 - Release asset names and repos twice: fleet/src/releases.rs:18-38 against industry/src/host/release.rs:9-41; industry/src/create.rs:901 against xtask/src/lib.rs:100; host/front.rs:64 against xtask/src/lib.rs:177; OBEYA_REPO and workshop report::REPO (`repo-names` 7).
 - Two liveness beats (`beat-type` 1, the owner session.rs:402 allowed): industry/src/liveness.rs:58.
 - live.json read through a private copy (`live-json` 8): industry/src/usage.rs:626-745.
@@ -580,10 +582,10 @@ the departure is named.
 
 ### R5 Deep modules
 
-- `tests-reach` (259 at I7's first PR, 260 since #1556 added github-client's `app`, 259 since step 3, net, #1557) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
+- `tests-reach` (259 at I7's first PR, 260 since #1556 added github-client's `app`, 259 since step 3, net, #1557, and at step 4, where web-kit's `util` became settings' `secrets`) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
 - God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
 - God modules: workshop/src/web.rs (5,351 lines; `App` has 29 fields and 48 pub methods), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter); workshop/src/milestones.rs (2,144), session.rs (1,482); industry/src/workshop.rs (1,807), tick.rs (1,376); mcp/src/main.rs (1,369). The `public-items` report lists the widest modules.
-- mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (replies, theme, gzip, modules, random, secrets; the connector and the clock went to net at I7 step 3).
+- mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (replies, theme, gzip, modules; the connector and the clock went to net at I7 step 3, random bytes and the secret readers to `settings::secrets` at step 4).
 - Pass-throughs: workshop `Gh` (11 forwarding methods, github.rs:799-870), github-client (lib.rs:447-449,589-597,897-912), industry/src/github.rs (6 wrappers, each building `Http::new` again, lines 114-241), settings `pub use atomic::write_atomic`, fleet hex.rs:3, web-kit's double paths.
 - Wide all-pub data: tick::Memory 24 pub fields, built 93 times in tests; Settings 24 pub fields; engineer 167 pub fields; queue's structs.
 - Dead or test-only code: settings deploy_gate.rs and release_parse.rs; concierge's filing remnants (store.rs:587,639,788, limits.rs:137, draft.rs:14,19); fleet's approval, unit, rollout, push, pull_request, releases and report entry points; industry/src/mcp.rs. (wizard's unused github-app dependency went at I7.)
