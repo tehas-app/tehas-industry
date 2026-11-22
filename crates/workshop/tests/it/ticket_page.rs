@@ -165,7 +165,7 @@ impl Floor for Floors {
                     "running": [{"issue": 400, "since": since, "step": "lens-review",
                         "stepNumber": 9, "stepTotal": 11, "round": 2, "roundLimit": 3,
                         "stepSince": since}],
-                    "planning": [], "prototypes": [{"issue": 398}],
+                    "planning": [],
                 })
                 .to_string(),
             )
@@ -1531,7 +1531,7 @@ async fn the_page_has_its_progress_line_from_the_factory() {
         .iter()
         .map(|s| s["mark"].as_str().unwrap())
         .collect();
-    assert_eq!(marks, ["skip", "done", "done", "now", "todo", "todo"]);
+    assert_eq!(marks, ["done", "done", "done", "now", "todo", "todo"]);
     assert_eq!(
         p["stages"][2]["fact"]["text"], "1 turn",
         "only #400's lines"
@@ -1549,7 +1549,10 @@ async fn the_page_has_its_progress_line_from_the_factory() {
     let queued = s.view(&s.janit, MANAGED, 398).await;
     let p = &queued["progress"];
     assert_eq!(p["detail"]["at"], 1);
-    assert_eq!(p["stages"][0]["mark"], "done", "it has a prototype");
+    assert_eq!(
+        p["stages"][0]["mark"], "done",
+        "it is in line, so the idea is done"
+    );
     assert_eq!(
         p["detail"]["rows"],
         json!([[{"kind": "what", "text": "1st in line"}]])

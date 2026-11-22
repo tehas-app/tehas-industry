@@ -28,10 +28,10 @@ use site::markdown::{self, Refs};
 pub const PARTS: [&str; 4] = ["head", "progress", "chat", "logbook"];
 
 /// The stages of the progress line, by place: their colour's key.
-const STAGE_KEYS: [&str; 6] = ["proto", "line", "plan", "prod", "review", "ship"];
-const MARKS: [&str; 7] = ["todo", "done", "now", "stop", "wait", "skip", "end"];
+const STAGE_KEYS: [&str; 6] = ["idea", "line", "plan", "prod", "review", "ship"];
+const MARKS: [&str; 6] = ["todo", "done", "now", "stop", "wait", "end"];
 const TONES: [&str; 8] = [
-    "proto", "line", "plan", "prod", "review", "ship", "stop", "idle",
+    "idea", "line", "plan", "prod", "review", "ship", "stop", "idle",
 ];
 
 /// The id of the status box, which its Hide button controls.
@@ -339,9 +339,9 @@ fn part(p: &Value, ask: bool) -> String {
             };
             q(format!("{pre}{}{more}", links.join(", ")))
         }
-        kind @ ("since" | "ago") => match p["at"].as_i64() {
+        "since" => match p["at"].as_i64() {
             Some(at) => q(format!(
-                "{pre}<b class=\"tk-live\" data-kind=\"{kind}\" data-at=\"{at}\"></b>"
+                "{pre}<b class=\"tk-live\" data-kind=\"since\" data-at=\"{at}\"></b>"
             )),
             None => String::new(),
         },

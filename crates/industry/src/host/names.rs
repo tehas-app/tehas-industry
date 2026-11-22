@@ -4,9 +4,9 @@
 //! address, and Caddy there picks the factory by the name's second label
 //! from the right: `<project>.<suffix>` is the dashboard on the factory's
 //! port 8080, any name under it the edge router on 8081, which picks the
-//! preview or the prototype by its first label. A new factory needs nothing
-//! here. Plain HTTP: no authority signs a name under a made-up suffix, and
-//! the tailnet is the login. Caddy binds the bridge's address only.
+//! preview by its first label. A new factory needs nothing here. Plain
+//! HTTP: no authority signs a name under a made-up suffix, and the tailnet
+//! is the login. Caddy binds the bridge's address only.
 //!
 //! With `[workshop]` (spec `2026-10-29-millwright-chat.md`, "The name"),
 //! `chat.<suffix>` and `industry.<suffix>` go to the workshop's container on

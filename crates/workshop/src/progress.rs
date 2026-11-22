@@ -20,7 +20,7 @@ use serde::Serialize;
 /// The stages, left to right: the factory dashboard's, with its Building
 /// named Production. The key is the stage's colour on the page.
 pub const STAGES: [(&str, &str); 6] = [
-    ("proto", "Prototype"),
+    ("idea", "Idea"),
     ("line", "In line"),
     ("plan", "Blueprint"),
     ("prod", "Production"),
@@ -28,7 +28,7 @@ pub const STAGES: [(&str, &str); 6] = [
     ("ship", "Shipped"),
 ];
 
-const PROTO: usize = 0;
+const IDEA: usize = 0;
 const LINE: usize = 1;
 const PLAN: usize = 2;
 const PROD: usize = 3;
@@ -85,16 +85,6 @@ pub fn ordinal(n: usize) -> String {
     format!("{n}{suffix}")
 }
 
-/// The ticket's Protolab page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Lab {
-    /// Where the front serves it; none when the workshop does not know the
-    /// factory's address.
-    pub url: Option<String>,
-    /// When it was built, in Unix seconds; none when tehas cannot say.
-    pub built_at: Option<i64>,
-}
-
 /// The ticket's place in the workshop's queue order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -127,7 +117,6 @@ pub struct Facts<'a> {
     /// `tehas:plan` or `tehas:refine` is on it: what tells a planning
     /// question from a production one when the history was not read.
     pub planning_labels: bool,
-    pub prototype: Option<&'a Lab>,
     pub place: Option<&'a Place>,
     /// The epic it is a part of, and its place among the parts.
     pub epic: Option<(u64, usize)>,
@@ -156,8 +145,6 @@ pub enum Mark {
     Stop,
     /// Current, paused on a person: the review colour.
     Wait,
-    /// Prototype with none: dashed.
-    Skip,
     /// The ticket was closed here without shipping: greyed.
     End,
 }
@@ -188,8 +175,8 @@ pub struct Stage {
     pub fact: Fact,
 }
 
-/// One piece of a row of the box. Times are moments (`since`, `ago`) the
-/// page counts up from, or lengths (`took`); none is a wait.
+/// One piece of a row of the box. Times are moments (`since`) the page
+/// counts up from, or lengths (`took`); none is a wait.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Part {
@@ -206,7 +193,7 @@ pub enum Part {
         value: String,
         post: String,
     },
-    /// A link out: to GitHub or the Protolab.
+    /// A link out, to GitHub.
     Link {
         pre: String,
         text: String,
@@ -222,11 +209,6 @@ pub enum Part {
     },
     /// How long since `at`, which the page keeps counting.
     Since {
-        pre: String,
-        at: i64,
-    },
-    /// How long ago `at` was.
-    Ago {
         pre: String,
         at: i64,
     },
@@ -377,13 +359,6 @@ impl Read<'_> {
             .map_or_else(Fact::default, |n| fact(format!("{n} steps")))
     }
 
-    fn proto_mark(&self) -> (Mark, Fact) {
-        match self.f.prototype {
-            Some(_) => (Mark::Done, Fact::default()),
-            None => (Mark::Skip, fact("none")),
-        }
-    }
-
     /// The stage's fact when it is done.
     fn done_fact(&self, i: usize) -> Fact {
         match i {
@@ -403,8 +378,6 @@ impl Read<'_> {
             .map(|(i, (key, name))| {
                 let (m, f) = if i == at {
                     (mark, current.clone())
-                } else if i == PROTO {
-                    self.proto_mark()
                 } else if i < at {
                     (Mark::Done, self.done_fact(i))
                 } else {
@@ -537,36 +510,11 @@ pub fn line(f: &Facts<'_>) -> Line {
 }
 
 fn not_assigned(r: &Read<'_>) -> Line {
-    let Some(lab) = r.f.prototype else {
-        return Line {
-            stages: r.stages(PROTO, Mark::Skip, fact("none")),
-            detail: Detail {
-                at: None,
-                tone: "idle",
-                ask: false,
-                rows: vec![vec![what("Not assigned to be worked on yet")]],
-                ticks: None,
-            },
-        };
-    };
-    let mut row = vec![what("A prototype is up")];
-    if let Some(url) = &lab.url {
-        row.push(Part::Link {
-            pre: String::new(),
-            text: "open it in the lab".to_owned(),
-            href: url.clone(),
-            post: String::new(),
-        });
-    }
-    if let Some(at) = lab.built_at {
-        row.push(Part::Ago {
-            pre: "built ".to_owned(),
-            at,
-        });
-    }
+    // tehas keeps no record of who shapes an idea or since when, so the
+    // stage has no fact.
     Line {
-        stages: r.stages(PROTO, Mark::Now, fact("in the lab")),
-        detail: Detail::on(PROTO, vec![row]),
+        stages: r.stages(IDEA, Mark::Now, Fact::default()),
+        detail: Detail::on(IDEA, vec![vec![what("Not assigned to be worked on yet")]]),
     }
 }
 
@@ -809,14 +757,6 @@ pub fn place_of(order: &queue::Order, view: &queue::View, n: u64) -> Option<Plac
         at: at + 1,
         ahead: line[..at].to_vec(),
     })
-}
-
-/// The address of ticket `n`'s Protolab page, under the factory's
-/// dashboard at `origin` (`https://acme-web.example.org`): the front serves
-/// it at `lab-<n>.` in front of that name.
-pub fn lab_url(origin: &str, n: u64) -> Option<String> {
-    let (scheme, host) = origin.split_once("://")?;
-    (!host.is_empty() && !host.contains('/')).then(|| format!("{scheme}://lab-{n}.{host}/"))
 }
 
 /// A pull request from its address on GitHub, as `tehas history` names it

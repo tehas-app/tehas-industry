@@ -215,7 +215,9 @@ the names are under a suffix of one label (the example `tehas`), over plain
 HTTP. Caddy sends `<project>.<suffix>` to the dashboard and any name under it
 to the factory's edge router (`names.rs`), which serves pull-request previews
 at `uat-<n>.<project>.<suffix>` and Protolab pages at
-`lab-<n>.<project>.<suffix>` (tehas `host/edge/router.Caddyfile`). So:
+`lab-<n>.<project>.<suffix>` (tehas `host/edge/router.Caddyfile`). The
+Protolab pages are removed in industry 2.0: tehas 2.0 has no Protolab
+(tehas#2826). So:
 
 - A preview is a name under its factory's site. A browser takes an unknown
   one-label suffix as a public one, so the registrable domain is

@@ -3536,7 +3536,7 @@ fn the_edge_router_starts_only_where_its_timers_are_enabled() {
     assert!(router < at("install.sh --check"));
     let script = steps[router].args.last().unwrap();
     let (gate, start) = script.split_once("|| exit 0;").expect("a gate");
-    assert!(gate.contains("is-enabled -q tehas-protolab.timer tehas-preview.timer"));
+    assert!(gate.contains("is-enabled -q tehas-preview.timer"));
     assert!(start.contains(". /home/tehas/tehas/env.sh"), "{start}");
     assert!(
         start.contains("docker compose -f /home/tehas/tehas/edge/router.compose.yaml up -d"),

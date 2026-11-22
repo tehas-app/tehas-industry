@@ -45,7 +45,7 @@ or the wrong one.
 | Request headers (x-github-api-version, Accept, Bearer) | github-client | lib.rs, repo.rs, download.rs, anonymous.rs (4 builders), millwright/src/github.rs |
 | The write budget per pass, refusal hold | queue/src/budget.rs, queue/src/fields.rs:183-262 | policy of the adapter held in the core (R6) |
 | GitHub time format | github-client `app::epoch_of` | engineer/src/decide.rs:77, millwright/src/factory/read.rs:51, workshop flow.rs:58,65, milestones.rs:1810, github.rs:758, ticket_chat.rs:871,893; 9 `parse_from_rfc3339` in workshop |
-| Pull request type | none | `pull-structs` 8: industry-loop/src/control/refresh.rs:78 (control/src/refresh.rs before I7 step 11), engineer/src/decide.rs:23, engineer/src/record.rs:52 (`Pr`), millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95 and :1756 (`PullRef`), workshop/src/progress.rs:109 (`Pr`) |
+| Pull request type | none | `pull-structs` 8: industry-loop/src/control/refresh.rs:78 (control/src/refresh.rs before I7 step 11), engineer/src/decide.rs:23, engineer/src/record.rs:52 (`Pr`), millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95 and :1756 (`PullRef`), workshop/src/progress.rs:97 (`Pr`) |
 
 ### Labels, markers and ticket words
 
@@ -531,7 +531,7 @@ the departure is named.
 
 - GitHub paths and documents in six crates (`github-rest-paths` 109, 13 of them the fake's, `github-graphql` 30): workshop/src/github.rs:43-2473, fields.rs:31-75, wizard_api.rs:303-882, web/obeya.rs:1613-1654, web/debug_output.rs:201-322; millwright/src/github.rs:200-1398, stale.rs:252, approvals.rs:201, factory/read.rs:141-712, factory/mod.rs:855,949,956; industry/src/reviews.rs:136-217, om.rs:324-372, concierge.rs:457,514, host/github_setup.rs:293-689, host/skill_repos.rs:89,97; engineer/src/main.rs:136-156.
 - GitHub state words read outside the adapter (`github-state-words` 71, of which 26 are test fixtures in `#[cfg(test)]` modules), most in millwright/src/mem/subject.rs:19-90.
-- Eight pull request types (`pull-structs` 8): `Pull` at industry-loop/src/control/refresh.rs:78, engineer/src/decide.rs:23, millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95; `Pr` at engineer/src/record.rs:52 and workshop/src/progress.rs:109; `PullRef` at workshop/src/milestones.rs:1756.
+- Eight pull request types (`pull-structs` 8): `Pull` at industry-loop/src/control/refresh.rs:78, engineer/src/decide.rs:23, millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95; `Pr` at engineer/src/record.rs:52 and workshop/src/progress.rs:97; `PullRef` at workshop/src/milestones.rs:1756.
 - Factory MCP tool names in 13 files (`mcp-tool-names` 38), e.g. workshop/src/console.rs:43-70, engineer/src/main.rs:172-301.
 - The gate's request words (industry's own `status --json`) restated outside industry/src/gate.rs: workshop/src/watch.rs:713 and millwright/src/factory/mod.rs:533-534. `tehas-argv` leaves them out by its lookbehinds, as they are not tehas's argv; they are a departure of the gate's piece.
 - The factory's install layout in 9 files (`tehas-install-layout` 32, with the pattern widened at I6 to `{}/tehas/`; 40 at the fork with the narrower one): millwright/src/factory/mod.rs:296-803, provision/src/adopt.rs:69-330, create.rs:308-2891, host/settings_phase.rs:104-158, fleet/src/report.rs:266-268 (its `Ssh` Backend), concierge.rs:185, workshop.rs:306, factory-api/src/settings_rules.rs:22 and its test module src/tests/settings_rules.rs:44.
