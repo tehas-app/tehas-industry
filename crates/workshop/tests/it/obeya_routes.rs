@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice, Output};
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
@@ -29,6 +30,7 @@ use workshop::pages::Known;
 use workshop::store::Store;
 use workshop::ticket_chat::{Fut, Issues, Setup};
 use workshop::watch::Floor;
+use workshop::watch::{AnswerFault, Answering};
 use workshop::web::App;
 use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::pacer::Input;
@@ -328,8 +330,28 @@ const PREVIEW: &str = "https://uat-512.acme.example/";
 
 /// The factory's own reads through the gate: a status that lists #512's
 /// preview up and #511's building, and a history that names #511 as the
-/// pull request of 407's last cycle.
-struct Floors;
+/// pull request of 407's last cycle. Each answer asked of its `tehas answer`
+/// is kept, and answered with `says`, or as tehas's samples record one.
+#[derive(Default)]
+struct Floors {
+    answers: Mutex<Vec<AnswerAsk>>,
+    says: Mutex<Option<Result<AnswerOutcome, AnswerFault>>>,
+}
+
+/// tehas's samples of `tehas answer --json`: a stop's retry, and a planning
+/// question's option 2.
+const ANSWER_SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
+const ANSWER_OPTION: &str = include_str!("../../../../vendor/tehas/api/answer.option.json");
+
+impl Floors {
+    fn answers(&self) -> Vec<AnswerAsk> {
+        self.answers.lock().unwrap().clone()
+    }
+
+    fn will_say(&self, says: Result<AnswerOutcome, AnswerFault>) {
+        *self.says.lock().unwrap() = Some(says);
+    }
+}
 
 impl Floor for Floors {
     fn status<'a>(&'a self, _: &'a str) -> Fut<'a, factory_api::Status> {
@@ -375,6 +397,42 @@ impl Floor for Floors {
                 &format!(r#""chat": "{}""#, chat.word()),
             );
             factory_api::PluginSkills::from_exit(0, &sample, chat)
+        })
+    }
+
+    /// tehas's sample for the kind of question asked, as that issue's and
+    /// that account's, read as the gate reads what tehas printed.
+    fn answer<'a>(&'a self, _: &'a str, ask: &'a AnswerAsk) -> Answering<'a> {
+        Box::pin(async move {
+            self.answers.lock().unwrap().push(ask.clone());
+            if let Some(says) = self.says.lock().unwrap().take() {
+                return says;
+            }
+            let word = ask.choice().word().unwrap_or_default();
+            let sample = match ask.choice() {
+                Choice::Option(_) => ANSWER_OPTION.to_owned(),
+                Choice::Update => {
+                    ANSWER_OPTION.replace(r#""choice": "option""#, r#""choice": "update""#)
+                }
+                Choice::Text(_) => ANSWER_OPTION
+                    .replace(r#""choice": "option""#, r#""choice": "text""#)
+                    .replace(r#""option": 2"#, r#""option": null"#),
+                Choice::End => ANSWER_OPTION
+                    .replace(r#""choice": "option""#, r#""choice": "end""#)
+                    .replace(r#""option": 2"#, r#""option": null"#),
+                _ => {
+                    ANSWER_SAMPLE.replace(r#""choice": "retry""#, &format!(r#""choice": "{word}""#))
+                }
+            };
+            let printed = sample
+                .replace(r#""issue": 12"#, &format!(r#""issue": {}"#, ask.issue()))
+                .replace(r#""by": "alice""#, &format!(r#""by": "{}""#, ask.by()));
+            let out = Output {
+                status: Some(0),
+                stdout: printed.into_bytes(),
+                stderr: String::new(),
+            };
+            ask.outcome(&out).map_err(AnswerFault::Failed)
         })
     }
 }
@@ -473,6 +531,7 @@ impl workshop::console::Consoles for Runs {
 
 struct Rig {
     _dir: TestDir,
+    floor: Arc<Floors>,
     runs: Arc<Runs>,
     gh: Fake,
     addr: SocketAddr,
@@ -570,7 +629,8 @@ async fn rig_kept(
         }],
         Arc::clone(&tracker) as Arc<dyn Issues>,
     );
-    app.keep_floor(Arc::new(Floors));
+    let floor = Arc::new(Floors::default());
+    app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>);
     let runs = Arc::new(Runs::default());
     app.keep_consoles(BTreeMap::from([(
         FACTORY.to_owned(),
@@ -603,6 +663,7 @@ async fn rig_kept(
     tokio::spawn(Arc::clone(&app).serve(listener));
     Rig {
         _dir: dir,
+        floor,
         runs,
         gh,
         addr,
@@ -2742,6 +2803,195 @@ async fn a_question_that_changed_under_the_answer_is_not_ticked() {
     assert_eq!(r.store.pending(FACTORY, 434).unwrap(), None);
 }
 
+/// The answer press of industry 2.0 (tehas-obeya#61): `{issue, choice,
+/// text?, by}` goes to the factory's `tehas answer` as the person signed
+/// in, and ticks nothing on GitHub. It waits as pending, and the chat says
+/// it as every press.
+#[tokio::test]
+async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
+    let r = rig().await;
+    r.tracker.issues.lock().unwrap().insert(434, planning());
+    let session = r.session().await;
+    let (status, v) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/434/act",
+            Some(json!({"issue": 434, "choice": "option:2", "by": "janit"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["said"], workshop::ticket_chat::ANSWER_SAID);
+    assert_eq!(
+        r.floor.answers(),
+        [AnswerAsk::new(434, Choice::Option(2), "janit").unwrap()]
+    );
+    assert!(r.tracker.ticks().is_empty(), "no box is ticked");
+    assert!(
+        r.tracker.writes().is_empty(),
+        "nothing is written as the person"
+    );
+    assert_eq!(v["pending"]["kind"], "answer");
+    assert_eq!(v["pending"]["choice"], "option:2");
+    assert_eq!(v["pending"]["by"], "janit");
+    let said = v["chat"].as_array().unwrap().last().unwrap()["text"].clone();
+    assert_eq!(said, "janit answered: option:2");
+    // The same answer again while it waits is refused, as every press is;
+    // another is sent, and tehas takes it in the first one's place.
+    let again = json!({"issue": 434, "choice": "option:2", "by": "janit"});
+    let (status, v) = r
+        .obeya(&session, "POST", "ticket/434/act", Some(again))
+        .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(v["error"], workshop::ticket_chat::SENT);
+    assert_eq!(
+        r.floor.answers().len(),
+        1,
+        "a repeat asks the factory nothing"
+    );
+    let end = json!({"issue": 434, "choice": "end", "by": "janit"});
+    let (status, v) = r.obeya(&session, "POST", "ticket/434/act", Some(end)).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["pending"]["choice"], "end");
+    // An answer in words, its own answer: the words go to the factory whole.
+    r.store.clear_pending(FACTORY, 434).unwrap();
+    let words =
+        json!({"issue": 434, "choice": "text", "text": "Yes, both.\nAnd round.", "by": "janit"});
+    let (status, v) = r
+        .obeya(&session, "POST", "ticket/434/act", Some(words))
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        r.floor.answers().last().unwrap(),
+        &AnswerAsk::new(
+            434,
+            Choice::Text("Yes, both.\nAnd round.".to_owned()),
+            "janit"
+        )
+        .unwrap()
+    );
+    assert_eq!(v["pending"]["choice"], "text");
+    // A stop's choice, with the kind beside it, the same way.
+    let (status, v) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/act",
+            Some(json!({"kind": "answer", "issue": 431, "choice": "retry-text", "by": "Janit"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        r.floor.answers().last().unwrap(),
+        &AnswerAsk::new(431, Choice::RetryText, "Janit").unwrap()
+    );
+}
+
+/// What the answer press refuses before it asks the factory, and what it
+/// says of each answer of `tehas answer` that recorded nothing.
+#[tokio::test]
+async fn the_answer_press_says_why_not() {
+    use workshop::ticket_chat as tc;
+    let r = rig().await;
+    let session = r.session().await;
+    let press = |body: Value| async {
+        r.obeya(&session, "POST", "ticket/434/act", Some(body))
+            .await
+    };
+    for (body, status, says) in [
+        (
+            json!({"issue": 434, "choice": "retry", "by": "mallory"}),
+            403,
+            tc::ANSWER_NOT_YOURS,
+        ),
+        (
+            json!({"issue": 435, "choice": "retry", "by": "janit"}),
+            400,
+            tc::ANSWER_OTHER_TICKET,
+        ),
+        (
+            json!({"issue": 434, "choice": "Adopt", "by": "janit"}),
+            400,
+            tc::NOT_A_CHOICE,
+        ),
+        (
+            json!({"issue": 434, "choice": "option:0", "by": "janit"}),
+            400,
+            tc::NOT_A_CHOICE,
+        ),
+        (
+            json!({"issue": 434, "choice": "text", "text": "", "by": "janit"}),
+            400,
+            tc::WORDS_BOUND,
+        ),
+        (
+            json!({"issue": 434, "choice": "text", "by": "janit"}),
+            400,
+            "the body is not a press",
+        ),
+        (
+            json!({"issue": 434, "choice": "update", "text": "Yes.", "by": "janit"}),
+            400,
+            "the body is not a press",
+        ),
+        (
+            json!({"issue": 434, "choice": "retry", "text": "Yes.", "by": "janit"}),
+            400,
+            "the body is not a press",
+        ),
+        (
+            json!({"issue": 434, "choice": "retry", "by": "janit", "kind": "hold"}),
+            400,
+            "the body is not a press",
+        ),
+        (
+            json!({"issue": "434", "choice": "retry", "by": "janit"}),
+            400,
+            "the body is not a press",
+        ),
+        (
+            json!({"issue": 434, "choice": "retry", "by": "janit", "at": 1}),
+            400,
+            "the body is not a press",
+        ),
+    ] {
+        let (got, v) = press(body.clone()).await;
+        assert_eq!((got, v["error"].as_str()), (status, Some(says)), "{body}");
+    }
+    assert!(
+        r.floor.answers().is_empty(),
+        "nothing was asked of the factory"
+    );
+    let retry = json!({"issue": 434, "choice": "retry", "by": "janit"});
+    for (outcome, status, says) in [
+        (Ok(AnswerOutcome::NotAllowed), 409, tc::NOT_ALLOWED),
+        (Ok(AnswerOutcome::NothingWaits), 409, tc::NOTHING_WAITS),
+        (Ok(AnswerOutcome::BadArgument), 502, tc::NOT_KEPT),
+        (Ok(AnswerOutcome::StoreFailed), 502, tc::NOT_KEPT),
+        (
+            Err(AnswerFault::Failed("exit 1".to_owned())),
+            502,
+            tc::NOT_KEPT,
+        ),
+        (Err(AnswerFault::Unknown), 504, tc::ANSWER_UNKNOWN),
+    ] {
+        r.floor.will_say(outcome.clone());
+        let (got, v) = press(retry.clone()).await;
+        assert_eq!(
+            (got, v["error"].as_str()),
+            (status, Some(says)),
+            "{outcome:?}"
+        );
+    }
+    assert_eq!(r.floor.answers().len(), 6);
+    assert_eq!(
+        r.store.pending(FACTORY, 434).unwrap(),
+        None,
+        "nothing waits"
+    );
+    assert!(r.tracker.ticks().is_empty() && r.tracker.writes().is_empty());
+}
+
 #[tokio::test]
 async fn a_reply_posts_the_persons_words_to_the_planner() {
     let r = rig().await;
@@ -3286,6 +3536,47 @@ async fn the_samples_are_what_the_routes_answer() {
         )
         .await;
     samples::check("act.reply.json", answer(status, body));
+    // The answer press of industry 2.0, recorded by the factory's `tehas
+    // answer`, and refused: by the factory, and for another account.
+    let r = rig().await;
+    r.tracker.issues.lock().unwrap().insert(434, planning());
+    let session = r.session().await;
+    let press = json!({"issue": 434, "choice": "option:2", "by": "janit"});
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
+        .await;
+    samples::check("act.answer.recorded.json", answer(status, body));
+    r.store.clear_pending(FACTORY, 434).unwrap();
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/434/act",
+            Some(json!({"issue": 434, "choice": "text",
+                        "text": "Adopt both, and keep the ball round.", "by": "janit"})),
+        )
+        .await;
+    samples::check("act.answer.words.json", answer(status, body));
+    r.store.clear_pending(FACTORY, 434).unwrap();
+    r.floor.will_say(Ok(AnswerOutcome::NotAllowed));
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
+        .await;
+    samples::check("act.answer.not-allowed.json", answer(status, body));
+    r.floor.will_say(Ok(AnswerOutcome::NothingWaits));
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/434/act", Some(press))
+        .await;
+    samples::check("act.answer.nothing-waits.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/434/act",
+            Some(json!({"issue": 434, "choice": "end", "by": "mallory"})),
+        )
+        .await;
+    samples::check("act.answer.not-yours.json", answer(status, body));
 
     // Before the first sync, nothing is guessed.
     let r = rig_with(false).await;

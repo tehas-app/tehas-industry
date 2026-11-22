@@ -1801,6 +1801,19 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Gated::PluginSkills { name, chat } => {
             return gate_plugin_skills(&backend, name, *chat, &asked, record).await;
         }
+        Gated::Answer { name, ask } => {
+            return gate_answer(&backend, name, ask, &asked, record).await;
+        }
+        Gated::AnswerWords { name, issue, by } => {
+            let ask = match gate_words(*issue, by) {
+                Ok(ask) => ask,
+                Err(why) => {
+                    record(&format!("{asked}: refused: {why}"));
+                    return ExitCode::from(industry::gate::REFUSED);
+                }
+            };
+            return gate_answer(&backend, name, &ask, &asked, record).await;
+        }
         Gated::Order(name) | Gated::OrderClear(name) | Gated::OrderSet { name, .. } => {
             // The gate's parse took only lists this builds arguments for.
             let factory = industry::backend::Factory::new(&backend, name);
@@ -1950,6 +1963,67 @@ async fn gate_plugin_skills(
             ExitCode::from(1)
         }
     }
+}
+
+/// The gate's `factory answer <p> <n> <choice> --by <login>`: what the
+/// factory's `tehas answer` said, settled here as an `AnswerOutcome` and
+/// printed as one line, exit 0, since tehas's 78, 64 and 3 mean something
+/// else from the gate. An exit tehas does not name, or an answer that is not
+/// the one asked, exits 1 and prints nothing: the workshop takes nothing as
+/// recorded that tehas did not say it recorded.
+async fn gate_answer(
+    backend: &impl industry::backend::Backend,
+    name: &str,
+    ask: &factory_api::factory::AnswerAsk,
+    asked: &str,
+    record: impl Fn(&str),
+) -> ExitCode {
+    let factory = industry::backend::Factory::new(backend, name);
+    let outcome = match factory.answer(ask).run().await {
+        Ok(out) => ask.outcome(&out),
+        Err(e) => Err(format!("tehas answer: {e}")),
+    };
+    match outcome.and_then(|o| {
+        serde_json::to_string(&o)
+            .map(|text| (o, text))
+            .map_err(|e| e.to_string())
+    }) {
+        Ok((o, text)) => {
+            println!("{text}");
+            let said = match o {
+                factory_api::factory::AnswerOutcome::Recorded { .. } => "recorded",
+                factory_api::factory::AnswerOutcome::NotAllowed => "not allowed",
+                factory_api::factory::AnswerOutcome::NothingWaits => "nothing waits",
+                factory_api::factory::AnswerOutcome::BadArgument => "a bad argument",
+                factory_api::factory::AnswerOutcome::StoreFailed => "the store failed",
+            };
+            record(&format!("{asked}: {said}"));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            record(&format!("{asked}: failed: {e}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The answer in words the gate's standard input holds, for `issue` by
+/// `by`: UTF-8, not empty, at most `factory_api::factory::TEXT_MAX` bytes,
+/// as tehas takes it. One byte more is read only to tell that it is over.
+fn gate_words(issue: u64, by: &str) -> Result<factory_api::factory::AnswerAsk, String> {
+    use std::io::Read as _;
+    let max = factory_api::factory::TEXT_MAX;
+    let mut words = Vec::new();
+    std::io::stdin()
+        .take(max as u64 + 1)
+        .read_to_end(&mut words)
+        .map_err(|e| format!("the words did not read: {e}"))?;
+    if words.len() > max {
+        return Err(format!("the words are more than {max} bytes"));
+    }
+    let words = String::from_utf8(words).map_err(|_| "the words are not UTF-8".to_owned())?;
+    factory_api::factory::AnswerAsk::new(issue, factory_api::factory::Choice::Text(words), by)
+        .ok_or_else(|| "no words came".to_owned())
 }
 
 /// What `industry status --state DIR --json` prints.

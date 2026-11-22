@@ -1285,6 +1285,12 @@ impl App {
                 "A comment is posted with its own press.",
             );
         }
+        if asked.get("by").is_some() {
+            return match serde_json::from_value::<ticket_chat::AnswerBody>(asked) {
+                Ok(body) => self.obeya_answer(f, n, person, &body).await,
+                Err(_) => error(StatusCode::BAD_REQUEST, "the body is not a press"),
+            };
+        }
         let action = match serde_json::from_value::<queue::ticket::Action>(asked) {
             Ok(queue::ticket::Action::Log { .. }) | Err(_) => {
                 return error(StatusCode::BAD_REQUEST, "the body is not a press");
@@ -1320,6 +1326,33 @@ impl App {
         }
         let said = matches!(action, queue::ticket::Action::Reply { .. })
             .then(|| ticket_chat::REPLY_SAID.to_owned());
+        self.obeya_ticket_saying(f, n, person, said).await
+    }
+
+    /// The answer action of `POST .../ticket/<n>/act` from industry 2.0:
+    /// `{"issue", "choice", "text"?, "by"}` (tehas-obeya#61), sent to the
+    /// factory's `tehas answer` ([`App::answer_on`]). The old answer press,
+    /// `{"kind": "answer", "choice": "<box>"}`, which ticks a box, stays
+    /// beside it until Obeya 1.0 has moved.
+    async fn obeya_answer(
+        &self,
+        f: &str,
+        n: &str,
+        person: &auth::Person,
+        body: &ticket_chat::AnswerBody,
+    ) -> Response<Out> {
+        let (t, setup, number) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let ask = match ticket_chat::answer_press(body, number) {
+            Ok(ask) => ask,
+            Err(why) => return error(StatusCode::BAD_REQUEST, why),
+        };
+        if let Err(r) = self.answer_on(t, setup, number, person, &ask).await {
+            return *r;
+        }
+        let said = Some(ticket_chat::ANSWER_SAID.to_owned());
         self.obeya_ticket_saying(f, n, person, said).await
     }
 

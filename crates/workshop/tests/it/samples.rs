@@ -17,6 +17,11 @@ pub const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/obeya"
 /// written by industry's tests (`crates/industry/tests/it/obeya.rs`).
 pub const ALL: &[&str] = &[
     "act.answer.json",
+    "act.answer.not-allowed.json",
+    "act.answer.not-yours.json",
+    "act.answer.nothing-waits.json",
+    "act.answer.recorded.json",
+    "act.answer.words.json",
     "act.close.json",
     "act.close.refused.json",
     "act.json",

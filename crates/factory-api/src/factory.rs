@@ -9,6 +9,9 @@
 use std::future::Future;
 use std::io;
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Deserializer, Serialize};
+
 use crate::{ChatHost, HostMessageSet, LimitSet, OrderSet, Status};
 
 /// What a command gave back.
@@ -78,6 +81,24 @@ pub trait Backend {
         factory: &str,
         args: &[String],
     ) -> impl Future<Output = io::Result<Output>> + Send;
+
+    /// Run `tehas <args>` as the factory's user with `input` on its
+    /// standard input, for an answer in words (`tehas answer --text -`). A
+    /// backend that cannot says so, and nothing runs.
+    fn run_input(
+        &self,
+        factory: &str,
+        args: &[String],
+        input: &[u8],
+    ) -> impl Future<Output = io::Result<Output>> + Send {
+        let _ = (factory, args, input);
+        async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this backend sends no standard input",
+            ))
+        }
+    }
 
     /// Run `tehasbot refresh --pr <pr>` as the factory's user: ask it to
     /// refresh one pull request (`control::refresh`). A backend that cannot
@@ -240,10 +261,23 @@ impl<'a, B: Backend> Factory<'a, B> {
         Some(self.ask(order_args(ask)?))
     }
 
+    /// `tehas answer <issue> <choice> --by <login> --json`, or with
+    /// `--text <file>` for a reply in words: the answer to the question the
+    /// issue waits on, for the next poll. Read what it said with
+    /// [`AnswerAsk::outcome`].
+    pub fn answer(&self, ask: &AnswerAsk) -> Asked<'a, B> {
+        let mut asked = self.ask(answer_args(ask));
+        if let Choice::Text(words) = &ask.choice {
+            asked.input = Some(words.clone().into_bytes());
+        }
+        asked
+    }
+
     fn ask(&self, args: Vec<String>) -> Asked<'a, B> {
         Asked {
             factory: *self,
             args,
+            input: None,
         }
     }
 }
@@ -254,14 +288,18 @@ impl<'a, B: Backend> Factory<'a, B> {
 pub struct Asked<'a, B> {
     factory: Factory<'a, B>,
     args: Vec<String>,
+    /// What goes on the command's standard input; None for every command
+    /// but an answer in words, which runs as before with none.
+    input: Option<Vec<u8>>,
 }
 
 impl<B: Backend> Asked<'_, B> {
     pub async fn run(self) -> io::Result<Output> {
-        self.factory
-            .backend
-            .run(self.factory.name, &self.args)
-            .await
+        let (backend, name) = (self.factory.backend, self.factory.name);
+        match &self.input {
+            None => backend.run(name, &self.args).await,
+            Some(input) => backend.run_input(name, &self.args, input).await,
+        }
     }
 }
 
@@ -362,4 +400,319 @@ pub(crate) fn order_args(ask: &OrderAsk) -> Option<Vec<String>> {
 
 fn words(w: &[&str]) -> Vec<String> {
     w.iter().map(|a| (*a).to_owned()).collect()
+}
+
+/// The most options a planning question lists, and so the highest `k` of
+/// `option:<k>` (tehas's `api/answer.schema.json`, `answer.option`).
+pub(crate) const OPTION_MAX: u8 = 20;
+
+/// The most bytes of words `tehas answer --text -` reads: 1 MiB, as a
+/// file (tehas host/docs/api.md, "tehas answer"). More, or none, exits 64.
+pub const TEXT_MAX: usize = 1 << 20;
+
+/// The longest account name `--by` takes: GitHub's 39.
+pub(crate) const LOGIN_MAX: usize = 39;
+
+/// What a person answers the question an issue waits on, for `tehas answer`
+/// (tehas host/docs/api.md, "tehas answer"). A stop takes `Retry`,
+/// `RetryText` and `Park`; a planning question takes the rest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// Start the stopped cycle again with the issue and its comments.
+    Retry,
+    /// Start it again with the issue's text only.
+    RetryText,
+    /// Leave it stopped, the question answered.
+    Park,
+    /// The option numbered `k`, from 1, as the question lists it.
+    Option(u8),
+    /// The option "Update this issue".
+    Update,
+    /// End the planning session.
+    End,
+    /// A planning question's answer in words, its own answer and never
+    /// beside another choice. It goes to tehas on standard input
+    /// (`--text -`), never in the arguments, at most [`TEXT_MAX`] bytes.
+    Text(String),
+}
+
+impl Choice {
+    /// The choice as the word tehas takes, `option:<k>` for an option. None
+    /// for [`Choice::Text`], which is a flag and the words, not a word.
+    pub fn word(&self) -> Option<String> {
+        Some(match self {
+            Choice::Retry => "retry".to_owned(),
+            Choice::RetryText => "retry-text".to_owned(),
+            Choice::Park => "park".to_owned(),
+            Choice::Option(k) => format!("option:{k}"),
+            Choice::Update => "update".to_owned(),
+            Choice::End => "end".to_owned(),
+            Choice::Text(_) => return None,
+        })
+    }
+
+    /// The choice a word names: one of [`Choice::word`]'s, with `<k>`
+    /// written as digits with no leading zero, from 1 to [`OPTION_MAX`].
+    pub fn from_word(word: &str) -> Option<Choice> {
+        Some(match word {
+            "retry" => Choice::Retry,
+            "retry-text" => Choice::RetryText,
+            "park" => Choice::Park,
+            "update" => Choice::Update,
+            "end" => Choice::End,
+            _ => {
+                let k = word.strip_prefix("option:")?;
+                if k.is_empty() || k.starts_with('0') || !k.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let k: u8 = k.parse().ok()?;
+                Choice::Option(k).checked()?
+            }
+        })
+    }
+
+    /// The kind of question this choice answers.
+    fn asks(&self) -> QuestionKind {
+        match self {
+            Choice::Retry | Choice::RetryText | Choice::Park => QuestionKind::Park,
+            _ => QuestionKind::Plan,
+        }
+    }
+
+    /// The word tehas records for this choice in its answer.
+    fn recorded(&self) -> ChoiceWord {
+        match self {
+            Choice::Retry => ChoiceWord::Retry,
+            Choice::RetryText => ChoiceWord::RetryText,
+            Choice::Park => ChoiceWord::Park,
+            Choice::Option(_) => ChoiceWord::Option,
+            Choice::Update => ChoiceWord::Update,
+            Choice::End => ChoiceWord::End,
+            Choice::Text(_) => ChoiceWord::Text,
+        }
+    }
+
+    /// The choice, when tehas would take it: an option in range, words
+    /// that are not empty and at most [`TEXT_MAX`] bytes. A `String` is
+    /// UTF-8 already, which tehas asks too.
+    fn checked(self) -> Option<Choice> {
+        let ok = match &self {
+            Choice::Option(k) => (1..=OPTION_MAX).contains(k),
+            Choice::Text(words) => !words.is_empty() && words.len() <= TEXT_MAX,
+            _ => true,
+        };
+        ok.then_some(self)
+    }
+}
+
+/// An answer to ask of `tehas answer`, checked as tehas checks it: an
+/// issue number, a choice it takes and an account name for `--by`. Built
+/// by [`AnswerAsk::new`] alone, so an answer tehas would refuse as a bad
+/// argument is never sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnswerAsk {
+    issue: u64,
+    choice: Choice,
+    by: String,
+}
+
+impl AnswerAsk {
+    /// None for an issue number past [`crate::ISSUE_MAX`] or 0, an option
+    /// out of range, words that are empty or past [`TEXT_MAX`], or a `by`
+    /// that is not a GitHub account name. tehas trusts `--by` as the host's
+    /// caller, so the caller names the person it acts for.
+    pub fn new(issue: u64, choice: Choice, by: &str) -> Option<AnswerAsk> {
+        let login = (1..=LOGIN_MAX).contains(&by.len())
+            && !by.starts_with('-')
+            && by.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !login || !(1..=crate::ISSUE_MAX).contains(&issue) {
+            return None;
+        }
+        Some(AnswerAsk {
+            issue,
+            choice: choice.checked()?,
+            by: by.to_owned(),
+        })
+    }
+
+    pub fn issue(&self) -> u64 {
+        self.issue
+    }
+
+    pub fn choice(&self) -> &Choice {
+        &self.choice
+    }
+
+    pub fn by(&self) -> &str {
+        &self.by
+    }
+
+    /// What `tehas answer` said, from its exit status and what it printed
+    /// (tehas host/docs/api.md, "tehas answer", Exit). An exit tehas does
+    /// not name, or an answer that does not read or is not this one, is an
+    /// error: nothing is taken as recorded that tehas did not say it
+    /// recorded.
+    pub fn outcome(&self, out: &Output) -> Result<AnswerOutcome, String> {
+        match out.status {
+            Some(0) => {}
+            Some(78) => return Ok(AnswerOutcome::NotAllowed),
+            Some(3) => return Ok(AnswerOutcome::NothingWaits),
+            Some(64) => return Ok(AnswerOutcome::BadArgument),
+            Some(1) => return Ok(AnswerOutcome::StoreFailed),
+            _ => return Err(format!("tehas answer: {}", out.failure())),
+        }
+        let text = std::str::from_utf8(&out.stdout)
+            .map_err(|_| "tehas answer: its answer is not UTF-8".to_owned())?;
+        let answer = Answered::parse(text.trim()).map_err(|e| format!("tehas answer: {e}"))?;
+        let r = &answer.answer;
+        let same = answer.issue == self.issue
+            && answer.question.kind == self.choice.asks()
+            && r.choice == self.choice.recorded()
+            && r.by.eq_ignore_ascii_case(&self.by)
+            && match self.choice {
+                Choice::Option(k) => r.option == Some(k),
+                _ => true,
+            };
+        if !same {
+            return Err(format!(
+                "tehas answer: it recorded another answer than #{} {}",
+                self.issue,
+                self.choice.word().unwrap_or_else(|| "--text".to_owned())
+            ));
+        }
+        Ok(AnswerOutcome::Recorded {
+            replaced: answer.replaced,
+        })
+    }
+}
+
+/// The arguments after `tehas` for `ask`: `answer <issue> <choice> --by
+/// <login> --json`, or `answer <issue> --text - --by <login> --json` for
+/// words, which go on standard input.
+pub(crate) fn answer_args(ask: &AnswerAsk) -> Vec<String> {
+    let mut out = vec!["answer".to_owned(), ask.issue.to_string()];
+    match &ask.choice {
+        Choice::Text(_) => out.extend(["--text".to_owned(), "-".to_owned()]),
+        other => out.extend(other.word()),
+    }
+    out.extend(["--by".to_owned(), ask.by.clone(), "--json".to_owned()]);
+    out
+}
+
+/// What `tehas answer` said. Each answer but `Recorded` recorded nothing.
+/// It is what crosses the gate, so it holds only what
+/// [`AnswerAsk::outcome`] checked: what tehas printed stays here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case")]
+pub enum AnswerOutcome {
+    /// 0: the answer asked is recorded, for the next poll to act on.
+    /// `replaced`: an answer given before to the same question was
+    /// waiting, and this one took its place.
+    Recorded { replaced: bool },
+    /// 78: `--by` may not authorise work on this factory.
+    NotAllowed,
+    /// 3: no question of that kind waits on the issue, or it does not offer
+    /// that option.
+    NothingWaits,
+    /// 64: tehas refused an argument.
+    BadArgument,
+    /// 1: the state store refused, or is not installed.
+    StoreFailed,
+}
+
+/// What `tehas answer --json` printed (tehas `api/answer.schema.json`,
+/// version 1): the answer recorded to the question on record of the issue.
+/// A field it does not know is passed over; a required one missing, a value
+/// out of the schema's range, or another version, does not read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct Answered {
+    #[allow(dead_code)] // read to hold the version, as every answer's
+    pub(crate) api: crate::V1,
+    pub(crate) issue: u64,
+    pub(crate) question: AnswerQuestion,
+    pub(crate) answer: AnswerRecord,
+    pub(crate) replaced: bool,
+}
+
+/// The question answered: its comment's id, and whether it is a stop's or a
+/// planning question.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct AnswerQuestion {
+    pub(crate) id: u64,
+    pub(crate) kind: QuestionKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum QuestionKind {
+    /// A stopped ticket's.
+    Park,
+    /// A planning session's.
+    Plan,
+}
+
+/// What tehas recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct AnswerRecord {
+    pub(crate) choice: ChoiceWord,
+    /// The number of the option, from 1, of `option` and `update`; None
+    /// for the rest. Present in every answer, as null when it is none.
+    #[serde(deserialize_with = "present")]
+    pub(crate) option: Option<u8>,
+    pub(crate) by: String,
+    #[allow(dead_code)] // read to hold that it is `answer`
+    pub(crate) how: How,
+    #[allow(dead_code)] // read to hold that it is a time
+    pub(crate) at: DateTime<Utc>,
+}
+
+/// A choice as tehas records it, with no option number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ChoiceWord {
+    Retry,
+    RetryText,
+    Park,
+    Option,
+    Update,
+    End,
+    Text,
+}
+
+/// `"how": "answer"`, and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum How {
+    Answer,
+}
+
+/// A nullable field that must be there all the same: serde takes a missing
+/// `Option` as None unless the field names its own reader.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    Option::deserialize(d)
+}
+
+impl Answered {
+    pub(crate) fn parse(json: &str) -> Result<Self, crate::Error> {
+        let a: Answered = serde_json::from_str(json)?;
+        let r = &a.answer;
+        let numbered = matches!(r.choice, ChoiceWord::Option | ChoiceWord::Update);
+        let problem = if a.issue == 0 {
+            Some("issue 0")
+        } else if a.question.id == 0 {
+            Some("question id 0")
+        } else if r.by.is_empty() || r.by.len() > LOGIN_MAX {
+            Some("by is no account name")
+        } else if numbered != r.option.is_some() {
+            Some("an option number where none belongs, or none where one does")
+        } else if r.option.is_some_and(|k| !(1..=OPTION_MAX).contains(&k)) {
+            Some("an option out of range")
+        } else {
+            None
+        };
+        match problem {
+            Some(p) => Err(<serde_json::Error as serde::de::Error>::custom(p).into()),
+            None => Ok(a),
+        }
+    }
 }
