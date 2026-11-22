@@ -570,3 +570,9 @@ INDUSTRY_CHAT_APP_KEY	#1592
 is the workshop's old name and is no longer	#1592
 is the chat era's name for workshop create	#1592
 is a chat-era name	#1592
+# The gateway's cluster route, passed through read-only and uncounted for
+# tehas's energy view, and the energy unit adopt stopped and create
+# started: energy use left tehas core in 2.0 (tehas#2864).
+/v1/cluster	tehas#2864
+cluster is read-only	tehas#2864
+tehas-energy.service	tehas#2864

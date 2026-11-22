@@ -728,6 +728,26 @@ Not on the list, and gone with it, all internal: factory-api's
 `adopt::read_store_schema` and `adopt::schema_of`. The distinctive names
 are in `retired.names`.
 
+### The cluster route is gone
+
+Energy use leaves tehas core in 2.0 (tehas#2864, tehas step T16):
+`tehasbot energy`, `tehas-energy.service` and `live/energy.json` go, and
+the settings `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and
+`TEHAS_ENERGY_SOURCE_URL` are no longer read. Nothing in 2.0 asks the
+gateway for the mesh's `/v1/cluster`, so the route that passed it through
+goes. It comes back in 2.1 only if the energy plugin needs it.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `ANY /<pool>/v1/cluster`, passed through read-only and not counted. A request there is now one like any other: forwarded to the pool's servers and recorded | `gateway-route` | tehas's energy view, which leaves core with it |
+| 405, which only a write to the cluster route got | `gateway-status` | The same |
+
+Not on the list, and gone with it: provision no longer stops
+`tehas-energy.service` before an adopt nor starts it in `factory create`,
+and `industry upgrade` drops a line setting one of the three energy
+settings from each factory's `instance.env` (`settings::rewrite_instance_env`).
+No `factory-api` item changes. The distinctive names are in `retired.names`.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
@@ -737,7 +757,6 @@ tehas 2.0 removes", has the whole list and the order.
 
 | Change | Kind | Readers |
 | --- | --- | --- |
-| The gateway route `ANY /<pool>/v1/cluster` is retired. Energy leaves tehas core, so nothing in 2.0 asks it. It comes back in 2.1 only if the energy plugin needs it | `gateway-route` | tehas's energy view, which leaves core with it |
 | `[backend] release_repo` defaults to `tehas-app/tehas-factory`, after tehas renames its repository. `industry upgrade` rewrites an explicit `tehas-app/tehas` to the new name and says so, and `cargo xtask config-check` shows it. A configuration that names the old repository is not refused | `setting` (its default) | Hosts' `industry.toml` |
 
 ## Appendix: notes from the first draft

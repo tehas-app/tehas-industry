@@ -472,7 +472,7 @@ kinds). Public within 1.x, only added to:
 - The secrets' names (16) and the secrets file's grammar.
 - factory-api's public items (366), under semver, with `LOWEST = v1.0.0` and the 16 feature words.
 - The host bridge (`"bridge": 1`, 12 fields, 3 menu items) and the routes under `/host/`.
-- The gateway: `/<pool>/v1/<path>`, cluster and models, the authorization and `x-tehas-issue` headers, 7 statuses.
+- The gateway: `/<pool>/v1/<path>` and models, the authorization and `x-tehas-issue` headers, 6 statuses. The cluster route and its 405 went in 2.0 (contract, "Changed in 2.0").
 - The routes Obeya and the wizard call on the workshop (42 routes) and the 3 x-industry headers.
 - The senders' messages, `POST /api/<factory>/messages` and its answer.
 - The concierge's `/f/<project>` and `/health`.
