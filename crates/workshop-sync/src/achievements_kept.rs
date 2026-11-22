@@ -25,10 +25,6 @@ use serde_json::Value;
 /// How often both reads run for each of the workshop's factories. Closed issues
 /// change slowly, and each read is a GraphQL query and a gate call a factory.
 pub const ACHIEVEMENTS_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
-/// The window the spec's cards cover, in days: one less than the window the
-/// reads reach, which is the pair named here rather than in prose a reader has
-/// to agree with on its own.
-pub const CARDS_DAYS: i64 = super::DAYS;
 /// How far back the reads reach, in days: the cards' window and the day
 /// behind it, so a card's pulls and history lines are in hand before the
 /// window's edge. [`factory_api::ACHIEVEMENTS_DAYS`] is where the number
@@ -286,17 +282,6 @@ impl Kept {
         f.history = Some(Lines::failed(why, at, last));
         if f.history_at.is_none() {
             f.history_at = Some(at);
-        }
-    }
-
-    /// The oldest of the two reads of `factory`, for the panel's "read N
-    /// ago": neither number is newer than the page's claim. None before the
-    /// factory's first pass.
-    pub fn age_of(&self, factory: &str) -> Option<i64> {
-        let f = self.factories.get(factory)?;
-        match (f.closed_at, f.history_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
         }
     }
 

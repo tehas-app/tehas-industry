@@ -477,3 +477,11 @@ ticket_chat::trusted	#1562
 \bOLD_PRESS\b	#1562
 This factory reads no ticked box	#1562
 act.answer.json	#1562
+# Test-only helpers and the mw-mem script lever, removed at I12's second
+# pull request: nothing but a test read them.
+\bset_releases\b	this PR
+\bSYNC_AFTER\b	this PR
+\bis_client_id\b	this PR
+\bCARDS_DAYS\b	this PR
+\bissue_days\b	this PR
+\bMW_MEM_SCRIPT\b	this PR

@@ -873,6 +873,26 @@ fn the_note_of_an_old_read_names_the_age_and_no_failure() {
     );
 }
 
+/// The note names the older of the two reads: neither number is newer than
+/// the page's claim.
+#[test]
+fn the_note_names_the_older_of_the_two_reads() {
+    let mut kept = Kept::default();
+    kept.set_closed(WEB, Closed::read(vec![closed(1)], now()), now() - 3_600);
+    kept.set_history(WEB, Lines::read(Vec::new(), false), now() - 7_200);
+    let html = landing(&fixture_cards(), &kept);
+    assert!(
+        html.contains("<p class=\"usage-note\">Read 2 h ago.</p>"),
+        "{html}"
+    );
+    kept.set_history(WEB, Lines::read(Vec::new(), false), now());
+    let html = landing(&fixture_cards(), &kept);
+    assert!(
+        html.contains("<p class=\"usage-note\">Read 1 h ago.</p>"),
+        "{html}"
+    );
+}
+
 // --- helpers ------------------------------------------------------------------
 
 /// One tab's markup, up to the next.

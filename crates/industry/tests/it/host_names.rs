@@ -13,12 +13,26 @@ use std::net::Ipv4Addr;
 
 use common::Host;
 use industry::host::names::{
-    ConciergeNames, ObeyaNames, REFUSED, Sites, WizardNames, WorkshopNames, apply, caddyfile,
-    caddyfile_of,
+    ConciergeNames, ObeyaNames, REFUSED, Sites, WizardNames, WorkshopNames, apply, caddyfile_of,
 };
 use industry::workshop::CONTAINER;
 use provision::layout::Layout;
 use settings::bridge::{PREFIX, concierge_address, obeya_address, wizard_address};
+
+/// The sites of a chat, a concierge and a gateway, and no wizard or Obeya.
+fn sites(
+    chat: Option<&WorkshopNames>,
+    concierge: Option<&ConciergeNames>,
+    gateway: Option<std::net::SocketAddr>,
+) -> Sites {
+    Sites {
+        chat: chat.cloned(),
+        concierge: concierge.cloned(),
+        gateway,
+        wizard: None,
+        obeya: None,
+    }
+}
 
 fn root() -> testing::TestDir {
     testing::TestDir::new("industry-names")
@@ -26,7 +40,7 @@ fn root() -> testing::TestDir {
 
 #[test]
 fn the_caddyfile_routes_dashboards_and_edges_by_name() {
-    let c = caddyfile("tehas", bridge(), PREFIX, None, None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(None, None, None));
     assert!(c.contains("default_bind 192.0.2.1"), "{c}");
     assert!(c.contains("auto_https off") && c.contains("admin off"));
     let dash = c.find("http://*.tehas {").unwrap();
@@ -45,7 +59,7 @@ fn the_caddyfile_routes_dashboards_and_edges_by_name() {
 
 #[test]
 fn with_chat_its_names_go_to_the_container() {
-    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(Some(&chat()), None, None));
     let s = site(&c, CHAT_SITE);
     assert!(s.contains(&format!("name {CONTAINER}.incus")), "{s}");
     assert_eq!(CONTAINER, "workshop");
@@ -116,7 +130,7 @@ fn site<'a>(c: &'a str, head: &str) -> &'a str {
 
 #[test]
 fn the_chats_site_refuses_the_bridge_except_its_own_address() {
-    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(Some(&chat()), None, None));
     let s = site(&c, CHAT_SITE);
     // Both names are one site, so the rule is written once, in full, and
     // ahead of the proxy: a respond after it would never be reached.
@@ -147,7 +161,7 @@ fn the_chats_site_refuses_the_bridge_except_its_own_address() {
 
 #[test]
 fn no_other_site_refuses_the_bridge() {
-    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(Some(&chat()), None, None));
     // The chat's site does carry the rule, so the negatives below mean something.
     assert!(refuses(site(&c, CHAT_SITE)), "{c}");
     for head in ["http://*.tehas {", "http://*.*.tehas {"] {
@@ -181,7 +195,7 @@ fn handles(s: &str) -> (&str, Option<&str>, &str) {
 
 #[test]
 fn with_chat_each_of_its_factories_sends_host_to_the_workshop() {
-    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(Some(&chat()), None, None));
     for f in &chat().factories {
         let (_, host, dash) = handles(site(&c, &format!("http://{f}.tehas {{")));
         let host = host.unwrap_or_else(|| panic!("no /host for {f}: {c}"));
@@ -213,16 +227,14 @@ fn with_chat_each_of_its_factories_sends_host_to_the_workshop() {
 fn with_a_url_each_factory_gets_a_host_site_of_the_workshop_s() {
     let mut chat = chat();
     // No url, no sign-in and no host site.
-    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat), None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(Some(&chat), None, None));
     assert!(!c.contains("-host.tehas"), "{c}");
     chat.host_sites = true;
-    let c = caddyfile(
+    let c = caddyfile_of(
         "tehas",
         bridge(),
         PREFIX,
-        Some(&chat),
-        Some(&concierge()),
-        None,
+        &sites(Some(&chat), Some(&concierge()), None),
     );
     for f in &chat.factories {
         let head = format!("http://{f}-host.tehas {{");
@@ -248,13 +260,11 @@ fn with_a_url_each_factory_gets_a_host_site_of_the_workshop_s() {
 
 #[test]
 fn a_factory_only_under_the_concierge_has_no_host() {
-    let c = caddyfile(
+    let c = caddyfile_of(
         "tehas",
         bridge(),
         PREFIX,
-        Some(&chat()),
-        Some(&concierge()),
-        None,
+        &sites(Some(&chat()), Some(&concierge()), None),
     );
     let (_, host, _) = handles(site(&c, "http://acme-site.tehas {"));
     assert_eq!(host, None, "{c}");
@@ -264,7 +274,12 @@ fn a_factory_only_under_the_concierge_has_no_host() {
     assert!(host.contains(GUARD) && refuses(host), "{host}");
     assert!(host.find(GUARD) < host.find("reverse_proxy"), "{host}");
     // Without [workshop] there is no ticket page and so no /host anywhere.
-    let c = caddyfile("tehas", bridge(), PREFIX, None, Some(&concierge()), None);
+    let c = caddyfile_of(
+        "tehas",
+        bridge(),
+        PREFIX,
+        &sites(None, Some(&concierge()), None),
+    );
     assert!(!c.contains("/host"), "{c}");
 }
 
@@ -273,13 +288,13 @@ fn the_refused_network_is_the_bridge_prefix() {
     // The mask Caddy refuses is the one the bridge is built with, and a
     // different prefix shows up in the generated text.
     assert_eq!(PREFIX, 24);
-    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(Some(&chat()), None, None));
     let s = site(&c, CHAT_SITE);
     assert!(
         s.contains(&format!("remote_ip {}/{}", bridge_net(), PREFIX)),
         "{s}"
     );
-    let c = caddyfile("tehas", bridge(), 16, Some(&chat()), None, None);
+    let c = caddyfile_of("tehas", bridge(), 16, &sites(Some(&chat()), None, None));
     let s = site(&c, CHAT_SITE);
     assert!(s.contains("remote_ip 192.0.0.0/16"), "{s}");
     assert!(!s.contains("/24"), "{s}");
@@ -287,7 +302,7 @@ fn the_refused_network_is_the_bridge_prefix() {
 
 #[test]
 fn with_chat_each_of_its_factories_sends_mcp_to_8082() {
-    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(Some(&chat()), None, None));
     for f in &chat().factories {
         let s = site(&c, &format!("http://{f}.tehas {{"));
         let mcp = s.find("handle /mcp {").unwrap_or_else(|| panic!("{s}"));
@@ -320,7 +335,12 @@ fn concierge() -> ConciergeNames {
 
 #[test]
 fn concierge_has_its_name() {
-    let c = caddyfile("tehas", bridge(), PREFIX, None, Some(&concierge()), None);
+    let c = caddyfile_of(
+        "tehas",
+        bridge(),
+        PREFIX,
+        &sites(None, Some(&concierge()), None),
+    );
     let s = site(&c, "http://concierge.tehas {");
     assert!(s.contains("name concierge.incus"), "{s}");
     assert!(s.contains("port 8491") && s.contains("resolvers 192.0.2.1:53"));
@@ -340,13 +360,11 @@ fn managed_factory_gets_mcp_once() {
         factories: vec!["acme-web".into(), "acme-api".into()],
         host_sites: false,
     };
-    let c = caddyfile(
+    let c = caddyfile_of(
         "tehas",
         bridge(),
         PREFIX,
-        Some(&chat),
-        Some(&concierge()),
-        None,
+        &sites(Some(&chat), Some(&concierge()), None),
     );
     for f in ["acme-web", "acme-api", "acme-site"] {
         let head = format!("http://{f}.tehas {{");
@@ -386,16 +404,16 @@ fn not_managed_gets_no_site() {
     let names = ConciergeNames::new(&concierge_settings(), bridge());
     assert_eq!(names.port, 8491);
     assert_eq!(names.factories, ["acme-web"]);
-    let c = caddyfile("tehas", bridge(), PREFIX, None, Some(&names), None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(None, Some(&names), None));
     assert!(c.contains("http://acme-web.tehas {"), "{c}");
     assert!(!c.contains("acme-site"), "it has a host of its own: {c}");
 }
 
 #[test]
 fn no_concierge_no_change() {
-    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(Some(&chat()), None, None));
     assert!(!c.contains("concierge"), "{c}");
-    let c = caddyfile("tehas", bridge(), PREFIX, None, None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(None, None, None));
     assert_eq!(
         c,
         "# Written by industry init: the factories' names on the tailnet.\n\
@@ -451,13 +469,11 @@ fn the_concierge_has_the_last_address_of_the_bridge() {
 
 #[test]
 fn the_concierge_cannot_reach_the_login_free_chat() {
-    let c = caddyfile(
+    let c = caddyfile_of(
         "tehas",
         bridge(),
         PREFIX,
-        Some(&chat()),
-        Some(&concierge()),
-        None,
+        &sites(Some(&chat()), Some(&concierge()), None),
     );
     assert!(
         c.contains(
@@ -476,7 +492,12 @@ fn the_concierge_cannot_reach_the_login_free_chat() {
 #[test]
 fn the_concierge_cannot_reach_the_gateways_tailnet_name() {
     let gateway = Some("192.0.2.1:8480".parse().unwrap());
-    let c = caddyfile("tehas", bridge(), PREFIX, None, Some(&concierge()), gateway);
+    let c = caddyfile_of(
+        "tehas",
+        bridge(),
+        PREFIX,
+        &sites(None, Some(&concierge()), gateway),
+    );
     let g = site(&c, "http://gateway.tehas {");
     assert!(g.contains(GUARD), "{g}");
     assert!(g.find(GUARD) < g.find("reverse_proxy"), "{g}");
@@ -484,13 +505,11 @@ fn the_concierge_cannot_reach_the_gateways_tailnet_name() {
 
 #[test]
 fn the_concierge_cannot_reach_a_dashboard_or_a_preview() {
-    let c = caddyfile(
+    let c = caddyfile_of(
         "tehas",
         bridge(),
         PREFIX,
-        Some(&chat()),
-        Some(&concierge()),
-        None,
+        &sites(Some(&chat()), Some(&concierge()), None),
     );
     for head in ["http://*.tehas {", "http://*.*.tehas {"] {
         assert!(site(&c, head).contains(GUARD), "{head}: {c}");
@@ -504,13 +523,11 @@ fn the_concierge_reaches_the_mcp_of_its_own_factories_and_no_more() {
         factories: vec!["acme-web".to_owned(), "only-chat".to_owned()],
         host_sites: false,
     };
-    let c = caddyfile(
+    let c = caddyfile_of(
         "tehas",
         bridge(),
         PREFIX,
-        Some(&chat),
-        Some(&concierge()),
-        None,
+        &sites(Some(&chat), Some(&concierge()), None),
     );
     let mine = site(&c, "http://acme-web.tehas {");
     let (mcp, _, rest) = handles(mine);
@@ -531,7 +548,7 @@ fn the_concierge_reaches_the_mcp_of_its_own_factories_and_no_more() {
 
 #[test]
 fn with_no_concierge_there_is_no_guard() {
-    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(Some(&chat()), None, None));
     assert!(!c.contains("not_the_concierge"), "{c}");
     // The chat's own door, and the same on each factory's `/host/*`, is all
     // that matches on an address.
@@ -545,7 +562,12 @@ fn with_no_concierge_there_is_no_guard() {
 
 #[test]
 fn the_concierges_site_sets_the_address_header_from_the_peer() {
-    let c = caddyfile("tehas", bridge(), PREFIX, None, Some(&concierge()), None);
+    let c = caddyfile_of(
+        "tehas",
+        bridge(),
+        PREFIX,
+        &sites(None, Some(&concierge()), None),
+    );
     let site = site(&c, "http://concierge.tehas {");
     assert!(
         site.contains("header_up cf-connecting-ip {remote_host}\n"),
@@ -557,7 +579,7 @@ fn the_concierges_site_sets_the_address_header_from_the_peer() {
 fn the_header_is_the_one_the_settings_name() {
     let mut names = concierge();
     names.address_header = "x-real-ip".to_owned();
-    let c = caddyfile("tehas", bridge(), PREFIX, None, Some(&names), None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(None, Some(&names), None));
     assert!(c.contains("header_up x-real-ip {remote_host}\n"), "{c}");
     assert!(!c.contains("cf-connecting-ip"), "{c}");
 }
@@ -645,7 +667,7 @@ fn the_refused_network_follows_the_prefix() {
         (28, "198.51.100.64/28"),
     ] {
         let s = site(
-            &caddyfile("tehas", ip, prefix, Some(&chat()), None, None),
+            &caddyfile_of("tehas", ip, prefix, &sites(Some(&chat()), None, None)),
             CHAT_SITE,
         )
         .to_owned();
@@ -657,15 +679,13 @@ fn the_refused_network_follows_the_prefix() {
 #[test]
 fn the_gateway_has_a_name_only_when_someone_is_to_call_it() {
     let ip = "192.0.2.1".parse().unwrap();
-    let without = caddyfile("tehas", ip, PREFIX, None, None, None);
+    let without = caddyfile_of("tehas", ip, PREFIX, &sites(None, None, None));
     assert!(!without.contains("gateway.tehas"), "{without}");
-    let with = caddyfile(
+    let with = caddyfile_of(
         "tehas",
         ip,
         PREFIX,
-        None,
-        None,
-        Some("192.0.2.1:8480".parse().unwrap()),
+        &sites(None, None, Some("192.0.2.1:8480".parse().unwrap())),
     );
     let g = site(&with, "http://gateway.tehas {");
     assert!(g.contains("reverse_proxy 192.0.2.1:8480"), "{g}");
@@ -824,13 +844,11 @@ fn with_no_wizard_nothing_changes() {
     let c = caddyfile_of("tehas", bridge(), PREFIX, &sites);
     assert_eq!(
         c,
-        caddyfile(
+        caddyfile_of(
             "tehas",
             bridge(),
             PREFIX,
-            Some(&chat()),
-            Some(&concierge()),
-            None
+            &sites(Some(&chat()), Some(&concierge()), None)
         )
     );
     assert!(!c.contains("wizard"), "{c}");
@@ -1028,7 +1046,7 @@ fn every_site_but_the_gateways_compresses_what_a_browser_loads() {
 
 #[test]
 fn without_optional_sites_the_wildcards_still_compress() {
-    let c = caddyfile("tehas", bridge(), PREFIX, None, None, None);
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites(None, None, None));
     assert!(compress(&c).contains("encode zstd gzip"), "{c}");
     assert_eq!(c.matches("import compress\n").count(), 2, "{c}");
 }

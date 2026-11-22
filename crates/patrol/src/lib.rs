@@ -126,8 +126,6 @@ authors, licensed under the Apache License, Version 2.0 \
 /// The OSV ecosystems of the targets' lockfiles: Cargo, and npm and bun.
 pub const ECOSYSTEMS: [&str; 2] = ["crates.io", "npm"];
 
-/// A patrol syncs first when the copy is older than this.
-pub const SYNC_AFTER: i64 = 24 * 3600;
 /// A scan refuses a copy older than this.
 pub const MAX_AGE: i64 = 7 * 24 * 3600;
 

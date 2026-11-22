@@ -293,30 +293,6 @@ fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
     proxy_with(machine, port, ip, pad, &[])
 }
 
-/// `gateway` is `[gateway] listen` when the settings name a person, so the
-/// gateway has a name on the tailnet only when someone is to call it there.
-pub fn caddyfile(
-    domain: &str,
-    ip: Ipv4Addr,
-    prefix: u8,
-    chat: Option<&WorkshopNames>,
-    concierge: Option<&ConciergeNames>,
-    gateway: Option<std::net::SocketAddr>,
-) -> String {
-    caddyfile_of(
-        domain,
-        ip,
-        prefix,
-        &Sites {
-            chat: chat.cloned(),
-            concierge: concierge.cloned(),
-            gateway,
-            wizard: None,
-            obeya: None,
-        },
-    )
-}
-
 /// The Caddyfile of `sites`.
 pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> String {
     let (chat, concierge, gateway) = (sites.chat.as_ref(), sites.concierge.as_ref(), sites.gateway);

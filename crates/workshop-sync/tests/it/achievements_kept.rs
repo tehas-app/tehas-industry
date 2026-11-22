@@ -105,7 +105,7 @@ fn the_window_reaches_the_day_the_cards_do_not() {
     // than widened to every issue GitHub has (see `github.rs`).
     assert!(achievements::since(0) < 0);
     assert_eq!(achievements::KEEP_DAYS, 8);
-    assert_eq!(achievements::CARDS_DAYS, 7);
+    assert_eq!(achievements::DAYS, 7);
     assert_eq!(
         achievements::KEEP_DAYS,
         achievements::READ_DAYS,
@@ -253,24 +253,6 @@ fn a_successful_read_of_nothing_is_known_and_a_failed_one_is_not() {
     assert_eq!(
         broke.factories["acme-api"].closed.as_ref().unwrap().since(),
         None
-    );
-}
-
-/// The panel's "read N ago" is the older of the two reads: neither number is
-/// newer than the page's claim.
-#[test]
-fn the_age_shown_is_the_older_of_the_two_reads() {
-    let mut kept = Kept::default();
-    assert_eq!(kept.age_of("acme-web"), None, "never read");
-    kept.set_closed("acme-web", Closed::read(vec![issue(1)], 500), 1000);
-    assert_eq!(kept.age_of("acme-web"), Some(1000));
-    kept.set_history("acme-web", Lines::read(vec![json!({})], false), 900);
-    assert_eq!(kept.age_of("acme-web"), Some(900), "the older read");
-    kept.set_history("acme-web", Lines::read(vec![json!({})], false), 1100);
-    assert_eq!(
-        kept.age_of("acme-web"),
-        Some(1000),
-        "the closed issues are older"
     );
 }
 
