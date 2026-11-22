@@ -693,6 +693,10 @@ fn developer(args: &[String]) -> Option<ExitCode> {
     }
 }
 
+/// `industry settings check --repo <dir> [--secrets <dir>]`: the settings
+/// after `industry upgrade`'s rewrite, judged on a copy. A 1.0.x release
+/// upgrading to this one asks it, so a tree that still holds a key the
+/// rewrite takes out passes.
 fn check_settings(args: &[String]) -> Option<ExitCode> {
     let (mut dir, mut secrets) = (None, None);
     let mut it = args.iter();
@@ -703,14 +707,34 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
             _ => return None,
         }
     }
-    let dir = dir?;
-    match settings::load(&dir) {
+    let given = dir?;
+    // A 1.0.x tree is judged as the upgrade leaves it: rewritten, on a copy,
+    // so the check never writes the settings it is given.
+    let scratch =
+        std::env::temp_dir().join(format!("industry-settings-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let checked = check_rewritten(&given, &scratch, secrets.as_deref());
+    let _ = std::fs::remove_dir_all(&scratch);
+    checked
+}
+
+fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<ExitCode> {
+    match settings::rewritten_copy(given, dir) {
+        Ok(changes) => changes
+            .iter()
+            .for_each(|c| say(&format!("industry upgrade rewrites {c}"))),
+        Err(e) => {
+            say(&e);
+            return code(78);
+        }
+    }
+    match settings::load(dir) {
         Ok(s) => {
             s.notes.iter().for_each(|n| say(n));
             let mut refused = provision::lifecycle::unsupported(&s);
             refused.extend(provision::lifecycle::unset_required(&s));
-            refused.extend(match &secrets {
-                Some(secrets) => secrets_refused_in(&s, &dir, secrets),
+            refused.extend(match secrets {
+                Some(secrets) => secrets_refused_in(&s, dir, secrets),
                 None => host_secrets_refused(&s),
             });
             if !refused.is_empty() {

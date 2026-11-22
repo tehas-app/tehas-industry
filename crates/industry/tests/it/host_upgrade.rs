@@ -1404,3 +1404,166 @@ fn unreadable_settings_without_the_old_id_cannot_read_the_release() {
     assert!(e.contains("INDUSTRY_GITHUB_APP_ID"), "{e}");
     assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
 }
+
+/// What an upgrade to `tag` said, to the error or the end.
+fn said_by(h: &Host, l: &Layout, tag: &str) -> (Result<(), String>, Vec<String>) {
+    let mut said = Vec::new();
+    let done = run(h, l, Some(tag), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    });
+    (done, said)
+}
+
+/// industry.toml with the pause step's key 1.0 still loads; its text before.
+fn with_a_pause_key(l: &Layout) -> String {
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}\n[disk]\npause_above = 92\n")).unwrap();
+    text
+}
+
+#[test]
+fn an_upgrade_rewrites_a_1_0_configuration_once_its_gates_pass() {
+    let (_r, l, h) = host();
+    let text = with_a_pause_key(&l);
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    let at = said
+        .iter()
+        .position(|s| {
+            s.starts_with("settings rewritten: industry.toml: [disk] pause_above dropped")
+        })
+        .unwrap_or_else(|| panic!("{said:#?}"));
+    assert!(
+        said[at + 1].contains("now differs from its repository"),
+        "{said:#?}"
+    );
+    assert!(
+        said[..at].iter().any(|s| s.starts_with("download v9.0.0")),
+        "the rewrite comes after the download: {said:#?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(l.settings().join("industry.toml")).unwrap(),
+        format!("{text}\n[disk]\n")
+    );
+    // The new release judged the rewritten copy, not the checkout.
+    let checked = h
+        .calls
+        .borrow()
+        .iter()
+        .find(|c| c.contains("/new/industry settings check"))
+        .cloned()
+        .unwrap();
+    assert!(checked.contains("upgrade-settings"), "{checked}");
+}
+
+#[test]
+fn a_refused_upgrade_leaves_the_settings_and_the_secrets_as_they_were() {
+    let (_r, l, h) = host();
+    with_a_pause_key(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("GH_CYCLE_TOKEN=old\n{}", app_secrets()),
+    );
+    let toml = l.settings().join("industry.toml");
+    let before = std::fs::read_to_string(&toml).unwrap();
+    let (done, said) = said_by(&h, &l, "v0.0.1");
+    assert!(done.unwrap_err().contains("not newer"));
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
+    assert!(
+        !said
+            .iter()
+            .any(|s| s.contains("rewritten") || s.contains("unset")),
+        "{said:#?}"
+    );
+    assert!(!l.home().join("upgrade-settings").exists(), "the copy goes");
+
+    h.answer_containing("/new/industry settings check", 78, "");
+    let (done, _) = said_by(&h, &l, "v9.0.0");
+    assert!(done.unwrap_err().contains("refuses the settings"));
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
+}
+
+#[test]
+fn an_upgrade_says_when_there_is_nothing_to_rewrite() {
+    let (_r, l, h) = host();
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        said.iter().any(
+            |s| s == "the settings and secrets are in the 2.0 form already: nothing to rewrite"
+        ),
+        "{said:#?}"
+    );
+    assert!(
+        !said.iter().any(|s| s.starts_with("settings rewritten")),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn an_upgrade_unsets_the_cycle_token() {
+    let (_r, l, h) = host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("GH_CYCLE_TOKEN=old\n{}", app_secrets()),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        said.iter().any(|s| s.starts_with("GH_CYCLE_TOKEN unset: ")),
+        "{said:#?}"
+    );
+    assert!(
+        said.iter()
+            .any(|s| s == "GH_CYCLE_TOKEN removed from industry.env"),
+        "{said:#?}"
+    );
+    // Not told to a person to unset as well.
+    assert!(
+        !said
+            .iter()
+            .any(|s| s.starts_with("GH_CYCLE_TOKEN is no longer used")),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn a_rewrite_that_stops_part_way_says_what_it_did() {
+    let (_r, l, h) = host();
+    with_a_pause_key(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("GH_CYCLE_TOKEN=old\n{}", app_secrets()),
+    );
+    h.answer("systemd-creds encrypt", 1, "");
+    let (done, _) = said_by(&h, &l, "v9.0.0");
+    let e = done.unwrap_err();
+    assert!(e.contains("the rewrite stopped part way"), "{e}");
+    assert!(e.contains("done industry.toml"), "{e}");
+    assert!(e.contains("not done industry.env"), "{e}");
+    assert!(!e.contains("nothing was changed"), "{e}");
+    assert!(
+        !std::fs::read_to_string(l.settings().join("industry.toml"))
+            .unwrap()
+            .contains("pause_above")
+    );
+}
+
+#[test]
+fn settings_the_rewrite_cannot_read_stop_the_upgrade_before_anything() {
+    let (_r, l, h) = host();
+    std::fs::write(l.settings().join("industry.toml"), "[disk\n").unwrap();
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    let e = done.unwrap_err();
+    assert!(
+        e.contains("industry.toml: ") && e.contains("nothing was changed"),
+        "{e}"
+    );
+    assert!(said.is_empty(), "{said:#?}");
+    assert!(h.calls.borrow().is_empty(), "{:#?}", h.calls.borrow());
+    assert!(h.1.seen().is_empty());
+}

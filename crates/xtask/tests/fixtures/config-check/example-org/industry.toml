@@ -1,0 +1,16 @@
+# A 1.0.x industry that 2.0 loads as it is.
+[github]
+app_id = 2
+
+[backend]
+kind = "incus"
+user = "tehas"
+
+[pool.main]
+ceiling = 1
+servers = []
+
+[size.small]
+cpus = 2
+memory_gib = 4
+concurrency = 1
