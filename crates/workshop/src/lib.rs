@@ -10,6 +10,7 @@ pub mod assets;
 pub mod assistant;
 pub mod attach;
 pub mod auth;
+mod board;
 pub mod config;
 pub mod console;
 pub mod feed;

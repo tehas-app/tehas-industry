@@ -5,6 +5,7 @@
 //! row is kept.
 
 use workshop::ask::{WAITS_HOLD_SECONDS, WaitRow, Waits, waits_of};
+use workshop::session::Keep;
 use workshop::store::Store;
 
 /// A report that names two waits, as the skill teaches the model to write it.

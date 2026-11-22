@@ -843,7 +843,7 @@ async fn serve(s: Serve) -> ExitCode {
         c.markers.insert(login.clone());
         let started = Arc::new(Session::start(
             spec,
-            Arc::clone(&store),
+            store.clone(),
             schedule,
             r.shift,
             notify.clone(),

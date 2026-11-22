@@ -15,6 +15,7 @@ use tokio::sync::broadcast;
 use workshop::assets::{KIT_JS, MILESTONES_JS};
 use workshop::line::{Kind, Line};
 use workshop::pacer::Input;
+use workshop::session::Keep;
 use workshop::store::Store;
 use workshop::web::{App, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, Sink, TAIL_MAX};
 

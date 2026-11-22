@@ -24,6 +24,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
+use crate::ask::Waits;
 use crate::feed;
 use crate::leftovers;
 use crate::line::{Kind, Line};
@@ -33,7 +34,6 @@ use crate::scratch;
 use crate::scrub::Scrub;
 use crate::shell::PiShell;
 use crate::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift, ShiftEnd, ToolSize};
-use crate::store::Store;
 use net::now;
 
 /// The rules and the voice pi is given, beside the skill.
@@ -210,6 +210,60 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
     env
 }
 
+/// What a session keeps: its lines and the answers to senders, the waits
+/// its replies named, and each pi's shift with its skill reads and the merge
+/// guard's holds. A trait, so the sessions do not own the store: the store
+/// implements it, and a test can stand in.
+pub trait Keep: Send + Sync {
+    /// A new pi's shift, which runs the skills of `skills` and of each
+    /// other repository of `repos` at its commit. Its row stays open when pi
+    /// crashes: no `ended` is how a crash shows.
+    fn open_shift(
+        &self,
+        factory: &str,
+        started: i64,
+        skills: Option<&str>,
+        repos: &BTreeMap<String, String>,
+    ) -> Result<i64, String>;
+
+    /// Ends shift `id` at `ended`, with why and how long it ran.
+    fn close_shift(&self, id: i64, end: &ShiftEnd, ended: i64) -> Result<(), String>;
+
+    /// Counts one read of the skill file at `path` in `shift`.
+    fn add_skill_read(&self, shift: i64, path: &str) -> Result<(), String>;
+
+    /// Counts one command the merge guard held in `factory`'s session on
+    /// `day`.
+    fn add_guard_hold(&self, factory: &str, day: &str) -> Result<(), String>;
+
+    /// How many commands the merge guard held in `factory`'s session on
+    /// `day`.
+    fn guard_holds(&self, factory: &str, day: &str) -> Result<u32, String>;
+
+    /// Keep `line` of `factory`, and return its sequence number. Numbers grow
+    /// across all factories, so a page asks for what came after the last one
+    /// it has.
+    fn append(&self, factory: &str, line: &Line) -> Result<i64, String>;
+
+    /// Keeps `answer` as the reply to the sender's message whose line is
+    /// `id`. The first answer stays: a message is answered by the turn that
+    /// took it.
+    fn set_answer(&self, factory: &str, id: i64, answer: &str) -> Result<(), String>;
+
+    /// The last `limit` lines of `factory`, oldest first: what a restarted
+    /// pi is told it said.
+    fn recent(&self, factory: &str, limit: u32) -> Result<Vec<Line>, String>;
+
+    /// What the reports say waits on the administrator, and the press that
+    /// took a row. Held in the store because the session that reads the
+    /// reports and the server that serves the page share the store and
+    /// nothing else: a second copy would be a second answer.
+    fn waits(&self, factory: &str) -> Result<Waits, String>;
+
+    /// Keeps `w` as what waits on the administrator in `factory`.
+    fn set_waits(&self, factory: &str, w: &Waits) -> Result<(), String>;
+}
+
 /// A running session. Dropping it stops the session and its pi.
 pub struct Session {
     tx: mpsc::UnboundedSender<Input>,
@@ -222,7 +276,7 @@ impl Session {
     /// line's sequence number is announced on `notify`.
     pub fn start(
         spec: Spec,
-        store: Arc<Store>,
+        store: Arc<dyn Keep>,
         schedule: Schedule,
         shift: Shift,
         notify: broadcast::Sender<(String, i64)>,
@@ -314,7 +368,7 @@ type FromChild = (u64, Option<String>);
 
 struct Keeper {
     spec: Spec,
-    store: Arc<Store>,
+    store: Arc<dyn Keep>,
     notify: broadcast::Sender<(String, i64)>,
     pacer: Pacer,
     child: Option<Child>,

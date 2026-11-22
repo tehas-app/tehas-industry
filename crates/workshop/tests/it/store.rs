@@ -5,6 +5,7 @@ use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
 use testing::TestDir;
 use workshop::line::{Kind, Line};
+use workshop::session::Keep;
 use workshop::shift::{ShiftEnd, Why};
 use workshop::store::{ChangeRow, Filed, HistoryRow, Store};
 
