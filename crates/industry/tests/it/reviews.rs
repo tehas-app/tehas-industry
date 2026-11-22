@@ -4,11 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use control::refresh::{Closing, Mergeable, Pull};
 use industry::reviews::{
     EVERY, PAGE_MAX, PULLS_MAX, Read, STALE_AFTER, bodies, bodies_query, count, fresh, joined,
     next_page, pulls, query, query_after, refused, unreadable, waiting,
 };
+use industry_loop::control::refresh::{Closing, Mergeable, Pull};
 use serde_json::{Value, json};
 
 const APP: &str = "acme-industry[bot]";
@@ -479,10 +479,10 @@ fn a_bot_pull_request_from_any_branch_is_asked_for() {
         nodes.push(p);
     }
     let read = pulls(&data(nodes), APP);
-    let d = control::refresh::decide(
+    let d = industry_loop::control::refresh::decide(
         &read,
         &BTreeMap::new(),
-        &control::refresh::Line::default(),
+        &industry_loop::control::refresh::Line::default(),
         1_000,
     );
     let asked: Vec<u64> = d.asks.iter().map(|a| a.pr).collect();

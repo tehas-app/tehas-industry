@@ -158,7 +158,7 @@ async fn limit<B: Backend>(backend: &B, name: &str) -> Result<Limit, String> {
 }
 
 fn held_by(limit: &Limit) -> Held {
-    if !control::limit_known(limit) {
+    if !industry_loop::control::limit_known(limit) {
         return Held::Unknown;
     }
     match &limit.reason {
