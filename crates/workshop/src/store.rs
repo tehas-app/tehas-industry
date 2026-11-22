@@ -191,8 +191,8 @@ pub struct ChatRow {
 pub const CHAT_MAX: u32 = 500;
 
 /// What the wizard did for one draft of one person.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "FiledRow", into = "FiledRow")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(into = "FiledRow")]
 pub enum Filed {
     /// The issue it filed.
     Issue { number: u64, url: String },
@@ -203,27 +203,33 @@ pub enum Filed {
 
 /// A [`Filed`] as the store keeps it: `{number, url}` or `{pending: true,
 /// at}`.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct FiledRow {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pending: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     number: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
 }
 
-impl TryFrom<FiledRow> for Filed {
-    type Error = String;
-
-    fn try_from(r: FiledRow) -> Result<Filed, String> {
-        match (r.number, r.url, r.pending) {
-            (Some(number), Some(url), _) => Ok(Filed::Issue { number, url }),
-            (None, _, Some(true)) => Ok(Filed::Pending { at: r.at }),
-            _ => Err("neither an issue nor a press".to_owned()),
-        }
+impl<'de> Deserialize<'de> for Filed {
+    /// Any JSON reads: a row with an issue's number and address is that
+    /// issue, and every other row is a press that recorded none, with its
+    /// time when the row has one, as the workshop has always read a row.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Filed, D::Error> {
+        let row = serde_json::Value::deserialize(d)?;
+        Ok(match (row["number"].as_u64(), row["url"].as_str()) {
+            (Some(number), Some(url)) => Filed::Issue {
+                number,
+                url: url.to_owned(),
+            },
+            _ => Filed::Pending {
+                at: row["at"].as_i64(),
+            },
+        })
     }
 }
 

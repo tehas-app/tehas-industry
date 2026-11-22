@@ -502,20 +502,34 @@ fn a_filed_draft_keeps_its_row_as_before() {
     assert_eq!(s.filed("acme-web", "janit", "d2").unwrap(), None);
 }
 
+/// A kept row of neither shape reads as a press that recorded no issue,
+/// with its time when it has one, as the workshop read rows before they were
+/// typed: a retry then looks on GitHub, or files again once the press is old.
 #[test]
-fn a_filed_row_that_is_neither_is_an_error() {
+fn a_filed_row_of_neither_shape_is_a_lost_press() {
     let d = dir();
     let p = d.path().join("chat.db");
     let s = open(&p);
-    rusqlite::Connection::open(&p)
-        .unwrap()
-        .execute(
-            "INSERT INTO kv (factory, key, value) VALUES ('acme-web', 'wizard-draft:janit:d', '{}')",
-            [],
+    let db = rusqlite::Connection::open(&p).unwrap();
+    for (draft, row, at) in [
+        ("d1", "{}", None),
+        ("d2", r#"{"pending":false,"at":1700}"#, Some(1700)),
+        ("d3", r#"{"at":"soon"}"#, None),
+        ("d4", r#"{"number":"7","url":"u"}"#, None),
+        ("d6", "[]", None),
+        ("d7", "\"pending\"", None),
+    ] {
+        db.execute(
+            "INSERT INTO kv (factory, key, value) VALUES ('acme-web', ?1, ?2)",
+            [format!("wizard-draft:janit:{draft}"), row.to_owned()],
         )
         .unwrap();
-    let e = s.filed("acme-web", "janit", "d").unwrap_err();
-    assert!(e.starts_with("store: filed draft: "), "{e}");
+        assert_eq!(
+            s.filed("acme-web", "janit", draft).unwrap(),
+            Some(Filed::Pending { at }),
+            "{row}"
+        );
+    }
 }
 
 #[test]
