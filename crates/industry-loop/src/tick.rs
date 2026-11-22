@@ -27,9 +27,8 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use settings::{Budget, Settings};
 
-use factory_api::factory::{Backend, Factory, Output};
+use factory_api::factory::{Backend, Factory, Output, REFRESH_TIMEOUT};
 use wire::disk::Hold;
-use wire::refreshes::REFRESH_TIMEOUT;
 
 use crate::alerts;
 use crate::reviews;

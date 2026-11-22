@@ -502,8 +502,8 @@ async fn a_slow_runner_does_not_hold_the_limit_back() {
 /// tehasbot's own 20 s on GitHub.
 #[test]
 fn the_asks_wait_out_one_whole_refresh() {
-    assert!(wire::refreshes::REFRESH_TIMEOUT > Duration::from_secs(20));
-    assert!(industry_loop::tick::REFRESH_WITHIN > wire::refreshes::REFRESH_TIMEOUT);
+    assert!(factory_api::factory::REFRESH_TIMEOUT > Duration::from_secs(20));
+    assert!(industry_loop::tick::REFRESH_WITHIN > factory_api::factory::REFRESH_TIMEOUT);
 }
 
 #[test]

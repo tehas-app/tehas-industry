@@ -2576,6 +2576,38 @@ async fn the_disk_hold_gives_every_factory_0_and_lifts_on_its_own() {
     );
 }
 
+/// A stale hold holds, whatever its finding said: a guard that stopped
+/// reading cannot say the disk has room now (#1313). The turn sends every
+/// factory a limit of 0 and says the disk guard holds it. Reading the
+/// finding as stale is provision's (`disk::hold`); the why is its wording.
+#[tokio::test]
+async fn a_stale_hold_holds_every_factory() {
+    let d = dir();
+    let state = d.join("loop");
+    let fake = Fake::default().with("acme-web", machine());
+    let s = settings(4, &[("acme-web", Priority::Normal)]);
+    let mut stale = guard_read(T - 3600, 50, false);
+    stale.holding = true;
+    stale.stale = true;
+    stale.why = "the pool's disk is under the hold line, as the disk guard last read it \
+                 3600 s ago: it may have stopped, so no new cycle starts until it reports again"
+        .to_owned();
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, Some(beside(&state, stale)), &mut m, T).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "acme-web: 0 cycles, plan off, held by the disk guard"),
+        "{log:?}"
+    );
+    assert!(
+        log.iter().any(
+            |l| l.starts_with("disk: hold on, every factory gets a limit of 0:")
+                && l.contains("until it reports again")
+        ),
+        "{log:?}"
+    );
+}
+
 /// No finding at all, as before the guard's first turn, holds nothing.
 #[tokio::test]
 async fn no_finding_holds_nothing() {

@@ -7,8 +7,8 @@ use std::io;
 use std::process::Stdio;
 use std::time::Duration;
 
+use factory_api::factory::REFRESH_TIMEOUT;
 use tokio::process::Command;
-use wire::refreshes::REFRESH_TIMEOUT;
 
 pub use factory_api::factory::{Backend, Factory, Output};
 

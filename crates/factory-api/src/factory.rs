@@ -8,11 +8,18 @@
 
 use std::future::Future;
 use std::io;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{ChatHost, HostMessageSet, LimitSet, OrderSet, Status};
+
+/// How long `tehasbot refresh --pr N` may take ([`Backend::refresh`]). Its
+/// own calls to GitHub wait up to 20 s, and the exec into the machine comes
+/// on top. A backend runs the ask with it, and the loop bounds a flight of
+/// asks by it.
+pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What a command gave back.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -101,8 +108,9 @@ pub trait Backend {
     }
 
     /// Run `tehasbot refresh --pr <pr>` as the factory's user: ask it to
-    /// refresh one pull request (`control::refresh`). A backend that cannot
-    /// says so, and the ask is made again next turn.
+    /// refresh one pull request (`control::refresh`), bounded by
+    /// [`REFRESH_TIMEOUT`]. A backend that cannot says so, and the ask is
+    /// made again next turn.
     fn refresh(&self, factory: &str, pr: u64) -> impl Future<Output = io::Result<Output>> + Send {
         let _ = (factory, pr);
         async {
