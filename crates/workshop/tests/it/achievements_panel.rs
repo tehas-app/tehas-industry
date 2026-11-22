@@ -888,7 +888,7 @@ fn the_note_names_the_older_of_the_two_reads() {
     kept.set_history(WEB, Lines::read(Vec::new(), false), now());
     let html = landing(&fixture_cards(), &kept);
     assert!(
-        html.contains("<p class=\"usage-note\">Read 1 h ago.</p>"),
+        html.contains("<p class=\"usage-note\">Read 60 min ago.</p>"),
         "{html}"
     );
 }
