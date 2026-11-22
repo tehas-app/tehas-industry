@@ -4,4 +4,3 @@ size = "small"
 
 [workshop]
 tickets = "managed"
-retract_links = false

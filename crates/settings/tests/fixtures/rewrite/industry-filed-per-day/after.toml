@@ -1,8 +1,0 @@
-[concierge]
-listen = "0.0.0.0:8491"
-url = "https://concierge.example.org"
-
-[concierge.limits]
-tokens_per_day = 500000
-conversations_per_day = 100
-messages_per_conversation = 12

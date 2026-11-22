@@ -3,10 +3,10 @@
 //! rewritten it (plan `docs/plans/2026-11-22-clean-house.md`, "The config
 //! check").
 //!
-//! Each instance directory under the path, one that holds an
-//! `industry.toml`, is copied whole to a scratch folder. The copy is
-//! rewritten with `settings::rewrite`, the upgrade's own rewrite, and loaded
-//! with `settings::load`, which checks every factory of it. The path itself
+//! Each instance directory under the path (`settings::is_instance`) is
+//! copied whole to a scratch folder and rewritten there with
+//! `settings::rewritten_copy`, the upgrade's own rewrite, then loaded with
+//! `settings::load`, which checks every factory of it. The path itself
 //! is only read. An instance is named by its directory under the path.
 
 use std::path::{Path, PathBuf};
@@ -75,17 +75,13 @@ pub fn config_check(settings: &Path, scratch: &Path) -> Checked {
 
 type Failed = (Vec<settings::Change>, String);
 
-/// Copy `dir` to `copy`, rewrite the copy and load it: the changes, or the
-/// changes made before the reason it fails.
+/// Copy `dir` to `copy` rewritten, and load it: the changes, or the changes
+/// made before the reason it fails.
 fn check_one(dir: &Path, copy: &Path) -> Result<Vec<settings::Change>, Failed> {
-    copy_tree(dir, copy).map_err(|e| (Vec::new(), format!("cannot copy it: {e}")))?;
-    let rewrite = settings::rewrite(copy).map_err(|e| (Vec::new(), e))?;
-    rewrite
-        .write()
-        .map_err(|e| (Vec::new(), format!("cannot write the copy: {e}")))?;
+    let changes = settings::rewritten_copy(dir, copy).map_err(|e| (Vec::new(), e))?;
     match settings::load(copy) {
-        Ok(_) => Ok(rewrite.changes),
-        Err(p) => Err((rewrite.changes, one_line(&p.to_string()))),
+        Ok(_) => Ok(changes),
+        Err(p) => Err((changes, one_line(&p.to_string()))),
     }
 }
 
@@ -112,7 +108,7 @@ fn instance_name(settings: &Path, dir: &Path) -> String {
 /// Every directory under `settings`, itself included, that holds an
 /// `industry.toml`, in path order. A directory found is not searched
 /// further, and `.git` is never searched.
-pub fn instances(settings: &Path) -> Result<Vec<PathBuf>, String> {
+fn instances(settings: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     walk(settings, &mut found)?;
     found.sort();
@@ -120,7 +116,7 @@ pub fn instances(settings: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
-    if dir.join("industry.toml").is_file() {
+    if settings::is_instance(dir) {
         found.push(dir.to_owned());
         return Ok(());
     }
@@ -130,25 +126,6 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
         let path = e.path();
         if e.file_name() != ".git" && path.is_dir() {
             walk(&path, found)?;
-        }
-    }
-    Ok(())
-}
-
-/// Copy every file under `from` to `to`, but `.git`.
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    let entries = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    for e in entries {
-        let e = e.map_err(|e| format!("{}: {e}", from.display()))?;
-        if e.file_name() == ".git" {
-            continue;
-        }
-        let (src, dst) = (e.path(), to.join(e.file_name()));
-        if src.is_dir() {
-            copy_tree(&src, &dst)?;
-        } else {
-            std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
         }
     }
     Ok(())

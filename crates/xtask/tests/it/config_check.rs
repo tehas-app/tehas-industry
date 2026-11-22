@@ -67,16 +67,14 @@ fn each_instance_is_rewritten_on_a_copy_and_loaded() {
         .iter()
         .filter(|l| l.starts_with("changed acme: "))
         .collect();
-    assert_eq!(changed.len(), 6, "{:#?}", checked.lines);
+    assert_eq!(changed.len(), 4, "{:#?}", checked.lines);
     assert_eq!(
         checked.lines[0],
         "changed acme: industry.toml: [disk] pause_above dropped: the pause step is gone, and \
          on a low disk the factory's own cycle stop acts"
     );
-    assert!(changed[5].starts_with(
-        "changed acme: factories/acme-web/factory.toml: [workshop] retract_links = false dropped"
-    ));
-    assert_eq!(checked.lines[6..], ["pass acme", "pass example-org"]);
+    assert!(changed[3].starts_with("changed acme: industry.toml: [workshop] host_label dropped"));
+    assert_eq!(checked.lines[4..], ["pass acme", "pass example-org"]);
     assert_eq!(files(&dir), before, "the checkout is only read");
 }
 
@@ -115,7 +113,10 @@ fn the_instance_is_named_by_its_directory() {
     let scratch = testing::TestDir::new("xtask-config-check-scratch");
     let checked = xtask::config_check(&one, &scratch.join("copies"));
     assert_eq!(checked.lines, ["pass example-org"]);
-    assert_eq!(xtask::instances(&dir).unwrap(), [one]);
+    // A directory under an instance is not searched for another.
+    copy(&fixtures().join("broken"), &one.join("docs/nested"));
+    let checked = xtask::config_check(&dir, &scratch.join("again"));
+    assert_eq!(checked.lines, ["pass example-org"]);
 }
 
 #[test]

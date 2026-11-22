@@ -39,7 +39,7 @@ pub mod surface;
 pub mod types;
 pub mod web;
 
-pub use config_check::{Checked, config_check, instances};
+pub use config_check::{Checked, config_check};
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
 

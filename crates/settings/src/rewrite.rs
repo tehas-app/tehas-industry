@@ -1,34 +1,30 @@
 //! `industry upgrade`'s rewrite of a 1.0.x settings tree to the 2.0 form
 //! (plan `docs/plans/2026-11-22-clean-house.md`, "The config check").
 //!
-//! 1.0 accepts some keys that 2.0 does not read: it loads them with a note,
-//! or reads them as a toggle 2.0 drops. Deleting them from the loader
-//! outright would refuse a tree that loads today, so the upgrade takes each
-//! out and says so. A key the rewrite does not know is left as it is, for
-//! the loader to judge.
+//! 1.0 accepts some keys that 2.0 does not read. Deleting them from the
+//! loader outright would refuse a tree that loads today, so the upgrade
+//! takes each out and says so. A key the rewrite does not know is left as
+//! it is, for the loader to judge.
 //!
-//! The keys, and 2.0's form for each:
+//! The rewrite holds only keys that no release reads for what it does: 1.0
+//! loads each to say it is no longer used, so taking it out changes
+//! nothing that runs. A key that is still read gets its rewrite in the pull
+//! request that removes it.
 //!
 //! - `[disk] pause_above`, `pause_undo` and `pause_free_bytes` in
 //!   industry.toml: dropped. The pause step went in #828.
-//! - `[workshop] host_label = "-host"` in industry.toml: dropped. The host
-//!   site is always `<factory>-host`. Any other value is left for the loader
-//!   to refuse, as 1.0 refuses it.
-//! - `[concierge.limits] filed_per_day` in industry.toml: dropped. The
-//!   concierge files no issues.
-//! - `[workshop] retract_links` in a factory's factory.toml: dropped. The
-//!   workshop always retracts the "blocked by" links its app wrote that no
-//!   blocked marker names any more. A factory that held it `false` is named,
-//!   since its behaviour changes. A value that is not a bool is left for the
-//!   loader to refuse.
+//! - `[workshop] host_label` set to `-host` in industry.toml: dropped. The
+//!   host site is always `<factory>-host`. Any other value is left for the
+//!   loader to refuse, as 1.0 refuses it.
 //! - `GH_CYCLE_TOKEN` in industry's secrets: unset ([`unused_secrets`]).
+//!   `factory create` already keeps it out of a factory's tokens.
 //!
-//! `[fleet]` lives in industry.toml, and no key here is in a fleet table or
-//! a unit, so the rewrite reads industry.toml and each factory.toml only.
+//! `[fleet]` lives in industry.toml, and no key here is in a fleet table, a
+//! unit or a factory's files, so the rewrite reads industry.toml only.
 //!
-//! The rewrites of a file's text are pure ([`rewrite_industry`],
-//! [`rewrite_factory`]). [`rewrite`] reads a tree, and [`Rewrite::write`] is
-//! the one place that writes it.
+//! The rewrite of a file's text is pure ([`rewrite_industry`]). [`rewrite`]
+//! reads a tree, and [`Rewrite::write`] and [`rewritten_copy`] are the
+//! places that write.
 
 use std::fmt;
 use std::os::unix::fs::PermissionsExt;
@@ -54,10 +50,6 @@ impl fmt::Display for Change {
     }
 }
 
-fn parse(text: &str) -> Result<DocumentMut, String> {
-    text.parse::<DocumentMut>().map_err(|e| e.to_string())
-}
-
 /// Take `key` out of the table at `path`, a `[table]` or an inline one,
 /// when `when` holds for its value. An inline table is laid out again, so
 /// it keeps its spaces.
@@ -81,19 +73,15 @@ fn take(
     taken
 }
 
-fn any(_: &Item) -> bool {
-    true
-}
-
 const PAUSE_KEYS: [&str; 3] = ["pause_above", "pause_undo", "pause_free_bytes"];
 
 /// industry.toml in the 2.0 form, and what changed. The text comes back as
 /// it was when nothing did. A file that is not TOML is refused.
 pub fn rewrite_industry(text: &str) -> Rewritten {
-    let mut doc = parse(text)?;
+    let mut doc = text.parse::<DocumentMut>().map_err(|e| e.to_string())?;
     let mut changes = Vec::new();
     for key in PAUSE_KEYS {
-        if take(&mut doc, &["disk"], key, any).is_some() {
+        if take(&mut doc, &["disk"], key, |_| true).is_some() {
             changes.push(format!(
                 "[disk] {key} dropped: the pause step is gone, and on a low disk the \
                  factory's own cycle stop acts"
@@ -108,151 +96,149 @@ pub fn rewrite_industry(text: &str) -> Rewritten {
             crate::HOST_LABEL
         ));
     }
-    if take(&mut doc, &["concierge", "limits"], "filed_per_day", any).is_some() {
-        changes.push(
-            "[concierge.limits] filed_per_day dropped: the concierge files no issues".to_owned(),
-        );
-    }
-    Ok(done(text, &doc, changes))
-}
-
-/// A factory's factory.toml in the 2.0 form, and what changed, as
-/// [`rewrite_industry`].
-pub fn rewrite_factory(text: &str) -> Rewritten {
-    let mut doc = parse(text)?;
-    let mut changes = Vec::new();
-    let taken = take(&mut doc, &["workshop"], "retract_links", |v| {
-        v.as_bool().is_some()
-    });
-    if let Some(on) = taken.as_ref().and_then(Item::as_bool) {
-        changes.push(if on {
-            "[workshop] retract_links = true dropped: the workshop always retracts the \
-             \"blocked by\" links its app wrote that no blocked marker names"
-                .to_owned()
-        } else {
-            "[workshop] retract_links = false dropped: the workshop now retracts the \
-             \"blocked by\" links its app wrote that no blocked marker names on this \
-             factory's tickets too, which the key held off"
-                .to_owned()
-        });
-    }
-    Ok(done(text, &doc, changes))
-}
-
-fn done(text: &str, doc: &DocumentMut, changes: Vec<String>) -> (String, Vec<String>) {
     if changes.is_empty() {
-        (text.to_owned(), changes)
+        Ok((text.to_owned(), changes))
     } else {
-        (doc.to_string(), changes)
+        Ok((doc.to_string(), changes))
     }
 }
 
-/// The names in a layer of industry's secrets that 2.0 does not read, which
-/// the upgrade unsets: `GH_CYCLE_TOKEN`, which tehas refuses since v0.27.0
-/// and `factory create` keeps out of a factory's tokens. A commented line
-/// sets nothing.
-pub fn unused_secrets(text: &str) -> Vec<&'static str> {
+/// The names in a layer of industry's secrets that 2.0 does not read, each
+/// with what the upgrade says as it unsets it: `GH_CYCLE_TOKEN`, which tehas
+/// refuses since v0.27.0. A commented line sets nothing.
+pub fn unused_secrets(text: &str) -> Vec<(&'static str, String)> {
     let set = text
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .filter_map(crate::envfile::sets)
         .any(|n| n == crate::CYCLE_TOKEN);
     if set {
-        vec![crate::CYCLE_TOKEN]
+        vec![(
+            crate::CYCLE_TOKEN,
+            format!(
+                "{} unset: tehas no longer takes it, and 2.0 does not read it",
+                crate::CYCLE_TOKEN
+            ),
+        )]
     } else {
         Vec::new()
     }
 }
 
-/// What [`unused_secrets`] says of a name it returns.
-pub fn unused_secret_why(name: &str) -> String {
-    format!("{name} unset: tehas no longer takes it, and 2.0 does not read it")
-}
-
 /// A settings tree rewritten to the 2.0 form, read but not written.
 #[derive(Debug)]
 pub struct Rewrite {
-    files: Vec<(PathBuf, String)>,
+    files: Vec<(String, PathBuf, String)>,
     factories: Vec<String>,
-    /// Every change, in file order: industry.toml first, then each factory
-    /// by name.
+    /// Every change, in file order.
     pub changes: Vec<Change>,
 }
 
 impl Rewrite {
-    /// The factories of the tree, by the names of their directories.
+    /// The factories of the tree, checked as the loader checks them: each
+    /// a project name, and none of industry's own.
     pub fn factories(&self) -> &[String] {
         &self.factories
     }
 
-    /// Write each file that changed, atomically and with its mode kept.
+    /// The files that change, by their paths in the tree.
+    pub fn files(&self) -> Vec<&str> {
+        self.files.iter().map(|(f, _, _)| f.as_str()).collect()
+    }
+
+    /// Write each file that changed, atomically and with its mode kept. A
+    /// write that fails says which files were written before it and which
+    /// were not.
     pub fn write(&self) -> Result<(), String> {
-        for (path, text) in &self.files {
-            let mode = std::fs::metadata(path)
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .permissions()
-                .mode()
-                & 0o7777;
-            crate::write_atomic(path, text.as_bytes(), mode)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+        for (i, (file, path, text)) in self.files.iter().enumerate() {
+            let written = std::fs::metadata(path)
+                .and_then(|m| {
+                    crate::write_atomic(path, text.as_bytes(), m.permissions().mode() & 0o7777)
+                })
+                .map_err(|e| format!("{file}: {e}"));
+            if let Err(e) = written {
+                let done: Vec<&str> = self.files[..i].iter().map(|f| f.0.as_str()).collect();
+                let left: Vec<&str> = self.files[i..].iter().map(|f| f.0.as_str()).collect();
+                return Err(if done.is_empty() {
+                    format!("{e}; no file was written")
+                } else {
+                    format!(
+                        "{e}; written: {}; not written: {}",
+                        done.join(", "),
+                        left.join(", ")
+                    )
+                });
+            }
         }
         Ok(())
     }
 }
 
-fn read(root: &Path, file: &str) -> Result<String, String> {
-    std::fs::read_to_string(root.join(file)).map_err(|e| format!("{file}: {e}"))
-}
-
-/// The tree under `root` rewritten to the 2.0 form: industry.toml and each
-/// `factories/<name>/factory.toml`. A file that cannot be read, or is not
-/// TOML, stops it with the reason, before anything is written.
+/// The tree under `root` rewritten to the 2.0 form. A file that cannot be
+/// read, or is not TOML, or a factory directory the loader would refuse,
+/// stops it with the reason. It writes nothing.
 pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
-    let mut files = Vec::new();
-    let mut changes = Vec::new();
-    let mut take =
-        |file: String, text: &str, rewrite: fn(&str) -> Rewritten| -> Result<(), String> {
-            let (new, said) = rewrite(text).map_err(|e| format!("{file}: {e}"))?;
-            if !said.is_empty() {
-                files.push((root.join(&file), new));
-            }
-            changes.extend(said.into_iter().map(|what| Change {
-                file: file.clone(),
-                what,
-            }));
-            Ok(())
-        };
-    let industry = "industry.toml".to_owned();
-    take(industry.clone(), &read(root, &industry)?, rewrite_industry)?;
-
-    let factories_dir = root.join("factories");
-    let mut factories = Vec::new();
-    match std::fs::read_dir(&factories_dir) {
-        Ok(entries) => {
-            for e in entries {
-                let e = e.map_err(|e| format!("factories: {e}"))?;
-                let is_dir = e
-                    .file_type()
-                    .map_err(|err| format!("factories/{}: {err}", e.file_name().to_string_lossy()))?
-                    .is_dir();
-                if is_dir {
-                    factories.push(e.file_name().to_string_lossy().into_owned());
-                }
-            }
-        }
-        // The loader takes a tree without factories/ as one without
-        // factories.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("factories: {e}")),
+    let file = "industry.toml";
+    let text = std::fs::read_to_string(root.join(file)).map_err(|e| format!("{file}: {e}"))?;
+    let (new, said) = rewrite_industry(&text).map_err(|e| format!("{file}: {e}"))?;
+    let (dirs, problems) = crate::factory_dirs(root);
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
     }
-    factories.sort();
-    for name in &factories {
-        let file = crate::factory_file(name);
-        take(file.clone(), &read(root, &file)?, rewrite_factory)?;
-    }
+    let files = if said.is_empty() {
+        Vec::new()
+    } else {
+        vec![(file.to_owned(), root.join(file), new)]
+    };
     Ok(Rewrite {
         files,
-        factories,
-        changes,
+        factories: dirs.into_iter().map(|(name, _)| name).collect(),
+        changes: said
+            .into_iter()
+            .map(|what| Change {
+                file: file.to_owned(),
+                what,
+            })
+            .collect(),
     })
+}
+
+/// Whether `dir` is an instance of industry's settings: it holds
+/// industry.toml.
+pub fn is_instance(dir: &Path) -> bool {
+    dir.join("industry.toml").is_file()
+}
+
+/// Copy the tree under `root` to `copy`, all but `.git`, and rewrite the
+/// copy: what `industry settings check`, the upgrade's check of a new
+/// release and `cargo xtask config-check` load. `root` is only read.
+pub fn rewritten_copy(root: &Path, copy: &Path) -> Result<Vec<Change>, String> {
+    if copy.starts_with(root) {
+        return Err(format!(
+            "{} is inside the settings it copies",
+            copy.display()
+        ));
+    }
+    copy_tree(root, copy).map_err(|e| format!("cannot copy the settings: {e}"))?;
+    let rewrite = rewrite(copy)?;
+    rewrite.write()?;
+    Ok(rewrite.changes)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let entries = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    for e in entries {
+        let e = e.map_err(|e| format!("{}: {e}", from.display()))?;
+        if e.file_name() == ".git" {
+            continue;
+        }
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
+        }
+    }
+    Ok(())
 }

@@ -45,7 +45,6 @@ pool = "main"
 
 [concierge.limits]
 tokens_per_day = 500000
-filed_per_day = 5
 
 [concierge.factory.acme-web]
 repo = "acme/web"
