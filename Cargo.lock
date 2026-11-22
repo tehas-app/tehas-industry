@@ -953,7 +953,6 @@ dependencies = [
  "ticket-text",
  "tokio",
  "toml",
- "toml_edit",
  "web-kit",
  "wire",
  "wizard",
@@ -1533,6 +1532,7 @@ dependencies = [
  "serde_json",
  "testing",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]

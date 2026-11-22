@@ -186,16 +186,22 @@ pub struct Facts {
 /// Asked when the bot's park comment carries no marker.
 pub const NO_PARK_QUESTION: &str = "The factory's park comment for the last cycle carries no park marker, so millwright cannot tell how the cycle stopped, or whether it stopped the same way before. Should it start the issue again as it is, or does a person take it?";
 pub const NO_PARK_OPTIONS: [&str; 2] = [
-    "Start it again as it is: reply so, and millwright applies `tehas:ready`.",
+    queue::fill!("Start it again as it is: reply so, and millwright applies `{label::READY}`."),
     "A person takes it: reply so, and millwright leaves it.",
 ];
 
 /// Asked instead when a person's `tehas:refine` is the approval: the stop
 /// was a planning session's, and millwright's grant starts none.
-pub const NO_PARK_REFINE_QUESTION: &str = "A person's `tehas:refine` asked for a refining session on this issue, and the factory's last comment carries no park marker, so millwright cannot tell how the session stopped. Millwright's grant starts no planning session. Should a person apply `tehas:refine` again as it is, or change the request first?";
+pub const NO_PARK_REFINE_QUESTION: &str = queue::fill!(
+    "A person's `{label::REFINE}` asked for a refining session on this issue, and the factory's last comment carries no park marker, so millwright cannot tell how the session stopped. Millwright's grant starts no planning session. Should a person apply `{label::REFINE}` again as it is, or change the request first?"
+);
 pub const NO_PARK_REFINE_OPTIONS: [&str; 2] = [
-    "Refine it again as it is: a person takes `tehas:refine` off and applies it again.",
-    "Change the request first: a person edits the body, then applies `tehas:refine`.",
+    queue::fill!(
+        "Refine it again as it is: a person takes `{label::REFINE}` off and applies it again."
+    ),
+    queue::fill!(
+        "Change the request first: a person edits the body, then applies `{label::REFINE}`."
+    ),
 ];
 
 pub enum Read {

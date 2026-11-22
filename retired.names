@@ -238,3 +238,8 @@ pub const OFF: i32	#1534
 
 # rubrics read its directory itself; its caller reads the files since I3.
 \bload_dir\b	#1545
+
+# industry::edit moved into settings::edit, and the workshop's file list into
+# settings::workshop_files, in I5.
+industry::edit	#1549
+\bSTART_FILES\b	#1549

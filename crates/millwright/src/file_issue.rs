@@ -265,13 +265,13 @@ pub fn holds_token(text: &str) -> bool {
 /// industry's `marks`.
 pub fn labels(component: &str, severity: &str, security: bool, marks: &[&str]) -> Vec<String> {
     let mut l = vec![
-        format!("component:{component}"),
-        format!("severity:{severity}"),
-        "from:millwright".to_owned(),
-        "untriaged".to_owned(),
+        industry::component(component),
+        industry::severity(severity),
+        industry::FROM_MILLWRIGHT.to_owned(),
+        industry::UNTRIAGED.to_owned(),
     ];
     if security {
-        l.push("security".to_owned());
+        l.push(industry::SECURITY.to_owned());
     }
     l.extend(marks.iter().map(|m| (*m).to_owned()));
     l

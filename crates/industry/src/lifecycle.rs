@@ -12,8 +12,8 @@ use factory_api::{Api, Drain, Limit, LimitShow, LimitState};
 use crate::archive;
 use crate::backend::{Backend, Factory, Output};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
-use crate::edit::{self, FactoryChange};
 use crate::hold::{self, Hold};
+use settings::edit::{self, FactoryChange};
 
 /// How long one `tehas drain --wait` waits. The backend's `RUN_TIMEOUT` covers
 /// the whole call, and while a cycle runs tehas waits all of this, so what is
@@ -400,11 +400,6 @@ pub struct Upgrade<'a> {
     pub tag: Option<&'a str>,
 }
 
-/// `factories/<name>/factory.toml`, as the settings checkout names it.
-fn factory_file(name: &str) -> String {
-    format!("factories/{name}/factory.toml")
-}
-
 /// Why `upgrade` stopped. A value industry cannot use is told apart from a
 /// failure on the way, so the command exits 78 for them rather than 1: the
 /// settings were not written and no machine was touched.
@@ -469,7 +464,7 @@ fn bump_tag<R: Runner>(
             "--tag {tag:?} is not a release tag like v0.9.0"
         )));
     }
-    let file = factory_file(name);
+    let file = settings::factory_file(name);
     checkout_is_clean(runner, repo, &file)?;
     edit::set(
         repo,
@@ -755,7 +750,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
         // earlier line.
         say(&format!(
             "{} now says {tag} and is not committed: review it with git diff, commit it and open a pull request",
-            factory_file(name)
+            settings::factory_file(name)
         ));
     }
     done

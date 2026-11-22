@@ -17,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::github::{is_token, token_read};
 use crate::run::Runner;
+use settings::edit::Retag;
 
 /// One factory as the rollout left it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,45 +143,8 @@ fn civil(days: i64) -> (i64, i64, i64) {
     (y, m, d)
 }
 
-/// `factories/<name>/factory.toml`, as the settings checkout names it.
-pub fn factory_file(name: &str) -> String {
-    format!("factories/{name}/factory.toml")
-}
-
 /// The askpass script. It holds no token: it asks `gh` when git asks it.
 pub const ASKPASS: &str = "#!/bin/sh\ncase \"$1\" in\nUsername*) echo x-access-token ;;\n*) exec gh auth token ;;\nesac\n";
-
-/// `text` with its top-level `tag = "<from>"` set to `to`. Fails unless
-/// exactly one such line names `from`, so a record that does not match the
-/// file never changes it.
-pub fn retag(text: &str, from: &str, to: &str) -> Result<String, String> {
-    let mut out = String::with_capacity(text.len() + to.len());
-    let mut found = 0;
-    let mut top = true;
-    for line in text.split_inclusive('\n') {
-        let bare = line.trim();
-        if bare.starts_with('[') {
-            top = false;
-        }
-        let tag = top && bare.split_once('=').is_some_and(|(k, _)| k.trim() == "tag");
-        if !tag {
-            out.push_str(line);
-            continue;
-        }
-        let value = bare.split_once('=').map(|(_, v)| v.trim()).unwrap_or("");
-        if value != format!("\"{from}\"") {
-            return Err(format!("it says tag = {value}, not {from:?}"));
-        }
-        found += 1;
-        let end = if line.ends_with('\n') { "\n" } else { "" };
-        out.push_str(&format!("tag = \"{to}\"{end}"));
-    }
-    match found {
-        1 => Ok(out),
-        0 => Err("it names no tag".to_owned()),
-        _ => Err("it names the tag more than once".to_owned()),
-    }
-}
 
 /// The run's private temporary directory, mode 0700, gone when dropped.
 struct Scratch(PathBuf);
@@ -378,7 +342,10 @@ pub fn push_moved(
             o.failure()
         )));
     }
-    let files: Vec<String> = commits.iter().map(|m| factory_file(&m.factory)).collect();
+    let files: Vec<String> = commits
+        .iter()
+        .map(|m| settings::factory_file(&m.factory))
+        .collect();
     for file in &files {
         let o = ck
             .ask(&["status", "--porcelain", "--", file])
@@ -439,13 +406,10 @@ pub fn push_moved(
 
     // Every file is read and checked before any is written.
     let mut edits = Vec::new();
-    for (m, file) in commits.iter().zip(&files) {
-        let path = checkout.join(file);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| PushError::CheckoutNotClean(format!("{file}: {e}")))?;
-        let new = retag(&text, &m.from_tag, &m.to_tag)
-            .map_err(|e| PushError::CheckoutNotClean(format!("{file}: {e}")))?;
-        edits.push((path, new));
+    for m in &commits {
+        let edit = Retag::read(checkout, &m.factory, &m.from_tag, &m.to_tag)
+            .map_err(PushError::CheckoutNotClean)?;
+        edits.push(edit);
     }
 
     let name = branch(industry, now);
@@ -456,9 +420,8 @@ pub fn push_moved(
             o.failure()
         )));
     }
-    for (path, new) in &edits {
-        std::fs::write(path, new)
-            .map_err(|e| PushError::Git(format!("{}: {e}", path.display())))?;
+    for edit in &edits {
+        edit.write().map_err(PushError::Git)?;
     }
     let mut add = vec!["add", "--"];
     add.extend(files.iter().map(String::as_str));

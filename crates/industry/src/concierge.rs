@@ -497,7 +497,7 @@ fn check_factory<R: Runner>(r: &R, m: &Machine<'_>) -> Result<(), Stop> {
 fn make_labels<R: Runner>(r: &R, app: &github::App, repos: &[&str]) -> Result<(), Stop> {
     let client = github::app(r, app);
     let label = json!({
-        "name": settings::CONCIERGE,
+        "name": queue::ticket::industry::CONCIERGE,
         "description": "Filed by the concierge for an anonymous visitor",
         "color": "ededed",
     });
