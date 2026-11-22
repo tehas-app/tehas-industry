@@ -236,7 +236,7 @@ fn start_order_is_a_needed_feature() {
     assert!(crate::NEEDED.contains(&START_ORDER));
     assert!(!crate::OPTIONAL.contains(&START_ORDER));
     let api = Api::parse(
-        r#"{"api":1,"repo":"acme/web","features":["status","limit","start-order","host-message","host-message-health","refresh-pr","refresh-pr-starts"]}"#,
+        r#"{"api":1,"repo":"acme/web","features":["status","limit","start-order","host-message","host-message-health","refresh-pr","refresh-pr-starts","host-start"]}"#,
     )
     .unwrap();
     assert!(api.has(START_ORDER));

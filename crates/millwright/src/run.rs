@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::check::{self, Decision, Plan};
 use crate::comment;
-use crate::facts::{self, ESCALATED, Factory, Facts, Issue, READY, Read, StartBy};
+use crate::facts::{self, ESCALATED, Factory, Facts, Issue, Read};
 use crate::github::GitHub;
 use crate::marker::Action;
 use crate::tickets::Index;
@@ -119,16 +119,16 @@ fn input(f: &Factory, issue: &Issue, x: &Facts, index: &Index) -> Result<Value, 
     }))
 }
 
-/// The factory's own `tehas start <n>`, run as its user. Asked only for a
-/// factory whose [`Factory::start_by`] is [`StartBy::Host`].
+/// The factory's own `tehas start <n>`, run as its user: the only way
+/// millwright starts work. It carries out the approval of the person named
+/// in [`Facts::approved_by`], never millwright's own.
 pub trait HostStart {
     /// Approve `issue` of factory `project` from the host. An error is
     /// anything but a recorded approval.
     fn start(&self, project: &str, issue: u64) -> impl Future<Output = Result<(), String>>;
 }
 
-/// For a run that asks no factory to start from the host: every factory
-/// starts on a label.
+/// For a run that starts nothing: every start it asks for fails.
 pub struct NoHostStart;
 
 impl HostStart for NoHostStart {
@@ -180,8 +180,9 @@ impl Report {
     }
 }
 
-/// One run for factory `f`. A start goes as `f.start_by` says: a label, or
-/// `host`'s `tehas start`.
+/// One run for factory `f`. Every start is `host`'s `tehas start`, on the
+/// approval of the person the facts name; millwright applies no
+/// `tehas:ready`.
 pub async fn run(
     gh: &impl GitHub,
     model: &impl Prompt,
@@ -273,8 +274,13 @@ pub async fn run(
         let now = gh.issue(&f.repo, d.issue)?;
         let w = writers(gh, f, &now)?;
         let same = match facts::read(&now, f, &w) {
+            // A start carries out one person's approval: another's since is
+            // theirs to see first.
             Read::Decide(x) => {
-                x.since == before.since && x.starts == before.starts && x.answer == before.answer
+                x.since == before.since
+                    && x.starts == before.starts
+                    && x.answer == before.answer
+                    && x.approved_by == before.approved_by
             }
             Read::Skip(_) => false,
         };
@@ -285,16 +291,11 @@ pub async fn run(
         gh.comment(
             &f.repo,
             d.issue,
-            &comment::render_by(&d, &f.repo, model.name(), f.start_by),
+            &comment::render(&d, &f.repo, model.name(), &before.approved_by),
         )?;
-        match (d.action, f.start_by) {
-            (Action::Retry | Action::Change, StartBy::Host) => {
-                host.start(&f.project, d.issue).await?
-            }
-            (Action::Retry | Action::Change, StartBy::Label) => {
-                gh.add_label(&f.repo, d.issue, READY)?
-            }
-            (Action::Person | Action::Ask, _) => gh.add_label(&f.repo, d.issue, ESCALATED)?,
+        match d.action {
+            Action::Retry | Action::Change => host.start(&f.project, d.issue).await?,
+            Action::Person | Action::Ask => gh.add_label(&f.repo, d.issue, ESCALATED)?,
         }
         // A person's answer ends the hold the question put on, as the
         // question's comment says (tehas-industry#1267). A decision that

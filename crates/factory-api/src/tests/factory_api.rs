@@ -511,7 +511,8 @@ fn the_limit_and_drain_features() {
             "host-message",
             "host-message-health",
             "refresh-pr",
-            "refresh-pr-starts"
+            "refresh-pr-starts",
+            "host-start"
         ])
     }))
     .unwrap();

@@ -22,22 +22,6 @@ use queue::ticket::label::{PLAN, PLANNING, RUNNING};
 /// A cycle or a planning session owns the issue, or a start is asked for.
 pub const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
 
-/// How the factory is asked to start an issue millwright decided to start
-/// again (tehas-industry#819).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StartBy {
-    /// Millwright applies `tehas:ready`, which the factory takes only within
-    /// its millwright grant: a factory whose `tehas api` lacks `host-start`.
-    #[default]
-    Label,
-    /// Millwright runs the factory's `tehas start <n>` as its user (feature
-    /// `host-start`). The factory checks no grant on that, so the limits
-    /// here are the check: a person's approval, the text unchanged since,
-    /// fewer starts than `max_starts`. The approval carries no comment to
-    /// the cycle, so `change` is not offered.
-    Host,
-}
-
 /// The factory, as millwright deals with it.
 #[derive(Clone, Debug)]
 pub struct Factory {
@@ -55,8 +39,6 @@ pub struct Factory {
     pub max_starts: u32,
     /// The factory gives a cycle images or files, so a change reaches it.
     pub gives_files: bool,
-    /// How a start is asked for.
-    pub start_by: StartBy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +143,10 @@ pub struct Facts {
     pub number: u64,
     /// The label of the person's approval: `tehas:ready` or `tehas:refine`.
     pub approval: String,
+    /// The allowed person who applied it. A start millwright asks for is
+    /// this person's act, carried out from the host: authority stays with a
+    /// person, and millwright starts nothing no person approved.
+    pub approved_by: String,
     pub actions: Vec<Action>,
     /// Millwright's starts since the person's approval, and the limit.
     pub starts: u32,
@@ -278,8 +264,8 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         return Read::Skip(Skip::Held);
     }
 
-    // The person's approval the grant rests on: the newest tehas:ready or
-    // tehas:refine from an allowed labeller.
+    // The person's approval a start rests on: the newest tehas:ready or
+    // tehas:refine from an allowed labeller. Without one, nothing starts.
     let approved = issue.events.iter().rev().find_map(|e| match &e.kind {
         EventKind::Labeled(l) if (l == READY || l == REFINE) && f.allows(&e.actor) => {
             Some((e, l.as_str()))
@@ -290,7 +276,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         return Read::Skip(Skip::NotApproved);
     };
     let refine = approval == REFINE;
-    // The grant needs the body the person approved: any edit since breaks it.
+    // The start needs the body the person approved: any edit since breaks it.
     // A rename counts only from outside the allowed list, as in tehas.
     let edited = issue.edited_at.as_ref().is_some_and(|t| *t > approved.at);
     let renamed = issue
@@ -406,15 +392,14 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         None
     };
     let mut actions = Vec::new();
-    // A refine's stop was a planning session's. Millwright's tehas:ready would
-    // build the unrefined request, and its tehas:refine counts for nothing
-    // under tehas's grant, so it picks the issue up with a note or a question.
+    // A refine's stop was a planning session's. Millwright's `tehas start`
+    // would build the unrefined request and starts no planning session, so
+    // it picks the issue up with a note or a question.
     if only_person.is_none() && !refine {
+        // A start is the factory's `tehas start`, whose approval carries no
+        // comment to the cycle, so `change` is not offered.
         if starts == 0 {
             actions.push(Action::Retry);
-        }
-        if f.gives_files && f.start_by == StartBy::Label {
-            actions.push(Action::Change);
         }
     }
     actions.push(Action::Person);
@@ -442,6 +427,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     Read::Decide(Box::new(Facts {
         number: issue.number,
         approval: approval.to_owned(),
+        approved_by: approved.actor.clone(),
         actions,
         starts,
         max: f.max_starts,

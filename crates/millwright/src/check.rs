@@ -202,7 +202,7 @@ fn judge(d: Decision, f: &Facts) -> Decision {
             w.clone()
         } else if f.approval == REFINE && matches!(d.action, Action::Retry | Action::Change) {
             format!(
-                "a person's `{REFINE}` approved it, and millwright's grant starts no planning session"
+                "a person's `{REFINE}` approved it, and millwright's `tehas start` starts no planning session"
             )
         } else {
             match d.action {

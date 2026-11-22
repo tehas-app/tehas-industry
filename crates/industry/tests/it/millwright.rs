@@ -143,42 +143,44 @@ fn api_with(features: &[&str]) -> String {
         .to_string()
 }
 
-/// The three states of #819: the feature listed, the feature absent, and
-/// an answer that does not read, which starts nothing.
+/// Every start is the factory's `tehas start` (#819): millwright starts work
+/// only where the factory's api lists `host-start` with the rest of
+/// `NEEDED`. A factory without it, or an answer that does not read, starts
+/// nothing, and no label stands in.
 #[test]
-fn a_start_goes_by_what_the_factory_s_api_lists() {
-    use industry::millwright::start_by;
-    use millwright::facts::StartBy;
+fn a_start_needs_host_start_in_the_factory_s_api() {
+    use industry::millwright::can_start;
 
-    let mut with: Vec<&str> = factory_api::NEEDED.to_vec();
-    with.push(factory_api::HOST_START);
     assert_eq!(
-        start_by(answered(0, &api_with(&with), "")),
-        Ok(StartBy::Host)
+        can_start(answered(0, &api_with(&factory_api::NEEDED), "")),
+        Ok(())
     );
+    let without: Vec<&str> = factory_api::NEEDED
+        .into_iter()
+        .filter(|f| *f != factory_api::HOST_START)
+        .collect();
     assert_eq!(
-        start_by(answered(0, &api_with(&factory_api::NEEDED), "")),
-        Ok(StartBy::Label)
+        can_start(answered(0, &api_with(&without), "")),
+        Err("tehas api: the factory lacks \"host-start\"".to_owned())
     );
     // A feature of a similar name is not the feature.
-    assert_eq!(
-        start_by(answered(0, &api_with(&["host-start-later"]), "")),
-        Ok(StartBy::Label)
-    );
+    let mut similar = without.clone();
+    similar.push("host-start-later");
+    assert!(can_start(answered(0, &api_with(&similar), "")).is_err());
 
     let unread = [
-        start_by(Err(io::Error::new(
+        can_start(Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "no answer in time",
         ))),
-        start_by(answered(1, "", "boom")),
-        start_by(answered(0, "not json", "")),
-        start_by(answered(
+        can_start(answered(1, "", "boom")),
+        can_start(answered(0, "not json", "")),
+        can_start(answered(
             0,
-            &api_with(&with).replace(r#""api":1"#, r#""api":2"#),
+            &api_with(&factory_api::NEEDED).replace(r#""api":1"#, r#""api":2"#),
             "",
         )),
-        start_by(Ok(Output {
+        can_start(Ok(Output {
             status: None,
             stdout: Vec::new(),
             stderr: String::new(),
@@ -242,13 +244,4 @@ fn incus_runs_tehas_start_as_the_factory_s_user() {
     );
     assert_eq!(i.start_args("acme-web", 0), None);
     assert_eq!(i.start_args("acme-web", factory_api::ISSUE_MAX + 1), None);
-}
-
-/// A factory millwright decides for starts on a label until its `tehas api`
-/// is read.
-#[test]
-fn a_factory_starts_on_a_label_until_its_api_is_read() {
-    for f in factories(&millwright(), "acme-industry[bot]") {
-        assert_eq!(f.start_by, millwright::facts::StartBy::Label);
-    }
 }

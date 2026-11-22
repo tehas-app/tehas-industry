@@ -465,3 +465,10 @@ ticket_chat::trusted	#1562
 \bOLD_PRESS\b	#1562
 This factory reads no ticked box	#1562
 act.answer.json	#1562
+
+# The millwright's label start, removed when every millwright start went
+# through tehas start (plan I9, the grant row's first part).
+\bStartBy\b	#1585
+\bstart_by\b	#1585
+\bask_start_by\b	#1585
+\brender_by\b	#1585

@@ -650,6 +650,32 @@ sentence now names both verbs. Industry's tick code goes with them:
 (`choices`, `plan_question`, `answer_tick`). The distinctive removed
 names are in `retired.names`.
 
+### Every millwright start is `tehas start`
+
+tehas 2.0 drops the millwright's grant (plan I9, "What tehas 2.0
+removes"). Industry goes first: every start millwright asks for is the
+factory's own `tehas start`, run as its user, on the approval of the
+allowed person who applied `tehas:ready`. Authority stays with that
+person, and the decision comment names them. The batch millwright applies
+no `tehas:ready`; the chat millwright's (`MW_GRANT`) goes in a later pull
+request. Every tehas industry
+manages has `host-start` (since v0.30.2), so nothing that works today
+stops.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory_api::NEEDED` holds `HOST_START` (`host-start`), and `OPTIONAL` no longer does. A factory whose `tehas api` lacks it is not managed: the loop says "not managed: the factory lacks \"host-start\"", and the batch millwright skips it | `factory-api` const (its value); `feature-word` | The loop and every caller of `Api::check_manageable`; the batch millwright. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, and drive a tehas release that lists `host-start`, so they are not affected |
+| The decision comment for a retry says "Millwright approves it from the host now, with `tehas start`, for `<login>`'s approval". The line "Millwright applies `tehas:ready` now; the dispatcher starts the cycle within the millwright's grant." is gone | comment text, not promised | People reading the issue |
+
+Gone with it, all internal: the millwright crate's `StartBy` and
+`Factory::start_by`, `comment::render_by` (`comment::render` takes the
+approving person), industry's `millwright::start_by` and
+`millwright::ask_start_by` (now `can_start` and `ask_can_start`), and the
+label arm of the run. The distinctive names are in `retired.names`. The
+grant's other parts (the feed, `MW_GRANT`, `TEHAS_MILLWRIGHT_APP`,
+`TEHAS_MILLWRIGHT_MAX_RETRIES`, `Action::Change` and `gives_files`, the
+millwright skills' text) go in later pull requests.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

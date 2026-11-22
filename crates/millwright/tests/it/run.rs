@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use millwright::check::{Decision, Precedent};
 use millwright::comment;
-use millwright::facts::{self, Comment, Event, EventKind, Factory, Issue, StartBy};
+use millwright::facts::{self, Comment, Event, EventKind, Factory, Issue};
 use millwright::github::GitHub;
 use millwright::marker::Action;
 use millwright::run;
@@ -21,6 +21,8 @@ struct Hub {
     issues: RefCell<BTreeMap<u64, Issue>>,
     /// Issues that change after their first read.
     moving: Vec<u64>,
+    /// Who approved every issue, as read after its first read.
+    approver_later: Option<String>,
     reads: RefCell<BTreeMap<u64, u32>>,
     writes: RefCell<Vec<String>>,
     tickets: Vec<Ticket>,
@@ -49,6 +51,11 @@ impl GitHub for Hub {
         let mut i = self.issues.borrow()[&number].clone();
         if *n > 1 && self.moving.contains(&number) {
             i.labels.push("tehas:ready".into());
+        }
+        if let Some(who) = self.approver_later.as_ref().filter(|_| *n > 1) {
+            for e in &mut i.events {
+                e.actor = who.clone();
+            }
         }
         Ok(i)
     }
@@ -150,7 +157,6 @@ fn factory() -> Factory {
         control: 1,
         max_starts: 2,
         gives_files: true,
-        start_by: StartBy::Label,
     }
 }
 
@@ -224,14 +230,18 @@ fn synced(h: &Hub) -> Index {
     index
 }
 
+/// Every start is the factory's own `tehas start`, carrying out the
+/// approval of the person who applied `tehas:ready`: the comment names
+/// alice, and millwright applies no label.
 #[tokio::test(flavor = "current_thread")]
-async fn a_retry_is_commented_with_the_marker_then_labelled() {
+async fn a_retry_is_commented_with_the_marker_then_started_from_the_host() {
     let h = hub(vec![parked(7, true)]);
     let index = synced(&h);
     let model = canned(
         "Here it is:\n```json\n{\"decisions\": [{\"issue\": 7, \"action\": \"retry\", \"why\": \"The gate was flaky before.\", \"precedent\": [{\"issue\": 3, \"comment\": 31}]}]}\n```",
     );
-    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let host = Host::default();
+    let report = run::run(&h, &model, &index, &factory(), &host)
         .await
         .unwrap();
 
@@ -243,14 +253,21 @@ async fn a_retry_is_commented_with_the_marker_then_labelled() {
         "precedent reaches the model"
     );
 
+    assert_eq!(*host.asked.borrow(), [("acme-web".to_owned(), 7)]);
     let writes = h.writes.borrow();
-    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(writes.len(), 1, "{writes:?}");
     assert!(
         writes[0]
             .starts_with("comment acme/web#7\n<!-- tehas:millwright issue=7 action=retry -->\n")
     );
     assert!(writes[0].contains("`test-model`"));
-    assert_eq!(writes[1], "label acme/web#7 tehas:ready");
+    assert!(writes[0].contains("`tehas start`"), "{}", writes[0]);
+    assert!(
+        writes[0].contains("for `alice`'s approval"),
+        "{}",
+        writes[0]
+    );
+    assert!(!writes[0].contains("grant"), "{}", writes[0]);
     assert_eq!(
         report.line("acme-web"),
         "acme-web: waiting=1 read=1 given=1 invalid=0 demoted=0 over=0 retry=1 change=0 person=0 ask=0 issues=#7"
@@ -268,6 +285,24 @@ async fn a_decision_on_an_issue_that_changed_meanwhile_is_left() {
     let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
         .await
         .unwrap();
+    assert!(h.writes.borrow().is_empty());
+    assert_eq!(report.changed, [7]);
+}
+
+/// A start carries out one person's approval. When the approval reads as
+/// another person's by the time millwright would start, the issue is left
+/// for the next run: nothing is started on an approval the model never read.
+#[tokio::test(flavor = "current_thread")]
+async fn a_decision_whose_approver_changed_meanwhile_is_left() {
+    let mut h = hub(vec![parked(7, true)]);
+    h.approver_later = Some("carol".into());
+    let index = synced(&h);
+    let model = canned(RETRY);
+    let host = Host::default();
+    let report = run::run(&h, &model, &index, &factory(), &host)
+        .await
+        .unwrap();
+    assert!(host.asked.borrow().is_empty());
     assert!(h.writes.borrow().is_empty());
     assert_eq!(report.changed, [7]);
 }
@@ -353,38 +388,7 @@ impl run::HostStart for Host {
     }
 }
 
-fn by_host() -> Factory {
-    Factory {
-        start_by: StartBy::Host,
-        ..factory()
-    }
-}
-
 const RETRY: &str = r#"{"decisions": [{"issue": 7, "action": "retry", "why": "Flaky.", "precedent": [{"issue": 3, "comment": 31}]}]}"#;
-
-/// Where the factory has `host-start`, the retry is the factory's own
-/// `tehas start`, and millwright applies no label.
-#[tokio::test(flavor = "current_thread")]
-async fn a_retry_at_a_factory_with_host_start_is_started_from_the_host() {
-    let h = hub(vec![parked(7, true)]);
-    let index = synced(&h);
-    let model = canned(RETRY);
-    let host = Host::default();
-    let report = run::run(&h, &model, &index, &by_host(), &host)
-        .await
-        .unwrap();
-
-    assert_eq!(*host.asked.borrow(), [("acme-web".to_owned(), 7)]);
-    let writes = h.writes.borrow();
-    assert_eq!(writes.len(), 1, "{writes:?}");
-    assert!(
-        writes[0]
-            .starts_with("comment acme/web#7\n<!-- tehas:millwright issue=7 action=retry -->\n")
-    );
-    assert!(writes[0].contains("`tehas start`"), "{}", writes[0]);
-    assert!(!writes[0].contains("grant"), "{}", writes[0]);
-    assert!(report.line("acme-web").contains("retry=1"));
-}
 
 /// A host start that fails fails the run; the decision's comment is there,
 /// so the next run reads the issue as decided and starts nothing more.
@@ -397,42 +401,26 @@ async fn a_failed_host_start_fails_the_run_and_labels_nothing() {
         fails: Some("tehas start 7: exit 1".into()),
         ..Host::default()
     };
-    let e = run::run(&h, &model, &index, &by_host(), &host)
+    let e = run::run(&h, &model, &index, &factory(), &host)
         .await
         .unwrap_err();
     assert!(e.contains("tehas start 7"), "{e}");
     assert!(!h.writes.borrow().iter().any(|w| w.starts_with("label ")));
 }
 
-/// A person's decision is a label at either kind of factory: a host start
-/// is only ever a start.
+/// A person's decision is a label: a host start is only ever a start.
 #[tokio::test(flavor = "current_thread")]
-async fn an_escalation_at_a_factory_with_host_start_is_a_label() {
+async fn an_escalation_is_a_label_and_starts_nothing() {
     let h = hub(vec![parked(8, false)]);
     let index = synced(&h);
     let model = canned("not called");
-    let host = Host::default();
-    run::run(&h, &model, &index, &by_host(), &host)
-        .await
-        .unwrap();
-    assert!(host.asked.borrow().is_empty());
-    let writes = h.writes.borrow();
-    assert_eq!(writes[2], "label acme/web#8 tehas:millwright-escalated");
-}
-
-/// A run with no host start at a factory that starts on a label asks the
-/// host nothing.
-#[tokio::test(flavor = "current_thread")]
-async fn a_retry_at_a_factory_without_host_start_asks_no_host() {
-    let h = hub(vec![parked(7, true)]);
-    let index = synced(&h);
-    let model = canned(RETRY);
     let host = Host::default();
     run::run(&h, &model, &index, &factory(), &host)
         .await
         .unwrap();
     assert!(host.asked.borrow().is_empty());
-    assert_eq!(h.writes.borrow()[1], "label acme/web#7 tehas:ready");
+    let writes = h.writes.borrow();
+    assert_eq!(writes[2], "label acme/web#8 tehas:millwright-escalated");
 }
 
 /// Issue 7, parked at :10, escalated by millwright's question at :12, and
@@ -466,7 +454,7 @@ fn asked_and_answered(who: &str) -> Issue {
         71,
         "acme-millwright",
         "2026-10-20T10:12:00Z",
-        comment::render(&ask, "acme/web", "m"),
+        comment::render(&ask, "acme/web", "m", "alice"),
     ));
     i.comments.push(said(
         72,
@@ -552,18 +540,25 @@ async fn an_answer_takes_the_escalation_label_off_after_the_start() {
     let h = hub(vec![asked_and_answered("carol")]);
     let index = synced(&h);
     let model = canned(RETRY);
-    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let host = Host::default();
+    let report = run::run(&h, &model, &index, &factory(), &host)
         .await
         .unwrap();
     assert!(model.asked.borrow()[0].contains("\"by\": \"carol\""));
+    assert_eq!(*host.asked.borrow(), [("acme-web".to_owned(), 7)]);
     let writes = h.writes.borrow();
-    assert_eq!(writes.len(), 3, "{writes:?}");
+    assert_eq!(writes.len(), 2, "{writes:?}");
     assert!(
         writes[0]
             .starts_with("comment acme/web#7\n<!-- tehas:millwright issue=7 action=retry -->\n")
     );
-    assert_eq!(writes[1], "label acme/web#7 tehas:ready");
-    assert_eq!(writes[2], "remove acme/web#7 tehas:millwright-escalated");
+    // carol answered, and the start is still alice's approval.
+    assert!(
+        writes[0].contains("for `alice`'s approval"),
+        "{}",
+        writes[0]
+    );
+    assert_eq!(writes[1], "remove acme/web#7 tehas:millwright-escalated");
     assert_eq!(report.done, [(7, Action::Retry)]);
 }
 
@@ -575,14 +570,15 @@ async fn a_label_that_cannot_be_taken_off_fails_the_run_after_the_start() {
     h.remove_label_fails = Some("GitHub answered 403 to DELETE /x: no".into());
     let index = synced(&h);
     let model = canned(RETRY);
-    let e = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+    let host = Host::default();
+    let e = run::run(&h, &model, &index, &factory(), &host)
         .await
         .unwrap_err();
+    assert_eq!(host.asked.borrow().len(), 1);
     assert!(e.starts_with("acme/web#7: the decision is posted, but tehas:millwright-escalated could not be taken off"), "{e}");
     assert!(e.ends_with("GitHub answered 403 to DELETE /x: no"), "{e}");
     let writes = h.writes.borrow();
-    assert_eq!(writes.len(), 2, "{writes:?}");
-    assert_eq!(writes[1], "label acme/web#7 tehas:ready");
+    assert_eq!(writes.len(), 1, "{writes:?}");
 }
 
 /// A decision that leaves the issue to a person keeps the label, so the
@@ -635,7 +631,7 @@ async fn the_bot_is_known_by_either_spelling() {
         allowed: vec!["alice".into(), "carol".into(), "acme-bot".into()],
         ..factory()
     };
-    run::run(&h, &model, &index, &f, &run::NoHostStart)
+    run::run(&h, &model, &index, &f, &Host::default())
         .await
         .unwrap();
     // Once as the issue is read and once more before the write.

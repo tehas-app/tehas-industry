@@ -98,10 +98,10 @@ pub(crate) const REFRESH_PR: &str = "refresh-pr";
 
 /// `tehas start <issue>` approves an issue from the host, in place of a
 /// `tehas:ready` label (host/docs/api.md, "tehas start", tehas#1967,
-/// v0.30.2). [`start_args`] builds it. Where a factory has it, industry's
-/// millwright starts work this way and decides the retries itself
-/// (tehas-industry#819); without it the millwright applies `tehas:ready`
-/// under the factory's grant.
+/// v0.30.2). [`start_args`] builds it. Industry's millwright starts work
+/// this way only, and decides the retries itself (tehas-industry#819), so
+/// every factory industry manages has it: the millwright applies no
+/// `tehas:ready`.
 pub const HOST_START: &str = "host-start";
 
 /// `tehas status --json` lists each open pull request's preview (field
@@ -123,10 +123,17 @@ pub const ANSWER: &str = "answer";
 pub const QUESTION: &str = "question";
 
 /// What industry needs a factory to have before it manages it.
-pub const NEEDED: [&str; 5] = [STATUS, LIMIT, START_ORDER, HOST_MESSAGE, REFRESH_PR];
+pub const NEEDED: [&str; 6] = [
+    STATUS,
+    LIMIT,
+    START_ORDER,
+    HOST_MESSAGE,
+    REFRESH_PR,
+    HOST_START,
+];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 13] = [
+pub const OPTIONAL: [&str; 12] = [
     FREEZE,
     HISTORY,
     MCP_DASHBOARD_KEYS,
@@ -136,7 +143,6 @@ pub const OPTIONAL: [&str; 13] = [
     DISK,
     CYCLE_WRITES,
     SETTINGS_RULES,
-    HOST_START,
     STATUS_PREVIEWS,
     ANSWER,
     QUESTION,

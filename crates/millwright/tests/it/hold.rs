@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use millwright::facts::{self, Comment, Event, EventKind, Factory, Issue, Read, Skip, StartBy};
+use millwright::facts::{self, Comment, Event, EventKind, Factory, Issue, Read, Skip};
 use millwright::hold;
 use millwright::marker::Action;
 use queue::ticket::hold_comment;
@@ -19,7 +19,6 @@ fn factory() -> Factory {
         control: 1,
         max_starts: 2,
         gives_files: true,
-        start_by: StartBy::Label,
     }
 }
 
