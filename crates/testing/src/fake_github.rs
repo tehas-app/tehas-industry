@@ -110,9 +110,6 @@ pub struct Script {
     /// The issues of any milestone, as the GraphQL read of one gives its
     /// nodes, all on one page.
     pub members: Vec<Value>,
-    /// The comments the comment edits query answers with, each with its
-    /// `userContentEdits`, as the `nodes` of the issue's comments.
-    pub comment_edits: Vec<Value>,
 }
 
 /// A spent budget of the installation.
@@ -157,7 +154,6 @@ impl Default for Script {
             milestone_closed: Vec::new(),
             merge_status: None,
             members: Vec::new(),
-            comment_edits: Vec::new(),
         }
     }
 }
@@ -683,13 +679,6 @@ fn respond(
                 json!({"data": {"repository": {"issues": {
                     "pageInfo": {"hasNextPage": false, "endCursor": null},
                     "nodes": script.members}}}}),
-            );
-        }
-        if query.contains("userContentEdits") {
-            return reply(
-                200,
-                json!({"data": {"repository": {"issue": {"comments": {
-                    "nodes": script.comment_edits}}}}}),
             );
         }
         if query.contains("issueTypes(") {

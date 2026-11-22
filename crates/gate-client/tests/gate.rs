@@ -126,10 +126,10 @@ async fn a_question_goes_as_the_gate_s_words_and_reads_its_outcome() {
         gate_client::factory_question(&nothing, "tehas", 12).await,
         Ok(QuestionOutcome::NothingWaits)
     );
-    let ticked = waits.replace(r#""choice":"park""#, r#""choice":"Leave it parked""#);
+    let label = waits.replace(r#""choice":"park""#, r#""choice":"Leave it parked""#);
     for script in [
         r#"echo '{"outcome":"later"}'"#.to_owned(),
-        format!("echo '{ticked}'"),
+        format!("echo '{label}'"),
         "exit 1".to_owned(),
         "exit 77".to_owned(),
     ] {

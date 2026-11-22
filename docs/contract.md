@@ -281,7 +281,7 @@ its verb `tehas answer`. The answer action of `POST
 **The answers a ticket offers** (#1562). The ticket's view gives the
 choices of the question it waits on, from the factory's `tehas question
 <n> --json` (`factory_api::factory::Factory::question`), never from a
-comment's boxes:
+comment's text:
 
 - `question`, while a planning question waits: `{"answers": [{"label",
   "choice"}], "why"}`;
@@ -727,6 +727,22 @@ Not on the list, and gone with it, all internal: factory-api's
 `STATE_CHECK` and `state_check_args`, and provision's `adopt::store_schema`,
 `adopt::read_store_schema` and `adopt::schema_of`. The distinctive names
 are in `retired.names`.
+
+### The box parser is gone
+
+tehas 2.0 writes no boxes and reads no ticks (tehas#2843): a person
+answers by a reply that names the choice's word, or through `tehas
+answer`. Industry read boxes in two places, and both change (I12 step 21).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The debug output's `edit` events, each edit of a comment with boxes, and `edits` in its `unread` | field of `debug.json`, recorded only | Obeya, behind `[obeya] experimental`. It shows the events it gets, and gets no `edit` now |
+| A logbook entry's kind `question`: now the one comment `tehas question` names by its id, not every comment with a box. A ticket the view asks no question of marks none | field of the ticket's view | The workshop's ticket page, which draws it as a word. Obeya reads only `opened` and `closed`. The samples with a waiting question changed (`act.answer.recorded.json`, `act.answer.words.json`, `act.reply.json`) |
+
+Not on the list, and gone with it, all internal: workshop-sync's
+`flow::checkbox`, `flow::has_boxes`, `flow::ticked`, `flow::edit_events`
+and `Gh::comment_edits` with its query, and the fake forge's
+`comment_edits`. The distinctive names are in `retired.names`.
 
 ### Decided, and not made yet
 

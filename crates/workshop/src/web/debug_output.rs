@@ -10,8 +10,6 @@
 //!   - `label` `{action: "added"|"removed", label}`, from the forge's
 //!     timeline;
 //!   - `comment` `{id, url, body, by_bot}`, every comment whole;
-//!   - `edit` `{comment_id, editor, ticked, from: "history"|"last_edit"}`,
-//!     each edit of a comment with boxes;
 //!   - `state` `{from, to, says, read_from: "factory"|"app"|"person"}`, each
 //!     state industry kept, or one `state_now` `{state}` when it kept none;
 //!   - `press` `{press_kind: null, choice: null, words, wrote: {what:
@@ -21,7 +19,7 @@
 //!
 //!   Every text is masked (`scrub::mask_secrets`) and cut at 64 KiB; past
 //!   2 MiB the oldest events are left out. `capped` says either happened.
-//!   `unread` names the reads that failed: `edits`, `states`, `presses`,
+//!   `unread` names the reads that failed: `states`, `presses`,
 //!   `factory_sessions`, `factory_status`.
 //! - `GET .../report`: `{"can", "repo", "private"}`, whether the person may
 //!   file in `report::REPO`.
@@ -99,11 +97,8 @@ impl App {
             };
             tokio::join!(wait(c.sessions(n)), wait(c.status()))
         };
-        let (timeline, edits, (sessions, status)) = tokio::join!(
-            timeline(gh, &setup.repo, n, person.token()),
-            gh.comment_edits(&setup.repo, n),
-            factory,
-        );
+        let (timeline, (sessions, status)) =
+            tokio::join!(timeline(gh, &setup.repo, n, person.token()), factory);
         let (timeline, more) = match timeline {
             Timeline::Read(t, more) => (t, more),
             Timeline::Refused(401) => {
@@ -125,10 +120,6 @@ impl App {
             eprintln!("industry-workshop: {f} #{n}: the debug output's {what}: {e}");
             unread.push(what);
         };
-        let edits = edits.unwrap_or_else(|e| {
-            note("edits", &e);
-            Vec::new()
-        });
         let sessions = sessions.unwrap_or_else(|e| {
             note("factory_sessions", &e);
             Value::Null
@@ -158,7 +149,6 @@ impl App {
         };
         let events: Vec<Event> = flow::merge(vec![
             flow::timeline_events(&timeline, &setup.machine),
-            flow::edit_events(&edits),
             states,
             flow::press_events(&presses),
             flow::factory_events(&sessions, &status, n, at),

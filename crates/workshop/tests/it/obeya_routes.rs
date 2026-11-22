@@ -106,9 +106,10 @@ impl Issues for Tracker {
 
 /// The factory's planning question on 434, turn 2, as tehas renders it.
 const PLAN_Q: &str = "How should the ball be drawn?\n\n\
-     - [ ] Update this issue\n\
-     - [ ] End this planning session\n\n\
-     Tick one box, or reply in a comment. Only an answer from an account that may authorise work counts.\n\n\
+     Reply in a comment with the number of one of these, or answer in your own words:\n\n\
+     1. Update this issue\n\
+     2. End this planning session: the session ends, and nothing more is planned.\n\n\
+     Only an answer from an account that may authorise work counts.\n\n\
      <!-- tehas:question kind=plan issue=434 turn=2 -->";
 
 /// A comment on 434 by `who`, number `id`.
@@ -125,9 +126,7 @@ fn comment_on_434(who: &str, id: u64, body: &str) -> Value {
 /// 434 in a planning session: the turn-1 question answered, then the
 /// factory's turn-2 question waiting.
 fn planning() -> Value {
-    let old = PLAN_Q
-        .replace("turn=2", "turn=1")
-        .replace("- [ ] Update", "- [x] Update");
+    let old = PLAN_Q.replace("turn=2", "turn=1");
     issue(
         434,
         &[label::QUESTION],
@@ -4182,11 +4181,11 @@ fn at(t: &str) -> i64 {
     workshop_sync::flow::epoch(&format!("2026-11-20T{t}Z")).unwrap()
 }
 
-/// 431's flow: janit makes it ready, the factory asks with boxes, janit
-/// ticks one and presses the answer, the factory's second planning turn
-/// takes it, and the question label comes off.
+/// 431's flow: janit makes it ready, the factory asks, janit presses the
+/// answer, the factory's second planning turn takes it, and the question
+/// label comes off.
 fn flow_rig(r: &Rig) {
-    let question = "**The question**\n\n- [ ] Per account\n- [x] Per address";
+    let question = "**The question**\n\nPer account or per address?";
     r.gh.tracker(|g| {
         g.issue = json!({"number": 431});
         g.timeline = vec![
@@ -4203,20 +4202,6 @@ fn flow_rig(r: &Rig) {
                    "user": {"login": "janit", "type": "User"}}),
             json!({"event": "subscribed", "created_at": "2026-11-20T10:21:00Z"}),
         ];
-    });
-    r.gh.with(|s| fake_github::Script {
-        comment_edits: vec![
-            json!({"databaseId": 101, "body": question,
-            "lastEditedAt": "2026-11-20T10:05:00Z", "editor": {"login": "janit"},
-            "userContentEdits": {"nodes": [
-                {"editedAt": "2026-11-20T10:05:00Z", "editor": {"login": "janit"},
-                 "diff": question},
-                {"editedAt": "2026-11-20T10:02:00Z", "editor": {"login": "acme-bot"},
-                 "diff": "**The question**\n\n- [ ] Per account\n- [ ] Per address"},
-            ]}}),
-            json!({"databaseId": 102, "body": "no boxes", "lastEditedAt": null}),
-        ],
-        ..s
     });
     r.store
         .set_ticket(
@@ -4296,7 +4281,6 @@ async fn a_tickets_debug_output_is_its_flow_in_order() {
         ("10:02:00Z", "comment"),
         ("10:02:30Z", "factory"),
         ("10:03:00Z", "state"),
-        ("10:05:00Z", "edit"),
         ("10:06:00Z", "press"),
         ("10:07:00Z", "factory"),
         ("10:10:00Z", "label"),
@@ -4310,18 +4294,16 @@ async fn a_tickets_debug_output_is_its_flow_in_order() {
     let e = &body["events"];
     assert_eq!(
         e[2]["body"],
-        "**The question**\n\n- [ ] Per account\n- [x] Per address"
+        "**The question**\n\nPer account or per address?"
     );
     assert_eq!(e[2]["by_bot"], true);
-    assert_eq!(e[5]["ticked"], json!(["Per address"]));
-    assert_eq!(e[5]["editor"], "janit");
-    assert_eq!(e[6]["wrote"]["what"], "comment");
-    assert_eq!(e[7]["input"], "Per address");
-    assert_eq!(e[9]["by_bot"], false);
+    assert_eq!(e[5]["wrote"]["what"], "comment");
+    assert_eq!(e[6]["input"], "Per address");
+    assert_eq!(e[8]["by_bot"], false);
     assert_eq!(body["capped"], false);
     assert_eq!(body["unread"], json!([]));
     assert!(!body.to_string().contains(GHP), "a secret is never shown");
-    // The edits are read as the App, the timeline as the person.
+    // The timeline is read as the person.
     let calls = r.gh.calls();
     assert!(calls.iter().any(|(m, p, a, _)| m == "GET"
         && p.contains("/issues/431/timeline")

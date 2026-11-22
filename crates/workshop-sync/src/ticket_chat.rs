@@ -545,7 +545,6 @@ pub fn whole(issue: &Value) -> Vec<Value> {
         let hold = ticket::hold_live(&[(0, who, body)], None);
         let (kind, text) = match hold {
             Some(h) => ("hold", format!("{} held this: {}", h.by, h.reason)),
-            None if crate::flow::has_boxes(body) => ("question", without_markers(body)),
             None => ("", without_markers(body)),
         };
         out.push(json!({
@@ -843,8 +842,24 @@ pub fn view(p: &Page<'_>) -> Value {
         "actions": actions(p.now, p.managed, p.allowed, p.login),
         "chat": as_markdown(proposals(thread(p.own, p.presses, p.history, p.login), p), |r| r["kind"] == "assistant"),
         "assistant": { "on": p.assistant, "thinking": p.thinking },
-        "logbook": as_markdown(logbook(p.issue), |e| e["text"] != ""),
+        "logbook": as_markdown(with_question(logbook(p.issue), p.asked), |e| e["text"] != ""),
     })
+}
+
+/// The logbook with the comment of the question that waits as a `question`
+/// entry: `tehas question` names that comment by its id, which is the
+/// entry's. A comment it does not name is no question, whatever it says.
+fn with_question(mut entries: Vec<Value>, asked: &Asked) -> Vec<Value> {
+    if let Asked::Read(QuestionOutcome::Waits { question }) = asked {
+        let id = question.id().to_string();
+        for e in entries
+            .iter_mut()
+            .filter(|e| e["id"] == id.as_str() && e["kind"] == "")
+        {
+            e["kind"] = json!("question");
+        }
+    }
+    entries
 }
 
 /// `rows` with the text of each that `shown` picks also as `html`, from the

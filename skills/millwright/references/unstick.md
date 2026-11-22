@@ -30,9 +30,9 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
    the issue in the report for a person. On 2 the hold was not read, so the
    issue waits for a pass where it reads. Where `parks.md` section 1 names no
    fix in the body for the cap and none of the branches below covers it, read,
-   record and ask. A re-run the park offers is the owner's tick (the adapter
-   names it; tehas: the park's `Retry from a clean start`), never a step the
-   pass takes. The stuck-pull-request rows of `parks.md` are not body fixes:
+   record and ask. A re-run the park offers is the owner's answer (the adapter
+   names it; tehas: a reply to the park comment with the word of one of its
+   retries, or `tehas answer`), never a step the pass takes. The stuck-pull-request rows of `parks.md` are not body fixes:
    they are read by "Stuck pull requests", not here. Otherwise decide one of:
    - **The change is done and the failure is outside it: ask the factory
      to finish it.** Outside means one of:

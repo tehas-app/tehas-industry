@@ -570,3 +570,9 @@ INDUSTRY_CHAT_APP_KEY	#1592
 is the workshop's old name and is no longer	#1592
 is the chat era's name for workshop create	#1592
 is a chat-era name	#1592
+
+# The box parser, gone with tehas 2.0's boxes (tehas#2843, I12 step 21).
+\bhas_boxes\b	#PR
+\bedit_events\b	#PR
+\bcomment_edits\b	#PR
+\bCOMMENT_EDITS_QUERY\b	#PR
