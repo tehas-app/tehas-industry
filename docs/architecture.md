@@ -348,8 +348,14 @@ edge checks of a new crate come in the pull request that creates it.
 
 - decision, ticket-text, rubrics, queue: none
 - control's pure modules, as `industry-loop/src/control/` (a module of a
-  shell crate, step 11). The core globs follow them there, so the module
-  is held pure as the crate is now.
+  shell crate, step 11). Its Cargo.toml no longer guards it, so two kinds
+  of check do: the core globs follow it there (`core-effects`,
+  `core-untyped`, `core-supplier-words`), and a source check added with
+  the rename, `loop-control-inward` at max 0, finds no use of settings,
+  gateway, github_client, gate_client, mcp, model_client, wire, net, site
+  or web_kit in it, and no path to the crate's sibling modules. Its use of
+  factory-api, control's `core-inward` break today, stays as a written
+  R8 departure.
 
 **2. Shared types and helpers** (depend on the core only; `shared-inward`):
 
@@ -387,14 +393,18 @@ crate, `shared-inward`):
 - service-containers: provision, settings, github-client, patrol, site
 - industry-host: provision, service-containers, fleet, github-client,
   settings, net, millwright (`creds.rs:433`, until I4)
-- millwright, engineer, fleet, patrol, remanufacture: as today, with
-  web-kit read as net, site or settings. fleet drops its dev-dependency on
+- fleet: factory-api, github-client, queue, settings, net, provision. It
+  takes `provision::layout` and the release names there in place of its
+  copies (`layout.rs`, `releases.rs`), and drops its dev-dependency on
   industry
+- millwright, engineer, patrol, remanufacture: as today, with web-kit
+  read as net, site or settings
 
 Edges inside this layer, each held by a check over the new crate's
 `Cargo.toml`, added with the crate: workshop-sessions and workshop-auth
 name no workshop-sync, workshop or github-client (0); provision names no
-industry-host or service-containers (0), and industry-loop once (D3);
+industry-host, service-containers or fleet (0, since industry-host
+depends on both provision and fleet), and industry-loop once (D3);
 service-containers names no industry-host or industry-loop (0);
 industry-host names millwright once until I4.
 
@@ -562,6 +572,7 @@ the departure is named.
 
 ### R5 Deep modules
 
+- `tests-reach` (259) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
 - God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
 - God modules: workshop/src/web.rs (5,351 lines; `App` has 29 fields and 48 pub methods), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter); workshop/src/milestones.rs (2,144), session.rs (1,482); industry/src/workshop.rs (1,807), tick.rs (1,376); mcp/src/main.rs (1,369). The `public-items` report lists the widest modules.
 - mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (connector, replies, theme, gzip, modules, clock, random).
@@ -609,7 +620,9 @@ is no 2.0 list yet. Two couplings to watch: the surface generator reads 28
 source files of 10 crates by path and names about 29 functions and consts
 (xtask/src/surface/mod.rs:105-1037), so any carve of those files moves the
 generator in the same pull request; and `wire::status::View` embeds other
-crates' types in the public `status --json`.
+crates' types in the public `status --json`. `exit-outside-industry` (0)
+keeps ExitCode out of library code outside crates/industry, so the
+generator's walk of industry's exit statuses stays whole as I7 carves it.
 
 ### Found on the way
 
