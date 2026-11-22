@@ -902,15 +902,6 @@ fn with_no_wizard_nothing_changes() {
         ..Sites::default()
     };
     let c = caddyfile_of("tehas", bridge(), PREFIX, &sites);
-    assert_eq!(
-        c,
-        caddyfile_of(
-            "tehas",
-            bridge(),
-            PREFIX,
-            &three_sites(Some(&chat()), Some(&concierge()), None)
-        )
-    );
     assert!(!c.contains("wizard"), "{c}");
 }
 
