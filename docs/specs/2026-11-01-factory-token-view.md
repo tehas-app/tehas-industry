@@ -31,6 +31,8 @@ concierge also uses.
   the two can differ: tehas counts the mesh's tokens for the factory's models,
   this page counts the factory's own requests. Setting `TEHAS_ENERGY=off` on
   hosted factories is a later step, taken once this page shows power.
+  Retired in 2.0: energy use left tehas core (tehas#2864), and `industry
+  upgrade` drops the `TEHAS_ENERGY*` settings from a factory's `instance.env`.
 - A wider plugin system. A panel is a page in a frame, as the concierge design
   and tehas#1145 set out.
 - Any change to the gateway, the records, `usage.db` or `usage --json`. The data

@@ -56,6 +56,9 @@ In the settings:
 - `[workshop] host_label` in `industry.toml` when it is `"-host"`. Every
   factory's host site is `<factory>-host.<suffix>`. Another value is
   refused, as 1.0 refuses it.
+- `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` in a
+  factory's `instance.env`. Energy use left tehas core in 2.0, and tehas no
+  longer reads them.
 - A `TEHAS_FIXER_*` line in a factory's `instance.env`, millwright's names
   before the rename. Nothing reads them.
 

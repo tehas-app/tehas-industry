@@ -124,7 +124,7 @@ fn steps_stop_the_units_then_pipe() {
     assert!(
         stop.ends_with(
             "runuser -u tehas -- systemctl --user stop tehas-*.timer tehas-*.path \
-             tehas-energy.service tehas-mcp.service"
+             tehas-mcp.service"
         ),
         "{stop}"
     );

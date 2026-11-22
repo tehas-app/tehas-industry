@@ -598,6 +598,13 @@ is a chat-era name	#1592
 cli::elevate	#1595
 \brelease::version\b	#1595
 \brelease::tag\b	#1595
+
+# The gateway's cluster route, passed through read-only and uncounted for
+# tehas's energy view, and the energy unit adopt stopped and create
+# started: energy use left tehas core in 2.0 (tehas#2864).
+/v1/cluster	#1597
+cluster is read-only	#1597
+tehas-energy.service	#1597
 # The upgrade floor from 0.37.x, removed at I12's sixth pull request:
 # industry 2.0 upgrades from 1.0.x only, and no release from 1.0.0 carries
 # the workshop's program under its old names.
