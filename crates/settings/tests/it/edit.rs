@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use industry::edit::{FactoryChange, add, edit_factory, edit_pool, pool_set, set};
+use settings::edit::{FactoryChange, Retag, add, edit_factory, edit_pool, pool_set, retag, set};
 
 const INDUSTRY: &str = r#"# The pools and the sizes.
 [github]
@@ -404,4 +404,46 @@ fn a_factory_app_is_set_and_taken_out_as_github_app_id_and_slug() {
         "{out}"
     );
     assert_eq!(edit_factory(&out, &with(None)).unwrap(), FACTORY);
+}
+
+/// A factory.toml as fleet's tests write it in a settings checkout.
+fn factory_toml(tag: &str) -> String {
+    format!("tag = \"{tag}\"\npool = \"slow\"\nsize = \"small\"\n\n[workshop]\ntickets = true\n")
+}
+
+#[test]
+fn retag_changes_the_top_level_tag_only() {
+    let text = factory_toml("v0.9.0");
+    assert_eq!(
+        retag(&text, "v0.9.0", "v1.0.0").unwrap(),
+        factory_toml("v1.0.0")
+    );
+    assert!(retag(&text, "v0.8.0", "v1.0.0").is_err());
+    assert!(retag("pool = \"slow\"\n", "v0.9.0", "v1.0.0").is_err());
+    let twice = "tag = \"v0.9.0\"\ntag = \"v0.9.0\"\n";
+    assert!(retag(twice, "v0.9.0", "v1.0.0").is_err());
+    // A `tag` inside a table is some other setting's.
+    let nested = "tag = \"v0.9.0\"\n[release]\ntag = \"other\"\n";
+    assert_eq!(
+        retag(nested, "v0.9.0", "v1.0.0").unwrap(),
+        "tag = \"v1.0.0\"\n[release]\ntag = \"other\"\n"
+    );
+}
+
+#[test]
+fn a_retag_read_names_the_file_it_cannot_read_or_retag() {
+    let r = Repo::new();
+    let checkout = r.repo();
+    let e = Retag::read(&checkout, "acme-api", "v0.8.0", "v1.0.0")
+        .err()
+        .unwrap();
+    assert!(e.starts_with("factories/acme-api/factory.toml: "), "{e}");
+    let e = Retag::read(&checkout, "acme-web", "v0.7.0", "v1.0.0")
+        .err()
+        .unwrap();
+    assert!(e.starts_with("factories/acme-web/factory.toml: "), "{e}");
+    let ok = Retag::read(&checkout, "acme-web", "v0.8.0", "v1.0.0").unwrap();
+    ok.write().unwrap();
+    let text = std::fs::read_to_string(checkout.join("factories/acme-web/factory.toml")).unwrap();
+    assert_eq!(text, FACTORY.replace("v0.8.0", "v1.0.0"));
 }

@@ -32,7 +32,6 @@ ticket-text = { path = "../ticket-text" }
 queue = { path = "../queue" }
 remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
-toml_edit.workspace = true
 toml.workspace = true
 rpassword.workspace = true
 minisign-verify.workspace = true

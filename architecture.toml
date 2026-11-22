@@ -270,6 +270,17 @@ max = 21
 why = "At e0c2fdae: settings/src/lib.rs 14, workshop/src/config.rs 3, industry/src/create.rs 1, industry/src/host/github_setup.rs 1, industry/src/remanufacture.rs 1, industry/src/wizard.rs 1. Aim 4 (one constant each, in settings). I5: settings owns its files and hands on parsed values."
 
 [[check]]
+id = "settings-files"
+rule = "R1"
+what = "industry.toml and factory.toml are opened, joined, named as a path or written only in settings; a string that holds more than the file's name or path (a message to a person, `industry.toml has no [gateway]`) is not counted"
+pattern = '"[^"\s]*\b(industry|factory)\.toml"'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/settings/**", "crates/xtask/src/surface/**"]
+comment = "//"
+max = 0
+why = "At 47e91d4b, before I5: 12, industry/src/edit.rs 6, industry/src/workshop.rs 3 (start_settings), industry/src/create.rs 1, industry/src/lifecycle.rs 1, fleet/src/push.rs 1. I5 moved edit.rs into settings::edit, fleet's retag and its read and write into settings::edit::Retag, and the workshop's file list into settings::workshop_files, and gave settings factory_file and instance_files. xtask's surface walker is left out: it reads settings' source, not the files, and names them as labels in api/surface-1.0.txt."
+
+[[check]]
 id = "issue-max"
 rule = "R1"
 what = "the issue number's bound is defined once, in factory-api"
@@ -376,7 +387,7 @@ files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/testing/**"]
 comment = "//"
 max = 544
-why = "At e0c2fdae: workshop/src/github.rs 50, workshop/src/web.rs 31, millwright/src/github.rs 26, workshop/src/ticket_parts.rs 26, workshop/src/obeya.rs 22, workshop/src/assistant.rs 21, workshop/src/ticket_chat.rs 21, wizard/src/tools.rs 19, and 328 in 79 more files. 11 are not serde_json's Value: rubrics/src/lib.rs 6 (its own enum Value), patrol/src/binaries.rs 1 and settings/src/lib.rs 1 (toml::Value), industry/src/edit.rs 1 (toml_edit), millwright/src/mem/mod.rs 2 (rusqlite). They are a written floor of 11 until a step renames them. Aim 0 serde_json Value, or a floor written in docs/architecture.md. I8."
+why = "At e0c2fdae: workshop/src/github.rs 50, workshop/src/web.rs 31, millwright/src/github.rs 26, workshop/src/ticket_parts.rs 26, workshop/src/obeya.rs 22, workshop/src/assistant.rs 21, workshop/src/ticket_chat.rs 21, wizard/src/tools.rs 19, and 328 in 79 more files. 11 are not serde_json's Value: rubrics/src/lib.rs 6 (its own enum Value), patrol/src/binaries.rs 1 and settings/src/lib.rs 1 (toml::Value), settings/src/edit.rs 1 (toml_edit; industry/src/edit.rs until I5), millwright/src/mem/mod.rs 2 (rusqlite). They are a written floor of 11 until a step renames them. Aim 0 serde_json Value, or a floor written in docs/architecture.md. I8."
 
 [[check]]
 id = "untyped-fields"
