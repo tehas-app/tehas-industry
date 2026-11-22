@@ -4,9 +4,9 @@
 
 use std::io;
 
-use industry::backend::Output;
-use industry::create::Runner;
-use industry::github::{
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::github::{
     App, Scope, ambient_token, get_anonymous, is_public, login, mint, mint_read, release_token,
 };
 use serde_json::json;

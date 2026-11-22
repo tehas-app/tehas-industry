@@ -203,7 +203,7 @@ fn reader(fake: &testing::fake_github::Fake) -> industry::reviews::Reader {
         pem: KEY.to_owned(),
     };
     industry::reviews::Reader::new(
-        github_client::Client::new(industry::github::AGENT, app).with_api(&fake.url),
+        github_client::Client::new(provision::github::AGENT, app).with_api(&fake.url),
     )
 }
 
@@ -346,7 +346,7 @@ async fn a_github_that_does_not_answer_is_waited_on_only_so_long() {
         pem: KEY.to_owned(),
     };
     let mut r = industry::reviews::Reader::new(
-        github_client::Client::new(industry::github::AGENT, app).with_api(&url),
+        github_client::Client::new(provision::github::AGENT, app).with_api(&url),
     )
     .with_within(Duration::from_millis(200));
     let s = settings_with(Some(3));

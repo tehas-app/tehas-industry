@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use industry::backend::Output;
-use industry::create::Runner;
 use industry::host::check::{extra_milestones, sizes};
+use provision::backend::Output;
+use provision::create::Runner;
 
 /// Answers by the start of the command line, the longest that matches;
 /// anything else exits 0 with nothing printed.

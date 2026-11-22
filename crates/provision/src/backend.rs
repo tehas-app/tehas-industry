@@ -245,9 +245,11 @@ impl Backend for Incus {
     }
 }
 
-impl crate::liveness::Probe for Incus {
-    async fn exec(&self, args: &[String]) -> io::Result<Output> {
-        incus(&crate::liveness::exec_args(args), RUN_TIMEOUT).await
+impl Incus {
+    /// `incus` with `args`, as root on the host, bounded as a factory's
+    /// command is. The liveness check's probe of the workshop runs on it.
+    pub async fn run_incus(&self, args: &[String]) -> io::Result<Output> {
+        incus(args, RUN_TIMEOUT).await
     }
 }
 

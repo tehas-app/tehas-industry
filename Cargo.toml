@@ -18,6 +18,7 @@ members = [
     "crates/model-client",
     "crates/net",
     "crates/patrol",
+    "crates/provision",
     "crates/queue",
     "crates/remanufacture",
     "crates/rubrics",

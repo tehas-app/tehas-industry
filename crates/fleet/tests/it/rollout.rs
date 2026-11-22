@@ -5,10 +5,10 @@ use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 
-use fleet::layout::Layout;
 use fleet::lock::{self, Holder, Locked};
 use fleet::rollout::{self, Step, Stopped};
 use fleet::run::{Output, Runner};
+use provision::layout::Layout;
 use testing::TestDir;
 
 /// Something another process does to the host while a step runs.

@@ -5,9 +5,9 @@ use std::cell::RefCell;
 use std::io;
 
 use chrono::{TimeZone, Utc};
-use industry::backend::Output;
-use industry::create::Runner;
-use industry::journal::{GATE, args, line, write};
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::journal::{GATE, args, line, write};
 
 struct Fake {
     status: Option<i32>,

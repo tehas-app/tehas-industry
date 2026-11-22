@@ -6,12 +6,12 @@ use crate::common;
 use std::process;
 
 use common::Host;
-use industry::adopt::{
+use provision::adopt::{
     adopt, adopt_steps, after_steps, enabled_units, read_store_schema, schema_of, store_report,
     store_schema, valid_source,
 };
-use industry::backend::{Backend, Output};
-use industry::create::{Ids, Machine, Step};
+use provision::backend::{Backend, Output};
+use provision::create::{Ids, Machine, Step};
 use testing::write_exe;
 
 fn machine() -> Machine<'static> {
@@ -216,7 +216,7 @@ fn the_stop_step_names_no_glob_that_matches_a_cycle() {
             .split_whitespace()
             .any(|w| w == "tehas-*" || w == "'tehas-*'")
     );
-    for unit in industry::adopt::STOPPED {
+    for unit in provision::adopt::STOPPED {
         assert!(!unit.contains('*') || unit.ends_with(".timer") || unit.ends_with(".path"));
         assert!(stop.contains(unit), "{unit} in {stop}");
     }

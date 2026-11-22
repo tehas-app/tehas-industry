@@ -20,9 +20,9 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use crate::Seconds;
-use crate::layout::Layout;
 use crate::lock::{self, HELD, Holder, LOCK};
 use crate::ticket::TICKET_LIFE;
+use provision::layout::Layout;
 
 /// Where an unlock moves the plan file: beside it, so what was voided can
 /// still be read, and out of the name every ticket is checked against.

@@ -15,6 +15,15 @@ pub mod usage;
 /// Seconds since the epoch, or a span of them, as `decision::Seconds` is.
 pub type Seconds = i64;
 
+/// A moment as the journal says it: RFC 3339 in UTC, to the second, the way
+/// tehas stamps its own `status --json`. An alert's time, a disk line's and
+/// the status view's are written this way.
+pub fn stamp(at: Seconds) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default()
+}
+
 /// A field that must be there, null where its writer did not know it: serde
 /// reads a missing `Option` as none, which would make a field left out read
 /// as one not known.

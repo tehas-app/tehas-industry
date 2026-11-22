@@ -5,11 +5,11 @@ use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 
-use industry::backend::Output;
 use industry::liveness::{
     ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, Probe, RESTART_WINDOW, RESTARTS, Reading,
     Restarts, Service, State, Verdict, factory_alerts, gather, parts, read_show, step, verdicts,
 };
+use provision::backend::Output;
 use testing::TestDir;
 
 /// What workshop's session writes; `crates/workshop/tests` checks the writer

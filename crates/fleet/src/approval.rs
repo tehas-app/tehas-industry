@@ -15,10 +15,10 @@ use std::path::Path;
 
 use crate::Seconds;
 use crate::keys::{self, Key};
-use crate::layout::{Layout, USER};
 use crate::plan::{self, Plan};
 use crate::run::Runner;
 use crate::ticket::{self, Ticket};
+use provision::layout::{Layout, USER};
 
 /// A plan on the host and the ticket for it.
 #[derive(Debug)]

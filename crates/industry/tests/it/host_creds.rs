@@ -5,12 +5,12 @@ use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 
-use industry::backend::Output;
-use industry::create::Runner;
 use industry::host::creds::{
     DEPLOY_TOKEN, deploy_reader, deploy_token, layer, names, set, set_value, unset,
 };
-use industry::layout::Layout;
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::layout::Layout;
 
 #[derive(Default)]
 struct Fake {

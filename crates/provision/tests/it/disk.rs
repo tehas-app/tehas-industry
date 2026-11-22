@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::Host;
-use industry::create::Runner;
-use industry::disk::{
+use provision::create::Runner;
+use provision::disk::{
     self, Act, Finding, Frozen, Fs, Hand, Outcome, Owed, State, Steps, Stop, Via,
 };
 use settings::{Disk, Settings};
@@ -535,7 +535,7 @@ fn each_action_is_bounded_by_its_documented_constant() {
 /// at the bound on a question, and one within it answers.
 #[test]
 fn the_system_runner_keeps_the_bound_it_is_given() {
-    let r = industry::create::System;
+    let r = provision::create::System;
     let e = r
         .ask_within("sleep", &["5".to_owned()], Duration::from_millis(100))
         .unwrap_err();

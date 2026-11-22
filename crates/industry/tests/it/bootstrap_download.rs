@@ -3,10 +3,10 @@
 
 use std::io;
 
-use industry::backend::Output;
-use industry::create::Runner;
 use industry::host::bootstrap::download;
-use industry::layout::release::files;
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::layout::release::files;
 use serde_json::json;
 use testing::fake_http::{self, Answer, Fake};
 

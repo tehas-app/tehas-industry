@@ -4,38 +4,14 @@
 //! `github-client`. Nothing is downloaded: a check that fetched the tarball
 //! would become the thing it reports on.
 //!
-//! The names below are copies of `industry::layout::release`, so this crate
-//! does not depend on `industry`. The tests pin each copy against the
-//! original.
+//! The names of a release and its files are `provision::layout::release`'s.
 
 use github_client::Http;
 use github_client::releases::Releases;
+use provision::layout::release::{REPO, arch, files};
 
 use crate::github;
 use crate::run::Runner;
-
-/// Where industry's releases are.
-pub const REPO: &str = "tehas-app/tehas-industry";
-
-/// `uname -m` as a release's architecture.
-pub fn arch(uname_m: &str) -> Result<&'static str, String> {
-    match uname_m.trim() {
-        "x86_64" | "amd64" => Ok("x86_64"),
-        "aarch64" | "arm64" => Ok("aarch64"),
-        other => Err(format!("no release is built for {other}")),
-    }
-}
-
-/// The tarball of a tag for an architecture.
-pub fn tarball(tag: &str, arch: &str) -> String {
-    format!("industry-{tag}-linux-{arch}.tar.gz")
-}
-
-/// The tarball, its hash and its signature.
-pub fn files(tag: &str, arch: &str) -> [String; 3] {
-    let t = tarball(tag, arch);
-    [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
-}
 
 /// A planned tag that is GitHub's latest release, or a pre-release newer
 /// than it, and carries every file.

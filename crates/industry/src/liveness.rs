@@ -22,8 +22,8 @@ use settings::Settings;
 pub use wire::liveness::{Alert, Part};
 
 use crate::alerts;
-use crate::backend::Output;
 use crate::workshop::{CONTAINER, STATE};
+use provision::backend::Output;
 
 /// The check's file in the loop's state directory. It is apart from
 /// `memory.json` so that a part failing when the loop restarts is not
@@ -366,6 +366,12 @@ pub fn factory_alerts(
 /// A command in the workshop's container, as root.
 pub trait Probe {
     fn exec(&self, args: &[String]) -> impl Future<Output = io::Result<Output>> + Send;
+}
+
+impl Probe for provision::backend::Incus {
+    async fn exec(&self, args: &[String]) -> io::Result<Output> {
+        self.run_incus(&exec_args(args)).await
+    }
 }
 
 /// `incus exec <workshop> -- <args>`.

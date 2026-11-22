@@ -9,8 +9,8 @@ use common::{Host, Script};
 use industry::host::preflight::Facts;
 use industry::host::prompt::Never;
 use industry::host::settings_phase::run;
-use industry::layout::Layout;
-use industry::layout::answers::{Answers, parse};
+use provision::layout::Layout;
+use provision::layout::answers::{Answers, parse};
 
 fn facts() -> Facts {
     Facts {

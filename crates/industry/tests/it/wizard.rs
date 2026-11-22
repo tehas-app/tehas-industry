@@ -8,11 +8,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use industry::backend::Output;
-use industry::create::Runner;
-use industry::layout::Layout;
 use industry::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use industry::workshop::Stop;
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::layout::Layout;
 use serde_json::json;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
@@ -666,9 +666,9 @@ fn off_fails_when_the_unit_will_not_turn_off() {
 }
 
 fn with_names(w: &World, suffix: &str) {
-    industry::layout::answers::save(
+    provision::layout::answers::save(
         &w.l,
-        &industry::layout::answers::Answers {
+        &provision::layout::answers::Answers {
             settings_url: "git@github.com:acme/settings.git".to_owned(),
             settings_dir: None,
             names: Some(suffix.to_owned()),

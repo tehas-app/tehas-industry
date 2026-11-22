@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use crate::common;
 
 use base64::Engine;
-use industry::backend::Output;
-use industry::create::Runner;
-use industry::layout::Layout;
 use industry::toolchain;
 use industry::workshop::{self, Stop};
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::layout::Layout;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";

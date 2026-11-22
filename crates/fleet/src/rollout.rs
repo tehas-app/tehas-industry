@@ -11,9 +11,9 @@
 //! such as the undrain after a drain, so no stop falls before it and no
 //! factory is left drained by one.
 
-use crate::layout::Layout;
 use crate::lock::{self, Holder, Locked};
 use crate::run::Runner;
+use provision::layout::Layout;
 
 /// One command of a rollout.
 #[derive(Clone, Debug, PartialEq, Eq)]

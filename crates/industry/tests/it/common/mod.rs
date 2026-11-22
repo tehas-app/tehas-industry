@@ -1,4 +1,4 @@
-//! The fake host for the host tests, `testing::fake_host` on industry's
+//! The fake host for the host tests, `testing::fake_host` on provision's
 //! `Runner` with `testing::fake_github_app` as its GitHub, and a prompt that
 //! answers from a script.
 
@@ -9,9 +9,9 @@ use std::io;
 use std::ops::Deref;
 use std::time::Duration;
 
-use industry::backend::Output;
-use industry::create::Runner;
 use industry::host::prompt::Prompt;
+use provision::backend::Output;
+use provision::create::Runner;
 pub use testing::fake_github_app::{GitHub, MINTED};
 use testing::fake_host::{self, Reply};
 

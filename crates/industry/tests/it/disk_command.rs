@@ -1,6 +1,6 @@
 //! `industry disk guard` from the command line.
 
-use industry::disk;
+use provision::disk;
 
 /// The binary takes only `--once`, and refuses malformed settings with 78
 /// before it reads anything.

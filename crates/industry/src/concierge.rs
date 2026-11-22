@@ -37,13 +37,13 @@ use settings::Settings;
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
-use crate::create::{self, Machine, Runner, Step, as_user, run_steps};
-use crate::github;
-use crate::layout::Layout;
 use crate::workshop::{
     PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
     put_in, strings, unless, word,
 };
+use provision::create::{self, Machine, Runner, Step, as_user, run_steps};
+use provision::github;
+use provision::layout::Layout;
 use settings::bridge::concierge_address;
 
 /// The container, and the user that runs the service in it.

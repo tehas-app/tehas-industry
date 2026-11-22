@@ -8,9 +8,9 @@
 use std::path::Path;
 
 use super::release;
-use crate::create::{Runner, Step};
-use crate::github;
-use crate::layout::Layout;
+use provision::create::{Runner, Step};
+use provision::github;
+use provision::layout::Layout;
 
 const REMOTE_PRESEED: &str = "/tmp/industry-preseed.toml";
 
@@ -22,9 +22,9 @@ pub fn download<R: Runner>(r: &R, tag: &str, arch: &str, dir: &Path) -> Result<(
     let token = github::ambient_token(r);
     github::download_release(
         r,
-        crate::layout::release::REPO,
+        provision::layout::release::REPO,
         tag,
-        &crate::layout::release::files(tag, arch),
+        &provision::layout::release::files(tag, arch),
         dir,
         token.as_deref(),
     )
@@ -61,7 +61,7 @@ pub fn install_steps(
             "scp",
             vec![
                 "-q".to_owned(),
-                dir.join(crate::layout::release::tarball(tag, arch))
+                dir.join(provision::layout::release::tarball(tag, arch))
                     .display()
                     .to_string(),
                 format!("{target}:{remote}"),

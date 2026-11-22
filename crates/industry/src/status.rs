@@ -382,7 +382,7 @@ pub fn render(s: &View, now: Seconds, usage: Option<&usage::Totals>) -> String {
                     "  {:width$}  alert {} since {}: {}",
                     "",
                     a.kind.word(),
-                    crate::alerts::stamp(a.since),
+                    wire::stamp(a.since),
                     a.text
                 ));
             }
@@ -402,7 +402,7 @@ pub fn render(s: &View, now: Seconds, usage: Option<&usage::Totals>) -> String {
             out.push(format!("disk{on}: no hold: {}", d.hold.why));
         }
         for f in &d.hold.frozen {
-            out.push(format!("disk{on}: {}", crate::disk::frozen_line(f)));
+            out.push(format!("disk{on}: {}", provision::disk::frozen_line(f)));
         }
         for l in &d.hold.freezes {
             out.push(format!("disk{on}: {l}"));

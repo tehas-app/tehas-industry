@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use decision::Priority;
-use industry::backend::{Backend, Incus, Output, first_line};
-use industry::disk;
 use industry::tick::{API_EVERY, Memory, Saved, tick};
 use industry::usage;
+use provision::backend::{Backend, Incus, Output, first_line};
+use provision::disk;
 use serde_json::{Value, json};
 use settings::Settings;
 

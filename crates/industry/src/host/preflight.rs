@@ -3,7 +3,7 @@
 
 use std::net::Ipv4Addr;
 
-use crate::create::{Runner, Step};
+use provision::create::{Runner, Step};
 
 /// A network the host already has: an address on an interface, or a route.
 #[derive(Clone, Debug, PartialEq, Eq)]

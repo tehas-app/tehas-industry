@@ -21,7 +21,7 @@ fn with_tag(tag: &str) -> settings::Settings {
 #[test]
 fn the_example_is_in_the_supported_range() {
     assert_eq!(
-        industry::lifecycle::unsupported(&example()),
+        provision::lifecycle::unsupported(&example()),
         Vec::<String>::new()
     );
 }
@@ -37,7 +37,7 @@ fn the_lowest_release_and_newer_ones_are_supported() {
         "v2.0.0",
     ] {
         assert_eq!(
-            industry::lifecycle::unsupported(&with_tag(tag)),
+            provision::lifecycle::unsupported(&with_tag(tag)),
             Vec::<String>::new(),
             "{tag}"
         );
@@ -54,7 +54,7 @@ fn an_older_release_is_refused_with_the_lowest_version_named() {
         "v1.0.0-rc.1",
         "v1.0.0-beta.7",
     ] {
-        let said = industry::lifecycle::unsupported(&with_tag(tag));
+        let said = provision::lifecycle::unsupported(&with_tag(tag));
         assert_eq!(said.len(), 1, "{tag}: {said:?}");
         assert!(
             said[0].starts_with("factories/acme-web/factory.toml"),

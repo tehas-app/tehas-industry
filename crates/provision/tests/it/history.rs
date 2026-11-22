@@ -11,8 +11,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use chrono::{TimeZone, Utc};
-use industry::backend::{Backend, Output, first_line};
-use industry::history::{self, KEEP, Kept, Read, answer_of, lines_cursor_path, lines_path};
+use provision::backend::{Backend, Output, first_line};
+use provision::history::{self, KEEP, Kept, Read, answer_of, lines_cursor_path, lines_path};
 use serde_json::{Value, json};
 use testing::TestDir;
 
@@ -136,7 +136,7 @@ fn dir() -> TestDir {
 
 /// A read of `acme-web` into `dir`, at a clock `now`.
 async fn read(f: &Fake, dir: &Path, now: chrono::DateTime<Utc>) -> Result<Kept, String> {
-    industry::history::read(f, "acme-web", dir, now)
+    provision::history::read(f, "acme-web", dir, now)
         .await
         .map_err(|e| e.to_string())
 }
@@ -243,7 +243,7 @@ async fn the_first_read_starts_at_the_export_start() {
     assert_eq!(kept_len(&kept), 1);
     assert!(
         f.asked()
-            .contains(&format!("--after {}", industry::archive::FIRST_CURSOR)),
+            .contains(&format!("--after {}", provision::archive::FIRST_CURSOR)),
         "the whole history once: {}",
         f.asked()
     );
@@ -512,7 +512,7 @@ async fn the_history_directory_is_not_readable_by_others() {
     let e = dir();
     // The same: a directory whose mode is the answer, not a script run.
     std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-    industry::history::lock(e.path(), "acme-web").unwrap();
+    provision::history::lock(e.path(), "acme-web").unwrap();
     let mode = std::fs::metadata(e.path().join("history/acme-web"))
         .unwrap()
         .permissions()
@@ -954,8 +954,8 @@ fn one_read_of_a_project_holds_the_lock() {
     let held = history::lock(d.path(), "acme-web").unwrap();
     let e = match history::lock(d.path(), "acme-web") {
         Ok(_) => panic!("a second read took the lock"),
-        Err(industry::Locked::Held(path)) => path,
-        Err(industry::Locked::Failed(e)) => panic!("{e}"),
+        Err(settings::Locked::Held(path)) => path,
+        Err(settings::Locked::Failed(e)) => panic!("{e}"),
     };
     assert!(e.contains("history.lock"), "{e}");
     // The lock lives in the project's history directory. The archive's own

@@ -352,3 +352,30 @@ workshop_auth::authorize_url	#1571
 # Oauth became workshop_auth::Sites (the origin alone), and its forge
 # settings went to the workshop's github::GitHubSignIn.
 \bOauth\b	#1571
+
+# I7 step 12 moved a factory's machine and the host's layout out of the
+# industry crate into provision: callers name provision::<module>. The
+# file lock went to settings (settings::lock_as), the time stamp to wire
+# (wire::stamp), and fleet's copies of the layout and the release names
+# went, so fleet asks provision::layout.
+\bindustry::adopt\b	#PR
+\bindustry::analytics\b	#PR
+\bindustry::archive\b	#PR
+\bindustry::backend\b	#PR
+\bindustry::create\b	#PR
+\bindustry::disk\b	#PR
+\bindustry::github\b	#PR
+\bindustry::history\b	#PR
+\bindustry::hold\b	#PR
+\bindustry::journal\b	#PR
+\bindustry::lifecycle\b	#PR
+\bindustry::layout\b	#PR
+\bindustry::lock_as\b	#PR
+\bindustry::Locked\b	#PR
+\bindustry::Held\b	#PR
+\balerts::stamp\b	#PR
+\bfleet::layout\b	#PR
+\breleases::REPO\b	#PR
+\breleases::arch\b	#PR
+\breleases::tarball\b	#PR
+\breleases::files\b	#PR
