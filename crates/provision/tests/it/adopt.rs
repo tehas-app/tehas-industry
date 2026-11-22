@@ -6,7 +6,9 @@ use crate::common;
 use std::process;
 
 use common::Host;
-use provision::adopt::{adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source};
+use provision::adopt::{
+    adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
+};
 use provision::create::{Ids, Machine, Step};
 use testing::write_exe;
 
