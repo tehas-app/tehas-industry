@@ -611,3 +611,14 @@ tehas-energy.service	#1597
 # session's logs are read by factory-api's SessionDetail::has_log.
 gate::ALLOWED	#1599
 record::has_log	#1599
+
+# I8, second part: gate-client reads industry's own status, usage and the
+# gate's history by name and type (industry_status, industry_usage,
+# factory_history), so its Answer and the asks that gave one are private, and
+# the workshop's reading of the history answer moved into gate-client.
+\bgate_client::Answer\b	#PR
+\bgate_client::ask\b	#PR
+gate_client::ask_ok	#PR
+\bGateAnswer\b	#PR
+\bGATE_HISTORY_API\b	#PR
+achievements::gate_history	#PR

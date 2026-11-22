@@ -35,6 +35,8 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp status-sweep
        industry-mcp refused <n> [<n> ...]
        industry-mcp history [--issue <n>]
+       industry-mcp decisions [<n>]
+       industry-mcp park-evidence <n>
        industry-mcp events [--after <cursor>] [--mark <file>]
        industry-mcp millwright-decisions [--repo <project>] [--issue <n>]
                                           [--kind <retry|change|person|ask>]
@@ -58,6 +60,11 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 was a start the factory refused before any step; an issue
                 whose run cannot be read has no line. At most 100 issues
   history       ended runs, one JSON object a line, oldest first
+  decisions     the dispatcher's last n decisions (15 unless given, at most
+                200), newest last, the answer whole as one line of JSON
+  park-evidence why issue n's last run stopped: the step, the cap, the
+                cause and the failing check lines, the answer whole as one
+                line of JSON
   events        the factory's events after the cursor, one a line; the
                 mark file keeps the cursor between calls
   millwright-decisions  millwright's own actions, newest first, one JSON
@@ -97,6 +104,11 @@ exit: 0 done, 1 failed, 64 bad argument, 69 the factory has no such tool,
 /// The most issues `refused` asks about in one call: one request each.
 const REFUSED_MAX: usize = 100;
 
+/// How many decisions `decisions` reads when no number is given, as the
+/// adapter's SSH path does, and the most the tool gives.
+const DECISIONS_LIMIT: u32 = 15;
+const DECISIONS_MAX: u32 = 200;
+
 /// The most pages of sessions read, so a server that keeps giving a `next`
 /// cannot keep the command going.
 const PAGES_MAX: usize = 100;
@@ -123,6 +135,12 @@ enum Command {
     },
     History {
         issue: Option<u64>,
+    },
+    FactoryDecisions {
+        limit: u32,
+    },
+    ParkEvidence {
+        issue: u64,
     },
     Events {
         after: Option<String>,
@@ -251,6 +269,20 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 _ => Err(format!("not an issue number: {n}")),
             }
         }
+        [verb] if verb == "decisions" => Ok(Command::FactoryDecisions {
+            limit: DECISIONS_LIMIT,
+        }),
+        [verb, n] if verb == "decisions" => {
+            let limit = checked_issue(n)
+                .ok()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n <= DECISIONS_MAX)
+                .ok_or_else(|| format!("not a number from 1 to {DECISIONS_MAX}: {n}"))?;
+            Ok(Command::FactoryDecisions { limit })
+        }
+        [verb, n] if verb == "park-evidence" => Ok(Command::ParkEvidence {
+            issue: checked_issue(n)?,
+        }),
         [verb, rest @ ..] if verb == "events" => {
             let (mut after, mut mark) = (None, None);
             let mut it = rest.iter();
@@ -780,6 +812,17 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
             for run in runs.iter().rev().filter(|r| answers::session_ended(r)) {
                 println!("{}", answers::history_line(run, issue));
             }
+        }
+        Command::FactoryDecisions { limit } => {
+            let tool = FactoryTool::Decisions;
+            println!(
+                "{}",
+                client.decisions_text(limit).await.map_err(failed(tool))?
+            );
+        }
+        Command::ParkEvidence { issue } => {
+            let tool = FactoryTool::Park;
+            println!("{}", client.park_text(issue).await.map_err(failed(tool))?);
         }
         Command::Events { after, mark } => {
             let after = after.or_else(|| {

@@ -14,13 +14,15 @@
 //!     state industry kept, or one `state_now` `{state}` when it kept none;
 //!   - `press` `{press_kind: null, choice: null, words, wrote: {what:
 //!     "comment", url}, refused: null}`, each press that reached the forge;
-//!   - `factory` `{from: "factory_sessions"|"factory_status", plan_line,
-//!     turn, started, ended, input}`, `plan_line` the factory's line whole.
+//!   - `factory` `{from, plan_line,
+//!     turn, started, ended, input}`, `plan_line` the factory's line whole,
+//!     `from` the tool it came from (`mcp::FactoryTool::Sessions` or
+//!     `Status`, by its name).
 //!
 //!   Every text is masked (`scrub::mask_secrets`) and cut at 64 KiB; past
 //!   2 MiB the oldest events are left out. `capped` says either happened.
-//!   `unread` names the reads that failed: `states`, `presses`,
-//!   `factory_sessions`, `factory_status`.
+//!   `unread` names the reads that failed: `states`, `presses`, and the
+//!   factory's sessions and status by their tools' names.
 //! - `GET .../report`: `{"can", "repo", "private"}`, whether the person may
 //!   file in `report::REPO`.
 //! - `POST .../report` `{"title", "expected", "instead", "body"}`: the output
@@ -29,6 +31,7 @@
 
 use super::*;
 use crate::report;
+use mcp::FactoryTool;
 use workshop_sync::flow::{self, Event};
 use workshop_sync::obeya as rules;
 
@@ -90,12 +93,7 @@ impl App {
                     Err("no factory API".to_owned()),
                 );
             };
-            let wait = |r| async move {
-                tokio::time::timeout(FACTORY_WAIT, r)
-                    .await
-                    .unwrap_or_else(|_| Err("no answer in time".to_owned()))
-            };
-            tokio::join!(wait(c.sessions(n)), wait(c.status()))
+            tokio::join!(waited(c.session_lines(n)), waited(c.status()))
         };
         let (timeline, (sessions, status)) =
             tokio::join!(timeline(gh, &setup.repo, n, person.token()), factory);
@@ -120,14 +118,12 @@ impl App {
             eprintln!("industry-workshop: {f} #{n}: the debug output's {what}: {e}");
             unread.push(what);
         };
-        let sessions = sessions.unwrap_or_else(|e| {
-            note("factory_sessions", &e);
-            Value::Null
-        });
-        let status = status.unwrap_or_else(|e| {
-            note("factory_status", &e);
-            Value::Null
-        });
+        let sessions = sessions
+            .inspect_err(|e| note(FactoryTool::Sessions.name(), e))
+            .ok();
+        let status = status
+            .inspect_err(|e| note(FactoryTool::Status.name(), e))
+            .ok();
         let history = match self.store.ticket(f, n) {
             Ok(h) => h.map(|(_, h)| h).unwrap_or_default(),
             Err(e) => {
@@ -151,7 +147,7 @@ impl App {
             flow::timeline_events(&timeline, &setup.machine),
             states,
             flow::press_events(&presses),
-            flow::factory_events(&sessions, &status, n, at),
+            flow::factory_events(sessions.as_ref(), status.as_ref(), n, at),
         ]);
         let mut v = flow::answer(n, &events, flow::ANSWER_MAX);
         if more {
@@ -302,6 +298,13 @@ impl App {
             }
         }
     }
+}
+
+/// A factory read, given [`FACTORY_WAIT`] to answer.
+async fn waited<T>(read: workshop_sync::ticket_chat::Fut<'_, T>) -> Result<T, String> {
+    tokio::time::timeout(FACTORY_WAIT, read)
+        .await
+        .unwrap_or_else(|_| Err("no answer in time".to_owned()))
 }
 
 /// The forge's REST timeline of issue `n` of `repo`, read with `token`,

@@ -1,3 +1,4 @@
+use mcp::FactoryTool;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -288,7 +289,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 
 fn events() -> fake_mcp::Script {
     fake_mcp::Script::default().tool(
-        "factory_events",
+        FactoryTool::Events.name(),
         json!({"events": [{"cursor": "c2", "kind": "cycle.ended", "issue": 7}], "next": "c2"}),
     )
 }
@@ -298,7 +299,7 @@ async fn a_repeated_routine_line_reaches_the_session_once() {
     let held = json!({"kind": "skip", "text": "skip #5: parked"});
     let done = json!({"kind": "done", "text": "done #7"});
     let s = setup(fake_mcp::Script::default().tool(
-        "factory_events",
+        FactoryTool::Events.name(),
         json!({"events": [held, held, done], "next": "c2"}),
     ));
     s.store.set_cursor(FACTORY, "c1").unwrap();
@@ -334,7 +335,7 @@ async fn events_after_the_cursor_reach_the_session() {
 #[tokio::test]
 async fn a_done_reaches_the_session_as_done() {
     let s = setup(fake_mcp::Script::default().tool(
-        "factory_events",
+        FactoryTool::Events.name(),
         json!({"events": [
             {"cursor": "c2", "kind": "start", "issue": 8},
             {"cursor": "c3", "kind": "done", "issue": 7},
@@ -373,7 +374,9 @@ async fn first_read_only_takes_the_cursor() {
 
 #[tokio::test]
 async fn no_events_tool_is_one_note_and_no_event() {
-    let s = setup(fake_mcp::Script::default().tool("factory_status", json!({"status": "pass"})));
+    let s = setup(
+        fake_mcp::Script::default().tool(FactoryTool::Status.name(), json!({"status": "pass"})),
+    );
     let task = s.start();
     until("the note", || {
         s.store
@@ -872,7 +875,7 @@ fn setup_queue_of(
     let sink: Arc<dyn Sink> = session.clone();
     let app = Hubbed::new(store.clone(), notify, vec![(FACTORY.to_string(), sink)]);
     let fake = fake_mcp::start(fake_mcp::Script::default().tool(
-        "factory_status",
+        FactoryTool::Status.name(),
         json!({"status": "pass", "repo": "acme/acme-web", "cycles": [{"issue": 6, "running": true}]}),
     ));
     let github = fake_github::start(fake_github::Script {

@@ -1,3 +1,4 @@
+use mcp::FactoryTool;
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -1649,7 +1650,8 @@ async fn status_of_another_repo_sends_no_order() {
     });
     let mut status = status_running_one();
     status["repo"] = json!("acme/elsewhere");
-    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let err = github::sync(
         &gh(&gh_fake),
@@ -1694,8 +1696,9 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
         pages,
         ..Default::default()
     });
-    let mcp_fake =
-        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp_fake = fake_mcp::start(
+        fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
+    );
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let report = github::sync(
         &gh(&gh_fake),
@@ -2011,7 +2014,8 @@ async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(S
         pages: pages(),
         ..Default::default()
     });
-    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let report = github::sync(
         &gh(&gh_fake),
@@ -2090,8 +2094,9 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
         ]),
         ..Default::default()
     });
-    let mcp_fake =
-        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp_fake = fake_mcp::start(
+        fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
+    );
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let order = Order {
         priority: vec![Pin::Issue(5)],
@@ -2229,7 +2234,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
             ..Default::default()
         });
         let mcp_fake = fake_mcp::start(
-            fake_mcp::Script::default().tool("factory_status", status_running_one()),
+            fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
         );
         let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
         let order = Order {
@@ -2380,8 +2385,9 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
         pages: vec![page],
         ..Default::default()
     });
-    let mcp_fake =
-        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp_fake = fake_mcp::start(
+        fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
+    );
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let report = github::sync(
         &gh(&gh_fake),
@@ -2570,7 +2576,8 @@ async fn order_reserved(
         pages,
         ..Default::default()
     });
-    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let report = github::sync(
         &gh(&gh_fake),
@@ -2610,9 +2617,9 @@ async fn stall_sync(
         "queue": {"inLine": 1, "building": 0}, "cycles": [],
         "time": "2026-11-19T12:00:00Z",
     });
-    let mut script = fake_mcp::Script::default().tool("factory_status", status);
+    let mut script = fake_mcp::Script::default().tool(FactoryTool::Status.name(), status);
     if let Some(d) = decisions {
-        script = script.tool("factory_decisions", d);
+        script = script.tool(FactoryTool::Decisions.name(), d);
     }
     let mcp_fake = fake_mcp::start(script);
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
@@ -2728,6 +2735,11 @@ fn running_added(at: &str) -> Value {
     }]})
 }
 
+/// A `factory_status` answer as the factory's client reads it.
+fn answer(v: Value) -> factory_api::mcp::StatusAnswer {
+    serde_json::from_value(v).unwrap()
+}
+
 #[test]
 fn the_running_label_is_read_against_the_live_cycles() {
     let labelled = |timeline: Value| {
@@ -2741,10 +2753,10 @@ fn the_running_label_is_read_against_the_live_cycles() {
         github::state_live(i, REPO, &none(), &set(&[5]), &markers(), live)
     };
     let live = |issues: &[u64]| {
-        github::Live::of(&json!({
+        github::Live::of(&answer(json!({
             "stale": false, "time": "2026-11-19T12:00:00Z",
             "cycles": issues.iter().map(|n| json!({"issue": n})).collect::<Vec<_>>(),
-        }))
+        })))
         .unwrap()
     };
     let old = labelled(running_added("2026-11-19T11:00:00Z"));
@@ -2766,7 +2778,7 @@ fn the_running_label_is_read_against_the_live_cycles() {
     assert_eq!(st(&unknown, Some(&live(&[6]))), State::Running);
     // A status whose time does not read cannot place a new label.
     assert_eq!(
-        github::Live::of(&json!({"stale": false, "cycles": []})),
+        github::Live::of(&answer(json!({"stale": false, "cycles": []}))),
         None
     );
 }
@@ -2831,7 +2843,8 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
         pages,
         ..Default::default()
     });
-    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let rules = github::Rules {
         lanes: 1,

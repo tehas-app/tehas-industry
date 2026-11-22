@@ -500,32 +500,51 @@ impl Default for Runs {
     }
 }
 
+/// What a fake read gives, in the type the reader asks for.
+fn typed<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, String> {
+    serde_json::from_value(v).map_err(|e| e.to_string())
+}
+
+impl Runs {
+    fn page(&self, n: u64) -> Value {
+        let s = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&n)
+            .cloned()
+            .unwrap_or_default();
+        json!({"api": 1, "sessions": s})
+    }
+}
+
 impl workshop::console::Consoles for Runs {
-    fn sessions(&self, n: u64) -> Fut<'_, Value> {
-        Box::pin(async move {
-            let s = self
-                .sessions
-                .lock()
-                .unwrap()
-                .get(&n)
-                .cloned()
-                .unwrap_or_default();
-            Ok(json!({"api": 1, "sessions": s}))
-        })
+    fn sessions(&self, n: u64) -> Fut<'_, factory_api::mcp::Sessions> {
+        Box::pin(async move { typed(self.page(n)) })
     }
 
-    fn session<'a>(&'a self, id: &'a str) -> Fut<'a, Value> {
+    fn session_lines(&self, n: u64) -> Fut<'_, factory_api::mcp::SessionLines> {
+        Box::pin(async move { typed(self.page(n)) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> Fut<'a, factory_api::mcp::SessionDetail> {
         Box::pin(async move {
             let logs = if self.logs.lock().unwrap().contains_key(id) {
                 json!([{"file": "console", "bytes": 1}])
             } else {
                 json!([])
             };
-            Ok(json!({"api": 1, "session": {"id": id, "logs": logs}}))
+            typed(json!({"id": id, "logs": logs}))
         })
     }
 
-    fn log<'a>(&'a self, id: &'a str, file: &'a str, offset: u64, bytes: usize) -> Fut<'a, Value> {
+    fn log<'a>(
+        &'a self,
+        id: &'a str,
+        file: &'a str,
+        offset: u64,
+        bytes: usize,
+    ) -> Fut<'a, factory_api::mcp::LogChunk> {
         Box::pin(async move {
             let logs = self.logs.lock().unwrap();
             let text = logs
@@ -534,13 +553,13 @@ impl workshop::console::Consoles for Runs {
                 .ok_or("no such log")?;
             let from = (offset as usize).min(text.len());
             let to = (from + bytes).min(text.len());
-            Ok(json!({"api": 1, "id": id, "file": file, "size": text.len(),
+            typed(json!({"api": 1, "id": id, "file": file, "size": text.len(),
                       "offset": from, "text": &text[from..to]}))
         })
     }
 
-    fn status(&self) -> Fut<'_, Value> {
-        Box::pin(async move { Ok(self.status.lock().unwrap().clone()) })
+    fn status(&self) -> Fut<'_, factory_api::mcp::StatusAnswer> {
+        Box::pin(async move { typed(self.status.lock().unwrap().clone()) })
     }
 }
 

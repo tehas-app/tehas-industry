@@ -142,3 +142,69 @@ async fn a_question_goes_as_the_gate_s_words_and_reads_its_outcome() {
             .is_err()
     );
 }
+
+/// A gate that prints `answer` and exits `code`. The answer is written to a
+/// file and printed from there: a shell would take `{"a":1,"b":2}` apart as
+/// brace expansion.
+fn gate_printing(dir: &TestDir, answer: &str, code: i32) -> Gate {
+    let file = dir.path().join("answer.json");
+    std::fs::write(&file, answer).unwrap();
+    gate_running(&format!(
+        r#"[ "$*" = "factory history acme-web" ] || exit 77; cat '{}'; exit {code}"#,
+        file.display()
+    ))
+}
+
+/// The gate printed the lines of the window, oldest first, each read as a
+/// line of tehas history. A factory whose tehas has no history prints
+/// `lines: null` with exit 1: that is an answer of its own, and an empty
+/// window is not it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_gate_s_history_is_its_lines_or_none() {
+    let dir = TestDir::new("gate-client-history");
+    let lines = r#"{"api":1,"lines":[{"kind":"work","issue":21,"started":"2026-11-01T09:00:00Z"},{"kind":"plan","issue":20},"odd"]}"#;
+    let h = gate_client::factory_history(&gate_printing(&dir, lines, 0), "acme-web")
+        .await
+        .unwrap();
+    assert_eq!(h.cycles.len(), 2);
+    assert_eq!(h.cycles[0].issue, 21);
+    assert_eq!(h.unreadable, 1);
+    assert!(!h.none);
+    let none = r#"{"api":1,"lines":null}"#;
+    let h = gate_client::factory_history(&gate_printing(&dir, none, 1), "acme-web")
+        .await
+        .unwrap();
+    assert!(h.none && h.cycles.is_empty());
+    let empty = r#"{"api":1,"lines":[]}"#;
+    let h = gate_client::factory_history(&gate_printing(&dir, empty, 0), "acme-web")
+        .await
+        .unwrap();
+    assert!(!h.none, "an empty window is not a factory with no history");
+}
+
+/// An answer that is not the gate's is a failed read, not a factory with no
+/// history. The gate's own API version is part of an answer, because a
+/// wrapper, an older gate or a host fault that prints `lines: null` on exit
+/// 1 would otherwise read as a factory that finished nothing. The reason
+/// never quotes what the gate printed.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_that_is_not_the_gate_s_history_is_a_failed_read() {
+    let dir = TestDir::new("gate-client-history-not");
+    for answer in [
+        r#"{"api":1}"#,
+        r#"{}"#,
+        r#"{"api":1,"lines":"yes"}"#,
+        r#"{"api":1,"lines":0}"#,
+        r#"[]"#,
+        r#"{"api":2,"lines":null}"#,
+        r#"{"api":2,"lines":[{"finished":3}]}"#,
+        r#"{"lines":null}"#,
+        r#"{"api":"1","lines":null}"#,
+    ] {
+        let err = gate_client::factory_history(&gate_printing(&dir, answer, 1), "acme-web")
+            .await
+            .unwrap_err();
+        assert!(err.contains("workshop reads"), "{answer}: {err}");
+        assert!(!err.contains("finished") && !err.contains("api"), "{err}");
+    }
+}

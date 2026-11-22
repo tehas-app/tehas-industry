@@ -11,88 +11,24 @@ fn history_fixture() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// The gate's body as `history_once` reads it: first as the gate's answer,
-/// then by [`achievements::gate_history`]. A body that fails either is no
-/// answer.
-fn read(body: &Value) -> Option<Lines> {
-    serde_json::from_value::<achievements::GateAnswer>(body.clone())
-        .ok()
-        .and_then(achievements::gate_history)
-}
-
 fn issue(n: u64) -> Value {
     json!({"number": n, "stateReason": "COMPLETED"})
 }
 
 /// The gate printed the lines of the window, oldest first, and workshop keeps
-/// them in that order, each read as a line of tehas history.
+/// them in that order, each read as a line of tehas history. What the gate's
+/// answer must be is gate-client's to check (`factory_history`).
 #[test]
 fn the_gate_answer_of_a_factory_with_history_is_its_lines() {
     let answer = history_fixture();
-    let kept = read(&answer).expect("an answer");
+    let lines = answer["lines"].as_array().unwrap().clone();
+    let kept = Lines::read(lines, false);
     assert_eq!(kept.lines().len(), 5);
     assert!(!kept.none(), "a factory with history is not one without");
     assert_eq!(kept.failure(), None);
     assert_eq!(kept.unreadable(), 0);
     assert_eq!(kept.lines()[0].issue, 21);
     assert_eq!(kept.lines()[3].kind, factory_api::CycleKind::Plan);
-}
-
-/// A factory whose tehas has no `history` feature, or whose history did not
-/// answer, prints `lines: null`: the panel says it has no history, never 0
-/// hours. An empty list is different: that is a factory with nothing finished.
-#[test]
-fn no_history_is_an_answer_of_its_own() {
-    let none = read(&json!({"api": 1, "lines": null})).unwrap();
-    assert!(none.none());
-    assert!(none.lines().is_empty());
-
-    let empty = read(&json!({"api": 1, "lines": []})).unwrap();
-    assert!(
-        !empty.none(),
-        "an empty window is not a factory with no history"
-    );
-    assert!(empty.lines().is_empty());
-}
-
-/// An answer that is not the gate's answer is a failed read, not a factory
-/// with no history: the difference is what the panel says either way. The
-/// gate's own API version is part of an answer - as it is for the answer
-/// `industry/src/history.rs` reads from the factory - because a wrapper, an
-/// older gate or a host fault that prints `lines: null` on exit 1 would
-/// otherwise be read as a factory that finished nothing.
-#[test]
-fn an_answer_that_is_not_the_gate_s_is_no_answer() {
-    for not_an_answer in [
-        json!({"api": 1}),                  // no `lines` at all
-        json!({}),                          // not the gate at all
-        json!({"api": 1, "lines": "yes"}),  // not a list
-        json!({"api": 1, "lines": 0}),      // not a list
-        Value::Array(Vec::new()),           // not an object
-        json!({"api": 2, "lines": null}),   // a gate workshop does not speak
-        json!({"api": 2, "lines": []}),     // ditto, with lines
-        json!({"lines": null}),             // no version at all
-        json!({"api": "1", "lines": null}), // a version that is not a number
-    ] {
-        assert_eq!(
-            read(&not_an_answer),
-            None,
-            "{not_an_answer} is not an answer"
-        );
-    }
-}
-
-/// The version the gate's answer must name, which is the one `factory-api`
-/// owns and `industry` prints. The check is the read's, not a convention: were
-/// workshop to read another number, every answer would be a failed read and the
-/// panel would keep the last lines forever, so the test says what drift costs.
-#[test]
-fn the_gate_s_answer_names_the_version_workshop_reads() {
-    assert_eq!(
-        achievements::GATE_HISTORY_API,
-        factory_api::API,
-        "workshop reads the version factory-api names"
-    );
 }
 
 /// The window the reads reach back to, and the one the cards cover.

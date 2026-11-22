@@ -17,6 +17,7 @@
 //! no gateway key. What the model writes is data: it is shown as text, or
 //! read for a tool's name in a `match`.
 
+use factory_api::mcp::StatusAnswer;
 use queue::ticket::{self, Action};
 use serde_json::{Map, Value, json};
 
@@ -172,17 +173,12 @@ pub fn through_relay(relay: &str, pool: &str, model: &str) -> Gateway {
 
 /// A factory's status, as its MCP server gives it.
 pub trait Runs: Send + Sync {
-    /// `factory_status`.
-    fn status(&self) -> Fut<'_, Value>;
+    fn status(&self) -> Fut<'_, StatusAnswer>;
 }
 
 impl Runs for mcp::Client {
-    fn status(&self) -> Fut<'_, Value> {
-        Box::pin(async move {
-            self.call("factory_status", json!({}))
-                .await
-                .map_err(|e| e.to_string())
-        })
+    fn status(&self) -> Fut<'_, StatusAnswer> {
+        Box::pin(async move { mcp::Client::status(self).await.map_err(|e| e.to_string()) })
     }
 }
 
@@ -423,7 +419,7 @@ fn minutes(seconds: i64) -> i64 {
 /// cannot tell, it says so.
 pub fn progress(
     n: u64,
-    status: Result<&Value, &str>,
+    status: Result<&StatusAnswer, &str>,
     tokens: Option<(u64, u64)>,
     now: i64,
 ) -> Value {
@@ -438,7 +434,7 @@ pub fn progress(
             "tokens": tokens,
         });
     };
-    let Ok(status) = factory_api::mcp::Status::read(status) else {
+    let Ok(status) = status.status() else {
         return json!({
             "known": false,
             "why": "the factory's status did not read",

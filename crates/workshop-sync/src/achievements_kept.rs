@@ -12,8 +12,8 @@
 //! private, [`Closed::read`] and [`Lines::read`] build a read that worked, and
 //! the two `failed` constructors are the readers' own, reached through
 //! [`Kept::closed_failed`] and [`Kept::history_failed`] - so a value the panel
-//! holds passed [`gate_history`], and a failure never replaces the cards of
-//! the last read that worked.
+//! holds passed the gate's history read (`gate_client::factory_history`), and
+//! a failure never replaces the cards of the last read that worked.
 //!
 //! No token appears in a URL, a log line or an error (rule 5): the reasons
 //! here name a verb or a status, never a request that could carry one.
@@ -142,17 +142,33 @@ impl Lines {
     /// `none` says the factory has no history at all, which the panel draws
     /// in place of hours.
     pub fn read(lines: Vec<Value>, none: bool) -> Lines {
-        use factory_api::CycleKind;
         let all = lines.len();
-        let lines: Vec<factory_api::Cycle> = lines
+        let cycles: Vec<factory_api::Cycle> = lines
             .into_iter()
             .filter_map(|l| serde_json::from_value::<factory_api::Cycle>(l).ok())
+            .collect();
+        Lines::of(gate_client::GateHistory {
+            unreadable: all - cycles.len(),
+            cycles,
+            none,
+        })
+    }
+
+    /// The lines of the gate's history read, as [`Lines::read`] keeps them:
+    /// a cycle of a kind that is neither work nor a planning turn is
+    /// counted, not kept.
+    pub fn of(history: gate_client::GateHistory) -> Lines {
+        use factory_api::CycleKind;
+        let all = history.cycles.len() + history.unreadable;
+        let lines: Vec<factory_api::Cycle> = history
+            .cycles
+            .into_iter()
             .filter(|c| matches!(c.kind, CycleKind::Work | CycleKind::Plan))
             .collect();
         Lines {
             unreadable: all - lines.len(),
             lines,
-            none,
+            none: history.none,
             failed: None,
         }
     }
@@ -293,52 +309,6 @@ impl Kept {
             f.closed.as_ref().is_some_and(Closed::drawables)
                 || f.history.as_ref().is_some_and(Lines::drawables)
         })
-    }
-}
-
-/// The API version the gate's `factory history <p>` names on its answer:
-/// [`factory_api::API`], which is what `industry`'s `gate_history` prints. Read
-/// and never trusted: the only answer [`gate_history`] keeps is one that says
-/// this number, so a wrapper, an older gate or a host fault that prints
-/// `lines: null` on exit 1 reads as a failed read and not as a factory that
-/// finished nothing.
-pub const GATE_HISTORY_API: u64 = factory_api::API;
-
-/// The gate's `factory history <p>` answer, as the workshop reads it. The gate
-/// prints these two keys and nothing else, so the shape is asked for by name:
-/// a body whose `api` is not this crate's version, or whose `lines` is
-/// neither a list nor absent, is not this answer.
-#[derive(serde::Deserialize)]
-pub struct GateAnswer {
-    api: u64,
-    /// The key itself is checked, so a `Value` cannot answer `Null` for a key
-    /// the gate never printed: `Option` would read `{}` as a factory with no
-    /// history, which is the claim the panel must never make on a fault's
-    /// behalf.
-    lines: Value,
-}
-
-/// What the gate's `factory history <p>` printed: its lines, or the fact that
-/// the factory has no history. Anything else it printed is not this answer,
-/// and the caller keeps the last read rather than guessing. A missing `lines`
-/// is the third case, not the second: the key must be there to mean a factory
-/// with no history, since a `Value` answers `Null` for a key it has not got.
-///
-/// This is the one place that says what an answer must be, and every reader
-/// of the gate's history body goes through it: the exit code is not the
-/// answer, so the body is asked for the gate's API version before any of it is
-/// believed. A wrapper, an older gate or a host fault that prints `lines:
-/// null` on exit 1 for a reason that is not "this factory has no history" must
-/// read as a failed read: the alternative is a panel that says a factory
-/// finished nothing when the read in fact gave nothing readable.
-pub fn gate_history(answer: GateAnswer) -> Option<Lines> {
-    if answer.api != GATE_HISTORY_API {
-        return None;
-    }
-    match answer.lines {
-        Value::Null => Some(Lines::read(Vec::new(), true)),
-        Value::Array(lines) => Some(Lines::read(lines, false)),
-        _ => None,
     }
 }
 

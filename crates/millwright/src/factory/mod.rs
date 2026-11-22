@@ -296,7 +296,8 @@ fn history_issue_line(n: u64) -> String {
     format!("tehas/bin/tehas history --json --issue {n}")
 }
 
-/// A verb the MCP server has no tool for: say which tool tehas lacks.
+/// A verb the MCP server has no tool for: say what tehas lacks. Its tools
+/// are named in industry-mcp, which millwright asks by verb.
 fn no_mcp(verb: &str, tool: &str) -> Next {
     say(format!(
         "{verb} is not available over MCP until tehas has {tool}"
@@ -560,9 +561,8 @@ impl<'a> Tehas<'a> {
                     say(format!("decisions reads at most 200, not {n}"));
                     return Some(exit(64));
                 }
-                let limit = format!("{{\"limit\":{n}}}");
-                match inherit(&mut self.mcp(&["call", "factory_decisions", &limit])) {
-                    69 => no_mcp("decisions", "factory_decisions"),
+                match inherit(&mut self.mcp(&["decisions", &n.to_string()])) {
+                    69 => no_mcp("decisions", "a tool of decisions"),
                     rc => exit(rc),
                 }
             }
@@ -574,13 +574,12 @@ impl<'a> Tehas<'a> {
                     Ok(n) => n,
                     Err(next) => return Some(next),
                 };
-                let issue = format!("{{\"issue\":{n}}}");
-                match inherit(&mut self.mcp(&["call", "factory_park", &issue])) {
-                    69 => no_mcp("park-evidence", "factory_park"),
+                match inherit(&mut self.mcp(&["park-evidence", &n.to_string()])) {
+                    69 => no_mcp("park-evidence", "a tool of park evidence"),
                     rc => exit(rc),
                 }
             }
-            "eras" => no_mcp("eras", "factory_sessions with the agent image"),
+            "eras" => no_mcp("eras", "the agent image on its sessions"),
             "disk" | "clean" => {
                 if !self.has_gate() {
                     say(format!(
@@ -720,7 +719,7 @@ impl<'a> Tehas<'a> {
         loop {
             match inherit(&mut self.mcp(&["events", "--mark", &mark])) {
                 0 => {}
-                69 => return no_mcp("follow", "factory_events"),
+                69 => return no_mcp("follow", "a tool of events"),
                 // A bad argument or a setting (an emptied key file) is not an
                 // outage.
                 rc @ (64 | 78) => return exit(rc),
