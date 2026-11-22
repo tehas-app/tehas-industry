@@ -575,18 +575,18 @@ is a chat-era name	#1592
 # industry-host: callers name industry_host::<module>. The binary's version
 # and tag are industry::version() and industry::tag(), and the elevate lines
 # went from host::cli to industry_host::creds.
-\bindustry::host::bootstrap\b	#PRNUM
-\bindustry::host::check\b	#PRNUM
-\bindustry::host::creds\b	#PRNUM
-\bindustry::host::front\b	#PRNUM
-\bindustry::host::github_setup\b	#PRNUM
-\bindustry::host::init\b	#PRNUM
-\bindustry::host::machine\b	#PRNUM
-\bindustry::host::preflight\b	#PRNUM
-\bindustry::host::prompt\b	#PRNUM
-\bindustry::host::release\b	#PRNUM
-\bindustry::host::settings_phase\b	#PRNUM
-\bindustry::host::skill_repos\b	#PRNUM
-\bindustry::host::upgrade\b	#PRNUM
-\bindustry::ops\b	#PRNUM
-cli::elevate	#PRNUM
+\bindustry::host::bootstrap\b	#1595
+\bindustry::host::check\b	#1595
+\bindustry::host::creds\b	#1595
+\bindustry::host::front\b	#1595
+\bindustry::host::github_setup\b	#1595
+\bindustry::host::init\b	#1595
+\bindustry::host::machine\b	#1595
+\bindustry::host::preflight\b	#1595
+\bindustry::host::prompt\b	#1595
+\bindustry::host::release\b	#1595
+\bindustry::host::settings_phase\b	#1595
+\bindustry::host::skill_repos\b	#1595
+\bindustry::host::upgrade\b	#1595
+\bindustry::ops\b	#1595
+cli::elevate	#1595
