@@ -718,7 +718,7 @@ Not on the list, and gone with it:
 `factory adopt`'s `store_schema` and `read_store_schema`, and nothing but
 tests read those. Adopt checks the store through the store's own `store
 check` on both sides, as before. The feature word `state-check` stays
-tehas's; industry no longer asks it (#1590).
+tehas's; industry no longer asks it (#1591).
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
