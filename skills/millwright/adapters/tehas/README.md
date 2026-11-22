@@ -219,8 +219,8 @@ once, the comment starting with
 `<!-- tehas:millwright issue=<n> action=retry -->` (or `action=change` with
 guidance, below), within ten minutes of the label and not edited after:
 that comment reaches the cycle, as `retry-context.md`, where the instance
-gives cycles images or files (`TEHAS_WORK_IMAGES=1` or `TEHAS_WORK_FILES=1`);
-elsewhere it reaches none. `tehas:millwright-escalated` says a person
+gives cycles images (`TEHAS_WORK_IMAGES=1`); elsewhere it reaches none. tehas
+2.0 gives a cycle images only: `TEHAS_WORK_FILES` lets nothing in. `tehas:millwright-escalated` says a person
 decides. The order of the queue is `scripts/queue`'s, never a `tehas order
 set` of your own: the workshop replaces the order on its next sync.
 

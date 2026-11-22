@@ -612,6 +612,11 @@ tehas-energy.service	#1597
 gate::ALLOWED	#1599
 record::has_log	#1599
 
+# settings' Decides::gives_files, read from TEHAS_WORK_IMAGES and
+# TEHAS_WORK_FILES: unread since millwright stopped deciding change (#1585),
+# and tehas 2.0 gives a cycle images only (tehas#2875).
+\bgives_files\b	#1601
+
 # I8, second part: gate-client reads industry's own status, usage and the
 # gate's history by name and type (industry_status, industry_usage,
 # factory_history), so its Answer and the asks that gave one are private, and
