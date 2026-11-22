@@ -142,7 +142,7 @@ a trio".
 The owner decided on 2026-11-21 that the three releases completing coding
 standard v2 are tagged together: tehas-obeya 1.0.0, tehas-industry 2.0.0
 and tehas 2.0.0 (tehas-docs, `wiki/decisions/architecture-method.md`,
-§10.1). For industry that changes this plan in five ways.
+§10.1). For industry that changes this plan in six ways.
 
 1. **2.0.0 carries everything.** Coding standard v2, the GitHub adapter
    on the split ports (tehas-docs, `wiki/decisions/adapters.md`), the
@@ -171,6 +171,19 @@ and tehas 2.0.0 (tehas-docs, `wiki/decisions/architecture-method.md`,
 5. **Coordination.** A session in tehas-docs oversees the three. Each
    point above where industry meets another repository is settled with
    it before it merges.
+6. **tehas 2.0's files before its tag.** Since nothing is tagged from
+   tehas's `refactor/coding-standard-v2` before the trio, industry tracks
+   tehas 2.0's `api/` files (`tehas answer`, the shared ports, the event
+   schemas) with `cargo xtask tehas pull --commit <sha>`: one commit on
+   that branch, by its full sha, unsigned, with a MANIFEST naming the
+   branch, the commit and `unsigned`, as tehas-obeya does for its kit
+   (tehas-obeya#64). The vendored job (`cargo xtask tehas check --base
+   "$BASE_REF"`) takes that form only on a pull request into this branch,
+   where it runs `check --branch --again`. On a pull request into main or
+   a push to main it refuses it, so the job is red there while the folder
+   is a commit pin, and the trio is not merged into main while it is red:
+   the folder is pulled from tehas's signed v2.0.0 first. Pull again
+   whenever industry needs a newer tehas commit.
 
 ### The adapters
 
@@ -946,3 +959,4 @@ of main, each grade.
 | 2026-11-22 | I7, step 6, first part (workshop prep): the store keeps typed records, a wizard draft's row as `store::Filed` and a change as `store::ChangeRow`, in the same JSON text as before (tests read rows as the old code wrote them), and a row of neither shape reads as a lost press, as before; no stored JSON of a shape industry does not read is left in store.rs, so no floor; `mask_secrets` and its rules move from console.rs into `scrub`, its tests with it, scrub the workshop's one owner of them (millwright knows token shapes twice more, and the three disagree: docs/architecture.md, R1, with step 7 as their home); `untyped-signatures` 566 to 562; `api/surface-1.0.txt` unchanged | #1558 |
 | 2026-11-22 | I7, step 6, second part (workshop prep): `session::Keep`, the ten store calls the sessions make (open and close a shift, a skill read, the merge guard's holds and their count, append, recent, an answer, the waits and their write), which `Store` implements in place of its inherent methods; `Session::start` takes an `Arc<dyn Keep>`, and a test runs a session on an in-memory `Keep`; `board.rs` (private) holds the App's kept state and channels as one `Board` (tabs and their syncs, the changes, lines and live channels, status, known, usage, activity, achievements, the floor reads), App 29 fields to 20; no route's answer changed; every check's count unchanged; public items 4554 to 4545 (store's ten calls are trait methods, `Keep` added); `api/surface-1.0.txt` unchanged | #1560 |
 | 2026-11-22 | I7, step 6, third part (workshop prep): the panels' read and HTML halves split, so the reads can move to workshop-sync at step 9 and the drawing stays in the workshop: `achievements_panel` (a private `#[path]` module of achievements until now, which re-exported it) is a module of its own that reads achievements, and `Factory::history_lines` and `closed_issues` go to the read half, `Mark::class` becomes the panel's `mark_class`; `activity_panel` takes `section`, `line` and `LINE` from activity, which keeps the read of millwright's memory; `liveness_panel` takes `panel` from liveness, which keeps what to note and its mark; the tests move onto the new paths with the same inputs; `tests-reach` 259 to 262 (why written: 3 more, net, until workshop-sync's surface is narrowed at I4's workshop step, when the reads go behind `Board` and the ports; step 9 moves them still public); `api/surface-1.0.txt` unchanged | #1561 |
+| 2026-11-22 | `cargo xtask tehas pull --commit <sha>`: tehas's files from one commit on tehas's `refactor/coding-standard-v2`, unsigned, the branch checked by git (`merge-base --is-ancestor` on a treeless fetch); a MANIFEST of `branch`, `commit` and `unsigned`, as tehas-obeya#64; a plain `check` refuses it, `check --branch [--again]` takes it, and the vendored job's `check --base` (`check_mode`) asks it only on a pull request into this branch. A typed `Commit` and `Pin` (the kit's commit inside `Pin::Tag`); `vendor/tehas/PIN`, the one line industry includes, held to the MANIFEST (the only change to vendor/tehas, still v1.2.0); `github-web-urls` 23 to 21 (one `repo_url`); AGENTS.md names both forms | #1563 |

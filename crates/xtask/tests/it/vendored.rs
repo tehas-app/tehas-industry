@@ -7,17 +7,30 @@ use std::collections::BTreeMap;
 
 use testing::TestDir;
 use xtask::{
-    FRONT_PIN, KEY, KIT, MANIFEST, Manifest, VENDOR, check_folder, check_kit, check_tag,
-    differences, from_release, from_source, front_file, front_pin, kit_pin_refused, pull_kit,
-    read_folder, root, sha256_hex, tag_commit, untar, verify_front, verify_release, with_kit,
-    without_kit,
+    Commit, FRONT_PIN, INDUSTRY_BRANCH, KEY, KIT, MANIFEST, Manifest, Mode, PIN, Pin,
+    RELEASE_FILES, TEHAS_BRANCH, VENDOR, check_folder, check_kit, check_mode, check_tag,
+    differences, from_release, from_source, front_file, front_pin, kit_pin_refused, on_branch,
+    pin_refused, pull_kit, read_folder, root, sha256_hex, tag_commit, take_commit, untar,
+    verify_front, verify_release, with_kit, without_kit,
 };
 
+/// A commit of 40 `c`s, or of any other hex digit.
+fn commit(digit: char) -> Commit {
+    Commit::parse(&digit.to_string().repeat(40)).unwrap()
+}
+
+/// The vendored folder holds to its manifest in either form. Which form
+/// may merge where is the vendored job's: a plain check refuses a commit
+/// pull, and the job asks --branch only on a pull request into
+/// industry's v2 branch.
 #[test]
 fn the_vendored_folder_matches_its_manifest() {
     let manifest = check_folder(&root().join(VENDOR)).unwrap();
-    check_tag(&manifest.tag).unwrap();
-    assert_eq!(manifest.commit.len(), 40, "{}", manifest.commit);
+    if let Pin::Tag { tag, .. } = &manifest.pin {
+        check_tag(tag).unwrap();
+    }
+    let pin = std::fs::read_to_string(root().join(VENDOR).join(PIN)).unwrap();
+    assert_eq!(pin, manifest.name());
     for want in ["api/status.busy.json", "api/host-bridge.full.json", KEY] {
         assert!(manifest.files.contains_key(want), "{want}");
     }
@@ -37,8 +50,21 @@ fn sample() -> (Manifest, BTreeMap<String, Vec<u8>>) {
         ("host/labels.tsv".to_owned(), b"tehas:ready\n".to_vec()),
     ]
     .into();
-    let m = Manifest::of("v0.25.6", &"a".repeat(40), &"b".repeat(64), &files);
-    (m, files)
+    let pin = Pin::Tag {
+        tag: "v0.25.6".into(),
+        release: "b".repeat(64),
+        kit: None,
+    };
+    (Manifest::of(pin, &commit('a'), &files), files)
+}
+
+/// The same files as a commit pull.
+fn sample_commit() -> (Manifest, BTreeMap<String, Vec<u8>>) {
+    let (_, files) = sample();
+    let pin = Pin::Commit {
+        branch: TEHAS_BRANCH.into(),
+    };
+    (Manifest::of(pin, &commit('c'), &files), files)
 }
 
 #[test]
@@ -136,7 +162,7 @@ fn the_step_takes_only_the_files_it_names() {
 #[test]
 fn an_annotated_tag_gives_the_commit_it_points_at() {
     let tag = "a".repeat(40);
-    let commit = "b".repeat(40);
+    let commit = commit('b');
     let out = format!("{tag}\trefs/tags/v0.25.6\n{commit}\trefs/tags/v0.25.6^{{}}\n");
     assert_eq!(tag_commit(&out, "v0.25.6").unwrap(), commit);
     let light = format!("{commit}\trefs/tags/v0.25.6\n");
@@ -248,13 +274,13 @@ fn a_kit_from_a_commit_replaces_only_the_kit_and_says_where_it_is_from() {
     let mut old = files.clone();
     old.insert(format!("{KIT}gone.js"), b"old".to_vec());
     let new: BTreeMap<String, Vec<u8>> = [(format!("{KIT}feed.js"), b"feed".to_vec())].into();
-    let commit = "c".repeat(40);
-    let (m2, files2) = with_kit(&m, &old, &new, &commit);
-    assert_eq!(m2.kit.as_deref(), Some(commit.as_str()));
-    assert_eq!(
-        (m2.tag.as_str(), &m2.commit, &m2.release),
-        (m.tag.as_str(), &m.commit, &m.release)
-    );
+    let commit = commit('c');
+    let (m2, files2) = with_kit(&m, &old, &new, &commit).unwrap();
+    let Pin::Tag { kit, .. } = &m2.pin else {
+        panic!("{:?}", m2.pin)
+    };
+    assert_eq!(kit.as_ref(), Some(&commit));
+    assert_eq!((m2.name(), &m2.commit), (m.name(), &m.commit));
     assert!(!files2.contains_key(&format!("{KIT}gone.js")));
     assert_eq!(files2[&format!("{KIT}feed.js")], b"feed");
     assert_eq!(without_kit(&files2), files);
@@ -263,18 +289,175 @@ fn a_kit_from_a_commit_replaces_only_the_kit_and_says_where_it_is_from() {
     let text = m2.render();
     assert!(text.contains(&format!("\nkit {commit}\n")), "{text}");
     assert_eq!(Manifest::parse(&text).unwrap(), m2);
-    assert!(Manifest::parse(&text.replace(&commit, "main")).is_err());
+    assert!(Manifest::parse(&text.replace(commit.as_str(), "main")).is_err());
 }
 
 #[test]
 fn the_check_refuses_a_kit_from_a_commit() {
     let (m, files) = sample();
     assert_eq!(kit_pin_refused(&m), None);
-    let commit = "c".repeat(40);
+    let commit = commit('c');
     let kit: BTreeMap<String, Vec<u8>> = [(format!("{KIT}feed.js"), b"feed".to_vec())].into();
-    let (pinned, _) = with_kit(&m, &files, &kit, &commit);
+    let (pinned, _) = with_kit(&m, &files, &kit, &commit).unwrap();
     let why = kit_pin_refused(&pinned).expect("a dev pin does not pass");
-    assert!(why.contains(&commit) && why.contains(&m.tag), "{why}");
+    assert!(
+        why.contains(commit.as_str()) && why.contains("v0.25.6"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_commit_pull_names_the_branch_the_commit_and_unsigned() {
+    let (m, files) = sample_commit();
+    let text = m.render();
+    assert!(text.starts_with("# NOT A RELEASE, and unsigned."), "{text}");
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(
+        lines[..3],
+        [
+            format!("branch {TEHAS_BRANCH}"),
+            format!("commit {}", "c".repeat(40)),
+            "unsigned".to_owned(),
+        ]
+    );
+    assert!(
+        !text.contains("\ntag ") && !text.contains("\nrelease "),
+        "{text}"
+    );
+    assert_eq!(Manifest::parse(&text).unwrap(), m);
+    assert!(differences(&m, &files).is_empty());
+
+    let dir = TestDir::new("xtask-vendored-commit");
+    xtask::write(&dir, &m, &files).unwrap();
+    assert_eq!(check_folder(&dir).unwrap(), m);
+    std::fs::write(dir.join("host/labels.tsv"), "tehas:new\n").unwrap();
+    let err = check_folder(&dir).unwrap_err();
+    assert_eq!(
+        err,
+        format!("host/labels.tsv: differs from commit {}", "c".repeat(40))
+    );
+}
+
+#[test]
+fn a_manifest_of_neither_form_or_both_is_refused() {
+    let (m, _) = sample_commit();
+    let text = m.render();
+    let c = "c".repeat(40);
+    for (bad, why) in [
+        (text.replace("unsigned\n", ""), "not marked unsigned"),
+        (
+            text.replace(&format!("branch {TEHAS_BRANCH}\n"), ""),
+            "no branch",
+        ),
+        (text.replace(TEHAS_BRANCH, "main"), "branch main"),
+        (
+            text.replace("unsigned\n", "unsigned\ntag v1.2.0\n"),
+            "one form or the other",
+        ),
+        (
+            text.replace("unsigned\n", &format!("unsigned\nkit {c}\n")),
+            "a kit line",
+        ),
+        (text.replace(&c, &c[..12]), "is not a commit"),
+        (
+            text.replace(&format!("commit {c}\n"), ""),
+            "names no commit",
+        ),
+    ] {
+        let err = Manifest::parse(&bad).unwrap_err();
+        assert!(err.contains(why), "{why}: {err}");
+    }
+    let (t, _) = sample();
+    let tag = t.render();
+    let err =
+        Manifest::parse(&tag.replace("tag v0.25.6\n", "tag v0.25.6\nunsigned\n")).unwrap_err();
+    assert!(err.contains("one form or the other"), "{err}");
+}
+
+#[test]
+fn a_plain_check_takes_only_a_tag_and_check_branch_only_a_commit() {
+    let (tag, _) = sample();
+    let (commit, files) = sample_commit();
+    assert_eq!(pin_refused(&tag, false), None);
+    assert_eq!(pin_refused(&commit, true), None);
+    let why = pin_refused(&commit, false).expect("a plain check refuses a commit pull");
+    assert!(
+        why.contains("unsigned")
+            && why.contains(INDUSTRY_BRANCH)
+            && why.contains(commit.commit.as_str()),
+        "{why}"
+    );
+    let why = pin_refused(&tag, true).expect("check --branch refuses a tag");
+    assert!(why.contains("not a branch pull"), "{why}");
+    let kit: BTreeMap<String, Vec<u8>> = [(format!("{KIT}feed.js"), b"feed".to_vec())].into();
+    let err = with_kit(&commit, &files, &kit, &self::commit('d')).unwrap_err();
+    assert!(err.contains("pull --commit"), "{err}");
+}
+
+#[test]
+fn a_commit_pull_takes_only_a_full_sha() {
+    Commit::parse(&"a".repeat(40)).unwrap();
+    for bad in [
+        "a".repeat(12),
+        TEHAS_BRANCH.to_owned(),
+        "main".to_owned(),
+        "A".repeat(40),
+        "g".repeat(40),
+        format!("{}0", "a".repeat(40)),
+        String::new(),
+    ] {
+        let err = Commit::parse(&bad).unwrap_err();
+        assert!(err.contains("40 lower-case hex"), "{bad}: {err}");
+    }
+}
+
+/// The commit's hash at HEAD of `dir`.
+fn head(dir: &std::path::Path) -> String {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn a_commit_pull_takes_only_a_commit_the_branch_reaches() {
+    let tehas = TestDir::new("xtask-branch");
+    std::fs::write(tehas.join("a"), "a").unwrap();
+    git(&tehas, &["init", "-q", "-b", TEHAS_BRANCH]);
+    git(&tehas, &["add", "."]);
+    git(&tehas, &["commit", "-q", "-m", "a"]);
+    let behind = head(&tehas);
+    git(&tehas, &["commit", "-q", "--allow-empty", "-m", "b"]);
+    let tip = head(&tehas);
+    git(&tehas, &["checkout", "-q", "-b", "elsewhere"]);
+    git(&tehas, &["commit", "-q", "--allow-empty", "-m", "off"]);
+    let off = head(&tehas);
+    let remote = tehas.to_string_lossy().into_owned();
+
+    let reach = |commit: &str, branch: &str| {
+        let commit = Commit::parse(commit)?;
+        let scratch = TestDir::new("xtask-branch-scratch");
+        on_branch(&remote, branch, &commit, &scratch)
+    };
+    reach(&behind, TEHAS_BRANCH).unwrap();
+    reach(&tip, TEHAS_BRANCH).unwrap();
+    let err = reach(&off, TEHAS_BRANCH).unwrap_err();
+    assert!(err.contains("does not reach"), "{err}");
+    let err = reach(&"0".repeat(40), TEHAS_BRANCH).unwrap_err();
+    assert!(err.contains("does not reach"), "{err}");
+    let err = reach(&tip[..12], TEHAS_BRANCH).unwrap_err();
+    assert!(err.contains("40 lower-case hex"), "{err}");
+    let err = reach(&tip, "no-such-branch").unwrap_err();
+    assert!(err.contains("no branch"), "{err}");
+
+    // A branch moved so it no longer reaches the pinned commit.
+    git(&tehas, &["checkout", "-q", "--orphan", "other"]);
+    git(&tehas, &["commit", "-q", "-m", "a new root"]);
+    git(&tehas, &["branch", "-f", TEHAS_BRANCH, "other"]);
+    let err = reach(&tip, TEHAS_BRANCH).unwrap_err();
+    assert!(err.contains("does not reach"), "{err}");
 }
 
 fn git(dir: &std::path::Path, args: &[&str]) {
@@ -315,8 +498,7 @@ fn the_kit_is_taken_from_a_checkouts_committed_files() {
     std::fs::write(dir.join(KIT).join("feed.js"), "edited").unwrap();
     std::fs::write(dir.join(KIT).join("new.js"), "new").unwrap();
 
-    let (commit, got) = pull_kit(&dir, None).unwrap();
-    assert_eq!(commit.len(), 40);
+    let (_, got) = pull_kit(&dir, None).unwrap();
     let want: BTreeMap<String, Vec<u8>> = files
         .iter()
         .map(|(p, d)| (format!("{KIT}{p}"), d.clone()))
@@ -359,14 +541,14 @@ fn the_kit_is_taken_at_the_commit_named_and_not_at_head() {
     git(&dir, &["commit", "-q", "-m", "kit 2"]);
 
     let (commit, got) = pull_kit(&dir, Some(&at)).unwrap();
-    assert_eq!(commit, at);
+    assert_eq!(commit.as_str(), at);
     let want: BTreeMap<String, Vec<u8>> = first
         .iter()
         .map(|(p, d)| (format!("{KIT}{p}"), d.clone()))
         .collect();
     assert_eq!(got, want);
     let (head, _) = pull_kit(&dir, None).unwrap();
-    assert_ne!(head, at);
+    assert_ne!(head.as_str(), at);
 
     let short = pull_kit(&dir, Some(&at[..12])).unwrap_err();
     assert!(short.contains("40 lower-case hex"), "{short}");
@@ -399,6 +581,121 @@ fn a_front_with_no_good_signature_is_refused() {
     let err = verify_front(&key, b"front", "not a signature", "v1.2.0").unwrap_err();
     assert!(
         err.contains("tehas-front-v1.2.0-linux-x86_64's signature"),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_job_takes_a_commit_pull_only_into_industrys_v2_branch() {
+    let (tag, _) = sample();
+    let (pulled, _) = sample_commit();
+    for base in [INDUSTRY_BRANCH, "main", ""] {
+        assert_eq!(check_mode(&tag, base), Ok(Mode::Plain), "{base:?}");
+    }
+    assert_eq!(check_mode(&pulled, INDUSTRY_BRANCH), Ok(Mode::Branch));
+    for (base, on) in [
+        ("main", "a pull request into main"),
+        ("", "a push"),
+        (
+            "refactor/coding-standard-v3",
+            "into refactor/coding-standard-v3",
+        ),
+    ] {
+        let why = check_mode(&pulled, base).unwrap_err();
+        assert!(
+            why.contains("unsigned") && why.contains(on),
+            "{base:?}: {why}"
+        );
+    }
+}
+
+#[test]
+fn the_pin_file_names_what_the_manifest_names() {
+    for (m, files) in [sample(), sample_commit()] {
+        let dir = TestDir::new("xtask-vendored-pin");
+        xtask::write(&dir, &m, &files).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(PIN)).unwrap(), m.name());
+        assert_eq!(check_folder(&dir).unwrap(), m);
+        std::fs::write(dir.join(PIN), "v9.9.9").unwrap();
+        let err = check_folder(&dir).unwrap_err();
+        assert!(err.starts_with("PIN: \"v9.9.9\""), "{err}");
+        std::fs::remove_file(dir.join(PIN)).unwrap();
+        assert!(check_folder(&dir).unwrap_err().starts_with("PIN: "));
+    }
+}
+
+/// A gzipped tarball of `files` below one top folder, as codeload gives a
+/// commit's source.
+fn source_of(top: &str, files: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for (path, data) in files {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        builder
+            .append_data(&mut h, format!("{top}/{path}"), &data[..])
+            .unwrap();
+    }
+    let raw = builder.into_inner().unwrap();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gz, &raw).unwrap();
+    gz.finish().unwrap()
+}
+
+#[test]
+fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
+    let key = std::fs::read_to_string(root().join(VENDOR).join(KEY)).unwrap();
+    let at = commit('e');
+    let top = format!("tehas-{at}");
+    let mut source: BTreeMap<String, Vec<u8>> = RELEASE_FILES
+        .iter()
+        .map(|p| ((*p).to_owned(), p.as_bytes().to_vec()))
+        .collect();
+    source.insert(KEY.into(), key.clone().into_bytes());
+    source.insert("host/fun/IBMPlexSans-400.woff2".into(), b"font".to_vec());
+    source.insert(format!("{KIT}feed.js"), b"feed".to_vec());
+    source.insert("api/status.busy.json".into(), b"{}".to_vec());
+    source.insert("host/env.sh".into(), b"not taken".to_vec());
+
+    let (m, files) = take_commit(&at, &source_of(&top, &source), &key).unwrap();
+    assert_eq!(
+        m.pin,
+        Pin::Commit {
+            branch: TEHAS_BRANCH.into()
+        }
+    );
+    assert_eq!(m.commit, at);
+    assert!(!files.contains_key("host/env.sh"));
+    assert_eq!(files.len(), source.len() - 1);
+    assert!(differences(&m, &files).is_empty());
+
+    let mut missing = source.clone();
+    missing.remove("host/labels.tsv");
+    let err = take_commit(&at, &source_of(&top, &missing), &key).unwrap_err();
+    assert_eq!(
+        err,
+        format!("tehas-app/tehas at commit {at} has no host/labels.tsv")
+    );
+    let mut fontless = source.clone();
+    fontless.remove("host/fun/IBMPlexSans-400.woff2");
+    let err = take_commit(&at, &source_of(&top, &fontless), &key).unwrap_err();
+    assert!(err.ends_with("has no fonts"), "{err}");
+    let mut no_api = source.clone();
+    no_api.remove("api/status.busy.json");
+    let err = take_commit(&at, &source_of(&top, &no_api), &key).unwrap_err();
+    assert!(
+        err.ends_with("has no api/ at commit eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"),
+        "{err}"
+    );
+    let mut other_key = source;
+    other_key.insert(
+        KEY.into(),
+        b"untrusted comment: another key\nRWQ\n".to_vec(),
+    );
+    let err = take_commit(&at, &source_of(&top, &other_key), &key).unwrap_err();
+    assert!(
+        err.contains("a release key other than the trusted one"),
         "{err}"
     );
 }

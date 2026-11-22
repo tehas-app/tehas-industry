@@ -33,7 +33,9 @@ pub struct Toolchain {
 /// A tehas checkout follows a line; a tehas release from v1.1.0 ends its
 /// versions.env with the commit that line resolved to when it was packed,
 /// and the last line wins. industry reads only the vendored file, so a line
-/// comes back only when a vendored release, or a checkout, carries one.
+/// comes back only when a vendored release, a checkout, or a commit pull
+/// (`cargo xtask tehas pull --commit`, whose versions.env is the source's)
+/// carries one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Follow {
     /// `release` or `release:<line>`: the newest vX.Y.Z tag, of that line
