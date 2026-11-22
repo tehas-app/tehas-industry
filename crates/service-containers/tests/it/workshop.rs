@@ -29,13 +29,14 @@ const RUKAS_PACKAGE: &str =
     r#"{"name":"@trail-openers/pi-rukas","engines":{"bun":">=1.2.20","npm":">=11.10.0"}}"#;
 /// The commit of the newest pi-rukas release in [`RUKAS_TAGS`].
 const RUKAS_COMMIT: &str = "1111111111111111111111111111111111111111";
-/// pi-rukas's `git ls-remote --tags`: the newest of line 0 is v0.14.50, an
-/// annotated tag, and neither the release candidate nor v1 is taken.
+/// pi-rukas's `git ls-remote --tags`: the newest of line 0, and of line
+/// 0.15 that tehas's branch follows, is v0.15.50, an annotated tag. Line
+/// 0.14 stops at v0.14.9, and neither the release candidate nor v1 is taken.
 const RUKAS_TAGS: &str = "\
 2222222222222222222222222222222222222222\trefs/tags/v0.14.9
-3333333333333333333333333333333333333333\trefs/tags/v0.14.50
-1111111111111111111111111111111111111111\trefs/tags/v0.14.50^{}
-4444444444444444444444444444444444444444\trefs/tags/v0.15.0-rc1
+3333333333333333333333333333333333333333\trefs/tags/v0.15.50
+1111111111111111111111111111111111111111\trefs/tags/v0.15.50^{}
+4444444444444444444444444444444444444444\trefs/tags/v0.16.0-rc1
 5555555555555555555555555555555555555555\trefs/tags/v1.0.0
 ";
 /// How the container's user asks for pi-rukas's tags.
@@ -47,8 +48,8 @@ fn as_millwright(command: &str) -> String {
 }
 
 /// The vendored versions.env with `follow` as its one `PI_RUKAS_FOLLOW`
-/// line. `release:0` is what a tehas checkout, or a vendored 1.0.x release,
-/// carries.
+/// line. A vendored 1.0.x release carries `release:0`, a commit of tehas's
+/// v2 branch `release:0.15`.
 fn versions_following(follow: &str) -> String {
     let mut text: String = toolchain::VENDORED
         .lines()
@@ -1716,7 +1717,7 @@ fn pi_rukas_follows_the_newest_release_of_its_line() {
     assert!(t.rukas_needs_tags());
     assert_eq!(
         t.rukas_target(RUKAS_TAGS),
-        Some((RUKAS_COMMIT.to_owned(), "release v0.14.50".to_owned()))
+        Some((RUKAS_COMMIT.to_owned(), "release v0.15.50".to_owned()))
     );
     let line = |follow: &str, refs: &str| {
         toolchain::parse(&versions_following(follow)).map(|t| t.rukas_target(refs).map(|(c, _)| c))
@@ -1726,8 +1727,13 @@ fn pi_rukas_follows_the_newest_release_of_its_line() {
         Some("5555555555555555555555555555555555555555")
     );
     assert_eq!(
-        line("release:0.14", RUKAS_TAGS).unwrap().as_deref(),
+        line("release:0.15", RUKAS_TAGS).unwrap().as_deref(),
         Some(RUKAS_COMMIT)
+    );
+    // A line takes the newest of its own, not of a newer line.
+    assert_eq!(
+        line("release:0.14", RUKAS_TAGS).unwrap().as_deref(),
+        Some("2222222222222222222222222222222222222222")
     );
     assert_eq!(line("release:0.16", RUKAS_TAGS).unwrap(), None);
     assert_eq!(line("release:0", "").unwrap(), None);
@@ -1761,6 +1767,21 @@ fn the_release_pins_pi_rukas_by_commit() {
         assert!(
             last.starts_with("PI_RUKAS_FOLLOW=commit:"),
             "the pin is the last line"
+        );
+    } else {
+        // The branch names a minor line (0.15 at this writing), and
+        // RUKAS_TAGS holds a release of it, so the runs below take one.
+        let toolchain::Follow::Release(Some(line)) = vendored().rukas_follow else {
+            panic!("a commit of tehas's branch follows a line");
+        };
+        assert!(
+            line.contains('.'),
+            "the branch follows a minor line: {line}"
+        );
+        assert_eq!(
+            vendored().rukas_target(RUKAS_TAGS),
+            Some((RUKAS_COMMIT.to_owned(), "release v0.15.50".to_owned())),
+            "RUKAS_TAGS has a release of line {line}"
         );
     }
     let t = following(&format!("commit:{PIN}"));
@@ -1867,7 +1888,7 @@ fn a_line_takes_its_newest_tag_then_installs() {
     let (got, said) = rukas_run(&f, &following("release:0"));
     got.unwrap();
     assert!(
-        said.contains(&format!("pi-rukas: release v0.14.50 ({RUKAS_COMMIT})")),
+        said.contains(&format!("pi-rukas: release v0.15.50 ({RUKAS_COMMIT})")),
         "{said:#?}"
     );
     assert!(
@@ -1902,13 +1923,13 @@ fn no_answer_from_pi_rukas_stops_before_its_install() {
 
 #[test]
 fn pinned_bun_meets_pi_rukas() {
-    let met = |p: &str| workshop::bun_engine_met(p, "1.4.2", "release v0.14.50");
+    let met = |p: &str| workshop::bun_engine_met(p, "1.4.2", "release v0.15.50");
     met(RUKAS_PACKAGE).unwrap();
     met(r#"{"engines":{"bun":">= 1.4.2"}}"#).unwrap();
     met(r#"{"engines":{"node":">=20"}}"#).unwrap();
     met(r#"{"name":"x"}"#).unwrap();
     let t = vendored();
-    workshop::bun_engine_met(RUKAS_PACKAGE, &t.bun, "release v0.14.50").unwrap();
+    workshop::bun_engine_met(RUKAS_PACKAGE, &t.bun, "release v0.15.50").unwrap();
     let newer = met(r#"{"engines":{"bun":">=1.10.0"}}"#).unwrap_err();
     assert!(
         newer.contains("bun >=1.10.0") || newer.contains("1.10.0"),
@@ -1967,7 +1988,7 @@ fn a_bun_too_old_for_a_line_stops_before_its_install() {
         panic!("a bun pi-rukas refuses is not installed against");
     };
     assert!(
-        e.contains(">=9.0.0") && e.contains("release v0.14.50"),
+        e.contains(">=9.0.0") && e.contains("release v0.15.50"),
         "{e}"
     );
     assert!(
