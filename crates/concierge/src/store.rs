@@ -17,7 +17,7 @@ use ring::digest::{SHA256, digest};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
-use web_kit::hex;
+use settings::secrets::hex;
 
 use crate::limits::{ADDRESS_WINDOW_SECS, Count, Refusal};
 
@@ -110,7 +110,7 @@ fn sqlerr(e: rusqlite::Error) -> String {
 }
 
 fn random() -> Result<[u8; 32], String> {
-    web_kit::random().map_err(|e| format!("store: {e}"))
+    settings::secrets::random().map_err(|e| format!("store: {e}"))
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {

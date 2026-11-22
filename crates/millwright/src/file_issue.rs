@@ -91,7 +91,7 @@ impl Settings {
                 "file-issue needs MW_REPO, MW_FACTORY and MW_INDUSTRY (scripts/mw-env.sh)".into(),
             );
         };
-        if !settings::is_repo(&backlog) {
+        if !queue::login::is_repo(&backlog) {
             return Err(format!("MW_BACKLOG is not owner/repo: {backlog}"));
         }
         // Filing in the backlog must never reach a component's tracker.
@@ -102,7 +102,7 @@ impl Settings {
         for pair in list.split_whitespace() {
             let entry = pair
                 .split_once('=')
-                .filter(|(n, r)| !n.is_empty() && (*r == "-" || settings::is_repo(r)));
+                .filter(|(n, r)| !n.is_empty() && (*r == "-" || queue::login::is_repo(r)));
             let Some((name, r)) = entry else {
                 return Err(format!(
                     "MW_COMPONENTS entry is not name=owner/repo: {pair}"

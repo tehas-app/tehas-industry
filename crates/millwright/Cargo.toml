@@ -25,7 +25,6 @@ settings = { path = "../settings" }
 sha2.workspace = true
 tokio.workspace = true
 github-client = { path = "../github-client" }
-web-kit = { path = "../web-kit" }
 wire = { path = "../wire" }
 
 [dev-dependencies]

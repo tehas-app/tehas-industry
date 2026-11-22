@@ -150,7 +150,7 @@ fn salt(path: &Path) -> std::io::Result<String> {
         return Ok(s.trim_end_matches('\n').to_owned());
     }
     make_dir(path)?;
-    let hex = web_kit::random_id().map_err(std::io::Error::other)?;
+    let hex = settings::secrets::random_id().map_err(std::io::Error::other)?;
     private()
         .write(true)
         .create(true)

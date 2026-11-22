@@ -319,7 +319,7 @@ pub fn cited(
     let citation = |head: &str, number: &str| -> Option<(String, u64)> {
         let project = match head {
             "" => here.to_owned(),
-            p if settings::is_repo(p) || settings::is_name(p) => p.to_owned(),
+            p if queue::login::is_repo(p) || settings::is_name(p) => p.to_owned(),
             _ => return None,
         };
         // Digits only, and no leading zero: the same check the verbs make of

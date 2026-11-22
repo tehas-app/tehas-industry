@@ -2892,7 +2892,10 @@ pub fn factory_trees(
     let instance = given("TEHAS_INSTANCE_DIR")?.unwrap_or_else(|| instance_on_machine(m.user));
     let work_repo = match given("TEHAS_WORK_REPO")? {
         Some(path) => path,
-        None => match pushed.get("TEHAS_REPO").filter(|r| settings::is_repo(r)) {
+        None => match pushed
+            .get("TEHAS_REPO")
+            .filter(|r| queue::login::is_repo(r))
+        {
             Some(repo) => {
                 let (_, name) = repo.split_once('/').unwrap_or_default();
                 format!("{home}/repos/{name}")

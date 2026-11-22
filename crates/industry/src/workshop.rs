@@ -1196,7 +1196,7 @@ pub fn github_https(remote: &str) -> Option<String> {
         .or_else(|| r.strip_prefix("https://github.com/"))?;
     let path = path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    settings::is_repo(path).then(|| format!("https://github.com/{path}.git"))
+    queue::login::is_repo(path).then(|| format!("https://github.com/{path}.git"))
 }
 
 /// An ed25519 public key, `ssh-ed25519 <base64>`, from a `.pub` line.

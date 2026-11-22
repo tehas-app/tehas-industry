@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use queue::login::is_login;
 use settings::{Backend, Settings, Source, envfile};
 
 use super::creds;
@@ -111,14 +112,6 @@ impl std::fmt::Display for Stop {
 
 fn failed(e: impl Into<String>) -> Stop {
     Stop::Failed(e.into())
-}
-
-/// A GitHub login: letters, digits and single hyphens, as GitHub allows.
-fn is_login(s: &str) -> bool {
-    (1..=39).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !s.starts_with('-')
-        && !s.ends_with('-')
 }
 
 /// An app's name as GitHub takes it: at most 34 characters, printable.
