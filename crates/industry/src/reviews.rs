@@ -25,7 +25,6 @@
 //! start order lets start ([`bodies_query`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::time::Duration;
 
 use control::refresh::{Closing, Mergeable, Pull};
@@ -404,18 +403,6 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// The App from industry's shared secrets in `secrets`, and `settings`.
-    pub fn from_secrets(
-        settings: &Settings,
-        secrets: &Path,
-        repo: &Path,
-    ) -> Result<Reader, String> {
-        let shared = crate::create::shared_tokens(secrets, repo)?;
-        let id = settings::app_id(settings, &shared)?;
-        let app = github_client::App::from(id, &settings::app_key(&shared)?)?;
-        Ok(Reader::new(Client::new(crate::github::AGENT, app)))
-    }
-
     pub fn new(client: Client) -> Reader {
         Reader {
             client,

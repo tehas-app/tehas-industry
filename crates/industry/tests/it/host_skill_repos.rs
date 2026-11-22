@@ -345,3 +345,25 @@ fn a_change_of_repository_or_ref_is_pending_and_the_same_is_not() {
     assert!(pending(&[moved], &have));
     assert!(pending(&[], &have));
 }
+
+/// The record is read from `REPOS` beside the skills; a comment and a line
+/// that does not read are passed over, and no file is none.
+#[test]
+fn installed_reads_the_record_beside_the_skills() {
+    let d = testing::TestDir::new("industry-skill-repos-installed");
+    std::fs::write(
+        d.join("REPOS"),
+        format!("# a comment\nacme/skills {COMMIT} v1.0.0 deploy review\nbroken line\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        installed(&d),
+        vec![InstalledSkillRepo {
+            repo: "acme/skills".to_owned(),
+            commit: COMMIT.to_owned(),
+            git_ref: "v1.0.0".to_owned(),
+            skills: vec!["deploy".to_owned(), "review".to_owned()],
+        }]
+    );
+    assert!(installed(&d.join("elsewhere")).is_empty());
+}

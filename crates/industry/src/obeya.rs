@@ -281,8 +281,9 @@ pub fn on(s: &Settings) -> Vec<&str> {
 /// on for (the spec's section 2). No secret is in it, and nothing of
 /// `[obeya.release]`, which is industry's. Each factory's dashboard is the
 /// one origin that may frame its pages. The workshop is reached through Caddy
-/// on the bridge, as the landing site.
-pub fn config_json(s: &Settings) -> Result<String, Stop> {
+/// on the bridge, as the landing site. `industry_version` is the release
+/// industry runs, the binary's, passed in.
+pub fn config_json(s: &Settings, industry_version: &str) -> Result<String, Stop> {
     let setting = |e: &str| Stop::Settings(e.to_owned());
     let o = s
         .obeya
@@ -316,7 +317,7 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
         "obeya": o,
         "gateway_url": g.url,
         "workshop": {"url": format!("http://{bridge}"), "landing": landing},
-        "industry_version": release::version(),
+        "industry_version": industry_version,
         "factories": factories,
     });
     let mut text =
@@ -772,12 +773,14 @@ fn ask_served<R: Runner>(
 /// directory, `secrets` industry's secrets (the shared layer with
 /// millwright's over it). No factory is touched: the Obeya item reaches each
 /// dashboard through the host bridge, which the workshop answers.
+/// `industry_version` goes into its `config.json` ([`config_json`]).
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
     s: &Settings,
     repo: &Path,
     secrets: &Path,
+    industry_version: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let settings::Backend::Incus { image, .. } = &s.backend;
@@ -786,7 +789,7 @@ pub fn create<R: Runner>(
     // before any machine and any download.
     let container = match (&s.obeya, on.is_empty()) {
         (Some(o), false) => {
-            let config = config_json(s)?;
+            let config = config_json(s, industry_version)?;
             let answers = crate::host::answers::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
                 let problems = names_problems(s, &suffix);
