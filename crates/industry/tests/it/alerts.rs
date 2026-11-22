@@ -36,7 +36,6 @@ fn status(change: impl FnOnce(&mut Value)) -> Status {
         "state": "pass",
         "reasons": [],
         "paused": {"local": false, "label": false},
-        "allHands": false,
         "limit": {"state": "ok", "cycles": 1, "plan": true, "until": at(T0 + 90)},
         "running": [],
         "demand": {"waiting": 0},

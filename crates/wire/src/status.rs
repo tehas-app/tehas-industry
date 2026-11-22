@@ -182,9 +182,6 @@ pub struct Factory {
     /// answer or answered stale.
     #[serde(default)]
     pub waiting: Option<u32>,
-    /// Whether it said it is all-hands, from the same answer.
-    #[serde(default)]
-    pub all_hands: Option<bool>,
     /// Reported stuck: room, issues in line and every slot it could use,
     /// and no start for longer than the pool's `stuck_after`. Not held:
     /// nothing industry decides keeps it from starting. Default, so a

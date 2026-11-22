@@ -650,6 +650,35 @@ sentence now names both verbs. Industry's tick code goes with them:
 (`choices`, `plan_question`, `answer_tick`). The distinctive removed
 names are in `retired.names`.
 
+### All hands is gone
+
+tehas 2.0 drops all-hands (`tehas:all-hands`, `status.allHands`, the
+feature word `all-hands`). Industry goes first. Priority, the waiting
+limit and the person's hold stay. The distinctive removed names are in
+`retired.names`.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `Status::all_hands` | `factory-api` field | The loop (`industry-loop`'s `control::observe`), which read it into the decision. The end-to-end tests do not use it |
+| `all_hands` of a factory's row | field of `industry status --json` (`api/status.schema.json`) and of the MCP `industry_schedule` answer's `row` | Readers of `industry status --json`; MCP clients of `industry_schedule` |
+| "another factory is all-hands" | value of a row's `why` | The same readers, and `industry status` |
+| "industry: another project is all-hands" | limit reason | Factory dashboards that show the reason of the limit they hold |
+
+Not on the list, and gone with it:
+
+- The decision's pool rule: a factory that reported all-hands took every
+  slot and the others none, the waiting limit stood aside, and the others
+  planned nothing. `decision::Report::all_hands` and `Why::AllHands` go.
+  `plan` is now off only under the host's disk guard.
+- A fresh status that does not say `allHands` was down; it is now up, as
+  tehas 2.0 sends none. A stale or missing answer is still down. A tehas
+  1.x status that carries `allHands` still parses: `Status` ignores fields
+  it does not know.
+- `queue::ticket::label::ALL_HANDS`: industry never wrote
+  `tehas:all-hands`, and it no longer requires the label in tehas's
+  `labels.tsv`. `label::DROPPED_UPSTREAM` names it until tehas's All hands
+  step is vendored.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
@@ -661,7 +690,6 @@ tehas 2.0 removes", has the whole list and the order.
 | --- | --- | --- |
 | The gateway route `ANY /<pool>/v1/cluster` is retired. Energy leaves tehas core, so nothing in 2.0 asks it. It comes back in 2.1 only if the energy plugin needs it | `gateway-route` | tehas's energy view, which leaves core with it |
 | `[backend] release_repo` defaults to `tehas-app/tehas-factory`, after tehas renames its repository. `industry upgrade` rewrites an explicit `tehas-app/tehas` to the new name and says so, and `cargo xtask config-check` shows it. A configuration that names the old repository is not refused | `setting` (its default) | Hosts' `industry.toml` |
-| All hands goes with tehas 2.0: `factory-api`'s `Status::all_hands`, the decision's pool rule and its reason "another project is all-hands", and the `all_hands` field of `industry status --json`. Priority and the person's hold stay | `factory-api` field; field of `industry status --json` | The priority decision and the loop; readers of `industry status --json`; the MCP schedule; factory dashboards that show the limit reason |
 
 ## Appendix: notes from the first draft
 

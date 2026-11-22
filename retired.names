@@ -409,6 +409,18 @@ tk-c-proto	#1577
 Protolab	#1577
 protolab	#1577
 
+# tehas 2.0 drops all-hands (the plan's I9). Industry goes first: the
+# decision's pool rule and its reason, factory-api's Status::all_hands and
+# the all_hands field of a status row go. Neither tehas:all-hands nor
+# allHands is here: tehas still ships both until its All hands step is
+# vendored, queue's label::DROPPED_UPSTREAM names the label until then, and
+# a factory-api test holds that a status carrying the field still parses.
+\ball_hands\b	#1584
+\bAllHands\b	#1584
+\bALL_HANDS\b	#1584
+another project is all-hands	#1584
+another factory is all-hands	#1584
+
 # The workshop's GitHub sync, store, board and ports, moved to workshop-sync
 # in #1578: callers name workshop_sync::<module>. The stand-in traits and
 # GitHubSignIn went to workshop_sync::ports, Known from pages and the
