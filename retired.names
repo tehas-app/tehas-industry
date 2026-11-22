@@ -477,3 +477,8 @@ ticket_chat::trusted	#1562
 \bOLD_PRESS\b	#1562
 This factory reads no ticked box	#1562
 act.answer.json	#1562
+# tehas 0.x's name for TEHAS_MAX_CYCLES: 1.0 refuses it in a factory's
+# instance.env, so no host holds it and its check went at I12's seventh
+# pull request.
+TEHAS_TICKET_CONCURRENCY	this PR
+\bRENAMED_MAX_CYCLES\b	this PR
