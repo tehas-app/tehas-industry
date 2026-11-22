@@ -24,7 +24,7 @@ use industry::host::prompt::Never;
 use testing::fake_http;
 
 /// A key made for these tests alone.
-const KEY: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const NOW: u64 = 1_793_000_000;
 const SECRET: &str = "0123abcdsecretvalue4567";
 const CLIENT: &str = "Iv23liClientId";

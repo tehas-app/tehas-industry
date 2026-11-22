@@ -31,7 +31,7 @@ const KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PERSON_TOKEN: &str = fake_github::USER_TOKEN;
 /// The App's key, for the JWT the token route mints with.
-const APP_KEY: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const SCOPED: &str = fake_github::TOKEN;
 const SCOPED_EXPIRES: &str = "2099-01-01T00:00:00Z";
 /// A factory the workshop knows, whose dashboard does not show the wizard.
@@ -109,7 +109,7 @@ async fn rig_on(gh: Fake) -> Rig {
         vec![(FACTORY.to_string(), sink)],
     );
     let ghc = Arc::new(
-        workshop::github::Gh::new(github_app::App {
+        workshop::github::Gh::new(github_client::app::App {
             id: 1,
             pem: APP_KEY.to_owned(),
         })

@@ -17,7 +17,7 @@ use industry::create::Runner;
 use industry::host::layout::Layout;
 use industry::workshop::Stop;
 
-const APP_KEY: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-concierge-0123456789abcdefghijklmnop";
 const WEB_KEY: &str = "dash-acme-web-0123456789abcdefghijkl";
 const SITE_KEY: &str = "dash-acme-site-0123456789abcdefghijk";

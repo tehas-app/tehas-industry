@@ -469,7 +469,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         );
     }
     if let Some(pem) = &pem
-        && let Err(e) = github_app::jwt(app_id, pem, u64::try_from(net::now()).unwrap_or(0))
+        && let Err(e) = github_client::app::jwt(app_id, pem, u64::try_from(net::now()).unwrap_or(0))
     {
         problems.push(format!("{}: {e}", settings::GITHUB_APP_KEY));
     }
@@ -664,7 +664,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         return Err(problems);
     }
     let gate = Gate::ssh(&s.secrets.join(GATE_KEY), &s.gate);
-    let mut gh = Gh::new(github_app::App {
+    let mut gh = Gh::new(github_client::app::App {
         id: app_id,
         pem: pem.unwrap_or_default(),
     });

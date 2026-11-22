@@ -150,7 +150,7 @@ fn old_app_id(tokens: &str) -> Result<u64, String> {
 /// the old ID secret; the key is in the shared secrets
 /// (`INDUSTRY_GITHUB_APP_KEY`, else the workshop's old name for it).
 pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<Option<String>, String> {
-    let app = github_app::App::from(app_id, &settings::app_key(tokens)?)?;
+    let app = github_client::app::App::from(app_id, &settings::app_key(tokens)?)?;
     crate::github::release_token(r, &app, release::REPO)
 }
 
@@ -325,7 +325,7 @@ pub fn run<R: Runner>(
         // Each repository is read with a token of the app's installation on
         // its owner.
         let app = settings::app_key(&tokens)
-            .and_then(|k| github_app::App::from(app_id, &k))
+            .and_then(|k| github_client::app::App::from(app_id, &k))
             .map_err(|e| format!("{e}\nnothing was changed"))?;
         let mint = |repo: &str| {
             crate::github::mint_read(r, &app, repo).map_err(|e| format!("skills {repo}: {e}"))

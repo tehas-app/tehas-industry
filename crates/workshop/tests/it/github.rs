@@ -12,7 +12,7 @@ use workshop::github::{self, Gh};
 use testing::fake_github;
 use testing::fake_mcp;
 
-const PEM: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const REPO: &str = "acme/acme-web";
 
 fn pages() -> Vec<Value> {
@@ -86,7 +86,7 @@ fn none() -> BTreeSet<u64> {
 }
 
 fn gh(fake: &fake_github::Fake) -> Gh {
-    Gh::new(github_app::App {
+    Gh::new(github_client::app::App {
         id: 12345,
         pem: PEM.to_owned(),
     })
@@ -2261,7 +2261,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
 // --- one app, installations looked up ---
 
 fn one_app(fake: &fake_github::Fake) -> Gh {
-    Gh::new(github_app::App {
+    Gh::new(github_client::app::App {
         id: 12345,
         pem: PEM.to_owned(),
     })
@@ -2272,8 +2272,8 @@ fn one_app(fake: &fake_github::Fake) -> Gh {
 async fn token_for_caches_per_owner_and_scope() {
     let fake = fake_github::start(fake_github::Script::default());
     let gh = one_app(&fake);
-    let wide = github_app::Scope::agents(&["acme-web".to_owned()]);
-    let narrow = github_app::Scope::agents(&["settings".to_owned()]);
+    let wide = github_client::app::Scope::agents(&["acme-web".to_owned()]);
+    let narrow = github_client::app::Scope::agents(&["settings".to_owned()]);
     for _ in 0..2 {
         assert_eq!(
             gh.token_for("acme/acme-web", Some(&wide)).await.unwrap(),
@@ -2310,7 +2310,7 @@ async fn token_for_caches_per_owner_and_scope() {
 async fn token_for_names_repos_the_app_is_not_on_and_owners_it_is_not_on() {
     let fake = fake_github::start(fake_github::Script::default());
     let gh = one_app(&fake);
-    let scope = github_app::Scope::agents(&["uninstalled".to_owned()]);
+    let scope = github_client::app::Scope::agents(&["uninstalled".to_owned()]);
     let e = gh
         .token_for("acme/uninstalled", Some(&scope))
         .await

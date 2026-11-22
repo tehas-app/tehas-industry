@@ -11,7 +11,7 @@ use industry::github::{App, Scope};
 use industry::millwright::{act_as, factories};
 use settings::{Decides, Millwright};
 
-const KEY: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
 /// Runs nothing; GitHub is a fake that gives the app's login, its
 /// installation and a token.

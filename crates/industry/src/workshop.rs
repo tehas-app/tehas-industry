@@ -1234,8 +1234,9 @@ fn workshop_secrets(
     let key_name = settings::GITHUB_APP_KEY;
     match value_of(tokens, key_name) {
         None => problems.push(missing(key_name)),
-        Some(b64) => match github_app::pem_of_base64(&b64).and_then(|pem| {
-            github_app::jwt(app_id, &pem, u64::try_from(net::now()).unwrap_or(0)).map(|_| pem)
+        Some(b64) => match github_client::app::pem_of_base64(&b64).and_then(|pem| {
+            github_client::app::jwt(app_id, &pem, u64::try_from(net::now()).unwrap_or(0))
+                .map(|_| pem)
         }) {
             Ok(pem) => out.push((key_name.to_owned(), pem)),
             Err(_) => problems.push(format!(
@@ -1702,7 +1703,7 @@ pub fn create<R: Runner>(
     if cloned {
         say("the settings clone: already there");
     } else {
-        let app = github_app::App { id: app_id, pem };
+        let app = github_client::app::App { id: app_id, pem };
         let settings_repo = c
             .settings_url
             .strip_prefix("https://github.com/")
@@ -1712,7 +1713,7 @@ pub fn create<R: Runner>(
             .split_once('/')
             .map(|(_, n)| n)
             .unwrap_or_default();
-        let scope = github_app::Scope::read(&[name.to_owned()]);
+        let scope = github_client::app::Scope::read(&[name.to_owned()]);
         let token =
             crate::github::mint(r, &app, settings_repo, Some(&scope)).map_err(Stop::Failed)?;
         run_steps(r, &clone_steps(&c, &token), say).map_err(Stop::Failed)?;

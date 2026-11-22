@@ -11,7 +11,7 @@ use testing::TestDir;
 
 use testing::{fake_github, fake_http, fake_mcp};
 
-const PEM: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
 const INDUSTRY: &str = r#"
 [github]
@@ -411,7 +411,7 @@ fn engineer_token_is_scoped() {
     let s = Setup::new(&mcp.url);
     let o = s.run("once", Some(&gh.url));
     assert!(o.status.success(), "{}", text(&o));
-    let want = github_app::Scope::agents(&["acme-web".to_owned()]).json();
+    let want = github_client::app::Scope::agents(&["acme-web".to_owned()]).json();
     let bodies = gh.record.lock().unwrap().mint_bodies.clone();
     assert!(!bodies.is_empty(), "{:?}", gh.requests());
     assert!(bodies.iter().all(|(_, b)| *b == want), "{bodies:?}");

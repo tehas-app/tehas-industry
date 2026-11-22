@@ -444,7 +444,8 @@ fn release_token<R: Runner>(r: &R, s: &Settings, tokens: &str) -> Result<Option<
     if crate::github::is_public(r, release::OBEYA_REPO) {
         return Ok(None);
     }
-    let app = github_app::App::from(settings::app_id(s, tokens)?, &settings::app_key(tokens)?)?;
+    let app =
+        github_client::app::App::from(settings::app_id(s, tokens)?, &settings::app_key(tokens)?)?;
     crate::github::release_token(r, &app, release::OBEYA_REPO)
 }
 

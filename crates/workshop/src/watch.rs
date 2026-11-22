@@ -512,7 +512,7 @@ pub async fn keep_pull_token(
 
 /// The repository pi's token is minted on and its scope: what an agent may
 /// do over `repos` of the first one's owner, whose installation it is.
-pub fn pi_scope(repos: &[String]) -> Result<(String, github_app::Scope), String> {
+pub fn pi_scope(repos: &[String]) -> Result<(String, github_client::app::Scope), String> {
     let home = repos
         .first()
         .cloned()
@@ -528,7 +528,10 @@ pub fn pi_scope(repos: &[String]) -> Result<(String, github_app::Scope), String>
 /// factories alone, cannot clone a private one. A target of another owner
 /// is left out: the patrol clones it without this token, which reads only a
 /// public repository.
-pub fn patrol_scope(home: &str, targets: &[String]) -> Result<(String, github_app::Scope), String> {
+pub fn patrol_scope(
+    home: &str,
+    targets: &[String],
+) -> Result<(String, github_client::app::Scope), String> {
     let (owner, _) = github::split_repo(home)?;
     let mut names: Vec<String> = targets
         .iter()
@@ -541,7 +544,7 @@ pub fn patrol_scope(home: &str, targets: &[String]) -> Result<(String, github_ap
     if names.is_empty() {
         return Err(format!("no patrol target belongs to {owner}"));
     }
-    Ok((home.to_owned(), github_app::Scope::read(&names)))
+    Ok((home.to_owned(), github_client::app::Scope::read(&names)))
 }
 
 /// Keeps the patrol's own `gh` configuration in `dir` on a fresh token of
@@ -563,11 +566,11 @@ pub async fn keep_patrol_token(
 }
 
 /// The settings pull's: code read over `settings_repo` alone.
-pub fn pull_scope(settings_repo: &str) -> Result<(String, github_app::Scope), String> {
+pub fn pull_scope(settings_repo: &str) -> Result<(String, github_client::app::Scope), String> {
     let (_, name) = github::split_repo(settings_repo)?;
     Ok((
         settings_repo.to_owned(),
-        github_app::Scope::read(&[name.to_owned()]),
+        github_client::app::Scope::read(&[name.to_owned()]),
     ))
 }
 
@@ -579,7 +582,7 @@ pub async fn token_once(
     dir: &Path,
     scrub: &Scrub,
     home: &str,
-    scope: &github_app::Scope,
+    scope: &github_client::app::Scope,
     written: &str,
 ) -> Result<String, String> {
     let t = gh
@@ -598,7 +601,7 @@ async fn keep(
     dir: &Path,
     scrub: &Scrub,
     home: &str,
-    scope: &github_app::Scope,
+    scope: &github_client::app::Scope,
     every: Duration,
 ) {
     let mut written = String::new();

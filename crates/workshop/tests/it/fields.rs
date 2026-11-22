@@ -8,7 +8,7 @@ use workshop::github::Gh;
 
 use testing::fake_github;
 
-const PEM: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const REPO: &str = "acme/acme-web";
 /// The App's login, as GraphQL names it.
 const APP: &str = "acme-app";
@@ -289,7 +289,7 @@ fn page(nodes: Vec<Value>) -> Value {
 }
 
 fn gh(fake: &fake_github::Fake) -> Gh {
-    Gh::new(github_app::App {
+    Gh::new(github_client::app::App {
         id: 12345,
         pem: PEM.to_owned(),
     })

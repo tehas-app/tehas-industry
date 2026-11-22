@@ -244,6 +244,13 @@ pub const OFF: i32	#1534
 industry::edit	#1549
 \bSTART_FILES\b	#1549
 
+# github-app folded into github-client as github_client::app in I7: its path,
+# its manifest forms, and token_answer, which had no caller.
+\bgithub_app\b	#1556
+crates/github-app	#1556
+github-app = 	#1556
+\btoken_answer\b	#1556
+
 # web-kit's connector and clock, and settings' safe hosts with is_server_url,
 # moved into net in I7 step 3.
 settings::safe_hosts	#1557
@@ -255,3 +262,4 @@ web_kit::Resolver	#1557
 web_kit::Addrs	#1557
 web_kit::Tuning	#1557
 web_kit::now	#1557
+web_kit::util::now	#1557

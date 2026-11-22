@@ -17,7 +17,7 @@ use industry::host::layout::Layout;
 use industry::toolchain;
 use industry::workshop::{self, Stop};
 
-const APP_KEY: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
 const MCP_KEY: &str = "mcpkey-acme-web-0123456789abcdef";
 const APP_TOKEN: &str = common::MINTED;

@@ -4,7 +4,7 @@
 //! names industry's secrets keep an app under. GitHub trades the token for
 //! one of an installation that lasts an hour: this names the request and
 //! reads the answer, the one mint every caller shares; how the request is
-//! sent is the caller's (`github-client` over HTTPS, or `curl`).
+//! sent is the caller's ([`Client`](crate::Client) over HTTPS, or `curl`).
 
 use std::collections::BTreeMap;
 
@@ -96,14 +96,6 @@ impl Scope {
     }
 }
 
-fn repo_part(s: &str) -> bool {
-    !s.is_empty()
-        && s != "."
-        && s != ".."
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-}
-
 /// The request for a token of `installation`, scoped or not: the path and
 /// the body.
 pub fn token_request(
@@ -113,29 +105,10 @@ pub fn token_request(
     (access_tokens_path(installation), scope.map(Scope::json))
 }
 
-/// The token of GitHub's answer and when it expires (seconds since the
-/// epoch).
-pub fn token_answer(body: &[u8]) -> Result<(String, u64), String> {
-    let v: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|_| "GitHub's answer with the token could not be read".to_owned())?;
-    let token = v["token"]
-        .as_str()
-        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
-        .ok_or("GitHub answered no token")?;
-    let expires = v["expires_at"]
-        .as_str()
-        .and_then(epoch_of)
-        .ok_or("GitHub's answer does not say when the token expires")?;
-    Ok((token.to_owned(), expires))
-}
-
 /// The path that answers with the installation of the app on `repo`
 /// (`owner/name`).
 pub fn installation_path(repo: &str) -> Result<String, String> {
-    match repo.split_once('/') {
-        Some((o, n)) if repo_part(o) && repo_part(n) => Ok(format!("/repos/{o}/{n}/installation")),
-        _ => Err(format!("{repo:?} is not owner/name")),
-    }
+    crate::split_repo(repo).map(|(o, n)| format!("/repos/{o}/{n}/installation"))
 }
 
 /// The installation's ID in GitHub's answer.
@@ -153,7 +126,7 @@ pub fn login_answer(body: &[u8]) -> Result<String, String> {
     serde_json::from_slice::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v["slug"].as_str().map(str::to_owned))
-        .filter(|s| repo_part(s))
+        .filter(|s| crate::repo_part(s))
         .map(|s| format!("{s}[bot]"))
         .ok_or_else(|| "GitHub's answer has no app slug".to_owned())
 }

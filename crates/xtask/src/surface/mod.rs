@@ -167,7 +167,6 @@ const HOST_CLI: &str = "crates/industry/src/host/cli.rs";
 const CREDS: &str = "crates/industry/src/host/creds.rs";
 const ANALYTICS: &str = "crates/industry/src/analytics.rs";
 const WORKSHOP_RS: &str = "crates/industry/src/workshop.rs";
-const GITHUB_APP: &str = "crates/github-app/src/lib.rs";
 const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
 const PROXY: &str = "crates/gateway/src/proxy.rs";
 const WEB: &str = "crates/workshop/src/web.rs";
@@ -262,7 +261,6 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         CREDS,
         ANALYTICS,
         WORKSHOP_RS,
-        GITHUB_APP,
         GATEWAY_CONFIG,
         PROXY,
         WEB,
@@ -646,7 +644,7 @@ fn compared_with(file: &syn::File, field: &str) -> BTreeSet<String> {
 /// the gateway keys of the parts that are callers by a fixed name.
 fn secrets(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     let src = settings::SOURCE;
-    for rel in [src, GITHUB_APP, ANALYTICS, WORKSHOP_RS, CREDS] {
+    for rel in [src, ANALYTICS, WORKSHOP_RS, CREDS] {
         for (_, v) in code.str_consts(rel)? {
             let name = v.starts_with("INDUSTRY_")
                 && !v.ends_with('_')
