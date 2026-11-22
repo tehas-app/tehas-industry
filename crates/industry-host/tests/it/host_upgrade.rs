@@ -815,12 +815,10 @@ fn with_workshop_settings(l: &Layout) {
     std::fs::write(factory.join("millwright.env"), "").unwrap();
 }
 
-/// The containers of `there` are here, and no other of the workshop's names.
+/// The workshop's container is here when `there` names it.
 fn containers(h: &Host, there: &[&str]) {
-    for c in ["millwright", "foreman", "workshop"] {
-        let status = if there.contains(&c) { 0 } else { 1 };
-        h.answer(&format!("incus info {c}"), status, "");
-    }
+    let status = if there.contains(&"workshop") { 0 } else { 1 };
+    h.answer("incus info workshop", status, "");
 }
 
 /// The `workshop create` an upgrade runs, as `systemd-run` is called for it.
@@ -873,13 +871,7 @@ fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
 fn without_a_workshop_in_the_settings_the_upgrade_leaves_incus_alone() {
     let (_r, l, h) = host();
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    for c in [
-        "incus info workshop",
-        "incus info foreman",
-        "incus info millwright",
-    ] {
-        assert!(!h.ran(c), "{:#?}", h.calls.borrow());
-    }
+    assert!(!h.ran("incus info workshop"), "{:#?}", h.calls.borrow());
     assert!(workshop_create_line(&h).is_none());
 }
 
@@ -894,31 +886,6 @@ fn a_workshop_whose_container_is_not_there_is_not_made_by_an_upgrade() {
         "{:#?}",
         h.calls.borrow()
     );
-}
-
-#[test]
-fn a_container_under_a_name_from_before_0_37_is_refused_before_any_change() {
-    for there in [
-        &["foreman"][..],
-        &["millwright"],
-        &["foreman", "workshop"],
-        &["millwright", "workshop"],
-        &["millwright", "foreman", "workshop"],
-    ] {
-        let (_r, l, h) = host();
-        with_workshop_settings(&l);
-        containers(&h, there);
-        let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-        assert!(e.contains("from before 0.37.x"), "{there:?}: {e}");
-        assert!(e.contains("docs/upgrade-1.0.md"), "{there:?}: {e}");
-        assert!(e.contains("nothing was changed"), "{there:?}: {e}");
-        assert!(
-            !h.ran("install -m 0755"),
-            "{there:?}: {:#?}",
-            h.calls.borrow()
-        );
-        assert!(workshop_create_line(&h).is_none(), "{there:?}");
-    }
 }
 
 #[test]
@@ -1601,6 +1568,37 @@ fn an_upgrade_unsets_the_cycle_token() {
             .any(|s| s.starts_with("GH_CYCLE_TOKEN is no longer used")),
         "{said:#?}"
     );
+}
+
+/// A secret under the workshop's names before the renames is unset from the
+/// shared layer and each factory's, after the gates, as the cycle token is.
+#[test]
+fn an_upgrade_unsets_the_workshops_old_secret_names() {
+    let (_r, l, h) = host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!(
+            "INDUSTRY_FOREMAN_APP_KEY=old\nINDUSTRY_CHAT_APP_KEY=older\n{}",
+            app_secrets()
+        ),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    for old in ["INDUSTRY_FOREMAN_APP_KEY", "INDUSTRY_CHAT_APP_KEY"] {
+        assert!(
+            said.iter()
+                .any(|s| s.starts_with(&format!("{old} unset: "))),
+            "{old}: {said:#?}"
+        );
+        for layer in ["industry.env", "acme-web.env"] {
+            assert!(
+                said.iter()
+                    .any(|s| *s == format!("{old} removed from {layer}")),
+                "{old} in {layer}: {said:#?}"
+            );
+        }
+    }
 }
 
 #[test]

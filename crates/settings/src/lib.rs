@@ -169,11 +169,6 @@
 //! (`INDUSTRY_WORKSHOP_SENDER_WORK_SESSION`), never a setting (spec
 //! `2026-11-01-chat-messages.md`, "Senders").
 //!
-//! `[foreman]` and `[chat]`, the names of `[workshop]` before the renames,
-//! are refused in industry.toml and in a factory's `factory.toml`, and so is
-//! a secret under an `INDUSTRY_FOREMAN_*` name ([`foreman_secret`]): each
-//! refusal names the new name (`docs/plans/2026-11-07-workshop-rename.md`).
-//!
 //! Industry acts as the one app of `[github]`, so the settings of the
 //! per-role apps before it are refused, each with what to do: `[workshop]`
 //! and `[concierge]` `app_id`, `installation` and `login`, `[millwright]
@@ -1362,46 +1357,9 @@ pub fn command_timeout(name: &str, millwright_env: &str) -> Result<u32, String> 
 
 /// What every workshop secret's name starts with.
 pub const WORKSHOP_SECRET_PREFIX: &str = "INDUSTRY_WORKSHOP_";
-/// What the workshop's secrets' names started with before the rename. A
-/// secret still under one is refused ([`foreman_secret`]).
-pub const FOREMAN_SECRET_PREFIX: &str = "INDUSTRY_FOREMAN_";
-/// What the workshop's secrets' names started with in the chat era, before the
-/// foreman rename. No release reads them any more.
-pub const CHAT_ERA_SECRET_PREFIX: &str = "INDUSTRY_CHAT_";
-/// The names of the workshop's Incus container, now and before the rename,
-/// which no factory may take: a factory's machine is a container of its name.
-pub const WORKSHOP_CONTAINERS: [&str; 2] = ["workshop", "foreman"];
-/// What a host still under the chat-era names is told.
-pub const CHAT_ERA_UPGRADE: &str = "upgrade to v0.13.1 first and finish its foreman migration \
-     (deploy/README.md, \"From the chat to foreman\")";
-
-/// The problem with a secret under a chat-era name, None for any other.
-/// A host that still holds one has not finished the foreman migration, and
-/// this release no longer knows those names.
-pub fn chat_era_secret(name: &str) -> Option<String> {
-    name.starts_with(CHAT_ERA_SECRET_PREFIX)
-        .then(|| format!("{name} is a chat-era name; {CHAT_ERA_UPGRADE}"))
-}
-
-/// The problem with a secret under its name before the workshop rename,
-/// None for any other: `INDUSTRY_FOREMAN_<rest>` is `INDUSTRY_WORKSHOP_<rest>`
-/// now, and the old name is no longer read.
-pub fn foreman_secret(name: &str) -> Option<String> {
-    let rest = name
-        .strip_prefix(FOREMAN_SECRET_PREFIX)
-        .filter(|r| !r.is_empty())?;
-    let workshop = format!("{WORKSHOP_SECRET_PREFIX}{rest}");
-    // The app's key and sign-in moved on again, to the one app's names.
-    let now = RETIRED_SECRETS
-        .iter()
-        .find(|(n, _)| *n == workshop)
-        .and_then(|(_, new)| *new)
-        .map_or(workshop.clone(), str::to_owned);
-    Some(format!(
-        "{name} is the workshop's old name for {workshop} and is no longer read: \
-         sudo industry secrets set {now} with its value, then sudo industry secrets unset {name}"
-    ))
-}
+/// The workshop's Incus container, which no factory may take: a factory's
+/// machine is a container of its name.
+pub const WORKSHOP_CONTAINER: &str = "workshop";
 
 /// The concierge's settings (spec `2026-10-30-concierge.md`, "Settings"):
 /// `[concierge]` in industry.toml. `concierge create` writes this struct as
@@ -1802,7 +1760,7 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
                 "GH_TOKEN is refused: industry acts as the app in [github], never as a user; take it out"
                     .to_owned(),
             ),
-            name => foreman_secret(name).or_else(|| retired_secret(name)),
+            name => retired_secret(name),
         })
         .collect()
 }
@@ -3832,31 +3790,6 @@ fn credential(file: &str, place: &str) -> String {
     )
 }
 
-/// The refusal of industry.toml's old names for `[workshop]`, None when
-/// there is none. Neither is read: `[chat]` is two renames back, and
-/// `[foreman]` is renamed in the settings.
-fn old_workshop_tables(table: &toml::Table) -> Option<String> {
-    if table.contains_key("chat") {
-        Some(format!(
-            "industry.toml: [chat] is [workshop]'s chat-era name and is no longer read; {CHAT_ERA_UPGRADE}"
-        ))
-    } else {
-        foreman_table("industry.toml", table)
-    }
-}
-
-/// The refusal of `[foreman]`, `[workshop]`'s name before the rename, in
-/// `file`, None when it has none.
-fn foreman_table(file: &str, table: &toml::Table) -> Option<String> {
-    table.contains_key("foreman").then(|| {
-        format!(
-            "{file}: [foreman] is [workshop]'s old name and is no longer read: rename it \
-             [workshop], and [foreman.senders.<name>] to [workshop.senders.<name>], in a pull \
-             request"
-        )
-    })
-}
-
 /// The factories of the tree under `root`, by name and directory, in name
 /// order, and what refuses the rest: the one reading of `factories/` that
 /// [`load_each`] and [`rewrite`] share. An entry is a factory when it is a
@@ -3938,13 +3871,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         Ok(text) => text,
         Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
     };
-    // Checked on the bare table, so that what the old tables hold cannot
-    // hide the refusal behind a parse error.
-    if let Ok(table) = text.parse::<toml::Table>()
-        && let Some(why) = old_workshop_tables(&table)
-    {
-        return Err(Problems(vec![why]));
-    }
     let file: IndustryFile = match toml::from_str(&text) {
         Ok(f) => f,
         Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
@@ -4166,11 +4092,10 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     for (name, path) in dirs {
         let at = format!("factories/{name}");
         // A factory's machine is the Incus container of its name, so a
-        // factory under one of these would be taken for the workshop's.
-        if workshop_file.is_some() && WORKSHOP_CONTAINERS.contains(&name.as_str()) {
+        // factory under that name would be taken for the workshop's.
+        if workshop_file.is_some() && name == WORKSHOP_CONTAINER {
             problems.push(format!(
-                "{at}: {name} is the workshop's container, or its name before the rename; \
-                 pick another project name"
+                "{at}: {name} is the workshop's container; pick another project name"
             ));
             continue;
         }
@@ -4837,15 +4762,6 @@ fn factory(name: &str, at: &str, path: &Path, given: &Given<'_>) -> Result<Facto
     }
 
     let file: Option<FactoryFile> = text("factory.toml", &mut problems).and_then(|t| {
-        // Checked on the bare table, so the refusal names the fix.
-        if let Some(why) = t
-            .parse::<toml::Table>()
-            .ok()
-            .and_then(|table| foreman_table(&format!("{at}/factory.toml"), &table))
-        {
-            problems.push(why);
-            return None;
-        }
         toml::from_str(&t)
             .map_err(|e| problems.push(format!("{at}/factory.toml: {e}")))
             .ok()
@@ -6131,14 +6047,7 @@ pub fn other_key_of<'a>(
     if var.starts_with(GATEWAY_KEY_PREFIX) && var != mcp_caller_key_env() {
         return Some("a caller's key of the gateway".to_owned());
     }
-    if [
-        WORKSHOP_SECRET_PREFIX,
-        FOREMAN_SECRET_PREFIX,
-        CHAT_ERA_SECRET_PREFIX,
-    ]
-    .iter()
-    .any(|p| var.starts_with(p))
-    {
+    if var.starts_with(WORKSHOP_SECRET_PREFIX) {
         return Some("a secret of the workshop".to_owned());
     }
     if FIXED.contains(&var) || RETIRED_SECRETS.iter().any(|(n, _)| *n == var) {

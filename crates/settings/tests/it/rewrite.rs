@@ -168,7 +168,7 @@ fn a_rewritten_copy_leaves_the_tree_as_it_was() {
 
 #[test]
 fn the_cycle_token_is_the_one_secret_to_unset() {
-    let names = |text: &str| -> Vec<&str> {
+    let names = |text: &str| -> Vec<String> {
         settings::unused_secrets(text)
             .into_iter()
             .map(|(n, _)| n)
@@ -179,4 +179,41 @@ fn the_cycle_token_is_the_one_secret_to_unset() {
     assert!(names("# GH_CYCLE_TOKEN=old\nGH_TOKEN_X=1\n").is_empty());
     let (_, why) = &settings::unused_secrets("GH_CYCLE_TOKEN=x\n")[0];
     assert!(why.starts_with("GH_CYCLE_TOKEN unset: "), "{why}");
+}
+
+/// A secret under the workshop's names before the renames is unset in any
+/// layer, so no 2.0 host holds one that `[mcp] key_env` could name.
+#[test]
+fn a_secret_under_an_old_workshop_name_is_unset() {
+    let names = |text: &str| -> Vec<String> {
+        settings::unused_secrets(text)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect()
+    };
+    assert_eq!(
+        names(
+            "INDUSTRY_FOREMAN_APP_KEY=a\nINDUSTRY_WORKSHOP_GATE_KEY=b\nINDUSTRY_CHAT_APP_KEY=c\n"
+        ),
+        ["INDUSTRY_FOREMAN_APP_KEY", "INDUSTRY_CHAT_APP_KEY"]
+    );
+    assert_eq!(
+        names("INDUSTRY_FOREMAN_SENDER_WORK_SESSION=a\nGH_CYCLE_TOKEN=b\n"),
+        ["INDUSTRY_FOREMAN_SENDER_WORK_SESSION", "GH_CYCLE_TOKEN"]
+    );
+    // Only the old names: not the bare prefix, nor a name that ends in one.
+    for kept in [
+        "INDUSTRY_FOREMAN_=a\n",
+        "INDUSTRY_CHAT=a\n",
+        "INDUSTRY_WORKSHOP_APP_KEY=a\n",
+        "MY_INDUSTRY_CHAT_KEY=a\n",
+        "# INDUSTRY_CHAT_APP_KEY=a\n",
+    ] {
+        assert!(names(kept).is_empty(), "{kept}");
+    }
+    let (_, why) = &settings::unused_secrets("INDUSTRY_CHAT_APP_KEY=x\n")[0];
+    assert!(
+        why.starts_with("INDUSTRY_CHAT_APP_KEY unset: the workshop's name before the renames"),
+        "{why}"
+    );
 }

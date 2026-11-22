@@ -232,8 +232,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   missing, or no industry-gate user with a shell and no
                   other group (run init) exit 78 before anything runs, a
                   missing program or skill exits 1. Safe to run again.
-                  A container under a name from before 0.37.x (foreman,
-                  millwright) is refused: 1.0 upgrades from 0.37.x only
   concierge create
                   make the concierge's container, or bring it up to date: the
                   container, industry-concierge from /usr/local/bin, its
@@ -568,8 +566,6 @@ fn args() -> Option<Args> {
                 state: state?,
             });
         }
-        // `foreman` and `chat`, the workshop's names before the renames, are
-        // refused in host::cli.
         "workshop" if it.next().as_deref() == Some("create") => {
             let (mut repo, mut secrets, mut skills) = (None, None, None);
             while let Some(a) = it.next() {

@@ -18,6 +18,9 @@
 //!   loader to refuse, as 1.0 refuses it.
 //! - `GH_CYCLE_TOKEN` in industry's secrets: unset ([`unused_secrets`]).
 //!   `factory create` already keeps it out of a factory's tokens.
+//! - A secret under the workshop's names before the renames, foreman's or
+//!   the chat era's, in any layer: unset ([`unused_secrets`]). Nothing reads
+//!   one, and with none left, `[mcp] key_env` cannot name one.
 //!
 //! `[fleet]` lives in industry.toml, and no key here is in a fleet table, a
 //! unit or a factory's files, so the rewrite reads industry.toml only.
@@ -103,26 +106,44 @@ pub fn rewrite_industry(text: &str) -> Rewritten {
     }
 }
 
+/// The workshop's names before the renames, as a secret's name carries them:
+/// `INDUSTRY_<old>_<rest>`. 1.0 refused such a secret with a workshop but not
+/// without one, so a 1.0.x layer may still hold one.
+const OLD_WORKSHOP_NAMES: [&str; 2] = ["FOREMAN", "CHAT"];
+
+/// Whether `name` is a secret under one of [`OLD_WORKSHOP_NAMES`].
+fn under_old_workshop_name(name: &str) -> bool {
+    name.strip_prefix("INDUSTRY_")
+        .and_then(|r| r.split_once('_'))
+        .is_some_and(|(old, rest)| OLD_WORKSHOP_NAMES.contains(&old) && !rest.is_empty())
+}
+
 /// The names in a layer of industry's secrets that 2.0 does not read, each
 /// with what the upgrade says as it unsets it: `GH_CYCLE_TOKEN`, which tehas
-/// refuses since v0.27.0. A commented line sets nothing.
-pub fn unused_secrets(text: &str) -> Vec<(&'static str, String)> {
+/// refuses since v0.27.0, and every secret under the workshop's names before
+/// the renames, which no release since 0.37.x reads. Taking them out leaves
+/// no name another key could be mistaken for (`other_key_of`). A commented
+/// line sets nothing.
+pub fn unused_secrets(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
     let set = text
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
-        .filter_map(crate::envfile::sets)
-        .any(|n| n == crate::CYCLE_TOKEN);
-    if set {
-        vec![(
-            crate::CYCLE_TOKEN,
-            format!(
-                "{} unset: tehas no longer takes it, and 2.0 does not read it",
-                crate::CYCLE_TOKEN
-            ),
-        )]
-    } else {
-        Vec::new()
+        .filter_map(crate::envfile::sets);
+    for name in set {
+        if out.iter().any(|(n, _)| n == name) {
+            continue;
+        }
+        let why = if name == crate::CYCLE_TOKEN {
+            format!("{name} unset: tehas no longer takes it, and 2.0 does not read it")
+        } else if under_old_workshop_name(name) {
+            format!("{name} unset: the workshop's name before the renames, which 2.0 does not read")
+        } else {
+            continue;
+        };
+        out.push((name.to_owned(), why));
     }
+    out
 }
 
 /// A settings tree rewritten to the 2.0 form, read but not written.
