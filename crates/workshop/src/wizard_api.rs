@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::auth::{Person, Served};
 use crate::github::{Gh, split_repo};
-use crate::store::Store;
+use crate::store::{Filed, Store};
 
 /// The line a filed issue's body starts with.
 pub const SHAPED: &str = "Shaped with the ticket wizard.";
@@ -612,15 +612,18 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let login = person.login.as_str();
     let body = format!("{SHAPED}\n\n{}", body.trim_start());
     match env.store.filed(factory, login, draft) {
-        Ok(Some(row)) if row["number"].is_u64() => return ok(row),
-        Ok(Some(row)) => {
+        Ok(Some(Filed::Issue { number, url })) => return filed(number, &url),
+        Ok(Some(Filed::Pending { at })) => {
             // A press began and nothing was recorded: GitHub may have made
             // the issue. Look before filing again.
-            let at = row["at"].as_i64();
             match found(env, person, repo, title, &body, at).await {
-                Ok(Some(row)) => {
+                Ok(Some((number, url))) => {
+                    let row = Filed::Issue {
+                        number,
+                        url: url.clone(),
+                    };
                     return match env.store.set_filed(factory, login, draft, &row) {
-                        Ok(()) => ok(row),
+                        Ok(()) => filed(number, &url),
                         Err(e) => fail(500, &e),
                     };
                 }
@@ -638,12 +641,10 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         Err(e) => return fail(500, &e),
     }
     // Written before the call, so no failure after it can lose the press.
-    if let Err(e) = env.store.set_filed(
-        factory,
-        login,
-        draft,
-        &json!({ "pending": true, "at": env.now }),
-    ) {
+    if let Err(e) =
+        env.store
+            .set_filed(factory, login, draft, &Filed::Pending { at: Some(env.now) })
+    {
         return fail(500, &e);
     }
     // No label: how a ticket gets one is the ticket page's business.
@@ -677,14 +678,22 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let (Some(number), Some(url)) = (made["number"].as_u64(), made["html_url"].as_str()) else {
         return fail(502, "GitHub's answer to the new issue could not be read");
     };
-    let first = json!({ "number": number, "url": url });
+    let first = Filed::Issue {
+        number,
+        url: url.to_owned(),
+    };
     if let Err(e) = env.store.set_filed(factory, login, draft, &first) {
         return fail(
             500,
             &format!("issue #{number} was filed but the workshop could not record it: {e}"),
         );
     }
-    ok(first)
+    filed(number, url)
+}
+
+/// The answer to a press that filed issue `number` at `url`.
+fn filed(number: u64, url: &str) -> Reply {
+    ok(json!({ "number": number, "url": url }))
 }
 
 /// The issue the person's earlier press made, if GitHub has it: their latest
@@ -697,7 +706,7 @@ async fn found(
     title: &str,
     body: &str,
     since: Option<i64>,
-) -> Result<Option<Value>, Reply> {
+) -> Result<Option<(u64, String)>, Reply> {
     let path = format!(
         "/repos/{repo}/issues?creator={}&state=all&sort=created&direction=desc&per_page=30",
         person.login
@@ -726,7 +735,7 @@ async fn found(
                 .as_str()
                 .is_some_and(|b| b.lines().next() == Some(first));
         match (same, i["number"].as_u64(), i["html_url"].as_str()) {
-            (true, Some(number), Some(url)) => Some(json!({ "number": number, "url": url })),
+            (true, Some(number), Some(url)) => Some((number, url.to_owned())),
             _ => None,
         }
     }))
