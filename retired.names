@@ -391,9 +391,10 @@ fn start_order(	#1576
 # prototypes of `tehas status --json`, the tehas:prototype label and the
 # Protolab timer. Industry goes first. factory-api's Prototype and
 # Status::prototypes go, and the ticket page's Prototype stage with them.
+# tehas:prototype is not here: tehas still ships it until T14 is vendored,
+# and queue's label::DROPPED_UPSTREAM names it until then.
 \bPrototype\b	#1577
 .prototypes	#1577
-tehas:prototype	#1577
 label::PROTOTYPE	#1577
 progress::Lab	#1577
 \blab_url\b	#1577
