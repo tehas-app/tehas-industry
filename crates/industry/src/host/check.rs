@@ -10,9 +10,9 @@ use std::path::Path;
 
 use settings::Settings;
 
-use crate::create::{self, Runner};
-use crate::layout::Layout;
-use crate::layout::units::{ENABLE, units};
+use provision::create::{self, Runner};
+use provision::layout::Layout;
+use provision::layout::units::{ENABLE, units};
 
 /// The throwaway container the check makes and removes.
 pub const PROBE: &str = "industry-check";
@@ -322,7 +322,7 @@ fn check<R: Runner>(
     if !ok(r, "sh", &v(&["-c", &status])) {
         failed.push("the loop has written no status (industry status)".to_owned());
     }
-    let names = crate::layout::answers::load(l)
+    let names = provision::layout::answers::load(l)
         .ok()
         .flatten()
         .and_then(|a| a.names);

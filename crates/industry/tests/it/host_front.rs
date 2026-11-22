@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use industry::host::front::{self, Pin, REPO};
-use industry::layout::Layout;
+use provision::layout::Layout;
 use sha2::{Digest, Sha256};
 
 use crate::common::Host;

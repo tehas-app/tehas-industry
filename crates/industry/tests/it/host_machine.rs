@@ -3,7 +3,7 @@
 
 use industry::host::machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 use industry::host::preflight::{Fix, Report};
-use industry::layout::Layout;
+use provision::layout::Layout;
 use std::path::Path;
 
 fn report(fixes: &[Fix]) -> Report {
@@ -170,7 +170,7 @@ fn the_industry_user_has_no_login_shell() {
     assert_eq!(user.args.last().map(String::as_str), Some("industry"));
     let at = user.args.iter().position(|a| a == "--shell").unwrap();
     assert_eq!(user.args[at + 1], "/usr/sbin/nologin");
-    assert_eq!(industry::layout::SHELL, "/usr/sbin/nologin");
+    assert_eq!(provision::layout::SHELL, "/usr/sbin/nologin");
     let l = lines(&[]);
     let made = position(&l, "useradd --system");
     let back = position(&l, "usermod --shell /usr/sbin/nologin industry");

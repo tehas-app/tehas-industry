@@ -5,11 +5,11 @@ use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 
-use industry::backend::Output;
 use industry::liveness::{
     ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, Probe, RESTART_WINDOW, RESTARTS, Reading,
     Restarts, Service, State, Verdict, factory_alerts, gather, parts, read_show, step, verdicts,
 };
+use provision::backend::Output;
 use testing::TestDir;
 
 /// What workshop's session writes; `crates/workshop/tests` checks the writer
@@ -384,7 +384,7 @@ async fn the_services_and_each_factory_s_file_are_read_in_workshop_s_container()
         ]
     );
     assert_eq!(
-        industry::liveness::exec_args(&["cat".to_owned()]),
+        provision::backend::Incus::exec_in_args(industry::workshop::CONTAINER, &["cat".to_owned()]),
         ["exec", "workshop", "--", "cat"]
     );
 }

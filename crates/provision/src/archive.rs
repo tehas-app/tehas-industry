@@ -561,12 +561,12 @@ pub fn check_dir(dir: &Path) -> Result<(), String> {
 /// Take the lock one run of `project` holds, making its history directory
 /// first: on a factory never archived the directory is not there yet, and
 /// the lock is the first thing a run writes.
-pub fn lock(dir: &Path, project: &str) -> Result<crate::Held, crate::Locked> {
+pub fn lock(dir: &Path, project: &str) -> Result<settings::Held, settings::Locked> {
     let history = history_dir(dir, project);
     std::fs::create_dir_all(&history)
-        .map_err(|e| crate::Locked::Failed(format!("{}: {e}", history.display())))?;
-    set_mode(&history, HISTORY_DIR_MODE).map_err(crate::Locked::Failed)?;
-    crate::lock_as(&history, LOCK)
+        .map_err(|e| settings::Locked::Failed(format!("{}: {e}", history.display())))?;
+    set_mode(&history, HISTORY_DIR_MODE).map_err(settings::Locked::Failed)?;
+    settings::lock_as(&history, LOCK)
 }
 
 /// What a run of the archive job needs besides the machine: `[archive]

@@ -7,8 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::{Host, TARGET, host};
-use fleet::layout::Layout;
 use fleet::unit::{UnitError, start, unit_argv, unit_name};
+use provision::layout::Layout;
 
 const SETTINGS: &str = "/var/lib/industry/settings";
 

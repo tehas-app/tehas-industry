@@ -352,6 +352,38 @@ workshop_auth::authorize_url	#1571
 # Oauth became workshop_auth::Sites (the origin alone), and its forge
 # settings went to the workshop's github::GitHubSignIn.
 \bOauth\b	#1571
+
+# I7 step 12 moved a factory's machine and the host's layout out of the
+# industry crate into provision: callers name provision::<module>. The
+# file lock went to settings (settings::lock_as), the time stamp to wire
+# (wire::stamp), and fleet's copies of the layout and the release names
+# went, so fleet asks provision::layout.
+\bindustry::adopt\b	#1572
+\bindustry::analytics\b	#1572
+\bindustry::archive\b	#1572
+\bindustry::backend\b	#1572
+\bindustry::create\b	#1572
+\bindustry::disk\b	#1572
+\bindustry::github\b	#1572
+\bindustry::history\b	#1572
+\bindustry::hold\b	#1572
+\bindustry::journal\b	#1572
+\bindustry::lifecycle\b	#1572
+\bindustry::layout\b	#1572
+\bindustry::lock_as\b	#1572
+\bindustry::Locked\b	#1572
+\bindustry::Held\b	#1572
+\balerts::stamp\b	#1572
+\bfleet::layout\b	#1572
+\breleases::REPO\b	#1572
+\breleases::arch\b	#1572
+\breleases::tarball\b	#1572
+\breleases::files\b	#1572
+# The probe's raw incus argv went back into the adapter: Incus::exec_in
+# builds `exec <container> --`, so industry passes no incus argv (#1572).
+\brun_incus\b	#1572
+\bliveness::exec_args\b	#1572
+
 # Ordering::start_order, a pass-through to Ordering::features, deleted in #1576.
 fn start_order(	#1576
 .start_order()	#1576

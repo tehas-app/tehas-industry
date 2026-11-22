@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 
 use crate::common;
 
-use industry::backend::Output;
 use industry::concierge::{self, CONFIG, CONTAINER, SECRETS, STATE, USER, public, sandbox_holds};
-use industry::create::Runner;
-use industry::layout::Layout;
 use industry::workshop::Stop;
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::layout::Layout;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-concierge-0123456789abcdefghijklmnop";

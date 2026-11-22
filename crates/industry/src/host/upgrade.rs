@@ -12,9 +12,9 @@ use super::creds;
 use super::release;
 use super::settings_phase;
 use super::skill_repos;
-use crate::create::{Runner, Step, run_steps};
-use crate::layout::Layout;
-use crate::layout::answers;
+use provision::create::{Runner, Step, run_steps};
+use provision::layout::Layout;
+use provision::layout::answers;
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
@@ -151,7 +151,7 @@ fn old_app_id(tokens: &str) -> Result<u64, String> {
 /// (`INDUSTRY_GITHUB_APP_KEY`, else the workshop's old name for it).
 pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<Option<String>, String> {
     let app = github_client::app::App::from(app_id, &settings::app_key(tokens)?)?;
-    crate::github::release_token(r, &app, crate::layout::release::REPO)
+    provision::github::release_token(r, &app, provision::layout::release::REPO)
 }
 
 /// Upgrade to `wanted`, or the newest release. `verify` checks the
@@ -202,8 +202,10 @@ pub fn run<R: Runner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => crate::github::latest_release(r, crate::layout::release::REPO, token.as_deref())
-            .map_err(|e| format!("the newest release: {e}"))?,
+        None => {
+            provision::github::latest_release(r, provision::layout::release::REPO, token.as_deref())
+                .map_err(|e| format!("the newest release: {e}"))?
+        }
     };
     let current = release::version();
     let older = newer(&tag, current)?;
@@ -226,7 +228,7 @@ pub fn run<R: Runner>(
             "{tag} is older than {OLDEST}, the oldest release this one moves to; nothing was changed"
         ));
     }
-    let arch = crate::layout::release::arch(&output(
+    let arch = provision::layout::release::arch(&output(
         r,
         "the architecture",
         "uname",
@@ -237,7 +239,7 @@ pub fn run<R: Runner>(
     let work = l.home().join("upgrade");
     let new = work.join("new");
     let bin = l.bin();
-    let tarball = work.join(crate::layout::release::tarball(&tag, arch));
+    let tarball = work.join(provision::layout::release::tarball(&tag, arch));
     run_steps(
         r,
         &[
@@ -263,11 +265,11 @@ pub fn run<R: Runner>(
         say,
     )?;
     say(&format!("download {tag} for {arch}"));
-    crate::github::download_release(
+    provision::github::download_release(
         r,
-        crate::layout::release::REPO,
+        provision::layout::release::REPO,
         &tag,
-        &crate::layout::release::files(&tag, arch),
+        &provision::layout::release::files(&tag, arch),
         &work,
         token.as_deref(),
     )
@@ -328,7 +330,7 @@ pub fn run<R: Runner>(
             .and_then(|k| github_client::app::App::from(app_id, &k))
             .map_err(|e| format!("{e}\nnothing was changed"))?;
         let mint = |repo: &str| {
-            crate::github::mint_read(r, &app, repo).map_err(|e| format!("skills {repo}: {e}"))
+            provision::github::mint_read(r, &app, repo).map_err(|e| format!("skills {repo}: {e}"))
         };
         let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), &mint, say)
             .map_err(|e| format!("{e}\nnothing was changed"))?;

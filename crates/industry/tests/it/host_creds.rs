@@ -5,12 +5,12 @@ use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 
-use industry::backend::Output;
-use industry::create::Runner;
 use industry::host::creds::{
     DEPLOY_TOKEN, deploy_reader, deploy_token, layer, names, set, set_value, unset,
 };
-use industry::layout::Layout;
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::layout::Layout;
 
 #[derive(Default)]
 struct Fake {
@@ -930,4 +930,18 @@ fn an_unset_says_the_kept_copy_still_holds_the_removed_names() {
             "{KEPT} still holds the removed names; delete it with rm {KEPT} once the units run"
         )
     );
+}
+
+#[test]
+fn secrets_dir_prefers_flag_then_credentials() {
+    let creds = |v: &str| (v == "CREDENTIALS_DIRECTORY").then(|| "/run/credentials/x".to_owned());
+    assert_eq!(
+        industry::secrets_dir(Some(std::path::PathBuf::from("/flag")), creds),
+        Some(std::path::PathBuf::from("/flag"))
+    );
+    assert_eq!(
+        industry::secrets_dir(None, creds),
+        Some(std::path::PathBuf::from("/run/credentials/x"))
+    );
+    assert_eq!(industry::secrets_dir(None, |_| None), None);
 }

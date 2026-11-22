@@ -3,11 +3,11 @@
 //! Obeya's releases too, which come from their own repository signed with
 //! Obeya's own key, whose public half the settings name (`[obeya.release]`).
 //! The names of the releases and their files are the layout's
-//! ([`crate::layout::release`]).
+//! ([`provision::layout::release`]).
 
 use minisign_verify::{PublicKey, Signature};
 
-use crate::layout::release::OBEYA_PROGRAM;
+use provision::layout::release::OBEYA_PROGRAM;
 
 /// The key every release is signed with.
 pub const PUBLIC_KEY: &str = include_str!("../../../../deploy/minisign.pub");

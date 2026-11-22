@@ -4,7 +4,7 @@ use std::path::Path;
 
 use industry::host::bootstrap::{init_command, install_steps};
 use industry::host::release::{is_key, verify, verify_obeya, verify_with};
-use industry::layout::release::{arch, files, obeya_files};
+use provision::layout::release::{arch, files, obeya_files};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -352,7 +352,7 @@ fn main_gives_the_installs_this_programs_version() {
     let main = include_str!("../../src/main.rs");
     let given = "industry::host::release::version()";
     for call in [
-        "industry::create::create(",
+        "provision::create::create(",
         "lifecycle::Upgrade {",
         "industry::obeya::create(",
     ] {

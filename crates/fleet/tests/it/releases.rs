@@ -6,6 +6,7 @@ use crate::common;
 
 use common::Host;
 use fleet::releases::{self, Checked, Refusal, check};
+use provision::layout::release;
 use serde_json::json;
 use testing::fake_http::{self, Answer, Fake};
 
@@ -47,7 +48,7 @@ fn laptop(github: &Fake) -> Host {
 }
 
 fn all(tag: &str, arch: &str) -> Vec<String> {
-    releases::files(tag, arch).to_vec()
+    release::files(tag, arch).to_vec()
 }
 
 /// The paths GitHub was asked, in order.
@@ -80,7 +81,7 @@ fn the_latest_tag_with_every_file_passes_naming_the_tag_it_compared_against() {
         Checked {
             tag: "v0.9.3".to_owned(),
             latest: "v0.9.3".to_owned(),
-            files: releases::files("v0.9.3", "x86_64"),
+            files: release::files("v0.9.3", "x86_64"),
         }
     );
 }
@@ -187,7 +188,7 @@ fn only_the_latest_or_a_newer_pre_release_may_roll_out() {
 
 #[test]
 fn a_release_without_its_signature_is_no_asset_naming_the_signature() {
-    let [tarball, sha, sig] = releases::files("v0.9.3", "x86_64");
+    let [tarball, sha, sig] = release::files("v0.9.3", "x86_64");
     let g = fake("v0.9.3", "v0.9.3", &[tarball, sha]);
     let e = check(&laptop(&g), "v0.9.3", "amd64").unwrap_err();
     assert_eq!(
@@ -224,7 +225,7 @@ fn files_of_another_architecture_do_not_count() {
         e,
         Refusal::NoAsset {
             tag: "v0.9.3".to_owned(),
-            asset: releases::tarball("v0.9.3", "aarch64"),
+            asset: release::tarball("v0.9.3", "aarch64"),
         }
     );
 }
@@ -237,7 +238,7 @@ fn a_tag_with_no_release_is_no_asset_not_a_failed_read() {
         e,
         Refusal::NoAsset {
             tag: "v0.9.9".to_owned(),
-            asset: releases::tarball("v0.9.9", "x86_64"),
+            asset: release::tarball("v0.9.9", "x86_64"),
         }
     );
     assert_eq!(paths(&g), vec![LATEST.to_owned(), assets("v0.9.9")]);
@@ -313,7 +314,7 @@ fn the_arch_maps_as_arch_does_and_anything_else_is_refused_before_any_read() {
         let g = fake("v0.9.3", "v0.9.3", &all("v0.9.3", name));
         assert_eq!(
             check(&laptop(&g), "v0.9.3", given).unwrap().files[0],
-            releases::tarball("v0.9.3", name)
+            release::tarball("v0.9.3", name)
         );
     }
     for bad in ["riscv64", "", "i686"] {
@@ -326,45 +327,13 @@ fn the_arch_maps_as_arch_does_and_anything_else_is_refused_before_any_read() {
     }
 }
 
-// The copies against the originals in `industry::layout::release`, so a
-// change on either side fails here rather than drifting.
+// The names fleet asks a release for are provision's, the ones an install
+// downloads.
 
 #[test]
-fn repo_follows_industry() {
-    assert_eq!(releases::REPO, industry::layout::release::REPO);
-}
-
-#[test]
-fn arch_follows_industry() {
-    for m in [
-        "x86_64", "amd64", "aarch64", "arm64", "x86_64\n", "riscv64", "",
-    ] {
-        assert_eq!(
-            releases::arch(m),
-            industry::layout::release::arch(m),
-            "{m:?}"
-        );
-    }
-}
-
-#[test]
-fn tarball_and_files_follow_industry() {
-    for (tag, arch) in [
-        ("v0.2.0", "aarch64"),
-        ("v0.9.3", "x86_64"),
-        ("v1.0.0-rc.1", "x86_64"),
-    ] {
-        assert_eq!(
-            releases::tarball(tag, arch),
-            industry::layout::release::tarball(tag, arch)
-        );
-        assert_eq!(
-            releases::files(tag, arch),
-            industry::layout::release::files(tag, arch)
-        );
-    }
+fn the_files_are_named_for_the_tag_and_the_architecture() {
     assert_eq!(
-        releases::files("v0.2.0", "aarch64"),
+        release::files("v0.2.0", "aarch64"),
         [
             "industry-v0.2.0-linux-aarch64.tar.gz",
             "industry-v0.2.0-linux-aarch64.tar.gz.sha256",

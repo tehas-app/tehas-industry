@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 
 use fleet::Seconds;
 use fleet::keys::Key;
-use fleet::layout::Layout;
 use fleet::lock::{self, HELD, Holder, LOCK, Locked};
 use fleet::ticket::{self, Refused, TICKET_LIFE, Ticket};
 use fleet::unlock::{self, Form, Lock, Plan, Record, VOID, parse, status, utc, void_and_clear};
+use provision::layout::Layout;
 use testing::TestDir;
 
 const PLAN: &[u8] = br#"{"format":1,"industry":"tehas","settings":"","release":{"from":"","to":""},"factories":[]}"#;

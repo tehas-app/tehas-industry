@@ -14,16 +14,14 @@ path = "src/main.rs"
 [dependencies]
 factory-api = { path = "../factory-api" }
 github-client = { path = "../github-client" }
+# The host's layout and the names of industry's releases.
+provision = { path = "../provision" }
 queue = { path = "../queue" }
 ring.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 
 [dev-dependencies]
-# Only the tests: they pin the release names `releases` copies against
-# the originals, and the report tests use the host program's own version.
-# The library itself does not depend on `industry`.
-industry = { path = "../industry" }
 regex.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
 

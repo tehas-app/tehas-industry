@@ -16,8 +16,8 @@ use industry::host::names::{
     ConciergeNames, ObeyaNames, REFUSED, Sites, WizardNames, WorkshopNames, apply, caddyfile,
     caddyfile_of,
 };
-use industry::layout::Layout;
 use industry::workshop::CONTAINER;
+use provision::layout::Layout;
 use settings::bridge::{PREFIX, concierge_address, obeya_address, wizard_address};
 
 fn root() -> testing::TestDir {

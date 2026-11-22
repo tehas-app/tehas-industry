@@ -245,9 +245,19 @@ impl Backend for Incus {
     }
 }
 
-impl crate::liveness::Probe for Incus {
-    async fn exec(&self, args: &[String]) -> io::Result<Output> {
-        incus(&crate::liveness::exec_args(args), RUN_TIMEOUT).await
+impl Incus {
+    /// `args` run as root in the service container `container`, bounded as
+    /// a factory's command is. The liveness check's probe of the workshop
+    /// runs on it.
+    pub async fn exec_in(&self, container: &str, args: &[String]) -> io::Result<Output> {
+        incus(&Incus::exec_in_args(container, args), RUN_TIMEOUT).await
+    }
+
+    /// `incus exec <container> -- <args>`.
+    pub fn exec_in_args(container: &str, args: &[String]) -> Vec<String> {
+        let mut out = vec!["exec".to_owned(), container.to_owned(), "--".to_owned()];
+        out.extend(args.iter().cloned());
+        out
     }
 }
 

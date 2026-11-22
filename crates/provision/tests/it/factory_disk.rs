@@ -5,7 +5,7 @@
 use std::io;
 use std::sync::Mutex;
 
-use industry::backend::{Backend, DiskUnread, Output, read_disk};
+use provision::backend::{Backend, DiskUnread, Output, read_disk};
 
 const API: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "disk"]}"#;
 const NO_DISK: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit"]}"#;

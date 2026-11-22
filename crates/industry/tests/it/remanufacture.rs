@@ -498,7 +498,7 @@ fn sent_refuses_while_another_holds_the_lock() {
     let d = dir();
     let (repo, clone) = setup(&d);
     let st = state(&d);
-    let held = industry::lock_as(&st, "remanufacture-acme-web.lock").unwrap();
+    let held = settings::lock_as(&st, "remanufacture-acme-web.lock").unwrap();
     let out = sent(&repo, &["acme-web", "crates/old", "12"], &clone, &st);
     drop(held);
     assert_eq!(out.status.code(), Some(78));

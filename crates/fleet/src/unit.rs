@@ -16,8 +16,8 @@ use std::fmt;
 use std::path::Path;
 
 use crate::approval::{checked, on_root};
-use crate::layout::{Layout, USER};
 use crate::run::Runner;
+use provision::layout::{Layout, USER};
 
 /// The program the unit runs, under the layout's program directory.
 pub const PROGRAM: &str = "industry-fleet";

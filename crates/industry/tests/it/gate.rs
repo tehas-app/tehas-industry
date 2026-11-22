@@ -9,10 +9,10 @@ use std::process;
 use chrono::{DateTime, Utc};
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
-use industry::backend::Incus;
 use industry::gate::{Gated, parse};
-use industry::layout::Layout;
-use industry::layout::units::units;
+use provision::backend::Incus;
+use provision::layout::Layout;
+use provision::layout::units::units;
 use testing::TestDir;
 
 fn chat() -> settings::Workshop {
@@ -1180,7 +1180,7 @@ fn one_history_of_a_project_holds_its_lock() {
     // run does: the cursor of the lines is moved by one reader alone.
     let d = dir();
     let (repo, dir) = archive_repo(&d);
-    let held = industry::history::lock(&dir, "acme-web").unwrap();
+    let held = provision::history::lock(&dir, "acme-web").unwrap();
     let (code, out, err) = history_of(&repo);
     assert_eq!(code, 75, "{err}");
     assert!(out.is_empty(), "nothing printed: {out}");

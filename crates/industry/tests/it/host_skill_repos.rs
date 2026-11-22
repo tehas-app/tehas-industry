@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use industry::backend::Output;
-use industry::create::Runner;
 use industry::host::skill_repos::{
     Fetched, clashes, fetch, install_steps, installed, pending, resolve, skills_dir, skills_in,
 };
+use provision::backend::Output;
+use provision::create::Runner;
 use settings::{InstalledSkillRepo, SkillRepo};
 use testing::fake_http::{self, Answer};
 

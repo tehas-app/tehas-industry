@@ -7,15 +7,14 @@ use crate::common;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use industry::backend::{Backend, Output, RUN_TIMEOUT};
-use industry::create::Runner;
-use industry::hold::{self, Hold};
-use industry::lifecycle::{
+use provision::backend::{Backend, Output, RUN_TIMEOUT};
+use provision::create::Runner;
+use provision::hold::{self, Hold};
+use provision::lifecycle::{
     DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, drain_held,
     machine, start, stop, undrain, undrain_held, upgrade,
 };
@@ -1119,11 +1118,6 @@ fn factory_toml(tag: &str) -> String {
 }
 
 impl Dirs {
-    /// Where the test's `logger` writes, one line per call.
-    fn journal_path(&self) -> PathBuf {
-        self.root.join("journal")
-    }
-
     /// What `factories/a/factory.toml` says now.
     fn factory(&self) -> String {
         std::fs::read_to_string(self.repo.join("factories/a/factory.toml")).unwrap()
@@ -1584,7 +1578,7 @@ async fn upgrade_to_a_release_that_moves_a_pin_levels_the_tools_before_the_check
         ],
     );
     assert!(
-        said.contains(&industry::create::LEVEL_TOOLS.to_owned()),
+        said.contains(&provision::create::LEVEL_TOOLS.to_owned()),
         "{said:?}"
     );
 }
@@ -1702,7 +1696,7 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
             assert!(!text.contains("TEHAS_BOT_LOGIN"), "{text}");
         }
     }
-    let instance = industry::create::instance_on_machine("tehas");
+    let instance = provision::create::instance_on_machine("tehas");
     let dir = d.repo.join("factories/a");
     let pushed = early_pushes(&calls);
     // `incus file push <from> <to> --uid ...`: the machine's name is glued
@@ -2186,108 +2180,6 @@ async fn upgrade_without_a_tag_changes_no_settings() {
     );
 }
 
-/// Run the command itself against the settings of `d`: its exit code and
-/// its error. A `logger` and an `incus` of the test's come first on the
-/// PATH, so the command writes nothing to the test machine's journal and
-/// touches no machine; what it gave `logger` is in `d.journal_path()`.
-fn command(d: &Dirs, tag: &str) -> (i32, String) {
-    let bin = d.root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let scripts = [
-        (
-            "logger",
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
-                d.journal_path().display()
-            ),
-        ),
-        (
-            "incus",
-            "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
-        ),
-    ];
-    for (name, text) in scripts {
-        let path = bin.join(name);
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path = std::env::var("PATH").unwrap_or_default();
-    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
-        .args(["factory", "upgrade", "a", "--repo"])
-        .arg(&d.repo)
-        .arg("--secrets")
-        .arg(&d.secrets)
-        .arg("--tag")
-        .arg(tag)
-        .env("PATH", format!("{}:{path}", bin.display()))
-        .output()
-        .expect("the command runs");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
-}
-
-/// Run `script` in the settings checkout, failing the test when it fails.
-fn sh(dir: &Path, script: &str) {
-    let out = process::Command::new("bash")
-        .arg("-c")
-        .arg(script)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-#[test]
-fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
-    let d = Dirs::release("v1.30.0");
-    let (code, err) = command(&d, "0.9");
-    assert_eq!(code, 78, "{err}");
-    assert!(err.contains("release tag"), "{err}");
-    assert_eq!(d.factory(), factory_toml("v1.30.0"), "nothing was written");
-    let journal = std::fs::read_to_string(d.journal_path()).unwrap_or_default();
-    let lines: Vec<_> = journal.lines().collect();
-    assert_eq!(lines.len(), 2, "{journal}");
-    assert!(lines[0].starts_with("-t industry-factory -- "), "{journal}");
-    assert!(
-        lines[0].ends_with(" factory upgrade a: started"),
-        "{journal}"
-    );
-    assert!(
-        lines[1].contains(" factory upgrade a: stopped: "),
-        "{journal}"
-    );
-}
-
-#[test]
-fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
-    let d = Dirs::release("v1.30.0");
-    sh(
-        &d.repo,
-        "git init -q -b main . && git add factories/a/factory.toml industry.toml \
-         && git -c user.name=Test -c user.email=test@example.org commit -qm factory",
-    );
-    // A person's edit that is not committed yet.
-    std::fs::write(
-        d.repo.join("factories/a/factory.toml"),
-        factory_toml("v1.31.9"),
-    )
-    .unwrap();
-    let (code, err) = command(&d, "v1.31.0");
-    assert_eq!(code, 78, "{err}");
-    assert!(err.contains("not committed"), "{err}");
-    assert_eq!(
-        d.factory(),
-        factory_toml("v1.31.9"),
-        "the edit is left to its author"
-    );
-}
-
 #[tokio::test]
 async fn upgrade_without_a_tag_moves_a_release_factory_to_the_newest_release() {
     let d = Dirs::release("v1.30.0");
@@ -2401,7 +2293,7 @@ async fn upgrade_with_a_tag_asks_no_one_for_the_newest_release() {
 
 #[test]
 fn newer_orders_release_tags() {
-    use industry::lifecycle::newer;
+    use provision::lifecycle::newer;
     assert!(newer("v1.24.3", "v1.24.2"));
     assert!(newer("v1.32.0", "v1.31.9"));
     assert!(newer("v1.31.0", "v1.31.0-rc.1"));
@@ -2553,7 +2445,7 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
         ],
     );
     assert_eq!(
-        std::fs::read_to_string(industry::archive::cursor_path(&dir, "a")).unwrap(),
+        std::fs::read_to_string(provision::archive::cursor_path(&dir, "a")).unwrap(),
         "5-1-1\n"
     );
     assert!(
@@ -2616,9 +2508,9 @@ async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
     std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
     // A copy an earlier run left: this fake gives no standard input, so its
     // post does not reach the warehouse.
-    let pending = industry::analytics::pending_dir(&dir);
+    let pending = provision::analytics::pending_dir(&dir);
     std::fs::create_dir_all(&pending).unwrap();
-    let copy = pending.join(industry::analytics::pending_name("a", 1_792_000_000));
+    let copy = pending.join(provision::analytics::pending_name("a", 1_792_000_000));
     std::fs::write(&copy, b"SQLite format 3\0").unwrap();
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
@@ -2665,7 +2557,7 @@ async fn an_archive_another_run_holds_stops_the_upgrade_before_the_drain() {
     let mut d = Dirs::release("v1.31.0");
     let f = upgradable("v1.30.0", "v1.31.0");
     let dir = archived(&mut d, &f);
-    let _held = industry::archive::lock(&dir, "a").unwrap();
+    let _held = provision::archive::lock(&dir, "a").unwrap();
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
@@ -2721,8 +2613,8 @@ fn the_archive_lock_makes_the_history_directory() {
     let d = Dirs::release("v1.31.0");
     let dir = d.root.join("archive");
     std::fs::create_dir_all(&dir).unwrap();
-    let _lock = industry::archive::lock(&dir, "a").unwrap();
-    let history = industry::archive::history_dir(&dir, "a");
+    let _lock = provision::archive::lock(&dir, "a").unwrap();
+    let history = provision::archive::history_dir(&dir, "a");
     let mode = std::fs::metadata(&history).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, industry::archive::HISTORY_DIR_MODE);
+    assert_eq!(mode, provision::archive::HISTORY_DIR_MODE);
 }

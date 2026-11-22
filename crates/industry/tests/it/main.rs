@@ -4,17 +4,13 @@
 
 mod common;
 
-mod adopt;
+mod adopt_command;
 mod alerts;
-mod archive;
+mod bootstrap_download;
 mod concierge;
-mod create;
-mod disk;
-mod factory_disk;
+mod disk_command;
 mod gate;
-mod github;
 mod github_setup;
-mod history;
 mod host_check;
 mod host_creds;
 mod host_fleet;
@@ -26,10 +22,9 @@ mod host_preflight;
 mod host_release;
 mod host_settings;
 mod host_skill_repos;
-mod host_units;
 mod host_upgrade;
-mod journal;
-mod lifecycle;
+mod journal_command;
+mod lifecycle_command;
 mod liveness;
 mod r#loop;
 mod mcp_records;

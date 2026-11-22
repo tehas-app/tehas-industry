@@ -5,10 +5,10 @@ use crate::common;
 use std::collections::BTreeMap;
 use std::io;
 
-use industry::backend::Output;
-use industry::create::Runner;
-use industry::github::{App, Scope};
 use industry::millwright::{act_as, factories};
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::github::{App, Scope};
 use settings::{Decides, Millwright};
 
 const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
@@ -216,7 +216,7 @@ fn a_host_start_is_taken_only_from_an_answer_that_records_it() {
 /// `HOME`, as the refresh ask does.
 #[test]
 fn incus_runs_tehas_start_as_the_factory_s_user() {
-    let i = industry::backend::Incus {
+    let i = provision::backend::Incus {
         user: "tehas".to_owned(),
     };
     assert_eq!(

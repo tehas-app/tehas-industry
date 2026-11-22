@@ -5,8 +5,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use fleet::layout::Layout;
 use fleet::lock::{self, HELD, Holder, LOCK, Locked};
+use provision::layout::Layout;
 use testing::TestDir;
 
 /// A host under `dir` with the fleet state directory made, as

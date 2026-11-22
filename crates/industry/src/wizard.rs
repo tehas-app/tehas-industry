@@ -30,12 +30,12 @@ use settings::Settings;
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
-use crate::create::{self, Runner, Step, run_steps};
-use crate::layout::Layout;
 use crate::workshop::{
     PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
     put_in, strings, unless, word,
 };
+use provision::create::{self, Runner, Step, run_steps};
+use provision::layout::Layout;
 use settings::bridge::wizard_address;
 
 /// The container, and the user that runs the service in it.
@@ -678,7 +678,7 @@ pub fn create<R: Runner>(
     let container = match (&s.wizard, on.is_empty()) {
         (Some(w), false) => {
             let config = config_json(s)?;
-            let answers = crate::layout::answers::load(l).map_err(Stop::Settings)?;
+            let answers = provision::layout::answers::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
                 let problems = names_problems(s, &suffix);
                 if !problems.is_empty() {

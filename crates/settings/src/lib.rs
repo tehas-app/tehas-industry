@@ -426,10 +426,12 @@ pub mod bridge;
 pub mod deploy_gate;
 pub mod edit;
 pub mod envfile;
+mod lock;
 pub mod release_parse;
 pub mod secrets;
 
 pub use atomic::write_atomic;
+pub use lock::{Held, Locked, lock_as};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

@@ -463,7 +463,7 @@ pub fn frozen_line(f: &Frozen) -> String {
         f.factory,
         f.issue,
         f.container,
-        crate::alerts::stamp(f.at)
+        wire::stamp(f.at)
     )
 }
 
@@ -668,7 +668,7 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
     for stop in &finding.stops {
         let when = stop
             .ended
-            .map(|t| format!(" at {}", crate::alerts::stamp(t)))
+            .map(|t| format!(" at {}", wire::stamp(t)))
             .unwrap_or_default();
         out.push(format!(
             "{}: #{} was stopped by its factory for its disk{when}",
@@ -680,7 +680,7 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
             out.push(format!(
                 "{}: the clean after a disk stop failed at {}; it is tried again {} s after",
                 o.factory,
-                crate::alerts::stamp(t),
+                wire::stamp(t),
                 ACT_AGAIN
             ));
         }

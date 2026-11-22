@@ -407,11 +407,11 @@ pub async fn once(
         say("no factory has [om]; nothing to read");
         return Ok(true);
     }
-    let shared = crate::create::shared_tokens(secrets, repo).map_err(Stop::Settings)?;
+    let shared = provision::create::shared_tokens(secrets, repo).map_err(Stop::Settings)?;
     let id = settings::app_id(s, &shared).map_err(Stop::Settings)?;
     let app = github_client::App::from(id, &settings::app_key(&shared).map_err(Stop::Settings)?)
         .map_err(Stop::Settings)?;
-    let client = github_client::Client::new(crate::github::AGENT, app);
+    let client = github_client::Client::new(provision::github::AGENT, app);
     let mut clean = true;
     for (f, outbox) in factories {
         if f.app.is_some() {

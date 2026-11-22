@@ -24,7 +24,6 @@ pub mod control;
 pub mod github;
 pub mod hex;
 pub mod keys;
-pub mod layout;
 pub mod lock;
 pub mod plan;
 pub mod pull_request;

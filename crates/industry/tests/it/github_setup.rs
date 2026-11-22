@@ -12,15 +12,15 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use common::Script;
-use industry::backend::Output;
-use industry::create::Runner;
-use industry::github::App;
 use industry::host::github_setup::{
     self, Clock, Converted, Done, Options, PERMISSIONS, code_of, data_link, form_url, manifest,
 };
 use industry::host::prompt::Never;
-use industry::layout::Layout;
-use industry::layout::answers::Answers;
+use provision::backend::Output;
+use provision::create::Runner;
+use provision::github::App;
+use provision::layout::Layout;
+use provision::layout::answers::Answers;
 use testing::fake_http;
 
 /// A key made for these tests alone.
