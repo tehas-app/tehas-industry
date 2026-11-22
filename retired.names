@@ -505,6 +505,11 @@ Action::Change	#1585
 # provision::layout::release::verify_industry with industry's key.
 \bverify_with\b	#1583
 
+# tehas 0.x's name for TEHAS_MAX_CYCLES: 1.0 refuses it in a factory's
+# instance.env, so no host holds it and its check went at I12's seventh
+# pull request.
+TEHAS_TICKET_CONCURRENCY	#1587
+\bRENAMED_MAX_CYCLES\b	#1587
 # Test-only helpers and the mw-mem script lever, removed at I12's second
 # pull request: nothing but a test read them.
 \bset_releases\b	#1586
