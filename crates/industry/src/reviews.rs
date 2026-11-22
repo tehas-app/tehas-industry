@@ -27,9 +27,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use control::refresh::{Closing, Mergeable, Pull};
 use decision::Seconds;
 use github_client::Client;
+use industry_loop::control::refresh::{Closing, Mergeable, Pull};
 use queue::pull::{self, Mark};
 use queue::ticket::label::{AWAITING_MERGE, REFRESHING, RUNNING};
 use serde_json::{Value, json};

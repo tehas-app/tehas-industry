@@ -2274,7 +2274,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     let mut last: Option<Settings> = None;
     let mut said_refused = settings::Refused::new();
 
-    let period = u64::try_from(control::PERIOD).unwrap_or(30);
+    let period = u64::try_from(industry_loop::control::PERIOD).unwrap_or(30);
     let mut interval = tokio::time::interval(Duration::from_secs(period));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {

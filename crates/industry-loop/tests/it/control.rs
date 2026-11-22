@@ -1,8 +1,8 @@
 //! A factory's status into the decision, and an allowance into a limit.
 
-use control::{Answer, LIMIT_FOR, Sent, limit_to_send, observe, reason};
 use decision::{Allowance, Priority, Why};
 use factory_api::Status;
+use industry_loop::control::{Answer, LIMIT_FOR, Sent, limit_to_send, observe, reason};
 use serde_json::{Value, json};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
@@ -65,7 +65,7 @@ fn a_limit_in_an_unknown_state_starts_nothing_like_a_pause() {
     let s = status(|v| {
         v["limit"] = json!({"state": "frozen", "cycles": 3, "until": "2026-10-17T14:05:00Z"})
     });
-    assert!(!control::limit_known(&s.limit));
+    assert!(!industry_loop::control::limit_known(&s.limit));
     let r = observe("a", Priority::Normal, Answer::Status(&s), 0, false)
         .report
         .unwrap();

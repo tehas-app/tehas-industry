@@ -12,7 +12,7 @@ use crate::line;
 use crate::liveness;
 use crate::tick::{Memory, why_text};
 use crate::usage;
-use control::refresh::{self, Outcome};
+use industry_loop::control::refresh::{self, Outcome};
 use wire::refreshes::{Ask as RefreshAsk, Held as RefreshHeld, Hold as RefreshHold, Refreshes};
 
 /// The snapshot's file in the loop's state directory.
@@ -20,7 +20,7 @@ pub const STATUS: &str = "status.json";
 
 /// A snapshot older than this says the loop may have stopped: its limits
 /// last three periods.
-pub const STOPPED_AFTER: Seconds = 3 * control::PERIOD;
+pub const STOPPED_AFTER: Seconds = 3 * industry_loop::control::PERIOD;
 
 fn priority_word(p: Priority) -> &'static str {
     match p {
@@ -220,7 +220,9 @@ pub fn schedule(s: &Snapshot, factory: &str, now: Seconds) -> Option<Schedule> {
             .find(|f| f.name == factory)
             .map(|f| (p, f))
     })?;
-    let limit_until = f.limit_at.map(|at| at + Seconds::from(control::LIMIT_FOR));
+    let limit_until = f
+        .limit_at
+        .map(|at| at + Seconds::from(industry_loop::control::LIMIT_FOR));
     let age = now - s.at;
     Some(Schedule {
         at: s.at,

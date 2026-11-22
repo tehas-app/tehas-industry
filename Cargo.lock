@@ -325,18 +325,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "control"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "decision",
- "factory-api",
- "queue",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -921,7 +909,6 @@ dependencies = [
  "base64",
  "chrono",
  "concierge",
- "control",
  "decision",
  "engineer",
  "factory-api",
@@ -929,6 +916,7 @@ dependencies = [
  "futures-util",
  "gateway",
  "github-client",
+ "industry-loop",
  "mcp",
  "millwright",
  "minisign-verify",
@@ -949,6 +937,18 @@ dependencies = [
  "toml",
  "wire",
  "wizard",
+]
+
+[[package]]
+name = "industry-loop"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "decision",
+ "factory-api",
+ "queue",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

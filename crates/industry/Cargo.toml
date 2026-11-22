@@ -9,7 +9,7 @@ publish.workspace = true
 
 [dependencies]
 millwright = { path = "../millwright" }
-control = { path = "../control" }
+industry-loop = { path = "../industry-loop" }
 decision = { path = "../decision" }
 # `industry engineer scores` and the scoring counts of `industry status`
 # read the engineer's store through its library.

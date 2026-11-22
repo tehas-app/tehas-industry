@@ -1,7 +1,7 @@
 [package]
-name = "control"
+name = "industry-loop"
 version = "0.1.0"
-description = "The loop's pure parts: a factory's status into the decision, an allowance into tehas limit set"
+description = "The industry's loop; its control module holds the pure parts: a factory's status into the decision, an allowance into tehas limit set"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
