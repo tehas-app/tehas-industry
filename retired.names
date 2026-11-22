@@ -387,16 +387,16 @@ workshop_auth::authorize_url	#1571
 # prototypes of `tehas status --json`, the tehas:prototype label and the
 # Protolab timer. Industry goes first. factory-api's Prototype and
 # Status::prototypes go, and the ticket page's Prototype stage with them.
-\bPrototype\b	#PRNUM
-.prototypes	#PRNUM
-tehas:prototype	#PRNUM
-label::PROTOTYPE	#PRNUM
-progress::Lab	#PRNUM
-\blab_url\b	#PRNUM
-\bproto_mark\b	#PRNUM
-Mark::Skip	#PRNUM
-Part::Ago	#PRNUM
-tk-m-skip	#PRNUM
-tk-c-proto	#PRNUM
-Protolab	#PRNUM
-protolab	#PRNUM
+\bPrototype\b	#1577
+.prototypes	#1577
+tehas:prototype	#1577
+label::PROTOTYPE	#1577
+progress::Lab	#1577
+\blab_url\b	#1577
+\bproto_mark\b	#1577
+Mark::Skip	#1577
+Part::Ago	#1577
+tk-m-skip	#1577
+tk-c-proto	#1577
+Protolab	#1577
+protolab	#1577
