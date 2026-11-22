@@ -112,6 +112,14 @@ or the wrong one.
 | millwright.env keys (MW_*) | settings for some, bash for the rest | skills/millwright/scripts/mw-env.sh (255 lines of bash), millwright reserved.rs, mem/mod.rs; the default config dir in 5 places |
 | Key minimum length | settings `GATEWAY_KEY_MIN` | industry/src/obeya.rs:362 and wizard.rs:382 `KEY_MIN` |
 
+### The network and the clock
+
+| Piece of knowledge | Owner | Also known in (counts) |
+| --- | --- | --- |
+| Where a key may travel: https to any host, plain http only to a local address, and a URL that carries no key (`is_server_url`) | net::safe_hosts (since I7 step 3; settings/src/safe_hosts.rs and settings `is_server_url` before) | settings checks each URL of the files by its text (`key_url_problems`); the configs of concierge, gateway, mcp (lib.rs, chat.rs, server.rs), wizard and workshop (config.rs, relay.rs) ask `net::safe_hosts::problem` at load. net takes the landing site's name from its caller (settings passes `INDUSTRY_NAME`) |
+| The outbound connector, which holds that rule at the address it dials | net `https`, `https_only`, `https_tuned`, `Https`, `Resolver` (since I7 step 3; web-kit/src/connect.rs before) | every outbound client builds on it: github-client, model-client, mcp, gateway, patrol, wizard, workshop |
+| The wall clock, seconds since the epoch | net `now` (since I7 step 3; web-kit/src/util.rs before), until R3 injects clocks | called in 21 files of 9 crates (industry 5, workshop 4, wizard 3, concierge 2, github-client 2, millwright 2, engineer, mcp, patrol 1 each); `core-effects` holds it out of the core |
+
 ### Industry's own services and files
 
 | Piece of knowledge | Owner | Also known in (counts) |
@@ -216,7 +224,7 @@ or the wrong one.
 | `mcp::server::Reader` | industry's records for the MCP server (building) | industry::mcp `schedule`, `spend` | closures | the supplier's: `Fn(&str) -> Result<Value>` |
 | gateway model servers (no trait) | forwarding a pool's calls | hyper Client | fake model servers | the supplier's (adapter) |
 | gateway records sink | appending usage records | a tokio writer | a channel | ours |
-| `web_kit::Resolver` | DNS lookup | GaiResolver | tests | ours |
+| `net::Resolver` (web-kit's before I7 step 3) | DNS lookup | GaiResolver | tests | ours |
 | patrol `fetch::Fetch` | downloads for sync | `Https` | a Table fake | the supplier's: URLs |
 | patrol `Sandbox` (no trait) | running the scanner as patrol-scan | sudo, unshare, setpriv | a stand-in script | the supplier's |
 | patrol git, remanufacture `read::Product` (no traits) | reading a clone | git | real git | the supplier's |
@@ -296,29 +304,30 @@ fork, with the changes since named. Lines of `src/` in brackets.
 
 - factory-api (5,707): none
 - wire (713): factory-api, queue
-- settings (7,777): decision, queue (since I3, for `bot_login`)
-- web-kit (911): settings
+- settings (7,777): decision, queue (since I3, for `bot_login`), net (since I7 step 3, for the safe hosts)
+- net (416, since I7 step 3; web-kit's connector and clock, settings' safe hosts): none
+- web-kit (644; 911 at the fork): none since I7 step 3 (settings at the fork)
 - testing (2,903): none (dev only)
 
 **Adapters:**
 
-- github-client (3,142): web-kit (github-app folded in as `app` at I7)
+- github-client (3,142): net (github-app folded in as `app` at I7; web-kit before I7 step 3)
 - gate-client (134): factory-api
-- model-client (400): web-kit
-- mcp (4,569): factory-api, queue, settings, web-kit (it also holds a CLI and a server)
-- gateway (2,250): settings, web-kit
+- model-client (400): net (web-kit before I7 step 3)
+- mcp (4,569): factory-api, net, queue, settings, web-kit (it also holds a CLI and a server)
+- gateway (2,250): net, settings, web-kit
 
 **Shell and features:**
 
-- millwright (15,796): factory-api, github-client, model-client, queue, rubrics, settings, web-kit, wire
-- engineer (4,438): factory-api, github-client, mcp, millwright, model-client, queue, rubrics, settings, web-kit
-- workshop (36,685): factory-api, gate-client, github-client, mcp, model-client, queue, settings, web-kit, wire (dev: millwright)
-- wizard (4,823): factory-api, github-client, model-client, settings, ticket-text, web-kit
-- concierge (3,832): factory-api, github-client, mcp, model-client, queue, settings, web-kit
-- patrol (4,034): settings, web-kit
+- millwright (15,796): factory-api, github-client, model-client, net, queue, rubrics, settings, web-kit, wire
+- engineer (4,438): factory-api, github-client, mcp, millwright, model-client, net, queue, rubrics, settings, web-kit
+- workshop (36,685): factory-api, gate-client, github-client, mcp, model-client, net, queue, settings, web-kit, wire (dev: millwright)
+- wizard (4,823): factory-api, github-client, model-client, net, settings, ticket-text, web-kit
+- concierge (3,832): factory-api, github-client, mcp, model-client, net, queue, settings, web-kit
+- patrol (4,034): net, settings, web-kit
 - remanufacture (739): none
 - fleet (3,182): factory-api, github-client, queue, settings, web-kit (dev: industry)
-- industry (29,034): control, decision, engineer, factory-api, fleet, gateway, github-client, millwright, patrol, queue, remanufacture, settings, ticket-text, web-kit, wire (dev: concierge, wizard, mcp)
+- industry (29,034): control, decision, engineer, factory-api, fleet, gateway, github-client, millwright, net, patrol, queue, remanufacture, settings, ticket-text, web-kit, wire (dev: concierge, wizard, mcp)
 - xtask (4,071): web-kit
 
 **R8 breaks in the graph:**
@@ -327,7 +336,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - control depends on factory-api and reads tehas's `Status` fields in `observe` (control/src/lib.rs:11,35-84), its `Limit` and `LimitSet` (lib.rs:97-140) and tehasbot's exit outcomes in `refresh` (refresh.rs:23,413-472) (`core-inward` 1). A status type of control's own would copy most of `Status`, so I3 left it to I7, which folds control.
 - queue takes GitHub's issue node as `Value` (blocked.rs:130-319) and control parses GitHub's mergeable words (refresh.rs:54-66): supplier shapes inside the core, though no import shows it (`core-untyped` 8, `core-supplier-words` 23).
 - At the fork rubrics read its directory itself (`load_dir`), and only tests called it. Since I3 the caller reads the files and `RubricSet::from_files` parses them (`core-effects` 0).
-- web-kit, a helper every adapter uses, depends on settings, the shell's loader. web-kit/src/util.rs is grouped by kind (hex, the constant-time compare, the clock, random bytes).
+- At the fork web-kit, a helper every adapter uses, depended on settings, the shell's loader, for its connector's rule (`settings::safe_hosts::is_local_ip`). Since I7 step 3 the connector and the safe hosts are net's, so the break is gone (`shared-inward` 0). web-kit/src/util.rs is grouped by kind (hex, the constant-time compare, random bytes; the clock went to net).
 - The adapters gateway and mcp depend on settings directly, so a supplier's adapter reads the industry's files.
 - engineer and industry depend on millwright, a feature crate, for more than its general GitHub client. industry runs the millwright pass itself (industry/src/millwright.rs uses `millwright::run`, `facts` and `tickets`; main.rs:1442) and uses `millwright::github::Gh` at host/creds.rs:433. engineer uses `millwright::file_issue` (findings.rs:25, config.rs:23,58) and `Gh` (main.rs:243-254). Moving `Gh` into github-client alone does not break either dependency.
 - fleet dev-depends on industry, which depends on fleet.
@@ -365,7 +374,7 @@ edge checks of a new crate come in the pull request that creates it.
   markdown): none
 - testing (dev only): none
 
-web-kit goes (D2), so the break web-kit -> settings goes with it.
+web-kit goes (D2). Its break web-kit -> settings went at step 3, with the connector, which was the edge's only reader.
 
 **3. Adapters, and settings beside them** (an adapter names no settings
 and no shell crate, `adapters-inward`; settings names no adapter or shell
@@ -553,7 +562,7 @@ the departure is named.
 - The core reads no files since I3 (`core-effects` 0): rubrics takes its files from its caller.
 - industry tick.rs reads the gateway's SQLite and disk.json inside the turn (tick.rs:1286,1170-1177); status::view reads the disk (status.rs:245-256).
 - Effects beside the pure parts in one module: workshop milestones.rs:703-720, feed.rs:49, activity.rs:55-106, liveness.rs:506-516, record.rs:224-249; github.rs:2732-2748; industry usage.rs:70-100, om.rs; gateway records.rs:461-474 (`rotated_name` probes the filesystem); mcp scores.rs:246-301.
-- Mixed rules and effects: workshop auth.rs:388-596 (rules with random and network); session.rs:179-181 reads HOME in path builders; industry create.rs:755 reads the wall clock while `pause` is injected; lifecycle.rs:899 calls `web_kit::now()`.
+- Mixed rules and effects: workshop auth.rs:388-596 (rules with random and network); session.rs:179-181 reads HOME in path builders; industry create.rs:755 reads the wall clock while `pause` is injected; lifecycle.rs:899 calls `net::now()` (`web_kit::now()` before I7 step 3).
 - No plan and execute split in long flows: industry create.rs:2536-2763 (install), fleet push.rs:440-502 (a crash between `switch -c` and the switch back leaves the checkout on the branch).
 - The turn loops of the concierge and the wizard mix decisions with store writes and calls (concierge/src/turn.rs:193-307, wizard/src/turn.rs:203-344).
 
@@ -572,10 +581,10 @@ the departure is named.
 
 ### R5 Deep modules
 
-- `tests-reach` (259 at its start, 260 since #1556 added github-client's `app`) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
+- `tests-reach` (259 at I7's first PR, 260 since #1556 added github-client's `app`, 259 since step 3, net, #1557) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
 - God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
 - God modules: workshop/src/web.rs (5,351 lines; `App` has 29 fields and 48 pub methods), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter); workshop/src/milestones.rs (2,144), session.rs (1,482); industry/src/workshop.rs (1,807), tick.rs (1,376); mcp/src/main.rs (1,369). The `public-items` report lists the widest modules.
-- mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (connector, replies, theme, gzip, modules, clock, random).
+- mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (replies, theme, gzip, modules, random, secrets; the connector and the clock went to net at I7 step 3).
 - Pass-throughs: workshop `Gh` (11 forwarding methods, github.rs:799-870), github-client (lib.rs:447-449,589-597,897-912), industry/src/github.rs (6 wrappers, each building `Http::new` again, lines 114-241), settings `pub use atomic::write_atomic`, fleet hex.rs:3, web-kit's double paths.
 - Wide all-pub data: tick::Memory 24 pub fields, built 93 times in tests; Settings 24 pub fields; engineer 167 pub fields; queue's structs.
 - Dead or test-only code: settings deploy_gate.rs and release_parse.rs; concierge's filing remnants (store.rs:587,639,788, limits.rs:137, draft.rs:14,19); fleet's approval, unit, rollout, push, pull_request, releases and report entry points; industry/src/mcp.rs. (wizard's unused github-app dependency went at I7.)
@@ -610,7 +619,7 @@ the departure is named.
 See "R8 breaks in the graph" under "Crate graph" (`core-inward` 1, control's
 factory-api; queue's settings went in I3). Since I7's first pull request two
 more edge checks hold the graph: `adapters-inward` 2 (gateway and mcp name
-settings) and `shared-inward` 1 (web-kit names settings). The target graph,
+settings) and `shared-inward` 1 (web-kit named settings), 0 since step 3 (net). The target graph,
 with its layers, is under "Crate graph", "The target (I7)".
 
 ### R9 and R10

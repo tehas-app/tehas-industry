@@ -32,7 +32,7 @@ use millwright::release;
 use millwright::reserved;
 use millwright::stale;
 use millwright::sweep;
-use web_kit::now;
+use net::now;
 
 const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [args]
        industry-millwright overlap --repo OWNER/NAME <issue>

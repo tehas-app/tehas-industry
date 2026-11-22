@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use net::now;
 use patrol::copy::Copy;
 use patrol::fetch::Https;
 use patrol::next::{self, Target};
@@ -14,7 +15,6 @@ use patrol::record::{self, Scan, Store};
 use patrol::sandbox::{self, Sandbox};
 use patrol::scan::{Options, Report};
 use patrol::{clone, copy, crates, provenance, scan, targets};
-use web_kit::now;
 
 const USAGE: &str =
     "usage: industry-patrol sync [--target OWNER/NAME --clone DIR] [--dir DIR] [--settings DIR]

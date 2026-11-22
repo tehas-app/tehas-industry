@@ -1303,7 +1303,7 @@ async fn a_spent_budget_holds_the_sync_until_the_reset_and_is_said_once() {
             .filter(|r| *r == "POST /graphql")
             .count()
     };
-    let reset = web_kit::now() + 2;
+    let reset = net::now() + 2;
     github.with(|script| fake_github::Script {
         limited: Some(fake_github::Limited {
             graphql: true,
@@ -1328,7 +1328,7 @@ async fn a_spent_budget_holds_the_sync_until_the_reset_and_is_said_once() {
         limited: None,
         ..script
     });
-    while web_kit::now() <= reset {
+    while net::now() <= reset {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     queue_pass(&s).await;

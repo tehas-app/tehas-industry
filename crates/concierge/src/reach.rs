@@ -185,7 +185,7 @@ impl Live {
             tools: None,
             repo_said: None,
         };
-        gate::next(&stored, &nothing, &site.repo, web_kit::now())
+        gate::next(&stored, &nothing, &site.repo, net::now())
     }
 
     /// Takes `look` for `factory`, and gives the state it comes to. What was
@@ -272,11 +272,11 @@ impl Live {
     }
 
     fn kept(&self, factory: &str, what: &str) -> Option<Value> {
-        locked(&self.kept).get(factory, what, web_kit::now())
+        locked(&self.kept).get(factory, what, net::now())
     }
 
     fn keep(&self, factory: &str, what: &str, value: &Value) {
-        locked(&self.kept).put(factory, what, value.clone(), web_kit::now());
+        locked(&self.kept).put(factory, what, value.clone(), net::now());
     }
 }
 

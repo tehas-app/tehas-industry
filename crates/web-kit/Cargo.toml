@@ -1,7 +1,7 @@
 [package]
 name = "web-kit"
 version = "0.1.0"
-description = "What the web servers and clients share: the connector that sends plain http only to a local address, the reply helpers, bearer parsing, and the small helpers of util"
+description = "What the web servers share: the reply helpers, bearer parsing, and the small helpers of util"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -14,13 +14,8 @@ bytes.workspace = true
 flate2.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
-hyper-rustls.workspace = true
-hyper-util.workspace = true
 ring.workspace = true
 serde_json.workspace = true
-settings = { path = "../settings" }
-tokio.workspace = true
-tower-service.workspace = true
 
 [dev-dependencies]
 testing = { path = "../testing" }

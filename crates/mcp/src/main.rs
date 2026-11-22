@@ -27,8 +27,8 @@ use std::time::Duration;
 use factory_api::mcp as answers;
 use mcp::chat::{self, Answer, Chat, ChatError};
 use mcp::{Client, McpError, records, records::Records, verbs};
+use net::now;
 use serde_json::{Value, json};
-use web_kit::now;
 
 const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp status [--json]

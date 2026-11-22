@@ -13,10 +13,10 @@ bytes.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+net = { path = "../net" }
 ring.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes"] }

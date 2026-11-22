@@ -1,9 +1,8 @@
-//! Where a key may travel: the rule of `settings::safe_hosts`, and the names
-//! the industry MCP server's caller key may not take.
+//! Where a key may travel: the rule of `net::safe_hosts`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use settings::safe_hosts::{Names, is_local_ip, local_suffix, problem};
+use net::safe_hosts::{Names, is_local_ip, local_suffix, problem};
 
 // This repository holds no private address as text (scripts/check-generic.sh),
 // so the private ones are made from their parts.
@@ -71,18 +70,27 @@ fn local_addresses_are_this_machine_the_private_networks_and_the_documentation_r
 
 #[test]
 fn the_local_suffix_is_a_plain_http_landing_site_s() {
-    assert_eq!(local_suffix(Some("http://industry.tehas")), Some("tehas"));
-    assert_eq!(local_suffix(Some("http://industry.lan:8080")), Some("lan"));
     assert_eq!(
-        local_suffix(Some("http://industry.corp.example")),
+        local_suffix("industry", Some("http://industry.tehas")),
+        Some("tehas")
+    );
+    assert_eq!(
+        local_suffix("industry", Some("http://industry.lan:8080")),
+        Some("lan")
+    );
+    assert_eq!(
+        local_suffix("industry", Some("http://industry.corp.example")),
         Some("corp.example")
     );
     // An https landing site says nothing about plain http, and a landing
     // site that is not `industry.` names no suffix.
-    assert_eq!(local_suffix(Some("https://industry.example.org")), None);
-    assert_eq!(local_suffix(Some("http://dash.tehas")), None);
-    assert_eq!(local_suffix(Some("http://industry")), None);
-    assert_eq!(local_suffix(None), None);
+    assert_eq!(
+        local_suffix("industry", Some("https://industry.example.org")),
+        None
+    );
+    assert_eq!(local_suffix("industry", Some("http://dash.tehas")), None);
+    assert_eq!(local_suffix("industry", Some("http://industry")), None);
+    assert_eq!(local_suffix("industry", None), None);
 }
 
 #[test]
@@ -154,64 +162,4 @@ fn a_url_that_could_carry_a_key_itself_is_refused() {
     ] {
         assert!(problem(url, Names::AtConnect).is_some(), "{url}");
     }
-}
-
-// --- The caller's key of the industry MCP server (#1196) --------------------
-
-/// The rule asks the names industry makes, from the functions that make
-/// them, so a change to any of them is seen here.
-#[test]
-fn the_caller_key_is_named_apart_from_every_other_key() {
-    let none: [&str; 0] = [];
-    let caller = settings::mcp_caller_key_env();
-    assert_eq!(settings::other_key_of(&caller, ["acme-web"], none), None);
-    for other in [
-        settings::mcp_key_env("acme-web"),
-        settings::mcp_key_env("anything"),
-        settings::concierge_mcp_key_env("acme-web"),
-        settings::gateway_key_env("acme-web"),
-        settings::gateway_key_env(settings::MILLWRIGHT),
-        settings::gateway_key_env(settings::CONCIERGE),
-        settings::developer_key_env("alice"),
-        settings::sender_key_env("obeya"),
-        settings::ENGINEER_GATEWAY_KEY.to_owned(),
-        settings::WIZARD_KEY.to_owned(),
-        settings::OBEYA_KEY.to_owned(),
-        settings::GITHUB_APP_KEY.to_owned(),
-        settings::MILLWRIGHT_TOKEN.to_owned(),
-        "INDUSTRY_WORKSHOP_APP_KEY".to_owned(),
-        settings::FACTORY_APP_KEY.to_owned(),
-        settings::WAREHOUSE_ARCHIVE_KEY.to_owned(),
-        settings::DEPLOY_TOKEN.to_owned(),
-        "INDUSTRY_OAUTH_CLIENT_SECRET".to_owned(),
-    ] {
-        assert!(
-            settings::other_key_of(&other, ["acme-web"], none).is_some(),
-            "{other}"
-        );
-    }
-    // A model server's token.
-    assert!(
-        settings::other_key_of(
-            "INDUSTRY_MODEL_TOKEN_MAIN",
-            none,
-            ["INDUSTRY_MODEL_TOKEN_MAIN"]
-        )
-        .is_some()
-    );
-    assert_eq!(
-        settings::other_key_of("INDUSTRY_MODEL_TOKEN_MAIN", none, none),
-        None
-    );
-}
-
-/// A factory named `mcp-caller` folds to the caller's own name, so that
-/// factory's gateway key would open the MCP server.
-#[test]
-fn a_factory_whose_gateway_key_is_the_caller_s_name_is_named() {
-    let none: [&str; 0] = [];
-    let caller = settings::mcp_caller_key_env();
-    assert_eq!(settings::gateway_key_env("mcp-caller"), caller);
-    let held = settings::other_key_of(&caller, ["acme-web", "mcp-caller"], none).unwrap();
-    assert!(held.contains("mcp-caller"), "{held}");
 }

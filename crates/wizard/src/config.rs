@@ -75,7 +75,7 @@ pub fn problems(c: &Config) -> Vec<String> {
     let w = &c.wizard;
     // A key goes to each of the two: the gateway's and the wizard's own.
     let key_url = |url: &str, what: &str| {
-        settings::safe_hosts::problem(url, settings::safe_hosts::Names::AtConnect)
+        net::safe_hosts::problem(url, net::safe_hosts::Names::AtConnect)
             .map(|p| format!("{what}: {p}"))
     };
     let gateway = key_url(&c.gateway_url, "gateway_url");

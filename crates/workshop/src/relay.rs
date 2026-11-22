@@ -57,12 +57,12 @@ pub fn listen_addr(text: &str) -> Result<SocketAddr, String> {
 
 /// A gateway's URL as the settings take it, with no slash at its end.
 /// Requests keep their own path after it. The key goes there, so it is held
-/// to the rule of where a key may go (`settings::safe_hosts`): https, or
+/// to the rule of where a key may go (`net::safe_hosts`): https, or
 /// plain http to a local address, which the connector checks again for a
 /// name at the connect.
 fn gateway_root(url: &str) -> Result<String, String> {
     let root = url.trim_end_matches('/');
-    if let Some(p) = settings::safe_hosts::problem(root, settings::safe_hosts::Names::AtConnect) {
+    if let Some(p) = net::safe_hosts::problem(root, net::safe_hosts::Names::AtConnect) {
         return Err(p);
     }
     Ok(root.to_owned())
@@ -70,7 +70,7 @@ fn gateway_root(url: &str) -> Result<String, String> {
 
 /// A relay to one gateway. It holds the key, so it has no `Debug`.
 pub struct Relay {
-    client: Client<web_kit::Https, Incoming>,
+    client: Client<net::Https, Incoming>,
     gateway: String,
     bearer: HeaderValue,
 }
@@ -81,7 +81,7 @@ impl Relay {
         let mut bearer = HeaderValue::from_str(&format!("Bearer {key}"))
             .map_err(|_| "the gateway key cannot stand in a header".to_owned())?;
         bearer.set_sensitive(true);
-        let https = web_kit::https();
+        let https = net::https();
         Ok(Relay {
             client: Client::builder(TokioExecutor::new()).build(https),
             gateway,

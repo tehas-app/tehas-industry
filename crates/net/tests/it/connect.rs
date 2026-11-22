@@ -1,4 +1,4 @@
-//! The connector's rule (`web_kit::connect`): https to any host, plain http
+//! The connector's rule (`net::https`): https to any host, plain http
 //! only to a local address, judged by the address the connection goes to.
 
 use std::net::SocketAddr;
@@ -9,9 +9,9 @@ use http_body_util::Full;
 use hyper::Request;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use net::{Addrs, Https, Resolver, Tuning};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use web_kit::{Addrs, Https, Resolver, Tuning};
 
 /// A server on loopback that answers every connection with 204, and counts
 /// the connections it took.
@@ -66,7 +66,7 @@ async fn get(connector: Https, url: &str) -> Result<u16, String> {
 async fn plain_http_reaches_this_machine() {
     let (addr, mut seen) = answers().await;
     assert_eq!(
-        get(web_kit::https(), &format!("http://{addr}/x")).await,
+        get(net::https(), &format!("http://{addr}/x")).await,
         Ok(204)
     );
     assert!(seen.try_recv().is_ok());
@@ -80,7 +80,7 @@ async fn plain_http_to_an_address_off_the_network_is_refused_before_any_connect(
         "http://1.1.1.1/latest",
         "http://[2606:4700::1111]:9/v1",
     ] {
-        let e = get(web_kit::https(), url).await.unwrap_err();
+        let e = get(net::https(), url).await.unwrap_err();
         assert!(e.contains("use https"), "{url}: {e}");
     }
     assert!(
@@ -112,11 +112,32 @@ async fn a_name_goes_by_its_address() {
 #[tokio::test]
 async fn https_only_refuses_plain_http_even_to_this_machine() {
     let (addr, mut seen) = answers().await;
-    let e = get(web_kit::https_only(), &format!("http://{addr}/x"))
+    let e = get(net::https_only(), &format!("http://{addr}/x"))
         .await
         .unwrap_err();
     assert!(e.contains("use https"), "{e}");
     assert!(seen.try_recv().is_err());
+}
+
+/// A tuned connector holds the same rule: plain http to this machine, none
+/// off the network.
+#[tokio::test]
+async fn a_tuned_connector_holds_the_same_rule() {
+    let tuning = Tuning {
+        connect_timeout: Some(Duration::from_secs(5)),
+        happy_eyeballs_timeout: None,
+        nodelay: true,
+    };
+    let (addr, mut seen) = answers().await;
+    assert_eq!(
+        get(net::https_tuned(&tuning), &format!("http://{addr}/x")).await,
+        Ok(204)
+    );
+    assert!(seen.try_recv().is_ok());
+    let e = get(net::https_tuned(&tuning), "http://8.8.8.8:9/v1")
+        .await
+        .unwrap_err();
+    assert!(e.contains("use https"), "{e}");
 }
 
 #[tokio::test]
@@ -125,7 +146,7 @@ async fn https_is_dialled_to_any_address() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let dialled = tokio::spawn(async move { listener.accept().await.is_ok() });
-    let _ = get(web_kit::https(), &format!("https://{addr}/x")).await;
+    let _ = get(net::https(), &format!("https://{addr}/x")).await;
     let dialled = tokio::time::timeout(Duration::from_secs(5), dialled).await;
     assert!(matches!(dialled, Ok(Ok(true))));
 }
