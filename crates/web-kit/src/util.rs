@@ -1,5 +1,5 @@
-//! Small helpers every crate needs: hex, the constant-time compare, the
-//! clock, and random bytes from one source.
+//! Small helpers every crate needs: hex, the constant-time compare, and
+//! random bytes from one source.
 
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -25,13 +25,6 @@ pub fn same(a: &[u8], b: &[u8]) -> bool {
         .zip(b.as_ref())
         .fold(0u8, |acc, (x, y)| acc | (x ^ y));
     std::hint::black_box(diff) == 0
-}
-
-/// Seconds since the epoch, 0 before it.
-pub fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// `N` random bytes from the system's secure source.

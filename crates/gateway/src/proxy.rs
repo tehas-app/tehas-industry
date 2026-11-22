@@ -61,10 +61,10 @@ type Out = BoxBody<Bytes, hyper::Error>;
 pub struct Gateway {
     config: Config,
     /// For a server with a token: plain http only to a local address.
-    client: Client<web_kit::Https, Full<Bytes>>,
+    client: Client<net::Https, Full<Bytes>>,
     /// For a server with no token, which is sent no key: plain http to any
     /// host, as the pool file allows.
-    keyless: Client<web_kit::Https, Full<Bytes>>,
+    keyless: Client<net::Https, Full<Bytes>>,
     records: mpsc::UnboundedSender<Record>,
     live: InFlight,
 }
@@ -75,17 +75,15 @@ impl Gateway {
         records: mpsc::UnboundedSender<Record>,
         live: InFlight,
     ) -> Arc<Self> {
-        let tuning = web_kit::Tuning {
+        let tuning = net::Tuning {
             connect_timeout: Some(CONNECT),
-            ..web_kit::Tuning::default()
+            ..net::Tuning::default()
         };
         // A server's token goes over plain http only to a local address:
         // the connector holds that rule, whatever the pool file says.
-        let client = Client::builder(TokioExecutor::new()).build(web_kit::https_tuned(&tuning));
-        let keyless = Client::builder(TokioExecutor::new()).build(web_kit::Https::keyless(
-            web_kit::Resolver::system(),
-            &tuning,
-        ));
+        let client = Client::builder(TokioExecutor::new()).build(net::https_tuned(&tuning));
+        let keyless = Client::builder(TokioExecutor::new())
+            .build(net::Https::keyless(net::Resolver::system(), &tuning));
         Arc::new(Gateway {
             config,
             client,
@@ -97,7 +95,7 @@ impl Gateway {
 
     /// The client for `server`: the one that holds plain http to a local
     /// address when the server is sent a token.
-    fn client_of(&self, server: &crate::config::Server) -> &Client<web_kit::Https, Full<Bytes>> {
+    fn client_of(&self, server: &crate::config::Server) -> &Client<net::Https, Full<Bytes>> {
         if server.token.is_some() {
             &self.client
         } else {

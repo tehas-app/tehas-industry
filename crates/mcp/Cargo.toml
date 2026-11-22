@@ -19,6 +19,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-rustls.workspace = true
 hyper-util.workspace = true
+net = { path = "../net" }
 queue = { path = "../queue" }
 rusqlite.workspace = true
 serde_json.workspace = true

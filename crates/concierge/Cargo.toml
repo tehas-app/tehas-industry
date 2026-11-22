@@ -21,6 +21,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 mcp = { path = "../mcp" }
 model-client = { path = "../model-client" }
+net = { path = "../net" }
 queue = { path = "../queue" }
 ring.workspace = true
 rusqlite.workspace = true

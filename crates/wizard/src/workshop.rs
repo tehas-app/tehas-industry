@@ -47,7 +47,7 @@ impl Answer {
 }
 
 pub struct Workshop {
-    client: Client<web_kit::Https, Full<Bytes>>,
+    client: Client<net::Https, Full<Bytes>>,
     base: String,
     host: HeaderValue,
     /// The landing site's origin, where the frame's pop-up signs in.
@@ -73,7 +73,7 @@ impl Workshop {
         Ok(Workshop {
             // The wizard's key rides on every call: plain http goes only
             // to a local address.
-            client: Client::builder(TokioExecutor::new()).build(web_kit::https()),
+            client: Client::builder(TokioExecutor::new()).build(net::https()),
             base: base.trim_end_matches('/').to_owned(),
             host,
             landing: landing.to_owned(),

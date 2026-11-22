@@ -838,7 +838,7 @@ fn usage() -> wire::usage::Answer {
 }
 
 fn seconds_now() -> i64 {
-    web_kit::now()
+    net::now()
 }
 
 /// The fixture's view, with #31 running and #32 being planned.
@@ -1255,7 +1255,7 @@ async fn the_frame_page_posts_only_to_the_wizard_origin() {
     assert!(page.contains("window.close()"), "{page}");
     assert!(!page.contains("gho_secret"));
     assert!(
-        auth.frame_take(Seat::Wizard, &code, VERIFIER, web_kit::now())
+        auth.frame_take(Seat::Wizard, &code, VERIFIER, net::now())
             .is_some()
     );
 
@@ -1472,10 +1472,7 @@ async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
     ));
     s.app.sign_in_with(Arc::clone(&auth));
     let id = auth
-        .session_for(
-            Person::new("janit".into(), "gho_secret".into()),
-            web_kit::now(),
-        )
+        .session_for(Person::new("janit".into(), "gho_secret".into()), net::now())
         .unwrap();
     let cookie = format!("industry_session={id}");
     let path = frame_path(WIZARD, &challenge(VERIFIER));
@@ -2469,15 +2466,15 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
     let mate = auth
         .session_for(
             Person::new("teammate".into(), MATE_TOKEN.into()),
-            web_kit::now(),
+            net::now(),
         )
         .unwrap();
-    let id = auth.session_for(janit(), web_kit::now()).unwrap();
+    let id = auth.session_for(janit(), net::now()).unwrap();
     let code = auth
-        .frame_code(Seat::Wizard, &janit(), &challenge(VERIFIER), web_kit::now())
+        .frame_code(Seat::Wizard, &janit(), &challenge(VERIFIER), net::now())
         .unwrap();
     let session = auth
-        .frame_take(Seat::Wizard, &code, VERIFIER, web_kit::now())
+        .frame_take(Seat::Wizard, &code, VERIFIER, net::now())
         .unwrap();
     Framed {
         s,
@@ -2744,7 +2741,7 @@ impl workshop::watch::Floor for SlowFloor {
         let slow = self.0;
         Box::pin(async move {
             tokio::time::sleep(slow).await;
-            let at = chrono::DateTime::from_timestamp(web_kit::now(), 0)
+            let at = chrono::DateTime::from_timestamp(net::now(), 0)
                 .unwrap()
                 .to_rfc3339();
             factory_api::Status::parse(

@@ -168,7 +168,7 @@ pub enum Failure {
 /// bounded in time and size. It holds no credential; a request carries
 /// whatever its caller put on it.
 pub struct Http {
-    http: hyper_util::client::legacy::Client<web_kit::Https, Full<Bytes>>,
+    http: hyper_util::client::legacy::Client<net::Https, Full<Bytes>>,
     agent: &'static str,
 }
 
@@ -182,7 +182,7 @@ impl Http {
     /// `agent` is the program's name, sent as the user agent GitHub
     /// requires.
     pub fn new(agent: &'static str) -> Http {
-        let https = web_kit::https();
+        let https = net::https();
         Http {
             http: hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(https),
             agent,
@@ -427,7 +427,7 @@ impl Client {
         github_app::jwt(
             self.app.id,
             &self.app.pem,
-            u64::try_from(web_kit::now()).unwrap_or(0),
+            u64::try_from(net::now()).unwrap_or(0),
         )
     }
 
@@ -455,7 +455,7 @@ impl Client {
             owner.to_owned(),
             scope.map(|s| s.json().to_string()).unwrap_or_default(),
         );
-        let now = u64::try_from(web_kit::now()).unwrap_or(0);
+        let now = u64::try_from(net::now()).unwrap_or(0);
         if let Some(t) = self
             .tokens
             .lock()
@@ -663,7 +663,7 @@ impl Client {
             .map_err(|_| format!("{what}: the request could not be made"))?;
         let owners = self.owners_of(token);
         if !owners.is_empty()
-            && let Some(until) = self.held(&owners, budget, web_kit::now())
+            && let Some(until) = self.held(&owners, budget, net::now())
         {
             return Err(format!("{what}: {}", limit::spent(until)));
         }
@@ -685,7 +685,7 @@ impl Client {
         }
         let answer = answer.map_err(|f| failed(&what, f))?;
         if let Some(owner) = owners.first() {
-            let said = limit::said(&answer, budget, web_kit::now());
+            let said = limit::said(&answer, budget, net::now());
             let points = match said {
                 limit::Said::Refused(_) => 0,
                 _ if costed => meter::cost_of(&answer.body).unwrap_or(1),
@@ -816,7 +816,7 @@ impl Client {
             name,
             spent,
             headers,
-            web_kit::now(),
+            net::now(),
         );
         for line in lines {
             eprintln!("{}: {line}", self.http.agent);

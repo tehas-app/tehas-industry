@@ -276,7 +276,7 @@
 //! must have the same `repo` as its `TEHAS_REPO`, takes its `mcp_url` from
 //! `TEHAS_DOMAIN` unless it names one, and leaves its MCP server to industry,
 //! so `TEHAS_MCP` is refused there too. The URL made from the domain is plain
-//! http, which carries a key only to a local name ([`safe_hosts`]): a factory
+//! http, which carries a key only to a local name ([`net::safe_hosts`]): a factory
 //! whose domain is public names an `https://` `mcp_url`.
 //!
 //! ```toml
@@ -427,7 +427,6 @@ pub mod deploy_gate;
 pub mod edit;
 pub mod envfile;
 pub mod release_parse;
-pub mod safe_hosts;
 
 pub use atomic::write_atomic;
 
@@ -436,6 +435,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use decision::Priority;
+use net::safe_hosts::{self, is_server_url};
 use serde::{Deserialize, Serialize};
 
 /// The pool's waiting limit when it sets none: a day.
@@ -5079,23 +5079,6 @@ impl Settings {
         };
         roles.env(&catalog).map_err(|p| p.join("; "))
     }
-}
-
-/// A model server's URL: http(s), with a host, and no user or query, so no
-/// token rides in it.
-pub fn is_server_url(s: &str) -> bool {
-    let Some(rest) = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-    else {
-        return false;
-    };
-    let authority = rest.split('/').next().unwrap_or("");
-    !authority.is_empty()
-        && !authority.contains('@')
-        && !s.contains('?')
-        && !s.contains('#')
-        && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// The URL of factory `name`'s MCP server as industry reads it: `MW_MCP_URL`

@@ -126,7 +126,7 @@ async fn rig() -> Rig {
         let id = auth
             .session_for(
                 Person::new(login.into(), format!("gho_{login}")),
-                web_kit::now(),
+                net::now(),
             )
             .unwrap();
         format!("industry_session={id}")

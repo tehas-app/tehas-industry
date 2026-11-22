@@ -55,7 +55,7 @@ fn problems(c: &Config) -> Vec<String> {
          run `industry concierge create` again, which writes it",
     );
     // The concierge's gateway key goes there: https, or plain http to a
-    // local address only (`settings::safe_hosts`), and never in the URL.
+    // local address only (`net::safe_hosts`), and never in the URL.
     let gateway = key_url_problem(&c.gateway_url).map(|p| format!("gateway_url: {p}"));
     check(gateway.is_none(), gateway.as_deref().unwrap_or_default());
     check(s.listen.port() != 0, "listen has no port");
@@ -95,10 +95,10 @@ fn problems(c: &Config) -> Vec<String> {
     out
 }
 
-/// What is wrong with sending a key to `url` (`settings::safe_hosts`): a
+/// What is wrong with sending a key to `url` (`net::safe_hosts`): a
 /// name is judged where the connection is made.
 fn key_url_problem(url: &str) -> Option<String> {
-    settings::safe_hosts::problem(url, settings::safe_hosts::Names::AtConnect)
+    net::safe_hosts::problem(url, net::safe_hosts::Names::AtConnect)
 }
 
 fn factory_problems(

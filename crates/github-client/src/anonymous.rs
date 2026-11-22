@@ -180,7 +180,7 @@ impl Anonymous {
     }
 
     fn waiting(&self) -> bool {
-        web_kit::now() < *self.wait.lock().unwrap_or_else(|e| e.into_inner())
+        net::now() < *self.wait.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn wait_for(&self, until: i64) {
@@ -232,10 +232,10 @@ impl Anonymous {
                 && number(headers, "x-ratelimit-remaining").is_some_and(|n| n <= self.reserve);
             let refused = matches!(status, 403 | 429);
             if refused || at_reserve {
-                self.wait_for(wait_until(headers, web_kit::now()));
+                self.wait_for(wait_until(headers, net::now()));
             }
             if ask == Ask::Gate {
-                let renews = refused.then(|| renewal(headers, web_kit::now())).flatten();
+                let renews = refused.then(|| renewal(headers, net::now())).flatten();
                 *self.renews.lock().unwrap_or_else(|e| e.into_inner()) = renews;
             }
         }

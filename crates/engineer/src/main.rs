@@ -19,9 +19,9 @@ use engineer::store::Store;
 use factory_api::mcp::Sessions;
 use github_client::Method;
 use model_client::Gateway;
+use net::now;
 use rubrics::RubricSet;
 use serde_json::{Value, json};
-use web_kit::now;
 
 const USAGE: &str = queue::fill!(
     "usage: industry-engineer check --settings DIR [--secrets DIR]

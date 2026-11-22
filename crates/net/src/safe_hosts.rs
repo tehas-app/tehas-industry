@@ -24,13 +24,17 @@
 //!
 //! The settings check a URL by its text, with [`Names::Under`], so `industry
 //! settings check` finds a bad one on any machine. A program that holds a
-//! key checks it again where it connects: `web_kit`'s connector sends plain
-//! http only to an address [`is_local_ip`] takes, after the name lookup, so
+//! key checks it again where it connects: the connector ([`crate::https`])
+//! sends plain http only to an address [`is_local_ip`] takes, after the name lookup, so
 //! a local name that the DNS points elsewhere is refused too. A program
 //! checks a URL it is given with [`Names::AtConnect`], which leaves a name to
 //! that connector.
 
 use std::net::IpAddr;
+
+/// The landing site's name, settings' `INDUSTRY_NAME`, whose tests hold the
+/// two the same: net depends on no settings.
+const INDUSTRY_NAME: &str = "industry";
 
 /// How a plain-http name is judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,10 +75,27 @@ pub fn is_local_ip(ip: IpAddr) -> bool {
 pub fn local_suffix(workshop_url: Option<&str>) -> Option<&str> {
     let rest = workshop_url?
         .strip_prefix("http://")?
-        .strip_prefix(crate::INDUSTRY_NAME)?
+        .strip_prefix(INDUSTRY_NAME)?
         .strip_prefix('.')?;
     let suffix = rest.split([':', '/']).next().unwrap_or("");
     (!suffix.is_empty()).then_some(suffix)
+}
+
+/// A model server's URL: http(s), with a host, and no user or query, so no
+/// token rides in it.
+pub fn is_server_url(s: &str) -> bool {
+    let Some(rest) = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !s.contains('?')
+        && !s.contains('#')
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// The host of an http(s) URL, without its port and an IPv6 literal's
@@ -90,10 +111,10 @@ fn host_of(url: &str) -> Option<&str> {
 }
 
 /// What is wrong with sending a key to `url`, or None when it may go there.
-/// The words name the fix. `url` is first held to [`crate::is_server_url`]:
+/// The words name the fix. `url` is first held to [`is_server_url`]:
 /// no user, query or fragment, so no key rides in the URL itself.
 pub fn problem(url: &str, names: Names) -> Option<String> {
-    if !crate::is_server_url(url) {
+    if !is_server_url(url) {
         return Some(format!(
             "{url:?} is not an http(s) URL without a user or a query"
         ));

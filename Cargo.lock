@@ -302,6 +302,7 @@ dependencies = [
  "hyper-util",
  "mcp",
  "model-client",
+ "net",
  "queue",
  "ring",
  "rusqlite",
@@ -514,6 +515,7 @@ dependencies = [
  "mcp",
  "millwright",
  "model-client",
+ "net",
  "queue",
  "rubrics",
  "rusqlite",
@@ -693,6 +695,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "net",
  "serde",
  "serde_json",
  "settings",
@@ -756,10 +759,10 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "net",
  "serde_json",
  "testing",
  "tokio",
- "web-kit",
 ]
 
 [[package]]
@@ -941,6 +944,7 @@ dependencies = [
  "mcp",
  "millwright",
  "minisign-verify",
+ "net",
  "patrol",
  "queue",
  "remanufacture",
@@ -1047,6 +1051,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "net",
  "queue",
  "rusqlite",
  "serde_json",
@@ -1082,6 +1087,7 @@ dependencies = [
  "factory-api",
  "github-client",
  "model-client",
+ "net",
  "queue",
  "regex",
  "rubrics",
@@ -1131,10 +1137,10 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "net",
  "serde_json",
  "testing",
  "tokio",
- "web-kit",
 ]
 
 [[package]]
@@ -1142,6 +1148,19 @@ name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
+
+[[package]]
+name = "net"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "tokio",
+ "tower-service",
+]
 
 [[package]]
 name = "nix"
@@ -1188,6 +1207,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "net",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1528,6 +1548,7 @@ name = "settings"
 version = "0.1.0"
 dependencies = [
  "decision",
+ "net",
  "queue",
  "serde",
  "serde_json",
@@ -1981,14 +2002,9 @@ dependencies = [
  "flate2",
  "http-body-util",
  "hyper",
- "hyper-rustls",
- "hyper-util",
  "ring",
  "serde_json",
- "settings",
  "testing",
- "tokio",
- "tower-service",
 ]
 
 [[package]]
@@ -2178,6 +2194,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "model-client",
+ "net",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2207,6 +2224,7 @@ dependencies = [
  "mcp",
  "millwright",
  "model-client",
+ "net",
  "pdf-extract",
  "queue",
  "quick-xml",

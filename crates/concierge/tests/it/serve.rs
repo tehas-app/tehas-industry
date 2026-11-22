@@ -5,6 +5,7 @@ use testing::fake_mcp;
 
 use testing::fake_http as fake;
 
+use net::now;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -12,7 +13,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
-use web_kit::now;
 
 use concierge::store::{self, Kind, Secret, Store};
 use serde_json::{Value, json};

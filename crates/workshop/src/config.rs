@@ -29,7 +29,7 @@ pub use settings::reserved;
 /// sets one, else the factory's dashboard name, where tehas serves `/mcp`.
 /// That name is plain http: the host's Caddy file (`host/names.rs`) has
 /// `auto_https off` and nothing on 443. It is a local name, on the bridge
-/// (`settings::safe_hosts`).
+/// (`net::safe_hosts`).
 pub fn factory_config(
     name: &str,
     instance_env: &str,
@@ -59,9 +59,7 @@ pub fn factory_config(
             // The factory's MCP key goes there. A name is judged where the
             // connection is made: `web_kit` sends plain http only to a local
             // address.
-            if let Some(p) =
-                settings::safe_hosts::problem(&u, settings::safe_hosts::Names::AtConnect)
-            {
+            if let Some(p) = net::safe_hosts::problem(&u, net::safe_hosts::Names::AtConnect) {
                 problems.push(format!("the MCP URL: {p}"));
             }
             u

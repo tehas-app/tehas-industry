@@ -120,7 +120,7 @@ async fn keep_up(app: Arc<App<Gateway>>) {
                 eprintln!("industry-wizard: {name}: {e}");
             }
         }
-        let now = web_kit::now();
+        let now = net::now();
         match app.store().sweep(now) {
             Ok(0) => {}
             Ok(n) => eprintln!("industry-wizard: {n} drafts untouched for 30 days were discarded"),
