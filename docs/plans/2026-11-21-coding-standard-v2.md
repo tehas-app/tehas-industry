@@ -600,6 +600,11 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
    pull request.
 8. workshop-auth, with `SignIn`.
 9. workshop-sync, with `ports.rs`. The OBEYA and OBEYA_SAYS paths move.
+   board.rs moves only once its edges into the workshop are settled: it
+   names `web::Sink`, which goes to workshop-sessions with step 7, and
+   `pages::Known` and `usage::{Book, Usage}`, which the workshop keeps;
+   those move next to `Board`, or into a module bound for workshop-sync,
+   here, before the move.
    With OBEYA_SAYS move: `obeya-sentences`' allowed path, its what and its
    why; contract.md's `obeya-sentence` row and the path under its "Obeya's
    answers" sentences heading; and the contract.md release-tracker row.

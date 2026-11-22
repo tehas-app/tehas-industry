@@ -289,11 +289,60 @@ async fn new_lines_are_announced() {
     assert_eq!(stored[0].0, seq);
 }
 
+/// How the in-memory [`Keep`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// As a store does.
+    Keeps,
+    /// Every call fails, as a store whose disk is gone would.
+    Refuses,
+    /// It keeps, but `recent` gives nothing back, as a store emptied
+    /// between a write and a read would.
+    Forgets,
+}
+
 /// A [`Keep`] in memory: what a session keeps, with no store behind it.
-#[derive(Default)]
+/// `refused` holds each call it refused, with the line's text for an
+/// append, so a test sees what the session asked of it.
 struct Kept {
+    mode: std::sync::Mutex<Mode>,
     lines: std::sync::Mutex<Vec<(String, Line)>>,
     shifts: std::sync::Mutex<Vec<(String, Option<String>)>>,
+    refused: std::sync::Mutex<Vec<String>>,
+}
+
+impl Kept {
+    fn new(mode: Mode) -> Kept {
+        Kept {
+            mode: std::sync::Mutex::new(mode),
+            lines: std::sync::Mutex::default(),
+            shifts: std::sync::Mutex::default(),
+            refused: std::sync::Mutex::default(),
+        }
+    }
+
+    fn set(&self, mode: Mode) {
+        *self.mode.lock().unwrap() = mode;
+    }
+
+    /// Err when refusing, and the call is noted.
+    fn check(&self, call: &str) -> Result<(), String> {
+        if *self.mode.lock().unwrap() == Mode::Refuses {
+            self.refused.lock().unwrap().push(call.to_owned());
+            return Err(format!("store: {call} refused"));
+        }
+        Ok(())
+    }
+
+    fn refused(&self) -> Vec<String> {
+        self.refused.lock().unwrap().clone()
+    }
+}
+
+impl Default for Kept {
+    fn default() -> Kept {
+        Kept::new(Mode::Keeps)
+    }
 }
 
 impl Keep for Kept {
@@ -304,38 +353,45 @@ impl Keep for Kept {
         skills: Option<&str>,
         _repos: &std::collections::BTreeMap<String, String>,
     ) -> Result<i64, String> {
+        self.check("open_shift")?;
         let mut shifts = self.shifts.lock().unwrap();
         shifts.push((factory.to_owned(), skills.map(str::to_owned)));
         Ok(shifts.len() as i64)
     }
 
     fn close_shift(&self, _id: i64, _end: &shift::ShiftEnd, _ended: i64) -> Result<(), String> {
-        Ok(())
+        self.check("close_shift")
     }
 
     fn add_skill_read(&self, _shift: i64, _path: &str) -> Result<(), String> {
-        Ok(())
+        self.check("add_skill_read")
     }
 
     fn add_guard_hold(&self, _factory: &str, _day: &str) -> Result<(), String> {
-        Ok(())
+        self.check("add_guard_hold")
     }
 
     fn guard_holds(&self, _factory: &str, _day: &str) -> Result<u32, String> {
+        self.check("guard_holds")?;
         Ok(0)
     }
 
     fn append(&self, factory: &str, line: &Line) -> Result<i64, String> {
+        self.check(&format!("append {}", line.text))?;
         let mut lines = self.lines.lock().unwrap();
         lines.push((factory.to_owned(), line.clone()));
         Ok(lines.len() as i64)
     }
 
     fn set_answer(&self, _factory: &str, _id: i64, _answer: &str) -> Result<(), String> {
-        Ok(())
+        self.check("set_answer")
     }
 
     fn recent(&self, factory: &str, limit: u32) -> Result<Vec<Line>, String> {
+        self.check("recent")?;
+        if *self.mode.lock().unwrap() == Mode::Forgets {
+            return Ok(Vec::new());
+        }
         let lines = self.lines.lock().unwrap();
         let mine: Vec<Line> = lines
             .iter()
@@ -347,20 +403,17 @@ impl Keep for Kept {
     }
 
     fn waits(&self, _factory: &str) -> Result<workshop::ask::Waits, String> {
+        self.check("waits")?;
         Ok(workshop::ask::Waits::default())
     }
 
     fn set_waits(&self, _factory: &str, _w: &workshop::ask::Waits) -> Result<(), String> {
-        Ok(())
+        self.check("set_waits")
     }
 }
 
-/// A session keeps what it says through [`Keep`] alone, so it runs on any
-/// keeper, not only the store.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_session_keeps_through_keep_alone() {
-    let dir = dir();
-    let kept = Arc::new(Kept::default());
+/// A session on `kept` with the fake pi.
+fn start_on(dir: &TestDir, kept: Arc<Kept>) -> (Session, broadcast::Receiver<(String, i64)>) {
     let state = dir.path().join("state");
     let spec = Spec {
         factory: FACTORY.to_string(),
@@ -378,17 +431,15 @@ async fn a_session_keeps_through_keep_alone() {
         shell: None,
         pass_max_age: None,
     };
-    let (notify, mut heard) = broadcast::channel(64);
-    let session = Session::start(
-        spec,
-        kept.clone(),
-        Schedule::default(),
-        long_shift(),
-        notify,
-    );
-    session.input(Input::Admin("what does the shell say".into()));
-    let mut reply = None;
-    while reply.is_none() {
+    let (notify, heard) = broadcast::channel(64);
+    let session = Session::start(spec, kept, Schedule::default(), long_shift(), notify);
+    (session, heard)
+}
+
+/// Waits up to ten seconds for a reply kept in `kept`, the line announced
+/// on `heard`.
+async fn kept_reply(kept: &Kept, heard: &mut broadcast::Receiver<(String, i64)>) -> String {
+    loop {
         let (factory, seq) = tokio::time::timeout(Duration::from_secs(10), heard.recv())
             .await
             .expect("no reply kept")
@@ -398,13 +449,76 @@ async fn a_session_keeps_through_keep_alone() {
         let (f, line) = &lines[usize::try_from(seq - 1).unwrap()];
         assert_eq!(f, FACTORY);
         if line.kind == Kind::Millwright {
-            reply = Some(line.text.clone());
+            return line.text.clone();
         }
     }
-    assert_eq!(reply.as_deref(), Some(REPLY));
+}
+
+/// A session keeps what it says through [`Keep`] alone, so it runs on any
+/// keeper, not only the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_keeps_through_keep_alone() {
+    let dir = dir();
+    let kept = Arc::new(Kept::default());
+    let (session, mut heard) = start_on(&dir, kept.clone());
+    session.input(Input::Admin("what does the shell say".into()));
+    assert_eq!(kept_reply(&kept, &mut heard).await, REPLY);
     let shifts = kept.shifts.lock().unwrap();
     assert_eq!(shifts.len(), 1, "{shifts:?}");
     assert_eq!(shifts[0].0, FACTORY);
+}
+
+/// A keeper that refuses every call costs the lines, not the session: each
+/// refused call is asked once, never again in a loop, and once the keeper
+/// keeps again the next input is answered and kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_on_a_refusing_keep_answers_the_next_input() {
+    let dir = dir();
+    let kept = Arc::new(Kept::new(Mode::Refuses));
+    let (session, mut heard) = start_on(&dir, kept.clone());
+    session.input(Input::Admin("first".into()));
+    let append_reply = format!("append {REPLY}");
+    for _ in 0..200 {
+        if kept.refused().contains(&append_reply) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let refused = kept.refused();
+    assert!(refused.contains(&append_reply), "{refused:?}");
+    assert!(refused.contains(&"open_shift".to_owned()), "{refused:?}");
+    let mut seen = std::collections::BTreeSet::new();
+    for call in refused.iter().filter(|c| c.starts_with("append ")) {
+        assert!(seen.insert(call), "{call} asked twice: {refused:?}");
+    }
+    assert!(kept.lines.lock().unwrap().is_empty());
+    kept.set(Mode::Keeps);
+    session.input(Input::Admin("second".into()));
+    assert_eq!(kept_reply(&kept, &mut heard).await, REPLY);
+    // Only what came after the keeper kept again is kept: the refused
+    // lines are not written later.
+    let lines = kept.lines.lock().unwrap();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|(_, l)| l.kind == Kind::Millwright)
+            .count(),
+        1,
+        "{lines:?}"
+    );
+}
+
+/// A keeper whose `recent` gives nothing back leaves a session that still
+/// answers: what pi is told it said is a start, not a need.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_on_a_keep_that_forgets_still_answers() {
+    let dir = dir();
+    let kept = Arc::new(Kept::new(Mode::Forgets));
+    let (session, mut heard) = start_on(&dir, kept.clone());
+    session.input(Input::Admin("what does the shell say".into()));
+    assert_eq!(kept_reply(&kept, &mut heard).await, REPLY);
+    session.input(Input::Admin("and again".into()));
+    assert_eq!(kept_reply(&kept, &mut heard).await, REPLY);
 }
 
 #[tokio::test(flavor = "multi_thread")]

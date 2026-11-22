@@ -599,6 +599,7 @@ the departure is named.
 - The factory port gives callers a raw `Output` (an exit status, bytes, a line of stderr) and each caller reads the exit itself (`ok`, `not_yet`, `answered`): factory-api/src/factory.rs. Named outcomes come with the typed `Backend` at I9.
 - Errors swallowed: industry/src/om.rs:269 (`let _ = save_state`), reviews.rs:549; settings front at lib.rs:7003 (an unreadable factory.toml is `public = false`).
 - No one owns the GitHub points budget (the plan's I4).
+- `session::Keep` (since I7's workshop prep) returns `Result<_, String>` from each of its ten calls, the store's error text, and the session writes each failure to its log and goes on. It stays so until the named outcomes come with the ports (I4), as for the other ports below.
 - Almost every port returns `Result<_, String>`; the named outcomes are few (github-client Failure and WriteFailure, factory-api StartAsk and RefreshAsk, milestones Merge, analytics Answer, disk Outcome, lifecycle Stop).
 
 ### R7 Tests at the interface
