@@ -169,13 +169,18 @@ asked for, recorded with this rule (`report.can.json`,
 `releases.unplanned.json`, `skills.missing.json`): 57 in all. Four more
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.answer.json`, `act.pending.refused.json` and
-`act.reply.json`. A recorded-only sample becomes public by the same rule,
+`act.reply.json`; and four of the answer press below, which Obeya takes
+when it moves to it. A recorded-only sample becomes public by the same rule,
 once Obeya pins it. The directory's `README.md` is no sample. The table
 lists the top-level fields; the nested ones are as the sample holds them.
 
 | Sample | Status | Top-level fields of the body | Standing |
 | --- | --- | --- | --- |
 | `act.answer.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: not in Obeya's MANIFEST |
+| `act.answer.not-allowed.json` | 409 | `error` | public from 2.0.0: the answer press |
+| `act.answer.not-yours.json` | 403 | `error` | public from 2.0.0: the answer press |
+| `act.answer.nothing-waits.json` | 409 | `error` | public from 2.0.0: the answer press |
+| `act.answer.recorded.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0: the answer press |
 | `act.close.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public, in the MANIFEST |
 | `act.close.refused.json` | 409 | `error` | public, in the MANIFEST |
 | `act.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
@@ -236,6 +241,41 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `who.json` | 200 | `login` | public, in the MANIFEST |
 | `who.not-on.json` | 404 | `error` | public, in the MANIFEST |
 | `withdraw.json` | 200 | `number`, `closed` | public, in the MANIFEST |
+
+**The answer press** (tehas-obeya#61, tehas#2782). tehas 2.0 retires the
+tick box as a way to answer the factory, and a question is answered through
+its verb `tehas answer`. The answer action of `POST
+/obeya/f/<factory>/ticket/<n>/act` takes the new press beside the old one:
+
+```json
+{"issue": 434, "choice": "option:2", "by": "janit"}
+```
+
+- `issue` is the route's ticket; another is refused with 400.
+- `choice` is `retry`, `retry-text` or `park` for a stopped ticket, and
+  `option:<k>` (from 1), `update` or `end` for a planning question. `text`
+  with `"text": "<words>"` is an answer in words; it is refused with 400 for
+  now, since `tehas answer --text` reads a file on the factory's machine and
+  the workshop reaches the factory through the gate. A reply to the planner
+  stays its own press, `{"kind": "reply", "text"}`.
+- `by` is the person signed in. Another account is refused with 403
+  (`act.answer.not-yours.json`), since tehas trusts `--by` as the host's
+  caller. A `kind` of `answer` may come with the press.
+- The workshop runs the factory's `tehas answer <n> <choice> --by <by>
+  --json`, as the factory's user, through `factory_api::factory::Factory`.
+  Recorded: 200 with the ticket and `said`, and the answer waits as
+  `pending` until the factory's next poll acts on it
+  (`act.answer.recorded.json`). An account the factory takes no work from:
+  409 (`act.answer.not-allowed.json`). No question of that kind waits, or it
+  does not offer that option: 409 (`act.answer.nothing-waits.json`). A store
+  that did not keep it, or a factory that did not answer: 502.
+
+The press is public from industry 2.0.0. The ticket page's own press,
+`POST /api/<factory>/ticket/<n>/act`, takes the same body. The old answer
+press, `{"kind": "answer", "choice": "<box>"}`, which ticks the box on
+GitHub, and its `act.answer.json` go in 2.0.0, once Obeya 1.0 has moved to
+the new press: that is the contract step, a later pull request, with
+`retired.names`.
 
 The gateway's answers to Obeya are recorded in
 `crates/gateway/tests/samples/` (`crates/gateway/tests/it/samples.rs`):

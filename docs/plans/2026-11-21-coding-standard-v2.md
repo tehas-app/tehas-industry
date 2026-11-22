@@ -853,6 +853,32 @@ floors.
   choice, text?, by}`. 2.0.0 may drop the old press if Obeya 1.0 moves to
   the new one in the trio; until then industry answers both.
 
+  Agreed in tehas-obeya#61: industry's expand step, then Obeya's pull
+  request, then industry's contract step, and 2.0.0 drops the old answer
+  press. The reply press, `{kind: "reply", text}`, stays as it is.
+
+  - **Expand step: done** (#1562, first part). tehas vendored at
+    d1953bb1, which has the verb. factory-api: `Factory::answer` with a
+    checked `AnswerAsk` (the choice as `Choice`, `--text` as a path the
+    caller writes), the answer as `Answered` per `api/answer.schema.json`,
+    and the exits as `AnswerOutcome` (`Recorded`, `NotAllowed`,
+    `NothingWaits`, `BadArgument`, `StoreFailed`; any other exit is an
+    error). The gate's `factory answer <p> <n> <choice> --by <login>`
+    settles the outcome and prints it; gate-client's `factory_answer`
+    reads it; the workshop's `watch::Floor::answer` sends it. The new press
+    is taken on the Obeya act route and on the ticket page's act route,
+    beside the old one, with four samples (`act.answer.recorded.json`,
+    `act.answer.not-allowed.json`, `act.answer.nothing-waits.json`,
+    `act.answer.not-yours.json`). An answer in words is refused for now:
+    `tehas answer --text` reads a file on the factory's machine, which the
+    gate does not write (a question for tehas). The ticket page's script
+    still sends the old press: its choices are box labels, not choice
+    words. `millwright::release::tick_body` stays: it ticks the parts of
+    a release tracker of industry's own, not a factory's question.
+  - **Contract step: open.** Once Obeya 1.0 sends the new press, the old
+    answer press, `ticket_chat::answer_tick`, `queue::question::tick`,
+    `Issues::tick` and `act.answer.json` go, with `retired.names`.
+
 Done when: the surface test holds the 2.0 list, and each reader of a
 changed term has its change open or merged.
 

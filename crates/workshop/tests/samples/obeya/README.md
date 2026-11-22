@@ -18,7 +18,11 @@ What industry hands tehas-obeya, as the tests make it:
   (`can` false) and `report.refused.json` from
   `a_person_without_access_cannot_file`; `releases.unplanned.json` and
   `skills.missing.json` from
-  `obeya_s_sentences_are_sent_where_it_matches_them`). Read times, ages,
+  `obeya_s_sentences_are_sent_where_it_matches_them`). The answer press
+  of 2.0, `act.answer.recorded.json`, `act.answer.not-allowed.json`,
+  `act.answer.nothing-waits.json` and `act.answer.not-yours.json`, comes
+  from `the_samples_are_what_the_routes_answer` too, with the factory's
+  `tehas answer` answering as tehas's own samples. Read times, ages,
   the frame session and the person's own chat times are made steady.
 - `skills.missing.json` is the one 404 the skills route sends: for a
   factory Obeya is not on for. For a factory it serves, the route answers
