@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use industry::host::layout::Layout;
-use industry::host::units::{ENABLE, units};
+use industry::layout::Layout;
+use industry::layout::units::{ENABLE, units};
 
 fn all(millwright: bool) -> Vec<(String, String)> {
     let l = Layout::system();

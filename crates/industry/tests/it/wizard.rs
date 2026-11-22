@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::host::layout::Layout;
+use industry::layout::Layout;
 use industry::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use industry::workshop::Stop;
 use serde_json::json;
@@ -666,9 +666,9 @@ fn off_fails_when_the_unit_will_not_turn_off() {
 }
 
 fn with_names(w: &World, suffix: &str) {
-    industry::host::answers::save(
+    industry::layout::answers::save(
         &w.l,
-        &industry::host::answers::Answers {
+        &industry::layout::answers::Answers {
             settings_url: "git@github.com:acme/settings.git".to_owned(),
             settings_dir: None,
             names: Some(suffix.to_owned()),

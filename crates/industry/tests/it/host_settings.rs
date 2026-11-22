@@ -6,11 +6,11 @@ use crate::common;
 use std::path::Path;
 
 use common::{Host, Script};
-use industry::host::answers::{Answers, parse};
-use industry::host::layout::Layout;
 use industry::host::preflight::Facts;
 use industry::host::prompt::Never;
 use industry::host::settings_phase::run;
+use industry::layout::Layout;
+use industry::layout::answers::{Answers, parse};
 
 fn facts() -> Facts {
     Facts {

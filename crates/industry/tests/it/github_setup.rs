@@ -15,12 +15,12 @@ use common::Script;
 use industry::backend::Output;
 use industry::create::Runner;
 use industry::github::App;
-use industry::host::answers::Answers;
 use industry::host::github_setup::{
     self, Clock, Converted, Done, Options, PERMISSIONS, code_of, data_link, form_url, manifest,
 };
-use industry::host::layout::Layout;
 use industry::host::prompt::Never;
+use industry::layout::Layout;
+use industry::layout::answers::Answers;
 use testing::fake_http;
 
 /// A key made for these tests alone.

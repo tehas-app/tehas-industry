@@ -31,13 +31,13 @@ use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
 use crate::create::{self, Runner, Step, run_steps};
-use crate::host::layout::Layout;
-use crate::host::settings_phase::{self, wizard_address};
-use crate::host::units::wizard_units;
+use crate::layout::Layout;
+use crate::layout::units::wizard_units;
 use crate::workshop::{
     PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
     put_in, strings, unless, word,
 };
+use settings::bridge::wizard_address;
 
 /// The container, and the user that runs the service in it.
 pub const CONTAINER: &str = settings::WIZARD_NAME;
@@ -311,7 +311,7 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
         .gateway
         .as_ref()
         .ok_or_else(|| setting("industry.toml has no [gateway]"))?;
-    let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let mut problems = Vec::new();
     let mut factories = serde_json::Map::new();
     for name in on(s) {
@@ -679,7 +679,7 @@ pub fn create<R: Runner>(
     let container = match (&s.wizard, on.is_empty()) {
         (Some(w), false) => {
             let config = config_json(s)?;
-            let answers = crate::host::answers::load(l).map_err(Stop::Settings)?;
+            let answers = crate::layout::answers::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
                 let problems = names_problems(s, &suffix);
                 if !problems.is_empty() {
@@ -689,7 +689,7 @@ pub fn create<R: Runner>(
             let tokens =
                 create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
             let (secret_files, key) = service_secrets(&tokens)?;
-            let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
+            let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
             let bin = l.bin();
             if !bin.join(PROGRAM).is_file() {
                 return Err(Stop::Failed(format!(

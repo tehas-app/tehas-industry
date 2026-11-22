@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::host::layout::Layout;
 use industry::host::release;
+use industry::layout::Layout;
 use industry::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use industry::workshop::Stop;
 use serde_json::json;
@@ -308,11 +308,11 @@ fn world() -> World {
 /// The release of [`TAG`] on the fake GitHub, its tarball signed as
 /// `signature` says.
 fn released(f: &Fake, signature: &str) {
-    let [tarball, sum, sig] = release::obeya_files(TAG, "x86_64");
+    let [tarball, sum, sig] = industry::layout::release::obeya_files(TAG, "x86_64");
     let data = fixture("obeya-release.txt");
     let signature = fixture(signature);
     f.github.release(
-        release::OBEYA_REPO,
+        industry::layout::release::OBEYA_REPO,
         TAG,
         &[
             (tarball.as_str(), data.as_str()),
@@ -400,7 +400,7 @@ fn the_program_comes_from_the_pinned_release_signed_with_obeyas_key() {
     let f = Fake::default();
     fresh(&f);
     let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let [tarball, sum, sig] = release::obeya_files(TAG, "x86_64");
+    let [tarball, sum, sig] = industry::layout::release::obeya_files(TAG, "x86_64");
     assert_eq!(
         f.downloads(),
         [
@@ -478,7 +478,9 @@ fn a_kept_tarball_changed_since_is_downloaded_again() {
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let tarball = w.kept().join(release::obeya_tarball(TAG, "x86_64"));
+    let tarball = w
+        .kept()
+        .join(industry::layout::release::obeya_tarball(TAG, "x86_64"));
     std::fs::write(&tarball, "something else").unwrap();
     let again = Fake::default();
     fresh(&again);
@@ -880,9 +882,9 @@ fn a_matching_digest_with_the_unit_stopped_applies_again() {
 }
 
 fn with_names(w: &World, suffix: &str) {
-    industry::host::answers::save(
+    industry::layout::answers::save(
         &w.l,
-        &industry::host::answers::Answers {
+        &industry::layout::answers::Answers {
             settings_url: "git@github.com:acme/settings.git".to_owned(),
             settings_dir: None,
             names: Some(suffix.to_owned()),
@@ -1040,7 +1042,7 @@ fn sandbox_lines(unit: &str) -> Vec<&str> {
 
 #[test]
 fn the_units_sandbox_is_the_wizards_line_for_line() {
-    use industry::host::units::{obeya_units, wizard_units};
+    use industry::layout::units::{obeya_units, wizard_units};
     let wizard = wizard_units();
     let obeya = obeya_units();
     assert_eq!(wizard.len(), obeya.len());
@@ -1101,7 +1103,7 @@ fn the_samples_are_what_obeya_create_writes() {
         "config.json",
         &format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
     );
-    let units = industry::host::units::obeya_units();
+    let units = industry::layout::units::obeya_units();
     let unit = &units
         .iter()
         .find(|(name, _)| name == "tehas-obeya.service")
@@ -1113,7 +1115,7 @@ fn the_samples_are_what_obeya_create_writes() {
             .unwrap_or_else(|| panic!("no {head} in the unit"))
             .to_owned()
     };
-    let files = ["x86_64", "aarch64"].map(|a| release::obeya_files("v1.2.3", a));
+    let files = ["x86_64", "aarch64"].map(|a| industry::layout::release::obeya_files("v1.2.3", a));
     let install = json!({
         "exec_start": line("ExecStart="),
         "environment_file": line("EnvironmentFile="),
@@ -1125,12 +1127,12 @@ fn the_samples_are_what_obeya_create_writes() {
             "{SECRETS}/{}",
             settings::gateway_key_env(settings::MILLWRIGHT)
         ),
-        "program": release::OBEYA_PROGRAM,
+        "program": industry::layout::release::OBEYA_PROGRAM,
         "release": {
             "files": files,
             // As `release::verify_obeya` wants it: product, tag, file.
-            "trusted_comment": format!("{} v1.2.3 {}", release::OBEYA_PROGRAM, files[0][0]),
-            "program_in_tarball": release::OBEYA_PROGRAM,
+            "trusted_comment": format!("{} v1.2.3 {}", industry::layout::release::OBEYA_PROGRAM, files[0][0]),
+            "program_in_tarball": industry::layout::release::OBEYA_PROGRAM,
         },
     });
     sample(

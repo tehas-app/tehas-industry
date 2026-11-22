@@ -6,10 +6,10 @@ use crate::common;
 use std::path::Path;
 
 use common::Host;
-use industry::host::answers::{Answers, save};
-use industry::host::layout::Layout;
-use industry::host::release;
 use industry::host::upgrade::{newer, run};
+use industry::layout::Layout;
+use industry::layout::answers::{Answers, save};
+use industry::layout::release;
 
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();

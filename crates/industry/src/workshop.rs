@@ -41,9 +41,8 @@ use sha2::{Digest, Sha256};
 
 use crate::backend::Output;
 use crate::create::{self, Runner, Step, boot_step, run_steps};
-use crate::host::layout::{GATE_USER, Layout, USER as HOST_USER};
-use crate::host::settings_phase;
-use crate::host::units::workshop_units;
+use crate::layout::units::workshop_units;
+use crate::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::toolchain::{self, Toolchain};
 
 /// The container, and the user that runs the workshop in it. The user keeps
@@ -1498,7 +1497,7 @@ fn gate_user<R: Runner>(r: &R) -> Result<(), Stop> {
         return Err(Stop::Settings(format!(
             "the {GATE_USER} user's shell is {shell:?}, and sshd runs the gate's command \
              through it; run sudo industry init, which makes it with {}",
-            crate::host::layout::GATE_SHELL
+            crate::layout::GATE_SHELL
         )));
     }
     let groups = asked(r, "id", &strings(&["-nG", GATE_USER])).unwrap_or_default();
@@ -1541,7 +1540,7 @@ pub fn create<R: Runner>(
         .gateway
         .as_ref()
         .ok_or_else(|| Stop::Settings("industry.toml has no [gateway]".to_owned()))?;
-    let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let app_id = settings::app_id(s, &tokens).map_err(Stop::Settings)?;
@@ -1757,14 +1756,14 @@ pub(crate) fn names_again<R: Runner>(
     s: &settings::Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let Some(domain) = crate::host::answers::load(l)
+    let Some(domain) = crate::layout::answers::load(l)
         .ok()
         .flatten()
         .and_then(|a| a.names)
     else {
         return Ok(());
     };
-    let bridge = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let sites = crate::host::names::Sites::of(s, bridge.0);
     crate::host::names::apply(r, l, &domain, bridge, &sites, say)
         .map(|_| ())

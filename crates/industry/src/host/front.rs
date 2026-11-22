@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::create::Runner;
-use crate::host::layout::Layout;
+use crate::layout::Layout;
 
 /// Where tehas's releases are.
 pub const REPO: &str = "tehas-app/tehas";

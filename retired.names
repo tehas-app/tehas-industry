@@ -283,3 +283,12 @@ web_kit::random	#1559
 crates/web-kit	#1564
 web-kit = 	#1564
 \bworkshop::markdown\b	#1564
+
+# industry's dead MCP readers, its remanufacture glue (now
+# remanufacture::factory) and the host's layout, answers and units (now
+# industry::layout), I7 step 10.
+industry::mcp	#PRB
+industry::remanufacture	#PRB
+\bhost::layout\b	#PRB
+\bhost::answers\b	#PRB
+\bhost::units\b	#PRB

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::layout::Layout;
+use super::Layout;
 
 /// The units `init` enables on every host.
 pub const ENABLE: [&str; 4] = [

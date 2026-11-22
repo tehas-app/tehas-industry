@@ -13,7 +13,7 @@ use crate::common;
 use base64::Engine;
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::host::layout::Layout;
+use industry::layout::Layout;
 use industry::toolchain;
 use industry::workshop::{self, Stop};
 
@@ -1498,7 +1498,7 @@ fn settings_not_on_github_are_78() {
 
 #[test]
 fn the_unit_runs_serve_as_millwright() {
-    let units = industry::host::units::workshop_units(
+    let units = industry::layout::units::workshop_units(
         "/var/lib/industry-workshop/settings",
         "http://192.0.2.1:8480",
     );

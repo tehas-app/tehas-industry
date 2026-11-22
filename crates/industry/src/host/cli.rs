@@ -6,13 +6,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::answers;
 use super::bootstrap;
 use super::check;
 use super::creds;
 use super::github_setup::{self, RealClock};
 use super::init::{self, Outcome, Stop};
-use super::layout::{Layout, USER};
 use super::preflight;
 use super::prompt::{Never, Terminal};
 use super::release;
@@ -20,6 +18,8 @@ use super::settings_phase::{self, Needs};
 use super::skill_repos;
 use super::upgrade;
 use crate::create::{Runner, System, run_steps};
+use crate::layout::answers;
+use crate::layout::{Layout, USER};
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
@@ -452,7 +452,7 @@ fn doctor() -> ExitCode {
     match answers::load(&l) {
         Ok(Some(a)) => match settings_phase::load(&settings_phase::settings_dir(&l, &a)) {
             Ok(s) => {
-                if let Ok(b) = settings_phase::bridge(&s) {
+                if let Ok(b) = settings::bridge::bridge(&s) {
                     bad.extend(preflight::clashes(&facts, b));
                 }
                 if let Err(lines) = check::doctor(&r, &l, &s, &mut say) {
@@ -838,13 +838,13 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
     if !uname.ok() {
         return Err(format!("ssh {target}: {}", uname.failure()));
     }
-    let arch = release::arch(&String::from_utf8_lossy(&uname.stdout))?;
+    let arch = crate::layout::release::arch(&String::from_utf8_lossy(&uname.stdout))?;
     let dir = std::env::temp_dir().join(format!("industry-bootstrap-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let done = (|| {
         say(&format!("download {tag} for {arch}"));
         bootstrap::download(&r, tag, arch, &dir)?;
-        let [tarball, _, sig] = release::files(tag, arch);
+        let [tarball, _, sig] = crate::layout::release::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         release::verify(&data, &signature, tag, &tarball)?;
@@ -883,7 +883,7 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
         return Some(c);
     }
     let verify = |dir: &Path, tag: &str, arch: &str| {
-        let [tarball, _, sig] = release::files(tag, arch);
+        let [tarball, _, sig] = crate::layout::release::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         release::verify(&data, &signature, tag, &tarball)

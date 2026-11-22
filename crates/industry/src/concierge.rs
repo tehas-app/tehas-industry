@@ -39,13 +39,13 @@ use sha2::{Digest, Sha256};
 
 use crate::create::{self, Machine, Runner, Step, as_user, run_steps};
 use crate::github;
-use crate::host::layout::Layout;
-use crate::host::settings_phase::{self, concierge_address};
-use crate::host::units::concierge_units;
+use crate::layout::Layout;
+use crate::layout::units::concierge_units;
 use crate::workshop::{
     PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
     put_in, strings, unless, word,
 };
+use settings::bridge::concierge_address;
 
 /// The container, and the user that runs the service in it.
 pub const CONTAINER: &str = "concierge";
@@ -326,7 +326,7 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
     // Caddy reaches the container from the bridge's own address and writes
     // `address_header` itself, so that is the one peer the header is
     // believed from (#1306).
-    let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let mut v = json!({"concierge": c, "gateway_url": g.url, "proxy": bridge});
     if !wizard.is_empty() {
         v["wizard"] = json!(wizard);
@@ -595,7 +595,7 @@ pub fn create<R: Runner>(
     let app = settings::app_id(s, &tokens)
         .and_then(|id| github_client::app::App::from(id, &settings::app_key(&tokens)?))
         .map_err(Stop::Settings)?;
-    let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let address = concierge_address(bridge);
     let bin = l.bin();
     if !bin.join(PROGRAM).is_file() {

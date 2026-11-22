@@ -5,14 +5,17 @@
 //! the record of the modules a work order went out for, one file per
 //! factory in the `--state` directory, so a module is not sent again until
 //! it changes.
+//!
+//! A factory of the settings, its clone and its record: the command's edge,
+//! where the rest of the crate is pure.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use remanufacture::read::{Product, Stop};
-use remanufacture::sent::{self, Record, Sent};
-use remanufacture::{Report, Rule, Seconds, WINDOW_DAYS};
+use crate::read::{Product, Stop};
+use crate::sent::{self, Record, Sent};
+use crate::{Report, Rule, Seconds, WINDOW_DAYS};
 use settings::{Factory, Settings};
 
 /// The record file of `factory` in the state directory.
@@ -43,7 +46,7 @@ pub fn count(
     let (product, repo) = open(f, clone)?;
     let depth = f.remanufacture.depth;
     let modules = product.modules(depth, now - WINDOW_DAYS * 86_400)?;
-    let mut ranked = remanufacture::rank(&modules, now, Rule::default());
+    let mut ranked = crate::rank(&modules, now, Rule::default());
     if let Some(record) = record {
         let mut trees = BTreeMap::new();
         for path in record.modules.keys() {
@@ -83,8 +86,11 @@ impl From<Stop> for NotSent {
 /// Refused before anything is written: an unknown factory, a record that
 /// does not read, a clone [`count`] would refuse, and a module that is not
 /// one of the product's modules at that commit. A module sent before and
-/// unchanged since is [`NotSent::Already`].
-pub fn record_sent(
+/// unchanged since is [`NotSent::Already`]. `lock` takes the lock of a name
+/// in the state directory, held while it lives, or says why it was not
+/// taken: the caller's, as one sent at a time is the command's rule.
+#[allow(clippy::too_many_arguments)]
+pub fn record_sent<L>(
     s: &Settings,
     factory: &str,
     module: &str,
@@ -92,16 +98,12 @@ pub fn record_sent(
     clone: &Path,
     state: &Path,
     now: Seconds,
+    lock: impl FnOnce(&Path, &str) -> Result<L, String>,
 ) -> Result<Sent, NotSent> {
     let f = factory_of(s, factory)?;
     // Checked before the lock, which makes a file in the directory.
     load(state, factory)?;
-    let _lock = crate::lock_as(state, &lock_name(factory)).map_err(|e| {
-        Stop::Refused(match e {
-            crate::Locked::Held(p) => format!("{p}: another remanufacture sent holds it"),
-            crate::Locked::Failed(e) => e,
-        })
-    })?;
+    let _lock = lock(state, &lock_name(factory)).map_err(Stop::Refused)?;
     // Read again under the lock: another sent may have written it.
     let mut record = load(state, factory)?;
     let (product, _) = open(f, clone)?;
@@ -131,7 +133,9 @@ pub fn record_sent(
         time: now,
     };
     record.modules.insert(module.to_owned(), entry.clone());
-    crate::write_whole(state, &record_name(factory), &record)
+    serde_json::to_vec_pretty(&record)
+        .map_err(io::Error::from)
+        .and_then(|text| settings::write_atomic(&state.join(record_name(factory)), &text, 0o666))
         .map_err(|e| Stop::Failed(format!("{}: {e}", state.display())))?;
     Ok(entry)
 }

@@ -4,8 +4,10 @@
 //!
 //! Everything here is pure (AGENTS.md rule 4): no network, clock or files.
 //! [`read`] runs git against a local clone and hands its answers to these
-//! functions; the caller passes the time.
+//! functions; the caller passes the time. [`factory`] is the command's
+//! edge: a factory of the settings, its clone and its record on disk.
 
+pub mod factory;
 pub mod read;
 pub mod sent;
 

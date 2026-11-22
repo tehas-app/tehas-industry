@@ -584,7 +584,7 @@ fn args() -> Option<Args> {
             return Some(Args::Workshop {
                 repo: repo?,
                 secrets: credentials(secrets)?,
-                skills: skills.unwrap_or_else(|| industry::host::layout::Layout::system().skills()),
+                skills: skills.unwrap_or_else(|| industry::layout::Layout::system().skills()),
             });
         }
         "concierge" => {
@@ -964,7 +964,7 @@ fn remanufacture_count(
         Ok(s) => s,
         Err(code) => return code,
     };
-    match industry::remanufacture::count(&s, name, clone, state, now()) {
+    match remanufacture::factory::count(&s, name, clone, state, now()) {
         Ok(report) if json => match serde_json::to_string_pretty(&report) {
             Ok(text) => {
                 println!("{text}");
@@ -1001,13 +1001,20 @@ fn remanufacture_sent(
     clone: &Path,
     state: &Path,
 ) -> ExitCode {
-    use industry::remanufacture::NotSent;
+    use remanufacture::factory::NotSent;
     use remanufacture::read::Stop;
     let s = match first_settings(repo) {
         Ok(s) => s,
         Err(code) => return code,
     };
-    match industry::remanufacture::record_sent(&s, name, module, backlog, clone, state, now()) {
+    let lock = |dir: &Path, name: &str| {
+        industry::lock_as(dir, name).map_err(|e| match e {
+            industry::Locked::Held(p) => format!("{p}: another remanufacture sent holds it"),
+            industry::Locked::Failed(e) => e,
+        })
+    };
+    match remanufacture::factory::record_sent(&s, name, module, backlog, clone, state, now(), lock)
+    {
         Ok(sent) => {
             println!(
                 "{name} {module}: sent as #{backlog} at {} ({})",
@@ -1469,7 +1476,7 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
             return ExitCode::from(78);
         }
     };
-    let l = industry::host::layout::Layout::system();
+    let l = industry::layout::Layout::system();
     let runner = industry::create::System;
     let mut say = |line: &str| log(&format!("workshop: {line}"));
     match industry::workshop::create(&runner, &l, &s, &repo, secrets, skills, &mut say) {
@@ -1494,7 +1501,7 @@ fn concierge_create(repo: &Path, secrets: &Path) -> ExitCode {
         Ok(s) => s,
         Err(code) => return code,
     };
-    let l = industry::host::layout::Layout::system();
+    let l = industry::layout::Layout::system();
     let runner = industry::create::System;
     let mut say = |line: &str| log(&format!("concierge: {line}"));
     match industry::concierge::create(&runner, &l, &s, repo, secrets, &mut say) {
@@ -1519,7 +1526,7 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
         Ok(s) => s,
         Err(code) => return code,
     };
-    let l = industry::host::layout::Layout::system();
+    let l = industry::layout::Layout::system();
     let runner = industry::create::System;
     let mut say = |line: &str| log(&format!("wizard: {line}"));
     match industry::wizard::create(&runner, &l, &s, repo, secrets, &mut say) {
@@ -1545,7 +1552,7 @@ fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
         Ok(s) => s,
         Err(code) => return code,
     };
-    let l = industry::host::layout::Layout::system();
+    let l = industry::layout::Layout::system();
     let runner = industry::create::System;
     let mut say = |line: &str| log(&format!("obeya: {line}"));
     match industry::obeya::create(&runner, &l, &s, repo, secrets, &mut say) {
@@ -1927,7 +1934,7 @@ async fn gate_plugin_skills(
 /// What `industry status --state DIR --json` prints.
 fn status_json(state: &Path) -> Result<String, String> {
     industry::load_status(state).map(|snapshot| {
-        let skills = industry::host::layout::Layout::system().skills();
+        let skills = industry::layout::Layout::system().skills();
         json_value(&industry::status::view(snapshot, &skills), None)
     })
 }
@@ -2033,7 +2040,7 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
     };
     // The host's own record of what is installed, which the loop does not
     // keep: on a machine that is no host there is none, and nothing shows.
-    let view = industry::status::view(snapshot, &industry::host::layout::Layout::system().skills());
+    let view = industry::status::view(snapshot, &industry::layout::Layout::system().skills());
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,

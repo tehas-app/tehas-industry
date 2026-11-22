@@ -643,7 +643,10 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
 12. provision. The ANALYTICS path and the contract.md "sends" row move
     with it. fleet moves onto `provision::layout` and its release names,
     drops `layout.rs`, `releases.rs` and its dev-dependency on industry.
-13. service-containers. The WORKSHOP_RS path moves with it.
+13. service-containers. The WORKSHOP_RS path moves with it. Step 10
+    moved `host/units.rs` whole into `layout::units`; the containers' units
+    (`workshop_units`, `concierge_units`, `wizard_units`, `obeya_units` and
+    their files) leave it for service-containers here.
 14. industry-loop takes the loop modules.
 15. industry-host. The CREDS path and the contract.md "file" row move
     with it.

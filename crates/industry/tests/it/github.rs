@@ -11,7 +11,7 @@ use industry::github::{
     App, Scope, ambient_token, get_anonymous, is_public, login, mint, mint_read, release_token,
 };
 use industry::host::bootstrap::download;
-use industry::host::release::files;
+use industry::layout::release::files;
 use serde_json::json;
 use testing::fake_http::{self, Answer, Fake};
 

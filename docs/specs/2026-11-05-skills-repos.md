@@ -10,7 +10,7 @@ own choosing, beside the skills its release ships.
 
 Today an industry's agents (the millwright in foreman, the concierge) run only
 the skills in the release, under `/usr/local/share/industry/skills`
-(`crates/industry/src/host/layout.rs`), copied in by `industry host bootstrap`
+(`crates/industry/src/layout/mod.rs`, `host/layout.rs` when this was written), copied in by `industry host bootstrap`
 and `industry host upgrade`. A team that has its own skills, for its stack or
 its ways of working, has no place to put them short of a fork.
 
