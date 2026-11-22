@@ -31,8 +31,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use settings::secrets::hex;
 use sha2::{Digest, Sha256};
-use web_kit::hex;
 
 /// The patrol's folder in the workshop's container: the copy, the pinned
 /// binaries and the record. One per industry host. It is the

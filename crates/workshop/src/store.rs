@@ -16,6 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::line::Line;
+use crate::session::Keep;
 use crate::shift::ShiftEnd;
 use crate::usage::Book;
 
@@ -190,6 +191,75 @@ pub struct ChatRow {
 /// The most rows of a chat one read gives: the newest of them.
 pub const CHAT_MAX: u32 = 500;
 
+/// What the wizard did for one draft of one person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(into = "FiledRow")]
+pub enum Filed {
+    /// The issue it filed.
+    Issue { number: u64, url: String },
+    /// A press began and no issue was recorded: GitHub may have made one.
+    /// `at` is when the press began; a row kept with no time has none.
+    Pending { at: Option<i64> },
+}
+
+/// A [`Filed`] as the store keeps it: `{number, url}` or `{pending: true,
+/// at}`.
+#[derive(Serialize)]
+struct FiledRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    number: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for Filed {
+    /// Any JSON reads: a row with an issue's number and address is that
+    /// issue, and every other row is a press that recorded none, with its
+    /// time when the row has one, as the workshop has always read a row.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Filed, D::Error> {
+        let row = serde_json::Value::deserialize(d)?;
+        Ok(match (row["number"].as_u64(), row["url"].as_str()) {
+            (Some(number), Some(url)) => Filed::Issue {
+                number,
+                url: url.to_owned(),
+            },
+            _ => Filed::Pending {
+                at: row["at"].as_i64(),
+            },
+        })
+    }
+}
+
+impl From<Filed> for FiledRow {
+    fn from(f: Filed) -> FiledRow {
+        match f {
+            Filed::Issue { number, url } => FiledRow {
+                pending: None,
+                at: None,
+                number: Some(number),
+                url: Some(url),
+            },
+            Filed::Pending { at } => FiledRow {
+                pending: Some(true),
+                at,
+                number: None,
+                url: None,
+            },
+        }
+    }
+}
+
+/// One change the wizard made to an issue: who, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeRow {
+    pub login: String,
+    pub at: i64,
+}
+
 const ORDER: &str = "order";
 const CURSOR: &str = "cursor";
 /// The waits the last reports named, as JSON, so the page and a restart see
@@ -260,35 +330,6 @@ impl Store {
         })
     }
 
-    /// A new pi's shift, which runs the skills of `skills` and of each
-    /// other repository of `repos` at its commit. Its row stays open when pi
-    /// crashes: no `ended` is how a crash shows.
-    pub fn open_shift(
-        &self,
-        factory: &str,
-        started: i64,
-        skills: Option<&str>,
-        repos: &BTreeMap<String, String>,
-    ) -> Result<i64, String> {
-        let mut db = self.db();
-        let tx = db.transaction().map_err(sqlerr)?;
-        tx.execute(
-            "INSERT INTO shifts (factory, started, skills) VALUES (?1, ?2, ?3)",
-            params![factory, started, skills],
-        )
-        .map_err(sqlerr)?;
-        let id = tx.last_insert_rowid();
-        for (repo, commit) in repos {
-            tx.execute(
-                "INSERT INTO shift_skill_repos (shift, repo, commit_id) VALUES (?1, ?2, ?3)",
-                params![id, repo, commit],
-            )
-            .map_err(sqlerr)?;
-        }
-        tx.commit().map_err(sqlerr)?;
-        Ok(id)
-    }
-
     /// The commit of each skills repository `shift` ran, by repository.
     pub fn shift_skill_repos(&self, shift: i64) -> Result<BTreeMap<String, String>, String> {
         let db = self.db();
@@ -299,56 +340,6 @@ impl Store {
             .map_err(sqlerr)?
             .collect::<Result<_, _>>()
             .map_err(sqlerr)
-    }
-
-    pub fn close_shift(&self, id: i64, end: &ShiftEnd, ended: i64) -> Result<(), String> {
-        let peak = i64::try_from(end.peak).unwrap_or(i64::MAX);
-        self.db()
-            .execute(
-                "UPDATE shifts SET ended = ?2, why = ?3, minutes = ?4, peak = ?5 WHERE id = ?1",
-                params![id, ended, end.why.as_str(), end.minutes, peak],
-            )
-            .map_err(sqlerr)?;
-        Ok(())
-    }
-
-    pub fn add_skill_read(&self, shift: i64, path: &str) -> Result<(), String> {
-        self.db()
-            .execute(
-                "INSERT INTO skill_reads (shift, path, count) VALUES (?1, ?2, 1)
-                 ON CONFLICT (shift, path) DO UPDATE SET count = count + 1",
-                params![shift, path],
-            )
-            .map_err(sqlerr)?;
-        Ok(())
-    }
-
-    /// Counts one command the merge guard held in `factory`'s session on
-    /// `day`.
-    pub fn add_guard_hold(&self, factory: &str, day: &str) -> Result<(), String> {
-        self.db()
-            .execute(
-                "INSERT INTO guard_holds (factory, day, count) VALUES (?1, ?2, 1)
-                 ON CONFLICT (factory, day) DO UPDATE SET count = count + 1",
-                params![factory, day],
-            )
-            .map_err(sqlerr)?;
-        Ok(())
-    }
-
-    /// How many commands the merge guard held in `factory`'s session on
-    /// `day`.
-    pub fn guard_holds(&self, factory: &str, day: &str) -> Result<u32, String> {
-        let n: Option<i64> = self
-            .db()
-            .query_row(
-                "SELECT count FROM guard_holds WHERE factory = ?1 AND day = ?2",
-                params![factory, day],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(sqlerr)?;
-        Ok(u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX))
     }
 
     /// What `shift` read, by path, with how many times.
@@ -369,20 +360,6 @@ impl Store {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Keep `line` of `factory`, and return its sequence number. Numbers grow
-    /// across all factories, so a page asks for what came after the last one
-    /// it has.
-    pub fn append(&self, factory: &str, line: &Line) -> Result<i64, String> {
-        let json = serde_json::to_string(line).map_err(|e| format!("store: {e}"))?;
-        let db = self.db();
-        db.execute(
-            "INSERT INTO lines (factory, line) VALUES (?1, ?2)",
-            params![factory, json],
-        )
-        .map_err(sqlerr)?;
-        Ok(db.last_insert_rowid())
-    }
-
     /// The line of `factory` numbered `seq`, if it has one.
     pub fn line(&self, factory: &str, seq: i64) -> Result<Option<Line>, String> {
         let got = self.select(
@@ -390,19 +367,6 @@ impl Store {
             params![factory, seq],
         )?;
         Ok(got.into_iter().next().map(|(_, l)| l))
-    }
-
-    /// Keeps `answer` as the reply to the sender's message whose line is
-    /// `id`. The first answer stays: a message is answered by the turn that
-    /// took it.
-    pub fn set_answer(&self, factory: &str, id: i64, answer: &str) -> Result<(), String> {
-        self.db()
-            .execute(
-                "INSERT OR IGNORE INTO answers (factory, id, answer) VALUES (?1, ?2, ?3)",
-                params![factory, id, answer],
-            )
-            .map_err(sqlerr)?;
-        Ok(())
     }
 
     /// The reply to the sender's message whose line is `id`, once a turn
@@ -426,18 +390,6 @@ impl Store {
              ORDER BY seq LIMIT ?3",
             params![factory, after, limit],
         )
-    }
-
-    /// The last `limit` lines of `factory`, oldest first: what a restarted
-    /// pi is told it said.
-    pub fn recent(&self, factory: &str, limit: u32) -> Result<Vec<Line>, String> {
-        let mut lines = self.select(
-            "SELECT seq, line FROM lines WHERE factory = ?1
-             ORDER BY seq DESC LIMIT ?2",
-            params![factory, limit],
-        )?;
-        lines.reverse();
-        Ok(lines.into_iter().map(|(_, l)| l).collect())
     }
 
     /// The sequence number just before `factory`'s last `n` lines, 0 when it
@@ -546,32 +498,10 @@ impl Store {
         self.set(COLOURS.0, COLOURS.1, &json)
     }
 
-    /// What the reports say waits on the administrator, and the press that
-    /// took a row. Held in the store because the session that reads the
-    /// reports and the server that serves the page share the store and
-    /// nothing else: a second copy would be a second answer.
-    pub fn waits(&self, factory: &str) -> Result<crate::ask::Waits, String> {
-        match self.get(factory, WAITS)? {
-            Some(v) => serde_json::from_str(&v).map_err(|e| format!("store: waits: {e}")),
-            None => Ok(crate::ask::Waits::default()),
-        }
-    }
-
-    pub fn set_waits(&self, factory: &str, w: &crate::ask::Waits) -> Result<(), String> {
-        let json = serde_json::to_string(w).map_err(|e| format!("store: {e}"))?;
-        self.set(factory, WAITS, &json)
-    }
-
     /// What the wizard did for `draft` of `login` on `factory`: the issue it
-    /// filed, `{number, url}`, or `{pending: true}` when a press began and no
-    /// issue was recorded. A retry returns the first and checks GitHub for
-    /// the second.
-    pub fn filed(
-        &self,
-        factory: &str,
-        login: &str,
-        draft: &str,
-    ) -> Result<Option<serde_json::Value>, String> {
+    /// filed, or a press that began and recorded no issue. A retry returns
+    /// the first and checks GitHub for the second.
+    pub fn filed(&self, factory: &str, login: &str, draft: &str) -> Result<Option<Filed>, String> {
         match self.get(factory, &Self::draft_key(login, draft))? {
             Some(v) => serde_json::from_str(&v)
                 .map(Some)
@@ -585,9 +515,10 @@ impl Store {
         factory: &str,
         login: &str,
         draft: &str,
-        row: &serde_json::Value,
+        row: &Filed,
     ) -> Result<(), String> {
-        self.set(factory, &Self::draft_key(login, draft), &row.to_string())
+        let json = serde_json::to_string(row).map_err(|e| format!("store: {e}"))?;
+        self.set(factory, &Self::draft_key(login, draft), &json)
     }
 
     /// Drops a draft's row: GitHub refused, so nothing was filed.
@@ -1007,16 +938,16 @@ impl Store {
         at: i64,
     ) -> Result<(), String> {
         let mut all = self.changes(factory, number)?;
-        all.push(serde_json::json!({ "login": login, "at": at }));
-        self.set(
-            factory,
-            &format!("wizard-change:{number}"),
-            &serde_json::Value::Array(all).to_string(),
-        )
+        all.push(ChangeRow {
+            login: login.to_owned(),
+            at,
+        });
+        let json = serde_json::to_string(&all).map_err(|e| format!("store: {e}"))?;
+        self.set(factory, &format!("wizard-change:{number}"), &json)
     }
 
     /// The changes noted for issue `number`, oldest first.
-    pub fn changes(&self, factory: &str, number: u64) -> Result<Vec<serde_json::Value>, String> {
+    pub fn changes(&self, factory: &str, number: u64) -> Result<Vec<ChangeRow>, String> {
         match self.get(factory, &format!("wizard-change:{number}"))? {
             Some(v) => serde_json::from_str(&v).map_err(|e| format!("store: changes: {e}")),
             None => Ok(Vec::new()),
@@ -1078,6 +1009,123 @@ impl Store {
             )
             .map(|_| ())
             .map_err(sqlerr)
+    }
+}
+
+impl Keep for Store {
+    fn open_shift(
+        &self,
+        factory: &str,
+        started: i64,
+        skills: Option<&str>,
+        repos: &BTreeMap<String, String>,
+    ) -> Result<i64, String> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        tx.execute(
+            "INSERT INTO shifts (factory, started, skills) VALUES (?1, ?2, ?3)",
+            params![factory, started, skills],
+        )
+        .map_err(sqlerr)?;
+        let id = tx.last_insert_rowid();
+        for (repo, commit) in repos {
+            tx.execute(
+                "INSERT INTO shift_skill_repos (shift, repo, commit_id) VALUES (?1, ?2, ?3)",
+                params![id, repo, commit],
+            )
+            .map_err(sqlerr)?;
+        }
+        tx.commit().map_err(sqlerr)?;
+        Ok(id)
+    }
+
+    fn close_shift(&self, id: i64, end: &ShiftEnd, ended: i64) -> Result<(), String> {
+        let peak = i64::try_from(end.peak).unwrap_or(i64::MAX);
+        self.db()
+            .execute(
+                "UPDATE shifts SET ended = ?2, why = ?3, minutes = ?4, peak = ?5 WHERE id = ?1",
+                params![id, ended, end.why.as_str(), end.minutes, peak],
+            )
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    fn add_skill_read(&self, shift: i64, path: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT INTO skill_reads (shift, path, count) VALUES (?1, ?2, 1)
+                 ON CONFLICT (shift, path) DO UPDATE SET count = count + 1",
+                params![shift, path],
+            )
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    fn add_guard_hold(&self, factory: &str, day: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT INTO guard_holds (factory, day, count) VALUES (?1, ?2, 1)
+                 ON CONFLICT (factory, day) DO UPDATE SET count = count + 1",
+                params![factory, day],
+            )
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    fn guard_holds(&self, factory: &str, day: &str) -> Result<u32, String> {
+        let n: Option<i64> = self
+            .db()
+            .query_row(
+                "SELECT count FROM guard_holds WHERE factory = ?1 AND day = ?2",
+                params![factory, day],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        Ok(u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX))
+    }
+
+    fn append(&self, factory: &str, line: &Line) -> Result<i64, String> {
+        let json = serde_json::to_string(line).map_err(|e| format!("store: {e}"))?;
+        let db = self.db();
+        db.execute(
+            "INSERT INTO lines (factory, line) VALUES (?1, ?2)",
+            params![factory, json],
+        )
+        .map_err(sqlerr)?;
+        Ok(db.last_insert_rowid())
+    }
+
+    fn set_answer(&self, factory: &str, id: i64, answer: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT OR IGNORE INTO answers (factory, id, answer) VALUES (?1, ?2, ?3)",
+                params![factory, id, answer],
+            )
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    fn recent(&self, factory: &str, limit: u32) -> Result<Vec<Line>, String> {
+        let mut lines = self.select(
+            "SELECT seq, line FROM lines WHERE factory = ?1
+             ORDER BY seq DESC LIMIT ?2",
+            params![factory, limit],
+        )?;
+        lines.reverse();
+        Ok(lines.into_iter().map(|(_, l)| l).collect())
+    }
+
+    fn waits(&self, factory: &str) -> Result<crate::ask::Waits, String> {
+        match self.get(factory, WAITS)? {
+            Some(v) => serde_json::from_str(&v).map_err(|e| format!("store: waits: {e}")),
+            None => Ok(crate::ask::Waits::default()),
+        }
+    }
+
+    fn set_waits(&self, factory: &str, w: &crate::ask::Waits) -> Result<(), String> {
+        let json = serde_json::to_string(w).map_err(|e| format!("store: {e}"))?;
+        self.set(factory, WAITS, &json)
     }
 }
 

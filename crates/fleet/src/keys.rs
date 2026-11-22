@@ -79,7 +79,7 @@ pub fn init(dir: &Path, industry: &str, repo: Option<&Path>) -> Result<Made, Str
         .create(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     outside(&file, dir, repo)?;
-    let bytes = web_kit::random::<KEY_LEN>()?;
+    let bytes = settings::secrets::random::<KEY_LEN>()?;
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

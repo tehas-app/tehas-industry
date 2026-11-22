@@ -507,7 +507,7 @@ impl Gh {
             Token::Given(t) if !t.trim().is_empty() => {}
             _ => return Err(format!("{repo}: a deploy read needs the app's own token")),
         }
-        if !settings::is_repo(repo) {
+        if !queue::login::is_repo(repo) {
             return Err(format!("{repo:?} is not owner/name"));
         }
         Ok(())

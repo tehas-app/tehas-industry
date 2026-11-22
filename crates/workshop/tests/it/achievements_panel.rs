@@ -1504,7 +1504,7 @@ fn a_long_failure_reason_is_cut_and_the_page_stays_a_page() {
 #[test]
 fn a_repository_the_settings_got_wrong_draws_no_link() {
     // The settings narrow the character class, but a value that passes
-    // `settings::is_repo` can still be host-shaped or carry a `..` segment,
+    // `queue::login::is_repo` can still be host-shaped or carry a `..` segment,
     // each of which would walk a card's link off a GitHub repository. Such a
     // value draws the bare number, as a factory with no repository does.
     for bad in [

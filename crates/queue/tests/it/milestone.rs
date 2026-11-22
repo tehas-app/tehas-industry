@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use queue::milestone::{
     Closed, NO_VERSION, Name, PreStage, Standing, Tag, Version, WINDOW, adjectives, animals, bump,
-    hand_rank, hand_version, history as history_of, joins, latest, next_name, owned, parse_title,
-    standing, title, to_close, to_make,
+    hand_rank, hand_version, history as history_of, is_tag, joins, latest, next_name, owned,
+    parse_title, standing, title, to_close, to_make,
 };
 
 fn v(s: &str) -> Version {
@@ -477,4 +477,31 @@ fn a_bump_replaces_a_prerelease_with_the_final() {
     assert_eq!(out[0].1, "[package]\nversion = \"1.0.0\"\n");
     // Industry never bumps to a prerelease.
     assert!(bump(&files, "version = \"{version}\"", "1.0.0-beta.10").is_err());
+}
+
+#[test]
+fn tags_as_settings_name_them() {
+    for good in [
+        "v0.8.0",
+        "v10.20.30",
+        "v1.0.0-rc.1",
+        "v0.22.0-rc.10",
+        "v1.0.0-beta-2",
+        "v1.0.0-beta.1",
+        "v1.0.0-rc.2",
+    ] {
+        assert!(is_tag(good), "{good}");
+    }
+    for bad in [
+        "0.8.0",
+        "v0.8",
+        "v0.8.0.1",
+        "v0.x.0",
+        "v0.8.0-",
+        "v0.8.0-a b",
+        "main",
+        "",
+    ] {
+        assert!(!is_tag(bad), "{bad}");
+    }
 }

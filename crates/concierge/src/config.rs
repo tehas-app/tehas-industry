@@ -114,7 +114,7 @@ fn factory_problems(
             &problem("not a factory's name"),
         );
         check(
-            settings::is_repo(&f.repo),
+            queue::login::is_repo(&f.repo),
             &problem("repo is not owner/name"),
         );
         check(
@@ -169,10 +169,10 @@ fn host(origin: &str) -> &str {
 /// Whether a secret's file of mode `mode` and owner `uid` is one to use: nobody
 /// but its owner reads it, or it is root's and only its group reads it, which
 /// is how a service reads a key it cannot write.
-pub use web_kit::group_mode_ok as secret_mode_ok;
+pub use settings::secrets::group_mode_ok as secret_mode_ok;
 
 /// A secret from its file, which `secret_mode_ok` lets it use, and not empty:
 /// `concierge create` writes them root's and of mode 640, and the service
 /// reads them through its group. The error names the file, never what is in
 /// it.
-pub use web_kit::group_secret as secret;
+pub use settings::secrets::group_secret as secret;

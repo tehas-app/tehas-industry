@@ -47,8 +47,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
+use settings::secrets::{random_id, same};
 use sha2::{Digest, Sha256};
-use web_kit::{random_id, same};
 
 use crate::github::Gh;
 
@@ -740,7 +740,7 @@ impl Auth {
             return Ok(None);
         }
         let id = random_id()?;
-        let code = terminal_code(&web_kit::random::<8>()?);
+        let code = terminal_code(&settings::secrets::random::<8>()?);
         let mut asks = lock(&self.terminal_asks);
         asks.retain(|_, a| now - a.at <= TERMINAL_TTL);
         while asks.len() >= TERMINAL_ASKS_MAX {

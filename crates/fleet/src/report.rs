@@ -217,7 +217,7 @@ fn host(r: &dyn Runner, target: &str, planned: Option<String>) -> Host {
     } else {
         match String::from_utf8(out.stdout) {
             Ok(t) if t.trim().is_empty() => Reported::None,
-            Ok(t) if usable(t.trim()) && settings::is_tag(t.trim()) => {
+            Ok(t) if usable(t.trim()) && queue::milestone::is_tag(t.trim()) => {
                 Reported::Tag(t.trim().to_owned())
             }
             _ => Reported::Unusable,

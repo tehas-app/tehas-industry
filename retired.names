@@ -263,3 +263,16 @@ web_kit::Addrs	#1557
 web_kit::Tuning	#1557
 web_kit::now	#1557
 web_kit::util::now	#1557
+
+# web-kit's secret readers and util, moved into settings::secrets, and
+# settings' is_login, is_repo and is_tag, moved to queue, in I7 step 4.
+web_kit::util	#1559
+\bweb_kit::secret\b	#1559
+web_kit::group_secret	#1559
+web_kit::group_mode_ok	#1559
+\bweb_kit::hex\b	#1559
+\bweb_kit::same\b	#1559
+web_kit::random	#1559
+\bsettings::is_login\b	#1559
+\bsettings::is_repo\b	#1559
+\bsettings::is_tag\b	#1559

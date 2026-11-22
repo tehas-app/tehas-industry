@@ -360,11 +360,11 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
     let rubrics = scoring::shipped()
         .map_err(|e| problems.push(format!("rubrics: {e}")))
         .ok();
-    let gateway_key = web_kit::secret(&secrets.join(settings::ENGINEER_GATEWAY_KEY))
+    let gateway_key = settings::secrets::secret(&secrets.join(settings::ENGINEER_GATEWAY_KEY))
         .map_err(|e| problems.push(e))
         .ok();
     // [github], else the old ID beside the key, as the workshop finds it.
-    let app_id = settings::app_id_in(&s, &secrets, web_kit::secret).unwrap_or_else(|e| {
+    let app_id = settings::app_id_in(&s, &secrets, settings::secrets::secret).unwrap_or_else(|e| {
         problems.push(e);
         0
     });
@@ -372,7 +372,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         problems.extend(p);
         Vec::new()
     });
-    let pem = web_kit::secret(&secrets.join(settings::GITHUB_APP_KEY))
+    let pem = settings::secrets::secret(&secrets.join(settings::GITHUB_APP_KEY))
         .map_err(|e| problems.push(e))
         .ok();
     if let Some(pem) = &pem
@@ -388,7 +388,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
             problems.push(format!("factories/{}: rubrics: {e}", setup.target.name));
         }
         let name = settings::mcp_key_env(&setup.target.name);
-        match web_kit::secret(&secrets.join(&name)) {
+        match settings::secrets::secret(&secrets.join(&name)) {
             Ok(key) => with_keys.push((setup, key)),
             Err(e) => problems.push(e),
         }

@@ -184,7 +184,7 @@ fn usage() -> u8 {
 }
 
 fn repo(var: &dyn Fn(&str) -> Option<String>) -> Result<String, u8> {
-    match var("MW_REPO").filter(|r| settings::is_repo(r)) {
+    match var("MW_REPO").filter(|r| queue::login::is_repo(r)) {
         Some(r) => Ok(r),
         None => {
             eprintln!("millwright: MW_REPO is not set to owner/name");

@@ -328,7 +328,7 @@ impl Settings {
             (None, None) => return Err(Stop::setting("neither MW_MEMORY nor HOME is set")),
         };
         let repo = set("MW_REPO");
-        if let Some(r) = repo.as_deref().filter(|r| !settings::is_repo(r)) {
+        if let Some(r) = repo.as_deref().filter(|r| !queue::login::is_repo(r)) {
             return Err(Stop::setting(format!("MW_REPO is owner/name, not {r}")));
         }
         let config_dir = set("MW_CONFIG_DIR")
