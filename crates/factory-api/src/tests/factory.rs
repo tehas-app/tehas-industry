@@ -9,9 +9,9 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use crate::factory::{
-    AnswerAsk, Backend, Choice, Factory, OrderAsk, Output, STATE_CHECK, api_args, drain_args,
-    drain_wait_args, limit_args, limit_clear_args, order_args, state_check_args, state_pack_args,
-    state_unpack_args, status_args, status_text_args, update_args,
+    AnswerAsk, Backend, Choice, Factory, OrderAsk, Output, api_args, drain_args, drain_wait_args,
+    limit_args, limit_clear_args, order_args, state_pack_args, state_unpack_args, status_args,
+    status_text_args, update_args,
 };
 use crate::{
     ChatHost, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, history_all, refresh_pr_args,
@@ -104,7 +104,6 @@ fn each_read_runs_the_arguments_its_callers_built() {
         ran(now(f.drain_wait(30))),
         ["drain", "--wait", "30", "--json"]
     );
-    assert_eq!(ran(now(f.state_check())), ["state", "check", "--json"]);
     assert_eq!(ran(now(f.disk(true))), ["disk", "--full", "--json"]);
     assert_eq!(
         ran(now(f.plugin_skills(ChatHost::Wizard))),
@@ -115,14 +114,6 @@ fn each_read_runs_the_arguments_its_callers_built() {
         ["host-message", "list", "--json"]
     );
     assert_eq!(api_args(), ["api", "--json"]);
-}
-
-/// The factory API's state check reports the state store's schema, never
-/// the analytics copy's, which `tehas analytics` would.
-#[test]
-fn the_state_check_is_the_store_s_own() {
-    assert_eq!(STATE_CHECK, ["state", "check", "--json"]);
-    assert!(STATE_CHECK.iter().all(|a| !a.contains("analytics")));
 }
 
 #[test]
@@ -270,7 +261,6 @@ fn every_command_built_is_one_tehas_lists() {
     now(f.limit_clear()).unwrap();
     now(f.drain()).unwrap();
     now(f.drain_wait(5)).unwrap();
-    now(f.state_check()).unwrap();
     now(f.disk(false)).unwrap();
     now(f.disk(true)).unwrap();
     now(f.plugin_skills(ChatHost::Obeya)).unwrap();
@@ -334,7 +324,6 @@ fn every_command_built_is_one_tehas_lists() {
         limit_clear_args(),
         drain_args(),
         drain_wait_args(5),
-        state_check_args(),
         state_pack_args(true),
         state_unpack_args(true),
         history_all(),
