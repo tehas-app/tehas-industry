@@ -2,12 +2,6 @@
 //! `industry-millwright mem` the way `mw-mem` runs it, against a file in a
 //! scratch directory. These are the script's cases from
 //! `skills/millwright/scripts/test.sh`.
-//!
-//! Set `MW_MEM_SCRIPT` to a `mw-mem` from before the move, in its skill's
-//! folder and with `industry-millwright` on PATH, to run the same cases
-//! against the script, with the settings in a file as it reads them: the
-//! cases that are the binary's alone say so and are left out then. The shim
-//! `mw-mem` runs them the same way.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,10 +53,6 @@ struct Mem {
     github: Arc<Mutex<HashMap<u64, Value>>>,
     /// While set, it answers nothing it can read.
     down: Arc<AtomicBool>,
-}
-
-fn script() -> Option<PathBuf> {
-    std::env::var_os("MW_MEM_SCRIPT").map(PathBuf::from)
 }
 
 impl Mem {
@@ -124,14 +114,8 @@ impl Mem {
 
     /// One verb as factory `f`, with `env` added.
     fn run_as(&self, f: &Factory, env: &[(&str, &str)], args: &[&str]) -> Out {
-        let mut c = match script() {
-            Some(s) => Command::new(s),
-            None => {
-                let mut c = Command::new(env!("CARGO_BIN_EXE_industry-millwright"));
-                c.arg("mem");
-                c
-            }
-        };
+        let mut c = Command::new(env!("CARGO_BIN_EXE_industry-millwright"));
+        c.arg("mem");
         c.args(args)
             .env_clear()
             .env(
@@ -147,10 +131,9 @@ impl Mem {
             .env("HOME", &self.dir)
             .env("MW_FACTORY", f.name)
             .env("MW_MEMORY", &self.db)
-            .env("GIT_CEILING_DIRECTORIES", &self.dir);
-        if script().is_none() {
-            c.env("MW_INDUSTRY", f.industry).env("MW_TRAITS", f.traits);
-        }
+            .env("GIT_CEILING_DIRECTORIES", &self.dir)
+            .env("MW_INDUSTRY", f.industry)
+            .env("MW_TRAITS", f.traits);
         for (k, v) in env {
             c.env(k, v);
         }
@@ -300,9 +283,6 @@ fn a_case_carries_the_traits_and_the_skills_commit() {
 
 #[test]
 fn a_hand_run_session_writes_its_checkouts_commit() {
-    if script().is_some() {
-        return; // The script reads its own folder; the shim names it here.
-    }
     let m = Mem::new();
     let checkout = m.dir.join("checkout");
     std::fs::create_dir_all(&checkout).unwrap();
@@ -890,9 +870,6 @@ fn init_makes_the_folder_and_is_safe_to_repeat() {
 /// touched. The script's own loader is tested in test.sh.
 #[test]
 fn a_bad_setting_stops_before_the_memory_is_made() {
-    if script().is_some() {
-        return;
-    }
     let m = Mem::new();
     let bin = env!("CARGO_BIN_EXE_industry-millwright");
     let run = |env: &[(&str, &str)]| {
@@ -1088,13 +1065,11 @@ fn recall_says_each_setting_and_where_it_was_read() {
     let env = [("MW_FEED", "1"), ("MW_FROM_ENV", " MW_FEED=1")];
     let out = m.ok_with(&env, &["recall"]);
     assert!(out.contains("\nMW_FEED=1 (the environment)\n"), "{out}");
-    if script().is_none() {
-        let out = m.ok_with(&[("MW_FEED", "1")], &["recall"]);
-        assert!(
-            out.contains("\nMW_FEED=1 (the factory's settings files)\n"),
-            "{out}"
-        );
-    }
+    let out = m.ok_with(&[("MW_FEED", "1")], &["recall"]);
+    assert!(
+        out.contains("\nMW_FEED=1 (the factory's settings files)\n"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -2066,10 +2041,8 @@ fn a_bad_command_prints_the_usage_of_every_command() {
     for args in [&["nosuch"][..], &[], &["ask", "nosuch"], &["stats", "x"]] {
         let o = m.run(args);
         assert_eq!(o.code, 64, "{args:?}");
-        if script().is_none() {
-            assert!(o.stderr.contains("\n  lesson keep <id>"), "{}", o.stderr);
-            assert!(o.stderr.contains("\n  export [min-seen]"), "{}", o.stderr);
-        }
+        assert!(o.stderr.contains("\n  lesson keep <id>"), "{}", o.stderr);
+        assert!(o.stderr.contains("\n  export [min-seen]"), "{}", o.stderr);
     }
 }
 
@@ -2083,9 +2056,6 @@ fn trailer(left: usize, command: &str, about: &str) -> String {
 
 #[test]
 fn case_open_prints_the_newest_twenty_cut_and_says_how_many_more() {
-    if script().is_some() {
-        return; // The bound is the binary's alone (#875).
-    }
     let m = Mem::new();
     let long = format!("{}\nsecond line", "a".repeat(200));
     m.ok(&["init"]);
@@ -2128,9 +2098,6 @@ fn case_open_prints_the_newest_twenty_cut_and_says_how_many_more() {
 
 #[test]
 fn ask_open_prints_the_newest_twenty_and_names_the_issues_of_the_rest() {
-    if script().is_some() {
-        return; // The bound is the binary's alone (#875).
-    }
     let m = Mem::new();
     for i in 1..=23 {
         m.ok(&["ask", "add", &(100 + i).to_string(), "Which?", "A | B"]);
@@ -2170,9 +2137,6 @@ fn ask_open_prints_the_newest_twenty_and_names_the_issues_of_the_rest() {
 
 #[test]
 fn audit_list_keeps_the_rows_run_most_lately() {
-    if script().is_some() {
-        return; // The bound is the binary's alone (#875).
-    }
     let m = Mem::new();
     let lenses = [
         "security",
@@ -2243,9 +2207,6 @@ fn audit_list_keeps_the_rows_run_most_lately() {
 /// say how many they could not, and exit 1.
 #[test]
 fn rows_under_another_industry_name_are_unread_not_empty() {
-    if script().is_some() {
-        return; // The script before the move had no such check.
-    }
     let m = Mem::new();
     let mine = m.ok(&["case", "add", "12", "cap", "c", "a"]);
     let stray = m.ok(&["case", "add", "13", "cap", "c", "a"]);

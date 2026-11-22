@@ -152,8 +152,8 @@ findings merged into one row. "Public" means named in
 | Concierge filing remnants: add_draft, mark_filed, note_filed, draft, may_file, ADDRESS_FILED, draft::head, filed_body, reach::recheck, and the closed_outside_a_round arm | concierge store.rs:587-788, limits.rs:11, 137, draft.rs:14-19, reach.rs:233-263, keeper.rs:80 | no | tests only | Delete. Keep the store columns until the draft-card PR. |
 | Concierge draft cards and the fileDraft press to a 404 route | concierge web.rs:738, turn.rs:130, store.rs:44, 153, 545, draft.rs; assets wire.js:42, render.js:57, 340, model.js:52, 131 | no | old stored conversations | Delete, with a 1.0.x-to-2.0 store step that drops draft rows. Run `cargo xtask web`. See "Kept, and why". |
 | MCP server: mcp::server, `[mcp]` settings, INDUSTRY_GATEWAY_KEY_MCP_CALLER | mcp server.rs, lib.rs:12; settings lib.rs:677, 1622, 5743; xtask surface/mod.rs:75; docs/mcp.md | no (building) | tests only | Waits on work-a7: it was planned, not abandoned. If it goes, keep mcp::records and the industry-mcp client. |
-| MW_MEM_SCRIPT test lever | millwright tests/it/mem.rs:6-66 | no | mem tests | Delete script() and its branches. |
-| Small test-only helpers: set_releases, READING, SYNC_AFTER, is_client_id, age_of, CARDS_DAYS, issue_days, copy_to, names::caddyfile | workshop store.rs:545, achievements_kept.rs:31, 295; wizard tools.rs:32; patrol lib.rs:130; settings lib.rs:6825; industry usage_db.rs:464, host/names.rs:298; engineer store.rs:686 | no | tests | Delete. Point the host_names tests at caddyfile_of. Check that the patrol and wizard rules live elsewhere. |
+| MW_MEM_SCRIPT test lever | millwright tests/it/mem.rs:6-66 | no | mem tests | Delete script() and its branches. Done (#1586). |
+| Small test-only helpers: set_releases, READING, SYNC_AFTER, is_client_id, age_of, CARDS_DAYS, issue_days, copy_to, names::caddyfile | workshop store.rs:545, achievements_kept.rs:31, 295; wizard tools.rs:32; patrol lib.rs:130; settings lib.rs:6825; industry usage_db.rs:464, host/names.rs:298; engineer store.rs:686 | no | tests | Delete. Point the host_names tests at caddyfile_of. Check that the patrol and wizard rules live elsewhere. Done (#1586): the wizard's last call keeps its rule in `last_schemas`, the patrol skill syncs on every patrol, and the panel's own `read_at` holds the older-of-two rule, now tested at the panel. |
 | xtask `Why::Old` entries and the variant | xtask surface/mod.rs:49-74 | no | cargo xtask surface, surface.rs | Remove each entry in its key's PR. Remove the variant last. |
 
 ## Stale docs (not covered above)
@@ -270,6 +270,7 @@ contract" marks one that also adds to the "Changed in 2.0" section of
    waiting on work-a7 add their rewrite in the pull request that removes
    them.
 2. **Test-only helpers and MW_MEM_SCRIPT.** No behaviour change.
+   Done (#1586).
 3. **`Factory::state_check` and store_schema.** 2.0 contract: a
    factory-api public item. The pull request says tehas-e2e needs no
    change.
