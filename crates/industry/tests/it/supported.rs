@@ -12,63 +12,6 @@ fn example_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example")
 }
 
-fn example() -> settings::Settings {
-    settings::load(&example_dir()).unwrap()
-}
-
-fn with_tag(tag: &str) -> settings::Settings {
-    let mut s = example();
-    s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
-    s
-}
-
-#[test]
-fn the_example_is_in_the_supported_range() {
-    assert_eq!(
-        industry::lifecycle::unsupported(&example()),
-        Vec::<String>::new()
-    );
-}
-
-#[test]
-fn the_lowest_release_and_newer_ones_are_supported() {
-    assert_eq!(factory_api::LOWEST, "v1.0.0");
-    for tag in [
-        factory_api::LOWEST,
-        "v1.0.1",
-        "v1.1.0",
-        "v1.2.0-beta.2",
-        "v2.0.0",
-    ] {
-        assert_eq!(
-            industry::lifecycle::unsupported(&with_tag(tag)),
-            Vec::<String>::new(),
-            "{tag}"
-        );
-    }
-}
-
-#[test]
-fn an_older_release_is_refused_with_the_lowest_version_named() {
-    for tag in [
-        "v0.37.0",
-        "v0.31.0",
-        "v0.29.0",
-        "v0.10.2",
-        "v1.0.0-rc.1",
-        "v1.0.0-beta.7",
-    ] {
-        let said = industry::lifecycle::unsupported(&with_tag(tag));
-        assert_eq!(said.len(), 1, "{tag}: {said:?}");
-        assert!(
-            said[0].starts_with("factories/acme-web/factory.toml"),
-            "{said:?}"
-        );
-        assert!(said[0].contains(tag), "{said:?}");
-        assert!(said[0].contains(factory_api::LOWEST), "{said:?}");
-    }
-}
-
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {

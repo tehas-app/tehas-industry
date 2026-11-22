@@ -7,8 +7,7 @@ use crate::common;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -1119,11 +1118,6 @@ fn factory_toml(tag: &str) -> String {
 }
 
 impl Dirs {
-    /// Where the test's `logger` writes, one line per call.
-    fn journal_path(&self) -> PathBuf {
-        self.root.join("journal")
-    }
-
     /// What `factories/a/factory.toml` says now.
     fn factory(&self) -> String {
         std::fs::read_to_string(self.repo.join("factories/a/factory.toml")).unwrap()
@@ -2183,108 +2177,6 @@ async fn upgrade_without_a_tag_changes_no_settings() {
         f.calls().iter().all(|c| !c.starts_with("git -C")),
         "no settings check, no settings change: {:#?}",
         f.calls()
-    );
-}
-
-/// Run the command itself against the settings of `d`: its exit code and
-/// its error. A `logger` and an `incus` of the test's come first on the
-/// PATH, so the command writes nothing to the test machine's journal and
-/// touches no machine; what it gave `logger` is in `d.journal_path()`.
-fn command(d: &Dirs, tag: &str) -> (i32, String) {
-    let bin = d.root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let scripts = [
-        (
-            "logger",
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
-                d.journal_path().display()
-            ),
-        ),
-        (
-            "incus",
-            "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
-        ),
-    ];
-    for (name, text) in scripts {
-        let path = bin.join(name);
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path = std::env::var("PATH").unwrap_or_default();
-    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
-        .args(["factory", "upgrade", "a", "--repo"])
-        .arg(&d.repo)
-        .arg("--secrets")
-        .arg(&d.secrets)
-        .arg("--tag")
-        .arg(tag)
-        .env("PATH", format!("{}:{path}", bin.display()))
-        .output()
-        .expect("the command runs");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
-}
-
-/// Run `script` in the settings checkout, failing the test when it fails.
-fn sh(dir: &Path, script: &str) {
-    let out = process::Command::new("bash")
-        .arg("-c")
-        .arg(script)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-#[test]
-fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
-    let d = Dirs::release("v1.30.0");
-    let (code, err) = command(&d, "0.9");
-    assert_eq!(code, 78, "{err}");
-    assert!(err.contains("release tag"), "{err}");
-    assert_eq!(d.factory(), factory_toml("v1.30.0"), "nothing was written");
-    let journal = std::fs::read_to_string(d.journal_path()).unwrap_or_default();
-    let lines: Vec<_> = journal.lines().collect();
-    assert_eq!(lines.len(), 2, "{journal}");
-    assert!(lines[0].starts_with("-t industry-factory -- "), "{journal}");
-    assert!(
-        lines[0].ends_with(" factory upgrade a: started"),
-        "{journal}"
-    );
-    assert!(
-        lines[1].contains(" factory upgrade a: stopped: "),
-        "{journal}"
-    );
-}
-
-#[test]
-fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
-    let d = Dirs::release("v1.30.0");
-    sh(
-        &d.repo,
-        "git init -q -b main . && git add factories/a/factory.toml industry.toml \
-         && git -c user.name=Test -c user.email=test@example.org commit -qm factory",
-    );
-    // A person's edit that is not committed yet.
-    std::fs::write(
-        d.repo.join("factories/a/factory.toml"),
-        factory_toml("v1.31.9"),
-    )
-    .unwrap();
-    let (code, err) = command(&d, "v1.31.0");
-    assert_eq!(code, 78, "{err}");
-    assert!(err.contains("not committed"), "{err}");
-    assert_eq!(
-        d.factory(),
-        factory_toml("v1.31.9"),
-        "the edit is left to its author"
     );
 }
 

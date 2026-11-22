@@ -5,7 +5,9 @@
 //! tests, and the reading of a directory's files for a pure crate. With
 //! the `fakes` feature, the fake servers too: GitHub, a factory's MCP server
 //! and a plain server that answers each path what the test gives it. One of
-//! each, so a test of any crate stands GitHub in the same way. With the
+//! each, so a test of any crate stands GitHub in the same way, but for the
+//! GitHub the host's commands meet (`fake_github_app`), on the plain server,
+//! until I4's port. With the
 //! `schema` feature, a check of JSON against the schemas in `api/`.
 //!
 //! A test that writes an executable and runs it at once can fail with
@@ -21,6 +23,8 @@
 pub mod browser;
 #[cfg(feature = "fakes")]
 pub mod fake_github;
+#[cfg(feature = "fakes")]
+pub mod fake_github_app;
 pub mod fake_host;
 #[cfg(feature = "fakes")]
 pub mod fake_http;

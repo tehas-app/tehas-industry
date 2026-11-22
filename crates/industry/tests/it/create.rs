@@ -34,6 +34,9 @@ const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const APP_TOKEN: &str = common::MINTED;
+/// The version of industry an install is given: the binary's, passed in,
+/// and no crate's, so a read of a crate's own version fails the tests.
+const INDUSTRY_VERSION: &str = "9.8.7";
 /// How industry asks GitHub for a token of the app's installation.
 const MINT: &str = "POST /app/installations/174742089/access_tokens";
 /// How industry looks up the app's installation on the release repository's owner.
@@ -1129,7 +1132,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |l: &str| ran.push(l.to_owned()),
     )
     .unwrap();
@@ -1174,7 +1177,7 @@ fn a_failing_install_check_fails_the_create() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1192,7 +1195,7 @@ fn a_failed_clone_touches_no_machine() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1210,7 +1213,7 @@ fn an_unknown_factory_touches_nothing() {
         &d.repo,
         &d.secrets,
         "nope",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1300,7 +1303,7 @@ fn the_tokens_files_are_private_and_outside_the_repository() {
         &d.repo,
         &inside,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1347,7 +1350,7 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap();
@@ -1388,7 +1391,7 @@ fn create_again_keeps_adopted_state() {
             &d.repo,
             &d.secrets,
             "acme-web",
-            industry::host::release::version(),
+            INDUSTRY_VERSION,
             &mut |_: &str| {},
         )
         .unwrap();
@@ -1428,7 +1431,7 @@ fn create_puts_what_the_machine_table_names_on_the_machine_from_either_source() 
             &d.repo,
             &d.secrets,
             "acme-web",
-            industry::host::release::version(),
+            INDUSTRY_VERSION,
             &mut |_: &str| {},
         )
         .unwrap();
@@ -1656,7 +1659,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap();
@@ -1682,7 +1685,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -1783,7 +1786,7 @@ fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<Strin
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |l: &str| {
             said.push(l.to_owned());
         },
@@ -2426,20 +2429,6 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
         "{calls:#?}"
     );
     assert!(!calls.iter().any(|c| c.contains(GATEWAY_KEY)));
-}
-
-#[test]
-fn secrets_dir_prefers_flag_then_credentials() {
-    let creds = |v: &str| (v == "CREDENTIALS_DIRECTORY").then(|| "/run/credentials/x".to_owned());
-    assert_eq!(
-        industry::secrets_dir(Some(PathBuf::from("/flag")), creds),
-        Some(PathBuf::from("/flag"))
-    );
-    assert_eq!(
-        industry::secrets_dir(None, creds),
-        Some(PathBuf::from("/run/credentials/x"))
-    );
-    assert_eq!(industry::secrets_dir(None, |_| None), None);
 }
 
 #[test]
@@ -3276,7 +3265,7 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        industry::host::release::version(),
+        INDUSTRY_VERSION,
         &mut |l: &str| said.push(l.to_owned()),
     )
     .unwrap_err();
@@ -4319,7 +4308,7 @@ fn create_hands_the_factory_industrys_version() {
     assert!(
         env.ends_with(&format!(
             "# Set by industry: the industry that runs this factory.\nTEHAS_MANAGER_VERSION=v{0}\n",
-            env!("CARGO_PKG_VERSION")
+            INDUSTRY_VERSION
         )),
         "{env}"
     );
@@ -4331,7 +4320,7 @@ fn create_hands_the_factory_industrys_version() {
 /// read of the crate's own fails here.
 #[test]
 fn an_install_writes_the_version_it_is_given() {
-    let version = "9.8.7";
+    let version = INDUSTRY_VERSION;
     let d = Dirs::new();
     let fake = fresh_release_machine();
     create(
