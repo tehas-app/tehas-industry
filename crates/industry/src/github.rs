@@ -11,7 +11,7 @@ use github_client::releases::Releases;
 use github_client::repo::Repo;
 use github_client::{Bytes, Client, Failure, Full, Http, Method};
 
-pub use github_app::{App, Scope};
+pub use github_client::app::{App, Scope};
 
 use crate::create::Runner;
 
@@ -60,7 +60,7 @@ pub fn mint<R: Runner>(
 /// code and nothing else, over that repository alone. A release is read with
 /// this, so whatever the installation allows, the token cannot write.
 pub fn mint_read<R: Runner>(r: &R, a: &App, repo: &str) -> Result<String, String> {
-    github_app::installation_path(repo)?;
+    github_client::app::installation_path(repo)?;
     let name = repo.split_once('/').map(|(_, n)| n).unwrap_or_default();
     mint(r, a, repo, Some(&Scope::read(&[name.to_owned()])))
 }
@@ -69,7 +69,7 @@ pub fn mint_read<R: Runner>(r: &R, a: &App, repo: &str) -> Result<String, String
 /// no credential. Any other answer, or none, counts as private, so a token
 /// is asked for and the failure, if any, is that one's.
 pub fn is_public<R: Runner>(r: &R, repo: &str) -> bool {
-    github_app::installation_path(repo).is_ok()
+    github_client::app::installation_path(repo).is_ok()
         && matches!(get_anonymous(r, &format!("/repos/{repo}")), Ok((200, _)))
 }
 

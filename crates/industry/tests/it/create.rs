@@ -32,7 +32,7 @@ TEHAS_BOT_LOGIN=tehas-app-bot[bot]\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\
 /// `[github].app_id` of the settings these tests use.
 const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
-const APP_KEY: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const APP_TOKEN: &str = common::MINTED;
 /// How industry asks GitHub for a token of the app's installation.
 const MINT: &str = "POST /app/installations/174742089/access_tokens";
@@ -2449,7 +2449,7 @@ impl Dirs {
     /// The factory's own tokens hold `key` as industry's app key.
     fn with_key(&self, key: &str) {
         let own = self.secrets.join("acme-web.env");
-        std::fs::write(&own, format!("{}={key}\n", github_app::KEY)).unwrap();
+        std::fs::write(&own, format!("{}={key}\n", github_client::app::KEY)).unwrap();
         std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
@@ -2573,7 +2573,7 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
 
 #[test]
 fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
-    assert!(settings::is_industry_env(github_app::KEY));
+    assert!(settings::is_industry_env(github_client::app::KEY));
 }
 
 /// The lines `with_app_id` writes last: the app industry acts as.

@@ -11,7 +11,6 @@ members = [
     "crates/fleet",
     "crates/gate-client",
     "crates/gateway",
-    "crates/github-app",
     "crates/github-client",
     "crates/industry",
     "crates/mcp",

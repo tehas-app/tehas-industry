@@ -10,7 +10,7 @@ use serde_json::json;
 
 use testing::fake_github::{self, Limited};
 
-const PEM: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const PULLS: &str = "/repos/acme/acme-web/pulls?state=closed&sort=updated";
 
 fn client(fake: &fake_github::Fake) -> Client {

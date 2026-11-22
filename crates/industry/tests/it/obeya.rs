@@ -19,7 +19,7 @@ use industry::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use industry::workshop::Stop;
 use serde_json::json;
 
-const APP_KEY: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
 const OBEYA_KEY: &str = "obeya-key-0123456789abcdefghijklmnopqrstu";

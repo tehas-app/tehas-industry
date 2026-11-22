@@ -1,6 +1,6 @@
 //! GitHub's API as the industry's one GitHub App: the one HTTPS client
 //! industry's programs reach GitHub with. It looks up the App's installation
-//! on each owner, mints installation tokens with `github-app`, narrowed to a
+//! on each owner, mints installation tokens with [`app`], narrowed to a
 //! scope when asked, and keeps each until shortly before it expires, bounds every request in time and size, and keeps the key and the
 //! token out of every error and log line (AGENTS.md rule 5).
 //!
@@ -33,9 +33,10 @@ pub use hyper::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use hyper_util::rt::TokioExecutor;
 use serde_json::Value;
 
-pub use github_app::{App, Scope};
+pub use app::{App, Scope};
 
 pub mod anonymous;
+pub mod app;
 pub mod cache;
 pub mod download;
 pub mod limit;
@@ -130,17 +131,19 @@ pub fn encoded(text: &str) -> String {
 /// `repo` as its owner and name, each only letters, digits and `-_.`, so
 /// either can go into a URL path as it is.
 pub fn split_repo(repo: &str) -> Result<(&str, &str), String> {
-    let ok = |s: &str| {
-        !s.is_empty()
-            && s != "."
-            && s != ".."
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    };
     match repo.split_once('/') {
-        Some((owner, name)) if ok(owner) && ok(name) => Ok((owner, name)),
+        Some((owner, name)) if repo_part(owner) && repo_part(name) => Ok((owner, name)),
         _ => Err(format!("{repo:?} is not owner/name")),
     }
+}
+
+/// Whether `s` can be one half of `owner/name`, or an app's slug.
+pub(crate) fn repo_part(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 /// What GitHub answered to one request, read whole.
@@ -424,7 +427,7 @@ impl Client {
 
     /// The App's JSON Web Token, now.
     fn jwt(&self) -> Result<String, String> {
-        github_app::jwt(
+        app::jwt(
             self.app.id,
             &self.app.pem,
             u64::try_from(web_kit::now()).unwrap_or(0),
@@ -476,7 +479,7 @@ impl Client {
 
     /// The installation of the App on `repo`'s owner, looked up once.
     pub async fn installation_of(&self, repo: &str) -> Result<u64, String> {
-        let path = github_app::installation_path(repo)?;
+        let path = app::installation_path(repo)?;
         let (owner, _) = split_repo(repo)?;
         if let Some(n) = self
             .installations
@@ -493,7 +496,7 @@ impl Client {
                 "GitHub did not give the App's installation on {owner} ({status})"
             ));
         }
-        let n = github_app::installation_answer(&body)?;
+        let n = app::installation_answer(&body)?;
         self.installations
             .lock()
             .map_err(|_| "the installations lock is poisoned")?
@@ -504,7 +507,7 @@ impl Client {
     /// Posts the App's JSON Web Token to GitHub's mint for `installation`,
     /// narrowed to `scope` when given.
     async fn mint(&self, installation: u64, scope: Option<&Scope>) -> Result<Token, String> {
-        let (path, body) = github_app::token_request(installation, scope);
+        let (path, body) = app::token_request(installation, scope);
         let url = format!("{}{path}", self.api);
         let (status, answer) = self.ask(Method::POST, &url, &self.jwt()?, body).await?;
         if status == 422
@@ -520,7 +523,7 @@ impl Client {
                 "GitHub did not give the App's installation token ({status})"
             ));
         }
-        let minted = github_app::installation_token(&answer)?;
+        let minted = app::installation_token(&answer)?;
         let expires = minted.expires()?;
         Ok(Token {
             value: minted.value,
@@ -536,7 +539,7 @@ impl Client {
         if status != 200 {
             return Err(format!("GitHub answered {status} to who the App is"));
         }
-        github_app::login_answer(&body)
+        app::login_answer(&body)
     }
 
     /// One request at `path` under the API root as the App itself, with its
@@ -1004,14 +1007,14 @@ impl Client {
                 .ok_or("the list of closed pull requests is not a list")?;
             let mut older = false;
             for p in items {
-                let updated = p["updated_at"].as_str().and_then(github_app::epoch_of);
+                let updated = p["updated_at"].as_str().and_then(app::epoch_of);
                 if updated.is_some_and(|u| u < since_u) {
                     older = true;
                     break;
                 }
                 if p["merged_at"]
                     .as_str()
-                    .and_then(github_app::epoch_of)
+                    .and_then(app::epoch_of)
                     .is_some_and(|m| m >= since_u)
                 {
                     out.push(p.clone());

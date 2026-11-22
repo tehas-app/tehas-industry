@@ -956,7 +956,7 @@ fn destroy_deletes_only_a_stopped_machine() {
 /// The industry's app key as its secrets hold it.
 fn key_line() -> String {
     use base64::Engine;
-    let pem = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+    let pem = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
     format!(
         "INDUSTRY_GITHUB_APP_KEY={}\n",
         base64::engine::general_purpose::STANDARD.encode(pem)

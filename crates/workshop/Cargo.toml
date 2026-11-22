@@ -20,7 +20,6 @@ model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
 gate-client = { path = "../gate-client" }
 wire = { path = "../wire" }
-github-app = { path = "../github-app" }
 github-client = { path = "../github-client" }
 http-body-util.workspace = true
 hyper.workspace = true

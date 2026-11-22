@@ -16,7 +16,7 @@ use serde_json::json;
 use testing::fake_http::{self, Answer, Fake};
 
 /// A key made for these tests alone.
-const KEY: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const MINT: &str = "/app/installations/174742089/access_tokens";
 const LOOKUP: &str = "/repos/acme/w/installation";
 

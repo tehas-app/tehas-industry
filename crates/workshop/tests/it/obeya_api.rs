@@ -88,7 +88,7 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
     let ghc = Arc::new(
-        workshop::github::Gh::new(github_app::App {
+        workshop::github::Gh::new(github_client::app::App {
             id: 1,
             pem: String::new(),
         })

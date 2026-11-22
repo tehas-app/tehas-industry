@@ -16,7 +16,6 @@ askama.workspace = true
 bytes.workspace = true
 model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
-github-app = { path = "../github-app" }
 github-client = { path = "../github-client" }
 http-body-util.workspace = true
 hyper.workspace = true

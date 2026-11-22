@@ -509,7 +509,6 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "factory-api",
- "github-app",
  "github-client",
  "mcp",
  "millwright",
@@ -739,23 +738,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "github-app"
-version = "0.1.0"
-dependencies = [
- "base64",
- "ring",
- "serde_json",
-]
-
-[[package]]
 name = "github-client"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bytes",
- "github-app",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ring",
  "serde_json",
  "testing",
  "tokio",
@@ -936,7 +927,6 @@ dependencies = [
  "fleet",
  "futures-util",
  "gateway",
- "github-app",
  "github-client",
  "mcp",
  "millwright",
@@ -2172,7 +2162,6 @@ dependencies = [
  "askama",
  "bytes",
  "factory-api",
- "github-app",
  "github-client",
  "http-body-util",
  "hyper",
@@ -2199,7 +2188,6 @@ dependencies = [
  "chrono",
  "factory-api",
  "gate-client",
- "github-app",
  "github-client",
  "http-body-util",
  "hyper",

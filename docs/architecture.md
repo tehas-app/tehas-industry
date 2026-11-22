@@ -37,14 +37,14 @@ or the wrong one.
 | github.com web URLs | none | `github-web-urls` 23 in 15 files (the fake's html_url since #1552) (the 9 `strip_prefix` parses are counted by `github-remote-parse` alone); JS again in workshop/assets/industry-chat-queue.model.js:73-86 and milestones.js:30 |
 | The `gh` CLI's token | none (should: github-client, in the check's `allowed`) | `gh-token` 3: fleet/src/github.rs:14, industry/src/github.rs:136, millwright/src/github.rs:632 |
 | gh's config.yml and hosts.yml text | none | industry/src/workshop.rs:783-789, workshop/src/github.rs:2732-2748 |
-| The App's JWT, token mint, installation, scopes | github-app | github-client (mint, renew); `token_answer` and `installation_token` parse the mint answer twice (github-app/src/lib.rs:118,282) |
-| Secret name INDUSTRY_GITHUB_APP_KEY | settings/src/lib.rs:1677 | github-app/src/lib.rs:18 (a second const) |
+| The App's JWT, token mint, installation, scopes | github-client `app` (github-app until I7) | github-client (mint, renew); since I7 `installation_token` is the one parse of the mint answer (github-client/src/app.rs:255); `token_answer`, which had no caller, went |
+| Secret name INDUSTRY_GITHUB_APP_KEY | settings/src/lib.rs:1677 | github-client/src/app.rs:18 (a second const; github-client does not depend on settings) |
 | INDUSTRY_GITHUB_APP_ID | settings/src/lib.rs:1686 | settings/src/lib.rs:1839 (literal), industry/src/host/github_setup.rs:350 (own const), host/settings_phase.rs:328 (literal) |
-| owner/name validity | github-client `split_repo` | github-app `repo_part`, settings `is_repo`, wizard `valid_repo`, millwright main.rs:342 and factory/read.rs:385 |
+| owner/name validity | github-client `split_repo` | settings `is_repo`, wizard `valid_repo`, millwright main.rs:342 and factory/read.rs:385 |
 | Rate-limit signals and waits | github-client/src/limit.rs | meter.rs:62-75 (a second header parser), anonymous.rs:22-25,99-113 (a third, with its own waits) |
 | Request headers (x-github-api-version, Accept, Bearer) | github-client | lib.rs, repo.rs, download.rs, anonymous.rs (4 builders), millwright/src/github.rs |
 | The write budget per pass, refusal hold | queue/src/budget.rs, queue/src/fields.rs:183-262 | policy of the adapter held in the core (R6) |
-| GitHub time format | github-app `epoch_of` | engineer/src/decide.rs:77, millwright/src/factory/read.rs:51, workshop flow.rs:58,65, milestones.rs:1810, github.rs:758, ticket_chat.rs:871,893; 9 `parse_from_rfc3339` in workshop |
+| GitHub time format | github-client `app::epoch_of` | engineer/src/decide.rs:77, millwright/src/factory/read.rs:51, workshop flow.rs:58,65, milestones.rs:1810, github.rs:758, ticket_chat.rs:871,893; 9 `parse_from_rfc3339` in workshop |
 | Pull request type | none | `pull-structs` 8: control/src/refresh.rs:78, engineer/src/decide.rs:23, engineer/src/record.rs:52 (`Pr`), millwright/src/overlap.rs:32, millwright/src/pulls.rs:22, workshop/src/milestones.rs:95 and :1756 (`PullRef`), workshop/src/progress.rs:109 (`Pr`) |
 
 ### Labels, markers and ticket words
@@ -139,7 +139,7 @@ or the wrong one.
 
 | System | Names industry uses for it | Where |
 | --- | --- | --- |
-| GitHub REST and GraphQL | 109 path lines (13 of them the fake's) and 30 documents; about 40 REST shapes in the fake | github-client, github-app (the adapter); workshop, millwright, industry, engineer, wizard, concierge, fleet (callers); testing/src/fake_github.rs; outside the checks, deploy/install (the App token mint in bash) and the release and advisories workflows |
+| GitHub REST and GraphQL | 109 path lines (13 of them the fake's) and 30 documents; about 40 REST shapes in the fake | github-client (the adapter); workshop, millwright, industry, engineer, wizard, concierge, fleet (callers); testing/src/fake_github.rs; outside the checks, deploy/install (the App token mint in bash) and the release and advisories workflows |
 | GitHub web and OAuth | github.com URLs, `/login/oauth/authorize`, `/apps/<slug>/installations/new`, manifest conversion | workshop auth.rs:892-905 and github.rs:898, industry host/github_setup.rs |
 | GitHub Releases | release, asset and download names; release.yml with curl and jq | github-client releases.rs, download.rs; fleet releases.rs; xtask; .github/workflows/release.yml |
 | gh CLI | `gh auth token`, config.yml, hosts.yml | fleet, industry, millwright; industry workshop.rs, workshop github.rs; skills |
@@ -302,8 +302,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 
 **Adapters:**
 
-- github-app (294): none
-- github-client (2,855): github-app, web-kit
+- github-client (3,142): web-kit (github-app folded in as `app` at I7)
 - gate-client (134): factory-api
 - model-client (400): web-kit
 - mcp (4,569): factory-api, queue, settings, web-kit (it also holds a CLI and a server)
@@ -312,14 +311,14 @@ fork, with the changes since named. Lines of `src/` in brackets.
 **Shell and features:**
 
 - millwright (15,796): factory-api, github-client, model-client, queue, rubrics, settings, web-kit, wire
-- engineer (4,438): factory-api, github-app, github-client, mcp, millwright, model-client, queue, rubrics, settings, web-kit
-- workshop (36,685): factory-api, gate-client, github-app, github-client, mcp, model-client, queue, settings, web-kit, wire (dev: millwright)
-- wizard (4,823): factory-api, github-app (unused), github-client, model-client, settings, ticket-text, web-kit
+- engineer (4,438): factory-api, github-client, mcp, millwright, model-client, queue, rubrics, settings, web-kit
+- workshop (36,685): factory-api, gate-client, github-client, mcp, model-client, queue, settings, web-kit, wire (dev: millwright)
+- wizard (4,823): factory-api, github-client, model-client, settings, ticket-text, web-kit
 - concierge (3,832): factory-api, github-client, mcp, model-client, queue, settings, web-kit
 - patrol (4,034): settings, web-kit
 - remanufacture (739): none
 - fleet (3,182): factory-api, github-client, queue, settings, web-kit (dev: industry)
-- industry (29,034): control, decision, engineer, factory-api, fleet, gateway, github-app, github-client, millwright, patrol, queue, remanufacture, settings, ticket-text, web-kit, wire (dev: concierge, wizard, mcp)
+- industry (29,034): control, decision, engineer, factory-api, fleet, gateway, github-client, millwright, patrol, queue, remanufacture, settings, ticket-text, web-kit, wire (dev: concierge, wizard, mcp)
 - xtask (4,071): web-kit
 
 **R8 breaks in the graph:**
@@ -572,13 +571,13 @@ the departure is named.
 
 ### R5 Deep modules
 
-- `tests-reach` (259) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
+- `tests-reach` (259 at its start, 260 since #1556 added github-client's `app`) counts the public modules a crate's tests can name, root and nested, factory-api and wire aside; D4's aim is 5 or fewer in each crate, listed per crate by the reports `tests-reach-crates` and `tests-reach-nested`.
 - God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45) and industry (29,001 lines of Rust, 33 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (21 `pub mod` in lib.rs, 34 in all).
 - God modules: workshop/src/web.rs (5,351 lines; `App` has 29 fields and 48 pub methods), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter); workshop/src/milestones.rs (2,144), session.rs (1,482); industry/src/workshop.rs (1,807), tick.rs (1,376); mcp/src/main.rs (1,369). The `public-items` report lists the widest modules.
 - mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (connector, replies, theme, gzip, modules, clock, random).
 - Pass-throughs: workshop `Gh` (11 forwarding methods, github.rs:799-870), github-client (lib.rs:447-449,589-597,897-912), industry/src/github.rs (6 wrappers, each building `Http::new` again, lines 114-241), settings `pub use atomic::write_atomic`, fleet hex.rs:3, web-kit's double paths.
 - Wide all-pub data: tick::Memory 24 pub fields, built 93 times in tests; Settings 24 pub fields; engineer 167 pub fields; queue's structs.
-- Dead or test-only code: settings deploy_gate.rs and release_parse.rs; concierge's filing remnants (store.rs:587,639,788, limits.rs:137, draft.rs:14,19); fleet's approval, unit, rollout, push, pull_request, releases and report entry points; industry/src/mcp.rs; wizard's github-app dependency.
+- Dead or test-only code: settings deploy_gate.rs and release_parse.rs; concierge's filing remnants (store.rs:587,639,788, limits.rs:137, draft.rs:14,19); fleet's approval, unit, rollout, push, pull_request, releases and report entry points; industry/src/mcp.rs. (wizard's unused github-app dependency went at I7.)
 
 ### R6 Failures in the adapter
 
@@ -601,7 +600,7 @@ the departure is named.
 - Hand-copied tehas samples (`hand-copied-tehas-fixtures` 24), and about 60 vendored samples no test reads.
 - Fakes in supplier terms: Backend fakes dispatch on tehas argv (industry/tests/it/loop.rs:113-130, rewritten in 8 files), about 20 Runner fakes match argv, container tests match `incus exec` strings, the wizard tests drive the workshop's `/wizard/*` paths (49 literals).
 - No contract tests on recorded samples for the GitHub adapters, the Incus answers, `store check`, or the om tracker.
-- Test layout: gate-client/tests/gate.rs, decision/tests/decision.rs, ticket-text/tests/neutral.rs and github-app/tests/github_app.rs are outside `tests/it/main.rs`.
+- Test layout: gate-client/tests/gate.rs, decision/tests/decision.rs and ticket-text/tests/neutral.rs are outside `tests/it/main.rs` (github-app's went into github-client's at I7).
 - A workspace lint lives in a crate's test: queue/tests/it/labels.rs:79-131 scans every crate; testing/tests/it/one_of_each.rs and workspace_members.rs likewise. These move into `architecture.toml` (`label-words`) or xtask.
 - The release workflow runs the gate with no browser or tsc, so it skips the page and type checks (testing/src/browser.rs:29-31).
 
@@ -616,9 +615,9 @@ with its layers, is under "Crate graph", "The target (I7)".
 ### R9 and R10
 
 Not graded at I0. R9: the 1.x list is held by `api/surface-1.0.txt`; there
-is no 2.0 list yet. Two couplings to watch: the surface generator reads 28
-source files of 10 crates by path and names about 29 functions and consts
-(xtask/src/surface/mod.rs:105-1037), so any carve of those files moves the
+is no 2.0 list yet. Two couplings to watch: the surface generator reads 27
+source files of 9 crates by path and names about 29 functions and consts
+(xtask/src/surface/mod.rs:105-1035), so any carve of those files moves the
 generator in the same pull request; and `wire::status::View` embeds other
 crates' types in the public `status --json`. `exit-outside-industry` (0)
 keeps ExitCode out of library code outside crates/industry, so the

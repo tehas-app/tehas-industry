@@ -98,7 +98,7 @@ async fn rig() -> Rig {
     )
     .await
     .unwrap();
-    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
+    let gh = Arc::new(workshop::github::Gh::new(github_client::app::App {
         id: 1,
         pem: String::new(),
     }));

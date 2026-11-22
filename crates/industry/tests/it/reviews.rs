@@ -195,7 +195,7 @@ fn a_count_is_fresh_until_it_is_stale() {
     assert_eq!(fresh(None, at), None);
 }
 
-const KEY: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
 fn reader(fake: &testing::fake_github::Fake) -> industry::reviews::Reader {
     let app = github_client::App {

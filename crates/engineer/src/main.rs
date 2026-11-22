@@ -409,7 +409,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
 }
 
 fn github_app_check(app_id: u64, pem: &str) -> Result<(), String> {
-    github_app::jwt(app_id, pem, u64::try_from(now()).unwrap_or(0)).map(|_| ())
+    github_client::app::jwt(app_id, pem, u64::try_from(now()).unwrap_or(0)).map(|_| ())
 }
 
 /// The two models through industry's gateway, under the engineer's key.
@@ -587,8 +587,9 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
     }
     repos.sort();
     repos.dedup();
-    let mut gh = github_client::Client::new("industry-engineer", github_app::App { id, pem })
-        .as_agent(&repos);
+    let mut gh =
+        github_client::Client::new("industry-engineer", github_client::app::App { id, pem })
+            .as_agent(&repos);
     if let Some(api) = &a.github_api {
         gh = gh.with_api(api);
     }
