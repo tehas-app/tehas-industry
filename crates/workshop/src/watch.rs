@@ -81,10 +81,20 @@ pub struct Watched {
 }
 
 /// The factory's start order as the queue reaches it, and the last read of
-/// whether the factory has `start-order`.
+/// its features.
 pub struct Ordering {
     orders: Arc<dyn github::Orders>,
-    known: std::sync::Mutex<Option<(bool, std::time::Instant)>>,
+    known: std::sync::Mutex<Option<(Features, std::time::Instant)>>,
+}
+
+/// What the sync reads of a factory's `tehas api --json` features.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Features {
+    /// `start-order`: the queue hands it its start order.
+    pub start_order: bool,
+    /// `answer`: it takes an answer press by `tehas answer`, and reads no
+    /// tick box.
+    pub answer: bool,
 }
 
 impl Ordering {
@@ -95,11 +105,11 @@ impl Ordering {
         }
     }
 
-    /// Whether the factory has `start-order`, from its `tehas api --json`
-    /// read at most once a [`FEATURES_EVERY`]. A read that fails keeps the
-    /// last answer. With none yet the sync fails and changes nothing: a
-    /// guess could start an issue industry holds.
-    pub async fn start_order(&self) -> Result<bool, String> {
+    /// The factory's features, from its `tehas api --json` read at most once
+    /// a [`FEATURES_EVERY`]. A read that fails keeps the last answer. With
+    /// none yet the sync fails and changes nothing: a guess could start an
+    /// issue industry holds.
+    pub async fn features(&self) -> Result<Features, String> {
         let last = *self.known.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((has, at)) = last
             && at.elapsed() < FEATURES_EVERY
@@ -108,7 +118,10 @@ impl Ordering {
         }
         match self.orders.api().await {
             Ok(api) => {
-                let has = api.has(factory_api::START_ORDER);
+                let has = Features {
+                    start_order: api.has(factory_api::START_ORDER),
+                    answer: api.has(factory_api::ANSWER),
+                };
                 *self.known.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((has, std::time::Instant::now()));
                 Ok(has)
@@ -371,7 +384,9 @@ pub async fn queue_pass(app: &App, store: &Store, gh: &Gh, f: &Watched) -> Resul
     let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
     // A factory without `start-order` is older than industry manages
     // (`factory_api::LOWEST`): its queue waits, and nothing is written.
-    if !f.ordering.start_order().await? {
+    let features = f.ordering.features().await?;
+    app.answer_read(&f.name, features.answer);
+    if !features.start_order {
         return Err(format!(
             "the factory lacks {:?}: industry needs tehas {} or later",
             factory_api::START_ORDER,

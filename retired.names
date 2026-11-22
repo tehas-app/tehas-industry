@@ -383,3 +383,7 @@ workshop_auth::authorize_url	#1571
 # builds `exec <container> --`, so industry passes no incus argv (#1572).
 \brun_incus\b	#1572
 \bliveness::exec_args\b	#1572
+
+# Ordering::start_order, a pass-through to Ordering::features, deleted in #1576.
+fn start_order(	#1576
+.start_order()	#1576

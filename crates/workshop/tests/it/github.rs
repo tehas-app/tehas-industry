@@ -2953,20 +2953,36 @@ async fn an_order_the_factory_refuses_fails_the_sync() {
     assert!(writes.is_empty(), "{writes:?}");
 }
 
+/// One read of the features says both what the queue hands the factory and
+/// whether it takes an answer press: by `tehas answer`, where it lists
+/// `answer`.
 #[tokio::test]
-async fn the_signal_follows_the_factorys_features() {
+async fn the_answer_backend_follows_the_factorys_features() {
     use std::sync::Arc;
-    use workshop::watch::Ordering;
-    let new = Ordering::new(Arc::new(FakeOrders {
+    use workshop::watch::{Features, Ordering};
+    let two = Ordering::new(Arc::new(FakeOrders {
+        features: vec!["status", "limit", "start-order", "answer"],
+        ..Default::default()
+    }));
+    let got = two.features().await.unwrap();
+    assert_eq!(
+        got,
+        Features {
+            start_order: true,
+            answer: true
+        }
+    );
+    let one = Ordering::new(Arc::new(FakeOrders {
         features: vec!["status", "limit", "start-order"],
         ..Default::default()
     }));
-    assert_eq!(new.start_order().await, Ok(true));
+    let got = one.features().await.unwrap();
+    assert!(got.start_order && !got.answer);
     let old = Ordering::new(Arc::new(FakeOrders {
         features: vec!["status", "limit"],
         ..Default::default()
     }));
-    assert_eq!(old.start_order().await, Ok(false));
+    assert!(!old.features().await.unwrap().start_order);
 }
 
 #[tokio::test]

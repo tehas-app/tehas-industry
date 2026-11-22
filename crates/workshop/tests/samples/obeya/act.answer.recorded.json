@@ -19,7 +19,7 @@
         "Update this issue",
         "End this planning session"
       ],
-      "why": null
+      "why": "This factory reads no ticked box. Answer with the choice's word, as {issue, choice, by}."
     },
     "actions": [
       {

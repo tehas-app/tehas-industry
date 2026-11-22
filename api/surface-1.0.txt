@@ -73,6 +73,7 @@ exit industry 75
 exit industry 77
 exit industry 78
 factory-api const ANALYTICS
+factory-api const ANSWER
 factory-api const API
 factory-api const CAP_DISK
 factory-api const CLEAN
@@ -505,6 +506,7 @@ factory-api variant mcp::DecisionKind::Start
 factory-api variant mcp::DecisionKind::Unknown
 factory-api variant mcp::DecisionKind::Wait
 feature-word analytics
+feature-word answer
 feature-word clean
 feature-word cycle-writes
 feature-word disk

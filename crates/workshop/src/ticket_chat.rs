@@ -470,6 +470,18 @@ pub const TEXT: &str = "text";
 /// answer may have been recorded, and the ticket shows it on its next look.
 pub const ANSWER_UNKNOWN: &str = "The factory did not say in time whether it has the answer. \
      The ticket shows it on its next look.";
+/// What an answer press to a factory without `tehas answer` says: industry
+/// 2.0 answers through the verb alone, which its features name.
+pub const NO_VERB: &str =
+    "This factory has no `tehas answer`; industry 2.0 needs tehas 2.0, whose factories do.";
+/// What the old answer press, a box's label, says: a tehas 2.0 factory reads
+/// no ticked box, and a label is not the choice word `tehas answer` takes.
+pub const OLD_PRESS: &str = "This factory reads no ticked box. Answer with the choice's word, \
+     as {issue, choice, by}.";
+/// What an answer press says before the sync has read the factory's
+/// features, which say whether it has `tehas answer`.
+pub const ANSWERS_UNREAD: &str =
+    "The factory's features have not been read yet. Try again in a minute.";
 /// What the answer press says when the factory did not keep the answer.
 pub const NOT_KEPT: &str = "The factory could not keep the answer. Try again.";
 
@@ -520,6 +532,52 @@ pub fn answer_press(
             let choice = Choice::from_word(word).ok_or(NOT_A_CHOICE)?;
             AnswerAsk::new(n, choice, &body.by).ok_or(NOT_A_PRESS)
         }
+    }
+}
+
+/// An answer press as a route takes it: the press of industry 2.0, or the
+/// old press, which names the box of the question it would tick.
+#[derive(Clone, Copy, Debug)]
+pub enum AnswerPress<'a> {
+    Ask(&'a factory_api::factory::AnswerAsk),
+    Label(&'a str),
+}
+
+/// Why an answer press goes nowhere, before anything runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerRefused {
+    /// The sync has not read the factory's features yet.
+    Unread,
+    /// The factory's features do not list `answer`.
+    NoVerb,
+    /// The old press, a box's label, which no factory of industry 2.0 reads.
+    OldPress,
+}
+
+impl AnswerRefused {
+    pub fn says(self) -> &'static str {
+        match self {
+            AnswerRefused::Unread => ANSWERS_UNREAD,
+            AnswerRefused::NoVerb => NO_VERB,
+            AnswerRefused::OldPress => OLD_PRESS,
+        }
+    }
+}
+
+/// The answer `press` sends by `tehas answer`, given whether the factory's
+/// features list `answer` (None before the sync has read them), or why it
+/// sends none. Industry 2.0 answers through the verb alone: a factory
+/// without it is refused, and so is the old press, which would be a tick.
+/// Pure: the one decision of an answer press, whichever route took it.
+pub fn answer_route<'a>(
+    has_answer: Option<bool>,
+    press: AnswerPress<'a>,
+) -> Result<&'a factory_api::factory::AnswerAsk, AnswerRefused> {
+    match (has_answer, press) {
+        (None, _) => Err(AnswerRefused::Unread),
+        (Some(false), _) => Err(AnswerRefused::NoVerb),
+        (Some(true), AnswerPress::Label(_)) => Err(AnswerRefused::OldPress),
+        (Some(true), AnswerPress::Ask(ask)) => Ok(ask),
     }
 }
 
@@ -851,6 +909,21 @@ pub struct Page<'a> {
     /// this person about this ticket now.
     pub assistant: bool,
     pub thinking: bool,
+    /// Whether the factory's features list `answer`, as the sync read them;
+    /// None before the first read. The answer buttons and proposals are
+    /// decided by [`answer_route`] from it, as the route decides the press.
+    pub has_answer: Option<bool>,
+}
+
+/// Why the page's answer buttons and proposed answers are greyed out: they
+/// send the old press, a box's label, which [`answer_route`] refuses on
+/// every factory, with the reason it gives for this one. Until `tehas
+/// question` (tehas T12.1d) gives each box its choice word, and the buttons
+/// move onto the new press.
+fn answer_why(has_answer: Option<bool>) -> Option<&'static str> {
+    answer_route(has_answer, AnswerPress::Label(""))
+        .err()
+        .map(AnswerRefused::says)
 }
 
 /// The page's JSON: everything the script draws. It holds this person's
@@ -867,7 +940,7 @@ pub fn view(p: &Page<'_>) -> Value {
     };
     let question = match p.now {
         Ticket::Question if p.managed && lock.is_none() => {
-            let why = (!p.allowed).then_some(NOT_ALLOWED);
+            let why = answer_why(p.has_answer).or((!p.allowed).then_some(NOT_ALLOWED));
             Some(json!({ "choices": choices(p.issue, p.number, p.machine, p.markers), "why": why }))
         }
         _ => None,
@@ -914,6 +987,9 @@ fn proposals(mut chat: Vec<Value>, p: &Page<'_>) -> Vec<Value> {
     for row in chat.iter_mut().filter(|r| r["kind"] == "propose") {
         let why = match serde_json::from_value::<Action>(row["press"].clone()) {
             Ok(_) if !p.managed => Some(LABELS_ONLY.to_owned()),
+            Ok(Action::Answer { .. }) if let Some(why) = answer_why(p.has_answer) => {
+                Some(why.to_owned())
+            }
             Ok(Action::Answer { choice })
                 if !choices(p.issue, p.number, p.machine, p.markers).contains(&choice) =>
             {
