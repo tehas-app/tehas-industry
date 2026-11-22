@@ -15,7 +15,8 @@ use serde_json::Value;
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::github::{Gh, GitHubSignIn};
+use workshop::github::Gh;
+use workshop::ports::GitHubSignIn;
 use workshop::store::Store;
 use workshop::web::{
     App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,

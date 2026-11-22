@@ -40,7 +40,7 @@ struct FakeOrders {
     asked: Arc<Mutex<Vec<Vec<u64>>>>,
 }
 
-impl workshop::github::Orders for FakeOrders {
+impl workshop::ports::Orders for FakeOrders {
     fn api(&self) -> workshop::ticket_chat::Fut<'_, factory_api::Api> {
         let json = json!({"api": 1, "repo": "acme/acme-web", "features": self.features});
         Box::pin(
@@ -122,7 +122,7 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
     let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
     let gate = gate_running(r#"echo '{"api":1,"lines":[]}'"#);
     watch::achievements_pass(
-        &s.app,
+        &*s.app,
         &s.gh,
         Some(&gate),
         &s.watched,
@@ -137,7 +137,7 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
     // GitHub answers a second query with nothing: the read fails.
     s.answer_closed(vec![]);
     watch::achievements_pass(
-        &s.app,
+        &*s.app,
         &s.gh,
         Some(&gate),
         &s.watched,
@@ -166,7 +166,7 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
 async fn a_pass_with_the_history_off_reads_the_closed_issues_alone() {
     let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
     watch::achievements_pass(
-        &s.app,
+        &*s.app,
         &s.gh,
         None,
         &s.watched,
@@ -982,7 +982,7 @@ pub(crate) async fn pass_on(app: &App, store: &Store, features: Vec<&'static str
 }
 
 async fn queue_pass(s: &Setup) {
-    watch::queue_pass(&s.app, &s.store, &s.gh, &s.watched)
+    watch::queue_pass(&*s.app, &s.store, &s.gh, &s.watched)
         .await
         .unwrap();
 }
@@ -1037,7 +1037,7 @@ async fn a_queue_pass_sends_the_start_order_and_writes_no_label() {
 #[tokio::test]
 async fn a_factory_without_start_order_is_not_synced() {
     let (s, asked) = setup_queue_of(Tickets::Managed, None, vec!["status", "limit"]);
-    let err = watch::queue_pass(&s.app, &s.store, &s.gh, &s.watched)
+    let err = watch::queue_pass(&*s.app, &s.store, &s.gh, &s.watched)
         .await
         .unwrap_err();
     assert!(err.contains("start-order"), "{err}");
@@ -1094,7 +1094,8 @@ async fn a_kept_ticket_that_is_no_longer_open_is_done() {
 /// 1 too: tehas 1.x exits 1 for a command that failed.
 #[tokio::test]
 async fn the_floor_reads_a_failing_factorys_status() {
-    use workshop::watch::{Floor, GateFloor};
+    use workshop::ports::Floor;
+    use workshop::watch::GateFloor;
     let status = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../vendor/tehas/api/status.busy.json"
@@ -1124,7 +1125,7 @@ async fn the_floor_reads_a_failing_factorys_status() {
 /// whole: the words it is sent are echoed back inside the answer.
 #[tokio::test]
 async fn the_start_order_goes_through_the_gate_in_its_own_words() {
-    use workshop::github::Orders;
+    use workshop::ports::Orders;
     use workshop::watch::GateOrders;
     // The fake gate answers an order holding what it was asked, and names
     // the words it got in the reason.
@@ -1353,7 +1354,7 @@ async fn a_spent_budget_holds_the_sync_until_the_reset_and_is_said_once() {
     let mut notice = Notice::default();
     let mut lines = Vec::new();
     for _ in 0..4 {
-        let why = watch::queue_pass(&s.app, &s.store, &s.gh, &s.watched)
+        let why = watch::queue_pass(&*s.app, &s.store, &s.gh, &s.watched)
             .await
             .unwrap_err();
         assert!(limit::is_spent(&why), "{why}");
@@ -1403,7 +1404,7 @@ async fn the_epics_come_from_the_sync_s_read_until_a_write() {
 /// GitHub's own pages does not show in what this App counts as its writes.
 #[tokio::test]
 async fn a_press_reads_the_epics_fresh_after_a_recent_sync() {
-    use workshop::milestones::Forge;
+    use workshop::ports::Forge;
     let s = setup_queue(Tickets::Labels, None);
     let github = s.github.as_ref().unwrap();
     let repo = "acme/acme-web";

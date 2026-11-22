@@ -37,20 +37,20 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use crate::achievements::{self, Kept as Achievements};
 use crate::achievements_panel;
 use crate::activity;
-use crate::assistant::{self, Ask, Reads, Runs};
-use crate::board::{Board, Change, Lines, Tab};
+use crate::assistant::{self, Ask, Runs};
+use crate::board::{Board, Book, Change, Known, Lines, Tab, Usage};
 use crate::fragment;
 use crate::github::Gh;
 use crate::issues_kept::IssuesKept;
 use crate::milestones::{self, Press, Refused, Setup};
-use crate::pages::{self, Known};
+use crate::pages;
+use crate::ports::{Floor, Issues, Reads};
 use crate::progress;
 use crate::store::{ChatKind, Store};
 use crate::terminal;
-use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
+use crate::ticket_chat::{self, Fut, Setup as TicketSetup};
 use crate::ticket_parts;
-use crate::usage::{self, Book, Panel, Usage};
-use crate::watch::Floor;
+use crate::usage::{self, Panel};
 use crate::wizard_api;
 use net::now;
 use site::markdown::{Refs, render};
@@ -809,6 +809,95 @@ fn event(name: &str, id: Option<i64>, data: &Value) -> Bytes {
     let id = id.map(|i| format!("id: {i}\n")).unwrap_or_default();
     // serde_json writes no newline, so the data is one line.
     Bytes::from(format!("{id}event: {name}\ndata: {data}\n\n"))
+}
+
+/// The App as the passes reach it ([`crate::watch::Hub`]): each call is the
+/// App's own.
+impl crate::watch::Hub for App {
+    fn note(&self, factory: &str, text: &str) {
+        App::note(self, factory, text);
+    }
+    fn sync_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
+        App::sync_wanted(self, factory)
+    }
+    fn events_seen(&self, factory: &str) -> Option<Arc<Notify>> {
+        App::events_seen(self, factory)
+    }
+    fn synced<'a>(&'a self, factory: &'a str, view: View, next: Vec<u64>) -> Fut<'a, ()> {
+        Box::pin(App::synced(self, factory, view, next))
+    }
+    fn sync_started(&self, factory: &str, at: i64) {
+        App::sync_started(self, factory, at);
+    }
+    fn answer_read(&self, factory: &str, has: bool) {
+        App::answer_read(self, factory, has);
+    }
+    fn open_read(&self, factory: &str, open: BTreeMap<u64, Value>) {
+        App::open_read(self, factory, open);
+    }
+    fn held_read(&self, factory: &str, held: BTreeMap<u64, String>) {
+        App::held_read(self, factory, held);
+    }
+    fn stalls(&self, factory: &str) -> queue::stall::Stalls {
+        App::stalls(self, factory)
+    }
+    fn stalls_read(&self, factory: &str, stalls: queue::stall::Stalls) {
+        App::stalls_read(self, factory, stalls);
+    }
+    fn line_read(&self, factory: &str, created: BTreeMap<u64, i64>, running: u32) {
+        App::line_read(self, factory, created, running);
+    }
+    fn paused(&self, factory: &str, why: String) {
+        App::paused(self, factory, why);
+    }
+    fn set_status(&self, status: Status) {
+        App::set_status(self, status);
+    }
+    fn status(&self) -> Option<Status> {
+        App::status(self)
+    }
+    fn known_factories(&self) -> BTreeSet<String> {
+        App::known_factories(self)
+    }
+    fn set_activity(&self, acts: Vec<activity::Act>) {
+        App::set_activity(self, acts);
+    }
+    fn activity_failed(&self, why: String) {
+        App::activity_failed(self, why);
+    }
+    fn closed_read(&self, factory: &str, closed: achievements::Closed, at: i64) {
+        App::closed_read(self, factory, closed, at);
+    }
+    fn closed_failed(&self, factory: &str, why: String, at: i64) {
+        App::closed_failed(self, factory, why, at);
+    }
+    fn history_read(&self, factory: &str, lines: achievements::Lines, at: i64) {
+        App::history_read(self, factory, lines, at);
+    }
+    fn history_failed(&self, factory: &str, why: String, at: i64) {
+        App::history_failed(self, factory, why, at);
+    }
+    fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
+        App::set_usage(self, answer, at)
+    }
+    fn set_live(&self, line: &str, at: i64) -> Result<(), String> {
+        App::set_live(self, line, at)
+    }
+    fn usage_failed(&self) {
+        App::usage_failed(self);
+    }
+    fn milestones_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
+        App::milestones_wanted(self, factory)
+    }
+    fn milestones_read(&self, factory: &str, read: Result<milestones::View, String>) {
+        App::milestones_read(self, factory, read);
+    }
+    fn lineup(&self, f: &str) -> Option<milestones::Lineup> {
+        App::lineup(self, f)
+    }
+    fn refilled(&self, f: &str, r: milestones::Refilled) {
+        App::refilled(self, f, r);
+    }
 }
 
 impl App {

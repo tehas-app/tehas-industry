@@ -16,9 +16,10 @@ use queue::release::{self, CAP, Moved, Plan, Slot, Write};
 use queue::{Order, Pin};
 
 use super::*;
-use crate::milestones::{As, Forge as _, Kind, Offer, Offers, Press, Pressed, Refused, Stage};
+use crate::milestones::{As, Kind, Offer, Offers, Press, Pressed, Refused, Stage};
 use crate::obeya as rules;
 use crate::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
+use crate::ports::Forge as _;
 use workshop_auth::Served as _;
 
 /// What a comment on a ticket with an open millwright ask is told first:

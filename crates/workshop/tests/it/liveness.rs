@@ -87,7 +87,7 @@ fn the_landing_page_carries_the_panel() {
         achievements: String::new(),
         login: None,
     };
-    let known = workshop::pages::Known::default();
+    let known = workshop::board::Known::default();
     let html = workshop::pages::landing(Some(&status()), &known, &[], &opts);
     assert!(html.contains("<h2>Liveness</h2>"), "{html}");
     assert!(html.contains("href=\"#liveness\""), "a tab for it: {html}");

@@ -13,20 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use askama::Template;
-use wire::status::{Factory, Pool, View};
 
-/// What the settings say of the factories, for the pages: which names are
-/// factories, the repository of each factory with a chat, for its GitHub
-/// links. A factory's tag is not here: it comes from
-/// `industry status --json`, which the loop refreshes every 30 seconds and
-/// which holds what factory.toml says.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Known {
-    pub factories: BTreeSet<String>,
-    pub repos: BTreeMap<String, String>,
-    /// The gateway's pools as a person on the tailnet calls them.
-    pub endpoints: Vec<settings::Endpoint>,
-}
+use crate::board::Known;
+use wire::status::{Factory, Pool, View};
 
 /// The release this binary belongs to: the industry crate's version, which
 /// is what the release is tagged with. `build.rs` reads it.

@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 use queue::milestone::{Closed, Version, history, next_name, title};
 use testing::TestDir;
 use workshop::milestones::{
-    As, Base, Bump, BumpRead, Buttons, Done, Epic, Forge, Held, InRelease, Kind, Lineup, Merge,
-    Milestone, Offers, Opened, Pending, Press, Pull, READ_MARGIN, Refilled, Refused, Releases,
-    Setup, Sort, Stage, Target, View, keep, keep_with, merge_gate, press, release_bump, sort_of,
-    view,
+    As, Base, Bump, BumpRead, Buttons, Done, Epic, Held, InRelease, Kind, Lineup, Merge, Milestone,
+    Offers, Opened, Pending, Press, Pull, READ_MARGIN, Refilled, Refused, Releases, Setup, Sort,
+    Stage, Target, View, keep, keep_with, merge_gate, press, release_bump, sort_of, view,
 };
+use workshop::ports::Forge;
 use workshop::store::Store;
 
 const APP: &str = "app";

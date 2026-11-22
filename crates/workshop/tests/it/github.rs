@@ -1772,7 +1772,8 @@ fn gh_config_refuses_a_token_that_could_break_the_file() {
 
 #[tokio::test]
 async fn a_bump_is_opened_as_the_person_and_its_files_read_as_the_app() {
-    use workshop::milestones::{As, Bump, Forge};
+    use workshop::milestones::{As, Bump};
+    use workshop::ports::Forge;
     let fake = fake_github::start(fake_github::Script {
         file: "[workspace.package]\nversion = \"0.9.2\"\n".repeat(4),
         ..Default::default()
@@ -1835,7 +1836,8 @@ async fn a_bump_is_opened_as_the_person_and_its_files_read_as_the_app() {
 
 #[tokio::test]
 async fn a_bump_again_moves_the_branch_a_closed_pull_request_left() {
-    use workshop::milestones::{As, Bump, Forge};
+    use workshop::milestones::{As, Bump};
+    use workshop::ports::Forge;
     let fake = fake_github::start(fake_github::Script {
         file: "version = \"0.9.2\"\n".into(),
         ..Default::default()
@@ -1900,7 +1902,8 @@ async fn a_bump_again_moves_the_branch_a_closed_pull_request_left() {
 
 #[tokio::test]
 async fn a_persons_branch_of_the_bumps_name_is_not_moved() {
-    use workshop::milestones::{As, Bump, Forge};
+    use workshop::milestones::{As, Bump};
+    use workshop::ports::Forge;
     let token = fake_github::USER_TOKEN;
     let bump = Bump {
         branch: "release-v0.9.3".into(),
@@ -1970,7 +1973,7 @@ async fn a_persons_branch_of_the_bumps_name_is_not_moved() {
 
 #[tokio::test]
 async fn the_tag_is_made_as_the_app_and_kept_when_it_is_there() {
-    use workshop::milestones::Forge;
+    use workshop::ports::Forge;
     let fake = fake_github::start(fake_github::Script::default());
     gh(&fake)
         .tag("acme/acme-web", "v0.9.3", "merge")
@@ -2471,7 +2474,7 @@ impl FakeOrders {
     }
 }
 
-impl github::Orders for FakeOrders {
+impl workshop::ports::Orders for FakeOrders {
     fn api(&self) -> workshop::ticket_chat::Fut<'_, factory_api::Api> {
         let features = self.features.clone();
         Box::pin(async move {
@@ -3156,7 +3159,8 @@ async fn an_id_github_does_not_resolve_reads_the_labels_nested() {
 
 #[tokio::test]
 async fn a_milestone_s_issues_are_read_as_the_app_with_their_state_and_pulls() {
-    use workshop::milestones::{Forge, InRelease, Sort};
+    use workshop::milestones::{InRelease, Sort};
+    use workshop::ports::Forge;
     let fake = fake_github::start(fake_github::Script {
         members: vec![
             json!({"number": 50, "title": "Login", "state": "CLOSED", "stateReason": "COMPLETED",
@@ -3200,7 +3204,7 @@ async fn a_milestone_s_issues_are_read_as_the_app_with_their_state_and_pulls() {
 
 #[tokio::test]
 async fn an_issue_of_no_state_stops_the_read() {
-    use workshop::milestones::Forge;
+    use workshop::ports::Forge;
     let fake = fake_github::start(fake_github::Script {
         members: vec![json!({"number": 50, "title": "Login"})],
         ..fake_github::Script::default()
@@ -3211,7 +3215,7 @@ async fn an_issue_of_no_state_stops_the_read() {
 
 #[tokio::test]
 async fn a_bump_is_closed_as_the_app() {
-    use workshop::milestones::Forge;
+    use workshop::ports::Forge;
     let fake = fake_github::start(fake_github::Script::default());
     gh(&fake).close_pull("acme/acme-web", 100).await.unwrap();
     let r = fake.release();
@@ -3369,8 +3373,8 @@ async fn a_tick_is_saved_on_the_question_as_the_person_while_it_is_unchanged() {
 // --- GitHub's web flow, the sign-in's SignIn ---------------------------------
 
 /// GitHub's web flow as a test's App has it.
-fn web_flow() -> github::GitHubSignIn {
-    github::GitHubSignIn {
+fn web_flow() -> workshop::ports::GitHubSignIn {
+    workshop::ports::GitHubSignIn {
         web: "https://github.com/".into(),
         client_id: "Iv1.abc".into(),
         client_secret: "never-shown".into(),

@@ -19,9 +19,10 @@ use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use tokio::sync::{broadcast, mpsc};
+use workshop::board::Known;
 use workshop::config::{self, FactoryConfig};
-use workshop::github::{Gh, GitHubSignIn};
-use workshop::pages::Known;
+use workshop::github::Gh;
+use workshop::ports::GitHubSignIn;
 use workshop::record;
 use workshop::store::Store;
 use workshop::watch::{self, Gate, Watched};
@@ -939,7 +940,7 @@ async fn serve(s: Serve) -> ExitCode {
                 machine: machines.get(&w.name).cloned().unwrap_or_default(),
             })
             .collect(),
-        Arc::clone(&gh) as Arc<dyn workshop::ticket_chat::Issues>,
+        Arc::clone(&gh) as Arc<dyn workshop::ports::Issues>,
     );
     app.keep_floor(Arc::new(watch::GateFloor {
         gate: gate.clone(),

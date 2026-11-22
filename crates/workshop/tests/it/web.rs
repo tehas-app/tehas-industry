@@ -1154,7 +1154,7 @@ async fn queue_cli_fails_closed() {
 // --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
 
 use testing::TestDir;
-use workshop::github::GitHubSignIn;
+use workshop::ports::GitHubSignIn;
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 
 const LANDING: &str = "industry.example.org";
@@ -2092,7 +2092,7 @@ struct SkillsFloor(Mutex<BTreeMap<String, usize>>);
 
 const SKILLS: &str = include_str!("../../../factory-api/tests/fixtures/plugin-skills.json");
 
-impl workshop::watch::Floor for SkillsFloor {
+impl workshop::ports::Floor for SkillsFloor {
     fn status<'a>(&'a self, _: &'a str) -> workshop::ticket_chat::Fut<'a, factory_api::Status> {
         Box::pin(async { Err("not read here".to_owned()) })
     }
@@ -2166,7 +2166,7 @@ async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
     );
     let floor = Arc::new(SkillsFloor::default());
     s.app
-        .keep_floor(Arc::clone(&floor) as Arc<dyn workshop::watch::Floor>);
+        .keep_floor(Arc::clone(&floor) as Arc<dyn workshop::ports::Floor>);
     let key = &[("x-industry-wizard", WIZARD_KEY)];
 
     let (status, body) = skills_of(&s, "factory=acme-web&chat=wizard", &[]).await;
@@ -2242,7 +2242,7 @@ fn graph_issue(n: u64, labels: &[String]) -> Value {
     })
 }
 
-impl workshop::ticket_chat::Issues for FramedIssues {
+impl workshop::ports::Issues for FramedIssues {
     fn issue<'a>(
         &'a self,
         _repo: &'a str,
@@ -2460,7 +2460,7 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
     };
     s.app
         .wizard_with(WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()).with_factories(on));
-    s.app.set_known(workshop::pages::Known {
+    s.app.set_known(workshop::board::Known {
         factories: [FACTORY.to_owned()].into(),
         repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
         endpoints: Vec::new(),
@@ -2757,7 +2757,7 @@ async fn the_framed_ticket_page_refuses_a_cookie_alone() {
 /// the time given: nothing running, and no history.
 struct SlowFloor(Duration);
 
-impl workshop::watch::Floor for SlowFloor {
+impl workshop::ports::Floor for SlowFloor {
     fn status<'a>(&'a self, _: &'a str) -> workshop::ticket_chat::Fut<'a, factory_api::Status> {
         let slow = self.0;
         Box::pin(async move {

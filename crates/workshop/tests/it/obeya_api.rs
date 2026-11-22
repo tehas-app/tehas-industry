@@ -17,9 +17,9 @@ use testing::TestDir;
 use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::github::GitHubSignIn;
+use workshop::board::Known;
 use workshop::obeya::ObeyaAccess;
-use workshop::pages::Known;
+use workshop::ports::GitHubSignIn;
 use workshop::store::Store;
 use workshop::web::App;
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge, form};
@@ -48,7 +48,7 @@ impl Sink for Quiet {
 /// Tickets no test here reads: only their setups count, for `allowed`.
 struct NoIssues;
 
-impl workshop::ticket_chat::Issues for NoIssues {
+impl workshop::ports::Issues for NoIssues {
     fn issue<'a>(
         &'a self,
         _repo: &'a str,

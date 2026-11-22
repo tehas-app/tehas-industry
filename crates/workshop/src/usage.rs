@@ -14,18 +14,16 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
-use wire::usage::{Answer, Flow, Group, LIVE_SECONDS, LiveLine, NO_PERSON, Seconds as LiveSeconds};
+use chrono::{DateTime, Duration, Timelike, Utc};
+use wire::usage::{Flow, Group, LIVE_SECONDS, LiveLine, NO_PERSON, Seconds as LiveSeconds};
 
+use crate::board::{Book, SLOTS, USAGE_DAYS, Usage};
 use crate::pages::escape;
 
-/// How many models hold a colour. The theme's stage colours carry no more
-/// that can be told apart; see the note on `.m1` in `chat.css`.
-pub const SLOTS: usize = 6;
 /// Past this many seconds the numbers are marked with their age.
 pub const OLD_SECONDS: i64 = 120;
 const HOURS: i64 = 24;
-const DAYS: i64 = 30;
+const DAYS: i64 = USAGE_DAYS;
 /// A model's name when its records have none, as `usage::Group` keeps it.
 const NO_MODEL: &str = "-";
 
@@ -84,81 +82,6 @@ impl Row for Flow {
     }
 }
 
-/// An answer of the gate's `usage --json` that reads, with its moment
-/// parsed: the slots are counted back from it.
-#[derive(Clone, Debug)]
-pub struct Usage {
-    pub at: DateTime<Utc>,
-    answer: Answer,
-}
-
-impl std::ops::Deref for Usage {
-    type Target = Answer;
-
-    fn deref(&self) -> &Answer {
-        &self.answer
-    }
-}
-
-impl Usage {
-    /// `answer` as the panel draws it, or why it is not one. An answer whose
-    /// times do not read is refused, so a part of it cannot show as nothing.
-    pub fn read(answer: Answer) -> Result<Usage, String> {
-        let at = DateTime::parse_from_rfc3339(&answer.at)
-            .map_err(|_| format!("the gate's usage: {:?} is not a time", answer.at))?
-            .with_timezone(&Utc);
-        // The slots are counted back from `at`, and that must not panic.
-        if at.checked_sub_signed(Duration::days(DAYS)).is_none() {
-            return Err("the gate's usage has a time out of range".to_owned());
-        }
-        for r in &answer.hours {
-            NaiveDateTime::parse_from_str(&format!("{}:00", r.at), "%Y-%m-%dT%H:%M")
-                .map_err(|_| format!("the gate's usage: {:?} is not an hour", r.at))?;
-        }
-        for r in &answer.minutes {
-            NaiveDateTime::parse_from_str(&r.at, "%Y-%m-%dT%H:%M")
-                .map_err(|_| format!("the gate's usage: {:?} is not a minute", r.at))?;
-        }
-        for r in &answer.days {
-            NaiveDate::parse_from_str(&r.at, "%Y-%m-%d")
-                .map_err(|_| format!("the gate's usage: {:?} is not a day", r.at))?;
-        }
-        Ok(Usage { at, answer })
-    }
-
-    /// The answer as the gate printed it.
-    pub fn answer(&self) -> &Answer {
-        &self.answer
-    }
-
-    /// The answer as one factory may see it: the rows of `factory` only, and
-    /// no `first_error`, whose text can come from any line of the records.
-    /// The count in `unreadable` stays, and a missing `in_flight` stays
-    /// missing, since "not known" is not "none". Done before drawing, so a
-    /// mistake there cannot leak a row.
-    ///
-    /// `by_issue` is narrowed too, down to the one row of `factory`: leaving
-    /// the whole map in would keep every other factory's tokens in what a
-    /// factory's page is drawn from.
-    pub fn narrow(&self, factory: &str) -> Usage {
-        let mut a = self.answer.clone();
-        if let Some(f) = a.in_flight.as_mut() {
-            f.retain(|r| r.factory == factory);
-        }
-        a.last_5m.retain(|r| r.factory == factory);
-        a.last_60m.retain(|r| r.factory == factory);
-        for rows in [&mut a.minutes, &mut a.hours, &mut a.days] {
-            rows.retain(|r| r.factory == factory);
-        }
-        a.by_issue.retain(|f, _| f == factory);
-        a.first_error = None;
-        Usage {
-            at: self.at,
-            answer: a,
-        }
-    }
-}
-
 /// A line of the gate's `live --json`, or why it is not one: a line that
 /// does not read, or a row of the wrong length.
 pub fn read_live(line: &str) -> Result<LiveLine, String> {
@@ -207,10 +130,6 @@ fn per_second(s: &LiveSeconds) -> Vec<u64> {
     }
     out
 }
-
-/// Which model holds which colour. Kept between reads and restarts: a
-/// colour follows its model, not its rank.
-pub type Book = [Option<String>; SLOTS];
 
 pub fn slot_of(book: &Book, model: &str) -> Option<usize> {
     book.iter().position(|m| m.as_deref() == Some(model))

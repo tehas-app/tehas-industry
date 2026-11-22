@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::github::GitHubSignIn;
+use workshop::ports::GitHubSignIn;
 use workshop::store::Store;
 use workshop::web::{App, NOT_AN_OPERATOR};
 use workshop_auth::{Auth, Person, Sites};
@@ -44,7 +44,7 @@ impl Sink for Double {
 /// Tickets no test here reads: only their setups count, for who may act.
 struct NoIssues;
 
-impl workshop::ticket_chat::Issues for NoIssues {
+impl workshop::ports::Issues for NoIssues {
     fn issue<'a>(
         &'a self,
         _repo: &'a str,

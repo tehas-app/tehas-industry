@@ -5,19 +5,18 @@
 //! the passes write it and the routes read it. It is the one place the
 //! events of I11 will be raised from.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use queue::View;
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast};
 use wire::status::View as Status;
-use wire::usage::LiveLine;
+use wire::usage::{Answer, LiveLine};
 
 use crate::achievements::Kept as Achievements;
 use crate::activity;
-use crate::pages::Known;
-use crate::usage::{Book, Usage};
 use net::now;
 use workshop_auth::presence::Presence;
 use workshop_sessions::session::Sink;
@@ -202,6 +201,105 @@ impl SkillsRead {
 
 /// One ticket's lines of `tehas history`, oldest first.
 pub(crate) type Lines = Vec<factory_api::Cycle>;
+
+/// What the settings say of the factories, for the pages: which names are
+/// factories, the repository of each factory with a chat, for its GitHub
+/// links. A factory's tag is not here: it comes from
+/// `industry status --json`, which the loop refreshes every 30 seconds and
+/// which holds what factory.toml says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    pub factories: BTreeSet<String>,
+    pub repos: BTreeMap<String, String>,
+    /// The gateway's pools as a person on the tailnet calls them.
+    pub endpoints: Vec<settings::Endpoint>,
+}
+
+/// How many models hold a colour. The theme's stage colours carry no more
+/// that can be told apart; see the note on `.m1` in `chat.css`.
+pub const SLOTS: usize = 6;
+
+/// The days the token panel draws, counted back from an answer's moment.
+pub const USAGE_DAYS: i64 = 30;
+
+/// Which model holds which colour. Kept between reads and restarts: a
+/// colour follows its model, not its rank.
+pub type Book = [Option<String>; SLOTS];
+
+/// An answer of the gate's `usage --json` that reads, with its moment
+/// parsed: the slots are counted back from it.
+#[derive(Clone, Debug)]
+pub struct Usage {
+    pub at: DateTime<Utc>,
+    answer: Answer,
+}
+
+impl std::ops::Deref for Usage {
+    type Target = Answer;
+
+    fn deref(&self) -> &Answer {
+        &self.answer
+    }
+}
+
+impl Usage {
+    /// `answer` as the panel draws it, or why it is not one. An answer whose
+    /// times do not read is refused, so a part of it cannot show as nothing.
+    pub fn read(answer: Answer) -> Result<Usage, String> {
+        let at = DateTime::parse_from_rfc3339(&answer.at)
+            .map_err(|_| format!("the gate's usage: {:?} is not a time", answer.at))?
+            .with_timezone(&Utc);
+        // The slots are counted back from `at`, and that must not panic.
+        if at.checked_sub_signed(Duration::days(USAGE_DAYS)).is_none() {
+            return Err("the gate's usage has a time out of range".to_owned());
+        }
+        for r in &answer.hours {
+            NaiveDateTime::parse_from_str(&format!("{}:00", r.at), "%Y-%m-%dT%H:%M")
+                .map_err(|_| format!("the gate's usage: {:?} is not an hour", r.at))?;
+        }
+        for r in &answer.minutes {
+            NaiveDateTime::parse_from_str(&r.at, "%Y-%m-%dT%H:%M")
+                .map_err(|_| format!("the gate's usage: {:?} is not a minute", r.at))?;
+        }
+        for r in &answer.days {
+            NaiveDate::parse_from_str(&r.at, "%Y-%m-%d")
+                .map_err(|_| format!("the gate's usage: {:?} is not a day", r.at))?;
+        }
+        Ok(Usage { at, answer })
+    }
+
+    /// The answer as the gate printed it.
+    pub fn answer(&self) -> &Answer {
+        &self.answer
+    }
+
+    /// The answer as one factory may see it: the rows of `factory` only, and
+    /// no `first_error`, whose text can come from any line of the records.
+    /// The count in `unreadable` stays, and a missing `in_flight` stays
+    /// missing, since "not known" is not "none". Done before drawing, so a
+    /// mistake there cannot leak a row.
+    ///
+    /// `by_issue` is narrowed too, down to the one row of `factory`: leaving
+    /// the whole map in would keep every other factory's tokens in what a
+    /// factory's page is drawn from.
+    pub fn narrow(&self, factory: &str) -> Usage {
+        let mut a = self.answer.clone();
+        if let Some(f) = a.in_flight.as_mut() {
+            f.retain(|r| r.factory == factory);
+        }
+        a.last_5m.retain(|r| r.factory == factory);
+        a.last_60m.retain(|r| r.factory == factory);
+        for rows in [&mut a.minutes, &mut a.hours, &mut a.days] {
+            rows.retain(|r| r.factory == factory);
+        }
+        a.by_issue.retain(|f, _| f == factory);
+        a.first_error = None;
+        Usage {
+            at: self.at,
+            answer: a,
+        }
+    }
+}
 
 /// The token use the landing page shows.
 #[derive(Default)]
