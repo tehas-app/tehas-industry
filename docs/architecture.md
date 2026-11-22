@@ -299,14 +299,14 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - decision (362): none
 - ticket-text (565): none
 - rubrics (586): none; since I3 its caller reads the files
-- queue (5,516): none since I3 (settings at the fork)
+- queue (5,381; 5,116 at the fork, 5,336 at I7 step 3): none since I3 (settings at the fork)
 - control (649): decision, factory-api (break), queue
 
 **Shared types and helpers:**
 
 - factory-api (5,707): none
 - wire (713): factory-api, queue
-- settings (7,777): decision, queue (since I3, for `bot_login`; since I7 step 4 also `is_login`, `is_repo`, `is_tag`), net (since I7 step 3, for the safe hosts). It holds web-kit's secret readers as `settings::secrets` since I7 step 4
+- settings (8,069; 7,777 at the fork, 8,023 at I7 step 3): decision, queue (since I3, for `bot_login`; since I7 step 4 also `is_login`, `is_repo`, `is_tag`), net (since I7 step 3, for the safe hosts). It holds web-kit's secret readers as `settings::secrets` since I7 step 4
 - net (416, since I7 step 3; web-kit's connector and clock, settings' safe hosts): none
 - web-kit (563; 911 at the fork, 644 at I7 step 3): none since I7 step 3 (settings at the fork)
 - testing (2,903): none (dev only)
@@ -588,6 +588,7 @@ the departure is named.
 - mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (replies, theme, gzip, modules; the connector and the clock went to net at I7 step 3, random bytes and the secret readers to `settings::secrets` at step 4).
 - Pass-throughs: workshop `Gh` (11 forwarding methods, github.rs:799-870), github-client (lib.rs:447-449,589-597,897-912), industry/src/github.rs (6 wrappers, each building `Http::new` again, lines 114-241), settings `pub use atomic::write_atomic`, fleet hex.rs:3, web-kit's double paths.
 - Wide all-pub data: tick::Memory 24 pub fields, built 93 times in tests; Settings 24 pub fields; engineer 167 pub fields; queue's structs.
+- `settings::secrets` holds hex, `random` and `random_id` beside the secret readers, and callers that hold no secret use them: workshop terminal.rs (`hex` of a line's digest, for its key), fleet hex.rs (a pass-through of `hex`), patrol `sha256_hex`, and millwright pseudonym.rs (`random_id` for a pseudonym). They came with web-kit's util.rs at I7 step 4, as the plan's table puts them; a home of their own for the helpers that are not about secrets is still open.
 - Dead or test-only code: settings deploy_gate.rs and release_parse.rs; concierge's filing remnants (store.rs:587,639,788, limits.rs:137, draft.rs:14,19); fleet's approval, unit, rollout, push, pull_request, releases and report entry points; industry/src/mcp.rs. (wizard's unused github-app dependency went at I7.)
 
 ### R6 Failures in the adapter

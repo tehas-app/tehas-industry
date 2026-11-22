@@ -34,7 +34,7 @@ fn random_ids_are_hex_and_differ() {
 
 #[test]
 fn secret_wants_mode_600_and_a_value() {
-    let dir = TestDir::new("web-kit-secret");
+    let dir = TestDir::new("settings-secret");
     let f = dir.join("s");
     std::fs::write(&f, " v\n").unwrap();
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
