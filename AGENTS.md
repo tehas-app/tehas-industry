@@ -88,9 +88,11 @@ never name it or quote its runs in a public repository.
   <sha>` takes one commit on tehas's `refactor/coding-standard-v2`,
   unsigned, by its full sha, and is for industry's
   `refactor/coding-standard-v2` only, while nothing is tagged from the v2
-  branches: the vendored job takes it only on a pull request into that
-  branch. At the trio the pin moves to tehas's signed v2.0.0 tag. Never
-  edit that folder by hand. The tests read the samples there,
+  branches: the vendored job (`check --base`) takes it only on a pull
+  request into that branch, and is red on a pull request into main or a
+  push to main while the folder is a commit pin. At the trio the pin moves
+  to tehas's signed v2.0.0 tag before the merge into main. Never edit that
+  folder by hand. The tests read the samples there,
   so they stay the check of the same seam on every pull request here, and
   the gate fails when a vendored file differs from its manifest.
 

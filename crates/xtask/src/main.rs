@@ -6,6 +6,10 @@
 //! industry's branch of that name until the trio is tagged. A plain check
 //! refuses that folder; `cargo xtask tehas check --branch` holds the files
 //! to its manifest, and with `--again` pulls the commit again and compares.
+//! `cargo xtask tehas check --base <branch>` is the vendored job's: it runs
+//! `check --branch --again` for a commit pull on a pull request into
+//! industry's refactor/coding-standard-v2, refuses one anywhere else, and
+//! runs the plain check for a tag.
 //! `cargo xtask tehas kit <checkout> [<commit>]` takes the front-end kit
 //! from the committed files of a local tehas checkout, at its HEAD or at
 //! the commit named, until a tag ships it; the check fails while it does.
@@ -26,15 +30,16 @@
 use std::process::ExitCode;
 
 use xtask::{
-    FRONT_PIN, KEY, MANIFEST, Pin, VENDOR, check_folder, differences, kit_pin_refused, pin_refused,
-    pull, pull_commit, pull_front, pull_kit, read_folder, root, with_kit, with_scratch,
-    without_kit, write,
+    Commit, FRONT_PIN, KEY, MANIFEST, Mode, Pin, VENDOR, check_folder, check_mode, differences,
+    kit_pin_refused, pin_refused, pull, pull_commit, pull_front, pull_kit, read_folder, root,
+    with_kit, without_kit, write,
 };
 
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas pull --commit <40-hex sha> [--key <file>]
        cargo xtask tehas check
        cargo xtask tehas check --branch [--again]
+       cargo xtask tehas check --base <branch the pull request goes into>
        cargo xtask tehas kit <tehas checkout> [<commit>]
        cargo xtask tehas front <tag>
        cargo xtask web [check]
@@ -52,6 +57,7 @@ fn main() -> ExitCode {
         ["tehas", "check"] => check(),
         ["tehas", "check", "--branch"] => check_branch(false),
         ["tehas", "check", "--branch", "--again"] => check_branch(true),
+        ["tehas", "check", "--base", base] => check_for(base),
         ["tehas", "front", tag] => front_to_vendor(tag),
         ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
         ["tehas", "kit", checkout, commit] => kit_to_vendor(checkout, Some(commit)),
@@ -102,8 +108,9 @@ fn pull_to_vendor(tag: &str, key: Option<&str>) -> Result<(), String> {
 }
 
 fn commit_to_vendor(commit: &str, key: Option<&str>) -> Result<(), String> {
+    let commit = Commit::parse(commit)?;
     let key = trusted_key(key)?;
-    let (manifest, files) = with_scratch(|s| pull_commit(commit, &key, s))?;
+    let (manifest, files) = pull_commit(&commit, &key)?;
     write(&root().join(VENDOR), &manifest, &files)?;
     println!(
         "{VENDOR}: {} files from tehas's {} at {commit}, unsigned, NOT A RELEASE",
@@ -139,7 +146,7 @@ fn check() -> Result<(), String> {
     let dir = root().join(VENDOR);
     let mut have =
         check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
-    let Pin::Tag { tag, release } = have.pin.clone() else {
+    let Pin::Tag { tag, release, .. } = have.pin.clone() else {
         return Err(pin_refused(&have, false).unwrap_or_default());
     };
     let (want, mut files) = pull(&tag, &trusted_key(None)?)?;
@@ -179,7 +186,7 @@ fn check_branch(again: bool) -> Result<(), String> {
     let name = have.name();
     if again {
         let key = trusted_key(None)?;
-        let (_, files) = with_scratch(|s| pull_commit(&have.commit, &key, s))?;
+        let (_, files) = pull_commit(&have.commit, &key)?;
         let diff = differences(&have, &files);
         if !diff.is_empty() {
             return Err(format!(
@@ -190,6 +197,18 @@ fn check_branch(again: bool) -> Result<(), String> {
     }
     println!("{VENDOR} matches tehas {name}, unsigned, NOT A RELEASE");
     Ok(())
+}
+
+/// The vendored job's check, for a pull request into industry's `base`
+/// (empty on a push): [`check_mode`] picks it.
+fn check_for(base: &str) -> Result<(), String> {
+    let dir = root().join(VENDOR);
+    let have =
+        check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
+    match check_mode(&have, base)? {
+        Mode::Plain => check(),
+        Mode::Branch => check_branch(true),
+    }
 }
 
 /// Writes each crate's `assets.rs`, or with `check` only compares them.

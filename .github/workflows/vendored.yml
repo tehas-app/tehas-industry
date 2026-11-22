@@ -8,10 +8,12 @@
 # there, the files may come unsigned from one commit on tehas's
 # refactor/coding-standard-v2 (`cargo xtask tehas pull --commit <sha>`),
 # until tehas-obeya 1.0.0, tehas-industry 2.0.0 and tehas 2.0.0 are tagged
-# together. `check --branch --again` pulls that commit again and checks the
-# branch still reaches it. A pull request into main or a push to main runs
-# the plain check, which refuses that manifest, so the trio's merge into
-# main fails until the folder is pulled from tehas's signed v2.0.0.
+# together. `check --base` picks the check from the pull request's base:
+# there it pulls that commit again and checks the branch still reaches it.
+# Anywhere else it refuses a commit pin, so this job is red on a pull
+# request into main and on a push to main while the folder is one, and the
+# trio does not merge into main while it is red: the folder is pulled from
+# tehas's signed v2.0.0 first.
 name: vendored
 on:
   pull_request:
@@ -39,9 +41,4 @@ jobs:
       - name: cargo xtask tehas check
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: |
-          if [ "$BASE_REF" = refactor/coding-standard-v2 ] && grep -qx unsigned vendor/tehas/MANIFEST; then
-            cargo xtask tehas check --branch --again
-          else
-            cargo xtask tehas check
-          fi
+        run: cargo xtask tehas check --base "$BASE_REF"
