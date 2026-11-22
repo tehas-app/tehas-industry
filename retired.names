@@ -525,3 +525,28 @@ TEHAS_TICKET_CONCURRENCY	#1587
 \bSTATE_CHECK\b	#1591
 \bstore_schema\b	#1591
 \bread_store_schema\b	#1591
+
+# I7 step 14 moved the loop's modules, its lock and its files out of the
+# industry crate into industry-loop: callers name industry_loop::<item>.
+# frozen_line became wire::disk::Frozen::line and REFRESH_TIMEOUT
+# factory_api::factory::REFRESH_TIMEOUT, so the loop names no provision
+# module.
+\bindustry::alerts\b	#1590
+\bindustry::line\b	#1590
+\bindustry::liveness\b	#1590
+\bindustry::refused\b	#1590
+\bindustry::reviews\b	#1590
+\bindustry::status\b	#1590
+\bindustry::tick\b	#1590
+\bindustry::usage\b	#1590
+\bindustry::usage_db\b	#1590
+\bindustry::lock\b	#1590
+\bindustry::load\b	#1590
+\bindustry::save\b	#1590
+\bindustry::save_status\b	#1590
+\bindustry::save_liveness\b	#1590
+\bindustry::load_status\b	#1590
+\bindustry::LOCK\b	#1590
+\bindustry::SAVED\b	#1590
+\bfrozen_line\b	#1590
+backend::REFRESH_TIMEOUT	#1590

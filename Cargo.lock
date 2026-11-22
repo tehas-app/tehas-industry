@@ -908,7 +908,6 @@ version = "1.0.0"
 dependencies = [
  "base64",
  "chrono",
- "decision",
  "engineer",
  "factory-api",
  "fleet",
@@ -934,7 +933,6 @@ dependencies = [
  "ticket-text",
  "tokio",
  "toml",
- "wire",
 ]
 
 [[package]]
@@ -944,9 +942,17 @@ dependencies = [
  "chrono",
  "decision",
  "factory-api",
+ "futures-util",
+ "gateway",
+ "github-client",
  "queue",
+ "rusqlite",
  "serde",
  "serde_json",
+ "settings",
+ "testing",
+ "tokio",
+ "wire",
 ]
 
 [[package]]

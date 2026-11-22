@@ -2383,7 +2383,7 @@ pub fn issue_paths(issues: &[Value]) -> BTreeMap<u64, Vec<String>> {
 
 /// The most changed files of one pull request the start hold reads. Past
 /// it the pull request may change anything, as the refresh hold reads it
-/// (`industry::reviews::FILES_MAX`).
+/// (`industry_loop::reviews::FILES_MAX`).
 pub const FILES_MAX: u64 = 100;
 
 /// The query of the changed files of `prs`, one field each, or None when

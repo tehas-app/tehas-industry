@@ -10,7 +10,7 @@ use std::path::Path;
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
-use industry::status::{Factory, Pool, STOPPED_AFTER, Snapshot};
+use industry_loop::status::{Factory, Pool, STOPPED_AFTER, Snapshot};
 use serde_json::Value;
 use testing::TestDir;
 
@@ -19,8 +19,8 @@ use testing::TestDir;
 /// does not read, and a factory it does not hold, are each an error and not
 /// an empty answer: the loop has not decided anything for it yet.
 fn schedule(state: &Path, factory: &str, now: DateTime<Utc>) -> Result<Value, String> {
-    let snapshot = industry::load_status(state)?;
-    let answer = industry::status::schedule(&snapshot, factory, now.timestamp())
+    let snapshot = industry_loop::load_status(state)?;
+    let answer = industry_loop::status::schedule(&snapshot, factory, now.timestamp())
         .ok_or_else(|| format!("{factory}: not in the loop's last snapshot"))?;
     serde_json::to_value(answer).map_err(|e| e.to_string())
 }
@@ -29,7 +29,7 @@ fn schedule(state: &Path, factory: &str, now: DateTime<Utc>) -> Result<Value, St
 /// at `now`: `usage --json`'s answer. A records file that does not read is
 /// an error, never a total of zero.
 fn spend(records: &Path, factory: &str, now: DateTime<Utc>) -> Result<Value, String> {
-    let answer = industry::usage_db::answer_at(records, now, factory)?;
+    let answer = industry_loop::usage_db::answer_at(records, now, factory)?;
     serde_json::to_value(answer).map_err(|e| e.to_string())
 }
 
@@ -92,7 +92,7 @@ fn snapshot(age: i64) -> Snapshot {
 #[test]
 fn the_schedule_is_the_factory_s_row_of_the_last_turn_and_its_pool() {
     let d = dir();
-    industry::save_status(d.path(), &snapshot(30)).unwrap();
+    industry_loop::save_status(d.path(), &snapshot(30)).unwrap();
     let at = now().timestamp() - 30;
     let got = schedule(d.path(), "acme-web", now()).unwrap();
     assert_eq!(got["at"], at);
@@ -126,7 +126,7 @@ fn the_schedule_is_the_factory_s_row_of_the_last_turn_and_its_pool() {
 #[test]
 fn a_stopped_loop_says_so_and_its_limit_has_run_out() {
     let d = dir();
-    industry::save_status(d.path(), &snapshot(STOPPED_AFTER + 1)).unwrap();
+    industry_loop::save_status(d.path(), &snapshot(STOPPED_AFTER + 1)).unwrap();
     let got = schedule(d.path(), "acme-web", now()).unwrap();
     assert_eq!(got["stopped"], true);
     assert_eq!(got["limit_expired"], true, "{got}");
@@ -137,7 +137,7 @@ fn no_snapshot_and_a_factory_it_does_not_hold_are_errors() {
     let d = dir();
     let err = schedule(d.path(), "acme-web", now()).unwrap_err();
     assert!(err.contains("has the loop run here"), "{err}");
-    industry::save_status(d.path(), &snapshot(30)).unwrap();
+    industry_loop::save_status(d.path(), &snapshot(30)).unwrap();
     let err = schedule(d.path(), "acme-new", now()).unwrap_err();
     assert!(err.contains("acme-new"), "{err}");
 }
@@ -266,7 +266,7 @@ fn api_mcp(name: &str) -> serde_json::Value {
 #[tokio::test]
 async fn the_server_s_schedule_and_spend_are_their_samples_and_valid_under_their_schemas() {
     let d = dir();
-    industry::save_status(d.path(), &snapshot(30)).unwrap();
+    industry_loop::save_status(d.path(), &snapshot(30)).unwrap();
     std::fs::write(
         d.path().join("records.jsonl"),
         [
@@ -303,7 +303,7 @@ async fn the_server_s_schedule_and_spend_are_their_samples_and_valid_under_their
 #[tokio::test]
 async fn the_server_s_spend_of_issues_zero_included_is_valid_under_its_schema() {
     let d = dir();
-    industry::save_status(d.path(), &snapshot(30)).unwrap();
+    industry_loop::save_status(d.path(), &snapshot(30)).unwrap();
     let on = |issue: u64| {
         let mut l: serde_json::Value = serde_json::from_str(&line("acme-web", counted(5))).unwrap();
         l["issue"] = serde_json::json!(issue);

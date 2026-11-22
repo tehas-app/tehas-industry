@@ -51,6 +51,19 @@ pub struct Frozen {
     pub at: i64,
 }
 
+impl Frozen {
+    /// The cycle in a line.
+    pub fn line(&self) -> String {
+        format!(
+            "{}: #{} ({}) is frozen by an earlier disk guard since {}; this one thaws it",
+            self.factory,
+            self.issue,
+            self.container,
+            crate::stamp(self.at)
+        )
+    }
+}
+
 /// Whether the disk guard holds every factory, as the loop read it this
 /// turn, and why. It goes to `status.json`, where `industry status` and the
 /// workshop show it.

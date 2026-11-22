@@ -3,7 +3,6 @@
 //! setting limits only when it has none.
 
 use std::path::{Path, PathBuf};
-use std::process;
 
 use testing::TestDir;
 
@@ -46,13 +45,13 @@ fn the_last_copy_of_a_refused_factory_is_kept() {
 
     let mut current = settings::load_each(&repo).unwrap();
     assert!(!current.factories.contains_key("acme-api"));
-    industry::refused::keep_last(&mut current, Some(&last)).unwrap();
+    industry_loop::refused::keep_last(&mut current, Some(&last)).unwrap();
     assert_eq!(current.factories["acme-api"], last.factories["acme-api"]);
     assert!(current.refused.contains_key("acme-api"), "still refused");
 
     let mut first = settings::load_each(&repo).unwrap();
     assert_eq!(
-        industry::refused::keep_last(&mut first, None),
+        industry_loop::refused::keep_last(&mut first, None),
         Err(vec!["acme-api".to_owned()]),
         "no copy, so what it runs cannot be counted"
     );
@@ -65,40 +64,10 @@ fn the_lines_say_each_refused_factory_and_its_problems() {
         vec!["factories/acme-api/sandbox.txt: not a file a factory has".to_owned()],
     )]);
     assert_eq!(
-        industry::refused::lines(&refused),
+        industry_loop::refused::lines(&refused),
         [
             "factories/acme-api is refused for its own files; the others go on:",
             "  factories/acme-api/sandbox.txt: not a file a factory has",
         ]
-    );
-}
-
-/// A loop that has never loaded the refused factory cannot count what it
-/// runs: the turn sets no limit, and `--once` exits 78, before any machine.
-#[test]
-fn a_first_turn_with_a_refused_factory_sets_no_limit() {
-    let d = TestDir::new("industry-refused");
-    let repo = two_factories(&d);
-    refuse_acme_api(&repo);
-    let state = d.path().join("state");
-    // No incus on the PATH: any machine the turn touched would fail it
-    // another way.
-    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
-        .args(["loop", "--once", "--repo"])
-        .arg(&repo)
-        .arg("--state")
-        .arg(&state)
-        .env("PATH", "/usr/bin:/bin")
-        .output()
-        .unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(78), "{err}");
-    assert!(
-        err.contains("factories/acme-api is refused for its own files"),
-        "{err}"
-    );
-    assert!(
-        err.contains("no limits set this turn: this loop has not loaded acme-api before"),
-        "{err}"
     );
 }

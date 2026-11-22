@@ -6,7 +6,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Key, Record, Span, Tokens, Total};
 use gateway::usage::Usage;
-use industry::usage::{self, Group, Live, Stored};
+use industry_loop::usage::{self, Group, Live, Stored};
 use serde_json::json;
 
 fn at(text: &str) -> DateTime<Utc> {

@@ -1,13 +1,10 @@
 //! The view `industry status --json` prints, held to its schema and sample in
-//! `api/`: the samples are valid, the command prints the sample of a
-//! snapshot made from it, and a reader refuses a version it does not know.
+//! `api/`: the samples are valid, the view of a snapshot made from the sample
+//! is the sample, and a reader refuses a version it does not know. That the
+//! command prints it is status_view_command.rs, in industry.
 
-use std::path::{Path, PathBuf};
-use std::process;
-
-use industry::status::{API, SkillRepo, Snapshot, View};
+use industry_loop::status::{API, SkillRepo, Snapshot, View};
 use serde_json::Value;
-use testing::TestDir;
 use testing::schema::check;
 
 const SCHEMA: &str = include_str!("../../../../api/status.schema.json");
@@ -81,62 +78,4 @@ fn a_reader_takes_only_its_version() {
     let mut none = json(SAMPLE);
     none.as_object_mut().unwrap().remove("api");
     assert!(read(none).is_err(), "no api, no view");
-}
-
-fn run(args: &[&Path]) -> (i32, String, String) {
-    let out = process::Command::new(PathBuf::from(env!("CARGO_BIN_EXE_industry")))
-        .args(args)
-        .output()
-        .expect("the command runs");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
-}
-
-/// The command prints the view: a state of the sample's snapshot prints the
-/// sample, valid under the schema, with the skills this machine's record
-/// names in place of the sample's. With `--records` the totals come under
-/// `usage`, valid too.
-#[test]
-fn the_command_prints_the_sample() {
-    let d = TestDir::new("industry-status-view");
-    let (snapshot, _) = snapshot_of_sample();
-    industry::save_status(&d, &snapshot).unwrap();
-    let state = d.to_path_buf();
-    let (code, out, err) = run(&[
-        Path::new("status"),
-        Path::new("--state"),
-        &state,
-        Path::new("--json"),
-    ]);
-    assert_eq!(code, 0, "{err}");
-    let mut printed = json(&out);
-    valid(&printed);
-    let sample = json(SAMPLE);
-    printed["skill_repos"] = sample["skill_repos"].clone();
-    assert_eq!(printed, sample);
-
-    let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let records = d.join("records.jsonl");
-    std::fs::write(
-        &records,
-        format!(
-            "{{\"time\":\"{stamp}\",\"caller\":\"acme-web\",\"pool\":\"main\",\"model\":\"gpt\",\"status\":200,\"stream\":false,\"usage\":\"counted\",\"input\":7,\"output\":8,\"cached\":1}}\n"
-        ),
-    )
-    .unwrap();
-    let (code, out, err) = run(&[
-        Path::new("status"),
-        Path::new("--state"),
-        &state,
-        Path::new("--records"),
-        &records,
-        Path::new("--json"),
-    ]);
-    assert_eq!(code, 0, "{err}");
-    let with = json(&out);
-    valid(&with);
-    assert_eq!(with["usage"]["day_totals"][0]["input"], 7);
 }
