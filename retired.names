@@ -477,14 +477,6 @@ ticket_chat::trusted	#1562
 \bOLD_PRESS\b	#1562
 This factory reads no ticked box	#1562
 act.answer.json	#1562
-# Test-only helpers and the mw-mem script lever, removed at I12's second
-# pull request: nothing but a test read them.
-\bset_releases\b	#1586
-\bSYNC_AFTER\b	#1586
-\bis_client_id\b	#1586
-\bCARDS_DAYS\b	#1586
-\bissue_days\b	#1586
-\bMW_MEM_SCRIPT\b	#1586
 
 # I7 step 13 moved the services' containers, the toolchain and the host's
 # names out of the industry crate into service-containers: callers name
@@ -501,3 +493,12 @@ act.answer.json	#1562
 # verify_with folded into host::release::verify, which asks
 # provision::layout::release::verify_industry with industry's key.
 \bverify_with\b	#1583
+
+# Test-only helpers and the mw-mem script lever, removed at I12's second
+# pull request: nothing but a test read them.
+\bset_releases\b	#1586
+\bSYNC_AFTER\b	#1586
+\bis_client_id\b	#1586
+\bCARDS_DAYS\b	#1586
+\bissue_days\b	#1586
+\bMW_MEM_SCRIPT\b	#1586
