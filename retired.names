@@ -605,3 +605,8 @@ cli::elevate	#1595
 /v1/cluster	#1597
 cluster is read-only	#1597
 tehas-energy.service	#1597
+
+# settings' Decides::gives_files, read from TEHAS_WORK_IMAGES and
+# TEHAS_WORK_FILES: unread since millwright stopped deciding change (#1585),
+# and tehas 2.0 gives a cycle images only (tehas#2875).
+\bgives_files\b	#1601

@@ -1027,10 +1027,7 @@ Off until the settings' `industry.toml` has `[millwright]` (see
    "The industry's GitHub App"), which needs write access to the product
    repository so its labels and comments go through.
 2. In a pull request: `[millwright]` in `industry.toml`. Millwright acts as the
-   industry's app, so no login is set. A `change`
-   reaches a cycle only where the instance sets `TEHAS_WORK_IMAGES=1` or
-   `TEHAS_WORK_FILES=1`; without them millwright can retry, ask or leave to a
-   person, not change.
+   industry's app, so no login is set.
 3. After the merge: `sudo industry init` generates millwright's gateway key, writes and enables
    its timer and restarts the gateway. Then `sudo industry factory create
    <project>` puts the new `instance.env` on the factory.
