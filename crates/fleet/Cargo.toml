@@ -18,7 +18,6 @@ queue = { path = "../queue" }
 ring.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
-web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
 # Only the tests: they pin the release names `releases` copies against

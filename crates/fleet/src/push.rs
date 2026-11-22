@@ -24,7 +24,7 @@ use settings::edit::Retag;
 pub struct MovedFactory {
     /// The factory's name, as `settings::is_name` takes it.
     pub factory: String,
-    /// The tag its `factory.toml` names now, as `settings::is_tag` takes it.
+    /// The tag its `factory.toml` names now, as `queue::milestone::is_tag` takes it.
     pub from_tag: String,
     /// The tag the rollout moved it to.
     pub to_tag: String,
@@ -268,7 +268,7 @@ pub fn push_moved(
             )));
         }
         for tag in [&m.from_tag, &m.to_tag] {
-            if !settings::is_tag(tag) {
+            if !queue::milestone::is_tag(tag) {
                 return Err(PushError::CheckoutNotClean(format!(
                     "{}: {tag:?} is not a release tag",
                     m.factory

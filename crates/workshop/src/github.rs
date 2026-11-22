@@ -936,7 +936,7 @@ impl Gh {
             .map_err(|_| "GitHub's answer of who signed in could not be read".to_owned())?;
         v["login"]
             .as_str()
-            .filter(|l| settings::is_login(l))
+            .filter(|l| queue::login::is_login(l))
             .map(str::to_owned)
             .ok_or_else(|| "GitHub's answer of who signed in has no login".to_owned())
     }
@@ -946,7 +946,7 @@ impl Gh {
     /// comment as the answer to its ask (millwright's `facts.rs`).
     pub async fn can_write(&self, repo: &str, login: &str) -> Result<bool, String> {
         split_repo(repo)?;
-        if !settings::is_login(login) {
+        if !queue::login::is_login(login) {
             return Ok(false);
         }
         let token = self.act_token(repo).await?;

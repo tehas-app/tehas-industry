@@ -98,7 +98,7 @@ fn row(r: &Value, you: &str) -> Value {
         Some(id) => format!("c{id}"),
         None => {
             let digest = Sha256::digest(format!("{}\n{text}", r["at"]).as_bytes());
-            format!("l{}-{}", r["at"], web_kit::hex(&digest[..6]))
+            format!("l{}-{}", r["at"], settings::secrets::hex(&digest[..6]))
         }
     };
     json!({"key": key, "who": who, "text": text})

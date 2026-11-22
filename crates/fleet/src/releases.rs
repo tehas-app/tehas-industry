@@ -113,7 +113,7 @@ fn read(
         what: "the latest release".to_owned(),
         why,
     })?;
-    if !settings::is_tag(&latest) {
+    if !queue::milestone::is_tag(&latest) {
         return Err(Refusal::BadLatest(latest));
     }
     let names = github::blocking(async {
@@ -151,7 +151,7 @@ pub fn may_roll_out(planned: &str, latest: &str) -> bool {
 /// `gh` is signed in with here or as a stranger when it has none; the tag
 /// and the architecture are refused before either is made.
 pub fn check<R: Runner>(r: &R, tag: &str, uname_m: &str) -> Result<Checked, Refusal> {
-    if !settings::is_tag(tag) {
+    if !queue::milestone::is_tag(tag) {
         return Err(Refusal::BadTag(tag.to_owned()));
     }
     let arch = arch(uname_m).map_err(|_| Refusal::NoArch(uname_m.to_owned()))?;

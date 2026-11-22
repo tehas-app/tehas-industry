@@ -38,7 +38,7 @@ pub fn factory_config(
 ) -> Result<FactoryConfig, Vec<String>> {
     let mut problems = Vec::new();
     let repo = env_value(instance_env, "TEHAS_REPO").unwrap_or_default();
-    if !settings::is_repo(&repo) {
+    if !queue::login::is_repo(&repo) {
         problems.push(format!(
             "instance.env: TEHAS_REPO {repo:?} is not owner/name"
         ));
@@ -105,7 +105,7 @@ pub fn loopback(listen: SocketAddr) -> SocketAddr {
 }
 
 /// A secret from its file: readable by its owner only, and not empty.
-pub use web_kit::secret;
+pub use settings::secrets::secret;
 
 /// The app's ID, found as every command finds it: [`settings::app_id_in`]
 /// with the secrets read by [`secret`].

@@ -147,7 +147,7 @@ fn open(f: &Factory, clone: &Path) -> Result<(Product, String), Stop> {
     let text = std::fs::read_to_string(&env)
         .map_err(|e| Stop::Refused(format!("{}: {e}", env.display())))?;
     let repo = settings::env_value(&text, "TEHAS_REPO")
-        .filter(|r| settings::is_repo(r))
+        .filter(|r| queue::login::is_repo(r))
         .ok_or_else(|| Stop::Refused(format!("{}: TEHAS_REPO is not owner/name", env.display())))?;
     Ok((Product::open(clone, &repo)?, repo))
 }

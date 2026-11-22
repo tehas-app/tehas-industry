@@ -282,7 +282,7 @@ fn repo_of(s: &Settings, factory: &str) -> Result<String, String> {
     let path = f.dir.join("instance.env");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     value_of(&text, "TEHAS_REPO")
-        .filter(|r| settings::is_repo(r))
+        .filter(|r| queue::login::is_repo(r))
         .ok_or_else(|| format!("{}: TEHAS_REPO is not owner/name", path.display()))
 }
 
