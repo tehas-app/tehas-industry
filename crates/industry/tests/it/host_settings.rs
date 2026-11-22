@@ -628,17 +628,3 @@ fn names_added_later_are_set_on_the_bridge() {
         h.ran("incus network set incusbr0 raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/")
     );
 }
-
-/// `[workshop]` for acme-web, as `chat_asks_for_its_apps_key_and_generates_each_mcp_key` sets it.
-fn with_workshop(l: &Layout) {
-    let dir = l.settings();
-    let toml = dir.join("industry.toml");
-    let mut text = std::fs::read_to_string(&toml).unwrap();
-    text.push_str(
-        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-    );
-    std::fs::write(&toml, text).unwrap();
-    let factory = dir.join("factories/acme-web");
-    std::fs::write(factory.join("millwright.env"), "").unwrap();
-}
