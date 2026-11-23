@@ -152,6 +152,16 @@ the label's name, with `kind` `phase` (from 2.0.0, tehas-obeya#124).
 `phase` is left out for every other kind. `says` is for a person and is
 not parsed.
 
+**Chat items.** The items of a ticket's `chat` on `/obeya/*` (the
+person's own chat with the ticket assistant among them), and the lines of
+the wizard's chat, follow one rule. A chat item always carries `text`, a
+complete plain-text rendering of it. Items may gain fields and kinds
+within 2.x; the field name `blocks` is reserved for typed content. A
+reader that does not know a kind or a field shows `text`. Industry's own
+pages read them so: `workshop_sync`'s `every_chat_item_carries_its_text`,
+the ticket page's `a_chat_item_of_an_unknown_kind_is_drawn_by_its_text`
+and the wizard's model test of a line of an unknown kind hold it.
+
 **The four sentences**, `workshop_sync::obeya::says`, each listed as
 `obeya-sentence` in `api/surface-1.0.txt`. Obeya compares them as they are,
 so a change of a character is a change of the contract:

@@ -625,7 +625,9 @@ pub fn thread(
                     "file_kind": f["kind"],
                     "size": f["size"],
                     "how": f["how"],
-                    "text": f["text"],
+                    // Every item carries its text in plain words; a file
+                    // read to none is said by its name.
+                    "text": f["text"].as_str().or(f["name"].as_str()),
                 }),
                 _ => continue,
             },
