@@ -29,7 +29,7 @@ mod workshop;
 // What the wizard keeps, and the workshop as it asks it: the two things
 // the service is built from that are not the model's to reach.
 pub use store::{Line, Offer, Stale, Store, TicketVersion, Walked, Who};
-pub use workshop::{Answer, KEY_HEADER, SESSION_GONE, SESSION_HEADER, Workshop};
+pub use workshop::{Answer, Workshop};
 
 /// The variables that hold the wizard's secrets, which no child process it
 /// runs (git, vipune) is given: the app's key under the workshop's old name

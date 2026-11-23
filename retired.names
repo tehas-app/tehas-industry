@@ -806,3 +806,6 @@ wizard::memory::	#1651
 wizard::read::	#1651
 wizard::store::	#1651
 wizard::workshop::	#1651
+# The same pull request deleted memory::search, a pass-through to
+# search_with that nothing called.
+memory::search(	#1651
