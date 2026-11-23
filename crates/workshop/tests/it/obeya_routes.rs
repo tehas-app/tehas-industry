@@ -5038,7 +5038,10 @@ fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
         let (fields, required) = tehas_payload(name);
         let data = e["data"].as_object().unwrap();
         assert!(data.keys().all(|k| fields.contains(k)), "{name}");
-        assert!(required.iter().all(|k| data.contains_key(k.as_str())), "{name}");
+        assert!(
+            required.iter().all(|k| data.contains_key(k.as_str())),
+            "{name}"
+        );
     }
 
     let sse = std::fs::read_to_string(format!("{}/events.envelopes.sse", samples::DIR)).unwrap();
