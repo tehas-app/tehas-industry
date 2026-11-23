@@ -421,7 +421,12 @@ generator's `NOT_PUBLIC` as building.
   `plugin_skills_args` and `Factory::plugin_skills`, over tehas's
   `tehas plugin skills --json`. tehas 2.0 keeps that command outside its
   frozen surface and 2.1 reshapes it, so these stay building until tehas
-  ships plugins.
+  ships plugins. The routes that serve them, `GET /wizard/skills` and
+  `GET /obeya/f/<factory>/skills`, stay public (Obeya reads them), under
+  one rule for all of 2.x: their answers only gain optional fields (tehas
+  2.1's tools, `entry`), a name or its meaning never changes, and a reader
+  ignores a field it does not know. Industry passes on a field tehas adds
+  as tehas printed it.
 
 ## Exit statuses
 
