@@ -567,106 +567,103 @@ Each check measured at the fork, industry 033fd78a, by today's
 033fd78a, `--force`): the number the final review holds every max to. A
 check whose files did not exist at the fork measures 0 there. A check whose
 files moved since the fork is measured on today's paths, so code that was
-at an older path then is missed and the fork value reads low; the rows of
-"Temporary rises" say where that is so (`github-statuses`, whose files the
-carve moved from the workshop to workshop-sync and industry-host). To measure
-again: `git worktree add --detach <dir> 033fd78a`, copy `architecture.toml`
-into it, run `scripts/architecture.py --config architecture.toml --root
-<dir> --force`, and read the "Now" column.
+at an older path then is missed; for those, "At fork-era paths" measures
+again with each of the check's files mapped to where it was at the fork
+(the workshop's files for workshop-sync's, industry's for industry-host's
+and service-containers', `crates/control` for industry-loop's `control`,
+industry's tests/it/common for testing's fake_github_app.rs,
+industry/Cargo.toml for industry-host's), and that number is the one held.
 
-| Check | Rule | At the fork | Max now |
-| --- | --- | --- | --- |
-| `github-rest-paths` | R1 | 111 | 111 |
-| `github-graphql` | R1 | 30 | 29 |
-| `github-calls` | R2 | 64 | 62 |
-| `github-calls-split` | R2 | 31 | 30 |
-| `github-state-words` | R1 | 71 | 71 |
-| `github-error-text` | R6 | 7 | 7 |
-| `github-remote-parse` | R1 | 16 | 16 |
-| `github-web-urls` | R1 | 23 | 21 |
-| `gh-token` | R1 | 3 | 3 |
-| `tests-github-paths` | R7 | 197 | 185 |
-| `fake-github-shapes` | R7 | 25 | 30 |
-| `mcp-tool-names` | R1 | 38 | 0 |
-| `tehas-argv` | R1 | 32 | 1 |
-| `factory-one-way` | R2 | 20 | 0 |
-| `tehas-install-layout` | R1 | 49 | 32 |
-| `tehasbot-commands` | R2 | 4 | 3 |
-| `incus-argv` | R2 | 199 | 192 |
-| `hand-copied-tehas-fixtures` | R7 | 24 | 24 |
-| `label-words` | R1 | 19 | 0 |
-| `label-words-prompts` | R1 | 11 | 0 |
-| `industry-labels` | R1 | 7 | 0 |
-| `markers` | R1 | 7 | 7 |
-| `industry-headers` | R1 | 12 | 12 |
-| `repo-names` | R1 | 7 | 6 |
-| `instance-env-keys` | R1 | 23 | 23 |
-| `settings-files` | R1 | 12 | 0 |
-| `settings-root-items` | R5 | 229 | 156 |
-| `settings-items` | R5 | 255 | 250 |
-| `issue-max` | R1 | 8 | 8 |
-| `tag-order` | R1 | 11 | 10 |
-| `pull-structs` | R1 | 8 | 8 |
-| `beat-type` | R1 | 2 | 1 |
-| `live-json` | R1 | 8 | 8 |
-| `foreign-sql` | R1 | 16 | 17 |
-| `pi-wire` | R1 | 23 | 8 |
-| `chat-wire` | R2 | 52 | 52 |
-| `exit-literals` | R1 | 87 | 85 |
-| `untyped-signatures` | R4 | 570 | 512 |
-| `untyped-fields` | R4 | 53 | 51 |
-| `untyped-fakes` | R4 | 108 | 110 |
-| `core-effects` | R3 | 2 | 0 |
-| `core-untyped` | R4 | 8 | 8 |
-| `core-supplier-words` | R2 | 21 | 23 |
-| `core-inward` | R8 | 1 | 0 |
-| `untyped-defaults` | R4 | 141 | 134 |
-| `github-statuses` | R6 | 25 | 43 |
-| `tests-incus-argv` | R7 | 326 | 321 |
-| `tests-tehas-argv` | R7 | 68 | 66 |
-| `tests-chat-wire` | R7 | 63 | 64 |
-| `tests-graphql-text` | R7 | 25 | 25 |
-| `pages-untyped` | R4 | 23 | 23 |
-| `pages-json-parse` | R4 | 4 | 4 |
-| `feature-words` | R1 | 0 | 0 |
-| `labels-tsv` | R1 | 0 | 0 |
-| `factory-api-types` | R1 | 0 | 0 |
-| `event-names` | R1 | 0 | 0 |
-| `obeya-sentences` | R1 | 6 | 0 |
-| `tests-reach` | R5 | 265 | 277 |
-| `adapters-inward` | R8 | 2 | 2 |
-| `shared-inward` | R8 | 0 | 0 |
-| `loop-control-inward` | R8 | 0 | 0 |
-| `loop-control-packages` | R8 | 0 | 0 |
-| `exit-outside-industry` | R9 | 0 | 0 |
-| `workshop-sessions-inward` | R8 | 0 | 0 |
-| `workshop-auth-inward` | R8 | 0 | 0 |
-| `workshop-sync-inward` | R8 | 0 | 0 |
-| `provision-inward` | R8 | 0 | 0 |
-| `provision-loop` | R8 | 0 | 1 |
-| `industry-loop-inward` | R8 | 0 | 0 |
-| `service-containers-inward` | R8 | 0 | 0 |
-| `industry-host-inward` | R8 | 0 | 0 |
-| `industry-host-millwright` | R8 | 0 | 1 |
-| `wire-dispatcher` | R1 | 0 | 0 |
+| Check | Rule | At the fork | At fork-era paths | Max now |
+| --- | --- | --- | --- | --- |
+| `github-rest-paths` | R1 | 111 |  | 111 |
+| `github-graphql` | R1 | 30 |  | 29 |
+| `github-calls` | R2 | 64 |  | 62 |
+| `github-calls-split` | R2 | 31 |  | 30 |
+| `github-state-words` | R1 | 71 |  | 71 |
+| `github-error-text` | R6 | 7 |  | 7 |
+| `github-remote-parse` | R1 | 16 |  | 16 |
+| `github-web-urls` | R1 | 23 |  | 21 |
+| `gh-token` | R1 | 3 |  | 3 |
+| `tests-github-paths` | R7 | 197 |  | 185 |
+| `fake-github-shapes` | R7 | 25 | 31 | 30 |
+| `mcp-tool-names` | R1 | 38 |  | 0 |
+| `tehas-argv` | R1 | 32 |  | 1 |
+| `factory-one-way` | R2 | 20 |  | 0 |
+| `tehas-install-layout` | R1 | 49 |  | 32 |
+| `tehasbot-commands` | R2 | 4 |  | 3 |
+| `incus-argv` | R2 | 199 |  | 192 |
+| `hand-copied-tehas-fixtures` | R7 | 24 |  | 24 |
+| `label-words` | R1 | 19 |  | 0 |
+| `label-words-prompts` | R1 | 11 |  | 0 |
+| `industry-labels` | R1 | 7 |  | 0 |
+| `markers` | R1 | 7 |  | 7 |
+| `industry-headers` | R1 | 12 |  | 12 |
+| `repo-names` | R1 | 7 |  | 6 |
+| `instance-env-keys` | R1 | 23 |  | 23 |
+| `settings-files` | R1 | 12 |  | 0 |
+| `settings-root-items` | R5 | 229 |  | 156 |
+| `settings-items` | R5 | 255 |  | 250 |
+| `issue-max` | R1 | 8 |  | 8 |
+| `tag-order` | R1 | 11 |  | 10 |
+| `pull-structs` | R1 | 8 |  | 8 |
+| `beat-type` | R1 | 2 |  | 1 |
+| `live-json` | R1 | 8 |  | 8 |
+| `foreign-sql` | R1 | 16 | 17 | 17 |
+| `pi-wire` | R1 | 23 |  | 8 |
+| `chat-wire` | R2 | 52 |  | 52 |
+| `exit-literals` | R1 | 87 |  | 85 |
+| `untyped-signatures` | R4 | 570 |  | 512 |
+| `untyped-fields` | R4 | 53 |  | 51 |
+| `untyped-fakes` | R4 | 108 | 111 | 110 |
+| `core-effects` | R3 | 2 |  | 0 |
+| `core-untyped` | R4 | 8 |  | 8 |
+| `core-supplier-words` | R2 | 21 | 23 | 23 |
+| `core-inward` | R8 | 1 |  | 0 |
+| `untyped-defaults` | R4 | 141 |  | 134 |
+| `github-statuses` | R6 | 25 | 47 | 43 |
+| `tests-incus-argv` | R7 | 326 |  | 321 |
+| `tests-tehas-argv` | R7 | 68 |  | 66 |
+| `tests-chat-wire` | R7 | 63 |  | 64 |
+| `tests-graphql-text` | R7 | 25 |  | 25 |
+| `pages-untyped` | R4 | 23 |  | 23 |
+| `pages-json-parse` | R4 | 4 |  | 4 |
+| `feature-words` | R1 | 0 |  | 0 |
+| `labels-tsv` | R1 | 0 |  | 0 |
+| `factory-api-types` | R1 | 0 |  | 0 |
+| `event-names` | R1 | 0 |  | 0 |
+| `obeya-sentences` | R1 | 6 |  | 0 |
+| `tests-reach` | R5 | 265 |  | 277 |
+| `adapters-inward` | R8 | 2 |  | 2 |
+| `shared-inward` | R8 | 0 |  | 0 |
+| `loop-control-inward` | R8 | 0 |  | 0 |
+| `loop-control-packages` | R8 | 0 |  | 0 |
+| `exit-outside-industry` | R9 | 0 |  | 0 |
+| `workshop-sessions-inward` | R8 | 0 |  | 0 |
+| `workshop-auth-inward` | R8 | 0 |  | 0 |
+| `workshop-sync-inward` | R8 | 0 |  | 0 |
+| `provision-inward` | R8 | 0 |  | 0 |
+| `provision-loop` | R8 | 0 |  | 1 |
+| `industry-loop-inward` | R8 | 0 |  | 0 |
+| `service-containers-inward` | R8 | 0 |  | 0 |
+| `industry-host-inward` | R8 | 0 |  | 0 |
+| `industry-host-millwright` | R8 | 0 | 1 | 1 |
+| `wire-dispatcher` | R1 | 0 |  | 0 |
 
 ### Temporary rises
 
-The counts whose max is above their fork value, each with what raised it
-and the step that brings it back. The trio's gate fails any count left
-above its fork value at the end. `provision-loop` (0 at the fork, 1 now) is
-no rise but a floor, the owner's D3 (see Floors).
+The counts whose max is above their fork value at fork-era paths, each
+with what raised it and the step that brings it back. The trio's gate
+fails any count left above its fork value at the end, so each must be
+cleared before readiness. `provision-loop` (0 at the fork, 1 now) is no
+rise but a floor, the owner's D3 (see Floors). The six other counts above
+their fork value at today's paths are at or below it at fork-era paths:
+the moves raised the count, not the code.
 
-| Check | At the fork | Max now | Why | Removed by |
-| --- | --- | --- | --- | --- |
-| `fake-github-shapes` | 25 | 30 | the host's fake GitHub moved from industry's tests into testing/src/fake_github_app.rs (#1572), so its shape lines count here | I4: the ports' fakes replace fake_github.rs and fake_github_app.rs |
-| `foreign-sql` | 16 | 17 | one query of a store by a crate that does not own it, counted at e0c2fdae (17) before this check was added | I7 step 17: each store answers typed reads to the crates that need them |
-| `untyped-fakes` | 108 | 110 | fake_github_app.rs reads a JSON Web Token's `iss` as a Value (#1572) | I4: the ports' fakes, typed |
-| `core-supplier-words` | 21 | 23 | control's refresh.rs counted under industry-loop after the rename (I7 step 11): the glob follows the code | I4: the core reads the ports' marks, not GitHub's words |
-| `github-statuses` | 25 | 43 | no new branch on a status: the check (added by #1552 at 43) lists today's files, and the carve moved the fork's callers to them, so its fork value reads low | I4: the GitHub adapter answers named outcomes |
-| `tests-chat-wire` | 63 | 64 | one test line more at #1562 (the answer press) | I4's workshop step: the tests drive the model port |
-| `tests-reach` | 265 | 277 | the carve into new crates (I7 steps 2 to 16) keeps moved modules public, and each settings view adds one | I7 step 17: the crates' surfaces narrow to D4's aim of 5 reached modules each |
-| `industry-host-millwright` | 0 | 1 | industry-host is new (I7 step 15); `creds::deploy_reader` builds millwright's GitHub reader | I4: the GitHub adapter gives the reader |
+| Check | At the fork | Max now | Why | Removed by | Rough date |
+| --- | --- | --- | --- | --- | --- |
+| `tests-chat-wire` | 63 | 64 | one test line more at #1562 (the answer press) | I4's workshop step: the concierge's, the wizard's and the sessions' tests drive the model port, which takes their chat-wire lines | 2026-12-02 |
+| `tests-reach` | 265 | 277 | the carve into new crates (I7 steps 2 to 16) keeps moved modules public, and each settings view adds one | I7 step 17: the crates' surfaces narrow to D4's aim of 5 reached modules each | 2026-12-04 |
 
 ## Departures
 
