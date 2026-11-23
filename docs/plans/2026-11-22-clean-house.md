@@ -322,7 +322,7 @@ contract" marks one that also adds to the "Changed in 2.0" section of
    refuses it already.
 8. **Store migrations,** in three small pull requests: usage_db, then
    mem.db with its probe, then the wizard and workshop stores.
-   mem.db done (#PRNUM): the steps go and `mem::db::init` asks one
+   mem.db done (#1654): the steps go and `mem::db::init` asks one
    question before it makes a table, which refuses a memory that lacks
    anything 0.x added, with what to do, and leaves it as it is. v1.0.0's
    `init` ran every step on each open, so a memory 1.0.x opened passes:

@@ -766,8 +766,8 @@ hold.freezes	#1629
 is frozen by an earlier disk guard	#1629
 # I12, old store migrations: the steps that brought a millwright's memory
 # from before 1.0 up to date. 2.0 refuses one, by one question (OLDER).
-\blessons_ddl\b	#PRNUM
-\baudits_ddl\b	#PRNUM
+\blessons_ddl\b	#1654
+\baudits_ddl\b	#1654
 # The concierge's panel line, gone with tehas's panels (tehas#2900): the
 # workshop's bridge menu names the concierge instead.
 \bpanel_lines\b	#1635
