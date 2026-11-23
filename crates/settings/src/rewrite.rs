@@ -167,10 +167,11 @@ const ENERGY_SETTINGS: [&str; 3] = [
     "TEHAS_ENERGY_SOURCE_URL",
 ];
 
-/// The settings of the features that left tehas core in 2.0, for a plugin
-/// or, as the prototype lab (tehas's T14), parked, besides energy use, each
-/// with the feature as the change names it.
-const PLUGIN_SETTINGS: [(&str, &str); 11] = [
+/// The settings of the features that left tehas core in 2.0, besides energy
+/// use: for a plugin, parked as the prototype lab (tehas's T14) or dropped
+/// as outsource (tehas#2886). Each comes with the feature as the change
+/// names it.
+const PLUGIN_SETTINGS: [(&str, &str); 21] = [
     ("TEHAS_WORK_DESCRIBE", "a cycle's describe"),
     ("TEHAS_WORK_FILES", "a cycle's text files"),
     ("TEHAS_WORK_ZIPS", "a cycle's zips"),
@@ -182,10 +183,24 @@ const PLUGIN_SETTINGS: [(&str, &str); 11] = [
     ("TEHAS_PROTOLAB_ZIP_URL", PARKED_LAB),
     ("TEHAS_PROTOLAB_ZIP_HOSTS", PARKED_LAB),
     ("TEHAS_PROTOTYPE_FILE", PARKED_LAB),
+    ("TEHAS_OUTSOURCE", OUTSOURCE),
+    ("TEHAS_OUTSOURCE_TIMEOUT", OUTSOURCE),
+    ("TEHAS_OUTSOURCE_GRACE", OUTSOURCE),
+    ("TEHAS_OUTSOURCE_RETRIES", OUTSOURCE),
+    ("TEHAS_OUTSOURCE_REST", OUTSOURCE),
+    ("TEHAS_OUTSOURCE_REPOS", OUTSOURCE),
+    ("TEHAS_OUTSOURCE_CONTRACTORS", OUTSOURCE),
+    ("TEHAS_OUTSOURCE_JOIN_TTL", OUTSOURCE),
+    ("TEHAS_OUTSOURCE_PROXY_ADDR", OUTSOURCE),
+    ("TEHAS_OUTSOURCE_PROXY_IDLE", OUTSOURCE),
 ];
 
 /// The prototype lab, as a change names it.
 const PARKED_LAB: &str = "the prototype lab";
+
+/// Outsource, with its model proxy and contractors (tehas#2886), as a
+/// change names it.
+const OUTSOURCE: &str = "outsource";
 
 /// What is said of a line that sets one of [`PLUGIN_SETTINGS`], or None.
 fn dropped_plugin_setting(name: &str) -> Option<String> {
