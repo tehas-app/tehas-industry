@@ -9,6 +9,17 @@ pub use file::{group_mode_ok, group_secret, secret};
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 
+/// A variable in industry's secrets: `INDUSTRY_` and upper case. Nothing
+/// named so is ever pushed to a factory.
+pub fn is_industry_env(s: &str) -> bool {
+    s.strip_prefix("INDUSTRY_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
 /// `bytes` as lowercase hex.
 pub fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";

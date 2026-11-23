@@ -152,7 +152,7 @@ The provider industry writes:
   `openai-completions`, `<gateway>/endpoint/<id>` for `anthropic-messages`,
   as that API's clients add `/v1/messages`. Never the endpoint's own
   address.
-- `apiKey` is `$TEHAS_MODEL_KEY_<ID>` (`settings::model_key_env`). The
+- `apiKey` is `$TEHAS_MODEL_KEY_<ID>` (`settings::view::push::model_key_env`). The
   factory's tokens file gets its own gateway key under that name, as for
   every provider on the gateway. The factory never holds the endpoint's
   key.

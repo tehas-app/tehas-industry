@@ -2074,7 +2074,7 @@ pub fn factory_tokens(
     let mut out: String = tokens
         .lines()
         .filter(|l| match sets(l) {
-            Some(n) if settings::is_industry_env(n) => false,
+            Some(n) if settings::secrets::is_industry_env(n) => false,
             Some(n) if n.to_ascii_uppercase().contains("INDUSTRY_") => false,
             // tehas from v0.27.0 refuses it, and no factory is older.
             Some(settings::CYCLE_TOKEN) => false,
@@ -2093,7 +2093,10 @@ pub fn factory_tokens(
             ));
         }
         for p in providers {
-            out.push_str(&format!("{}={key}\n", settings::model_key_env(p)));
+            out.push_str(&format!(
+                "{}={key}\n",
+                settings::view::push::model_key_env(p)
+            ));
         }
     }
     Ok(out)
@@ -2431,7 +2434,7 @@ pub fn install<R: Runner>(
     let repo_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let model_lines = settings.model_lines(f)?;
-    let env_text = settings::with_lines(&repo_text, &model_lines);
+    let env_text = settings::view::push::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
     // What is no longer used is said first, once; what is refused stops the
     // command before it touches a machine or GitHub.

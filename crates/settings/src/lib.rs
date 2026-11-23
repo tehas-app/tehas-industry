@@ -422,6 +422,7 @@ pub use atomic::write_atomic;
 pub use lock::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
 pub use rewrite::{Change, Rewrite, is_instance, rewrite, rewritten_copy, unused_secrets};
+use secrets::is_industry_env;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1980,15 +1981,6 @@ pub fn is_mcp_key(key: &str) -> bool {
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// The variable a factory reads the key of model provider `provider` from:
-/// `TEHAS_MODEL_KEY_<PROVIDER>`, as tehas names it (`tehas setup`, `lib/models.sh`).
-pub fn model_key_env(provider: &str) -> String {
-    format!(
-        "TEHAS_MODEL_KEY_{}",
-        provider.to_ascii_uppercase().replace('-', "_")
-    )
 }
 
 impl Factory {
@@ -4592,23 +4584,6 @@ fn factory(name: &str, at: &str, path: &Path, given: &Given<'_>) -> Result<Facto
     })
 }
 
-/// `text` with `lines` after it, as `instance.env` is pushed: tehas
-/// sources the file as shell, so a later line wins.
-pub fn with_lines(text: &str, lines: &[(String, String)]) -> String {
-    let mut out = text.to_owned();
-    if lines.is_empty() {
-        return out;
-    }
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str("# Set by industry from [models].\n");
-    for (k, v) in lines {
-        out.push_str(&format!("{k}={v}\n"));
-    }
-    out
-}
-
 /// The roles of factory `f` on industry's models: its own `[models]` over
 /// `industry`'s.
 pub(crate) fn roles_of(f: &Factory, industry: &RoleModels) -> RoleModels {
@@ -4749,17 +4724,6 @@ fn key_url_problems(
         }
     }
     out
-}
-
-/// A variable in industry's secrets: `INDUSTRY_` and upper case. Nothing
-/// named so is ever pushed to a factory.
-pub fn is_industry_env(s: &str) -> bool {
-    s.strip_prefix("INDUSTRY_").is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    })
 }
 
 fn server_problems(pool: &str, server: &Server) -> Vec<String> {
