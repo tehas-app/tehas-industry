@@ -1814,7 +1814,7 @@ fn a_1_0_terminal_chat_loads_once_rewritten() {
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
         said[0].starts_with("industry.toml: [workshop] terminal_chat = true dropped: ")
-            && said[0].contains(" on acme-web;"),
+            && said[0].contains(" it covered acme-web;"),
         "{said:#?}"
     );
     rewrite.write().unwrap();

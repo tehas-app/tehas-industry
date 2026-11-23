@@ -6,9 +6,9 @@
 //! chat, `industry` for the landing page and each factory's token page, a
 //! factory of `[workshop]` for that factory's site, where only `/host/` is
 //! served (spec `docs/specs/2026-11-08-host-bridge.md`): the host bridge's
-//! answer and a way on to the host site, and no session. `<factory>-host` is that factory's host site, where the
-//! ticket page and its session are. Anything else is not found. Every
-//! window of a factory sees the same lines
+//! answer and a way on to the host site, and no session. `<factory>-host` is
+//! that factory's host site, where the ticket page and its session are.
+//! Anything else is not found. Every window of a factory sees the same lines
 //! and queue; only the window at the controls may send a message or move the
 //! queue, and the server, not the page, decides that.
 
@@ -431,8 +431,8 @@ impl ConciergeItem {
 /// ticket" when `wizard` is the wizard's page for it, its "Releases" when
 /// `releases` is the Releases view for it, its concierge item when
 /// `concierge` is the concierge's label and page for it. Nothing in it is
-/// private, so anyone may have it. Token spend is not in it: the workshop's token page is the one place
-/// that shows it (#829).
+/// private, so anyone may have it. Token spend is not in it: the workshop's
+/// token page is the one place that shows it (#829).
 pub fn bridge_answer(
     tickets: bool,
     wizard: Option<&str>,

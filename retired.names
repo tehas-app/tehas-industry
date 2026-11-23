@@ -940,3 +940,7 @@ release_gate.rs	#1668
 \bterminal_page\b	#PRNUM
 \bworkshop::terminal\b	#PRNUM
 \bterminal::pick\b	#PRNUM
+\bapprove_page\b	#PRNUM
+\bapprove_url\b	#PRNUM
+\bnormal_code\b	#PRNUM
+\bCODE_LETTERS\b	#PRNUM

@@ -253,15 +253,14 @@ fn terminal_chat_dropped(on: bool, factories: &[String]) -> String {
              and the key held it off"
         );
     }
-    let on = if factories.is_empty() {
+    let covered = if factories.is_empty() {
         "no factory, as [workshop] names none".to_owned()
     } else {
         factories.join(", ")
     };
     format!(
-        "[workshop] {TERMINAL_CHAT} = true dropped: the terminal chat experiment is gone, so \
-         tehas chat no longer signs in to the workshop on {on}; the ticket page still \
-         holds each person's chat"
+        "[workshop] {TERMINAL_CHAT} = true dropped: the terminal chat experiment is gone; \
+         it covered {covered}; the ticket page still holds each person's chat"
     )
 }
 

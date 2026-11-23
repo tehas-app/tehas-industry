@@ -3250,6 +3250,21 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
         let (status, _, body) = s.on(HOST, "GET", path, &[("cookie", &mine)], None).await;
         assert_eq!(status, 404, "{path}: {body}");
     }
+    // The terminal chat's approve page went with it, even for a signed-in
+    // person on the site itself.
+    for method in ["GET", "POST"] {
+        let (status, h, body) = s
+            .on(
+                HOST,
+                method,
+                "/cli/approve",
+                &[("cookie", &mine), ("origin", HOST_ORIGIN)],
+                None,
+            )
+            .await;
+        assert_eq!(status, 404, "{method}: {body}");
+        assert!(cookies(&h).is_empty(), "{method}: {h:?}");
+    }
 
     // Sign out from anywhere else is refused; from the site itself it ends
     // the session and goes to the factory's own front page.
