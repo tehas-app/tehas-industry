@@ -114,9 +114,20 @@ async fn a_dropped_refresh_leaves_no_token_behind() {
     );
     let c = Checkout::at(&d.join("checkout"), "acme/app").with_git(git.to_str().unwrap());
     let token = Secret::new("t");
-    let r = tokio::time::timeout(Duration::from_millis(500), c.refresh(&token)).await;
-    assert!(r.is_err());
-    let logged = fs::read_to_string(&log).unwrap();
+    let mut refresh = Box::pin(c.refresh(&token));
+    // The refresh runs until git has logged its askpass, then is dropped.
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    let logged = loop {
+        tokio::select! {
+            r = &mut refresh => panic!("the refresh ended: {r:?}"),
+            () = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        if let Some(l) = fs::read_to_string(&log).ok().filter(|l| l.ends_with('\n')) {
+            break l;
+        }
+        assert!(std::time::Instant::now() < end, "git never ran");
+    };
+    drop(refresh);
     let askpass = logged.lines().next().unwrap();
     assert!(!Path::new(askpass).parent().unwrap().exists());
 }
