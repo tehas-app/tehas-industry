@@ -917,7 +917,7 @@ strict, and Obeya raises none of them (tehas-obeya#102).
 1.0 let a factory hold off the retraction of the "blocked by" links the
 App wrote that no marker names any more, with `[workshop] retract_links =
 false` in its `factory.toml`. That kept the behaviour from before 1.0, a
-toggle the owner's rule does not keep. 2.0 always retracts (#PRNUM). What
+toggle the owner's rule does not keep. 2.0 always retracts (#1622). What
 is retracted does not change: only a link whose newest add was by the
 App's bot, never a person's, and none of an issue's links when its
 comments could not all be read.
