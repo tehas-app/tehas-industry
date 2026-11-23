@@ -4730,14 +4730,15 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
     }
 }
 
-/// The next server-sent event named `name` on an open stream, as the stream
-/// wrote it: its `id`, `event` and `data` lines and the blank line after.
-async fn next_block(body: &mut Incoming, buf: &mut String, name: &str) -> String {
+/// The next server-sent event on an open stream, whatever its name, as the
+/// stream wrote it, with the blank line after. A keep-alive comment is no
+/// event and is passed over.
+async fn next_block(body: &mut Incoming, buf: &mut String) -> String {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             while let Some(at) = buf.find("\n\n") {
                 let block: String = buf.drain(..at + 2).collect();
-                if block.lines().any(|l| l == format!("event: {name}")) {
+                if !block.starts_with(':') {
                     return block;
                 }
             }
@@ -4748,7 +4749,7 @@ async fn next_block(body: &mut Incoming, buf: &mut String, name: &str) -> String
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("no {name} event"))
+    .expect("no event")
 }
 
 /// An envelope as industry's loop writes it in its status view.
@@ -4858,42 +4859,35 @@ async fn the_stream_relays_the_events_of_its_factory_once() {
     r.app.set_status(status_with(&events));
     // Read again with nothing new: nothing is sent twice.
     r.app.set_status(status_with(&events));
-    for e in sample_events() {
-        let block = next_block(&mut body, &mut buf, e["event"].as_str().unwrap()).await;
-        let id = format!(
-            "{} {} {}",
-            e["source"].as_str().unwrap(),
-            e["event"].as_str().unwrap(),
-            e["key"].as_str().unwrap()
-        );
-        assert!(block.starts_with(&format!("id: {id}\n")), "{block}");
-        let data: Value = serde_json::from_str(
-            block
-                .lines()
-                .find_map(|l| l.strip_prefix("data: "))
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(data, e);
-        sse.push_str(&block);
-    }
-    // A hint after the events: had another one been sent, it would come
-    // first.
+    // A hint closes what the reads sent: every block before it is one of
+    // theirs, in order.
     r.app.board().paused(FACTORY, "a test".into());
-    let next = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(at) = buf.find("\n\n") {
-                return buf.drain(..at + 2).collect::<String>();
-            }
-            let frame = body.frame().await.expect("the stream ended").unwrap();
-            if let Ok(d) = frame.into_data() {
-                buf.push_str(&String::from_utf8_lossy(&d));
-            }
+    let mut sent = Vec::new();
+    loop {
+        let block = next_block(&mut body, &mut buf).await;
+        if block.starts_with("event: queue\n") {
+            break;
         }
-    })
-    .await
-    .unwrap();
-    assert!(next.starts_with("event: queue\n"), "{next}");
+        sent.push(block);
+    }
+    let expected: Vec<String> = sample_events()
+        .iter()
+        .map(|e| {
+            let name = e["event"].as_str().unwrap();
+            format!(
+                "id: {FACTORY} {name} {}\nevent: {name}\ndata: {}\n\n",
+                e["key"].as_str().unwrap(),
+                serde_json::to_string(e).unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent, expected,
+        "the factory's new events, each once, and nothing else"
+    );
+    for block in &sent {
+        sse.push_str(block);
+    }
     samples::check_text("events.envelopes.sse", &sse);
 }
 

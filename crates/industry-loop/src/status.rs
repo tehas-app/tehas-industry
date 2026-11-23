@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use decision::{Priority, Seconds};
 use settings::Settings;
 use wire::events::{Builder, Envelope, Heard};
-pub use wire::status::{API, Disk, EVENTS_KEPT, Factory, Pool, SkillRepo, Snapshot, View};
+use wire::status::EVENTS_KEPT;
+pub use wire::status::{API, Disk, Factory, Pool, SkillRepo, Snapshot, View};
 
 use crate::control::refresh::{self, Outcome};
 use crate::line;
@@ -110,7 +111,7 @@ impl Recent {
     /// The listener's id. It runs right after the log, at the highest
     /// priority a listener gets, so a listener registered after it cannot
     /// hide an event from the pages with a stop.
-    pub const LISTENER: &'static str = "status";
+    const LISTENER: &'static str = "status";
 
     /// Listen to every event `b` raises.
     pub fn listen(&self, b: &mut Builder) {

@@ -45,7 +45,7 @@ pub struct Snapshot {
     /// The newest events the loop raised, oldest first, each with its
     /// factory as `source`: what the workshop's `/obeya` stream relays.
     /// Default, so a snapshot written before this existed still reads.
-    #[serde(default)]
+    #[serde(default, with = "events_read")]
     pub events: Vec<Envelope>,
 }
 
@@ -93,8 +93,51 @@ pub struct View {
     /// The newest events the loop raised, oldest first, at most
     /// [`EVENTS_KEPT`], each with its factory as `source`. The workshop sends
     /// the ones it has not seen on the `/obeya` stream of their factory.
-    #[serde(default)]
+    #[serde(default, with = "events_read")]
     pub events: Vec<Envelope>,
+}
+
+/// The events list, read and written one envelope at a time: an envelope
+/// that does not read, or names an event this copy does not know, is
+/// dropped, so one bad item never refuses the whole view, and an unknown one
+/// is never written.
+mod events_read {
+    use serde::de::IgnoredAny;
+    use serde::ser::SerializeSeq;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::events::{Envelope, Event};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Item {
+        Read(Box<Envelope>),
+        Not(IgnoredAny),
+    }
+
+    fn known(e: &Envelope) -> bool {
+        !matches!(e.event, Event::Unknown)
+    }
+
+    // serde's `with` hands the field to this by reference.
+    #[allow(clippy::ptr_arg)]
+    pub fn serialize<S: Serializer>(events: &Vec<Envelope>, s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(None)?;
+        for e in events.iter().filter(|e| known(e)) {
+            seq.serialize_element(e)?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Envelope>, D::Error> {
+        Ok(Vec::<Item>::deserialize(d)?
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Read(e) if known(&e) => Some(*e),
+                _ => None,
+            })
+            .collect())
+    }
 }
 
 /// The most events a view carries. The workshop reads the view every 30

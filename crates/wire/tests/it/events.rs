@@ -360,3 +360,35 @@ fn a_view_s_news_are_the_events_the_last_view_did_not_hold() {
     let later = view(vec![old]);
     assert!(later.news(Some(&next)).is_empty());
 }
+
+/// One envelope that does not read and one of an event this copy does not
+/// know are dropped from a status view, which reads with its other fields;
+/// and a view holding an unknown event writes without it, never failing.
+#[test]
+fn a_bad_or_unknown_envelope_is_dropped_not_the_view() {
+    let good = serde_json::json!({"api": 1, "source": "acme-web", "when": "after",
+        "key": "12@2026-11-22T11:20:00Z", "at": "2026-11-22T11:20:00Z",
+        "event": "cycle.started", "data": {"blueprint": 12, "started": "2026-11-22T11:20:00Z"}});
+    let malformed = serde_json::json!({"api": 1, "source": "acme-web", "when": "after",
+        "key": "has space", "at": "yesterday", "event": "cycle.started", "data": {}});
+    let unknown = serde_json::json!({"api": 1, "source": "acme-web", "when": "after",
+        "key": "7", "at": "2026-11-22T11:20:00Z", "event": "thing.happened", "data": {"x": 1}});
+    let text = serde_json::json!({
+        "api": 1, "at": 42, "pools": [], "liveness": [], "alerts": [],
+        "features": ["workshop"], "lines": [], "disk": null, "skill_repos": [],
+        "events": [malformed, good.clone(), unknown, "not an object"],
+    });
+    let view: wire::status::View = serde_json::from_value(text).expect("the view reads");
+    assert_eq!(view.at, 42);
+    assert_eq!(view.features, ["workshop"]);
+    assert_eq!(view.events.len(), 1);
+    assert_eq!(serde_json::to_value(&view.events[0]).unwrap(), good);
+
+    let mut view = view;
+    view.events.push(Envelope {
+        event: Event::Unknown,
+        ..view.events[0].clone()
+    });
+    let written = serde_json::to_value(&view).expect("an unknown event is skipped, not an error");
+    assert_eq!(written["events"], serde_json::json!([good]));
+}

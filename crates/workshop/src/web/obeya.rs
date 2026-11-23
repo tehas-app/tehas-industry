@@ -128,12 +128,7 @@ fn told(c: &Change, f: &str) -> Option<Bytes> {
     }
     let id = e.id()?;
     let data = serde_json::to_string(e).ok()?;
-    // serde_json writes no newline, and a key, a source and a name hold no
-    // white space, so each field is one line.
-    Some(Bytes::from(format!(
-        "id: {id}\nevent: {}\ndata: {data}\n\n",
-        e.event.name().as_str()
-    )))
+    Some(event(e.event.name().as_str(), Some(&id), &data))
 }
 
 /// The body as a JSON object, or the answer that says it is not one.

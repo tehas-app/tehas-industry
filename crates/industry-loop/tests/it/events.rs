@@ -396,7 +396,8 @@ fn ok_text(text: &str) -> factory_api::factory::Output {
 /// listener's stop after it hides none of them.
 #[tokio::test]
 async fn the_snapshot_keeps_the_newest_events_raised() {
-    use industry_loop::status::{EVENTS_KEPT, Recent};
+    use industry_loop::status::Recent;
+    use wire::status::EVENTS_KEPT;
     let fake = Fake::default().with(
         "a",
         Machine {

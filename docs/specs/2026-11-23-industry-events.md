@@ -265,16 +265,24 @@ data: <envelope>
   those that wait for T11. tehas's `api/event-page.schema.json` is not
   vendored yet; when it is, the test checks the sample against it.
 
-### What differs from tehas's page schema until T11
+### Obeya raises only what tehas's page schema takes
 
-tehas's spec has the kit's `raise` accept what
-`api/event-page.schema.json` accepts. As the spec writes that schema, it
-asks for a cycle id as the key of a `cycle.*` event and for `cycle`, `how`
-and `end`, and its `cycle.parked` has no `started`. Industry's envelopes
-before a T11 build of tehas key a cycle `<issue>@<started>`, leave those
-fields out, and carry `started` on `cycle.parked` for the key (above, "What
-waits for tehas"). To settle with tehas: a page schema that takes an older
-factory's key, or Obeya raising the cycle events only from T11.
+Decided with Obeya in tehas-obeya#102 (2026-11-23). tehas's page schema,
+`api/event-page.schema.json`, stays strict: it takes no older key, and no
+compatibility is added for one. Obeya raises `tehas:<event>` only for an
+envelope that validates against it, and maps a kind it does not know to
+Other.
+
+As tehas's spec writes that schema, it asks for a cycle id as the key of a
+`cycle.*` event and for `cycle`, `how` and `end`, and its `cycle.parked`
+has no `started`; a limit's change is keyed on its `set`. Industry's
+envelopes before a T11 build of tehas key a cycle `<issue>@<started>`,
+leave those fields out, carry `started` on `cycle.parked` for the key, and
+key a limit's change on the time industry saw it (above, "What waits for
+tehas"). So until the pull request that brings T11's fields (the cycle id,
+`how` and `by`, `end`, the limit's `set`), none of industry's envelopes
+validate, and Obeya raises none of them. The stream carries them all the
+same, so Obeya's client and its tests read the shape now.
 
 ## Plugins
 

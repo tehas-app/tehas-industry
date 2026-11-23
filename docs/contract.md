@@ -177,7 +177,10 @@ then only the events raised after it. `events.envelopes.sse` is the
 sample, and `obeya_routes.rs`
 (`the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec`) holds
 each envelope to tehas's spec, with the fields that wait for tehas's T11
-build listed.
+build listed. Obeya raises only an envelope that validates against tehas's
+page schema, which stays strict; until the pull request that brings T11's
+fields (the cycle id, `how` and `by`, `end`, the limit's `set`), none of
+industry's do (tehas-obeya#102).
 
 **The samples.** The public set is the one tehas-obeya pins: the 51 files
 its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
@@ -188,7 +191,9 @@ asked for, recorded with this rule (`report.can.json`,
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.pending.refused.json`, `act.reply.json` and
 `ticket.stopped.json`. A recorded-only sample becomes public by the same rule,
-once Obeya pins it. The five samples of the answer press below
+once Obeya pins it. `events.envelopes.sse`, the stream with industry's
+events, is public from 2.0.0, agreed in tehas-obeya#102. The five samples
+of the answer press below
 (`act.answer.*.json`) are public from 2.0.0, agreed in
 tehas-obeya#61, and Obeya pins them when it moves to the press. The directory's `README.md` is no sample. The table
 lists the top-level fields; the nested ones are as the sample holds them.
@@ -876,8 +881,8 @@ Only added: nothing is renamed or removed.
 | `Factory::history_read` and `factory::HistoryFailure` (`Cursor`, `Failed`, `Unreadable`): `tehas history --json`, after a cursor or whole, read into its type | `factory-api` method and enum | The loop's events. The end-to-end tests do not use them |
 
 The events themselves (`wire::events`, its Rust items) stay internal. What
-a reader sees of them is public from 2.0.0, by the next pull request of
-I11: the envelopes on the `/obeya` stream and in `industry status --json`.
+a reader sees of them is public from 2.0.0 (#1608): the envelopes on the
+`/obeya` stream and in `industry status --json`.
 
 | Added | Kind | Readers |
 | --- | --- | --- |
@@ -889,7 +894,9 @@ The fields a T11 build of tehas adds (the cycle id as the key and as
 limit's `set`) are added to the envelopes as each is vendored: an added
 field, and a key that changes shape from `<issue>@<started>` to
 `<blueprint>-<attempt>`. That key change is agreed with Obeya in
-tehas-obeya#102 and named in this section when it lands.
+tehas-obeya#102 and named in this section when it lands. Until then no
+envelope of industry's validates against tehas's page schema, which stays
+strict, and Obeya raises none of them (tehas-obeya#102).
 
 ### Decided, and not made yet
 
