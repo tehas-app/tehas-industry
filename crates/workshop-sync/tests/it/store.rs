@@ -8,7 +8,7 @@ use workshop_sessions::ask::{Waits, waits_of};
 use workshop_sessions::line::{Kind, Line};
 use workshop_sessions::session::Keep;
 use workshop_sessions::shift::{ShiftEnd, Why};
-use workshop_sync::store::{ChangeRow, Filed, HistoryRow, Store};
+use workshop_sync::store::{ChangeRow, ChatRow, Filed, HistoryRow, Store};
 
 fn dir() -> TestDir {
     TestDir::new("chat-store")
@@ -373,6 +373,57 @@ fn row(at: i64, what: &str) -> HistoryRow {
         source: Source::Person("acme-owner".into()),
         what: what.into(),
     }
+}
+
+/// A store made from `sql`, a dump of what industry v1.0.0 left on disk,
+/// opened as 2.0 opens it.
+fn left_by_1_0_0(sql: &str) -> (TestDir, Store) {
+    let d = dir();
+    rusqlite::Connection::open(d.join("chat.db"))
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+    let store = open(&d.join("chat.db"));
+    (d, store)
+}
+
+/// A chat's rows as their text and whether plugin skills shaped them.
+fn said(rows: &[ChatRow]) -> Vec<(&str, bool)> {
+    rows.iter().map(|r| (r.text.as_str(), r.shaped)).collect()
+}
+
+/// Industry 2.0 updates from 1.0.x: a store v1.0.0 made opens
+/// under 2.0 as it is and keeps its lines, chat and tickets.
+#[test]
+fn a_store_as_1_0_0_made_it_opens_and_keeps_what_it_held() {
+    let (_d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-new.sql"));
+    assert_eq!(store.recent("alpha", 10).unwrap()[0].text, "kept");
+    assert_eq!(
+        said(&store.chat("alpha", 7, "ann").unwrap()),
+        [("why is it stuck?", false), ("It waits on a review.", true)]
+    );
+    let (state, history) = store.ticket("alpha", 2).unwrap().unwrap();
+    assert_eq!((state, history), (Ticket::Queued, vec![row(10, "set")]));
+    store
+        .chat_answer("alpha", 7, "ann", 12, "Still waiting.", true)
+        .unwrap();
+    assert_eq!(store.chat("alpha", 7, "ann").unwrap().len(), 3);
+}
+
+/// And one whose chat table is from before answers said what shaped them,
+/// which v1.0.0 added the column to when it opened it: the answer from
+/// before reads as one nothing shaped, and a new one says what it is.
+#[test]
+fn a_store_1_0_0_brought_up_to_date_opens_and_keeps_its_chat() {
+    let (_d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-grown.sql"));
+    store
+        .chat_answer("alpha", 7, "ann", 12, "New.", true)
+        .unwrap();
+    assert_eq!(
+        said(&store.chat("alpha", 7, "ann").unwrap()),
+        [("An answer from before.", false), ("New.", true)]
+    );
+    assert!(store.open_shift("alpha", 1, None, &BTreeMap::new()).is_ok());
 }
 
 #[test]
