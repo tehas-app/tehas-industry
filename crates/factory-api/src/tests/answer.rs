@@ -261,7 +261,6 @@ fn an_answer_off_the_schema_does_not_read() {
         ("/answer/option", serde_json::json!(21)),
         ("/answer/option", serde_json::json!(null)),
         ("/answer/by", serde_json::json!("")),
-        ("/answer/how", serde_json::json!("label")),
         ("/answer/at", serde_json::json!("yesterday")),
         ("/replaced", serde_json::json!("no")),
     ] {
@@ -409,4 +408,41 @@ fn answer_is_an_optional_feature_word_of_the_vendored_list() {
     }
     let api = crate::Api::parse(API_SAMPLE).unwrap();
     assert!(api.has(crate::ANSWER));
+}
+
+/// A plugin's answer (tehas 2.1): `how` is `plugin`, `by` the factory's
+/// bot, and a `plugin` field names it. It reads, its `how` as one industry
+/// does not know and its `plugin` passed over: a reader does not fail on it.
+fn by_a_plugin(by: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+    v["answer"]["how"] = serde_json::json!("plugin");
+    v["answer"]["by"] = serde_json::json!(by);
+    v["answer"]["plugin"] = serde_json::json!({"name": "triage", "commit": "0123abcd"});
+    v.to_string()
+}
+
+#[test]
+fn an_answer_a_plugin_gave_reads() {
+    let a = Answered::parse(&by_a_plugin("acme-bot[bot]")).unwrap();
+    assert_eq!((a.issue, a.answer.by.as_str()), (12, "acme-bot[bot]"));
+    assert_eq!(a.answer.choice, ChoiceWord::Retry);
+}
+
+/// What a plugin answered is never a person's act: it is not the answer a
+/// person asked `tehas answer` for, even when its `by` names that person.
+#[test]
+fn an_answer_a_plugin_gave_is_never_the_person_s() {
+    let out = |stdout: String| Output {
+        status: Some(0),
+        stdout: stdout.into_bytes(),
+        stderr: String::new(),
+    };
+    let retry = ask(12, Choice::Retry);
+    for by in ["acme-bot[bot]", "alice"] {
+        assert!(retry.outcome(&out(by_a_plugin(by))).is_err(), "{by}");
+    }
+    assert_eq!(
+        retry.outcome(&out(SAMPLE.to_owned())),
+        Ok(AnswerOutcome::Recorded { replaced: false })
+    );
 }

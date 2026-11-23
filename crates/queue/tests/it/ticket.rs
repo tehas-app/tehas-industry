@@ -969,3 +969,22 @@ fn a_label_that_says_more_wins_over_a_plugins_phase() {
         Ticket::Held(hold(&[]))
     );
 }
+
+/// An App's label change is never a person's act: a plugin acts as the
+/// factory's bot (tehas 2.1), so its change is the factory's.
+#[test]
+fn an_app_s_label_change_is_never_a_person_s() {
+    use queue::ticket::{Source, source_of};
+    let app = "acme-workshop";
+    for label in ["tehas:ready", "tehas:plan", "bug"] {
+        assert_eq!(
+            source_of(label, Some("acme-bot[bot]"), app),
+            Source::Factory,
+            "{label}"
+        );
+    }
+    assert_eq!(
+        source_of("tehas:ready", Some("alice"), app),
+        Source::Person("alice".into())
+    );
+}
