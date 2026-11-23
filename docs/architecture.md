@@ -627,7 +627,7 @@ industry/Cargo.toml for industry-host's), and that number is the one held.
 | `github-statuses` | R6 | 25 | 47 | 43 |
 | `tests-incus-argv` | R7 | 326 |  | 321 |
 | `tests-tehas-argv` | R7 | 68 |  | 66 |
-| `tests-chat-wire` | R7 | 63 |  | 64 |
+| `tests-chat-wire` | R7 | 63 |  | 56 |
 | `tests-graphql-text` | R7 | 25 |  | 25 |
 | `pages-untyped` | R4 | 23 |  | 23 |
 | `pages-json-parse` | R4 | 4 |  | 4 |
@@ -663,9 +663,7 @@ rise but a floor, the owner's D3 (see Floors). The six other counts above
 their fork value at today's paths are at or below it at fork-era paths:
 the moves raised the count, not the code.
 
-| Check | At the fork | Max now | Why | Removed by | Rough date |
-| --- | --- | --- | --- | --- | --- |
-| `tests-chat-wire` | 63 | 64 | one test line more at #1562 (the answer press) | I4's workshop step: the concierge's, the wizard's and the sessions' tests drive the model port, which takes their chat-wire lines | 2026-12-02 |
+None since #PRNUM: `tests-chat-wire` (63 at the fork, 64 since #1562's answer press) fell to 56 when the terminal chat's tests went, under its fork value, so the table that listed it is empty. A pull request that raises a count above its fork value adds a row here with the step that takes it back.
 
 ## Departures
 
@@ -775,7 +773,7 @@ the departure is named.
 - Tests name GitHub paths in 36 files (`tests-github-paths` 185). The fakes in `crates/testing` count in the GitHub and R4 checks since #1552: a fake shaped by the supplier's wire is an R7 break, as tehas-obeya counts its fixture: industry 77, millwright 54, workshop 37, concierge 9, wizard 5, testing 5, fleet 4, engineer 1.
 - The fake GitHub answers by path and query text, and its pages are hand-written JSON (testing/src/fake_github.rs), as are the workshop fixtures issues-pages.json, closed-issues-pages.json and ticket-pages.json.
 - A live bug the fixtures hide: workshop-sync/src/achievements.rs:796 counts a PR's lines only when `merged == true`, but CLOSED_QUERY (workshop-sync/src/github.rs:149) never asks for `merged`, so the cards' lines and throughput are never shown with real answers. It changes behaviour, so it is the owner's call.
-- Tests pin Incus's command line (`tests-incus-argv` 321, five fewer since #1592 took out the old workshop containers' tests), tehas's (`tests-tehas-argv` 68), the chat wire (`tests-chat-wire` 64) and GraphQL text (`tests-graphql-text` 25), all added by #1552 at their counts.
+- Tests pin Incus's command line (`tests-incus-argv` 321, five fewer since #1592 took out the old workshop containers' tests), tehas's (`tests-tehas-argv` 68), the chat wire (`tests-chat-wire` 56, 64 before the terminal chat went) and GraphQL text (`tests-graphql-text` 25), all added by #1552 at their counts.
 - Hand-copied tehas samples (`hand-copied-tehas-fixtures` 24), and about 60 vendored samples no test reads.
 - Fakes in supplier terms: Backend fakes dispatch on tehas argv (industry-loop/tests/it/loop.rs:113-131, industry's before I7 step 14, rewritten in 8 files), about 20 Runner fakes match argv, container tests match `incus exec` strings, the wizard tests drive the workshop's `/wizard/*` paths (49 literals).
 - No contract tests on recorded samples for the GitHub adapters, the Incus answers, `store check`, or the om tracker.
