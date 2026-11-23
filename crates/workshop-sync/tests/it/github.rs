@@ -3377,35 +3377,67 @@ fn an_issue_in_a_plugins_phase_is_in_the_queue_by_its_labels_name() {
 }
 
 /// The ticket page and the queue read a plugin's phase in one order
-/// (`queue::ticket::phase_of`): with a label that says more on, neither
-/// shows the phase.
+/// (`queue::ticket::phase_of`): each case's full state on both, and the
+/// phase's name where it is one.
 #[test]
 fn the_queue_and_the_ticket_agree_on_a_plugins_phase() {
+    use queue::ticket::Ticket;
     let phase = "tehas:p-audit-review";
-    let cases: [&[&str]; 6] = [
-        &[phase],
-        &[phase, "tehas:ready"],
-        &[phase, "needs-human-attention"],
-        &[phase, "tehas:question"],
-        &[phase, "tehas:awaiting-merge"],
-        &[phase, "tehas:improvement", "cross-project"],
+    let named = || Ticket::Phase(phase.into());
+    let queued = || State::Phase(phase.into());
+    let cases: Vec<(Vec<&str>, bool, Ticket, State)> = vec![
+        (vec![phase], false, named(), queued()),
+        (vec![phase, "tehas:ready"], false, named(), queued()),
+        // What only the queue sees does not start a phase.
+        (vec![phase], true, named(), queued()),
+        (
+            vec![phase, "tehas:improvement", "cross-project"],
+            false,
+            named(),
+            queued(),
+        ),
+        // tehas's own flow says more.
+        (
+            vec![phase, "tehas:planning"],
+            false,
+            Ticket::Planning,
+            State::Planning,
+        ),
+        (
+            vec![phase, "needs-human-attention"],
+            false,
+            Ticket::NeedsPerson,
+            State::NeedsApproval,
+        ),
+        (
+            vec![phase, "tehas:question"],
+            false,
+            Ticket::Question,
+            State::NeedsApproval,
+        ),
+        (
+            vec![phase, "tehas:awaiting-merge"],
+            true,
+            Ticket::InReview,
+            State::InReview,
+        ),
     ];
-    for (i, labels) in cases.iter().enumerate() {
+    for (labels, pull, page, queue) in cases {
         let nodes: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
-        let issue = json!({"number": 5, "labels": {"nodes": nodes}});
-        let named: BTreeSet<&str> = labels.iter().copied().collect();
-        let on_page = queue::ticket::read(&named, &[], false, None);
-        let in_queue = state(&issue, &none(), &set(&[5]), &markers());
-        let shown = i < 2;
+        let mut issue = json!({"number": 5, "labels": {"nodes": nodes}});
+        if pull {
+            issue["closedByPullRequestsReferences"] = json!({"nodes": [{"number": 9}]});
+        }
+        let held: BTreeSet<&str> = labels.iter().copied().collect();
         assert_eq!(
-            matches!(on_page, queue::ticket::Ticket::Phase(_)),
-            shown,
-            "{labels:?}: {on_page:?}"
+            queue::ticket::read(&held, &[], false, None),
+            page,
+            "{labels:?} {pull}"
         );
         assert_eq!(
-            matches!(in_queue, State::Phase(_)),
-            shown,
-            "{labels:?}: {in_queue:?}"
+            state(&issue, &none(), &set(&[5]), &markers()),
+            queue,
+            "{labels:?} {pull}"
         );
     }
 }

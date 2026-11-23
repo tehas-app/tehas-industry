@@ -378,6 +378,12 @@ pub fn state_live(
     if reserved.contains(&number) {
         return State::Held;
     }
+    // Before the pull request and the cross-project hold, which the ticket
+    // page does not read (`ticket::phase_of`): a plugin's phase may be the
+    // one that reviews the pull request.
+    if let Some(p) = ticket::phase_of(&labels) {
+        return State::Phase(p.to_owned());
+    }
     if in_review {
         return State::InReview;
     }
@@ -392,9 +398,6 @@ pub fn state_live(
     // marked to start.
     if ticket::industry::held(|l| labels.contains(l)) {
         return State::Held;
-    }
-    if let Some(p) = ticket::phase_of(&labels) {
-        return State::Phase(p.to_owned());
     }
     // As the dispatcher reads it, links before the label: a link to an open
     // issue holds whatever the labels (`links_ok`). A link the queue cannot

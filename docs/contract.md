@@ -145,6 +145,13 @@ Obeya takes the new one. The old term goes only in a major release, as with
 every public name. A field is never renamed or retyped in place, and an
 answer never takes another status in place.
 
+**A ticket's state** on a row of `tickets` and in `ticket/<n>` is
+`kind`, `says` and `tone`, and for a ticket in a plugin's phase of the
+ticket flow (a `tehas:p-<plugin>-<phase>` label, tehas 2.1) also `phase`,
+the label's name, with `kind` `phase` (from 2.0.0, tehas-obeya#124).
+`phase` is left out for every other kind. `says` is for a person and is
+not parsed.
+
 **The four sentences**, `workshop_sync::obeya::says`, each listed as
 `obeya-sentence` in `api/surface-1.0.txt`. Obeya compares them as they are,
 so a change of a character is a change of the contract:
@@ -187,11 +194,12 @@ its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
 industry at 9e2458b0 (50 `.json` files and `events.sse`), and the six it
 asked for, recorded with this rule (`report.can.json`,
 `report.can.false.json`, `report.json`, `report.refused.json`,
-`releases.unplanned.json`, `skills.missing.json`): 57 in all. Four more
+`releases.unplanned.json`, `skills.missing.json`): 57 in all. Six more
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.pending.refused.json`, `act.reply.json` and
-`ticket.stopped.json`. A recorded-only sample becomes public by the same rule,
-once Obeya pins it. `events.envelopes.sse`, the stream with industry's
+`ticket.stopped.json`, and two of a ticket in a plugin's phase,
+`ticket.phase.json` and `tickets.phase.json`. A recorded-only sample
+becomes public by the same rule, once Obeya pins it. `events.envelopes.sse`, the stream with industry's
 events, is public from 2.0.0, agreed in tehas-obeya#102. The five samples
 of the answer press below
 (`act.answer.*.json`) are public from 2.0.0, agreed in
@@ -260,8 +268,10 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `ticket.missing.json` | 404 | `error` | public, in the MANIFEST |
 | `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
 | `ticket.running.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `ticket.phase.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a ticket in a plugin's phase, kind `phase` and its label's name in `state.phase` (tehas-obeya#124) |
 | `ticket.stopped.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a stopped ticket and its `stop.answers` (#1562) |
 | `tickets.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
+| `tickets.phase.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | recorded only: a row in a plugin's phase, with `state.phase` (tehas-obeya#124) |
 | `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
 | `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
 | `who.json` | 200 | `login` | public, in the MANIFEST |

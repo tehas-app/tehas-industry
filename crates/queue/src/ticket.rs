@@ -279,15 +279,23 @@ pub mod industry {
 
 /// The plugin's phase an issue stands in, by its labels: the one answer
 /// [`read`] and the queue's reading of an issue both ask, so the ticket
-/// page, Obeya and the queue agree on it. A phase says less than a person
-/// needed, a question, a pull request that waits for a merge or industry's
-/// cross-project hold, so with any of them on there is none. A run, a
-/// planning turn and a refresh each reader takes before it asks.
+/// page, Obeya and the queue agree on it. A label of tehas's own flow says
+/// more (a run, a planning turn, a refresh, shipped, a person needed, a
+/// question, a pull request that waits for a merge), so with any of them
+/// on there is none. A phase says more than what only the queue sees, its
+/// cross-project hold and an open pull request that closes the issue,
+/// which the ticket page does not read; neither starts a phase.
 pub fn phase_of<'a>(labels: &BTreeSet<&'a str>) -> Option<&'a str> {
-    let has = |l: &str| labels.contains(l);
-    let says_more =
-        has(NEEDS_PERSON) || has(QUESTION) || has(AWAITING_MERGE) || industry::held(has);
-    if says_more {
+    let flow = [
+        RUNNING,
+        PLANNING,
+        REFRESHING,
+        SHIPPED,
+        NEEDS_PERSON,
+        QUESTION,
+        AWAITING_MERGE,
+    ];
+    if flow.iter().any(|l| labels.contains(l)) {
         return None;
     }
     label::phase(labels.iter().copied())

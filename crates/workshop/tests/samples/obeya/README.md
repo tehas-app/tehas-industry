@@ -23,8 +23,8 @@ What industry hands tehas-obeya, as the tests make it:
   in words), `act.answer.not-allowed.json`,
   `act.answer.nothing-waits.json` and `act.answer.not-yours.json`, and
   `ticket.stopped.json`, a stopped ticket with its stop's answers, and
-  `ticket.phase.json`, a ticket in a plugin's phase (kind `phase`, its
-  label's name in `state.phase`), come
+  `ticket.phase.json` and `tickets.phase.json`, a ticket and a row in a
+  plugin's phase (kind `phase`, its label's name in `state.phase`), come
   from `the_samples_are_what_the_routes_answer` too, with the factory's
   `tehas answer` and `tehas question` answering as tehas's own samples. Read times, ages,
   the frame session and the person's own chat times are made steady.

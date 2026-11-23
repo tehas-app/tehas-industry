@@ -79,6 +79,7 @@ pub const ALL: &[&str] = &[
     "ticket.phase.json",
     "ticket.stopped.json",
     "tickets.json",
+    "tickets.phase.json",
     "tickets.unread.json",
     "who.factory.json",
     "who.json",
