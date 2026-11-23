@@ -1064,7 +1064,6 @@ fn the_settings_name_obeyas_site() {
         address: settings::bridge::obeya_address(bridge),
         port: 8493,
     };
-    assert_eq!(ObeyaNames::new(&Obeya::of(&s).unwrap(), bridge), names);
     assert_eq!(Sites::of(&s, bridge).obeya, Some(names));
 }
 

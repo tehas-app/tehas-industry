@@ -1,18 +1,14 @@
 //! What service-containers reads of the settings for its names: the sites
 //! Caddy serves besides the factories' wildcards (its `names` module), one
 //! list for every writer of the Caddyfile, built from `[workshop]`,
-//! `[concierge]`, `[wizard]`, `[obeya]`, `[gateway]` and the developers;
-//! and the files of the settings repository the workshop's container
-//! starts with, which no other crate reads by this list. Plan
-//! `2026-11-21-coding-standard-v2.md`, I7 step 16, names both
-//! service-containers' names.
+//! `[concierge]`, `[wizard]`, `[obeya]`, `[gateway]` and the developers.
+//! Callers build it with [`Sites::of`].
 //!
 //! The names of the sites (`CHAT_NAME`, `GATEWAY_NAME`, `WIZARD_NAME` and
 //! the like) stay at the crate's root: the loader refuses a project or a
 //! developer that takes one.
 
 use std::net::Ipv4Addr;
-use std::path::Path;
 
 use super::obeya::Obeya;
 use crate::bridge::{concierge_address, obeya_address, wizard_address};
@@ -56,7 +52,7 @@ pub struct ConciergeNames {
 
 impl ConciergeNames {
     /// `c`'s names on the bridge at `bridge`.
-    pub fn new(c: &Concierge, bridge: Ipv4Addr) -> Self {
+    fn new(c: &Concierge, bridge: Ipv4Addr) -> Self {
         Self {
             address: concierge_address(bridge),
             address_header: c.address_header.clone(),
@@ -101,7 +97,7 @@ pub struct ObeyaNames {
 
 impl ObeyaNames {
     /// `o`'s names on the bridge at `bridge`.
-    pub fn new(o: &Obeya, bridge: Ipv4Addr) -> Self {
+    fn new(o: &Obeya, bridge: Ipv4Addr) -> Self {
         Self {
             address: obeya_address(bridge),
             port: o.section.listen.port(),
@@ -142,41 +138,4 @@ fn gateway_site(s: &Settings) -> Option<std::net::SocketAddr> {
         return None;
     }
     s.gateway.as_ref().map(|g| g.listen)
-}
-
-/// A factory's files the workshop reads when it starts, and whether the
-/// factory may leave each out.
-const WORKSHOP_FILES: &[(&str, bool)] = &[
-    ("factory.toml", false),
-    ("instance.env", false),
-    ("millwright.env", true),
-];
-
-/// The files of the settings `repo` the workshop reads when it starts, by
-/// their path in it: `industry.toml` and, for each of `factories`, the
-/// factory's `factory.toml`, `instance.env` and `millwright.env`. A file a
-/// factory may leave out is named as missing; one that cannot be read stops
-/// the caller.
-pub fn workshop_files<'a>(
-    repo: &Path,
-    factories: impl IntoIterator<Item = (&'a str, &'a Path)>,
-) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let read = |path: &Path, optional: bool| match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if optional && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    };
-    let mut out = Vec::new();
-    let industry = read(&repo.join("industry.toml"), false)?.unwrap_or_default();
-    out.push(("industry.toml".to_owned(), industry));
-    for (name, dir) in factories {
-        for (file, optional) in WORKSHOP_FILES {
-            let at = format!("factories/{name}/{file}");
-            match read(&dir.join(file), *optional)? {
-                Some(bytes) => out.push((at, bytes)),
-                None => out.push((format!("{at} (none)"), Vec::new())),
-            }
-        }
-    }
-    Ok(out)
 }

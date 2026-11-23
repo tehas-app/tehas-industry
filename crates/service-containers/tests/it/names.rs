@@ -440,7 +440,10 @@ fn concierge_settings() -> settings::Concierge {
 
 #[test]
 fn not_managed_gets_no_site() {
-    let names = ConciergeNames::new(&concierge_settings(), bridge());
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let mut s = settings::load(&example).unwrap_or_else(|p| panic!("{p}"));
+    s.concierge = Some(concierge_settings());
+    let names = Sites::of(&s, bridge()).concierge.unwrap();
     assert_eq!(names.port, 8491);
     assert_eq!(names.factories, ["acme-web"]);
     let c = caddyfile_of(

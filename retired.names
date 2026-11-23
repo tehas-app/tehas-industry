@@ -866,9 +866,17 @@ lock::unit(	#1660
 \bsettings::model_key_env\b	#1661
 \bsettings::is_industry_env\b	#1661
 
-# I7 step 16's sixth pull request: the workshop container's start files
-# and the sites Caddy serves moved into settings::view::names, the view of
-# service-containers' names.
-\bsettings::workshop_files\b	#PRNUM
+# I7 step 16's sixth pull request: the sites Caddy serves moved from
+# service-containers' names module into settings::view::names. A bare
+# names::Sites cannot be listed: it would match view::names::Sites.
 \bcrate::names::Sites\b	#PRNUM
+\bcrate::names::WorkshopNames\b	#PRNUM
+\bcrate::names::ConciergeNames\b	#PRNUM
+\bcrate::names::WizardNames\b	#PRNUM
+\bcrate::names::ObeyaNames\b	#PRNUM
 \bservice_containers::names::Sites\b	#PRNUM
+\bservice_containers::names::WorkshopNames\b	#PRNUM
+\bservice_containers::names::ConciergeNames\b	#PRNUM
+\bservice_containers::names::WizardNames\b	#PRNUM
+\bservice_containers::names::ObeyaNames\b	#PRNUM
+\bservice_containers::names::gateway_site\b	#PRNUM

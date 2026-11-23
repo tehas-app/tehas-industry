@@ -23,7 +23,7 @@
 //!    skills and units. Those are written as one: when the container says it
 //!    has applied exactly them (a digest), they are left alone and the workshop
 //!    is not restarted. The digest covers the settings the workshop reads from
-//!    the clone when it starts too ([`settings::view::names::workshop_files`]), so a
+//!    the clone when it starts too ([`settings::workshop_files`]), so a
 //!    change to them restarts it, after the clone is pulled.
 //!
 //! Every secret reaches the container on a command's standard input, never
@@ -250,7 +250,7 @@ pub struct WorkshopMachine<'a> {
     /// the clone when it starts.
     pub url: Option<&'a str>,
     /// The settings the workshop reads from the clone when it starts, from
-    /// [`settings::view::names::workshop_files`] for every factory, since the workshop
+    /// [`settings::workshop_files`] for every factory, since the workshop
     /// lists them all. The workshop reads them once, so they go into the
     /// [`digest`], and a change to any of them restarts it. Whole files, not
     /// the parts read: a part left out would be missed again, and a restart a
@@ -1682,7 +1682,7 @@ pub fn create<R: Runner>(
             &chat.factories,
         ),
         url: chat.url.as_deref(),
-        start_settings: settings::view::names::workshop_files(
+        start_settings: settings::workshop_files(
             repo,
             s.factories
                 .iter()
