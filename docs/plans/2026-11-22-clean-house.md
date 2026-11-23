@@ -182,7 +182,7 @@ findings merged into one row. "Public" means named in
 | What | Where | Public? | Readers | Removal |
 |---|---|---|---|---|
 | docs/contract.md is still "the contract of industry 1.x" (freeze, "refused in 1.1", the v1.0.0 plan wins, the first-draft appendix) | contract.md:1-23, 432, 579 | yes | tehas-e2e, Obeya, operators | Rewrite in the PR that makes api/surface-2.0.txt. Add the "Changed in 2.0" section. |
-| AGENTS.md: "only before the freeze (v1.0.0-rc.1)", surface-1.0.txt | AGENTS.md:171, 177 | no | every agent | AGENTS.md is the owner's file; the proposed wording is in #PRNUM's text, put to the owner with the other gate items by work-8d, the trio's program manager. |
+| AGENTS.md: "only before the freeze (v1.0.0-rc.1)", surface-1.0.txt | AGENTS.md:171, 177 | no | every agent | AGENTS.md is the owner's file; the proposed wording is in #PRNUM's text, and work-8d said yes as chief (2026-11-23). It lands with I9's contract pull request once the owner confirms. |
 | README "Building" cites the 1.0 contract and the v1.0.0 plan | README.md:43-54 | no | readers, retired.rs | Point it at the contract and upgrade-2.0. |
 | Spec status lines say "not built" for built features: chat-messages, token-dashboard, night-guard, skills-evolve. skills-evolve also proposes self-merging skills, against hard rule 6 | docs/specs/2026-11-01-*.md, 2026-11-08-night-guard.md | no | code comments, agents | Mark them built. Mark the self-merge parts of skills-evolve as not adopted. Do that one first. |
 | Concierge spec: "read, warned about and ignored", foreman, Draft status | docs/specs/2026-10-30-concierge.md:3-5 | no | agents | Reword the note and mark the spec built. |
@@ -228,8 +228,10 @@ Each answer is in the plan's Log and in this list.
    `tehas chat` client.
 5. **AGENTS.md's v1.0.0 freeze wording.** "only before the freeze
    (v1.0.0-rc.1)" and `surface-1.0.txt`. AGENTS.md is the owner's file; the
-   proposed wording is in #PRNUM's text, put to the owner with the other
-   gate items by work-8d, the trio's program manager.
+   proposed wording is in #PRNUM's text. work-8d, the trio's program
+   manager and chief in the owner's absence, said yes to it (2026-11-23).
+   It lands with I9's contract pull request once the owner confirms it in
+   the industry lead's session; it does not block readiness.
 6. **Fleet.** The fleet rollout machinery and the `industry-fleet` front.
    The coding-standard-v2 plan keeps fleet (I7 step 12, #1572), and its
    names are public. Kept: the owner's decision of 2026-11-22 keeps
