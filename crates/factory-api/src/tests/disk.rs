@@ -156,7 +156,7 @@ fn the_reader_knows_every_field_the_schema_names() {
 }
 
 /// host/docs/api.md's `--full` answer, every field present.
-const FULL: &str = r#"{"api": 1, "generatedAt": "2026-10-31T23:09:32Z", "dockerRoot": "/srv/docker",
+const FULL: &str = r#"{"api": 1, "time": "2026-10-31T23:09:32Z", "dockerRoot": "/srv/docker",
  "filesystems": [
    {"paths": ["/home/boss/tehas"], "mount": "/dev/sda1", "freeBytes": 100, "totalBytes": 900},
    {"paths": ["/srv/docker"], "freeBytes": null, "totalBytes": null, "why": "df did not answer in 20 seconds"},
