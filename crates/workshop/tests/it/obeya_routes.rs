@@ -3611,6 +3611,36 @@ async fn the_samples_are_what_the_routes_answer() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/435", None).await;
     samples::check("ticket.stopped.json", answer(status, body));
+    // A ticket in a plugin's phase, which Obeya reads by `state.phase`.
+    let r = rig().await;
+    r.tracker
+        .issues
+        .lock()
+        .unwrap()
+        .insert(436, issue(436, &["tehas:p-audit-review"], vec![]));
+    let mut phased = view();
+    phased
+        .loose
+        .insert(436, item(436, State::Phase("tehas:p-audit-review".into())));
+    let mut open = issues();
+    open.insert(436, issue(436, &["tehas:p-audit-review"], vec![]));
+    r.app.synced(FACTORY, phased, vec![431]).await.unwrap();
+    r.app.board().open_read(FACTORY, open);
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "ticket/436", None).await;
+    assert_eq!(body["state"]["phase"], "tehas:p-audit-review", "{body}");
+    samples::check("ticket.phase.json", answer(status, body));
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    let row = body["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["issue"] == 436)
+        .cloned()
+        .unwrap_or_else(|| panic!("no row for 436: {body}"));
+    assert_eq!(row["state"]["kind"], "phase", "{row}");
+    assert_eq!(row["state"]["phase"], "tehas:p-audit-review", "{row}");
+    samples::check("tickets.phase.json", answer(status, body));
 
     // Before the first sync, nothing is guessed.
     let r = rig_with(false).await;
