@@ -2002,7 +2002,7 @@ mod tests {
         assert_eq!(
             got,
             format!(
-                "id: acme-web cycle.started 431@2026-11-18T11:20:00Z\n\
+                "id: acme-web cycle.started 431-1\n\
                  event: cycle.started\ndata: {data}\n\n"
             )
         );
