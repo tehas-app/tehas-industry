@@ -847,6 +847,25 @@ Not on the list, and gone with it, all internal: the `mcp::server` module
 only the server read. No `factory-api` item changes, so the end-to-end tests are not
 affected. The distinctive names are in `retired.names`.
 
+### Industry raises events from its polls
+
+Industry 2.0 raises events, in tehas's events spec's words, from what it
+reads of each factory (plan I11; `docs/specs/2026-11-23-industry-events.md`).
+To read history by write order, factory-api reads more of a history line.
+Only added: nothing is renamed or removed.
+
+| Added | Kind | Readers |
+| --- | --- | --- |
+| `Cycle::cursor`, `Cycle::failure_cause`, `Cycle::repeat`, `Cycle::how`: a history line's cursor, failure cause, repeat count and how it started, which tehas prints already | `factory-api` field | The loop's events. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+| `How`, with its variants: history's `how`, 1.x's `label` read as `Approved` and `fixer` as `Millwright`, a word industry does not know as `Unknown` | `factory-api` enum | The same |
+| `KnownLimitState`, with its four variants and `TryFrom<LimitState>`: the limit states industry knows, named once | `factory-api` enum | The loop (`control::limit_known`) and the events. The end-to-end tests do not use it |
+| `cursor_seq`: a history line's place in the order the store wrote it | `factory-api` fn | The events' witness |
+| `Factory::history_read` and `factory::HistoryFailure` (`Cursor`, `Failed`, `Unreadable`): `tehas history --json`, after a cursor or whole, read into its type | `factory-api` method and enum | The loop's events. The end-to-end tests do not use them |
+
+The events themselves (`wire::events`) are internal in this pull request:
+no route serves them yet, and the log line names each one. They join the
+contract with the `/obeya` stream.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

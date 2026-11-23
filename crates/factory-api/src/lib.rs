@@ -379,6 +379,34 @@ pub enum LimitState {
     Unknown,
 }
 
+/// A limit's state that industry knows: [`LimitState`] without `Unknown`.
+/// The one list of the known states. The loop leaves alone a factory whose
+/// limit is not one of these, and the events write only these. A state tehas
+/// adds reads as `Unknown` until it is named here too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KnownLimitState {
+    None,
+    Ok,
+    Expired,
+    Unreadable,
+}
+
+impl TryFrom<LimitState> for KnownLimitState {
+    type Error = LimitState;
+
+    /// The known state, or the state back when industry does not know it.
+    fn try_from(state: LimitState) -> Result<Self, LimitState> {
+        match state {
+            LimitState::None => Ok(KnownLimitState::None),
+            LimitState::Ok => Ok(KnownLimitState::Ok),
+            LimitState::Expired => Ok(KnownLimitState::Expired),
+            LimitState::Unreadable => Ok(KnownLimitState::Unreadable),
+            other => Err(other),
+        }
+    }
+}
+
 /// One running cycle. Where its step is (`step_number` to `step_since`)
 /// comes from tehas v0.25.0, each field left out until the driver says it;
 /// tehas 1.0 gives them under `progress` ([`hoist_progress`]). Those five
@@ -893,6 +921,16 @@ pub fn cursor_shaped(cursor: &str) -> bool {
     parts.len() == 3 && parts.iter().all(|p| group(p))
 }
 
+/// The place of a history line in the order the store wrote it: the last
+/// part of its cursor, one number across cycles and planning turns. None for
+/// a cursor [`cursor_shaped`] refuses.
+pub fn cursor_seq(cursor: &str) -> Option<u64> {
+    if !cursor_shaped(cursor) {
+        return None;
+    }
+    cursor.rsplit('-').next()?.parse().ok()
+}
+
 /// The arguments after `tehas` for `tehas history --json --after <cursor>`,
 /// the read of the factory's finished cycles (spec
 /// `2026-11-03-achievements.md`, "Gate: `factory history <p>`"). The cursor is
@@ -1278,6 +1316,29 @@ pub fn speaks_v1(json: &str) -> bool {
     serde_json::from_str::<Speaks>(json).is_ok()
 }
 
+/// How a cycle started, history's `how`. tehas 1.x's words read as their
+/// 2.0 names: `label` as [`How::Approved`], `fixer` as [`How::Millwright`].
+/// A word industry does not know is [`How::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum How {
+    #[serde(alias = "label")]
+    Approved,
+    Refresh,
+    RetryTick,
+    OutageRetry,
+    #[serde(alias = "fixer")]
+    Millwright,
+    Host,
+    Reply,
+    Answer,
+    Hand,
+    /// A word tehas gives that industry does not know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// What a line of `tehas history` is: a cycle or a planning turn. A kind
 /// industry does not know is [`CycleKind::Unknown`]: the line is kept, and a
 /// reader that counts cycles or turns passes over it.
@@ -1299,6 +1360,12 @@ pub enum CycleKind {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct Cycle {
+    /// The line's place in history: the seconds of its end, the issue, and
+    /// the number the store gave the line as it wrote it, one number across
+    /// cycles and planning turns (`1760700000-12-41`). Pass it as `--after`
+    /// to read what was written since.
+    #[serde(default, deserialize_with = "readable")]
+    pub cursor: Option<String>,
     pub kind: CycleKind,
     pub issue: u64,
     #[serde(default, deserialize_with = "readable")]
@@ -1336,9 +1403,19 @@ pub struct Cycle {
     /// fail.
     #[serde(default, deserialize_with = "readable")]
     pub failure_kind: Option<String>,
+    /// The cause of the failure, as a word.
+    #[serde(default, deserialize_with = "readable")]
+    pub failure_cause: Option<String>,
+    /// How the cycle started.
+    #[serde(default, deserialize_with = "readable")]
+    pub how: Option<How>,
     /// Whether the cycle's provider was asked.
     #[serde(default, deserialize_with = "readable")]
     pub provider: Option<bool>,
+    /// On the park of a run of parks only: the parks in a row before it that
+    /// stopped exactly as this one did, so 1 on the first repeat.
+    #[serde(default, deserialize_with = "count")]
+    pub repeat: Option<u32>,
 }
 
 impl<'de> Deserialize<'de> for Cycle {

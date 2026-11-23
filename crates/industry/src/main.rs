@@ -2371,14 +2371,23 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         }
     };
     let mut memory = match industry_loop::load(state) {
-        Ok(saved) => Memory {
-            saved,
-            ..Memory::default()
-        },
+        Ok(saved) => {
+            let mut memory = Memory::default();
+            memory.saved = saved;
+            memory
+        }
         Err(e) => {
             log(&e);
             return ExitCode::from(78);
         }
+    };
+
+    // The events the loop raises from its polls. The log listens first; no
+    // other listener is wired yet.
+    let events = {
+        let mut b = wire::events::Builder::new();
+        b.log(log);
+        b.build()
     };
 
     let mut live = industry_loop::liveness::load(state).unwrap_or_else(|e| {
@@ -2490,6 +2499,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             for line in industry_loop::tick::land_refreshes(&current, &mut memory) {
                 log(&line);
             }
+        }
+        // After the refreshes are sent, so a slow history read delays no
+        // limit and no refresh ask.
+        for line in industry_loop::tick::raise_events(&backend, &mut memory, t, &events).await {
+            log(&line);
         }
         // After the turn, so a slow container never holds a limit back.
         let verdicts =

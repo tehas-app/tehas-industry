@@ -351,3 +351,73 @@ fn a_backend_without_refresh_or_start_says_so() {
     assert_eq!(start.kind(), io::ErrorKind::Unsupported);
     assert_eq!(fake.count(), 0);
 }
+
+/// Answers every command with `0` as given, and records the arguments.
+struct Answers(Output, Mutex<Vec<Vec<String>>>);
+
+impl Backend for Answers {
+    fn run(&self, _: &str, args: &[String]) -> impl Future<Output = io::Result<Output>> + Send {
+        self.1.lock().unwrap().push(args.to_vec());
+        let out = self.0.clone();
+        async { Ok(out) }
+    }
+}
+
+fn answers(status: i32, stdout: &str) -> Answers {
+    Answers(
+        Output {
+            status: Some(status),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: "store busy".to_owned(),
+        },
+        Mutex::default(),
+    )
+}
+
+#[test]
+fn the_history_read_names_each_way_it_has_no_history() {
+    use crate::factory::HistoryFailure;
+    let read =
+        |a: &Answers, cursor: Option<&str>| now(Factory::new(a, "acme-web").history_read(cursor));
+
+    let a = answers(0, r#"{"api": 1, "runs": [], "next": null}"#);
+    assert_eq!(read(&a, None).unwrap().cycles.len(), 0);
+    assert_eq!(read(&a, Some("1-2-3")).unwrap().cycles.len(), 0);
+    assert_eq!(
+        *a.1.lock().unwrap(),
+        [history_all(), crate::history_after("1-2-3").unwrap()]
+    );
+
+    let a = answers(0, "{}");
+    assert!(matches!(
+        read(&a, Some("not-a-cursor")),
+        Err(HistoryFailure::Cursor(_))
+    ));
+    assert!(
+        a.1.lock().unwrap().is_empty(),
+        "a refused cursor runs nothing"
+    );
+    assert!(matches!(read(&a, None), Err(HistoryFailure::Unreadable(_))));
+    let a = answers(1, "");
+    assert!(matches!(read(&a, None), Err(HistoryFailure::Failed(_))));
+}
+
+#[test]
+fn a_cursor_s_place_is_its_last_part() {
+    assert_eq!(crate::cursor_seq("1760700000-12-41"), Some(41));
+    assert_eq!(crate::cursor_seq("1760700000-12"), None);
+    assert_eq!(crate::cursor_seq("a-b-c"), None);
+}
+
+#[test]
+fn the_known_limit_states_refuse_one_industry_does_not_know() {
+    use crate::{KnownLimitState, LimitState};
+    assert_eq!(
+        KnownLimitState::try_from(LimitState::Expired),
+        Ok(KnownLimitState::Expired)
+    );
+    assert_eq!(
+        KnownLimitState::try_from(LimitState::Unknown),
+        Err(LimitState::Unknown)
+    );
+}

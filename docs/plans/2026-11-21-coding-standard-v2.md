@@ -890,7 +890,7 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     create.rs), so the fields close once those load fixture trees, in the
     step's last pull request. The settings tests of `[engineer]` and
     `[fleet]` read the views. `settings-root-items` holds lib.rs's public
-    items, 215 to 211 (220 before #1605); `tests-reach` 262 to 265 for the three view modules.
+    items, 215 to 211 (220 before #1605); `tests-reach` 273 to 276 for the three view modules.
 
     The map, at the first pull request: the root items each consumer names
     in its src (`settings::X` paths and `use settings::...`, not fields), and
@@ -1366,9 +1366,10 @@ The owner wants an event system like Symfony's EventDispatcher, shipped in
   shared with tehas's. Whether industry takes tehas's dispatcher or copies
   its design is settled with tehas's session, as for the ports. The pure
   crates return what happened; the shell raises the event, so R3 holds.
-- **Names in the ports' words,** never GitHub's: `ticket.approved`,
-  `change.merged`, `cycle.after-work`. One listener then works on any
-  supplier.
+- **Names in the ports' words,** never GitHub's: `ticket.acted` with an
+  act, `change.merged`, `change.offered` (tehas's events spec, Decided 11,
+  replaced the first draft's `ticket.approved` and `cycle.after-work`). One
+  listener then works on any supplier.
 - **In the pages,** the kit's front-end rule: events reach a page as
   `CustomEvent`s on an `EventTarget`, named `tehas:<event>`, and server
   events come over SSE. A component's own events (`industry-chat-bar:open`
@@ -1392,6 +1393,32 @@ named in the ports' words, with no GitHub word in a name, and a check in
 `architecture.toml` holds that; the pages take server events over SSE as
 `tehas:<event>`; and the plugin delivery and its grants are written in a
 spec and listed in the 2.0 contract.
+
+**Where it stands (2026-11-23).** Settled with tehas's session: industry
+copies tehas's events spec (tehas `docs/specs/2026-11-22-events.md`,
+0a44d46f) and does not depend on its crate. Industry's own spec is
+`docs/specs/2026-11-23-industry-events.md`.
+
+- First pull request: the dispatcher, the names, the payloads and the
+  envelope in `wire::events` (shared: industry-loop raises, the industry
+  binary wires, the workshop's stream will listen), the witness in
+  `wire::events::witness`, and `tick::raise_events`, which the loop calls
+  after each turn's refresh asks are sent. factory-api reads history
+  typed (`Factory::history_read`), and names the known limit states once
+  (`KnownLimitState`) and a cursor's place (`cursor_seq`). Raised today: `cycle.started`, `cycle.parked`,
+  `cycle.ended` and `factory.limit-changed`. The log listens, at the top
+  priority; nothing else yet. New check `event-names` (0); `core-effects`
+  reads the events module.
+- Waits for tehas's T11 build, vendored: the cycle id on `running` and
+  history (until then a cycle is keyed `<issue>@<started>`), `store` in
+  `tehas api`, the trim by `seq`, `running[].how` and `by`, `end`,
+  `change`, `signalled` and `recorded` on a work line, the limit's `set`
+  (until then the change is keyed on when industry saw it), and `tehas
+  question --json --after` with the store's number, `askedAt`,
+  `answeredAt` and `withdrawnAt` (until then no `question.asked`).
+  `change.offered` waits with them.
+- Next: the `/obeya` stream as `tehas:<event>`, with an Obeya issue first.
+  `ticket.*` and `change.merged` follow I4.
 
 ### I12. Clean house
 
@@ -1592,4 +1619,5 @@ of main, each grade.
 | 2026-11-22 | I12, pull request 6 (the annex's order): the upgrade floor: `industry upgrade`'s `OLDEST` is v1.0.0 (was v0.37.0), so a host neither moves to nor rolls back to a release before 1.0.0; `OLD_WORKSHOP_COPY` and "industry-chat" leave `not_a_hosts`, since no release from 1.0.0 carries either (v1.0.0's pack-release_test.sh checks it), with the pack-release comment and test lines and the millwright skill's `industry-foreman` test (now "queue without industry-workshop exits 78"); docs/upgrade-2.0.md replaces docs/upgrade-1.0.md, the operator's guide from 1.0.x with the deploy order (config-check, merge in the settings repository, then upgrade) and every name the rewrite removes; deploy/README.md's "Moving an existing industry", the v0.19.2 rule, the old container name and the 30-second status note go, and "Upgrading industry" says an upgrade starts from 1.0.x; the README points at upgrade-2.0, and the guide says that rewrite.rs owns the list and config-check shows each change on the operator's own tree; `TEHAS_WIKI` joins `PLUGIN_SETTINGS` (the product wiki left core at #1593, and tehas 2.0 ignores the line), with its fixture line; docs/contract.md's state row says 1.0.x, and "Changed in 2.0" gains "The upgrade floor is 1.0.x"; `api/surface-1.0.txt` unchanged; `OLD_WORKSHOP_COPY` and `industry-foreman` in retired.names; every checked count unchanged; public items 4644 before and after on the merged base (fbbf13e4) | #1600 |
 | 2026-11-22 | I9, tehas vendored at 6625b5f2, the tip of tehas's v2 branch (from 219cb823; 9 commits, tehas#2873, tehas#2879, tehas#2883, tehas#2884, tehas#2877, tehas#2882, tehas#2878, tehas#2876 and a port of main). What the pull changed, all from T14 (tehas#2877, the Protolab parked): `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`, `TEHAS_PROTOLAB_ZIP_HOSTS` and `TEHAS_PROTOTYPE_FILE` go from `api/settings-rules.json` (`TEHAS_PROTOLAB_URL` and `status.prototypes` from tehas's `api/surface-1.0.txt` too); `flags.protolab-zip-url` and `flags.prototype-file` from `api/api.schema.json`, the three api samples and `host/docs/api.md`; `prototype` and `prototype file` from `api/commands.txt`; `prototypes` from `api/status.schema.json`, `api/status.busy.json` and `host/docs/api.md`, with the `protolab.json` live file and the export's Protolab pages; `host/fun/business.css` renames `.s-proto` to `.s-idea` and `theme-beesknees26.css` drops `--prototype-ground`. `host/labels.tsv` keeps `tehas:prototype`, so `label::DROPPED_UPSTREAM` still holds it and no name goes to `retired.names`. The events spec (tehas#2878) and the other commits changed no vendored file. Industry read none of it (the Protolab left in #1577; the two tests with `prototypes` use it as a sample extra key), so no test or fixture changed for the pull. Industry: the config rewrite drops the Protolab's four settings, on tehas 2.0's `IGNORED`, from each factory's `instance.env` (`settings::rewrite_instance_env`, fixture `instance-env-protolab`), after `TEHAS_WIKI` (#1600); `docs/upgrade-2.0.md` lists them; the contract's "The Protolab is gone" says so, and it, the I9 Protolab note, `DROPPED_UPSTREAM`'s comment and `retired.names`' comment say T14 kept the label. Public items: `api/surface-1.0.txt` unchanged by this change; no `factory-api` item changed; public items unchanged by this change (4642 on the base after #1602) | this |
 | 2026-11-23 | I12, the annex's waiting item 3, decided: the owner dropped industry's own MCP server, keeping the industry-mcp command, `mcp::Client` with its named reads (#1599, #1602) and `mcp::records`. `mcp::server` goes with its tests (server.rs, output.rs, settings_mcp.rs, industry's mcp_records.rs) and `api/mcp/`, and so does what only it used: `[mcp]` (`McpOptions`, `McpFile`, `Settings::mcp` and the `mcp` feature word, so `api/status.schema.json`'s description drops it), `mcp_caller_key_env`, `other_key_of` with its tests (caller_key.rs; its `is_unused_secret` cases move to rewrite.rs, and `is_unused_secret` stays for a pool's `token_env`), `is_mcp_key_env`, `MCP_KEY_MIN`, `industry_loop::status::schedule` with `Schedule` and `SchedulePool`, and mcp's `sha2` and `site` dependencies; three NOT_PUBLIC entries go. 1.0 accepted `[mcp]`, so `rewrite_industry` drops the table and says so, naming a `key_env` other than the caller key for the operator to unset, with two cleaned fixtures; an operator set `INDUSTRY_GATEWAY_KEY_MCP_CALLER` by hand, so `unused_secrets` unsets it from every layer, and a factory named `mcp-caller`, whose gateway key it would be, is refused (`reserved_factory_name` asks `is_unused_secret`). The gateway and the concierge held no caller-key handling of their own. docs/contract.md's "Changed in 2.0" gains "Industry's own MCP server is gone"; docs/mcp.md now describes the client; upgrade-2.0, architecture.md, the install and messages specs and the README follow. `api/surface-1.0.txt` unchanged (1386 names: the server's names were building); no factory-api item changes, so the end-to-end tests are not affected; the code names in retired.names, not `[mcp]` or the secret's name, which the rewrite and the unset still name. `mcp-tool-names` 2 to 0; `untyped-signatures` 528 to 513; `untyped-defaults` 136 to 134; `tests-reach` 263 to 262; the others unchanged; public items 4642 to 4606 on the merged base (cae9da00) | #1605 |
-| 2026-11-23 | I7 step 16, first pull request: settings views for the engineer and industry-fleet (`settings::view::engineer::Engineer`, `settings::view::fleet::Fleet`, each built with `of(&Settings)`); the `[engineer]` and `[fleet]` types moved into the views' modules and `ENGINEER` became private. Settings' root public items (lib.rs, as `public-items` counts them) 215 to 211 (220 before #1605, merged in), held by the new `settings-root-items` (211); `tests-reach` 262 to 265 for the three view modules. The consumer map is in step 16 | #1606 |
+| 2026-11-23 | I11, first pull request: industry's events dispatcher in `wire::events` (`Name`, `Event`, `Payload`, `Envelope`, `Builder` with `on` and `on_any`, `Dispatcher`, `Heard`, `Fault`, `Raised`), copied from tehas's events spec (0a44d46f, tehas#2878), and the events raised from the loop's polls: `cycle.started`, `cycle.parked`, `cycle.ended` and `factory.limit-changed` (`wire::events::witness`, `tick::raise_events`, called after the refresh asks are sent); the log listener in `run_loop`. factory-api adds `Cycle::cursor`, `failure_cause`, `repeat` and `how` with `How` (1.x's words read as 2.0's), `KnownLimitState` (the known states once, asked by `control::limit_known` and the witness), `cursor_seq`, and the typed `Factory::history_read` with `factory::HistoryFailure`. Public items 4,606 to 4,682 (base after #1605); `api/surface-1.0.txt` 1,386 to 1,412 names. Every check holds: `event-names` new at 0; `core-effects` reads the events module (0); `tests-reach` 262 to 273, counting wire now that it has integration tests; `factory-api-types` names `KnownLimitState` (0). Spec `docs/specs/2026-11-23-industry-events.md`, with what waits for tehas's T11 build | #1604 |
+| 2026-11-23 | I7 step 16, first pull request: settings views for the engineer and industry-fleet (`settings::view::engineer::Engineer`, `settings::view::fleet::Fleet`, each built with `of(&Settings)`); the `[engineer]` and `[fleet]` types moved into the views' modules and `ENGINEER` became private. Settings' root public items (lib.rs, as `public-items` counts them) 215 to 211 (220 before #1605, merged in), held by the new `settings-root-items` (211); `tests-reach` 273 to 276 for the three view modules. The consumer map is in step 16 | #1606 |

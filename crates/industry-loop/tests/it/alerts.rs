@@ -531,10 +531,8 @@ fn held(issue: u64) -> Alert {
 }
 
 fn speaking(name: &str, alerts: Vec<Alert>) -> Memory {
-    let mut memory = Memory {
-        answered: [name.to_owned()].into(),
-        ..Memory::default()
-    };
+    let mut memory = Memory::default();
+    memory.answered = [name.to_owned()].into();
     memory.saved.alerts.insert(
         name.to_owned(),
         Watch {
