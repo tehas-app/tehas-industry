@@ -793,3 +793,16 @@ Envelope::of\(	#1646
 rfc3339::parse\(	#1646
 Name::LimitChanged\b	#1646
 Event::LimitChanged\b	#1646
+# I7 step 17, fleet (#1649): these modules are private; their items are named
+# through fleet::approval, fleet::rollout, fleet::github and the root.
+fleet::keys::	#1649
+fleet::plan::	#1649
+fleet::ticket::	#1649
+fleet::hex::	#1649
+fleet::lock::	#1649
+fleet::unit::	#1649
+fleet::control::	#1649
+fleet::releases::	#1649
+fleet::push::	#1649
+fleet::pull_request::	#1649
+fleet::run::	#1649
