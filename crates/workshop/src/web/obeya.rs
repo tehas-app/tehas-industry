@@ -114,6 +114,23 @@ fn hints(c: &Change, f: &str, login: &str) -> Vec<(&'static str, Value)> {
     }
 }
 
+/// The message a change makes on the Obeya stream of factory `f` when it is
+/// an event of `f`: as tehas's events spec writes SSE for a stream of many
+/// factories, `id: <source> <name> <key>`, `event: <name>` and the envelope
+/// as `data`, `source` set. A page raises it as `tehas:<name>`. An event of
+/// another factory, or without a source, makes none.
+fn told(c: &Change, f: &str) -> Option<Bytes> {
+    let Change::Event(e) = c else {
+        return None;
+    };
+    if e.source.as_ref().is_none_or(|s| s.as_str() != f) {
+        return None;
+    }
+    let id = e.id()?;
+    let data = serde_json::to_string(e).ok()?;
+    Some(event(e.event.name().as_str(), Some(&id), &data))
+}
+
 /// The body as a JSON object, or the answer that says it is not one.
 async fn object(req: Request<Incoming>) -> Result<Value, Box<Response<Out>>> {
     let body = read_body(req).await?;
@@ -1888,7 +1905,15 @@ impl App {
                 let events = tokio::select! {
                     () = tx.closed() => return,
                     r = changes.recv() => match r {
-                        Ok(c) => hints(&c, &f, &login),
+                        Ok(c) => match told(&c, &f) {
+                            Some(m) if live(&app) => {
+                                if tx.send(m).await.is_err() {
+                                    return;
+                                }
+                                Vec::new()
+                            }
+                            _ => hints(&c, &f, &login),
+                        },
                         Err(broadcast::error::RecvError::Lagged(_)) => vec![
                             ("queue", Value::Null),
                             ("tickets", json!({})),
@@ -1949,6 +1974,40 @@ mod tests {
         assert!(names(Change::Presence(f.into())).is_empty());
         assert!(names(Change::Waits(f.into())).is_empty());
         assert!(names(Change::Usage).is_empty());
+    }
+
+    #[test]
+    fn an_event_is_told_to_its_factory_s_stream_alone() {
+        use wire::events::{CycleStarted, Envelope, Source, rfc3339};
+        let p = CycleStarted {
+            cycle: None,
+            blueprint: 431,
+            started: rfc3339::parse("2026-11-18T11:20:00Z").unwrap(),
+            how: None,
+            by: None,
+        };
+        let bare = Envelope::new(p);
+        let env = bare.clone().from(Source::new("acme-web").unwrap());
+        let told = |e: &Envelope, f: &str| {
+            told(&Change::Event(Box::new(e.clone())), f)
+                .map(|b| String::from_utf8(b.to_vec()).unwrap())
+        };
+        let got = told(&env, "acme-web").unwrap();
+        let data = serde_json::to_string(&env).unwrap();
+        assert_eq!(
+            got,
+            format!(
+                "id: acme-web cycle.started 431@2026-11-18T11:20:00Z\n\
+                 event: cycle.started\ndata: {data}\n\n"
+            )
+        );
+        assert_eq!(told(&env, "acme-api"), None);
+        assert_eq!(told(&bare, "acme-web"), None, "no source, no stream");
+        assert!(hints(&Change::Event(Box::new(env)), "acme-web", "janit").is_empty());
+        assert_eq!(
+            super::told(&Change::Queue("acme-web".into()), "acme-web"),
+            None
+        );
     }
 
     #[test]

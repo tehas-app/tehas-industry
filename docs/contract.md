@@ -167,6 +167,21 @@ and `skills`); "not on" and "cannot read" on the 24 factory routes, and
 "not on" on `who?factory=`; "plans no releases" on `GET releases` for
 milestones `none` and `hand`.
 
+**The stream's events.** From 2.0.0 the stream of `/obeya/f/<f>/events`
+carries, beside its hints, the envelope of each event industry raises
+about `f` (tehas-obeya#102): `id: <source> <name> <key>`, `event:
+<name>`, `data: <envelope>`, the names and the envelope being tehas's
+events spec's, `source` always `f`. The stream keeps no replay:
+`Last-Event-ID` is ignored, and a page that reconnects gets the queue and
+then only the events raised after it. `events.envelopes.sse` is the
+sample, and `obeya_routes.rs`
+(`the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec`) holds
+each envelope to tehas's spec, with the fields that wait for tehas's T11
+build listed. Obeya raises only an envelope that validates against tehas's
+page schema, which stays strict; until the pull request that brings T11's
+fields (the cycle id, `how` and `by`, `end`, the limit's `set`), none of
+industry's do (tehas-obeya#102).
+
 **The samples.** The public set is the one tehas-obeya pins: the 51 files
 its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
 industry at 9e2458b0 (50 `.json` files and `events.sse`), and the six it
@@ -176,7 +191,9 @@ asked for, recorded with this rule (`report.can.json`,
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.pending.refused.json`, `act.reply.json` and
 `ticket.stopped.json`. A recorded-only sample becomes public by the same rule,
-once Obeya pins it. The five samples of the answer press below
+once Obeya pins it. `events.envelopes.sse`, the stream with industry's
+events, is public from 2.0.0, agreed in tehas-obeya#102. The five samples
+of the answer press below
 (`act.answer.*.json`) are public from 2.0.0, agreed in
 tehas-obeya#61, and Obeya pins them when it moves to the press. The directory's `README.md` is no sample. The table
 lists the top-level fields; the nested ones are as the sample holds them.
@@ -207,6 +224,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `error.not-on.json` | 404 | `error` | public, in the MANIFEST |
 | `error.reader.json` | 403 | `error` | public, in the MANIFEST |
 | `error.session.json` | 401 | `error` | public, in the MANIFEST |
+| `events.envelopes.sse` | stream | event kinds: `queue`, `cycle.started`, `cycle.parked`, `cycle.ended`, `factory.limit-changed`; each envelope's `api`, `source`, `when`, `key`, `at`, `event`, `data` | public from 2.0.0 (tehas-obeya#102) |
 | `events.sse` | stream | event kinds: `queue`, `tickets`, `releases`, `ticket`, `refill` | public, in the MANIFEST |
 | `file.json` | 200 | `number`, `url`, `subs`, `epic`, `release` | public, in the MANIFEST |
 | `file.problem.json` | 200 | `number`, `url`, `subs`, `epic`, `release` | public, in the MANIFEST |
@@ -876,9 +894,23 @@ Only added: nothing is renamed or removed.
 | `cursor_seq`: a history line's place in the order the store wrote it | `factory-api` fn | The events' witness |
 | `Factory::history_read` and `factory::HistoryFailure` (`Cursor`, `Failed`, `Unreadable`): `tehas history --json`, after a cursor or whole, read into its type | `factory-api` method and enum | The loop's events. The end-to-end tests do not use them |
 
-The events themselves (`wire::events`) are internal in this pull request:
-no route serves them yet, and the log line names each one. They join the
-contract with the `/obeya` stream.
+The events themselves (`wire::events`, its Rust items) stay internal. What
+a reader sees of them is public from 2.0.0 (#1608): the envelopes on the
+`/obeya` stream and in `industry status --json`.
+
+| Added | Kind | Readers |
+| --- | --- | --- |
+| The envelope of each event industry raises about a factory, on that factory's `/obeya/f/<f>/events` stream: `id: <source> <name> <key>`, `event: <name>` and the envelope as `data`, `source` always the factory, no replay. Step 1 carries `cycle.started`, `cycle.parked`, `cycle.ended` and `factory.limit-changed`, and `question.asked` once it is raised; `ticket.*` and `change.*` follow I4. The shape is tehas's events spec's; the sample is `events.envelopes.sse` (see "Obeya's answers") | stream event | Obeya, which raises each as `tehas:<name>` on its pages (tehas-obeya#102) |
+| `events` in `industry status --json` (`api/status.schema.json`, `$defs/event`): the newest 64 envelopes the loop raised, oldest first, each with its factory as `source`. The gate's `status --json` carries them to the workshop, whose stream relays the ones it has not seen | field of the status view | The workshop. A reader of the view that does not know the field ignores it, by the view's rules |
+
+The fields a T11 build of tehas adds (the cycle id as the key and as
+`cycle`, `how` and `by`, `end`, `change`, `recorded`, `signalled`, the
+limit's `set`) are added to the envelopes as each is vendored: an added
+field, and a key that changes shape from `<issue>@<started>` to
+`<blueprint>-<attempt>`. That key change is agreed with Obeya in
+tehas-obeya#102 and named in this section when it lands. Until then no
+envelope of industry's validates against tehas's page schema, which stays
+strict, and Obeya raises none of them (tehas-obeya#102).
 
 ### Decided, and not made yet
 

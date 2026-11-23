@@ -808,9 +808,11 @@ fn pressed(mut v: Value) -> Response<Out> {
     json_answer(StatusCode::OK, &v)
 }
 
-fn event(name: &str, id: Option<i64>, data: &Value) -> Bytes {
+/// One server-sent event: its `id` when it has one, its name and its data.
+/// The one place a stream's message is framed. `data` is JSON as serde_json
+/// writes it, with no newline, so it is one line; an id holds none either.
+fn event(name: &str, id: Option<&str>, data: &dyn std::fmt::Display) -> Bytes {
     let id = id.map(|i| format!("id: {i}\n")).unwrap_or_default();
-    // serde_json writes no newline, so the data is one line.
     Bytes::from(format!("{id}event: {name}\ndata: {data}\n\n"))
 }
 
@@ -1755,16 +1757,21 @@ impl App {
     /// (`alerts::said`). A factory with no chat has its alerts on the page
     /// only.
     pub fn set_status(&self, status: Status) {
-        let lines = {
+        let (lines, news) = {
             let mut kept = lock(&self.board.status);
             let lines = crate::alerts::said(kept.as_ref(), &status);
+            let news = status.news(kept.as_ref());
             *kept = Some(status);
-            lines
+            (lines, news)
         };
         for (factory, line) in lines {
             if self.board.tabs.contains_key(&factory) {
                 self.note(&factory, &line);
             }
+        }
+        // Each event once, to the streams open now: no replay.
+        for e in news {
+            let _ = self.board.changes.send(Change::Event(Box::new(e)));
         }
     }
 
@@ -5068,7 +5075,7 @@ impl Stream {
             }
             for (seq, line) in got {
                 self.last = seq;
-                self.send(event("line", Some(seq), &shown(seq, &line)))
+                self.send(event("line", Some(&seq.to_string()), &shown(seq, &line)))
                     .await?;
             }
         }

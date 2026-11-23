@@ -393,6 +393,9 @@ pub enum Change {
     /// The milestones pass filled a factory's next release from the
     /// backlog: the release's title and the tickets moved into it.
     Refill(String, String, Vec<u64>),
+    /// An event the loop raised, new in the status just read, with its
+    /// factory as `source`: the `/obeya` stream of that factory relays it.
+    Event(Box<wire::events::Envelope>),
 }
 
 /// How long a factory's plugin skills are used again, in seconds: they
