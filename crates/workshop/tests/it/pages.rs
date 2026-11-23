@@ -1518,7 +1518,7 @@ fn read_one(app: &App) {
     );
     app.board().history_read(
         FACTORY,
-        achievements::Lines::read(
+        crate::achievements_panel::history_lines(
             // Work time: only an issue with a cycle of seconds above 0 is a
             // card.
             vec![json!({"kind": "work", "issue": 31, "outcome": "closed",

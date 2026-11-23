@@ -3,6 +3,7 @@
 //! tests of the pages to press on after. The passes' own tests run on
 //! workshop-sync's in-memory `Hub`.
 
+use mcp::FactoryTool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -143,7 +144,7 @@ async fn keep_usage_keeps_what_the_gate_printed() {
 /// another module to press on after it.
 pub(crate) async fn pass_on(app: &App, store: &Store, features: Vec<&'static str>) {
     let fake = fake_mcp::start(fake_mcp::Script::default().tool(
-        "factory_status",
+        FactoryTool::Status.name(),
         json!({"status": "pass", "repo": "acme/acme-web", "cycles": []}),
     ));
     let github = fake_github::start(fake_github::Script {

@@ -1,6 +1,7 @@
 //! `industry-workshop serve` as a whole: the example settings with `[workshop]`,
 //! fake-pi, a fake MCP server, a fake GitHub and a fake `ssh` for the gate.
 
+use mcp::FactoryTool;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -534,8 +535,14 @@ async fn a_gateway_key_beside_the_chats_secrets_is_78_before_pi_starts() {
 async fn serves_a_factory_end_to_end() {
     let mcp = fake_mcp::start(
         fake_mcp::Script::default()
-            .tool("factory_status", json!({"status": "pass", "cycles": []}))
-            .tool("factory_events", json!({"events": [], "next": "c1"})),
+            .tool(
+                FactoryTool::Status.name(),
+                json!({"status": "pass", "cycles": []}),
+            )
+            .tool(
+                FactoryTool::Events.name(),
+                json!({"events": [], "next": "c1"}),
+            ),
     );
     let page = json!({"data": {"repository": {"issues": {
         "pageInfo": {"hasNextPage": false, "endCursor": null},
@@ -1119,8 +1126,14 @@ async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
 async fn sigterm_stops_each_pi_in_order_and_exits_0() {
     let mcp = fake_mcp::start(
         fake_mcp::Script::default()
-            .tool("factory_status", json!({"status": "pass", "cycles": []}))
-            .tool("factory_events", json!({"events": [], "next": "c1"})),
+            .tool(
+                FactoryTool::Status.name(),
+                json!({"status": "pass", "cycles": []}),
+            )
+            .tool(
+                FactoryTool::Events.name(),
+                json!({"events": [], "next": "c1"}),
+            ),
     );
     let gh = fake_github::start(fake_github::Script::default());
     let s = setup(&mcp.url);

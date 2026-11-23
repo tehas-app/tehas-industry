@@ -632,6 +632,24 @@ record::has_log	#1599
 TEHAS_FIXER_	#1598
 is no longer read: industry acts as the app in [github]	#1598
 is no longer read; rename it TEHAS_MILLWRIGHT_	#1598
+
+# I8, second part: gate-client reads industry's own status, usage and the
+# gate's history by name and type (industry_status, industry_usage,
+# factory_history), so its Answer and the asks that gave one are private, and
+# the workshop's reading of the history answer moved into gate-client.
+\bgate_client::Answer\b	#1602
+\bgate_client::ask\b	#1602
+gate_client::ask_ok	#1602
+\bGateAnswer\b	#1602
+\bGATE_HISTORY_API\b	#1602
+achievements::gate_history	#1602
+# workshop-sync's status, usage and history reads, pass-throughs to
+# gate-client's named reads, and Lines::read, a second reader of the gate's
+# lines beside gate-client's: the passes call gate-client and Lines::of.
+\bstatus_once\b	#1602
+\busage_once\b	#1602
+\bhistory_once\b	#1602
+\bLines::read\b	#1602
 # The upgrade floor from 0.37.x, removed at I12's sixth pull request:
 # industry 2.0 upgrades from 1.0.x only, and no release from 1.0.0 carries
 # the workshop's program under its old names.

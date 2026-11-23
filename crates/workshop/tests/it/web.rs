@@ -2394,8 +2394,8 @@ impl workshop_sync::assistant::Ask for Proposer {
 struct NoRuns;
 
 impl workshop_sync::assistant::Runs for NoRuns {
-    fn status(&self) -> workshop_sync::ticket_chat::Fut<'_, Value> {
-        Box::pin(async { Ok(json!({})) })
+    fn status(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::mcp::StatusAnswer> {
+        Box::pin(async { serde_json::from_value(json!({})).map_err(|e| e.to_string()) })
     }
 }
 
