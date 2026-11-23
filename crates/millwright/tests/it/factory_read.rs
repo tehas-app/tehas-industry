@@ -18,7 +18,7 @@ fn status(change: impl FnOnce(&mut Value)) -> String {
 
 /// Cycles of `tehas history --json` from its lines.
 fn cycles(lines: Value) -> Vec<factory_api::Cycle> {
-    read::cycles(&json!({"api": 1, "cycles": lines}).to_string())
+    read::cycles(&json!({"api": 1, "runs": lines}).to_string())
 }
 
 /// The factory's repository in these tests.
@@ -537,11 +537,11 @@ fn eras_count_runs_prs_minutes_and_caps() {
 fn a_refused_stop_is_one_whose_newest_work_run_was_refused_before_a_step() {
     let c = cycles(json!([
         {"kind": "work", "issue": 6, "outcome": "refused"},
-        {"kind": "work", "issue": 6, "outcome": "parked", "step": "develop"},
-        {"kind": "work", "issue": 7, "outcome": "parked", "step": "develop"},
-        {"kind": "work", "issue": 7, "outcome": "refused", "step": ""},
+        {"kind": "work", "issue": 6, "outcome": "parked", "progress": {"step": "develop"}},
+        {"kind": "work", "issue": 7, "outcome": "parked", "progress": {"step": "develop"}},
+        {"kind": "work", "issue": 7, "outcome": "refused", "progress": {"step": ""}},
         {"kind": "plan", "issue": 7, "outcome": "finished"},
-        {"kind": "work", "issue": 8, "outcome": "refused", "step": "gate"}
+        {"kind": "work", "issue": 8, "outcome": "refused", "progress": {"step": "gate"}}
     ]));
     let refused = read::refused(&c);
     assert_eq!(refused, ["7".to_owned()].into_iter().collect());
@@ -552,7 +552,7 @@ fn the_last_runs_are_written_as_jq_wrote_them() {
     let c = cycles(json!([
         {"kind": "work", "issue": 6, "ended": "2026-01-01T00:00:00Z", "outcome": "a"},
         {"kind": "work", "issue": 6, "ended": "2026-01-02T00:00:00Z", "outcome": "done",
-         "step": "develop", "cap": "gate", "failureKind": "review", "provider": false},
+         "progress": {"step": "develop"}, "cap": "gate", "failureKind": "review", "provider": false},
         {"kind": "work", "issue": 6, "ended": "2026-01-03T00:00:00+02:00"},
         {"kind": "work", "issue": 6}
     ]));
@@ -574,15 +574,15 @@ fn the_last_runs_are_written_as_jq_wrote_them() {
 
 #[test]
 fn history_lines_pass_through_as_tehas_printed_them() {
-    let history = r#"{"api": 1, "cycles": [{"kind": "refresh", "issue": 3, "x": [1]}]}"#;
+    let history = r#"{"api": 1, "runs": [{"kind": "refresh", "issue": 3, "x": [1]}]}"#;
     assert_eq!(
         read::cycle_lines(history).unwrap(),
         [r#"{"kind":"refresh","issue":3,"x":[1]}"#]
     );
     assert_eq!(read::cycle_lines(r#"{"api": 1}"#), Ok(Vec::new()));
     for bad in [
-        r#"{"api": 2, "cycles": []}"#,
-        r#"{"api": 1, "cycles": 3}"#,
+        r#"{"api": 2, "runs": []}"#,
+        r#"{"api": 1, "runs": 3}"#,
         "no",
     ] {
         assert!(read::cycle_lines(bad).is_err(), "{bad}");

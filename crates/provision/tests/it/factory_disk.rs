@@ -9,7 +9,7 @@ use provision::backend::{Backend, DiskUnread, Output, read_disk};
 
 const API: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "disk"]}"#;
 const NO_DISK: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit"]}"#;
-const DISK: &str = r#"{"api": 1, "generatedAt": "2026-11-13T10:00:00Z", "dockerRoot": "/var/lib/docker",
+const DISK: &str = r#"{"api": 1, "time": "2026-11-13T10:00:00Z", "dockerRoot": "/var/lib/docker",
   "filesystems": [{"paths": ["/home/tehas/tehas", "/var/lib/docker"], "mount": "/dev/sda1",
     "freeBytes": 1000, "totalBytes": 9000}]}"#;
 

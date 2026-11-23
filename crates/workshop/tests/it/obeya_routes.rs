@@ -373,7 +373,7 @@ impl Floor for Floors {
             } else {
                 json!([])
             };
-            factory_api::History::parse(&json!({"api": 1, "cycles": cycles}).to_string())
+            factory_api::History::parse(&json!({"api": 1, "runs": cycles}).to_string())
                 .map_err(|e| e.to_string())
         })
     }
