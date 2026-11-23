@@ -74,8 +74,11 @@ pub const INDUSTRY_BRANCH: &str = "refactor/coding-standard-v2";
 /// wear under their own rules. `tehas-logotype.svg` is the wordmark their
 /// top bars draw beside the logo. `host/docs/api.md` is the factory API's
 /// own words, which factory-api's tests hold its bounds to.
-pub const RELEASE_FILES: [&str; 9] = [
+/// `host/markers.tsv` is how each of tehas's markers is written, which the
+/// GitHub adapter's words are built from.
+pub const RELEASE_FILES: [&str; 10] = [
     "host/labels.tsv",
+    "host/markers.tsv",
     "host/versions.env",
     "host/docs/api.md",
     KEY,
