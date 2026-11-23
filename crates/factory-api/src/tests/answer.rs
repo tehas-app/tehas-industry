@@ -1,6 +1,6 @@
 //! `tehas answer`: the arguments the handle runs, the answer read from
-//! tehas's vendored samples (`api/answer.sample.json`, `api/answer.option.json`)
-//! and each exit status as a named outcome.
+//! tehas's vendored samples (`api/answer.sample.json`, `api/answer.option.json`,
+//! `api/answer.plugin.json`) and each exit status as a named outcome.
 
 use std::future::Future;
 use std::io;
@@ -15,6 +15,7 @@ use crate::factory::{
 
 const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
 const OPTION: &str = include_str!("../../../../vendor/tehas/api/answer.option.json");
+const PLUGIN: &str = include_str!("../../../../vendor/tehas/api/answer.plugin.json");
 const SCHEMA: &str = include_str!("../../../../vendor/tehas/api/answer.schema.json");
 const API_MD: &str = include_str!("../../../../vendor/tehas/host/docs/api.md");
 
@@ -410,22 +411,22 @@ fn answer_is_an_optional_feature_word_of_the_vendored_list() {
     assert!(api.has(crate::ANSWER));
 }
 
-/// A plugin's answer (tehas 2.1): `how` is `plugin`, `by` the factory's
-/// bot, and a `plugin` field names it. It reads, its `how` as one industry
-/// does not know and its `plugin` passed over: a reader does not fail on it.
-fn by_a_plugin(by: &str) -> String {
-    let mut v: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
-    v["answer"]["how"] = serde_json::json!("plugin");
-    v["answer"]["by"] = serde_json::json!(by);
-    v["answer"]["plugin"] = serde_json::json!({"name": "triage", "commit": "0123abcd"});
-    v.to_string()
-}
-
+/// A plugin's answer (tehas 2.1), tehas's own sample: `how` is `plugin`,
+/// `by` the factory's bot, and a `plugin` field names it. It reads, its
+/// `how` as one industry does not know and its `plugin` passed over: a
+/// reader does not fail on it.
 #[test]
 fn an_answer_a_plugin_gave_reads() {
-    let a = Answered::parse(&by_a_plugin("acme-bot[bot]")).unwrap();
-    assert_eq!((a.issue, a.answer.by.as_str()), (12, "acme-bot[bot]"));
+    let a = Answered::parse(PLUGIN).unwrap();
+    assert_eq!((a.issue, a.answer.by.as_str()), (12, "tehas-bot"));
     assert_eq!(a.answer.choice, ChoiceWord::Retry);
+}
+
+/// tehas's plugin sample with `by` set to another login.
+fn by_a_plugin(by: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(PLUGIN).unwrap();
+    v["answer"]["by"] = serde_json::json!(by);
+    v.to_string()
 }
 
 /// What a plugin answered is never a person's act: it is not the answer a
@@ -438,9 +439,8 @@ fn an_answer_a_plugin_gave_is_never_the_person_s() {
         stderr: String::new(),
     };
     let retry = ask(12, Choice::Retry);
-    for by in ["acme-bot[bot]", "alice"] {
-        assert!(retry.outcome(&out(by_a_plugin(by))).is_err(), "{by}");
-    }
+    assert!(retry.outcome(&out(PLUGIN.to_owned())).is_err());
+    assert!(retry.outcome(&out(by_a_plugin("alice"))).is_err());
     assert_eq!(
         retry.outcome(&out(SAMPLE.to_owned())),
         Ok(AnswerOutcome::Recorded { replaced: false })
