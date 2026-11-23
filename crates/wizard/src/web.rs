@@ -30,7 +30,13 @@ use serde_json::{Value, json};
 use settings::WizardLimits;
 use tokio::sync::mpsc;
 
-pub use crate::assets::*;
+// The hashed paths the page tests ask for. Named one by one, so the set
+// grows only when someone decides it does.
+pub use crate::assets::{
+    INDUSTRY_WIZARD_JS, INDUSTRY_WIZARD_MODEL_JS, INDUSTRY_WIZARD_RENDER_JS,
+    INDUSTRY_WIZARD_STATE_JS, INDUSTRY_WIZARD_WIRE_JS, KIT_CSS, PLAIN, THEME_BEESKNEES26_CSS,
+    THEME_INDUSTRY_CSS, WIZARD_CSS, WIZARD_JS, WIZARD_JS_IMPORTS,
+};
 use crate::decide::{self, DraftRow, Kind, Refusal, Visibility};
 use crate::store::{Stale, Store, Who};
 use crate::tools::Tools;

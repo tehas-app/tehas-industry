@@ -13,6 +13,9 @@
 
 use std::sync::Arc;
 
+// Generated whole by `cargo xtask web`, with a preload list for every
+// script; the pages use only some of them.
+#[allow(dead_code)]
 mod assets;
 mod checkout;
 pub mod config;
