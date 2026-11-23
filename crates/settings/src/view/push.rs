@@ -56,7 +56,7 @@ fn models_at(
 }
 
 /// The files of factory `f`'s directory that are pushed into its
-/// instance, by name: each of [`instance_files`] that is a regular file in
+/// instance, by name: each of [`instance_files`](crate::instance_files) that is a regular file in
 /// `f.dir`, never a link out of it, and with `gateway_models`
 /// [`MODELS`] too when the factory has none of its own, for industry's copy
 /// ([`models`]). `factory create` pushes them with it,
@@ -64,7 +64,7 @@ fn models_at(
 /// `tehas update`, and no cycle reads the gateway copy between), and
 /// `cargo xtask config-check --render` writes them with it.
 pub fn files(f: &Factory, gateway_models: bool) -> Vec<String> {
-    let mut files: Vec<String> = instance_files()
+    let mut files: Vec<String> = crate::instance_files()
         .filter(|name| std::fs::symlink_metadata(f.dir.join(name)).is_ok_and(|m| m.is_file()))
         .map(str::to_owned)
         .collect();
@@ -305,14 +305,6 @@ impl RoleModels {
     }
 }
 
-/// The files of a factory's directory that are tehas's instance:
-/// [`FACTORY_FILES`](crate::FACTORY_FILES) less `factory.toml`, which is industry's.
-pub fn instance_files() -> impl Iterator<Item = &'static str> {
-    crate::FACTORY_FILES
-        .into_iter()
-        .filter(|file| *file != "factory.toml")
-}
-
 /// The variable a factory reads the key of model provider `provider` from:
 /// `TEHAS_MODEL_KEY_<PROVIDER>`, as tehas names it (`tehas setup`, `lib/models.sh`).
 pub fn model_key_env(provider: &str) -> String {
@@ -321,23 +313,3 @@ pub fn model_key_env(provider: &str) -> String {
         provider.to_ascii_uppercase().replace('-', "_")
     )
 }
-
-/// A variable in industry's secrets: `INDUSTRY_` and upper case. Nothing
-/// named so is ever pushed to a factory.
-pub fn is_industry_env(s: &str) -> bool {
-    s.strip_prefix("INDUSTRY_").is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    })
-}
-
-/// The settings of a factory's MCP server, which industry sets for a
-/// factory in `[workshop]` or `[concierge]` (tehas `host/docs/mcp-server.md`,
-/// "Switching it on").
-pub const MCP_SETTINGS: [&str; 3] = ["TEHAS_MCP", "TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"];
-
-/// The token a factory's cycles used before tehas v0.27.0, which refuses it:
-/// `factory create` leaves it out of the factory's tokens.
-pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";

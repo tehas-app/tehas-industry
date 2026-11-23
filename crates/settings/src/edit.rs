@@ -247,7 +247,7 @@ pub fn add(
     for e in entries {
         let e = e.map_err(|e| format!("{}: {e}", instance.display()))?;
         let file = e.file_name().to_string_lossy().into_owned();
-        if crate::view::push::instance_files().any(|f| f == file) && e.path().is_file() {
+        if crate::instance_files().any(|f| f == file) && e.path().is_file() {
             copy.push(file);
         } else {
             left.push(file);

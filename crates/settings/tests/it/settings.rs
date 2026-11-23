@@ -1308,13 +1308,11 @@ fn gateway_key_names() {
         settings::gateway_key_env("tehas-lab"),
         "INDUSTRY_GATEWAY_KEY_TEHAS_LAB"
     );
-    assert!(settings::view::push::is_industry_env(
+    assert!(settings::secrets::is_industry_env(
         "INDUSTRY_MODEL_TOKEN_MAIN"
     ));
-    assert!(!settings::view::push::is_industry_env("INDUSTRY_"));
-    assert!(!settings::view::push::is_industry_env(
-        "TEHAS_MODEL_KEY_MAIN"
-    ));
+    assert!(!settings::secrets::is_industry_env("INDUSTRY_"));
+    assert!(!settings::secrets::is_industry_env("TEHAS_MODEL_KEY_MAIN"));
 }
 
 // --- Millwright ----------------------------------------------------------------
@@ -3118,7 +3116,7 @@ fn dashboard_keys_setting_refused_in_instance_env() {
             "{line:?}: {p}"
         );
     }
-    assert!(settings::view::push::MCP_SETTINGS.contains(&"TEHAS_MCP_DASHBOARD_KEYS"));
+    assert!(settings::MCP_SETTINGS.contains(&"TEHAS_MCP_DASHBOARD_KEYS"));
 }
 
 #[test]
@@ -3139,7 +3137,7 @@ fn concierge_key_names() {
         settings::concierge_mcp_key_env("acme-web"),
         "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"
     );
-    assert!(settings::view::push::is_industry_env(
+    assert!(settings::secrets::is_industry_env(
         &settings::concierge_mcp_key_env("acme-web")
     ));
 }

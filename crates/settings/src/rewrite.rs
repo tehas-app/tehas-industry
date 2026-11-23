@@ -383,7 +383,7 @@ pub fn unused_secrets(text: &str) -> Vec<(String, String)> {
 
 /// What the upgrade says as it unsets `name`, or None for a name it keeps.
 fn why_unused(name: &str) -> Option<String> {
-    if name == crate::view::push::CYCLE_TOKEN {
+    if name == crate::CYCLE_TOKEN {
         Some(format!(
             "{name} unset: tehas no longer takes it, and 2.0 does not read it"
         ))

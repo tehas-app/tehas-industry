@@ -422,7 +422,8 @@ pub use atomic::write_atomic;
 pub use lock::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
 pub use rewrite::{Change, Rewrite, is_instance, rewrite, rewritten_copy, unused_secrets};
-use view::push::{CYCLE_TOKEN, MCP_SETTINGS, RoleModels, is_industry_env};
+use secrets::is_industry_env;
+use view::push::RoleModels;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -599,6 +600,14 @@ pub const MODELS: &str = "models.json";
 /// `factories/<name>/factory.toml`, as the settings repository names it.
 pub fn factory_file(name: &str) -> String {
     format!("factories/{name}/factory.toml")
+}
+
+/// The files of a factory's directory that are tehas's instance:
+/// [`FACTORY_FILES`] less `factory.toml`, which is industry's.
+pub fn instance_files() -> impl Iterator<Item = &'static str> {
+    FACTORY_FILES
+        .into_iter()
+        .filter(|file| *file != "factory.toml")
 }
 
 /// A factory's files the workshop reads when it starts, and whether the
@@ -1432,6 +1441,10 @@ pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
 /// The name of an app's deploy token in the app's own layer of the secrets.
 pub const DEPLOY_TOKEN: &str = "INDUSTRY_DEPLOY_TOKEN";
 
+/// The token a factory's cycles used before tehas v0.27.0, which refuses it:
+/// `factory create` leaves it out of the factory's tokens.
+pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
+
 /// The warnings about what is no longer used, from `secrets` (industry's
 /// shared layer as text): `INDUSTRY_GITHUB_APP_ID`, used while `[github]` is
 /// missing, where `industry github setup` keeps the ID until the settings
@@ -1898,6 +1911,11 @@ fn secret_owners(
 
 /// A gateway key is at least this long, so it cannot be guessed.
 pub const GATEWAY_KEY_MIN: usize = 32;
+
+/// The settings of a factory's MCP server, which industry sets for a
+/// factory in `[workshop]` or `[concierge]` (tehas `host/docs/mcp-server.md`,
+/// "Switching it on").
+pub const MCP_SETTINGS: [&str; 3] = ["TEHAS_MCP", "TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"];
 
 /// Whether `key` is one tehas takes in `TEHAS_MCP_KEYS`: at least 32
 /// characters of `A-Za-z0-9_-`. tehas stops the server on any other.
