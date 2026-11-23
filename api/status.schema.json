@@ -284,7 +284,7 @@
         "when": {"const": "after"},
         "key": {"type": "string", "description": "The event's identity within its name and factory."},
         "at": {"type": "string", "description": "When the fact happened, never when it was raised."},
-        "event": {"enum": ["cycle.started", "cycle.parked", "question.asked", "cycle.ended", "factory.limit-changed"]},
+        "event": {"enum": ["cycle.started", "cycle.parked", "question.asked", "cycle.ended", "change.offered", "factory.limit-changed", "ticket.acted", "ticket.closed", "change.merged"]},
         "data": {"type": "object", "description": "The name's payload, as tehas's events spec gives it. A field with no value is left out."}
       }
     },

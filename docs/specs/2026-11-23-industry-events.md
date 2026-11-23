@@ -12,10 +12,17 @@ Industry runs many factories. It learns what each one did by polling the
 factory API. This page says which of those facts industry raises as
 events, how it knows each one, and what waits for tehas.
 
-The design is tehas's, in tehas's `docs/specs/2026-11-22-events.md` (on
-tehas's `refactor/coding-standard-v2`, 0a44d46f). Industry copies it and
-does not depend on tehas's crate. That was agreed with tehas: the seam
-stays the factory API and the vendored files.
+The design is tehas's, in tehas's `docs/specs/2026-11-22-events.md`. Since
+I4's events pull request the types are tehas's own too: `wire::events`
+re-exports `tehas_ports::events` (names, payloads, keys, the envelope,
+`rfc3339`), vendored with the ports at `vendor/tehas/console/ports/`, so
+each has one owner. Industry keeps the witness and the raise points, and
+a small dispatcher that raises an envelope with its `source` until
+tehas-ports' own takes one (`Dispatcher::raise_envelope`, asked of tehas).
+A cycle is keyed on its cycle id alone: a line or a running cycle that
+prints none, no `how` or no end word raises nothing, since tehas 2.0
+prints them all (`cycle-ids`). What industry raises is held to tehas's
+event schemas (`vendor/tehas/api/event-*.schema.json`) by wire's tests.
 
 ## The words
 

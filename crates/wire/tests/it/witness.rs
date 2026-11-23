@@ -2,11 +2,10 @@
 //! first read, once per (name, key), the store's reset, a gap in history's
 //! numbers, and the limit compared, where a renewal is no event.
 
-use factory_api::KnownLimitState;
 use factory_api::{History, Limit, LimitSet};
 use serde_json::{Value, json};
 use wire::events::witness::{Gap, LimitSource, Witness, line_events};
-use wire::events::{Envelope, Event, How, Name, rfc3339};
+use wire::events::{Event, How, Name};
 
 const HISTORY: &str = include_str!("../../../../vendor/tehas/api/history.sample.json");
 
@@ -35,8 +34,11 @@ fn history(seqs: &[u64]) -> History {
     History::parse(&v.to_string()).unwrap()
 }
 
-fn at(text: &str) -> wire::events::At {
-    rfc3339::parse(text).unwrap()
+/// A time as the factory API's readers give it.
+fn at(text: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
 }
 
 /// Each event as "name key".
@@ -44,7 +46,7 @@ fn said(events: &[Event]) -> Vec<String> {
     events
         .iter()
         .map(|e| {
-            let env = Envelope::of(e.clone()).unwrap();
+            let env = wire::events::envelope(e.clone()).unwrap();
             format!("{} {}", e.name().as_str(), env.key.as_str())
         })
         .collect()
@@ -65,8 +67,12 @@ fn running(issue: u64, since: &str) -> factory_api::Running {
         round_limit: None,
         step_since: None,
         cycle: Some(format!("{issue}-{attempt}")),
-        how: None,
-        by: None,
+        how: Some(if attempt == 1 {
+            factory_api::How::Approved
+        } else {
+            factory_api::How::Hand
+        }),
+        by: (attempt == 1).then(|| "alice".to_owned()),
     }
 }
 
@@ -198,17 +204,20 @@ fn a_line_s_events_carry_its_fields() {
     let events = line_events(&h.cycles[0]).unwrap();
     let data: Vec<Value> = events
         .iter()
-        .map(|e| serde_json::to_value(Envelope::of(e.clone()).unwrap()).unwrap()["data"].clone())
+        .map(|e| {
+            serde_json::to_value(wire::events::envelope(e.clone()).unwrap()).unwrap()["data"]
+                .clone()
+        })
         .collect();
     assert_eq!(
         data,
         [
             json!({"cycle": "12-1", "blueprint": 12, "started": "2025-10-17T11:19:00Z",
                    "how": "approved", "by": "alice"}),
-            json!({"cycle": "12-1", "blueprint": 12, "started": "2025-10-17T11:19:00Z",
-                   "at": "2025-10-17T11:20:00Z", "end": "failed", "step": "develop",
-                   "cap": "step-failed:develop", "failureKind": "verify-failed",
-                   "failureCause": "exit-1", "change": 9}),
+            json!({"cycle": "12-1", "blueprint": 12, "at": "2025-10-17T11:20:00Z",
+                   "end": "failed", "step": "develop", "cap": "step-failed:develop",
+                   "failureKind": "verify-failed", "failureCause": "exit-1",
+                   "provider": false, "change": 9}),
             json!({"cycle": "12-1", "blueprint": 12, "started": "2025-10-17T11:19:00Z",
                    "ended": "2025-10-17T11:20:00Z", "end": "failed", "outcome": "failed",
                    "status": 10, "parked": true, "change": 9}),
@@ -216,36 +225,21 @@ fn a_line_s_events_carry_its_fields() {
     );
     // A start from status and one from history are the same fact.
     let mut w = Witness::default();
-    let mut r = running(12, "2025-10-17T11:19:00Z");
-    r.how = Some(factory_api::How::Approved);
-    r.by = Some("alice".into());
-    let from_status = w.running(&[r]).events;
+    let from_status = w.running(&[running(12, "2025-10-17T11:19:00Z")]).events;
     assert_eq!(from_status, [events[0].clone()]);
 }
 
-/// A factory that prints no cycle id keys a cycle by its issue and start,
-/// from status and from history alike.
+/// A line or a running cycle with no cycle id raises nothing: tehas 2.0
+/// prints the id in both, and a cycle is keyed on it alone.
 #[test]
-fn with_no_cycle_id_a_cycle_is_keyed_by_its_issue_and_start() {
+fn with_no_cycle_id_nothing_is_raised() {
     let mut h = history(&[2]);
     h.cycles[0].cycle = None;
-    let events = line_events(&h.cycles[0]).unwrap();
-    assert_eq!(
-        said(&events),
-        [
-            "cycle.started 12@2025-10-17T11:20:00Z",
-            "cycle.parked 12@2025-10-17T11:20:00Z",
-            "cycle.ended 12@2025-10-17T11:20:00Z",
-        ]
-    );
+    assert_eq!(line_events(&h.cycles[0]), None);
     let mut r = running(12, "2025-10-17T11:20:00Z");
     r.cycle = None;
     let mut w = Witness::default();
-    let from_status = w.running(&[r]).events;
-    assert_eq!(
-        said(&from_status),
-        ["cycle.started 12@2025-10-17T11:20:00Z"]
-    );
+    assert!(w.running(&[r]).events.is_empty());
 }
 
 #[test]
@@ -255,9 +249,9 @@ fn how_a_cycle_started_is_written_in_2_0_s_words() {
         Event::CycleStarted(s) => s.how,
         e => panic!("{e:?}"),
     };
-    assert_eq!(how(0), Some(How::Approved));
+    assert_eq!(how(0), How::Approved);
     assert_eq!(serde_json::to_value(how(0)).unwrap(), json!("approved"));
-    assert_eq!(how(1), Some(How::Hand));
+    assert_eq!(how(1), How::Hand);
 }
 
 fn limit(state: &str, cycles: u32, reason: Option<&str>, until: &str) -> Limit {
@@ -333,12 +327,13 @@ fn a_renewal_that_only_moves_until_is_no_event() {
             at("2026-11-23T08:04:00Z"),
         )
         .unwrap();
-    let env = Envelope::of(e).unwrap();
-    assert_eq!(env.event.name(), Name::LimitChanged);
+    let env = wire::events::envelope(e).unwrap();
+    assert_eq!(env.event.name(), Name::FactoryLimitChanged);
     assert_eq!(env.key.as_str(), "2026-11-23T08:04:00Z");
     assert_eq!(
         serde_json::to_value(&env).unwrap()["data"],
-        json!({"state": "ok", "cycles": 2, "plan": true, "until": "2026-11-23T08:05:30Z",
+        json!({"set": "2026-11-23T08:04:00Z", "state": "ok", "cycles": 2, "plan": true,
+               "until": "2026-11-23T08:05:30Z",
                "reason": "industry: held for a higher-priority project"})
     );
 }
@@ -359,12 +354,12 @@ fn a_clear_and_a_drain_are_changes() {
     let clear = factory_api::LimitShow::parse(r#"{"api": 1, "state": "none"}"#)
         .unwrap()
         .limit;
-    let Some(Event::LimitChanged(p)) =
+    let Some(Event::FactoryLimitChanged(p)) =
         w.limit_read(&clear, LimitSource::Limit, at("2026-11-23T08:00:30Z"))
     else {
         panic!("a clear is a change");
     };
-    assert_eq!(p.state, KnownLimitState::None);
+    assert_eq!(p.state, wire::events::LimitState::None);
     assert_eq!(p.until, None);
     // A drain, held until cleared.
     let drain = factory_api::LimitShow::parse(
@@ -372,7 +367,7 @@ fn a_clear_and_a_drain_are_changes() {
     )
     .unwrap()
     .limit;
-    let Some(Event::LimitChanged(p)) =
+    let Some(Event::FactoryLimitChanged(p)) =
         w.limit_read(&drain, LimitSource::Limit, at("2026-11-23T08:01:00Z"))
     else {
         panic!("a drain is a change");

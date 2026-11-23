@@ -76,7 +76,7 @@ fn cycles(heard: &Kept) -> Vec<String> {
     heard
         .lock()
         .unwrap()
-        .retain(|e| e.event.name() != Name::LimitChanged);
+        .retain(|e| e.event.name() != Name::FactoryLimitChanged);
     said(heard)
 }
 
@@ -130,7 +130,7 @@ async fn a_cycle_s_start_and_end_are_raised_once_and_are_what_its_history_line_s
     heard
         .lock()
         .unwrap()
-        .retain(|e| e.event.name() != Name::LimitChanged);
+        .retain(|e| e.event.name() != Name::FactoryLimitChanged);
     let pushed_start = heard.lock().unwrap()[0].clone();
     assert_eq!(cycles(&heard), ["a cycle.started 12-2"]);
 
@@ -149,7 +149,7 @@ async fn a_cycle_s_start_and_end_are_raised_once_and_are_what_its_history_line_s
     heard
         .lock()
         .unwrap()
-        .retain(|e| e.event.name() != Name::LimitChanged);
+        .retain(|e| e.event.name() != Name::FactoryLimitChanged);
     let pushed: Vec<Envelope> = heard.lock().unwrap().clone();
     assert_eq!(
         cycles(&heard),
@@ -162,7 +162,7 @@ async fn a_cycle_s_start_and_end_are_raised_once_and_are_what_its_history_line_s
     let pulled: Vec<Envelope> = line_events(&line.cycles[0])
         .unwrap()
         .into_iter()
-        .map(|e| Envelope::of(e).unwrap())
+        .map(|e| wire::events::envelope(e).unwrap())
         .collect();
     let mut all = vec![pushed_start];
     all.extend(pushed);
@@ -251,7 +251,8 @@ async fn a_limit_industry_sets_is_raised_once_and_is_what_the_next_read_shows() 
             read.cycles,
             read.plan,
             read.reason.as_deref(),
-            read.until.map(|t| rfc3339::text(&t))
+            read.until
+                .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         ),
         (
             data["cycles"].as_u64().map(|c| c as u32),
@@ -301,7 +302,7 @@ async fn a_limit_a_person_sets_is_raised_from_the_poll_that_sees_it() {
         said(&heard),
         ["a factory.limit-changed 2027-01-15T08:00:30Z"]
     );
-    assert_eq!(pushed.event.name(), Name::LimitChanged);
+    assert_eq!(pushed.event.name(), Name::FactoryLimitChanged);
 
     // Pull: a witness that knew the limit before, reading the factory's
     // limit now, sees the same change with the same values.
@@ -309,21 +310,13 @@ async fn a_limit_a_person_sets_is_raised_from_the_poll_that_sees_it() {
     let mut r = room.clone();
     r["api"] = json!(1);
     let before = LimitShow::parse(&r.to_string()).unwrap().limit;
-    w.limit_read(
-        &before,
-        LimitSource::Limit,
-        rfc3339::parse("2027-01-15T08:00:00Z").unwrap(),
-    );
+    w.limit_read(&before, LimitSource::Limit, time("2027-01-15T08:00:00Z"));
     let mut p = person.clone();
     p["api"] = json!(1);
     let now = LimitShow::parse(&p.to_string()).unwrap().limit;
     let pulled = w
-        .limit_read(
-            &now,
-            LimitSource::Limit,
-            rfc3339::parse("2027-01-15T08:00:30Z").unwrap(),
-        )
-        .map(|e| Envelope::of(e).unwrap())
+        .limit_read(&now, LimitSource::Limit, time("2027-01-15T08:00:30Z"))
+        .map(|e| wire::events::envelope(e).unwrap())
         .unwrap();
     assert_eq!(pulled.event, pushed.event);
     assert_eq!(pulled.key, pushed.key);
@@ -416,7 +409,7 @@ async fn the_snapshot_keeps_the_newest_events_raised() {
     let mut m = Memory::default();
     turn(&fake, &mut m, T, &events).await;
     let kept = recent.envelopes();
-    let names: Vec<String> = kept.iter().filter_map(Envelope::id).collect();
+    let names: Vec<String> = kept.iter().filter_map(wire::events::id).collect();
     assert!(
         names.contains(&"a cycle.started 12-2".to_owned()),
         "{names:?}"
@@ -428,19 +421,28 @@ async fn the_snapshot_keeps_the_newest_events_raised() {
     let mut b = Builder::new();
     more.listen(&mut b);
     let d = b.build();
-    let at = rfc3339::parse("2026-11-22T11:20:00Z").unwrap();
+    let at = rfc3339::read("2026-11-22T11:20:00Z").unwrap();
     let source = wire::events::Source::new("a").unwrap();
     for n in 1..=(EVENTS_KEPT as u64 + 3) {
+        let blueprint = wire::events::BlueprintNo::new(n).unwrap();
         let p = wire::events::CycleStarted {
-            cycle: None,
-            blueprint: n,
+            cycle: wire::events::CycleId::new(blueprint, std::num::NonZeroU32::MIN).unwrap(),
+            blueprint,
+            ticket: None,
             started: at,
-            how: None,
+            how: wire::events::How::Hand,
             by: None,
         };
         d.raise_envelope(&Envelope::new(p).from(source.clone()));
     }
     let kept = more.envelopes();
     assert_eq!(kept.len(), EVENTS_KEPT);
-    assert_eq!(kept[0].key.as_str(), "4@2026-11-22T11:20:00Z");
+    assert_eq!(kept[0].key.as_str(), "4-1");
+}
+
+/// A time as the factory API's readers give it.
+fn time(text: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
 }
