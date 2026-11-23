@@ -1023,6 +1023,10 @@ pub struct PluginSkills {
     /// The host's word, as tehas printed it.
     pub chat: String,
     pub skills: Vec<Skill>,
+    /// Fields tehas adds within 2.x, passed on as tehas printed them: the
+    /// skills routes promise their readers new optional fields as they come.
+    #[serde(flatten)]
+    pub(crate) more: serde_json::Map<String, Value>,
 }
 
 /// One skill of a plugin, at the plugin's pin.
@@ -1036,6 +1040,9 @@ pub struct Skill {
     pub chats: Vec<String>,
     pub text: String,
     pub sha256: String,
+    /// Fields tehas adds within 2.x, passed on as tehas printed them.
+    #[serde(flatten)]
+    pub(crate) more: serde_json::Map<String, Value>,
 }
 
 impl PluginSkills {
@@ -1045,6 +1052,7 @@ impl PluginSkills {
             api: V1,
             chat: chat.word().to_owned(),
             skills: Vec::new(),
+            more: serde_json::Map::new(),
         }
     }
 
