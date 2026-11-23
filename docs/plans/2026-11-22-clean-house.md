@@ -149,7 +149,7 @@ findings merged into one row. "Public" means named in
 
 | What | Where | Public? | Readers | Removal |
 |---|---|---|---|---|
-| `[workshop] retract_links`: setting it false keeps the pre-1.0 behaviour of not retracting links | settings lib.rs:747-759, 2409, 3000, 4989; workshop main.rs:364, 665, watch.rs:74, 273; queue fields.rs:70 | yes (contract.md:532, surface:1204) | workshop field sync | Upgrade removes the key and reports it, naming factories that had it false, since their behaviour changes. Then always retract. Update the contract and surface, and add it to retired.names. |
+| `[workshop] retract_links`: setting it false keeps the pre-1.0 behaviour of not retracting links | settings lib.rs:747-759, 2409, 3000, 4989; workshop main.rs:364, 665, watch.rs:74, 273; queue fields.rs:70 | yes (contract.md:532, surface:1204) | workshop field sync | Upgrade removes the key and reports it, naming factories that had it false, since their behaviour changes. Then always retract. Update the contract and surface, and add it to retired.names. Done (#PRNUM): 1.0 read the key, true by default, so a 1.0.x factory.toml may hold it. The rewrite now reads each factory's factory.toml (`rewrite_factory`, from #1581's first draft): a bool goes, and a `false` names the factory in the change. A value that is not a bool is left for the loader, as 1.0 refused it. Four cleaned fixtures and an as-is case. `queue::fields::retract` takes no options, and `Options::retract`, `Rules::retract` and the watch's `retract_links` go. The deploy README's way to hold it off goes. |
 | Terminal chat experiment: `[workshop] terminal_chat`, `/host/cli/sign-in` and `/host/cli/ticket/{n}`, the bridge field `chat`, terminal sign-ins in workshop-auth | settings lib.rs:160-162, 1121-1123, 2778, 5547; workshop main.rs:919, web.rs:393-433, 2324-2530, terminal.rs; workshop-auth auth.rs:78-90, 202-300; xtask surface/mod.rs:79-85; deploy/README.md:1395-1417; docs/specs/2026-11-11-terminal-chat.md; contract.md:388, 553 | no (building) | workshop behind the setting, workshop-auth | Waits on work-a7. Check whether tehas 2.0 has a `tehas chat` client. Findings disagree, and the vendored 2.0 surface has none. Upgrade removes `terminal_chat` and reports it. Delete the code, the routes and the field. Mark the spec withdrawn. Add the names to retired.names. |
 
 ## Dead commands
@@ -341,6 +341,8 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     and behaviour changes. The upgrade report names the factories
     affected. Adds its rewrite and fixture to pull request 1's, reading
     each factory.toml.
+    Done (#PRNUM): the contract's "The retraction of \"blocked by\" links
+    cannot be held off", and docs/upgrade-2.0.md lists the key.
 16. **Dead tick path,** in the `tehas question` pull request, as the owner
     said. Done in #1562.
 17. **At the trio's signed pull:** LOWEST v2.0.0, OPTIONAL folded into
