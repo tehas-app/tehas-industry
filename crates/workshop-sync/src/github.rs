@@ -387,14 +387,14 @@ pub fn state_live(
     if labels.contains(PLANNING) {
         return State::Planning;
     }
-    if let Some(p) = ticket::label::phase(labels.iter().copied()) {
-        return State::Phase(p.to_owned());
-    }
     // Industry's cross-project hold, which moved here with the factory's
     // improvement loop: such a finding is held as one in review is, never
     // marked to start.
     if ticket::industry::held(|l| labels.contains(l)) {
         return State::Held;
+    }
+    if let Some(p) = ticket::phase_of(&labels) {
+        return State::Phase(p.to_owned());
     }
     // As the dispatcher reads it, links before the label: a link to an open
     // issue holds whatever the labels (`links_ok`). A link the queue cannot

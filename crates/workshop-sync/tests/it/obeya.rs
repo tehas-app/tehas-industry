@@ -1097,3 +1097,12 @@ fn obeya_is_asked_at_its_door_under_its_own_name() {
     assert_eq!(o.door(), Some(door));
     assert_eq!(o.authority(), "obeya.tehas:8080");
 }
+
+#[test]
+fn a_plugins_phase_has_its_name_as_a_field_of_the_state() {
+    let v = obeya::state(&Ticket::Phase("tehas:p-audit-review".into()));
+    assert_eq!(v["kind"], "phase");
+    assert_eq!(v["phase"], "tehas:p-audit-review");
+    assert_eq!(v["says"], "In tehas:p-audit-review");
+    assert!(obeya::state(&Ticket::Running).get("phase").is_none());
+}

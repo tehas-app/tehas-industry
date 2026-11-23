@@ -935,3 +935,37 @@ fn a_plugins_phase_is_kept_and_said_by_its_labels_name() {
     );
     assert_eq!(words(phase, false, None), "this left tehas:p-audit-review");
 }
+
+#[test]
+fn a_ticket_in_a_plugins_phase_is_not_started_held_or_planned() {
+    let now = Ticket::Phase("tehas:p-audit-review".into());
+    let why = "It is in tehas:p-audit-review, which the factory moves on.";
+    for a in [
+        Action::Start,
+        Action::Plan,
+        Action::Refine,
+        Action::Hold {
+            reason: "wait".into(),
+        },
+    ] {
+        assert_eq!(act(&now, &a, "janit").unwrap_err(), why, "{a:?}");
+    }
+    assert!(act(&now, &Action::Top, "janit").is_ok());
+}
+
+#[test]
+fn a_label_that_says_more_wins_over_a_plugins_phase() {
+    let phase = "tehas:p-audit-review";
+    assert_eq!(
+        read(&labels(&[phase, "tehas:awaiting-merge"]), &[], false, None),
+        Ticket::InReview
+    );
+    assert_eq!(
+        read(&labels(&[phase, "tehas:question"]), &[], false, None),
+        Ticket::Question
+    );
+    assert_eq!(
+        read(&labels(&[phase]), &[], false, Some(&hold(&[]))),
+        Ticket::Held(hold(&[]))
+    );
+}

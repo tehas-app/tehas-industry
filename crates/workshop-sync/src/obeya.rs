@@ -282,6 +282,27 @@ pub fn millwright_acts(issue: &Value, n: u64) -> Vec<Value> {
         .collect()
 }
 
+/// A ticket's state as Obeya reads it: its kind, the sentence and the
+/// tone, and for a plugin's phase its label's name as `phase`, so Obeya
+/// need not read the sentence for it.
+pub fn state(now: &Ticket) -> Value {
+    let mut v = json!({
+        "kind": kind(now),
+        "says": queue::ticket::says(now),
+        "tone": ticket_chat::tone(now),
+    });
+    with_phase(&mut v, now);
+    v
+}
+
+/// For a plugin's phase, its label's name as the state's `phase`: the one
+/// place Obeya's rows and its ticket answer both get it from.
+pub fn with_phase(state: &mut Value, now: &Ticket) {
+    if let Ticket::Phase(p) = now {
+        state["phase"] = json!(p);
+    }
+}
+
 /// The labels a person sees: none of the tehas labels industry knows, nor
 /// industry's own. A tehas label it does not know, as a plugin's phase,
 /// is shown by its name.
@@ -390,11 +411,7 @@ pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
         "url": issue["url"].as_str(),
         "author": issue["author"]["login"].as_str(),
         "createdAt": github::created(issue),
-        "state": {
-            "kind": kind(&now),
-            "says": queue::ticket::says(&now),
-            "tone": ticket_chat::tone(&now),
-        },
+        "state": state(&now),
         "hold": hold,
         "waits": ticket_chat::waits_of(view, n),
         "epic": epic,

@@ -277,6 +277,22 @@ pub mod industry {
     }
 }
 
+/// The plugin's phase an issue stands in, by its labels: the one answer
+/// [`read`] and the queue's reading of an issue both ask, so the ticket
+/// page, Obeya and the queue agree on it. A phase says less than a person
+/// needed, a question, a pull request that waits for a merge or industry's
+/// cross-project hold, so with any of them on there is none. A run, a
+/// planning turn and a refresh each reader takes before it asks.
+pub fn phase_of<'a>(labels: &BTreeSet<&'a str>) -> Option<&'a str> {
+    let has = |l: &str| labels.contains(l);
+    let says_more =
+        has(NEEDS_PERSON) || has(QUESTION) || has(AWAITING_MERGE) || industry::held(has);
+    if says_more {
+        return None;
+    }
+    label::phase(labels.iter().copied())
+}
+
 /// How a hold comment begins. What follows on the line is `by=<login>` and,
 /// when it waited on tickets, `waited_on=<n>,<n>`.
 pub const HOLD_MARKER: &str = "<!-- industry:hold";
@@ -469,11 +485,11 @@ pub fn read(labels: &BTreeSet<&str>, waits: &[u64], unnamed: bool, hold: Option<
     if has(QUESTION) {
         return Ticket::Question;
     }
-    if let Some(p) = label::phase(labels.iter().copied()) {
-        return Ticket::Phase(p.to_owned());
-    }
     if has(AWAITING_MERGE) {
         return Ticket::InReview;
+    }
+    if let Some(p) = phase_of(labels) {
+        return Ticket::Phase(p.to_owned());
     }
     if !waits.is_empty() {
         return Ticket::Waits(waits.to_vec());
@@ -566,6 +582,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
                 Ticket::InReview => {
                     return Err("Its pull request waits for a merge; it cannot be held.".into());
                 }
+                Ticket::Phase(p) => return Err(in_phase(p)),
                 _ => return Err("This ticket is done.".into()),
             };
             let remove = if waited_on.is_empty() {
@@ -619,6 +636,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
                 (_, Ticket::Question) => Err("A question waits for an answer first.".into()),
                 (_, Ticket::NeedsPerson) => Err("It stopped. Try it again first.".into()),
                 (_, Ticket::InReview) => Err("Its pull request waits for a merge.".into()),
+                (_, Ticket::Phase(p)) => Err(in_phase(p)),
                 _ => Err("This ticket is done.".into()),
             }
         }
@@ -736,6 +754,12 @@ pub const ANSWER_UNWRITTEN: &str =
 pub const BLOCKED_WHY: &str = "It is blocked on a ticket that cannot be named here: a link to \
 another repository, or a blocked marker or link list that does not read. It can be assigned \
 to be worked on once that is mended or closes.";
+
+/// Why a ticket in a plugin's phase cannot be started, held or planned:
+/// the factory moves it on, by the plugin's own steps.
+fn in_phase(phase: &str) -> String {
+    format!("It is in {phase}, which the factory moves on.")
+}
 
 /// Why nothing may be logged now, or `None`: work runs on the ticket.
 pub fn locked(now: &Ticket) -> Option<String> {

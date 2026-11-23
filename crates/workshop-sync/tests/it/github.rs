@@ -3375,3 +3375,37 @@ fn an_issue_in_a_plugins_phase_is_in_the_queue_by_its_labels_name() {
         State::Running
     );
 }
+
+/// The ticket page and the queue read a plugin's phase in one order
+/// (`queue::ticket::phase_of`): with a label that says more on, neither
+/// shows the phase.
+#[test]
+fn the_queue_and_the_ticket_agree_on_a_plugins_phase() {
+    let phase = "tehas:p-audit-review";
+    let cases: [&[&str]; 6] = [
+        &[phase],
+        &[phase, "tehas:ready"],
+        &[phase, "needs-human-attention"],
+        &[phase, "tehas:question"],
+        &[phase, "tehas:awaiting-merge"],
+        &[phase, "tehas:improvement", "cross-project"],
+    ];
+    for (i, labels) in cases.iter().enumerate() {
+        let nodes: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
+        let issue = json!({"number": 5, "labels": {"nodes": nodes}});
+        let named: BTreeSet<&str> = labels.iter().copied().collect();
+        let on_page = queue::ticket::read(&named, &[], false, None);
+        let in_queue = state(&issue, &none(), &set(&[5]), &markers());
+        let shown = i < 2;
+        assert_eq!(
+            matches!(on_page, queue::ticket::Ticket::Phase(_)),
+            shown,
+            "{labels:?}: {on_page:?}"
+        );
+        assert_eq!(
+            matches!(in_queue, State::Phase(_)),
+            shown,
+            "{labels:?}: {in_queue:?}"
+        );
+    }
+}

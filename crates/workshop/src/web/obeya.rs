@@ -1125,6 +1125,7 @@ impl App {
         });
         v["walk"] = json!({ "may_withdraw": withdraw && free, "may_change": change && free });
         v["state"]["kind"] = json!(rules::kind(&now_is));
+        rules::with_phase(&mut v["state"], &now_is);
         v["text"] = json!(issue_text(&issue));
         let writers = self
             .writers(

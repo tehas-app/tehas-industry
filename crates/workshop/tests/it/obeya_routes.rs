@@ -3611,6 +3611,17 @@ async fn the_samples_are_what_the_routes_answer() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/435", None).await;
     samples::check("ticket.stopped.json", answer(status, body));
+    // A ticket in a plugin's phase, which Obeya reads by `state.phase`.
+    let r = rig().await;
+    r.tracker
+        .issues
+        .lock()
+        .unwrap()
+        .insert(436, issue(436, &["tehas:p-audit-review"], vec![]));
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "ticket/436", None).await;
+    assert_eq!(body["state"]["phase"], "tehas:p-audit-review", "{body}");
+    samples::check("ticket.phase.json", answer(status, body));
 
     // Before the first sync, nothing is guessed.
     let r = rig_with(false).await;
