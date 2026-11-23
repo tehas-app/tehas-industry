@@ -692,7 +692,7 @@ cycle, so millwright no longer decides `change`.
 | --- | --- | --- |
 | `factory_api::NEEDED` holds `HOST_START` (`host-start`), and `OPTIONAL` no longer does. A factory whose `tehas api` lacks it is not managed: the loop says "not managed: the factory lacks \"host-start\"", and the batch millwright skips it | `factory-api` const (its value and array length); `feature-word` | The loop and every caller of `Api::check_manageable`; the batch millwright. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, and drive a tehas release that lists `host-start`, so they are not affected |
 | The decision comment for a retry says "Millwright approves it from the host now, with `tehas start`, for `<login>`'s approval". The line "Millwright applies `tehas:ready` now; the dispatcher starts the cycle within the millwright's grant." is gone | comment text, not promised | People reading the issue |
-| The marker action `change` is gone: millwright writes only `retry`, `person` and `ask`. A comment written before with `action=change` still reads as a start, so it still counts against the limit | `marker-action` | tehas's dispatcher, which read `change` under the grant and reads none under `tehas start`; the millwright skills (their text changes in the skills pull request, which adds `action=change` to `retired.names`) |
+| The marker action `change` is gone: millwright writes only `retry`, `person` and `ask`. A comment written before with `action=change` still reads as a start, so it still counts against the limit | `marker-action` | tehas's dispatcher, which read `change` under the grant and reads none under `tehas start`; the millwright skills (their text changed, and `action=change` joined `retired.names`, when the grant went: "The millwright's grant is gone") |
 | A question the script asks itself, not the model, ends with `<!-- tehas:millwright asked=<key> -->` (key `no-park`). Millwright knows it asked by that line, so the question's words may change. A comment from before the line is known by the words it was asked in until 2.0 ships | `marker` (added) | Millwright itself |
 
 Gone with it, all internal: the millwright crate's `StartBy` and
@@ -737,15 +737,20 @@ Not on the list, and gone with it:
   sessions' `Spec::instance_env` and `Reach::instance_env`, which only the
   feed read.
 - The millwright skill's grant mode (`references/grant.md`) and every
-  mention of the grant, the feed and the label start. Who starts work is
-  now one rule (`references/feed.md`, "Who starts work"), and the adapter's
-  README says how tehas 2.0 takes a start ("Who starts a cycle").
+  mention of the grant, the feed and the label start. The core keeps only
+  the rule every factory shares (`references/feed.md`, "Who starts work":
+  a start rests on a person's approval, the chat prepares the work and asks
+  the person, and the queue's order is `scripts/queue`'s). How tehas 2.0
+  takes a start and who retries a stopped run are said once, in the tehas
+  adapter's README ("Who starts a cycle").
 - `millwright-grant` and `fixer-grant` leave factory-api's test fixtures.
   No public `factory-api` item changes, so the end-to-end tests, which use
   only `Api`, `LimitSet`, `LimitShow` and `LimitState`, are not affected.
 - `retired.names` gains `MW_FEED`, `MW_GRANT`, `line::Feed`, `mw_feed`,
-  `max_starts`, `millwright-grant`, `fixer-grant` and `action=change`, now
-  that the skills no longer name it.
+  `workshop_sessions::feed`, `feed::pass_prompt`, `max_starts`,
+  `millwright-grant`, `fixer-grant`, `references/grant.md`, `Grant mode`,
+  `tehas:prototype`, `DROPPED_UPSTREAM`, and `action=change`, now that the
+  skills no longer name it.
 
 ### All hands is gone
 

@@ -215,8 +215,9 @@ epic's part under `TEHAS_MILLWRIGHT_EPICS` (see "Epics made ready"). tehas
 reads `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and
 `TEHAS_MILLWRIGHT_MAX_RETRIES` no more, and industry's config rewrite drops
 them from `instance.env`. `tehas:millwright-escalated` says a person
-decides. The order of the queue is `scripts/queue`'s, never a `tehas order
-set` of your own: the workshop replaces the order on its next sync.
+decides. A `tehas order set` of your own does not last: the workshop
+replaces the order on its next sync (`../../references/feed.md`, "Who
+starts work").
 
 A retry goes from the host. Industry's hourly millwright run (`industry
 millwright`) starts a stopped issue with `tehas start <n>`, on the approval

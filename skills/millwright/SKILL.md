@@ -224,8 +224,8 @@ ready.
   every number it prints. On 2 nothing was read: hold the ready. On 3 the
   issue names no paths: compare by hand first.
 - The factory takes a start from your label ("Who starts work"): the
-  millwright's own `tehas:ready` starts nothing but an epic's part where the
-  adapter says so. Anything else goes to the person.
+  millwright's own approval starts nothing, save where the adapter says
+  so. Anything else goes to the person.
 
 ## File a finding
 

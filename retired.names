@@ -719,18 +719,24 @@ obeya::on(	#1620
 
 # tehas 2.0 drops the millwright's grant (tehas#2894) and the prototype
 # label and kind (tehas#2899), vendored at 40ee4124. The feed and the chat's
-# grant setting go from industry; millwright's start limit is its own
-# constant (millwright::facts::MAX_STARTS). The label held apart until
-# tehas dropped it was the last, so the hold goes too. TEHAS_MILLWRIGHT_FEED
-# and the other grant settings are not here: the config rewrite names them
-# to drop them.
-\bMW_FEED\b	tehas#2894
-\bMW_GRANT\b	tehas#2894
-line::Feed	tehas#2894
-\bmw_feed\b	tehas#2894
-\bmax_starts\b	tehas#2894
-millwright-grant	tehas#2894
-fixer-grant	tehas#2894
-action=change	tehas#2894
-tehas:prototype	tehas#2899
-\bDROPPED_UPSTREAM\b	tehas#2899
+# grant setting go from industry, and the skill's grant mode with them;
+# millwright's start limit is its own constant (millwright::facts::MAX_STARTS).
+# The label held apart until tehas dropped it was the last, so the hold goes
+# too. TEHAS_MILLWRIGHT_FEED and the other grant settings are not here: the
+# config rewrite names them to drop them. Nor are the sessions' Spec and
+# Reach instance_env fields: the word is live in settings' rewrite and the
+# workshop's config, and a field is never written by its type's path.
+\bMW_FEED\b	#1627
+\bMW_GRANT\b	#1627
+line::Feed	#1627
+\bmw_feed\b	#1627
+workshop_sessions::feed	#1627
+feed::pass_prompt	#1627
+\bmax_starts\b	#1627
+millwright-grant	#1627
+fixer-grant	#1627
+action=change	#1627
+references/grant.md	#1627
+Grant mode	#1627
+tehas:prototype	#1627
+\bDROPPED_UPSTREAM\b	#1627

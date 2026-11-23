@@ -87,36 +87,27 @@ Do not flood the queue. A long queue of doubtful issues only produces stops.
 
 ## Who starts work
 
-tehas 2.0 starts a cycle only on a person's approval: a `tehas:ready` from
-an allowed labeller, or `tehas start` from the host on that person's
-approval. The millwright's own `tehas:ready` starts nothing, save an epic's
-part where the adapter's README says so ("Who starts a cycle"), and the
-factory takes it off as an outsider's. So in the chat, whose `gh` is the
-millwright's login:
+A start rests on a person's approval. The millwright's own approval
+starts nothing, save where the adapter says the factory takes it. So
+whatever starts work (a new or reshaped issue's first approval, a retry
+with guidance or a changed body, a planning session, a refine again after
+one that failed) is prepared by the millwright, then asked of the person
+in the chat with the issue's link. A first approval is asked in the pass's
+approval digest, never on its own. How the factory takes a start, and
+who retries a stopped run, is the adapter's README ("Who starts a cycle"
+in the tehas adapter). In a session of a person's own whose login the
+factory takes as theirs, a ready is that person's approval, given after the
+checks of "Before any ready".
 
-- A stopped issue a person approved, its body unchanged since, is retried by
-  industry's hourly millwright run from the host, with `tehas start`, at most
-  twice after that approval. Do not label it. Guidance for the retry, or a
-  body change, goes to the person: a change to the body ends the approval,
-  so the requeue is theirs.
-- Anything else that starts work (a new or reshaped issue's first approval,
-  a planning session, a refine again after one that failed) is prepared by
-  the millwright, then asked of the person in the chat with the issue's
-  link. A first approval is asked in the pass's approval digest, never on
-  its own.
-- In a session of a person's own whose `gh` is an allowed labeller's, a
-  ready is that person's approval, given after the checks of "Before any
-  ready".
-
-Set the queue's order only with `scripts/queue`: `industry-workshop` sends
-its ranking with `tehas order set` on every sync, so never set the order by
-hand. A state `scripts/queue` prints (`Running`, `Held`, `InReview`,
+The queue's order is `scripts/queue`'s alone: `industry-workshop` sends its
+ranking to the factory on every sync, so an order set any other way does not
+last. A state `scripts/queue` prints (`Running`, `Held`, `InReview`,
 `NeedsApproval`) is the queue's own reading, not evidence of who holds a
-ticket: before you say a person or a session holds one, or that it waits
-on an approval, confirm it from the issue's labels and its label events
-(who added or removed which, and when). `tehas:blocked` is still set by
-hand, with its `by=` marker, when an issue must wait for another; the queue
-reads it and does not start the issue before its blockers close.
+ticket: before you say a person or a session holds one, or that it waits on
+an approval, confirm it from the issue's labels and its label events (who
+added or removed which, and when). `tehas:blocked` is still set by hand,
+with its `by=` marker, when an issue must wait for another; the queue reads
+it and does not start the issue before its blockers close.
 
 Keep the line full. When nothing shaped is left, shape the next work in the
 same pass: the open epics' parts, true backlog items, industry's cycle
