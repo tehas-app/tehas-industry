@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use testing::TestDir;
 use wizard::Secret;
-use wizard::checkout::Checkout;
+use wizard::tools::Checkout;
 
 fn dir(name: &str) -> TestDir {
     TestDir::new(&format!("wizard-checkout-{name}"))
@@ -261,8 +261,8 @@ async fn a_try_read_during_a_refresh_is_busy_and_does_not_wait() {
     let c2 = c.clone();
     let refresh = tokio::spawn(async move { c2.refresh(&Secret::new("t")).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(c.try_file("f.txt", 1, 5), Err(wizard::checkout::Busy));
-    assert_eq!(c.try_search("done", false), Err(wizard::checkout::Busy));
+    assert_eq!(c.try_file("f.txt", 1, 5), Err(wizard::tools::Busy));
+    assert_eq!(c.try_search("done", false), Err(wizard::tools::Busy));
     refresh.await.unwrap().unwrap();
     assert_eq!(c.try_file("f.txt", 1, 5), Ok(Ok("done".to_owned())));
 }

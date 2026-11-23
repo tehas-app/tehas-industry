@@ -22,14 +22,10 @@ struct Found {
     results: Vec<Memory>,
 }
 
-/// Up to five memories of `project` near `topic`. Without `vipune` on the
-/// machine, after a failure, a timeout, or an answer that is too large or
-/// does not read, the list is empty and one line is logged.
-pub async fn search(project: &str, topic: &str) -> Vec<Memory> {
-    search_with("vipune", project, topic).await
-}
-
-/// The same with another binary. For tests.
+/// Up to five memories of `project` near `topic`, asked of `bin` (`vipune`,
+/// or a test's stand-in). Without it on the machine, after a failure, a
+/// timeout, or an answer that is too large or does not read, the list is
+/// empty and one line is logged.
 pub async fn search_with(bin: &str, project: &str, topic: &str) -> Vec<Memory> {
     // A name that starts with a dash would be read as a flag.
     if project.is_empty() || project.starts_with('-') || topic.trim().is_empty() {

@@ -12,9 +12,9 @@ use hyper::{HeaderMap, Request};
 use serde_json::{Value, json};
 use settings::WizardLimits;
 use wizard::Secret;
+use wizard::Workshop;
 use wizard::decide::Kind;
 use wizard::web::{self, App};
-use wizard::workshop::Workshop;
 
 const NOW: i64 = 1_800_000_000;
 const DAY: i64 = 86_400;
@@ -958,9 +958,8 @@ async fn a_call_s_session_is_what_the_read_token_is_asked_with() {
     };
     let (mut tools, _) = common::tools(&dir, &github.url);
     // No git: the checkout's refresh fails at once and reaches no network.
-    tools.checkout = Arc::new(
-        wizard::checkout::Checkout::at(&dir.join("checkout"), "acme/app").with_git("false"),
-    );
+    tools.checkout =
+        Arc::new(wizard::tools::Checkout::at(&dir.join("checkout"), "acme/app").with_git("false"));
     tools.token = Arc::new(wizard::Token::from_workshop(
         Arc::new(reach("wizard-key")),
         "acme",
