@@ -471,7 +471,6 @@ fn line_record(factory: &str, at: i64) -> String {
             "oldest_approval": 16 * 86_400,
         },
         "shift": null,
-        "feed": { "on": false, "from": "TEHAS_MILLWRIGHT_FEED unset in factories/acme-web/instance.env" },
     })
     .to_string()
 }
@@ -561,7 +560,7 @@ fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
     assert!(
         fresh.contains(
             "line: 2 can start, 71 need approval (oldest 16 days), 0 wait, 3 stuck, 1 running; \
-             1 busy of 2 allowed; feed off; recorded 60 s ago"
+             1 busy of 2 allowed; recorded 60 s ago"
         ),
         "{fresh}"
     );

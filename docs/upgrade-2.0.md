@@ -92,6 +92,12 @@ In the settings:
   `TEHAS_OUTSOURCE_PROXY_IDLE` in a factory's `instance.env`. Outsource,
   its model proxy and its contractors left tehas core in 2.0, and tehas no
   longer reads them. No release had outsource on.
+- `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and
+  `TEHAS_MILLWRIGHT_MAX_RETRIES` in a factory's `instance.env`. tehas 2.0
+  dropped the millwright's grant, and tehas no longer reads them.
+  Industry's millwright starts an issue at most twice after a person
+  approved it, a limit of its own. `TEHAS_MILLWRIGHT_APP` stays: industry
+  still writes it.
 - Any `TEHAS_FIXER_<name>` line in a factory's `instance.env`,
   millwright's names before the rename. Nothing reads them.
 - `[mcp]` in `industry.toml`, the settings of industry's own MCP server,

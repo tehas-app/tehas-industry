@@ -298,7 +298,10 @@ docs' history names `tehas-app/tehas` as the factory's repository.
   after, closed ones included; the `skip` mark goes, and tehas adds no
   `tehas:idea` label. `label::DROPPED_UPSTREAM` loses `tehas:prototype`
   when tehas drops it; T14 (tehas#2877, vendored at 6625b5f2) kept it in
-  `labels.tsv`, so it stays held apart. Its readers: the workshop's ticket page,
+  `labels.tsv`, so it stayed held apart. Done: tehas#2899 dropped the label
+  and the prototype kind (vendored at 40ee4124), so the hold had nothing
+  left to hold and went with its test, and `tehas:prototype` and
+  `DROPPED_UPSTREAM` are in `retired.names`. Its readers: the workshop's ticket page,
   and Obeya, whose progress lines carry the renamed stage
   (tehas-obeya#80). `factory create` starts the edge router where
   `tehas-preview.timer` is enabled, no longer asking for
@@ -1307,7 +1310,7 @@ the tables below:
 | Outsource (`TEHAS_OUTSOURCE*`, `tehas outsource`, `flags.outsource`) | None in code. The contract's building list names the contractors view (#1387). `crates/factory-api/src/tests/factory_api.rs` (`the_vendored_lab_status_reads`) reads `vendor/tehas/api/status.lab.json` | No | None. #1387 was building, not built | **Done (tehas#2886, vendored at 2c892c20, this PR)**: the pull dropped the ten `TEHAS_OUTSOURCE*` settings, `tehas outsource`, `flags.outsource`, `status.contractors` and `api/status.outsourced.json`. The lab sample stayed (it now names `plugins`), so its test stands unchanged. The contract drops the #1387 line and gains "Outsource leaves tehas core"; closing #1387 as not planned (the owner, 2026-11-22, tehas#2838) is the owner's. The config rewrite drops the ten settings from a factory's `instance.env` (fixture `instance-env-outsource`). No `retired.names` entry. |
 | Model proxy (`TEHAS_OUTSOURCE_PROXY_*`) | None. Vendored settings only | No | None | **Done (tehas#2886, vendored at 2c892c20, this PR)**, with Outsource. Add nothing about "proxy" to `retired.names`: the word is live in industry's gateway and concierge. |
 | Contractor (`TEHAS_OUTSOURCE_CONTRACTORS`, `status.contractors`) | None. `Status` has no such field | No | None | **Done (tehas#2886, vendored at 2c892c20, this PR)**, with Outsource. |
-| Millwright's grant (`tehas:ready` by the millwright, `TEHAS_MILLWRIGHT_*`, `millwright-grant`, `api.millwright`) | `StartBy::Label` and its path in millwright's `run.rs`, `facts.rs` and `comment::render`; `max_starts` from `TEHAS_MILLWRIGHT_MAX_RETRIES` (settings); `TEHAS_MILLWRIGHT_APP`, written by provision (`settings::view::push`'s `MILLWRIGHT_APP`, `create::MILLWRIGHT_APP` before #1607); the feed (`TEHAS_MILLWRIGHT_FEED`, `MW_FEED`, `queue::line::Feed`); `MW_GRANT=millwright` in chat sessions (industry's workshop.rs); the millwright skills (`references/grant.md` and others); the deploy README | Yes (`marker-action change`, `tehas:millwright-escalated`, `HOST_START`) | Batch and chat millwright; the millwright skills; `industry status --line`; factory create and upgrade; the queue and the workshop (blocked markers) | Every start goes through `tehas start`. Before tehas's grant step: fold `HOST_START` into `NEEDED` and delete `StartBy::Label`. Every tehas industry manages has `host-start` (since v0.30.2), so this can land now. Done in #1585: `StartBy` went whole, the start names the approving person (`Facts::approved_by`), `Action::Change` and millwright's `gives_files` went (the owner's decision in review; marker action `change` off the surface, an old `action=change` still read as a start), the script's question is known by `<!-- tehas:millwright asked=<key> -->`, and `max_starts` stays for the grant pull request, since the host start counts against it too. `max_starts` becomes an industry constant of 2. Drop the feed and `MW_GRANT`. Provision stops writing `TEHAS_MILLWRIGHT_APP`, and the config rewrite strips it. Update the skills and docs, and add the names to `retired.names`. Ask tehas whether the millwright identity survives. |
+| Millwright's grant (`tehas:ready` by the millwright, `TEHAS_MILLWRIGHT_*`, `millwright-grant`, `api.millwright`) | `StartBy::Label` and its path in millwright's `run.rs`, `facts.rs` and `comment::render`; `max_starts` from `TEHAS_MILLWRIGHT_MAX_RETRIES` (settings); `TEHAS_MILLWRIGHT_APP`, written by provision (`settings::view::push`'s `MILLWRIGHT_APP`, `create::MILLWRIGHT_APP` before #1607), which stays; the feed (`TEHAS_MILLWRIGHT_FEED`, `MW_FEED`, `queue::line::Feed`); `MW_GRANT=millwright` in chat sessions (industry's workshop.rs); the millwright skills (`references/grant.md` and others); the deploy README | Yes (`marker-action change`, `tehas:millwright-escalated`, `HOST_START`) | Batch and chat millwright; the millwright skills; `industry status --line`; factory create and upgrade; the queue and the workshop (blocked markers) | Every start goes through `tehas start`. Before tehas's grant step: fold `HOST_START` into `NEEDED` and delete `StartBy::Label`. Every tehas industry manages has `host-start` (since v0.30.2), so this can land now. Done in #1585: `StartBy` went whole, the start names the approving person (`Facts::approved_by`), `Action::Change` and millwright's `gives_files` went (the owner's decision in review; marker action `change` off the surface, an old `action=change` still read as a start), the script's question is known by `<!-- tehas:millwright asked=<key> -->`, and `max_starts` stays for the grant pull request, since the host start counts against it too. **Done (tehas#2894, vendored at 40ee4124, this PR)**: `max_starts` became millwright's constant `facts::MAX_STARTS` (2); the feed (`TEHAS_MILLWRIGHT_FEED` read by the workshop, `MW_FEED`, `queue::line::Feed` and the line record's `feed`, `workshop_sessions::feed`) and `MW_GRANT` went; the skills lost grant mode (`references/grant.md`) for one rule, "Who starts work", and the adapter's "Who starts a cycle"; the deploy README lost the feed; the config rewrite drops `TEHAS_MILLWRIGHT_FEED`, `_MAX_FEEDS` and `_MAX_RETRIES`, which tehas put on `IGNORED`; the feature word `millwright-grant` left factory-api's fixtures; the names, `action=change` with them, are in `retired.names`. `TEHAS_MILLWRIGHT_APP` stays: tehas 2.0 keeps the millwright identity (its operating guide, "The millwright": `TEHAS_MILLWRIGHT_APP` makes a second app the millwright), so provision keeps writing it and the rewrite leaves it. |
 | Spec marks (`Spec:` line, `TEHAS_SPEC_PIPE`, `flags.spec-pipe`) | None. Vendored files only | No | None | Leaves with the pull. No test edits, no `retired.names` entry. |
 
 ##### To a plugin in 2.1
@@ -1357,7 +1360,8 @@ the tests move together. Never hand-edit `vendor/tehas`.
    #1584). The
    millwright moves every start to `tehas start` (`HOST_START` into
    `NEEDED`, `StartBy::Label` out; done in #1585). The contract drops #1387. One question
-   goes to the tehas repository: does the millwright identity survive.
+   goes to the tehas repository: does the millwright identity survive
+   (answered: it does; tehas#2894 keeps `TEHAS_MILLWRIGHT_APP`).
 2. **After each T16 drop.** Pull at that commit. All hands: drop the
    label from `DROPPED_UPSTREAM`, `allHands` from the factory-api
    fixtures, the feature word `all-hands` from the `features` of
@@ -1368,14 +1372,17 @@ the tests move together. Never hand-edit `vendor/tehas`.
    Outsource, proxy and contractor: one pull, and the lab-sample test
    (done: tehas#2886, vendored at 2c892c20; the lab sample stayed, so its
    test did not change).
-   Grant: the rest of the millwright plan and the factory-api fixtures.
+   Grant: the rest of the millwright plan and the factory-api fixtures
+   (done: tehas#2894, vendored at 40ee4124). `tehas:prototype`: the label
+   leaves `DROPPED_UPSTREAM`, and the hold with it (done: tehas#2899,
+   vendored at 40ee4124).
    Spec marks: the pull alone.
    The pull at 8f5678e5 (2026-11-22) still carried All hands,
    `tehas:prototype`, Outsource, the grant and Spec marks, so no part of
    this step was done yet. The pull at 2c892c20 (2026-11-23) did
    Outsource, proxy and contractor, and the pull at bf6a70d3
-   (2026-11-23) did All hands; `tehas:prototype`, the grant and Spec
-   marks are still to come.
+   (2026-11-23) did All hands, and the pull at 40ee4124 (2026-11-23) did
+   the grant and `tehas:prototype`; Spec marks are still to come.
 3. **After each T16 move to a plugin.** Pull at that commit, then I12:
    the concierge's `tehas panel set` line and `[concierge] label`, the
    stylesheet rename to `pages.css`, the energy and top units, the gateway
@@ -1385,7 +1392,8 @@ the tests move together. Never hand-edit `vendor/tehas`.
    spec row and the rewrite of the attachment and review settings are
    done (tehas#2875 and tehas#2857, vendored at 219cb823). The rewrite
    of the Protolab's four settings is done (tehas#2877, vendored at
-   6625b5f2).
+   6625b5f2), and so is the rewrite of the grant's three settings
+   (tehas#2894, vendored at 40ee4124).
 4. **After T10 and the owner's GitHub rename.** Pull at T10's commit,
    then I10 in one pull request: the repository constants, the
    release_repo default and its rewrite, live links, the guard test, and

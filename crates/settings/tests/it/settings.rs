@@ -1339,18 +1339,6 @@ fn good_millwright_settings() {
     assert_eq!(d.repo, "acme/web");
     assert_eq!(d.control, 1);
     assert_eq!(d.allowed, ["alice", "bob"]);
-    assert_eq!(d.max_starts, 2, "tehas's default");
-}
-
-#[test]
-fn millwright_reads_the_grant_from_the_instance() {
-    let repo = millwright_repo();
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{MILLWRIGHT_ENV}TEHAS_MILLWRIGHT_MAX_RETRIES=3\n"),
-    );
-    let b = repo.load().unwrap().millwright.unwrap();
-    assert_eq!(b.factories["acme-web"].max_starts, 3);
 }
 
 #[test]

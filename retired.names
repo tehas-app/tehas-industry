@@ -394,9 +394,9 @@ fn start_order(	#1576
 # Parked, not abandoned: docs/specs/parked-protolab.md records what was
 # here. To bring the Protolab back, delete these entries first and start
 # from that record.
-# tehas:prototype is not here: tehas still ships it, also after T14
-# (vendored at 6625b5f2), and queue's label::DROPPED_UPSTREAM names it
-# while it does.
+# T14 (vendored at 6625b5f2) kept the tehas:prototype label; tehas#2899
+# dropped it, with the prototype kind, and it is listed with the grant's
+# names below.
 \bPrototype\b	#1577
 .prototypes	#1577
 label::PROTOTYPE	#1577
@@ -694,3 +694,21 @@ create::instance_env	#1607
 # I7 step 16, private items: two settings consts nothing used.
 \bsettings::WORKSHOP\b	#1611
 \bWORKSHOP_SECRET_PREFIX\b	#1611
+
+# tehas 2.0 drops the millwright's grant (tehas#2894) and the prototype
+# label and kind (tehas#2899), vendored at 40ee4124. The feed and the chat's
+# grant setting go from industry; millwright's start limit is its own
+# constant (millwright::facts::MAX_STARTS). The label held apart until
+# tehas dropped it was the last, so the hold goes too. TEHAS_MILLWRIGHT_FEED
+# and the other grant settings are not here: the config rewrite names them
+# to drop them.
+\bMW_FEED\b	tehas#2894
+\bMW_GRANT\b	tehas#2894
+line::Feed	tehas#2894
+\bmw_feed\b	tehas#2894
+\bmax_starts\b	tehas#2894
+millwright-grant	tehas#2894
+fixer-grant	tehas#2894
+action=change	tehas#2894
+tehas:prototype	tehas#2899
+\bDROPPED_UPSTREAM\b	tehas#2899

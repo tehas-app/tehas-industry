@@ -1531,8 +1531,6 @@ pub struct Decides {
     pub repo: String,
     pub control: u64,
     pub allowed: Vec<String>,
-    /// `TEHAS_MILLWRIGHT_MAX_RETRIES`, 2 unless the instance says otherwise.
-    pub max_starts: u32,
 }
 
 /// Millwright's name as the gateway's caller.
@@ -5083,15 +5081,6 @@ pub(crate) fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
     if allowed.is_empty() {
         problems.push("TEHAS_ALLOWED_LABELERS is empty; no person can approve work".to_owned());
     }
-    let max_starts = match env_value(text, "TEHAS_MILLWRIGHT_MAX_RETRIES") {
-        None => 2,
-        Some(v) => v.parse().unwrap_or_else(|_| {
-            problems.push(format!(
-                "TEHAS_MILLWRIGHT_MAX_RETRIES {v:?} is not a number"
-            ));
-            0
-        }),
-    };
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -5099,7 +5088,6 @@ pub(crate) fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
         repo,
         control: control.unwrap_or_default(),
         allowed,
-        max_starts,
     })
 }
 

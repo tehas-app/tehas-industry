@@ -11,7 +11,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use queue::line::{Column, Feed, Record};
+use queue::line::{Column, Record};
 use tokio::sync::mpsc;
 use wire::status::View;
 
@@ -26,8 +26,6 @@ pub struct Setup {
     pub fresh_for: i64,
     /// Its size's concurrency.
     pub lanes: u32,
-    /// The feed flag its session was given, and where it came from.
-    pub feed: Feed,
 }
 
 /// The directory under the workshop's `state` the records are kept in.
@@ -64,14 +62,7 @@ pub async fn keep(
         };
         let r = queue::line::Record {
             holds: p.holds,
-            ..app.line_record(
-                &p.factory,
-                p.at,
-                s.fresh_for,
-                s.lanes,
-                p.shift,
-                s.feed.clone(),
-            )
+            ..app.line_record(&p.factory, p.at, s.fresh_for, s.lanes, p.shift)
         };
         if let Err(e) = write(&state, &r) {
             eprintln!("industry-workshop: {}: line record: {e}", p.factory);

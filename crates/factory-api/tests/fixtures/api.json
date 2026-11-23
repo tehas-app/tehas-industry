@@ -3,7 +3,7 @@
   "tehas": "v0.8.0",
   "commit": "cb6912a",
   "repo": "janit/tehas",
-  "features": ["status", "limit", "drain", "history", "export", "update-to", "millwright-grant", "fixer-grant", "start-order", "host-message", "host-message-health", "refresh-pr", "refresh-pr-starts", "host-start"],
+  "features": ["status", "limit", "drain", "history", "export", "update-to", "start-order", "host-message", "host-message-health", "refresh-pr", "refresh-pr-starts", "host-start"],
   "millwright": "tehas-millwright",
   "fixer": "tehas-millwright"
 }

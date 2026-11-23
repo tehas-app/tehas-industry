@@ -620,11 +620,13 @@ and `docs/specs/parked-protolab.md` records what industry had.
 Not on the list, and gone with it:
 
 - `queue::ticket::label::PROTOTYPE`: industry never wrote `tehas:prototype`.
-  It no longer requires the label in tehas's `labels.tsv`.
-  `label::DROPPED_UPSTREAM` names it while tehas ships it, and the labels
-  test fails once the file drops it, so the exemption goes then. tehas's
-  T14 (tehas#2877, vendored at 6625b5f2) kept it in `labels.tsv`, to apply
-  by hand, so it is still there.
+  It no longer requires the label in tehas's `labels.tsv`. tehas's T14
+  (tehas#2877) kept it there to apply by hand, so `label::DROPPED_UPSTREAM`
+  held it apart for the labels test until tehas#2899 dropped the label and
+  the prototype kind (vendored at 40ee4124). With that the hold had nothing
+  left to hold and went too. tehas 2.0's `TEHAS_ISSUE_TYPES` maps only
+  `improvement`: a `prototype=` pair loads with a warning and is dropped.
+  Industry writes no `TEHAS_ISSUE_TYPES`.
 - The ticket page's first stage is renamed Idea (the owner, 2026-11-22):
   a ticket can be in development before it is in line, and nothing is
   called Prototype. There are still six stages. Idea's key is `idea`, its
@@ -681,8 +683,8 @@ removes"). Industry goes first: every start millwright asks for is the
 factory's own `tehas start`, run as its user, on the approval of the
 allowed person who applied `tehas:ready`. Authority stays with that
 person, and the decision comment names them. The batch millwright applies
-no `tehas:ready`; the chat millwright's (`MW_GRANT`) goes in a later pull
-request. Every tehas industry manages has `host-start` (since v0.30.2), so
+no `tehas:ready`, and the chat millwright's goes with the grant (below).
+Every tehas industry manages has `host-start` (since v0.30.2), so
 nothing that works today stops. A host start carries no comment to the
 cycle, so millwright no longer decides `change`.
 
@@ -703,9 +705,47 @@ field; and the millwright's `Factory::gives_files`. The distinctive names
 are in `retired.names`. The settings side of `gives_files`
 (`TEHAS_WORK_IMAGES` and `TEHAS_WORK_FILES` read into the millwright
 settings) went when tehas 2.0 took text files out of core (below). The
-grant's other parts (the feed, `MW_GRANT`, `TEHAS_MILLWRIGHT_APP`,
-`TEHAS_MILLWRIGHT_MAX_RETRIES`, the millwright skills' text) go in later
-pull requests.
+grant's other parts went when tehas dropped it (next section).
+
+### The millwright's grant is gone
+
+tehas 2.0 drops the millwright's grant (tehas#2894, vendored at 40ee4124).
+The millwright's `tehas:ready` starts nothing, save on an epic's part under
+`TEHAS_MILLWRIGHT_EPICS`; a program starts work for a person only through
+`tehas start`. `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and
+`TEHAS_MILLWRIGHT_MAX_RETRIES` are on tehas's `IGNORED`, the feature word
+`millwright-grant` is gone, and so are the store's `fixer_starts` and
+`park_lifted`. `action=retry` and `action=change` comments now do nothing
+in tehas. `TEHAS_MILLWRIGHT_APP` stays: it names the millwright's app, and
+`factory create` still writes it.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `feed` of a line record (`$defs/record` of `api/status.schema.json`, and both samples) | field of `industry status --json` and `--records` | Readers of the records: the workshop's landing page and `industry status --line`, which drew it as the `Feed` row. A record a 1.x workshop wrote with `feed` still reads, and is printed without it |
+| The `Feed` row of `industry status --line` and the landing page, and `feed on` or `feed off` in the line summary of `industry status` | text, not promised | Operators |
+| `MW_GRANT` and `MW_FEED`, which `industry workshop create` and the chat set for the millwright skill, and which its scripts checked | skill settings, not promised | The millwright skill. A line of either left in a factory's `~/.config/millwright/<factory>.env` does nothing. A lesson written `--under` either holds no more: `mw-mem lesson stale` lists it as `now gone`, to retire |
+| The feed line of each chat pass's prompt and of `system.md` | prompt text, not promised | The chat millwright |
+| `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and `TEHAS_MILLWRIGHT_MAX_RETRIES` in a factory's `instance.env` | factory settings, dropped by the config rewrite (`docs/upgrade-2.0.md`) | Operators. tehas 2.0 reads none of them |
+
+Not on the list, and gone with it:
+
+- Millwright's start limit is its own: `millwright::facts::MAX_STARTS`, 2,
+  in place of `TEHAS_MILLWRIGHT_MAX_RETRIES` read into the settings'
+  `Decides::max_starts` and millwright's `Factory::max_starts`. A host that
+  set another value has it dropped by the rewrite; none did.
+- The workshop's `workshop_sessions::feed`, `queue::line::Feed`, the
+  sessions' `Spec::instance_env` and `Reach::instance_env`, which only the
+  feed read.
+- The millwright skill's grant mode (`references/grant.md`) and every
+  mention of the grant, the feed and the label start. Who starts work is
+  now one rule (`references/feed.md`, "Who starts work"), and the adapter's
+  README says how tehas 2.0 takes a start ("Who starts a cycle").
+- `millwright-grant` and `fixer-grant` leave factory-api's test fixtures.
+  No public `factory-api` item changes, so the end-to-end tests, which use
+  only `Api`, `LimitSet`, `LimitShow` and `LimitState`, are not affected.
+- `retired.names` gains `MW_FEED`, `MW_GRANT`, `line::Feed`, `mw_feed`,
+  `max_starts`, `millwright-grant`, `fixer-grant` and `action=change`, now
+  that the skills no longer name it.
 
 ### All hands is gone
 

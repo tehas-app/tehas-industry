@@ -1003,16 +1003,11 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    container clones the settings with a token scoped to that repository.
 2. In a pull request to the settings: `[workshop]`, and for each of its
    factories `millwright.env` and `millwright.md`. Not `TEHAS_MCP` or `TEHAS_MCP_KEYS`: industry sets them, and the check
-   refuses them there. Optional, on tehas v0.18.0 or later:
-   `TEHAS_MILLWRIGHT_FEED=1` lets millwright give the first `tehas:ready` to
-   an issue a person wrote. The workshop reads it from its clone of the settings
-   when `industry-workshop` starts and tells the session as `MW_FEED`. So a
-   change takes a restart once the container's clone has pulled it, up to
-   five minutes after the merge: `incus exec workshop -- systemctl restart
-   industry-workshop`, after the `factory create` that puts it on the factory.
-   The workshop reads every factory's settings this way, only when it
-   starts, so `MW_MCP_URL` in `millwright.env` takes the same restart once the
-   clone has pulled it. Or run `sudo industry workshop create` after the host's
+   refuses them there. The workshop reads every factory's settings from its
+   clone of the settings only when `industry-workshop` starts, so a change to
+   `MW_MCP_URL` in `millwright.env` takes a restart once the container's
+   clone has pulled it, up to five minutes after the merge: `incus exec
+   workshop -- systemctl restart industry-workshop`. Or run `sudo industry workshop create` after the host's
    checkout has pulled the merge: it pulls the container's clone and restarts
    the workshop when the settings it starts with changed. The tag on the landing page needs no restart: it comes
    from `industry status --json`.
@@ -1107,7 +1102,7 @@ container gets a new industry release or a changed secret:
   `2026-10-29-millwright-chat.md`, "Models");
 - for each factory the skill's local settings,
   `~/.config/millwright/<project>.env`: the factory's folder in the clone,
-  `MW_REACH=mcp`, `MW_GRANT=millwright` and its own MCP key file,
+  `MW_REACH=mcp` and its own MCP key file,
   `MW_MCP_KEY_FILE`, so the sweep and a session started for another factory
   read it with its own key;
 - the gate: a key pair made in the container; its public key as the only

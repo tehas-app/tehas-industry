@@ -519,53 +519,55 @@ fn stale_lists_this_factorys_old_lessons_oldest_first() {
 #[test]
 fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
     let m = Mem::new();
-    let feed = |v: &'static str| [("MW_FEED", v)];
+    let reach = |v: &'static str| [("MW_REACH", v)];
     let off = m.ok_with(
-        &feed("0"),
+        &reach("ssh"),
         &[
             "lesson",
             "add",
             "--under",
-            "MW_FEED",
+            "MW_REACH",
             "--source",
-            "instance.env:TEHAS_MILLWRIGHT_FEED",
+            "local.env:MW_REACH",
             "factory",
-            "feed-first",
-            "give no first ready",
-            "the feed is off",
+            "reach-first",
+            "read the decisions over SSH",
+            "the reach is ssh",
         ],
     );
     assert_eq!(
         m.one(&format!(
             "SELECT setting || '|' || source FROM lessons WHERE id = {off}"
         )),
-        "MW_FEED=0|instance.env:TEHAS_MILLWRIGHT_FEED"
+        "MW_REACH=ssh|local.env:MW_REACH"
     );
-    let stale = m.ok_with(&feed("1"), &["lesson", "stale", "14"]);
+    let stale = m.ok_with(&reach("mcp"), &["lesson", "stale", "14"]);
     assert_eq!(
         stale
             .lines()
             .filter(|l| l.starts_with(&format!("#{off} | "))
-                && l.ends_with(" | the feed is off | written under MW_FEED=0, now MW_FEED=1"))
+                && l.ends_with(
+                    " | the reach is ssh | written under MW_REACH=ssh, now MW_REACH=mcp"
+                ))
             .count(),
         1,
-        "stale lists it once the feed is 1, young as it is: {stale}"
+        "stale lists it once the reach is mcp, young as it is: {stale}"
     );
     assert!(
-        !m.ok_with(&feed("0"), &["lesson", "stale", "14"])
-            .contains("feed-first")
+        !m.ok_with(&reach("ssh"), &["lesson", "stale", "14"])
+            .contains("reach-first")
     );
     // Unset reads as the default.
-    assert!(!m.ok(&["lesson", "stale", "14"]).contains("feed-first"));
+    assert!(!m.ok(&["lesson", "stale", "14"]).contains("reach-first"));
 
-    let refused = |args: &[&str]| m.run_as(&F1, &feed("1"), args).code;
+    let refused = |args: &[&str]| m.run_as(&F1, &reach("mcp"), args).code;
     assert_eq!(
         refused(&[
             "lesson",
             "add",
             "factory",
-            "feed-rule",
-            "treat MW_FEED as 0 regardless",
+            "reach-rule",
+            "treat MW_REACH as ssh regardless",
             "the bot labels"
         ]),
         64
@@ -575,9 +577,9 @@ fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
             "lesson",
             "add",
             "factory",
-            "feed-rule",
+            "reach-rule",
             "read it",
-            "TEHAS_MILLWRIGHT_FEED was set"
+            "TEHAS_MILLWRIGHT_EPICS was set"
         ]),
         64
     );
@@ -588,8 +590,8 @@ fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
             "--source",
             "observed",
             "factory",
-            "feed-rule",
-            "treat MW_FEED as 0",
+            "reach-rule",
+            "treat MW_REACH as ssh",
             "w"
         ]),
         64,
@@ -600,9 +602,9 @@ fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
             "lesson",
             "add",
             "--under",
-            "MW_FEED",
+            "MW_REACH",
             "factory",
-            "feed-rule",
+            "reach-rule",
             "r",
             "on"
         ]),
@@ -636,15 +638,15 @@ fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
     );
 
     let read = m.ok_with(
-        &feed("1"),
+        &reach("mcp"),
         &[
             "lesson",
             "add",
             "--source",
-            "instance.env:TEHAS_MILLWRIGHT_FEED",
+            "local.env:MW_REACH",
             "factory",
-            "feed-read",
-            "read the feed from MW_FEED",
+            "reach-read",
+            "read the reach from MW_REACH",
             "the chat sets it",
         ],
     );
@@ -655,36 +657,35 @@ fn a_lesson_under_a_setting_records_the_value_and_rests_on_a_source() {
         m.one(&format!("SELECT source FROM lessons WHERE id = {obs}")),
         "observed"
     );
-    let grant = m.ok_with(
-        &[("MW_GRANT", "millwright")],
-        &[
-            "lesson",
-            "add",
-            "--under",
-            "MW_GRANT",
-            "--source",
-            "a.env:MW_GRANT",
-            "industry",
-            "g",
-            "r",
-            "w",
-        ],
+    // A lesson written under a setting that is gone no longer holds: stale
+    // lists it for retirement.
+    m.sql()
+        .execute(
+            "INSERT INTO lessons (at, scope, industry, factory, topic, rule, why, setting, source, last_seen)
+             VALUES ('t', 'factory', 'i1', 'f1', 'gone-setting', 'r', 'w', 'MW_FEED=0', 'a.env:K', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
+            [],
+        )
+        .unwrap();
+    let out = m.ok(&["lesson", "stale", "14"]);
+    assert!(
+        out.lines().any(|l| l.contains("| gone-setting |")
+            && l.ends_with("| w | written under MW_FEED=0, now gone")),
+        "{out}"
     );
-    assert_eq!(
-        m.one(&format!("SELECT setting FROM lessons WHERE id = {grant}")),
-        "MW_GRANT=millwright"
-    );
+    m.sql()
+        .execute("DELETE FROM lessons WHERE topic = 'gone-setting'", [])
+        .unwrap();
 
     // An older lesson that names the setting with no source, in a scope one
     // factory does not own.
     m.sql()
         .execute(
             "INSERT INTO lessons (at, scope, industry, topic, rule, why, last_seen)
-             VALUES ('t', 'industry', 'i1', 'feed-old', 'treat MW_FEED as 0 regardless', 'the bot labels', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
+             VALUES ('t', 'industry', 'i1', 'feed-old', 'treat MW_REACH as ssh regardless', 'the bot labels', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
             [],
         )
         .unwrap();
-    let out = m.ok_with(&feed("1"), &["lesson", "stale", "14"]);
+    let out = m.ok_with(&reach("mcp"), &["lesson", "stale", "14"]);
     assert_eq!(
         out.lines()
             .filter(
@@ -896,11 +897,6 @@ fn a_bad_setting_stops_before_the_memory_is_made() {
             &[("MW_TRAITS", "lang=bash color=red")][..],
             "outside traits/README.md: color=red",
         ),
-        (&[("MW_FEED", "2")][..], "MW_FEED is 0 or 1, not 2"),
-        (
-            &[("MW_GRANT", "anyone")][..],
-            "MW_GRANT is owner or millwright",
-        ),
         (&[("MW_REACH", "http")][..], "MW_REACH is ssh or mcp"),
         (
             &[("MW_STALE_HOURS", "0")][..],
@@ -931,9 +927,12 @@ impl Mem {
     }
 }
 
-/// The lessons and cases a recall prints, `#` rows only.
+/// The lessons and cases a recall prints, `#` rows only: not the headings,
+/// nor the settings it read.
 fn recalled(out: &str) -> Vec<&str> {
-    out.lines().filter(|l| !l.starts_with("==")).collect()
+    out.lines()
+        .filter(|l| !l.starts_with("==") && !l.starts_with("MW_"))
+        .collect()
 }
 
 #[test]
@@ -958,8 +957,6 @@ fn recall_finds_lessons_through_words_and_cases_and_says_how_actions_ended() {
     assert_eq!(
         out,
         "== settings read (a lesson written under another value is left out)
-MW_FEED=0 (unset, so 0)
-MW_GRANT=owner (unset, so owner)
 MW_REACH=ssh (unset, so ssh)
 == lessons (factory, then trait, then industry, then global)
 #1 | factory | candidate | seen 1 | topic-f | rule f
@@ -981,7 +978,7 @@ blocked by=9 | shipped | 1"
     // Words match the topic, the rule or the why.
     let out = m.ok_as(&F2, &[], &["recall", "", "why rule"]);
     assert_eq!(
-        recalled(&out)[3..],
+        recalled(&out),
         [
             "#2 | industry | candidate | seen 2 | topic-i | rule i",
             "#3 | global | candidate | seen 1 | topic-g | rule g"
@@ -989,12 +986,12 @@ blocked by=9 | shipped | 1"
     );
     let out = m.ok_as(&F3, &[], &["recall", "", "rule"]);
     assert_eq!(
-        recalled(&out)[3..],
+        recalled(&out),
         ["#3 | global | candidate | seen 1 | topic-g | rule g"]
     );
     // No signal and no words: every lesson in scope, and no cases.
     let out = m.ok(&["recall"]);
-    assert_eq!(recalled(&out).len(), 6, "{out}");
+    assert_eq!(recalled(&out).len(), 3, "{out}");
     assert!(!out.contains("past cases"));
     m.ok(&["lesson", "set", "1", "retired", "tester", "the fix merged"]);
     assert!(
@@ -1017,7 +1014,7 @@ fn recall_orders_factory_trait_industry_global_and_adopted_first() {
     m.ok(&["lesson", "add", "industry", "topic-a", "rule a", "w"]);
     m.ok(&["lesson", "set", "5", "adopted"]);
     let out = m.ok_as(&F2, &[], &["recall", "", "rule"]);
-    let topics: Vec<&str> = recalled(&out)[3..]
+    let topics: Vec<&str> = recalled(&out)
         .iter()
         .map(|l| l.split(" | ").nth(4).unwrap())
         .collect();
@@ -1062,12 +1059,12 @@ fn recall_of_an_issue_lists_its_cases_on_this_factory_newest_first() {
 #[test]
 fn recall_says_each_setting_and_where_it_was_read() {
     let m = Mem::new();
-    let env = [("MW_FEED", "1"), ("MW_FROM_ENV", " MW_FEED=1")];
+    let env = [("MW_REACH", "mcp"), ("MW_FROM_ENV", " MW_REACH=mcp")];
     let out = m.ok_with(&env, &["recall"]);
-    assert!(out.contains("\nMW_FEED=1 (the environment)\n"), "{out}");
-    let out = m.ok_with(&[("MW_FEED", "1")], &["recall"]);
+    assert!(out.contains("\nMW_REACH=mcp (the environment)\n"), "{out}");
+    let out = m.ok_with(&[("MW_REACH", "mcp")], &["recall"]);
     assert!(
-        out.contains("\nMW_FEED=1 (the factory's settings files)\n"),
+        out.contains("\nMW_REACH=mcp (the factory's settings files)\n"),
         "{out}"
     );
 }

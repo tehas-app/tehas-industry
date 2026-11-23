@@ -171,7 +171,7 @@ const ENERGY_SETTINGS: [&str; 3] = [
 /// use: for a plugin, parked as the prototype lab (tehas's T14) or dropped
 /// as outsource (tehas#2886). Each comes with the feature as the change
 /// names it.
-const PLUGIN_SETTINGS: [(&str, &str); 21] = [
+const PLUGIN_SETTINGS: [(&str, &str); 24] = [
     ("TEHAS_WORK_DESCRIBE", "a cycle's describe"),
     ("TEHAS_WORK_FILES", "a cycle's text files"),
     ("TEHAS_WORK_ZIPS", "a cycle's zips"),
@@ -193,6 +193,9 @@ const PLUGIN_SETTINGS: [(&str, &str); 21] = [
     ("TEHAS_OUTSOURCE_JOIN_TTL", OUTSOURCE),
     ("TEHAS_OUTSOURCE_PROXY_ADDR", OUTSOURCE),
     ("TEHAS_OUTSOURCE_PROXY_IDLE", OUTSOURCE),
+    ("TEHAS_MILLWRIGHT_FEED", GRANT),
+    ("TEHAS_MILLWRIGHT_MAX_FEEDS", GRANT),
+    ("TEHAS_MILLWRIGHT_MAX_RETRIES", GRANT),
 ];
 
 /// The prototype lab, as a change names it.
@@ -201,6 +204,10 @@ const PARKED_LAB: &str = "the prototype lab";
 /// Outsource, with its model proxy and contractors (tehas#2886), as a
 /// change names it.
 const OUTSOURCE: &str = "outsource";
+
+/// The millwright's grant (tehas#2894), as a change names it.
+/// `TEHAS_MILLWRIGHT_APP` was not the grant's and stays.
+const GRANT: &str = "the millwright's grant";
 
 /// What is said of a line that sets one of [`PLUGIN_SETTINGS`], or None.
 fn dropped_plugin_setting(name: &str) -> Option<String> {

@@ -125,11 +125,10 @@ section the owner can read and overrule at once:
 ```
 
 Then the factory's route for a changed issue (`millwright-shape`, the
-adapter's README). Without the grant: the body, then the requeue. Under
-`MW_GRANT=millwright` a body change ends the person's approval: make the
+adapter's README). A body change ends the person's approval: make the
 change, then hand the issue to the owner in the chat with its link, one line
-for each decision. Guidance that changes no scope or fact may go in the
-grant's `action=change` comment where the adapter says it reaches the run.
+for each decision. In a session whose `gh` is an allowed labeller's, the
+body, then the requeue.
 
 Each decision also gets a line in the next hourly report, `mw-mem act <issue>
 decide "<the decision>"`, and a `vipune add`.
@@ -148,7 +147,7 @@ first.
 
 | Line | What to do |
 | --- | --- |
-| `stale issue #n` | It stopped or asks a question, and nobody moved it. Verify it, settle its asks, shape it, and queue it as the pass would. Where only the owner can start it (the grant), hand it over with its link. |
+| `stale issue #n` | It stopped or asks a question, and nobody moved it. Verify it, settle its asks, shape it, and queue it as the pass would. Where only the owner can start it, hand it over with its link. |
 | `stale pull #n ... takeover=yes` | It conflicts and its refresh did not land: industry asks for one while it conflicts, and the factory declined it or would have taken it by now. Take it over ("Conflict takeover"). |
 | `stale pull #n ... also=<m>` | Another open pull request closes the same issue: a takeover's or a person's. It carries the work. Leave this one, and name both in the report. |
 | `stale pull #n ... closed=yes` | Its issue is closed: the work landed another way, or is not wanted. Nothing to take over. Ask a person to close the pull request, naming the issue and what closed it. |

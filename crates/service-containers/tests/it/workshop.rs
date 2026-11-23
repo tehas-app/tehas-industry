@@ -1142,7 +1142,6 @@ fn each_factory_gets_the_skills_local_settings() {
         [
             "MW_SETTINGS_DIR=/var/lib/industry-workshop/settings/factories/acme-web",
             "MW_REACH=mcp",
-            "MW_GRANT=millwright",
             "MW_GATE=gate",
             "MW_MCP_KEY_FILE=/var/lib/industry-workshop/secrets/INDUSTRY_MCP_KEY_ACME_WEB",
         ]

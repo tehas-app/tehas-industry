@@ -186,7 +186,6 @@ fn the_line_table_comes_from_one_command() {
             "oldest_approval": null,
         },
         "shift": null,
-        "feed": { "on": true, "from": "TEHAS_MILLWRIGHT_FEED=\"1\" in factories/tehas/instance.env" },
     });
     let snapshot = serde_json::json!({
         "at": now,

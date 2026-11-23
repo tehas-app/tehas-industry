@@ -100,7 +100,6 @@ fn start(d: TestDir, shell: Option<PiShell>, pass_max_age: Option<u32>) -> Runni
     let spec = Spec {
         factory: FACTORY.to_string(),
         program,
-        instance_env: None,
         args: pi_args(&state, "example-model"),
         env: vec![(
             "FAKE_PI_LOG".to_string(),

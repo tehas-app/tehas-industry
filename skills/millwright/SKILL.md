@@ -81,12 +81,11 @@ bundled dumps started each shift more than half full (#302). So:
   | Tools | `references/tools.md` | a script's output, exit or argument is not clear from where a step names it |
   | Unstick a stopped run | `references/unstick.md` | step 4, for each stopped run |
   | Stuck pull requests | `references/stuck-pull-requests.md` | step 5, every pass (it runs `factory titles` and `factory stuck`) |
-  | Feed the line | `references/feed.md` | before any ready, requeue, block, priority mark, draft marked ready or conflict takeover |
+  | Feed the line, Who starts work | `references/feed.md` | before any ready, requeue, block, priority mark, queue move, draft marked ready or conflict takeover |
   | Holds, Holds on the line | `references/holds.md` | step 2 when `hold list` prints a hold or a hold was given, and before any ready |
   | Messages to a factory's chat session | `references/messages.md` | a session that is not the factory's chat session would act on its line, or a sender's message comes |
   | A factory reported stuck, A person's question | `references/stuck-factory.md` | a stuck report, or a person's question about a factory's queue or a stopped run |
   | Epics made ready | `references/epics.md` | step 7, an epic made ready not yet taken up |
-  | Grant mode | `references/grant.md` | with `MW_GRANT=millwright`, before any ready, requeue or queue move |
   | One approval digest a pass | `references/approvals.md` | step 9 |
   | Report | `references/report.md` | step 10, unless the report is the one line of a pass where nothing changed |
   | When the factory is down, Watching between passes | `references/down.md` | a factory down, stale or `unreadable`, a URL that does not answer, a refused read; outside the chat, for the watch |
@@ -99,9 +98,8 @@ bundled dumps started each shift more than half full (#302). So:
   file. Their headings first, with line numbers (`grep -n '^#' <file>`), then
   the lines of the section a step names, up to the next heading of its level
   (`sed -n '<from>,<to>p' <file>`). At the first pass of a shift, the
-  README's "Words" and "Facts that drive everything", with "Over MCP" under
-  `MW_REACH=mcp` and "Grant mode" under `MW_GRANT=millwright`; the rest when
-  a step names it.
+  README's "Words", "Facts that drive everything" and "Who starts a cycle",
+  with "Over MCP" under `MW_REACH=mcp`; the rest when a step names it.
 - One command per tool call. Never bundle reads into one call with headers
   between them (`=== asks ===`, `STATUS`, `echo ---; ...`): a bundle comes back
   whole, 26 to 40 KB, where each read alone is a few lines, and the whole of it
@@ -215,27 +213,19 @@ change while waiting on an answer they did not need.
 
 ### Before any ready
 
-A ready, the requeue of a stopped issue, a first ready under `MW_FEED=1` and
-an epic's part each pass every check below, as `references/feed.md`,
-`holds.md` and `grant.md` say in full; read them before the
-pass's first ready. Any other exit than the one named holds the ready.
+A ready, the requeue of a stopped issue and an epic's part each pass every
+check below, as `references/feed.md` and `holds.md` say in full; read them
+before the pass's first ready. Any other exit than the one named holds the
+ready.
 
 - `reserved is <issue>` exits 1.
 - `mw-mem hold free <issue>` exits 0.
 - `factory overlap <issue>` exits 0, or 1 with the issue first blocked behind
   every number it prints. On 2 nothing was read: hold the ready. On 3 the
   issue names no paths: compare by hand first.
-- With `MW_GRANT=millwright`, the grant allows it.
-
-## The feed's value
-
-The feed's value is the settings', as they are now. In the chat, each pass's
-prompt says it and where it was read, from the factory's `instance.env`, read
-again for that pass: that reading wins over `MW_FEED` in the environment, a
-handover, `millwright.md`, a lesson or an older copy of this skill. Begin the
-pass's report with `feed: on` or `feed: off` and that source. When one of those
-copies says otherwise, it is older than the settings: name it as stale in the
-report and do not act on it.
+- The factory takes a start from your label ("Who starts work"): the
+  millwright's own `tehas:ready` starts nothing but an epic's part where the
+  adapter says so. Anything else goes to the person.
 
 ## File a finding
 

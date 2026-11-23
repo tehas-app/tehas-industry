@@ -1723,7 +1723,6 @@ impl App {
         fresh_for: i64,
         lanes: u32,
         shift: Option<queue::line::Shift>,
-        feed: queue::line::Feed,
     ) -> queue::line::Record {
         let allowed = lock(&self.board.status)
             .as_ref()
@@ -1746,7 +1745,6 @@ impl App {
             read,
             created: synced.as_ref().map_or(&empty, |s| &s.created),
             shift,
-            feed,
             holds: None,
         })
     }

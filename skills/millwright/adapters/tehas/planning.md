@@ -125,6 +125,6 @@ pass, and why it held.
 
 `cross-project` on one means its text names another repository of the stack.
 Industry's queue holds an issue that carries both labels, and the millwright
-grants it nothing: move it to the repository it is about, or take one label
+starts nothing on it: move it to the repository it is about, or take one label
 off, before it can start. The factory's older loop named test files that do
 not exist (`test/docs_test.sh`); a docs-only change needs no test.
