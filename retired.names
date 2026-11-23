@@ -694,6 +694,16 @@ create::instance_env	#1607
 # I7 step 16, private items: two settings consts nothing used.
 \bsettings::WORKSHOP\b	#1611
 \bWORKSHOP_SECRET_PREFIX\b	#1611
+# I7 step 16, service-containers' Obeya view: [obeya]'s types moved into
+# settings::view::obeya as Limits, Memory and Release, OBEYA_NAME became
+# view::obeya::NAME, and service-containers' obeya::on became the view's
+# factories. settings::Obeya is settings::view::obeya::Obeya now.
+\bsettings::Obeya\b	#1620
+\bObeyaLimits\b	#1620
+\bObeyaMemory\b	#1620
+\bObeyaRelease\b	#1620
+\bOBEYA_NAME\b	#1620
+obeya::on(	#1620
 
 # tehas 2.0 drops the millwright's grant (tehas#2894) and the prototype
 # label and kind (tehas#2899), vendored at 40ee4124. The feed and the chat's

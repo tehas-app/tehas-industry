@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use settings::Settings;
 use settings::envfile::value_of;
+use settings::view::obeya::{Obeya, Release};
 use sha2::{Digest, Sha256};
 
 use crate::workshop::{
@@ -41,7 +42,7 @@ use provision::layout::Layout;
 use settings::bridge::obeya_address;
 
 /// The container, and the user that runs the service in it.
-pub const CONTAINER: &str = settings::OBEYA_NAME;
+pub const CONTAINER: &str = settings::view::obeya::NAME;
 pub const USER: &str = "obeya";
 /// The service's state: the shared store and each person's.
 pub const STATE: &str = "/var/lib/tehas-obeya";
@@ -262,17 +263,8 @@ pub fn start_steps(c: &ObeyaMachine<'_>, address: Ipv4Addr, port: u16) -> Vec<St
 }
 
 /// Obeya's page of `factory`, which its menu item opens.
-pub fn page(o: &settings::Obeya, factory: &str) -> String {
-    format!("{}/f/{factory}", o.url)
-}
-
-/// The factories Obeya is on for.
-pub fn on(s: &Settings) -> Vec<&str> {
-    s.factories
-        .keys()
-        .map(String::as_str)
-        .filter(|f| s.obeya(f))
-        .collect()
+pub fn page(o: &Obeya, factory: &str) -> String {
+    format!("{}/f/{factory}", o.section.url)
 }
 
 /// `config.json`: what `tehas-obeya serve` reads, for the factories Obeya is
@@ -281,13 +273,9 @@ pub fn on(s: &Settings) -> Vec<&str> {
 /// one origin that may frame its pages. The workshop is reached through Caddy
 /// on the bridge, as the landing site. `industry_version` is the release
 /// industry runs, the binary's, passed in.
-pub fn config_json(s: &Settings, industry_version: &str) -> Result<String, Stop> {
+pub fn config_json(o: &Obeya, industry_version: &str) -> Result<String, Stop> {
     let setting = |e: &str| Stop::Settings(e.to_owned());
-    let o = s
-        .obeya
-        .as_ref()
-        .ok_or_else(|| setting("industry.toml has no [obeya]"))?;
-    let f = s
+    let f = o
         .workshop
         .as_ref()
         .ok_or_else(|| setting("industry.toml: [obeya] needs a [workshop]"))?;
@@ -297,22 +285,23 @@ pub fn config_json(s: &Settings, industry_version: &str) -> Result<String, Stop>
              Obeya signs people in through",
         )
     })?;
-    let g = s
+    let g = o
         .gateway
         .as_ref()
         .ok_or_else(|| setting("industry.toml has no [gateway]"))?;
-    let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
-    let factories: serde_json::Map<String, serde_json::Value> = on(s)
-        .into_iter()
+    let bridge = o.bridge().map_err(Stop::Settings)?;
+    let factories: serde_json::Map<String, serde_json::Value> = o
+        .factories
+        .iter()
         .map(|name| {
             // None frames no page: Obeya then serves the factory in a full
             // page alone.
             let dashboard = settings::dashboard_origin(landing, name);
-            (name.to_owned(), json!({ "dashboard": dashboard }))
+            (name.clone(), json!({ "dashboard": dashboard }))
         })
         .collect();
     let v = json!({
-        "obeya": o,
+        "obeya": o.section,
         "gateway_url": g.url,
         "workshop": {"url": format!("http://{bridge}"), "landing": landing},
         "industry_version": industry_version,
@@ -334,10 +323,10 @@ fn host_of(origin: &str) -> &str {
 /// Obeya sends the workshop's site the landing site's host, so `[workshop]
 /// url` must be `industry.<suffix>`, the name Caddy's door is written for,
 /// and `[obeya] url` must be `obeya.<suffix>`, the name its site has.
-pub fn names_problems(s: &Settings, suffix: &str) -> Vec<String> {
+pub fn names_problems(o: &Obeya, suffix: &str) -> Vec<String> {
     let mut out = Vec::new();
     let want = format!("{}.{suffix}", settings::INDUSTRY_NAME);
-    match s.workshop.as_ref().and_then(|f| f.url.as_deref()) {
+    match o.workshop.as_ref().and_then(|f| f.url.as_deref()) {
         Some(url) if host_of(url) == want => {}
         Some(url) => out.push(format!(
             "industry.toml: [workshop] url {url:?} is not on {want}, the name Caddy gives \
@@ -345,13 +334,11 @@ pub fn names_problems(s: &Settings, suffix: &str) -> Vec<String> {
         )),
         None => out.push("industry.toml: [workshop] url is needed for Obeya".to_owned()),
     }
-    let want = format!("{}.{suffix}", settings::OBEYA_NAME);
-    if let Some(o) = &s.obeya
-        && host_of(&o.url) != want
-    {
+    let want = format!("{}.{suffix}", settings::view::obeya::NAME);
+    if host_of(&o.section.url) != want {
         out.push(format!(
             "industry.toml: obeya url {:?} is not on {want}, the name Caddy gives Obeya here",
-            o.url
+            o.section.url
         ));
     }
     out
@@ -399,11 +386,8 @@ fn service_secrets(tokens: &str) -> Result<(Vec<(String, String)>, String), Stop
 
 /// The release `[obeya.release]` pins, and the public key its file holds,
 /// read from the settings repository `repo` and checked to be a key.
-fn release_key<'a>(
-    o: &'a settings::Obeya,
-    repo: &Path,
-) -> Result<(&'a settings::ObeyaRelease, String), Stop> {
-    let r = o.release.as_ref().ok_or_else(|| {
+fn release_key<'a>(o: &'a Obeya, repo: &Path) -> Result<(&'a Release, String), Stop> {
+    let r = o.section.release.as_ref().ok_or_else(|| {
         Stop::Settings(
             "industry.toml: [obeya.release] is needed for obeya create: the tag of tehas-obeya \
              to run and the file of its public key (deploy/README.md, \"Obeya\")"
@@ -439,12 +423,11 @@ fn signed(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<(), String> {
 
 /// What Obeya's releases are read with: none when its repository is public,
 /// else a read-only token of industry's app, as for industry's own.
-fn release_token<R: Runner>(r: &R, s: &Settings, tokens: &str) -> Result<Option<String>, String> {
+fn release_token<R: Runner>(r: &R, o: &Obeya, tokens: &str) -> Result<Option<String>, String> {
     if provision::github::is_public(r, provision::layout::release::OBEYA_REPO) {
         return Ok(None);
     }
-    let app =
-        github_client::app::App::from(settings::app_id(s, tokens)?, &settings::app_key(tokens)?)?;
+    let app = github_client::app::App::from(o.app_id(tokens)?, &settings::app_key(tokens)?)?;
     provision::github::release_token(r, &app, provision::layout::release::OBEYA_REPO)
 }
 
@@ -454,9 +437,9 @@ fn release_token<R: Runner>(r: &R, s: &Settings, tokens: &str) -> Result<Option<
 fn program<R: Runner>(
     r: &R,
     l: &Layout,
-    s: &Settings,
+    o: &Obeya,
     tokens: &str,
-    rel: &settings::ObeyaRelease,
+    rel: &Release,
     key: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<PathBuf, Stop> {
@@ -470,7 +453,7 @@ fn program<R: Runner>(
             std::fs::remove_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
         }
         make_private(&dir).map_err(failed)?;
-        let token = release_token(r, s, tokens).map_err(failed)?;
+        let token = release_token(r, o, tokens).map_err(failed)?;
         say(&format!("download Obeya {} for {arch}", rel.tag));
         provision::github::download_release(
             r,
@@ -672,27 +655,30 @@ fn bring_up<R: Runner>(
     r: &R,
     l: &Layout,
     s: &Settings,
-    image: &str,
-    o: &settings::Obeya,
+    o: &Obeya,
     address: Ipv4Addr,
     files: Vec<Put>,
     bin: &Path,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let machine = ObeyaMachine {
-        image,
+        image: &o.image,
         bin,
         puts: files,
     };
     let digest = digest(&machine).map_err(Stop::Failed)?;
-    run_steps(r, &container_steps(image, address), say).map_err(Stop::Failed)?;
+    run_steps(r, &container_steps(&o.image, address), say).map_err(Stop::Failed)?;
     check_address(r, address)?;
     let applied = asked(r, "incus", &exec_in(CONTAINER, &["cat", APPLIED]));
     if applied.as_deref() == Some(digest.as_str()) && running(r) {
         say("Obeya's files and program: already applied");
     } else {
         run_steps(r, &steps(&machine), say).map_err(Stop::Failed)?;
-        let started = run_steps(r, &start_steps(&machine, address, o.listen.port()), say);
+        let started = run_steps(
+            r,
+            &start_steps(&machine, address, o.section.listen.port()),
+            say,
+        );
         let sandbox = check_sandbox(r, say);
         let failed: Vec<String> = [started, sandbox]
             .into_iter()
@@ -718,13 +704,13 @@ fn bring_up<R: Runner>(
 /// turned on since is not among them until it restarts.
 fn ask_served<R: Runner>(
     r: &R,
-    s: &Settings,
+    o: &Obeya,
     key: &str,
 ) -> Result<std::collections::BTreeSet<String>, String> {
-    let w = s.workshop.as_ref().ok_or("no [workshop]")?;
+    let w = o.workshop.as_ref().ok_or("no [workshop]")?;
     let landing = w.url.as_deref().ok_or("no [workshop] url")?;
     let authority = landing.split_once("://").map_or(landing, |(_, a)| a);
-    let url = format!("http://127.0.0.1:{}/obeya/serves", w.listen.port());
+    let url = format!("http://127.0.0.1:{}/obeya/serves", w.port);
     let args = exec_in(
         crate::workshop::CONTAINER,
         &[
@@ -781,16 +767,16 @@ pub fn create<R: Runner>(
     industry_version: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let settings::Backend::Incus { image, .. } = &s.backend;
-    let on = on(s);
+    // `s` itself only for Caddy's names, which every container writes.
+    let obeya = Obeya::of(s);
     // Everything the settings, the secrets and the release key can refuse,
     // before any machine and any download.
-    let container = match (&s.obeya, on.is_empty()) {
-        (Some(o), false) => {
-            let config = config_json(s, industry_version)?;
+    let container = match &obeya {
+        Some(o) if !o.factories.is_empty() => {
+            let config = config_json(o, industry_version)?;
             let answers = provision::layout::answers::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
-                let problems = names_problems(s, &suffix);
+                let problems = names_problems(o, &suffix);
                 if !problems.is_empty() {
                     return Err(Stop::Settings(problems.join("\n")));
                 }
@@ -799,8 +785,8 @@ pub fn create<R: Runner>(
             let tokens =
                 create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
             let (secret_files, key) = service_secrets(&tokens)?;
-            let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
-            let bin = program(r, l, s, &tokens, rel, &release_key, say)?;
+            let bridge = o.bridge().map_err(Stop::Settings)?;
+            let bin = program(r, l, o, &tokens, rel, &release_key, say)?;
             Some((
                 o,
                 obeya_address(bridge),
@@ -815,13 +801,14 @@ pub fn create<R: Runner>(
     let mut problems = Vec::new();
     match container {
         Some((o, address, files, bin, key)) => {
-            bring_up(r, l, s, image, o, address, files, &bin, say)?;
+            bring_up(r, l, s, o, address, files, &bin, say)?;
             // The workshop puts Obeya in the menu only of a factory it serves
             // Obeya for, which it reads when it starts.
-            match ask_served(r, s, &key) {
+            match ask_served(r, o, &key) {
                 Ok(served) => problems.extend(
-                    on.iter()
-                        .filter(|name| !served.contains(**name))
+                    o.factories
+                        .iter()
+                        .filter(|name| !served.contains(*name))
                         .map(|name| {
                             format!(
                                 "the workshop does not serve Obeya for {name} yet: restart \

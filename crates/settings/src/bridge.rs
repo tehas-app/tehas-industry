@@ -12,10 +12,15 @@ pub const PREFIX: u8 = 24;
 
 /// The bridge's address: `[gateway] listen`, which must be IPv4.
 pub fn bridge(s: &Settings) -> Result<(Ipv4Addr, u8), String> {
-    let g = s.gateway.as_ref().ok_or(
+    bridge_at(s.gateway.as_ref().map(|g| g.listen))
+}
+
+/// [`bridge`] at `[gateway] listen`, `listen`, for a view that keeps it.
+pub(crate) fn bridge_at(listen: Option<SocketAddr>) -> Result<(Ipv4Addr, u8), String> {
+    let listen = listen.ok_or(
         "industry.toml has no [gateway]; init puts the factories' bridge at its listen address",
     )?;
-    match g.listen.ip() {
+    match listen.ip() {
         IpAddr::V4(ip) => Ok((ip, PREFIX)),
         IpAddr::V6(_) => Err("[gateway] listen must be an IPv4 address: the bridge's".to_owned()),
     }
@@ -51,7 +56,9 @@ pub fn obeya_address(bridge: Ipv4Addr) -> Ipv4Addr {
 /// address is out of its reach. Asked here, Obeya's key stays on the host's
 /// bridge. An error where there is no `[obeya]` or no IPv4 bridge.
 pub fn obeya_door(s: &Settings) -> Result<SocketAddr, String> {
-    s.obeya.as_ref().ok_or("industry.toml has no [obeya]")?;
+    if !s.obeya_on() {
+        return Err("industry.toml has no [obeya]".to_owned());
+    }
     let (b, _) = bridge(s)?;
     Ok(SocketAddr::new(IpAddr::V4(b), CADDY_PORT))
 }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use decision::Priority;
 use settings::view::engineer::{Engineer, Limits};
 use settings::view::fleet::Fleet;
+use settings::view::obeya::{self, Obeya};
 use settings::{
     Backend, FactoryMachine, Instance, Settings, Source, env_value, instance_in_env, is_name, load,
     model_key_env,
@@ -4218,7 +4219,9 @@ fn obeya_is_off_when_unset() {
     let s = workshop_repo().load().unwrap();
     assert!(!s.workshop.as_ref().unwrap().obeya);
     assert!(!s.obeya("acme-web"));
-    assert_eq!(s.obeya, None);
+    assert!(!s.obeya_on());
+    assert!(!s.features().contains(&"obeya"));
+    assert_eq!(Obeya::of(&s), None);
     let repo = Repo::new();
     repo.factory("acme-web");
     assert!(!repo.load().unwrap().obeya("acme-web"));
@@ -4229,22 +4232,56 @@ fn obeya_loads_with_the_defaults() {
     let s = obeya_repo().load().unwrap();
     assert!(s.obeya("acme-web"));
     assert!(!s.wizard("acme-web"));
+    assert!(s.obeya_on());
+    assert!(s.features().contains(&"obeya"));
     assert_eq!(
-        s.obeya,
-        Some(settings::Obeya {
+        Obeya::of(&s).unwrap().section,
+        obeya::Section {
             listen: "0.0.0.0:8493".parse().unwrap(),
             url: "http://obeya.tehas".to_owned(),
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
-            limits: settings::ObeyaLimits {
+            limits: obeya::Limits {
                 messages_per_10_minutes: 30,
                 tokens_per_person_per_day: 2_000_000,
             },
             attachments: false,
-            memory: settings::ObeyaMemory::Local,
+            memory: obeya::Memory::Local,
             release: None,
+        }
+    );
+}
+
+/// The view holds what Obeya's container reads beside `[obeya]`: the
+/// factories it is on for, the workshop, the gateway, the image, the bridge
+/// and the app.
+#[test]
+fn obeyas_view_holds_what_its_container_reads() {
+    let repo = obeya_repo();
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nobeya = false\n"),
+    );
+    let s = repo.load().unwrap();
+    let o = Obeya::of(&s).unwrap();
+    assert_eq!(o.factories, ["acme-api"]);
+    assert_eq!(
+        o.workshop,
+        Some(obeya::Workshop {
+            url: None,
+            port: 8490
         })
     );
+    assert_eq!(
+        o.gateway.as_ref().map(|g| g.url.as_str()),
+        Some("http://192.0.2.1:8480")
+    );
+    let Backend::Incus { image, .. } = &s.backend;
+    assert_eq!(&o.image, image);
+    assert_eq!(o.bridge(), Ok(settings::bridge::bridge(&s).unwrap().0));
+    assert_eq!(o.app_id(""), Ok(1));
+    assert_eq!(o.app_id(""), settings::app_id(&s, ""));
 }
 
 /// The workshop and Obeya each run in a port-isolated container, and
@@ -4264,13 +4301,13 @@ fn obeyas_door_is_caddy_on_the_bridge_never_obeyas_container() {
 
 #[test]
 fn obeya_serializes_as_its_config_names_it() {
-    let o = obeya_repo().load().unwrap().obeya.unwrap();
+    let o = Obeya::of(&obeya_repo().load().unwrap()).unwrap().section;
     let v = serde_json::to_value(&o).unwrap();
     assert_eq!(v["listen"], "0.0.0.0:8493");
     assert_eq!(v["memory"], "local");
     assert_eq!(v["attachments"], false);
     assert_eq!(v["limits"]["messages_per_10_minutes"], 30);
-    let back: settings::Obeya = serde_json::from_value(v).unwrap();
+    let back: obeya::Section = serde_json::from_value(v).unwrap();
     assert_eq!(back, o);
 }
 
@@ -4285,11 +4322,11 @@ fn an_obeya_section_sets_its_limits_attachments_and_memory() {
             text
         ),
     );
-    let o = repo.load().unwrap().obeya.unwrap();
+    let o = Obeya::of(&repo.load().unwrap()).unwrap().section;
     assert_eq!(o.limits.messages_per_10_minutes, 12);
     assert_eq!(o.limits.tokens_per_person_per_day, 2_000_000);
     assert!(o.attachments);
-    assert_eq!(o.memory, settings::ObeyaMemory::Vipune);
+    assert_eq!(o.memory, obeya::Memory::Vipune);
 }
 
 /// `obeya_repo` with `[obeya.release]` and its key file.
@@ -4309,15 +4346,16 @@ fn obeya_release_repo(tag: &str, key: &str) -> Repo {
 
 #[test]
 fn obeya_release_is_optional_and_read_when_there() {
-    assert_eq!(obeya_repo().load().unwrap().obeya.unwrap().release, None);
-    let o = obeya_release_repo("v0.1.0", "obeya-minisign.pub")
-        .load()
-        .unwrap()
-        .obeya
-        .unwrap();
+    let release = |s: &Settings| Obeya::of(s).unwrap().section;
+    assert_eq!(release(&obeya_repo().load().unwrap()).release, None);
+    let o = release(
+        &obeya_release_repo("v0.1.0", "obeya-minisign.pub")
+            .load()
+            .unwrap(),
+    );
     assert_eq!(
         o.release,
-        Some(settings::ObeyaRelease {
+        Some(obeya::Release {
             tag: "v0.1.0".to_owned(),
             key: "obeya-minisign.pub".to_owned(),
         })
