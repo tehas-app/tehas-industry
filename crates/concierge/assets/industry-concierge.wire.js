@@ -37,6 +37,3 @@ async function post(url, options) {
 
 /** Sends `text` to project `base`'s chat. */
 export const send = (base, text) => post(base + "/messages", { headers: message, body: JSON.stringify({ text }) });
-
-/** Files draft `id` of project `base`'s chat. */
-export const fileDraft = (base, id) => post(base + "/drafts/" + id + "/file", { headers: bearer });

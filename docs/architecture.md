@@ -34,7 +34,7 @@ or the wrong one.
 | GitHub's HTTP statuses branched on | should: github-client, as named outcomes | `github-statuses` 43 (47 before #1562 removed `Gh::save_tick`'s four): workshop-sync/src/github.rs 14; workshop web/obeya.rs 10, wizard_api.rs 7, web.rs 5 (the relayed 401), web/debug_output.rs 1; industry-host github_setup.rs 2, skill_repos.rs 1 (industry's host/ before I7 step 15), service-containers concierge.rs 1 (industry's before I7 step 13); fleet/src/pull_request.rs 2 |
 | Failures read from error text ("GitHub answered 401", `is_spent`, "(404)") | github-client's message text | `github-error-text` 7: millwright/src/github.rs 3, industry-loop/src/reviews.rs 1, industry-host/src/github_setup.rs 1, workshop-sync/src/github.rs 1, workshop-sync/src/obeya.rs 1; the 401 test is then used at 5 more web sites (web.rs:3957,4308, web/obeya.rs:674,827,1765) |
 | GitHub URL forms, remote to owner/name | none | `github-remote-parse` 16 in 7 files (service-containers/src/workshop.rs 4 (industry's before I7 step 13), industry-host/src/github_setup.rs 3, remanufacture 3, workshop-sessions ask.rs 2, workshop-sync github.rs 2 and progress.rs 1, workshop ticket_parts.rs 1) |
-| github.com web URLs | none | `github-web-urls` 21 in 15 files (the fake's html_url since #1552; 23 before #1563 put xtask's three in one `repo_url`) (the 9 `strip_prefix` parses are counted by `github-remote-parse` alone); JS again in workshop/assets/industry-chat-queue.model.js:73-86 and milestones.js:30 |
+| github.com web URLs | none | `github-web-urls` 20 in 14 files (21 before the concierge's draft.rs went; the fake's html_url since #1552; 23 before #1563 put xtask's three in one `repo_url`) (the 9 `strip_prefix` parses are counted by `github-remote-parse` alone); JS again in workshop/assets/industry-chat-queue.model.js:73-86 and milestones.js:30 |
 | The `gh` CLI's token | none (should: github-client, in the check's `allowed`) | `gh-token` 3: fleet/src/github.rs:14, provision/src/github.rs:136, millwright/src/github.rs:632 |
 | gh's config.yml and hosts.yml text | none | service-containers/src/workshop.rs:783-789 (industry's before I7 step 13), workshop-sync/src/github.rs:2732-2748 |
 | The App's JWT, token mint, installation, scopes | github-client `app` (github-app until I7) | github-client (mint, renew); since I7 `installation_token` is the one parse of the mint answer (github-client/src/app.rs:255); `token_answer`, which had no caller, went |
@@ -583,7 +583,7 @@ industry/Cargo.toml for industry-host's), and that number is the one held.
 | `github-state-words` | R1 | 71 |  | 71 |
 | `github-error-text` | R6 | 7 |  | 7 |
 | `github-remote-parse` | R1 | 16 |  | 16 |
-| `github-web-urls` | R1 | 23 |  | 21 |
+| `github-web-urls` | R1 | 23 |  | 20 |
 | `gh-token` | R1 | 3 |  | 3 |
 | `tests-github-paths` | R7 | 197 |  | 185 |
 | `fake-github-shapes` | R7 | 25 | 31 | 30 |

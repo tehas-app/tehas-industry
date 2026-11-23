@@ -26,7 +26,6 @@ import { createRoot, getOwner } from "../../../vendor/tehas/host/fun/kit/vendor/
 const THE_REPO = "acme/web";
 const ENDED_WORDS = "This chat has ended. Start a new one to continue.";
 const CLOSED = "The concierge is not available for this project right now.";
-const WARNING_WORDS = "Filing this makes it public on GitHub, under the concierge's name. Anyone can read it.";
 const IMAGE = "<img src=x onerror=\"window.hit = true\">";
 
 const checks = [];
@@ -43,20 +42,6 @@ const settle = () => new Promise((r) => setTimeout(r, 0)).then(() => new Promise
 
 function line(text, kind) {
   return { seq: 1, at: 0, kind: kind || "concierge", text };
-}
-function card(extra) {
-  return {
-    seq: 2,
-    at: 0,
-    kind: "draft",
-    text: "A title",
-    id: 3,
-    title: "A title",
-    body: "A body.",
-    link: "https://github.com/acme/web/issues/new?title=A%20title&body=A%20body.",
-    file: false,
-    ...extra,
-  };
 }
 function holder(node) {
   const div = document.createElement("div");
@@ -89,10 +74,6 @@ test("reply_is_text_not_html", () => {
     equal(div.querySelector("img"), null, kind);
     assert(div.textContent.includes(IMAGE), kind);
   }
-  const c = holder(view(card({ title: IMAGE, body: IMAGE + "<script>window.hit = true<\/script>" }), THE_REPO));
-  equal(c.querySelector("img"), null);
-  equal(c.querySelector("script"), null);
-  assert(c.textContent.includes(IMAGE));
   equal(window.hit, undefined);
 });
 
@@ -168,46 +149,6 @@ test("a_line_of_no_known_kind_is_a_note", () => {
   assert(div.textContent.includes(IMAGE));
 });
 
-test("card_shows_the_warning", () => {
-  assert(holder(view(card(), THE_REPO)).textContent.includes(WARNING_WORDS));
-});
-
-test("card_shows_the_text_as_it_is", () => {
-  const body = "  two spaces\n\n`@alice`\n<b>not bold</b>";
-  const c = holder(view(card({ body }), THE_REPO));
-  const pre = c.querySelector("pre");
-  equal(pre.textContent, body);
-  equal(c.querySelector("b"), null);
-  equal(c.querySelector(".title").textContent, "A title");
-});
-
-test("file_button_follows_file_flag", () => {
-  const find = (node) => [...holder(node).querySelectorAll("button")].map((b) => b.textContent);
-  equal(find(view(card({ file: false }), THE_REPO)).join(), "Copy");
-  equal(find(view(card({ file: true }), THE_REPO)).join(), "File it,Copy");
-});
-
-test("card_links_to_the_form", () => {
-  const node = view(card(), THE_REPO);
-  const a = holder(node).querySelector("a");
-  equal(a.textContent, "Open on GitHub to file it yourself");
-  equal(a.getAttribute("href"), card().link);
-  equal(a.rel, "noopener noreferrer");
-  equal(a.target, "_blank");
-});
-
-test("card_takes_no_link_but_the_form", () => {
-  for (const link of ["https://evil.example.org/", "javascript:alert(1)", "https://github.com/other/repo/issues/new?title=x", ""]) {
-    equal(links(view(card({ link }), THE_REPO)).length, 0, link);
-  }
-});
-
-test("a_body_too_long_for_the_link_says_to_paste", () => {
-  const short = "https://github.com/acme/web/issues/new?title=A%20title";
-  assert(holder(view(card({ link: short }), THE_REPO)).textContent.includes("paste"));
-  assert(!holder(view(card(), THE_REPO)).textContent.includes("paste"));
-});
-
 // --- the page --------------------------------------------------------------
 
 function fakeServer(routes) {
@@ -279,17 +220,13 @@ function page(routes, opts = {}) {
   window.fetch = server.fetch;
   const storage = opts.storage || memory(opts.seed);
   const later = [];
-  const clipboard = "clipboard" in opts ? opts.clipboard : { writeText: async () => {} };
   Concierge.start({
     root: parts,
     project: "acme-web",
     repo: THE_REPO,
     open: opts.open !== false,
     storage: () => storage,
-    clipboard,
     later: (fn) => later.push(fn),
-    select: opts.select || (() => {}),
-    copySelected: opts.copySelected || (() => false),
   });
   return { parts, routes, server, storage, later, log, box, send, form, fresh, thinking };
 }
@@ -799,149 +736,25 @@ test("enter_sends_and_shift_enter_does_not", async () => {
   equal(p.server.calls.length, 1);
 });
 
-function withCard(extra, routes, opts) {
-  return page(
-    { [LINES]: [200, { lines: [card(extra)], thinking: false, state: "open" }], ...routes },
-    { seed: { [KEY]: "kept" }, ...opts },
-  );
-}
-function button(p, words) {
-  return [...p.log.querySelectorAll("button")].find((b) => b.textContent === words);
-}
-
-test("copy_gives_the_title_and_body", async () => {
-  const copied = [];
-  const p = withCard({}, {}, { clipboard: { writeText: async (t) => copied.push(t) } });
-  await settle();
-  button(p, "Copy").click();
-  await settle();
-  equal(copied.join(), "A title\n\nA body.");
-  equal(p.log.querySelector("[data-do=copy]").textContent, "Copied");
-});
-
-test("copy_refused_selects_the_text", async () => {
-  const selected = [];
-  const p = withCard(
-    {},
-    {},
-    {
-      clipboard: { writeText: () => Promise.reject(new Error("no")) },
-      select: (n) => selected.push(n),
-    },
-  );
-  await settle();
-  button(p, "Copy").click();
-  await settle();
-  equal(selected.length, 1);
-  assert(selected[0].textContent.includes("A body."));
-  equal(p.log.querySelector("[data-do=copy]").textContent, "Selected");
-});
-
-test("copy_with_no_clipboard_selects_the_text", async () => {
-  const selected = [];
-  const p = withCard({}, {}, { clipboard: undefined, select: (n) => selected.push(n), copySelected: () => true });
-  await settle();
-  p.log.querySelector("[data-do=copy]").click();
-  await settle();
-  equal(selected.length, 1);
-  equal(p.log.querySelector("[data-do=copy]").textContent, "Copied");
-});
-
-test("file_it_posts_with_the_secret_and_shows_the_issue", async () => {
-  const p = withCard(
-    { file: true },
-    { "POST /f/acme-web/drafts/3/file": [201, { url: "https://github.com/acme/web/issues/44" }] },
-  );
-  await settle();
-  button(p, "File it").click();
-  await settle();
-  const post = p.server.calls.find((c) => c.method === "POST");
-  equal(post.headers.Authorization, "Bearer kept");
-  equal(button(p, "File it"), undefined);
-  equal(p.log.querySelector(".filed a").getAttribute("href"), "https://github.com/acme/web/issues/44");
-  equal(p.log.querySelector(".filed").textContent, "Filed as #44.");
-});
-
-test("a_refused_filing_keeps_the_card", async () => {
-  const words = "The concierge has answered all it can today. Please come back tomorrow.";
-  const p = withCard({ file: true }, { "POST /f/acme-web/drafts/3/file": [429, { refused: "factory-day", text: words }] });
-  await settle();
-  button(p, "File it").click();
-  await settle();
-  equal(button(p, "File it").disabled, false);
-  assert(texts(p).join("|").includes(words));
-  assert(p.log.querySelector(".card a"), "the link to GitHub's form stays");
-});
-
-test("a_doubt_on_a_press_leaves_the_chat_open", async () => {
-  const p = withCard({ file: true }, { "POST /f/acme-web/drafts/3/file": [403, { refused: "closed", text: CLOSED }] });
-  await settle();
-  button(p, "File it").click();
-  await settle();
-  await settle();
-  equal(p.form.hidden, false, "a read says the service is open");
-  assert(!texts(p).join("|").includes(CLOSED));
-  assert(texts(p).join("|").includes("could not be filed"));
-  equal(button(p, "File it").disabled, false);
-  assert(p.log.querySelector(".card a"), "the link to GitHub's form stays");
-});
-
-test("a_real_close_on_a_press_closes", async () => {
-  let reads = 0;
-  const p = withCard(
-    { file: true },
-    {
-      "POST /f/acme-web/drafts/3/file": [403, { refused: "closed", text: CLOSED }],
-    },
-  );
-  await settle();
-  const answer = p.routes[LINES];
-  p.routes[LINES] = () => {
-    reads += 1;
-    return [403, { refused: "closed", text: CLOSED }];
-  };
-  button(p, "File it").click();
-  await settle();
-  await settle();
-  equal(reads, 1, "a read asked");
-  equal(p.form.hidden, true);
-  assert(texts(p).join("|").includes(CLOSED));
-  assert(answer, "the card came from a read");
-});
-
-test("a_filing_turned_off_says_so_and_keeps_the_card", async () => {
-  const p = withCard({ file: true }, {});
-  await settle();
-  button(p, "File it").click();
-  await settle();
-  assert(p.log.querySelector(".card a"));
-  equal(p.log.lastChild.classList.contains("note"), true);
-});
-
 // The kit's feed and press ask as the page asked before them: a read with
-// the secret alone, a message with its content type and then the secret,
-// a filing with the secret and no body.
+// the secret alone, a message with its content type and then the secret.
 test("each_request_asks_as_before", async () => {
-  const p = withCard(
-    { file: true },
-    { [MESSAGES]: [202, { seq: 4 }], "POST /f/acme-web/drafts/3/file": [201, { url: "https://github.com/acme/web/issues/44" }] },
+  const p = page(
+    { [LINES]: [200, { lines: [line("a reply")], thinking: false, state: "open" }], [MESSAGES]: [202, { seq: 4 }] },
+    { seed: { [KEY]: "kept" } },
   );
   await settle();
   press(p, "hello");
   await settle();
   await settle();
-  button(p, "File it").click();
-  await settle();
   const keys = (c) => JSON.stringify(Object.keys(c.headers));
   const reads = p.server.calls.filter((c) => c.method === "GET");
   assert(reads.length >= 2, "reads: " + reads.length);
   for (const r of reads) equal(keys(r), '["Authorization"]', r.url);
-  const [message, file] = p.server.calls.filter((c) => c.method === "POST");
-  equal(keys(message), '["Content-Type","Authorization"]');
-  equal(message.body, '{"text":"hello"}');
-  equal(file.url, "/f/acme-web/drafts/3/file");
-  equal(keys(file), '["Authorization"]');
-  equal(file.body, undefined);
+  const posts = p.server.calls.filter((c) => c.method === "POST");
+  equal(posts.length, 1);
+  equal(keys(posts[0]), '["Content-Type","Authorization"]');
+  equal(posts[0].body, '{"text":"hello"}');
 });
 
 // Two reads of one address with other options are two reads, each with its
