@@ -11,9 +11,6 @@ publish.workspace = true
 # The GitHub setup keeps an app's key as the base64 of its .pem.
 base64.workspace = true
 github-client = { path = "../github-client" }
-# A deploy's reader of tags and files (`creds::deploy_reader`), until I4
-# gives the GitHub adapter (`industry-host-millwright`, 1).
-millwright = { path = "../millwright" }
 net = { path = "../net" }
 # A factory's machine and the host's layout, the runner, the release names.
 provision = { path = "../provision" }

@@ -429,8 +429,6 @@ generator's `NOT_PUBLIC` as building.
 
 - Terminal chat: `[workshop] terminal_chat`, `/host/cli/*` and the bridge
   answer's `chat`. The code calls it experimental. Decided, see "Borderline names".
-- `[[app]]` and `INDUSTRY_DEPLOY_TOKEN`, the deploy commands of epic #415.
-  Nothing reads them yet. Decided, see "Borderline names".
 - The Kubernetes backend. It is in the spec and the README only.
 - Spend limits beyond the token budgets.
 - Messages between factories (#660 to #671).
@@ -619,7 +617,8 @@ plan's Decisions say so.
    the `MW_*` keys of `millwright.env` internal, versioned with the skill as
    its scripts are. Applied that way.
 7. **`[[app]]` and `INDUSTRY_DEPLOY_TOKEN`.** Recommended: building. The
-   settings say nothing reads them yet. Applied: building.
+   settings say nothing reads them yet. Applied: building. Removed in 2.0
+   (#1668): see "Changed in 2.0".
 8. **Enum values in settings.** Recommended: they count as names, since a
    value that goes breaks settings that load today. Applied: `value` lines
    for `priority`, `[workshop] tickets`, `[workshop] milestones` (added
@@ -1119,6 +1118,27 @@ clean` stays until tehas has a public verb for it.
 
 Not on the list: factory-api's `Refresh`, the object as industry reads it,
 which is crate-private.
+
+### Epic #415's deploy settings are gone
+
+Epic #415 planned `industry` commands that deploy an app's release to one
+factory's machine and roll it back, gated on the app's store schema. Only
+the settings and the pieces under them were built, and no command read
+them. The owner decided on 2026-11-22 that industry 2.0 drops the epic's
+code, and 2.0 removes the settings with their secret.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `[[app]]` (`name`, `repo`, `factory`, `schema_floor`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted any `[[app]]`, loading a malformed one with a note, so `industry upgrade` drops every one, and an empty `app = []`, and names each app; a 2.0 load refuses `app` with 78 as an unknown key |
+| `INDUSTRY_DEPLOY_TOKEN` | `secret` (building) | Operators who set it by hand, in the app's own layer `<app>.env`. `industry upgrade` unsets it from the shared layer, millwright's and the concierge's, each factory's and, when `industry.toml` still holds `[[app]]`, each app's. The rewrite's change line for each app names the command that unsets it by hand, for settings whose `[[app]]` was merged away first, as docs/upgrade-2.0.md's order does |
+
+Not on the list, and gone with it, all internal: `settings::App`,
+`Settings::apps`, `settings::DEPLOY_TOKEN`, the `settings::deploy_gate`
+module (`decide`, `Gate`, `Reason`), industry-host's `creds::DEPLOY_TOKEN`,
+`creds::deploy_token` and `creds::deploy_reader`, and millwright's
+`Gh::tags` and `Gh::file_at` with their token check. No `factory-api` item
+changes, so the end-to-end tests are not affected. The distinctive names
+are in `retired.names`.
 
 ### Decided, and not made yet
 

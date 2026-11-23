@@ -5,7 +5,6 @@
 mod atomic;
 mod edit;
 mod envfile;
-mod release_gate;
 mod rewrite;
 mod secrets;
 mod settings;

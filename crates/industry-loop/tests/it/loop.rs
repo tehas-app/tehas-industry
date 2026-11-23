@@ -215,7 +215,6 @@ fn settings_with(
         disk: Default::default(),
         developers: Default::default(),
         skills: Default::default(),
-        apps: Default::default(),
         patrol: None,
         engineer: None,
     }

@@ -886,3 +886,27 @@ lock::unit(	#1660
 # landing page shows moved from settings' root into settings::view::workshop.
 \bsettings::Endpoint\b	#1665
 \bsettings::endpoints\b	#1665
+
+# Epic #415's deploy code, removed in I12 by the owner's decision of
+# 2026-11-22: no deploy or rollback command was built, and nothing read the
+# settings. industry upgrade drops [[app]] with its schema_floor from
+# industry.toml (settings::rewrite_industry) and unsets INDUSTRY_DEPLOY_TOKEN
+# from every layer (settings::unused_secrets), so the table, the key and the
+# secret's name stay out of this list. GitHub's tag list stays for the
+# workshop's milestones (workshop_sync's Forge::tags), so Gh's tags is not
+# listed either.
+\bdeploy_gate\b	#1668
+deploy_gate.rs	#1668
+release_gate.rs	#1668
+\bBelowAppFloor\b	#1668
+\bForwardStepTooLarge\b	#1668
+\bDiskDisagrees\b	#1668
+\bAboveMinRollbackCeiling\b	#1668
+\bsettings::App\b	#1668
+\bAppFile\b	#1668
+\bsettings::DEPLOY_TOKEN\b	#1668
+\bcreds::DEPLOY_TOKEN\b	#1668
+\bdeploy_token\b	#1668
+\bdeploy_reader\b	#1668
+\bown_token\b	#1668
+\bfile_at\b	#1668

@@ -319,10 +319,98 @@ fn a_tree_with_the_mcp_table_loads_once_rewritten() {
     assert!(settings::load(&dir).is_ok());
 }
 
+/// An app's deploy token: 1.0 told an operator to set it by hand in the
+/// app's own layer, so a 1.0.x layer may hold it.
+#[test]
+fn the_deploy_token_is_unset() {
+    let case =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unused-secrets/deploy-token");
+    let layer = read(&case.join("layer.env"));
+    let unset = settings::unused_secrets(&layer);
+    let names: Vec<&str> = unset.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        read(&case.join("unset.txt")).lines().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        unset[0].1,
+        "INDUSTRY_DEPLOY_TOKEN unset: the deploy token of an app of [[app]], which 2.0 removes"
+    );
+}
+
+/// 1.0 loaded `[[app]]`, each with its `schema_floor`, and a malformed one
+/// with a note; 2.0 knows no such key, so the tree loads only once the
+/// rewrite has taken every app out. Each app with a project name that is no
+/// factory's is a layer the upgrade reads for its deploy token.
+#[test]
+fn a_tree_with_apps_loads_once_rewritten() {
+    let dir = old_tree();
+    let industry = dir.join("industry.toml");
+    // billing and audit each name a layer 1.0 could read; acme-web is a
+    // factory's name and industry one of industry's own, which 1.0 refused
+    // as an app's, and the last has no name at all.
+    let apps = [
+        "name = \"billing\"\nrepo = \"acme/billing\"\nfactory = \"acme-web\"\nschema_floor = 3\n",
+        "name = \"audit\"\nrepo = \"acme/audit\"\nfactory = \"acme-web\"\n",
+        "name = \"acme-web\"\n",
+        "name = \"industry\"\n",
+        "repo = \"acme/nameless\"\n",
+    ];
+    let mut text = read(&industry);
+    for app in apps {
+        text.push_str(&format!("\n[[app]]\n{app}"));
+    }
+    std::fs::write(&industry, text).unwrap();
+    let refused = settings::load(&dir).unwrap_err().0.join("\n");
+    assert!(refused.contains("app"), "{refused}");
+
+    let rewrite = settings::rewrite(&dir).unwrap();
+    assert_eq!(rewrite.app_layers(), ["billing", "audit"]);
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    for app in ["app \"billing\"", "app \"audit\"", "an app without a name"] {
+        assert!(
+            said.iter()
+                .any(|c| c.starts_with(&format!("industry.toml: [[app]] {app} dropped"))),
+            "{app}: {said:#?}"
+        );
+    }
+    rewrite.write().unwrap();
+    let after = read(&industry);
+    assert!(
+        !after.contains("[[app]]") && !after.contains("schema_floor"),
+        "{after}"
+    );
+    assert!(settings::load(&dir).is_ok());
+    let again = settings::rewrite(&dir).unwrap();
+    assert!(again.changes.is_empty() && again.app_layers().is_empty());
+}
+
+/// 1.0 loaded `app = []` as no apps; 2.0 refuses the key all the same, so
+/// the rewrite drops it and says so, even when nothing else changes.
+#[test]
+fn an_empty_list_of_apps_loads_once_rewritten() {
+    let dir = old_tree();
+    let industry = dir.join("industry.toml");
+    let text = read(&industry).replace("[disk]\npause_above = 92\npause_undo = 87\n", "");
+    std::fs::write(&industry, format!("app = []\n\n{text}")).unwrap();
+    assert!(settings::load(&dir).is_err());
+
+    let rewrite = settings::rewrite(&dir).unwrap();
+    assert!(rewrite.app_layers().is_empty());
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    assert!(
+        said.iter()
+            .any(|c| c.starts_with("industry.toml: [[app]] dropped: an empty list of apps")),
+        "{said:#?}"
+    );
+    rewrite.write().unwrap();
+    assert!(settings::load(&dir).is_ok());
+}
+
 /// A name `industry upgrade` unsets holds no live key: the upgrade would
 /// delete it. The per-role apps' secrets, millwright's token, every secret
-/// under the workshop's names before the renames and the MCP server's
-/// caller key are each one.
+/// under the workshop's names before the renames, the MCP server's caller
+/// key and an app's deploy token are each one.
 #[test]
 fn a_name_the_upgrade_unsets_is_named() {
     for unset in [
@@ -336,6 +424,7 @@ fn a_name_the_upgrade_unsets_is_named() {
         "INDUSTRY_FOREMAN_APP_KEY",
         "INDUSTRY_CHAT_ANYTHING",
         "INDUSTRY_GATEWAY_KEY_MCP_CALLER",
+        "INDUSTRY_DEPLOY_TOKEN",
         "GH_CYCLE_TOKEN",
     ] {
         let line = format!("{unset}=x\n");

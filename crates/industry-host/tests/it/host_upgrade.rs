@@ -1607,6 +1607,62 @@ fn an_upgrade_unsets_the_per_role_apps_secrets() {
     }
 }
 
+/// 1.0's `[[app]]` goes from industry.toml, each app named, and its deploy
+/// token is unset from every layer: the shared one, industry's own, each
+/// factory's and the app's own, where 1.0 told an operator to set it.
+#[test]
+fn an_upgrade_drops_the_apps_and_unsets_their_deploy_token() {
+    let (_r, l, h) = host();
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(
+        &toml,
+        format!(
+            "{text}\n[[app]]\nname = \"billing\"\nrepo = \"acme/billing\"\n\
+             factory = \"acme-web\"\nschema_floor = 3\n"
+        ),
+    )
+    .unwrap();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_DEPLOY_TOKEN=old\n{}", app_secrets()),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        said.iter().any(|s| s.starts_with(
+            "settings rewritten: industry.toml: [[app]] app \"billing\" dropped, with its \
+             schema_floor"
+        )),
+        "{said:#?}"
+    );
+    assert!(
+        said.iter()
+            .any(|s| s.starts_with("INDUSTRY_DEPLOY_TOKEN unset: ")),
+        "{said:#?}"
+    );
+    for layer in [
+        "industry.env",
+        "millwright.env",
+        "concierge.env",
+        "acme-web.env",
+        "billing.env",
+    ] {
+        assert!(
+            said.iter()
+                .any(|s| *s == format!("INDUSTRY_DEPLOY_TOKEN removed from {layer}")),
+            "{layer}: {said:#?}"
+        );
+    }
+    let after = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        !after.contains("[[app]]") && !after.contains("schema_floor"),
+        "{after}"
+    );
+    assert!(after.contains("[gateway]"), "the rest stays: {after}");
+}
+
 #[test]
 fn a_rewrite_that_stops_part_way_says_what_it_did() {
     let (_r, l, h) = host();
