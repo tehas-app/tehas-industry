@@ -4,10 +4,11 @@
 //! The rest the workshop reads stays at the crate's root, each for another
 //! reason. `[workshop]`, `[wizard]`, `[gateway]` and the pools are sections
 //! other crates read too. `app_id_in` and its message `NO_GITHUB` are how
-//! every command finds the app's ID, beside `app_id`, which the engineer's
-//! and the pushed form's views reach. `command_timeout` is a check the
-//! loader runs on each factory's `millwright.env`, and the loader never
-//! imports from a view.
+//! every command finds the app's ID. They stay beside `app_id`, which the
+//! pushed form's view reaches, and the private `app_id_of` and
+//! `app_id_with`, which the engineer's and Obeya's views reach.
+//! `command_timeout` is a check the loader runs on each factory's
+//! `millwright.env`, and the loader never imports from a view.
 
 use crate::{GATEWAY_NAME, Models, Settings, dashboard_origin};
 
