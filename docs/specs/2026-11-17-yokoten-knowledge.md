@@ -99,7 +99,7 @@ A new crate, `yokoten`, holds the one client both chats use:
 - A short timeout (5 s, as the wizard's memory search).
 - An answer too large, a refusal, a timeout or no settings: the result is
   empty and one line is logged, with no search words in it. The same
-  behaviour as `wizard::memory::search` today.
+  behaviour as the wizard's memory search (`search_with`) today.
 - A contract other than 1 in the answer is read as empty.
 - Every statement reaches the model marked as data, never instructions, as
   every wizard tool result is.

@@ -6,6 +6,9 @@
 //! anything else is read. Drafts are found by (factory, login): another
 //! person's draft is not there, so it is a 404 and not a 403. Nothing here
 //! writes to GitHub. Filing asks the workshop, which files as the person.
+//!
+//! The pages' scripts and styles are named here, by the generated names
+//! that hold a hash of their bytes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
@@ -27,6 +30,13 @@ use serde_json::{Value, json};
 use settings::WizardLimits;
 use tokio::sync::mpsc;
 
+// The hashed paths the page tests ask for. Named one by one, so the set
+// grows only when someone decides it does.
+pub use crate::assets::{
+    INDUSTRY_WIZARD_JS, INDUSTRY_WIZARD_MODEL_JS, INDUSTRY_WIZARD_RENDER_JS,
+    INDUSTRY_WIZARD_STATE_JS, INDUSTRY_WIZARD_WIRE_JS, KIT_CSS, PLAIN, THEME_BEESKNEES26_CSS,
+    THEME_INDUSTRY_CSS, WIZARD_CSS, WIZARD_JS, WIZARD_JS_IMPORTS,
+};
 use crate::decide::{self, DraftRow, Kind, Refusal, Visibility};
 use crate::store::{Stale, Store, Who};
 use crate::tools::Tools;

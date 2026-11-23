@@ -13,9 +13,9 @@ use http_body_util::{BodyExt, Full};
 use hyper::{HeaderMap, Request};
 use settings::WizardLimits;
 use wizard::Secret;
-use wizard::assets;
+use wizard::Workshop;
+use wizard::web;
 use wizard::web::App;
-use wizard::workshop::Workshop;
 
 const LANDING: &str = "http://industry.example.org";
 
@@ -77,7 +77,7 @@ impl Site {
     /// module, store and wire module, one after the other.
     async fn all(&self) -> (String, String, String) {
         let html = self.get("/f/acme").await;
-        let css = self.get(assets::WIZARD_CSS).await;
+        let css = self.get(web::WIZARD_CSS).await;
         let mut js = String::new();
         for path in SCRIPTS {
             let s = self.get(path).await;
@@ -93,12 +93,12 @@ impl Site {
 
 /// The wizard's own scripts, by the names that hold their hashes.
 const SCRIPTS: [&str; 6] = [
-    assets::WIZARD_JS,
-    assets::INDUSTRY_WIZARD_JS,
-    assets::INDUSTRY_WIZARD_MODEL_JS,
-    assets::INDUSTRY_WIZARD_RENDER_JS,
-    assets::INDUSTRY_WIZARD_STATE_JS,
-    assets::INDUSTRY_WIZARD_WIRE_JS,
+    web::WIZARD_JS,
+    web::INDUSTRY_WIZARD_JS,
+    web::INDUSTRY_WIZARD_MODEL_JS,
+    web::INDUSTRY_WIZARD_RENDER_JS,
+    web::INDUSTRY_WIZARD_STATE_JS,
+    web::INDUSTRY_WIZARD_WIRE_JS,
 ];
 
 /// The text of the function `name` in `js`, up to the next one, or to its
@@ -164,12 +164,12 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     assert_eq!(html.matches("<script").count(), 1);
     assert!(!html.contains("importmap"));
     let mut scripts = String::new();
-    for path in assets::WIZARD_JS_IMPORTS {
+    for path in web::WIZARD_JS_IMPORTS {
         scripts.push_str(&format!("<link rel=\"modulepreload\" href=\"{path}\">\n"));
     }
     scripts.push_str(&format!(
         "<script type=\"module\" src=\"{}\"></script>",
-        assets::WIZARD_JS
+        web::WIZARD_JS
     ));
     assert!(html.contains(&scripts), "{html}");
     for want in [
@@ -179,11 +179,11 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
         "/vendor/tehas/host/fun/kit/island.js",
         "/vendor/tehas/host/fun/kit/vendor/solid.js",
     ] {
-        assert!(assets::WIZARD_JS_IMPORTS.contains(&want), "{want}");
+        assert!(web::WIZARD_JS_IMPORTS.contains(&want), "{want}");
     }
     assert!(html.contains(&format!(
         "<link rel=\"stylesheet\" href=\"{}\">",
-        assets::WIZARD_CSS
+        web::WIZARD_CSS
     )));
     assert!(!html.contains("<style"));
     assert!(!html.contains(" style="));
@@ -195,9 +195,9 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
         !name.is_empty() && html[at + 3 + name.len()..].starts_with('=')
     });
     assert!(!handler, "an inline handler");
-    let js = s.get(assets::WIZARD_JS).await;
+    let js = s.get(web::WIZARD_JS).await;
     assert_eq!(js.headers["content-type"], "text/javascript; charset=utf-8");
-    let css = s.get(assets::WIZARD_CSS).await;
+    let css = s.get(web::WIZARD_CSS).await;
     assert_eq!(css.headers["content-type"], "text/css; charset=utf-8");
     for a in [&js, &css] {
         assert_eq!(a.headers["x-content-type-options"], "nosniff");
@@ -209,7 +209,7 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     }
     // Every script an import asks for is answered at that path under its
     // plain name, checked before each use, and costs a 304 while the same.
-    for (path, _) in assets::PLAIN {
+    for (path, _) in web::PLAIN {
         let a = s.get(path).await;
         assert_eq!(a.status, 200, "{path}");
         assert_eq!(a.headers["content-type"], "text/javascript; charset=utf-8");
@@ -250,7 +250,7 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
     let s = site();
     let gzip = [("accept-encoding", "gzip")];
     let plain = include_bytes!("../../assets/wizard.js");
-    let js = s.get_with(assets::WIZARD_JS, &gzip).await;
+    let js = s.get_with(web::WIZARD_JS, &gzip).await;
     assert_eq!(js.status, 200);
     assert_eq!(js.headers["content-encoding"], "gzip");
     assert_eq!(js.headers["vary"], "accept-encoding");
@@ -260,12 +260,12 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
     );
     assert_eq!(js.bytes, site::gzip::gzip(plain).unwrap());
 
-    let theme = s.get_with(assets::THEME_BEESKNEES26_CSS, &gzip).await;
+    let theme = s.get_with(web::THEME_BEESKNEES26_CSS, &gzip).await;
     let rewritten = site::theme::theme_at("/assets/");
     assert_eq!(theme.headers["content-encoding"], "gzip");
     assert_eq!(theme.bytes, site::gzip::gzip(rewritten.as_bytes()).unwrap());
 
-    let js = s.get(assets::WIZARD_JS).await;
+    let js = s.get(web::WIZARD_JS).await;
     assert!(js.headers.get("content-encoding").is_none());
     assert_eq!(js.headers["vary"], "accept-encoding");
     assert_eq!(&js.bytes[..], plain);
@@ -288,17 +288,17 @@ async fn the_page_wears_the_factory_s_theme() {
     // theme, then the page's own.
     let links = format!(
         "<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">",
-        assets::THEME_BEESKNEES26_CSS,
-        assets::KIT_CSS,
-        assets::THEME_INDUSTRY_CSS,
-        assets::WIZARD_CSS
+        web::THEME_BEESKNEES26_CSS,
+        web::KIT_CSS,
+        web::THEME_INDUSTRY_CSS,
+        web::WIZARD_CSS
     );
     assert!(page.text.contains(&links), "{}", page.text);
-    let theme = s.get(assets::THEME_BEESKNEES26_CSS).await;
+    let theme = s.get(web::THEME_BEESKNEES26_CSS).await;
     assert_eq!(theme.status, 200);
     assert_eq!(theme.headers["content-type"], "text/css; charset=utf-8");
     assert_eq!(theme.text, site::theme::theme_at("/assets/"));
-    let added = s.get(assets::THEME_INDUSTRY_CSS).await;
+    let added = s.get(web::THEME_INDUSTRY_CSS).await;
     assert_eq!(
         added.text,
         include_str!("../../../workshop/assets/theme-industry.css")
@@ -312,7 +312,7 @@ async fn the_page_wears_the_factory_s_theme() {
     }
     assert_eq!(s.get("/assets/IBMPlex-OFL.txt").await.status, 200);
     // Its colours are the theme's tokens: no palette of its own.
-    let css = s.get(assets::WIZARD_CSS).await.text;
+    let css = s.get(web::WIZARD_CSS).await.text;
     assert!(!css.contains(":root"), "{css}");
     assert!(!css.contains('#'), "a colour of its own: {css}");
     assert!(!css.contains("@keyframes"), "{css}");

@@ -3,7 +3,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use testing::TestDir;
-use wizard::read::{NotHere, file, search};
+use wizard::tools::{NotHere, file, search};
 
 fn dir() -> TestDir {
     TestDir::new("wizard-read")

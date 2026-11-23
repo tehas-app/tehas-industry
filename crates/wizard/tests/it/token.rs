@@ -8,7 +8,7 @@ use testing::fake_http as fake;
 use std::sync::Arc;
 
 use serde_json::json;
-use wizard::workshop::Workshop;
+use wizard::Workshop;
 use wizard::{RENEW_BEFORE, Secret, Token};
 
 const NOW: u64 = 1_800_000_000;
