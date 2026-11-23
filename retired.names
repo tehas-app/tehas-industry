@@ -846,10 +846,9 @@ wizard::workshop::	#1651
 # The same pull request deleted memory::search, a pass-through to
 # search_with that nothing called.
 memory::search(	#1651
-# I7 step 16, provision's instance items: the [models] lines and the model
-# key's name moved into settings::view::push, the pushed form's one owner,
-# and the test of an industry secret's name into settings::secrets.
-\bsettings::RoleModels\b	#PRNUM
+# I7 step 16, provision's instance items: with_lines and the model key's
+# name moved into settings::view::push, the pushed form's one owner, and
+# the test of an industry secret's name into settings::secrets.
 \bsettings::with_lines\b	#PRNUM
 \bsettings::model_key_env\b	#PRNUM
 \bsettings::is_industry_env\b	#PRNUM

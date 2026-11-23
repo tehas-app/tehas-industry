@@ -423,7 +423,6 @@ pub use lock::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
 pub use rewrite::{Change, Rewrite, is_instance, rewrite, rewritten_copy, unused_secrets};
 use secrets::is_industry_env;
-use view::push::RoleModels;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1728,6 +1727,64 @@ pub const ROLES: [&str; 5] = [
 /// The key of `[models]` for the model every role without its own runs on:
 /// `PI_ENSEMBLE_SUBAGENT_MODEL`.
 pub const DEFAULT_ROLE: &str = "default";
+
+/// A `[models]` table, in `industry.toml` or a factory's `factory.toml`:
+/// the model of each role, by its key ([`DEFAULT_ROLE`] or one of
+/// [`ROLES`]). Industry writes the matching `PI_ENSEMBLE_*` lines into the
+/// `instance.env` it pushes, each with the provider of `models.json` that
+/// offers the model ([`RoleModels::env`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoleModels(pub BTreeMap<String, String>);
+
+impl RoleModels {
+    /// These, with `base`'s for each key these do not set.
+    pub(crate) fn over(&self, base: &RoleModels) -> RoleModels {
+        let mut out = base.0.clone();
+        out.extend(self.0.iter().map(|(k, v)| (k.clone(), v.clone())));
+        RoleModels(out)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The `instance.env` lines for these: `PI_ENSEMBLE_SUBAGENT_MODEL` and
+    /// `_PROVIDER` for the default, `PI_ENSEMBLE_MODEL_<ROLE>` and
+    /// `PI_ENSEMBLE_PROVIDER_<ROLE>` for a role. The provider is the one of
+    /// `catalog` that offers the model; a model no provider or several
+    /// offer is refused, since pi could not tell which one to call.
+    pub fn env(&self, catalog: &Models) -> Result<Vec<(String, String)>, Vec<String>> {
+        let mut lines = Vec::new();
+        let mut problems = Vec::new();
+        for (role, model) in &self.0 {
+            let [m, p] = role_vars(role);
+            match catalog.providers_of(model).as_slice() {
+                [provider] => {
+                    lines.push((m, model.clone()));
+                    lines.push((p, (*provider).to_owned()));
+                }
+                [] => problems.push(format!(
+                    "models {role} {model:?} is not a model of models.json"
+                )),
+                several => problems.push(format!(
+                    "models {role} {model:?} is offered by providers {} of models.json; give each model one provider",
+                    several.join(", ")
+                )),
+            }
+        }
+        if problems.is_empty() {
+            Ok(lines)
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// The variables of `instance.env` these set, so the factory's own copy
+    /// must not.
+    pub(crate) fn vars(&self) -> Vec<String> {
+        self.0.keys().flat_map(|r| role_vars(r)).collect()
+    }
+}
 
 /// The model and provider variables of a `[models]` key.
 fn role_vars(role: &str) -> [String; 2] {
