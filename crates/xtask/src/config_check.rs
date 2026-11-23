@@ -18,8 +18,12 @@
 //! `instance.env` as `settings::view::push::instance_env` makes it for `factory
 //! create` and `factory upgrade`, and for a factory on the gateway the
 //! `models.json` `factory create` writes for it, each chosen by
-//! `settings::view::push::files`. tehas's own config check can then run on each
-//! directory. An instance that loads says `rendered <instance>/<factory>:
+//! `settings::view::push::files`. Beside them, `env.redacted` names each
+//! secret industry pushes into the factory's `~/.config/tehas/env` that the
+//! settings name (`settings::view::push::secret_names`), one `NAME=<redacted>`
+//! line each, never quoted and never a value. tehas's own config check can
+//! then run on each directory, with `--env <out>/<factory>/env.redacted`. An
+//! instance that loads says `rendered <instance>/<factory>:
 //! <path>` for each. Nothing is written for an instance that fails: its
 //! factories are written into a staging directory inside `<out>` and moved
 //! into place only once all are written. The render reads no secret: an app
@@ -234,7 +238,7 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
         )));
     }
     let gateway = settings::view::push::models(s, f).map_err(at)?;
-    settings::view::push::files(f, true)
+    let mut form: Form = settings::view::push::files(f, true)
         .into_iter()
         .map(|name| {
             let bytes = match (name.as_str(), &gateway) {
@@ -244,8 +248,20 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
             };
             Ok((name, bytes))
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    // The secrets industry pushes into ~/.config/tehas/env, by name with no
+    // value, for tehas's `config-check --env`, which counts each as set.
+    let names = settings::view::push::secret_names(s, f).map_err(at)?;
+    form.push((
+        ENV_REDACTED.to_owned(),
+        settings::view::push::redacted(&names).into_bytes(),
+    ));
+    Ok(form)
 }
+
+/// The file beside a rendered factory's pushed files that names the
+/// secrets of its `~/.config/tehas/env`, each `NAME=<redacted>`.
+pub const ENV_REDACTED: &str = "env.redacted";
 
 /// Write instance `i`'s factories into `out/<factory>/`. Each is written
 /// into `out/.staging-<i>/` first and moved into place only once all are

@@ -240,17 +240,42 @@ fn the_render_writes_what_provision_pushes() {
         n.sort();
         n
     };
-    assert_eq!(names("web"), ["instance.env", "models.json"]);
+    assert_eq!(
+        names("web"),
+        ["env.redacted", "instance.env", "models.json"]
+    );
+    // A factory with its own models.json pushes no gateway key.
+    assert_eq!(
+        std::fs::read_to_string(out.join("web/env.redacted")).unwrap(),
+        ""
+    );
     assert_eq!(
         std::fs::read(out.join("web/models.json")).unwrap(),
         std::fs::read(dir.join("example-org/factories/web/models.json")).unwrap()
     );
-    assert_eq!(names("acme-web"), ["instance.env", "models.json"]);
+    assert_eq!(
+        names("acme-web"),
+        ["env.redacted", "instance.env", "models.json"]
+    );
     let gateway = std::fs::read_to_string(out.join("acme-web/models.json")).unwrap();
     assert!(
         gateway.contains("\"baseUrl\": \"http://192.0.2.1:8480/main/v1\"")
             && gateway.contains("\"apiKey\": \"$TEHAS_MODEL_KEY_"),
         "{gateway}"
+    );
+    // The gateway's key for each provider of industry's models.json, then
+    // the MCP keys of the chat and the concierge that read it: by name
+    // alone, never quoted, for tehas's config-check --env.
+    let redacted = std::fs::read_to_string(out.join("acme-web/env.redacted")).unwrap();
+    assert_eq!(
+        redacted,
+        "TEHAS_MODEL_KEY_FLEET=<redacted>\nTEHAS_MCP_KEYS=<redacted>\n\
+         TEHAS_MCP_DASHBOARD_KEYS=<redacted>\n"
+    );
+    assert!(gateway.contains("$TEHAS_MODEL_KEY_FLEET"), "{gateway}");
+    assert!(
+        !redacted.contains('\'') && !redacted.contains('"'),
+        "never quoted"
     );
     let acme = std::fs::read_to_string(out.join("acme-web/instance.env")).unwrap();
     assert!(acme.ends_with("TEHAS_MAX_CYCLES=1\n"), "{acme}");

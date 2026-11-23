@@ -16,9 +16,8 @@ use provision::create::{
     Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
     Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
     forget_steps, install_steps, instance_on_machine, instance_push_steps, keep_steps,
-    machine_extra_steps, machine_steps, memory_bytes, merge_tokens, providers, refused_tokens,
-    release_files, release_steps, restore_steps, run_steps, slice_check, tokens, upgrade_files,
-    with_mcp,
+    machine_extra_steps, machine_steps, memory_bytes, merge_tokens, refused_tokens, release_files,
+    release_steps, restore_steps, run_steps, slice_check, tokens, upgrade_files, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -1580,7 +1579,7 @@ fn the_providers_and_the_endpoint_are_read_from_a_models_json() {
     // Industry's copy at the gateway (`settings::view::push::models` makes it).
     let models = r#"{"providers":{"fleet":{"baseUrl":"http://192.0.2.1:8480/main/v1",
         "apiKey":"$TEHAS_MODEL_KEY_FLEET","models":[{"id":"m"}]}}}"#;
-    assert_eq!(providers(models).unwrap(), ["fleet"]);
+    assert_eq!(settings::view::push::providers(models).unwrap(), ["fleet"]);
     assert_eq!(
         endpoint(models, "fleet").unwrap(),
         "http://192.0.2.1:8480/main/v1"
