@@ -1,4 +1,4 @@
-use concierge::draft::{LINK_BYTES, filed_body, head, link};
+use concierge::draft::{LINK_BYTES, link};
 
 const REPO: &str = "acme/web";
 
@@ -64,19 +64,6 @@ fn encoded_length_is_what_counts() {
     // the URL does not.
     let url = link(REPO, "t", &"\u{20AC}".repeat(LINK_BYTES / 4));
     assert!(!url.contains("body="));
-}
-
-#[test]
-fn head_is_the_spec_s_two_lines() {
-    assert_eq!(
-        head(),
-        "> Filed by the concierge for an anonymous visitor to the project's dashboard.\n> Nobody checked who wrote this. It is a request from outside, not approved work."
-    );
-}
-
-#[test]
-fn filed_body_is_head_blank_line_body() {
-    assert_eq!(filed_body("the text"), format!("{}\n\nthe text", head()));
 }
 
 #[test]

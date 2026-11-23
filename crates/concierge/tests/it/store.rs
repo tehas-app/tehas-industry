@@ -6,6 +6,8 @@ use concierge::limits::{Count, Refusal};
 use concierge::store::{self, Kind, Secret, Store};
 use testing::TestDir;
 
+use crate::old_draft;
+
 const DAY: i64 = 86_400;
 const NOW: i64 = 20_000 * DAY + 100;
 
@@ -67,7 +69,7 @@ fn conversation_is_found_by_hash_alone() {
     let c = s.conversation("acme-web", &hash("one")).unwrap().unwrap();
     assert_eq!(c.id, id);
     assert_eq!(c.last, NOW);
-    assert_eq!((c.messages, c.tokens, c.filed), (0, 0, false));
+    assert_eq!((c.messages, c.tokens), (0, 0));
 }
 
 #[test]
@@ -138,8 +140,6 @@ fn a_visitor_s_numbers_say_nothing_of_other_visitors() {
         s.append(a, Kind::Visitor, "x", NOW).unwrap();
     }
     assert_eq!(s.append(b, Kind::Visitor, "y", NOW).unwrap(), 1);
-    s.add_draft(a, "t", "b", NOW).unwrap().unwrap();
-    assert_eq!(s.add_draft(b, "t", "b", NOW).unwrap(), Some(1));
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn a_visitor_s_line_adds_a_message_and_others_do_not() {
 }
 
 #[test]
-fn a_draft_line_comes_only_from_add_draft() {
+fn a_draft_line_is_no_longer_written() {
     let (s, _d) = open();
     let a = conv(&s, "a");
     assert!(s.append(a, Kind::Draft, "t", NOW).is_err());
@@ -193,10 +193,10 @@ fn append_to_no_conversation_is_an_error() {
 }
 
 #[test]
-fn a_draft_is_a_line_with_its_text() {
-    let (s, _d) = open();
+fn an_old_draft_is_a_line_with_its_text() {
+    let (s, d) = open();
     let a = conv(&s, "a");
-    let id = s.add_draft(a, "title", "body", NOW).unwrap().unwrap();
+    let id = old_draft::keep(&d.join("concierge.db"), a, "title", "body", NOW);
     let lines = s.lines(a, 0, 10).unwrap();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].kind, Kind::Draft);
@@ -209,50 +209,6 @@ fn a_draft_is_a_line_with_its_text() {
 }
 
 #[test]
-fn sixth_draft_is_refused() {
-    let (s, _d) = open();
-    let a = conv(&s, "a");
-    for _ in 0..5 {
-        assert!(s.add_draft(a, "t", "b", NOW).unwrap().is_some());
-    }
-    assert_eq!(s.add_draft(a, "t", "b", NOW).unwrap(), None);
-    assert_eq!(s.lines(a, 0, 100).unwrap().len(), 5);
-}
-
-#[test]
-fn someone_else_s_draft_is_none() {
-    let (s, _d) = open();
-    let (a, b) = (conv(&s, "a"), conv(&s, "b"));
-    let id = s.add_draft(a, "t", "x", NOW).unwrap().unwrap();
-    assert!(s.draft(a, id).unwrap().is_some());
-    assert!(s.draft(b, id).unwrap().is_none());
-    assert!(s.mark_filed(b, id, "https://x").is_err());
-    assert_eq!(s.draft(a, id).unwrap().unwrap().filed, None);
-}
-
-#[test]
-fn a_conversation_files_once() {
-    let (s, _d) = open();
-    let a = conv(&s, "a");
-    let one = s.add_draft(a, "t", "x", NOW).unwrap().unwrap();
-    let two = s.add_draft(a, "t", "y", NOW).unwrap().unwrap();
-    s.mark_filed(a, one, "https://x/1").unwrap();
-    assert_eq!(
-        s.draft(a, one).unwrap().unwrap().filed.as_deref(),
-        Some("https://x/1")
-    );
-    assert!(
-        s.conversation("acme-web", &hash("a"))
-            .unwrap()
-            .unwrap()
-            .filed
-    );
-    assert!(s.mark_filed(a, two, "https://x/2").is_err());
-    assert!(s.mark_filed(a, one, "https://x/3").is_err());
-    assert_eq!(s.draft(a, two).unwrap().unwrap().filed, None);
-}
-
-#[test]
 fn address_is_never_stored_plain() {
     let (s, d) = open();
     let a = addr(&s, NOW);
@@ -260,7 +216,6 @@ fn address_is_never_stored_plain() {
         .open_conversation("acme-web", &hash("a"), &a, NOW)
         .unwrap();
     s.note_window(&a, NOW).unwrap();
-    s.note_filed("acme-web", &a, store::day(NOW)).unwrap();
     s.append(id, Kind::Visitor, "x", NOW).unwrap();
     assert!(!holds(&on_disk(&d), "203.0.113.7"));
     assert_eq!(a.len(), 64);
@@ -269,13 +224,11 @@ fn address_is_never_stored_plain() {
 #[test]
 fn a_plain_address_is_refused_by_what_keeps_one() {
     let (s, d) = open();
-    let day = store::day(NOW);
     assert!(
         s.open_conversation("acme-web", &hash("a"), "203.0.113.7", NOW)
             .is_err()
     );
     assert!(s.note_window("203.0.113.7", NOW).is_err());
-    assert!(s.note_filed("acme-web", "203.0.113.7", day).is_err());
     assert!(!holds(&on_disk(&d), "203.0.113.7"));
 }
 
@@ -382,7 +335,6 @@ fn count_gathers_what_was_noted() {
     let a = addr(&s, NOW);
     let day = store::day(NOW);
     s.note_window(&a, NOW).unwrap();
-    s.note_filed("acme-web", &a, day).unwrap();
     s.append(id, Kind::Visitor, "x", NOW).unwrap();
     s.add_tokens(id, "acme-web", day, 9).unwrap();
     assert_eq!(
@@ -390,10 +342,8 @@ fn count_gathers_what_was_noted() {
         Count {
             address_window: 1,
             address_conversations: 2,
-            address_filed: 1,
             factory_conversations: 2,
             factory_tokens: 9,
-            factory_filed: 1,
             messages: 1,
             tokens: 9,
         }
@@ -421,17 +371,21 @@ fn a_count_of_no_conversation_is_an_error_not_zero() {
 
 #[test]
 fn sweep_removes_after_30_days_and_keeps_day_29() {
-    let (s, _d) = open();
+    let (s, d) = open();
     let a = conv(&s, "a");
     s.append(a, Kind::Visitor, "x", NOW).unwrap();
-    s.add_draft(a, "t", "b", NOW).unwrap().unwrap();
+    old_draft::keep(&d.join("concierge.db"), a, "t", "b", NOW);
     assert_eq!(s.sweep(NOW + 29 * DAY).unwrap(), 0);
     assert_eq!(s.sweep(NOW + 30 * DAY - 1).unwrap(), 0);
     assert!(s.conversation("acme-web", &hash("a")).unwrap().is_some());
     assert_eq!(s.sweep(NOW + 30 * DAY).unwrap(), 1);
     assert!(s.conversation("acme-web", &hash("a")).unwrap().is_none());
     assert!(s.lines(a, 0, 10).unwrap().is_empty());
-    assert!(s.draft(a, 1).unwrap().is_none());
+    let db = rusqlite::Connection::open(d.join("concierge.db")).unwrap();
+    let drafts: i64 = db
+        .query_row("SELECT COUNT(*) FROM drafts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(drafts, 0);
 }
 
 #[test]
@@ -449,9 +403,13 @@ fn what_is_swept_leaves_the_disk() {
     let a = conv(&s, "a");
     s.append(a, Kind::Visitor, "marker-of-a-visitor", NOW)
         .unwrap();
-    s.add_draft(a, "marker-of-a-title", "marker-of-a-body", NOW)
-        .unwrap()
-        .unwrap();
+    old_draft::keep(
+        &d.join("concierge.db"),
+        a,
+        "marker-of-a-title",
+        "marker-of-a-body",
+        NOW,
+    );
     assert!(holds(&on_disk(&d), "marker-of-a-visitor"));
     s.sweep(NOW + 30 * DAY).unwrap();
     let disk = on_disk(&d);
@@ -521,7 +479,6 @@ fn the_hourly_sweep_removes_old_salts_and_address_hashes_alone() {
     let id = conv(&s, "a");
     let hash = addr(&s, NOW);
     s.note_window(&hash, NOW).unwrap();
-    s.note_filed("acme-web", &hash, store::day(NOW)).unwrap();
     assert!(holds(&on_disk(&d), &hash));
 
     // A quiet day: nobody writes, and only the sweep runs.
@@ -579,17 +536,20 @@ fn an_old_salt_leaves_the_disk_with_the_sweep() {
 
 #[test]
 fn stats_are_counts_only() {
-    let (s, _d) = open();
+    let (s, d) = open();
     let a = conv(&s, "a");
     let address = addr(&s, NOW);
     let day = store::day(NOW);
     s.append(a, Kind::Visitor, "marker-of-a-visitor", NOW)
         .unwrap();
-    s.add_draft(a, "marker-of-a-title", "marker-of-a-body", NOW)
-        .unwrap()
-        .unwrap();
+    old_draft::keep(
+        &d.join("concierge.db"),
+        a,
+        "marker-of-a-title",
+        "marker-of-a-body",
+        NOW,
+    );
     s.add_tokens(a, "acme-web", day, 12).unwrap();
-    s.note_filed("acme-web", &address, day).unwrap();
     s.note_refusal("acme-web", day, "busy").unwrap();
     s.note_refusal("acme-web", day, "busy").unwrap();
     s.note_refusal("acme-site", day, "closed").unwrap();
@@ -599,7 +559,8 @@ fn stats_are_counts_only() {
     assert_eq!(f["messages"], 1);
     assert_eq!(f["tokens"], 12);
     assert_eq!(f["drafts"], 1);
-    assert_eq!(f["filed"], 1);
+    // The concierge files no issues, so its day's count stays at 0.
+    assert_eq!(f["filed"], 0);
     assert_eq!(f["refusals"]["busy"], 2);
     assert_eq!(stats["factories"]["acme-site"]["refusals"]["closed"], 1);
     assert_eq!(stats["factories"]["acme-site"]["tokens"], 0);
@@ -716,10 +677,10 @@ fn a_turn_cut_by_a_stop_gets_its_note_and_its_message_back() {
 
 #[test]
 fn a_turn_cut_after_its_card_gets_its_note() {
-    let (s, _d) = open();
+    let (s, d) = open();
     let id = conv(&s, "x");
     s.append(id, Kind::Visitor, "a question", NOW).unwrap();
-    s.add_draft(id, "a title", "a body", NOW).unwrap();
+    old_draft::keep(&d.join("concierge.db"), id, "a title", "a body", NOW);
     assert_eq!(s.end_cut_turns(NOW + 1).unwrap(), 1);
     let lines = s.lines(id, 0, 10).unwrap();
     assert_eq!(lines[1].kind, Kind::Draft);

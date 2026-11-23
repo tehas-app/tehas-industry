@@ -95,7 +95,6 @@ const DAY_SECS: i64 = 86_400;
 /// A conversation is removed this long after its last message, and the day
 /// counts with it.
 const KEEP_DAYS: i64 = 30;
-const DRAFTS: i64 = 5;
 /// The most one call may add to a count. A model server's figure is not
 /// trusted to fit: SQLite turns an integer that overflows into a float.
 const TOKENS_MAX: u64 = 1 << 40;
@@ -202,7 +201,6 @@ pub struct Conversation {
     pub last: i64,
     pub messages: u32,
     pub tokens: u64,
-    pub filed: bool,
 }
 
 pub struct Store {
@@ -218,7 +216,6 @@ fn conversation_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
         last: r.get(1)?,
         messages: r.get(2)?,
         tokens: big(r.get(3)?),
-        filed: r.get::<_, i64>(4)? != 0,
     })
 }
 
@@ -412,7 +409,7 @@ impl Store {
     ) -> Result<Option<Conversation>, String> {
         self.db()
             .query_row(
-                "SELECT id, last, messages, tokens, filed FROM conversations
+                "SELECT id, last, messages, tokens FROM conversations
                  WHERE factory = ?1 AND secret_hash = ?2",
                 params![factory, &secret_hash[..]],
                 conversation_row,
@@ -430,7 +427,7 @@ impl Store {
     ) -> Result<Option<Conversation>, String> {
         self.db()
             .query_row(
-                "SELECT id, last, messages, tokens, filed FROM conversations
+                "SELECT id, last, messages, tokens FROM conversations
                  WHERE factory = ?1 AND id = ?2",
                 params![factory, id],
                 conversation_row,
@@ -454,7 +451,8 @@ impl Store {
     }
 
     /// Keeps a line and gives its number. A visitor's line adds one message.
-    /// A draft's line comes with its draft, from [`Store::add_draft`].
+    /// Nothing writes a draft's line now: the wizard took filing over, and a
+    /// draft line is only read, from a store 1.0 wrote.
     pub fn append(
         &self,
         conversation: i64,
@@ -463,7 +461,7 @@ impl Store {
         now: i64,
     ) -> Result<i64, String> {
         if kind == Kind::Draft {
-            return Err("store: a draft is added as a draft".to_owned());
+            return Err("store: a draft line is no longer written".to_owned());
         }
         let mut db = self.db();
         let tx = db.transaction().map_err(sqlerr)?;
@@ -583,81 +581,6 @@ impl Store {
         Ok(out)
     }
 
-    /// Keeps a draft and its line, and gives its id. None past the fifth.
-    pub fn add_draft(
-        &self,
-        conversation: i64,
-        title: &str,
-        body: &str,
-        now: i64,
-    ) -> Result<Option<i64>, String> {
-        let mut db = self.db();
-        let tx = db.transaction().map_err(sqlerr)?;
-        let factory = factory_of(&tx, conversation)?;
-        let made: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM drafts WHERE conversation = ?1",
-                params![conversation],
-                |r| r.get(0),
-            )
-            .map_err(sqlerr)?;
-        if made >= DRAFTS {
-            return Ok(None);
-        }
-        let id = made + 1;
-        tx.execute(
-            "INSERT INTO drafts (conversation, id, title, body) VALUES (?1, ?2, ?3, ?4)",
-            params![conversation, id, title, body],
-        )
-        .map_err(sqlerr)?;
-        line(&tx, conversation, now, Kind::Draft, title, Some(id))?;
-        bump_day(&tx, &factory, day(now), "drafts", 1)?;
-        tx.commit().map_err(sqlerr)?;
-        Ok(Some(id))
-    }
-
-    pub fn draft(&self, conversation: i64, id: i64) -> Result<Option<Draft>, String> {
-        self.db()
-            .query_row(
-                "SELECT id, title, body, filed FROM drafts WHERE conversation = ?1 AND id = ?2",
-                params![conversation, id],
-                |r| {
-                    Ok(Draft {
-                        id: r.get(0)?,
-                        title: r.get(1)?,
-                        body: r.get(2)?,
-                        filed: r.get(3)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(sqlerr)
-    }
-
-    /// Marks a draft filed. An error when it is not this conversation's, when
-    /// it was filed, or when the conversation has filed: one issue each.
-    pub fn mark_filed(&self, conversation: i64, id: i64, url: &str) -> Result<(), String> {
-        let mut db = self.db();
-        let tx = db.transaction().map_err(sqlerr)?;
-        let draft = tx
-            .execute(
-                "UPDATE drafts SET filed = ?3
-                 WHERE conversation = ?1 AND id = ?2 AND filed IS NULL",
-                params![conversation, id, url],
-            )
-            .map_err(sqlerr)?;
-        let chat = tx
-            .execute(
-                "UPDATE conversations SET filed = 1 WHERE id = ?1 AND filed = 0",
-                params![conversation],
-            )
-            .map_err(sqlerr)?;
-        if draft != 1 || chat != 1 {
-            return Err("store: not a draft that can be filed".to_owned());
-        }
-        tx.commit().map_err(sqlerr)
-    }
-
     /// Adds what a call used to `conversation` and to `factory` on `day`, the
     /// day the turn started.
     pub fn add_tokens(
@@ -746,24 +669,24 @@ impl Store {
             .optional()
             .map_err(sqlerr)?
             .unwrap_or(0);
-        (c.address_conversations, c.address_filed) = db
+        c.address_conversations = db
             .query_row(
-                "SELECT conversations, filed FROM addresses WHERE day = ?1 AND address = ?2",
+                "SELECT conversations FROM addresses WHERE day = ?1 AND address = ?2",
                 params![day(now), address],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?
+            .unwrap_or(0);
+        (c.factory_conversations, c.factory_tokens) = db
+            .query_row(
+                "SELECT conversations, tokens FROM days WHERE factory = ?1 AND day = ?2",
+                params![factory, day(now)],
+                |r| Ok((r.get(0)?, big(r.get(1)?))),
             )
             .optional()
             .map_err(sqlerr)?
             .unwrap_or((0, 0));
-        (c.factory_conversations, c.factory_tokens, c.factory_filed) = db
-            .query_row(
-                "SELECT conversations, tokens, filed FROM days WHERE factory = ?1 AND day = ?2",
-                params![factory, day(now)],
-                |r| Ok((r.get(0)?, big(r.get(1)?), r.get(2)?)),
-            )
-            .optional()
-            .map_err(sqlerr)?
-            .unwrap_or((0, 0, 0));
         Ok(c)
     }
 
@@ -782,15 +705,6 @@ impl Store {
             params![window, address],
         )
         .map_err(sqlerr)?;
-        tx.commit().map_err(sqlerr)
-    }
-
-    pub fn note_filed(&self, factory: &str, address: &str, day: i64) -> Result<(), String> {
-        hashed(address)?;
-        let mut db = self.db();
-        let tx = db.transaction().map_err(sqlerr)?;
-        bump_address(&tx, day, address, "filed")?;
-        bump_day(&tx, factory, day, "filed", 1)?;
         tx.commit().map_err(sqlerr)
     }
 

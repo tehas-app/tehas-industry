@@ -691,3 +691,15 @@ create::instance_env	#1607
 # view::fleet::Industry.
 \bEngineerLimits\b	#1606
 \bFleetIndustry\b	#1606
+
+# The concierge's filing remnants and its limit of filings a day: the
+# concierge files no issues, the ticket wizard does. industry upgrade drops
+# the key from a 1.0.x industry.toml (settings::rewrite_industry). may_file,
+# mark_filed, note_filed and filed_body stay off this list: the wizard and
+# millwright have their own.
+\bfiled_per_day\b	#PRNUM
+\bADDRESS_FILED\b	#PRNUM
+\baddress_filed\b	#PRNUM
+\bfactory_filed\b	#PRNUM
+\badd_draft\b	#PRNUM
+\bclosed_outside_a_round\b	#PRNUM

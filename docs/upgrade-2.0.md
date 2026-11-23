@@ -98,6 +98,9 @@ In the settings:
   which 2.0 removes. No release started it. When its `key_env` named a
   variable other than `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, the change names
   that variable: unset it yourself.
+- `[concierge.limits] filed_per_day` in `industry.toml`. The concierge
+  files no issues: the ticket wizard files them, under its own
+  `[wizard.limits]`. The concierge's other limits stay.
 
 In the secrets, each from industry's own layer and from each factory's
 layer, wherever it is set:
