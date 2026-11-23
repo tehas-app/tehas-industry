@@ -869,15 +869,15 @@ lock::unit(	#1660
 # I7 step 16's sixth pull request: the sites Caddy serves moved from
 # service-containers' names module into settings::view::names. A bare
 # names::Sites cannot be listed: it would match view::names::Sites.
-\bcrate::names::Sites\b	#PRNUM
-\bcrate::names::WorkshopNames\b	#PRNUM
-\bcrate::names::ConciergeNames\b	#PRNUM
-\bcrate::names::WizardNames\b	#PRNUM
-\bcrate::names::ObeyaNames\b	#PRNUM
-\bservice_containers::names::Sites\b	#PRNUM
-\bservice_containers::names::WorkshopNames\b	#PRNUM
-\bservice_containers::names::ConciergeNames\b	#PRNUM
-\bservice_containers::names::WizardNames\b	#PRNUM
-\bservice_containers::names::ObeyaNames\b	#PRNUM
-\bservice_containers::names::gateway_site\b	#PRNUM
-\bsettings::release_parse\b	#PRNUM
+\bcrate::names::Sites\b	#1663
+\bcrate::names::WorkshopNames\b	#1663
+\bcrate::names::ConciergeNames\b	#1663
+\bcrate::names::WizardNames\b	#1663
+\bcrate::names::ObeyaNames\b	#1663
+\bservice_containers::names::Sites\b	#1663
+\bservice_containers::names::WorkshopNames\b	#1663
+\bservice_containers::names::ConciergeNames\b	#1663
+\bservice_containers::names::WizardNames\b	#1663
+\bservice_containers::names::ObeyaNames\b	#1663
+\bservice_containers::names::gateway_site\b	#1663
+\bsettings::release_parse\b	#1663
