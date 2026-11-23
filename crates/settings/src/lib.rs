@@ -1450,8 +1450,8 @@ pub const CONCIERGE_LABEL_DEFAULT: &str = "Ask the concierge";
 const CONCIERGE_LABEL_MAX: usize = 24;
 
 /// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
-/// and from each factory it decides for, what its `instance.env` says of
-/// the millwright's grant.
+/// and from each factory it decides for, the repository, the control issue
+/// and the allowed labellers its `instance.env` names.
 ///
 /// ```toml
 /// [millwright]
