@@ -77,7 +77,7 @@ pub fn unlock_on_host(r: &dyn Runner, industry: &str, force: bool) -> Result<Ans
 /// that resolves it.
 pub fn status(r: &dyn Runner, industry: &str) -> Result<Answer, String> {
     let held = remote(r, industry, &["status", industry])?;
-    let unit = lock::unit(industry);
+    let unit = crate::unit::unit_name(industry);
     let a = vec![
         checked(industry)?.to_owned(),
         "systemctl".to_owned(),
