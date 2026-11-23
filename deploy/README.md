@@ -1684,21 +1684,14 @@ printf '%s' "$key" | sudo industry secrets set INDUSTRY_CONCIERGE_MCP_KEY_ACME_S
    settings landed and before `init` starts without the concierge and says
    so in its log; `init` brings it in.
 5. Try it on the tailnet: `http://concierge.<suffix>/f/<project>`.
-6. For each factory, managed or not, as its user on its host, the line
-   `concierge create` prints for it:
-
-   ```
-   tehas panel set concierge --label 'Ask the concierge' --url <url>/f/<project>
-   ```
-
-   A factory that already has the panel needs nothing. One made again or
-   adopted has lost it: run the line there again.
+6. Nothing to run on the factories: each factory's dashboard shows the
+   concierge in its menu, under `[concierge] label`, from the workshop's
+   bridge answer, and opens it in its dock.
 
 `concierge create` does, for each factory: the feature and public repository
 checks, the container at its fixed address on the bridge, the secrets and
 `config.json`, the program and the unit, and a restart and the service's
-answer on `/health`. It runs nothing on a factory for its panel, and prints
-each factory's `tehas panel set concierge` line last. A run that fails on the
+answer on `/health`. It runs nothing on a factory's dashboard. A run that fails on the
 way leaves the old secrets in place, and the next run does it all again. Run
 it again after `industry upgrade`, which does not touch the concierge's
 container. For the wizard's card, see "The ticket wizard" above.

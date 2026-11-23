@@ -755,6 +755,7 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     for (rel, name) in [
         (WEB, "WIZARD_ITEM"),
         (WEB, "RELEASES_ITEM"),
+        (WEB, "CONCIERGE_ITEM"),
         (FRAGMENT, "ITEM"),
     ] {
         all.insert(format!("bridge-menu-item {}", code.str_const(rel, name)?));

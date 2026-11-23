@@ -101,6 +101,11 @@ In the settings:
 - `TEHAS_TOP` in a factory's `instance.env`. The host panel left tehas
   core in 2.0, and tehas no longer reads it. `tehas top` stays, and
   `tehas update` removes the `tehas-top.service` unit.
+- The concierge's panel line. `industry concierge create` no longer prints
+  a `tehas panel set` line: tehas 2.0 has no panels. Each factory the
+  concierge serves shows it in its dashboard's menu instead, under
+  `[concierge] label`, opening in the dock. A panel set by hand under 1.x
+  is left on the host for a 2.1 plugin to migrate; nothing reads it.
 - Any `TEHAS_FIXER_<name>` line in a factory's `instance.env`,
   millwright's names before the rename. Nothing reads them.
 - `[mcp]` in `industry.toml`, the settings of industry's own MCP server,

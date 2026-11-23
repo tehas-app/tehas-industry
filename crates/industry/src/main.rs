@@ -236,10 +236,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   container, industry-concierge from /usr/local/bin, its
                   config.json, the secrets as root's files of mode 640 that
                   it reads through its group, and its unit, then its label on
-                  each repository when [concierge] has an App. It sets no
-                  panel on a factory's dashboard: it prints, for each
-                  factory, the tehas panel set line to run as its user, and
-                  a panel set before stays. Settings without [concierge], a
+                  each repository when [concierge] has an App. It sets
+                  nothing on a factory's dashboard: the workshop names the
+                  concierge in each factory's menu, labelled with
+                  [concierge] label. Settings without [concierge], a
                   secret it needs missing, a repository a stranger cannot see,
                   or a managed factory's tehas without the feature
                   mcp-dashboard-keys exit 78 before anything runs, a missing

@@ -764,3 +764,7 @@ Act::Earlier	#1629
 hold.frozen	#1629
 hold.freezes	#1629
 is frozen by an earlier disk guard	#1629
+# The concierge's panel line, gone with tehas's panels (tehas#2900): the
+# workshop's bridge menu names the concierge instead.
+\bpanel_lines\b	#PR
+tehas panel set	#PR

@@ -275,6 +275,8 @@ pub struct App {
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/obeya/` route is 401.
     obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
+    /// The concierge's menu item, once `serve` sets it.
+    concierge: OnceLock<ConciergeItem>,
     /// Who may write to each repository, as GitHub said and when, by
     /// (repository, login in lower case): whose comment answers the
     /// millwright's ask.
@@ -409,11 +411,35 @@ pub const WIZARD_LABEL: &str = "New ticket";
 pub const RELEASES_ITEM: &str = "releases";
 pub const RELEASES_LABEL: &str = "Releases";
 
+/// The menu item that opens the concierge, labelled with `[concierge]
+/// label`, in the dashboard's dock. It took over from the panel tehas 1.x
+/// drew from `tehas panel set` (tehas#2900).
+pub const CONCIERGE_ITEM: &str = "concierge";
+
+/// The concierge, as the bridge's menu names it: its label, its origin, and
+/// the factories it serves.
+#[derive(Clone, Debug)]
+pub struct ConciergeItem {
+    pub label: String,
+    pub url: String,
+    pub factories: std::collections::BTreeSet<String>,
+}
+
+impl ConciergeItem {
+    /// The concierge's page for `factory`, when it serves that factory.
+    pub fn page(&self, factory: &str) -> Option<String> {
+        self.factories
+            .contains(factory)
+            .then(|| format!("{}/f/{factory}", self.url))
+    }
+}
+
 /// The host bridge's answer for a factory (tehas
 /// `docs/specs/2026-11-08-host-bridge.md`, "The answer"), made at `now`:
 /// `ticketLink` when the factory has ticket pages, and the menu's "New
 /// ticket" when `wizard` is the wizard's page for it, its "Releases" when
-/// `releases` is the Releases view for it, and `chat`, where a terminal
+/// `releases` is the Releases view for it, its concierge item when
+/// `concierge` is the concierge's label and page for it, and `chat`, where a terminal
 /// signs in and chats, when `terminal` (`[workshop] terminal_chat`) and the
 /// factory has ticket pages. Nothing in it is private, so anyone may have
 /// it. Token spend is not in it: the workshop's token page is the one place
@@ -423,6 +449,7 @@ pub fn bridge_answer(
     terminal: bool,
     wizard: Option<&str>,
     releases: Option<&str>,
+    concierge: Option<(&str, &str)>,
     now: i64,
 ) -> Value {
     let time = chrono::DateTime::from_timestamp(now, 0)
@@ -435,9 +462,15 @@ pub fn bridge_answer(
     if tickets && terminal {
         v["chat"] = json!({"signIn": TERMINAL_SIGN_IN, "ticket": TERMINAL_TICKET});
     }
+    let (concierge_label, concierge_url) = concierge.unzip();
     let menu: Vec<Value> = [
         (WIZARD_ITEM, WIZARD_LABEL, wizard),
         (RELEASES_ITEM, RELEASES_LABEL, releases),
+        (
+            CONCIERGE_ITEM,
+            concierge_label.unwrap_or_default(),
+            concierge_url,
+        ),
     ]
     .into_iter()
     .filter_map(|(id, label, url)| Some(json!({"id": id, "label": label, "url": url?})))
@@ -873,6 +906,7 @@ impl App {
             board: Board::new(notify, tabs, book),
             auth: OnceLock::new(),
             wizard: OnceLock::new(),
+            concierge: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
             obeya: OnceLock::new(),
             obeya_kept: wizard_api::Kept::default(),
@@ -1228,6 +1262,12 @@ impl App {
     /// site, and the wizard's service may call the `/wizard/` routes.
     pub fn wizard_with(&self, wizard: auth::WizardAccess) {
         let _ = self.wizard.set(wizard);
+    }
+
+    /// From now on the bridge's menu has the concierge's item for each
+    /// factory it serves.
+    pub fn concierge_with(&self, concierge: ConciergeItem) {
+        let _ = self.concierge.set(concierge);
     }
 
     /// From now on Obeya may sign people in through the landing site, and
@@ -2164,11 +2204,16 @@ impl App {
                 .map(|w| format!("{}/f/{f}", w.origin));
             let terminal = self.auth.get().is_some_and(|a| a.terminals());
             let at = now();
+            let concierge = self
+                .concierge
+                .get()
+                .and_then(|c| c.page(f).map(|url| (c.label.clone(), url)));
             let answer = bridge_answer(
                 tickets,
                 terminal,
                 wizard.as_deref(),
                 self.releases_url(f).as_deref(),
+                concierge.as_ref().map(|(l, u)| (l.as_str(), u.as_str())),
                 at,
             );
             let answer = match self.obeya.get().filter(|o| o.serves(f)) {
