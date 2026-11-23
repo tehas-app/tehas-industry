@@ -793,14 +793,17 @@ Envelope::of\(	#1646
 rfc3339::parse\(	#1646
 Name::LimitChanged\b	#1646
 Event::LimitChanged\b	#1646
+# The raise_envelope pull request (#1648): wire's own dispatcher went; the
+# log is registered with Builder::log("log", ...) and writes events::line.
+\bb\.log\(log\)	#1648
 
 # I7 step 17: patrol's tests reach 5 modules. These 8 are private modules
 # now; their items are named through patrol::copy, scan, severity and record.
-patrol::binaries::	I7 step 17, patrol
-patrol::clone::	I7 step 17, patrol
-patrol::crates::	I7 step 17, patrol
-patrol::fetch::	I7 step 17, patrol
-patrol::next::	I7 step 17, patrol
-patrol::parse::	I7 step 17, patrol
-patrol::provenance::	I7 step 17, patrol
-patrol::targets::	I7 step 17, patrol
+patrol::binaries::	#1650
+patrol::clone::	#1650
+patrol::crates::	#1650
+patrol::fetch::	#1650
+patrol::next::	#1650
+patrol::parse::	#1650
+patrol::provenance::	#1650
+patrol::targets::	#1650
