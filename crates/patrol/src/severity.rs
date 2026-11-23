@@ -16,6 +16,9 @@ use std::cmp::Ordering;
 
 use serde::Serialize;
 
+// The candidates are read from the scanner's output (parse.rs) with their
+// grade, and the grade reads the versions as the parser does.
+pub use crate::parse::{Output, ParseError, candidates, compare, output};
 use crate::{Candidate, Reach, SeverityInputs, parse};
 
 /// The backlog's levels, lowest first, as `file-issue new` takes them.

@@ -3,13 +3,13 @@
 
 use std::cmp::Ordering;
 
-use patrol::parse::{self, compare};
+use patrol::severity::{self, compare};
 
 const OUTPUT: &str = include_str!("../fixtures/osv-scanner-output.json");
 
 #[test]
 fn parse_reads_recorded_output() {
-    let out = parse::output(OUTPUT.as_bytes()).unwrap();
+    let out = severity::output(OUTPUT.as_bytes()).unwrap();
     assert_eq!(
         out.sources,
         ["@SRC@/Cargo.lock", "@SRC@/host/package-lock.json"]
@@ -58,7 +58,7 @@ fn parse_reads_recorded_output() {
     assert_eq!(c[1].severity_inputs.max_severity.as_deref(), Some("9.8"));
 
     assert_eq!(
-        parse::candidates(OUTPUT.as_bytes()).unwrap(),
+        severity::candidates(OUTPUT.as_bytes()).unwrap(),
         out.candidates
     );
 }
@@ -78,7 +78,10 @@ fn an_unparsed_output_reports_nothing() {
         r#"{"results": [{"source": {"path": "/x/Cargo.lock"}, "packages": [{"package": {"name": "a", "version": "1.0.0", "ecosystem": "crates.io"}, "vulnerabilities": [{"summary": "no id"}]}]}]}"#,
         r#"{"results": [{"source": {"path": "/x/Cargo.lock"}, "packages": [{"package": {"name": "a", "version": "1.0.0", "ecosystem": "crates.io"}, "groups": [{"ids": ["RUSTSEC-1"]}], "vulnerabilities": []}]}]}"#,
     ] {
-        assert!(parse::candidates(bad.as_bytes()).is_err(), "{bad:?} read");
+        assert!(
+            severity::candidates(bad.as_bytes()).is_err(),
+            "{bad:?} read"
+        );
     }
 }
 
@@ -86,7 +89,7 @@ fn an_unparsed_output_reports_nothing() {
 /// nothing found is told from one not read at all.
 #[test]
 fn a_clean_output_lists_its_sources_and_no_candidates() {
-    let out = parse::output(
+    let out = severity::output(
         br#"{"results": [{"source": {"path": "/x/bun.lock", "type": "lockfile"}, "packages": [{"package": {"name": "a", "version": "1.0.0", "ecosystem": "npm"}}]}]}"#,
     )
     .unwrap();
@@ -96,7 +99,7 @@ fn a_clean_output_lists_its_sources_and_no_candidates() {
     // names them.
     assert_eq!(out.packages.into_iter().collect::<Vec<_>>(), ["npm/a"]);
     assert!(
-        parse::output(br#"{"results": []}"#)
+        severity::output(br#"{"results": []}"#)
             .unwrap()
             .sources
             .is_empty()
@@ -107,7 +110,7 @@ fn a_clean_output_lists_its_sources_and_no_candidates() {
 /// that holds the version there is no fixed version.
 #[test]
 fn an_ungrouped_record_is_its_own_candidate() {
-    let out = parse::candidates(
+    let out = severity::candidates(
         br#"{"results": [{"source": {"path": "/x/Cargo.lock"}, "packages": [{"package": {"name": "a", "version": "2.0.0", "ecosystem": "crates.io"}, "vulnerabilities": [{"id": "GHSA-aaaa-bbbb-cccc", "affected": [{"package": {"name": "a", "ecosystem": "crates.io"}, "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.5.0"}]}]}]}]}]}]}"#,
     )
     .unwrap();

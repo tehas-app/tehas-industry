@@ -809,3 +809,14 @@ fleet::releases::	#1649
 fleet::push::	#1649
 fleet::pull_request::	#1649
 fleet::run::	#1649
+
+# I7 step 17: patrol's tests reach 5 modules. These 8 are private modules
+# now; their items are named through patrol::copy, scan, severity and record.
+patrol::binaries::	#1650
+patrol::clone::	#1650
+patrol::crates::	#1650
+patrol::fetch::	#1650
+patrol::next::	#1650
+patrol::parse::	#1650
+patrol::provenance::	#1650
+patrol::targets::	#1650

@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::setup::Setup;
-use patrol::crates::{self, Fetched};
+use patrol::Reach;
 use patrol::sandbox::{self, Spec};
-use patrol::scan::{self, RUSTFLAGS, build_trouble};
-use patrol::{Reach, parse};
+use patrol::scan::{self, Fetched, RUSTFLAGS, build_trouble};
+use patrol::severity;
 
 const REACH: &str = include_str!("../fixtures/osv-scanner-reach.json");
 const BUILD_FAILED: &str = include_str!("../fixtures/osv-scanner-build-failed.txt");
@@ -58,7 +58,7 @@ fn fake_toolchain(s: &Setup) -> PathBuf {
 
 /// The record a sync leaves after fetching the crates at `commit`.
 fn fetched_at(s: &Setup, target: &str, commit: &str) {
-    let at = crates::folder(&s.dir.join("patrol"), target);
+    let at = scan::folder(&s.dir.join("patrol"), target);
     std::fs::create_dir_all(&at).unwrap();
     let f = Fetched {
         commit: commit.to_owned(),
@@ -78,7 +78,7 @@ fn head(s: &Setup) -> String {
 fn call_analysis_marks_not_reached() {
     // The recorded run: the demo calls smallvec's insert_many, uses lru
     // but not its iterators, and idna's advisory names no function.
-    let c = parse::candidates(REACH.as_bytes()).unwrap();
+    let c = severity::candidates(REACH.as_bytes()).unwrap();
     assert_eq!(reach_of(&c, "RUSTSEC-2021-0003"), Reach::Reached);
     assert_eq!(reach_of(&c, "RUSTSEC-2021-0130"), Reach::NotReached);
     assert_eq!(reach_of(&c, "RUSTSEC-2024-0421"), Reach::Unknown);
@@ -125,7 +125,7 @@ fn call_analysis_marks_not_reached() {
 #[test]
 fn no_analysis_is_unknown() {
     // Output without the analysis: every candidate unknown.
-    let c = parse::candidates(PART_ONE.as_bytes()).unwrap();
+    let c = severity::candidates(PART_ONE.as_bytes()).unwrap();
     assert!(c.iter().all(|c| c.reach == Reach::Unknown), "{c:#?}");
 
     let s = Setup::new();
@@ -273,7 +273,7 @@ fn binary_in(files: &[(&str, &str)]) -> Result<bool, String> {
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, body).unwrap();
     }
-    patrol::binaries::has_binary(d.path())
+    patrol::scan::has_binary(d.path())
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn build_probe() -> Option<Built> {
         .collect();
     s.commit(&refs, Some("v1.0.0"));
 
-    let f = crates::fetch(
+    let f = scan::fetch(
         "tehas/tools",
         &s.clone,
         &s.dir.join("patrol"),
@@ -526,7 +526,7 @@ fn the_build_runs_without_network() {
         Some("true")
     );
     let config = std::fs::read_to_string(
-        crates::folder(&b.s.dir.join("patrol"), "tehas/tools").join("fetched.json"),
+        scan::folder(&b.s.dir.join("patrol"), "tehas/tools").join("fetched.json"),
     )
     .unwrap();
     assert!(config.contains("offline = true"), "{config}");
@@ -637,7 +637,7 @@ fn the_build_sees_no_secrets() {
     assert!(other.is_empty(), "{other:?}");
     assert!(env["HOME"].ends_with("/scratch/home"), "{}", env["HOME"]);
     let config = std::fs::read_to_string(
-        crates::folder(&b.s.dir.join("patrol"), "tehas/tools").join("fetched.json"),
+        scan::folder(&b.s.dir.join("patrol"), "tehas/tools").join("fetched.json"),
     )
     .unwrap();
     assert!(!config.contains("token"), "{config}");
