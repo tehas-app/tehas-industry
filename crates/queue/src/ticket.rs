@@ -99,6 +99,16 @@ pub mod label {
     /// not one: a ticket may be withdrawn between planning turns.
     pub const CYCLE: [&str; 4] = [RUNNING, REFRESHING, AWAITING_MERGE, SHIPPED];
 
+    /// How the label of a plugin's phase of the ticket flow begins:
+    /// `tehas:p-<plugin>-<phase>`. Plugins add phases industry does not
+    /// know, so such a label is shown by its name, never dropped.
+    pub const PHASE: &str = "tehas:p-";
+
+    /// The first label of a plugin's phase among `labels`, in their order.
+    pub fn phase<'a>(labels: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+        labels.into_iter().find(|l| l.starts_with(PHASE))
+    }
+
     /// Whether the dispatcher starts an issue with `labels` once nothing it
     /// waits on is open: it carries `tehas:ready`, or `tehas:blocked` in no
     /// other flow.
@@ -290,6 +300,8 @@ pub enum Ticket {
     Blocked,
     /// A question waits for an answer.
     Question,
+    /// In a plugin's phase of the ticket flow, by its label's name.
+    Phase(String),
     /// The factory stopped and needs a person.
     NeedsPerson,
     /// The pull request waits for a merge.
@@ -456,6 +468,9 @@ pub fn read(labels: &BTreeSet<&str>, waits: &[u64], unnamed: bool, hold: Option<
     }
     if has(QUESTION) {
         return Ticket::Question;
+    }
+    if let Some(p) = label::phase(labels.iter().copied()) {
+        return Ticket::Phase(p.to_owned());
     }
     if has(AWAITING_MERGE) {
         return Ticket::InReview;
@@ -769,6 +784,7 @@ pub fn says(now: &Ticket) -> String {
         Ticket::Waits(on) => format!("Waits on {}", tickets(on)),
         Ticket::Blocked => "Blocked on a ticket not named here".into(),
         Ticket::Question => "Waiting on an answer".into(),
+        Ticket::Phase(l) => format!("In {l}"),
         Ticket::NeedsPerson => "Stopped, needs a person".into(),
         Ticket::InReview => "Waiting for a merge".into(),
         Ticket::Done => "Done".into(),
@@ -800,6 +816,8 @@ pub fn words(label: &str, added: bool, by: Option<&str>) -> String {
         (NEEDS_PERSON, false) => format!("{who} picked this up again"),
         (AWAITING_MERGE, true) => "the pull request waits for a merge".into(),
         (SHIPPED, true) => "shipped".into(),
+        (l, true) if l.starts_with(label::PHASE) => format!("the factory moved this to {l}"),
+        (l, false) if l.starts_with(label::PHASE) => format!("this left {l}"),
         (_, true) => format!("{who} added a mark"),
         (_, false) => format!("{who} took a mark off"),
     }

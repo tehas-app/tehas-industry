@@ -42,6 +42,7 @@ pub fn kind(t: &Ticket) -> &'static str {
         Ticket::Waits(_) => "waits",
         Ticket::Blocked => "blocked",
         Ticket::Question => "question",
+        Ticket::Phase(_) => "phase",
         Ticket::NeedsPerson => "needs_person",
         Ticket::InReview => "in_review",
         Ticket::Done => "done",
@@ -281,11 +282,16 @@ pub fn millwright_acts(issue: &Value, n: u64) -> Vec<Value> {
         .collect()
 }
 
-/// The labels a person sees: none of tehas's or industry's own.
+/// The labels a person sees: none of the tehas labels industry knows, nor
+/// industry's own. A tehas label it does not know, as a plugin's phase,
+/// is shown by its name.
 pub fn shown_labels(labels: &BTreeSet<&str>) -> Vec<String> {
     labels
         .iter()
-        .filter(|l| !l.starts_with("tehas:") && !l.starts_with("industry:"))
+        .filter(|l| {
+            let known = l.starts_with("tehas:") && queue::ticket::label::ALL.contains(l);
+            !known && !l.starts_with("industry:")
+        })
         .map(|l| (*l).to_owned())
         .collect()
 }

@@ -716,7 +716,7 @@ pub fn waits_line(on: &[u64], epic: Option<(u64, usize)>) -> String {
 /// The state's colour on the page.
 pub fn tone(now: &Ticket) -> &'static str {
     match now {
-        Ticket::Running | Ticket::Planning | Ticket::Refreshing => "run",
+        Ticket::Running | Ticket::Planning | Ticket::Refreshing | Ticket::Phase(_) => "run",
         Ticket::Question | Ticket::NeedsPerson => "ask",
         Ticket::Held(_) | Ticket::Waits(_) | Ticket::Blocked | Ticket::InReview => "wait",
         Ticket::Queued => "go",

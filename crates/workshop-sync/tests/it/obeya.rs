@@ -153,6 +153,7 @@ fn each_state_has_its_kind() {
         (Ticket::Waits(vec![1]), "waits"),
         (Ticket::Blocked, "blocked"),
         (Ticket::Question, "question"),
+        (Ticket::Phase("tehas:p-audit-review".into()), "phase"),
         (Ticket::NeedsPerson, "needs_person"),
         (Ticket::InReview, "in_review"),
         (Ticket::Done, "done"),
@@ -488,6 +489,21 @@ fn no_act_of_the_millwright_goes_untold() {
 fn tehas_and_industry_labels_are_not_shown() {
     let labels = BTreeSet::from(["bug", "tehas:ready", "industry:held", "ui"]);
     assert_eq!(obeya::shown_labels(&labels), ["bug", "ui"]);
+}
+
+#[test]
+fn a_tehas_label_industry_does_not_know_is_shown_by_its_name() {
+    let labels = BTreeSet::from([
+        "bug",
+        "epic",
+        "tehas:p-audit-review",
+        "tehas:ready",
+        "tehas:new",
+    ]);
+    assert_eq!(
+        obeya::shown_labels(&labels),
+        ["bug", "epic", "tehas:new", "tehas:p-audit-review"]
+    );
 }
 
 #[test]

@@ -11,6 +11,9 @@ pub enum State {
     /// A planning turn runs on it (`tehas:planning`): work going on, as a
     /// run is.
     Planning,
+    /// In a plugin's phase of the ticket flow (`tehas:p-<plugin>-<phase>`),
+    /// by its label's name: the factory's to move on, never marked.
+    Phase(String),
     CanStart,
     /// Waits for these issues to close first.
     Waits(Vec<u64>),

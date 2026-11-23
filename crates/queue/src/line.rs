@@ -22,7 +22,7 @@ pub struct Counts {
     pub waits: u32,
     /// In review with a stopped cycle.
     pub stuck: u32,
-    /// A run or a planning turn is going on.
+    /// A run, a planning turn or a plugin's phase is going on.
     pub running: u32,
     /// Held for someone: the millwright's reservation or industry's hold.
     #[serde(default)]
@@ -148,7 +148,7 @@ pub fn counts(view: &View) -> Counts {
             State::NeedsApproval => &mut c.needs_approval,
             State::Waits(_) | State::Unnamed(_) | State::Unreadable => &mut c.waits,
             State::Stuck(_) => &mut c.stuck,
-            State::Running | State::Planning => &mut c.running,
+            State::Running | State::Planning | State::Phase(_) => &mut c.running,
             State::Held => &mut c.held,
             State::InReview => &mut c.in_review,
         };
