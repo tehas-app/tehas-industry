@@ -2795,7 +2795,7 @@ impl workshop_sync::ports::Floor for SlowFloor {
         let slow = self.0;
         Box::pin(async move {
             tokio::time::sleep(slow).await;
-            factory_api::History::parse(&json!({"api": 1, "cycles": []}).to_string())
+            factory_api::History::parse(&json!({"api": 1, "runs": []}).to_string())
                 .map_err(|e| e.to_string())
         })
     }

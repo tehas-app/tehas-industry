@@ -56,9 +56,9 @@ fn api(features: &[&str]) -> Output {
 }
 
 /// The answer of `tehas history --json --after <cursor>`: the lines under
-/// `cycles`, oldest first, and the `next` tehas names for the following read.
+/// `runs`, oldest first, and the `next` tehas names for the following read.
 fn history_answer(lines: Vec<Value>, next: Option<&str>) -> Output {
-    let mut v = json!({"api": 1, "cycles": lines});
+    let mut v = json!({"api": 1, "runs": lines});
     if let Some(next) = next {
         v["next"] = json!(next);
     }
@@ -424,7 +424,7 @@ async fn a_next_that_is_not_a_cursor_is_no_answer_at_all() {
     );
     f.answer(
         "tehas@acme-web history --json --after",
-        vec![out(0, r#"{"api":1,"cycles":[],"next":"1-1"}"#, "")],
+        vec![out(0, r#"{"api":1,"runs":[],"next":"1-1"}"#, "")],
     );
     let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert!(matches!(kept, Kept::None(_)), "{kept:?}");
@@ -757,9 +757,9 @@ fn an_answer_must_be_one_object_at_api_1() {
         "not json",
         "[]",
         r#"["api":1]"#,
-        r#"{"api":2,"cycles":[]}"#,
-        r#"{"cycles":[]}"#,
-        r#"{"api":"1","cycles":[]}"#,
+        r#"{"api":2,"runs":[]}"#,
+        r#"{"runs":[]}"#,
+        r#"{"api":"1","runs":[]}"#,
     ];
     for bad in bad {
         match answer_of(&out(0, bad, "")) {
@@ -773,14 +773,14 @@ fn an_answer_must_be_one_object_at_api_1() {
 fn an_answer_with_no_cycles_has_no_lines_rather_than_none_to_read() {
     // A factory with nothing finished prints the empty list: that is a window
     // with nothing in it, which the panel shows as it is.
-    match answer_of(&out(0, r#"{"api":1,"cycles":[]}"#, "")) {
+    match answer_of(&out(0, r#"{"api":1,"runs":[]}"#, "")) {
         Read::Lines { lines, next } => {
             assert!(lines.is_empty());
             assert!(next.is_none());
         }
         other => panic!("{other:?}"),
     }
-    match answer_of(&out(0, r#"{"api":1,"cycles":null,"next":null}"#, "")) {
+    match answer_of(&out(0, r#"{"api":1,"runs":null,"next":null}"#, "")) {
         Read::Lines { lines, .. } => assert!(lines.is_empty()),
         other => panic!("{other:?}"),
     }
@@ -789,9 +789,9 @@ fn an_answer_with_no_cycles_has_no_lines_rather_than_none_to_read() {
 #[test]
 fn an_answer_whose_cycles_are_not_a_list_is_no_answer() {
     for bad in [
-        r#"{"api":1,"cycles":"x"}"#,
-        r#"{"api":1,"cycles":3}"#,
-        r#"{"api":1,"cycles":{"issue":1}}"#,
+        r#"{"api":1,"runs":"x"}"#,
+        r#"{"api":1,"runs":3}"#,
+        r#"{"api":1,"runs":{"issue":1}}"#,
     ] {
         assert!(
             matches!(answer_of(&out(0, bad, "")), Read::NoAnswer(_)),
@@ -826,7 +826,7 @@ fn an_answer_far_too_long_is_no_answer() {
     // One line of the factory's history is a few hundred bytes; a tehas that
     // printed a gigabyte is not a factory that finished a lot of work.
     let big = format!(
-        r#"{{"api":1,"cycles":[],"filler":"{}"}}"#,
+        r#"{{"api":1,"runs":[],"filler":"{}"}}"#,
         "x".repeat(9 << 20)
     );
     assert!(matches!(answer_of(&out(0, &big, "")), Read::NoAnswer(_)));
