@@ -44,7 +44,6 @@ fn config() -> Config {
             "limits": {
                 "tokens_per_day": 500_000,
                 "conversations_per_day": 100,
-                "filed_per_day": 5,
                 "messages_per_conversation": 12,
             },
             "factories": {
@@ -1289,7 +1288,7 @@ async fn card(body: &str) -> Value {
     let secret = s.open().await;
     let id = s.conversation(&secret);
     let body = ticket_text::neutral(body, "acme/web");
-    s.store.add_draft(id, "A title", &body, NOW).unwrap();
+    crate::old_draft::keep(&s._dir.join("concierge.db"), id, "A title", &body, NOW);
     let lines = s.lines(&secret).await;
     lines.into_iter().find(|l| l["kind"] == "draft").unwrap()
 }
@@ -1328,8 +1327,14 @@ async fn no_card_offers_to_file() {
     .await;
     let secret = s.open().await;
     let id = s.conversation(&secret);
-    s.store.add_draft(id, "A title", "A body.", NOW).unwrap();
-    s.store.mark_filed(id, 1, "https://example.org/1").unwrap();
+    crate::old_draft::keep_filed(
+        &s._dir.join("concierge.db"),
+        id,
+        "A title",
+        "A body.",
+        NOW,
+        Some("https://example.org/1"),
+    );
     let lines = s.lines(&secret).await;
     let line = lines.iter().find(|l| l["kind"] == "draft").unwrap();
     assert_eq!(line["file"], false);

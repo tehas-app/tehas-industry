@@ -912,6 +912,28 @@ tehas-obeya#102 and named in this section when it lands. Until then no
 envelope of industry's validates against tehas's page schema, which stays
 strict, and Obeya raises none of them (tehas-obeya#102).
 
+### The concierge's filing limit is gone
+
+The concierge files no issues: the ticket wizard took filing over, and a
+draft card from before it only links to GitHub's form. 1.0 still read
+`[concierge.limits] filed_per_day`, though only to refuse a 0. 2.0 removes
+the key with the concierge's filing code (#1619).
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `[concierge.limits] filed_per_day` in `industry.toml` | `setting` | Settings repository authors and `industry settings check`. 1.0 accepted it, so `industry upgrade` drops it and says so (`settings::rewrite_industry`); a 2.0 load refuses it with 78 as an unknown key. `industry concierge create` no longer writes it into the concierge's config. The concierge's other three limits stay |
+
+Not on the list, and gone with it, all internal: the concierge's
+`limits::may_file` and `ADDRESS_FILED`, `Count`'s `address_filed` and
+`factory_filed`, the store's `add_draft`, `draft`, `mark_filed` and
+`note_filed`, `Conversation::filed`, `draft::head` and `draft::filed_body`,
+and the gate's `Live::recheck` with the keeper's wait on
+`closed_outside_a_round`. The store keeps its tables and columns, and a
+draft line a 1.0.x store holds is still shown as a card, until the draft
+cards go. `stats` still reports `filed`, always 0 now. No `factory-api`
+item changes, so the end-to-end tests are not affected. The distinctive
+names are in `retired.names`.
+
 ### The retraction of "blocked by" links cannot be held off
 
 1.0 let a factory hold off the retraction of the "blocked by" links the

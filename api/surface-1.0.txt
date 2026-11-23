@@ -1317,7 +1317,6 @@ setting industry.toml [concierge.factory.<project>] dashboard
 setting industry.toml [concierge.factory.<project>] mcp_url
 setting industry.toml [concierge.factory.<project>] repo
 setting industry.toml [concierge.limits] conversations_per_day
-setting industry.toml [concierge.limits] filed_per_day
 setting industry.toml [concierge.limits] messages_per_conversation
 setting industry.toml [concierge.limits] tokens_per_day
 setting industry.toml [concierge] address_header
