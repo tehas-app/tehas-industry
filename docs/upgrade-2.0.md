@@ -70,6 +70,10 @@ In the settings:
   files, zips and comment links, the review loop and the product wiki left
   tehas core in 2.0, and tehas no longer reads them. `TEHAS_WORK_IMAGES`
   stays.
+- `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`,
+  `TEHAS_PROTOLAB_ZIP_HOSTS` and `TEHAS_PROTOTYPE_FILE` in a factory's
+  `instance.env`. tehas 2.0 parked the Protolab, and tehas no longer reads
+  them.
 - Any `TEHAS_FIXER_<name>` line in a factory's `instance.env`,
   millwright's names before the rename. Nothing reads them.
 - `[mcp]` in `industry.toml`, the settings of industry's own MCP server,

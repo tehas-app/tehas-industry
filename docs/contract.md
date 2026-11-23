@@ -604,8 +604,10 @@ Not on the list, and gone with it:
 
 - `queue::ticket::label::PROTOTYPE`: industry never wrote `tehas:prototype`.
   It no longer requires the label in tehas's `labels.tsv`.
-  `label::DROPPED_UPSTREAM` names it until tehas's T14 is vendored, and
-  the labels test fails once the file drops it, so the exemption goes then.
+  `label::DROPPED_UPSTREAM` names it while tehas ships it, and the labels
+  test fails once the file drops it, so the exemption goes then. tehas's
+  T14 (tehas#2877, vendored at 6625b5f2) kept it in `labels.tsv`, to apply
+  by hand, so it is still there.
 - The ticket page's first stage is renamed Idea (the owner, 2026-11-22):
   a ticket can be in development before it is in line, and nothing is
   called Prototype. There are still six stages. Idea's key is `idea`, its
@@ -620,6 +622,15 @@ Not on the list, and gone with it:
   "Obeya's answers"). Obeya's side is tehas-obeya#80.
 - `factory create` starts the edge router where `tehas-preview.timer` is
   enabled. `tehas-protolab.timer` is no longer asked about.
+- tehas's T14 (tehas#2877) also drops the `protolab-zip-url` and
+  `prototype-file` flags of `tehas api`, `tehas prototype file`, the
+  `prototypes` of `tehas status --json` and `live/protolab.json`, none of
+  which industry reads. tehas 2.0 loads a line setting
+  `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`,
+  `TEHAS_PROTOLAB_ZIP_HOSTS` or `TEHAS_PROTOTYPE_FILE` with a warning and
+  reads nothing of it, so `industry upgrade` and `cargo xtask config-check`
+  drop such a line from each factory's `instance.env`
+  (`settings::rewrite_instance_env`) and say so.
 
 ### The old answer press and box labels are gone
 
