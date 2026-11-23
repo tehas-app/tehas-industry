@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use factory_api::mcp::{Event, Events};
+use factory_api::mcp::Event;
 use github_client::limit::Notice;
-use mcp::McpError;
+use mcp::{FactoryTool, McpError};
 use queue::View;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::Notify;
 use wire::status::View as Status;
 
@@ -193,12 +193,8 @@ pub async fn watch(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, sink:
                 continue;
             }
         };
-        let args = match &cursor {
-            Some(c) => json!({"after": c}),
-            None => json!({}),
-        };
-        let answer = match f.mcp.call("factory_events", args).await {
-            Ok(a) => a,
+        let page = match f.mcp.events(cursor.as_deref()).await {
+            Ok(p) => p,
             Err(McpError::Unavailable(_)) => {
                 if !said {
                     app.note(&f.name, NO_WATCH);
@@ -206,15 +202,16 @@ pub async fn watch(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, sink:
                 }
                 continue;
             }
-            Err(e) => {
-                eprintln!("industry-workshop: {}: factory_events: {e}", f.name);
+            Err(e @ McpError::Unreadable(_)) => {
+                eprintln!("industry-workshop: {}: {e}", f.name);
                 continue;
             }
-        };
-        let page = match Events::read(&answer) {
-            Ok(p) => p,
             Err(e) => {
-                eprintln!("industry-workshop: {}: {e}", f.name);
+                eprintln!(
+                    "industry-workshop: {}: {}: {e}",
+                    f.name,
+                    FactoryTool::Events.name()
+                );
                 continue;
             }
         };
@@ -673,8 +670,6 @@ async fn keep(
 use factory_api::factory::AnswerAsk;
 pub use gate_client::Gate;
 
-use gate_client::{OK as GATE_OK, ask, ask_ok};
-
 /// The gate as the progress line reads it: each factory of the ticket pages
 /// by the project name the gate takes for it (`Watched::project`), so a
 /// request never names another.
@@ -766,55 +761,6 @@ impl Orders for GateOrders {
     }
 }
 
-/// Industry's status once, as the gate prints it.
-pub async fn status_once(gate: &Gate) -> Result<wire::status::View, String> {
-    let v = ask(gate, &["status", "--json"]).await?;
-    v.read()
-        .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())
-}
-
-/// The token use of one factory, as the gate prints it: `usage --json
-/// <project>`, which is what the gate allows. The factory is named because
-/// the verb answers for one factory's settings only, so the gate cannot print
-/// a factory the caller was not asking about. An older gate refuses the form,
-/// which is a failed read like any other.
-pub async fn usage_once(gate: &Gate, factory: &str) -> Result<wire::usage::Answer, String> {
-    let v = ask(gate, &["usage", "--json", factory]).await?;
-    v.read()
-        .map_err(|_| "the gate's usage is not an answer the workshop reads".to_owned())
-}
-
-/// The exit codes of the gate's `factory history <p>`: 1 when the factory
-/// gave no lines, 75 when another read of the project holds its lock.
-const HISTORY_NO_LINES: i32 = 1;
-const HISTORY_BUSY: i32 = 75;
-/// What the page keeps of a history read the gate refused because another
-/// read of the same project holds its lock. The only verb that answers 75,
-/// and the only read of the workshop's that holds a lock.
-const HISTORY_BUSY_WHY: &str = "another history read of this factory is running";
-
-/// One factory's history, as the gate's `factory history <p>` prints it, read
-/// by [`achievements::gate_history`] - which is what says what an answer must
-/// be, and the only reader of the gate's body. An answer the workshop does not
-/// speak, and any other exit, is a failed read; the reason names the read and
-/// never what the gate printed.
-pub async fn history_once(gate: &Gate, project: &str) -> Result<achievements::Lines, String> {
-    let answer = ask_ok(
-        gate,
-        &["factory", "history", project],
-        &[GATE_OK, HISTORY_NO_LINES],
-        &[(HISTORY_BUSY, HISTORY_BUSY_WHY)],
-    )
-    .await?;
-    // A body that is not the gate's answer, and one that is but does not
-    // read, are the same failed read.
-    let unread = || "the gate's factory history is not an answer the workshop reads".to_owned();
-    let answer = answer
-        .read::<achievements::GateAnswer>()
-        .map_err(|_| unread())?;
-    achievements::gate_history(answer).ok_or_else(unread)
-}
-
 /// Reads industry's status every `STATUS_EVERY` for the landing page. A
 /// failed read keeps the last one.
 ///
@@ -825,7 +771,7 @@ pub async fn keep_status(app: Arc<impl Hub>, gate: Gate, state: PathBuf, factori
     let noted = crate::liveness::noted_path(&state);
     let mut mark = crate::liveness::read_mark(&noted, net::now());
     loop {
-        match status_once(&gate).await {
+        match gate_client::industry_status(&gate).await {
             Ok(v) => {
                 let (notes, latest) = crate::liveness::due(&v, mark, &factories);
                 for (factory, text) in notes {
@@ -852,7 +798,7 @@ pub async fn keep_status(app: Arc<impl Hub>, gate: Gate, state: PathBuf, factori
 pub async fn keep_usage(app: Arc<impl Hub>, gate: Gate, factory: String) {
     loop {
         let at = net::now();
-        let read = usage_once(&gate, &factory).await;
+        let read = gate_client::industry_usage(&gate, &factory).await;
         if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
             eprintln!("industry-workshop: token use: {e}");
             app.board().usage_failed();
@@ -982,7 +928,11 @@ pub async fn achievements_pass(
     let closed = gh.closed_issues(&f.repo, since);
     let history = async {
         match history {
-            Some(gate) => Some(history_once(gate, &f.project).await),
+            Some(gate) => Some(
+                gate_client::factory_history(gate, &f.project)
+                    .await
+                    .map(achievements::Lines::of),
+            ),
             None => None,
         }
     };

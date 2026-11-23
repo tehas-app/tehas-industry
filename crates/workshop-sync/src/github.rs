@@ -12,6 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use factory_api::OrderShow;
+use factory_api::mcp::StatusAnswer;
 use github_client::app::{App, Scope, epoch_of};
 use github_client::{Bytes, Client, Method, parse};
 pub use github_client::{agent_scope, split_repo};
@@ -308,7 +309,7 @@ pub fn state(
 /// they come from was written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Live {
-    /// The issues its cycles name (`factory_api::mcp::cycle_issues`).
+    /// The issues its cycles name (`StatusAnswer::cycle_issues`).
     pub issues: BTreeSet<u64>,
     /// Its `time`, in seconds since the epoch.
     pub at: i64,
@@ -323,9 +324,9 @@ impl Live {
     /// The live cycles of a `factory_status` answer, or none when it cannot
     /// say for every cycle or its `time` does not read: then the label
     /// decides.
-    pub fn of(status: &Value) -> Option<Live> {
-        let issues = factory_api::mcp::cycle_issues(status)?;
-        let at = status["time"].as_str().and_then(epoch_of)?;
+    pub fn of(status: &StatusAnswer) -> Option<Live> {
+        let issues = status.cycle_issues()?;
+        let at = status.time().and_then(epoch_of)?;
         Some(Live {
             issues,
             at: i64::try_from(at).ok()?,
@@ -2261,8 +2262,8 @@ fn epics_of(issues: impl Iterator<Item = Value>) -> Vec<crate::milestones::Epic>
 /// How many cycles the factory says are running, from `factory_status`.
 /// An answer without a status, or of another repository, is refused, and
 /// the start order is left as it is.
-fn running(status: &Value, repo: &str) -> Result<u32, String> {
-    let status = factory_api::mcp::Status::read(status)?;
+fn running(status: &StatusAnswer, repo: &str) -> Result<u32, String> {
+    let status = status.status()?;
     status.health()?;
     if let Some(r) = status.repo.as_deref()
         && !r.is_empty()
@@ -2277,18 +2278,17 @@ fn running(status: &Value, repo: &str) -> Result<u32, String> {
 }
 
 /// The most decisions one sync reads, the most `factory_decisions` gives.
-const DECISIONS: u64 = 200;
+const DECISIONS: u32 = 200;
 
 /// The newest decision of each issue the factory's dispatcher logged, as
 /// the stall rule reads it (`queue::stall`).
 async fn decisions(mcp: &mcp::Client) -> Result<BTreeMap<u64, queue::stall::Decided>, String> {
     use factory_api::mcp::DecisionKind;
     use queue::stall::{Decided, Said};
-    let answer = mcp
-        .call("factory_decisions", json!({ "limit": DECISIONS }))
+    let read = mcp
+        .decisions(DECISIONS)
         .await
         .map_err(|e| format!("the factory's decisions could not be read: {e}"))?;
-    let read = factory_api::mcp::Decisions::read(&answer)?;
     Ok(read
         .newest()
         .into_iter()
@@ -2528,7 +2528,7 @@ pub async fn sync(
     rules: &Rules<'_>,
 ) -> Result<SyncReport, String> {
     let status = mcp
-        .call("factory_status", json!({}))
+        .status()
         .await
         .map_err(|e| format!("the factory's status could not be read: {e}"))?;
     let running = running(&status, repo)?;

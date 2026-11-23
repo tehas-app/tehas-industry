@@ -1232,7 +1232,7 @@ impl App {
             };
             let logs = match run.logs.clone() {
                 Some(l) => l,
-                None => c.session(&run.id).await?["session"]["logs"].take(),
+                None => c.session(&run.id).await?.logs,
             };
             if !console::has_log(&logs, console::LOG) {
                 return Ok(json!({ "run": null }));
@@ -1241,13 +1241,13 @@ impl App {
                 Some(o) => o,
                 None => {
                     let probe = c.log(&run.id, console::LOG, 0, 1).await?;
-                    console::tail_start(probe["size"].as_u64().ok_or("the log has no size")?)
+                    console::tail_start(probe.size.ok_or("the log has no size")?)
                 }
             };
             let got = c.log(&run.id, console::LOG, start, console::CHUNK).await?;
-            let size = got["size"].as_u64().ok_or("the log has no size")?;
-            let text = got["text"].as_str().ok_or("the log has no text")?;
-            let start = got["offset"].as_u64().unwrap_or(start);
+            let size = got.size.ok_or("the log has no size")?;
+            let text = got.text.as_deref().ok_or("the log has no text")?;
+            let start = got.offset.unwrap_or(start);
             let s = console::shown(text, start, size, run.live, offset.is_none());
             Ok::<_, String>(json!({
                 "run": run.id,

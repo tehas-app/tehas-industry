@@ -66,7 +66,7 @@ echo "$*" >>"$STUB/mcp.log"
 echo "${MW_MCP_URL:-} ${MW_MCP_KEY_FILE:-}" >>"$STUB/mcp-env.log"
 case "$1" in
   events) exit "${MCP_EVENTS_RC:-69}" ;;
-  call) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
+  decisions|park-evidence) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
   status-sweep)
     [ "${MCP_SWEEP_RC:-0}" -eq 0 ] || exit "$MCP_SWEEP_RC"
     echo "mcp $*" ;;
@@ -870,49 +870,38 @@ fn over_mcp_the_reads_go_through_industry_mcp() {
 }
 
 #[test]
-fn over_mcp_decisions_and_park_evidence_ask_their_tools() {
+fn over_mcp_decisions_and_park_evidence_ask_their_verbs() {
     let f = F::new();
     f.mcp(&[]);
-    assert_eq!(
-        f.run(&["decisions"]).lines(),
-        r#"mcp call factory_decisions {"limit":15}"#
-    );
-    assert_eq!(
-        f.run(&["decisions", "40"]).lines(),
-        r#"mcp call factory_decisions {"limit":40}"#
-    );
+    // industry-mcp owns the limit: its default when none is given, and
+    // whatever is given, passed on for it to check.
+    assert_eq!(f.run(&["decisions"]).lines(), "mcp decisions");
+    assert_eq!(f.run(&["decisions", "40"]).lines(), "mcp decisions 40");
+    assert_eq!(f.run(&["decisions", "201"]).lines(), "mcp decisions 201");
     assert_eq!(
         f.run(&["park-evidence", "12"]).lines(),
-        r#"mcp call factory_park {"issue":12}"#
+        "mcp park-evidence 12"
     );
-    for args in [
-        &["decisions", "201"][..],
-        &["decisions", "x"],
-        &["park-evidence"],
-        &["park-evidence", "0"],
-    ] {
+    for args in [&["park-evidence"][..], &["park-evidence", "0"]] {
         assert_eq!(f.run(args).code, 64, "{args:?}");
     }
     assert_eq!(
         f.read("mcp.log").lines().count(),
-        3,
+        4,
         "nothing else was asked"
     );
+    // A number industry-mcp refuses is its 64, passed on.
+    let o = f.run_with(&["decisions", "x"], &[("MCP_CALL_RC", "64")]);
+    assert_eq!(o.code, 64);
     for args in [&["decisions"][..], &["park-evidence", "12"]] {
         let o = f.run_with(args, &[("MCP_CALL_RC", "69")]);
         assert_eq!(o.code, 69);
-        assert!(
-            o.err
-                .contains("not available over MCP until tehas has factory_")
-        );
+        assert!(o.err.contains("not available over MCP until tehas has"));
     }
     assert_eq!(f.run_with(&["decisions"], &[("MCP_CALL_RC", "1")]).code, 1);
     let o = f.run(&["eras"]);
     assert_eq!(o.code, 69);
-    assert!(
-        o.err
-            .contains("not available over MCP until tehas has factory_")
-    );
+    assert!(o.err.contains("not available over MCP until tehas has"));
 }
 
 #[test]
@@ -922,7 +911,7 @@ fn over_mcp_follow_polls_events_and_tells_a_setting_from_an_outage() {
     assert_eq!(
         f.run(&["follow"]).code,
         69,
-        "until tehas has factory_events"
+        "until tehas has a tool of events"
     );
     assert!(f.read("mcp.log").trim_end().ends_with("t1.follow-mcp"));
     assert!(f.read("mcp.log").starts_with("events --mark "));

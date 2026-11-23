@@ -20,6 +20,7 @@ pub enum FactoryTool {
     Log,
     Events,
     Decisions,
+    Park,
     Issues,
     Endings,
     Stats,
@@ -44,6 +45,7 @@ impl FactoryTool {
             FactoryTool::Log => "factory_log",
             FactoryTool::Events => "factory_events",
             FactoryTool::Decisions => "factory_decisions",
+            FactoryTool::Park => "factory_park",
             FactoryTool::Issues => "factory_issues",
             FactoryTool::Endings => "factory_endings",
             FactoryTool::Stats => "factory_stats",
@@ -94,20 +96,10 @@ impl SessionsAsk {
 }
 
 impl Client {
-    /// `factory_status`.
     /// `factory_status`. An answer that is not an object does not read: it
     /// says nothing of the factory to any of the readers.
     pub async fn status(&self) -> Result<StatusAnswer, McpError> {
-        let tool = FactoryTool::Status;
-        let answer = self.call(tool.name(), json!({})).await?;
-        if !answer.is_object() {
-            return Err(McpError::Unreadable(format!(
-                "{}: the answer is not an object",
-                tool.name()
-            )));
-        }
-        serde_json::from_value(answer)
-            .map_err(|e| McpError::Unreadable(format!("{}: {e}", tool.name())))
+        self.read(FactoryTool::Status, json!({})).await
     }
 
     /// A page of `factory_sessions`, newest first.
@@ -157,6 +149,25 @@ impl Client {
     pub async fn decisions(&self, limit: u32) -> Result<Decisions, McpError> {
         self.read(FactoryTool::Decisions, json!({"limit": limit}))
             .await
+    }
+
+    /// `factory_decisions` as the server gave it, one line of JSON, for a
+    /// reader that prints it whole (`industry-mcp decisions`).
+    pub async fn decisions_text(&self, limit: u32) -> Result<String, McpError> {
+        let tool = FactoryTool::Decisions;
+        let answer = self.call(tool.name(), json!({"limit": limit})).await?;
+        Ok(answer.to_string())
+    }
+
+    /// `factory_park` of issue `n`: why its last run stopped, as the server
+    /// gave it, one line of JSON. Industry reads nothing of it; a reader
+    /// prints it (`industry-mcp park-evidence`).
+    pub async fn park_text(&self, n: u64) -> Result<String, McpError> {
+        let tool = FactoryTool::Park;
+        Ok(self
+            .call(tool.name(), json!({"issue": n}))
+            .await?
+            .to_string())
     }
 
     async fn read<T: DeserializeOwned>(

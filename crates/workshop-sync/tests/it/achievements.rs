@@ -47,10 +47,10 @@ fn fixture_reads() -> Reads {
     // takes `None` for it, which the gate's null lines and its non-zero exit
     // both fold to. `lines_of` gives the map the fixture's answers.
     let lines: BTreeMap<String, Lines> = object(&f["lines"], |v| match v.as_array() {
-        Some(runs) => Lines::read(runs.clone(), false),
+        Some(runs) => crate::support::history_lines(runs.clone(), false),
         None => {
             assert!(v.is_null(), "a factory's lines are a list or null");
-            Lines::read(Vec::new(), false)
+            crate::support::history_lines(Vec::new(), false)
         }
     });
     let tokens: IssueTokensByFactory = object(&f["tokens"], |v| {
@@ -193,7 +193,10 @@ fn history(runs: Vec<Value>) -> BTreeMap<String, History<'static>> {
 
 /// `runs` as one factory's read, leaked as [`history`] leaks it.
 fn kept(runs: &[Value]) -> &'static Lines {
-    Box::leak(Box::new(Lines::read(runs.to_vec(), false)))
+    Box::leak(Box::new(crate::support::history_lines(
+        runs.to_vec(),
+        false,
+    )))
 }
 
 fn none_history() -> BTreeMap<String, History<'static>> {
@@ -1037,7 +1040,7 @@ fn cards_takes_history_the_caller_owns() {
     // The read of #376 owns the lines it parsed, so `cards` must be callable
     // with a list borrowed for a local lifetime: no `'static` and no leak.
     let runs = vec![hour(1, json!({"outcome": "closed"}))];
-    let runs = Lines::read(runs, false);
+    let runs = crate::support::history_lines(runs, false);
     let lines: BTreeMap<String, History> = [("web".to_owned(), Some(&runs))].into_iter().collect();
     let cards = achievements::cards(
         &one_issue(vec![closed(1, json!({}))]),

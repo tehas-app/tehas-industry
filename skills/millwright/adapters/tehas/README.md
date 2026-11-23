@@ -135,8 +135,8 @@ when the server refuses a request.
 | `status --sweep` | `factory_status` for health, free, waiting and queued; the stops from GitHub, the same search as over SSH, not the factory's ticket lists; and `factory_sessions` for each stop's newest work run, for the word `refused` (`industry-mcp refused`). When `/mcp` refuses, the health page, as below, and the stops still from GitHub. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
 | `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
 | `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
-| `decisions [n]` | `factory_decisions` with `limit` n (15 unset, at most 200), as JSON; exits 69 on a tehas that does not serve it yet |
-| `park-evidence` | `factory_park` for the issue, as JSON: the last stopped run's step, cap, cause and failing check lines. The disk, the run's branch and the kept worktree are not served: say so in the report. Exits 69 on a tehas that does not serve it yet |
+| `decisions [n]` | `industry-mcp decisions <n>`: `factory_decisions` with `limit` n (15 unset, at most 200), as JSON; exits 69 on a tehas that does not serve it yet |
+| `park-evidence` | `industry-mcp park-evidence <n>`: `factory_park` for the issue, as JSON: the last stopped run's step, cap, cause and failing check lines. The disk, the run's branch and the kept worktree are not served: say so in the report. Exits 69 on a tehas that does not serve it yet |
 | `eras` | exits 69 until `factory_sessions` carries the agent image |
 | `chain` | unchanged: it reads only GitHub |
 | `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |

@@ -10,7 +10,8 @@
 //! like one, and like any matching it narrows a leak rather than rules one
 //! out.
 
-use serde_json::{Value, json};
+use factory_api::mcp::{LogChunk, SessionDetail, SessionLines, SessionLog, Sessions, StatusAnswer};
+use mcp::{FactoryTool, McpError, SessionsAsk};
 
 use workshop_sync::ticket_chat::Fut;
 
@@ -20,56 +21,94 @@ pub const LOG: &str = "console";
 pub const CHUNK: usize = 64 * 1024;
 /// How many of a ticket's runs are asked for, newest first. The one being
 /// worked on is the newest, so a few are plenty.
-pub const RUNS: u64 = 10;
+pub const RUNS: u32 = 10;
 
 /// A factory's runs and their logs, as its MCP server gives them. A trait,
 /// so tests can stand in.
 pub trait Consoles: Send + Sync {
-    /// `factory_sessions` of issue `n`, newest first.
-    fn sessions(&self, n: u64) -> Fut<'_, Value>;
-    /// `factory_session` of run `id`.
-    fn session<'a>(&'a self, id: &'a str) -> Fut<'a, Value>;
-    /// `factory_log` of run `id`: `bytes` of `file` from `offset`.
-    fn log<'a>(&'a self, id: &'a str, file: &'a str, offset: u64, bytes: usize) -> Fut<'a, Value>;
-    /// `factory_status`, whole. A reader that gives none says so.
-    fn status(&self) -> Fut<'_, Value> {
-        Box::pin(async { Err("factory_status is not read here".to_owned()) })
+    /// The newest [`RUNS`] runs of issue `n`.
+    fn sessions(&self, n: u64) -> Fut<'_, Sessions>;
+    /// The same, each run kept as the server gave it, for a reader that
+    /// shows it whole.
+    fn session_lines(&self, n: u64) -> Fut<'_, SessionLines>;
+    /// Run `id` in full.
+    fn session<'a>(&'a self, id: &'a str) -> Fut<'a, SessionDetail>;
+    /// `bytes` of run `id`'s log `file` from `offset`.
+    fn log<'a>(
+        &'a self,
+        id: &'a str,
+        file: &'a str,
+        offset: u64,
+        bytes: usize,
+    ) -> Fut<'a, LogChunk>;
+    /// The factory's status. A reader that gives none says so.
+    fn status(&self) -> Fut<'_, StatusAnswer> {
+        Box::pin(async { Err("the factory's status is not read here".to_owned()) })
+    }
+}
+
+/// The runs of issue `n` the console asks for.
+fn runs_of(n: u64) -> SessionsAsk {
+    SessionsAsk {
+        issue: Some(n),
+        limit: Some(RUNS),
+        ..SessionsAsk::default()
+    }
+}
+
+/// A read's failure in words, after the tool's name. An answer that does not
+/// read names the tool already.
+fn said(tool: FactoryTool) -> impl Fn(McpError) -> String {
+    move |e| match e {
+        McpError::Unreadable(why) => why,
+        e => format!("{}: {e}", tool.name()),
     }
 }
 
 impl Consoles for mcp::Client {
-    fn sessions(&self, n: u64) -> Fut<'_, Value> {
+    fn sessions(&self, n: u64) -> Fut<'_, Sessions> {
         Box::pin(async move {
-            self.call("factory_sessions", json!({"issue": n, "limit": RUNS}))
+            mcp::Client::sessions(self, &runs_of(n))
                 .await
-                .map_err(|e| format!("factory_sessions: {e}"))
+                .map_err(said(FactoryTool::Sessions))
         })
     }
 
-    fn session<'a>(&'a self, id: &'a str) -> Fut<'a, Value> {
+    fn session_lines(&self, n: u64) -> Fut<'_, SessionLines> {
         Box::pin(async move {
-            self.call("factory_session", json!({"id": id}))
+            mcp::Client::session_lines(self, &runs_of(n))
                 .await
-                .map_err(|e| format!("factory_session: {e}"))
+                .map_err(said(FactoryTool::Sessions))
         })
     }
 
-    fn log<'a>(&'a self, id: &'a str, file: &'a str, offset: u64, bytes: usize) -> Fut<'a, Value> {
+    fn session<'a>(&'a self, id: &'a str) -> Fut<'a, SessionDetail> {
         Box::pin(async move {
-            self.call(
-                "factory_log",
-                json!({"id": id, "file": file, "offset": offset, "bytes": bytes}),
-            )
-            .await
-            .map_err(|e| format!("factory_log: {e}"))
+            mcp::Client::session(self, id)
+                .await
+                .map_err(said(FactoryTool::Session))
         })
     }
 
-    fn status(&self) -> Fut<'_, Value> {
+    fn log<'a>(
+        &'a self,
+        id: &'a str,
+        file: &'a str,
+        offset: u64,
+        bytes: usize,
+    ) -> Fut<'a, LogChunk> {
         Box::pin(async move {
-            self.call("factory_status", json!({}))
+            mcp::Client::log(self, id, file, Some(offset), bytes)
                 .await
-                .map_err(|e| format!("factory_status: {e}"))
+                .map_err(said(FactoryTool::Log))
+        })
+    }
+
+    fn status(&self) -> Fut<'_, StatusAnswer> {
+        Box::pin(async move {
+            mcp::Client::status(self)
+                .await
+                .map_err(said(FactoryTool::Status))
         })
     }
 }
@@ -82,31 +121,31 @@ pub struct Run {
     /// Whether it is running.
     pub live: bool,
     /// Its logs, when the list of runs carried them.
-    pub logs: Option<Value>,
+    pub logs: Option<Vec<SessionLog>>,
 }
 
-/// The run of issue `n` in a `factory_sessions` answer: the newest one
-/// still running, else the newest that ended. None when there is none.
-pub fn current_run(answer: &Value, n: u64) -> Option<Run> {
-    let runs: Vec<&Value> = answer["sessions"]
-        .as_array()?
+/// The run of issue `n` in a page of its runs: the newest one still
+/// running, else the newest that ended. None when there is none.
+pub fn current_run(page: &Sessions, n: u64) -> Option<Run> {
+    let runs: Vec<_> = page
+        .sessions
+        .as_ref()?
         .iter()
-        .filter(|s| s["id"].as_str().is_some_and(|id| !id.is_empty()))
-        .filter(|s| s["issue"].as_u64().is_none_or(|i| i == n))
+        .filter(|s| s.id.as_deref().is_some_and(|id| !id.is_empty()))
+        .filter(|s| s.issue.is_none_or(|i| i == n))
         .collect();
-    let ended = |s: &Value| s["ended"].as_str().is_some_and(|e| !e.is_empty());
+    let ended = |s: &&factory_api::mcp::Session| s.ended.as_deref().is_some_and(|e| !e.is_empty());
     let chosen = runs.iter().find(|s| !ended(s)).or_else(|| runs.first())?;
     Some(Run {
-        id: chosen["id"].as_str()?.to_owned(),
+        id: chosen.id.clone()?,
         live: !ended(chosen),
-        logs: chosen.get("logs").filter(|l| l.is_array()).cloned(),
+        logs: chosen.logs.clone(),
     })
 }
 
-/// Whether a run's `logs` list has the log `file`.
-pub fn has_log(logs: &Value, file: &str) -> bool {
-    logs.as_array()
-        .is_some_and(|l| l.iter().any(|f| f["file"].as_str() == Some(file)))
+/// Whether a run's logs have the log `file`.
+pub fn has_log(logs: &[SessionLog], file: &str) -> bool {
+    logs.iter().any(|l| l.file.as_deref() == Some(file))
 }
 
 /// Where a first read starts: the last [`CHUNK`] of a log of `size` bytes.
@@ -255,6 +294,7 @@ fn string(chars: &mut std::iter::Peekable<std::str::Chars>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn escapes_and_controls_go_and_newlines_and_tabs_stay() {
@@ -286,24 +326,28 @@ mod tests {
 
     #[test]
     fn the_run_is_the_one_running_else_the_newest() {
-        let answer = json!({"sessions": [
+        let page = |v: serde_json::Value| -> Sessions { serde_json::from_value(v).unwrap() };
+        let answer = page(json!({"sessions": [
             {"id": "work-5-3", "issue": 5, "ended": "2026-11-21T10:00:00Z"},
             {"id": "work-5-2", "issue": 5, "ended": ""},
             {"id": "work-5-1", "issue": 5, "ended": "2026-11-20T10:00:00Z"},
-        ]});
+        ]}));
         let run = current_run(&answer, 5).unwrap();
         assert_eq!((run.id.as_str(), run.live), ("work-5-2", true));
-        let answer = json!({"sessions": [
+        let answer = page(json!({"sessions": [
             {"id": "work-5-3", "issue": 5, "ended": "2026-11-21T10:00:00Z",
              "logs": [{"file": "console"}]},
             {"id": "work-9-1", "issue": 9},
-        ]});
+        ]}));
         let run = current_run(&answer, 5).unwrap();
         assert_eq!((run.id.as_str(), run.live), ("work-5-3", false));
         assert!(has_log(run.logs.as_ref().unwrap(), LOG));
-        assert_eq!(current_run(&json!({"sessions": []}), 5), None);
-        assert_eq!(current_run(&json!({}), 5), None);
-        assert!(!has_log(&json!([{"file": "agent"}]), LOG));
+        assert_eq!(current_run(&page(json!({"sessions": []})), 5), None);
+        assert_eq!(current_run(&page(json!({})), 5), None);
+        let agent = SessionLog {
+            file: Some("agent".into()),
+        };
+        assert!(!has_log(&[agent], LOG));
     }
 
     #[test]

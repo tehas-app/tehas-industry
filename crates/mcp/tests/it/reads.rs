@@ -30,6 +30,7 @@ fn the_tools_have_the_servers_names() {
         FactoryTool::Log,
         FactoryTool::Events,
         FactoryTool::Decisions,
+        FactoryTool::Park,
         FactoryTool::Issues,
         FactoryTool::Endings,
         FactoryTool::Stats,
@@ -46,6 +47,7 @@ fn the_tools_have_the_servers_names() {
             "factory_log",
             "factory_events",
             "factory_decisions",
+            "factory_park",
             "factory_issues",
             "factory_endings",
             "factory_stats",
@@ -91,6 +93,47 @@ async fn status_keeps_the_answer_for_each_reader() {
         serde_json::from_str::<Value>(&status.to_string()).unwrap(),
         answer
     );
+    assert_eq!(status.time(), None);
+}
+
+#[tokio::test]
+async fn status_gives_an_issue_s_lines_as_the_server_gave_them() {
+    let answer = json!({"status": "pass", "time": "2026-11-20T12:00:00Z",
+        "cycles": [{"issue": 5, "step": "implement"}, {"issue": 6}, "odd"],
+        "planning": [{"issue": 5, "turn": 2}, 5]});
+    let fake = fake::start(Script::default().tool("factory_status", answer.clone()));
+    let status = client(&fake).status().await.unwrap();
+    assert_eq!(status.time(), Some("2026-11-20T12:00:00Z"));
+    let lines: Vec<&Value> = status.issue_lines(5).collect();
+    assert_eq!(lines, [&answer["cycles"][0], &answer["planning"][0]]);
+    assert_eq!(status.issue_lines(7).count(), 0);
+}
+
+#[tokio::test]
+async fn decisions_and_park_evidence_pass_the_answer_on_whole() {
+    let decisions = json!({"decisions": [{"decision": "skip", "issue": 5,
+        "reason": "blocked", "lane": 2}], "whole": true});
+    let park = json!({"issue": 12, "step": "gate", "checks": ["clippy"]});
+    let fake = fake::start(
+        Script::default()
+            .tool("factory_decisions", decisions.clone())
+            .tool("factory_park", park.clone()),
+    );
+    let c = client(&fake);
+    let got = c.decisions_text(40).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), decisions);
+    assert!(!got.contains('\n'));
+    let got = c.park_text(12).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), park);
+    assert_eq!(asked(&fake, "factory_decisions"), [json!({"limit": 40})]);
+    assert_eq!(asked(&fake, "factory_park"), [json!({"issue": 12})]);
+}
+
+#[tokio::test]
+async fn park_evidence_on_a_factory_without_the_tool_is_unavailable() {
+    let fake = fake::start(Script::default().tool("factory_status", json!({"status": "pass"})));
+    let err = client(&fake).park_text(12).await.unwrap_err();
+    assert_eq!(err, McpError::Unavailable("factory_park".into()));
 }
 
 #[tokio::test]

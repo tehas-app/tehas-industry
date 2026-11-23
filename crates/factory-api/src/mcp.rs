@@ -360,6 +360,9 @@ pub struct Session {
     /// When it ended, RFC 3339; none or empty while it runs.
     #[serde(default, deserialize_with = "readable")]
     pub ended: Option<String>,
+    /// Its logs, when the page lists them; none when it does not.
+    #[serde(default, deserialize_with = "items_or_none")]
+    pub logs: Option<Vec<SessionLog>>,
 }
 
 impl Session {
@@ -641,44 +644,96 @@ pub fn overview(answer: &Value) -> Map<String, Value> {
         .collect()
 }
 
-/// A `factory_status` answer as the server gave it, read through the
-/// readers of this module: each reader takes what it needs, as strictly as
-/// it needs it, from one read of the factory.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(transparent)]
-pub struct StatusAnswer(Value);
+/// A `factory_status` answer, read once for every reader of it: each typed
+/// view as strict as its reader needs, taken when the answer is read, and the
+/// parts a reader passes on as the server gave them (the overview's keys, the
+/// lines of an issue's cycles and planning sessions, the answer whole). An
+/// answer that is not an object does not read: it says nothing of the
+/// factory to any reader.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusAnswer {
+    status: Result<Status, String>,
+    lines: Result<StatusLines, String>,
+    repo: Option<String>,
+    cycle_issues: Option<BTreeSet<u64>>,
+    time: Option<String>,
+    overview: Map<String, Value>,
+    issue_lines: Vec<(u64, Value)>,
+    whole: String,
+}
 
 impl StatusAnswer {
     /// The answer as a decision reads it, as [`Status`].
     pub fn status(&self) -> Result<Status, String> {
-        Status::read(&self.0)
+        self.status.clone()
     }
 
     /// The answer as a reader that prints it reads it, as [`StatusLines`].
     pub fn lines(&self) -> Result<StatusLines, String> {
-        StatusLines::read(&self.0)
+        self.lines.clone()
     }
 
-    /// The repository it names, read alone, as [`status_repo`].
+    /// The repository it names, read alone, so a damaged count elsewhere in
+    /// the answer does not hide it.
     pub fn repo(&self) -> Option<String> {
-        status_repo(&self.0)
+        self.repo.clone()
     }
 
-    /// The keys a stranger may be shown, as [`overview`].
+    /// The keys a stranger may be shown, each as given.
     pub fn overview(&self) -> Map<String, Value> {
-        overview(&self.0)
+        self.overview.clone()
     }
 
-    /// The issues its cycles name, as [`cycle_issues`].
+    /// The issues its cycles name, or none when it cannot say for every
+    /// cycle, as [`cycle_issues`].
     pub fn cycle_issues(&self) -> Option<BTreeSet<u64>> {
-        cycle_issues(&self.0)
+        self.cycle_issues.clone()
+    }
+
+    /// When the health file it comes from was written, RFC 3339.
+    pub fn time(&self) -> Option<&str> {
+        self.time.as_deref()
+    }
+
+    /// The cycles, then the planning sessions, that name issue `n`, each as
+    /// the server gave it, for a reader that shows the factory's own line.
+    pub fn issue_lines(&self, n: u64) -> impl Iterator<Item = &Value> {
+        self.issue_lines
+            .iter()
+            .filter(move |(i, _)| *i == n)
+            .map(|(_, line)| line)
+    }
+}
+
+impl<'de> Deserialize<'de> for StatusAnswer {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let answer = &Value::deserialize(d)?;
+        if !answer.is_object() {
+            return Err(serde::de::Error::custom("the answer is not an object"));
+        }
+        let of_issue = |s: &Value| Some((s.as_object()?.get("issue")?.as_u64()?, s.clone()));
+        let issue_lines = ["cycles", "planning"]
+            .into_iter()
+            .flat_map(|k| answer[k].as_array().into_iter().flatten())
+            .filter_map(of_issue)
+            .collect();
+        Ok(StatusAnswer {
+            status: Status::read(answer),
+            lines: StatusLines::read(answer),
+            repo: status_repo(answer),
+            cycle_issues: cycle_issues(answer),
+            time: answer["time"].as_str().map(str::to_owned),
+            overview: overview(answer),
+            issue_lines,
+            whole: answer.to_string(),
+        })
     }
 }
 
 /// The answer whole, as JSON on one line.
 impl std::fmt::Display for StatusAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        f.write_str(&self.whole)
     }
 }
 
@@ -783,12 +838,21 @@ pub struct SessionLog {
 fn items_or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
+    items_or_none(d).map(Option::unwrap_or_default)
+}
+
+/// The same, or none when the field is left out or is not a list.
+fn items_or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
+    d: D,
+) -> Result<Option<Vec<T>>, D::Error> {
     Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::Array(items)) => items
-            .into_iter()
-            .map(|v| serde_json::from_value(v).unwrap_or_default())
-            .collect(),
-        _ => Vec::new(),
+        Some(Value::Array(items)) => Some(
+            items
+                .into_iter()
+                .map(|v| serde_json::from_value(v).unwrap_or_default())
+                .collect(),
+        ),
+        _ => None,
     })
 }
 

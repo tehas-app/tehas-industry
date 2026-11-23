@@ -249,6 +249,7 @@ factory-api field mcp::Session::failure_cause
 factory-api field mcp::Session::failure_kind
 factory-api field mcp::Session::id
 factory-api field mcp::Session::issue
+factory-api field mcp::Session::logs
 factory-api field mcp::Session::park_reason
 factory-api field mcp::Session::pr_url
 factory-api field mcp::SessionAnswer::session
@@ -433,10 +434,12 @@ factory-api method mcp::Status::is_stale
 factory-api method mcp::Status::read
 factory-api method mcp::Status::running
 factory-api method mcp::StatusAnswer::cycle_issues
+factory-api method mcp::StatusAnswer::issue_lines
 factory-api method mcp::StatusAnswer::lines
 factory-api method mcp::StatusAnswer::overview
 factory-api method mcp::StatusAnswer::repo
 factory-api method mcp::StatusAnswer::status
+factory-api method mcp::StatusAnswer::time
 factory-api method mcp::StatusLimit::stops
 factory-api method mcp::StatusLines::health
 factory-api method mcp::StatusLines::more
