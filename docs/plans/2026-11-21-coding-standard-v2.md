@@ -1278,7 +1278,7 @@ the tables below:
 
 | Feature | Industry's reads | Public? | Readers | Industry's plan |
 |---|---|---|---|---|
-| All hands (`tehas:all-hands`, `status.allHands`, feature word `all-hands`) | `factory_api::Status::all_hands`; the decision's pool rule (`decision::Report::all_hands`, `Why::AllHands`); the loop's limit reason "industry: another project is all-hands" (`industry-loop`, control/mod.rs); `wire::status` and the status row's `all_hands`; `queue::ticket::label::ALL_HANDS`; `api/status.schema.json` and its samples; the MCP schedule schema and sample | Yes (`Status::all_hands`, the `all_hands` field of `industry status --json`) | The priority decision and the loop; `industry status --json`; factory dashboards (the limit reason); the MCP schedule | **Done in industry (#1584)**; what is left waits for the pull (Order, step 2). Industry goes first, before tehas's All hands step. The field is an `Option` with a serde default, so a tehas without it still parses. One pull request drops the pool rule, the field, the why value, the label from `label::ALL` (into `label::DROPPED_UPSTREAM` until the pull) and the docs, runs `cargo xtask surface`, adds the names to `retired.names` and lists them in "Changed in 2.0". Priority and the person's hold stay. Ask tehas to name industry's decision as a reader in T9. |
+| All hands (`tehas:all-hands`, `status.allHands`, feature word `all-hands`) | `factory_api::Status::all_hands`; the decision's pool rule (`decision::Report::all_hands`, `Why::AllHands`); the loop's limit reason "industry: another project is all-hands" (`industry-loop`, control/mod.rs); `wire::status` and the status row's `all_hands`; `queue::ticket::label::ALL_HANDS`; `api/status.schema.json` and its samples; the MCP schedule schema and sample | Yes (`Status::all_hands`, the `all_hands` field of `industry status --json`) | The priority decision and the loop; `industry status --json`; factory dashboards (the limit reason); the MCP schedule | **Done (#1584 in industry; tehas#2881, vendored at bf6a70d3, this PR)**: the pull dropped the label from `labels.tsv`, `allHands` from the status schema, sample and `host/docs/api.md`, and the feature word `all-hands`. Industry then dropped the label from `label::DROPPED_UPSTREAM`, `allHands` from factory-api's fixtures, `all-hands` from the features of `crates/factory-api/tests/fixtures/api.json`, and the tests `the_all_hands_field_of_tehas_1_is_ignored` and industry-loop's `a_fresh_status_without_all_hands_is_up`; `tehas:all-hands` and `allHands` went to `retired.names`. tehas does not delete the label from repositories. Industry goes first, before tehas's All hands step. The field is an `Option` with a serde default, so a tehas without it still parses. One pull request drops the pool rule, the field, the why value, the label from `label::ALL` (into `label::DROPPED_UPSTREAM` until the pull) and the docs, runs `cargo xtask surface`, adds the names to `retired.names` and lists them in "Changed in 2.0". Priority and the person's hold stay. Ask tehas to name industry's decision as a reader in T9. |
 | Outsource (`TEHAS_OUTSOURCE*`, `tehas outsource`, `flags.outsource`) | None in code. The contract's building list names the contractors view (#1387). `crates/factory-api/src/tests/factory_api.rs` (`the_vendored_lab_status_reads`) reads `vendor/tehas/api/status.lab.json` | No | None. #1387 was building, not built | **Done (tehas#2886, vendored at 2c892c20, this PR)**: the pull dropped the ten `TEHAS_OUTSOURCE*` settings, `tehas outsource`, `flags.outsource`, `status.contractors` and `api/status.outsourced.json`. The lab sample stayed (it now names `plugins`), so its test stands unchanged. The contract drops the #1387 line and gains "Outsource leaves tehas core"; closing #1387 as not planned (the owner, 2026-11-22, tehas#2838) is the owner's. The config rewrite drops the ten settings from a factory's `instance.env` (fixture `instance-env-outsource`). No `retired.names` entry. |
 | Model proxy (`TEHAS_OUTSOURCE_PROXY_*`) | None. Vendored settings only | No | None | **Done (tehas#2886, vendored at 2c892c20, this PR)**, with Outsource. Add nothing about "proxy" to `retired.names`: the word is live in industry's gateway and concierge. |
 | Contractor (`TEHAS_OUTSOURCE_CONTRACTORS`, `status.contractors`) | None. `Status` has no such field | No | None | **Done (tehas#2886, vendored at 2c892c20, this PR)**, with Outsource. |
@@ -1338,7 +1338,8 @@ the tests move together. Never hand-edit `vendor/tehas`.
    fixtures, the feature word `all-hands` from the `features` of
    `crates/factory-api/tests/fixtures/api.json`, and the test that a
    status carrying the field still parses
-   (`the_all_hands_field_of_tehas_1_is_ignored`).
+   (`the_all_hands_field_of_tehas_1_is_ignored`) (done: tehas#2881,
+   vendored at bf6a70d3).
    Outsource, proxy and contractor: one pull, and the lab-sample test
    (done: tehas#2886, vendored at 2c892c20; the lab sample stayed, so its
    test did not change).
@@ -1347,8 +1348,9 @@ the tests move together. Never hand-edit `vendor/tehas`.
    The pull at 8f5678e5 (2026-11-22) still carried All hands,
    `tehas:prototype`, Outsource, the grant and Spec marks, so no part of
    this step was done yet. The pull at 2c892c20 (2026-11-23) did
-   Outsource, proxy and contractor; All hands, `tehas:prototype`, the
-   grant and Spec marks are still to come.
+   Outsource, proxy and contractor, and the pull at bf6a70d3
+   (2026-11-23) did All hands; `tehas:prototype`, the grant and Spec
+   marks are still to come.
 3. **After each T16 move to a plugin.** Pull at that commit, then I12:
    the concierge's `tehas panel set` line and `[concierge] label`, the
    stylesheet rename to `pages.css`, the energy and top units, the gateway
