@@ -452,12 +452,16 @@ pub enum Source {
 
 /// Who changed `label`: the workshop's App when `actor` is `app` (either form of
 /// its login, `<slug>` or `<slug>[bot]`), the factory for a label only it
-/// writes, else the person `actor` names. An event with no actor (a deleted
-/// account) is the factory's: nobody can be named for it.
+/// writes or for any other App (`<slug>[bot]`), else the person `actor`
+/// names. An App is never a person: a plugin acts as the factory's bot
+/// (tehas 2.1), and what it does is not an allowed person's act. An event
+/// with no actor (a deleted account) is the factory's: nobody can be named
+/// for it.
 pub fn source_of(label: &str, actor: Option<&str>, app: &str) -> Source {
     match actor {
         Some(a) if crate::login::same_login(a, app) => Source::App,
         _ if FACTORY_LABELS.contains(&label) => Source::Factory,
+        Some(a) if a.ends_with("[bot]") => Source::Factory,
         Some(a) if !a.is_empty() => Source::Person(a.to_owned()),
         _ => Source::Factory,
     }

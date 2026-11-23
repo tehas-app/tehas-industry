@@ -609,7 +609,11 @@ impl AnswerAsk {
             .map_err(|_| "tehas answer: its answer is not UTF-8".to_owned())?;
         let answer = Answered::parse(text.trim()).map_err(|e| format!("tehas answer: {e}"))?;
         let r = &answer.answer;
+        // Only a person's answer by `tehas answer` is the one asked for: an
+        // answer a plugin gave, or one of a kind industry does not know, is
+        // never taken as this person's.
         let same = answer.issue == self.issue
+            && r.how == How::Answer
             && answer.question.kind == self.choice.asks()
             && r.choice == self.choice.recorded()
             && r.by.eq_ignore_ascii_case(&self.by)
@@ -705,7 +709,6 @@ pub(crate) struct AnswerRecord {
     #[serde(deserialize_with = "present")]
     pub(crate) option: Option<u8>,
     pub(crate) by: String,
-    #[allow(dead_code)] // read to hold that it is `answer`
     pub(crate) how: How,
     #[allow(dead_code)] // read to hold that it is a time
     pub(crate) at: DateTime<Utc>,
@@ -724,11 +727,15 @@ pub(crate) enum ChoiceWord {
     Text,
 }
 
-/// `"how": "answer"`, and nothing else.
+/// How the answer was given: `answer`, a person's by `tehas answer`, or a
+/// word industry does not know, which reads and is no person's answer. A
+/// plugin answers as `plugin` (tehas 2.1), as the factory's bot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum How {
     Answer,
+    #[serde(other)]
+    Other,
 }
 
 /// A nullable field that must be there all the same: serde takes a missing
