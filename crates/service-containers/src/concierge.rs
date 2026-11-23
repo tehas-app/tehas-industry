@@ -18,10 +18,9 @@
 //!    the service's own answer on its port, and a look at the sandbox it runs
 //!    under.
 //!
-//! It sets nothing on a factory's dashboard. The link there is the one line
-//! of [`panel_lines`], which it prints for a person to run as each factory's
-//! user (decision 7 of `docs/plans/2026-11-09-refactoring.md`). A panel set
-//! before is left as it is.
+//! It sets nothing on a factory's dashboard: the workshop's bridge answer
+//! names the concierge in each served factory's menu, labelled with
+//! `[concierge] label`, and the dashboard opens it in its dock.
 //!
 //! The digest is removed first and written last of all, so a run that stopped
 //! halfway does its work again, whatever the settings say by then. Every secret reaches the container on a command's standard
@@ -279,24 +278,6 @@ pub fn start_steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
         ),
         drop_old_secrets(&c.puts),
     ]
-}
-
-/// What `concierge create` says for each factory of `[concierge]`, managed
-/// or not: the one `tehas panel set` line a person runs as its user to link
-/// the concierge from its dashboard. Industry runs none of them.
-pub fn panel_lines(c: &settings::Concierge) -> Vec<String> {
-    c.factories
-        .keys()
-        .map(|name| {
-            format!(
-                "as {name}'s user, for the concierge on its dashboard: tehas panel set {} \
-                 --label {} --url {}/f/{name}",
-                settings::CONCIERGE,
-                create::quote(&c.label),
-                c.url,
-            )
-        })
-        .collect()
 }
 
 /// `config.json`: what `industry-concierge serve` reads. No secret is in it.
@@ -664,9 +645,6 @@ pub fn create<R: Runner>(
             text: format!("{digest}\n"),
         };
         run_steps(r, &[put_in(CONTAINER, &done)], say).map_err(Stop::Failed)?;
-    }
-    for line in panel_lines(c) {
-        say(&line);
     }
     Ok(())
 }
