@@ -335,9 +335,9 @@ kind, or none, offers no answer. `why` is null when the answers may be
 pressed, or the sentence that says why not: the factory's features (below),
 an account the factory takes no work from, "The question is answered
 already." when the factory asks nothing, or "The factory's question could
-not be read just now. Look again in a minute." The workshop's own buttons,
-the terminal's picks and the assistant's proposed answers send the press of
-an answer's `choice`; a proposed answer's `press` in the chat is that press.
+not be read just now. Look again in a minute." The workshop's own buttons
+and the assistant's proposed answers send the press of an answer's
+`choice`; a proposed answer's `press` in the chat is that press.
 
 **Only by `tehas answer`.** Industry 2.0 answers a question through the
 verbs alone. Whether a factory has them is read from its feature words
@@ -427,8 +427,6 @@ A building feature may change or go until the release that ships it. Its
 names are not on the list, and those the code already has are in the
 generator's `NOT_PUBLIC` as building.
 
-- Terminal chat: `[workshop] terminal_chat`, `/host/cli/*` and the bridge
-  answer's `chat`. The code calls it experimental. Decided, see "Borderline names".
 - The Kubernetes backend. It is in the spec and the README only.
 - Spend limits beyond the token budgets.
 - Messages between factories (#660 to #671).
@@ -602,7 +600,8 @@ plan's Decisions say so.
 3. **Terminal chat, `/host/cli/*`.** Recommended: building. The code calls
    it experimental and it is off by default. tehas calls the routes, so
    when it ships they are public. Applied: building, with
-   `[workshop] terminal_chat` and the bridge answer's `chat`.
+   `[workshop] terminal_chat` and the bridge answer's `chat`. Removed in
+   2.0 (#1671): see "Changed in 2.0".
 4. **The gate's own commands.** Recommended: internal. The workshop calls
    them over SSH, and `industry upgrade` runs `workshop create`, so both
    sides ship together. Applied: not on the list. The usage text of
@@ -1139,6 +1138,33 @@ module (`decide`, `Gate`, `Reason`), industry-host's `creds::DEPLOY_TOKEN`,
 `Gh::tags` and `Gh::file_at` with their token check. No `factory-api` item
 changes, so the end-to-end tests are not affected. The distinctive names
 are in `retired.names`.
+
+### The terminal chat is gone
+
+The terminal chat let a person ssh'd into a factory chat about a ticket
+with `tehas chat <n>`, signed in through a code they approved on the
+factory's host site. It was experimental and off by default. The owner
+decided on 2026-11-22 that industry 2.0 drops it, and 2.0 removes its
+setting, its routes and its field of the bridge's answer. The ticket page
+keeps each person's chat about a ticket.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `[workshop] terminal_chat` in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 read the key, false by default, so `industry upgrade` drops it and says so, naming each factory of `[workshop]` when it was `true`; a 2.0 load refuses it with 78 as an unknown key |
+| `POST /host/cli/sign-in`, `GET /host/cli/sign-in/<id>`, and `GET /host/cli/ticket/<n>` with `POST` of its `say` and `choose`, on a factory's site | `route` (building) | A `tehas chat` client. No tehas release has one: tehas 2.0's vendored surface names no `tehas chat` command and no `chat` field of the bridge's answer. Each now answers 404 |
+| `GET` and `POST /cli/approve` on a factory's host site | page (building) | A person approving a terminal's code. It now answers 404 |
+| `chat` (`signIn`, `ticket`) in `GET /host/bridge.json` | `field` (building) | A `tehas chat` client, as above. The workshop sent it only while `terminal_chat` was on |
+
+Not on the list, and gone with it, all internal: the workshop's
+`terminal` module (`view`, `pick`, `Pick`, `VERSION`, `SAVE_EDIT`), its
+`TERMINAL_SIGN_IN`, `TERMINAL_TICKET` and `TERMINAL_POLL`, the
+`terminal` argument of `bridge_answer`, and workshop-auth's terminal
+sessions (`TERMINAL_TTL`, `TERMINAL_ASKS_MAX`, `TerminalPoll`,
+`terminal_code`, `Auth::with_terminals`, `terminals`, `terminal_start`,
+`terminal_approve`, `terminal_poll` and `terminal_person`). No
+`factory-api` item changes, and the end-to-end tests call none of these
+routes, so they are not affected. The distinctive names are in
+`retired.names`.
 
 ### Decided, and not made yet
 

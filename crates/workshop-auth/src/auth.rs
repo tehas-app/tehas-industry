@@ -75,16 +75,6 @@ pub const IDLE: i64 = 12 * 3600;
 /// The most sign-ins kept under way at once. A full table drops its oldest,
 /// so a flood of starts delays no one but the oldest of them.
 pub const STATES_MAX: usize = 1024;
-/// How long a terminal's sign-in waits for a person to approve it, and then
-/// for the terminal to take its session, in seconds.
-pub const TERMINAL_TTL: i64 = 600;
-/// The most terminal sign-ins kept waiting at once. A full table drops its
-/// oldest, as [`STATES_MAX`] does.
-pub const TERMINAL_ASKS_MAX: usize = 64;
-/// The letters a terminal's code is made of: no 0, 1, I or O, which read
-/// alike.
-const CODE_LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
 /// A signed-in person: their GitHub login and their user token, which the
 /// pages write to GitHub with.
 #[derive(Clone)]
@@ -199,35 +189,6 @@ struct Frame {
     last: i64,
 }
 
-/// A terminal's sign-in (spec `docs/specs/2026-11-11-terminal-chat.md`):
-/// waiting for a person to approve its code, then for the terminal to take
-/// the session the approval opened.
-struct TerminalAsk {
-    at: i64,
-    code: String,
-    approved: Option<String>,
-}
-
-/// A session a terminal holds, sent as a bearer token. It belongs to the
-/// family of the browser session that approved it, so signing out there
-/// ends it too.
-struct Terminal {
-    person: Person,
-    last: i64,
-    family: String,
-}
-
-/// What a terminal hears when it asks after its sign-in.
-#[derive(Debug, PartialEq, Eq)]
-pub enum TerminalPoll {
-    /// No one approved the code yet.
-    Waiting,
-    /// Approved: the terminal's session token, handed out once.
-    Ready(String),
-    /// Unknown, taken already, or too old.
-    Gone,
-}
-
 /// The sign-ins under way and the sessions, in memory.
 pub struct Auth {
     pub sites: Sites,
@@ -237,10 +198,6 @@ pub struct Auth {
     handoffs: Mutex<HashMap<String, Handoff>>,
     frame_codes: Mutex<HashMap<String, FrameCode>>,
     frames: Mutex<HashMap<String, Frame>>,
-    terminal_asks: Mutex<HashMap<String, TerminalAsk>>,
-    terminals: Mutex<HashMap<String, Terminal>>,
-    /// `[workshop] terminal_chat`: whether a terminal may sign in at all.
-    terminals_on: bool,
     /// The factories of `[workshop]`, whose sites may ask for a hand-off.
     factories: BTreeSet<String>,
     /// Whether each factory's ticket pages are on its host site, and its
@@ -278,9 +235,6 @@ impl Auth {
             handoffs: Mutex::new(HashMap::new()),
             frame_codes: Mutex::new(HashMap::new()),
             frames: Mutex::new(HashMap::new()),
-            terminal_asks: Mutex::new(HashMap::new()),
-            terminals: Mutex::new(HashMap::new()),
-            terminals_on: false,
             factories: BTreeSet::new(),
             host_sites: false,
         }
@@ -291,18 +245,6 @@ impl Auth {
     pub fn with_host_sites(mut self, on: bool) -> Auth {
         self.host_sites = on;
         self
-    }
-
-    /// The same sign-in, with terminals allowed to sign in when `on`
-    /// (`[workshop] terminal_chat`, experimental, off by default).
-    pub fn with_terminals(mut self, on: bool) -> Auth {
-        self.terminals_on = on;
-        self
-    }
-
-    /// Whether a terminal may sign in and chat about tickets.
-    pub fn terminals(&self) -> bool {
-        self.terminals_on
     }
 
     /// The origin of `factory`'s host site, when there are host sites and it
@@ -618,7 +560,6 @@ impl Auth {
         };
         sessions.retain(|_, k| k.family != family);
         drop(sessions);
-        lock(&self.terminals).retain(|_, t| t.family != family);
         self.end_frames(&login);
     }
 
@@ -626,7 +567,6 @@ impl Auth {
     /// the next sign-in has to go through GitHub again.
     pub fn end_login(&self, login: &str) {
         lock(&self.sessions).retain(|_, k| !k.person.login.eq_ignore_ascii_case(login));
-        lock(&self.terminals).retain(|_, t| !t.person.login.eq_ignore_ascii_case(login));
         self.end_frames(login);
     }
 
@@ -729,122 +669,6 @@ impl Auth {
         false
     }
 
-    /// Starts a terminal's sign-in: a secret id the terminal asks after,
-    /// and a short code the person sees in the terminal and on the page
-    /// that approves it. None while terminals are off.
-    pub fn terminal_start(&self, now: i64) -> Result<Option<(String, String)>, String> {
-        if !self.terminals_on {
-            return Ok(None);
-        }
-        let id = random_id()?;
-        let code = terminal_code(&settings::secrets::random::<8>()?);
-        let mut asks = lock(&self.terminal_asks);
-        asks.retain(|_, a| now - a.at <= TERMINAL_TTL);
-        while asks.len() >= TERMINAL_ASKS_MAX {
-            let Some(oldest) = asks
-                .iter()
-                .min_by_key(|(_, a)| a.at)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            asks.remove(&oldest);
-        }
-        asks.insert(
-            id.clone(),
-            TerminalAsk {
-                at: now,
-                code: code.clone(),
-                approved: None,
-            },
-        );
-        Ok(Some((id, code)))
-    }
-
-    /// The person signed in on `site` with `cookie_header` approves the
-    /// terminal sign-in `code` names: the terminal gets a session of their
-    /// own, of the same family as theirs. Refused when terminals are off,
-    /// when the cookie names no live session, or when the code waits for
-    /// nothing.
-    pub fn terminal_approve(
-        &self,
-        site: &str,
-        cookie_header: Option<&str>,
-        code: &str,
-        now: i64,
-    ) -> Result<Person, &'static str> {
-        const GONE: &str = "That code is not one a terminal is waiting with, or it is too old. Run tehas chat again.";
-        if !self.terminals_on {
-            return Err("Terminals may not sign in here.");
-        }
-        let name = self.names(site).0;
-        let person = self
-            .person_named(name, cookie_header, now)
-            .ok_or("Sign in first.")?;
-        let family = cookie_header
-            .and_then(|h| session_named(h, name))
-            .and_then(|id| lock(&self.sessions).get(id).map(|k| k.family.clone()))
-            .ok_or("Sign in first.")?;
-        let code = normal_code(code);
-        let mut asks = lock(&self.terminal_asks);
-        let ask = asks
-            .values_mut()
-            .find(|a| a.approved.is_none() && same(a.code.as_bytes(), code.as_bytes()))
-            .filter(|a| now - a.at <= TERMINAL_TTL)
-            .ok_or(GONE)?;
-        let id = random_id().map_err(|_| "The system random source failed.")?;
-        let mut terminals = lock(&self.terminals);
-        terminals.retain(|_, t| now - t.last <= IDLE);
-        terminals.insert(
-            id.clone(),
-            Terminal {
-                person: person.clone(),
-                last: now,
-                family,
-            },
-        );
-        ask.approved = Some(id);
-        Ok(person)
-    }
-
-    /// What the terminal that started the sign-in `id` hears: the session,
-    /// once, after approval.
-    pub fn terminal_poll(&self, id: &str, now: i64) -> TerminalPoll {
-        let mut asks = lock(&self.terminal_asks);
-        let Some(ask) = asks.get(id) else {
-            return TerminalPoll::Gone;
-        };
-        if now - ask.at > TERMINAL_TTL {
-            asks.remove(id);
-            return TerminalPoll::Gone;
-        }
-        if ask.approved.is_none() {
-            return TerminalPoll::Waiting;
-        }
-        match asks.remove(id).and_then(|a| a.approved) {
-            Some(token) => TerminalPoll::Ready(token),
-            None => TerminalPoll::Gone,
-        }
-    }
-
-    /// The person a terminal's `Authorization: Bearer` header names, if its
-    /// session is live; a live session's clock starts again. A browser's
-    /// session id is no bearer token, nor the other way round.
-    pub fn terminal_person(&self, authorization: Option<&str>, now: i64) -> Option<Person> {
-        if !self.terminals_on {
-            return None;
-        }
-        let token = authorization?.strip_prefix("Bearer ")?.trim();
-        let mut terminals = lock(&self.terminals);
-        let t = terminals.get_mut(token)?;
-        if now - t.last > IDLE {
-            terminals.remove(token);
-            return None;
-        }
-        t.last = now;
-        Some(t.person.clone())
-    }
-
     /// A landing session for `person` without GitHub's web flow: for a test.
     pub fn session_for(&self, person: Person, now: i64) -> Result<String, String> {
         self.open(person, None, now)
@@ -853,31 +677,6 @@ impl Auth {
     /// How many sign-ins are kept under way: for a test.
     pub fn pending(&self) -> usize {
         lock(&self.states).len()
-    }
-}
-
-/// A terminal's code from 8 random bytes: `XXXX-XXXX` of [`CODE_LETTERS`],
-/// 40 bits, which a person reads off one screen and finds on another.
-pub fn terminal_code(bytes: &[u8; 8]) -> String {
-    let letters: String = bytes
-        .iter()
-        .map(|b| char::from(CODE_LETTERS[usize::from(b % 32)]))
-        .collect();
-    format!("{}-{}", &letters[..4], &letters[4..])
-}
-
-/// A code as a person may type it: in any case, with or without the dash
-/// and spaces.
-fn normal_code(code: &str) -> String {
-    let plain: String = code
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-    if plain.len() == 8 {
-        format!("{}-{}", &plain[..4], &plain[4..])
-    } else {
-        plain
     }
 }
 
