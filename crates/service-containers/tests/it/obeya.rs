@@ -15,9 +15,9 @@ use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 use serde_json::json;
-use service_containers::names::{ObeyaNames, Sites};
 use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use service_containers::workshop::Stop;
+use settings::view::names::{ObeyaNames, Sites};
 use settings::view::obeya::Obeya;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
@@ -1064,7 +1064,6 @@ fn the_settings_name_obeyas_site() {
         address: settings::bridge::obeya_address(bridge),
         port: 8493,
     };
-    assert_eq!(ObeyaNames::new(&Obeya::of(&s).unwrap(), bridge), names);
     assert_eq!(Sites::of(&s, bridge).obeya, Some(names));
 }
 

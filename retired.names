@@ -865,3 +865,19 @@ lock::unit(	#1660
 \bsettings::with_lines\b	#1661
 \bsettings::model_key_env\b	#1661
 \bsettings::is_industry_env\b	#1661
+
+# I7 step 16's sixth pull request: the sites Caddy serves moved from
+# service-containers' names module into settings::view::names. A bare
+# names::Sites cannot be listed: it would match view::names::Sites.
+\bcrate::names::Sites\b	#1663
+\bcrate::names::WorkshopNames\b	#1663
+\bcrate::names::ConciergeNames\b	#1663
+\bcrate::names::WizardNames\b	#1663
+\bcrate::names::ObeyaNames\b	#1663
+\bservice_containers::names::Sites\b	#1663
+\bservice_containers::names::WorkshopNames\b	#1663
+\bservice_containers::names::ConciergeNames\b	#1663
+\bservice_containers::names::WizardNames\b	#1663
+\bservice_containers::names::ObeyaNames\b	#1663
+\bservice_containers::names::gateway_site\b	#1663
+\bsettings::release_parse\b	#1663

@@ -13,11 +13,10 @@ use std::net::Ipv4Addr;
 
 use common::Host;
 use provision::layout::Layout;
-use service_containers::names::{
-    ConciergeNames, ObeyaNames, REFUSED, Sites, WizardNames, WorkshopNames, apply, caddyfile_of,
-};
+use service_containers::names::{REFUSED, apply, caddyfile_of};
 use service_containers::workshop::CONTAINER;
 use settings::bridge::{PREFIX, concierge_address, obeya_address, wizard_address};
+use settings::view::names::{ConciergeNames, ObeyaNames, Sites, WizardNames, WorkshopNames};
 
 /// The sites of a chat, a concierge and a gateway, and no wizard or Obeya.
 fn three_sites(
@@ -441,7 +440,10 @@ fn concierge_settings() -> settings::Concierge {
 
 #[test]
 fn not_managed_gets_no_site() {
-    let names = ConciergeNames::new(&concierge_settings(), bridge());
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let mut s = settings::load(&example).unwrap_or_else(|p| panic!("{p}"));
+    s.concierge = Some(concierge_settings());
+    let names = Sites::of(&s, bridge()).concierge.unwrap();
     assert_eq!(names.port, 8491);
     assert_eq!(names.factories, ["acme-web"]);
     let c = caddyfile_of(

@@ -1763,7 +1763,7 @@ pub(crate) fn names_again<R: Runner>(
         return Ok(());
     };
     let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
-    let sites = crate::names::Sites::of(s, bridge.0);
+    let sites = settings::view::names::Sites::of(s, bridge.0);
     crate::names::apply(r, l, &domain, bridge, &sites, say)
         .map(|_| ())
         .map_err(Stop::Failed)

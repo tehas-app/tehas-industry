@@ -6,7 +6,6 @@ mod atomic;
 mod edit;
 mod envfile;
 mod release_gate;
-mod release_parse;
 mod rewrite;
 mod secrets;
 mod settings;
