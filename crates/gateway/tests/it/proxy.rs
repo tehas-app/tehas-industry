@@ -1101,6 +1101,14 @@ async fn paths_that_are_not_a_pools() {
 
 // --- Failover -------------------------------------------------------------------
 
+/// How long after its bound a wait may be seen to end. It is read off the
+/// wall clock, and a machine with more work than cores wakes a test late: a
+/// 250 ms allowance was missed by up to half a second under such load
+/// (#1657). So this is no measure of the bound, only a check that the wait
+/// ended near it and not at the next bound up. What shows that the bound
+/// fired is asserted beside its use, in a way load cannot change.
+const LATE: Duration = Duration::from_secs(10);
+
 #[tokio::test]
 async fn a_server_that_cannot_be_reached_moves_to_the_next() {
     let up = upstream().await;
@@ -1146,26 +1154,38 @@ async fn a_server_that_never_answers_is_a_502_within_the_head_bound() {
 #[tokio::test]
 async fn a_server_that_will_not_connect_is_passed_over_within_the_connect_bound() {
     let connect = gateway::proxy::CONNECT;
+    let head = gateway::proxy::HEAD;
     let up = upstream().await;
-    // Measured from the first byte of the request, so the seconds the gateway
-    // spends waiting for a request that cannot be refused are in the figure,
-    // and a hair over the bound is the pool loop's own work, not a miss.
-    let slack = Duration::from_millis(250);
-    let began = std::time::Instant::now();
     let mut gw = gateway(&[blackhole(), up.addr]).await;
+    // From before the request is sent, so the whole connect wait is in the
+    // figure.
+    let began = std::time::Instant::now();
     let resp = chat(&gw, r#"{"model":"chat"}"#).await;
     let waited = began.elapsed();
+    // The clock aside, this answer is the connect bound's doing. The only
+    // other bound on the wait is the head one, and it answers 502 and asks
+    // no next server, as the test above shows. So a connect that was not
+    // given up cannot end in the second server's answer.
     assert_eq!(resp.status(), 200, "the second server serves it");
     assert_eq!(text(resp).await, ANSWER);
     assert_eq!(up.seen().len(), 1);
+    // And it was the bound that gave it up, not a refusal: a timer never
+    // fires early, however busy the machine, so the wait is never under the
+    // bound, and a connect that failed at once would be.
     assert!(
-        waited < connect + slack,
-        "the connect bound of {connect:?} did not fire: {waited:?}"
-    );
-    assert!(
-        waited > connect - slack,
+        waited >= connect,
         "the pool moved on before the connect bound, so the bound was not what \
          ended the wait: {waited:?}"
+    );
+    assert!(
+        waited < connect + LATE,
+        "the connect bound of {connect:?} did not fire: {waited:?}"
+    );
+    // Were the two as far apart as the head bound, the check above could
+    // pass on a wait the head bound ended.
+    assert!(
+        connect + LATE < head,
+        "the late allowance reaches the head bound"
     );
     assert_eq!(gw.record().await.tokens, counted());
 }
