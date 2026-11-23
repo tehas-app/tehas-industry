@@ -793,3 +793,6 @@ Envelope::of\(	#1646
 rfc3339::parse\(	#1646
 Name::LimitChanged\b	#1646
 Event::LimitChanged\b	#1646
+# The raise_envelope pull request (#1648): wire's own dispatcher went; the
+# log is registered with Builder::log("log", ...) and writes events::line.
+\bb\.log\(log\)	#1648
