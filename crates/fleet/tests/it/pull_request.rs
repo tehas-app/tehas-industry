@@ -9,8 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::Host;
-use fleet::pull_request::{PullError, PullOutcome, body, open_pull_request};
-use fleet::push::MovedFactory;
+use fleet::github::{MovedFactory, PullError, PullOutcome, body, open_pull_request};
 use serde_json::{Value, json};
 use testing::TestDir;
 use testing::fake_http::{self, Answer, Fake};

@@ -20,7 +20,7 @@ use syn::{Expr, Lit};
 pub mod code;
 pub mod factory_api;
 pub mod routes;
-pub mod settings;
+mod settings;
 pub mod usage;
 
 use code::{Code, VisitNode, fill, literals, matched_literals};

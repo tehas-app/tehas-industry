@@ -796,6 +796,19 @@ Event::LimitChanged\b	#1646
 # The raise_envelope pull request (#1648): wire's own dispatcher went; the
 # log is registered with Builder::log("log", ...) and writes events::line.
 \bb\.log\(log\)	#1648
+# I7 step 17, fleet (#1649): these modules are private; their items are named
+# through fleet::approval, fleet::rollout, fleet::github and the root.
+fleet::keys::	#1649
+fleet::plan::	#1649
+fleet::ticket::	#1649
+fleet::hex::	#1649
+fleet::lock::	#1649
+fleet::unit::	#1649
+fleet::control::	#1649
+fleet::releases::	#1649
+fleet::push::	#1649
+fleet::pull_request::	#1649
+fleet::run::	#1649
 
 # I7 step 17: patrol's tests reach 5 modules. These 8 are private modules
 # now; their items are named through patrol::copy, scan, severity and record.

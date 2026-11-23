@@ -12,8 +12,8 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::Host;
-use fleet::push::{ASKPASS, MovedFactory, PushError, PushOutcome, branch, push_moved};
-use fleet::run::{Output, Runner, System};
+use fleet::github::{ASKPASS, MovedFactory, PushError, PushOutcome, branch, push_moved};
+use fleet::{Output, Runner, System};
 use settings::factory_file;
 use testing::TestDir;
 
