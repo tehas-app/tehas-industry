@@ -86,8 +86,9 @@ pub mod label {
     /// ahead of the tehas release that drops them too. Only the labels test
     /// reads it: it leaves these out of the file, and fails once the file
     /// no longer has one, so the exemption goes when that release is
-    /// vendored. `tehas:prototype` goes with tehas 2.0's step T14, and
-    /// `tehas:all-hands` with its All hands step.
+    /// vendored. `tehas:prototype` outlived tehas 2.0's step T14 (vendored
+    /// at 6625b5f2), which kept it in `labels.tsv` to apply by hand, and
+    /// `tehas:all-hands` goes with its All hands step.
     pub const DROPPED_UPSTREAM: [&str; 2] = ["tehas:prototype", "tehas:all-hands"];
 
     /// The flows the dispatcher keeps a `tehas:blocked` issue out of its
