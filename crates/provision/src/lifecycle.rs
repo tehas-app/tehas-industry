@@ -630,7 +630,7 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
         Ok(l) => l,
         Err(e) => return vec![format!("{at}: {e}")],
     };
-    let values = settings::envfile::parse(&settings::with_lines(&text, &lines));
+    let values = settings::envfile::parse(&settings::view::push::with_lines(&text, &lines));
     rules
         .unset_required(&values)
         .into_iter()

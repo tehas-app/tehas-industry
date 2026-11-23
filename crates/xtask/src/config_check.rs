@@ -14,7 +14,7 @@
 //!
 //! `--render <out>` also writes, for each factory of each instance that
 //! loads, what provision pushes into its container into `<out>/<factory>/`:
-//! the files of its directory tehas reads (`settings::instance_files`), with
+//! the files of its directory tehas reads (`settings::view::push::instance_files`), with
 //! `instance.env` as `settings::view::push::instance_env` makes it for `factory
 //! create` and `factory upgrade`, and for a factory on the gateway the
 //! `models.json` `factory create` writes for it, each chosen by

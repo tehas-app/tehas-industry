@@ -846,3 +846,13 @@ wizard::workshop::	#1651
 # The same pull request deleted memory::search, a pass-through to
 # search_with that nothing called.
 memory::search(	#1651
+# I7 step 16, provision's instance items: the [models] lines, the instance's
+# files, the tokens' filters and the MCP settings moved into
+# settings::view::push, the pushed form's one owner.
+\bsettings::RoleModels\b	#PRNUM
+\bsettings::with_lines\b	#PRNUM
+\bsettings::instance_files\b	#PRNUM
+\bsettings::model_key_env\b	#PRNUM
+\bsettings::is_industry_env\b	#PRNUM
+\bsettings::MCP_SETTINGS\b	#PRNUM
+\bsettings::CYCLE_TOKEN\b	#PRNUM

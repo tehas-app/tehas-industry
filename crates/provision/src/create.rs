@@ -1275,7 +1275,7 @@ pub struct InstancePush<'a> {
 /// built on. `install` pushes them inside its own steps; an upgrade from a
 /// release pushes them before `tehas update`, so the new release builds its
 /// image on what the factory's files say now and not on what they said
-/// before. A name outside [`settings::instance_files`] pushes nothing: it would be an
+/// before. A name outside [`settings::view::push::instance_files`] pushes nothing: it would be an
 /// absolute path or a `../` on the destination of an `incus file push`.
 pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -> Vec<Step> {
     let uid = ids.uid.to_string();
@@ -1298,7 +1298,7 @@ pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -
     };
     push.files
         .iter()
-        .filter(|f| settings::instance_files().any(|n| n == f.as_str()))
+        .filter(|f| settings::view::push::instance_files().any(|n| n == f.as_str()))
         .map(|f| {
             let from = match (f.as_str(), push.models) {
                 ("instance.env", _) => push.instance_env.to_path_buf(),
@@ -2074,10 +2074,10 @@ pub fn factory_tokens(
     let mut out: String = tokens
         .lines()
         .filter(|l| match sets(l) {
-            Some(n) if settings::is_industry_env(n) => false,
+            Some(n) if settings::view::push::is_industry_env(n) => false,
             Some(n) if n.to_ascii_uppercase().contains("INDUSTRY_") => false,
             // tehas from v0.27.0 refuses it, and no factory is older.
-            Some(settings::CYCLE_TOKEN) => false,
+            Some(settings::view::push::CYCLE_TOKEN) => false,
             Some(n) if gateway.is_some() && n.starts_with("TEHAS_MODEL_KEY_") => false,
             _ => true,
         })
@@ -2093,7 +2093,10 @@ pub fn factory_tokens(
             ));
         }
         for p in providers {
-            out.push_str(&format!("{}={key}\n", settings::model_key_env(p)));
+            out.push_str(&format!(
+                "{}={key}\n",
+                settings::view::push::model_key_env(p)
+            ));
         }
     }
     Ok(out)
@@ -2137,7 +2140,7 @@ pub fn check_mcp_keys(
 /// factory's keys from industry's secrets (`all`), a full key that the chat
 /// reads with and a dashboard key that the concierge reads with. tehas reads
 /// them from `~/.config/tehas/env`; a line of the secrets that sets any of
-/// [`settings::MCP_SETTINGS`] is left out, so the server has industry's keys
+/// [`settings::view::push::MCP_SETTINGS`] is left out, so the server has industry's keys
 /// alone.
 pub fn with_mcp(
     tokens: &str,
@@ -2161,7 +2164,7 @@ pub fn with_mcp(
     }
     let mut out: String = tokens
         .lines()
-        .filter(|l| sets(l).is_none_or(|n| !settings::MCP_SETTINGS.contains(&n)))
+        .filter(|l| sets(l).is_none_or(|n| !settings::view::push::MCP_SETTINGS.contains(&n)))
         .map(|l| format!("{l}\n"))
         .collect();
     if chat {
@@ -2431,7 +2434,7 @@ pub fn install<R: Runner>(
     let repo_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let model_lines = settings.model_lines(f)?;
-    let env_text = settings::with_lines(&repo_text, &model_lines);
+    let env_text = settings::view::push::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
     // What is no longer used is said first, once; what is refused stops the
     // command before it touches a machine or GitHub.

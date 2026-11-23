@@ -7,10 +7,9 @@
 //! gateway ([`models`]), and the app the factory acts as
 //! ([`acting_app_id`]).
 
-use crate::{
-    Factory, MODELS, NO_GITHUB, Settings, app_id, envfile, instance_files, model_key_env,
-    with_lines,
-};
+use std::collections::BTreeMap;
+
+use crate::{Factory, MODELS, NO_GITHUB, Settings, app_id, envfile};
 
 /// Industry's `models.json` for a factory in `pool`: every provider at the
 /// gateway's endpoint for the pool, its key the one tehas reads for that
@@ -202,7 +201,7 @@ pub struct Pushed<'a> {
 }
 
 /// `text`, a factory's `instance.env`, as industry pushes it: the lines of
-/// `[models]` ([`with_lines`](crate::with_lines)), then the app it acts as, then the size's
+/// `[models]` ([`with_lines`]), then the app it acts as, then the size's
 /// [`MAX_CYCLES`]. tehas sources the file as shell, so a later line wins.
 /// Any line of the factory's own for the app or the millwright's app is
 /// dropped, and the settings refuse [`MAX_CYCLES`] in its copy, so none of
@@ -230,3 +229,115 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> String {
     ));
     out
 }
+
+/// `text` with `lines` after it, as `instance.env` is pushed: tehas
+/// sources the file as shell, so a later line wins.
+pub fn with_lines(text: &str, lines: &[(String, String)]) -> String {
+    let mut out = text.to_owned();
+    if lines.is_empty() {
+        return out;
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("# Set by industry from [models].\n");
+    for (k, v) in lines {
+        out.push_str(&format!("{k}={v}\n"));
+    }
+    out
+}
+
+/// A `[models]` table, in `industry.toml` or a factory's `factory.toml`:
+/// the model of each role, by its key ([`DEFAULT_ROLE`](crate::DEFAULT_ROLE) or one of
+/// [`ROLES`](crate::ROLES)). Industry writes the matching `PI_ENSEMBLE_*` lines into the
+/// `instance.env` it pushes, each with the provider of `models.json` that
+/// offers the model ([`RoleModels::env`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoleModels(pub BTreeMap<String, String>);
+
+impl RoleModels {
+    /// These, with `base`'s for each key these do not set.
+    pub(crate) fn over(&self, base: &RoleModels) -> RoleModels {
+        let mut out = base.0.clone();
+        out.extend(self.0.iter().map(|(k, v)| (k.clone(), v.clone())));
+        RoleModels(out)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The `instance.env` lines for these: `PI_ENSEMBLE_SUBAGENT_MODEL` and
+    /// `_PROVIDER` for the default, `PI_ENSEMBLE_MODEL_<ROLE>` and
+    /// `PI_ENSEMBLE_PROVIDER_<ROLE>` for a role. The provider is the one of
+    /// `catalog` that offers the model; a model no provider or several
+    /// offer is refused, since pi could not tell which one to call.
+    pub fn env(&self, catalog: &crate::Models) -> Result<Vec<(String, String)>, Vec<String>> {
+        let mut lines = Vec::new();
+        let mut problems = Vec::new();
+        for (role, model) in &self.0 {
+            let [m, p] = crate::role_vars(role);
+            match catalog.providers_of(model).as_slice() {
+                [provider] => {
+                    lines.push((m, model.clone()));
+                    lines.push((p, (*provider).to_owned()));
+                }
+                [] => problems.push(format!(
+                    "models {role} {model:?} is not a model of models.json"
+                )),
+                several => problems.push(format!(
+                    "models {role} {model:?} is offered by providers {} of models.json; give each model one provider",
+                    several.join(", ")
+                )),
+            }
+        }
+        if problems.is_empty() {
+            Ok(lines)
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// The variables of `instance.env` these set, so the factory's own copy
+    /// must not.
+    pub(crate) fn vars(&self) -> Vec<String> {
+        self.0.keys().flat_map(|r| crate::role_vars(r)).collect()
+    }
+}
+
+/// The files of a factory's directory that are tehas's instance:
+/// [`FACTORY_FILES`](crate::FACTORY_FILES) less `factory.toml`, which is industry's.
+pub fn instance_files() -> impl Iterator<Item = &'static str> {
+    crate::FACTORY_FILES
+        .into_iter()
+        .filter(|file| *file != "factory.toml")
+}
+
+/// The variable a factory reads the key of model provider `provider` from:
+/// `TEHAS_MODEL_KEY_<PROVIDER>`, as tehas names it (`tehas setup`, `lib/models.sh`).
+pub fn model_key_env(provider: &str) -> String {
+    format!(
+        "TEHAS_MODEL_KEY_{}",
+        provider.to_ascii_uppercase().replace('-', "_")
+    )
+}
+
+/// A variable in industry's secrets: `INDUSTRY_` and upper case. Nothing
+/// named so is ever pushed to a factory.
+pub fn is_industry_env(s: &str) -> bool {
+    s.strip_prefix("INDUSTRY_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
+/// The settings of a factory's MCP server, which industry sets for a
+/// factory in `[workshop]` or `[concierge]` (tehas `host/docs/mcp-server.md`,
+/// "Switching it on").
+pub const MCP_SETTINGS: [&str; 3] = ["TEHAS_MCP", "TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"];
+
+/// The token a factory's cycles used before tehas v0.27.0, which refuses it:
+/// `factory create` leaves it out of the factory's tokens.
+pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";

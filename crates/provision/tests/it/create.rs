@@ -2535,7 +2535,9 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
 
 #[test]
 fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
-    assert!(settings::is_industry_env(github_client::app::KEY));
+    assert!(settings::view::push::is_industry_env(
+        github_client::app::KEY
+    ));
 }
 
 /// The lines `settings::view::push::instance_env` writes before the size's: the app
@@ -4270,7 +4272,7 @@ fn models_reach_the_pushed_instance_env_and_tehas_setup() {
     )
     .unwrap();
     let mut s = d.release();
-    s.factories.get_mut("acme-web").unwrap().models = settings::RoleModels(
+    s.factories.get_mut("acme-web").unwrap().models = settings::view::push::RoleModels(
         [("default", "coder"), ("ops", "small-model")]
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))

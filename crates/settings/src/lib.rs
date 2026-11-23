@@ -422,6 +422,7 @@ pub use atomic::write_atomic;
 pub use lock::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
 pub use rewrite::{Change, Rewrite, is_instance, rewrite, rewritten_copy, unused_secrets};
+use view::push::{CYCLE_TOKEN, MCP_SETTINGS, RoleModels, is_industry_env};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -598,14 +599,6 @@ pub const MODELS: &str = "models.json";
 /// `factories/<name>/factory.toml`, as the settings repository names it.
 pub fn factory_file(name: &str) -> String {
     format!("factories/{name}/factory.toml")
-}
-
-/// The files of a factory's directory that are tehas's instance:
-/// [`FACTORY_FILES`] less `factory.toml`, which is industry's.
-pub fn instance_files() -> impl Iterator<Item = &'static str> {
-    FACTORY_FILES
-        .into_iter()
-        .filter(|file| *file != "factory.toml")
 }
 
 /// A factory's files the workshop reads when it starts, and whether the
@@ -1439,10 +1432,6 @@ pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
 /// The name of an app's deploy token in the app's own layer of the secrets.
 pub const DEPLOY_TOKEN: &str = "INDUSTRY_DEPLOY_TOKEN";
 
-/// The token a factory's cycles used before tehas v0.27.0, which refuses it:
-/// `factory create` leaves it out of the factory's tokens.
-pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
-
 /// The warnings about what is no longer used, from `secrets` (industry's
 /// shared layer as text): `INDUSTRY_GITHUB_APP_ID`, used while `[github]` is
 /// missing, where `industry github setup` keeps the ID until the settings
@@ -1727,64 +1716,6 @@ pub const ROLES: [&str; 5] = [
 /// `PI_ENSEMBLE_SUBAGENT_MODEL`.
 pub const DEFAULT_ROLE: &str = "default";
 
-/// A `[models]` table, in `industry.toml` or a factory's `factory.toml`:
-/// the model of each role, by its key ([`DEFAULT_ROLE`] or one of
-/// [`ROLES`]). Industry writes the matching `PI_ENSEMBLE_*` lines into the
-/// `instance.env` it pushes, each with the provider of `models.json` that
-/// offers the model ([`RoleModels::env`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RoleModels(pub BTreeMap<String, String>);
-
-impl RoleModels {
-    /// These, with `base`'s for each key these do not set.
-    pub(crate) fn over(&self, base: &RoleModels) -> RoleModels {
-        let mut out = base.0.clone();
-        out.extend(self.0.iter().map(|(k, v)| (k.clone(), v.clone())));
-        RoleModels(out)
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The `instance.env` lines for these: `PI_ENSEMBLE_SUBAGENT_MODEL` and
-    /// `_PROVIDER` for the default, `PI_ENSEMBLE_MODEL_<ROLE>` and
-    /// `PI_ENSEMBLE_PROVIDER_<ROLE>` for a role. The provider is the one of
-    /// `catalog` that offers the model; a model no provider or several
-    /// offer is refused, since pi could not tell which one to call.
-    pub fn env(&self, catalog: &Models) -> Result<Vec<(String, String)>, Vec<String>> {
-        let mut lines = Vec::new();
-        let mut problems = Vec::new();
-        for (role, model) in &self.0 {
-            let [m, p] = role_vars(role);
-            match catalog.providers_of(model).as_slice() {
-                [provider] => {
-                    lines.push((m, model.clone()));
-                    lines.push((p, (*provider).to_owned()));
-                }
-                [] => problems.push(format!(
-                    "models {role} {model:?} is not a model of models.json"
-                )),
-                several => problems.push(format!(
-                    "models {role} {model:?} is offered by providers {} of models.json; give each model one provider",
-                    several.join(", ")
-                )),
-            }
-        }
-        if problems.is_empty() {
-            Ok(lines)
-        } else {
-            Err(problems)
-        }
-    }
-
-    /// The variables of `instance.env` these set, so the factory's own copy
-    /// must not.
-    pub(crate) fn vars(&self) -> Vec<String> {
-        self.0.keys().flat_map(|r| role_vars(r)).collect()
-    }
-}
-
 /// The model and provider variables of a `[models]` key.
 fn role_vars(role: &str) -> [String; 2] {
     if role == DEFAULT_ROLE {
@@ -1968,11 +1899,6 @@ fn secret_owners(
 /// A gateway key is at least this long, so it cannot be guessed.
 pub const GATEWAY_KEY_MIN: usize = 32;
 
-/// The settings of a factory's MCP server, which industry sets for a
-/// factory in `[workshop]` or `[concierge]` (tehas `host/docs/mcp-server.md`,
-/// "Switching it on").
-pub const MCP_SETTINGS: [&str; 3] = ["TEHAS_MCP", "TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"];
-
 /// Whether `key` is one tehas takes in `TEHAS_MCP_KEYS`: at least 32
 /// characters of `A-Za-z0-9_-`. tehas stops the server on any other.
 pub fn is_mcp_key(key: &str) -> bool {
@@ -1980,15 +1906,6 @@ pub fn is_mcp_key(key: &str) -> bool {
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// The variable a factory reads the key of model provider `provider` from:
-/// `TEHAS_MODEL_KEY_<PROVIDER>`, as tehas names it (`tehas setup`, `lib/models.sh`).
-pub fn model_key_env(provider: &str) -> String {
-    format!(
-        "TEHAS_MODEL_KEY_{}",
-        provider.to_ascii_uppercase().replace('-', "_")
-    )
 }
 
 impl Factory {
@@ -4592,23 +4509,6 @@ fn factory(name: &str, at: &str, path: &Path, given: &Given<'_>) -> Result<Facto
     })
 }
 
-/// `text` with `lines` after it, as `instance.env` is pushed: tehas
-/// sources the file as shell, so a later line wins.
-pub fn with_lines(text: &str, lines: &[(String, String)]) -> String {
-    let mut out = text.to_owned();
-    if lines.is_empty() {
-        return out;
-    }
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str("# Set by industry from [models].\n");
-    for (k, v) in lines {
-        out.push_str(&format!("{k}={v}\n"));
-    }
-    out
-}
-
 /// The roles of factory `f` on industry's models: its own `[models]` over
 /// `industry`'s.
 pub(crate) fn roles_of(f: &Factory, industry: &RoleModels) -> RoleModels {
@@ -4749,17 +4649,6 @@ fn key_url_problems(
         }
     }
     out
-}
-
-/// A variable in industry's secrets: `INDUSTRY_` and upper case. Nothing
-/// named so is ever pushed to a factory.
-pub fn is_industry_env(s: &str) -> bool {
-    s.strip_prefix("INDUSTRY_").is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    })
 }
 
 fn server_problems(pool: &str, server: &Server) -> Vec<String> {
