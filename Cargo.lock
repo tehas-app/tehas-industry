@@ -737,6 +737,7 @@ dependencies = [
  "hyper-util",
  "net",
  "ring",
+ "serde",
  "serde_json",
  "tehas-ports",
  "testing",
