@@ -362,7 +362,7 @@ Once the state has arrived, `adopt`:
    `[workshop]` decides it and holds its key.
 
 The timers and paths stay stopped. `sudo industry factory create <project>`
-again starts every enabled timer and path, the top service, and
+again starts every enabled timer and path, and
 the edge router where `tehas-preview.timer` is enabled. The limit travels in `state/`: a source drained before it stopped
 brings its drain, so the factory arrives held until `industry factory undrain
 <project>`, and a drain set on the machine is lost at the swap. Both are safe.

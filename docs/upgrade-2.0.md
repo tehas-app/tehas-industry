@@ -98,6 +98,9 @@ In the settings:
   Industry's millwright starts an issue at most twice after a person
   approved it, a limit of its own. `TEHAS_MILLWRIGHT_APP` stays: industry
   still writes it.
+- `TEHAS_TOP` in a factory's `instance.env`. The host panel left tehas
+  core in 2.0, and tehas no longer reads it. `tehas top` stays, and
+  `tehas update` removes the `tehas-top.service` unit.
 - Any `TEHAS_FIXER_<name>` line in a factory's `instance.env`,
   millwright's names before the rename. Nothing reads them.
 - `[mcp]` in `industry.toml`, the settings of industry's own MCP server,
