@@ -832,7 +832,7 @@ pub async fn raise_events<B: Backend + Sync>(
                 }
                 if lines.unkeyed > 0 {
                     log.push(format!(
-                        "{name}: {} history lines have no start, end or outcome; no event for them",
+                        "{name}: {} history lines have no cycle id, start, end, how, end word or outcome; no event for them",
                         lines.unkeyed
                     ));
                 }

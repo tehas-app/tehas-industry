@@ -377,3 +377,38 @@ fn a_clear_and_a_drain_are_changes() {
         (Some(0), Some(false), Some("draining"))
     );
 }
+
+/// A work line whose `how` is missing raises nothing: tehas 2.0 prints it
+/// on every work line.
+#[test]
+fn a_line_with_no_how_raises_nothing() {
+    let mut h = history(&[2]);
+    h.cycles[0].how = None;
+    assert_eq!(line_events(&h.cycles[0]), None);
+}
+
+/// A work line whose end word is missing, or not one of tehas's closed
+/// set, raises nothing: before 2.0, cycle.ended was raised without one.
+#[test]
+fn a_line_with_no_end_word_or_an_unknown_one_raises_nothing() {
+    let mut h = history(&[2]);
+    h.cycles[0].end = None;
+    assert_eq!(line_events(&h.cycles[0]), None);
+    h.cycles[0].end = Some("vanished".into());
+    assert_eq!(line_events(&h.cycles[0]), None);
+}
+
+/// A parked line whose end does not stop for a person (`offered`, say)
+/// raises its start and its end, and no cycle.parked.
+#[test]
+fn a_parked_line_whose_end_is_no_stop_raises_no_park() {
+    let mut h = history(&[2]);
+    assert_eq!(h.cycles[0].parked, Some(true));
+    h.cycles[0].end = Some("offered".into());
+    let names: Vec<Name> = line_events(&h.cycles[0])
+        .unwrap()
+        .iter()
+        .map(Event::name)
+        .collect();
+    assert_eq!(names, [Name::CycleStarted, Name::CycleEnded]);
+}

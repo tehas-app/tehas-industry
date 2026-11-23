@@ -612,13 +612,12 @@ why = "Added by #1552 at 0: tehas's answer types are factory-api's, and none is 
 [[check]]
 id = "event-names"
 rule = "R1"
-what = "an event's name (`cycle.started`, `factory.limit-changed` and the rest of tehas's list) is written as a string only in wire's events module; other code names `Name::CycleEnded`"
+what = "an event's name (`cycle.started`, `factory.limit-changed` and the rest of tehas's list) is written as a string nowhere in industry's code; code names `Name::CycleEnded`, and tehas-ports writes the names"
 pattern = '"(cycle\.(started|parked|ended)|question\.asked|change\.(offered|merged)|ticket\.(acted|closed)|factory\.limit-changed)"'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/wire/src/events/**"]
 comment = "//"
 max = 0
-why = "Added by I11's first pull request at 0, as tehas's events spec adds its own (tehas docs/specs/2026-11-22-events.md, \"Why it cannot drift\"). An event's name is a contract with every listener and, once the pages take server events, with every page that listens for `tehas:<event>`: a second place that writes it can drift from `Name::as_str`, and a listener keyed on the drifted word hears nothing, with no error. The pattern holds every name of tehas's first list, quotes included, so a name industry raises later (`change.offered`, `ticket.acted`, `ticket.closed`, `change.merged`) is held from the start; a new name joins the pattern in the pull request that adds it. The events module writes each name in `Name::as_str` and once more in the reading enum of `Event`'s Deserialize, which wire's tests read back for every name. Tests and docs are outside the glob: a test writes the JSON a listener reads. Aim 0."
+why = "At #1646 (I4's events pull request) wire's events module writes no name: they are tehas-ports' own, re-exported, so nothing is allowed. Before: added by I11's first pull request at 0, as tehas's events spec adds its own (tehas docs/specs/2026-11-22-events.md, \"Why it cannot drift\"). An event's name is a contract with every listener and, once the pages take server events, with every page that listens for `tehas:<event>`: a second place that writes it can drift from `Name::as_str`, and a listener keyed on the drifted word hears nothing, with no error. The pattern holds every name of tehas's first list, quotes included, so a name industry raises later (`change.offered`, `ticket.acted`, `ticket.closed`, `change.merged`) is held from the start; a new name joins the pattern in the pull request that adds it. The events module writes each name in `Name::as_str` and once more in the reading enum of `Event`'s Deserialize, which wire's tests read back for every name. Tests and docs are outside the glob: a test writes the JSON a listener reads. Aim 0."
 
 [[check]]
 id = "obeya-sentences"
@@ -806,3 +805,12 @@ comment = "#"
 max = 1
 why = "Added by I7 step 15 (#1595) at 1, the plan's edge rule for industry-host (plan, I7, \"The edge rules of the new crates\": max 1, with that reason). `creds::deploy_reader` (industry-host/src/creds.rs) builds `millwright::github::Gh` for a deploy's reads of tags and files; it is the crate's one use of millwright. The Cargo line cannot say which items are used, so review holds the use to that one; any other use of millwright in industry-host is a new edge and needs the owner's word. Aim 0 at I4, when the GitHub adapter gives the reader and the edge goes."
 
+[[check]]
+id = "wire-dispatcher"
+rule = "R1"
+what = "a dispatcher of events declared in industry beside tehas-ports' own: wire's Builder and Dispatcher"
+pattern = '\bpub struct (Builder|Dispatcher)\b'
+files = ["crates/wire/src/**/*.rs"]
+comment = "//"
+max = 2
+why = "Added by #1646 at 2 (its Builder and its Dispatcher): tehas-ports' Dispatcher raises a payload with no source, and industry raises an envelope with its factory as source, so wire keeps a small dispatcher over tehas's Envelope until tehas-ports' Dispatcher::raise_envelope lands (tehas#2945); the pull request that takes it removes wire's and sets this to 0. The two have drifted: wire's LOG is the listener id \"log\" where the ports' is an i16 priority, wire's reserved() lowers i16::MAX to MAX-1 where the ports panic (not_log), and Builder::log's arguments differ; the swap takes the ports' rules. Aim 0."

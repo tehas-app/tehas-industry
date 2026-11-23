@@ -303,8 +303,9 @@ fn tehas_s_samples_read_and_write_back_unchanged() {
     }
 }
 
-/// What industry raises from tehas's history sample fits tehas's schema of
-/// each event: every field it requires, and none it does not name.
+/// What industry raises from tehas's history sample has the fields of
+/// tehas's schema of each event: every field it requires, and none it does
+/// not name. Structural only: types and patterns are not validated here.
 #[test]
 fn what_industry_raises_fits_tehas_s_event_schemas() {
     let text = include_str!("../../../../vendor/tehas/api/history.sample.json");
