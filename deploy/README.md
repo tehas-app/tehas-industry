@@ -1738,5 +1738,5 @@ No pull request does these:
    public that ends TLS at `url`'s name, forwards to the container's port, and
    sets `address_header` itself on every request, overwriting what the client
    sent. A Cloudflare tunnel or a proxy on a public machine both do.
-7. `tehas panel set` as each factory's user, as `concierge create` printed
-   it. Watch `concierge status`.
+7. Nothing on the factories: their menus show the concierge. Watch
+   `concierge status`.

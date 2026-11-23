@@ -153,9 +153,8 @@ pub const ROUTES: [RouteSource; 7] = [
         prefix: "/",
         public: Some(&["GET /health", "* /api/<factory>/messages*"]),
     },
-    // The concierge's page and its script's routes are internal; the panel
-    // URL `tehas panel set` stores in a factory, and the health check, are
-    // not.
+    // The concierge's page and its script's routes are internal; the page
+    // the bridge menu links for a factory, and the health check, are not.
     RouteSource {
         kind: "concierge-route",
         file: "crates/concierge/src/web.rs",

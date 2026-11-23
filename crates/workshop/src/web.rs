@@ -413,7 +413,7 @@ pub const RELEASES_LABEL: &str = "Releases";
 
 /// The menu item that opens the concierge, labelled with `[concierge]
 /// label`, in the dashboard's dock. It took over from the panel tehas 1.x
-/// drew from `tehas panel set` (tehas#2900).
+/// drew from a panel (tehas#2900).
 pub const CONCIERGE_ITEM: &str = "concierge";
 
 /// The concierge, as the bridge's menu names it: its label, its origin, and

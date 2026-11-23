@@ -1431,7 +1431,7 @@ pub const CONCIERGE: &str = "concierge";
 /// The label of the concierge's panel, in the line `concierge create`
 /// prints, when `[concierge]` sets none.
 pub const CONCIERGE_LABEL_DEFAULT: &str = "Ask the concierge";
-/// The longest label `tehas panel set` takes.
+/// The longest concierge label a dashboard's menu shows.
 const CONCIERGE_LABEL_MAX: usize = 24;
 
 /// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
@@ -5687,7 +5687,7 @@ pub fn is_header_name(s: &str) -> bool {
         && !s.ends_with('-')
 }
 
-/// A label `tehas panel set` takes as it is: one line of 1 to 24 characters.
+/// A label the bridge menu shows as it is: one line of 1 to 24 characters.
 /// It goes on that command's line, so it is nothing tehas would read as an
 /// option.
 pub fn is_label(s: &str) -> bool {
