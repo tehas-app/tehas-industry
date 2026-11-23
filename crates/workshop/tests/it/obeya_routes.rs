@@ -4801,7 +4801,7 @@ fn status_with(events: &[Value]) -> wire::status::View {
 }
 
 const STARTED: &str = "2026-11-18T11:20:00Z";
-const CYCLE: &str = "431@2026-11-18T11:20:00Z";
+const CYCLE: &str = "431-1";
 
 /// The events of `FACTORY` the loop raised in the sample, oldest first.
 fn sample_events() -> Vec<Value> {
@@ -4811,31 +4811,33 @@ fn sample_events() -> Vec<Value> {
             "cycle.started",
             CYCLE,
             STARTED,
-            json!({"blueprint": 431, "started": STARTED}),
+            json!({"cycle": CYCLE, "blueprint": 431, "started": STARTED, "how": "approved"}),
         ),
         envelope(
             FACTORY,
             "cycle.parked",
             CYCLE,
             "2026-11-18T11:41:00Z",
-            json!({"blueprint": 431, "started": STARTED, "at": "2026-11-18T11:41:00Z",
-                   "step": "develop", "cap": "step-failed:develop",
-                   "failureKind": "verify-failed", "failureCause": "exit-1"}),
+            json!({"cycle": CYCLE, "blueprint": 431, "at": "2026-11-18T11:41:00Z",
+                   "end": "failed", "step": "develop", "cap": "step-failed:develop",
+                   "failureKind": "verify-failed", "failureCause": "exit-1",
+                   "provider": false}),
         ),
         envelope(
             FACTORY,
             "cycle.ended",
             CYCLE,
             "2026-11-18T11:41:00Z",
-            json!({"blueprint": 431, "started": STARTED, "ended": "2026-11-18T11:41:00Z",
-                   "outcome": "failed", "status": 10, "parked": true}),
+            json!({"cycle": CYCLE, "blueprint": 431, "started": STARTED,
+                   "ended": "2026-11-18T11:41:00Z", "end": "failed", "outcome": "failed",
+                   "status": 10, "parked": true}),
         ),
         envelope(
             FACTORY,
             "factory.limit-changed",
             "2026-11-18T11:45:00Z",
             "2026-11-18T11:45:00Z",
-            json!({"state": "ok", "cycles": 2, "plan": true,
+            json!({"set": "2026-11-18T11:45:00Z", "state": "ok", "cycles": 2, "plan": true,
                    "until": "2026-11-18T11:55:00Z", "reason": "industry: priority high"}),
         ),
         envelope(
@@ -4843,7 +4845,7 @@ fn sample_events() -> Vec<Value> {
             "factory.limit-changed",
             "2026-11-18T11:50:00Z",
             "2026-11-18T11:50:00Z",
-            json!({"state": "none"}),
+            json!({"observed": "2026-11-18T11:50:00Z", "state": "none"}),
         ),
     ]
 }
@@ -4881,9 +4883,10 @@ async fn the_stream_relays_the_events_of_its_factory_once() {
             events.push(envelope(
                 OFF,
                 "cycle.started",
-                "9@2026-11-18T11:30:00Z",
+                "9-1",
                 "2026-11-18T11:30:00Z",
-                json!({"blueprint": 9, "started": "2026-11-18T11:30:00Z"}),
+                json!({"cycle": "9-1", "blueprint": 9, "started": "2026-11-18T11:30:00Z",
+                       "how": "approved"}),
             ));
         }
         events.push(e);
@@ -4909,7 +4912,11 @@ async fn the_stream_relays_the_events_of_its_factory_once() {
             format!(
                 "id: {FACTORY} {name} {}\nevent: {name}\ndata: {}\n\n",
                 e["key"].as_str().unwrap(),
-                serde_json::to_string(e).unwrap()
+                // As tehas's envelope writes it: its own field order.
+                serde_json::to_string(
+                    &serde_json::from_value::<wire::events::Envelope>(e.clone()).unwrap()
+                )
+                .unwrap()
             )
         })
         .collect();
