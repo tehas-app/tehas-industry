@@ -3473,7 +3473,7 @@ fn the_installed_skills_record_reads_back_and_drops_what_is_half_there() {
         git_ref: "v1.2.0".to_owned(),
         skills: vec!["deploy".to_owned(), "review".to_owned()],
     };
-    let text = settings::view::host::skill_repos_text(std::slice::from_ref(&good));
+    let text = settings::skill_repos_text(std::slice::from_ref(&good));
     assert_eq!(settings::installed_skill_repos(&text), vec![good]);
     let bad = "acme/skills 3f2a9c1 v1 deploy\n\
                acme/skills\n\

@@ -449,7 +449,7 @@ pub fn run<R: Runner>(
         }
         let installed: Vec<_> = fetched.iter().map(|f| f.installed.clone()).collect();
         let record = work.join(settings::SKILL_REPOS_FILE);
-        std::fs::write(&record, settings::view::host::skill_repos_text(&installed))
+        std::fs::write(&record, settings::skill_repos_text(&installed))
             .map_err(|e| format!("{}: {e}\nnothing was changed", record.display()))?;
         fetched
     };
