@@ -4,9 +4,8 @@
 use std::collections::BTreeMap;
 
 use patrol::copy::Advisory;
-use patrol::next::{self, Lockfiles, Target};
-use patrol::record::{self, Record};
-use patrol::targets;
+use patrol::record::{self, Lockfiles, Record, Target};
+use patrol::scan;
 use testing::TestDir;
 
 /// The copy the records were patrolled against: 2026-11-01T00:00:00Z.
@@ -70,7 +69,7 @@ fn never_patrolled_comes_first() {
     let targets = [target("tehas/a", LOCK), target("tehas/b", LOCK)];
     let recs = records(vec![record("tehas/a", LOCK, &["crates.io/idna"])]);
     let idx = index(&[("RUSTSEC-1", AFTER, &["crates.io/idna"])]);
-    let d = next::due(&targets, &recs, &idx).unwrap();
+    let d = record::due(&targets, &recs, &idx).unwrap();
     assert_eq!(d.target, "tehas/b");
     assert!(d.never_patrolled);
     assert_eq!(d.why(), "never patrolled");
@@ -80,8 +79,8 @@ fn never_patrolled_comes_first() {
 fn a_changed_lockfile_is_due() {
     let recs = records(vec![record("tehas/a", LOCK, &["crates.io/idna"])]);
     let idx = index(&[("RUSTSEC-1", BEFORE, &["crates.io/idna"])]);
-    assert_eq!(next::due(&[target("tehas/a", LOCK)], &recs, &idx), None);
-    let d = next::due(&[target("tehas/a", &[("Cargo.lock", 'b')])], &recs, &idx).unwrap();
+    assert_eq!(record::due(&[target("tehas/a", LOCK)], &recs, &idx), None);
+    let d = record::due(&[target("tehas/a", &[("Cargo.lock", 'b')])], &recs, &idx).unwrap();
     assert_eq!(d.target, "tehas/a");
     assert_eq!(d.lockfiles, Lockfiles::Changed);
     assert!(d.advisories.is_empty());
@@ -91,7 +90,7 @@ fn a_changed_lockfile_is_due() {
         name: "tehas/a".to_owned(),
         lockfiles: None,
     };
-    let d = next::due(&[unread], &recs, &idx).unwrap();
+    let d = record::due(&[unread], &recs, &idx).unwrap();
     assert_eq!(d.lockfiles, Lockfiles::Unread);
 }
 
@@ -100,14 +99,14 @@ fn an_added_or_removed_lockfile_is_due() {
     let two = &[("Cargo.lock", 'a'), ("web/bun.lock", 'b')][..];
     let recs = records(vec![record("tehas/a", two, &[])]);
     let idx = index(&[]);
-    assert_eq!(next::due(&[target("tehas/a", two)], &recs, &idx), None);
+    assert_eq!(record::due(&[target("tehas/a", two)], &recs, &idx), None);
     let added = &[
         ("Cargo.lock", 'a'),
         ("web/bun.lock", 'b'),
         ("site/package-lock.json", 'c'),
     ][..];
-    assert!(next::due(&[target("tehas/a", added)], &recs, &idx).is_some());
-    assert!(next::due(&[target("tehas/a", LOCK)], &recs, &idx).is_some());
+    assert!(record::due(&[target("tehas/a", added)], &recs, &idx).is_some());
+    assert!(record::due(&[target("tehas/a", LOCK)], &recs, &idx).is_some());
 }
 
 /// A lockfile the scanner does not read is in the record with its hash, so
@@ -119,12 +118,12 @@ fn a_not_covered_lockfile_is_compared_by_hash() {
     let recs = records(vec![r]);
     let idx = index(&[]);
     let same = &[("Cargo.lock", 'a'), ("web/bun.lockb", 'd')][..];
-    assert_eq!(next::due(&[target("tehas/a", same)], &recs, &idx), None);
+    assert_eq!(record::due(&[target("tehas/a", same)], &recs, &idx), None);
     let changed = &[("Cargo.lock", 'a'), ("web/bun.lockb", 'z')][..];
-    let d = next::due(&[target("tehas/a", changed)], &recs, &idx).unwrap();
+    let d = record::due(&[target("tehas/a", changed)], &recs, &idx).unwrap();
     assert_eq!(d.lockfiles, Lockfiles::Changed);
     // Gone is a change too.
-    assert!(next::due(&[target("tehas/a", LOCK)], &recs, &idx).is_some());
+    assert!(record::due(&[target("tehas/a", LOCK)], &recs, &idx).is_some());
 }
 
 /// An old record holds a not-covered lockfile by path only: it counts as
@@ -136,7 +135,7 @@ fn a_not_covered_lockfile_without_a_hash_is_due() {
         .insert("web/bun.lockb".to_owned(), record::UNKNOWN.to_owned());
     let recs = records(vec![r]);
     let now = &[("Cargo.lock", 'a'), ("web/bun.lockb", 'd')][..];
-    let d = next::due(&[target("tehas/a", now)], &recs, &index(&[])).unwrap();
+    let d = record::due(&[target("tehas/a", now)], &recs, &index(&[])).unwrap();
     assert_eq!(d.lockfiles, Lockfiles::Changed);
 }
 
@@ -147,7 +146,7 @@ fn a_new_advisory_for_a_package_is_due() {
         ("GHSA-old", BEFORE, &["npm/minimist"]),
         ("GHSA-new", AFTER, &["npm/minimist"]),
     ]);
-    let d = next::due(&[target("tehas/a", LOCK)], &recs, &idx).unwrap();
+    let d = record::due(&[target("tehas/a", LOCK)], &recs, &idx).unwrap();
     assert_eq!(d.advisories, ["GHSA-new"]);
     assert_eq!(d.lockfiles, Lockfiles::Same);
 }
@@ -158,12 +157,12 @@ fn a_new_advisory_for_a_package_is_due() {
 fn a_changed_advisory_for_a_package_is_due() {
     let recs = records(vec![record("tehas/a", LOCK, &["crates.io/idna"])]);
     let idx = index(&[("RUSTSEC-2024-0421", AFTER, &["crates.io/idna"])]);
-    let d = next::due(&[target("tehas/a", LOCK)], &recs, &idx).unwrap();
+    let d = record::due(&[target("tehas/a", LOCK)], &recs, &idx).unwrap();
     assert_eq!(d.advisories, ["RUSTSEC-2024-0421"]);
 
     // A modified time that does not read counts as changed.
     let idx = index(&[("RUSTSEC-2024-0421", "yesterday", &["crates.io/idna"])]);
-    assert!(next::due(&[target("tehas/a", LOCK)], &recs, &idx).is_some());
+    assert!(record::due(&[target("tehas/a", LOCK)], &recs, &idx).is_some());
 }
 
 #[test]
@@ -174,7 +173,7 @@ fn an_advisory_for_another_package_is_not_due() {
         // The same name in another ecosystem is another package.
         ("GHSA-9", AFTER, &["npm/idna"]),
     ]);
-    assert_eq!(next::due(&[target("tehas/a", LOCK)], &recs, &idx), None);
+    assert_eq!(record::due(&[target("tehas/a", LOCK)], &recs, &idx), None);
 }
 
 #[test]
@@ -193,11 +192,11 @@ fn most_new_advisories_first() {
         target("tehas/b", LOCK),
         target("tehas/c", LOCK),
     ];
-    let d = next::due(&all, &recs, &idx).unwrap();
+    let d = record::due(&all, &recs, &idx).unwrap();
     assert_eq!(d.target, "tehas/b");
     assert_eq!(d.advisories.len(), 2);
     // A tie goes by name.
-    let d = next::due(&[all[2].clone(), all[0].clone()], &recs, &idx).unwrap();
+    let d = record::due(&[all[2].clone(), all[0].clone()], &recs, &idx).unwrap();
     assert_eq!(d.target, "tehas/a");
 }
 
@@ -212,8 +211,8 @@ fn nothing_due_names_none() {
         ("GHSA-1", BEFORE, &["npm/minimist"]),
     ]);
     let all = [target("tehas/a", LOCK), target("tehas/b", LOCK)];
-    assert_eq!(next::due(&all, &recs, &idx), None);
-    assert_eq!(next::due(&[], &recs, &idx), None);
+    assert_eq!(record::due(&all, &recs, &idx), None);
+    assert_eq!(record::due(&[], &recs, &idx), None);
 }
 
 const INDUSTRY: &str = r#"
@@ -259,25 +258,22 @@ fn settings(factory: &str) -> settings::Settings {
 fn a_product_is_never_named_without_its_setting() {
     let recs = records(vec![record("tehas/tools", LOCK, &[])]);
     let pick = |s: &settings::Settings| {
-        let list: Vec<Target> = targets::patrolled(s)
+        let list: Vec<Target> = scan::patrolled(s)
             .unwrap()
             .into_iter()
             .map(|n| target(&n, LOCK))
             .collect();
-        next::due(&list, &recs, &BTreeMap::new()).map(|d| d.target)
+        record::due(&list, &recs, &BTreeMap::new()).map(|d| d.target)
     };
     let off = settings(FACTORY);
-    assert_eq!(targets::patrolled(&off).unwrap(), ["tehas/tools"]);
+    assert_eq!(scan::patrolled(&off).unwrap(), ["tehas/tools"]);
     assert_eq!(pick(&off), None);
 
     let off = settings(&format!("{FACTORY}\n[patrol]\nproduct = false\n"));
     assert_eq!(pick(&off), None);
 
     let on = settings(&format!("{FACTORY}\n[patrol]\nproduct = true\n"));
-    assert_eq!(
-        targets::patrolled(&on).unwrap(),
-        ["tehas/web", "tehas/tools"]
-    );
+    assert_eq!(scan::patrolled(&on).unwrap(), ["tehas/web", "tehas/tools"]);
     assert_eq!(pick(&on).as_deref(), Some("tehas/web"));
 
     let none = {
@@ -289,5 +285,5 @@ fn a_product_is_never_named_without_its_setting() {
         .unwrap();
         settings::load(&d).unwrap()
     };
-    assert_eq!(targets::patrolled(&none).unwrap_err(), targets::NO_PATROL);
+    assert_eq!(scan::patrolled(&none).unwrap_err(), scan::NO_PATROL);
 }

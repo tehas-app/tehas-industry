@@ -30,8 +30,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde::Serialize;
 
 use crate::copy::Copy;
-use crate::crates::{self, Fetched};
+// What a scan reads beside the lockfiles: which targets may be scanned
+// (targets.rs), the lockfiles' hashes without the scan (clone.rs), and a
+// Rust target's crates and binaries for the call analysis (crates.rs,
+// binaries.rs).
+pub use crate::binaries::has_binary;
+pub use crate::clone::lockfile_hashes;
+use crate::crates;
+pub use crate::crates::{Fetched, fetch, fetched, folder, workspaces};
 use crate::sandbox::{NOT_MADE, Run, Sandbox};
+pub use crate::targets::{NO_PATROL, check, patrol, patrolled};
 use crate::{Binary, Candidate, MAX_AGE, Reach, output, parse, sha256_hex};
 
 /// The lockfiles looked for, by file name. The scanner reads all of them

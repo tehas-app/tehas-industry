@@ -793,3 +793,14 @@ Envelope::of\(	#1646
 rfc3339::parse\(	#1646
 Name::LimitChanged\b	#1646
 Event::LimitChanged\b	#1646
+
+# I7 step 17: patrol's tests reach 5 modules. These 8 are private modules
+# now; their items are named through patrol::copy, scan, severity and record.
+patrol::binaries::	I7 step 17, patrol
+patrol::clone::	I7 step 17, patrol
+patrol::crates::	I7 step 17, patrol
+patrol::fetch::	I7 step 17, patrol
+patrol::next::	I7 step 17, patrol
+patrol::parse::	I7 step 17, patrol
+patrol::provenance::	I7 step 17, patrol
+patrol::targets::	I7 step 17, patrol

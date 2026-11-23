@@ -18,6 +18,9 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+// Which target is due is read from the records (next.rs).
+pub use crate::next::{Due, Lockfiles, Target, check, due, new_advisories};
+
 /// The record's file in the patrol's folder.
 pub const FILE: &str = "record.db";
 

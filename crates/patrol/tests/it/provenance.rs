@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use common::{Answer, Table};
-use patrol::provenance::{Outcome, Tool, Tools, sync_scanner};
+use patrol::copy::{Outcome, Tool, Tools, sync_scanner};
 use patrol::sha256_hex;
 use testing::TestDir;
 
