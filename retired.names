@@ -881,3 +881,8 @@ lock::unit(	#1660
 \bservice_containers::names::ObeyaNames\b	#1663
 \bservice_containers::names::gateway_site\b	#1663
 \bsettings::release_parse\b	#1663
+
+# I7 step 16's eighth pull request: the endpoint list the workshop's
+# landing page shows moved from settings' root into settings::view::workshop.
+\bsettings::Endpoint\b	#1665
+\bsettings::endpoints\b	#1665

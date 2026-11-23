@@ -3680,7 +3680,7 @@ fn no_factory_may_be_called_gateway() {
 fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     let repo = workshop_repo();
     assert!(
-        settings::endpoints(&repo.load().unwrap()).is_empty(),
+        settings::view::workshop::endpoints(&repo.load().unwrap()).is_empty(),
         "no person"
     );
     with_developer(
@@ -3688,7 +3688,7 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
         "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
     );
     assert!(
-        settings::endpoints(&repo.load().unwrap()).is_empty(),
+        settings::view::workshop::endpoints(&repo.load().unwrap()).is_empty(),
         "no [workshop] url"
     );
     rewrite_industry(
@@ -3696,11 +3696,11 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
         "model = \"qwen3.8-flash-next\"\n",
         "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\n",
     );
-    let e = settings::endpoints(&repo.load().unwrap());
+    let e = settings::view::workshop::endpoints(&repo.load().unwrap());
     assert_eq!(e.len(), 2, "each pool with a server: {e:?}");
     assert_eq!(
         e[0],
-        settings::Endpoint {
+        settings::view::workshop::Endpoint {
             pool: "main".to_owned(),
             url: "http://gateway.tehas/main/v1".to_owned(),
             models: vec!["qwen3.8-flash-next".to_owned()],
