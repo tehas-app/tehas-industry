@@ -1,0 +1,124 @@
+-- The millwright's memory as industry v1.0.0 leaves one it made: a lesson
+-- and a case added with its `industry-millwright mem`. Made by running the
+-- v1.0.0 tag's code, then sqlite3's .dump.
+PRAGMA foreign_keys=OFF;
+BEGIN TRANSACTION;
+CREATE TABLE cases (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  signal TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  action TEXT NOT NULL,
+  evidence TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL DEFAULT 'pending',
+  outcome_at TEXT,
+  pr INTEGER,
+  note TEXT NOT NULL DEFAULT '',
+  traits TEXT NOT NULL DEFAULT '',
+  skills TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO cases VALUES(1,'2026-11-23T15:38:50Z','i1','f1',8,'cap-s','cause','action','','pending',NULL,NULL,'','lang=bash shape=platform','');
+CREATE TABLE lessons (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('global', 'industry', 'factory', 'trait')),
+  industry TEXT,
+  factory TEXT,
+  topic TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  why TEXT NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 1,
+  last_seen TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'candidate'
+    CHECK (status IN ('candidate', 'adopted', 'retired')),
+  trait TEXT CHECK ((scope = 'trait') = (trait IS NOT NULL)),
+  reviewed_at TEXT,
+  setting TEXT,
+  source TEXT,
+  retired_at TEXT,
+  retired_by TEXT
+);
+INSERT INTO lessons VALUES(1,'2026-11-23T15:38:50Z','factory','i1','f1','t','r','w',1,'2026-11-23T15:38:50Z','candidate',NULL,NULL,NULL,NULL,NULL,NULL);
+CREATE TABLE lesson_cases (
+  lesson INTEGER NOT NULL REFERENCES lessons (id),
+  case_id INTEGER NOT NULL REFERENCES cases (id),
+  PRIMARY KEY (lesson, case_id)
+);
+CREATE TABLE actions (
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  verb TEXT NOT NULL,
+  detail TEXT NOT NULL,
+  skills TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE observations (
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL
+);
+CREATE TABLE asks (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  question TEXT NOT NULL,
+  options TEXT NOT NULL DEFAULT '',
+  answer TEXT,
+  answered_at TEXT,
+  pr INTEGER,
+  restated_at TEXT
+);
+CREATE TABLE holds (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('all', 'factory', 'issues')),
+  target TEXT CHECK ((scope = 'all') = (target IS NULL)),
+  issues TEXT CHECK ((scope = 'issues') = (issues IS NOT NULL)),
+  who TEXT NOT NULL CHECK (who != ''),
+  lifts_when TEXT NOT NULL CHECK (lifts_when != ''),
+  text TEXT NOT NULL,
+  lifted_at TEXT,
+  lifted_by TEXT
+);
+CREATE TABLE audits (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  target TEXT NOT NULL,
+  lens TEXT NOT NULL CHECK (lens IN ('security','error-handling','type-safety','performance','architecture','simplicity','patrol')),
+  rev TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'abandoned')),
+  ended_at TEXT,
+  findings TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE triage (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  industry TEXT NOT NULL,
+  factory TEXT NOT NULL,
+  item INTEGER NOT NULL,
+  verdict TEXT NOT NULL CHECK (verdict IN ('fixed','moot','duplicate','batch','factory','by-hand','other-team','split','owner','security')),
+  source TEXT NOT NULL CHECK (source IN ('millwright', 'loop', 'other')),
+  filed_at TEXT NOT NULL,
+  planned TEXT NOT NULL,
+  security INTEGER NOT NULL DEFAULT 0,
+  ticket TEXT,
+  applied_at TEXT,
+  outcome TEXT CHECK (outcome IN ('shipped', 'dropped', 'merged')),
+  outcome_at TEXT,
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX cases_signal ON cases (signal);
+CREATE INDEX cases_issue ON cases (industry, factory, issue);
+COMMIT;

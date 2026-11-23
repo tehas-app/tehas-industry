@@ -2289,3 +2289,86 @@ fn rows_under_another_industry_name_are_unread_not_empty() {
         "another factory's row is not moved"
     );
 }
+
+// --- What industry 1.0.0 left on disk ----------------------------------------
+
+/// The tables, indexes and row counts of a memory, to show that `init` on
+/// one 1.0.0 left changes nothing in it.
+fn shape(m: &Mem) -> String {
+    let tables = m.one(
+        "SELECT group_concat(name || '=' || coalesce(sql, ''), ';')
+         FROM (SELECT name, sql FROM sqlite_master ORDER BY name)",
+    );
+    let rows = m.one(
+        "SELECT (SELECT count(*) FROM cases) || (SELECT count(*) FROM lessons)
+        || (SELECT count(*) FROM lesson_cases) || (SELECT count(*) FROM actions)
+        || (SELECT count(*) FROM observations) || (SELECT count(*) FROM audits)
+        || (SELECT count(*) FROM asks)",
+    );
+    format!("{tables} {rows}")
+}
+
+/// A memory made from `sql`, a dump of what industry v1.0.0 left on disk,
+/// made by running that code in a checkout of the tag.
+fn left_by_1_0_0(sql: &str) -> Mem {
+    let m = Mem::new();
+    m.sql().execute_batch(sql).unwrap();
+    m
+}
+
+/// What a memory takes that only one of 1.0 can: a lesson by trait, a
+/// patrol's lock, and the skills commit on a case and an action.
+fn takes_what_1_0_added(m: &Mem) {
+    m.ok(&["lesson", "add", "trait:lang=bash", "topic-n", "r", "w"]);
+    m.sql()
+        .execute("INSERT INTO audits (at, industry, factory, target, lens, rev) VALUES ('t', 'i1', 'f1', 'o/r', 'patrol', 'd')", [])
+        .expect("the audits table takes a patrol");
+    m.ok_with(
+        &[("MW_SKILLS_COMMIT", "c1")],
+        &["case", "add", "9", "cap-s", "cause", "action"],
+    );
+    assert_eq!(m.one("SELECT skills FROM cases WHERE issue = 9"), "c1");
+    m.ok_with(&[("MW_SKILLS_COMMIT", "c1")], &["act", "9", "label", "x"]);
+    assert_eq!(m.one("SELECT skills FROM actions WHERE issue = 9"), "c1");
+    m.ok(&["lesson", "stale", "1"]);
+    m.ok(&["ask", "stale"]);
+}
+
+/// Industry 2.0 updates from 1.0.x: a memory v1.0.0 made opens under 2.0
+/// as it is, keeps its rows and takes every kind of row.
+#[test]
+fn a_memory_as_1_0_0_made_it_opens_and_keeps_its_rows() {
+    let m = left_by_1_0_0(include_str!("../fixtures/mem-1.0.0-new.sql"));
+    let before = shape(&m);
+    m.ok(&["init"]);
+    assert_eq!(shape(&m), before, "nothing to add and nothing changed");
+    assert_eq!(
+        m.one("SELECT topic || '|' || rule || '|' || why FROM lessons"),
+        "t|r|w"
+    );
+    assert_eq!(m.one("SELECT issue || '|' || signal FROM cases"), "8|cap-s");
+    takes_what_1_0_added(&m);
+}
+
+/// And the oldest memory, which v1.0.0 brought up to date when it opened
+/// it: every row is there, the lesson with its id, count and case.
+#[test]
+fn a_memory_1_0_0_brought_up_to_date_opens_and_keeps_every_row() {
+    let m = left_by_1_0_0(include_str!("../fixtures/mem-1.0.0-grown.sql"));
+    let before = shape(&m);
+    m.ok(&["init"]);
+    assert_eq!(shape(&m), before, "nothing to add and nothing changed");
+    assert!(before.ends_with(" 1111111"), "{before}");
+    assert_eq!(
+        m.one("SELECT l.id || '|' || l.seen || '|' || lc.case_id FROM lessons l JOIN lesson_cases lc ON lc.lesson = l.id"),
+        "1|3|1",
+        "the lesson keeps its id, count and case"
+    );
+    assert!(m.ok(&["recall", "cap-o"]).contains("topic-o"));
+    takes_what_1_0_added(&m);
+    assert_eq!(
+        m.one("SELECT skills FROM cases WHERE issue = 7"),
+        "",
+        "a row from before has no commit"
+    );
+}
