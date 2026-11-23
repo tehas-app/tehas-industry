@@ -677,5 +677,5 @@ no such factory for this key	#1605
 
 # Provision's halves of the pushed instance.env and models.json, now
 # settings::pushed_instance_env and Settings::pushed_models.
-\bwith_app_id\b	#TBD
-\bmodels_for\b	#TBD
+\bwith_app_id\b	#1607
+\bmodels_for\b	#1607
