@@ -87,15 +87,11 @@ pub struct Sent {
 
 /// Whether industry knows the state of `limit`. A state it does not know
 /// may hold the factory: such a factory is left alone, as one held until
-/// cleared, starts nothing in the decision, and gets no limit. The states
-/// are named here, not asked of `factory_api`, so a state it names later
-/// stays unknown here until this reads it.
+/// cleared, starts nothing in the decision, and gets no limit. The known
+/// states are named once, in `factory_api::KnownLimitState`: a state
+/// `LimitState` names later stays unknown until that list takes it too.
 pub fn limit_known(limit: &factory_api::Limit) -> bool {
-    use factory_api::LimitState;
-    matches!(
-        limit.state,
-        LimitState::None | LimitState::Ok | LimitState::Expired | LimitState::Unreadable
-    )
+    factory_api::KnownLimitState::try_from(limit.state).is_ok()
 }
 
 /// The limit to send now, or none when the factory holds the same one and

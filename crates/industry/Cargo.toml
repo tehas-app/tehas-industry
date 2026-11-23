@@ -33,6 +33,8 @@ futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
+# The events the loop raises: the dispatcher is built here, at the wiring.
+wire = { path = "../wire" }
 # `industry om intake`: the neutral pass on a field report's text.
 ticket-text = { path = "../ticket-text" }
 queue = { path = "../queue" }

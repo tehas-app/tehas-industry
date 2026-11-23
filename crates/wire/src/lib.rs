@@ -1,10 +1,20 @@
-//! The JSON industry prints for its own readers: `industry status --json`,
-//! `usage --json` and `live --json`, which the gate passes to the workshop.
-//! Industry writes these types and the workshop reads them, so the shape is
-//! said once. What a factory prints is `factory-api`'s.
+//! What industry says to its own readers, said once.
+//!
+//! - The JSON industry prints: `industry status --json`, `usage --json` and
+//!   `live --json`, which the gate passes to the workshop. Industry writes
+//!   these types and the workshop reads them.
+//! - Industry's events, in `events`: the envelope, which is JSON too, and
+//!   with it the payloads, the dispatcher and the witness that builds the
+//!   events from the loop's reads. They sit here so that the three crates
+//!   that name them, industry-loop (which raises), the industry binary
+//!   (which wires the dispatcher) and the workshop (whose stream will
+//!   listen), share one copy below them all.
+//!
+//! What a factory prints is `factory-api`'s.
 
 pub mod alerts;
 pub mod disk;
+pub mod events;
 pub mod hold;
 pub mod line;
 pub mod liveness;

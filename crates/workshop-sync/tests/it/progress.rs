@@ -49,6 +49,7 @@ fn running() -> Running {
 
 fn line(kind: CycleKind, started: i64, ended: i64) -> Cycle {
     Cycle {
+        cursor: None,
         kind,
         issue: 398,
         started: Some(at(started)),
@@ -65,7 +66,10 @@ fn line(kind: CycleKind, started: i64, ended: i64) -> Cycle {
         parked: None,
         park_reason: None,
         failure_kind: None,
+        failure_cause: None,
+        how: None,
         provider: None,
+        repeat: None,
     }
 }
 

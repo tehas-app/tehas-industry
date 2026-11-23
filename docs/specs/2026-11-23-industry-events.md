@@ -1,0 +1,202 @@
+# Industry's events
+
+Status: partly built, 2026-11-23. Step I11 of
+`docs/plans/2026-11-21-coding-standard-v2.md`. The first pull request
+builds the dispatcher and the events industry raises from its polls. The
+`/obeya` stream comes in the next one.
+
+## What this is
+
+Industry runs many factories. It learns what each one did by polling the
+factory API. This page says which of those facts industry raises as
+events, how it knows each one, and what waits for tehas.
+
+The design is tehas's, in tehas's `docs/specs/2026-11-22-events.md` (on
+tehas's `refactor/coding-standard-v2`, 0a44d46f). Industry copies it and
+does not depend on tehas's crate. That was agreed with tehas: the seam
+stays the factory API and the vendored files.
+
+## The words
+
+Industry uses tehas's words.
+
+| Word | Meaning |
+| --- | --- |
+| event | A fact, recorded once, named and typed |
+| notify event | The `after` side: raised after the fact; nothing waits on it |
+| gate | The `before` side: the act waits for an answer. Industry raises none |
+| payload | The event's typed data, one type per name |
+| envelope | `api`, `event`, `when`, `key`, `at`, the payload as `data`, and `source` |
+| key | The event's identity within its name, made from the fact |
+| witness | The read that shows the fact after it happened |
+| listener | A function registered for one name, or every name, with a priority |
+| stop | A listener's answer that the later listeners are not called |
+| cycle id | `<blueprint>-<attempt>`, such as `12-3` |
+| end | The closed word a cycle ended with |
+| store | The id of a factory's state store |
+| source | The name of the factory an event is from |
+
+## Names
+
+A name is `<subject>.<what-happened>`: lower case, words joined by `-`,
+past tense, in the ports' words. Never a supplier's word.
+
+Each name is written as a string once, in `wire::events::Name::as_str`,
+and once more where `Event` is read. The check `event-names` in
+`architecture.toml` holds every other file to 0. Code names
+`Name::CycleEnded`.
+
+## The envelope
+
+```json
+{"api": 1, "source": "tehas-tehas", "event": "cycle.ended", "when": "after",
+ "key": "12@2025-10-17T11:20:00Z", "at": "2025-10-17T11:21:00Z",
+ "data": {"blueprint": 12, "started": "2025-10-17T11:20:00Z",
+          "ended": "2025-10-17T11:21:00Z", "outcome": "failed",
+          "status": 10, "parked": true}}
+```
+
+- `api` is 1.
+- `when` is `after`. Industry raises no gate.
+- `at` is when the fact happened, never when industry raised it.
+- A key joins its parts with `@`. It holds no white space and is at most
+  200 characters.
+- `source` is the factory's name. Industry sets it on every envelope it
+  raises.
+- Times are RFC 3339 strings, whole seconds, UTC.
+- A field with no value is left out, never null. So is a `false` the
+  witness leaves out.
+
+## The dispatcher
+
+It is in `wire::events`, beside the names and the payloads. It is shared:
+industry-loop raises from the tick, the industry binary builds the
+dispatcher, and the workshop's stream will listen. wire is the shared crate
+below all three.
+
+- `Builder::on` listens to one name, `Builder::on_any` to every name.
+  Each takes an id and an `i16` priority. Higher runs first; equal
+  priorities run in the order registered.
+- The log listener runs first, at `i16::MAX`, which no other listener
+  gets. One line per event: `<factory>: event <name> <key> at <at>`.
+- `Heard::Stop` calls no later listener. It never undoes the fact.
+- `Heard::Failed` and a caught panic are a `Fault`. The next listener
+  runs. The loop logs each fault as one WARN line.
+- There is no global dispatcher. The loop builds one in `run_loop`.
+- No raise inside a raise. A listener has no handle on the dispatcher,
+  and a raise made inside one is refused as a fault.
+
+## The events industry raises
+
+All notify, from the loop's polls. The loop raises them after the turn,
+once its limits are set and its refresh asks sent, so a slow history read
+or a slow listener holds back no limit and no refresh ask.
+
+| Event | Key today | Witness |
+| --- | --- | --- |
+| `cycle.started` | `<issue>@<started>` | a cycle first seen in `running` of `tehas status --json`, or first seen on a work line of `tehas history --json` |
+| `cycle.parked` | `<issue>@<started>` | a new work line with `parked: true` |
+| `cycle.ended` | `<issue>@<started>` | a new work line |
+| `factory.limit-changed` | the time industry saw it | `tehas limit --json` (or the limit in `status --json`) differs from the last limit known, or the limit industry set differs from it |
+
+`question.asked` is named and typed, and not raised yet (below).
+
+### How industry knows each one
+
+- **Pull first.** Every event comes from a read of the factory API.
+- **Status.** Each turn reads `status --json`. A running cycle not seen
+  before is a `cycle.started`. A stale status raises nothing.
+- **History.** The loop reads `history --json --after <cursor>`
+  (factory-api's `Factory::history_read`) when a cycle it saw running is
+  gone, and at least every five minutes. A read that fails, does not read
+  or has a refused cursor is said once in the log until history reads
+  again, and the limit's events go on meanwhile. Each new
+  work line raises `cycle.started` (if not seen), `cycle.parked` (if it
+  parked) and `cycle.ended`. A plan line raises nothing yet.
+- **The first read.** The first time the loop reads a factory's history
+  it reads all of it and keeps the newest cursor. What ended before
+  industry watched is not news, so that read raises nothing. Whether the
+  first read is done is kept apart from the cursor: a first read that finds
+  no line leaves no cursor, and the lines of the next read are news.
+- **Once.** The loop keeps a seen set per factory: (name, key). A pair
+  seen is dropped. It keeps the newest 512 pairs by `at`. The cursor keeps
+  a line from being read twice.
+- **The store.** A new `store` empties the seen set, the cursor and the
+  running cycles, since a new store numbers its cycles again.
+- **Order.** By `at`, then within a cycle: started, parked, asked, ended.
+- **Gaps.** The last part of a history cursor is the line's place in the
+  order the store wrote it (`factory_api::cursor_seq`). A number missing between the kept cursor and a
+  line read is a line trimmed before industry read it. The loop logs the
+  gap and raises nothing for it.
+- **The limit is compared.** Industry keeps the last limit it knows: the
+  one a read showed or the one it set. A change of whether there is a limit
+  (none, unreadable, one), of `cycles`, of `plan` or of `reason` is an
+  event. The known states are factory-api's `KnownLimitState`, the list
+  the loop's `limit_known` asks too; a limit in a state industry does not
+  know is passed over. `until` is not compared, so a renewal is no event, and nor is an
+  expiry. `status --json` gives no reason, so a reason is compared only
+  when both sides say one. The first limit known raises nothing.
+- **How.** factory-api reads history's `how`, with 1.x's `label` and
+  `fixer` as `approved` and `millwright`. The payload's `How` has 2.0's
+  words only and converts from factory-api's. No event carries it yet
+  (below).
+- **What it keeps.** The cursor, whether history was read once, the seen set, the running cycles and the
+  last limit are kept in `loop.json`, so a restart neither misses the lines
+  written meanwhile nor raises an event twice.
+
+### Push equals pull
+
+For each raise point, a test raises the event through a recording
+listener, then reads the witness again through the factory API and finds
+the same name, key and values (`crates/industry-loop/tests/it/events.rs`).
+A cycle's start from status and the start its history line shows are the
+same event: same key, same fields.
+
+## What waits for tehas
+
+tehas's T11 build adds fields the factory API does not print at industry's
+vendored pin. Industry raises only what the current output supports, and
+leaves out a field it cannot fill. When a T11 build is vendored, each item
+below is taken in a pull request of its own.
+
+- **The cycle id.** `cycle` on `running` and on history's work lines. Until
+  then a cycle is keyed `<issue>@<started>`, as tehas's spec says a reader
+  keys a cycle on an older factory, and the payloads leave `cycle` out.
+  `cycle.parked` carries `started` for that key.
+- **`store`** in `tehas api --json`. Until then the seen set is kept per
+  factory alone, and the store rule has no store to compare.
+- **`seq` ordering.** History pages by write order already, and the trim is
+  by end time. After T11 the trim is by `seq`, so a backdated line is never
+  the one trimmed first.
+- **`running[].how` and `running[].by`.** Until then `cycle.started` carries
+  neither, from status or from history, so the two agree.
+- **`end`, `change`, `signalled` and `recorded`** on a work line. Until then
+  `cycle.ended` leaves out `end`, `change`, `recorded` and `signalled`, and
+  `cycle.parked` leaves out `end` and `change`. Industry does not compute
+  `end` itself: it needs `change`, and industry does not parse an address.
+  `change.offered` waits for these too.
+- **The limit's `set`.** Until then `factory.limit-changed` is keyed on the
+  time industry saw the change (the poll's, or the time it ran `tehas limit
+  set`), not on `set`. That key is industry's own: tehas's key for the same
+  write differs. A person's change and industry's own set seen in one turn
+  carry the same key.
+- **`tehas question --json --after <id>`** with the store's number as `id`,
+  `askedAt`, `answeredAt` and `withdrawnAt`. Until then industry raises no
+  `question.asked`: today's `id` is the supplier's comment id, and
+  `tehas question` names one issue's waiting question only.
+
+## Not yet in industry
+
+- **`change.offered`**, with the T11 fields above.
+- **`ticket.acted`, `ticket.closed` and `change.merged`.** Their payloads
+  are the ports' types, so they follow I4.
+- **Listeners.** Only the log listens. The `/obeya` stream comes in the
+  next pull request, with an Obeya issue first, and reaches a page as a
+  `CustomEvent` named `tehas:<event>`.
+
+## Plugins
+
+Plugin delivery and grants are specified by tehas's events spec. The grant
+word is `hook:<when>:<event>`: `hook:after:<event>` for a notify event,
+`hook:before:<event>=<policy>` for a gate. Plugins are off in 2.0.0, and
+industry delivers no event to a plugin.

@@ -931,6 +931,7 @@ dependencies = [
  "testing",
  "ticket-text",
  "tokio",
+ "wire",
 ]
 
 [[package]]
@@ -2230,6 +2231,7 @@ dependencies = [
  "factory-api",
  "queue",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
