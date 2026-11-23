@@ -37,7 +37,7 @@ pub mod scan;
 pub mod severity;
 mod targets;
 
-pub use targets::{NO_PATROL, check, patrol, patrolled};
+pub use targets::{NO_PATROL, check, patrol, patrolled, toolchain};
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

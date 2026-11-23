@@ -1015,75 +1015,72 @@ impl Dirs {
     }
 
     fn with(&self, source: settings::Source) -> settings::Settings {
-        settings::Settings {
-            models: Default::default(),
-            refused: Default::default(),
-            backend: settings::Backend::Incus {
-                user: "tehas".to_owned(),
-                image: settings::IMAGE_DEFAULT.to_owned(),
-                source,
+        let mut s = common::loaded();
+        s.models = Default::default();
+        s.refused = Default::default();
+        s.backend = settings::Backend::Incus {
+            user: "tehas".to_owned(),
+            image: settings::IMAGE_DEFAULT.to_owned(),
+            source,
+        };
+        s.pools = BTreeMap::from([(
+            "main".to_owned(),
+            settings::Pool {
+                ceiling: 2,
+                max_wait: 86_400,
+                stuck_after: settings::STUCK_AFTER_DEFAULT,
+                budget: settings::Budget::default(),
             },
-            pools: BTreeMap::from([(
-                "main".to_owned(),
-                settings::Pool {
-                    ceiling: 2,
-                    max_wait: 86_400,
-                    stuck_after: settings::STUCK_AFTER_DEFAULT,
-                    budget: settings::Budget::default(),
-                },
-            )]),
-            sizes: BTreeMap::from([(
-                "small".to_owned(),
-                settings::Size {
-                    cpus: 4,
-                    memory_gib: 8,
-                    concurrency: 1,
-                },
-            )]),
-            factories: BTreeMap::from([(
-                "acme-web".to_owned(),
-                settings::Factory {
-                    models: Default::default(),
-                    name: "acme-web".to_owned(),
-                    dir: self.repo.join("factories/acme-web"),
-                    tag: "v1.0.0".to_owned(),
-                    pool: "main".to_owned(),
-                    size: "small".to_owned(),
-                    priority: Priority::Normal,
-                    wip: None,
-                    machine: settings::FactoryMachine::default(),
-                    budget: settings::Budget::default(),
-                    tickets: None,
-                    wizard: None,
-                    obeya: None,
-                    milestones: None,
-                    release: None,
-                    alerts: settings::Alerts::default(),
-                    repo: "acme/web".to_owned(),
-                    domain: None,
-                    remanufacture: settings::Remanufacture::default(),
-                    patrol_product: false,
-                    om_outbox: None,
-                    app: None,
-                },
-            )]),
-            gateway: None,
-            millwright: None,
-            workshop: None,
-            notes: Vec::new(),
-            github: Some(settings::Github { app_id: APP_ID }),
-            concierge: None,
-            wizard: None,
-            obeya: None,
-            archive: None,
-            warehouse: None,
-            fleet: None,
-            disk: Default::default(),
-            developers: Default::default(),
-            skills: Default::default(),
-            patrol: None,
-            engineer: None,
-        }
+        )]);
+        s.sizes = BTreeMap::from([(
+            "small".to_owned(),
+            settings::Size {
+                cpus: 4,
+                memory_gib: 8,
+                concurrency: 1,
+            },
+        )]);
+        s.factories = BTreeMap::from([(
+            "acme-web".to_owned(),
+            settings::Factory {
+                models: Default::default(),
+                name: "acme-web".to_owned(),
+                dir: self.repo.join("factories/acme-web"),
+                tag: "v1.0.0".to_owned(),
+                pool: "main".to_owned(),
+                size: "small".to_owned(),
+                priority: Priority::Normal,
+                wip: None,
+                machine: settings::FactoryMachine::default(),
+                budget: settings::Budget::default(),
+                tickets: None,
+                wizard: None,
+                obeya: None,
+                milestones: None,
+                release: None,
+                alerts: settings::Alerts::default(),
+                repo: "acme/web".to_owned(),
+                domain: None,
+                remanufacture: settings::Remanufacture::default(),
+                patrol_product: false,
+                om_outbox: None,
+                app: None,
+            },
+        )]);
+        s.gateway = None;
+        s.millwright = None;
+        s.workshop = None;
+        s.notes = Vec::new();
+        s.github = Some(settings::Github { app_id: APP_ID });
+        s.concierge = None;
+        s.wizard = None;
+        s.archive = None;
+        s.warehouse = None;
+        s.disk = Default::default();
+        s.developers = Default::default();
+        s.skills = Default::default();
+        s.patrol = None;
+        s
     }
 }
 
