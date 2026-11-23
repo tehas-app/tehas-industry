@@ -16,6 +16,9 @@ const BOUND: Duration = Duration::from_secs(1);
 /// Well past [`BOUND`], and well short of the fake's sleep, so a call that
 /// waited for the fake to finish fails the test.
 const WITHIN: Duration = Duration::from_secs(10);
+/// The bound for a fake that answers at once: a loaded host can take more
+/// than [`BOUND`] to start a shell, and only a hang needs the tight one.
+const ANSWERS: Duration = Duration::from_secs(30);
 const TOKEN: &str = "gho_not_a_real_token_0123";
 
 /// A `gh` that writes its pid and then hangs, as `sleep` itself, so the pid
@@ -42,7 +45,7 @@ fn logged_in(dir: &Path) -> Gh {
             dir.join("gh.log").display()
         ),
     );
-    Gh::ambient().with_program(gh, BOUND)
+    Gh::ambient().with_program(gh, ANSWERS)
 }
 
 /// The pid the fake wrote, waited for, as the fake writes it after it starts.
@@ -94,7 +97,7 @@ fn a_failed_gh_keeps_its_exit_status_and_the_cause_line() {
          'context three' 'You are not logged into any GitHub hosts.' >&2\n\
          exit 4\n",
     );
-    let err = Gh::ambient().with_program(gh, BOUND).login().unwrap_err();
+    let err = Gh::ambient().with_program(gh, ANSWERS).login().unwrap_err();
     assert_eq!(
         err,
         "gh auth: exit 4: context two; context three; \
