@@ -1,7 +1,8 @@
 //! The canonical plan bytes: one serialiser, a fixed key order, absent
 //! equal to empty, and a golden fixture that fails loudly on any change.
 
-use fleet::approval::{self, Factory, Key, Move, Plan, canonical, hex};
+use fleet::approval::{self, Factory, Key, Move, Plan, canonical};
+use settings::secrets::hex;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 

@@ -23,7 +23,7 @@ use crate::run::Runner;
 use provision::layout::Layout;
 
 pub use crate::control::{Answer, status, unlock_on_host};
-pub use crate::lock::{HELD, Held, Holder, LOCK, Locked, inspect, take, unit};
+pub use crate::lock::{HELD, Held, Holder, LOCK, Locked, inspect, take};
 pub use crate::unit::{UnitError, start, unit_argv, unit_name};
 
 /// One command of a rollout.

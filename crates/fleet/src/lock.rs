@@ -26,16 +26,9 @@ pub const LOCK: &str = "fleet.lock";
 /// its held lock.
 pub const HELD: u8 = 75;
 
-/// The systemd transient unit one rollout of `industry` runs as. A function
-/// of the name alone, so every laptop computes the same one. This crate
-/// names the unit; it does not start or stop it.
-pub fn unit(industry: &str) -> String {
-    format!("industry-fleet-{industry}.service")
-}
-
 /// The command that shows a unit holding the lock.
 pub fn inspect(industry: &str) -> String {
-    format!("systemctl status {}", unit(industry))
+    format!("systemctl status {}", crate::unit::unit_name(industry))
 }
 
 /// Who took the lock, as written into the lock file.
