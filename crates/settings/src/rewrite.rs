@@ -27,6 +27,9 @@
 //!   `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, in any layer: unset
 //!   ([`unused_secrets`]). 1.0 let `[mcp] key_env` name another variable, so
 //!   the change names that one for the operator to unset.
+//! - `[concierge.limits] filed_per_day` in industry.toml: dropped. The concierge files no
+//!   issues: the ticket wizard took filing over, and 1.0 read the key only to
+//!   refuse a 0.
 //! - `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` in a
 //!   factory's `instance.env`: dropped ([`rewrite_instance_env`]). Energy use
 //!   left tehas core in 2.0 (tehas#2864): a 2.0 factory loads such a line with
@@ -119,6 +122,11 @@ const MCP_TABLE: &str = "mcp";
 /// An operator set it by hand, so a 1.0.x layer may hold it.
 const MCP_CALLER_KEY: &str = "INDUSTRY_GATEWAY_KEY_MCP_CALLER";
 
+/// The concierge's limit of filings a day, which 2.0 removes: the concierge
+/// files no issues. The rewrite names the key to take it out, so it stays off
+/// retired.names, as `[mcp]` and the instance.env settings below do.
+const FILED_PER_DAY: &str = "filed_per_day";
+
 /// industry.toml in the 2.0 form, and what changed. The text comes back as
 /// it was when nothing did. A file that is not TOML is refused.
 pub(crate) fn rewrite_industry(text: &str) -> Rewritten {
@@ -152,6 +160,12 @@ pub(crate) fn rewrite_industry(text: &str) -> Rewritten {
             ));
         }
         changes.push(what);
+    }
+    if take(&mut doc, &["concierge", "limits"], FILED_PER_DAY, |_| true).is_some() {
+        changes.push(format!(
+            "[concierge.limits] {FILED_PER_DAY} dropped: the concierge files no issues, \
+             and the ticket wizard that files them has [wizard.limits] of its own"
+        ));
     }
     if changes.is_empty() {
         Ok((text.to_owned(), changes))

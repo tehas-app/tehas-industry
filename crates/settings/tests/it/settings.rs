@@ -2656,7 +2656,6 @@ fn concierge_loads_with_defaults() {
         settings::Limits {
             tokens_per_day: 500_000,
             conversations_per_day: 100,
-            filed_per_day: 5,
             messages_per_conversation: 12,
         }
     );
@@ -2918,7 +2917,6 @@ fn concierge_refuses_a_limit_of_zero() {
     for limit in [
         "tokens_per_day",
         "conversations_per_day",
-        "filed_per_day",
         "messages_per_conversation",
     ] {
         let repo = concierge_repo();
@@ -2931,6 +2929,33 @@ fn concierge_refuses_a_limit_of_zero() {
         assert_eq!(problems.len(), 1, "{limit}: {problems:#?}");
         assert!(problems[0].contains(limit), "{problems:#?}");
     }
+}
+
+/// 1.0 took `[concierge.limits] filed_per_day`; 2.0 knows no such key, so
+/// the tree loads only once `industry upgrade`'s rewrite has taken it out.
+#[test]
+fn concierge_filed_per_day_loads_once_rewritten() {
+    let repo = concierge_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[concierge.limits]\nfiled_per_day = 5\n"),
+    );
+    let problems = repo.load().unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.contains("filed_per_day")),
+        "{problems:#?}"
+    );
+    let rewrite = settings::rewrite(repo.path()).unwrap();
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said[0].starts_with("industry.toml: [concierge.limits] filed_per_day dropped: "),
+        "{said:#?}"
+    );
+    rewrite.write().unwrap();
+    let c = repo.load().unwrap().concierge.unwrap();
+    assert_eq!(c.limits, settings::Limits::default());
 }
 
 #[test]

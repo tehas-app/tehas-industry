@@ -8,7 +8,6 @@ pub const MESSAGE_CHARS: usize = 1000;
 pub const ADDRESS_WINDOW_SECS: i64 = 600;
 pub const ADDRESS_WINDOW_MESSAGES: u32 = 10;
 pub const ADDRESS_CONVERSATIONS: u32 = 5;
-pub const ADDRESS_FILED: u32 = 2;
 pub const CONVERSATION_TOKENS: u64 = 30_000;
 pub const CALLS_AT_ONCE: usize = 2;
 pub const TURNS_WAITING: usize = 8;
@@ -38,10 +37,8 @@ pub use model_client::chat::READ_MIN_BYTES;
 pub struct Count {
     pub address_window: u32,
     pub address_conversations: u32,
-    pub address_filed: u32,
     pub factory_conversations: u32,
     pub factory_tokens: u64,
-    pub factory_filed: u32,
     pub messages: u32,
     pub tokens: u64,
 }
@@ -126,19 +123,6 @@ pub fn may_call(l: &Limits, c: &Count) -> Result<(), Refusal> {
         return Err(Refusal::ConversationFull);
     }
     if c.factory_tokens >= l.tokens_per_day {
-        return Err(Refusal::FactoryDay);
-    }
-    Ok(())
-}
-
-/// Whether one more issue may be filed. The spec has no words of its own for
-/// this, so it borrows two that say "tomorrow". An address at its limit has
-/// started several chats, as a chat files at most once.
-pub fn may_file(l: &Limits, c: &Count) -> Result<(), Refusal> {
-    if c.address_filed >= ADDRESS_FILED {
-        return Err(Refusal::AddressConversations);
-    }
-    if c.factory_filed >= l.filed_per_day {
         return Err(Refusal::FactoryDay);
     }
     Ok(())

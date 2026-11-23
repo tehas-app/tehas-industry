@@ -1,6 +1,6 @@
 use concierge::limits::{
-    self, ADDRESS_CONVERSATIONS, ADDRESS_FILED, ADDRESS_WINDOW_MESSAGES, CONVERSATION_TOKENS,
-    Count, MESSAGE_CHARS, Refusal, TURN_RESULT_BYTES, may_call, may_file, may_send,
+    self, ADDRESS_CONVERSATIONS, ADDRESS_WINDOW_MESSAGES, CONVERSATION_TOKENS, Count,
+    MESSAGE_CHARS, Refusal, TURN_RESULT_BYTES, may_call, may_send,
 };
 use settings::Limits;
 
@@ -20,7 +20,6 @@ fn open(c: &Count) -> Result<(), Refusal> {
 fn nothing_used_passes() {
     assert_eq!(send(&Count::default()), Ok(()));
     assert_eq!(open(&Count::default()), Ok(()));
-    assert_eq!(may_file(&l(), &Count::default()), Ok(()));
 }
 
 #[test]
@@ -164,7 +163,6 @@ fn set_limits_are_the_ones_used() {
     let tight = Limits {
         tokens_per_day: 10,
         conversations_per_day: 1,
-        filed_per_day: 1,
         messages_per_conversation: 1,
     };
     let c = Count {
@@ -185,11 +183,6 @@ fn set_limits_are_the_ones_used() {
         ..Count::default()
     };
     assert_eq!(may_send(&tight, &c, true, 1), Err(Refusal::FactoryDay));
-    let c = Count {
-        factory_filed: 1,
-        ..Count::default()
-    };
-    assert_eq!(may_file(&tight, &c), Err(Refusal::FactoryDay));
 }
 
 #[test]
@@ -197,10 +190,8 @@ fn first_refusal_wins() {
     let mut c = Count {
         address_window: u32::MAX,
         address_conversations: u32::MAX,
-        address_filed: u32::MAX,
         factory_conversations: u32::MAX,
         factory_tokens: u64::MAX,
-        factory_filed: u32::MAX,
         messages: u32::MAX,
         tokens: u64::MAX,
     };
@@ -231,34 +222,6 @@ fn tokens_are_checked_not_conversations_for_an_open_chat() {
         ..Count::default()
     };
     assert_eq!(may_send(&l(), &c, false, 1), Ok(()));
-}
-
-#[test]
-fn filing_stops_at_two_for_an_address() {
-    let under = Count {
-        address_filed: ADDRESS_FILED - 1,
-        ..Count::default()
-    };
-    let at = Count {
-        address_filed: ADDRESS_FILED,
-        ..Count::default()
-    };
-    assert_eq!(may_file(&l(), &under), Ok(()));
-    assert_eq!(may_file(&l(), &at), Err(Refusal::AddressConversations));
-}
-
-#[test]
-fn filing_stops_at_the_factory_s_day() {
-    let under = Count {
-        factory_filed: l().filed_per_day - 1,
-        ..Count::default()
-    };
-    let at = Count {
-        factory_filed: l().filed_per_day,
-        ..Count::default()
-    };
-    assert_eq!(may_file(&l(), &under), Ok(()));
-    assert_eq!(may_file(&l(), &at), Err(Refusal::FactoryDay));
 }
 
 const EVERY: [Refusal; 9] = [

@@ -152,7 +152,6 @@ url = "http://192.0.2.1:8480"
 # [concierge.limits]
 # tokens_per_day = 500000
 # conversations_per_day = 100
-# filed_per_day = 5
 # messages_per_conversation = 12
 #
 # [concierge.factory.acme-web]
