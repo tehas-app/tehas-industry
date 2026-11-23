@@ -58,7 +58,7 @@ real configurations. It was agreed with tehas's session.
   written into a staging directory inside `<out>` and moved into place
   once all are written. It reads no secret: the app ID is
   `settings::view::push::acting_app_id`'s, from `[github]` or the
-  factory's own app, as every reader's is since #PRNUM, and the login of industry's app, which provision
+  factory's own app, as every reader's is since #1675, and the login of industry's app, which provision
   asks GitHub for, is the stand-in `industry-app-stand-in[bot]`. A factory on the gateway gets industry's
   `models.json`, from `settings::view::push::models` as `factory create`
   pushes it, each key named by its variable. `<out>` must be
@@ -204,7 +204,7 @@ Each answer is in the plan's Log and in this list.
    it, and that changes the first-run flow. Then upgrade rewrites it.
    Decided: the owner, 2026-11-22 (the quote in 2): the first-run legacy
    paths go; their removal is a pull request of its own.
-   Done (#PRNUM): `industry github setup` stores the app's key and the
+   Done (#1675): `industry github setup` stores the app's key and the
    sign-in's client ID and secret, prints the `[github] app_id` lines, and
    keeps the ID nowhere else. `industry init` waits for that merge
    (`waiting for [github] app_id in industry.toml`), and a second setup run
@@ -385,7 +385,7 @@ contract" marks one that also adds to the "Changed in 2.0" section of
 12. **Keys 1.0 accepts,** each with its rewrite in pull request 1:
     `[disk] pause_*`, `[workshop] host_label`, and `GH_CYCLE_TOKEN`'s
     warning (the filter stays until upgrade has unset it).
-    Done (#PRNUM) for `INDUSTRY_GITHUB_APP_ID`, which goes with it: the
+    Done (#1675) for `INDUSTRY_GITHUB_APP_ID`, which goes with it: the
     rewrite moves it into `[github] app_id` as 1.0 chose between the two
     (`Rewrite::move_app_id`, from seven cleaned 1.0.x fixtures: only the
     secret, only the setting, both equal, both different, and the three
@@ -434,7 +434,7 @@ contract" marks one that also adds to the "Changed in 2.0" section of
 Each item of "Open questions, and their answers" gets its pull
 request once it is answered, placed by what it touches: the deploy-epic
 code after 2, the terminal chat and the MCP server after 15, the
-`INDUSTRY_GITHUB_APP_ID` rewrite with 12 (done, #PRNUM), AGENTS.md's wording in 19 (a
+`INDUSTRY_GITHUB_APP_ID` rewrite with 12 (done, #1675), AGENTS.md's wording in 19 (a
 proposal to the owner), and fleet as its own step if it goes. A removal
 of a key 1.0 accepts (`[[app]]`, `terminal_chat`) adds its rewrite to pull
 request 1's rewrite first.
