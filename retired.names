@@ -862,6 +862,6 @@ lock::unit(	#1660
 # I7 step 16, provision's instance items: with_lines and the model key's
 # name moved into settings::view::push, the pushed form's one owner, and
 # the test of an industry secret's name into settings::secrets.
-\bsettings::with_lines\b	#PRNUM
-\bsettings::model_key_env\b	#PRNUM
-\bsettings::is_industry_env\b	#PRNUM
+\bsettings::with_lines\b	#1661
+\bsettings::model_key_env\b	#1661
+\bsettings::is_industry_env\b	#1661
