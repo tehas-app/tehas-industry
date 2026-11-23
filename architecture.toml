@@ -181,12 +181,12 @@ why = "40 at e0c2fdae; 33 at I6, where millwright's shell lines for status, hist
 [[check]]
 id = "tehasbot-commands"
 rule = "R2"
-what = "industry runs no tehasbot command; `tehasbot clean` is not on tehas's commands.txt and `tehasbot refresh` is an alias of `tehas refresh` (renames-1.0.tsv:5)"
+what = "industry runs no tehasbot command; `tehasbot clean` is not on tehas's commands.txt, and `tehasbot refresh` was an alias of `tehas refresh` (renames-1.0.tsv:5)"
 pattern = 'tehas/bin/tehasbot'
 files = ["crates/**/src/**/*.rs"]
 comment = "//"
-max = 3
-why = "At e0c2fdae: industry/src/backend.rs 2, industry/src/disk.rs 1, millwright/src/factory/mod.rs 1. 3 at I6's second part: disk.rs takes the cleaner's command from backend.rs (`Incus::cleaner`). Left: backend.rs 2 (`tehasbot clean`, `tehasbot refresh --pr`), millwright/src/factory/mod.rs 1. Aim 0, with a tehas issue for a public clean verb (AGENTS rule 1). I7 step 12 (#1572) moved industry's create, adopt, lifecycle, hold, journal, archive, analytics, history, disk, backend.rs, github.rs and layout into crates/provision/src, and their tests into crates/provision/tests/it, so the industry paths above for those files read crates/provision now; the count is the same."
+max = 2
+why = "At e0c2fdae: industry/src/backend.rs 2, industry/src/disk.rs 1, millwright/src/factory/mod.rs 1. 3 at I6's second part: disk.rs takes the cleaner's command from backend.rs (`Incus::cleaner`). Left at I6: backend.rs 2 (`tehasbot clean`, `tehasbot refresh --pr`), millwright/src/factory/mod.rs 1. Aim 0, with a tehas issue for a public clean verb (AGENTS rule 1). I7 step 12 (#1572) moved industry's create, adopt, lifecycle, hold, journal, archive, analytics, history, disk, backend.rs, github.rs and layout into crates/provision/src, and their tests into crates/provision/tests/it, so the industry paths above for those files read crates/provision now; the count is the same. 2 at the annex's item 11 (#1662): the refresh ask runs `tehas refresh --pr N --json`, so backend.rs keeps only `tehasbot clean`. Left: backend.rs 1, millwright/src/factory/mod.rs 1."
 
 [[check]]
 id = "incus-argv"

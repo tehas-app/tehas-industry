@@ -400,7 +400,7 @@ the label to apply (`tehas:plan` or `tehas:ready`).
   then drops it for reasons GitHub mostly does not show: a refresh of it
   that parked (never retried on its own), its cap, a changed body. Industry
   asks again when the head or the labels change, and every 10 minutes while
-  they do not: `tehasbot refresh --pr N` declines one it does not take with
+  they do not: `tehas refresh --pr N` declines one it does not take with
   its reason, and industry logs that reason. A failed ask is made at each
   read, and after three failures hourly, with one warning. `industry status`
   shows each factory's asks, and warns when the factory's own refresh hold

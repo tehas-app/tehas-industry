@@ -141,5 +141,5 @@ fn an_unseen_mcp_limit_state_stops_every_start() {
 #[test]
 fn an_unseen_exit_is_broken() {
     assert_eq!(StartAsk::from_exit(5, "x"), StartAsk::Broken(5));
-    assert_eq!(RefreshAsk::from_exit(5, "x"), RefreshAsk::Broken(5));
+    assert_eq!(RefreshAsk::from_exit(5, "", "x"), RefreshAsk::Broken(5));
 }

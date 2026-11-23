@@ -153,8 +153,8 @@ impl Incus {
         .collect()
     }
 
-    /// The arguments after `incus` for `tehasbot refresh --pr <pr>`, with
-    /// the factory user's `HOME` as for the cleaner. The ask reads the pull
+    /// The arguments after `incus` for `tehas refresh --pr <pr> --json`,
+    /// with the factory user's `HOME` as for the cleaner. The ask reads the pull
     /// request with `gh`, which in a factory is the shim under `tehas/shim`
     /// that only a login shell puts on `PATH`, so the `PATH` is given too.
     /// None for a number `factory_api::refresh_pr_args` refuses.
@@ -165,7 +165,7 @@ impl Incus {
             "env".to_owned(),
             format!("HOME={home}"),
             format!("PATH={home}/tehas/shim:{home}/tehas/bin:{FACTORY_PATH}"),
-            format!("{home}/tehas/bin/tehasbot"),
+            format!("{home}/tehas/bin/tehas"),
         ]);
         out.extend(factory_api::refresh_pr_args(pr)?);
         Some(out)
