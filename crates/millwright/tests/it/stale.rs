@@ -214,7 +214,7 @@ fn takeover_reads_industry_s_ask_at_this_head() {
 #[test]
 fn asks_come_from_industry_status_json() {
     let snapshot =
-        json!({"api": 1, "at": NOW, "pools": [{"name": "main", "ceiling": 2, "max_wait": 0, "factories": [{
+        json!({"api": 2, "at": NOW, "pools": [{"name": "main", "ceiling": 2, "max_wait": 0, "factories": [{
         "name": "web", "priority": "normal", "tag": "v0.29.0", "installed": null, "running": 0,
         "cycles": null, "plan": null, "why": null, "held": 0, "problem": null, "limit_at": null,
         "refreshes": {"asks": [{"pr": 201, "head_sha": HEAD, "since": NOW - 100, "at": NOW,

@@ -155,7 +155,7 @@ or the wrong one.
 | GitHub web and OAuth | github.com URLs, `/login/oauth/authorize`, `/apps/<slug>/installations/new`, manifest conversion | workshop-sync ports.rs:240-282 (`GitHubSignIn`, since I7 step 9; the workshop's github.rs:1593-1635 from step 8, auth.rs:892-905 before) and workshop-sync github.rs:899, industry-host/src/github_setup.rs |
 | GitHub Releases | release, asset and download names; release.yml with curl and jq | github-client releases.rs, download.rs; fleet releases.rs; xtask; .github/workflows/release.yml |
 | gh CLI | `gh auth token`, config.yml, hosts.yml | fleet, industry, millwright; service-containers workshop.rs (industry's before I7 step 13), workshop-sync github.rs; skills |
-| tehas, the factory (CLI) | `tehas api/status/limit/drain/history/order/start/answer/question/disk/thaw/host-message/plugin skills/export/analytics copy/update/state/setup`, `tehasbot refresh/clean`, `libexec/console`, `libexec/store` | factory-api (owner), industry backend, lifecycle, tick, disk, adopt, archive, create, millwright factory adapter, fleet report |
+| tehas, the factory (CLI) | `tehas api/status/limit/drain/history/order/start/answer/question/disk/host-message/plugin skills/export/analytics copy/update/state/setup`, `tehasbot refresh/clean`, `libexec/console`, `libexec/store` | factory-api (owner), industry backend, lifecycle, tick, disk, adopt, archive, create, millwright factory adapter, fleet report |
 | tehas, the factory (MCP server) | `factory_status`, `factory_sessions`, `factory_session`, `factory_log`, `factory_events`, `factory_decisions`, `factory_park`, `factory_issues`, `factory_endings`, `factory_stats`; `/health` | mcp::Client, factory-api::mcp; workshop, millwright, engineer, concierge |
 | tehas releases and the vendored files | `vendor/tehas`, MANIFEST (a signed tag, or on this branch an unsigned commit of tehas's `refactor/coding-standard-v2`), PIN (the one line industry includes), `vendor/tehas-front.pin`, `commands.txt`, `features.txt`, `renames-1.0.tsv`, labels.tsv, the kit | xtask (pull, `pull --commit`), site theme (web-kit's before I7 step 5), workshop assets, factory-api tests, industry create and host/front |
 | Incus | `launch`, `exec`, `file push/pull`, `config`, `query /1.0/instances/<n>/state`, `storage get`, user keys `user.industry.drain`, `user.industry.hold` | industry create, lifecycle, hold, disk, backend, host, the service modules; fleet report |
@@ -481,7 +481,7 @@ kinds). Public within 1.x, only added to:
 
 - The `industry` commands and flags (53 commands, 104 flags), the two usage texts, `tehas industry` and the `tehas` front.
 - Exit statuses (8 lines): 0, 1, 3, 64, 69, 75, 77, 78 and their meanings.
-- `industry status --json` with `"api": 1`, `api/status.schema.json` and its two samples.
+- `industry status --json` with `"api": 1`, `api/status.schema.json` and its two samples. 2.0 prints `"api": 2`, without the disk guard's frozen cycles (contract, "Changed in 2.0").
 - `industry.toml`, `factory.toml` and a factory directory's files: 12 files, 39 sections, 134 settings, 17 values; a malformed one stops with 78.
 - The secrets' names (16) and the secrets file's grammar.
 - factory-api's public items (366), under semver, with `LOWEST = v1.0.0` and the 16 feature words.

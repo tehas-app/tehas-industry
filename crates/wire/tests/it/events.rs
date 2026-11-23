@@ -344,7 +344,7 @@ fn a_view_s_news_are_the_events_the_last_view_did_not_hold() {
     let bare = Envelope::new(ended());
     let view = |events: Vec<Envelope>| {
         let mut v: wire::status::View = serde_json::from_value(serde_json::json!({
-            "api": 1, "at": 0, "pools": [], "liveness": [], "alerts": [],
+            "api": 2, "at": 0, "pools": [], "liveness": [], "alerts": [],
             "features": [], "lines": [], "disk": null, "skill_repos": [],
         }))
         .unwrap();
@@ -374,7 +374,7 @@ fn a_bad_or_unknown_envelope_is_dropped_not_the_view() {
     let unknown = serde_json::json!({"api": 1, "source": "acme-web", "when": "after",
         "key": "7", "at": "2026-11-22T11:20:00Z", "event": "thing.happened", "data": {"x": 1}});
     let text = serde_json::json!({
-        "api": 1, "at": 42, "pools": [], "liveness": [], "alerts": [],
+        "api": 2, "at": 42, "pools": [], "liveness": [], "alerts": [],
         "features": ["workshop"], "lines": [], "disk": null, "skill_repos": [],
         "events": [malformed, good.clone(), unknown, "not an object"],
     });

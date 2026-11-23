@@ -16,9 +16,7 @@
 //! turn reads what ended since the last one with `tehas history --json
 //! --after <cursor>`, and a work line at the cap `disk` owes its factory a
 //! run of its cleaner, which [`act`] gives on the same turn, whatever the
-//! prune step says. The guard that froze the cycle writing most (the pause
-//! step) is gone; what an earlier guard froze is thawed by [`thaw`] and
-//! forgotten.
+//! prune step says. The guard freezes no cycle.
 //!
 //! The hold stays because it is another job than the factory's stop. It
 //! reads the file system of the Incus pool that every factory and every other
@@ -34,8 +32,8 @@
 //!    A dir pool without project quotas does not know, and then the finding
 //!    says the share is unknown rather than guessing it.
 //! 3. What each running cycle writes, which names the writer. Each factory
-//!    is asked `tehas api` once a turn, and the answer is kept for [`act`]
-//!    and [`thaw`]. A factory that lists `cycle-writes` is asked `tehas disk
+//!    is asked `tehas api` once a turn, and the answer is kept for [`act`].
+//!    A factory that lists `cycle-writes` is asked `tehas disk
 //!    --cycles --json` as its user, through the factory API: the containers
 //!    `tehas-work-<issue>`, each with its issue, its writable layer and what
 //!    it has written. One whose `tehas api` cannot be read, or does not list
@@ -74,11 +72,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use settings::{Disk, DiskLine, Settings};
-pub use wire::disk::{Frozen, Fs, Hold, State};
+pub use wire::disk::{Fs, Hold, State};
 
 use factory_api::{
-    Api, CAP_DISK, CLEAN, CYCLE_WRITES, CycleKind, Cycles, DiskCycles, FREEZE, Freeze, HISTORY,
-    History,
+    Api, CAP_DISK, CLEAN, CYCLE_WRITES, CycleKind, Cycles, DiskCycles, HISTORY, History,
 };
 
 use crate::backend::{Incus, Output};
@@ -193,7 +190,7 @@ pub struct Container {
 }
 
 /// How a factory's containers were read this turn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Via {
     /// `tehas disk --cycles --json`, through the factory API.
@@ -203,11 +200,6 @@ pub enum Via {
     Api,
     /// Nothing: its `tehas api` does not list `cycle-writes`.
     Feature,
-    /// An earlier guard's own read of Docker, read back from a finding
-    /// written before #1010, or before #828 with no `via` at all.
-    #[default]
-    #[serde(other)]
-    Earlier,
 }
 
 /// What `tehas api --json` answered a factory this turn, kept for [`act`]
@@ -236,7 +228,6 @@ pub struct Factory {
     /// neither is who writes, which is not the same as nobody writing.
     #[serde(default)]
     pub read: bool,
-    #[serde(default)]
     pub via: Via,
     #[serde(skip)]
     pub api: Asked,
@@ -247,7 +238,6 @@ impl Factory {
     /// all of it was read.
     fn writers_unread(&self) -> Option<String> {
         match self.via {
-            Via::Earlier => Some("an earlier guard read it".to_owned()),
             Via::Api => Some("its tehas api could not be read, so it was asked nothing".to_owned()),
             Via::Feature => Some(format!(
                 "its tehas api does not list {CYCLE_WRITES:?}, so it was asked nothing"
@@ -316,14 +306,6 @@ pub struct Finding {
     /// Unix time of the last turn that acted, this one or one before it.
     #[serde(default)]
     pub acted: Option<i64>,
-    /// The cycles an earlier guard froze, before #828, and this one has not
-    /// yet thawed, carried from turn to turn. Only these are ever thawed.
-    #[serde(default)]
-    pub frozen: Vec<Frozen>,
-    /// What [`thaw`] did this turn, one entry per thaw. A finding of an
-    /// earlier guard may hold its freezes too.
-    #[serde(default)]
-    pub freezes: Vec<Freezing>,
     /// Each factory's `tehas history` cursor: where the next turn reads what
     /// ended from. Carried from turn to turn.
     #[serde(default)]
@@ -378,10 +360,6 @@ pub enum Act {
     /// The same cleaner, owed by a cycle the factory stopped for its disk.
     #[serde(rename = "clean-after-stop")]
     AfterStop,
-    /// An action a guard before #828 took itself, a prune or an image
-    /// removal, read back from a finding it wrote.
-    #[serde(other)]
-    Earlier,
 }
 
 /// How one action ended.
@@ -407,53 +385,6 @@ impl Action {
     pub fn ok(&self) -> bool {
         matches!(self.outcome, Outcome::Done(_))
     }
-}
-
-/// Freeze or thaw. This guard only thaws; a finding an earlier guard wrote
-/// holds its freezes too.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Hand {
-    Freeze,
-    Thaw,
-}
-
-/// One freeze or thaw, and how it ended.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Freezing {
-    pub factory: String,
-    pub container: String,
-    /// The cycle's issue. None only in a finding an earlier guard wrote,
-    /// for a writer that was not a cycle's.
-    pub issue: Option<u64>,
-    pub hand: Hand,
-    pub outcome: Outcome,
-}
-
-/// Whether the cycle `f` names has ended: its factory's listing of
-/// containers was read this turn and no longer names it. Pure.
-pub fn ended(f: &Frozen, factories: &[Factory]) -> bool {
-    factories.iter().any(|x| {
-        x.name == f.factory && x.read && !x.containers.iter().any(|c| c.issue == Some(f.issue))
-    })
-}
-
-/// One freeze or thaw in a line.
-pub fn freeze_line(f: &Freezing) -> String {
-    let hand = match f.hand {
-        Hand::Freeze => "freeze",
-        Hand::Thaw => "thaw",
-    };
-    let what = match f.issue {
-        Some(n) => format!("#{n} ({})", f.container),
-        None => f.container.clone(),
-    };
-    let (word, line) = match &f.outcome {
-        Outcome::Done(l) => ("done", l),
-        Outcome::Failed(l) => ("failed", l),
-        Outcome::NotRun(l) => ("not run", l),
-    };
-    format!("{}: {hand} {what}: {word}: {line}", f.factory)
 }
 
 impl Finding {
@@ -674,7 +605,6 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
             ));
         }
     }
-    out.extend(finding.frozen.iter().map(Frozen::line));
     out.extend(
         finding
             .unread
@@ -685,7 +615,6 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
         let act = match a.act {
             Act::Clean => "clean (tehasbot clean)",
             Act::AfterStop => "clean after a disk stop (tehasbot clean)",
-            Act::Earlier => "an earlier guard's action",
         };
         let (word, line) = match &a.outcome {
             Outcome::Done(l) => ("done", l),
@@ -694,7 +623,6 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
         };
         out.push(format!("{}: {act}: {word}: {line}", a.factory));
     }
-    out.extend(finding.freezes.iter().map(freeze_line));
     out
 }
 
@@ -930,10 +858,7 @@ pub fn read_after<R: Runner>(
     let (previous, was) = match last {
         Ok(p) => (p, p.map(|p| p.steps)),
         Err(e) => {
-            unread.push(format!(
-                "the last finding: {e}; what an earlier guard froze is not known, so it is \
-                 not thawed here: `tehas thaw <issue>` in the factory does it"
-            ));
+            unread.push(format!("the last finding: {e}"));
             (None, Some(lost))
         }
     };
@@ -979,8 +904,6 @@ pub fn read_after<R: Runner>(
         unread,
         actions: Vec::new(),
         acted: previous.and_then(|p| p.acted),
-        frozen: previous.map(|p| p.frozen.clone()).unwrap_or_default(),
-        freezes: Vec::new(),
         cursors,
         stops,
         owed,
@@ -1155,93 +1078,6 @@ fn has(api: &Result<Api, String>, feature: &str) -> Result<(), (bool, String)> {
     }
 }
 
-/// `tehas thaw <issue> --json`, and its answer, which must be about the
-/// issue asked.
-fn thaw_call<R: Runner>(r: &R, incus: &Incus, factory: &str, issue: u64) -> Result<Freeze, String> {
-    let args = factory_api::thaw_args(issue).ok_or_else(|| format!("#{issue} is no issue"))?;
-    let shown = format!("tehas {}", args.join(" "));
-    let text = tehas(r, incus, factory, &args)?;
-    let reply = Freeze::parse(&text).map_err(|e| format!("{shown}: {e}"))?;
-    if reply.issue != issue {
-        return Err(format!("{shown}: it answered for #{}", reply.issue));
-    }
-    Ok(reply)
-}
-
-/// Thaw what an earlier guard froze, before the pause step was removed
-/// (#828), as each factory's user with `tehas thaw`, and nothing else. Each
-/// factory's `tehas api` is the one the read asked, or asked once here for a
-/// factory the read did not ask; one that does not list `freeze` gets no
-/// command and a line. A thaw drops the cycle from `frozen` only when tehas
-/// answered that no freeze is asked. Anything else keeps it, for the next
-/// turn to try again. Gives whether nothing failed.
-pub fn thaw<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
-    if finding.frozen.is_empty() {
-        return true;
-    }
-    let settings::Backend::Incus { user, .. } = &s.backend;
-    let incus = Incus { user: user.clone() };
-    let mut checked: BTreeMap<String, Result<(), (bool, String)>> = BTreeMap::new();
-    let asked: BTreeMap<String, Result<Api, String>> = finding
-        .factories
-        .iter()
-        .filter_map(|f| f.api.0.clone().map(|a| (f.name.clone(), a)))
-        .collect();
-    let mut ok = true;
-    let mut out = Vec::new();
-    for frozen in finding.frozen.clone() {
-        let factory = frozen.factory.clone();
-        let issue = frozen.issue;
-        let can = checked
-            .entry(factory.clone())
-            .or_insert_with(|| {
-                let api = asked
-                    .get(&factory)
-                    .cloned()
-                    .unwrap_or_else(|| api_of(r, &incus, &factory));
-                has(&api, FREEZE)
-            })
-            .clone();
-        let outcome = match can {
-            Err((true, e)) => {
-                ok = false;
-                Outcome::Failed(e)
-            }
-            Err((false, e)) => Outcome::NotRun(e),
-            Ok(()) => match thaw_call(r, &incus, &factory, issue) {
-                Err(e) => {
-                    ok = false;
-                    Outcome::Failed(e)
-                }
-                Ok(a) if a.asked => {
-                    ok = false;
-                    Outcome::Failed("tehas answered that the freeze is still asked".to_owned())
-                }
-                Ok(_) => {
-                    finding
-                        .frozen
-                        .retain(|f| !(f.factory == factory && f.issue == issue));
-                    Outcome::Done(if ended(&frozen, &finding.factories) {
-                        "its cycle has ended, and the freeze with it".to_owned()
-                    } else {
-                        "thawed: the disk guard no longer freezes cycles".to_owned()
-                    })
-                }
-            },
-        };
-        out.push(Freezing {
-            factory,
-            container: frozen.container.clone(),
-            issue: Some(issue),
-            hand: Hand::Thaw,
-            outcome,
-        });
-    }
-    finding.freezes = out;
-    finding.lines = lines(&s.disk, finding);
-    ok
-}
-
 /// The disk guard's state directory beside the loop's `--state`: the units
 /// give each its own directory under one state directory, `loop` and `disk`.
 pub fn dir_beside(loop_state: &Path) -> Option<std::path::PathBuf> {
@@ -1270,8 +1106,6 @@ pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
                 at: None,
                 stale: false,
                 fs: None,
-                frozen: Vec::new(),
-                freezes: Vec::new(),
             };
         }
         Ok(None) => {
@@ -1281,8 +1115,6 @@ pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
                 at: None,
                 stale: false,
                 fs: None,
-                frozen: Vec::new(),
-                freezes: Vec::new(),
             };
         }
         Ok(Some(f)) => f,
@@ -1317,8 +1149,6 @@ pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
         at: Some(f.at),
         stale,
         fs: f.fs.clone(),
-        frozen: f.frozen.clone(),
-        freezes: f.freezes.iter().map(freeze_line).collect(),
     }
 }
 

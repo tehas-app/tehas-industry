@@ -587,9 +587,7 @@ fn human_bytes(b: u64) -> String {
     }
 }
 
-/// The disk guard's panel: whether a hold is in force on the host, and why,
-/// and the cycles an earlier guard froze and what this one's last turn
-/// thawed.
+/// The disk guard's panel: whether a hold is in force on the host, and why.
 /// Nothing when the status says nothing of the disk, as from a loop older
 /// than the hold. Every value from the status is escaped, the host's name
 /// among them.
@@ -621,35 +619,12 @@ fn disk_panel(status: &View) -> String {
     } else {
         ""
     };
-    let mut frozen = String::new();
-    for f in &h.frozen {
-        let _ = writeln!(
-            frozen,
-            "<li><span class=\"problem\">Frozen by an earlier guard:</span> <b>{}</b> #{} \
-             (<code>{}</code>). It holds its slot; the guard thaws it on its next turn.</li>",
-            escape(&f.factory),
-            f.issue,
-            escape(&f.container)
-        );
-    }
-    for line in &h.freezes {
-        let _ = writeln!(frozen, "<li>{}</li>", escape(line));
-    }
-    if !frozen.is_empty() {
-        frozen = format!("<ul class=\"lede pad\">\n{frozen}</ul>\n");
-    }
     let body = format!(
         "<p class=\"lede pad\">{host}:{fs} {state}</p>\n\
-         <p class=\"lede pad\">{}.{stale}</p>\n{frozen}",
+         <p class=\"lede pad\">{}.{stale}</p>\n",
         escape(&h.why)
     );
-    let head = if !h.frozen.is_empty() {
-        "frozen"
-    } else if h.holding {
-        "holding"
-    } else {
-        "no hold"
-    };
+    let head = if h.holding { "holding" } else { "no hold" };
     format!(
         "<section class=\"panel\" id=\"disk\">\n<div class=\"panel-head\"><h2>Disk</h2>\
          <span>{head}</span></div>\n{body}</section>\n"
@@ -661,9 +636,8 @@ fn disk_panel(status: &View) -> String {
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
 /// The page opens with how long ago industry last turned, then the banners
-/// (`alerts::banners`): the disk guard's when a hold is on or not known, or
-/// a cycle an earlier guard froze waits for its thaw, and one per factory
-/// with alerts. Then the pools with their
+/// (`alerts::banners`): the disk guard's when a hold is on or not known,
+/// and one per factory with alerts. Then the pools with their
 /// factories and the token panel, then the line's record and the workshop's
 /// liveness side by side, then millwright's activity and the achievements.
 /// The panels of `opts` come drawn already. The endpoints, the features
@@ -733,8 +707,7 @@ pub fn landing(status: Option<&View>, known: &Known, chat: &[String], opts: &Lan
     body.push_str(&opts.achievements);
     body.push_str(&endpoints(&known.endpoints));
     body.push_str(&features(status));
-    // Last: the banner at the top says when a hold is on or a frozen cycle
-    // waits for its thaw.
+    // Last: the banner at the top says when a hold is on.
     if let Some(s) = status {
         body.push_str(&disk_panel(s));
     }
