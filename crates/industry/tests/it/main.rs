@@ -9,7 +9,6 @@ mod host_cli;
 mod host_fleet;
 mod journal_command;
 mod lifecycle_command;
-mod mcp_records;
 mod millwright;
 mod refused_command;
 mod remanufacture;

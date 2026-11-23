@@ -21,7 +21,12 @@
 //!   `factory create` already keeps it out of a factory's tokens.
 //! - A secret under the workshop's names before the renames, foreman's or
 //!   the chat era's, in any layer: unset ([`unused_secrets`]). Nothing reads
-//!   one, and with none left, `[mcp] key_env` cannot name one.
+//!   one.
+//! - `[mcp]` in industry.toml: dropped. Industry's own MCP server was
+//!   building and no release started it, and 2.0 removes it. Its caller key,
+//!   `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, in any layer: unset
+//!   ([`unused_secrets`]). 1.0 let `[mcp] key_env` name another variable, so
+//!   the change names that one for the operator to unset.
 //! - `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` in a
 //!   factory's `instance.env`: dropped ([`rewrite_instance_env`]). Energy use
 //!   left tehas core in 2.0 (tehas#2864): a 2.0 factory loads such a line with
@@ -103,6 +108,13 @@ fn take(
 
 const PAUSE_KEYS: [&str; 3] = ["pause_above", "pause_undo", "pause_free_bytes"];
 
+/// The table of industry's own MCP server, which 2.0 removes.
+const MCP_TABLE: &str = "mcp";
+
+/// The variable 1.0 named for the caller's key of industry's own MCP server.
+/// An operator set it by hand, so a 1.0.x layer may hold it.
+const MCP_CALLER_KEY: &str = "INDUSTRY_GATEWAY_KEY_MCP_CALLER";
+
 /// industry.toml in the 2.0 form, and what changed. The text comes back as
 /// it was when nothing did. A file that is not TOML is refused.
 pub fn rewrite_industry(text: &str) -> Rewritten {
@@ -123,6 +135,19 @@ pub fn rewrite_industry(text: &str) -> Rewritten {
              <factory>{}.<suffix>, as the key said",
             crate::HOST_LABEL
         ));
+    }
+    if let Some(mcp) = doc.remove(MCP_TABLE) {
+        let mut what = format!(
+            "[{MCP_TABLE}] dropped: industry's own MCP server is gone, and no release started it"
+        );
+        let named = mcp.get("key_env").and_then(Item::as_str);
+        if let Some(var) = named.filter(|v| !is_unused_secret(v)) {
+            what.push_str(&format!(
+                "; its key_env named {var}, which nothing reads now: unset it with \
+                 industry secrets unset {var}"
+            ));
+        }
+        changes.push(what);
     }
     if changes.is_empty() {
         Ok((text.to_owned(), changes))
@@ -234,9 +259,9 @@ fn under_old_workshop_name(name: &str) -> bool {
 /// with what the upgrade says as it unsets it: `GH_CYCLE_TOKEN`, which tehas
 /// refuses since v0.27.0, every secret under the workshop's names before
 /// the renames, which no release since 0.37.x reads, and the secrets of the
-/// per-role apps ([`ROLE_APP_SECRETS`]), which 1.0 refused. Taking them out leaves
-/// no name another key could be mistaken for (`other_key_of`). A commented
-/// line sets nothing.
+/// per-role apps ([`ROLE_APP_SECRETS`]), which 1.0 refused, and the caller
+/// key of industry's own MCP server ([`MCP_CALLER_KEY`]). A commented line
+/// sets nothing.
 pub fn unused_secrets(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let set = text
@@ -267,6 +292,10 @@ fn why_unused(name: &str) -> Option<String> {
     } else if ROLE_APP_SECRETS.contains(&name) {
         Some(format!(
             "{name} unset: industry acts as the one app in [github], and 2.0 does not read it"
+        ))
+    } else if name == MCP_CALLER_KEY {
+        Some(format!(
+            "{name} unset: the caller key of industry's own MCP server, which 2.0 removes"
         ))
     } else {
         None

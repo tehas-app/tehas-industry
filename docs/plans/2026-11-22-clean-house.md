@@ -151,7 +151,7 @@ findings merged into one row. "Public" means named in
 | Unreachable tick path: question::tick and Refused, ticket::Tick and Step.tick, answer_tick, Issues::tick and save_tick, press_on's Answer branch, write_press's tick arms | queue question.rs:1-106, ticket.rs:385-411; workshop ticket_chat.rs:91-128, 426-449, github.rs:1490-1540, web.rs:3700-3735, 3948-3955 | no | tests and fakes only | Done (#1562, the `tehas question` pull request): deleted with `queue::question` whole (`plan_turn` and `boxes` too, since the view now lists `tehas question`'s choices), `plan_question`, `choices`, `CHANGED` and `trusted`. |
 | Concierge filing remnants: add_draft, mark_filed, note_filed, draft, may_file, ADDRESS_FILED, draft::head, filed_body, reach::recheck, and the closed_outside_a_round arm | concierge store.rs:587-788, limits.rs:11, 137, draft.rs:14-19, reach.rs:233-263, keeper.rs:80 | no | tests only | Delete. Keep the store columns until the draft-card PR. |
 | Concierge draft cards and the fileDraft press to a 404 route | concierge web.rs:738, turn.rs:130, store.rs:44, 153, 545, draft.rs; assets wire.js:42, render.js:57, 340, model.js:52, 131 | no | old stored conversations | Delete, with a 1.0.x-to-2.0 store step that drops draft rows. Run `cargo xtask web`. See "Kept, and why". |
-| MCP server: mcp::server, `[mcp]` settings, INDUSTRY_GATEWAY_KEY_MCP_CALLER | mcp server.rs, lib.rs:12; settings lib.rs:677, 1622, 5743; xtask surface/mod.rs:75; docs/mcp.md | no (building) | tests only | Waits on work-a7: it was planned, not abandoned. If it goes, keep mcp::records and the industry-mcp client. |
+| MCP server: mcp::server, `[mcp]` settings, INDUSTRY_GATEWAY_KEY_MCP_CALLER | mcp server.rs, lib.rs:12; settings lib.rs:677, 1622, 5743; xtask surface/mod.rs:75; docs/mcp.md | no (building) | tests only | Waits on work-a7: it was planned, not abandoned. If it goes, keep mcp::records and the industry-mcp client. Done (#NNNN), by the owner's decision of 2026-11-23 to drop it: `mcp::server` and its tests, `api/mcp/`, `[mcp]` (`McpOptions`, `Settings::mcp`, the `mcp` feature word), `mcp_caller_key_env`, `other_key_of`, `is_mcp_key_env`, `MCP_KEY_MIN`, and `industry_loop::status::schedule` with `Schedule` and `SchedulePool`, which only the server read. 1.0 accepted `[mcp]`, so `industry upgrade` drops the table (`rewrite_industry`) and unsets `INDUSTRY_GATEWAY_KEY_MCP_CALLER` from every layer (`unused_secrets`). A factory named `mcp-caller` is refused, since the upgrade would unset its gateway key. The industry-mcp command, `mcp::Client` with its named reads and `mcp::records` stay. |
 | MW_MEM_SCRIPT test lever | millwright tests/it/mem.rs:6-66 | no | mem tests | Delete script() and its branches. Done (#1586). |
 | Small test-only helpers: set_releases, READING, SYNC_AFTER, is_client_id, age_of, CARDS_DAYS, issue_days, copy_to, names::caddyfile | workshop store.rs:545, achievements_kept.rs:31, 295; wizard tools.rs:32; patrol lib.rs:130; settings lib.rs:6825; industry usage_db.rs:464, host/names.rs:298; engineer store.rs:686 | no | tests | Delete. Point the host_names tests at caddyfile_of. Check that the patrol and wizard rules live elsewhere. Done (#1586): the wizard's last call keeps its rule in `last_schemas`, the patrol skill syncs on every patrol, and the panel's own `read_at` holds the older-of-two rule, now tested at the panel. |
 | xtask `Why::Old` entries and the variant | xtask surface/mod.rs:49-74 | no | cargo xtask surface, surface.rs | Remove each entry in its key's PR. Remove the variant last. |
@@ -187,7 +187,11 @@ before it comes. Each answer goes in the plan's Log and in this list.
    #415 is no longer planned.
 3. **The MCP server.** `mcp::server`, the `[mcp]` settings and
    `INDUSTRY_GATEWAY_KEY_MCP_CALLER`. It was planned, not abandoned. If it
-   goes, `mcp::records` and the industry-mcp client stay.
+   goes, `mcp::records` and the industry-mcp client stay. Decided: the
+   owner dropped it on 2026-11-23, keeping the industry-mcp command,
+   `mcp::Client` with its named reads (#1599, #1602) and `mcp::records`.
+   Done (#NNNN), with the upgrade's rewrite of `[mcp]` and unset of the
+   caller key.
 4. **The workshop's terminal chat.** `[workshop] terminal_chat`, the
    `/host/cli/*` routes, the bridge field `chat`, the terminal sign-ins,
    and the stray old-press emitter in terminal.rs. The findings disagree
@@ -362,6 +366,6 @@ These go in docs/contract.md "Changed in 2.0", and their names go in retired.nam
 - status.json: `hold.frozen` and `hold.freezes`, removed or kept as always-empty arrays.
 - Act routes: the 409 rows for NoVerb and OLD_PRESS, and the old label body.
 - The upgrade floor: 1.0.x instead of 0.37.x.
-- Building names leave the contract, if work-a7 says they go: `[[app]]`, terminal chat, `[mcp]`.
+- Building names leave the contract, if work-a7 says they go: `[[app]]`, terminal chat, `[mcp]`. `[mcp]` went (#NNNN), by the owner's decision.
 
 Every other removal is not public. It needs only retired.names and, where it applies, a NOT_PUBLIC entry removed.

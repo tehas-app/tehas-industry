@@ -3914,14 +3914,16 @@ fn no_factory_may_be_called_millwright_even_without_millwright() {
 }
 
 /// A factory `mcp-caller` would be handed INDUSTRY_GATEWAY_KEY_MCP_CALLER,
-/// the key that opens industry's MCP server (#1169, #1171).
+/// the caller key of 1.0's MCP server, which `industry upgrade` unsets: the
+/// upgrade would delete that factory's key (#1169, #1171).
 #[test]
-fn no_factory_may_take_a_name_whose_key_is_industrys_own() {
+fn no_factory_may_take_a_name_whose_key_the_upgrade_unsets() {
     let repo = Repo::new();
     repo.factory("acme-web").factory("mcp-caller");
     refused(
         &repo,
-        "factories/mcp-caller: its gateway key would be INDUSTRY_GATEWAY_KEY_MCP_CALLER",
+        "factories/mcp-caller: its gateway key would be INDUSTRY_GATEWAY_KEY_MCP_CALLER, \
+         a name industry upgrade unsets",
     );
 }
 
@@ -3980,17 +3982,6 @@ fn two_names_that_make_one_secret_are_refused() {
         ),
     ]));
     assert_eq!(folded.len(), 1, "{folded:?}");
-    let caller = settings::secret_clashes(&owners(&[
-        (
-            &settings::mcp_caller_key_env(),
-            "the industry MCP server's caller",
-        ),
-        (
-            &settings::gateway_key_env("mcp-caller"),
-            "factory mcp-caller",
-        ),
-    ]));
-    assert_eq!(caller.len(), 1, "{caller:?}");
     assert!(
         settings::secret_clashes(&owners(&[
             ("INDUSTRY_MCP_KEY_ACME_WEB", "factory acme-web"),
@@ -5441,21 +5432,6 @@ fn wizard_is_on_while_the_wizard_field_is_some() {
 fn obeya_is_on_while_the_obeya_field_is_some() {
     let s = obeya_repo().load().unwrap();
     feature_follows_its_field(s, "obeya", |s| s.obeya = None);
-}
-
-#[test]
-fn mcp_is_on_while_the_mcp_field_is_some() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write(
-        "industry.toml",
-        &format!(
-            "{INDUSTRY}\n[mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_GATEWAY_KEY_MCP_CALLER\"\nfactories = [\"acme-web\"]\n"
-        ),
-    );
-    let s = repo.load().unwrap();
-    assert_eq!(s.features(), ["mcp"]);
-    feature_follows_its_field(s, "mcp", |s| s.mcp = None);
 }
 
 #[test]
