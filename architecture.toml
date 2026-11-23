@@ -590,13 +590,13 @@ why = "Added by #1552 at 0, so a new break in an owned piece fails: factory-api 
 [[check]]
 id = "labels-tsv"
 rule = "R1"
-what = "tehas's labels.tsv is read only by queue::ticket::label (and fetched only by xtask's vendoring)"
+what = "tehas's labels.tsv is read only by industry's adapter's words table (github-client ports/words.rs; queue::ticket::label too until I4's slice 6), and fetched only by xtask's vendoring"
 pattern = 'labels\.tsv'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/queue/src/ticket.rs", "crates/xtask/src/lib.rs"]
+allowed = ["crates/github-client/src/ports/words.rs", "crates/queue/src/ticket.rs", "crates/xtask/src/lib.rs"]
 comment = "//"
 max = 0
-why = "Added by #1552 at 0: queue::ticket::label reads tehas's labels.tsv (held to it by queue/tests/it/labels.rs; the labels industry dropped before tehas did were held apart until tehas dropped them too, #1577, and the last left with tehas:prototype). xtask/src/lib.rs names the file in its vendoring list, which fetches it, not its words."
+why = "An ownership move at I4's slice 1 (#PRNUM): the adapter's words table, github-client's private ports/words.rs, reads labels.tsv's port-word column for Site::mark_name, so it is named as an owner. queue/src/ticket.rs stays named only until I4's slice 6 (target Nov 25) moves the queue core onto the words table; that pull request takes queue's entry out, and this why says so then. Two readers of one file for that window, each in this list, and no count above its fork value. Before: Added by #1552 at 0: queue::ticket::label reads tehas's labels.tsv (held to it by queue/tests/it/labels.rs; the labels industry dropped before tehas did were held apart until tehas dropped them too, #1577, and the last left with tehas:prototype). xtask/src/lib.rs names the file in its vendoring list, which fetches it, not its words."
 
 [[check]]
 id = "factory-api-types"
