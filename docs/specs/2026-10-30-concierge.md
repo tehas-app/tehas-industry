@@ -756,20 +756,21 @@ spend also shows on `industry status`.
 
 ## Limits
 
-Defaults *(all my call; the first four can be set)*. A hit stops the answer and
+Defaults *(all my call; those named under `[concierge.limits]` can be set:
+three in 2.0, four in 1.x with the filing limit)*. A hit stops the answer and
 says so, in the words below.
 
 | Limit | Default | `[concierge.limits]` |
 | --- | --- | --- |
 | Tokens per factory per UTC day | 500,000 | `tokens_per_day` |
 | Conversations per factory per UTC day | 100 | `conversations_per_day` |
-| Filed issues per factory per UTC day | 5 | `filed_per_day` |
+| Filed issues per factory per UTC day | 5 | `filed_per_day`; removed in 2.0 with filing (#1619) |
 | Messages per conversation | 12 | `messages_per_conversation` |
 | Tokens per conversation | 30,000 | constant |
 | Characters per message | 1,000 | constant |
 | Messages per address per 10 minutes | 10 | constant |
 | Conversations per address per UTC day | 5 | constant |
-| Filed per address per UTC day | 2 | constant |
+| Filed per address per UTC day | 2 | constant; removed in 2.0 with filing (#1619) |
 | Model calls at once, whole service | 2 | constant |
 | Turns waiting | 8 | constant |
 | Tool rounds per turn, tools per round | 3, 3 | constant |

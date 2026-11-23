@@ -268,21 +268,21 @@ fn factory_of(tx: &Transaction<'_>, conversation: i64) -> Result<String, String>
     .ok_or_else(|| format!("store: no conversation {conversation}"))
 }
 
-/// Puts a line at the end of `conversation` and gives its number.
+/// Puts a line at the end of `conversation` and gives its number. Its
+/// `draft` column stays empty: only a 1.0.x store holds a draft line.
 fn line(
     tx: &Transaction<'_>,
     conversation: i64,
     at: i64,
     kind: Kind,
     text: &str,
-    draft: Option<i64>,
 ) -> Result<i64, String> {
     tx.query_row(
-        "INSERT INTO lines (conversation, seq, at, kind, text, draft)
+        "INSERT INTO lines (conversation, seq, at, kind, text)
          VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM lines WHERE conversation = ?1),
-                 ?2, ?3, ?4, ?5)
+                 ?2, ?3, ?4)
          RETURNING seq",
-        params![conversation, at, kind.word(), text, draft],
+        params![conversation, at, kind.word(), text],
         |r| r.get(0),
     )
     .map_err(sqlerr)
@@ -466,7 +466,7 @@ impl Store {
         let mut db = self.db();
         let tx = db.transaction().map_err(sqlerr)?;
         let factory = factory_of(&tx, conversation)?;
-        let seq = line(&tx, conversation, now, kind, text, None)?;
+        let seq = line(&tx, conversation, now, kind, text)?;
         if kind != Kind::Note {
             tx.execute(
                 "UPDATE conversations SET last = ?2 WHERE id = ?1",
@@ -521,14 +521,7 @@ impl Store {
             let on = day(*at);
             take_back(&tx, *conversation, factory, on)?;
             refused(&tx, factory, on, Refusal::Rest.word())?;
-            line(
-                &tx,
-                *conversation,
-                now,
-                Kind::Note,
-                Refusal::Rest.text(),
-                None,
-            )?;
+            line(&tx, *conversation, now, Kind::Note, Refusal::Rest.text())?;
         }
         tx.commit().map_err(sqlerr)?;
         Ok(cut.len() as u64)
