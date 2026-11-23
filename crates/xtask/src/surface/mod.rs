@@ -92,7 +92,10 @@ pub const NOT_PUBLIC: [(&str, Why); 21] = [
     ("factory-api enum ChatHost", Why::Building),
     ("factory-api * ChatHost::*", Why::Building),
     ("factory-api fn plugin_skills_args", Why::Building),
-    ("factory-api method factory::Factory::plugin_skills", Why::Building),
+    (
+        "factory-api method factory::Factory::plugin_skills",
+        Why::Building,
+    ),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the
