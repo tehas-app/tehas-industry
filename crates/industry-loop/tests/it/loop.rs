@@ -2440,8 +2440,6 @@ fn no_finding(path: &std::path::Path) -> StateDir<'_> {
             at: None,
             stale: false,
             fs: None,
-            frozen: Vec::new(),
-            freezes: Vec::new(),
         },
     )
 }
@@ -2466,8 +2464,6 @@ fn guard_read(at: i64, percent: u64, holding: bool) -> disk::Hold {
             total,
             free: total * (100 - percent) / 100,
         }),
-        frozen: Vec::new(),
-        freezes: Vec::new(),
     }
 }
 
@@ -2634,9 +2630,7 @@ async fn no_finding_holds_nothing() {
     keys.sort();
     assert_eq!(
         keys,
-        [
-            "at", "freezes", "frozen", "fs", "holding", "host", "stale", "why"
-        ],
+        ["at", "fs", "holding", "host", "stale", "why"],
         "{snap}"
     );
     assert!(snap["disk"]["fs"].is_null() && snap["disk"]["host"].is_null());
@@ -2708,44 +2702,6 @@ async fn a_drained_factory_raises_paused_and_undraining_clears_it() {
         industry_loop::status::snapshot(&s, &m, T + 7260).pools[0].factories[0]
             .alerts
             .is_empty()
-    );
-}
-
-/// What an earlier disk guard froze reaches `industry status` through the
-/// loop's hold, with what the guard's last turn did.
-#[tokio::test]
-async fn industry_status_says_what_an_earlier_disk_guard_froze() {
-    let d = dir();
-    let state = d.join("loop");
-    std::fs::create_dir_all(&state).unwrap();
-    let fake = Fake::default().with("acme-web", machine());
-    let s = settings(4, &[("acme-web", Priority::Normal)]);
-    let mut m = Memory::default();
-    let mut hold = guard_read(T - 30, 93, true);
-    hold.frozen = vec![disk::Frozen {
-        factory: "acme-web".to_owned(),
-        issue: 12,
-        container: "tehas-work-12".to_owned(),
-        at: T - 30,
-    }];
-    // As provision writes the guard's last turn (`hold_beside`).
-    hold.freezes = vec!["acme-web: freeze #12 (tehas-work-12): done: frozen".to_owned()];
-    tick(&fake, &s, Some(beside(&state, hold)), &mut m, T).await;
-    let snap = industry_loop::status::snapshot(&s, &m, T);
-    let text = industry_loop::status::render(
-        &industry_loop::status::View::new(snap.clone(), Vec::new()),
-        T,
-        None,
-    );
-    assert!(
-        text.contains(
-            "disk: acme-web: #12 (tehas-work-12) is frozen by an earlier disk guard since"
-        ),
-        "{text}"
-    );
-    assert!(
-        text.contains("disk: acme-web: freeze #12 (tehas-work-12): done: frozen"),
-        "{text}"
     );
 }
 

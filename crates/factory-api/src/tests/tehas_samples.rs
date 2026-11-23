@@ -6,14 +6,10 @@
 //! A field read through `#[serde(default)]` parses as none when tehas
 //! renames it, so each field the loop reads is asserted to have its value.
 
-use crate::{CycleKind, Cycles, DiskCycles, Freeze, History, HistoryLines, LimitState, Status};
+use crate::{CycleKind, Cycles, DiskCycles, History, HistoryLines, LimitState, Status};
 
 const BUSY: &str = include_str!("../../../../vendor/tehas/api/status.busy.json");
 const QUIET: &str = include_str!("../../../../vendor/tehas/api/status.quiet.json");
-const FROZEN: &str = include_str!("../../../../vendor/tehas/api/freeze.frozen.json");
-const ASKED: &str = include_str!("../../../../vendor/tehas/api/freeze.asked.json");
-const IDLE: &str = include_str!("../../../../vendor/tehas/api/freeze.idle.json");
-const THAW: &str = include_str!("../../../../vendor/tehas/api/freeze.thaw.json");
 const HISTORY: &str = include_str!("../../../../vendor/tehas/api/history.sample.json");
 const NO_HISTORY: &str = include_str!("../../../../vendor/tehas/api/history.empty.json");
 const DISK_CYCLES: &str = include_str!("../../../../vendor/tehas/api/disk-cycles.sample.json");
@@ -204,26 +200,6 @@ fn the_history_sample_parses() {
     let none = History::parse(NO_HISTORY).unwrap();
     assert!(none.cycles.is_empty());
     assert_eq!(none.next, None);
-}
-
-/// The answers of `tehas freeze --json`, which `tehas thaw --json` shares:
-/// every field the disk guard reads has its value.
-#[test]
-fn the_freeze_samples_parse() {
-    for (sample, running, asked, frozen) in [
-        (FROZEN, true, true, true),
-        (ASKED, true, true, false),
-        (IDLE, false, false, false),
-        (THAW, true, false, true),
-    ] {
-        let f = Freeze::parse(sample).unwrap();
-        assert_eq!(f.issue, 7, "{sample}");
-        assert_eq!(
-            (f.running, f.asked, f.frozen),
-            (running, asked, frozen),
-            "{sample}"
-        );
-    }
 }
 
 /// The lines kept whole are the sample's own, with every field it printed.

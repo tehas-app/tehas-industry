@@ -211,9 +211,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   finding's hold step: while it is on or unknown the loop
                   gives every factory a limit of 0, and running cycles go
                   on. On a low disk the factory's own cycle stop acts;
-                  the guard freezes nothing, and thaws with tehas thaw
-                  what an earlier guard froze. No cycle is stopped and
-                  no limit set here. --once is the only mode.
+                  the guard freezes nothing. No cycle is stopped and no
+                  limit set here. --once is the only mode.
                   Malformed settings exit 78 before anything is read;
                   anything that could not be read, or a clean that
                   failed, is said and exits 1; an unread step is unknown,
@@ -1053,9 +1052,9 @@ fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
     Ok(s)
 }
 
-/// One turn of the disk guard: read, say, record, then thaw what an earlier
-/// guard froze, record, take the safe actions when the prune step or a stop
-/// for the disk calls for them, and record again.
+/// One turn of the disk guard: read, say, record, then take the safe
+/// actions when the prune step or a stop for the disk calls for them, and
+/// record again.
 fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
@@ -1086,18 +1085,6 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     if let Err(code) = save(&finding) {
         return code;
     }
-    // The thaw first: the actions can take minutes, and a frozen cycle
-    // holds its slot.
-    let before = finding.lines.clone();
-    let guarded = provision::disk::thaw(&provision::create::System, &s, &mut finding);
-    finding
-        .lines
-        .iter()
-        .filter(|l| !before.contains(l))
-        .for_each(|l| say(l));
-    if let Err(code) = save(&finding) {
-        return code;
-    }
     let before = finding.lines.clone();
     let acted = provision::disk::act(&provision::create::System, &s, &mut finding);
     finding
@@ -1108,7 +1095,7 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     if let Err(code) = save(&finding) {
         return code;
     }
-    if finding.unread.is_empty() && guarded && acted {
+    if finding.unread.is_empty() && acted {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)

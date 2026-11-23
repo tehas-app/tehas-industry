@@ -716,3 +716,23 @@ obeya::on(	#1620
 \bfactory_filed\b	#1619
 \badd_draft\b	#1619
 \bclosed_outside_a_round\b	#1619
+
+# The disk guard's thaw of what a guard before #828 froze, and the Earlier
+# variants that read back a finding from before #1010 or #828: no 1.0.x
+# finding holds either. factory-api's Freeze, thaw_args and FREEZE went with
+# it, and the status view's hold.frozen and hold.freezes (api 2).
+\bFREEZE\b	#PR
+Freeze::parse	#PR
+\bthaw_args\b	#PR
+\bthaw_call\b	#PR
+\bfreeze_line\b	#PR
+\bFreezing\b	#PR
+Hand::Freeze	#PR
+Hand::Thaw	#PR
+disk::thaw(	#PR
+disk::Frozen	#PR
+Via::Earlier	#PR
+Act::Earlier	#PR
+hold.frozen	#PR
+hold.freezes	#PR
+is frozen by an earlier disk guard	#PR

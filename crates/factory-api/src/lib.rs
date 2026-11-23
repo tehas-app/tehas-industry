@@ -1,11 +1,10 @@
 //! The JSON a tehas factory prints, as industry reads it: `tehas api --json`,
-//! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
-//! `tehas history --json`, `tehas freeze --json` and
-//! `tehas disk --cycles --json`, `tehas order --json` and `tehas
+//! `tehas status --json`, `tehas limit --json`, `tehas drain --json`,
+//! `tehas history --json` and `tehas disk --cycles --json`, `tehas order --json` and `tehas
 //! host-message list --json`, `tehas start --json`, `tehas plugin skills
 //! --json`, and the arguments of
-//! `tehas limit set`, `tehas history` (`--after` and `--issue`), `tehas
-//! thaw`, `tehas disk --cycles`, `tehas order set`, `tehas
+//! `tehas limit set`, `tehas history` (`--after` and `--issue`),
+//! `tehas disk --cycles`, `tehas order set`, `tehas
 //! host-message`, `tehas start` and `tehas plugin skills`.
 //! The shapes are tehas's, in its `docs/specs/2026-10-17-factories.md`,
 //! tehas#1145, tehas#1918, tehas#1873 and tehas#1967.
@@ -59,9 +58,6 @@ pub const LOWEST: &str = "v1.0.0";
 pub(crate) const STATUS: &str = "status";
 /// `tehas limit` with `--json` and `set`.
 pub(crate) const LIMIT: &str = "limit";
-/// `tehas freeze` and `tehas thaw` (host/docs/api.md, "tehas freeze and
-/// tehas thaw").
-pub const FREEZE: &str = "freeze";
 /// `tehas history --json`.
 pub const HISTORY: &str = "history";
 /// `TEHAS_MCP_DASHBOARD_KEYS` in the factory's settings.
@@ -133,8 +129,7 @@ pub const NEEDED: [&str; 6] = [
 ];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 12] = [
-    FREEZE,
+pub const OPTIONAL: [&str; 11] = [
     HISTORY,
     MCP_DASHBOARD_KEYS,
     STATE_MOVE,
@@ -1423,34 +1418,6 @@ impl<'de> Deserialize<'de> for Cycle {
         let v = hoist_progress(Value::deserialize(d)?);
         Cycle::deserialize(v).map_err(serde::de::Error::custom)
     }
-}
-
-/// `tehas freeze <issue> --json` and `tehas thaw <issue> --json`, which
-/// answer the same object. Each answers 0 when there is nothing to do, so
-/// what was done is read from these fields, not from the exit.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Freeze {
-    pub(crate) api: V1,
-    pub issue: u64,
-    /// The issue has a running cycle. Without one there is nothing to hold.
-    pub(crate) running: bool,
-    /// A freeze is asked of the cycle's watch.
-    pub asked: bool,
-    /// The watch has paused the cycle's container. After a freeze it turns
-    /// true on the watch's next look, and after a thaw false.
-    pub(crate) frozen: bool,
-}
-
-impl Freeze {
-    pub fn parse(json: &str) -> Result<Self, Error> {
-        Ok(serde_json::from_str(json)?)
-    }
-}
-
-/// The arguments after `tehas` for `tehas thaw <issue> --json`. None for
-/// issue 0, which is no issue.
-pub fn thaw_args(issue: u64) -> Option<Vec<String>> {
-    (issue > 0).then(|| vec!["thaw".to_owned(), issue.to_string(), "--json".to_owned()])
 }
 
 /// The arguments after `tehas` for `tehas disk --cycles --json`. Never

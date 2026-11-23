@@ -4,8 +4,8 @@
 //! session building tehas #299 to #301.
 
 use crate::{
-    Api, CYCLE_WRITES, CycleWrites, Cycles, DiskCycles, Drain, Error, FREEZE, Freeze, History,
-    LimitSet, LimitShow, LimitState, Status, history_after, history_issue, thaw_args,
+    Api, CYCLE_WRITES, CycleWrites, Cycles, DiskCycles, Drain, Error, History, LimitSet, LimitShow,
+    LimitState, Status, history_after, history_issue,
 };
 use serde_json::{Value, json};
 
@@ -644,39 +644,6 @@ fn speaks_v1_reads_only_the_version() {
     for no in [r#"{"api": 2}"#, r#"{"api": "1"}"#, "{}", "[]", "not json"] {
         assert!(!crate::speaks_v1(no), "{no}");
     }
-}
-
-#[test]
-fn the_freeze_feature() {
-    let api = Api::parse(&changed(API_JSON, |v| {
-        v["features"] = json!(["status", "limit", "freeze"])
-    }))
-    .unwrap();
-    assert!(api.has(FREEZE));
-    assert!(!Api::parse(API_JSON).unwrap().has(FREEZE));
-}
-
-/// `tehas thaw` takes an issue and `--json`, nothing else.
-#[test]
-fn thaw_takes_an_issue() {
-    assert_eq!(thaw_args(12).unwrap(), ["thaw", "12", "--json"]);
-    assert_eq!(thaw_args(0), None);
-}
-
-/// Every field of the answer is needed: one left out is not read as false,
-/// and another API version is refused.
-#[test]
-fn a_freeze_answer_needs_every_field() {
-    let whole = r#"{"api": 1, "issue": 12, "running": false, "asked": false, "frozen": false}"#;
-    let f = Freeze::parse(whole).unwrap();
-    assert!(!f.running && !f.asked && !f.frozen);
-    for field in ["issue", "running", "asked", "frozen"] {
-        let text = changed(whole, |v| {
-            v.as_object_mut().unwrap().remove(field);
-        });
-        assert!(Freeze::parse(&text).is_err(), "{field}");
-    }
-    assert!(Freeze::parse(&changed(whole, |v| v["api"] = json!(2))).is_err());
 }
 
 /// `cycle-writes` is a feature industry uses when a factory has it.

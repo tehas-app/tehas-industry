@@ -90,7 +90,7 @@ stops the generator with its path rather than dropping names.
 | The `industry` commands and their flags | Public. The two usage texts are the list | `command`, `flag` |
 | `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. `industry <words>` itself works as before through 1.x; 2.0 may retire it. A file of that name that is not a link is left, and `init` says so. `/usr/local/bin/tehas` is the front of the tehas release `vendor/tehas-front.pin` names, put in place by `init` and every upgrade on an x86_64 host, so the host has a `tehas` to type. A `tehas` that is not industry's link is left, and `init` says so | No: industry-host's `machine::PART_PROGRAM` and `front`, and their tests |
 | Exit statuses | Public: the meanings below | `exit`, for the whole program |
-| `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 1`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
+| `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 2`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
 | The secrets' names and the secrets file's grammar | Public. The grammar is the tightened one (#1084, #1106), and `industry settings check --secrets <dir>` lists every line it refuses | `secret`, `file`, `flag` |
 | `factory-api` public items | Public under semver from 1.0. The crate carries industry's version, and a test fails when the two differ. Trimmed to what industry's other crates and the end-to-end tests use: an item only the crate itself reads is `pub(crate)`, and its tests live in the crate | `factory-api` |
@@ -935,6 +935,34 @@ draft line a 1.0.x store holds is still shown as a card, until the draft
 cards go. `stats` still reports `filed`, always 0 now. No `factory-api`
 item changes, so the end-to-end tests are not affected. The distinctive
 names are in `retired.names`.
+
+### The disk guard's thaw is gone
+
+The disk guard stopped freezing cycles in #828, and since then it only
+thawed, with `tehas thaw`, the cycles an earlier guard had frozen. Every
+host has run the thawing guard on a one-minute timer since well before
+1.0, so no 1.0.x finding still lists such a cycle. 2.0 removes the thaw,
+what it read and what it showed (I12, the clean-house annex's item 9).
+`tehas freeze` and `tehas thaw` stay tehas's; industry no longer asks for
+the feature word `freeze`.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `FREEZE` | `factory-api` const, and the `feature-word` `freeze` | The disk guard. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, and none of these reaches it, so they are not affected |
+| `Freeze`, with its fields `issue` and `asked` and `Freeze::parse` | `factory-api` struct | The disk guard. Not the end-to-end tests |
+| `thaw_args` | `factory-api` fn | The disk guard. Not the end-to-end tests |
+| `OPTIONAL` loses `FREEZE`, so its length is 11 | `factory-api` const (its value and array length) | Callers that list the optional words. Not the end-to-end tests |
+| `disk.frozen` and `disk.freezes` | fields of `industry status --json` (`api/status.schema.json`) | Readers of `industry status --json`, the gate's `status --json` among them: the workshop's Disk panel and banner, which no longer show a frozen cycle, and `industry status`, which no longer prints one |
+| `"api": 1` of `industry status --json` becomes `"api": 2` | the view's version | Every reader of the view. Version 1 promised that a field is only added, and 2.0 drops `disk.frozen`, `disk.freezes` and a factory row's `all_hands`, so the view says it is another version rather than keep the fields as empty arrays (the owner's rule: no compatibility levers). The workshop, workshop-sync, gate-client and the millwright are built with the loop in one release and read version 2; a reader that knows only 1 refuses the view. The events inside it keep their own `"api": 1` |
+
+Not on the list, and gone with it, all internal: provision's `disk::thaw`,
+`thaw_call`, `ended`, `freeze_line`, `Hand`, `Freezing` and the finding's
+`frozen` and `freezes`; the `Earlier` variants of `disk::Via` and
+`disk::Act`, which read back a finding written before #1010 or #828; and
+wire's `disk::Frozen` with `Hold::frozen` and `Hold::freezes`. A 1.0.x
+`disk.json` still reads: it holds `frozen` and `freezes`, which the 2.0
+finding ignores, and a `via` and an `act` that 2.0 still knows. The
+distinctive names are in `retired.names`.
 
 ### Decided, and not made yet
 
