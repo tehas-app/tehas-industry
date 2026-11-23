@@ -4287,7 +4287,7 @@ fn obeyas_view_holds_what_its_container_reads() {
     );
     assert_eq!(
         o.gateway.as_ref().map(|g| g.url.as_str()),
-        Some("http://192.0.2.1:8480/")
+        Some("http://192.0.2.1:8480")
     );
     let Backend::Incus { image, .. } = &s.backend;
     assert_eq!(&o.image, image);
