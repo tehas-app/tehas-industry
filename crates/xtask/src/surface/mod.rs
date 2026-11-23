@@ -277,6 +277,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         FLEET_UNLOCK,
         settings::SOURCE,
         settings::OBEYA_VIEW,
+        settings::ARCHIVE_VIEW,
     ];
     files.extend(ROUTES.iter().map(|r| r.file));
     files.extend(factory_api::MODULES.iter().map(|(f, _)| *f));
@@ -650,7 +651,7 @@ fn compared_with(file: &syn::File, field: &str) -> BTreeSet<String> {
 /// the gateway keys of the parts that are callers by a fixed name.
 fn secrets(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     let src = settings::SOURCE;
-    for rel in [src, ANALYTICS, WORKSHOP_RS, CREDS] {
+    for rel in [src, settings::ARCHIVE_VIEW, ANALYTICS, WORKSHOP_RS, CREDS] {
         for (_, v) in code.str_consts(rel)? {
             let name = v.starts_with("INDUSTRY_")
                 && !v.ends_with('_')

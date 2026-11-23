@@ -1835,7 +1835,7 @@ async fn the_snapshot_carries_the_features_the_settings_derive() {
     );
 
     s.gateway = Some(gateway(&d.join("records.jsonl")));
-    s.archive = Some(settings::Archive {
+    s.archive = Some(settings::view::archive::Section {
         dir: d.join("archive"),
     });
     let snap = industry_loop::status::snapshot(&s, &m, T);

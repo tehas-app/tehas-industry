@@ -71,7 +71,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use settings::{Disk, DiskLine, Settings};
+use settings::Settings;
+use settings::view::disk::{Line as DiskLine, Section as Disk};
 pub use wire::disk::{Fs, Hold, State};
 
 use factory_api::{

@@ -3219,7 +3219,7 @@ fn archive_loads_an_absolute_dir() {
     repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}"));
     assert_eq!(
         repo.load().unwrap().archive,
-        Some(settings::Archive {
+        Some(settings::view::archive::Section {
             dir: PathBuf::from("/var/lib/industry/archive")
         })
     );
@@ -5146,7 +5146,7 @@ fn warehouse_loads_its_url() {
     repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}{WAREHOUSE}"));
     assert_eq!(
         repo.load().unwrap().warehouse,
-        Some(settings::Warehouse {
+        Some(settings::view::archive::Warehouse {
             url: "http://192.0.2.1:7480".to_owned()
         })
     );
@@ -5425,7 +5425,7 @@ fn every_disk_line_has_its_default() {
     for (line, above, undo, free) in lines {
         assert_eq!(
             line,
-            settings::DiskLine {
+            settings::view::disk::Line {
                 above,
                 undo,
                 free_bytes: free
@@ -5433,7 +5433,7 @@ fn every_disk_line_has_its_default() {
         );
         assert_eq!(line.above - line.undo, 5, "{line:?}");
     }
-    assert_eq!(disk, settings::Disk::default());
+    assert_eq!(disk, settings::view::disk::Section::default());
 }
 
 /// Each key moves its own line and leaves the rest at the default.
@@ -5451,13 +5451,13 @@ fn a_disk_line_is_moved_alone() {
     assert_eq!(disk.pool, "big");
     assert_eq!(
         disk.hold,
-        settings::DiskLine {
+        settings::view::disk::Line {
             above: 88,
             undo: 84,
             free_bytes: 20_000_000_000
         }
     );
-    assert_eq!(disk.prune, settings::Disk::default().prune);
+    assert_eq!(disk.prune, settings::view::disk::Section::default().prune);
 }
 
 /// The gone pause step's keys still load, change nothing, and each is said
@@ -5473,7 +5473,7 @@ fn the_pause_keys_load_and_are_said_as_no_longer_used() {
         ),
     );
     let s = repo.load().unwrap();
-    assert_eq!(s.disk, settings::Disk::default());
+    assert_eq!(s.disk, settings::view::disk::Section::default());
     for key in ["pause_above", "pause_undo", "pause_free_bytes"] {
         assert!(
             s.notes
