@@ -361,6 +361,23 @@ impl Envelope {
         }
     }
 
+    /// The event's identity as a stream of many factories writes it,
+    /// `<source> <name> <key>` (tehas's events spec, "The front end"): a key
+    /// is unique only within its name and its factory. None without a
+    /// source, and for an unknown event.
+    pub fn id(&self) -> Option<String> {
+        let source = self.source.as_ref()?;
+        let name = self.event.name();
+        (name != Name::Unknown).then(|| {
+            format!(
+                "{} {} {}",
+                source.as_str(),
+                name.as_str(),
+                self.key.as_str()
+            )
+        })
+    }
+
     /// One line for the log: the factory, the name, the key and the time of
     /// the fact.
     pub fn line(&self) -> String {

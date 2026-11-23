@@ -79,3 +79,21 @@ fn a_reader_takes_only_its_version() {
     none.as_object_mut().unwrap().remove("api");
     assert!(read(none).is_err(), "no api, no view");
 }
+
+/// The schema's list of event names is a copy of `Name::ALL`: the two
+/// cannot part unseen.
+#[test]
+fn the_schema_names_every_event_and_no_other() {
+    let names: Vec<&str> = wire::events::Name::ALL
+        .into_iter()
+        .map(wire::events::Name::as_str)
+        .collect();
+    let schema = json(SCHEMA);
+    let listed: Vec<&str> = schema["$defs"]["event"]["properties"]["event"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(listed, names);
+}

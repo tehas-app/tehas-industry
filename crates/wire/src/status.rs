@@ -8,6 +8,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Seconds;
+use crate::events::Envelope;
 use crate::hold::Hold;
 use crate::line;
 use crate::liveness;
@@ -41,6 +42,11 @@ pub struct Snapshot {
     /// snapshot written before this existed still reads.
     #[serde(default)]
     pub disk: Option<Disk>,
+    /// The newest events the loop raised, oldest first, each with its
+    /// factory as `source`: what the workshop's `/obeya` stream relays.
+    /// Default, so a snapshot written before this existed still reads.
+    #[serde(default, with = "events_read")]
+    pub events: Vec<Envelope>,
 }
 
 /// The version of [`View`] that `industry status --json` prints in `api`. A
@@ -84,7 +90,60 @@ pub struct View {
     /// command reads the host's record when it prints the view.
     #[serde(default)]
     pub skill_repos: Vec<SkillRepo>,
+    /// The newest events the loop raised, oldest first, at most
+    /// [`EVENTS_KEPT`], each with its factory as `source`. The workshop sends
+    /// the ones it has not seen on the `/obeya` stream of their factory.
+    #[serde(default, with = "events_read")]
+    pub events: Vec<Envelope>,
 }
+
+/// The events list, read and written one envelope at a time: an envelope
+/// that does not read, or names an event this copy does not know, is
+/// dropped, so one bad item never refuses the whole view, and an unknown one
+/// is never written.
+mod events_read {
+    use serde::de::IgnoredAny;
+    use serde::ser::SerializeSeq;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::events::{Envelope, Event};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Item {
+        Read(Box<Envelope>),
+        Not(IgnoredAny),
+    }
+
+    fn known(e: &Envelope) -> bool {
+        !matches!(e.event, Event::Unknown)
+    }
+
+    // serde's `with` hands the field to this by reference.
+    #[allow(clippy::ptr_arg)]
+    pub fn serialize<S: Serializer>(events: &Vec<Envelope>, s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(None)?;
+        for e in events.iter().filter(|e| known(e)) {
+            seq.serialize_element(e)?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Envelope>, D::Error> {
+        Ok(Vec::<Item>::deserialize(d)?
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Read(e) if known(&e) => Some(*e),
+                _ => None,
+            })
+            .collect())
+    }
+}
+
+/// The most events a view carries. The workshop reads the view every 30
+/// seconds, and the loop raises a few events a turn, so this covers several
+/// turns of every factory.
+pub const EVENTS_KEPT: usize = 64;
 
 /// `api` as a reader takes it: [`API`], or an error that names the version.
 fn api<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -110,6 +169,7 @@ impl View {
             features,
             lines,
             disk,
+            events,
         } = snapshot;
         View {
             api: API,
@@ -121,7 +181,25 @@ impl View {
             lines,
             disk,
             skill_repos,
+            events,
         }
+    }
+
+    /// The events of this view that `before`, the view read last, did not
+    /// hold, oldest first. With no view read before, none: what was raised
+    /// before the reader watched is not news. An envelope without a source
+    /// is never news, since no stream could say whose it is.
+    pub fn news(&self, before: Option<&View>) -> Vec<Envelope> {
+        let Some(before) = before else {
+            return Vec::new();
+        };
+        let seen: std::collections::BTreeSet<String> =
+            before.events.iter().filter_map(Envelope::id).collect();
+        self.events
+            .iter()
+            .filter(|e| e.id().is_some_and(|id| !seen.contains(&id)))
+            .cloned()
+            .collect()
     }
 }
 

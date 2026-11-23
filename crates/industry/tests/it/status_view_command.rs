@@ -88,3 +88,39 @@ fn the_command_prints_the_sample() {
     valid(&with);
     assert_eq!(with["usage"]["day_totals"][0]["input"], 7);
 }
+
+/// A snapshot whose events hold one that does not read and one of an event
+/// this copy does not know still prints, with neither: one bad envelope
+/// never stops the view.
+#[test]
+fn a_snapshot_with_a_bad_event_prints_without_it() {
+    let d = TestDir::new("industry-status-bad-event");
+    let mut snap = json(SAMPLE);
+    let o = snap.as_object_mut().unwrap();
+    o.remove("api");
+    o.remove("skill_repos");
+    let good = snap["events"][0].clone();
+    snap["events"] = serde_json::json!([
+        {"api": 1, "source": "acme-web", "when": "after", "key": "a b", "at": "now",
+         "event": "cycle.ended", "data": {}},
+        good,
+        {"api": 1, "source": "acme-web", "when": "after", "key": "7",
+         "at": "2026-10-29T13:10:00Z", "event": "thing.happened", "data": {}},
+    ]);
+    std::fs::write(
+        d.join(industry_loop::status::STATUS),
+        serde_json::to_vec(&snap).unwrap(),
+    )
+    .unwrap();
+    let state = d.to_path_buf();
+    let (code, out, err) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &state,
+        Path::new("--json"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let printed = json(&out);
+    valid(&printed);
+    assert_eq!(printed["events"], serde_json::json!([good]));
+}
