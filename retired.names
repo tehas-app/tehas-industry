@@ -656,6 +656,24 @@ achievements::gate_history	#1602
 # the workshop's program under its old names.
 \bOLD_WORKSHOP_COPY\b	#1600
 industry-foreman	#1600
+# Industry's own MCP server, removed in I12 by the owner's decision: it was
+# building and no release started it. industry upgrade drops [mcp] from
+# industry.toml (settings::rewrite_industry) and unsets the caller key
+# (settings::unused_secrets), so the table and the secret's name stay out of
+# this list. The industry-mcp command, mcp::Client and mcp::records stay.
+mcp::server	#1605
+\bFactorySecrets\b	#1605
+\bMcpOptions\b	#1605
+\bMcpFile\b	#1605
+\bmcp_caller_key_env\b	#1605
+\bother_key_of\b	#1605
+\bis_mcp_key_env\b	#1605
+\bMCP_KEY_MIN\b	#1605
+\bindustry_schedule\b	#1605
+\bindustry_spend\b	#1605
+\bSchedulePool\b	#1605
+status::schedule	#1605
+no such factory for this key	#1605
 # I7 step 16, first settings views: the engineer's and industry-fleet's
 # sections moved into settings::view, as view::engineer::Limits and
 # view::fleet::Industry.

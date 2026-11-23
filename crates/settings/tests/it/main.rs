@@ -3,7 +3,6 @@
 //! dependency in it again.
 
 mod atomic;
-mod caller_key;
 mod edit;
 mod envfile;
 mod release_gate;

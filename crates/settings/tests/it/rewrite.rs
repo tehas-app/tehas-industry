@@ -207,7 +207,7 @@ fn the_cycle_token_is_unset() {
 }
 
 /// A secret under the workshop's names before the renames is unset in any
-/// layer, so no 2.0 host holds one that `[mcp] key_env` could name.
+/// layer, so no 2.0 host holds one.
 #[test]
 fn a_secret_under_an_old_workshop_name_is_unset() {
     let names = |text: &str| -> Vec<String> {
@@ -297,4 +297,81 @@ fn the_per_role_apps_secrets_are_unset() {
         );
     }
     assert!(!layer.is_empty() && unset.iter().all(|(_, why)| !why.contains("b2xk")));
+}
+
+/// Industry's own MCP server's caller key: an operator set it by hand for
+/// `[mcp]`, which 1.0 accepted, so a 1.0.x layer may hold it.
+#[test]
+fn the_mcp_caller_key_is_unset() {
+    let case =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unused-secrets/mcp-caller");
+    let layer = read(&case.join("layer.env"));
+    let unset = settings::unused_secrets(&layer);
+    let names: Vec<&str> = unset.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        read(&case.join("unset.txt")).lines().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        unset[0].1,
+        "INDUSTRY_GATEWAY_KEY_MCP_CALLER unset: the caller key of industry's own MCP server, \
+         which 2.0 removes"
+    );
+}
+
+/// 1.0 loaded `[mcp]`; 2.0 knows no such table, so the tree loads only
+/// once the rewrite has taken it out.
+#[test]
+fn a_tree_with_the_mcp_table_loads_once_rewritten() {
+    let dir = old_tree();
+    let industry = dir.join("industry.toml");
+    let text = format!(
+        "{}\n[mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_GATEWAY_KEY_MCP_CALLER\"\nfactories = [\"acme-web\"]\n",
+        read(&industry)
+    );
+    std::fs::write(&industry, text).unwrap();
+    let refused = settings::load(&dir).unwrap_err().0.join("\n");
+    assert!(refused.contains("mcp"), "{refused}");
+
+    let rewrite = settings::rewrite(&dir).unwrap();
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    assert!(
+        said.iter()
+            .any(|c| c.starts_with("industry.toml: [mcp] dropped: ")),
+        "{said:#?}"
+    );
+    rewrite.write().unwrap();
+    assert!(!read(&industry).contains("[mcp]"));
+    assert!(settings::load(&dir).is_ok());
+}
+
+/// A name `industry upgrade` unsets holds no live key: the upgrade would
+/// delete it. The per-role apps' secrets, millwright's token, every secret
+/// under the workshop's names before the renames and the MCP server's
+/// caller key are each one.
+#[test]
+fn a_name_the_upgrade_unsets_is_named() {
+    for unset in [
+        "INDUSTRY_GITHUB_APP_INSTALLATION",
+        "INDUSTRY_WORKSHOP_APP_KEY",
+        "INDUSTRY_WORKSHOP_CLIENT_ID",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+        "INDUSTRY_CONCIERGE_APP_KEY",
+        "INDUSTRY_OAUTH_CLIENT_SECRET",
+        "INDUSTRY_MILLWRIGHT_TOKEN",
+        "INDUSTRY_FOREMAN_APP_KEY",
+        "INDUSTRY_CHAT_ANYTHING",
+        "INDUSTRY_GATEWAY_KEY_MCP_CALLER",
+        "GH_CYCLE_TOKEN",
+    ] {
+        assert!(settings::is_unused_secret(unset), "{unset}");
+    }
+    for kept in [
+        "INDUSTRY_WORKSHOP_GATE_KEY",
+        "INDUSTRY_CHAT",
+        "INDUSTRY_MODEL_TOKEN_MAIN",
+        "INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
+    ] {
+        assert!(!settings::is_unused_secret(kept), "{kept}");
+    }
 }

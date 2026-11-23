@@ -10,7 +10,6 @@ pub mod chat;
 mod reads;
 pub mod records;
 pub mod scores;
-pub mod server;
 pub mod verbs;
 
 pub use reads::{FactoryTool, SessionsAsk};

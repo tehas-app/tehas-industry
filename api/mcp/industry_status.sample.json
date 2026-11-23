@@ -1,6 +1,0 @@
-{
-  "api": 1,
-  "factory": "industry",
-  "industry": "ready",
-  "factories": ["acme-web", "acme-api"]
-}

@@ -666,8 +666,6 @@ pub struct Settings {
     pub wizard: Option<Wizard>,
     /// Obeya, when industry runs it.
     pub obeya: Option<Obeya>,
-    /// The industry MCP server, when industry runs it (docs/mcp.md).
-    pub mcp: Option<McpOptions>,
     /// The people who call the gateway from their own machines, by name.
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
@@ -774,7 +772,6 @@ impl Settings {
             ("concierge", self.concierge.is_some()),
             ("wizard", self.wizard.is_some()),
             ("obeya", self.obeya.is_some()),
-            ("mcp", self.mcp.is_some()),
             ("developers", !self.developers.is_empty()),
             ("archive", self.archive.is_some()),
             ("engineer", self.engineer.is_some()),
@@ -1500,27 +1497,6 @@ pub const CONCIERGE_LABEL_DEFAULT: &str = "Ask the concierge";
 /// The longest label `tehas panel set` takes.
 const CONCIERGE_LABEL_MAX: usize = 24;
 
-/// The industry MCP server (docs/mcp.md): the read-only endpoint that answers
-/// for several factories at once, behind one caller key of its own.
-///
-/// ```toml
-/// [mcp]
-/// listen = "127.0.0.1:8492"              # the address and port it serves
-/// key_env = "INDUSTRY_GATEWAY_KEY_MCP_CALLER"  # the variable holding the caller's key
-/// factories = ["acme-web"]               # the factories that key may read
-/// ```
-///
-/// The key is read like every other secret of `industry.toml`: a variable name,
-/// and the value in industry's secrets. The key for each factory named stays
-/// [`mcp_key_env`]'s, as it is for the chat, and a `[mcp] key_env` naming one
-/// of those is refused: see [`is_mcp_key_env`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct McpOptions {
-    pub listen: std::net::SocketAddr,
-    pub key_env: String,
-    pub factories: Vec<String>,
-}
-
 /// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
 /// and from each factory it decides for, what its `instance.env` says of
 /// the millwright's grant.
@@ -1986,33 +1962,13 @@ pub fn developer_key_env(name: &str) -> String {
     format!("{GATEWAY_KEY_PREFIX}DEV_{}", env_suffix(name))
 }
 
-/// What every key that reads a factory through industry's MCP is named with.
-/// [`mcp_key_env`] starts with it; [`mcp_caller_key_env`] deliberately does
-/// not, so one variable cannot both open the server and read a factory. A
-/// `[mcp] key_env` naming one of these names is refused, because that field
-/// holds the caller's key and not a factory's: see [`other_key_of`].
+/// What every key that reads a factory through industry's MCP is named with:
+/// see [`mcp_key_env`].
 pub const MCP_KEY_PREFIX: &str = "INDUSTRY_MCP_KEY_";
 /// The variable in industry's secrets holding the key for factory
 /// `project`'s MCP server.
 pub fn mcp_key_env(project: &str) -> String {
     format!("{MCP_KEY_PREFIX}{}", env_suffix(project))
-}
-
-/// The variable in industry's secrets holding the one key the industry MCP
-/// server takes from its callers (docs/mcp.md). `GATEWAY_KEY_PREFIX` is what
-/// every caller key of industry is named with, so a caller of this server is
-/// named like a caller of the gateway. It is deliberately not a
-/// [`MCP_KEY_PREFIX`] name — those hold a key that reads a factory, and one
-/// variable must not both open this server and read a factory with it.
-///
-/// `industry init` does not generate it, and does not generate a factory's
-/// [`mcp_key_env`] for a `[mcp]` section either: the keys that section names
-/// are the ones `[workshop]` and `[concierge]` already generate for the factories
-/// they read, and no release program starts this server yet (issue #112,
-/// "Later parts"). An operator sets the caller's key by hand, as docs/mcp.md
-/// says.
-pub fn mcp_caller_key_env() -> String {
-    format!("{GATEWAY_KEY_PREFIX}MCP_CALLER")
 }
 
 /// The variable in industry's secrets holding the concierge's dashboard key
@@ -2032,20 +1988,21 @@ fn env_suffix(name: &str) -> String {
 /// The gateway keys of industry's own callers, each with whose it is. A
 /// factory whose [`gateway_key_env`] is one of these would be handed that
 /// caller's key, and be that caller at the gateway.
-fn own_gateway_keys() -> [(String, &'static str); 3] {
+fn own_gateway_keys() -> [(String, &'static str); 2] {
     [
         (gateway_key_env(MILLWRIGHT), "millwright and the workshop"),
         (gateway_key_env(CONCIERGE), "the concierge"),
-        (mcp_caller_key_env(), "the industry MCP server's caller"),
     ]
 }
 
 /// Why a factory may not be named `name`, whatever else the settings hold;
 /// None when it may. A name of industry's own is refused even while the
 /// part it names is not set, so turning that part on later never meets a
-/// factory that already holds its key. So is any name whose secret would be
-/// one of industry's own (`mcp-caller`). A developer `alice` beside a
-/// factory `dev-alice` is refused with the developer, in `load`.
+/// factory that already holds its key. So is any name whose gateway key
+/// would be one of industry's own, or a name `industry upgrade` unsets
+/// (`mcp-caller`): the upgrade would delete that factory's key. A developer
+/// `alice` beside a factory `dev-alice` is refused with the developer, in
+/// `load`.
 pub fn reserved_factory_name(name: &str) -> Option<String> {
     if [
         CHAT_NAME,
@@ -2072,6 +2029,11 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
         ));
     }
     let key = gateway_key_env(name);
+    if is_unused_secret(&key) {
+        return Some(format!(
+            "its gateway key would be {key}, a name industry upgrade unsets; pick another project name"
+        ));
+    }
     own_gateway_keys()
         .into_iter()
         .find(|(k, _)| *k == key)
@@ -2130,11 +2092,6 @@ fn secret_owners(
 
 /// A gateway key is at least this long, so it cannot be guessed.
 pub const GATEWAY_KEY_MIN: usize = 32;
-
-/// A caller's key of the industry MCP server is at least this long, and holds
-/// only what one tehas MCP key may hold, so a key industry gives a caller is
-/// one tehas would take from a file: see [`is_mcp_key`].
-pub const MCP_KEY_MIN: usize = GATEWAY_KEY_MIN;
 
 /// The settings of a factory's MCP server, which industry sets for a
 /// factory in `[workshop]` or `[concierge]` (tehas `host/docs/mcp-server.md`,
@@ -2465,7 +2422,6 @@ struct IndustryFile {
     concierge: Option<ConciergeFile>,
     wizard: Option<WizardFile>,
     obeya: Option<ObeyaFile>,
-    mcp: Option<McpFile>,
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
@@ -2508,17 +2464,6 @@ struct FleetFile {
 struct FleetIndustryFile {
     factories: Option<Vec<String>>,
     tag: Option<String>,
-}
-
-/// `[mcp]` as written. Each key is optional so the section can say what it
-/// is malformed about; [`mcp`] is what refuses a section that is.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct McpFile {
-    listen: Option<String>,
-    key_env: Option<String>,
-    #[serde(default)]
-    factories: Vec<String>,
 }
 
 /// `[archive]` as written: only `dir`, whose absoluteness [`load`] checks.
@@ -4118,14 +4063,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
-    let token_envs: Vec<&str> = gateway
-        .iter()
-        .flat_map(|g| g.servers.values().flatten())
-        .filter_map(|s| s.token_env.as_deref())
-        .collect();
-    let mcp = file
-        .mcp
-        .and_then(|m| mcp(m, &factories, &token_envs, &refused, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
     let disk_file = file.disk.unwrap_or_default();
     notes.extend(disk_file.gone());
@@ -4209,7 +4146,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             concierge,
             wizard,
             obeya,
-            mcp,
             archive,
             warehouse,
             fleet,
@@ -5510,101 +5446,6 @@ fn millwright(
     })
 }
 
-/// `[mcp]`: the industry MCP server's own settings (docs/mcp.md). Three keys,
-/// each required, and all three checked before the section gives anything
-/// back: the listen address parses and has a port of its own, `key_env` names
-/// a variable of industry's secrets that is not one of the server's own key
-/// names, and every factory named is one of `factories/` (AGENTS.md rule 2).
-/// The key's value is read by the server, not here: it never appears in a
-/// problem, a log line or a command line (rule 5).
-fn mcp(
-    m: McpFile,
-    factories: &BTreeMap<String, Factory>,
-    token_envs: &[&str],
-    refused: &Refused,
-    problems: &mut Vec<String>,
-) -> Option<McpOptions> {
-    let start = problems.len();
-    let listen = match &m.listen {
-        Some(text) => match text
-            .parse::<std::net::SocketAddr>()
-            .ok()
-            .filter(|a| a.port() != 0)
-        {
-            Some(a) => Some(a),
-            None => {
-                problems.push(format!(
-                    "industry.toml: mcp listen {text:?} is not an address with a port of its own"
-                ));
-                None
-            }
-        },
-        None => {
-            problems.push(
-                "industry.toml: [mcp] needs listen: the address and port it serves".to_owned(),
-            );
-            None
-        }
-    };
-    let key_env = match &m.key_env {
-        Some(var) if !is_industry_env(var) => {
-            problems.push(format!(
-                "industry.toml: mcp key_env {var:?} is not a variable of industry's secrets: INDUSTRY_ and upper case; use {}",
-                mcp_caller_key_env()
-            ));
-            None
-        }
-        Some(var) => match other_key_of(
-            var,
-            // A refused factory's key is still its own.
-            factories.keys().chain(refused.keys()).map(String::as_str),
-            token_envs.iter().copied(),
-        ) {
-            None => Some(var.clone()),
-            Some(held) => {
-                problems.push(format!(
-                    "industry.toml: mcp key_env {var:?} holds {held}, and the caller's key must be a key of its own; use {}",
-                    mcp_caller_key_env()
-                ));
-                None
-            }
-        },
-        None => {
-            problems.push(
-                "industry.toml: [mcp] needs key_env: the variable that holds the caller's key"
-                    .to_owned(),
-            );
-            None
-        }
-    };
-    if m.factories.is_empty() {
-        problems.push(
-            "industry.toml: mcp factories is empty; name the factories the key may read".to_owned(),
-        );
-    }
-    for (i, name) in m.factories.iter().enumerate() {
-        if m.factories[..i].contains(name) {
-            problems.push(format!(
-                "industry.toml: mcp factory {name:?} is named twice"
-            ));
-            continue;
-        }
-        if !factories.contains_key(name) && !refused.contains_key(name) {
-            problems.push(format!(
-                "industry.toml: mcp factory {name:?} is not in factories/"
-            ));
-        }
-    }
-    if problems.len() != start {
-        return None;
-    }
-    Some(McpOptions {
-        listen: listen?,
-        key_env: key_env?,
-        factories: m.factories,
-    })
-}
-
 /// The archive's settings: `[archive]` in industry.toml, read by nothing until
 /// the `archive` operation of spec `2026-10-17-industry.md` ("Backends") gets
 /// its command. `dir` is the export's destination: `tehas export` runs into
@@ -5828,77 +5669,6 @@ fn fleet(
         })
         .collect();
     Some(industries)
-}
-
-/// Whether `var` holds the key of one tehas factory's MCP server: the name
-/// [`mcp_key_env`] gives a factory, and any name of the same
-/// [`MCP_KEY_PREFIX`] shape. One of the families [`other_key_of`] keeps out
-/// of `[mcp] key_env`.
-pub fn is_mcp_key_env(var: &str) -> bool {
-    var.strip_prefix(MCP_KEY_PREFIX).is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    })
-}
-
-/// What `var` already holds when it is a variable industry gives another
-/// key, or None when it may hold the industry MCP server's caller key.
-///
-/// One variable must never both open that server and read a factory, or
-/// open anything else: whoever is handed its value would hold both. The
-/// rule asks the names industry makes, not a shape: every name of
-/// [`MCP_KEY_PREFIX`] (a factory's MCP key), of
-/// [`CONCIERGE_MCP_KEY_PREFIX`] (the concierge's), of [`GATEWAY_KEY_PREFIX`]
-/// but [`mcp_caller_key_env`] itself (a gateway caller's), the workshop's
-/// secrets, the fixed names of the apps, the wizard, Obeya, the engineer,
-/// the warehouse and the deploy token, the names `industry upgrade` unsets
-/// ([`is_unused_secret`]), each `token_env` of a model server, and the gateway key
-/// of each factory in `factories`, which a factory named `mcp-caller` would
-/// share with the caller.
-pub fn other_key_of<'a>(
-    var: &str,
-    factories: impl IntoIterator<Item = &'a str>,
-    token_envs: impl IntoIterator<Item = &'a str>,
-) -> Option<String> {
-    const FIXED: [&str; 10] = [
-        GITHUB_APP_KEY,
-        GITHUB_CLIENT_ID,
-        GITHUB_CLIENT_SECRET,
-        GITHUB_APP_ID,
-        FACTORY_APP_KEY,
-        ENGINEER_GATEWAY_KEY,
-        WIZARD_KEY,
-        OBEYA_KEY,
-        WAREHOUSE_ARCHIVE_KEY,
-        DEPLOY_TOKEN,
-    ];
-    if is_unused_secret(var) {
-        return Some("a name industry upgrade unsets, which 2.0 does not read".to_owned());
-    }
-    if is_mcp_key_env(var) {
-        return Some("a factory's MCP key".to_owned());
-    }
-    if var.starts_with(CONCIERGE_MCP_KEY_PREFIX) {
-        return Some("the concierge's key for a factory's MCP server".to_owned());
-    }
-    if let Some(f) = factories.into_iter().find(|f| gateway_key_env(f) == var) {
-        return Some(format!("factory {f}'s gateway key"));
-    }
-    if var.starts_with(GATEWAY_KEY_PREFIX) && var != mcp_caller_key_env() {
-        return Some("a caller's key of the gateway".to_owned());
-    }
-    if var.starts_with(WORKSHOP_SECRET_PREFIX) {
-        return Some("a secret of the workshop".to_owned());
-    }
-    if FIXED.contains(&var) {
-        return Some("a key of industry's own".to_owned());
-    }
-    if token_envs.into_iter().any(|t| t == var) {
-        return Some("a model server's token".to_owned());
-    }
-    None
 }
 
 /// The host of an origin, see [`is_origin`]: without its scheme and port.
