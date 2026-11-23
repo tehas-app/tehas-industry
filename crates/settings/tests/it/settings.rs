@@ -4040,9 +4040,11 @@ fn obeyas_door_is_caddy_on_the_bridge_never_obeyas_container() {
     assert_eq!(door, "192.0.2.1:80".parse().unwrap());
     let (bridge, _) = settings::bridge::bridge(&s).unwrap();
     assert_ne!(door.ip(), settings::bridge::obeya_address(bridge));
-    // The same tree without `[obeya]` has no door.
+    // The tree before `obeya_repo` adds Obeya (no `[obeya]`, no `[workshop]
+    // obeya`, which the loader refuses without `[obeya]`) has no door.
     let s = workshop_repo().load().unwrap();
-    assert!(settings::bridge::obeya_door(&s).is_err());
+    let why = settings::bridge::obeya_door(&s).unwrap_err();
+    assert!(why.contains("no [obeya]"), "{why}");
 }
 
 #[test]
@@ -4829,8 +4831,8 @@ fn wizard_is_on_while_the_wizard_field_is_some() {
 
 #[test]
 fn obeya_is_on_while_the_obeya_field_is_some() {
-    // The field is the loader's alone, so the same tree without `[obeya]`
-    // stands for it set to none.
+    // The field is the loader's alone, so the tree before `obeya_repo` adds
+    // Obeya (no `[obeya]`, no `[workshop] obeya`) stands for it set to none.
     let s = obeya_repo().load().unwrap();
     assert!(s.features().contains(&"obeya"), "{:?}", s.features());
     let s = workshop_repo().load().unwrap();

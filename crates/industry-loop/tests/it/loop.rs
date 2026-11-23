@@ -135,10 +135,14 @@ impl Backend for Fake {
 }
 
 /// The example tree, loaded. It has no `[engineer]`, `[fleet]` or `[obeya]`,
-/// fields only the loader sets; a test sets the public fields it needs.
+/// fields only the loader sets, and stops here if it gains one; a test sets
+/// the public fields it needs.
 fn loaded() -> Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    settings::load(&root).unwrap()
+    let s = settings::load(&root).unwrap();
+    assert!(!s.engineer_on() && !s.obeya_on());
+    assert!(settings::view::fleet::Fleet::of(&s).is_err());
+    s
 }
 
 /// The settings of one pool. `budgets` names the factories with a token

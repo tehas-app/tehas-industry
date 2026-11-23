@@ -3,6 +3,8 @@
 //! `[patrol] product = true` allows it. Pure: the settings are loaded
 //! outside.
 
+use std::path::PathBuf;
+
 use settings::{Patrol, Settings};
 
 /// What every patrol command says without `[patrol]`.
@@ -44,4 +46,11 @@ pub fn check(s: &Settings, target: &str) -> Result<(), String> {
 pub fn patrolled(s: &Settings) -> Result<Vec<String>, String> {
     patrol(s)?;
     Ok(s.patrolled().unwrap_or_default())
+}
+
+/// The Rust toolchain a patrol builds with, `[patrol] toolchain`: none
+/// without `[patrol]` or the key. The one answer, for the crate fetch and
+/// for the scan's options.
+pub fn toolchain(s: &Settings) -> Option<PathBuf> {
+    s.patrol.as_ref().and_then(|p| p.toolchain.clone())
 }

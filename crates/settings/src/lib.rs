@@ -753,13 +753,6 @@ impl Settings {
         )
     }
 
-    /// The Rust toolchain a patrol builds with, `[patrol] toolchain`: none
-    /// without `[patrol]` or the key. The one answer, for the patrol's crate
-    /// fetch and for its scan's options.
-    pub fn patrol_toolchain(&self) -> Option<PathBuf> {
-        self.patrol.as_ref().and_then(|p| p.toolchain.clone())
-    }
-
     /// Whether `factory` has Obeya: its own `[workshop] obeya`, else
     /// industry's, else not.
     pub fn obeya(&self, factory: &str) -> bool {
