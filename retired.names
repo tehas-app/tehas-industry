@@ -768,3 +768,12 @@ is frozen by an earlier disk guard	#1629
 # workshop's bridge menu names the concierge instead.
 \bpanel_lines\b	#1635
 tehas panel set	#1635
+# I7 step 16, provision's views: [disk]'s types moved into
+# settings::view::disk as Section and Line, and [archive] and [warehouse]'s
+# into settings::view::archive as Section and Warehouse, with the
+# warehouse's key.
+\bsettings::Disk\b	#1640
+\bsettings::DiskLine\b	#1640
+\bsettings::Archive\b	#1640
+\bsettings::Warehouse\b	#1640
+\bsettings::WAREHOUSE_ARCHIVE_KEY\b	#1640
