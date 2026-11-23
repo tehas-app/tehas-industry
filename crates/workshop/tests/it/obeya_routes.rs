@@ -4729,3 +4729,387 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         }
     }
 }
+
+/// The next server-sent event named `name` on an open stream, as the stream
+/// wrote it: its `id`, `event` and `data` lines and the blank line after.
+async fn next_block(body: &mut Incoming, buf: &mut String, name: &str) -> String {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            while let Some(at) = buf.find("\n\n") {
+                let block: String = buf.drain(..at + 2).collect();
+                if block.lines().any(|l| l == format!("event: {name}")) {
+                    return block;
+                }
+            }
+            let frame = body.frame().await.expect("the stream ended").unwrap();
+            if let Ok(d) = frame.into_data() {
+                buf.push_str(&String::from_utf8_lossy(&d));
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {name} event"))
+}
+
+/// An envelope as industry's loop writes it in its status view.
+fn envelope(source: &str, event: &str, key: &str, at: &str, data: Value) -> Value {
+    json!({"api": 1, "source": source, "when": "after", "key": key, "at": at,
+           "event": event, "data": data})
+}
+
+/// A status view holding `events`, as the gate passes it to the workshop.
+fn status_with(events: &[Value]) -> wire::status::View {
+    serde_json::from_value(json!({
+        "api": 1, "at": 0, "pools": [], "liveness": [], "alerts": [],
+        "features": [], "lines": [], "disk": null, "skill_repos": [],
+        "events": events,
+    }))
+    .unwrap()
+}
+
+const STARTED: &str = "2026-11-18T11:20:00Z";
+const CYCLE: &str = "431@2026-11-18T11:20:00Z";
+
+/// The events of `FACTORY` the loop raised in the sample, oldest first.
+fn sample_events() -> Vec<Value> {
+    vec![
+        envelope(
+            FACTORY,
+            "cycle.started",
+            CYCLE,
+            STARTED,
+            json!({"blueprint": 431, "started": STARTED}),
+        ),
+        envelope(
+            FACTORY,
+            "cycle.parked",
+            CYCLE,
+            "2026-11-18T11:41:00Z",
+            json!({"blueprint": 431, "started": STARTED, "at": "2026-11-18T11:41:00Z",
+                   "step": "develop", "cap": "step-failed:develop",
+                   "failureKind": "verify-failed", "failureCause": "exit-1"}),
+        ),
+        envelope(
+            FACTORY,
+            "cycle.ended",
+            CYCLE,
+            "2026-11-18T11:41:00Z",
+            json!({"blueprint": 431, "started": STARTED, "ended": "2026-11-18T11:41:00Z",
+                   "outcome": "failed", "status": 10, "parked": true}),
+        ),
+        envelope(
+            FACTORY,
+            "factory.limit-changed",
+            "2026-11-18T11:45:00Z",
+            "2026-11-18T11:45:00Z",
+            json!({"state": "ok", "cycles": 2, "plan": true,
+                   "until": "2026-11-18T11:55:00Z", "reason": "industry: priority high"}),
+        ),
+        envelope(
+            FACTORY,
+            "factory.limit-changed",
+            "2026-11-18T11:50:00Z",
+            "2026-11-18T11:50:00Z",
+            json!({"state": "none"}),
+        ),
+    ]
+}
+
+/// The stream relays each event of its factory that a status read brings,
+/// once, as `id: <source> <name> <key>`, `event: <name>` and the envelope:
+/// `events.envelopes.sse`. What the first read held, and another factory's
+/// events, are not sent.
+#[tokio::test]
+async fn the_stream_relays_the_events_of_its_factory_once() {
+    let r = rig().await;
+    let session = r.session().await;
+    let person = [
+        ("x-industry-obeya", OBEYA_KEY),
+        ("x-industry-session", session.as_str()),
+    ];
+    let resp = r
+        .request("GET", &format!("/obeya/f/{FACTORY}/events"), &person, None)
+        .await;
+    let mut body = resp.into_body();
+    let mut buf = String::new();
+    let mut sse = sse_block("queue", &next_event(&mut body, &mut buf, "queue").await);
+
+    let before = envelope(
+        FACTORY,
+        "factory.limit-changed",
+        "2026-11-18T11:00:00Z",
+        "2026-11-18T11:00:00Z",
+        json!({"state": "ok", "cycles": 1, "plan": false}),
+    );
+    r.app.set_status(status_with(std::slice::from_ref(&before)));
+    let mut events = vec![before];
+    for (i, e) in sample_events().into_iter().enumerate() {
+        if i == 1 {
+            events.push(envelope(
+                OFF,
+                "cycle.started",
+                "9@2026-11-18T11:30:00Z",
+                "2026-11-18T11:30:00Z",
+                json!({"blueprint": 9, "started": "2026-11-18T11:30:00Z"}),
+            ));
+        }
+        events.push(e);
+    }
+    r.app.set_status(status_with(&events));
+    // Read again with nothing new: nothing is sent twice.
+    r.app.set_status(status_with(&events));
+    for e in sample_events() {
+        let block = next_block(&mut body, &mut buf, e["event"].as_str().unwrap()).await;
+        let id = format!(
+            "{} {} {}",
+            e["source"].as_str().unwrap(),
+            e["event"].as_str().unwrap(),
+            e["key"].as_str().unwrap()
+        );
+        assert!(block.starts_with(&format!("id: {id}\n")), "{block}");
+        let data: Value = serde_json::from_str(
+            block
+                .lines()
+                .find_map(|l| l.strip_prefix("data: "))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(data, e);
+        sse.push_str(&block);
+    }
+    // A hint after the events: had another one been sent, it would come
+    // first.
+    r.app.board().paused(FACTORY, "a test".into());
+    let next = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(at) = buf.find("\n\n") {
+                return buf.drain(..at + 2).collect::<String>();
+            }
+            let frame = body.frame().await.expect("the stream ended").unwrap();
+            if let Ok(d) = frame.into_data() {
+                buf.push_str(&String::from_utf8_lossy(&d));
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(next.starts_with("event: queue\n"), "{next}");
+    samples::check_text("events.envelopes.sse", &sse);
+}
+
+/// tehas's events spec's two sample envelopes (tehas
+/// `docs/specs/2026-11-22-events.md`, "The envelope", at 2c892c20), the
+/// shape the stream's envelopes are held to. When tehas ships
+/// `api/event-page.schema.json` (its T11.7) and industry vendors it, check
+/// the stream's envelopes against that schema in place of this copy.
+const SPEC_SAMPLES: [&str; 2] = [
+    r#"{"api": 1, "event": "cycle.ended", "when": "after", "key": "12-3",
+ "at": "2026-11-22T13:20:00Z",
+ "data": {"cycle": "12-3", "blueprint": 12, "started": "2026-11-22T11:20:00Z",
+          "ended": "2026-11-22T13:20:00Z", "end": "failed", "outcome": "failed",
+          "status": 10, "parked": true, "change": 9}}"#,
+    r#"{"api": 1, "source": "tehas-tehas", "event": "cycle.started", "when": "after",
+ "key": "12-4", "at": "2026-11-22T13:25:00Z",
+ "data": {"cycle": "12-4", "blueprint": 12, "started": "2026-11-22T13:25:00Z",
+          "how": "approved", "by": "alice"}}"#,
+];
+
+/// Each name's payload fields in tehas's spec ("The payloads"), and the
+/// ones its schemas require ("Schemas").
+fn tehas_payload(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
+    match name {
+        "cycle.started" => (
+            &["cycle", "blueprint", "ticket", "started", "how", "by"],
+            &["cycle", "blueprint", "started", "how"],
+        ),
+        "cycle.parked" => (
+            &[
+                "cycle",
+                "blueprint",
+                "ticket",
+                "at",
+                "end",
+                "step",
+                "cap",
+                "parkReason",
+                "failureKind",
+                "failureCause",
+                "provider",
+                "repeat",
+                "change",
+            ],
+            &["cycle", "blueprint", "at", "end"],
+        ),
+        "cycle.ended" => (
+            &[
+                "cycle",
+                "blueprint",
+                "ticket",
+                "started",
+                "ended",
+                "recorded",
+                "end",
+                "outcome",
+                "status",
+                "parked",
+                "signalled",
+                "change",
+            ],
+            &[
+                "cycle",
+                "blueprint",
+                "started",
+                "ended",
+                "end",
+                "outcome",
+                "parked",
+            ],
+        ),
+        "factory.limit-changed" => (
+            &["set", "state", "cycles", "plan", "until", "reason"],
+            &["state"],
+        ),
+        other => panic!("{other} is not raised on the stream yet"),
+    }
+}
+
+/// What industry's envelopes differ in from tehas's shape until a T11 build
+/// of tehas is vendored (docs/specs/2026-11-23-industry-events.md, "What
+/// waits for tehas"): the required fields the factory does not print yet,
+/// and `started` on `cycle.parked`, which keys the cycle meanwhile. Each
+/// goes when its field comes, and this list with it.
+fn until_t11(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
+    match name {
+        "cycle.started" => (&["cycle", "how"], &[]),
+        "cycle.parked" => (&["cycle", "end"], &["started"]),
+        "cycle.ended" => (&["cycle", "end"], &[]),
+        _ => (&[], &[]),
+    }
+}
+
+/// A whole-second UTC time, as the spec's schemas pattern every time.
+fn is_time(v: &Value) -> bool {
+    v.as_str().is_some_and(|t| {
+        t.len() == 20
+            && chrono::DateTime::parse_from_rfc3339(t).is_ok_and(|d| {
+                d.with_timezone(&chrono::Utc)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                    == t
+            })
+    })
+}
+
+/// The envelope's own shape, as tehas's spec writes it: its fields and
+/// their kinds, `when` only `after`, a key with no white space of at most
+/// 200 characters, and every time whole seconds in UTC.
+fn envelope_errors(e: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    let o = e.as_object().unwrap();
+    for k in o.keys() {
+        if !["api", "source", "event", "when", "key", "at", "data"].contains(&k.as_str()) {
+            errors.push(format!("{k} is no field of the envelope"));
+        }
+    }
+    if e["api"] != 1 {
+        errors.push("api is not 1".into());
+    }
+    if e["when"] != "after" {
+        errors.push("when is not after".into());
+    }
+    if let Some(s) = o.get("source") {
+        let ok = s.as_str().is_some_and(|s| {
+            (1..=64).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+        if !ok {
+            errors.push(format!("source {s} is not a factory's name"));
+        }
+    }
+    let key_ok = e["key"].as_str().is_some_and(|k| {
+        (1..=200).contains(&k.chars().count()) && !k.chars().any(char::is_whitespace)
+    });
+    if !key_ok {
+        errors.push(format!("key {} is not a key", e["key"]));
+    }
+    if !is_time(&e["at"]) {
+        errors.push(format!("at {} is not a whole-second UTC time", e["at"]));
+    }
+    if !e["data"].is_object() {
+        errors.push("data is not an object".into());
+    }
+    errors
+}
+
+/// Each envelope the stream sends has the shape of tehas's spec: the
+/// envelope's fields, the payload's fields of its name and no other, and
+/// its required fields but those that wait for tehas's T11 build. The spec's
+/// own samples pass the same check, so the check is the spec's.
+#[test]
+fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
+    for text in SPEC_SAMPLES {
+        let e: Value = serde_json::from_str(text).unwrap();
+        assert!(envelope_errors(&e).is_empty(), "{:?}", envelope_errors(&e));
+        let name = e["event"].as_str().unwrap();
+        let (fields, required) = tehas_payload(name);
+        let data = e["data"].as_object().unwrap();
+        assert!(data.keys().all(|k| fields.contains(&k.as_str())), "{name}");
+        assert!(required.iter().all(|k| data.contains_key(*k)), "{name}");
+    }
+
+    let sse = std::fs::read_to_string(format!("{}/events.envelopes.sse", samples::DIR)).unwrap();
+    let mut names = Vec::new();
+    for block in sse.split("\n\n").filter(|b| !b.is_empty()) {
+        let line = |p: &str| {
+            block
+                .lines()
+                .find_map(|l| l.strip_prefix(p).map(str::to_owned))
+        };
+        let event = line("event: ").unwrap();
+        if event == "queue" {
+            continue;
+        }
+        let e: Value = serde_json::from_str(&line("data: ").unwrap()).unwrap();
+        assert_eq!(envelope_errors(&e), Vec::<String>::new(), "{block}");
+        assert_eq!(e["source"], FACTORY, "every envelope names its factory");
+        assert_eq!(e["event"], event.as_str(), "the SSE name is the event's");
+        assert_eq!(
+            line("id: ").unwrap(),
+            format!("{} {} {}", FACTORY, event, e["key"].as_str().unwrap())
+        );
+        let (fields, required) = tehas_payload(&event);
+        let (missing, extra) = until_t11(&event);
+        let data = e["data"].as_object().unwrap();
+        for k in data.keys() {
+            assert!(
+                fields.contains(&k.as_str()) || extra.contains(&k.as_str()),
+                "{event}: {k} is no field of tehas's payload"
+            );
+        }
+        let absent: Vec<&str> = required
+            .iter()
+            .copied()
+            .filter(|k| !data.contains_key(*k))
+            .collect();
+        assert_eq!(absent, missing, "{event}: the required fields not filled");
+        if event == "factory.limit-changed" {
+            assert!(is_time(&e["key"]), "tehas keys a limit's change on a time");
+        }
+        for t in ["started", "ended", "at", "until", "set"] {
+            if let Some(v) = data.get(t) {
+                assert!(is_time(v), "{event}: {t} {v}");
+            }
+        }
+        names.push(event);
+    }
+    assert_eq!(
+        names,
+        [
+            "cycle.started",
+            "cycle.parked",
+            "cycle.ended",
+            "factory.limit-changed",
+            "factory.limit-changed"
+        ]
+    );
+}

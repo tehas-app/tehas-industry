@@ -318,3 +318,45 @@ fn a_known_name_whose_data_does_not_read_is_refused() {
                    "at": "2026-11-22T13:20:00Z", "data": {"blueprint": "twelve"}}"#;
     assert!(serde_json::from_str::<Envelope>(text).is_err());
 }
+
+/// A relayed event's identity is `<source> <name> <key>`, as tehas's spec
+/// writes a stream of many factories' ids; without a source there is none.
+#[test]
+fn a_relayed_event_s_id_is_its_source_name_and_key() {
+    let env = Envelope::new(ended());
+    assert_eq!(env.id(), None);
+    let env = env.from(Source::new("acme-web").unwrap());
+    assert_eq!(
+        env.id().as_deref(),
+        Some("acme-web cycle.ended 12@2026-11-22T11:20:00Z")
+    );
+}
+
+/// The workshop sends the events of a status view that the view read
+/// before did not hold, oldest first; a first view holds none that are news.
+#[test]
+fn a_view_s_news_are_the_events_the_last_view_did_not_hold() {
+    let web = Source::new("acme-web").unwrap();
+    let api = Source::new("acme-api").unwrap();
+    let old = Envelope::new(started()).from(web.clone());
+    let end = Envelope::new(ended()).from(web);
+    let other = Envelope::new(started()).from(api);
+    let bare = Envelope::new(ended());
+    let view = |events: Vec<Envelope>| {
+        let mut v: wire::status::View = serde_json::from_value(serde_json::json!({
+            "api": 1, "at": 0, "pools": [], "liveness": [], "alerts": [],
+            "features": [], "lines": [], "disk": null, "skill_repos": [],
+        }))
+        .unwrap();
+        v.events = events;
+        v
+    };
+    let first = view(vec![old.clone()]);
+    assert!(first.news(None).is_empty(), "a first read is not news");
+    let next = view(vec![old.clone(), end.clone(), other.clone(), bare]);
+    assert_eq!(next.news(Some(&first)), [end, other]);
+    assert!(next.news(Some(&next)).is_empty());
+    // The oldest dropped from the view makes no news either.
+    let later = view(vec![old]);
+    assert!(later.news(Some(&next)).is_empty());
+}

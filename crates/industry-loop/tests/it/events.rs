@@ -390,3 +390,54 @@ fn ok_text(text: &str) -> factory_api::factory::Output {
         stderr: String::new(),
     }
 }
+
+/// The status listener keeps what the loop raised for the snapshot, the
+/// newest `EVENTS_KEPT` in the order raised, each with its factory, and a
+/// listener's stop after it hides none of them.
+#[tokio::test]
+async fn the_snapshot_keeps_the_newest_events_raised() {
+    use industry_loop::status::{EVENTS_KEPT, Recent};
+    let fake = Fake::default().with(
+        "a",
+        Machine {
+            status: running_12(),
+            history: ok(&history(&[1])),
+            ..machine()
+        },
+    );
+    let recent = Recent::default();
+    let mut b = Builder::new();
+    recent.listen(&mut b);
+    b.on_any("stops", i16::MAX - 1, |_| Heard::Stop);
+    let events = b.build();
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, &events).await;
+    let kept = recent.envelopes();
+    let names: Vec<String> = kept.iter().filter_map(Envelope::id).collect();
+    assert!(
+        names.contains(&"a cycle.started 12@2025-10-17T11:20:00Z".to_owned()),
+        "{names:?}"
+    );
+    assert!(kept.iter().all(|e| e.source.is_some()));
+
+    // Past the bound, the oldest go first.
+    let more = Recent::default();
+    let mut b = Builder::new();
+    more.listen(&mut b);
+    let d = b.build();
+    let at = rfc3339::parse("2026-11-22T11:20:00Z").unwrap();
+    let source = wire::events::Source::new("a").unwrap();
+    for n in 1..=(EVENTS_KEPT as u64 + 3) {
+        let p = wire::events::CycleStarted {
+            cycle: None,
+            blueprint: n,
+            started: at,
+            how: None,
+            by: None,
+        };
+        d.raise_envelope(&Envelope::new(p).from(source.clone()));
+    }
+    let kept = more.envelopes();
+    assert_eq!(kept.len(), EVENTS_KEPT);
+    assert_eq!(kept[0].key.as_str(), "4@2026-11-22T11:20:00Z");
+}

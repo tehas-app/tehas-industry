@@ -3,9 +3,13 @@
 //! The loop writes a snapshot each turn; the command only reads it, so it
 //! asks no factory anything and works while the loop holds its lock.
 
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
 use decision::{Priority, Seconds};
 use settings::Settings;
-pub use wire::status::{API, Disk, Factory, Pool, SkillRepo, Snapshot, View};
+use wire::events::{Builder, Envelope, Heard};
+pub use wire::status::{API, Disk, EVENTS_KEPT, Factory, Pool, SkillRepo, Snapshot, View};
 
 use crate::control::refresh::{self, Outcome};
 use crate::line;
@@ -90,6 +94,45 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
         features: settings.features().into_iter().map(str::to_owned).collect(),
         lines: Vec::new(),
         disk: memory.disk.clone().map(|hold| Disk { host: None, hold }),
+        events: Vec::new(),
+    }
+}
+
+/// The events the loop raised lately, for the snapshot: a listener of the
+/// loop's dispatcher keeps the newest [`EVENTS_KEPT`], oldest first. The
+/// snapshot is the one way they leave the loop: the gate passes the view to
+/// the workshop, whose `/obeya` stream relays them. Kept in memory only, so
+/// a restarted loop starts with none, which raises nothing twice.
+#[derive(Clone, Default)]
+pub struct Recent(Arc<Mutex<VecDeque<Envelope>>>);
+
+impl Recent {
+    /// The listener's id. It runs right after the log, at the highest
+    /// priority a listener gets, so a listener registered after it cannot
+    /// hide an event from the pages with a stop.
+    pub const LISTENER: &'static str = "status";
+
+    /// Listen to every event `b` raises.
+    pub fn listen(&self, b: &mut Builder) {
+        let kept = self.clone();
+        b.on_any(Self::LISTENER, i16::MAX - 1, move |e| {
+            kept.keep(e.clone());
+            Heard::Go
+        });
+    }
+
+    fn keep(&self, e: Envelope) {
+        let mut kept = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        kept.push_back(e);
+        while kept.len() > EVENTS_KEPT {
+            kept.pop_front();
+        }
+    }
+
+    /// The events kept, oldest first.
+    pub fn envelopes(&self) -> Vec<Envelope> {
+        let kept = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        kept.iter().cloned().collect()
     }
 }
 

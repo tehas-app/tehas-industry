@@ -3,7 +3,8 @@
 Status: partly built, 2026-11-23. Step I11 of
 `docs/plans/2026-11-21-coding-standard-v2.md`. The first pull request
 builds the dispatcher and the events industry raises from its polls. The
-`/obeya` stream comes in the next one.
+second carries them to Obeya's pages on the `/obeya` stream
+(tehas-obeya#102).
 
 ## What this is
 
@@ -71,14 +72,18 @@ and once more where `Event` is read. The check `event-names` in
 
 It is in `wire::events`, beside the names and the payloads. It is shared:
 industry-loop raises from the tick, the industry binary builds the
-dispatcher, and the workshop's stream will listen. wire is the shared crate
-below all three.
+dispatcher, and the workshop reads the envelopes for its stream. wire is
+the shared crate below all three.
 
 - `Builder::on` listens to one name, `Builder::on_any` to every name.
   Each takes an id and an `i16` priority. Higher runs first; equal
   priorities run in the order registered.
 - The log listener runs first, at `i16::MAX`, which no other listener
   gets. One line per event: `<factory>: event <name> <key> at <at>`.
+- The status listener (`industry_loop::status::Recent`) runs next, at
+  `i16::MAX - 1`, registered before any other at that priority, so no
+  later listener's stop hides an event from the pages. It keeps the
+  newest 64 envelopes for the status snapshot (below).
 - `Heard::Stop` calls no later listener. It never undoes the fact.
 - `Heard::Failed` and a caught panic are a `Fault`. The next listener
   runs. The loop logs each fault as one WARN line.
@@ -190,9 +195,86 @@ below is taken in a pull request of its own.
 - **`change.offered`**, with the T11 fields above.
 - **`ticket.acted`, `ticket.closed` and `change.merged`.** Their payloads
   are the ports' types, so they follow I4.
-- **Listeners.** Only the log listens. The `/obeya` stream comes in the
-  next pull request, with an Obeya issue first, and reaches a page as a
-  `CustomEvent` named `tehas:<event>`.
+- **Other listeners.** The log and the status listener only.
+
+## The `/obeya` stream
+
+Agreed with Obeya in tehas-obeya#102, for its step O8. In 2.0 the stream
+of `/obeya/f/<f>/events` carries the envelope of every event industry
+raises about `f`. A page raises each as a `CustomEvent` named
+`tehas:<event>` whose `detail` is the envelope, by the rule of tehas's
+spec, "The front end".
+
+- **Step 1** (this spec's second pull request): `cycle.started`,
+  `cycle.parked`, `cycle.ended`, `factory.limit-changed`, and
+  `question.asked` once it is raised.
+- **Step 2**, after I4: `ticket.acted`, `ticket.closed`, `change.offered`
+  and `change.merged`, with an Obeya issue first.
+
+### How an envelope reaches the workshop
+
+The loop raises in industry-loop's process; the workshop serves the
+stream from its container, and reaches the host only through the gate
+(`industry millwright-gate` over SSH). The envelopes go the way the
+liveness check's alerts already go:
+
+1. The status listener keeps the newest 64 envelopes the loop raised, in
+   memory, oldest first (`industry_loop::status::Recent`).
+2. The loop writes them in its snapshot, `events` of `status.json`, the
+   same turn, after it raised them.
+3. `industry status --json`, which the gate's `status --json` prints,
+   carries them as `events` (`api/status.schema.json`, `$defs/event`).
+4. The workshop reads the status every 30 seconds already
+   (`keep_status`). Each read, it takes the envelopes the read before did
+   not hold (`wire::status::View::news`, by their id) and hands each to
+   the factory's open streams once (`Change::Event`).
+
+Why this way: the loop is the one owner of the events, as of the witness
+that decides them; the workshop decides nothing and keeps no witness of
+its own, so a key, which for a limit is the time industry saw it, is never
+made twice in two ways. No new seam: no new file the workshop reads, no
+new gate verb, no network. The cost is the delay: an event reaches the
+stream up to one loop turn and one status read after the poll that saw
+it, about a minute at most.
+
+### The stream's messages
+
+```
+id: <source> <name> <key>
+event: <name>
+data: <envelope>
+```
+
+- `source` is always set, to the factory's name, and the stream of `f`
+  carries only envelopes whose `source` is `f`. The stream's access rules
+  hold: Obeya's key, the person's session, a factory Obeya is on for, and
+  a person who can read the factory's repository.
+- The id is the relayed event's identity, (`source`, name, key), as
+  tehas's spec writes a stream of many factories.
+- **No replay.** `Last-Event-ID` is ignored. A page that reconnects gets
+  the queue at once, as before, and only the events raised after; it reads
+  the tickets and the ticket again for what it missed. An event raised
+  while the workshop was down, or before its first status read, is not
+  sent: what was raised before the workshop watched is not news.
+- More than 64 events between two status reads would lose the oldest. The
+  loop raises a few a turn, so this does not happen in practice; a page
+  reads the witnesses again either way.
+- The sample is `crates/workshop/tests/samples/obeya/events.envelopes.sse`.
+  A test holds each envelope to tehas's spec's shape: the envelope's
+  fields, each payload's fields and no other, and the required fields but
+  those that wait for T11. tehas's `api/event-page.schema.json` is not
+  vendored yet; when it is, the test checks the sample against it.
+
+### What differs from tehas's page schema until T11
+
+tehas's spec has the kit's `raise` accept what
+`api/event-page.schema.json` accepts. As the spec writes that schema, it
+asks for a cycle id as the key of a `cycle.*` event and for `cycle`, `how`
+and `end`, and its `cycle.parked` has no `started`. Industry's envelopes
+before a T11 build of tehas key a cycle `<issue>@<started>`, leave those
+fields out, and carry `started` on `cycle.parked` for the key (above, "What
+waits for tehas"). To settle with tehas: a page schema that takes an older
+factory's key, or Obeya raising the cycle events only from T11.
 
 ## Plugins
 

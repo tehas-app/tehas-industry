@@ -1755,16 +1755,21 @@ impl App {
     /// (`alerts::said`). A factory with no chat has its alerts on the page
     /// only.
     pub fn set_status(&self, status: Status) {
-        let lines = {
+        let (lines, news) = {
             let mut kept = lock(&self.board.status);
             let lines = crate::alerts::said(kept.as_ref(), &status);
+            let news = status.news(kept.as_ref());
             *kept = Some(status);
-            lines
+            (lines, news)
         };
         for (factory, line) in lines {
             if self.board.tabs.contains_key(&factory) {
                 self.note(&factory, &line);
             }
+        }
+        // Each event once, to the streams open now: no replay.
+        for e in news {
+            let _ = self.board.changes.send(Change::Event(Box::new(e)));
         }
     }
 

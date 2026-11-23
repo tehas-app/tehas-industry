@@ -8,6 +8,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Seconds;
+use crate::events::Envelope;
 use crate::hold::Hold;
 use crate::line;
 use crate::liveness;
@@ -41,6 +42,11 @@ pub struct Snapshot {
     /// snapshot written before this existed still reads.
     #[serde(default)]
     pub disk: Option<Disk>,
+    /// The newest events the loop raised, oldest first, each with its
+    /// factory as `source`: what the workshop's `/obeya` stream relays.
+    /// Default, so a snapshot written before this existed still reads.
+    #[serde(default)]
+    pub events: Vec<Envelope>,
 }
 
 /// The version of [`View`] that `industry status --json` prints in `api`. A
@@ -84,7 +90,17 @@ pub struct View {
     /// command reads the host's record when it prints the view.
     #[serde(default)]
     pub skill_repos: Vec<SkillRepo>,
+    /// The newest events the loop raised, oldest first, at most
+    /// [`EVENTS_KEPT`], each with its factory as `source`. The workshop sends
+    /// the ones it has not seen on the `/obeya` stream of their factory.
+    #[serde(default)]
+    pub events: Vec<Envelope>,
 }
+
+/// The most events a view carries. The workshop reads the view every 30
+/// seconds, and the loop raises a few events a turn, so this covers several
+/// turns of every factory.
+pub const EVENTS_KEPT: usize = 64;
 
 /// `api` as a reader takes it: [`API`], or an error that names the version.
 fn api<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -110,6 +126,7 @@ impl View {
             features,
             lines,
             disk,
+            events,
         } = snapshot;
         View {
             api: API,
@@ -121,7 +138,25 @@ impl View {
             lines,
             disk,
             skill_repos,
+            events,
         }
+    }
+
+    /// The events of this view that `before`, the view read last, did not
+    /// hold, oldest first. With no view read before, none: what was raised
+    /// before the reader watched is not news. An envelope without a source
+    /// is never news, since no stream could say whose it is.
+    pub fn news(&self, before: Option<&View>) -> Vec<Envelope> {
+        let Some(before) = before else {
+            return Vec::new();
+        };
+        let seen: std::collections::BTreeSet<String> =
+            before.events.iter().filter_map(Envelope::id).collect();
+        self.events
+            .iter()
+            .filter(|e| e.id().is_some_and(|id| !seen.contains(&id)))
+            .cloned()
+            .collect()
     }
 }
 

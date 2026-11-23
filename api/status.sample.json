@@ -157,5 +157,11 @@
       "ref": "v1.0.0",
       "skills": ["deploy", "review"]
     }
+  ],
+  "events": [
+    {"api": 1, "source": "acme-web", "when": "after", "key": "412@2026-10-29T12:40:00Z", "at": "2026-10-29T13:10:00Z", "event": "cycle.ended",
+     "data": {"blueprint": 412, "started": "2026-10-29T12:40:00Z", "ended": "2026-10-29T13:10:00Z", "outcome": "success", "status": 0, "parked": false}},
+    {"api": 1, "source": "acme-api", "when": "after", "key": "2026-10-29T13:19:50Z", "at": "2026-10-29T13:19:50Z", "event": "factory.limit-changed",
+     "data": {"state": "ok", "cycles": 1, "plan": false, "until": "2026-10-29T13:21:20Z", "reason": "industry: given"}}
   ]
 }
