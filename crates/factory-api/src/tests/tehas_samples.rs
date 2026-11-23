@@ -163,6 +163,23 @@ fn the_history_sample_parses() {
     assert_eq!(work.status, Some(10));
     assert_eq!(work.cap.as_deref(), Some("step-failed:develop"));
     assert_eq!(work.provider, Some(false));
+    assert_eq!(work.cursor.as_deref(), Some("1760700000-12-1"));
+    assert_eq!(work.failure_cause.as_deref(), Some("exit-1"));
+    assert_eq!(work.repeat, None);
+    assert_eq!(
+        work.how,
+        Some(crate::How::Approved),
+        "1.x's label reads as approved"
+    );
+    assert_eq!(h.cycles[1].repeat, Some(1));
+    assert_eq!(h.cycles[1].how, Some(crate::How::Hand));
+    assert_eq!(
+        h.cycles
+            .iter()
+            .map(|c| c.cursor.as_deref().and_then(crate::cursor_seq))
+            .collect::<Vec<_>>(),
+        [Some(1), Some(2), Some(3), Some(4)]
+    );
     // A cycle that leaves out what it does not know reads as unknown.
     let short = &h.cycles[2];
     assert_eq!((short.kind, short.issue), (CycleKind::Work, 9));
@@ -171,6 +188,10 @@ fn the_history_sample_parses() {
         (None, None, None)
     );
     assert_eq!(short.pr, None);
+    assert_eq!(
+        (short.repeat, short.failure_cause.as_deref()),
+        (None, Some("findings-open"))
+    );
     let plan = &h.cycles[3];
     assert_eq!(
         (plan.kind, plan.issue, plan.turn),

@@ -13,7 +13,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{ChatHost, HostMessageSet, LimitSet, OrderSet, Status};
+use crate::{ChatHost, History, HostMessageSet, LimitSet, OrderSet, Status};
 
 /// How long `tehasbot refresh --pr N` may take ([`Backend::refresh`]). Its
 /// own calls to GitHub wait up to 20 s, and the exec into the machine comes
@@ -220,10 +220,26 @@ impl<'a, B: Backend> Factory<'a, B> {
         self.backend.start(self.name, issue).await
     }
 
-    /// `tehas history --json`: every line, for a reader that holds no cursor
-    /// yet.
-    pub async fn history(&self) -> io::Result<Output> {
-        self.backend.run(self.name, &crate::history_all()).await
+    /// `tehas history --json`, after `cursor` when there is one, or every
+    /// line for a reader that holds no cursor yet, read into its type.
+    pub async fn history_read(&self, cursor: Option<&str>) -> Result<History, HistoryFailure> {
+        let args = match cursor {
+            Some(c) => {
+                crate::history_after(c).ok_or_else(|| HistoryFailure::Cursor(c.to_owned()))?
+            }
+            None => crate::history_all(),
+        };
+        let out = self
+            .backend
+            .run(self.name, &args)
+            .await
+            .map_err(|e| HistoryFailure::Failed(e.to_string()))?;
+        if !out.ok() {
+            return Err(HistoryFailure::Failed(out.failure()));
+        }
+        let text = String::from_utf8(out.stdout)
+            .map_err(|_| HistoryFailure::Unreadable("not UTF-8".to_owned()))?;
+        History::parse(&text).map_err(|e| HistoryFailure::Unreadable(e.to_string()))
     }
 
     /// `tehas history --json --after <cursor>`. None, and nothing run, for
@@ -384,6 +400,27 @@ fn state_move(verb: &str, rehearse: bool) -> Vec<String> {
 }
 
 /// What is asked of the factory's start order.
+/// Why [`Factory::history_read`] has no history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HistoryFailure {
+    /// The cursor is not one tehas printed; nothing was run.
+    Cursor(String),
+    /// The command did not run, or did not end with 0.
+    Failed(String),
+    /// It answered, and the answer does not read.
+    Unreadable(String),
+}
+
+impl std::fmt::Display for HistoryFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HistoryFailure::Cursor(c) => write!(f, "the cursor {c:?} is not one tehas printed"),
+            HistoryFailure::Failed(e) => write!(f, "failed: {e}"),
+            HistoryFailure::Unreadable(e) => write!(f, "does not read: {e}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OrderAsk {
     Show,

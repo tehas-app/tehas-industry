@@ -88,8 +88,9 @@ below all three.
 
 ## The events industry raises
 
-All notify, from the loop's polls. The loop raises them after the turn's
-limits are set, so a slow listener holds no limit back.
+All notify, from the loop's polls. The loop raises them after the turn,
+once its limits are set and its refresh asks sent, so a slow history read
+or a slow listener holds back no limit and no refresh ask.
 
 | Event | Key today | Witness |
 | --- | --- | --- |
@@ -105,13 +106,18 @@ limits are set, so a slow listener holds no limit back.
 - **Pull first.** Every event comes from a read of the factory API.
 - **Status.** Each turn reads `status --json`. A running cycle not seen
   before is a `cycle.started`. A stale status raises nothing.
-- **History.** The loop reads `history --json --after <cursor>` when a
-  cycle it saw running is gone, and at least every five minutes. Each new
+- **History.** The loop reads `history --json --after <cursor>`
+  (factory-api's `Factory::history_read`) when a cycle it saw running is
+  gone, and at least every five minutes. A read that fails, does not read
+  or has a refused cursor is said once in the log until history reads
+  again, and the limit's events go on meanwhile. Each new
   work line raises `cycle.started` (if not seen), `cycle.parked` (if it
   parked) and `cycle.ended`. A plan line raises nothing yet.
-- **The first read.** With no cursor kept, the loop reads all of history
-  and keeps the newest cursor. What ended before industry watched is not
-  news, so that read raises nothing.
+- **The first read.** The first time the loop reads a factory's history
+  it reads all of it and keeps the newest cursor. What ended before
+  industry watched is not news, so that read raises nothing. Whether the
+  first read is done is kept apart from the cursor: a first read that finds
+  no line leaves no cursor, and the lines of the next read are news.
 - **Once.** The loop keeps a seen set per factory: (name, key). A pair
   seen is dropped. It keeps the newest 512 pairs by `at`. The cursor keeps
   a line from being read twice.
@@ -119,16 +125,22 @@ limits are set, so a slow listener holds no limit back.
   running cycles, since a new store numbers its cycles again.
 - **Order.** By `at`, then within a cycle: started, parked, asked, ended.
 - **Gaps.** The last part of a history cursor is the line's place in the
-  order the store wrote it. A number missing between the kept cursor and a
+  order the store wrote it (`factory_api::cursor_seq`). A number missing between the kept cursor and a
   line read is a line trimmed before industry read it. The loop logs the
   gap and raises nothing for it.
 - **The limit is compared.** Industry keeps the last limit it knows: the
   one a read showed or the one it set. A change of whether there is a limit
   (none, unreadable, one), of `cycles`, of `plan` or of `reason` is an
-  event. `until` is not compared, so a renewal is no event, and nor is an
+  event. The known states are factory-api's `KnownLimitState`, the list
+  the loop's `limit_known` asks too; a limit in a state industry does not
+  know is passed over. `until` is not compared, so a renewal is no event, and nor is an
   expiry. `status --json` gives no reason, so a reason is compared only
   when both sides say one. The first limit known raises nothing.
-- **What it keeps.** The cursor, the seen set, the running cycles and the
+- **How.** factory-api reads history's `how`, with 1.x's `label` and
+  `fixer` as `approved` and `millwright`. The payload's `How` has 2.0's
+  words only and converts from factory-api's. No event carries it yet
+  (below).
+- **What it keeps.** The cursor, whether history was read once, the seen set, the running cycles and the
   last limit are kept in `loop.json`, so a restart neither misses the lines
   written meanwhile nor raises an event twice.
 

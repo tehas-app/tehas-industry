@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use wire::events::{
     Builder, CycleEnded, CycleStarted, Dispatcher, Envelope, Event, Heard, Key, LOG, LimitChanged,
-    LimitWord, Name, Payload, Raised, Source, rfc3339,
+    Name, Payload, Raised, Source, rfc3339,
 };
 
 fn at(text: &str) -> wire::events::At {
@@ -241,7 +241,7 @@ fn keys_and_sources_are_checked() {
 fn a_limit_change_is_keyed_on_when_industry_saw_it_until_the_factory_prints_set() {
     let p = LimitChanged {
         set: None,
-        state: LimitWord::Ok,
+        state: factory_api::KnownLimitState::Ok,
         cycles: Some(2),
         plan: Some(true),
         until: None,
@@ -288,7 +288,7 @@ fn every_name_is_written_and_read_back_unchanged() {
     };
     let limit = LimitChanged {
         set: Some(at("2026-11-22T13:00:00Z")),
-        state: LimitWord::Ok,
+        state: factory_api::KnownLimitState::Ok,
         cycles: Some(0),
         plan: Some(false),
         until: None,

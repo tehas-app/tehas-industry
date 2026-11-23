@@ -9,24 +9,22 @@
 //! - **Order.** By `at`, then by the order within a cycle: started, parked,
 //!   asked, ended.
 //! - **Gaps.** History numbers each line it writes (the last part of its
-//!   `cursor`). A number missing between the kept cursor and a line read is
+//!   `cursor`, `factory_api::cursor_seq`). A number missing between the kept cursor and a line read is
 //!   a line trimmed before industry read it: reported, and no event.
 //! - **The limit is compared.** A change of its presence, `cycles`, `plan`
 //!   or `reason` is an event; `until` and an expiry are not.
 
 use std::collections::BTreeSet;
 
-use factory_api::{Cycle, CycleKind, History, Limit, LimitSet, Running};
+use factory_api::{Cycle, CycleKind, History, KnownLimitState, Limit, LimitSet, Running};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    At, CycleEnded, CycleParked, CycleStarted, Event, Key, LimitChanged, LimitWord, Name, Payload,
-};
+use super::{At, CycleEnded, CycleParked, CycleStarted, Event, Key, LimitChanged, Name, Payload};
 
 /// The most (name, key) pairs kept per factory. The oldest by `at` go
 /// first: a cycle's events are all raised within a few polls of its end, and
 /// the history cursor keeps a line from being read twice.
-pub const SEEN_MAX: usize = 512;
+pub(crate) const SEEN_MAX: usize = 512;
 
 /// What industry keeps of one factory between polls.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +36,11 @@ pub struct Witness {
     /// The cursor of the last history line read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
+    /// Whether history was read once. Kept apart from the cursor: a first
+    /// read that finds no line leaves no cursor, and the next read's lines
+    /// are news.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    read: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     seen: BTreeSet<Seen>,
     /// The cycles running at the last status, by key.
@@ -60,7 +63,7 @@ struct Seen {
 /// The limit as industry last knew it, with what is compared.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Known {
-    state: LimitWord,
+    state: KnownLimitState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cycles: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,7 +82,7 @@ impl Known {
             (Some(a), Some(b)) => a != b,
             _ => false,
         };
-        self.state.presence() != next.state.presence()
+        presence(self.state) != presence(next.state)
             || self.cycles != next.cycles
             || self.plan != next.plan
             || reason
@@ -94,16 +97,23 @@ impl Known {
     }
 }
 
-impl LimitWord {
-    /// Whether there is a limit: none, unreadable, or one. An expiry keeps
-    /// the limit; time passing changes nothing a person wrote.
-    fn presence(self) -> u8 {
-        match self {
-            LimitWord::None => 0,
-            LimitWord::Unreadable => 1,
-            LimitWord::Ok | LimitWord::Expired => 2,
-        }
+/// Whether there is a limit: none, unreadable, or one. An expiry keeps the
+/// limit; time passing changes nothing a person wrote.
+fn presence(state: KnownLimitState) -> u8 {
+    match state {
+        KnownLimitState::None => 0,
+        KnownLimitState::Unreadable => 1,
+        KnownLimitState::Ok | KnownLimitState::Expired => 2,
     }
+}
+
+/// Where a limit read came from, which says whether it shows the reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitSource {
+    /// `tehas limit --json`, with the reason.
+    Limit,
+    /// The copy in `status --json`, which gives no reason.
+    Status,
 }
 
 /// What a status read holds.
@@ -124,8 +134,6 @@ pub struct Lines {
     /// The work lines that cannot be raised: no readable start, end or
     /// outcome to key and fill them.
     pub unkeyed: u32,
-    /// The first read: its lines set the cursor and raise nothing.
-    pub first: bool,
 }
 
 /// Lines missing from history: every number after `after` and before
@@ -148,6 +156,7 @@ impl Witness {
         if self.store.as_deref() != store {
             self.seen.clear();
             self.cursor = None;
+            self.read = false;
             self.running.clear();
             self.store = store.map(str::to_owned);
         }
@@ -173,14 +182,13 @@ impl Witness {
     /// The events of the history lines read after [`Witness::cursor`], in
     /// the order the store wrote them. The first read only sets the cursor.
     pub fn history(&mut self, history: &History) -> Lines {
-        let mut out = Lines {
-            first: self.cursor.is_none(),
-            ..Lines::default()
-        };
-        let mut last = self.cursor.as_deref().and_then(seq_of);
+        let first = !self.read;
+        self.read = true;
+        let mut out = Lines::default();
+        let mut last = self.cursor.as_deref().and_then(factory_api::cursor_seq);
         for line in &history.cycles {
-            let Some(seq) = line.cursor.as_deref().and_then(seq_of) else {
-                if line.kind == CycleKind::Work && !out.first {
+            let Some(seq) = line.cursor.as_deref().and_then(factory_api::cursor_seq) else {
+                if line.kind == CycleKind::Work && !first {
                     out.unkeyed += 1;
                 }
                 continue;
@@ -198,7 +206,7 @@ impl Witness {
             }
             last = Some(seq);
             self.cursor.clone_from(&line.cursor);
-            if out.first || line.kind != CycleKind::Work {
+            if first || line.kind != CycleKind::Work {
                 continue;
             }
             match line_events(line) {
@@ -212,24 +220,27 @@ impl Witness {
                 None => out.unkeyed += 1,
             }
         }
-        if let Some(next) = history.next.as_deref().filter(|n| seq_of(n) > last) {
+        if let Some(next) = history
+            .next
+            .as_deref()
+            .filter(|n| factory_api::cursor_seq(n) > last)
+        {
             self.cursor = Some(next.to_owned());
         }
         ordered(&mut out.events);
         out
     }
 
-    /// The limit a read showed at `seen`, from `tehas limit --json` when
-    /// `with_reason`, or from `status --json`, which gives no reason. The
-    /// first limit known raises nothing; a limit in a state industry does not
-    /// know is passed over.
-    pub fn limit_read(&mut self, limit: &Limit, with_reason: bool, seen: At) -> Option<Event> {
-        let state = state_of(limit)?;
+    /// The limit a read from `from` showed at `seen`. The first limit known
+    /// raises nothing; a limit in a state industry does not know is passed
+    /// over.
+    pub fn limit_read(&mut self, limit: &Limit, from: LimitSource, seen: At) -> Option<Event> {
+        let state = KnownLimitState::try_from(limit.state).ok()?;
         let next = Known {
             state,
             cycles: limit.cycles,
             plan: limit.plan,
-            reason: with_reason.then(|| limit.reason.clone()),
+            reason: (from == LimitSource::Limit).then(|| limit.reason.clone()),
         };
         self.limit_known(next, limit.until, seen)
     }
@@ -237,7 +248,7 @@ impl Witness {
     /// The limit industry set at `at` with `tehas limit set`.
     pub fn limit_set(&mut self, set: &LimitSet, at: At) -> Option<Event> {
         let next = Known {
-            state: LimitWord::Ok,
+            state: KnownLimitState::Ok,
             cycles: Some(set.cycles),
             plan: Some(set.plan),
             reason: Some(set.reason.clone()),
@@ -259,7 +270,7 @@ impl Witness {
                 state: next.state,
                 cycles: next.cycles,
                 plan: next.plan,
-                until: until.filter(|_| next.state.presence() == 2),
+                until: until.filter(|_| presence(next.state) == 2),
                 reason: next.reason.clone().flatten(),
                 seen: Some(seen),
             }
@@ -306,7 +317,7 @@ impl Witness {
 /// factory prints neither the cycle id nor how and by whom it started in
 /// `status --json` yet, so a start built from status and one built from a
 /// history line carry the same fields: those two, and the key they make.
-pub fn started_of(issue: u64, started: At) -> CycleStarted {
+pub(crate) fn started_of(issue: u64, started: At) -> CycleStarted {
     CycleStarted {
         cycle: None,
         blueprint: issue,
@@ -362,26 +373,6 @@ pub fn line_events(line: &Cycle) -> Option<Vec<Event>> {
         .into(),
     );
     Some(events)
-}
-
-/// The place of a line in the order the store wrote it: the last part of
-/// its cursor.
-fn seq_of(cursor: &str) -> Option<u64> {
-    if !factory_api::cursor_shaped(cursor) {
-        return None;
-    }
-    cursor.rsplit('-').next()?.parse().ok()
-}
-
-fn state_of(limit: &Limit) -> Option<LimitWord> {
-    use factory_api::LimitState as S;
-    match limit.state {
-        S::None => Some(LimitWord::None),
-        S::Ok => Some(LimitWord::Ok),
-        S::Expired => Some(LimitWord::Expired),
-        S::Unreadable => Some(LimitWord::Unreadable),
-        _ => None,
-    }
 }
 
 /// By `at`, then the order within a cycle; the sort is stable, so the read's

@@ -67,6 +67,7 @@ fn line(kind: CycleKind, started: i64, ended: i64) -> Cycle {
         park_reason: None,
         failure_kind: None,
         failure_cause: None,
+        how: None,
         provider: None,
         repeat: None,
     }

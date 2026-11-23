@@ -2,10 +2,11 @@
 //! first read, once per (name, key), the store's reset, a gap in history's
 //! numbers, and the limit compared, where a renewal is no event.
 
+use factory_api::KnownLimitState;
 use factory_api::{History, Limit, LimitSet};
 use serde_json::{Value, json};
-use wire::events::witness::{Gap, Witness, line_events, started_of};
-use wire::events::{Envelope, Event, LimitWord, Name, rfc3339};
+use wire::events::witness::{Gap, LimitSource, Witness, line_events};
+use wire::events::{Envelope, Event, How, Name, rfc3339};
 
 const HISTORY: &str = include_str!("../../../../vendor/tehas/api/history.sample.json");
 
@@ -66,9 +67,26 @@ fn running(issue: u64, since: &str) -> factory_api::Running {
 fn the_first_read_sets_the_cursor_and_raises_nothing() {
     let mut w = Witness::default();
     let read = w.history(&history(&[1, 2, 3, 4]));
-    assert!(read.first);
     assert!(read.events.is_empty());
     assert_eq!(w.cursor(), Some("1760700300-7-4"));
+}
+
+#[test]
+fn a_first_read_with_no_line_leaves_the_next_line_news() {
+    let mut w = Witness::default();
+    let read = w.history(&history(&[]));
+    assert!(read.events.is_empty());
+    assert_eq!(w.cursor(), None);
+    // The next read is no first read: its line raises its events.
+    let read = w.history(&history(&[2]));
+    assert_eq!(
+        said(&read.events),
+        [
+            "cycle.started 12@2025-10-17T11:20:00Z",
+            "cycle.parked 12@2025-10-17T11:20:00Z",
+            "cycle.ended 12@2025-10-17T11:20:00Z",
+        ]
+    );
 }
 
 #[test]
@@ -76,7 +94,6 @@ fn new_lines_raise_in_order_of_at_then_within_a_cycle() {
     let mut w = Witness::default();
     w.history(&history(&[1]));
     let read = w.history(&history(&[1, 2, 3, 4]));
-    assert!(!read.first);
     assert!(read.gaps.is_empty());
     assert_eq!(
         said(&read.events),
@@ -191,10 +208,19 @@ fn a_line_s_events_carry_its_fields() {
         ]
     );
     // A start from status and one from history are the same fact.
-    assert_eq!(
-        Event::from(started_of(12, at("2025-10-17T11:19:00Z"))),
-        events[0]
-    );
+    let mut w = Witness::default();
+    let from_status = w.running(&[running(12, "2025-10-17T11:19:00Z")]).events;
+    assert_eq!(from_status, [events[0].clone()]);
+}
+
+#[test]
+fn how_a_cycle_started_is_written_in_2_0_s_words() {
+    // factory-api reads 1.x's `label` as approved; the payload writes it so.
+    let h = history(&[1, 2]);
+    let how = h.cycles[0].how.map(How::from);
+    assert_eq!(how, Some(How::Approved));
+    assert_eq!(serde_json::to_value(how).unwrap(), json!("approved"));
+    assert_eq!(h.cycles[1].how.map(How::from), Some(How::Hand));
 }
 
 fn limit(state: &str, cycles: u32, reason: Option<&str>, until: &str) -> Limit {
@@ -227,7 +253,7 @@ fn a_renewal_that_only_moves_until_is_no_event() {
                 Some("industry: room given"),
                 "2026-11-23T08:01:30Z"
             ),
-            true,
+            LimitSource::Limit,
             t0
         )
         .is_none()
@@ -249,7 +275,7 @@ fn a_renewal_that_only_moves_until_is_no_event() {
                 Some("industry: room given"),
                 "2026-11-23T08:02:30Z"
             ),
-            true,
+            LimitSource::Limit,
             at("2026-11-23T08:03:00Z")
         )
         .is_none()
@@ -258,7 +284,7 @@ fn a_renewal_that_only_moves_until_is_no_event() {
     assert!(
         w.limit_read(
             &limit("ok", 2, None, "2026-11-23T08:05:00Z"),
-            false,
+            LimitSource::Status,
             at("2026-11-23T08:03:30Z")
         )
         .is_none()
@@ -290,17 +316,18 @@ fn a_clear_and_a_drain_are_changes() {
             Some("industry: room given"),
             "2026-11-23T08:01:30Z",
         ),
-        true,
+        LimitSource::Limit,
         at("2026-11-23T08:00:00Z"),
     );
     let clear = factory_api::LimitShow::parse(r#"{"api": 1, "state": "none"}"#)
         .unwrap()
         .limit;
-    let Some(Event::LimitChanged(p)) = w.limit_read(&clear, true, at("2026-11-23T08:00:30Z"))
+    let Some(Event::LimitChanged(p)) =
+        w.limit_read(&clear, LimitSource::Limit, at("2026-11-23T08:00:30Z"))
     else {
         panic!("a clear is a change");
     };
-    assert_eq!(p.state, LimitWord::None);
+    assert_eq!(p.state, KnownLimitState::None);
     assert_eq!(p.until, None);
     // A drain, held until cleared.
     let drain = factory_api::LimitShow::parse(
@@ -308,7 +335,8 @@ fn a_clear_and_a_drain_are_changes() {
     )
     .unwrap()
     .limit;
-    let Some(Event::LimitChanged(p)) = w.limit_read(&drain, true, at("2026-11-23T08:01:00Z"))
+    let Some(Event::LimitChanged(p)) =
+        w.limit_read(&drain, LimitSource::Limit, at("2026-11-23T08:01:00Z"))
     else {
         panic!("a drain is a change");
     };

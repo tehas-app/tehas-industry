@@ -12,6 +12,7 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
+use factory_api::KnownLimitState;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{At, Event, Key, Name, Payload, rfc3339};
@@ -82,19 +83,17 @@ pub enum Stop {
     Refused,
 }
 
-/// What started a cycle. May grow: a word this copy does not know is
-/// `Unknown`. 1.x's `label` reads as `Approved`, its 2.0 name, and `fixer` as
-/// `Millwright`.
+/// What started a cycle, in 2.0's words. May grow: a word this copy does not
+/// know is `Unknown`. factory-api reads 1.x's words (`label`, `fixer`) into
+/// these; the payload writes only these.
 #[non_exhaustive]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum How {
-    #[serde(alias = "label")]
     Approved,
     Refresh,
     RetryTick,
     OutageRetry,
-    #[serde(alias = "fixer")]
     Millwright,
     Host,
     Reply,
@@ -102,6 +101,24 @@ pub enum How {
     Hand,
     #[serde(other)]
     Unknown,
+}
+
+impl From<factory_api::How> for How {
+    fn from(h: factory_api::How) -> How {
+        use factory_api::How as F;
+        match h {
+            F::Approved => How::Approved,
+            F::Refresh => How::Refresh,
+            F::RetryTick => How::RetryTick,
+            F::OutageRetry => How::OutageRetry,
+            F::Millwright => How::Millwright,
+            F::Host => How::Host,
+            F::Reply => How::Reply,
+            F::Answer => How::Answer,
+            F::Hand => How::Hand,
+            _ => How::Unknown,
+        }
+    }
 }
 
 /// What kind of question: a park's or a planning session's.
@@ -229,18 +246,6 @@ pub struct QuestionAsked {
     pub choices: Vec<QuestionChoice>,
 }
 
-/// The state of a limit, as `tehas limit --json` prints it: the payload's
-/// copy of tehas's word, named apart from factory-api's `LimitState`, which
-/// also reads a word industry does not know.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LimitWord {
-    None,
-    Ok,
-    Expired,
-    Unreadable,
-}
-
 /// `factory.limit-changed`: the limit a factory holds is another one. The
 /// fields are `tehas limit --json`'s without `api`.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -254,7 +259,8 @@ pub struct LimitChanged {
         skip_serializing_if = "Option::is_none"
     )]
     pub set: Option<At>,
-    pub state: LimitWord,
+    /// factory-api's known states, which write tehas's words.
+    pub state: KnownLimitState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cycles: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

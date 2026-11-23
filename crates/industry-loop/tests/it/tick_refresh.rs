@@ -271,10 +271,8 @@ async fn a_restart_does_not_ask_again() {
 
     let text = serde_json::to_string(&m.saved).unwrap();
     let saved: Saved = serde_json::from_str(&text).unwrap();
-    let mut m = Memory {
-        saved,
-        ..Memory::default()
-    };
+    let mut m = Memory::default();
+    m.saved = saved;
     turn(&fake, &mut m, T + 120, vec![pull(1, HEAD)]).await;
     assert!(fake.refreshes().is_empty());
 }

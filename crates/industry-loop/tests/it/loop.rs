@@ -2062,10 +2062,8 @@ async fn what_a_factory_reports_survives_a_restart_and_a_silence() {
 
     // A loop that starts again knows what the factory last reported, and
     // says the drift again because it has not said it before.
-    let mut again = Memory {
-        saved: industry_loop::load(&d).unwrap(),
-        ..Memory::default()
-    };
+    let mut again = Memory::default();
+    again.saved = industry_loop::load(&d).unwrap();
     let log = tick(&fake, &s, None, &mut again, T + 30).await;
     assert!(log.contains(&DRIFT.to_owned()), "{log:?}");
 

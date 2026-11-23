@@ -31,8 +31,8 @@ pub mod witness;
 
 pub use dispatch::{Builder, Dispatcher, Fault, Heard, LOG, Raised};
 pub use payloads::{
-    CycleEnded, CycleId, CycleParked, CycleStarted, End, How, LimitChanged, LimitWord,
-    QuestionAsked, QuestionChoice, QuestionKind, Stop,
+    CycleEnded, CycleId, CycleParked, CycleStarted, End, How, LimitChanged, QuestionAsked,
+    QuestionChoice, QuestionKind, Stop,
 };
 
 use chrono::{DateTime, Utc};
@@ -403,7 +403,7 @@ pub mod rfc3339 {
     }
 
     /// The same for a time that may be left out.
-    pub mod option {
+    pub(crate) mod option {
         use super::At;
         use serde::{Deserialize, Deserializer, Serializer};
 

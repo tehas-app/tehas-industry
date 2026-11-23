@@ -8,7 +8,7 @@ use decision::Priority;
 use factory_api::{History, LimitShow};
 use industry_loop::tick::{Memory, raise_events, tick};
 use serde_json::{Value, json};
-use wire::events::witness::{Witness, line_events};
+use wire::events::witness::{LimitSource, Witness, line_events};
 use wire::events::{Builder, Dispatcher, Envelope, Heard, Name, rfc3339};
 
 use super::r#loop::{Fake, Machine, T, machine, ok, settings, shown, status};
@@ -80,6 +80,19 @@ fn cycles(heard: &Kept) -> Vec<String> {
     said(heard)
 }
 
+/// How many times the factory's history was read since the last take. The
+/// command line is factory-api's to pin; this asks only whether it was read.
+fn history_reads(fake: &Fake) -> usize {
+    fake.take()
+        .iter()
+        .filter(|c| {
+            c.split(": ")
+                .nth(1)
+                .is_some_and(|a| a.starts_with("history"))
+        })
+        .count()
+}
+
 /// One turn and its events.
 async fn turn(fake: &Fake, m: &mut Memory, at: i64, events: &Dispatcher) -> Vec<String> {
     let s = settings(1, &[("a", Priority::Normal)]);
@@ -108,7 +121,7 @@ async fn a_cycle_s_start_and_end_are_raised_once_and_are_what_its_history_line_s
     // Seen running: its start is raised. The first history read only sets
     // where the next one starts.
     turn(&fake, &mut m, T, &events).await;
-    assert!(fake.take().contains(&"a: history --json".to_owned()));
+    assert_eq!(history_reads(&fake), 1);
     heard
         .lock()
         .unwrap()
@@ -119,7 +132,7 @@ async fn a_cycle_s_start_and_end_are_raised_once_and_are_what_its_history_line_s
     // Still running: nothing new, and history is not read again.
     turn(&fake, &mut m, T + 30, &events).await;
     assert!(cycles(&heard).is_empty());
-    assert!(!fake.take().iter().any(|c| c.contains("history")));
+    assert_eq!(history_reads(&fake), 0);
 
     // It ended: history is read after the kept cursor, in the same turn.
     fake.set("a", |mm| {
@@ -127,10 +140,7 @@ async fn a_cycle_s_start_and_end_are_raised_once_and_are_what_its_history_line_s
         mm.history = ok(&history(&[2]));
     });
     turn(&fake, &mut m, T + 60, &events).await;
-    assert!(
-        fake.take()
-            .contains(&"a: history --json --after 1760700000-12-1".to_owned())
-    );
+    assert_eq!(history_reads(&fake), 1);
     heard
         .lock()
         .unwrap()
@@ -299,16 +309,84 @@ async fn a_limit_a_person_sets_is_raised_from_the_poll_that_sees_it() {
     let before = LimitShow::parse(&r.to_string()).unwrap().limit;
     w.limit_read(
         &before,
-        true,
+        LimitSource::Limit,
         rfc3339::parse("2027-01-15T08:00:00Z").unwrap(),
     );
     let mut p = person.clone();
     p["api"] = json!(1);
     let now = LimitShow::parse(&p.to_string()).unwrap().limit;
     let pulled = w
-        .limit_read(&now, true, rfc3339::parse("2027-01-15T08:00:30Z").unwrap())
+        .limit_read(
+            &now,
+            LimitSource::Limit,
+            rfc3339::parse("2027-01-15T08:00:30Z").unwrap(),
+        )
         .map(|e| Envelope::of(e).unwrap())
         .unwrap();
     assert_eq!(pulled.event, pushed.event);
     assert_eq!(pulled.key, pushed.key);
+}
+
+#[tokio::test]
+async fn a_history_that_does_not_read_is_said_once_and_the_limit_s_events_go_on() {
+    let fake = Fake::default().with(
+        "a",
+        Machine {
+            history: failed_output(1, "store busy"),
+            ..machine()
+        },
+    );
+    let (events, heard) = recording();
+    let mut m = Memory::default();
+    let mut lines = Vec::new();
+    lines.extend(turn(&fake, &mut m, T, &events).await);
+    // The limit set on the first turn is raised though history failed.
+    assert_eq!(
+        said(&heard),
+        ["a factory.limit-changed 2027-01-15T08:00:00Z"]
+    );
+    // Not JSON, past API_EVERY: still one line for the whole outage.
+    fake.set("a", |mm| mm.history = ok_text("not json"));
+    lines.extend(turn(&fake, &mut m, T + 300, &events).await);
+    lines.extend(turn(&fake, &mut m, T + 600, &events).await);
+    let unread: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("history not read"))
+        .collect();
+    assert_eq!(unread.len(), 1, "{lines:?}");
+    // A person's limit is still raised while history does not read.
+    fake.set("a", |mm| {
+        mm.shown = shown(&json!({"state": "ok", "cycles": 3, "plan": false,
+                                 "until": "2027-01-15T09:00:00Z", "reason": "hand"}));
+    });
+    heard.lock().unwrap().clear();
+    turn(&fake, &mut m, T + 630, &events).await;
+    assert_eq!(
+        said(&heard),
+        ["a factory.limit-changed 2027-01-15T08:10:30Z"]
+    );
+    // It reads again: said once.
+    fake.set("a", |mm| mm.history = ok(&history(&[1])));
+    let log = turn(&fake, &mut m, T + 900, &events).await;
+    assert_eq!(
+        log.iter().filter(|l| *l == "a: history read again").count(),
+        1,
+        "{log:?}"
+    );
+}
+
+fn failed_output(status: i32, stderr: &str) -> factory_api::factory::Output {
+    factory_api::factory::Output {
+        status: Some(status),
+        stdout: Vec::new(),
+        stderr: stderr.to_owned(),
+    }
+}
+
+fn ok_text(text: &str) -> factory_api::factory::Output {
+    factory_api::factory::Output {
+        status: Some(0),
+        stdout: text.as_bytes().to_vec(),
+        stderr: String::new(),
+    }
 }
