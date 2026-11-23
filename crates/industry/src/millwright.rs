@@ -192,7 +192,7 @@ pub async fn once(
     let key_env = settings::gateway_key_env(settings::MILLWRIGHT);
     let key = token(&own, &key_env)
         .ok_or_else(|| Stop::Settings(format!("{key_env} is not in industry's secrets")))?;
-    let app = settings::app_id(s, &own)
+    let app = settings::app_id(s)
         .and_then(|id| App::from(id, &settings::app_key(&own)?))
         .map_err(Stop::Settings)?;
     let acts = act_as(&create::System, b, &app)?;

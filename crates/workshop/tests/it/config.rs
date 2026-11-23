@@ -123,31 +123,6 @@ fn sender_keys_are_read_and_a_missing_or_open_one_stops_the_start() {
 }
 
 #[test]
-fn the_app_id_is_githubs_else_the_old_secret_beside_the_key() {
-    let d = testing::TestDir::new("chat-app-id");
-    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let with = settings::load(&example).unwrap();
-    let mut without = with.clone();
-    without.github = None;
-    // [github] wins, whatever the old secret says.
-    std::fs::write(d.join("INDUSTRY_GITHUB_APP_ID"), "42\n").unwrap();
-    std::fs::set_permissions(
-        d.join("INDUSTRY_GITHUB_APP_ID"),
-        std::fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
-    assert_eq!(workshop::config::app_id(&with, &d).unwrap(), 123_456);
-    assert_eq!(workshop::config::app_id(&without, &d).unwrap(), 42);
-    std::fs::write(d.join("INDUSTRY_GITHUB_APP_ID"), "zero\n").unwrap();
-    assert!(workshop::config::app_id(&without, &d).is_err());
-    std::fs::remove_file(d.join("INDUSTRY_GITHUB_APP_ID")).unwrap();
-    assert_eq!(
-        workshop::config::app_id(&without, &d).unwrap_err(),
-        settings::NO_GITHUB
-    );
-}
-
-#[test]
 fn a_github_remote_names_its_repository() {
     use workshop_sync::github::repo_of_remote;
     for url in [

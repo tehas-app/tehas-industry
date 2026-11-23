@@ -1539,14 +1539,8 @@ pub fn create<R: Runner>(
     let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
-    let app_id = settings::app_id(s, &tokens).map_err(Stop::Settings)?;
-    let mut secret_files =
-        workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), s.obeya_on())?;
-    // Without [github] the workshop finds the ID as every command does: from
-    // the old secret, handed to it beside the key.
-    if s.github.is_none() {
-        secret_files.push((settings::GITHUB_APP_ID.to_owned(), app_id.to_string()));
-    }
+    let app_id = settings::app_id(s).map_err(Stop::Settings)?;
+    let secret_files = workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), s.obeya_on())?;
     gate_user(r)?;
     let tools = toolchain_of(toolchain::VENDORED)?;
     let arch = std::env::consts::ARCH;

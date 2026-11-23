@@ -572,7 +572,7 @@ pub fn create<R: Runner>(
     let secret_files = service_secrets(&tokens, c)?;
     // The factories' label is made as the industry's app, from here: the
     // key stays on the host and never goes into the container.
-    let app = settings::app_id(s, &tokens)
+    let app = settings::app_id(s)
         .and_then(|id| github_client::app::App::from(id, &settings::app_key(&tokens)?))
         .map_err(Stop::Settings)?;
     let (bridge, _) = settings::bridge::bridge(s).map_err(Stop::Settings)?;

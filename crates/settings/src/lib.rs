@@ -1397,11 +1397,6 @@ pub const GITHUB_APP_KEY: &str = "INDUSTRY_GITHUB_APP_KEY";
 /// secret, for the GitHub sign-in.
 pub const GITHUB_CLIENT_ID: &str = "INDUSTRY_GITHUB_CLIENT_ID";
 pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
-/// The old secret that held the app's ID. It stands in while `industry.toml`
-/// has no `[github]`, and `workshop create` hands it to the workshop's
-/// container then, so the workshop and the engineer find the ID as every
-/// command does.
-pub const GITHUB_APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
 /// The variable in a factory's own secrets layer, `<factory>.env`, that
 /// holds the private key of the factory's own app (`[github] app_id` in its
 /// `factory.toml`), the base64 of its `.pem` file. Named `INDUSTRY_` so it is
@@ -1413,30 +1408,15 @@ pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
 pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
 
 /// The warnings about what is no longer used, from `secrets` (industry's
-/// shared layer as text): `INDUSTRY_GITHUB_APP_ID`, used while `[github]` is
-/// missing, where `industry github setup` keeps the ID until the settings
-/// have it, and taken out once they do; and [`CYCLE_TOKEN`], which an older
-/// industry wrote in a factory's own layer and `factory create` leaves out.
-pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
-    let unused = |name: &str| {
-        format!(
-            "{name} is no longer used: industry acts as the app in [github]; \
-             remove it with industry secrets unset {name}"
-        )
-    };
+/// shared layer as text): [`CYCLE_TOKEN`], which an older industry wrote in
+/// a factory's own layer and `factory create` leaves out.
+pub fn obsolete(secrets: &str) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(id) = envfile::value_of(secrets, GITHUB_APP_ID) {
-        out.push(match s.github {
-            None => format!(
-                "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: \
-                 add [github] app_id = {} in a pull request",
-                id.trim()
-            ),
-            Some(_) => unused(GITHUB_APP_ID),
-        });
-    }
     if envfile::value_of(secrets, CYCLE_TOKEN).is_some() {
-        out.push(unused(CYCLE_TOKEN));
+        out.push(format!(
+            "{CYCLE_TOKEN} is no longer used: industry acts as the app in [github]; \
+             remove it with industry secrets unset {CYCLE_TOKEN}"
+        ));
     }
     out
 }
@@ -1467,63 +1447,21 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
 }
 
 /// What load says of settings that need the app and have no `[github]`.
-const NO_GITHUB_NOTE: &str = "industry.toml has no [github]: add [github] app_id (industry github setup); falling back to INDUSTRY_GITHUB_APP_ID";
+const NO_GITHUB_NOTE: &str = "industry.toml has no [github]: add [github] app_id in a pull request (industry github setup prints it); until then nothing that acts as the app runs";
 
 /// What a command that acts as the app says when it has no app ID.
 pub const NO_GITHUB: &str = "industry.toml has no [github]: industry acts as one GitHub App, and its app_id is the setting [github] app_id; run `industry github setup`";
 
-/// The app's ID, found as every command finds it: `[github] app_id`, else
-/// the old `INDUSTRY_GITHUB_APP_ID`, which `industry workshop create` puts
-/// in `secrets` beside the key while the settings have no `[github]`.
-/// Without either it is [`NO_GITHUB`]. Load has already said that the old
-/// ID stands in. `secret` reads a secret's file, its mode checked.
-pub fn app_id_in(
-    s: &Settings,
-    secrets: &Path,
-    secret: impl FnOnce(&Path) -> Result<String, String>,
-) -> Result<u64, String> {
-    app_id_of(s.github, secrets, secret)
-}
-
-/// [`app_id_in`] of `github`, the settings' `[github]`, for a view that
-/// keeps it.
-fn app_id_of(
-    github: Option<Github>,
-    secrets: &Path,
-    secret: impl FnOnce(&Path) -> Result<String, String>,
-) -> Result<u64, String> {
-    if let Some(g) = github {
-        return Ok(g.app_id);
-    }
-    let file = secrets.join(GITHUB_APP_ID);
-    if std::fs::symlink_metadata(&file).is_err() {
-        return Err(NO_GITHUB.to_owned());
-    }
-    let text = secret(&file)?;
-    text.parse::<u64>()
-        .ok()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| format!("{}: not an app ID", file.display()))
-}
-
-/// The ID of the app industry acts as: `[github] app_id`, else the
-/// `INDUSTRY_GITHUB_APP_ID` secret (in `secrets`, industry's shared layer as
-/// text) an earlier industry kept, which [`obsolete`] then warns of; else
-/// [`NO_GITHUB`]. The one place a command gets the ID.
-pub fn app_id(s: &Settings, secrets: &str) -> Result<u64, String> {
-    app_id_with(s.github, secrets)
+/// The ID of the app industry acts as: `[github] app_id`, else
+/// [`NO_GITHUB`]. The one place every command and part gets the ID.
+pub fn app_id(s: &Settings) -> Result<u64, String> {
+    github_app_id(s.github)
 }
 
 /// [`app_id`] of `github`, the settings' `[github]`, for a view that keeps
 /// it.
-fn app_id_with(github: Option<Github>, secrets: &str) -> Result<u64, String> {
-    if let Some(g) = github {
-        return Ok(g.app_id);
-    }
-    envfile::value_of(secrets, "INDUSTRY_GITHUB_APP_ID")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|id| *id > 0)
-        .ok_or_else(|| NO_GITHUB.to_owned())
+fn github_app_id(github: Option<Github>) -> Result<u64, String> {
+    github.map(|g| g.app_id).ok_or_else(|| NO_GITHUB.to_owned())
 }
 
 /// The app's private key from `secrets` (industry's shared layer as text):
@@ -3764,10 +3702,10 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             || file.millwright.is_some()
             || file.engineer.is_some())
     {
-        // Not a refusal: an industry that has not yet got `[github]` (the
-        // old binaries refuse the table, so it cannot be added before the
-        // upgrade) is upgraded, and each command that acts as the app asks
-        // for it by [`app_id`].
+        // Not a refusal: 1.0 loaded such settings, so 2.0 does too. A host
+        // made with `industry github setup` waits for the pull request that
+        // adds `[github]`, and each command that acts as the app asks for
+        // it by [`app_id`].
         notes.push(NO_GITHUB_NOTE.to_owned());
     }
     let millwright = file

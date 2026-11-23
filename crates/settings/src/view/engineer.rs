@@ -3,7 +3,7 @@
 //! its model calls go through, the app it reads pull requests as, and each
 //! factory it scores.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::{FactoryGithub, Github, Settings};
 
@@ -120,12 +120,8 @@ impl Engineer {
     }
 
     /// The ID of the app the engineer acts as, found as every command finds
-    /// it: see [`app_id_in`](crate::app_id_in).
-    pub fn app_id(
-        &self,
-        secrets: &Path,
-        secret: impl FnOnce(&Path) -> Result<String, String>,
-    ) -> Result<u64, String> {
-        crate::app_id_of(self.github, secrets, secret)
+    /// it: see [`app_id`](crate::app_id).
+    pub fn app_id(&self) -> Result<u64, String> {
+        crate::github_app_id(self.github)
     }
 }

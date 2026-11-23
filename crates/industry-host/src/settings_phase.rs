@@ -23,9 +23,14 @@ pub struct Needs {
     pub deploy_key: Option<String>,
     /// The secrets no one has given yet, by name.
     pub secrets: Vec<String>,
-    /// The industry has no GitHub App yet, and no one was there to run the
-    /// wizard: `industry github setup` makes or takes one.
+    /// industry.toml has no `[github]` yet: `industry github setup` makes or
+    /// takes the app and prints the `[github] app_id` lines, and the host
+    /// waits for the pull request that adds them to reach it.
     pub github: bool,
+    /// The app's key is already in the shared layer, as the wizard left it
+    /// or a person stored it: of `github`, only the merge is left, and a
+    /// second `industry github setup` would stop.
+    pub app_key: bool,
 }
 
 impl Needs {
@@ -287,9 +292,11 @@ fn mark_stale(path: PathBuf) -> Result<(), String> {
 
 /// The secrets the settings name: asked when a person can give them,
 /// generated when they are keys, listed when no one is there. Without
-/// `[github]` and without the ID an earlier industry kept as a secret, the
-/// GitHub wizard runs first; with them, only the app's key is asked (and
-/// the sign-in's client ID and secret for a workshop).
+/// `[github]` and without the app's key, the GitHub wizard runs first; it
+/// prints the `[github] app_id` lines for a pull request, and the host waits
+/// for that merge, since the ID is kept nowhere else. With `[github]`, only
+/// the app's key is asked (and the sign-in's client ID and secret for a
+/// workshop).
 fn secrets<R: Runner, P: Prompt>(
     r: &R,
     l: &Layout,
@@ -298,23 +305,26 @@ fn secrets<R: Runner, P: Prompt>(
     settings_url: &str,
     p: &mut P,
     say: &mut impl FnMut(&str),
-) -> Result<(Vec<String>, bool), String> {
+) -> Result<(Vec<String>, bool, bool), String> {
     let layer = creds::layer(None);
     let first = creds::read(r, l, &layer)?;
     let refused = settings::refused_secrets(&first);
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    for line in settings::obsolete(s, &first) {
+    for line in settings::obsolete(&first) {
         say(&line);
     }
-    let mut no_app = false;
-    if s.github.is_none() && envfile::value_of(&first, "INDUSTRY_GITHUB_APP_ID").is_none() {
-        let o = github_setup::Options::default();
-        match github_setup::setup(r, l, s, dir, settings_url, &o, p, &mut RealClock, say) {
-            Ok(_) => {}
-            Err(github_setup::Stop::NoOne(_)) => no_app = true,
-            Err(github_setup::Stop::Failed(e)) => return Err(e),
+    let no_app = s.github.is_none();
+    if no_app {
+        if settings::app_key(&first).is_err() {
+            let o = github_setup::Options::default();
+            match github_setup::setup(r, l, s, dir, settings_url, &o, p, &mut RealClock, say) {
+                Ok(_) | Err(github_setup::Stop::NoOne(_)) => {}
+                Err(github_setup::Stop::Failed(e)) => return Err(e),
+            }
+        } else {
+            say("the app's key is in industry.env, and industry.toml has no [github] app_id yet");
         }
     }
     // The wizard writes the layer itself, so it is read after it.
@@ -406,7 +416,8 @@ fn secrets<R: Runner, P: Prompt>(
         creds::write(r, l, &layer, &text)?;
         say("the secrets: written");
     }
-    Ok((missing, no_app))
+    let app_key = no_app && settings::app_key(&before).is_ok();
+    Ok((missing, no_app, app_key))
 }
 
 /// The settings phase. `facts` is the preflight's, for the bridge's clash
@@ -433,11 +444,12 @@ pub fn run<R: Runner, P: Prompt>(
     }
     network(r, b, a.names.as_deref(), say)?;
     let dir = settings_dir(l, a);
-    let (secrets, github) = secrets(r, l, &s, &dir, &a.settings_url, p, say)?;
+    let (secrets, github, app_key) = secrets(r, l, &s, &dir, &a.settings_url, p, say)?;
     Ok(Needs {
         deploy_key: None,
         secrets,
         github,
+        app_key,
     })
 }
 

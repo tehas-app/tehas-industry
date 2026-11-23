@@ -337,13 +337,9 @@ fn write_layer<R: Runner>(
     creds::write(r, l, &layer, &text)
 }
 
-/// The secret that holds the app's ID until `[github] app_id` is merged:
-/// [`settings::app_id`] falls back to it, so the app works at once and a
-/// second run of the wizard finds it and makes no other.
-const APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
-
-/// Keep the new app's ID, key (the base64 of its `.pem`), client ID and
-/// client secret in the shared layer, in one write.
+/// Keep the new app's key (the base64 of its `.pem`), client ID and client
+/// secret in the shared layer, in one write. Its ID is no secret: it goes
+/// into `[github] app_id` by a pull request ([`say_app_id`]).
 pub fn store<R: Runner>(
     r: &R,
     l: &Layout,
@@ -355,14 +351,13 @@ pub fn store<R: Runner>(
         r,
         l,
         &[
-            (APP_ID, &c.id.to_string()),
             (settings::GITHUB_APP_KEY, &key),
             (settings::GITHUB_CLIENT_ID, &c.client_id),
             (settings::GITHUB_CLIENT_SECRET, &c.client_secret),
         ],
     )?;
     say(&format!(
-        "{APP_ID}, {}, {} and {}: written to industry.env",
+        "{}, {} and {}: written to industry.env",
         settings::GITHUB_APP_KEY,
         settings::GITHUB_CLIENT_ID,
         settings::GITHUB_CLIENT_SECRET
@@ -605,7 +600,7 @@ pub fn check<R: Runner>(
     settings_url: &str,
     secrets: &str,
 ) -> Result<Report, String> {
-    let app = App::from(settings::app_id(s, secrets)?, &settings::app_key(secrets)?)?;
+    let app = App::from(settings::app_id(s)?, &settings::app_key(secrets)?)?;
     check_app(r, &app, repos(s, dir, settings_url), &release_repos(s))
 }
 
@@ -647,13 +642,22 @@ fn factory_of<'a>(s: &'a Settings, name: &str) -> Result<&'a settings::Factory, 
         .ok_or_else(|| format!("no factory {name} in the settings"))
 }
 
-/// The lines that name the app in `industry.toml`. init clones the settings
-/// with a read-only deploy key and has no way to push them, so the owner
-/// adds them in a pull request.
-fn say_app_id(id: u64, say: &mut impl FnMut(&str)) {
+/// The lines that name the app in `industry.toml`, unless they are there.
+/// init clones the settings with a read-only deploy key and has no way to
+/// push them, so the owner adds them in a pull request. The app's ID is
+/// kept nowhere else, so nothing acts as the app until the merge reaches
+/// the host.
+fn say_app_id(s: &Settings, id: u64, say: &mut impl FnMut(&str)) {
+    if s.github.map(|g| g.app_id) == Some(id) {
+        return;
+    }
     say("add these lines to industry.toml in the settings repository, in a pull request:");
     say("[github]");
     say(&format!("app_id = {id}"));
+    say(
+        "the app's ID is kept nowhere else: industry acts as the app once the merge has \
+         reached this host (sudo systemctl start industry-pull)",
+    );
 }
 
 fn say_report(report: &Report, say: &mut impl FnMut(&str)) {
@@ -717,20 +721,16 @@ pub fn setup<R: Runner, P: Prompt>(
         return setup_factory(r, l, s, dir, name, o, p, clock, say);
     }
     let secrets = creds::read(r, l, &creds::layer(None)).map_err(failed)?;
-    let configured = settings::app_id(s, &secrets).is_ok() && settings::app_key(&secrets).is_ok();
-    if configured && o.existing.is_none() {
-        say("this industry has its app (its ID and its key): checking it, making none");
-        if s.github.is_none()
-            && let Ok(id) = settings::app_id(s, &secrets)
-        {
-            say_app_id(id, say);
+    let has_key = settings::app_key(&secrets).is_ok();
+    if has_key && o.existing.is_none() {
+        if s.github.is_none() {
+            return Err(failed(waiting_for_app_id()));
         }
+        say("this industry has its app (its ID and its key): checking it, making none");
         let report = check(r, s, dir, settings_url, &secrets).map_err(failed)?;
         say_report(&report, say);
         return Ok(Done::Checked);
     }
-    // A key with no ID is an app made before: a new one would replace its key.
-    let orphan_key = settings::app_key(&secrets).is_ok();
     let existing = match &o.existing {
         Some(e) => Some(e.clone()),
         None => {
@@ -762,18 +762,24 @@ pub fn setup<R: Runner, P: Prompt>(
             }
         }
     };
-    if existing.is_none() && orphan_key {
-        return Err(failed(format!(
-            "{} is in industry.env but no app ID is set ([github] app_id, or {APP_ID}): \
-             a new app would replace that key. Take the app it belongs to: \
-             sudo industry github setup --existing --app-id N --app-key-file P",
-            settings::GITHUB_APP_KEY
-        )));
-    }
     match existing {
         Some((id, key)) => take(r, l, s, dir, settings_url, id, &key, &secrets, p, say),
         None => make(r, l, s, dir, settings_url, o, p, clock, say),
     }
+}
+
+/// Why the wizard stops on a host whose app's key is stored while
+/// industry.toml has no `[github]`: an earlier run made or took the app,
+/// and its ID waits for the pull request that run printed. A new app would
+/// replace that key.
+pub fn waiting_for_app_id() -> String {
+    format!(
+        "{} is in industry.env and industry.toml has no [github] app_id: the app it belongs \
+         to waits for the pull request that adds [github] app_id, which industry github setup \
+         printed. Merge it, and once it has reached this host run sudo industry github check. \
+         Or take the app again: sudo industry github setup --existing --app-id N --app-key-file P",
+        settings::GITHUB_APP_KEY
+    )
 }
 
 /// Take the app of `id` whose key is the file `key`.
@@ -796,8 +802,7 @@ fn take<R: Runner, P: Prompt>(
     let app = App::from(id, &b64).map_err(failed)?;
     // The key and the ID belong together only if GitHub says so.
     let (slug, _) = app_info(r, &app).map_err(failed)?;
-    let mut pairs: Vec<(&str, String)> =
-        vec![(APP_ID, id.to_string()), (settings::GITHUB_APP_KEY, b64)];
+    let mut pairs: Vec<(&str, String)> = vec![(settings::GITHUB_APP_KEY, b64)];
     if s.workshop.is_some() {
         for name in [settings::GITHUB_CLIENT_ID, settings::GITHUB_CLIENT_SECRET] {
             if envfile::value_of(secrets, name).is_some() {
@@ -814,9 +819,9 @@ fn take<R: Runner, P: Prompt>(
     let refs: Vec<(&str, &str)> = pairs.iter().map(|(n, v)| (*n, v.as_str())).collect();
     write_secrets(r, l, &refs).map_err(failed)?;
     say(&format!(
-        "took the app {slug}[bot], ID {id}: its ID and key are in industry.env"
+        "took the app {slug}[bot], ID {id}: its key is in industry.env"
     ));
-    say_app_id(id, say);
+    say_app_id(s, id, say);
     let report =
         check_app(r, &app, repos(s, dir, settings_url), &release_repos(s)).map_err(failed)?;
     say_report(&report, say);
@@ -903,7 +908,7 @@ fn make<R: Runner, P: Prompt>(
     for (id, account) in &found {
         say(&format!("installed on {account}: installation {id}"));
     }
-    say_app_id(c.id, say);
+    say_app_id(s, c.id, say);
     let report =
         check_app(r, &app, repos(s, dir, settings_url), &release_repos(s)).map_err(failed)?;
     say_report(&report, say);

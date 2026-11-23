@@ -57,8 +57,8 @@ real configurations. It was agreed with tehas's session.
   Nothing is written for an instance that fails: its factories are
   written into a staging directory inside `<out>` and moved into place
   once all are written. It reads no secret: the app ID is
-  `settings::view::push::acting_app_id`'s with no secrets, from `[github]` or the
-  factory's own app, and the login of industry's app, which provision
+  `settings::view::push::acting_app_id`'s, from `[github]` or the
+  factory's own app, as every reader's is since #1675, and the login of industry's app, which provision
   asks GitHub for, is the stand-in `industry-app-stand-in[bot]`. A factory on the gateway gets industry's
   `models.json`, from `settings::view::push::models` as `factory create`
   pushes it, each key named by its variable. `<out>` must be
@@ -78,7 +78,8 @@ client names in them.
   `industry upgrade` takes it out and reports that. This covers `[disk]
   pause_*`, `[workshop] host_label`, `[workshop] retract_links`,
   `[workshop] terminal_chat`, `[concierge.limits] filed_per_day`,
-  `[[app]]` and `GH_CYCLE_TOKEN`.
+  `[[app]]`, `GH_CYCLE_TOKEN` and `INDUSTRY_GITHUB_APP_ID`, which the
+  upgrade moves into `[github] app_id` before it unsets it.
 
 The kinds below follow the inventory's own labels, with duplicate
 findings merged into one row. "Public" means named in
@@ -203,6 +204,24 @@ Each answer is in the plan's Log and in this list.
    it, and that changes the first-run flow. Then upgrade rewrites it.
    Decided: the owner, 2026-11-22 (the quote in 2): the first-run legacy
    paths go; their removal is a pull request of its own.
+   Done (#1675): `industry github setup` stores the app's key and the
+   sign-in's client ID and secret, prints the `[github] app_id` lines, and
+   keeps the ID nowhere else. `industry init` waits for that merge
+   (`waiting for [github] app_id in industry.toml`), and a second setup run
+   before it stops with what it waits for, never making a second app. Every
+   reader asks `settings::app_id`, which reads `[github] app_id` alone:
+   `app_id_in`, `app_id_of`, `app_id_with`, `GITHUB_APP_ID`, the workshop's
+   `config::app_id`, the upgrade's `old_app_id` and the workshop's copy of
+   the secret go. 1.0 acted as `[github] app_id` whenever it was set and as
+   the secret only without it (the shared layer's, a part's own layer over
+   it), and `industry upgrade` keeps that choice: without `[github]` the
+   shared value moves into `[github] app_id`, refused when it is no app ID,
+   found only in a part's layer, or different there; with `[github]` it
+   stays, and a layer whose secret differed says so. Then the secret is
+   unset from every layer, each named. The new release's settings check
+   refuses settings without `[github]` whose shared layer holds the secret,
+   so a 1.0.x program's upgrade, which runs no rewrite, stops before any
+   change.
 2. **Epic #415's deploy-epic code.** `[[app]]`, `schema_floor`,
    `INDUSTRY_DEPLOY_TOKEN`, `settings::deploy_gate`,
    `settings::release_parse`, creds `deploy_token` and `deploy_reader`,
@@ -366,6 +385,11 @@ contract" marks one that also adds to the "Changed in 2.0" section of
 12. **Keys 1.0 accepts,** each with its rewrite in pull request 1:
     `[disk] pause_*`, `[workshop] host_label`, and `GH_CYCLE_TOKEN`'s
     warning (the filter stays until upgrade has unset it).
+    Done (#1675) for `INDUSTRY_GITHUB_APP_ID`, which goes with it: the
+    rewrite moves it into `[github] app_id` as 1.0 chose between the two
+    (`Rewrite::move_app_id`, from seven cleaned 1.0.x fixtures: only the
+    secret, only the setting, both equal, both different, and the three
+    refusals), and `unused_secrets` unsets it from every layer.
 13. **`[concierge.limits] filed_per_day` and the concierge filing
     remnants.** 2.0 contract: a public setting goes. Adds its rewrite and
     fixture to pull request 1's (dropped: the concierge files no issues).
@@ -410,7 +434,7 @@ contract" marks one that also adds to the "Changed in 2.0" section of
 Each item of "Open questions, and their answers" gets its pull
 request once it is answered, placed by what it touches: the deploy-epic
 code after 2, the terminal chat and the MCP server after 15, the
-`INDUSTRY_GITHUB_APP_ID` rewrite with 12, AGENTS.md's wording in 19 (a
+`INDUSTRY_GITHUB_APP_ID` rewrite with 12 (done, #1675), AGENTS.md's wording in 19 (a
 proposal to the owner), and fleet as its own step if it goes. A removal
 of a key 1.0 accepts (`[[app]]`, `terminal_chat`) adds its rewrite to pull
 request 1's rewrite first.

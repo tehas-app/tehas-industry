@@ -88,13 +88,23 @@
 //!   refused each in the shared layer at upgrade and in a factory's tokens
 //!   at create, but `industry secrets set` took one and an upgrade read no
 //!   factory's layer, so a 1.0.x layer may still hold one.
+//! - `INDUSTRY_GITHUB_APP_ID`, the secret 1.0 read the app's ID from while
+//!   industry.toml had no `[github]`: moved into `[github] app_id` in
+//!   industry.toml when that is absent ([`Rewrite::move_app_id`]), then unset
+//!   from every layer ([`unused_secrets`]). 1.0 chose `[github] app_id`
+//!   whenever it was set, and the secret only without it, so with both set
+//!   the setting stays and each layer whose secret held another value says
+//!   so as it is unset. Without `[github]`, 1.0 read the shared layer's
+//!   value for the upgrade and every part, but a part's own layer over it, so
+//!   a part's layer that held another value, or a value only outside the
+//!   shared layer, stops the upgrade: 2.0 acts as one app.
 //!
 //! `[fleet]` lives in industry.toml, and no key here is in a fleet table or a
 //! unit, so the rewrite reads industry.toml and each factory's
 //! `factory.toml` and `instance.env`.
 //!
 //! The rewrite of a file's text is pure ([`rewrite_industry`],
-//! [`rewrite_factory`], [`rewrite_instance_env`]). [`rewrite`]
+//! [`rewrite_factory`], [`rewrite_instance_env`], [`move_app_id`]). [`rewrite`]
 //! reads a tree, and [`Rewrite::write`] and [`rewritten_copy`] are the
 //! places that write.
 
@@ -555,6 +565,8 @@ fn why_unused(name: &str) -> Option<String> {
         Some(format!(
             "{name} unset: the deploy token of an app of [[{APP_TABLE}]], which 2.0 removes"
         ))
+    } else if name == OLD_APP_ID {
+        Some(app_id_unset())
     } else {
         None
     }
@@ -566,10 +578,170 @@ pub(crate) fn is_unused_secret(name: &str) -> bool {
     why_unused(name).is_some()
 }
 
+/// The secret 1.0 read the app's ID from while industry.toml had no
+/// `[github]`: `industry github setup` wrote it in the shared layer, and a
+/// command read it from the layers it was given, a part's own over the
+/// shared one. 2.0 reads the ID from `[github] app_id` alone. The rewrite
+/// names the secret to move it, so it stays off retired.names.
+const OLD_APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
+
+/// What the upgrade says as it unsets [`OLD_APP_ID`] from a layer whose
+/// value was the app's ID, or that nothing read.
+fn app_id_unset() -> String {
+    format!(
+        "{OLD_APP_ID} unset: the app's ID is [github] app_id in industry.toml, and 2.0 reads it only there"
+    )
+}
+
+/// An app's ID as 1.0 read it from [`OLD_APP_ID`]: the value trimmed, a
+/// whole number above 0.
+fn app_id_value(v: &str) -> Option<u64> {
+    v.trim().parse::<u64>().ok().filter(|id| *id > 0)
+}
+
+/// A value of [`OLD_APP_ID`] as a message shows it: the ID, or that it is
+/// none, never the text itself.
+fn shown(v: &str) -> String {
+    app_id_value(v).map_or_else(|| "no app ID".to_owned(), |id| id.to_string())
+}
+
+/// The command that unsets [`OLD_APP_ID`] from the layer named `layer`
+/// (`industry.env`, or `<name>.env`).
+fn unset_command(layer: &str) -> String {
+    match layer.strip_suffix(".env") {
+        Some(name) if name != "industry" => {
+            format!("industry secrets unset {OLD_APP_ID} --factory {name}")
+        }
+        _ => format!("industry secrets unset {OLD_APP_ID}"),
+    }
+}
+
+/// What the move of [`OLD_APP_ID`] makes of industry.toml, and what each
+/// layer's unset of it says.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Moved {
+    /// industry.toml with `[github] app_id` added, and the change said, when
+    /// the ID moved there.
+    pub(crate) industry: Option<(String, String)>,
+    /// For each layer, in the order given, the secret's name and what its
+    /// unset says: None for a layer that does not hold it.
+    pub(crate) unset: Vec<Option<(String, String)>>,
+}
+
+/// Move [`OLD_APP_ID`] into industry.toml's `[github] app_id`, keeping 1.0's
+/// choice. `layers` are the layers 1.0 read the ID from, each by its file name
+/// with its text, the shared layer (`industry.env`) first.
+///
+/// With `[github]` set, 1.0 acted as its `app_id` and never read the secret,
+/// so industry.toml stays, and a layer whose secret held another value, or no
+/// app ID, says so as it is unset. Without `[github]`, 1.0 acted as the shared
+/// layer's value, and as a part's own layer's for that part: the shared value
+/// goes into `[github] app_id` when every other layer that holds the secret
+/// agrees. A shared value that is no app ID, a value found only outside the
+/// shared layer, or two values that differ, is refused, since 2.0 acts as one
+/// app and the rewrite never picks one.
+pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result<Moved, String> {
+    let mut doc = industry.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    let held: Vec<Option<String>> = layers
+        .iter()
+        .map(|(_, text)| crate::envfile::value_of(text, OLD_APP_ID))
+        .collect();
+    let named = |why: String| (OLD_APP_ID.to_owned(), why);
+    let plain = |h: &Option<String>| h.as_ref().map(|_| named(app_id_unset()));
+    if held.iter().all(Option::is_none) {
+        return Ok(Moved {
+            industry: None,
+            unset: held.iter().map(plain).collect(),
+        });
+    }
+    if let Some(github) = doc.get("github") {
+        // A `[github]` the loader refuses is its to judge; 1.0 refused it too.
+        let set = github
+            .get("app_id")
+            .and_then(Item::as_integer)
+            .and_then(|i| u64::try_from(i).ok());
+        let unset = held
+            .iter()
+            .zip(layers)
+            .map(|(h, (layer, _))| {
+                let v = h.as_deref()?;
+                Some(named(match set {
+                    Some(id) if app_id_value(v) != Some(id) => format!(
+                        "{OLD_APP_ID} unset: {layer} held {}, and 1.0 acted as [github] app_id = \
+                         {id} instead, as 2.0 does",
+                        shown(v)
+                    ),
+                    _ => app_id_unset(),
+                }))
+            })
+            .collect();
+        return Ok(Moved {
+            industry: None,
+            unset,
+        });
+    }
+    let shared = layers.first().map_or("industry.env", |(n, _)| n.as_str());
+    let Some(value) = held.first().cloned().flatten() else {
+        let layer = held
+            .iter()
+            .zip(layers)
+            .find(|(h, _)| h.is_some())
+            .map_or(shared, |(_, (n, _))| n.as_str());
+        return Err(format!(
+            "industry.toml has no [github], and {OLD_APP_ID} is in {layer} but not in {shared}: \
+             1.0 read the app's ID from {shared} for the upgrade and every part but {layer}'s, \
+             and 2.0 acts as one app; add [github] app_id in a pull request, or {}",
+            unset_command(layer)
+        ));
+    };
+    let Some(id) = app_id_value(&value) else {
+        return Err(format!(
+            "industry.toml has no [github], and {OLD_APP_ID} in {shared} is not an app ID: \
+             add [github] app_id = <the app's ID> in a pull request"
+        ));
+    };
+    for (h, (layer, _)) in held.iter().zip(layers).skip(1) {
+        if let Some(v) = h
+            && app_id_value(v) != Some(id)
+        {
+            return Err(format!(
+                "industry.toml has no [github], and {OLD_APP_ID} is {id} in {shared} but {} in \
+                 {layer}: 1.0 acted as {layer}'s value for its part and as {id} for the rest, \
+                 and 2.0 acts as one app; {} if {id} is the app, or add [github] app_id in a \
+                 pull request",
+                shown(v),
+                unset_command(layer)
+            ));
+        }
+    }
+    let mut github = toml_edit::Table::new();
+    github.insert(
+        "app_id",
+        toml_edit::value(i64::try_from(id).map_err(|_| format!("{id} is too large"))?),
+    );
+    doc.insert("github", Item::Table(github));
+    let what = format!(
+        "[github] app_id = {id} added: the app's ID, from {OLD_APP_ID} in {shared}, which 1.0 \
+         read while industry.toml had no [github]; 2.0 reads it only here, and the workshop, \
+         which reads its own clone of the settings repository, waits until a pull request adds \
+         it there"
+    );
+    Ok(Moved {
+        industry: Some((doc.to_string(), what)),
+        unset: held.iter().map(plain).collect(),
+    })
+}
+
+/// What [`Rewrite::move_app_id`] gives: `[github] app_id` as industry.toml
+/// writes it, and each layer's unset of [`OLD_APP_ID`].
+type AppIdMoved = (Option<u64>, Vec<Option<(String, String)>>);
+
 /// A settings tree rewritten to the 2.0 form, read but not written.
 #[derive(Debug)]
 pub struct Rewrite {
     files: Vec<(String, PathBuf, String)>,
+    /// industry.toml's path and its text in the 2.0 form, changed or not.
+    industry: (PathBuf, String),
     factories: Vec<String>,
     app_layers: Vec<String>,
     /// Every change, in file order.
@@ -600,28 +772,118 @@ impl Rewrite {
     /// write that fails says which files were written before it and which
     /// were not.
     pub fn write(&self) -> Result<(), String> {
-        for (i, (file, path, text)) in self.files.iter().enumerate() {
-            let written = std::fs::metadata(path)
-                .and_then(|m| {
-                    crate::write_atomic(path, text.as_bytes(), m.permissions().mode() & 0o7777)
-                })
-                .map_err(|e| format!("{file}: {e}"));
-            if let Err(e) = written {
-                let done: Vec<&str> = self.files[..i].iter().map(|f| f.0.as_str()).collect();
-                let left: Vec<&str> = self.files[i..].iter().map(|f| f.0.as_str()).collect();
-                return Err(if done.is_empty() {
-                    format!("{e}; no file was written")
-                } else {
-                    format!(
-                        "{e}; written: {}; not written: {}",
-                        done.join(", "),
-                        left.join(", ")
-                    )
-                });
-            }
-        }
-        Ok(())
+        write_files(&self.files)
     }
+
+    /// Copy the tree under `root`, the one this rewrite read, to `copy`, all
+    /// but `.git`, and write each file that changed there: what this release
+    /// loads and the new release's check judges. `root` is only read.
+    pub fn copy_to(&self, root: &Path, copy: &Path) -> Result<(), String> {
+        if copy.starts_with(root) {
+            return Err(format!(
+                "{} is inside the settings it copies",
+                copy.display()
+            ));
+        }
+        copy_tree(root, copy).map_err(|e| format!("cannot copy the settings: {e}"))?;
+        let files: Vec<(String, PathBuf, String)> = self
+            .files
+            .iter()
+            .map(|(file, _, text)| (file.clone(), copy.join(file), text.clone()))
+            .collect();
+        write_files(&files)
+    }
+
+    /// Move [`OLD_APP_ID`] from the secrets into industry.toml's `[github]
+    /// app_id`, as [`move_app_id`] decides from `layers`, each layer 1.0
+    /// read the app's ID from by its file name with its text, the shared
+    /// one first. It gives `[github] app_id` as industry.toml then writes
+    /// it, read as plain TOML for settings the loader cannot read, and, for
+    /// each layer, the secret's name and what its unset says, None where it
+    /// holds none: [`unused_secrets`] lists the secret with a plain line, and
+    /// a layer whose value 1.0 did not act as says so instead. A refusal
+    /// changes nothing.
+    pub fn move_app_id(&mut self, layers: &[(String, String)]) -> Result<AppIdMoved, String> {
+        let moved =
+            move_app_id(&self.industry.1, layers).map_err(|e| format!("industry.toml: {e}"))?;
+        if let Some((text, what)) = moved.industry {
+            let file = "industry.toml";
+            match self.files.iter_mut().find(|f| f.0 == file) {
+                Some(f) => f.2.clone_from(&text),
+                None => self
+                    .files
+                    .insert(0, (file.to_owned(), self.industry.0.clone(), text.clone())),
+            }
+            let after = self
+                .changes
+                .iter()
+                .rposition(|c| c.file == file)
+                .map_or(0, |i| i + 1);
+            self.changes.insert(
+                after,
+                Change {
+                    file: file.to_owned(),
+                    what,
+                },
+            );
+            self.industry.1 = text;
+        }
+        let written = self
+            .industry
+            .1
+            .parse::<DocumentMut>()
+            .ok()
+            .and_then(|d| d.get("github")?.get("app_id")?.as_integer())
+            .and_then(|i| u64::try_from(i).ok())
+            .filter(|id| *id > 0);
+        Ok((written, moved.unset))
+    }
+
+    /// Why a release that runs no rewrite must not take this tree while
+    /// `shared`, the text of the shared layer of the secrets
+    /// (`industry.env`), holds [`OLD_APP_ID`]: the move this release's
+    /// upgrade would make into industry.toml, or why it cannot make it.
+    /// None when nothing would move. 1.0.x's upgrade runs only the new
+    /// release's settings check, so the ID would reach 2.0 in no setting.
+    /// It decides from the move's own answer, and changes nothing.
+    pub fn unmoved_app_id(&self, shared: &str) -> Option<String> {
+        let layers = [("industry.env".to_owned(), shared.to_owned())];
+        match move_app_id(&self.industry.1, &layers) {
+            Err(e) => Some(format!("industry.toml: {e}")),
+            Ok(moved) => moved.industry.map(|(_, what)| {
+                format!(
+                    "industry.toml: {what}; industry upgrade makes this change only from 2.0 \
+                     on: make it in a pull request on the settings repository first"
+                )
+            }),
+        }
+    }
+}
+
+/// Write each of `files`, a path in the tree, where it is and its text,
+/// atomically and with its mode kept, as [`Rewrite::write`] says.
+fn write_files(files: &[(String, PathBuf, String)]) -> Result<(), String> {
+    for (i, (file, path, text)) in files.iter().enumerate() {
+        let written = std::fs::metadata(path)
+            .and_then(|m| {
+                crate::write_atomic(path, text.as_bytes(), m.permissions().mode() & 0o7777)
+            })
+            .map_err(|e| format!("{file}: {e}"));
+        if let Err(e) = written {
+            let done: Vec<&str> = files[..i].iter().map(|f| f.0.as_str()).collect();
+            let left: Vec<&str> = files[i..].iter().map(|f| f.0.as_str()).collect();
+            return Err(if done.is_empty() {
+                format!("{e}; no file was written")
+            } else {
+                format!(
+                    "{e}; written: {}; not written: {}",
+                    done.join(", "),
+                    left.join(", ")
+                )
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The tree under `root` rewritten to the 2.0 form. A file that cannot be
@@ -637,6 +899,7 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
     }
     let mut out = Rewrite {
         files: Vec::new(),
+        industry: (root.join(file), new.clone()),
         factories: Vec::new(),
         app_layers: Vec::new(),
         changes: Vec::new(),
@@ -710,9 +973,8 @@ pub fn rewritten_copy(root: &Path, copy: &Path) -> Result<Vec<Change>, String> {
             copy.display()
         ));
     }
-    copy_tree(root, copy).map_err(|e| format!("cannot copy the settings: {e}"))?;
-    let rewrite = rewrite(copy)?;
-    rewrite.write()?;
+    let rewrite = rewrite(root)?;
+    rewrite.copy_to(root, copy)?;
     Ok(rewrite.changes)
 }
 

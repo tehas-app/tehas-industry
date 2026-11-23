@@ -216,8 +216,7 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
     let env_path = f.dir.join("instance.env");
     let text = std::fs::read_to_string(&env_path).map_err(|e| at(format!("instance.env: {e}")))?;
     let models = s.model_lines(f).map_err(at)?;
-    let app_id = settings::view::push::acting_app_id(s, f, None)
-        .map_err(|e| at(format!("{e} (the render reads no secret)")))?;
+    let app_id = settings::view::push::acting_app_id(s, f).map_err(at)?;
     let size = s
         .sizes
         .get(&f.size)

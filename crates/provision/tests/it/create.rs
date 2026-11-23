@@ -2667,8 +2667,10 @@ fn an_industry_without_github_creates_nothing() {
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 
+/// The app's ID is `[github] app_id` alone: 1.0's secret, which `industry
+/// upgrade` moves into the setting, is not read.
 #[test]
-fn without_github_the_old_app_id_secret_is_the_app() {
+fn without_github_the_old_app_id_secret_creates_nothing() {
     let d = Dirs::new();
     d.layer(
         SHARED,
@@ -2677,11 +2679,9 @@ fn without_github_the_old_app_id_secret_is_the_app() {
     let mut s = d.release();
     s.github = None;
     let fake = fresh_release_machine();
-    run_create(&fake, &d, &s).unwrap();
-    assert!(
-        Dirs::instance_env_pushed(&fake).contains("TEHAS_GITHUB_APP_ID=5452597\n"),
-        "the secret's ID, written for tehas"
-    );
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("industry github setup"), "{e}");
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 
 #[test]

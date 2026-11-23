@@ -7,7 +7,7 @@
 //! gateway ([`models`]), and the app the factory acts as
 //! ([`acting_app_id`]).
 
-use crate::{Factory, MODELS, NO_GITHUB, Settings, app_id, envfile};
+use crate::{Factory, MODELS, Settings, app_id, envfile};
 
 /// Industry's `models.json` for a factory in `pool`: every provider at the
 /// gateway's endpoint for the pool, its key the one tehas reads for that
@@ -73,16 +73,12 @@ pub fn files(f: &Factory, gateway_models: bool) -> Vec<String> {
 }
 
 /// The ID of the app factory `f` acts as: its own `[github]`, else
-/// industry's ([`app_id`], from `[github] app_id` or, with `secrets`,
-/// industry's shared layer). With no `secrets` no secret is read, and an ID
-/// found only there is [`NO_GITHUB`]. `factory create` and `factory upgrade`
-/// pass the tokens; `cargo xtask config-check --render` passes none.
-pub fn acting_app_id(s: &Settings, f: &Factory, secrets: Option<&str>) -> Result<u64, String> {
-    match (&f.app, s.github, secrets) {
-        (Some(g), _, _) => Ok(g.app_id),
-        (None, Some(g), _) => Ok(g.app_id),
-        (None, None, Some(secrets)) => app_id(s, secrets),
-        (None, None, None) => Err(NO_GITHUB.to_owned()),
+/// industry's ([`app_id`]). `factory create`, `factory upgrade` and `cargo
+/// xtask config-check --render` all ask here, and none reads a secret for it.
+pub fn acting_app_id(s: &Settings, f: &Factory) -> Result<u64, String> {
+    match &f.app {
+        Some(g) => Ok(g.app_id),
+        None => app_id(s),
     }
 }
 

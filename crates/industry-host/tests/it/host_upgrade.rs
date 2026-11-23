@@ -507,27 +507,82 @@ fn a_user_token_stops_the_upgrade_before_any_command() {
     assert!(h.1.seen().is_empty() && !h.ran("gh "), "{:#?}", h.1.lines());
 }
 
+/// The layers the upgrade reads the app's ID from on this host, as 1.0 did:
+/// the shared one, industry's own and the factory's.
+const ID_LAYERS: [&str; 4] = [
+    "industry.env",
+    "millwright.env",
+    "concierge.env",
+    "acme-web.env",
+];
+
+/// 1.0.x with `[github] app_id` and the old secret holding another value:
+/// 1.0 acted as the setting, so it stays, and each layer says what it held
+/// as the secret is unset.
 #[test]
-fn an_upgrade_says_once_what_is_no_longer_used() {
+fn both_set_and_different_keep_the_setting_and_each_layer_says_so() {
     let (_r, l, h) = host();
-    let old = format!("INDUSTRY_GITHUB_APP_ID=1\n{}", app_secrets());
-    h.answer("systemd-creds decrypt", 0, &old);
-    let mut said = Vec::new();
-    run(
-        &h,
-        &l,
-        CURRENT,
-        Some("v9.0.0"),
-        false,
-        signed,
-        &mut |s: &str| {
-            said.push(s.to_owned());
-        },
-    )
-    .unwrap();
-    let line = "INDUSTRY_GITHUB_APP_ID is no longer used: industry acts as the app in [github]; \
-                remove it with industry secrets unset INDUSTRY_GITHUB_APP_ID";
-    assert_eq!(said.iter().filter(|l| **l == line).count(), 1, "{said:#?}");
+    let toml = l.settings().join("industry.toml");
+    let before = std::fs::read_to_string(&toml).unwrap();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=1\n{}", app_secrets()),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    for layer in ID_LAYERS {
+        let line = format!(
+            "INDUSTRY_GITHUB_APP_ID unset: {layer} held 1, and 1.0 acted as [github] app_id = \
+             123456 instead, as 2.0 does"
+        );
+        assert_eq!(said.iter().filter(|s| **s == line).count(), 1, "{said:#?}");
+        assert!(
+            said.iter()
+                .any(|s| *s == format!("INDUSTRY_GITHUB_APP_ID removed from {layer}")),
+            "{layer}: {said:#?}"
+        );
+    }
+    assert!(
+        !said.iter().any(|s| s.contains("is no longer used")),
+        "not told to a person to unset: {said:#?}"
+    );
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
+}
+
+/// 1.0.x with `[github] app_id` and the old secret holding the same value:
+/// the secret is unset from every layer, and industry.toml stays.
+#[test]
+fn both_set_and_equal_unset_the_secret_and_keep_the_setting() {
+    let (_r, l, h) = host();
+    let toml = l.settings().join("industry.toml");
+    let before = std::fs::read_to_string(&toml).unwrap();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    let line = "INDUSTRY_GITHUB_APP_ID unset: the app's ID is [github] app_id in industry.toml, \
+                and 2.0 reads it only there";
+    assert_eq!(
+        said.iter().filter(|s| *s == line).count(),
+        ID_LAYERS.len(),
+        "{said:#?}"
+    );
+    for layer in ID_LAYERS {
+        assert!(
+            said.iter()
+                .any(|s| *s == format!("INDUSTRY_GITHUB_APP_ID removed from {layer}")),
+            "{layer}: {said:#?}"
+        );
+    }
+    assert!(
+        !said.iter().any(|s| s.starts_with("settings rewritten")),
+        "{said:#?}"
+    );
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
 }
 
 /// The settings as they are before the settings pull adds `[github]`.
@@ -539,8 +594,11 @@ fn without_github(l: &Layout) {
     std::fs::write(&toml, text).unwrap();
 }
 
+/// 1.0.x with only the old secret, as `industry github setup` left it: the
+/// ID moves into `[github] app_id`, the release is read as that app, the new
+/// release judges the moved settings, and the secret is unset everywhere.
 #[test]
-fn without_github_the_old_app_id_secret_stands_in_and_warns_once() {
+fn only_the_secret_moves_into_github_and_is_unset() {
     let (_r, l, h) = host();
     without_github(&l);
     h.answer(
@@ -548,25 +606,12 @@ fn without_github_the_old_app_id_secret_stands_in_and_warns_once() {
         0,
         &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
     );
-    // What the new release's `settings check` does is `settings::load` of
-    // the directory: it must accept settings that lack `[github]`, or this
-    // upgrade can never run on a host that has none yet.
+    // 1.0's load took settings without `[github]`, and so does 2.0's.
     let checked = settings::load(&l.settings());
     assert!(checked.is_ok(), "{:?}", checked.err());
     h.answer_containing("/new/industry settings check", 0, "");
-    let mut said = Vec::new();
-    run(
-        &h,
-        &l,
-        CURRENT,
-        Some("v9.0.0"),
-        false,
-        signed,
-        &mut |s: &str| {
-            said.push(s.to_owned());
-        },
-    )
-    .unwrap();
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
     assert!(
         h.1.lines()
             .iter()
@@ -574,8 +619,61 @@ fn without_github_the_old_app_id_secret_stands_in_and_warns_once() {
         "a token was minted: {:#?}",
         h.1.lines()
     );
-    let line = "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: add [github] app_id = 123456 in a pull request";
-    assert_eq!(said.iter().filter(|l| *l == line).count(), 1, "{said:#?}");
+    assert!(
+        said.iter().any(|s| s
+            == "settings rewritten: industry.toml: [github] app_id = 123456 added: the app's ID, \
+                from INDUSTRY_GITHUB_APP_ID in industry.env, which 1.0 read while industry.toml \
+                had no [github]; 2.0 reads it only here, and the workshop, which reads its own \
+                clone of the settings repository, waits until a pull request adds it there"),
+        "{said:#?}"
+    );
+    for layer in ID_LAYERS {
+        assert!(
+            said.iter()
+                .any(|s| *s == format!("INDUSTRY_GITHUB_APP_ID removed from {layer}")),
+            "{layer}: {said:#?}"
+        );
+    }
+    let s = settings::load(&l.settings()).unwrap();
+    assert_eq!(settings::app_id(&s), Ok(123_456));
+    assert!(
+        !said.iter().any(|s| s.contains("stands in until")),
+        "{said:#?}"
+    );
+}
+
+/// Without `[github]`, a factory's layer whose secret held another value
+/// than the shared one: 1.0 acted as two apps, and 2.0 acts as one, so the
+/// upgrade stops before anything changes and names both.
+#[test]
+fn only_the_secret_with_a_factory_layer_that_differs_is_refused() {
+    let (_r, l, h) = host();
+    without_github(&l);
+    let toml = l.settings().join("industry.toml");
+    let before = std::fs::read_to_string(&toml).unwrap();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("acme-web.env", 0, "INDUSTRY_GITHUB_APP_ID=77\n");
+    let (done, _) = said_by(&h, &l, "v9.0.0");
+    let e = done.unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_GITHUB_APP_ID is 123456 in industry.env but 77 in acme-web.env"),
+        "{e}"
+    );
+    assert!(
+        e.contains("industry secrets unset INDUSTRY_GITHUB_APP_ID --factory acme-web"),
+        "{e}"
+    );
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(
+        !h.ran("gh ") && !h.ran("systemd-creds encrypt"),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
 }
 
 #[test]
@@ -1365,8 +1463,9 @@ fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
         },
     )
     .unwrap_err();
-    // The release was read with the old ID secret and the key, and the new
-    // release's check was asked: its answer is what stops the upgrade.
+    // The release was read with the ID industry.toml writes and the key, and
+    // the new release's check was asked: its answer is what stops the
+    // upgrade.
     assert!(
         h.1.lines()
             .iter()
@@ -1408,11 +1507,15 @@ fn settings_the_new_release_accepts_but_this_one_cannot_read_change_nothing() {
 }
 
 #[test]
-fn unreadable_settings_without_the_old_id_cannot_read_the_release() {
+fn unreadable_settings_without_github_cannot_read_the_release() {
     let (_r, l, h) = host();
+    without_github(&l);
     with_an_unknown_table(&l);
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("INDUSTRY_GITHUB_APP_ID"), "{e}");
+    assert!(
+        e.contains("has no [github] app_id to read the release with"),
+        "{e}"
+    );
     assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
 }
 

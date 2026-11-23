@@ -42,6 +42,19 @@ repository first, so the host's checkout and the repository stay the same.
    the 2.0 form too, so the hosts on 1.0.x keep running. Run the check
    again: no `changed` line is left. Fix a `fail` line before you go on.
 
+   When `industry.toml` has no `[github]`, add `[github] app_id` in the same
+   pull request. 2.0 reads the app's ID nowhere else, and the config check
+   reads no secret, so it cannot show this change. On a host whose app was
+   made with `industry github setup` before the setting was merged, 1.0.x
+   says the ID: `sudo industry github check` prints `INDUSTRY_GITHUB_APP_ID
+   stands in until industry.toml has [github] app_id: add [github] app_id =
+   <ID> in a pull request`. The new release's settings check stops the
+   upgrade, with nothing changed, while `industry.env` holds the secret and
+   `industry.toml` has no `[github]`. 1.0.x runs that check quietly, so it
+   prints only `<tag> refuses the settings in <dir>; nothing was changed`.
+   On a host whose `industry.toml` has no `[github]`, that line means the
+   `[github] app_id` pull request is still missing.
+
 3. **Upgrade the host.** Once the merge has reached the host (`sudo
    systemctl start industry-pull`), run:
 
@@ -148,9 +161,32 @@ In the concierge's store, the first time the 2.0 concierge starts or
   was filed. No text of a chat is removed. The store is marked as 2.0's,
   so the move is made once.
 
+The app's ID, from the secrets into the settings, only when 2.0 or later
+runs `industry upgrade`. The jump from 1.0.x is run by the 1.0.x program,
+which makes neither change: a host without `[github]` is refused until
+`[github] app_id` is merged (step 2), and a host with it keeps the secret
+in every layer. 2.0 does not read it. The next upgrade unsets it, or unset
+it yourself: `sudo industry secrets unset INDUSTRY_GITHUB_APP_ID`, and with
+`--factory <name>` for millwright's, the concierge's or a factory's layer.
+
+- `INDUSTRY_GITHUB_APP_ID`, which 1.0 read while `industry.toml` had no
+  `[github]`. With `[github] app_id` set, 1.0 acted as the setting, so it
+  stays; a layer whose secret held another value, or no app ID, says so as
+  the secret is unset. Without `[github]`, the shared layer's value goes
+  into `[github] app_id` in the host's checkout, said as a change to make in
+  the settings repository too. The upgrade stops with nothing changed when
+  that value is no app ID, when only millwright's, the concierge's or a
+  factory's layer holds the secret, or when one of them holds another
+  value: 1.0 acted as that layer's value for its part, and 2.0 acts as one
+  app. Unset the wrong one, or add `[github] app_id` yourself, and run the
+  upgrade again. Then the secret is unset from every layer below.
+
 In the secrets, each from industry's own layer, millwright's, the
 concierge's and each factory's, and from the own layer of each app while
 `industry.toml` still holds `[[app]]`, wherever it is set:
+
+- `INDUSTRY_GITHUB_APP_ID`, once its value is in `[github] app_id`, when
+  2.0 or later runs the upgrade (above).
 
 - `GH_CYCLE_TOKEN`. tehas no longer takes it. An older industry put it in
   a factory's layer.

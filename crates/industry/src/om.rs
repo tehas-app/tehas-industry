@@ -408,7 +408,7 @@ pub async fn once(
         return Ok(true);
     }
     let shared = provision::create::shared_tokens(secrets, repo).map_err(Stop::Settings)?;
-    let id = settings::app_id(s, &shared).map_err(Stop::Settings)?;
+    let id = settings::app_id(s).map_err(Stop::Settings)?;
     let app = github_client::App::from(id, &settings::app_key(&shared).map_err(Stop::Settings)?)
         .map_err(Stop::Settings)?;
     let client = github_client::Client::new(provision::github::AGENT, app);

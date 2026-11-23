@@ -47,9 +47,7 @@ const USAGE: &str =
           --state    where the workshop keeps the chat's lines, transcripts and gh's token
           --secrets  the secrets as files of mode 600, each named by its
                      variable: INDUSTRY_GITHUB_APP_KEY (the app's key),
-                     INDUSTRY_GITHUB_APP_ID while industry.toml has
-                     no [github], each factory's MCP
-                     key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
+                     each factory's MCP key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
                      INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
                      for the GitHub sign-in, each sender's
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, INDUSTRY_WIZARD_KEY
@@ -450,10 +448,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         ]);
     }
     let mut problems = Vec::new();
-    // [github], else the old ID `workshop create` hands the container
-    // beside the key, so a workshop runs through the upgrade and keeps its
-    // settings clone pulled until the [github] pull request is merged.
-    let app_id = config::app_id(&settings, &s.secrets).unwrap_or_else(|e| {
+    let app_id = settings::app_id(&settings).unwrap_or_else(|e| {
         problems.push(e);
         0
     });
