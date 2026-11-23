@@ -164,38 +164,36 @@ the same name, key and values (`crates/industry-loop/tests/it/events.rs`).
 A cycle's start from status and the start its history line shows are the
 same event: same key, same fields.
 
-## What waits for tehas
+## What tehas's 2.0 output gave
 
-tehas's T11 build adds fields the factory API does not print at industry's
-vendored pin. Industry raises only what the current output supports, and
-leaves out a field it cannot fill. When a T11 build is vendored, each item
-below is taken in a pull request of its own.
+Vendored at tehas 2a942d131, the factory API prints what the events need,
+and industry fills every field tehas's schemas require (wire's
+`what_industry_raises_fits_tehas_s_event_schemas`):
 
-- **The cycle id.** `cycle` on `running` and on history's work lines. Until
-  then a cycle is keyed `<issue>@<started>`, as tehas's spec says a reader
-  keys a cycle on an older factory, and the payloads leave `cycle` out.
-  `cycle.parked` carries `started` for that key.
-- **`store`** in `tehas api --json`. Until then the seen set is kept per
-  factory alone, and the store rule has no store to compare.
-- **`seq` ordering.** History pages by write order already, and the trim is
-  by end time. After T11 the trim is by `seq`, so a backdated line is never
-  the one trimmed first.
-- **`running[].how` and `running[].by`.** Until then `cycle.started` carries
-  neither, from status or from history, so the two agree.
-- **`end`, `change`, `signalled` and `recorded`** on a work line. Until then
-  `cycle.ended` leaves out `end`, `change`, `recorded` and `signalled`, and
-  `cycle.parked` leaves out `end` and `change`. Industry does not compute
-  `end` itself: it needs `change`, and industry does not parse an address.
-  `change.offered` waits for these too.
-- **The limit's `set`.** Until then `factory.limit-changed` is keyed on the
-  time industry saw the change (the poll's, or the time it ran `tehas limit
-  set`), not on `set`. That key is industry's own: tehas's key for the same
-  write differs. A person's change and industry's own set seen in one turn
-  carry the same key.
-- **`tehas question --json --after <id>`** with the store's number as `id`,
-  `askedAt`, `answeredAt` and `withdrawnAt`. Until then industry raises no
-  `question.asked`: today's `id` is the supplier's comment id, and
-  `tehas question` names one issue's waiting question only.
+- **The cycle id** on `running` and on history's work lines: a cycle is
+  keyed on it alone, and a line or running cycle without one raises
+  nothing.
+- **`store`** in `tehas api --json`: a new store empties the seen set.
+- **`running[].how` and `running[].by`**: `cycle.started` carries both,
+  from status and from history alike.
+- **`end`, `change`, `signalled` and `recorded`** on a work line, which
+  `cycle.ended` and `cycle.parked` carry. A parked line whose end does not
+  stop for a person raises no `cycle.parked`.
+- **The limit's change**: one industry set is keyed on its `set`, the time
+  industry ran `tehas limit set`; one a poll sees is keyed on `observed`,
+  the poll's time, as tehas's payload says a consumer keys it.
+
+Still to take, each in a pull request of its own:
+
+- **`question.asked`** from `tehas question --json --after <id>` (T11.6,
+  feature `questions`). Industry raises none yet.
+- **`change.offered`**, which industry does not raise yet.
+- **tehas-ports' `Dispatcher::raise_envelope`** (tehas#2945), which takes
+  the place of wire's own dispatcher.
+- **tehas's own raisers** (T11.8, T11.9, feature `events`) run in the
+  factory's process; industry reads the factory API, and its witness stays
+  the record it raises from, as tehas's `history` and `question --after`
+  are the authoritative record.
 
 ## Not yet in industry
 

@@ -4947,77 +4947,28 @@ const SPEC_SAMPLES: [&str; 2] = [
           "how": "approved", "by": "alice"}}"#,
 ];
 
-/// Each name's payload fields in tehas's spec ("The payloads"), and the
-/// ones its schemas require ("Schemas").
-fn tehas_payload(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
-    match name {
-        "cycle.started" => (
-            &["cycle", "blueprint", "ticket", "started", "how", "by"],
-            &["cycle", "blueprint", "started", "how"],
-        ),
-        "cycle.parked" => (
-            &[
-                "cycle",
-                "blueprint",
-                "ticket",
-                "at",
-                "end",
-                "step",
-                "cap",
-                "parkReason",
-                "failureKind",
-                "failureCause",
-                "provider",
-                "repeat",
-                "change",
-            ],
-            &["cycle", "blueprint", "at", "end"],
-        ),
-        "cycle.ended" => (
-            &[
-                "cycle",
-                "blueprint",
-                "ticket",
-                "started",
-                "ended",
-                "recorded",
-                "end",
-                "outcome",
-                "status",
-                "parked",
-                "signalled",
-                "change",
-            ],
-            &[
-                "cycle",
-                "blueprint",
-                "started",
-                "ended",
-                "end",
-                "outcome",
-                "parked",
-            ],
-        ),
-        "factory.limit-changed" => (
-            &["set", "state", "cycles", "plan", "until", "reason"],
-            &["state"],
-        ),
-        other => panic!("{other} is not raised on the stream yet"),
-    }
-}
-
-/// What industry's envelopes differ in from tehas's shape until a T11 build
-/// of tehas is vendored (docs/specs/2026-11-23-industry-events.md, "What
-/// waits for tehas"): the required fields the factory does not print yet,
-/// and `started` on `cycle.parked`, which keys the cycle meanwhile. Each
-/// goes when its field comes, and this list with it.
-fn until_t11(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
-    match name {
-        "cycle.started" => (&["cycle", "how"], &[]),
-        "cycle.parked" => (&["cycle", "end"], &["started"]),
-        "cycle.ended" => (&["cycle", "end"], &[]),
-        _ => (&[], &[]),
-    }
+/// The fields of `name`'s payload and those it requires, as tehas's
+/// vendored schema of it gives them (`vendor/tehas/api/event-*.schema.json`).
+fn tehas_payload(name: &str) -> (Vec<String>, Vec<String>) {
+    let file = format!(
+        "{}/../../vendor/tehas/api/event-{}.schema.json",
+        env!("CARGO_MANIFEST_DIR"),
+        name.replace('.', "-")
+    );
+    let schema: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let fields = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let required = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| r.as_str().unwrap().to_owned())
+        .collect();
+    (fields, required)
 }
 
 /// A whole-second UTC time, as the spec's schemas pattern every time.
@@ -5086,8 +5037,8 @@ fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
         let name = e["event"].as_str().unwrap();
         let (fields, required) = tehas_payload(name);
         let data = e["data"].as_object().unwrap();
-        assert!(data.keys().all(|k| fields.contains(&k.as_str())), "{name}");
-        assert!(required.iter().all(|k| data.contains_key(*k)), "{name}");
+        assert!(data.keys().all(|k| fields.contains(k)), "{name}");
+        assert!(required.iter().all(|k| data.contains_key(k.as_str())), "{name}");
     }
 
     let sse = std::fs::read_to_string(format!("{}/events.envelopes.sse", samples::DIR)).unwrap();
@@ -5111,20 +5062,18 @@ fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
             format!("{} {} {}", FACTORY, event, e["key"].as_str().unwrap())
         );
         let (fields, required) = tehas_payload(&event);
-        let (missing, extra) = until_t11(&event);
         let data = e["data"].as_object().unwrap();
         for k in data.keys() {
             assert!(
-                fields.contains(&k.as_str()) || extra.contains(&k.as_str()),
+                fields.contains(k),
                 "{event}: {k} is no field of tehas's payload"
             );
         }
-        let absent: Vec<&str> = required
-            .iter()
-            .copied()
-            .filter(|k| !data.contains_key(*k))
-            .collect();
-        assert_eq!(absent, missing, "{event}: the required fields not filled");
+        let absent: Vec<&String> = required.iter().filter(|k| !data.contains_key(*k)).collect();
+        assert!(
+            absent.is_empty(),
+            "{event}: required fields not filled: {absent:?}"
+        );
         if event == "factory.limit-changed" {
             assert!(is_time(&e["key"]), "tehas keys a limit's change on a time");
         }
