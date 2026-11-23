@@ -3405,7 +3405,10 @@ fn create_starts_the_enabled_timers_and_paths_before_the_check() {
             !l.contains("energy"),
             "energy use left tehas core in 2.0: {l}"
         );
-        assert!(!l.contains("tehas-top"), "the host panel left tehas core in 2.0: {l}");
+        assert!(
+            !l.contains("tehas-top"),
+            "the host panel left tehas core in 2.0: {l}"
+        );
         assert!(!l.contains("mcp"), "the MCP unit is not started here: {l}");
     }
 }
