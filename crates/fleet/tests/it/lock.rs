@@ -142,7 +142,7 @@ fn a_bad_industry_name_takes_nothing() {
 
 #[test]
 fn the_unit_is_named_from_the_industry_alone() {
-    assert_eq!(rollout::unit("tehas"), "industry-fleet-tehas.service");
+    assert_eq!(rollout::unit_name("tehas"), "industry-fleet-tehas.service");
     assert_eq!(
         rollout::inspect("tehas"),
         "systemctl status industry-fleet-tehas.service"

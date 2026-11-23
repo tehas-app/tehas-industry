@@ -1,6 +1,6 @@
 //! Lowercase hex, for tags and fixtures.
 
-pub use settings::secrets::hex;
+pub(crate) use settings::secrets::hex;
 
 /// The bytes of `s`, or None when it is not even-length lowercase or
 /// uppercase hex.
