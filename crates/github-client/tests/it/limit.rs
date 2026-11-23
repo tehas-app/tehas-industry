@@ -41,7 +41,9 @@ fn query() -> serde_json::Value {
 
 #[tokio::test]
 async fn a_spent_rest_budget_holds_rest_calls_until_the_reset() {
-    let reset = net::now() + 2;
+    // Six seconds: the calls before the reset must all land inside the hold,
+    // even on a machine with more work than cores.
+    let reset = net::now() + 6;
     let fake = fake_github::start(fake_github::Script {
         limited: Some(Limited {
             graphql: false,
@@ -85,7 +87,9 @@ async fn a_spent_rest_budget_holds_rest_calls_until_the_reset() {
 
 #[tokio::test]
 async fn a_rate_limited_graphql_answer_holds_graphql_until_the_reset() {
-    let reset = net::now() + 2;
+    // Six seconds: the calls before the reset must all land inside the hold,
+    // even on a machine with more work than cores.
+    let reset = net::now() + 6;
     let fake = fake_github::start(fake_github::Script {
         limited: Some(Limited {
             graphql: true,
