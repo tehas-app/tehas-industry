@@ -410,7 +410,6 @@ pub mod deploy_gate;
 pub mod edit;
 pub mod envfile;
 mod lock;
-pub mod release_parse;
 mod rewrite;
 pub mod secrets;
 pub mod view;
