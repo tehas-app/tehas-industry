@@ -4,7 +4,7 @@ Status: draft, 2026-11-23. Nothing is built. Built after tehas 2.0.0 and
 industry 2.0.0, with the rest of plugins.
 
 The plugin side is tehas's revision 1.7.0, `docs/specs/2026-11-23-plugins-endpoints.md`
-on tehas's `refactor/coding-standard-v2` (tehas pull request TEHAS_PR). This
+on tehas's `refactor/coding-standard-v2` (tehas-app/tehas#2935). This
 page says what industry does with it: how an endpoint plugin is reviewed and
 approved, how its providers reach the `models.json` industry writes, how the
 gateway reaches them, and what industry needs from tehas.
@@ -271,7 +271,7 @@ A factory is never given a wider set of providers than its tables name.
 
 ## What industry needs from tehas
 
-All of it is tehas's revision 1.7.0 (tehas pull request TEHAS_PR). Nothing
+All of it is tehas's revision 1.7.0 (tehas-app/tehas#2935). Nothing
 here is built before tehas releases it and industry takes the files with
 `cargo xtask tehas pull`.
 
