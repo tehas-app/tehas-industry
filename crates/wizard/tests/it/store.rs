@@ -239,37 +239,6 @@ fn a_version_made_in_a_shaped_turn_names_its_skills() {
 }
 
 #[test]
-fn a_store_from_before_shaped_versions_gains_the_columns() {
-    let (d, _s) = store();
-    let path = d.path().join("old-versions.db");
-    {
-        let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(
-            "CREATE TABLE ticket_versions (
-                draft INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL,
-                kind TEXT NOT NULL, part TEXT NOT NULL, title TEXT NOT NULL,
-                body TEXT NOT NULL, PRIMARY KEY (draft, n)) WITHOUT ROWID;
-             INSERT INTO ticket_versions VALUES (1, 1, 100, 'bug', 'P', 'Old', 'B');",
-        )
-        .unwrap();
-    }
-    let s = Store::open(&path).unwrap();
-    let id = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
-    assert_eq!(id, 1);
-    assert_eq!(
-        s.ticket_versions(id).unwrap()[0].shaped,
-        Vec::<String>::new()
-    );
-    s.set_ticket(id, Kind::Bug, "P", "New", "B", &shaped(), 101)
-        .unwrap();
-    let v = s.ticket_versions(id).unwrap();
-    assert_eq!(
-        (v[1].n, v[1].shaped_with.clone()),
-        (2, vec!["Spec interview".to_owned()])
-    );
-}
-
-#[test]
 fn a_store_made_again_gives_the_same_id_another_key() {
     let (d, s) = store();
     let first = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
@@ -290,89 +259,85 @@ fn a_store_made_again_gives_the_same_id_another_key() {
     assert_ne!(k1, k2);
 }
 
-#[test]
-fn a_store_from_before_tokens_gains_them() {
-    let (d, _s) = store();
-    let path = d.path().join("old.db");
-    {
-        let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(
-            "CREATE TABLE drafts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
-                login TEXT NOT NULL, kind TEXT NOT NULL, part TEXT, title TEXT, body TEXT,
-                touched INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0,
-                filed_number INTEGER, filed_url TEXT, version INTEGER NOT NULL DEFAULT 1,
-                tokens INTEGER NOT NULL DEFAULT 0, searched INTEGER NOT NULL DEFAULT 0);
-             INSERT INTO drafts (factory, login, kind, touched) VALUES ('acme', 'ann', 'bug', 1);",
-        )
+/// A store made from `sql`, a dump of what industry v1.0.0 left on disk,
+/// opened as 2.0 opens it.
+fn left_by_1_0_0(sql: &str) -> (TestDir, Store) {
+    let dir = TestDir::new("wizard-store");
+    let path = dir.join("wizard.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(sql)
         .unwrap();
-    }
     let s = Store::open(&path).unwrap();
-    let k = s.filing_key(1).unwrap();
-    drop(s);
-    // Opened again, nothing changes.
-    let s = Store::open(&path).unwrap();
-    assert_eq!(s.filing_key(1).unwrap(), k);
+    (dir, s)
 }
 
-#[test]
-fn a_store_from_before_shaped_drafts_gains_the_column() {
-    let (d, _s) = store();
-    let path = d.path().join("old-drafts.db");
-    {
-        let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(
-            "CREATE TABLE drafts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
-                login TEXT NOT NULL, kind TEXT NOT NULL, part TEXT, title TEXT, body TEXT,
-                touched INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0,
-                filed_number INTEGER, filed_url TEXT, version INTEGER NOT NULL DEFAULT 1,
-                tokens INTEGER NOT NULL DEFAULT 0, searched INTEGER NOT NULL DEFAULT 0,
-                token TEXT);
-             INSERT INTO drafts (factory, login, kind, touched) VALUES ('acme', 'ann', 'bug', 1);",
-        )
-        .unwrap();
-    }
-    let s = Store::open(&path).unwrap();
-    assert_eq!(s.draft_shaped_with(1).unwrap(), Vec::<String>::new());
-    s.shape_draft(1, &["Spec interview".to_owned()]).unwrap();
-    s.shape_draft(1, &["Spec interview".to_owned(), "Docs".to_owned()])
-        .unwrap();
-    drop(s);
-    let s = Store::open(&path).unwrap();
-    assert_eq!(s.draft_shaped_with(1).unwrap(), ["Spec interview", "Docs"]);
-}
-
-#[test]
-fn a_store_from_before_issues_on_lines_gains_them() {
-    let (d, _s) = store();
-    let path = d.path().join("old-lines.db");
-    {
-        let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(
-            "CREATE TABLE lines (
-                draft INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,
-                who TEXT NOT NULL, text TEXT NOT NULL, step INTEGER NOT NULL,
-                superseded INTEGER NOT NULL DEFAULT 0, choices TEXT,
-                PRIMARY KEY (draft, seq)) WITHOUT ROWID;",
-        )
-        .unwrap();
-    }
-    let s = Store::open(&path).unwrap();
-    let id = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
-    s.say(id, "the chat jumps", 101).unwrap();
+/// What a store takes that only one of 1.0 can: an offer under a line, a
+/// ticket version that says what shaped it, and a draft that does.
+fn takes_what_1_0_added(s: &Store, id: i64) {
     let offer = Offer {
-        choices: vec!["Yes, that chat".to_owned()],
-        issue: Some(12),
+        choices: vec!["Go there".to_owned()],
+        issue: Some(31),
     };
-    s.append_with(id, Who::Wizard, "Issue 12 is the same.", Some(&offer), 102)
+    s.append_with(id, Who::Wizard, "Issue 31 is close.", Some(&offer), 200)
         .unwrap();
-    drop(s);
-    // Opened again, the line keeps both.
-    let s = Store::open(&path).unwrap();
     let line = s.lines(id, 0).unwrap().pop().unwrap();
-    assert_eq!(line.choices, Some(offer.choices));
-    assert_eq!(line.issue, Some(12));
+    assert_eq!((line.choices, line.issue), (Some(offer.choices), Some(31)));
+    s.set_ticket(id, Kind::Bug, "P", "Newer", "B", &shaped(), 201)
+        .unwrap();
+    let last = s.ticket_versions(id).unwrap().pop().unwrap();
+    assert_eq!(last.shaped, ["specs@0123:grill", "specs@0123:spec"]);
+    assert_eq!(last.shaped_with, ["Spec interview"]);
+    s.shape_draft(id, &["Docs".to_owned()]).unwrap();
+    assert_eq!(s.draft_shaped_with(id).unwrap(), ["Docs"]);
+}
+
+/// The guard on dropping the column adds and the token backfill: a store
+/// v1.0.0 made opens under 2.0 as it is and keeps what it held.
+#[test]
+fn a_store_as_1_0_0_made_it_opens_and_keeps_its_drafts() {
+    let (_d, s) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-new.sql"));
+    assert!(s.owned(1, "acme", "ann").unwrap().is_some());
+    assert!(s.filing_key(1).unwrap().starts_with("w1-"));
+    let lines = s.lines(1, 0).unwrap();
+    assert_eq!(lines[0].text, "the chat jumps");
+    assert_eq!(
+        (lines[1].choices.clone(), lines[1].issue),
+        (Some(vec!["Yes, that chat".to_owned()]), Some(12))
+    );
+    let v = s.ticket_versions(1).unwrap();
+    assert_eq!(v[0].shaped, ["specs@0123:grill", "specs@0123:spec"]);
+    assert_eq!(s.shaped_with(1).unwrap(), ["Spec interview"]);
+    takes_what_1_0_added(&s, 1);
+}
+
+/// And the oldest store, which v1.0.0 added the columns to when it opened
+/// it: its draft has the token v1.0.0 gave it, so its filing key is there
+/// with no backfill, and its rows read as ones nothing shaped.
+#[test]
+fn a_store_1_0_0_brought_up_to_date_opens_and_keeps_its_drafts() {
+    let (_d, s) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-grown.sql"));
+    assert!(s.owned(1, "acme", "ann").unwrap().is_some());
+    let key = s.filing_key(1).unwrap();
+    assert!(key.starts_with("w1-") && key.len() > 3, "{key}");
+    let lines = s.lines(1, 0).unwrap();
+    assert_eq!(
+        (
+            lines[0].text.as_str(),
+            lines[0].choices.clone(),
+            lines[0].issue
+        ),
+        ("the chat jumps", None, None)
+    );
+    let v = s.ticket_versions(1).unwrap();
+    assert_eq!((v[0].title.as_str(), v[0].shaped.len()), ("Old", 0));
+    assert_eq!(s.draft_shaped_with(1).unwrap(), Vec::<String>::new());
+    takes_what_1_0_added(&s, 1);
+    assert_eq!(
+        s.filing_key(1).unwrap(),
+        key,
+        "the key stays the draft's own"
+    );
 }
 
 #[test]

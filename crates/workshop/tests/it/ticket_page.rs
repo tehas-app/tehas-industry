@@ -1676,31 +1676,6 @@ async fn a_shaped_answer_never_goes_to_the_logbook() {
     assert!(!chat.contains(&format!("data-log=\"{shaped}\"")), "{chat}");
 }
 
-#[test]
-fn a_store_from_before_shaped_answers_gains_the_column() {
-    let dir = testing::TestDir::new("workshop-chat-shaped");
-    let path = dir.join("workshop.db");
-    {
-        let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(
-            "CREATE TABLE ticket_chat (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
-                issue INTEGER NOT NULL, login TEXT NOT NULL, at INTEGER NOT NULL,
-                kind TEXT NOT NULL, text TEXT NOT NULL, logged TEXT);
-             INSERT INTO ticket_chat (factory, issue, login, at, kind, text)
-             VALUES ('acme', 398, 'janit', 1, 'assistant', 'Old.');",
-        )
-        .unwrap();
-    }
-    let store = workshop_sync::store::Store::open(&path).unwrap();
-    store
-        .chat_answer("acme", 398, "janit", 2, "New.", true)
-        .unwrap();
-    let rows = store.chat("acme", 398, "janit").unwrap();
-    let got: Vec<(&str, bool)> = rows.iter().map(|r| (r.text.as_str(), r.shaped)).collect();
-    assert_eq!(got, [("Old.", false), ("New.", true)]);
-}
-
 #[tokio::test]
 async fn the_page_has_its_progress_line_from_the_factory() {
     let s = server().await;

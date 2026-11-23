@@ -85,23 +85,6 @@ fn sqlerr(e: rusqlite::Error) -> String {
     format!("store: {e}")
 }
 
-/// Adds `column` to `table` of a store made before it had one. The names
-/// are this file's own, never a caller's.
-fn add_column(db: &Connection, table: &str, column: &str, kind: &str) -> Result<(), String> {
-    let has: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
-            params![table, column],
-            |r| r.get(0),
-        )
-        .map_err(sqlerr)?;
-    if has == 0 {
-        db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))
-            .map_err(sqlerr)?;
-    }
-    Ok(())
-}
-
 /// A count as it was kept. One that does not fit reads as more than any
 /// limit, never as nothing.
 fn big(v: i64) -> u64 {
@@ -268,34 +251,6 @@ impl Store {
         db.pragma_update(None, "secure_delete", "ON")
             .map_err(sqlerr)?;
         db.execute_batch(SCHEMA).map_err(|e| format!("{at}: {e}"))?;
-        // A store made before lines had choices, or an issue to go to, gains
-        // the column.
-        add_column(&db, "lines", "choices", "TEXT")?;
-        add_column(&db, "lines", "issue", "INTEGER")?;
-        // And one made before ticket versions said what shaped them.
-        add_column(&db, "ticket_versions", "shaped", "TEXT")?;
-        add_column(&db, "ticket_versions", "shaped_with", "TEXT")?;
-        // And one made before drafts said what shaped their turns.
-        add_column(&db, "drafts", "shaped_with", "TEXT")?;
-        // A store made before drafts had tokens gains the column, and its
-        // drafts gain tokens.
-        let has_token: bool = db
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('drafts') WHERE name = 'token'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map_err(sqlerr)?
-            != 0;
-        if !has_token {
-            db.execute_batch("ALTER TABLE drafts ADD COLUMN token TEXT")
-                .map_err(sqlerr)?;
-        }
-        db.execute(
-            &format!("UPDATE drafts SET token = {NEW_TOKEN} WHERE token IS NULL"),
-            [],
-        )
-        .map_err(sqlerr)?;
         Ok(Store { db: Mutex::new(db) })
     }
 

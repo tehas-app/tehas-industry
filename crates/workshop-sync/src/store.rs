@@ -309,21 +309,6 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
         db.execute_batch(SCHEMA)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        // A store made before answers said whether plugin skills shaped
-        // them gains the column.
-        let shaped: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('ticket_chat') WHERE name = 'shaped'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(sqlerr)?;
-        if shaped == 0 {
-            db.execute_batch(
-                "ALTER TABLE ticket_chat ADD COLUMN shaped INTEGER NOT NULL DEFAULT 0",
-            )
-            .map_err(sqlerr)?;
-        }
         Ok(Store {
             db: Mutex::new(db),
             presses: Mutex::new(HashSet::new()),
