@@ -2,7 +2,8 @@
 //! once GitHub says so, the client asks nothing more on that budget until the
 //! reset GitHub gave, and fails at once with a reason that says until when.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use github_client::limit;
 use github_client::{App, Client};
@@ -13,7 +14,9 @@ use testing::fake_github::{self, Limited};
 const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const PULLS: &str = "/repos/acme/acme-web/pulls?state=closed&sort=updated";
 
-fn client(fake: &fake_github::Fake) -> Client {
+/// A client whose holds are read against `clock`, which the test moves.
+fn client(fake: &fake_github::Fake, clock: &Arc<AtomicI64>) -> Client {
+    let at = Arc::clone(clock);
     Client::new(
         "industry-test",
         App {
@@ -22,17 +25,11 @@ fn client(fake: &fake_github::Fake) -> Client {
         },
     )
     .with_api(&fake.url)
+    .with_clock(move || at.load(Ordering::Relaxed))
 }
 
 fn asked(fake: &fake_github::Fake, what: &str) -> usize {
     fake.requests().iter().filter(|r| r.contains(what)).count()
-}
-
-/// Waits until the clock is past `reset`, the seconds GitHub's reset names.
-async fn past(reset: i64) {
-    while net::now() <= reset {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
 }
 
 fn query() -> serde_json::Value {
@@ -41,9 +38,10 @@ fn query() -> serde_json::Value {
 
 #[tokio::test]
 async fn a_spent_rest_budget_holds_rest_calls_until_the_reset() {
-    // Six seconds: the calls before the reset must all land inside the hold,
-    // even on a machine with more work than cores.
-    let reset = net::now() + 6;
+    // The client's clock stands still until the test moves it, so the hold
+    // lasts as long as the test needs, however slow the machine.
+    let clock = Arc::new(AtomicI64::new(net::now()));
+    let reset = clock.load(Ordering::Relaxed) + 600;
     let fake = fake_github::start(fake_github::Script {
         limited: Some(Limited {
             graphql: false,
@@ -51,7 +49,7 @@ async fn a_spent_rest_budget_holds_rest_calls_until_the_reset() {
         }),
         ..Default::default()
     });
-    let c = client(&fake);
+    let c = client(&fake, &clock);
 
     let why = c.list("acme/acme-web", PULLS, "list").await.unwrap_err();
     assert!(limit::is_spent(&why), "{why}");
@@ -78,18 +76,26 @@ async fn a_spent_rest_budget_holds_rest_calls_until_the_reset() {
         .await
         .unwrap();
 
-    // After the reset, the calls go out again.
+    // GitHub would answer again, but a second before the reset the hold
+    // stands.
     fake.with(|s| fake_github::Script { limited: None, ..s });
-    past(reset).await;
+    clock.store(reset - 1, Ordering::Relaxed);
+    let held = c.list("acme/acme-web", PULLS, "list").await.unwrap_err();
+    assert!(limit::is_spent(&held), "{held}");
+    assert_eq!(asked(&fake, "/pulls?"), 1, "{:?}", fake.requests());
+
+    // At the reset, the calls go out again.
+    clock.store(reset, Ordering::Relaxed);
     c.list("acme/acme-web", PULLS, "list").await.unwrap();
     assert_eq!(asked(&fake, "/pulls?"), 2);
 }
 
 #[tokio::test]
 async fn a_rate_limited_graphql_answer_holds_graphql_until_the_reset() {
-    // Six seconds: the calls before the reset must all land inside the hold,
-    // even on a machine with more work than cores.
-    let reset = net::now() + 6;
+    // The client's clock stands still until the test moves it, so the hold
+    // lasts as long as the test needs, however slow the machine.
+    let clock = Arc::new(AtomicI64::new(net::now()));
+    let reset = clock.load(Ordering::Relaxed) + 600;
     let fake = fake_github::start(fake_github::Script {
         limited: Some(Limited {
             graphql: true,
@@ -97,7 +103,7 @@ async fn a_rate_limited_graphql_answer_holds_graphql_until_the_reset() {
         }),
         ..Default::default()
     });
-    let c = client(&fake);
+    let c = client(&fake, &clock);
 
     let why = c
         .graphql("acme/acme-web", query(), "viewer query")
@@ -116,7 +122,15 @@ async fn a_rate_limited_graphql_answer_holds_graphql_until_the_reset() {
     c.list("acme/acme-web", PULLS, "list").await.unwrap();
 
     fake.with(|s| fake_github::Script { limited: None, ..s });
-    past(reset).await;
+    clock.store(reset - 1, Ordering::Relaxed);
+    let held = c
+        .graphql("acme/acme-web", query(), "viewer query")
+        .await
+        .unwrap_err();
+    assert!(limit::is_spent(&held), "{held}");
+    assert_eq!(asked(&fake, "/graphql"), 1, "{:?}", fake.requests());
+
+    clock.store(reset, Ordering::Relaxed);
     let _ = c.graphql("acme/acme-web", query(), "viewer query").await;
     assert_eq!(asked(&fake, "/graphql"), 2);
 }

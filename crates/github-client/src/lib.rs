@@ -313,6 +313,8 @@ pub struct Client {
     /// Until when each owner's installation is held on each budget, in
     /// seconds since the epoch: GitHub said it was spent.
     holds: Mutex<BTreeMap<(String, limit::Budget), i64>>,
+    /// The clock the holds are read against, in seconds since the epoch.
+    clock: Box<dyn Fn() -> i64 + Send + Sync>,
     /// Counts the requests that may have changed something on GitHub, so a
     /// caller that keeps a read can tell whether it is still what GitHub
     /// holds.
@@ -344,6 +346,7 @@ impl Client {
             tokens: Mutex::default(),
             agent_repos: None,
             holds: Mutex::default(),
+            clock: Box::new(net::now),
             writes: AtomicU64::new(0),
             cache: cache::Cache::default(),
         }
@@ -352,6 +355,13 @@ impl Client {
     /// The same App against another API root, such as a test's fake.
     pub fn with_api(mut self, api: &str) -> Client {
         api.trim_end_matches('/').clone_into(&mut self.api);
+        self
+    }
+
+    /// The same App with `clock` for when a rate limit hold ends, so a
+    /// test can move past GitHub's reset without waiting for it.
+    pub fn with_clock(mut self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Client {
+        self.clock = Box::new(clock);
         self
     }
 
@@ -667,7 +677,7 @@ impl Client {
             .map_err(|_| format!("{what}: the request could not be made"))?;
         let owners = self.owners_of(token);
         if !owners.is_empty()
-            && let Some(until) = self.held(&owners, budget, net::now())
+            && let Some(until) = self.held(&owners, budget, (self.clock)())
         {
             return Err(format!("{what}: {}", limit::spent(until)));
         }
@@ -689,7 +699,7 @@ impl Client {
         }
         let answer = answer.map_err(|f| failed(&what, f))?;
         if let Some(owner) = owners.first() {
-            let said = limit::said(&answer, budget, net::now());
+            let said = limit::said(&answer, budget, (self.clock)());
             let points = match said {
                 limit::Said::Refused(_) => 0,
                 _ if costed => meter::cost_of(&answer.body).unwrap_or(1),
