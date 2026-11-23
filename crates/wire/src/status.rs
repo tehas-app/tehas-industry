@@ -194,10 +194,10 @@ impl View {
             return Vec::new();
         };
         let seen: std::collections::BTreeSet<String> =
-            before.events.iter().filter_map(Envelope::id).collect();
+            before.events.iter().filter_map(crate::events::id).collect();
         self.events
             .iter()
-            .filter(|e| e.id().is_some_and(|id| !seen.contains(&id)))
+            .filter(|e| crate::events::id(e).is_some_and(|id| !seen.contains(&id)))
             .cloned()
             .collect()
     }

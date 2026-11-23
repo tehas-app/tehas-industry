@@ -126,7 +126,7 @@ fn told(c: &Change, f: &str) -> Option<Bytes> {
     if e.source.as_ref().is_none_or(|s| s.as_str() != f) {
         return None;
     }
-    let id = e.id()?;
+    let id = wire::events::id(e)?;
     let data = serde_json::to_string(e).ok()?;
     Some(event(e.event.name().as_str(), Some(&id), &data))
 }
@@ -1982,12 +1982,13 @@ mod tests {
 
     #[test]
     fn an_event_is_told_to_its_factory_s_stream_alone() {
-        use wire::events::{CycleStarted, Envelope, Source, rfc3339};
+        use wire::events::{CycleId, CycleStarted, Envelope, How, Source, rfc3339};
         let p = CycleStarted {
-            cycle: None,
-            blueprint: 431,
-            started: rfc3339::parse("2026-11-18T11:20:00Z").unwrap(),
-            how: None,
+            cycle: CycleId::read("431-1").unwrap(),
+            blueprint: wire::events::BlueprintNo::new(431).unwrap(),
+            ticket: None,
+            started: rfc3339::read("2026-11-18T11:20:00Z").unwrap(),
+            how: How::Hand,
             by: None,
         };
         let bare = Envelope::new(p);
@@ -2001,7 +2002,7 @@ mod tests {
         assert_eq!(
             got,
             format!(
-                "id: acme-web cycle.started 431@2026-11-18T11:20:00Z\n\
+                "id: acme-web cycle.started 431-1\n\
                  event: cycle.started\ndata: {data}\n\n"
             )
         );

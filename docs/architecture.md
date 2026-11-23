@@ -130,7 +130,7 @@ or the wrong one.
 | Host bridge answer and its limits | workshop web.rs:536 and fragment.rs | vendor/tehas/api/host-bridge.schema.json, xtask surface (reads the functions' syntax) |
 | Obeya's bridge fragment poll | workshop fragment.rs, web/fragments.rs | tehas-obeya writes it |
 | Service config.json (wizard, concierge, Obeya) | the readers: wizard/src/config.rs, concierge/src/config.rs, tehas-obeya | written untyped by service-containers wizard.rs:328, concierge.rs:330, obeya.rs:318 (industry's before I7 step 13) |
-| Event names, the envelope and the dispatcher | wire::events (since I11's first pull request; docs/specs/2026-11-23-industry-events.md) | `event-names` 0: each name is a string in `Name::as_str` and once more in `Event`'s reading enum, both in the module; tehas's spec copied, not depended on |
+| Event names, the envelope and the dispatcher | tehas_ports::events, re-exported by wire::events (since I4's events pull request; docs/specs/2026-11-23-industry-events.md); wire keeps the witness and a dispatcher that raises with `source` | `event-names` 0: each name is a string in tehas-ports alone |
 | Gateway live.json | gateway/src/live.rs | `live-json` 8: industry usage.rs 5 (a private Deserialize copy), usage_db.rs 2, main.rs 1 |
 | Gateway records file and rotation name | gateway/src/records.rs | industry usage_db.rs:633-660 and usage.rs:76-84 re-derive the name |
 | Workshop liveness beat | workshop-sessions/src/session.rs:474 (the check's `allowed`; workshop/src/session.rs before I7 step 7) | `beat-type` 1: industry-loop/src/liveness.rs:57 (a second struct) |

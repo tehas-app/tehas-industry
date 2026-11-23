@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::cmp::Reverse;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::{Envelope, Name, Payload};
+use super::{Envelope, Event, Name, Payload, rfc3339};
 
 /// A listener's answer.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -100,7 +100,7 @@ impl Builder {
             i16::MAX,
             None,
             Box::new(move |e: &Envelope| {
-                write(&e.line());
+                write(&line(e));
                 Heard::Go
             }),
         )
@@ -201,4 +201,43 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
         .or_else(|| panic.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "no message".to_owned());
     format!("panicked: {said}")
+}
+
+/// The log's line of an envelope: its source when it has one, its name, key
+/// and time.
+pub fn line(e: &Envelope) -> String {
+    let name = e.event.name().as_str();
+    let at = rfc3339::text(e.at).unwrap_or_default();
+    match &e.source {
+        Some(s) => format!("{}: event {name} {} at {at}", s.as_str(), e.key.as_str()),
+        None => format!("event {name} {} at {at}", e.key.as_str()),
+    }
+}
+
+/// The event's identity as a stream of many factories writes it,
+/// `<source> <name> <key>` (tehas's events spec, "The front end"): a key is
+/// unique only within its name and its factory. None without a source, and
+/// for an unknown event.
+pub fn id(e: &Envelope) -> Option<String> {
+    let source = e.source.as_ref()?;
+    let name = e.event.name();
+    (name != Name::Unknown)
+        .then(|| format!("{} {} {}", source.as_str(), name.as_str(), e.key.as_str()))
+}
+
+/// The notify envelope of `event`, as [`Envelope::new`] makes it of its
+/// payload; none for an unknown one.
+pub fn envelope(event: Event) -> Option<Envelope> {
+    Some(match event {
+        Event::CycleStarted(p) => Envelope::new(p),
+        Event::CycleParked(p) => Envelope::new(p),
+        Event::QuestionAsked(p) => Envelope::new(p),
+        Event::CycleEnded(p) => Envelope::new(p),
+        Event::ChangeOffered(p) => Envelope::new(p),
+        Event::FactoryLimitChanged(p) => Envelope::new(p),
+        Event::TicketActed(p) => Envelope::new(p),
+        Event::TicketClosed(p) => Envelope::new(p),
+        Event::ChangeMerged(p) => Envelope::new(p),
+        _ => return None,
+    })
 }
