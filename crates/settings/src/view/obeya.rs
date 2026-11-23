@@ -1,8 +1,10 @@
-//! What Obeya's container reads of the settings (tehas-obeya's spec
-//! `2026-11-18-obeya.md`, "How industry runs it"): `[obeya]` whole, the
-//! factories it is on for, the workshop it signs people in through, the
-//! gateway its model calls go through, the image its container starts from
-//! and the app its releases are read as.
+//! What `[obeya]`'s two consumers read of the settings: Obeya's container
+//! in service-containers (tehas-obeya's spec `2026-11-18-obeya.md`, "How
+//! industry runs it") and the workshop, which serves Obeya's calls. That is
+//! `[obeya]` whole, the factories it is on for, the workshop it signs
+//! people in through, the gateway its model calls go through, the image its
+//! container starts from and the app its releases are read as. The view is
+//! named for the section, since two crates read it.
 //!
 //! `[obeya]` itself is documented with industry.toml, at the crate's root.
 

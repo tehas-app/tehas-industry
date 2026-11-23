@@ -665,8 +665,9 @@ pub struct Settings {
     pub concierge: Option<Concierge>,
     /// The ticket wizard, when industry runs it.
     pub wizard: Option<Wizard>,
-    /// Obeya, when industry runs it; Obeya's container reads it through
-    /// [`view::obeya`], and any other reader asks [`Settings::obeya_on`].
+    /// Obeya, when industry runs it; its two consumers, Obeya's container
+    /// and the workshop, read it through [`view::obeya`], and any other
+    /// reader asks [`Settings::obeya_on`].
     pub obeya: Option<view::obeya::Section>,
     /// The people who call the gateway from their own machines, by name.
     pub developers: BTreeMap<String, Developer>,
