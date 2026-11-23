@@ -1285,9 +1285,23 @@ pub enum RefreshAsk {
 /// What tehas puts before the reason of a decline on standard error.
 const DECLINED: &str = "is not refreshed: ";
 
+/// The most characters of a decline's reason kept. The same as the cut
+/// provision gives standard error, so the loop's records and `industry
+/// status` hold one line of the same size whichever source gave it.
+pub(crate) const DECLINE_MAX: usize = 200;
+
+/// The first line of `text` that is not blank, trimmed and cut to
+/// [`DECLINE_MAX`] characters.
+fn decline_line(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    line.trim().chars().take(DECLINE_MAX).collect()
+}
+
 impl RefreshAsk {
     /// The exit status decides; the object, when it reads, gives the reason
     /// of a decline. Without one the reason is read from standard error.
+    /// Either way the reason is one line of at most [`DECLINE_MAX`]
+    /// characters.
     pub fn from_exit(code: i32, stdout: &str, stderr: &str) -> RefreshAsk {
         let said = Refresh::parse(stdout).ok();
         if let (Some(r), 0 | 3) = (&said, code)
@@ -1298,13 +1312,13 @@ impl RefreshAsk {
         match code {
             0 => RefreshAsk::Written,
             3 => {
-                let why = said.and_then(|r| r.why).unwrap_or_else(|| {
-                    stderr
-                        .split_once(DECLINED)
-                        .map_or(stderr, |(_, why)| why)
-                        .trim()
-                        .to_owned()
-                });
+                let why = said
+                    .and_then(|r| r.why)
+                    .map(|why| decline_line(&why))
+                    .filter(|why| !why.is_empty())
+                    .unwrap_or_else(|| {
+                        decline_line(stderr.split_once(DECLINED).map_or(stderr, |(_, why)| why))
+                    });
                 RefreshAsk::Declined(why)
             }
             1 => RefreshAsk::Retry,

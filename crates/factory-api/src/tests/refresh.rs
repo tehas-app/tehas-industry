@@ -5,7 +5,7 @@
 //! at commit 512023a9), when it was `tehasbot refresh`, its 1.x alias: the
 //! release carries no usage text, so the exit statuses are read there.
 
-use crate::{Api, NEEDED, OPTIONAL, REFRESH_PR, Refresh, RefreshAsk, refresh_pr_args};
+use crate::{Api, DECLINE_MAX, NEEDED, OPTIONAL, REFRESH_PR, Refresh, RefreshAsk, refresh_pr_args};
 
 const USAGE: &str = include_str!("../../tests/fixtures/refresh-usage.txt");
 const ASKED: &str = include_str!("../../../../vendor/tehas/api/refresh.asked.json");
@@ -129,4 +129,22 @@ fn the_object_decides_with_the_exit() {
     // An object that does not read leaves the exit status and standard
     // error to say it.
     assert_eq!(RefreshAsk::from_exit(0, "{", ""), RefreshAsk::Written);
+    // The object's reason is held to one line of DECLINE_MAX characters,
+    // as standard error is.
+    let long = format!("\n  {}  \nsecond line", "x".repeat(DECLINE_MAX + 50));
+    let object = serde_json::json!({"api": 1, "asked": false, "why": long}).to_string();
+    assert_eq!(
+        RefreshAsk::from_exit(3, &object, ""),
+        RefreshAsk::Declined("x".repeat(DECLINE_MAX))
+    );
+    // A reason of blanks alone gives way to standard error's.
+    let blank = serde_json::json!({"api": 1, "asked": false, "why": " \n "}).to_string();
+    assert_eq!(
+        RefreshAsk::from_exit(
+            3,
+            &blank,
+            "tehas refresh: #50 is not refreshed: closed\nmore"
+        ),
+        RefreshAsk::Declined("closed".to_owned())
+    );
 }
