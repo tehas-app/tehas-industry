@@ -497,6 +497,7 @@ fn snapshot() -> industry_loop::status::Snapshot {
         features: Vec::new(),
         lines: Vec::new(),
         disk: None,
+        events: Vec::new(),
     }
 }
 

@@ -433,6 +433,7 @@ fn status_shows_what_fails_and_for_how_long() {
         features: Vec::new(),
         lines: Vec::new(),
         disk: None,
+        events: Vec::new(),
     };
     let text = industry_loop::status::render(
         &industry_loop::status::View::new(snap.clone(), Vec::new()),

@@ -1776,6 +1776,7 @@ fn an_old_snapshot_says_the_loop_may_have_stopped() {
         features: Vec::new(),
         lines: Vec::new(),
         disk: None,
+        events: Vec::new(),
     };
     let text = industry_loop::status::render(
         &industry_loop::status::View::new(snap.clone(), Vec::new()),

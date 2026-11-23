@@ -40,6 +40,7 @@ pub const ALL: &[&str] = &[
     "error.not-on.json",
     "error.reader.json",
     "error.session.json",
+    "events.envelopes.sse",
     "events.sse",
     "file.json",
     "file.problem.json",
