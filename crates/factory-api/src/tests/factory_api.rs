@@ -38,7 +38,7 @@ fn api_parses_the_spec_example() {
     assert_eq!(api.commit.as_deref(), Some("cb6912a"));
     assert_eq!(api.repo, "janit/tehas");
     assert_eq!(api.millwright.as_deref(), Some("tehas-millwright"));
-    assert!(api.has("millwright-grant"));
+    assert!(api.has("host-start"));
     api.check_manageable().unwrap();
 }
 
@@ -471,7 +471,6 @@ fn the_limit_and_drain_features() {
     let api = Api::parse(&changed(API_JSON, |v| {
         v["features"] = json!([
             "status",
-            "millwright-grant",
             "limit",
             "drain",
             "start-order",

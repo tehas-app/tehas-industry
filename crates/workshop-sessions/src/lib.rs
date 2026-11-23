@@ -4,7 +4,6 @@
 //! crate owns no store and serves no page.
 
 pub mod ask;
-pub mod feed;
 pub mod leftovers;
 pub mod line;
 pub mod pacer;

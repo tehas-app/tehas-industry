@@ -35,7 +35,6 @@ fn decides(repo: &str) -> Decides {
         repo: repo.to_owned(),
         control: 1,
         allowed: vec!["alice".to_owned()],
-        max_starts: 2,
     }
 }
 

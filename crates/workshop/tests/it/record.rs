@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use queue::line::{Feed, Holds, Pass, Record, Shift, Slots};
+use queue::line::{Holds, Pass, Record, Shift, Slots};
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
@@ -53,13 +53,6 @@ fn created(issues: &[Value]) -> BTreeMap<u64, i64> {
         .collect()
 }
 
-fn feed() -> Feed {
-    Feed {
-        on: false,
-        from: "TEHAS_MILLWRIGHT_FEED unset in factories/tehas/instance.env".to_owned(),
-    }
-}
-
 #[test]
 fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
     let issues = issues();
@@ -84,7 +77,6 @@ fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
             peak: 120_000,
             last_end: Some("context".to_owned()),
         }),
-        feed: feed(),
         holds: Some(Holds {
             day: "2026-11-04".to_owned(),
             count: 350,
@@ -121,9 +113,8 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     let sink: Arc<dyn Sink> = Arc::new(Nothing);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
 
-    let before = app.line_record(FACTORY, NOW, 1800, 3, None, feed());
+    let before = app.line_record(FACTORY, NOW, 1800, 3, None);
     assert_eq!(before.queue, None, "no sync read the queue yet");
-    assert_eq!(before.feed, feed());
 
     app.set_status(snapshot(json!({
         "api": 2,
@@ -140,7 +131,7 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
         workshop_sync::github::view(&issues, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
     app.synced(FACTORY, view, Vec::new()).await.unwrap();
     app.board().line_read(FACTORY, created(&issues), 1);
-    let r = app.line_record(FACTORY, NOW, 1800, 3, None, feed());
+    let r = app.line_record(FACTORY, NOW, 1800, 3, None);
     let q = r.queue.expect("the sync read the queue");
     assert_eq!(
         q.slots,

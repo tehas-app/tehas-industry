@@ -46,13 +46,13 @@ pub const USAGE: &str = queue::fill!(
                                           scope: global, industry, factory
                                           or trait:<key>=<value>; prints
                                           its id. --under records the
-                                          setting's value now (MW_FEED,
-                                          MW_GRANT or MW_REACH): recall
-                                          leaves the lesson out once it
-                                          changes. A lesson that names a
-                                          setting (MW_*, TEHAS_*) or is
-                                          --under one needs --source, the
-                                          settings file and key it read;
+                                          setting's value now (MW_REACH):
+                                          recall leaves the lesson out
+                                          once it changes. A lesson that
+                                          names a setting (MW_*, TEHAS_*)
+                                          or is --under one needs
+                                          --source, the settings file and
+                                          key it read;
                                           'observed' is refused for it
   lesson seen <id|topic> [case-id]        the lesson held again; prints it
   lesson set <id> <candidate|adopted>
@@ -237,11 +237,7 @@ impl Stop {
 
 /// The settings a lesson can be written under, each with its value when
 /// unset and the values it may take.
-pub const LESSON_SETTINGS: &[(&str, &str, &[&str])] = &[
-    ("MW_FEED", "0", &["0", "1"]),
-    ("MW_GRANT", "owner", &["owner", "millwright"]),
-    ("MW_REACH", "ssh", &["ssh", "mcp"]),
-];
+pub const LESSON_SETTINGS: &[(&str, &str, &[&str])] = &[("MW_REACH", "ssh", &["ssh", "mcp"])];
 
 /// What the memory verbs read of the factory's settings, as `mw_load` left
 /// them in the environment.

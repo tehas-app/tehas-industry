@@ -131,7 +131,6 @@
           "peak": 64000,
           "last_end": "hours"
         },
-        "feed": {"on": true, "from": "settings"},
         "holds": {"day": "2026-11-19", "count": 2}
       },
       "problem": null

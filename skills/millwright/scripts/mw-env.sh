@@ -19,19 +19,11 @@
 #                              traits/README.md
 #   MW_REACH=ssh|mcp       how the adapter reaches the factory: over SSH as
 #                          its user, or its read-only MCP server (ssh unset)
-#   MW_GRANT=owner|millwright
-#                          what the millwright may start: what an owner's
-#                          account may, or only what tehas's millwright
-#                          grant lets its own login do (owner unset)
 #   MW_STALE_HOURS=<1-720>  how long a ticket goes untouched before it is
 #                          abandoned (12 unset)
 #   MW_MILLWRIGHT_LOGIN=<login>
 #                          the millwright's own login, <name> or <slug>[bot];
 #                          its touches do not keep a ticket from going stale
-#   MW_FEED=0|1            whether tehas's feed is on, so that the grant lets
-#                          the millwright give an issue a person wrote its
-#                          first ready (0 unset). The chat sets it from the
-#                          factory's instance.env; no file needs to.
 #   MW_AUDIT_AGENT=<command>
 #                          the harness's headless run an audit's agent starts
 #                          with (`pi -p`), through `scripts/audit-agent`;
@@ -214,14 +206,6 @@ mw_load() {
   case "${MW_REACH:-ssh}" in
     ssh | mcp) ;;
     *) echo "millwright: MW_REACH is ssh or mcp, not ${MW_REACH}" >&2; return 78 ;;
-  esac
-  case "${MW_GRANT:-owner}" in
-    owner | millwright) ;;
-    *) echo "millwright: MW_GRANT is owner or millwright, not ${MW_GRANT}" >&2; return 78 ;;
-  esac
-  case "${MW_FEED:-0}" in
-    0 | 1) ;;
-    *) echo "millwright: MW_FEED is 0 or 1, not ${MW_FEED}" >&2; return 78 ;;
   esac
   # The free space under which a pass frees the disk (millwright-disk). 30g
   # is tehas's own default for cleaning hard.

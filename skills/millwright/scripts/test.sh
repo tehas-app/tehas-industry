@@ -150,50 +150,50 @@ check "the usage text names the last command too" 1 "$(m nosuch 2>&1 | grep -c '
 
 # Lessons written under a setting (#410), in a memory of their own.
 gm() { MW_MEMORY=$tmp/setting.db "$here/mw-mem" "$@"; }
-g_off=$(MW_FEED=0 gm lesson add --under MW_FEED --source instance.env:TEHAS_MILLWRIGHT_FEED \
-  factory feed-first "give no first ready" "the feed is off")
-check "a lesson under a setting records the value now" "MW_FEED=0|instance.env:TEHAS_MILLWRIGHT_FEED" \
+g_off=$(MW_REACH=ssh gm lesson add --under MW_REACH --source local.env:MW_REACH \
+  factory reach-first "read the decisions over SSH" "the reach is ssh")
+check "a lesson under a setting records the value now" "MW_REACH=ssh|local.env:MW_REACH" \
   "$(sqlite3 "$tmp/setting.db" "select setting || '|' || source from lessons where id = $g_off")"
-out=$(MW_FEED=0 gm recall "" ready)
-check "a lesson written under feed=0 is recalled while the feed is 0" 1 "$(grep -c feed-first <<<"$out")"
-check "recall names the value and where it was read" 1 "$(grep -cx 'MW_FEED=0 (the environment)' <<<"$out")"
-out=$(MW_FEED=1 gm recall "" ready)
-check "a lesson written under feed=0 is not recalled once the feed is 1" 0 "$(grep -c feed-first <<<"$out")"
-check "recall says the feed it read" 1 "$(grep -cx 'MW_FEED=1 (the environment)' <<<"$out")"
-check "an unset feed reads as 0" 1 "$(unset MW_FEED; gm recall "" ready | grep -cx 'MW_FEED=0 (unset, so 0)')"
-check "nor is it exported once the feed is 1" 0 "$(MW_FEED=1 gm export 1 | grep -c feed-first)"
-check "lesson stale lists it once the feed is 1, young as it is" 1 \
-  "$(MW_FEED=1 gm lesson stale 14 | grep -c "^#$g_off | .* | the feed is off | written under MW_FEED=0, now MW_FEED=1$")"
-check "but not while the feed is still 0" 0 "$(MW_FEED=0 gm lesson stale 14 | grep -c feed-first)"
-MW_FEED=1 gm lesson add factory feed-rule "treat MW_FEED as 0 regardless of the exported value" "the bot labels" >/dev/null 2>&1
-check "a lesson that names MW_FEED without a source is refused" 64 $?
-MW_FEED=1 gm lesson add factory feed-rule "read it" "TEHAS_MILLWRIGHT_FEED was set" >/dev/null 2>&1
-check "a lesson that names TEHAS_MILLWRIGHT_FEED without a source is refused" 64 $?
-MW_FEED=1 gm lesson add --source observed factory feed-rule "treat MW_FEED as 0" "the bot labels" >/dev/null 2>&1
+out=$(MW_REACH=ssh gm recall "" decisions)
+check "a lesson written under reach=ssh is recalled while the reach is ssh" 1 "$(grep -c reach-first <<<"$out")"
+check "recall names the value and where it was read" 1 "$(grep -cx 'MW_REACH=ssh (the environment)' <<<"$out")"
+out=$(MW_REACH=mcp gm recall "" decisions)
+check "a lesson written under reach=ssh is not recalled once the reach is mcp" 0 "$(grep -c reach-first <<<"$out")"
+check "recall says the reach it read" 1 "$(grep -cx 'MW_REACH=mcp (the environment)' <<<"$out")"
+check "an unset reach reads as ssh" 1 "$(unset MW_REACH; gm recall "" decisions | grep -cx 'MW_REACH=ssh (unset, so ssh)')"
+check "nor is it exported once the reach is mcp" 0 "$(MW_REACH=mcp gm export 1 | grep -c reach-first)"
+check "lesson stale lists it once the reach is mcp, young as it is" 1 \
+  "$(MW_REACH=mcp gm lesson stale 14 | grep -c "^#$g_off | .* | the reach is ssh | written under MW_REACH=ssh, now MW_REACH=mcp$")"
+check "but not while the reach is still ssh" 0 "$(MW_REACH=ssh gm lesson stale 14 | grep -c reach-first)"
+MW_REACH=mcp gm lesson add factory reach-rule "treat MW_REACH as ssh regardless of the exported value" "the bot labels" >/dev/null 2>&1
+check "a lesson that names MW_REACH without a source is refused" 64 $?
+MW_REACH=mcp gm lesson add factory reach-rule "read it" "TEHAS_MILLWRIGHT_EPICS was set" >/dev/null 2>&1
+check "a lesson that names TEHAS_MILLWRIGHT_EPICS without a source is refused" 64 $?
+MW_REACH=mcp gm lesson add --source observed factory reach-rule "treat MW_REACH as ssh" "the bot labels" >/dev/null 2>&1
 check "behaviour is not a source for a setting" 64 $?
-MW_FEED=1 gm lesson add --under MW_FEED factory feed-rule "give first readies" "on" >/dev/null 2>&1
+MW_REACH=mcp gm lesson add --under MW_REACH factory reach-rule "read over MCP" "on" >/dev/null 2>&1
 check "a lesson under a setting needs a source" 64 $?
 gm lesson add --under MW_NOSUCH --source a.env:X factory t r w >/dev/null 2>&1
 check "--under takes only a setting it can check" 64 $?
 gm lesson add --source "no colon" factory t r w >/dev/null 2>&1
 check "a malformed source is refused" 64 $?
 check "nothing refused was stored" 1 "$(sqlite3 "$tmp/setting.db" "select count(*) from lessons")"
-g_read=$(MW_FEED=1 gm lesson add --source instance.env:TEHAS_MILLWRIGHT_FEED factory feed-read \
-  "read the feed from MW_FEED" "the chat sets it")
+g_read=$(MW_REACH=mcp gm lesson add --source local.env:MW_REACH factory reach-read \
+  "read the reach from MW_REACH" "the chat sets it")
 check "a lesson that names a setting with a settings read is stored" 1 "$([ -n "$g_read" ] && echo 1)"
 g_obs=$(gm lesson add --source observed factory t-obs r w)
 check "observed is a source for a lesson that names no setting" observed \
   "$(sqlite3 "$tmp/setting.db" "select source from lessons where id = $g_obs")"
-# An older lesson like the one that kept the feed off: it names the setting
-# and has no source, in a scope one factory does not own.
+# An older lesson like the one that once kept a setting's value wrong: it
+# names the setting and has no source, in a scope one factory does not own.
 sqlite3 "$tmp/setting.db" "insert into lessons (at, scope, industry, topic, rule, why, last_seen)
   values (strftime('%Y-%m-%dT%H:%M:%SZ','now'), 'industry', 'i1', 'feed-old',
-    'treat MW_FEED as 0 regardless of the exported value', 'the bot labels',
+    'treat MW_REACH as ssh regardless of the exported value', 'the bot labels',
     strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
-out=$(MW_FEED=1 gm lesson stale 14)
+out=$(MW_REACH=mcp gm lesson stale 14)
 check "lesson stale flags a lesson that names a setting with no source" 1 \
   "$(grep -c '| feed-old | .* | names a setting with no source$' <<<"$out")"
-check "but not one with a source" 0 "$(grep -c feed-read <<<"$out")"
+check "but not one with a source" 0 "$(grep -c reach-read <<<"$out")"
 old_id=$(sqlite3 "$tmp/setting.db" "select id from lessons where topic = 'feed-old'")
 gm lesson set "$old_id" retired >/dev/null 2>&1
 check "retiring needs who and the evidence" 64 $?
@@ -601,29 +601,14 @@ for bad in lots 30 30t g 3g0 -1g; do
   check "MW_DISK_FLOOR=$bad exits 78" 78 $?
 done
 
-# The reach and the grant: two settings of the local file, each one of two
-# words. The tehas adapter's MCP way in, against a stub industry-mcp that
-# records its arguments.
+# The reach: a setting of the local file, one of two words. The tehas
+# adapter's MCP way in, against a stub industry-mcp that records its
+# arguments.
 m1() { printf '%s\n' MW_INDUSTRY=i1 MW_FACTORY=m1 MW_REPO=o/r MW_ADAPTER=tehas "$@" >"$tmp/other/m1.env"; }
 # With the SSH settings, so the refusal is the setting's and nothing else.
 m1 MW_SSH_HOST=h MW_SSH_USER=u MW_REACH=nope
 MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" status >/dev/null 2>&1
 check "MW_REACH=nope exits 78" 78 $?
-m1 MW_SSH_HOST=h MW_SSH_USER=u MW_GRANT=nope
-MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" status >/dev/null 2>&1
-check "MW_GRANT=nope exits 78" 78 $?
-for bad in 2 yes on; do
-  m1 MW_SSH_HOST=h MW_SSH_USER=u MW_FEED="$bad"
-  MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" status >/dev/null 2>&1
-  check "MW_FEED=$bad exits 78" 78 $?
-done
-m1 MW_SSH_HOST=h MW_SSH_USER=u
-feed() { (unset MW_FACTORY; . "$here/mw-env.sh"; MW_FACTORY_FILE=$tmp/other/m1.env mw_load && echo "ok ${MW_FEED:-unset}"); }
-check "MW_FEED may be unset" "ok unset" "$(unset MW_FEED; feed 2>/dev/null)"
-check "MW_FEED=0 loads" "ok 0" "$(MW_FEED=0 feed 2>/dev/null)"
-check "MW_FEED=1 loads" "ok 1" "$(MW_FEED=1 feed 2>/dev/null)"
-MW_FEED=2 feed >/dev/null 2>&1
-check "MW_FEED=2 from the chat's environment exits 78" 78 $?
 cat >"$tmp/bin/industry-mcp" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$MCP_LOG"
@@ -659,12 +644,12 @@ echo key-m1 >"$tmp/secrets/INDUSTRY_MCP_KEY_M1"
 echo key-other >"$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
 export MCP_ENV_LOG=$tmp/mcp-env.log
 inherited() { MW_MCP_URL=http://other MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F" mf "$@"; }
-m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1
+m1 MW_REACH=mcp MW_MCP_URL=http://m1
 : >"$MCP_ENV_LOG"
 inherited status >/dev/null 2>&1
 check "another factory's inherited pair: status dials this factory with its own key" \
   "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
-m1 MW_REACH=mcp MW_GRANT=millwright
+m1 MW_REACH=mcp
 : >"$MCP_ENV_LOG"
 inherited status >/dev/null 2>&1
 check "another factory's inherited pair and no URL of its own: status exits 78" 78 $?
@@ -677,24 +662,24 @@ check "this factory's own inherited pair is used" \
   "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
 # A URL of one factory and a key file of another stop at the load, before the
 # request: the server would answer with the caller's name attached.
-m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
+m1 MW_REACH=mcp MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
 : >"$MCP_ENV_LOG"
 out=$(mf status 2>&1)
 check "a key file of another factory exits 78" 78 $?
 check "and names the URL's factory and the key file's basename only" \
   "millwright: MW_MCP_URL is for m1, but MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_OTHER_F is another factory's key; nothing sent" "$out"
 check "and nothing was sent" "" "$(cat "$MCP_ENV_LOG")"
-m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/other/other-f.mcp-key"
+m1 MW_REACH=mcp MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/other/other-f.mcp-key"
 mf status >/dev/null 2>&1
 check "a <factory>.mcp-key of another factory exits 78" 78 $?
 # A pair that agrees is sent, so the refusal cannot fire on a correct one.
 for k in "$tmp/secrets/INDUSTRY_MCP_KEY_M1" "$tmp/mcp.key"; do
-  m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$k"
+  m1 MW_REACH=mcp MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$k"
   : >"$MCP_ENV_LOG"
   mf status >/dev/null 2>&1
   check "a key file that agrees, ${k##*/}: status is sent" "0 http://m1 $k" "$? $(cat "$MCP_ENV_LOG")"
 done
-m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
+m1 MW_REACH=mcp MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 printf '#!/usr/bin/env bash\necho "workshop $*"\n' >"$tmp/bin/industry-workshop"
 chmod +x "$tmp/bin/industry-workshop"
 check "queue hands a move to industry-workshop, with the factory" 'workshop queue m1 {"kind":"loose","issue":12,"at":1}' \

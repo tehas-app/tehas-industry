@@ -187,7 +187,7 @@
     },
     "record": {
       "type": ["object", "null"],
-      "required": ["factory", "at", "fresh_for", "queue", "shift", "feed"],
+      "required": ["factory", "at", "fresh_for", "queue", "shift"],
       "additionalProperties": false,
       "properties": {
         "factory": {"type": "string"},
@@ -236,15 +236,6 @@
             "start_context": {"type": ["integer", "null"], "minimum": 0},
             "peak": {"type": "integer", "minimum": 0},
             "last_end": {"type": ["string", "null"], "description": "What ended the shift before it: hours or context."}
-          }
-        },
-        "feed": {
-          "type": "object",
-          "required": ["on", "from"],
-          "additionalProperties": false,
-          "properties": {
-            "on": {"type": "boolean"},
-            "from": {"type": "string"}
           }
         },
         "holds": {

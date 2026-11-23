@@ -35,9 +35,13 @@ pub struct Factory {
     /// `TEHAS_ALLOWED_LABELERS`.
     pub allowed: Vec<String>,
     pub control: u64,
-    /// `TEHAS_MILLWRIGHT_MAX_RETRIES`.
-    pub max_starts: u32,
 }
+
+/// How many cycles millwright starts on an issue after a person approved
+/// it. tehas's grant set this with `TEHAS_MILLWRIGHT_MAX_RETRIES`; tehas
+/// 2.0 dropped the grant and reads that setting no more, so the limit is
+/// millwright's own.
+pub const MAX_STARTS: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EventKind {
@@ -389,7 +393,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         let (a, b) = (&parks[parks.len() - 2].park, &parks[parks.len() - 1].park);
         !a.provider && !b.provider && a.sig == b.sig
     };
-    let only_person = if starts >= f.max_starts {
+    let only_person = if starts >= MAX_STARTS {
         Some(format!(
             "millwright has started {starts} cycles on it since a person approved it, the limit"
         ))
@@ -439,7 +443,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         approved_by: approved.actor.clone(),
         actions,
         starts,
-        max: f.max_starts,
+        max: MAX_STARTS,
         outage,
         parks,
         only_person,

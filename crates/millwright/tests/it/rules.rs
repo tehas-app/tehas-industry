@@ -20,7 +20,6 @@ fn factory() -> Factory {
         me: "acme-millwright".into(),
         allowed: vec!["alice".into(), "carol".into()],
         control: 1,
-        max_starts: 2,
     }
 }
 

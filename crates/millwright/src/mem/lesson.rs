@@ -367,7 +367,7 @@ fn stale(db: &Connection, s: &Settings, days: i64) -> Result<String, Stop> {
         "SELECT '#' || id, last_seen, topic, rule,
             why || CASE
               WHEN NOT {holds_now} THEN ' | written under ' || setting || ', now '
-                || CASE substr(setting, 1, instr(setting, '=') - 1){now_case} END
+                || CASE substr(setting, 1, instr(setting, '=') - 1){now_case} ELSE 'gone' END
               WHEN source IS NULL AND {names_setting} THEN ' | names a setting with no source'
               ELSE '' END
           FROM lessons
@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn a_source_is_a_file_and_a_key() {
-        assert!(settings_read("instance.env:TEHAS_MILLWRIGHT_FEED"));
+        assert!(settings_read("instance.env:TEHAS_MILLWRIGHT_EPICS"));
         assert!(settings_read("a/b.env:X1_Y"));
         for bad in [
             "no colon", "a.env:x", ":KEY", "a b:KEY", "a:b:KEY", "a.env:", "observed",
@@ -411,27 +411,27 @@ mod tests {
 
     #[test]
     fn a_setting_is_named_by_its_prefix_and_a_capital() {
-        assert!(names_setting("treat MW_FEED as 0"));
+        assert!(names_setting("treat MW_REACH as ssh"));
         assert!(names_setting("xTEHAS_BOT"));
         assert!(!names_setting("MW_ alone"));
-        assert!(!names_setting("mw_feed"));
+        assert!(!names_setting("mw_reach"));
     }
 
     #[test]
     fn a_lesson_that_names_a_setting_needs_a_settings_read() {
         let refused = |a: &[&str]| parse(&v(a)).unwrap_err().code;
         assert_eq!(
-            refused(&["add", "factory", "t", "treat MW_FEED as 0", "w"]),
+            refused(&["add", "factory", "t", "treat MW_REACH as ssh", "w"]),
             64
         );
         assert_eq!(
             refused(&[
-                "add", "--source", "observed", "factory", "t", "MW_FEED", "w"
+                "add", "--source", "observed", "factory", "t", "MW_REACH", "w"
             ]),
             64
         );
         assert_eq!(
-            refused(&["add", "--under", "MW_FEED", "factory", "t", "r", "w"]),
+            refused(&["add", "--under", "MW_REACH", "factory", "t", "r", "w"]),
             64
         );
         assert_eq!(
@@ -458,7 +458,7 @@ mod tests {
         let ok = parse(&v(&[
             "add",
             "--under",
-            "MW_FEED",
+            "MW_REACH",
             "--source",
             "i.env:K",
             "trait:lang=rust",
@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(
             ok,
             Ok(Lesson::Add(Add {
-                under: Some("MW_FEED"),
+                under: Some("MW_REACH"),
                 source: Some("i.env:K".into()),
                 scope: Scope::Trait("lang=rust".into()),
                 topic: "t".into(),

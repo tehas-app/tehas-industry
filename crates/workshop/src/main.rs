@@ -624,7 +624,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let reach = Reach {
             mcp_url: c.mcp_url.clone(),
             mcp_key_file: s.secrets.join(&mcp_key_name),
-            instance_env: f.dir.join("instance.env"),
             gh_config_dir: s.state.join("gh"),
             patrol_gh: settings.patrol.is_some().then(|| s.state.join(PATROL_GH)),
         };
@@ -633,7 +632,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             record::Setup {
                 fresh_for: i64::from(fresh_for),
                 lanes,
-                feed: workshop_sessions::feed::read(&reach.instance_env),
             },
         );
         let mut env = session::pi_env(name, &reach);
@@ -646,7 +644,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let spec = Spec {
             factory: name.clone(),
             program: s.pi.clone(),
-            instance_env: Some(reach.instance_env.clone()),
             args: session::pi_args(&s.state, &workshop.model),
             env,
             state: s.state.clone(),

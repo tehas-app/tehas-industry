@@ -15,7 +15,7 @@ no order is what left 184 issues waiting on 2026-11-04 (#405, #407).
    so the owner's first approval is the one that starts first.
 2. Send its rows as one block under `What waits:`, one row an issue in the
    report's row shape, with its link and one line of why it waits (a first
-   start under `MW_FEED=0`, a requeue after a body change, a refine again),
+   start, a requeue after a body change, a refine again),
    and `choices:` with nothing after it: the owner approves on GitHub, so
    there is nothing to press. Then one line: `<waiting> wait for approval,
    <shown> shown, in queue order`.
