@@ -215,7 +215,7 @@ async fn an_answer_that_is_not_the_gate_s_history_is_a_failed_read() {
 #[tokio::test(flavor = "current_thread")]
 async fn industry_s_status_is_asked_for_as_json() {
     let gate = gate_running(
-        r#"[ "$*" = "status --json" ] || exit 77; echo '{"api":1,"at":1793280000,"pools":[]}'"#,
+        r#"[ "$*" = "status --json" ] || exit 77; echo '{"api":2,"at":1793280000,"pools":[]}'"#,
     );
     let v = gate_client::industry_status(&gate).await.unwrap();
     assert_eq!(v.at, 1_793_280_000);

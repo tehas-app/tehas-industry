@@ -1904,9 +1904,6 @@ fn a_partial_disk_hold_is_no_status() {
     let mut d = hold(false);
     d["holding"] = serde_json::json!("no");
     assert!(!reads(d), "a holding that is no bool");
-    let mut d = hold(true);
-    d["frozen"] = serde_json::json!([{"factory": "acme-web"}]);
-    assert!(!reads(d), "a frozen cycle that lacks its fields");
     // A status from a loop that still carried the pause step reads.
     let mut d = hold(false);
     d["pause"] = serde_json::json!("on");
@@ -1957,30 +1954,13 @@ fn no_disk_in_the_status_is_no_panel() {
     assert!(!html.contains("id=\"disk\""), "{html}");
 }
 
-/// The cycles an earlier guard froze, and what the guard's last turn
-/// thawed, are shown in the Disk panel, escaped, and its head says one is
-/// frozen.
+/// The Disk panel's head says whether the guard holds.
 #[test]
-fn the_disk_panel_shows_what_the_guard_froze() {
-    let mut d = hold(true);
-    d["frozen"] = serde_json::json!([
-        {"factory": "acme-web", "issue": 12, "container": "tehas-work-12", "at": 1793280000}
-    ]);
-    d["freezes"] = serde_json::json!(["acme-web: thaw #12 (tehas-work-12): failed: <exit 1>"]);
-    let html = landing_with_disk(d);
-    assert!(html.contains("<span>frozen</span>"), "{html}");
-    assert!(html.contains("Frozen by an earlier guard:"), "{html}");
-    assert!(html.contains("<b>acme-web</b> #12"), "{html}");
-    assert!(html.contains("<code>tehas-work-12</code>"), "{html}");
-    assert!(
-        html.contains("acme-web: thaw #12 (tehas-work-12): failed: &lt;exit 1&gt;"),
-        "{html}"
-    );
-
-    // A status with nothing frozen shows none.
+fn the_disk_panel_head_says_the_hold() {
     let html = landing_with_disk(hold(true));
-    assert!(!html.contains("Frozen by an earlier guard"), "{html}");
     assert!(html.contains("<span>holding</span>"), "{html}");
+    let html = landing_with_disk(hold(false));
+    assert!(html.contains("<span>no hold</span>"), "{html}");
 }
 
 /// The disk guard's banner at the top of the landing page, or None when
@@ -2003,25 +1983,6 @@ fn a_hold_is_a_banner_that_links_to_the_disk_panel() {
         b.contains("Hold</b>: every factory has a limit of 0"),
         "{b}"
     );
-    assert!(!b.contains("Frozen"), "{b}");
-}
-
-/// A cycle an earlier guard froze and this one has yet to thaw is a
-/// banner, so its held slot is not a mystery.
-#[test]
-fn a_frozen_cycle_is_a_banner_that_links_to_the_disk_panel() {
-    let mut d = hold(false);
-    d["frozen"] = serde_json::json!([
-        {"factory": "acme-web", "issue": 12, "container": "tehas-work-12", "at": 1793280000},
-        {"factory": "acme-api", "issue": 13, "container": "tehas-work-13", "at": 1793280000}
-    ]);
-    let b = disk_banner(d).expect("a banner");
-    assert!(b.contains("href=\"#disk\""), "{b}");
-    assert!(
-        b.contains("Frozen</b>: an earlier guard froze 2 cycles"),
-        "{b}"
-    );
-    assert!(!b.contains("Hold</b>"), "{b}");
 }
 
 /// The gone pause step makes no banner, whatever an older loop wrote.

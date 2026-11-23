@@ -36,41 +36,22 @@ fn safe_link(link: &str) -> Option<&str> {
     link.starts_with("https://").then_some(link)
 }
 
-/// The disk guard's banner: its hold on, or a cycle an earlier guard froze
-/// still waiting for its thaw, with a link to the Disk panel at the foot of
-/// the page, which says why. Nothing otherwise, or from a loop that says
+/// The disk guard's banner: its hold on, with a link to the Disk panel at
+/// the foot of the page, which says why. Nothing otherwise, or from a loop that says
 /// nothing of the disk. A hold sets every limit to 0, so the allowances below
 /// it would read wrong without this.
 fn disk(status: &View) -> String {
     let Some(d) = &status.disk else {
         return String::new();
     };
-    let h = &d.hold;
-    let mut lines = Vec::new();
-    if h.holding {
-        lines.push(
-            "<li><b class=\"alert-kind\">Hold</b>: every factory has a limit of 0. \
-             Running cycles go on; no new one starts.</li>"
-                .to_owned(),
-        );
-    }
-    let n = h.frozen.len();
-    if n > 0 {
-        let cycles = if n == 1 { "cycle" } else { "cycles" };
-        lines.push(format!(
-            "<li><b class=\"alert-kind\">Frozen</b>: an earlier guard froze {n} {cycles}. \
-             The guard thaws each on its next turn.</li>"
-        ));
-    }
-    if lines.is_empty() {
+    if !d.hold.holding {
         return String::new();
     }
-    format!(
-        "<section class=\"panel alerts\" role=\"alert\"><div class=\"panel-head\">\
-         <h2>The disk guard is on</h2><a href=\"#disk\">Disk panel ↓</a></div>\n\
-         <ul>{}</ul></section>\n",
-        lines.concat()
-    )
+    "<section class=\"panel alerts\" role=\"alert\"><div class=\"panel-head\">\
+     <h2>The disk guard is on</h2><a href=\"#disk\">Disk panel ↓</a></div>\n\
+     <ul><li><b class=\"alert-kind\">Hold</b>: every factory has a limit of 0. \
+     Running cycles go on; no new one starts.</li></ul></section>\n"
+        .to_owned()
 }
 
 /// The banners of the landing page: the disk guard's (`disk`), then one per

@@ -1,5 +1,5 @@
 {
-  "api": 1,
+  "api": 2,
   "at": 1793280000,
   "pools": [
     {
@@ -190,18 +190,7 @@
       "mount": "/srv",
       "total": 1000000000000,
       "free": 520000000000
-    },
-    "frozen": [
-      {
-        "factory": "acme-api",
-        "issue": 12,
-        "container": "tehas-cycle-12",
-        "at": 1793270000
-      }
-    ],
-    "freezes": [
-      "thawed acme-api #11: its cycle ended"
-    ]
+    }
   },
   "skill_repos": [
     {

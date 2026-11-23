@@ -31,7 +31,7 @@ fn the_session_writes_the_file_the_loop_reads() {
 
 fn status() -> View {
     serde_json::from_value(json!({
-        "api": 1,
+        "api": 2,
         "at": T,
         "pools": [],
         "liveness": [
@@ -72,7 +72,7 @@ fn the_panel_shows_each_part_and_how_long_it_has_failed() {
 #[test]
 fn no_parts_is_no_panel() {
     assert_eq!(panel(None, T), "");
-    let empty: View = serde_json::from_value(json!({"api": 1, "at": T, "pools": []})).unwrap();
+    let empty: View = serde_json::from_value(json!({"api": 2, "at": T, "pools": []})).unwrap();
     assert_eq!(panel(Some(&empty), T), "");
 }
 

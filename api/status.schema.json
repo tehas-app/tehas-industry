@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-industry/api/status.schema.json",
   "title": "industry status --json",
-  "description": "What industry status --json prints, and the gate's status --json passes on, version 1: the loop's last turn as a view of its own. The loop's status.json under --state is internal and is not this. Within version 1 a field or a value is only added. A reader ignores a field it does not know and treats a value it does not know as unknown. Every object is closed, so a field industry adds is added here too. crates/industry-loop/tests/it/status_view.rs checks status.sample.json and status.records.json beside this file against it, and crates/industry/tests/it/status_view_command.rs that the command prints the sample. The times are seconds since the epoch, the spans seconds.",
+  "description": "What industry status --json prints, and the gate's status --json passes on, version 2: the loop's last turn as a view of its own. The loop's status.json under --state is internal and is not this. Within version 2 a field or a value is only added. A reader ignores a field it does not know and treats a value it does not know as unknown. Every object is closed, so a field industry adds is added here too. crates/industry-loop/tests/it/status_view.rs checks status.sample.json and status.records.json beside this file against it, and crates/industry/tests/it/status_view_command.rs that the command prints the sample. The times are seconds since the epoch, the spans seconds.",
   "type": "object",
   "required": ["api", "at", "pools", "liveness", "alerts", "features", "lines", "disk", "skill_repos", "events"],
   "additionalProperties": false,
   "properties": {
-    "api": {"const": 1},
+    "api": {"const": 2},
     "at": {"type": "integer", "description": "The loop's turn this view is of."},
     "pools": {"type": "array", "items": {"$ref": "#/$defs/pool"}},
     "liveness": {"type": "array", "description": "The workshop's parts as the liveness check found them; empty without [workshop].", "items": {"$ref": "#/$defs/part"}},
@@ -252,7 +252,7 @@
     },
     "disk": {
       "type": ["object", "null"],
-      "required": ["host", "holding", "why", "at", "stale", "fs", "frozen", "freezes"],
+      "required": ["host", "holding", "why", "at", "stale", "fs"],
       "additionalProperties": false,
       "properties": {
         "host": {"type": ["string", "null"]},
@@ -270,22 +270,7 @@
             "total": {"type": "integer", "minimum": 0},
             "free": {"type": "integer", "minimum": 0}
           }
-        },
-        "frozen": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["factory", "issue", "container", "at"],
-            "additionalProperties": false,
-            "properties": {
-              "factory": {"type": "string"},
-              "issue": {"type": "integer", "minimum": 1},
-              "container": {"type": "string"},
-              "at": {"type": "integer"}
-            }
-          }
-        },
-        "freezes": {"type": "array", "items": {"type": "string"}}
+        }
       }
     },
     "event": {
