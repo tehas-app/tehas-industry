@@ -102,7 +102,7 @@ stops the generator with its path rather than dropping names.
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
 | The concierge's panel URL `/f/<project>` and its `/health` | Public: `concierge create` prints the `tehas panel set` line that stores the URL in a factory | `concierge-route` |
 | Labels and markers industry writes on GitHub | Public: `cross-project`, `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
-| "Blocked by" links the App writes | Public: see "Blocked by links" | `setting` for `[workshop] retract_links` |
+| "Blocked by" links the App writes | Public: see "Blocked by links" | No |
 | Milestones industry writes | Public: see "Milestones" | `milestone-*`, `release-tracker` |
 | The analytics copy posted to the warehouse, `POST /v1/analytics/<project>` | Public for what industry sends and when it deletes a copy. The export's shape is tehas's | `sends` |
 | State under `--state`, the workshop's store, the usage database | The update from 1.0.x is public (`docs/upgrade-2.0.md`). The files' shapes are internal | No |
@@ -549,9 +549,7 @@ order only ranks its parts; it makes no link. What is frozen:
 - The workshop retracts a link the App wrote that no marker names any more.
   It retracts only a link whose newest add was by the App's bot, so a
   person's link stays, and none of an issue's links when its comments
-  could not all be read.
-- `[workshop] retract_links` in a factory's `factory.toml`, true by
-  default, holds the retraction off for that factory when false.
+  could not all be read. No setting holds it off (2.0, "Changed in 2.0").
 
 ## Borderline names
 
@@ -935,6 +933,30 @@ draft line a 1.0.x store holds is still shown as a card, until the draft
 cards go. `stats` still reports `filed`, always 0 now. No `factory-api`
 item changes, so the end-to-end tests are not affected. The distinctive
 names are in `retired.names`.
+
+### The retraction of "blocked by" links cannot be held off
+
+1.0 let a factory hold off the retraction of the "blocked by" links the
+App wrote that no marker names any more, with `[workshop] retract_links =
+false` in its `factory.toml`. That kept the behaviour from before 1.0, a
+toggle the owner's rule does not keep. 2.0 always retracts (#1622). What
+is retracted does not change: only a link whose newest add was by the
+App's bot, never a person's, and none of an issue's links when its
+comments could not all be read.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `[workshop] retract_links` in a factory's `factory.toml` | `setting` | Settings repository authors and `industry settings check`. 1.0 accepted it, so `industry upgrade` drops it and says so (`settings::rewrite`, reading each factory's `factory.toml`); a 2.0 load refuses it with 78 as an unknown key |
+| The retraction held off on a factory that set the key `false` | behaviour of the workshop's fields pass | The people of that factory's repository: from 2.0 the workshop retracts the App's links its markers no longer name there too. The upgrade's change for that factory names it. A link a person wants kept is added again by the person, and then stands |
+
+Not on the list, and gone with it, all internal: `Settings::retract_links`,
+`settings::Factory::retract_links`, `queue::fields::Options::retract` (and
+`queue::fields::retract` takes no options), `workshop_sync::fields::Rules`
+(`plan` and `keep` take the App's login) and
+`workshop_sync::watch::Watched::retract_links`. No `factory-api` item
+changes, so the end-to-end tests are not affected. The key stays off
+`retired.names`, since `industry upgrade`'s rewrite names it to drop it,
+and none of the internal names is distinctive enough for it.
 
 ### Decided, and not made yet
 
