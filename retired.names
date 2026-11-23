@@ -895,18 +895,18 @@ lock::unit(	#1660
 # secret's name stay out of this list. GitHub's tag list stays for the
 # workshop's milestones (workshop_sync's Forge::tags), so Gh's tags is not
 # listed either.
-\bdeploy_gate\b	#PRNUM
-deploy_gate.rs	#PRNUM
-release_gate.rs	#PRNUM
-\bBelowAppFloor\b	#PRNUM
-\bForwardStepTooLarge\b	#PRNUM
-\bDiskDisagrees\b	#PRNUM
-\bAboveMinRollbackCeiling\b	#PRNUM
-\bsettings::App\b	#PRNUM
-\bAppFile\b	#PRNUM
-\bsettings::DEPLOY_TOKEN\b	#PRNUM
-\bcreds::DEPLOY_TOKEN\b	#PRNUM
-\bdeploy_token\b	#PRNUM
-\bdeploy_reader\b	#PRNUM
-\bown_token\b	#PRNUM
-\bfile_at\b	#PRNUM
+\bdeploy_gate\b	#1668
+deploy_gate.rs	#1668
+release_gate.rs	#1668
+\bBelowAppFloor\b	#1668
+\bForwardStepTooLarge\b	#1668
+\bDiskDisagrees\b	#1668
+\bAboveMinRollbackCeiling\b	#1668
+\bsettings::App\b	#1668
+\bAppFile\b	#1668
+\bsettings::DEPLOY_TOKEN\b	#1668
+\bcreds::DEPLOY_TOKEN\b	#1668
+\bdeploy_token\b	#1668
+\bdeploy_reader\b	#1668
+\bown_token\b	#1668
+\bfile_at\b	#1668

@@ -618,7 +618,7 @@ plan's Decisions say so.
    its scripts are. Applied that way.
 7. **`[[app]]` and `INDUSTRY_DEPLOY_TOKEN`.** Recommended: building. The
    settings say nothing reads them yet. Applied: building. Removed in 2.0
-   (#PRNUM): see "Changed in 2.0".
+   (#1668): see "Changed in 2.0".
 8. **Enum values in settings.** Recommended: they count as names, since a
    value that goes breaks settings that load today. Applied: `value` lines
    for `priority`, `[workshop] tickets`, `[workshop] milestones` (added
