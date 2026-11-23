@@ -692,6 +692,10 @@ create::instance_env	#1607
 \bEngineerLimits\b	#1606
 \bFleetIndustry\b	#1606
 
+# I7 step 16, private items: two settings consts nothing used.
+\bsettings::WORKSHOP\b	#1611
+\bWORKSHOP_SECRET_PREFIX\b	#1611
+
 # The concierge's filing remnants and its limit of filings a day: the
 # concierge files no issues, the ticket wizard does. industry upgrade drops
 # the key from a 1.0.x industry.toml (settings::rewrite_industry). may_file,

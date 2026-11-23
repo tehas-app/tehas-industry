@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use settings::edit::{FactoryChange, Retag, add, edit_factory, edit_pool, pool_set, retag, set};
+use settings::edit::{FactoryChange, Retag, add, pool_set, retag, set};
 
 const INDUSTRY: &str = r#"# The pools and the sizes.
 [github]
@@ -97,60 +97,6 @@ fn budget_change(day: Option<u64>) -> FactoryChange {
 
 fn loads(repo: &Path) -> settings::Settings {
     settings::load(repo).unwrap()
-}
-
-// --- The text edits ---------------------------------------------------------
-
-#[test]
-fn a_factory_edit_keeps_comments_and_other_keys() {
-    let out = edit_factory(FACTORY, &change(Some("v0.9.0"), None, None, Some("low"))).unwrap();
-    assert_eq!(
-        out,
-        "# acme's web shop\ntag = \"v0.9.0\"\npool = \"main\"\nsize = \"small\"\npriority = \"low\"\n"
-    );
-}
-
-#[test]
-fn a_pool_edit_keeps_comments_and_a_new_pool_needs_a_ceiling() {
-    let out = edit_pool(INDUSTRY, "main", None, Some(3600), None).unwrap();
-    assert!(
-        out.contains("ceiling = 4 # model servers allow four\nmax_wait = 3600"),
-        "{out}"
-    );
-    assert!(out.starts_with("# The pools and the sizes."));
-    assert!(
-        edit_pool(INDUSTRY, "slow", None, Some(60), None)
-            .unwrap_err()
-            .contains("--ceiling")
-    );
-    let out = edit_pool(INDUSTRY, "slow", Some(1), None, None).unwrap();
-    assert!(out.contains("[pool.slow]\nceiling = 1"), "{out}");
-}
-
-/// A budget set on a pool keeps the comments and the other keys, and the
-/// span it does not name is not written: settings refuses a budget with both.
-#[test]
-fn a_pool_budget_edit_writes_one_span_and_loads() {
-    let out = edit_pool(
-        INDUSTRY,
-        "main",
-        None,
-        None,
-        Some(Some(settings::Budget {
-            tokens_per_day: Some(4_000_000),
-            tokens_per_month: None,
-        })),
-    )
-    .unwrap();
-    assert!(
-        out.contains("ceiling = 4 # model servers allow four"),
-        "{out}"
-    );
-    assert!(
-        out.contains("[pool.main.budget]\ntokens_per_day = 4000000"),
-        "{out}"
-    );
-    assert!(!out.contains("tokens_per_month"), "{out}");
 }
 
 // --- factory set ------------------------------------------------------------
@@ -382,28 +328,6 @@ fn a_pool_set_that_would_leave_the_settings_malformed_is_put_back() {
     assert!(e.contains("not changed"), "{e}");
     assert_eq!(r.read("repo/industry.toml"), INDUSTRY);
     assert!(pool_set(&r.repo(), "main", None, None, None).is_err());
-}
-
-#[test]
-fn a_factory_app_is_set_and_taken_out_as_github_app_id_and_slug() {
-    let with = |app: Option<(u64, &str)>| FactoryChange {
-        app: Some(app.map(|(app_id, slug)| settings::FactoryGithub {
-            app_id,
-            slug: slug.to_owned(),
-        })),
-        ..FactoryChange::default()
-    };
-    let out = edit_factory(FACTORY, &with(Some((77, "acme-web")))).unwrap();
-    assert_eq!(
-        out,
-        format!("{FACTORY}\n[github]\napp_id = 77\nslug = \"acme-web\"\n")
-    );
-    let out = edit_factory(&out, &with(Some((78, "acme-web-2")))).unwrap();
-    assert!(
-        out.ends_with("[github]\napp_id = 78\nslug = \"acme-web-2\"\n"),
-        "{out}"
-    );
-    assert_eq!(edit_factory(&out, &with(None)).unwrap(), FACTORY);
 }
 
 /// A factory.toml as fleet's tests write it in a settings checkout.

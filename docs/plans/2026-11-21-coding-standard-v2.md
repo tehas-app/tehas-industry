@@ -941,12 +941,37 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     | industry | 24 | none | `archive`, `backend`, `developers`, `factories`, `gateway`, `millwright`, `notes`, `refused`, `sizes`, `skills`, `workshop` |
     | remanufacture | 4 | none | `factories` |
 
-    Next: the items no other crate names, made private (no view needed);
-    then service-containers (its Obeya part first) and provision, which
-    take the most; patrol with the workshop's read of its targets (one
-    owner for it, as `engineer_on` is for `[engineer]`); the others take
-    one to four each. The pull request's body has each consumer's full
-    list.
+    The pull request's body has each consumer's full list.
+
+    The second pull request made the items no other crate names private,
+    with no view: counted on the base by path, import and method call in
+    every other crate's src and tests and in xtask's surface generator,
+    and checked by the compiler. 45 root items and 8 in the modules went
+    `pub(crate)` or private: the loader's checks (`secrets_in_env`,
+    `concurrency_in_env`, `credentials_in_models`, `is_user`,
+    `is_platform`, ...), the `*_DEFAULT` and `*_MAX` bounds, the
+    models.json helpers, the text edits (`edit_factory`, `edit_pool`), the
+    rewrite of each file (`rewrite_industry`, `rewrite_instance_env`),
+    `envfile::line`; `atomic` became a private module, and
+    `settings::WORKSHOP` and `WORKSHOP_SECRET_PREFIX`, which nothing used,
+    went. The tests that pinned them moved to unit tests beside them
+    (src/tests.rs for lib.rs's, and edit.rs and rewrite.rs) or reach them
+    through the public function that uses them (envfile's through `parse`
+    and `problems`, `is_unused_secret` through `unused_secrets`).
+    Public with no other crate naming them: what the surface generator
+    reads (the file lists, `ROLES`, `DEFAULT_ROLE`, `alert_span`, the
+    secret-name prefixes the `*_key_env` fill in), types a public field or
+    signature names (`App`, `Sender`, `Models`, `Problems`, `Front`,
+    `Exposed`, `view::engineer::Section`), `deploy_gate`, `release_parse`
+    and `front`, which only settings' own tests call, and the targets of
+    doc links (`retag`, `envfile::SPECIAL`, `NO_FLEET`, the
+    `PASS_MAX_AGE_*` bounds, `RoleModels::env`). `settings-root-items` 212
+    to 165, `settings-items` 280 to 225, `tests-reach` 276 to 275.
+
+    Next: service-containers (its Obeya view first), then provision,
+    which take the most; patrol with the workshop's read of its targets
+    (one owner for it, as `engineer_on` is for `[engineer]`); the others
+    take one to four each.
 17. Close: `tests-reach` at 5 or under in every crate, the edge checks at
     0 or at written departures, the crate graph redrawn, and the result
     graded under R5 and R8.
@@ -1657,3 +1682,4 @@ of main, each grade.
 | 2026-11-23 | I9, tehas vendored at 2c892c20, the tip of tehas's v2 branch (from 6625b5f2; 8 commits, tehas#2889, tehas#2891, tehas#2885, tehas#2890, tehas#2893, tehas#2896, tehas#2895, tehas#2886). tehas#2899 (the prototype label and kind) is not in it, so `tehas:prototype` stays in `label::DROPPED_UPSTREAM`. What the pull changed: from tehas#2886 (outsource, the model proxy and the contractor leave core), the ten `TEHAS_OUTSOURCE*` settings go from `api/settings-rules.json`; `flags.outsource` from `api/api.schema.json`, the three api samples and `host/docs/api.md`; the six `outsource` lines from `api/commands.txt`; `contractors` from `api/status.schema.json` and `host/docs/api.md`, and `api/status.outsourced.json` is deleted; `api/status.lab.json` names `plugins` where it named `outsource`; the analytics copy samples go to schema 6 (no `runs.contractor_id`); `api/state-check.sample.json` goes to step 29 and drops the five outsource tables (step 28, the millwright's old name, from tehas#2889, which also edits one `host/docs/api.md` line). T9 (tehas#2895) says `2.x` for `1.x` in the headers of `api/api.schema.json`, `api/commands.txt` and `api/features.txt`. The other commits (tests, docs, tooling; tehas#2896 says `TEHAS_CODE_HOST` and `TEHAS_TICKETS` come in 2.0, which industry pushes neither of) changed no vendored file. Industry read none of it: no test or fixture read `status.outsourced.json`, `contractors` or the outsource commands, the lab sample stayed so `the_vendored_lab_status_reads` stands, the factory MCP's `factory_contractors` had no caller, and the analytics copy and the archive's "analytics off" handling pin no schema. Industry: the config rewrite drops the ten settings, on tehas 2.0's `IGNORED`, from each factory's `instance.env` (`settings::rewrite_instance_env`, fixture `instance-env-outsource`); `docs/upgrade-2.0.md` lists them; the contract drops the contractors view (#1387) from "What is building" and gains "Outsource leaves tehas core". Public items: `api/surface-1.0.txt` unchanged; no `factory-api` item changed, so the end-to-end tests are not affected; public items 4692 before and after on the merged base (d61a2226) | this |
 | 2026-11-23 | I11, second pull request: the `/obeya` stream carries the envelopes industry raises (tehas-obeya#102, Obeya's O8), step 1: `cycle.started`, `cycle.parked`, `cycle.ended`, `factory.limit-changed` (`question.asked` once raised). Each as `id: <source> <name> <key>`, `event: <name>`, the envelope as `data`, `source` the factory, only on that factory's stream, no replay. The loop's status listener `industry_loop::status::Recent` (right after the log) keeps the newest `wire::status::EVENTS_KEPT` (64) in the snapshot; `industry status --json` gains `events` (`api/status.schema.json`, `$defs/event`, both samples); the workshop's `set_status` relays what the last read did not hold (`View::news`, by `Envelope::id`) as `board::Change::Event`, and `obeya_events` writes it. Sample `events.envelopes.sse`; a test holds each envelope to tehas's spec's shape (2c892c20) with the T11 gaps listed, to switch to tehas's `api/event-page.schema.json` once vendored. Public items 4,692 to 4,700 (base after #1606); `api/surface-1.0.txt` unchanged (1,412 names). `untyped-signatures` 513 to 512 (the SSE framing takes no `Value`); every other check's count unchanged; `event-names` holds at 0. Decided in tehas-obeya#102: tehas's page schema stays strict, with no compatibility for the older key; Obeya raises only envelopes that validate against it, and until the pull request that brings T11's fields (the cycle id, `how` and `by`, `end`, the limit's `set`) none of industry's do. Review: `events` reads one envelope at a time (one that does not read, or an unknown event, is dropped, never the view, and never written), the SSE framing is web.rs's `event()` alone, a test holds the schema's event names to `Name::ALL`, and `EVENTS_KEPT` and `Recent::LISTENER` leave industry-loop's surface. Merged the base after #1606. Contract: "Industry raises events from its polls" and "Obeya's answers"; spec: "The `/obeya` stream"; docs/architecture.md, wire's line and "Made public in this work" | #1608 |
 | 2026-11-23 | I9, tehas vendored at bf6a70d3, the tip of tehas's v2 branch (from 2c892c20; 2 commits, tehas#2897 and tehas#2881). tehas#2899 (the prototype label and kind) is not in it, so `tehas:prototype` stays in `label::DROPPED_UPSTREAM`. What the pull changed: from tehas#2881 (All hands dropped), `tehas:all-hands` goes from `host/labels.tsv`; `allHands` from `api/status.schema.json`, `api/status.busy.json` and `host/docs/api.md`; the feature word `all-hands` from `api/features.txt`, the three api samples and `host/docs/api.md`; tehas's `api/surface-1.0.txt` drops `label tehas:all-hands` and `field status.allHands`. tehas#2897 adds `api/settings-1.4.0.txt`, every setting name v1.4.0 accepted, which tehas's load test holds against today's table and `IGNORED`; no setting newly joins `IGNORED`, so the config rewrite does not change. Industry, the All hands part of Order step 2: `tehas:all-hands` leaves `label::DROPPED_UPSTREAM` (now `[&str; 1]`); `allHands` leaves factory-api's `status.json` and `api-md-status.json`, and `all-hands` the features of its `api.json`; the tests `the_all_hands_field_of_tehas_1_is_ignored` and industry-loop's `a_fresh_status_without_all_hands_is_up` go (`unknown_fields_are_ignored` still holds that a 1.x status with the field parses); `tehas:all-hands` and `allHands` join `retired.names`; the contract's "All hands is gone" says tehas followed. Public items: `api/surface-1.0.txt` unchanged; no `factory-api` item changed, so the end-to-end tests are not affected; public items 4692 before and after on the base (95052f49) | this |
+| 2026-11-23 | I7 step 16, second pull request: settings' items no other crate names (src or tests, by path, import or method call, and xtask's surface generator) made `pub(crate)` or private, 45 at the root (`atomic` among them) and 8 in the modules; `settings::WORKSHOP` and `WORKSHOP_SECRET_PREFIX`, unused, gone (retired.names). The tests that pinned them moved to unit tests beside them or test through the public function. Public items: lib.rs 212 to 165 (`settings-root-items`), the crate 280 to 225 (`settings-items`); `tests-reach` 276 to 275. No change to behaviour, files or the surface | #1611 |

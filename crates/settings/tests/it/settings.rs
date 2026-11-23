@@ -7,9 +7,8 @@ use decision::Priority;
 use settings::view::engineer::{Engineer, Limits};
 use settings::view::fleet::Fleet;
 use settings::{
-    Backend, FactoryMachine, Instance, Settings, Source, concurrency_in_env, credentials_in_models,
-    credentials_in_settings, env_is_readable, env_value, instance_in_env, is_name, is_platform,
-    is_user, load, model_key_env, secrets_in_env, secrets_in_models,
+    Backend, FactoryMachine, Instance, Settings, Source, env_value, instance_in_env, is_name, load,
+    model_key_env,
 };
 
 const INDUSTRY: &str = r#"
@@ -264,14 +263,6 @@ fn every_load_refuses_an_instance_env_without_its_repository() {
         &repo,
         "factories/acme-web/instance.env: TEHAS_REPO is not set",
     );
-}
-
-#[test]
-fn millwright_does_not_decide_for_a_factory_without_its_repository() {
-    let e =
-        settings::decides_in_env(&ENV.replace("TEHAS_REPO=acme/web", "TEHAS_REPO=")).unwrap_err();
-    assert!(e.iter().any(|p| p == "TEHAS_REPO is not set"), "{e:#?}");
-    assert!(settings::decides_in_env(ENV).is_ok());
 }
 
 #[test]
@@ -724,21 +715,6 @@ fn a_secret_in_instance_env_is_refused() {
 }
 
 #[test]
-fn which_variables_look_like_secrets() {
-    let env = "TEHAS_REPO=a/b\nGH_TOKEN=x\nexport TEHAS_MODEL_KEY_MAIN=k\n  DB_PASSWORD=p\n\
-               #COMMENTED_TOKEN=x\nTEHAS_KEYBOARD=1\nNOT A VAR=1\nAPI_SECRET =s\n";
-    assert_eq!(
-        secrets_in_env(env),
-        [
-            "GH_TOKEN",
-            "TEHAS_MODEL_KEY_MAIN",
-            "DB_PASSWORD",
-            "API_SECRET"
-        ]
-    );
-}
-
-#[test]
 fn the_mcp_key_lists_are_refused_in_any_factory() {
     for name in ["TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"] {
         let repo = Repo::new();
@@ -760,115 +736,6 @@ fn the_mcp_key_lists_are_refused_in_any_factory() {
 }
 
 #[test]
-fn every_way_the_shell_sets_a_variable_is_seen() {
-    for env in [
-        "TEHAS_MCP_KEYS=k",
-        "  TEHAS_MCP_KEYS=k",
-        "export TEHAS_MCP_KEYS=k",
-        "export   TEHAS_MCP_KEYS=k",
-        "export\tTEHAS_MCP_KEYS=k",
-        "\texport\t\tTEHAS_MCP_KEYS=k",
-        "export \\\n  TEHAS_MCP_KEYS=k",
-        "TEHAS_MCP_\\\nKEYS=k",
-        "TEHAS_MCP_KEYS+=k",
-        "A=1 TEHAS_MCP_KEYS=k",
-        "A=\"1 2\" TEHAS_MCP_KEYS=k",
-        "export A=1 TEHAS_MCP_KEYS=k",
-        "A=1; TEHAS_MCP_KEYS=k",
-        "true && TEHAS_MCP_KEYS=k",
-        "(TEHAS_MCP_KEYS=k)",
-        "if true; then TEHAS_MCP_KEYS=k; fi",
-        "declare -x TEHAS_MCP_KEYS=k",
-        "readonly TEHAS_MCP_KEYS=k",
-        "typeset -x TEHAS_MCP_KEYS=k",
-        "eval \"TEHAS_MCP_KEYS=k\"",
-        "eval 'TEHAS_MCP_KEYS=k'",
-        ": ${TEHAS_MCP_KEYS:=k}",
-        "A=\"$(TEHAS_MCP_KEYS=k true)\"",
-        "read TEHAS_MCP_KEYS <<< k",
-        "printf -v TEHAS_MCP_KEYS k",
-        // A quote that opens on one line and closes on the next: the second
-        // line looks like a comment to a reader of lines.
-        "A=\"x\n#\"; TEHAS_MCP_KEYS=k",
-        "A='x\n#'; TEHAS_MCP_KEYS=k",
-        // $'' takes a backslash, so its quote ends later than a plain one.
-        "A=$'\\'' TEHAS_MCP_KEYS=k",
-        // A comment does not continue on the next line.
-        "# note \\\nTEHAS_MCP_KEYS=k",
-        // An element of an array named like a secret.
-        "TEHAS_MCP_KEYS[0]=k",
-        "TEHAS_MCP_KEYS[1+1]+=k",
-        "TEHAS_MCP_KEYS[1 + 1]=k",
-        // A name in quotes, whole or in part.
-        "export TEHAS_MCP_KEY\"S\"=k",
-        "printf -v 'TEHAS_MCP_KEYS' k",
-        "read \"TEHAS_MCP_KEYS\" <<< k",
-        "read TEHAS'_MCP_KEYS' <<< k",
-        "read \\TEHAS_MCP_KEYS <<< k",
-        "read $'TEHAS_MCP_KEYS' <<< k",
-        // A name stuck to its option.
-        "printf -vTEHAS_MCP_KEYS k",
-        "read -aTEHAS_MCP_KEYS <<< k",
-        "read -raTEHAS_MCP_KEYS <<< k",
-        // A name a reference points at.
-        "declare -n R=TEHAS_MCP_KEYS; R=k",
-        // A command in a quoted string.
-        "eval 'read TEHAS_MCP_KEYS <<< k'",
-        "eval 'printf -v TEHAS_MCP_KEYS k'",
-        "eval $'A=1\\nTEHAS_MCP_KEYS=k'",
-        // Commands that take a name without a `=`.
-        "for TEHAS_MCP_KEYS in k; do :; done",
-        "mapfile -t TEHAS_MCP_KEYS <<< k",
-        // A `#` that opens no comment: a reader that takes it for one stops
-        // reading the line.
-        ": ${X:-a #}; TEHAS_MCP_KEYS=k",
-        "X=a\u{a0}#;TEHAS_MCP_KEYS=k",
-        "X=a\u{c}#;TEHAS_MCP_KEYS=k",
-        "X=a\u{b}#;TEHAS_MCP_KEYS=k",
-        "(( # )); TEHAS_MCP_KEYS=k",
-        ": `echo #`; TEHAS_MCP_KEYS=k",
-        // A quote nested in a command in a quote is not the end of either.
-        ": \"$(echo \"a'b\")\"; TEHAS_MCP_KEYS=k",
-        // After a here document, and from inside one.
-        "cat <<EOF\nit's\nEOF\nTEHAS_MCP_KEYS=k",
-        ": <<EOF\n${TEHAS_MCP_KEYS:=k}\nEOF",
-        "eval \"$(cat <<'EOF'\nTEHAS_MCP_KEYS=k\nEOF\n)\"",
-        "eval \"$(cat <<'EOF'\nread TEHAS_MCP_KEYS\nEOF\n)\"",
-    ] {
-        assert_eq!(secrets_in_env(env), ["TEHAS_MCP_KEYS"], "{env:?}");
-    }
-}
-
-#[test]
-fn a_lower_case_name_counts_where_a_command_takes_a_name() {
-    for env in [
-        "read api_token <<< k",
-        "read -r \"api_token\" <<< k",
-        "printf -v api_token k",
-        "printf -vapi_token k",
-        "read -akey <<< k",
-        "mapfile api_token <<< k",
-        "for api_token in k; do :; done",
-        "declare -n r=api_token",
-        "eval 'read api_token <<< k'",
-    ] {
-        assert_eq!(secrets_in_env(env).len(), 1, "{env:?}");
-    }
-    assert_eq!(secrets_in_env("read API_TOKENS <<< k"), ["API_TOKENS"]);
-    for env in [
-        // The name ends with its command.
-        "read a; echo the key",
-        "read a\necho secret",
-        "read a && echo private",
-        // Lower case with no such command is a word, not a name.
-        "echo the key",
-        "echo -n secret",
-    ] {
-        assert!(secrets_in_env(env).is_empty(), "{env:?}");
-    }
-}
-
-#[test]
 fn an_array_element_names_its_variable_in_every_check() {
     let repo = Repo::new();
     repo.factory("acme-web");
@@ -877,7 +744,6 @@ fn an_array_element_names_its_variable_in_every_check() {
         &format!("{ENV}API_TOKEN[0]=the-value-itself\n"),
     );
     refused(&repo, "API_TOKEN looks like a secret");
-    assert_eq!(concurrency_in_env("TEHAS_MAX_CYCLES[0]=2", 1).len(), 1);
     assert_eq!(
         env_value("TEHAS_REPO[0]=a/b", "TEHAS_REPO").as_deref(),
         Some("a/b")
@@ -921,8 +787,6 @@ fn every_setting_after_a_here_document_is_read() {
             Some("a/b"),
             "{env:?}"
         );
-        assert_eq!(concurrency_in_env(&env, 2).len(), 2, "{env:?}");
-        assert!(env_is_readable(&env), "{env:?}");
     }
 
     let repo = workshop_repo();
@@ -945,20 +809,6 @@ fn a_here_document_is_text_and_not_settings() {
 
 #[test]
 fn a_file_the_reader_cannot_follow_is_refused() {
-    for env in [
-        "A='x\nTEHAS_REPO=a/b\n",
-        "A=\"x\nTEHAS_REPO=a/b\n",
-        "A=$(x\nTEHAS_REPO=a/b\n",
-        "A=${x\nTEHAS_REPO=a/b\n",
-        "A=`x\nTEHAS_REPO=a/b\n",
-        // A here document that never ends: the shell warns and takes the
-        // rest of the file as text.
-        "cat <<EOF\nTEHAS_REPO=a/b\n",
-    ] {
-        assert!(!env_is_readable(env), "{env:?}");
-    }
-    assert!(env_is_readable("A='x'\n# it's\nTEHAS_REPO=a/b\n"));
-
     let repo = Repo::new();
     repo.factory("acme-web");
     repo.write(
@@ -970,41 +820,6 @@ fn a_file_the_reader_cannot_follow_is_refused() {
     repo.factory("acme-web");
     repo.write("factories/acme-web/millwright.env", "NOTE='never closed\n");
     refused(&repo, "factories/acme-web/millwright.env: cannot be read");
-}
-
-#[test]
-fn nesting_without_end_stops_the_reader_and_not_the_process() {
-    let deep = "$(".repeat(20_000);
-    assert!(!env_is_readable(&deep));
-    assert!(!env_is_readable(&"\"${".repeat(20_000)));
-    assert!(secrets_in_env(&deep).is_empty());
-}
-
-#[test]
-fn what_only_looks_like_a_secret_is_left_alone() {
-    for env in [
-        "# TEHAS_MCP_KEYS=k",
-        "   # TEHAS_MCP_KEYS=k",
-        "A=1 # TEHAS_MCP_KEYS=k",
-        "A=1; # TEHAS_MCP_KEYS=k",
-        "A='# x' # TEHAS_MCP_KEYS=k",
-        "TEHAS_ALLOWED_LABELERS=\"alice bob\"",
-        "MW_TRAITS=\"lang=rust ui=no\"",
-        "TEHAS_REPO=acme/private_key_store",
-        "TEHAS_REPO=acme/secret",
-        // The count of tokens a model keeps free, not a list of them.
-        "PI_RESERVE_TOKENS=16384",
-        "PI_RESERVE_TOKENS=\"16384\"",
-        // tehas's own instance reads a file outside the repository this way.
-        "if [ -r \"$HOME/.config/tehas/private.env\" ]; then\n  \
-         . \"$HOME/.config/tehas/private.env\"\nfi\n",
-        "if [ \"$GH_TOKEN\" = x ]; then A=1; fi",
-        "PI_RESERVE_TOKENS=16384\nexport PI_RESERVE_TOKENS",
-        "A=\"$GH_TOKEN\"",
-    ] {
-        assert!(secrets_in_env(env).is_empty(), "{env:?}");
-    }
-    assert_eq!(secrets_in_env("A_TOKENS=abc"), ["A_TOKENS"]);
 }
 
 #[test]
@@ -1061,15 +876,6 @@ fn concurrency_above_one_needs_a_size_of_one() {
 }
 
 #[test]
-fn which_concurrency_settings_are_refused() {
-    let env = "TEHAS_CONCURRENCY=\"1\"\n# TEHAS_MAX_CYCLES=2\n";
-    assert!(concurrency_in_env(env, 4).is_empty());
-    assert_eq!(concurrency_in_env("TEHAS_CONCURRENCY=3\n", 2).len(), 1);
-    assert!(concurrency_in_env("TEHAS_CONCURRENCY=3\n", 1).is_empty());
-    assert_eq!(concurrency_in_env(" TEHAS_MAX_CYCLES=1\n", 1).len(), 1);
-}
-
-#[test]
 fn a_key_in_models_json_is_refused() {
     let repo = Repo::new();
     repo.factory("acme-web");
@@ -1080,113 +886,6 @@ fn a_key_in_models_json_is_refused() {
     refused(&repo, "local.apiKey must be $TEHAS_MODEL_KEY_<NAME>");
     repo.write("factories/acme-web/models.json", "{not json");
     refused(&repo, "models.json");
-}
-
-#[test]
-fn which_api_keys_are_allowed() {
-    let models = r#"{"providers":{
-        "a":{"apiKey":"$TEHAS_MODEL_KEY_MAIN","backupApiKey":"${TEHAS_MODEL_KEY_FLEET}"},
-        "b":{"apiKey":"unused"},
-        "c":{"apiKey":"$OTHER_VAR"},
-        "d":{"apiKey":"abcdefghijklmnopq"},
-        "e":{"apiKey":"sk-1"},
-        "f":{"backupApiKey":7},
-        "g":{}
-    }}"#;
-    assert_eq!(
-        secrets_in_models(models).unwrap(),
-        ["c.apiKey", "d.apiKey", "e.apiKey", "f.backupApiKey"]
-    );
-    assert!(secrets_in_models("{}").unwrap().is_empty());
-}
-
-#[test]
-fn a_credential_in_models_json_is_found() {
-    let models = r#"{"providers":{
-        "a":{"baseUrl":"https://user:hunter2@models.example/v1"},
-        "b":{"baseUrl":"https://user@models.example/v1"},
-        "c":{"baseUrl":"https://models.example/v1?api_key=hunter2"},
-        "d":{"baseUrl":"https://models.example/v1#hunter2"},
-        "e":{"backupBaseUrl":"https://user:hunter2@fleet.example/v1"},
-        "f":{"baseUrl":"https://models.example/v1","headers":{"Authorization":"Bearer hunter2"}},
-        "g":{"baseUrl":"https://models.example/v1","headers":{"X-Api-Key":"hunter2"}},
-        "h":{"baseUrl":"https://models.example/v1","models":[{"id":"m","headers":{"X":"y"}}]},
-        "i":{"baseUrl":"https://models.example/v1","models":[{"id":"m","apiKey":"hunter2"}]},
-        "j":{"baseUrl":"https://models.example/v1","token":"hunter2"},
-        "k":{"baseUrl":"https://models.example/v1","note":"Bearer hunter2"}
-    }}"#;
-    assert_eq!(
-        credentials_in_models(models).unwrap(),
-        [
-            "providers.a.baseUrl",
-            "providers.b.baseUrl",
-            "providers.c.baseUrl",
-            "providers.d.baseUrl",
-            "providers.e.backupBaseUrl",
-            "providers.f.headers",
-            "providers.g.headers",
-            "providers.h.models[0].headers",
-            "providers.i.models[0].apiKey",
-            "providers.j.token",
-            "providers.k.note",
-        ]
-    );
-}
-
-#[test]
-fn a_clean_models_json_has_no_credential() {
-    let models = r#"{"providers":{"fleet":{
-        "api":"openai-completions",
-        "baseUrl":"http://models.example:8080/v1",
-        "backupBaseUrl":"https://fleet.example/v1",
-        "apiKey":"$TEHAS_MODEL_KEY_MAIN",
-        "backupApiKey":"unused",
-        "authHeader":true,
-        "headers":{},
-        "models":[{"id":"m","contextWindow":262144,"maxTokens":32768,
-                   "compat":{"maxTokensField":"max_tokens"}}]
-    }}}"#;
-    assert!(credentials_in_models(models).unwrap().is_empty());
-    assert!(credentials_in_models("{}").unwrap().is_empty());
-    assert!(credentials_in_models("{not json").is_err());
-}
-
-#[test]
-fn a_credential_in_settings_json_is_found() {
-    let settings = r#"{
-        "token":"hunter2",
-        "provider":{"clientSecret":"hunter2"},
-        "packages":["git+https://user:hunter2@git.example/pack"],
-        "extra":{"url":"https://models.example/v1?token=hunter2"},
-        "login":{"credentials":{"user":"u"}},
-        "apiKey":"sk-hunter2",
-        "providers":{"x":{"apiKey":"sk-hunter2"}}
-    }"#;
-    assert_eq!(
-        credentials_in_settings(settings).unwrap(),
-        [
-            "apiKey",
-            "extra.url",
-            "login.credentials",
-            "packages[0]",
-            "provider.clientSecret",
-            "providers.x.apiKey",
-            "token",
-        ]
-    );
-}
-
-#[test]
-fn a_clean_settings_json_has_no_credential() {
-    let settings = r#"{
-        "retry":{"maxRetries":10,"provider":{"timeoutMs":600000}},
-        "defaultProvider":"fleet",
-        "defaultModel":"qwen3.8-flash-next",
-        "compaction":{"reserveTokens":16384,"keepRecentTokens":20000},
-        "packages":["git+ssh://git@github.com/acme/pack","https://acme.example/pack?v=1"],
-        "hideThinkingBlock":true
-    }"#;
-    assert!(credentials_in_settings(settings).unwrap().is_empty());
 }
 
 #[test]
@@ -1243,28 +942,6 @@ fn names_and_tags() {
     }
     for bad in ["", "A", "a_b", "-a", "a-", "a.b", &"a".repeat(64)] {
         assert!(!is_name(bad), "{bad}");
-    }
-    for good in [
-        "git@github.com:janit/tehas.git",
-        "https://github.com/janit/tehas.git",
-        "ssh://git@github.com/janit/tehas.git",
-        "/srv/git/tehas",
-    ] {
-        assert!(is_platform(good), "{good}");
-    }
-    for bad in [
-        "",
-        "--upload-pack=x",
-        "https://bot:ghp_x@github.com/janit/tehas.git",
-        "/srv/a b",
-    ] {
-        assert!(!is_platform(bad), "{bad}");
-    }
-    for good in ["tehas", "_t", "a-1"] {
-        assert!(is_user(good), "{good}");
-    }
-    for bad in ["", "Tehas", "1a", "-a", "a b", "a;b", &"a".repeat(33)] {
-        assert!(!is_user(bad), "{bad}");
     }
 }
 
@@ -2218,18 +1895,7 @@ fn a_host_site_that_is_a_factory_s_name_is_refused() {
 }
 
 #[test]
-fn host_sites_are_apart_on_https_or_under_one_label() {
-    for (url, apart) in [
-        ("https://industry.example.org", true),
-        ("https://industry.tehas", true),
-        ("http://industry.tehas", true),
-        ("http://industry.tehas:8490", true),
-        ("http://industry.example.org", false),
-        ("http://industry", false),
-        ("http://chat.tehas", false),
-    ] {
-        assert_eq!(settings::host_sites_apart(url), apart, "{url}");
-    }
+fn a_host_site_is_the_factory_s_name_and_the_host_label() {
     assert_eq!(
         settings::host_origin("http://industry.tehas:8490", "acme-web").as_deref(),
         Some("http://acme-web-host.tehas:8490")
@@ -2289,11 +1955,7 @@ fn workshop_shifts_can_be_set() {
         "pass_minutes = 10\nshift_hours = 24\nshift_context_tokens = 16000\n",
     );
     let chat = repo.load().unwrap().workshop.unwrap();
-    assert_eq!(chat.shift_hours, settings::SHIFT_HOURS_MAX);
-    assert_eq!(
-        chat.shift_context_tokens,
-        settings::SHIFT_CONTEXT_TOKENS_MIN
-    );
+    assert_eq!((chat.shift_hours, chat.shift_context_tokens), (24, 16000));
 }
 
 #[test]
@@ -2320,12 +1982,16 @@ fn workshop_shift_context_tokens_floor() {
     refused(&repo, "workshop shift_context_tokens");
 }
 
+/// pi's default `reserveTokens`: pi compacts once the context comes this
+/// close to the window.
+const PI_RESERVE_TOKENS: u64 = 16384;
+
 #[test]
 fn workshop_shift_limit_must_sit_below_the_window() {
     let repo = workshop_repo();
     repo.write(
         "models.json",
-        &WORKSHOP_MODELS.replace("262144", &(56000 + settings::PI_RESERVE_TOKENS).to_string()),
+        &WORKSHOP_MODELS.replace("262144", &(56000 + PI_RESERVE_TOKENS).to_string()),
     );
     refused(&repo, "workshop shift_context_tokens 56000");
     rewrite_industry(
@@ -2349,11 +2015,14 @@ fn workshop_model_needs_a_window_pi_can_compact_in() {
     );
     let at = |window: u64| WORKSHOP_MODELS.replace("262144", &window.to_string());
     // Accepted before: below pi's keepRecentTokens, and just above them.
-    for small in [32768, 36400, settings::PI_COMPACT_WINDOW_MIN - 1] {
+    // pi's keepRecentTokens, a summary of up to 0.8 of its reserveTokens,
+    // and the reserve.
+    let least = 20000 + 13107 + PI_RESERVE_TOKENS;
+    for small in [32768, 36400, least - 1] {
         repo.write("models.json", &at(small));
         refused(&repo, "pi could not make room");
     }
-    repo.write("models.json", &at(settings::PI_COMPACT_WINDOW_MIN));
+    repo.write("models.json", &at(least));
     repo.load().unwrap();
 }
 
@@ -3975,50 +3644,6 @@ fn the_reserved_factory_names_are_refused_whatever_the_settings_hold() {
     for name in ["acme-web", "dev-alice", "mcp", "caller", "millwright-2"] {
         assert_eq!(settings::reserved_factory_name(name), None, "{name}");
     }
-}
-
-/// Two owners of one variable are refused, whatever the names: the folding
-/// of case and `-` into `_` is where two names become one secret (#1171).
-#[test]
-fn two_names_that_make_one_secret_are_refused() {
-    let owners = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
-        pairs
-            .iter()
-            .map(|(v, w)| ((*v).to_owned(), (*w).to_owned()))
-            .collect()
-    };
-    let clash = settings::secret_clashes(&owners(&[
-        (&settings::gateway_key_env("dev-alice"), "factory dev-alice"),
-        (&settings::developer_key_env("alice"), "developer alice"),
-    ]));
-    assert_eq!(clash.len(), 1, "{clash:?}");
-    assert!(
-        clash[0].contains("INDUSTRY_GATEWAY_KEY_DEV_ALICE")
-            && clash[0].contains("factory dev-alice")
-            && clash[0].contains("developer alice"),
-        "{clash:?}"
-    );
-    let folded = settings::secret_clashes(&owners(&[
-        (
-            &settings::concierge_mcp_key_env("mcp-key-tehas"),
-            "factory mcp-key-tehas",
-        ),
-        (
-            &settings::concierge_mcp_key_env("mcp_key_tehas"),
-            "factory mcp_key_tehas",
-        ),
-    ]));
-    assert_eq!(folded.len(), 1, "{folded:?}");
-    assert!(
-        settings::secret_clashes(&owners(&[
-            ("INDUSTRY_MCP_KEY_ACME_WEB", "factory acme-web"),
-            ("INDUSTRY_GATEWAY_KEY_ACME_WEB", "factory acme-web"),
-            ("INDUSTRY_GATEWAY_KEY_ACME_WEB", "factory acme-web"),
-            ("INDUSTRY_GATEWAY_KEY_DEV_BOB", "developer bob"),
-        ]))
-        .is_empty(),
-        "one owner may hold a variable more than once"
-    );
 }
 
 /// The settings with a developer beside a factory whose key it would share
@@ -6488,7 +6113,7 @@ fn without_models_the_instance_names_its_own() {
     let repo = roles_repo("");
     repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
     let s = repo.load().unwrap();
-    assert!(s.models.is_empty());
+    assert!(s.models.0.is_empty());
     assert!(s.model_lines(&s.factories["acme-web"]).unwrap().is_empty());
 }
 
@@ -6602,10 +6227,12 @@ fn a_server_may_name_the_models_it_takes() {
     let s = repo.load().unwrap();
     let g = s.gateway.unwrap();
     assert_eq!(g.servers["main"][0].models, Some(vec!["coder".to_owned()]));
-    assert!(g.serves("main", "coder") && g.serves("main", "small-model"));
-    assert!(!g.serves("main", "reviewer"));
-    assert!(
-        g.serves("slow", "reviewer"),
+    assert_eq!(
+        g.servers["main"][1].models,
+        Some(vec!["small-model".to_owned()])
+    );
+    assert_eq!(
+        g.servers["slow"][0].models, None,
         "a server with no list takes all"
     );
 }
