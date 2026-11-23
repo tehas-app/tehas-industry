@@ -633,7 +633,7 @@ industry/Cargo.toml for industry-host's), and that number is the one held.
 | `factory-api-types` | R1 | 0 |  | 0 |
 | `event-names` | R1 | 0 |  | 0 |
 | `obeya-sentences` | R1 | 6 |  | 0 |
-| `tests-reach` | R5 | 265 |  | 277 |
+| `tests-reach` | R5 | 265 |  | 265 |
 | `adapters-inward` | R8 | 2 |  | 2 |
 | `shared-inward` | R8 | 0 |  | 0 |
 | `loop-control-inward` | R8 | 0 |  | 0 |
@@ -663,7 +663,6 @@ the moves raised the count, not the code.
 | Check | At the fork | Max now | Why | Removed by | Rough date |
 | --- | --- | --- | --- | --- | --- |
 | `tests-chat-wire` | 63 | 64 | one test line more at #1562 (the answer press) | I4's workshop step: the concierge's, the wizard's and the sessions' tests drive the model port, which takes their chat-wire lines | 2026-12-02 |
-| `tests-reach` | 265 | 277 | the carve into new crates (I7 steps 2 to 16) keeps moved modules public, and each settings view adds one | I7 step 17: the crates' surfaces narrow to D4's aim of 5 reached modules each | 2026-12-04 |
 
 ## Departures
 
