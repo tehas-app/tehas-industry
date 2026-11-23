@@ -386,13 +386,6 @@ A building feature may change or go until the release that ships it. Its
 names are not on the list, and those the code already has are in the
 generator's `NOT_PUBLIC` as building.
 
-- The industry MCP server (Decisions): its five tools, its refusals, `[mcp]`
-  and `INDUSTRY_GATEWAY_KEY_MCP_CALLER`. No release program starts it and no
-  Caddy route reaches it (`docs/mcp.md`). It ships in a later release that
-  deploys it. Each tool already publishes an output schema, and its answers
-  carry `"api": 1`: `api/mcp/<tool>.schema.json`, with a sample beside each.
-  `INDUSTRY_MCP_KEY_<PROJECT>`, the key industry reads a factory's own MCP
-  server with, is public.
 - Terminal chat: `[workshop] terminal_chat`, `/host/cli/*` and the bridge
   answer's `chat`. The code calls it experimental. Decided, see "Borderline names".
 - `[[app]]` and `INDUSTRY_DEPLOY_TOKEN`, the deploy commands of epic #415.
@@ -466,8 +459,7 @@ The same rules as tehas's contract:
 - Every JSON object industry prints for a program carries a version key,
   and a schema and a sample live in the repository: the gate's lines
   (`"api":1`), the bridge answer (`"bridge":1`), `industry status --json`
-  (`"api":1`, `api/status.*`) and the MCP tools' answers (`"api":1`,
-  `api/mcp/`). `remanufacture count --json` is internal, and the
+  (`"api":1`, `api/status.*`). `remanufacture count --json` is internal, and the
   concierge's `status` has no version key yet.
 - A setting that was removed or renamed is refused with 78 and a message
   that names the fix. `industry settings check` lists every one.
@@ -810,7 +802,7 @@ refusals (#1598).
 | `[workshop]` and `[concierge]` `app_id`, `installation` and `login`, `[millwright] login`, `[front] client_id`: 78 as unknown keys, with no fix hint | `setting` refusals | Settings repository authors and `industry settings check`. 1.0 refused each at load, so no 1.0.x tree holds one |
 | `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`, `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`: no longer refused by industry, which writes the app ID itself and no longer filters them from the copy it pushes | `instance.env` refusals | The same. 1.0 refused them at load, so no 1.0.x tree holds one |
 | `TEHAS_FIXER_*` in a factory's `instance.env`: no longer refused; `industry upgrade` drops the line | `instance.env` refusal | The same. 1.0 refused it only for a factory millwright decides for |
-| The six per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`: no longer refused; `industry upgrade` unsets them from every layer, and `[mcp] key_env` or a pool's `token_env` naming one is refused with 78 | secret refusals | Operators, and `industry settings check --secrets` |
+| The six per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`: no longer refused; `industry upgrade` unsets them from every layer, and a pool's `token_env` naming one is refused with 78 (and `[mcp] key_env`, until the MCP server went) | secret refusals | Operators, and `industry settings check --secrets` |
 
 `GH_TOKEN` is still refused: industry never acts as a user.
 
@@ -830,6 +822,30 @@ what the upgrade rewrites.
 Not on the list, and gone with it, all internal: the upgrade's
 `OLD_WORKSHOP_COPY` and its skipping of `industry-foreman` and
 `industry-chat` in a release, which no release from 1.0.0 carries.
+
+### Industry's own MCP server is gone
+
+The industry MCP server, one read-only endpoint over several factories
+behind a caller key of its own, was building: no release program started
+it and no Caddy route reached it. The owner decided to drop it, and 2.0
+removes it with its settings and caller key. The `industry-mcp` command,
+`mcp::Client` with its named reads of a factory's own MCP server, and
+`INDUSTRY_MCP_KEY_<PROJECT>` stay.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `[mcp]` (`listen`, `key_env`, `factories`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted the table, so `industry upgrade` drops it and says so; a 2.0 load refuses it with 78 as an unknown table |
+| `INDUSTRY_GATEWAY_KEY_MCP_CALLER` | `secret` (building) | Operators who set it by hand. `industry upgrade` unsets it from every layer, and a factory named `mcp-caller`, whose gateway key it would be, is refused |
+| `mcp` in `features` | value of `industry status --json` (`api/status.schema.json`) | Readers of `features`. A host listed it only while `[mcp]` was set |
+| The tools `factory_status`, `factory_sessions`, `industry_status`, `industry_schedule` and `industry_spend` of industry's endpoint, and their schemas and samples in `api/mcp/` | MCP tools (building) | None: nothing served them. A factory's own MCP tools are tehas's and are not affected |
+
+Not on the list, and gone with it, all internal: the `mcp::server` module
+(`Server`, `Config`, `Tool`, `TOOLS`, `Records`, `Reader`, `FactorySecrets`,
+`Secret`), `settings::McpOptions`, `Settings::mcp`, `mcp_caller_key_env`,
+`other_key_of`, `is_mcp_key_env` and `MCP_KEY_MIN`, and
+`industry_loop::status::schedule` with `Schedule` and `SchedulePool`, which
+only the server read. No `factory-api` item changes, so the end-to-end tests are not
+affected. The distinctive names are in `retired.names`.
 
 ### Decided, and not made yet
 

@@ -45,14 +45,10 @@ sha2.workspace = true
 # A test app's key, as the base64 of its .pem, in a factory's layer.
 base64.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
-# The gateway's records, which the gate's and the MCP tests write.
+# The gateway's records, which the gate's tests write.
 gateway = { path = "../gateway" }
 # The engineer's store, which a status test writes.
 rusqlite.workspace = true
-# The MCP server, started with readers of the loop's snapshot and the
-# gateway's records, so a test reads what its tools answer and holds it to
-# their schemas in `api/mcp/`.
-mcp = { path = "../mcp" }
 
 [lints]
 workspace = true

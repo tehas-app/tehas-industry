@@ -55,7 +55,6 @@ them (`docs/plans/2026-11-19-v1.0.0.md`, "Building features"):
 - the Kubernetes backend, for more machines when there is more work: in the
   spec only (`docs/specs/2026-10-17-industry.md`, "Backends");
 - spend limits beyond the token budgets;
-- the industry MCP server (`docs/mcp.md`): built, and nothing deploys it yet;
 - messages between factories;
 - the merge queue (`docs/specs/2026-11-05-merge-queue.md`, a draft).
 
