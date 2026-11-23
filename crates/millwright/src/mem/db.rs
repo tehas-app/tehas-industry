@@ -188,8 +188,8 @@ pub fn init(db: &Connection, shown: &Path) -> Result<(), Stop> {
     if lacks != 0 {
         return Err(Stop::failed(format!(
             "{} is a memory from before millwright 1.0, and 2.0 does not bring one up to \
-             date: run `industry-millwright mem init` of industry 1.0.x on it once, then \
-             this again",
+             date: run `mw-mem init` with industry 1.0.x's industry-millwright on it once, \
+             then this again",
             shown.display()
         )));
     }

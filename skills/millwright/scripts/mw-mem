@@ -9,8 +9,8 @@
 #   stats, widen and export.
 #
 # Every row carries MW_INDUSTRY and MW_FACTORY from the factory's settings,
-# and a case the factory's MW_TRAITS too. Any command first brings an older
-# memory's tables up to date in place.
+# and a case the factory's MW_TRAITS too. Any command first makes the tables
+# a memory lacks, and refuses a memory from before millwright 1.0.
 # Exit: 0 done, 1 a failed query, 2 held (hold free), 64 a bad command, 78
 # settings missing or malformed, or industry-millwright not on PATH.
 #

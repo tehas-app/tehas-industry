@@ -807,7 +807,7 @@ fn a_memory_from_before_1_0_is_refused_and_left_as_it_is() {
         );
         assert!(
             o.stderr
-                .contains("`industry-millwright mem init` of industry 1.0.x"),
+                .contains("`mw-mem init` with industry 1.0.x's industry-millwright"),
             "{}",
             o.stderr
         );
