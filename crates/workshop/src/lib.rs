@@ -15,7 +15,6 @@ pub mod liveness_panel;
 pub mod pages;
 pub mod record;
 pub mod report;
-pub mod terminal;
 pub mod ticket_parts;
 pub mod usage;
 pub mod web;

@@ -90,7 +90,7 @@ route: it has no ticket pages.
 | --- | --- |
 | `GET /host/bridge.json` | The bridge's answer (below) |
 | `GET /host/ticket/<n>` | A 303 to the host site's `/ticket/<n>` (section 5b) |
-| `/host/cli/...` | A terminal's sign-in and chat, with a bearer token (spec `2026-11-11-terminal-chat.md`) |
+| `/host/cli/...` | A terminal's sign-in and chat, with a bearer token (spec `2026-11-11-terminal-chat.md`). Withdrawn: removed in #PRNUM, now 404 |
 
 No route there reads or sets a cookie (#816). The ticket page's script takes
 its API base from the page, so the same `ticket.js` serves the chat site and
@@ -408,8 +408,8 @@ through tehas-e2e as AGENTS.md says.
   answer, never a guess (fail closed).
 - `/host/` on a factory's origin is the host's namespace by tehas's frozen
   contract, from v1.0.0-beta.2 (tehas `host/docs/contract.md`). Industry
-  puts only host-side things there: `bridge.json`, the ticket page, a
-  terminal's routes and Obeya's ticket notes. Nothing under it serves a
+  puts only host-side things there: `bridge.json`, the ticket page and Obeya's
+  ticket notes (a terminal's routes too, until #PRNUM). Nothing under it serves a
   factory's own content (#1400).
 - `bridge.json` must answer fast and never fail on GitHub being slow: it
   reads only settings and the store.

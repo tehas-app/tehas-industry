@@ -910,3 +910,33 @@ release_gate.rs	#1668
 \bdeploy_reader\b	#1668
 \bown_token\b	#1668
 \bfile_at\b	#1668
+
+# The workshop's terminal chat experiment, removed in I12 by the owner's
+# decision of 2026-11-22: a terminal's sign-in and chat routes on a factory
+# site, the host site's approve page, workshop-auth's terminal sessions and
+# the workshop's terminal view. industry upgrade drops [workshop]
+# terminal_chat from industry.toml (settings::rewrite_industry), so the key
+# stays out of this list.
+/host/cli/sign-in	#PRNUM
+/host/cli/ticket	#PRNUM
+/cli/approve	#PRNUM
+\bTERMINAL_SIGN_IN\b	#PRNUM
+\bTERMINAL_TICKET\b	#PRNUM
+\bTERMINAL_POLL\b	#PRNUM
+\bTERMINAL_TTL\b	#PRNUM
+\bTERMINAL_ASKS_MAX\b	#PRNUM
+\bTerminalPoll\b	#PRNUM
+\bTerminalAsk\b	#PRNUM
+\bterminal_start\b	#PRNUM
+\bterminal_approve\b	#PRNUM
+\bterminal_poll\b	#PRNUM
+\bterminal_person\b	#PRNUM
+\bterminal_code\b	#PRNUM
+\bwith_terminals\b	#PRNUM
+\bterminal_route\b	#PRNUM
+\bterminal_view\b	#PRNUM
+\bterminal_choose\b	#PRNUM
+\bapprove_terminal\b	#PRNUM
+\bterminal_page\b	#PRNUM
+\bworkshop::terminal\b	#PRNUM
+\bterminal::pick\b	#PRNUM

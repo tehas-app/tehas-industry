@@ -6,8 +6,7 @@
 //! chat, `industry` for the landing page and each factory's token page, a
 //! factory of `[workshop]` for that factory's site, where only `/host/` is
 //! served (spec `docs/specs/2026-11-08-host-bridge.md`): the host bridge's
-//! answer, a terminal's routes and a way on to the host site, and no
-//! session. `<factory>-host` is that factory's host site, where the
+//! answer and a way on to the host site, and no session. `<factory>-host` is that factory's host site, where the
 //! ticket page and its session are. Anything else is not found. Every
 //! window of a factory sees the same lines
 //! and queue; only the window at the controls may send a message or move the
@@ -38,7 +37,6 @@ use crate::achievements_panel;
 use crate::fragment;
 use crate::issues_kept::IssuesKept;
 use crate::pages;
-use crate::terminal;
 use crate::ticket_parts;
 use crate::usage::{self, Panel};
 use crate::wizard_api;
@@ -395,13 +393,6 @@ fn site(
 /// on the factory's own site.
 pub const TICKET_LINK: &str = "/host/ticket/{n}";
 
-/// Where a terminal on a factory starts its sign-in, and where it chats
-/// about a ticket (spec `2026-11-11-terminal-chat.md`, experimental).
-pub const TERMINAL_SIGN_IN: &str = "/host/cli/sign-in";
-pub const TERMINAL_TICKET: &str = "/host/cli/ticket/{n}";
-/// How often a terminal asks after its sign-in, in seconds.
-pub const TERMINAL_POLL: u64 = 2;
-
 /// The menu item that opens the ticket wizard.
 pub const WIZARD_ITEM: &str = "ticket";
 pub const WIZARD_LABEL: &str = "New ticket";
@@ -439,14 +430,11 @@ impl ConciergeItem {
 /// `ticketLink` when the factory has ticket pages, and the menu's "New
 /// ticket" when `wizard` is the wizard's page for it, its "Releases" when
 /// `releases` is the Releases view for it, its concierge item when
-/// `concierge` is the concierge's label and page for it, and `chat`, where a terminal
-/// signs in and chats, when `terminal` (`[workshop] terminal_chat`) and the
-/// factory has ticket pages. Nothing in it is private, so anyone may have
-/// it. Token spend is not in it: the workshop's token page is the one place
+/// `concierge` is the concierge's label and page for it. Nothing in it is
+/// private, so anyone may have it. Token spend is not in it: the workshop's token page is the one place
 /// that shows it (#829).
 pub fn bridge_answer(
     tickets: bool,
-    terminal: bool,
     wizard: Option<&str>,
     releases: Option<&str>,
     concierge: Option<(&str, &str)>,
@@ -458,9 +446,6 @@ pub fn bridge_answer(
     let mut v = json!({"bridge": 1, "host": "industry", "time": time});
     if tickets {
         v["ticketLink"] = json!(TICKET_LINK);
-    }
-    if tickets && terminal {
-        v["chat"] = json!({"signIn": TERMINAL_SIGN_IN, "ticket": TERMINAL_TICKET});
     }
     let (concierge_label, concierge_url) = concierge.unzip();
     let menu: Vec<Value> = [
@@ -2064,7 +2049,7 @@ impl App {
         let query = req.uri().query().unwrap_or("").to_owned();
         let method = req.method().clone();
         if let Site::Factory(f) = &site {
-            return Ok(self.factory_site(f, &method, &path, req).await);
+            return Ok(self.factory_site(f, &method, &path));
         }
         if let Site::Host(f) = &site {
             return Ok(self
@@ -2183,15 +2168,8 @@ impl App {
 
     /// A factory site of the factory `f`: only `/host/` is the workshop's
     /// there, and none of it reads or sets a session (#816). The bridge's
-    /// answer, a terminal's routes with their bearer token, and the
-    /// dashboard's ticket link on to the host site.
-    async fn factory_site(
-        self: Arc<Self>,
-        f: &str,
-        method: &Method,
-        path: &str,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+    /// answer and the dashboard's ticket link on to the host site.
+    fn factory_site(&self, f: &str, method: &Method, path: &str) -> Response<Out> {
         let Some(rest) = path.strip_prefix("/host/") else {
             return not_found();
         };
@@ -2202,7 +2180,6 @@ impl App {
                 .get()
                 .filter(|w| w.serves(f))
                 .map(|w| format!("{}/f/{f}", w.origin));
-            let terminal = self.auth.get().is_some_and(|a| a.terminals());
             let at = now();
             let concierge = self
                 .concierge
@@ -2210,7 +2187,6 @@ impl App {
                 .and_then(|c| c.page(f).map(|url| (c.label.clone(), url)));
             let answer = bridge_answer(
                 tickets,
-                terminal,
                 wizard.as_deref(),
                 self.releases_url(f).as_deref(),
                 concierge.as_ref().map(|(l, u)| (l.as_str(), u.as_str())),
@@ -2227,14 +2203,6 @@ impl App {
             r.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return r;
-        }
-        // A terminal on the factory signs in and chats with a bearer token
-        // of its own, never a cookie. The page that approves a terminal is
-        // a person's, on their host site.
-        if let Some(cli) = rest.strip_prefix("cli/")
-            && cli != "approve"
-        {
-            return self.terminal_route(f, method, cli, req).await;
         }
         let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
         // An Obeya note's link: tehas takes a note link only as a path under
@@ -2286,8 +2254,6 @@ impl App {
                 let login = self.login(&req);
                 self.host_ticket_page(f, n, login)
             }
-            (&Method::GET, ["cli", "approve"]) => self.approve_page(f, None),
-            (&Method::POST, ["cli", "approve"]) => self.approve_terminal(f, req).await,
             (&Method::GET, ["api", "ticket", n]) => self.ticket_json(f, n, &req).await,
             (_, ["api", "ticket", n, rest]) => {
                 let (n, rest) = ((*n).to_owned(), *rest);
@@ -2311,198 +2277,6 @@ impl App {
                     .map(str::to_owned)
             },
         )
-    }
-
-    /// A terminal's routes on `f`'s site, `/host/cli/<rest>` (spec
-    /// `2026-11-11-terminal-chat.md`, experimental): its sign-in, and the
-    /// person's own chat about a ticket. Nothing here while terminals are
-    /// off or `f` has no ticket pages.
-    async fn terminal_route(
-        self: Arc<Self>,
-        f: &str,
-        method: &Method,
-        rest: &str,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
-        let Some(auth) = self.auth.get().filter(|a| a.terminals()) else {
-            return not_found();
-        };
-        if !self.tickets.get().is_some_and(|t| t.setups.contains_key(f)) {
-            return not_found();
-        }
-        let mut r = match (method, site::segments(rest).as_slice()) {
-            (&Method::POST, ["sign-in"]) => {
-                let Some(url) = self.approve_url(f) else {
-                    return not_found();
-                };
-                match auth.terminal_start(now()) {
-                    Ok(Some((id, code))) => json_answer(
-                        StatusCode::OK,
-                        &json!({
-                            "code": code,
-                            "url": url,
-                            "poll": format!("{TERMINAL_SIGN_IN}/{id}"),
-                            "interval": TERMINAL_POLL,
-                            "expires": auth::TERMINAL_TTL,
-                        }),
-                    ),
-                    Ok(None) => not_found(),
-                    Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
-                }
-            }
-            (&Method::GET, ["sign-in", id]) => match auth.terminal_poll(id, now()) {
-                auth::TerminalPoll::Waiting => {
-                    json_answer(StatusCode::ACCEPTED, &json!({"waiting": true}))
-                }
-                auth::TerminalPoll::Ready(token) => {
-                    json_answer(StatusCode::OK, &json!({"token": token}))
-                }
-                auth::TerminalPoll::Gone => error(
-                    StatusCode::GONE,
-                    "That sign-in is not waiting any more. Run tehas chat again.",
-                ),
-            },
-            (_, ["ticket", n, rest @ ..]) => {
-                let Some(person) = auth.terminal_person(
-                    req.headers()
-                        .get(header::AUTHORIZATION)
-                        .and_then(|v| v.to_str().ok()),
-                    now(),
-                ) else {
-                    return error(
-                        StatusCode::UNAUTHORIZED,
-                        "This terminal is not signed in, or its sign-in ended.",
-                    );
-                };
-                let a = Asker {
-                    person,
-                    session: None,
-                };
-                let n = (*n).to_owned();
-                let answer = match (method, rest) {
-                    (&Method::GET, []) => self.terminal_view(f, &n, &a).await,
-                    (&Method::POST, ["say"]) => match read_body(req).await {
-                        Ok(body) => self.say_as(f, &n, &a, &body).await,
-                        Err(r) => Err(r),
-                    },
-                    (&Method::POST, ["choose"]) => match read_body(req).await {
-                        Ok(body) => self.terminal_choose(f, &n, &a, &body).await,
-                        Err(r) => Err(r),
-                    },
-                    _ => Err(Box::new(not_found())),
-                };
-                match answer {
-                    Ok(v) => json_answer(StatusCode::OK, &terminal::view(&v)),
-                    Err(r) => *r,
-                }
-            }
-            _ => not_found(),
-        };
-        r.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        r
-    }
-
-    /// The ticket page's view of `n` for the terminal's person.
-    async fn terminal_view(
-        &self,
-        f: &str,
-        n: &str,
-        a: &Asker,
-    ) -> Result<Value, Box<Response<Out>>> {
-        let (t, setup, n) = self.ticket_of(f, n)?;
-        self.view_for(t, setup, n, a).await
-    }
-
-    /// A terminal picks a choice of its chat: found in the view read now,
-    /// then made as the ticket page makes it.
-    async fn terminal_choose(
-        &self,
-        f: &str,
-        n: &str,
-        a: &Asker,
-        body: &[u8],
-    ) -> Result<Value, Box<Response<Out>>> {
-        let id = serde_json::from_slice::<Value>(body)
-            .ok()
-            .and_then(|v| v["choice"].as_str().map(str::to_owned))
-            .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "the body names no choice"))?;
-        let v = self.terminal_view(f, n, a).await?;
-        match terminal::pick(&v, &id) {
-            Ok(terminal::Pick::Act(press)) => self.act_as(f, n, a, press).await,
-            Ok(terminal::Pick::Change(row)) => {
-                let body = json!({ "row": row }).to_string();
-                self.walk_as(f, n, "/wizard/change", a, body.as_bytes())
-                    .await
-            }
-            Err(why) => Err(refuse(StatusCode::CONFLICT, &why)),
-        }
-    }
-
-    /// Where a person approves a terminal of `f`: on its host site, where
-    /// their session is.
-    fn approve_url(&self, f: &str) -> Option<String> {
-        let auth = self.auth.get()?;
-        auth.host_site(f).map(|s| format!("{s}/cli/approve"))
-    }
-
-    /// The page where a signed-in person types the code their terminal
-    /// shows. The code is never in its link, so a link someone else sends
-    /// approves nothing by itself.
-    fn approve_page(&self, f: &str, said: Option<&str>) -> Response<Out> {
-        if !self.auth.get().is_some_and(|a| a.terminals()) {
-            return not_found();
-        }
-        let mut r = page_under(POLICY, terminal_page(f, said, true));
-        r.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        r
-    }
-
-    /// A person approves the terminal whose code they typed.
-    async fn approve_terminal(&self, f: &str, req: Request<Incoming>) -> Response<Out> {
-        let Some(auth) = self.auth.get().filter(|a| a.terminals()) else {
-            return not_found();
-        };
-        if let Err(r) = self.check_origin(&req) {
-            return *r;
-        }
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        let cookie = req
-            .headers()
-            .get(header::COOKIE)
-            .and_then(|c| c.to_str().ok())
-            .map(str::to_owned);
-        let body = match read_body(req).await {
-            Ok(b) => b,
-            Err(r) => return *r,
-        };
-        let code = form_value(&body, "code").unwrap_or_default();
-        let site = match self.site_of(&host) {
-            Some(Site::Host(f)) => auth.host_site(&f),
-            _ => None,
-        };
-        let Some(site) = site else {
-            return not_found();
-        };
-        let mut r = match auth.terminal_approve(&site, cookie.as_deref(), &code, now()) {
-            Ok(p) => {
-                let said = format!(
-                    "Approved. The terminal on {f} now chats as {}. Signing out here signs it out too.",
-                    p.login
-                );
-                page_under(POLICY, terminal_page(f, Some(&said), false))
-            }
-            Err(why) => page_under(POLICY, terminal_page(f, Some(why), true)),
-        };
-        r.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        r
     }
 
     /// A ticket's events and presses, `/api/<f>/ticket/<n>/<rest>` on the
@@ -3064,8 +2838,7 @@ impl App {
         }
     }
 
-    /// [`App::ticket_walk`] once the asker and the body are known: the
-    /// ticket page's and the terminal's.
+    /// [`App::ticket_walk`] once the asker and the body are known.
     async fn walk_as(
         &self,
         f: &str,
@@ -3206,8 +2979,7 @@ impl App {
         }
     }
 
-    /// [`App::ticket_say`] once the asker and the body are known: the
-    /// ticket page's and the terminal's.
+    /// [`App::ticket_say`] once the asker and the body are known.
     async fn say_as(
         self: &Arc<Self>,
         f: &str,
@@ -3502,8 +3274,7 @@ impl App {
         }
     }
 
-    /// [`App::ticket_act`] once the asker and the press are known: the
-    /// ticket page's and the terminal's.
+    /// [`App::ticket_act`] once the asker and the press are known.
     async fn act_as(
         &self,
         f: &str,
@@ -4891,66 +4662,6 @@ impl App {
 }
 
 /// The body, or the answer when it is too big or cannot be read.
-/// The page that approves a terminal of `f`: what was said, if anything,
-/// and the form for the code unless `form` is false. Plain HTML, no script.
-fn terminal_page(f: &str, said: Option<&str>, form: bool) -> String {
-    let esc = site::escape;
-    let said = said
-        .map(|s| format!("<p><b>{}</b></p>\n", esc(s)))
-        .unwrap_or_default();
-    let form = if form {
-        "<p>Only type a code you saw in your own terminal, after running \
-         <code>tehas chat</code> there. Whoever holds the terminal chats and \
-         presses as you.</p>\n<form method=\"post\">\n<label>Code \
-         <input name=\"code\" autocomplete=\"off\" autofocus required \
-         maxlength=\"12\" placeholder=\"ABCD-EFGH\"></label>\n\
-         <button type=\"submit\">Approve</button>\n</form>\n"
-    } else {
-        ""
-    };
-    format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>Terminal sign-in · {f}</title>\n</head>\n<body>\n\
-         <h1>Sign in a terminal on {f}</h1>\n<p>Experimental: this may be removed \
-         in a later release.</p>\n{said}{form}</body>\n</html>\n",
-        f = esc(f),
-    )
-}
-
-/// The value of `name` in a form's body, `a=1&b=2`, decoded.
-fn form_value(body: &[u8], name: &str) -> Option<String> {
-    let text = std::str::from_utf8(body).ok()?;
-    text.split('&').find_map(|pair| {
-        let (k, v) = pair.split_once('=')?;
-        (k == name).then(|| percent_decode(v))
-    })
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => {
-                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
-                match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                    Some(b) => {
-                        out.push(b);
-                        i += 2;
-                    }
-                    None => out.push(b'%'),
-                }
-            }
-            b => out.push(b),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Response<Out>>> {
     read_body_up_to(req, BODY_MAX).await
 }

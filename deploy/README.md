@@ -1273,10 +1273,10 @@ The settings refuse a host site that would take a factory's name, and `url`
 when it is `http` under a suffix of more than one label: there a preview
 could set a cookie the host site is sent. Use https there.
 
-The factory's own name keeps `/host/bridge.json` and the terminal's
-`/host/cli/*`, and sends `/host/ticket/<n>` on to the host site; nothing else
-of the workshop's is there, and no session. The dashboard's ticket links keep
-working through that. A person signs in on the host site once, through the
+The factory's own name keeps `/host/bridge.json`, and sends
+`/host/ticket/<n>` on to the host site; nothing else of the workshop's is
+there, and no session. The dashboard's ticket links keep working through
+that. A person signs in on the host site once, through the
 same hand-off from the landing site.
 
 The name was a setting, `[workshop] host_label`, up to 0.37.x, which needs
@@ -1284,29 +1284,6 @@ it whenever `url` is set (tehas-industry#1401). Industry 1.0 takes the key
 only as `"-host"`, with a note to take it out, so that one settings tree
 serves both releases during the upgrade. Any other value is refused with
 78. Once no host runs 0.37.x, take the key out in a pull request.
-
-### Ticket chat from a terminal (experimental)
-
-`[workshop] terminal_chat = true` lets a person ssh'd into a factory chat
-about one of its tickets with `tehas chat <n>`: the same chat as the
-ticket page, with the choices that come up in it offered as a list (spec
-`docs/specs/2026-11-11-terminal-chat.md`). It is off by default and may be
-removed in a later release if it is not useful.
-
-```toml
-[workshop]
-terminal_chat = true
-```
-
-The factory's tehas needs a release with `tehas chat`; without one nothing
-changes. On the first `tehas chat`, the terminal prints a link and a code.
-The person opens the link in a browser where they are signed in, types the
-code, and the terminal chats as them from then on. The terminal's sign-in
-is kept in memory like a browser's: it ends when that browser signs out,
-after 12 hours without use, or when the workshop restarts. Only approve a
-code from your own terminal: whoever holds it presses as you.
-
-To set it: add it to the settings, then `sudo industry workshop create`.
 
 ### Milestones
 

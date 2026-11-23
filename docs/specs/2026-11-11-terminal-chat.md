@@ -1,5 +1,10 @@
 # Ticket chat from a terminal (experimental)
 
+Withdrawn by the owner's decision of 2026-11-22 ("Industry 2.0 drops: GitHub
+first-run legacy paths, epic #415 deploy code, industry-mcp, workshop
+terminal chat; keeps fleet."), removed in #PRNUM. Nothing below is built
+any more; it stays as the record.
+
 ## Why
 
 The ticket page (on the factory's host site, spec `2026-11-05-ticket-state.md`) has
