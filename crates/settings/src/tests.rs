@@ -342,7 +342,7 @@ fn an_array_element_names_its_variable_for_the_concurrency() {
 }
 
 #[test]
-fn every_setting_after_a_here_document_is_read() {
+fn a_here_document_hides_no_setting_from_the_checks() {
     for doc in [
         "cat <<EOF\nit's\nEOF\n",
         "cat <<\"EOF\"\nit's\nEOF\n",
@@ -362,11 +362,6 @@ fn every_setting_after_a_here_document_is_read() {
         ": ${X:-<<EOF}\n",
     ] {
         let env = format!("{doc}TEHAS_REPO=a/b\nTEHAS_MAX_CYCLES=2\nTEHAS_CONCURRENCY=8\n");
-        assert_eq!(
-            env_value(&env, "TEHAS_REPO").as_deref(),
-            Some("a/b"),
-            "{env:?}"
-        );
         assert_eq!(concurrency_in_env(&env, 2).len(), 2, "{env:?}");
         assert!(env_is_readable(&env), "{env:?}");
     }
@@ -393,7 +388,7 @@ fn which_files_the_reader_can_follow() {
 fn platforms_and_users() {
     for good in [
         "git@github.com:janit/tehas.git",
-        "https://github.com/janit/tehas.git",
+        "https://git.example.org/janit/tehas.git",
         "ssh://git@github.com/janit/tehas.git",
         "/srv/git/tehas",
     ] {

@@ -762,7 +762,33 @@ fn an_array_element_names_its_variable_in_every_check() {
 }
 
 #[test]
-fn a_setting_after_a_here_document_is_checked() {
+fn every_setting_after_a_here_document_is_read() {
+    for doc in [
+        "cat <<EOF\nit's\nEOF\n",
+        "cat <<\"EOF\"\nit's\nEOF\n",
+        "cat <<'EOF'\nit's\nEOF\n",
+        "cat <<'E F'\nit's\nE F\n",
+        "cat <<\\EOF\nit's\nEOF\n",
+        "cat <<-EOF\n\tit's\n\tEOF\n",
+        "cat <<EOF >/dev/null\nit's\nEOF\n",
+        "cat <<A <<B\nit's\nA\nit's\nB\n",
+        "A=\"$(cat <<EOF\nit's\nEOF\n)\"\n",
+        // `<<` that opens nothing.
+        "cat <<< it\n",
+        "A=$((1<<2))\n",
+        "A=\"$((1<<2))\"\n",
+        "A=$[1<<2]\n",
+        "((1<<2))\n",
+        ": ${X:-<<EOF}\n",
+    ] {
+        let env = format!("{doc}TEHAS_REPO=a/b\nTEHAS_MAX_CYCLES=2\nTEHAS_CONCURRENCY=8\n");
+        assert_eq!(
+            env_value(&env, "TEHAS_REPO").as_deref(),
+            Some("a/b"),
+            "{env:?}"
+        );
+    }
+
     let repo = workshop_repo();
     repo.write(
         "factories/acme-web/instance.env",

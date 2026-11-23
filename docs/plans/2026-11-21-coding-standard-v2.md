@@ -941,12 +941,37 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     | industry | 24 | none | `archive`, `backend`, `developers`, `factories`, `gateway`, `millwright`, `notes`, `refused`, `sizes`, `skills`, `workshop` |
     | remanufacture | 4 | none | `factories` |
 
-    Next: the items no other crate names, made private (no view needed);
-    then service-containers (its Obeya part first) and provision, which
-    take the most; patrol with the workshop's read of its targets (one
-    owner for it, as `engineer_on` is for `[engineer]`); the others take
-    one to four each. The pull request's body has each consumer's full
-    list.
+    The pull request's body has each consumer's full list.
+
+    The second pull request made the items no other crate names private,
+    with no view: counted on the base by path, import and method call in
+    every other crate's src and tests and in xtask's surface generator,
+    and checked by the compiler. 46 root items and 8 in the modules went
+    `pub(crate)` or private: the loader's checks (`secrets_in_env`,
+    `concurrency_in_env`, `credentials_in_models`, `is_user`,
+    `is_platform`, ...), the `*_DEFAULT` and `*_MAX` bounds, the
+    models.json helpers, the text edits (`edit_factory`, `edit_pool`), the
+    rewrite of each file (`rewrite_industry`, `rewrite_instance_env`),
+    `envfile::line`; `atomic` became a private module, and
+    `settings::WORKSHOP` and `WORKSHOP_SECRET_PREFIX`, which nothing used,
+    went. The tests that pinned them moved to unit tests beside them
+    (src/tests.rs for lib.rs's, and edit.rs and rewrite.rs) or reach them
+    through the public function that uses them (envfile's through `parse`
+    and `problems`, `is_unused_secret` through `unused_secrets`).
+    Public with no other crate naming them: what the surface generator
+    reads (the file lists, `ROLES`, `DEFAULT_ROLE`, `alert_span`, the
+    secret-name prefixes the `*_key_env` fill in), types a public field or
+    signature names (`App`, `Sender`, `Models`, `Problems`, `Front`,
+    `Exposed`, `view::engineer::Section`), `deploy_gate`, `release_parse`
+    and `front`, which only settings' own tests call, and the targets of
+    doc links (`retag`, `envfile::SPECIAL`, `NO_FLEET`, the
+    `PASS_MAX_AGE_*` bounds, `RoleModels::env`). `settings-root-items` 212
+    to 165, `settings-items` 280 to 225, `tests-reach` 276 to 275.
+
+    Next: service-containers (its Obeya view first), then provision,
+    which take the most; patrol with the workshop's read of its targets
+    (one owner for it, as `engineer_on` is for `[engineer]`); the others
+    take one to four each.
 17. Close: `tests-reach` at 5 or under in every crate, the edge checks at
     0 or at written departures, the crate graph redrawn, and the result
     graded under R5 and R8.
@@ -1638,3 +1663,4 @@ of main, each grade.
 | 2026-11-23 | I11, first pull request: industry's events dispatcher in `wire::events` (`Name`, `Event`, `Payload`, `Envelope`, `Builder` with `on` and `on_any`, `Dispatcher`, `Heard`, `Fault`, `Raised`), copied from tehas's events spec (0a44d46f, tehas#2878), and the events raised from the loop's polls: `cycle.started`, `cycle.parked`, `cycle.ended` and `factory.limit-changed` (`wire::events::witness`, `tick::raise_events`, called after the refresh asks are sent); the log listener in `run_loop`. factory-api adds `Cycle::cursor`, `failure_cause`, `repeat` and `how` with `How` (1.x's words read as 2.0's), `KnownLimitState` (the known states once, asked by `control::limit_known` and the witness), `cursor_seq`, and the typed `Factory::history_read` with `factory::HistoryFailure`. Public items 4,606 to 4,682 (base after #1605); `api/surface-1.0.txt` 1,386 to 1,412 names. Every check holds: `event-names` new at 0; `core-effects` reads the events module (0); `tests-reach` 262 to 273, counting wire now that it has integration tests; `factory-api-types` names `KnownLimitState` (0). Spec `docs/specs/2026-11-23-industry-events.md`, with what waits for tehas's T11 build | #1604 |
 | 2026-11-23 | I7 step 16, first pull request: settings views for the engineer and industry-fleet (`settings::view::engineer::Engineer`, `settings::view::fleet::Fleet`, each built with `of(&Settings)`); the `[engineer]` and `[fleet]` types moved into the views' modules and `ENGINEER` became private. Settings' root public items (lib.rs, as `public-items` counts them) 215 to 212 (220 before #1605, merged in), held by the new `settings-root-items` (212); the whole crate's 270 to 280, held by the new `settings-items` (280); `Settings::engineer_on` is the one answer to whether industry runs the engineer, which mcp and the feature list ask, and `view::engineer::NO_ENGINEER` the one message; `tests-reach` 273 to 276 for the three view modules. The consumer map is in step 16 | #1606 |
 | 2026-11-23 | I9, tehas vendored at 2c892c20, the tip of tehas's v2 branch (from 6625b5f2; 8 commits, tehas#2889, tehas#2891, tehas#2885, tehas#2890, tehas#2893, tehas#2896, tehas#2895, tehas#2886). tehas#2899 (the prototype label and kind) is not in it, so `tehas:prototype` stays in `label::DROPPED_UPSTREAM`. What the pull changed: from tehas#2886 (outsource, the model proxy and the contractor leave core), the ten `TEHAS_OUTSOURCE*` settings go from `api/settings-rules.json`; `flags.outsource` from `api/api.schema.json`, the three api samples and `host/docs/api.md`; the six `outsource` lines from `api/commands.txt`; `contractors` from `api/status.schema.json` and `host/docs/api.md`, and `api/status.outsourced.json` is deleted; `api/status.lab.json` names `plugins` where it named `outsource`; the analytics copy samples go to schema 6 (no `runs.contractor_id`); `api/state-check.sample.json` goes to step 29 and drops the five outsource tables (step 28, the millwright's old name, from tehas#2889, which also edits one `host/docs/api.md` line). T9 (tehas#2895) says `2.x` for `1.x` in the headers of `api/api.schema.json`, `api/commands.txt` and `api/features.txt`. The other commits (tests, docs, tooling; tehas#2896 says `TEHAS_CODE_HOST` and `TEHAS_TICKETS` come in 2.0, which industry pushes neither of) changed no vendored file. Industry read none of it: no test or fixture read `status.outsourced.json`, `contractors` or the outsource commands, the lab sample stayed so `the_vendored_lab_status_reads` stands, the factory MCP's `factory_contractors` had no caller, and the analytics copy and the archive's "analytics off" handling pin no schema. Industry: the config rewrite drops the ten settings, on tehas 2.0's `IGNORED`, from each factory's `instance.env` (`settings::rewrite_instance_env`, fixture `instance-env-outsource`); `docs/upgrade-2.0.md` lists them; the contract drops the contractors view (#1387) from "What is building" and gains "Outsource leaves tehas core". Public items: `api/surface-1.0.txt` unchanged; no `factory-api` item changed, so the end-to-end tests are not affected; public items 4692 before and after on the merged base (d61a2226) | this |
+| 2026-11-23 | I7 step 16, second pull request: settings' items no other crate names (src or tests, by path, import or method call, and xtask's surface generator) made `pub(crate)` or private, 46 at the root and 8 in the modules; `atomic` private; `settings::WORKSHOP` and `WORKSHOP_SECRET_PREFIX`, unused, gone (retired.names). The tests that pinned them moved to unit tests beside them or test through the public function. Public items: lib.rs 212 to 165 (`settings-root-items`), the crate 280 to 225 (`settings-items`); `tests-reach` 276 to 275. No change to behaviour, files or the surface | #1610 |
