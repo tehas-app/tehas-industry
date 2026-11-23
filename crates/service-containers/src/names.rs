@@ -160,10 +160,10 @@ pub struct ObeyaNames {
 
 impl ObeyaNames {
     /// `o`'s names on the bridge at `bridge`.
-    pub fn new(o: &settings::Obeya, bridge: Ipv4Addr) -> Self {
+    pub fn new(o: &settings::view::obeya::Obeya, bridge: Ipv4Addr) -> Self {
         Self {
             address: obeya_address(bridge),
-            port: o.listen.port(),
+            port: o.section.listen.port(),
         }
     }
 }
@@ -188,7 +188,7 @@ impl Sites {
             concierge: s.concierge.as_ref().map(|c| ConciergeNames::new(c, bridge)),
             gateway: gateway_site(s),
             wizard: s.wizard.as_ref().map(|w| WizardNames::new(w, bridge)),
-            obeya: s.obeya.as_ref().map(|o| ObeyaNames::new(o, bridge)),
+            obeya: settings::view::obeya::Obeya::of(s).map(|o| ObeyaNames::new(&o, bridge)),
         }
     }
 }
@@ -399,9 +399,9 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
     if let Some(o) = obeya {
         out.push_str(&format!(
             "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
-            settings::OBEYA_NAME,
+            settings::view::obeya::NAME,
             others(OBEYA_GUARD),
-            proxy(settings::OBEYA_NAME, o.port, ip, 4)
+            proxy(settings::view::obeya::NAME, o.port, ip, 4)
         ));
     }
     let chat_factories = chat.map_or(&[][..], |c| &c.factories);
