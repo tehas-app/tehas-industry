@@ -2381,6 +2381,14 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         }
     };
 
+    // The events the loop raises from its polls. The log listens first; no
+    // other listener is wired yet.
+    let events = {
+        let mut b = wire::events::Builder::new();
+        b.log(log);
+        b.build()
+    };
+
     let mut live = industry_loop::liveness::load(state).unwrap_or_else(|e| {
         log(&format!("{e}; the liveness check starts afresh"));
         industry_loop::liveness::State::default()
@@ -2480,6 +2488,9 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             disk: provision::disk::hold_beside(state, t),
         };
         for line in tick(&backend, &current, Some(state_dir), &mut memory, t).await {
+            log(&line);
+        }
+        for line in industry_loop::tick::raise_events(&backend, &mut memory, t, &events).await {
             log(&line);
         }
         // Off the turn: a slow ask delays no limit, of this turn or the

@@ -4,6 +4,7 @@
 
 mod alerts;
 mod control;
+mod events;
 mod liveness;
 mod r#loop;
 mod refresh;

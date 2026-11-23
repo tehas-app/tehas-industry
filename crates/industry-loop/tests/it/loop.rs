@@ -19,16 +19,18 @@ const API: &str = include_str!("../../../factory-api/tests/fixtures/api.json");
 
 /// A factory as the fake backend answers for it.
 #[derive(Clone)]
-struct Machine {
-    api: Output,
-    status: Output,
+pub(super) struct Machine {
+    pub(super) api: Output,
+    pub(super) status: Output,
     /// What `tehas limit set` answers.
-    limit: Output,
+    pub(super) limit: Output,
     /// What `tehas limit --json` answers.
-    shown: Output,
+    pub(super) shown: Output,
+    /// What `tehas history --json` answers, with or without a cursor.
+    pub(super) history: Output,
 }
 
-fn ok(json: &Value) -> Output {
+pub(super) fn ok(json: &Value) -> Output {
     Output {
         status: Some(0),
         stdout: json.to_string().into_bytes(),
@@ -44,7 +46,7 @@ fn failed(status: i32, stderr: &str) -> Output {
     }
 }
 
-fn status(change: impl FnOnce(&mut Value)) -> Output {
+pub(super) fn status(change: impl FnOnce(&mut Value)) -> Output {
     let mut v: Value = serde_json::from_str(STATUS).unwrap();
     // No cycle running and one issue waiting, so a factory wants one slot.
     v["running"] = json!([]);
@@ -62,8 +64,9 @@ fn status_exit_3(change: impl FnOnce(&mut Value)) -> Output {
     }
 }
 
-fn machine() -> Machine {
+pub(super) fn machine() -> Machine {
     Machine {
+        history: ok(&json!({"api": 1, "runs": []})),
         api: ok(&serde_json::from_str(API).unwrap()),
         status: status(|_| {}),
         limit: ok(&json!({})),
@@ -74,30 +77,30 @@ fn machine() -> Machine {
 }
 
 /// `tehas limit --json` showing `limit`.
-fn shown(limit: &Value) -> Output {
+pub(super) fn shown(limit: &Value) -> Output {
     let mut v = limit.clone();
     v["api"] = json!(1);
     ok(&v)
 }
 
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     machines: Mutex<BTreeMap<String, Machine>>,
     calls: Mutex<Vec<(String, Vec<String>)>>,
 }
 
 impl Fake {
-    fn with(self, name: &str, m: Machine) -> Self {
+    pub(super) fn with(self, name: &str, m: Machine) -> Self {
         self.machines.lock().unwrap().insert(name.to_owned(), m);
         self
     }
 
-    fn set(&self, name: &str, change: impl FnOnce(&mut Machine)) {
+    pub(super) fn set(&self, name: &str, change: impl FnOnce(&mut Machine)) {
         change(self.machines.lock().unwrap().get_mut(name).unwrap());
     }
 
     /// The calls since the last take, as "factory: args".
-    fn take(&self) -> Vec<String> {
+    pub(super) fn take(&self) -> Vec<String> {
         let mut calls: Vec<String> = self
             .calls
             .lock()
@@ -125,6 +128,7 @@ impl Backend for Fake {
             "status" => m.status.clone(),
             "limit" if args.get(1).map(String::as_str) == Some("--json") => m.shown.clone(),
             "limit" => m.limit.clone(),
+            "history" => m.history.clone(),
             other => panic!("unexpected tehas {other}"),
         })
     }
@@ -132,7 +136,7 @@ impl Backend for Fake {
 
 /// The settings of one pool. `budgets` names the factories with a token
 /// budget of their own, in tokens per UTC day; the pool has none.
-fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
+pub(super) fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
     settings_with(ceiling, factories, None, &[])
 }
 
@@ -913,7 +917,7 @@ fn limit(cycles: u32, reason: &str) -> String {
     format!("limit set --cycles {cycles} --plan on --for 90 --reason industry: {reason}")
 }
 
-const T: i64 = 1_800_000_000;
+pub(super) const T: i64 = 1_800_000_000;
 
 #[tokio::test]
 async fn priority_gets_the_slot_and_both_get_a_limit() {

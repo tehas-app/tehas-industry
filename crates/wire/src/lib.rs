@@ -1,10 +1,13 @@
 //! The JSON industry prints for its own readers: `industry status --json`,
 //! `usage --json` and `live --json`, which the gate passes to the workshop.
 //! Industry writes these types and the workshop reads them, so the shape is
-//! said once. What a factory prints is `factory-api`'s.
+//! said once. What a factory prints is `factory-api`'s. The events industry
+//! raises from its polls, and the dispatcher that raises them, are in
+//! `events`.
 
 pub mod alerts;
 pub mod disk;
+pub mod events;
 pub mod hold;
 pub mod line;
 pub mod liveness;

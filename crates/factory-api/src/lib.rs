@@ -1299,6 +1299,12 @@ pub enum CycleKind {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct Cycle {
+    /// The line's place in history: the seconds of its end, the issue, and
+    /// the number the store gave the line as it wrote it, one number across
+    /// cycles and planning turns (`1760700000-12-41`). Pass it as `--after`
+    /// to read what was written since.
+    #[serde(default, deserialize_with = "readable")]
+    pub cursor: Option<String>,
     pub kind: CycleKind,
     pub issue: u64,
     #[serde(default, deserialize_with = "readable")]
@@ -1336,9 +1342,16 @@ pub struct Cycle {
     /// fail.
     #[serde(default, deserialize_with = "readable")]
     pub failure_kind: Option<String>,
+    /// The cause of the failure, as a word.
+    #[serde(default, deserialize_with = "readable")]
+    pub failure_cause: Option<String>,
     /// Whether the cycle's provider was asked.
     #[serde(default, deserialize_with = "readable")]
     pub provider: Option<bool>,
+    /// On the park of a run of parks only: the parks in a row before it that
+    /// stopped exactly as this one did, so 1 on the first repeat.
+    #[serde(default, deserialize_with = "count")]
+    pub repeat: Option<u32>,
 }
 
 impl<'de> Deserialize<'de> for Cycle {

@@ -424,12 +424,12 @@ why = "At e0c2fdae: testing/src/fake_github.rs 79, testing/src/fake_mcp.rs 10, t
 [[check]]
 id = "core-effects"
 rule = "R3"
-what = "the core (decision, queue, industry-loop's control module, ticket-text, rubrics) uses no network, clock, file, process or environment"
+what = "the core (decision, queue, industry-loop's control module, ticket-text, rubrics, and wire's events module) uses no network, clock, file, process or environment"
 pattern = '\b(tokio|hyper|rusqlite|std::fs|fs::(read|write|read_dir|read_to_string)|std::net|std::process|std::env|SystemTime|Instant::now|Utc::now|Local::now|net::now)\b'
-files = ["crates/decision/src/**", "crates/queue/src/**", "crates/industry-loop/src/control/**", "crates/ticket-text/src/**", "crates/rubrics/src/**"]
+files = ["crates/decision/src/**", "crates/queue/src/**", "crates/industry-loop/src/control/**", "crates/ticket-text/src/**", "crates/rubrics/src/**", "crates/wire/src/events/**"]
 comment = "//"
 max = 0
-why = "At e0c2fdae: rubrics/src/lib.rs 2. I3: rubrics takes its files from its caller (RubricSet::from_files), so 0. I7 step 3 moved the clock from web-kit to net, so the pattern reads `net::now` in place of `web_kit::now`: 0 before and after. I7 step 11 renamed crates/control to industry-loop, with control's code as its `control` module, so the glob follows it to crates/industry-loop/src/control/**: 0 before and after."
+why = "At e0c2fdae: rubrics/src/lib.rs 2. I3: rubrics takes its files from its caller (RubricSet::from_files), so 0. I7 step 3 moved the clock from web-kit to net, so the pattern reads `net::now` in place of `web_kit::now`: 0 before and after. I7 step 11 renamed crates/control to industry-loop, with control's code as its `control` module, so the glob follows it to crates/industry-loop/src/control/**: 0 before and after. I11's first pull request adds crates/wire/src/events/** (R3, plan I11: the pure parts return what happened and the shell raises the event): the witness decides which events a poll holds from what the loop read and the time it passes in, and the dispatcher calls listeners in the raiser's thread; 0 before and after."
 
 [[check]]
 id = "core-untyped"
@@ -588,6 +588,17 @@ allowed = ["crates/factory-api/**"]
 comment = "//"
 max = 0
 why = "Added by #1552 at 0: tehas's answer types are factory-api's, and none is declared again elsewhere. The list is of the distinctive names; factory-api's two Planning types (lib.rs and mcp.rs) are inside the owner and named in the map. #1562's expand step added `tehas answer`'s two public types, `AnswerAsk` and `AnswerOutcome`, at 0; the answer's own shape (`Answered` and its parts) is crate-private, and its generic `Choice` is left out of the pattern. #1562's `tehas question` added `QuestionOutcome` at 0; its generic `Question`, `Offered` and `QuestionKind` are left out."
+
+[[check]]
+id = "event-names"
+rule = "R1"
+what = "an event's name (`cycle.started`, `factory.limit-changed` and the rest of tehas's list) is written as a string only in wire's events module; other code names `Name::CycleEnded`"
+pattern = '"(cycle\.(started|parked|ended)|question\.asked|change\.(offered|merged)|ticket\.(acted|closed)|factory\.limit-changed)"'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/wire/src/events/**"]
+comment = "//"
+max = 0
+why = "Added by I11's first pull request at 0, as tehas's events spec adds its own (tehas docs/specs/2026-11-22-events.md, \"Why it cannot drift\"). An event's name is a contract with every listener and, once the pages take server events, with every page that listens for `tehas:<event>`: a second place that writes it can drift from `Name::as_str`, and a listener keyed on the drifted word hears nothing, with no error. The pattern holds every name of tehas's first list, quotes included, so a name industry raises later (`change.offered`, `ticket.acted`, `ticket.closed`, `change.merged`) is held from the start; a new name joins the pattern in the pull request that adds it. The events module writes each name in `Name::as_str` and once more in the reading enum of `Event`'s Deserialize, which wire's tests read back for every name. Tests and docs are outside the glob: a test writes the JSON a listener reads. Aim 0."
 
 [[check]]
 id = "obeya-sentences"

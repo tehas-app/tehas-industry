@@ -220,6 +220,12 @@ impl<'a, B: Backend> Factory<'a, B> {
         self.backend.start(self.name, issue).await
     }
 
+    /// `tehas history --json`: every line, for a reader that holds no cursor
+    /// yet.
+    pub async fn history(&self) -> io::Result<Output> {
+        self.backend.run(self.name, &crate::history_all()).await
+    }
+
     /// `tehas history --json --after <cursor>`. None, and nothing run, for
     /// a cursor [`crate::cursor_shaped`] refuses.
     pub fn history_after(&self, cursor: &str) -> Option<Asked<'a, B>> {

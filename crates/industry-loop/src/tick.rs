@@ -13,6 +13,10 @@
 //! The caller sends them off the turn ([`send_refreshes`]), on a task of
 //! their own, and a later turn keeps what they answered. So no ask, however
 //! slow, delays this turn or the next one's limits.
+//!
+//! The turn keeps what it read of each factory and the limits it set
+//! (`Memory::polled`). The caller then raises the events they hold
+//! ([`raise_events`]), after the limits, so a slow listener holds none back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -29,6 +33,8 @@ use settings::{Budget, Settings};
 
 use factory_api::factory::{Backend, Factory, Output, REFRESH_TIMEOUT};
 use wire::disk::Hold;
+use wire::events::witness::{self, Witness};
+use wire::events::{Dispatcher, Envelope, Event, Source};
 
 use crate::alerts;
 use crate::reviews;
@@ -148,6 +154,28 @@ pub struct Memory {
     /// The refreshes the overlap hold keeps from being asked, decided from
     /// each factory's last read of its pull requests (tehas-industry#824).
     pub refresh_held: BTreeMap<String, Vec<refreshes::Held>>,
+    /// What this turn read of each factory and the limit it set, for the
+    /// events ([`raise_events`]). Emptied at the start of each turn.
+    pub polled: BTreeMap<String, Polled>,
+    /// When each factory's history was last read for its events.
+    pub history_read: BTreeMap<String, Seconds>,
+    /// The last problem reading a factory's history for its events, said
+    /// once while it lasts.
+    pub history_said: BTreeMap<String, String>,
+}
+
+/// What one turn read of a factory, and the limit it set there.
+#[derive(Clone, Debug, Default)]
+pub struct Polled {
+    /// The cycles a fresh status said run; none when the turn read no fresh
+    /// status, as for a stale factory that was still sent a limit.
+    pub running: Option<Vec<factory_api::Running>>,
+    /// The limit the turn read: from `tehas limit --json` when `with_reason`,
+    /// or the copy in `status --json`, which has no reason.
+    pub limit: Option<(Limit, bool)>,
+    /// The limit the turn set with `tehas limit set`, once the factory took
+    /// it.
+    pub set: Option<factory_api::LimitSet>,
 }
 
 /// One turn's refresh asks, from the turn that decides them to the turn
@@ -253,6 +281,11 @@ pub struct Saved {
     /// (tehas-industry#1042).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub refresh_holds: BTreeMap<String, RefreshHold>,
+    /// What each factory's events are decided from: the history cursor, the
+    /// events raised and the last limit known, so a restart neither misses
+    /// the lines written meanwhile nor raises an event twice.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub witness: BTreeMap<String, Witness>,
 }
 
 /// A factory's `demand.refreshHold`, and when the loop first read it.
@@ -283,6 +316,7 @@ pub async fn tick<B: Backend + Sync>(
 ) -> Vec<String> {
     let mut log = Vec::new();
     let names: Vec<&str> = settings.factories.keys().map(String::as_str).collect();
+    memory.polled.clear();
 
     // When industry first meets a factory it asks what the factory speaks,
     // and manages none that lacks what it needs. A factory it manages is
@@ -417,6 +451,7 @@ pub async fn tick<B: Backend + Sync>(
                         .versions
                         .insert((*name).to_owned(), usable_versions(v));
                 }
+                let read_limit = matches!(limit, Some(Ok(_)));
                 match limit {
                     // The limit read is newer than the status's copy of it,
                     // and the decision and the send both go by it.
@@ -453,6 +488,18 @@ pub async fn tick<B: Backend + Sync>(
                     );
                 } else if !unreadable.contains(name) {
                     clear(&mut log, memory, name);
+                }
+                // A stale status says nothing new, for the events as for the
+                // alerts.
+                if !s.stale {
+                    memory.polled.insert(
+                        (*name).to_owned(),
+                        Polled {
+                            running: Some(s.running.clone()),
+                            limit: Some((s.limit.clone(), read_limit)),
+                            set: None,
+                        },
+                    );
                 }
                 statuses.insert(name, s);
             }
@@ -642,6 +689,9 @@ pub async fn tick<B: Backend + Sync>(
     memory.refresh_unread.retain(|n, _| known(n));
     memory.orders.retain(|n, _| known(n));
     memory.refresh_held.retain(|n, _| known(n));
+    memory.saved.witness.retain(|n, _| known(n));
+    memory.history_read.retain(|n, _| known(n));
+    memory.history_said.retain(|n, _| known(n));
 
     for (name, a) in &allowances {
         if memory.allowed.get(name) != Some(a) {
@@ -683,6 +733,7 @@ pub async fn tick<B: Backend + Sync>(
                         at: now,
                     },
                 );
+                memory.polled.entry((*name).clone()).or_default().set = Some(limit.clone());
             }
             // Not recorded as sent, so it is tried again next turn. Until
             // then the factory keeps its last limit, which expires.
@@ -701,6 +752,139 @@ pub async fn tick<B: Backend + Sync>(
         decide_refreshes(settings, memory, now, &mut log);
     }
     log
+}
+
+/// Raise the events this turn's reads hold, through `events`, and say what
+/// the log needs: the lines missing from a factory's history and the
+/// listeners that failed. The turn's reads are in `memory.polled`.
+///
+/// A factory's history is read when a cycle it ran at the last status is
+/// gone, so its end is raised in the turn that sees it, and at least every
+/// [`API_EVERY`] for a cycle that started and ended between two turns. Its
+/// first read only sets where the next one starts: what ended before
+/// industry watched is not news.
+pub async fn raise_events<B: Backend + Sync>(
+    backend: &B,
+    memory: &mut Memory,
+    now: Seconds,
+    events: &Dispatcher,
+) -> Vec<String> {
+    let mut log = Vec::new();
+    let Some(at) = chrono::DateTime::from_timestamp(now, 0) else {
+        return log;
+    };
+    let polled = std::mem::take(&mut memory.polled);
+    // The starts first: a cycle gone since the last status makes its
+    // history due now.
+    let mut found: BTreeMap<&String, Vec<Event>> = BTreeMap::new();
+    let mut due: Vec<(&String, Option<String>)> = Vec::new();
+    for (name, p) in &polled {
+        let w = memory.saved.witness.entry(name.clone()).or_default();
+        let started = p
+            .running
+            .as_deref()
+            .map(|r| w.running(r))
+            .unwrap_or_default();
+        let stale = memory
+            .history_read
+            .get(name)
+            .is_none_or(|t| now - t >= API_EVERY);
+        if p.running.is_some() && (started.left || stale) {
+            due.push((name, w.cursor().map(str::to_owned)));
+        }
+        found.insert(name, started.events);
+    }
+    let reads = join_all(
+        due.iter()
+            .map(|(name, cursor)| read_history(backend, name, cursor.as_deref())),
+    )
+    .await;
+    let mut histories: BTreeMap<&String, Result<factory_api::History, String>> =
+        due.iter().map(|(n, _)| *n).zip(reads).collect();
+    for (name, p) in &polled {
+        let w = memory.saved.witness.entry(name.clone()).or_default();
+        let mut found = found.remove(name).unwrap_or_default();
+        match histories.remove(name) {
+            Some(Ok(h)) => {
+                memory.history_read.insert(name.clone(), now);
+                if memory.history_said.remove(name).is_some() {
+                    log.push(format!("{name}: history read again"));
+                }
+                let lines = w.history(&h);
+                for g in &lines.gaps {
+                    log.push(format!(
+                        "{name}: history lines {} to {} were trimmed before industry read them; no event for them",
+                        g.after + 1,
+                        g.before - 1
+                    ));
+                }
+                if lines.unkeyed > 0 {
+                    log.push(format!(
+                        "{name}: {} history lines have no start, end or outcome; no event for them",
+                        lines.unkeyed
+                    ));
+                }
+                found.extend(lines.events);
+                witness::ordered(&mut found);
+            }
+            Some(Err(e)) => {
+                memory.history_read.insert(name.clone(), now);
+                let said = format!("history not read for its events: {e}");
+                if memory.history_said.get(name) != Some(&said) {
+                    log.push(format!("{name}: {said}"));
+                    memory.history_said.insert(name.clone(), said);
+                }
+            }
+            None => {}
+        }
+        if let Some((limit, with_reason)) = &p.limit {
+            found.extend(w.limit_read(limit, *with_reason, at));
+        }
+        if let Some(set) = &p.set {
+            found.extend(w.limit_set(set, at));
+        }
+        let Some(source) = Source::new(name) else {
+            continue;
+        };
+        for event in found {
+            let Some(env) = Envelope::of(event) else {
+                continue;
+            };
+            let env = env.from(source.clone());
+            for f in events.raise_envelope(&env).faults {
+                log.push(format!(
+                    "WARN {name}: listener {} failed on {} {}: {}",
+                    f.listener,
+                    env.event.name().as_str(),
+                    env.key.as_str(),
+                    f.why
+                ));
+            }
+        }
+    }
+    log
+}
+
+/// `tehas history --json`, after `cursor` when there is one.
+async fn read_history<B: Backend>(
+    backend: &B,
+    name: &str,
+    cursor: Option<&str>,
+) -> Result<factory_api::History, String> {
+    let f = Factory::new(backend, name);
+    let out = match cursor {
+        Some(c) => match f.history_after(c) {
+            Some(asked) => asked.run().await,
+            None => return Err(format!("the kept cursor {c:?} is not one")),
+        },
+        None => f.history().await,
+    }
+    .map_err(|e| e.to_string())?;
+    if !out.ok() {
+        return Err(out.failure());
+    }
+    let text = String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())?;
+    factory_api::History::parse(&text).map_err(|e| e.to_string())
 }
 
 /// The issues `status`'s start order lets start, or None when it holds no

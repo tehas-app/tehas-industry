@@ -803,6 +803,22 @@ refusals (#1598).
 
 `GH_TOKEN` is still refused: industry never acts as a user.
 
+### Industry raises events from its polls
+
+Industry 2.0 raises events, in tehas's events spec's words, from what it
+reads of each factory (plan I11; `docs/specs/2026-11-23-industry-events.md`).
+To read history by write order, factory-api reads more of a history line.
+Only added: nothing is renamed or removed.
+
+| Added | Kind | Readers |
+| --- | --- | --- |
+| `Cycle::cursor`, `Cycle::failure_cause`, `Cycle::repeat`: a history line's cursor, failure cause and repeat count, which tehas prints already | `factory-api` field | The loop's events. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+| `Factory::history`: `tehas history --json`, every line, for a reader that holds no cursor yet | `factory-api` method | The loop's events. The end-to-end tests do not use it |
+
+The events themselves (`wire::events`) are internal in this pull request:
+no route serves them yet, and the log line names each one. They join the
+contract with the `/obeya` stream.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

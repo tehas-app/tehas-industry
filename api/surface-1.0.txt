@@ -116,7 +116,9 @@ factory-api enum mcp::DecisionKind
 factory-api field Api::repo
 factory-api field Api::tehas
 factory-api field Cycle::cap
+factory-api field Cycle::cursor
 factory-api field Cycle::ended
+factory-api field Cycle::failure_cause
 factory-api field Cycle::failure_kind
 factory-api field Cycle::issue
 factory-api field Cycle::kind
@@ -125,6 +127,7 @@ factory-api field Cycle::park_reason
 factory-api field Cycle::parked
 factory-api field Cycle::pr
 factory-api field Cycle::provider
+factory-api field Cycle::repeat
 factory-api field Cycle::round
 factory-api field Cycle::started
 factory-api field Cycle::status
@@ -386,6 +389,7 @@ factory-api method factory::Factory::api
 factory-api method factory::Factory::disk
 factory-api method factory::Factory::drain
 factory-api method factory::Factory::drain_wait
+factory-api method factory::Factory::history
 factory-api method factory::Factory::history_after
 factory-api method factory::Factory::history_issue
 factory-api method factory::Factory::host_message_clear
