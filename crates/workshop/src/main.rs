@@ -550,7 +550,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let mut known = Known {
         factories: settings.factories.keys().cloned().collect(),
         repos: BTreeMap::new(),
-        endpoints: settings::endpoints(&settings),
+        endpoints: settings::view::workshop::endpoints(&settings),
     };
     let mut factories = Vec::new();
     let mut milestones = Vec::new();

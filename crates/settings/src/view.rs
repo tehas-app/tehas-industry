@@ -18,3 +18,4 @@ pub mod fleet;
 pub mod names;
 pub mod obeya;
 pub mod push;
+pub mod workshop;
