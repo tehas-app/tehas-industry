@@ -6028,8 +6028,9 @@ fn engineer_is_off_when_unset() {
     let s = workshop_repo().load().unwrap();
     assert_eq!(
         Engineer::of(&s),
-        Err("industry.toml: no [engineer]; nothing is scored".to_owned())
+        Err(settings::view::engineer::NO_ENGINEER.to_owned())
     );
+    assert!(!s.engineer_on());
     assert!(!s.features().contains(&"engineer"));
 }
 
@@ -6049,6 +6050,7 @@ fn engineer_loads_every_factory_and_the_default_limit() {
         }
     );
     assert_eq!(e.limits, Limits::default());
+    assert!(s.engineer_on());
     assert!(s.features().contains(&"engineer"));
 }
 

@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use crate::{FactoryGithub, Github, Settings};
 
+/// What a reader of the engineer's settings says without `[engineer]`.
+pub const NO_ENGINEER: &str = "industry.toml: no [engineer]; nothing is scored";
+
 /// The tokens scoring may spend in a UTC day when `[engineer.limits]` sets
 /// none.
 const TOKENS_PER_DAY_DEFAULT: u64 = 2_000_000;
@@ -79,7 +82,7 @@ impl Engineer {
     /// come only from settings made by hand.
     pub fn of(s: &Settings) -> Result<Engineer, String> {
         let Some(e) = &s.engineer else {
-            return Err("industry.toml: no [engineer]; nothing is scored".to_owned());
+            return Err(NO_ENGINEER.to_owned());
         };
         if s.workshop.is_none() {
             return Err("industry.toml: [engineer] needs a [workshop]".to_owned());

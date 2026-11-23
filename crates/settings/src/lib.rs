@@ -672,7 +672,6 @@ pub struct Settings {
     pub archive: Option<Archive>,
     /// Where the analytics copies go, when industry sets one.
     pub warehouse: Option<Warehouse>,
-    /// The industries and factories industry-fleet drives, when set.
     /// `[fleet]`'s industries by name, when set; industry-fleet reads them
     /// through [`view::fleet`].
     pub fleet: Option<BTreeMap<String, view::fleet::Industry>>,
@@ -683,8 +682,9 @@ pub struct Settings {
     pub skills: Vec<SkillRepo>,
     /// What the night guard may patrol, when industry runs it.
     pub patrol: Option<Patrol>,
-    /// The industrial engineer, when industry runs it; it reads its part
-    /// through [`view::engineer`].
+    /// The industrial engineer, when industry runs it; the engineer reads
+    /// its part through [`view::engineer`], and any other reader asks
+    /// [`Settings::engineer_on`].
     pub engineer: Option<view::engineer::Section>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`Disk::default`].
@@ -752,6 +752,13 @@ impl Settings {
             .unwrap_or(true)
     }
 
+    /// Whether industry runs the engineer: `[engineer]` is there. The one
+    /// answer to that question, for the feature list and for a reader that
+    /// needs no more of the engineer's settings than that.
+    pub fn engineer_on(&self) -> bool {
+        self.engineer.is_some()
+    }
+
     /// Whether `factory` has Obeya: its own `[workshop] obeya`, else
     /// industry's, else not.
     pub fn obeya(&self, factory: &str) -> bool {
@@ -774,7 +781,7 @@ impl Settings {
             ("obeya", self.obeya.is_some()),
             ("developers", !self.developers.is_empty()),
             ("archive", self.archive.is_some()),
-            ("engineer", self.engineer.is_some()),
+            ("engineer", self.engineer_on()),
             ("om", self.factories.values().any(|f| f.om_outbox.is_some())),
         ]
         .into_iter()

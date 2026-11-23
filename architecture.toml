@@ -299,8 +299,18 @@ what = "public items at the settings crate's root, its lib.rs, counted as public
 pattern = '^\s*pub\s+(fn|struct|enum|trait|const|static|type|mod|use)\b'
 files = ["crates/settings/src/lib.rs"]
 comment = "//"
-max = 211
-why = "Added by I7 step 16's first pull request (the views of the engineer and industry-fleet) at 211, from 215 (220 before #1605 took the MCP server's settings): Engineer, EngineerLimits, Fleet and FleetIndustry moved into settings::view::{engineer, fleet}, ENGINEER became private, and `pub mod view` came. The aim is under 60 (plan I7, \"The target crates\"): load, check, edit, secrets, one view per consumer, the file structs and the *_key_env. Each later view lowers it; the consumer map is in the plan's step 16."
+max = 212
+why = "Added by I7 step 16's first pull request (the views of the engineer and industry-fleet) at 212, from 215 (220 before #1605 took the MCP server's settings): Engineer, EngineerLimits, Fleet and FleetIndustry moved into settings::view::{engineer, fleet}, ENGINEER became private, and `pub mod view` and `Settings::engineer_on` (the one answer to whether industry runs the engineer, which mcp asks) came. The aim is under 60 (plan I7, \"The target crates\"): load, check, edit, secrets, one view per consumer, the file structs and the *_key_env. Each later view lowers it; the consumer map is in the plan's step 16. settings-items holds the whole crate beside it, so a view cannot lower this by moving items alone."
+
+[[check]]
+id = "settings-items"
+rule = "R5"
+what = "public items in the whole settings crate, every file of its src, counted as public-items counts them: the surface its consumers can name, which a view narrows only when it hides more than it adds"
+pattern = '^\s*pub\s+(fn|struct|enum|trait|const|static|type|mod|use)\b'
+files = ["crates/settings/src/**/*.rs"]
+comment = "//"
+max = 280
+why = "Added by I7 step 16's first pull request at 280, from 270: the views of the engineer and industry-fleet add 13 in their files (Engineer, Factory, Section, Limits, Fleet, Industry, the two `of`, `app_id`, `NO_ENGINEER`, `NO_FLEET` and the two modules), lib.rs gains `pub mod view` and `Settings::engineer_on` and loses Engineer, EngineerLimits, Fleet, FleetIndustry and ENGINEER: 270 + 13 + 2 - 5. The views move what a consumer reads out of the root and add the narrow types it reads through, so the crate grows while the root shrinks until the fields close and the items no other crate names go private (plan I7 step 16). A later pull request may raise this only with a why; settings-root-items alone would not see items moved from the root into a view."
 
 [[check]]
 id = "issue-max"
