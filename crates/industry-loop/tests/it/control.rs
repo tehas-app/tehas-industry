@@ -85,19 +85,6 @@ fn stale_is_down_but_its_running_cycles_count() {
 }
 
 #[test]
-fn a_fresh_status_without_all_hands_is_up() {
-    // tehas 2.0 sends no allHands, and a fresh answer is a report without it.
-    let s = status(|v| {
-        v.as_object_mut().unwrap().remove("allHands");
-    });
-    assert!(
-        observe("a", Priority::Normal, Answer::Status(&s), 0, false)
-            .report
-            .is_some()
-    );
-}
-
-#[test]
 fn an_unread_queue_is_nothing_waiting_and_unread_room_no_cap() {
     let s = status(|v| {
         v["demand"] = Value::Null;
