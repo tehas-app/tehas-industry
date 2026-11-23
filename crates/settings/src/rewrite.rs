@@ -34,6 +34,10 @@
 //!   images only, so `TEHAS_WORK_IMAGES` stays.
 //! - `TEHAS_WIKI` in a factory's `instance.env`: dropped. The product wiki
 //!   left tehas core at the pull of #1593, and tehas 2.0 ignores the line.
+//! - `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`,
+//!   `TEHAS_PROTOLAB_ZIP_HOSTS` and `TEHAS_PROTOTYPE_FILE` in a factory's
+//!   `instance.env`: dropped ([`rewrite_instance_env`]). tehas 2.0 parked
+//!   the prototype lab (tehas#2877) and loads such a line the same way.
 //! - A setting under millwright's name before the rename
 //!   ([`OLD_MILLWRIGHT_NAME`]) in a factory's `instance.env`: dropped
 //!   ([`rewrite_instance_env`]). 1.0 refused one only in a factory
@@ -138,9 +142,10 @@ const ENERGY_SETTINGS: [&str; 3] = [
     "TEHAS_ENERGY_SOURCE_URL",
 ];
 
-/// The settings of the features that left tehas core in 2.0 for a plugin,
-/// besides energy use, each with the feature as the change names it.
-const PLUGIN_SETTINGS: [(&str, &str); 7] = [
+/// The settings of the features that left tehas core in 2.0, for a plugin
+/// or, as the prototype lab (tehas's T14), parked, besides energy use, each
+/// with the feature as the change names it.
+const PLUGIN_SETTINGS: [(&str, &str); 11] = [
     ("TEHAS_WORK_DESCRIBE", "a cycle's describe"),
     ("TEHAS_WORK_FILES", "a cycle's text files"),
     ("TEHAS_WORK_ZIPS", "a cycle's zips"),
@@ -148,7 +153,14 @@ const PLUGIN_SETTINGS: [(&str, &str); 7] = [
     ("TEHAS_REVIEW", "the review loop"),
     ("TEHAS_REVIEW_REPO", "the review loop"),
     ("TEHAS_WIKI", "the product wiki"),
+    ("TEHAS_PROTOLAB_URL", PARKED_LAB),
+    ("TEHAS_PROTOLAB_ZIP_URL", PARKED_LAB),
+    ("TEHAS_PROTOLAB_ZIP_HOSTS", PARKED_LAB),
+    ("TEHAS_PROTOTYPE_FILE", PARKED_LAB),
 ];
+
+/// The prototype lab, as a change names it.
+const PARKED_LAB: &str = "the prototype lab";
 
 /// What is said of a line that sets one of [`PLUGIN_SETTINGS`], or None.
 fn dropped_plugin_setting(name: &str) -> Option<String> {
