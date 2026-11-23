@@ -21,9 +21,9 @@ use crate::Seconds;
 use crate::run::Runner;
 use crate::{keys, plan, ticket};
 
-pub use crate::hex::{hex, unhex};
+pub use crate::hex::hex;
 pub use crate::keys::{KEY_LEN, Key, Made, dir, init, load, path, repository};
-pub use crate::plan::{FORMAT, Factory, Move, Plan, canonical};
+pub use crate::plan::{Factory, Move, Plan, canonical};
 pub use crate::ticket::{Refused, TICKET_LIFE, Ticket, sign, tag, verify};
 use provision::layout::{Layout, USER};
 

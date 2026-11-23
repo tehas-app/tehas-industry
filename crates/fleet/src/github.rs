@@ -12,9 +12,7 @@
 use crate::run::Runner;
 
 pub use crate::pull_request::{PullError, PullOutcome, body, open_pull_request, title};
-pub use crate::push::{
-    ASKPASS, MovedFactory, PushError, PushOutcome, branch, commit_message, push_moved,
-};
+pub use crate::push::{ASKPASS, MovedFactory, PushError, PushOutcome, branch, push_moved};
 pub use crate::releases::{Checked, Refusal, check, may_roll_out};
 
 /// The user agent GitHub requires.

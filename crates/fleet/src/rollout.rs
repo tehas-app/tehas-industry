@@ -11,18 +11,20 @@
 //! such as the undrain after a drain, so no stop falls before it and no
 //! factory is left drained by one.
 //!
-//! What a rollout runs with is named through this module too: the lock it
-//! holds (`take`, `Holder`, `Locked`), the unit it runs as (`start`,
-//! `unit_argv`) and the laptop's `unlock` and `status` of it over `ssh`
-//! (`unlock_on_host`, `status`).
+//! The frame is this file. The parts around it are private modules of
+//! their own, named through this one, so a caller asks one module about a
+//! rollout: the lock it holds (`take`, `Holder`, `Locked`), the unit the
+//! laptop starts it as (`start`, `unit_argv`), and the laptop's `unlock`
+//! and `status` of it over `ssh` (`unlock_on_host`, `status`; the host
+//! side of both is `crate::unlock`).
 
 use crate::lock;
 use crate::run::Runner;
 use provision::layout::Layout;
 
-pub use crate::control::{Answer, host_command, status, unlock_on_host};
+pub use crate::control::{Answer, status, unlock_on_host};
 pub use crate::lock::{HELD, Held, Holder, LOCK, Locked, inspect, take, unit};
-pub use crate::unit::{PROGRAM, UnitError, start, unit_argv, unit_name};
+pub use crate::unit::{UnitError, start, unit_argv, unit_name};
 
 /// One command of a rollout.
 #[derive(Clone, Debug, PartialEq, Eq)]
