@@ -5658,6 +5658,30 @@ fn patrol_refuses_an_empty_list_and_unknown_keys() {
     refused(&repo, "missing field `targets`");
 }
 
+/// The one answer to what a patrol may scan, which its read token reaches
+/// too: a factory's product is left out until it says `product = true`.
+#[test]
+fn patrolled_leaves_out_a_product_until_it_is_allowed() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert_eq!(repo.load().unwrap().patrolled(), None, "no [patrol]");
+    repo.write("industry.toml", &format!("{INDUSTRY}{PATROL}"));
+    assert_eq!(
+        repo.load().unwrap().patrolled(),
+        Some(vec!["tehas/tools".to_owned()]),
+        "acme/web is acme-web's product"
+    );
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[patrol]\nproduct = true\n"),
+    );
+    assert_eq!(
+        repo.load().unwrap().patrolled(),
+        Some(vec!["tehas/tools".to_owned(), "acme/web".to_owned()]),
+        "in [patrol] targets' order"
+    );
+}
+
 #[test]
 fn a_factory_allows_its_product_only_by_saying_so() {
     let repo = Repo::new();
