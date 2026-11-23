@@ -1,7 +1,7 @@
-//! The memory's one SQLite file: its tables, and bringing an older one up to
-//! date in place. The tables are `mw-mem`'s, column for column, so the file a
-//! workshop has kept is read and written as it is, by the script's verbs and
-//! by these alike.
+//! The memory's one SQLite file: its tables, and the refusal of one from
+//! before millwright 1.0. The tables are `mw-mem`'s, column for column, so
+//! the file a workshop has kept is read and written as it is, by the
+//! script's verbs and by these alike.
 
 use std::path::Path;
 use std::time::Duration;
@@ -13,10 +13,7 @@ use super::Stop;
 /// What `strftime` writes for now, in UTC: the time every row carries.
 pub const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
 
-/// The lessons table, by name: a migration builds it beside the old one.
-fn lessons_ddl(name: &str) -> String {
-    format!(
-        "CREATE TABLE IF NOT EXISTS {name} (
+const LESSONS: &str = "CREATE TABLE IF NOT EXISTS lessons (
   id INTEGER PRIMARY KEY,
   at TEXT NOT NULL,
   scope TEXT NOT NULL CHECK (scope IN ('global', 'industry', 'factory', 'trait')),
@@ -35,9 +32,7 @@ fn lessons_ddl(name: &str) -> String {
   source TEXT,
   retired_at TEXT,
   retired_by TEXT
-);"
-    )
-}
+);";
 
 /// The lenses an audit takes, and patrol, which is only a lock (mw-mem's
 /// `audit`).
@@ -51,14 +46,14 @@ const LENSES: &[&str] = &[
     "patrol",
 ];
 
-fn audits_ddl(name: &str) -> String {
+fn audits() -> String {
     let lenses = LENSES
         .iter()
         .map(|l| format!("'{l}'"))
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "CREATE TABLE IF NOT EXISTS {name} (
+        "CREATE TABLE IF NOT EXISTS audits (
   id INTEGER PRIMARY KEY,
   at TEXT NOT NULL,
   industry TEXT NOT NULL,
@@ -162,157 +157,47 @@ const TRIAGE: &str = "CREATE TABLE IF NOT EXISTS triage (
   note TEXT NOT NULL DEFAULT ''
 );";
 
-/// What an older memory lacks, each a step that adds it. SQLite cannot alter
-/// a CHECK, so the lessons and audits tables are copied into new ones and
-/// swapped in, with ids kept so lesson_cases still points at them.
-struct Flags {
-    traits: bool,
-    trait_column: bool,
-    trait_scope: bool,
-    reviewed: bool,
-    case_skills: bool,
-    action_skills: bool,
-    ask_options: bool,
-    ask_subjects: bool,
-    setting: bool,
-    patrol: bool,
-}
+/// How many things a memory lacks that every one millwright 1.0 opened has:
+/// a column 0.x added to a table that is there, the `trait` scope of a
+/// lesson, the `patrol` lens of an audit. A table that is not there counts
+/// for nothing, since `init` makes it whole.
+///
+/// Every release up to 1.0.x added these to an older memory each time it
+/// opened one. Industry 2.0 updates from 1.0.x only, so it adds nothing, and
+/// this is the one question that tells such a memory from one it can read.
+const OLDER: &str = "
+WITH need (tbl, col) AS (VALUES
+    ('cases', 'traits'), ('cases', 'skills'), ('actions', 'skills'),
+    ('asks', 'options'), ('asks', 'pr'), ('asks', 'restated_at'),
+    ('lessons', 'trait'), ('lessons', 'reviewed_at'), ('lessons', 'setting'),
+    ('lessons', 'source'), ('lessons', 'retired_at'), ('lessons', 'retired_by'))
+SELECT
+    (SELECT count(*) FROM need
+      JOIN sqlite_master m ON m.type = 'table' AND m.name = need.tbl
+      WHERE NOT EXISTS
+        (SELECT 1 FROM pragma_table_info(need.tbl) c WHERE c.name = need.col))
+  + (SELECT count(*) FROM sqlite_master WHERE type = 'table'
+      AND ((name = 'lessons' AND sql NOT LIKE '%''trait''%')
+        OR (name = 'audits' AND sql NOT LIKE '%''patrol''%')))";
 
-impl Flags {
-    fn read(db: &Connection) -> rusqlite::Result<Flags> {
-        db.query_row(
-            "SELECT
-    (SELECT count(*) FROM pragma_table_info('cases') WHERE name = 'traits'),
-    (SELECT count(*) FROM pragma_table_info('lessons') WHERE name = 'trait'),
-    (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'lessons'
-      AND sql LIKE '%''trait''%'),
-    (SELECT count(*) FROM pragma_table_info('lessons') WHERE name = 'reviewed_at'),
-    (SELECT count(*) FROM pragma_table_info('cases') WHERE name = 'skills'),
-    (SELECT count(*) FROM pragma_table_info('actions') WHERE name = 'skills'),
-    (SELECT count(*) FROM pragma_table_info('asks') WHERE name = 'options'),
-    (SELECT count(*) = 4 FROM pragma_table_info('lessons')
-      WHERE name IN ('setting', 'source', 'retired_at', 'retired_by')),
-    (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'audits'
-      AND sql LIKE '%''patrol''%'),
-    (SELECT count(*) = 2 FROM pragma_table_info('asks') WHERE name IN ('pr', 'restated_at'))",
-            [],
-            |r| {
-                let f = |i| r.get::<_, i64>(i).map(|n| n == 1);
-                Ok(Flags {
-                    traits: f(0)?,
-                    trait_column: f(1)?,
-                    trait_scope: f(2)?,
-                    reviewed: f(3)?,
-                    case_skills: f(4)?,
-                    action_skills: f(5)?,
-                    ask_options: f(6)?,
-                    setting: f(7)?,
-                    patrol: f(8)?,
-                    ask_subjects: f(9)?,
-                })
-            },
-        )
-    }
-
-    fn steps(&self) -> String {
-        let mut s = String::new();
-        let mut add = |have: bool, step: &str| {
-            if !have {
-                s.push_str(step);
-                s.push('\n');
-            }
-        };
-        add(
-            self.ask_options,
-            "ALTER TABLE asks ADD COLUMN options TEXT NOT NULL DEFAULT '';",
-        );
-        add(
-            self.ask_subjects,
-            "ALTER TABLE asks ADD COLUMN pr INTEGER;
-ALTER TABLE asks ADD COLUMN restated_at TEXT;",
-        );
-        add(
-            self.case_skills,
-            "ALTER TABLE cases ADD COLUMN skills TEXT NOT NULL DEFAULT '';",
-        );
-        add(
-            self.action_skills,
-            "ALTER TABLE actions ADD COLUMN skills TEXT NOT NULL DEFAULT '';",
-        );
-        add(
-            self.traits,
-            "ALTER TABLE cases ADD COLUMN traits TEXT NOT NULL DEFAULT '';",
-        );
-        add(
-            self.trait_column,
-            "ALTER TABLE lessons ADD COLUMN trait TEXT;",
-        );
-        add(
-            self.reviewed,
-            "ALTER TABLE lessons ADD COLUMN reviewed_at TEXT;",
-        );
-        add(
-            self.setting,
-            "ALTER TABLE lessons ADD COLUMN setting TEXT;
-ALTER TABLE lessons ADD COLUMN source TEXT;
-ALTER TABLE lessons ADD COLUMN retired_at TEXT;
-ALTER TABLE lessons ADD COLUMN retired_by TEXT;",
-        );
-        if !self.trait_scope {
-            s.push_str(&lessons_ddl("lessons_new"));
-            s.push_str(
-                "
-INSERT INTO lessons_new (id, at, scope, industry, factory, topic, rule, why,
-    seen, last_seen, status, trait, reviewed_at, setting, source, retired_at, retired_by)
-  SELECT id, at, scope, industry, factory, topic, rule, why,
-    seen, last_seen, status, trait, reviewed_at, setting, source, retired_at, retired_by
-  FROM lessons;
-DROP TABLE lessons;
-ALTER TABLE lessons_new RENAME TO lessons;
-",
-            );
-        }
-        if !self.patrol {
-            s.push_str(&audits_ddl("audits_new"));
-            s.push_str(
-                "
-INSERT INTO audits_new (id, at, industry, factory, target, lens, rev, status, ended_at, findings)
-  SELECT id, at, industry, factory, target, lens, rev, status, ended_at, findings FROM audits;
-DROP TABLE audits;
-ALTER TABLE audits_new RENAME TO audits;
-",
-            );
-        }
-        s
-    }
-}
-
-/// Creates the tables a memory lacks and brings older ones up to date; safe
-/// to repeat. Every row stays.
+/// Creates the tables a memory lacks; safe to repeat. A memory from before
+/// millwright 1.0 is refused before anything in it changes: it may be the
+/// one on a person's laptop, which no 1.0.x release has opened.
 pub fn init(db: &Connection, shown: &Path) -> Result<(), Stop> {
-    let create = format!(
-        "{CREATE}\n{}\n{AFTER_LESSONS}\n{ASKS}\n{HOLDS}\n{}\n{TRIAGE}",
-        lessons_ddl("lessons"),
-        audits_ddl("audits")
-    );
-    db.execute_batch(&create).map_err(Stop::sql)?;
-    let steps = Flags::read(db).map_err(Stop::sql)?.steps();
-    if steps.is_empty() {
-        return Ok(());
-    }
-    let migrate = format!("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;\n{steps}COMMIT;");
-    if db.execute_batch(&migrate).is_ok() {
-        return Ok(());
-    }
-    let _ = db.execute_batch("ROLLBACK;");
-    // Another run may have migrated it first.
-    match Flags::read(db) {
-        Ok(f) if f.steps().is_empty() => Ok(()),
-        _ => Err(Stop::failed(format!(
-            "could not bring {} up to date",
+    let lacks: i64 = db.query_row(OLDER, [], |r| r.get(0)).map_err(Stop::sql)?;
+    if lacks != 0 {
+        return Err(Stop::failed(format!(
+            "{} is a memory from before millwright 1.0, and 2.0 does not bring one up to \
+             date: run `industry-millwright mem init` of industry 1.0.x on it once, then \
+             this again",
             shown.display()
-        ))),
+        )));
     }
+    let create = format!(
+        "{CREATE}\n{LESSONS}\n{AFTER_LESSONS}\n{ASKS}\n{HOLDS}\n{}\n{TRIAGE}",
+        audits()
+    );
+    db.execute_batch(&create).map_err(Stop::sql)
 }
 
 /// Opens the memory at `path`, making its folder and tables when they are

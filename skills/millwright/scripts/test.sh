@@ -326,22 +326,6 @@ check "the skill links the patrol" 1 "$(grep -c '(patrol.md)\|`patrol.md`' "$aud
 check "the patrol stops cleanly without industry-patrol on PATH" 1 \
   "$(grep -c 'no patrol: industry-patrol is not on PATH' "$here/../../millwright-audit/patrol.md")"
 
-# A memory from before the patrol: its audits CHECK knows only the lenses.
-cp "$MW_MEMORY" "$tmp/prepatrol.db"
-sqlite3 "$tmp/prepatrol.db" "DELETE FROM audits WHERE lens = 'patrol';
-  CREATE TABLE audits_old (id INTEGER PRIMARY KEY, at TEXT NOT NULL, industry TEXT NOT NULL,
-    factory TEXT NOT NULL, target TEXT NOT NULL,
-    lens TEXT NOT NULL CHECK (lens IN ('security', 'error-handling', 'type-safety', 'performance', 'architecture', 'simplicity')),
-    rev TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'abandoned')),
-    ended_at TEXT, findings TEXT NOT NULL DEFAULT '');
-  INSERT INTO audits_old SELECT * FROM audits; DROP TABLE audits; ALTER TABLE audits_old RENAME TO audits;"
-rows=$(sqlite3 "$tmp/prepatrol.db" 'select count(*) || " " || max(id) from audits')
-pp=$(MW_MEMORY=$tmp/prepatrol.db m audit start o/tools patrol 2026-11-08T12:00:00Z)
-check "an older memory takes a patrol's lock" 1 "$([ -n "$pp" ] && echo 1)"
-check "and keeps its audits and their ids" "$rows" \
-  "$(sqlite3 "$tmp/prepatrol.db" "select count(*) || ' ' || max(id) from audits where lens != 'patrol'")"
-check "the lens record reads the same" security "$(MW_MEMORY=$tmp/prepatrol.db m audit next comp-a)"
-
 # The backlog's triage: one row per item, applied, ended, counted.
 t1=$(m triage add 5 split loop 2026-10-27T09:00:00Z "tehas ticket A, by hand")
 check "triage add prints an id" 1 "$t1"
@@ -512,7 +496,9 @@ check "widen leaves out a lesson seen in its own factory only" 0 "$(m widen | gr
 m observe probe v1 && m observe probe v2
 check "observed prints the newest value first" "v2 v1" "$(m observed probe 5 | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//')"
 
-# A memory made by the schema before traits keeps its rows and gains them.
+# A memory from before millwright 1.0 is refused and left as it is: 2.0
+# updates from 1.0.x only, and 1.0.x brought an older memory up to date. The
+# cases of each thing it may lack are in crates/millwright/tests/it/mem.rs.
 sqlite3 "$tmp/old.db" <<'SQL'
 CREATE TABLE cases (id INTEGER PRIMARY KEY, at TEXT NOT NULL, industry TEXT NOT NULL,
   factory TEXT NOT NULL, issue INTEGER NOT NULL, signal TEXT NOT NULL, cause TEXT NOT NULL,
@@ -538,37 +524,13 @@ INSERT INTO lesson_cases VALUES (1, 1);
 INSERT INTO actions VALUES ('t', 'i1', 'f1', 7, 'label', 'x');
 INSERT INTO observations VALUES ('t', 'i1', 'f1', 'eras', 'v');
 SQL
-MW_MEMORY=$tmp/old.db m init
-check "init migrates an older memory" 0 $?
-check "the migrated memory keeps its rows" "1 1 1 1 1" "$(sqlite3 -separator ' ' "$tmp/old.db" 'select
+out=$(MW_MEMORY=$tmp/old.db m init 2>&1)
+check "init refuses a memory from before 1.0" 1 $?
+check "and says what to do" 1 "$(grep -c 'old.db is a memory from before millwright 1.0.*industry 1.0.x' <<<"$out")"
+check "the refused memory keeps its rows and gains nothing" "1 1 1 1 1 0" "$(sqlite3 -separator ' ' "$tmp/old.db" "select
   (select count(*) from cases), (select count(*) from lessons), (select count(*) from lesson_cases),
-  (select count(*) from actions), (select count(*) from observations)')"
-check "the migrated lesson keeps its id, count and case" "1|3|1" \
-  "$(sqlite3 "$tmp/old.db" 'select l.id, l.seen, lc.case_id from lessons l join lesson_cases lc on lc.lesson = l.id')"
-check "the migrated memory recalls its old lesson by its case" 1 "$(MW_MEMORY=$tmp/old.db m recall cap-o | grep -c topic-o)"
-MW_MEMORY=$tmp/old.db m lesson add trait:lang=bash topic-n r w >/dev/null
-check "the migrated memory takes a trait lesson" 0 $?
-check "the migrated memory stamps a case" 0 "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m case add 8 cap-s cause action >/dev/null; echo $?)"
-check "the migrated memory stamps an action" "c1" "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m act 8 label x >/dev/null; sqlite3 "$tmp/old.db" "select skills from actions where issue = 8")"
-check "an old row has no commit" "" "$(sqlite3 "$tmp/old.db" "select skills from cases where issue = 7 limit 1")"
-MW_MEMORY=$tmp/old.db m init
-check "migrating twice changes nothing" "2" "$(sqlite3 "$tmp/old.db" 'select count(*) from lessons')"
-check "the oldest memory gains reviewed_at" 1 "$(sqlite3 "$tmp/old.db" "select count(*) from pragma_table_info('lessons') where name = 'reviewed_at'")"
-check "the oldest memory gains the setting, source and retired columns" 4 \
-  "$(sqlite3 "$tmp/old.db" "select count(*) from pragma_table_info('lessons') where name in ('setting', 'source', 'retired_at', 'retired_by')")"
-cp "$tmp/stale.db" "$tmp/unset.db"
-sqlite3 "$tmp/unset.db" 'alter table lessons drop column setting; alter table lessons drop column source;
-  alter table lessons drop column retired_at; alter table lessons drop column retired_by'
-rows=$(sqlite3 "$tmp/unset.db" 'select count(*) from lessons')
-MW_MEMORY=$tmp/unset.db m recall >/dev/null
-check "a memory from before #410 gains the columns and keeps its rows" "4 $rows" \
-  "$(sqlite3 -separator ' ' "$tmp/unset.db" "select (select count(*) from pragma_table_info('lessons') where name in ('setting', 'source', 'retired_at', 'retired_by')), (select count(*) from lessons)")"
-cp "$tmp/stale.db" "$tmp/prior.db"
-sqlite3 "$tmp/prior.db" 'alter table lessons drop column reviewed_at'
-rows=$(sqlite3 "$tmp/prior.db" 'select count(*) from lessons')
-MW_MEMORY=$tmp/prior.db m recall >/dev/null
-check "an older memory gains reviewed_at and keeps its rows" "1 $rows" \
-  "$(sqlite3 -separator ' ' "$tmp/prior.db" "select (select count(*) from pragma_table_info('lessons') where name = 'reviewed_at'), (select count(*) from lessons)")"
+  (select count(*) from actions), (select count(*) from observations),
+  (select count(*) from pragma_table_info('lessons') where name = 'reviewed_at')")"
 
 # The industry sweep is industry-millwright's, with Rust tests
 # (crates/millwright/tests/it/industry.rs), and so is `ask stale`

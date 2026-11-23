@@ -322,6 +322,12 @@ contract" marks one that also adds to the "Changed in 2.0" section of
    refuses it already.
 8. **Store migrations,** in three small pull requests: usage_db, then
    mem.db with its probe, then the wizard and workshop stores.
+   mem.db done (#PRNUM): the steps go and `mem::db::init` asks one
+   question before it makes a table, which refuses a memory that lacks
+   anything 0.x added, with what to do, and leaves it as it is. v1.0.0's
+   `init` ran every step on each open, so a memory 1.0.x opened passes:
+   two dumps of what the v1.0.0 tag's code leaves (one it made, and the
+   oldest one it brought up to date) open under 2.0 in the tests.
 9. **The disk guard's thaw and Earlier, factory-api's Freeze, thaw_args
    and FREEZE.** 2.0 contract: the public factory-api items, and
    `hold.frozen` and `hold.freezes` (kept empty, or `api` bumped). Check

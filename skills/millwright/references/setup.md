@@ -75,9 +75,11 @@ A factory's settings come from two places. Run every script with
    `triaged` and `security`;
    `file-issue` makes each `component:<name>` label itself.
 4. `gh` logged in as an account the factory accepts approvals from.
-5. `scripts/mw-mem init` once per machine; it also brings an older memory up
-   to date in place. The memory is `~/.local/share/millwright/memory.db`
-   (`MW_MEMORY` overrides it). One memory serves every factory.
+5. `scripts/mw-mem init` once per machine. The memory is
+   `~/.local/share/millwright/memory.db` (`MW_MEMORY` overrides it). One
+   memory serves every factory. A memory from before millwright 1.0 is
+   refused, by its path: run `industry-millwright mem init` of industry
+   1.0.x on it once, which brings it up to date in place, then this again.
 
 Every script exits 78 with one line when a setting is missing or malformed:
 `MW_SETTINGS_DIR` without its `millwright.env`, a reserved word that is not a

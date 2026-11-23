@@ -767,93 +767,166 @@ INSERT INTO audits (at, industry, factory, target, lens, rev) VALUES ('t', 'i1',
 INSERT INTO asks (at, industry, factory, issue, question) VALUES ('t', 'i1', 'f1', 7, 'q?');
 ";
 
+/// The tables, indexes and row counts of a memory, to show that a refusal
+/// changed nothing in it.
+fn shape(m: &Mem) -> String {
+    let tables = m.one(
+        "SELECT group_concat(name || '=' || coalesce(sql, ''), ';')
+         FROM (SELECT name, sql FROM sqlite_master ORDER BY name)",
+    );
+    let rows = m.one(
+        "SELECT (SELECT count(*) FROM cases) || (SELECT count(*) FROM lessons)
+        || (SELECT count(*) FROM lesson_cases) || (SELECT count(*) FROM actions)
+        || (SELECT count(*) FROM observations) || (SELECT count(*) FROM audits)
+        || (SELECT count(*) FROM asks)",
+    );
+    format!("{tables} {rows}")
+}
+
+/// Industry 2.0 updates from 1.0.x only, and every release up to 1.0.x
+/// brought an older memory up to date when it opened it. One no such
+/// release opened, as on a laptop, is refused by every verb with what to
+/// do, and nothing in it changes: no table is added before the refusal.
 #[test]
-fn init_brings_an_older_memory_up_to_date_and_keeps_every_row() {
+fn a_memory_from_before_1_0_is_refused_and_left_as_it_is() {
     let m = Mem::new();
     m.sql().execute_batch(OLD).unwrap();
-    m.ok(&["init"]);
-    assert_eq!(
-        m.one(
-            "SELECT (SELECT count(*) FROM cases) || (SELECT count(*) FROM lessons)
-            || (SELECT count(*) FROM lesson_cases) || (SELECT count(*) FROM actions)
-            || (SELECT count(*) FROM observations) || (SELECT count(*) FROM audits)
-            || (SELECT count(*) FROM asks)"
-        ),
-        "1111111"
-    );
-    assert_eq!(
-        m.one("SELECT l.id || '|' || l.seen || '|' || lc.case_id FROM lessons l JOIN lesson_cases lc ON lc.lesson = l.id"),
-        "1|3|1",
-        "the lesson keeps its id, count and case"
-    );
-    for (table, column) in [
-        ("cases", "traits"),
-        ("cases", "skills"),
-        ("actions", "skills"),
-        ("asks", "options"),
-        ("asks", "pr"),
-        ("asks", "restated_at"),
-        ("lessons", "trait"),
-        ("lessons", "reviewed_at"),
-        ("lessons", "setting"),
-        ("lessons", "source"),
-        ("lessons", "retired_at"),
-        ("lessons", "retired_by"),
+    let before = shape(&m);
+    for verb in [
+        &["init"][..],
+        &["recall"],
+        &["lesson", "add", "factory", "t", "r", "w"],
     ] {
-        assert_eq!(
-            m.one(&format!(
-                "SELECT count(*) FROM pragma_table_info('{table}') WHERE name = '{column}'"
-            )),
-            "1",
-            "{table}.{column}"
+        let o = m.run(verb);
+        assert_eq!(o.code, 1, "{verb:?}: {}", o.stderr);
+        assert!(
+            o.stderr
+                .contains("m.db is a memory from before millwright 1.0"),
+            "{}",
+            o.stderr
+        );
+        assert!(
+            o.stderr
+                .contains("`industry-millwright mem init` of industry 1.0.x"),
+            "{}",
+            o.stderr
+        );
+        assert_eq!(o.stdout, "");
+    }
+    assert_eq!(shape(&m), before);
+    assert_eq!(
+        m.one("SELECT count(*) FROM sqlite_master WHERE name IN ('holds', 'triage')"),
+        "0"
+    );
+}
+
+/// Each thing 0.x added is asked for on its own: a memory that lacks only
+/// one of them is as old as one that lacks them all.
+#[test]
+fn a_memory_that_lacks_one_thing_of_1_0_is_refused() {
+    let lacks = [
+        "ALTER TABLE cases DROP COLUMN traits",
+        "ALTER TABLE cases DROP COLUMN skills",
+        "ALTER TABLE actions DROP COLUMN skills",
+        "ALTER TABLE asks DROP COLUMN options",
+        "ALTER TABLE asks DROP COLUMN pr",
+        "ALTER TABLE asks DROP COLUMN restated_at",
+        "ALTER TABLE lessons DROP COLUMN reviewed_at",
+        "ALTER TABLE lessons DROP COLUMN setting",
+        "ALTER TABLE lessons DROP COLUMN source",
+        "ALTER TABLE lessons DROP COLUMN retired_at",
+        "ALTER TABLE lessons DROP COLUMN retired_by",
+        // Before the patrol: the audits' CHECK knows only the lenses.
+        "DROP TABLE audits;
+         CREATE TABLE audits (id INTEGER PRIMARY KEY, at TEXT NOT NULL, industry TEXT NOT NULL,
+           factory TEXT NOT NULL, target TEXT NOT NULL,
+           lens TEXT NOT NULL CHECK (lens IN ('security', 'simplicity')), rev TEXT NOT NULL,
+           status TEXT NOT NULL DEFAULT 'running', ended_at TEXT,
+           findings TEXT NOT NULL DEFAULT '')",
+        // Before lessons by trait: no such scope, and no column for it.
+        "DROP TABLE lesson_cases; DROP TABLE lessons;
+         CREATE TABLE lessons (id INTEGER PRIMARY KEY, at TEXT NOT NULL,
+           scope TEXT NOT NULL CHECK (scope IN ('global', 'industry', 'factory')),
+           industry TEXT, factory TEXT, topic TEXT NOT NULL, rule TEXT NOT NULL,
+           why TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 1, last_seen TEXT NOT NULL,
+           status TEXT NOT NULL DEFAULT 'candidate', reviewed_at TEXT, setting TEXT,
+           source TEXT, retired_at TEXT, retired_by TEXT)",
+    ];
+    for step in lacks {
+        let m = Mem::new();
+        m.ok(&["init"]);
+        m.sql().execute_batch(step).unwrap();
+        let o = m.run(&["init"]);
+        assert_eq!(o.code, 1, "{step}: {}", o.stderr);
+        assert!(
+            o.stderr.contains("from before millwright 1.0"),
+            "{step}: {}",
+            o.stderr
         );
     }
-    for table in ["holds", "triage"] {
-        assert_eq!(
-            m.one(&format!(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '{table}'"
-            )),
-            "1",
-            "{table}"
-        );
-    }
+}
+
+/// A memory made from `sql`, a dump of what industry v1.0.0 left on disk.
+fn left_by_1_0_0(sql: &str) -> Mem {
+    let m = Mem::new();
+    m.sql().execute_batch(sql).unwrap();
+    m
+}
+
+/// What a memory takes that only one of 1.0 can: a lesson by trait, a
+/// patrol's lock, and the skills commit on a case and an action.
+fn takes_what_1_0_added(m: &Mem) {
     m.ok(&["lesson", "add", "trait:lang=bash", "topic-n", "r", "w"]);
     m.sql()
         .execute("INSERT INTO audits (at, industry, factory, target, lens, rev) VALUES ('t', 'i1', 'f1', 'o/r', 'patrol', 'd')", [])
         .expect("the audits table takes a patrol");
     m.ok_with(
         &[("MW_SKILLS_COMMIT", "c1")],
-        &["case", "add", "8", "cap-s", "cause", "action"],
+        &["case", "add", "9", "cap-s", "cause", "action"],
     );
-    assert_eq!(m.one("SELECT skills FROM cases WHERE issue = 8"), "c1");
+    assert_eq!(m.one("SELECT skills FROM cases WHERE issue = 9"), "c1");
+    m.ok_with(&[("MW_SKILLS_COMMIT", "c1")], &["act", "9", "label", "x"]);
+    assert_eq!(m.one("SELECT skills FROM actions WHERE issue = 9"), "c1");
+    m.ok(&["lesson", "stale", "1"]);
+    m.ok(&["ask", "stale"]);
+}
+
+/// The guard on dropping the steps: a memory v1.0.0 made opens under 2.0
+/// as it is, keeps its rows and takes every kind of row.
+#[test]
+fn a_memory_as_1_0_0_made_it_opens_and_keeps_its_rows() {
+    let m = left_by_1_0_0(include_str!("../fixtures/mem-1.0.0-new.sql"));
+    let before = shape(&m);
+    m.ok(&["init"]);
+    assert_eq!(shape(&m), before, "nothing to add and nothing changed");
+    assert_eq!(
+        m.one("SELECT topic || '|' || rule || '|' || why FROM lessons"),
+        "t|r|w"
+    );
+    assert_eq!(m.one("SELECT issue || '|' || signal FROM cases"), "8|cap-s");
+    takes_what_1_0_added(&m);
+}
+
+/// And the oldest memory, which v1.0.0 brought up to date when it opened
+/// it: every row is there, the lesson with its id, count and case.
+#[test]
+fn a_memory_1_0_0_brought_up_to_date_opens_and_keeps_every_row() {
+    let m = left_by_1_0_0(include_str!("../fixtures/mem-1.0.0-grown.sql"));
+    let before = shape(&m);
+    m.ok(&["init"]);
+    assert_eq!(shape(&m), before, "nothing to add and nothing changed");
+    assert!(before.ends_with(" 1111111"), "{before}");
+    assert_eq!(
+        m.one("SELECT l.id || '|' || l.seen || '|' || lc.case_id FROM lessons l JOIN lesson_cases lc ON lc.lesson = l.id"),
+        "1|3|1",
+        "the lesson keeps its id, count and case"
+    );
+    assert!(m.ok(&["recall", "cap-o"]).contains("topic-o"));
+    takes_what_1_0_added(&m);
     assert_eq!(
         m.one("SELECT skills FROM cases WHERE issue = 7"),
         "",
-        "an old row has no commit"
-    );
-    m.ok(&["init"]);
-    assert_eq!(
-        m.one("SELECT count(*) FROM lessons"),
-        "2",
-        "migrating twice changes nothing"
-    );
-}
-
-#[test]
-fn a_memory_from_before_the_setting_columns_gains_them() {
-    let m = Mem::new();
-    m.ok(&["lesson", "add", "factory", "t", "r", "w"]);
-    m.sql()
-        .execute_batch(
-            "ALTER TABLE lessons DROP COLUMN setting; ALTER TABLE lessons DROP COLUMN source;
-             ALTER TABLE lessons DROP COLUMN retired_at; ALTER TABLE lessons DROP COLUMN retired_by;
-             ALTER TABLE lessons DROP COLUMN reviewed_at;",
-        )
-        .unwrap();
-    m.ok(&["lesson", "stale", "1"]);
-    assert_eq!(
-        m.one("SELECT (SELECT count(*) FROM pragma_table_info('lessons') WHERE name IN ('setting', 'source', 'retired_at', 'retired_by', 'reviewed_at')) || ' ' || (SELECT count(*) FROM lessons)"),
-        "5 1"
+        "a row from before has no commit"
     );
 }
 
