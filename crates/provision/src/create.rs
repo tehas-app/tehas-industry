@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
 use settings::envfile::{sets, value_of};
-use settings::view::push::MAX_CYCLES;
+use settings::view::push::{MAX_CYCLES, MCP_DASHBOARD_KEYS, MCP_KEYS, mcp_readers, providers};
 
 /// One command, with what it is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2115,21 +2115,6 @@ fn mcp_key(all: &str, name: &str, section: &str, key_env: &str) -> Result<String
     }
 }
 
-/// Whether `[workshop]` and `[concierge]` read factory `name` through its MCP
-/// server, each with a key of its own.
-fn mcp_readers(settings: &settings::Settings, name: &str) -> (bool, bool) {
-    let chat = settings
-        .workshop
-        .as_ref()
-        .is_some_and(|c| c.factories.iter().any(|f| f == name));
-    let concierge = settings
-        .concierge
-        .as_ref()
-        .and_then(|c| c.factories.get(name))
-        .is_some_and(|f| f.managed);
-    (chat, concierge)
-}
-
 /// Refused unless factory `name` has the MCP keys an install will write. A
 /// command that drains or moves a factory before it installs asks this first
 /// (AGENTS.md rule 2).
@@ -2189,10 +2174,10 @@ pub fn with_mcp(
     }
     out.push_str("TEHAS_MCP=1\n");
     if let Some(key) = full {
-        out.push_str(&format!("TEHAS_MCP_KEYS={key}\n"));
+        out.push_str(&format!("{}={key}\n", MCP_KEYS));
     }
     if let Some(key) = dashboard {
-        out.push_str(&format!("TEHAS_MCP_DASHBOARD_KEYS={key}\n"));
+        out.push_str(&format!("{}={key}\n", MCP_DASHBOARD_KEYS));
     }
     Ok(out)
 }
@@ -2214,18 +2199,6 @@ pub fn with_industry_version(tokens: &str, version: &str) -> String {
          {MANAGER_VERSION}=v{version}\n"
     ));
     out
-}
-
-/// The providers a `models.json` names, in its order.
-pub fn providers(models: &str) -> Result<Vec<String>, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(models).map_err(|e| format!("{}: {e}", settings::MODELS))?;
-    Ok(v.get("providers")
-        .and_then(|p| p.as_object())
-        .ok_or_else(|| format!("{}: no providers", settings::MODELS))?
-        .keys()
-        .cloned()
-        .collect())
 }
 
 /// The endpoint `provider` has in a `models.json`: its `baseUrl`, which

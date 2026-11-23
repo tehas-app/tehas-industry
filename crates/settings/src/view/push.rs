@@ -103,6 +103,73 @@ pub fn models(s: &Settings, f: &Factory) -> Result<Option<String>, String> {
     }
 }
 
+/// The providers a `models.json` names, in its order: each one's key is
+/// pushed as [`model_key_env`] for a factory on the gateway.
+pub fn providers(models: &str) -> Result<Vec<String>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(models).map_err(|e| format!("{MODELS}: {e}"))?;
+    Ok(v.get("providers")
+        .and_then(|p| p.as_object())
+        .ok_or_else(|| format!("{MODELS}: no providers"))?
+        .keys()
+        .cloned()
+        .collect())
+}
+
+/// The name in the factory's `~/.config/tehas/env` of the keys its MCP
+/// server takes from the workshop's chat.
+pub const MCP_KEYS: &str = "TEHAS_MCP_KEYS";
+
+/// The same for the concierge, whose keys reach the dashboard's tools alone.
+pub const MCP_DASHBOARD_KEYS: &str = "TEHAS_MCP_DASHBOARD_KEYS";
+
+/// Whether the workshop's chat and the concierge read factory `name`
+/// through its MCP server: each gets its key pushed.
+pub fn mcp_readers(s: &Settings, name: &str) -> (bool, bool) {
+    let chat = s
+        .workshop
+        .as_ref()
+        .is_some_and(|c| c.factories.iter().any(|f| f == name));
+    let concierge = s
+        .concierge
+        .as_ref()
+        .and_then(|c| c.factories.get(name))
+        .is_some_and(|f| f.managed);
+    (chat, concierge)
+}
+
+/// The secrets industry pushes into factory `f`'s `~/.config/tehas/env`
+/// that the settings name, in the order it writes them: the gateway's key
+/// for each provider of industry's `models.json`, then the MCP keys of the
+/// chat and the concierge. The tokens a person keeps in industry's secrets
+/// are not here: only a read of the secrets names them.
+pub fn secret_names(s: &Settings, f: &Factory) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    if let Some(m) = models(s, f)? {
+        names.extend(providers(&m)?.iter().map(|p| model_key_env(p)));
+    }
+    let (chat, concierge) = mcp_readers(s, &f.name);
+    if chat {
+        names.push(MCP_KEYS.to_owned());
+    }
+    if concierge {
+        names.push(MCP_DASHBOARD_KEYS.to_owned());
+    }
+    Ok(names)
+}
+
+/// The value a redacted copy of an env file gives each secret, written as
+/// it is, never quoted: a quoted `'<redacted>'` would read as a real value,
+/// and bash refuses the bare form, so no working env file holds it.
+pub const REDACTED: &str = "<redacted>";
+
+/// `names` as an env file with every value [`REDACTED`], one `NAME=` line
+/// each: what tehas's `config-check --env` takes for the secrets it may
+/// not see.
+pub fn redacted(names: &[String]) -> String {
+    names.iter().map(|n| format!("{n}={REDACTED}\n")).collect()
+}
+
 /// The name tehas reads for how many cycles run side by side, set from the
 /// factory's size.
 pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
