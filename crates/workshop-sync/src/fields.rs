@@ -6,9 +6,8 @@
 //!
 //! Only a real dependency becomes a link (spec, "Relationships"): what a
 //! blocked marker names. An epic's order only ranks. A link the App wrote
-//! that no marker names any more is retracted, when `[workshop]
-//! retract_links` is on; a person's link, or one whose author the read did
-//! not see, stands.
+//! that no marker names any more is retracted; a person's link, or one whose
+//! author the read did not see, stands.
 //!
 //! No Priority field: the start order (`tehas order set`) is the one signal
 //! of order the factory gets (#822, #1001). A Priority a person sets is theirs and is not read here.
@@ -78,14 +77,11 @@ const UNBLOCKED_BY_MUTATION: &str = "mutation($issue: ID!, $blocking: ID!) {
 /// ([`named`]).
 pub const NAMED_PART: &str = "named";
 
-/// What the App's links are kept by: who the App is, and whether its links
-/// no marker names any more are retracted.
+/// What the App's links are kept by: who the App is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rules<'a> {
     /// The App's login, `<slug>[bot]` or `<slug>`.
     pub login: &'a str,
-    /// `[workshop] retract_links` for the factory.
-    pub retract: bool,
 }
 
 /// What the organisation has, with the ids a write names.
@@ -108,7 +104,6 @@ pub fn org(data: &Value) -> Org {
     Org {
         options: Options {
             types: types.keys().cloned().collect(),
-            ..Options::default()
         },
         types,
     }
@@ -267,10 +262,7 @@ pub fn plan(
         .iter()
         .filter_map(|i| Some((i["number"].as_u64()?, i["id"].as_str()?)))
         .collect();
-    let options = Options {
-        retract: rules.retract,
-        ..org.options.clone()
-    };
+    let options = org.options.clone();
     let only = |i: &Value| i["__typename"].as_str().is_none_or(|t| t == "Issue");
     // Each ticket the queue knows, with where it stands and what it has. An
     // issue the queue has no place for is not the factory's to type or link.
@@ -303,7 +295,7 @@ pub fn plan(
         }
     }
     for (n, _, _, place, now) in &known {
-        for b in fields::retract(place, now, &options) {
+        for b in fields::retract(place, now) {
             g.remove(*n, b);
         }
     }

@@ -6332,23 +6332,40 @@ fn a_factory_posts_as_its_own_app_or_as_industrys() {
     );
 }
 
+/// 1.0 read a factory's `[workshop] retract_links`; 2.0 always retracts the
+/// app's links no marker names, so the key is unknown and the tree loads
+/// only once `industry upgrade`'s rewrite has taken it out. A factory that
+/// held it off is named, since its behaviour changes.
 #[test]
-fn the_app_s_links_are_retracted_unless_a_factory_holds_it_off() {
+fn retract_links_loads_once_rewritten_and_names_the_factory_it_held_off() {
     let repo = workshop_repo();
     repo.factory("acme-api");
     repo.write(
         "factories/acme-web/factory.toml",
         &format!("{FACTORY}\n[workshop]\nretract_links = false\n"),
     );
-    let s = repo.load().unwrap();
-    assert!(!s.retract_links("acme-web"));
-    assert!(s.retract_links("acme-api"), "on by default");
-    assert!(s.retract_links("no-such-factory"));
     repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nretract_links = \"no\"\n"),
+        "factories/acme-api/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nretract_links = true\n"),
     );
-    refused(&repo, "expected a boolean");
+    refused(&repo, "retract_links");
+    let rewrite = settings::rewrite(repo.path()).unwrap();
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(
+        said[0].starts_with("factories/acme-api/factory.toml: [workshop] retract_links dropped: "),
+        "{said:#?}"
+    );
+    assert!(!said[0].contains("acme-api's"), "{said:#?}");
+    assert!(
+        said[1].starts_with(
+            "factories/acme-web/factory.toml: [workshop] retract_links = false dropped: \
+             on acme-web's tickets"
+        ),
+        "{said:#?}"
+    );
+    rewrite.write().unwrap();
+    repo.load().unwrap();
 }
 
 // --- Keys travel only to safe hosts (#1080, #1082, #1083, #1179) -----------

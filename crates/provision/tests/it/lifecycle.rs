@@ -1080,7 +1080,6 @@ impl Dirs {
                     remanufacture: settings::Remanufacture::default(),
                     patrol_product: false,
                     om_outbox: None,
-                    retract_links: None,
                     app: None,
                 },
             )]),

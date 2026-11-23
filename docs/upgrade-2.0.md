@@ -98,6 +98,11 @@ In the settings:
   which 2.0 removes. No release started it. When its `key_env` named a
   variable other than `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, the change names
   that variable: unset it yourself.
+- `[workshop] retract_links` in a factory's `factory.toml`. The workshop
+  always retracts a "blocked by" link its app wrote that no blocked marker
+  names any more. On a factory that held it `false` it now does so too, and
+  the change names that factory. A person's link still stands; to keep one
+  the app wrote, add it again yourself.
 
 In the secrets, each from industry's own layer and from each factory's
 layer, wherever it is set:

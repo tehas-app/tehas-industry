@@ -12,10 +12,7 @@ const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-k
 const REPO: &str = "acme/acme-web";
 /// The App's login, as GraphQL names it.
 const APP: &str = "acme-app";
-const RULES: fields::Rules<'static> = fields::Rules {
-    login: APP,
-    retract: true,
-};
+const RULES: fields::Rules<'static> = fields::Rules { login: APP };
 
 /// The options query's `data`: three issue types and, when `priority`, a
 /// Priority field of the kind industry once wrote to.
@@ -696,7 +693,6 @@ fn an_app_link_no_marker_names_is_retracted() {
     // The App's login as REST gives it is the same account.
     let rest = fields::Rules {
         login: "acme-app[bot]",
-        ..RULES
     };
     assert_eq!(retracted(linked_by(Some(actor("bot"))), rest, &named), [2]);
 }
@@ -735,12 +731,6 @@ fn an_app_link_stands_while_anything_names_it_or_nothing_is_known() {
     assert!(retracted(app(), RULES, &json!({"3": null})).is_empty());
     assert!(retracted(app(), RULES, &json!({})).is_empty());
     assert!(retracted(app(), RULES, &Value::Null).is_empty());
-    // The setting is off.
-    let off = fields::Rules {
-        retract: false,
-        ..RULES
-    };
-    assert!(retracted(app(), off, &json!({"3": []})).is_empty());
 }
 
 #[test]
