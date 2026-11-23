@@ -10,10 +10,19 @@
 //! A step marked [`Step::within`] finishes what the step before it began,
 //! such as the undrain after a drain, so no stop falls before it and no
 //! factory is left drained by one.
+//!
+//! What a rollout runs with is named through this module too: the lock it
+//! holds (`take`, `Holder`, `Locked`), the unit it runs as (`start`,
+//! `unit_argv`) and the laptop's `unlock` and `status` of it over `ssh`
+//! (`unlock_on_host`, `status`).
 
-use crate::lock::{self, Holder, Locked};
+use crate::lock;
 use crate::run::Runner;
 use provision::layout::Layout;
+
+pub use crate::control::{Answer, host_command, status, unlock_on_host};
+pub use crate::lock::{HELD, Held, Holder, LOCK, Locked, inspect, take, unit};
+pub use crate::unit::{PROGRAM, UnitError, start, unit_argv, unit_name};
 
 /// One command of a rollout.
 #[derive(Clone, Debug, PartialEq, Eq)]

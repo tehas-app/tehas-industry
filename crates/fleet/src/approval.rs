@@ -10,14 +10,21 @@
 //!
 //! The key stays here. Commands get the plan bytes on standard input and
 //! the host and file in their arguments, and nothing else.
+//!
+//! The parts of an approval are named through this module too: the plan
+//! and its canonical bytes, the per-industry key and its file (`dir`,
+//! `path`, `init`, `load`), the ticket (`sign`, `verify`) and its hex.
 
 use std::path::Path;
 
 use crate::Seconds;
-use crate::keys::{self, Key};
-use crate::plan::{self, Plan};
 use crate::run::Runner;
-use crate::ticket::{self, Ticket};
+use crate::{keys, plan, ticket};
+
+pub use crate::hex::{hex, unhex};
+pub use crate::keys::{KEY_LEN, Key, Made, dir, init, load, path, repository};
+pub use crate::plan::{FORMAT, Factory, Move, Plan, canonical};
+pub use crate::ticket::{Refused, TICKET_LIFE, Ticket, sign, tag, verify};
 use provision::layout::{Layout, USER};
 
 /// A plan on the host and the ticket for it.

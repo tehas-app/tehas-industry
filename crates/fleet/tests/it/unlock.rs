@@ -6,9 +6,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use fleet::Seconds;
-use fleet::keys::Key;
-use fleet::lock::{self, HELD, Holder, LOCK, Locked};
-use fleet::ticket::{self, Refused, TICKET_LIFE, Ticket};
+use fleet::approval::{self, Key, Refused, TICKET_LIFE, Ticket};
+use fleet::rollout::{self, HELD, Holder, LOCK, Locked};
 use fleet::unlock::{self, Form, Lock, Plan, Record, VOID, parse, status, utc, void_and_clear};
 use provision::layout::Layout;
 use testing::TestDir;
@@ -37,14 +36,14 @@ fn holder(pid: u32) -> Holder {
 /// The plan on the host and its ticket, as an approval leaves them.
 fn approved(l: &Layout) -> Ticket {
     std::fs::write(l.plan_file(), PLAN).unwrap();
-    ticket::sign(&key(), PLAN, SHOWN)
+    approval::sign(&key(), PLAN, SHOWN)
 }
 
 /// Whether `t` holds at `now` for the plan file as the host has it now:
 /// the check a rollout makes before each step.
 fn holds(l: &Layout, t: &Ticket, now: Seconds) -> Result<(), String> {
     let plan = std::fs::read(l.plan_file()).map_err(|e| e.to_string())?;
-    ticket::verify(&key(), &plan, t, t.expires, now).map_err(|e| e.to_string())
+    approval::verify(&key(), &plan, t, t.expires, now).map_err(|e| e.to_string())
 }
 
 fn args(a: &[&str]) -> Vec<String> {
@@ -117,7 +116,7 @@ fn unlock_voids_the_ticket_and_leaves_a_live_holder_running() {
     let l = host(&dir);
     let t = approved(&l);
     assert_eq!(holds(&l, &t, SHOWN + 1), Ok(()));
-    let held = lock::take(&l, &holder(4242)).unwrap();
+    let held = rollout::take(&l, &holder(4242)).unwrap();
 
     let u = void_and_clear(&l, "tehas", false).unwrap();
     assert!(u.voided.is_some());
@@ -128,7 +127,7 @@ fn unlock_voids_the_ticket_and_leaves_a_live_holder_running() {
     assert_eq!(std::fs::read(l.fleet().join(VOID)).unwrap(), PLAN);
     // Nothing took the lock from its holder.
     assert!(matches!(
-        lock::take(&l, &holder(1)),
+        rollout::take(&l, &holder(1)),
         Err(Locked::Held { .. })
     ));
     let text = u.lines().join("\n");
@@ -143,7 +142,7 @@ fn unlock_voids_the_ticket_and_leaves_a_live_holder_running() {
         "{text}"
     );
     drop(held);
-    assert!(lock::take(&l, &holder(1)).is_ok());
+    assert!(rollout::take(&l, &holder(1)).is_ok());
 }
 
 #[test]
@@ -151,7 +150,7 @@ fn force_never_takes_a_lock_a_live_process_holds() {
     let dir = TestDir::new("fleet-unlock");
     let l = host(&dir);
     let t = approved(&l);
-    let _held = lock::take(&l, &holder(4242)).unwrap();
+    let _held = rollout::take(&l, &holder(4242)).unwrap();
     let before = std::fs::read(l.fleet().join(LOCK)).unwrap();
 
     let u = void_and_clear(&l, "tehas", true).unwrap();
@@ -172,7 +171,7 @@ fn force_clears_what_a_run_that_died_left() {
     let l = host(&dir);
     approved(&l);
     // The kernel lets the lock go when its holder ends; the record stays.
-    drop(lock::take(&l, &holder(4242)).unwrap());
+    drop(rollout::take(&l, &holder(4242)).unwrap());
 
     let plain = void_and_clear(&l, "tehas", false).unwrap();
     assert_eq!(plain.lock, Lock::Free(Record::Holder(holder(4242))));
@@ -288,7 +287,7 @@ fn unlock_changes_nothing_outside_the_fleet_state_directory() {
         std::fs::write(p, body).unwrap();
     }
     approved(&l);
-    drop(lock::take(&l, &holder(9)).unwrap());
+    drop(rollout::take(&l, &holder(9)).unwrap());
     let before = snapshot(&dir, &l.fleet());
     void_and_clear(&l, "tehas", true).unwrap();
     status(&l, "tehas", SHOWN).unwrap();
@@ -321,21 +320,21 @@ fn after_an_unlock_a_new_run_is_approved_from_nothing() {
     let dir = TestDir::new("fleet-unlock");
     let l = host(&dir);
     let old = approved(&l);
-    drop(lock::take(&l, &holder(4242)).unwrap());
+    drop(rollout::take(&l, &holder(4242)).unwrap());
     void_and_clear(&l, "tehas", true).unwrap();
 
     // The new run writes its own plan and signs it, as an approval does.
     let plan = br#"{"format":1,"industry":"tehas","settings":"b","release":{"from":"","to":""},"factories":[]}"#;
     std::fs::write(l.plan_file(), plan).unwrap();
     let shown = SHOWN + 60;
-    let new = ticket::sign(&key(), plan, shown);
+    let new = approval::sign(&key(), plan, shown);
     assert_eq!(holds(&l, &new, shown + 1), Ok(()));
     // The cancelled run's ticket holds for nothing of the new one.
     assert_eq!(
-        ticket::verify(&key(), plan, &old, old.expires, shown + 1),
+        approval::verify(&key(), plan, &old, old.expires, shown + 1),
         Err(Refused::Tag)
     );
-    let _held = lock::take(&l, &holder(5000)).unwrap();
+    let _held = rollout::take(&l, &holder(5000)).unwrap();
     let s = status(&l, "tehas", shown + 1).unwrap();
     assert_eq!(s.plan, Plan::Written(s_written(&l)));
     assert_eq!(s.lock, Lock::Held(Record::Holder(holder(5000))));
@@ -364,7 +363,7 @@ fn status_names_the_ticket_and_the_lock_with_what_resolves_each() {
 
     approved(&l);
     let written = s_written(&l);
-    let held = lock::take(&l, &holder(4242)).unwrap();
+    let held = rollout::take(&l, &holder(4242)).unwrap();
     let s = status(&l, "tehas", written + 1).unwrap();
     let text = s.lines().join("\n");
     assert!(
@@ -385,7 +384,7 @@ fn status_names_the_ticket_and_the_lock_with_what_resolves_each() {
     );
     // A status takes nothing from the holder and changes nothing.
     assert!(matches!(
-        lock::take(&l, &holder(1)),
+        rollout::take(&l, &holder(1)),
         Err(Locked::Held { .. })
     ));
     assert_eq!(std::fs::read(l.plan_file()).unwrap(), PLAN);
@@ -412,7 +411,7 @@ fn status_names_the_ticket_and_the_lock_with_what_resolves_each() {
 fn host_runs_a_form_and_gives_its_code() {
     let dir = TestDir::new("fleet-unlock");
     let l = host(&dir);
-    let _held = lock::take(&l, &holder(4242)).unwrap();
+    let _held = rollout::take(&l, &holder(4242)).unwrap();
     let force = Form::Unlock {
         industry: "tehas".to_owned(),
         force: true,

@@ -15,26 +15,36 @@
 //! way out of it by hand: an unlock voids the ticket so a live rollout stops
 //! between steps, and clears what a run that died left, never killing one.
 //!
+//! Five modules are public, one for each thing a caller or a test asks:
+//! [`approval`] (with the plan, the key and the ticket), [`report`],
+//! [`rollout`] (with the lock, the unit and the laptop's `unlock` and
+//! `status`), [`unlock`] (the host side) and [`github`] (with the release
+//! check, the push and the pull request). The process port, [`Runner`], is
+//! here at the root. The rest are private modules, their items named
+//! through those five.
+//!
 //! The crate does not depend on the `industry` crate. It carries its own
 //! layout and its own runner, so no crate in the workspace depends back on
 //! `industry`.
 
 pub mod approval;
-pub mod control;
+mod control;
 pub mod github;
-pub mod hex;
-pub mod keys;
-pub mod lock;
-pub mod plan;
-pub mod pull_request;
-pub mod push;
-pub mod releases;
+mod hex;
+mod keys;
+mod lock;
+mod plan;
+mod pull_request;
+mod push;
+mod releases;
 pub mod report;
 pub mod rollout;
-pub mod run;
-pub mod ticket;
-pub mod unit;
+mod run;
+mod ticket;
+mod unit;
 pub mod unlock;
+
+pub use run::{Output, Runner, System};
 
 /// Seconds since the epoch, as the laptop's clock gives them.
 pub type Seconds = i64;

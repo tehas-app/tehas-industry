@@ -5,7 +5,7 @@
 use crate::common;
 
 use common::Host;
-use fleet::releases::{self, Checked, Refusal, check};
+use fleet::github::{self, Checked, Refusal, check};
 use provision::layout::release;
 use serde_json::json;
 use testing::fake_http::{self, Answer, Fake};
@@ -179,7 +179,7 @@ fn only_the_latest_or_a_newer_pre_release_may_roll_out() {
         ("v1.0.0-dev.1", "v0.37.7", false),
     ] {
         assert_eq!(
-            releases::may_roll_out(planned, latest),
+            github::may_roll_out(planned, latest),
             may,
             "{planned} {latest}"
         );
