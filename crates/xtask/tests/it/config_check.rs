@@ -231,7 +231,7 @@ fn the_render_writes_what_provision_pushes() {
     );
     // The factory's own models.json goes as it is; the millwright's files
     // never reach an instance, and a factory on the gateway gets industry's
-    // models.json from provision, not from its directory.
+    // models.json at the gateway, each key named by its variable.
     let names = |f: &str| -> Vec<String> {
         let mut n: Vec<String> = std::fs::read_dir(out.join(f))
             .unwrap()
@@ -245,7 +245,13 @@ fn the_render_writes_what_provision_pushes() {
         std::fs::read(out.join("web/models.json")).unwrap(),
         std::fs::read(dir.join("example-org/factories/web/models.json")).unwrap()
     );
-    assert_eq!(names("acme-web"), ["instance.env"]);
+    assert_eq!(names("acme-web"), ["instance.env", "models.json"]);
+    let gateway = std::fs::read_to_string(out.join("acme-web/models.json")).unwrap();
+    assert!(
+        gateway.contains("\"baseUrl\": \"http://192.0.2.1:8480/main/v1\"")
+            && gateway.contains("\"apiKey\": \"$TEHAS_MODEL_KEY_"),
+        "{gateway}"
+    );
     let acme = std::fs::read_to_string(out.join("acme-web/instance.env")).unwrap();
     assert!(acme.ends_with("TEHAS_MAX_CYCLES=1\n"), "{acme}");
     assert!(settings::secrets_in_env(&acme).is_empty(), "{acme}");

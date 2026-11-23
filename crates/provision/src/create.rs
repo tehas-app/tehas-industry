@@ -2270,49 +2270,6 @@ pub fn endpoint(models: &str, provider: &str) -> Result<String, String> {
         })
 }
 
-/// Industry's `models.json` for a factory in `pool`: every provider at the
-/// gateway's endpoint for the pool, its key the one tehas reads for that
-/// provider. No backup endpoint: failover between a pool's servers is the
-/// gateway's.
-pub fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
-    models_at(models, url, pool, |name| {
-        format!("${}", settings::model_key_env(name))
-    })
-}
-
-/// Industry's `models.json` for a program that reaches the gateway through
-/// `url`, a relay that adds the key: pi needs a word in `apiKey` to call a
-/// provider at all, and the relay replaces it.
-pub fn relay_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
-    models_at(models, url, pool, |_| "relay".to_owned())
-}
-
-fn models_at(
-    models: &str,
-    url: &str,
-    pool: &str,
-    key: impl Fn(&str) -> String,
-) -> Result<String, String> {
-    let mut v: serde_json::Value =
-        serde_json::from_str(models).map_err(|e| format!("{}: {e}", settings::MODELS))?;
-    let providers = v
-        .get_mut("providers")
-        .and_then(|p| p.as_object_mut())
-        .ok_or_else(|| format!("{}: no providers", settings::MODELS))?;
-    for (name, p) in providers.iter_mut() {
-        let p = p
-            .as_object_mut()
-            .ok_or_else(|| format!("{}: a provider is not an object", settings::MODELS))?;
-        p.insert("baseUrl".into(), format!("{url}/{pool}/v1").into());
-        p.insert("apiKey".into(), key(name).into());
-        p.remove("backupBaseUrl");
-        p.remove("backupApiKey");
-    }
-    let mut text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    text.push('\n');
-    Ok(text)
-}
-
 /// Industry's shared tokens alone, [`SHARED`] in `secrets`: what a program
 /// that is no factory's reads, such as the loop acting as the App.
 pub fn shared_tokens(secrets: &Path, repo: &Path) -> Result<String, String> {
@@ -2409,22 +2366,6 @@ pub fn pool_has_servers(
     }
 }
 
-/// Industry's `models.json` for factory `f`, pointed at the gateway, when
-/// the factory has none of its own; `None` when it has.
-fn models_for(
-    settings: &settings::Settings,
-    f: &settings::Factory,
-) -> Result<Option<String>, String> {
-    match (&settings.gateway, f.has_own_models()) {
-        (_, true) => Ok(None),
-        (Some(g), false) => gateway_models(&g.models, &g.url, &f.pool).map(Some),
-        (None, false) => Err(format!(
-            "{} has no models.json and industry.toml has no [gateway]",
-            f.name
-        )),
-    }
-}
-
 /// The factory's `~/.config/tehas/env` from industry's tokens (`all`), as
 /// `create` pushes it: [`factory_tokens`], the MCP switch and keys when
 /// `[workshop]` or `[concierge]` reads the factory, and `industry_version`,
@@ -2460,7 +2401,7 @@ pub fn upgrade_tokens(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let gateway = match models_for(settings, f)? {
+    let gateway = match settings.pushed_models(f)? {
         Some(text) => Some(providers(&text)?),
         None => None,
     };
@@ -2533,7 +2474,7 @@ pub fn install<R: Runner>(
     } = &settings.backend;
     pool_has_servers(settings, f)?;
     let via_gateway = !f.has_own_models();
-    let models = models_for(settings, f)?;
+    let models = settings.pushed_models(f)?;
     let gateway_providers = match &models {
         Some(text) => Some(providers(text)?),
         None => None,

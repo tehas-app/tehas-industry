@@ -54,7 +54,8 @@ real configurations. It was agreed with tehas's session.
   app ID comes from `[github]` or the factory's own app, and the login of
   industry's app, which provision asks GitHub for, is a stand-in
   (`xtask::MILLWRIGHT_STAND_IN`). A factory on the gateway gets industry's
-  `models.json` from provision, so its render holds none. `<out>` must be
+  `models.json`, from `Settings::pushed_models` as `factory create`
+  pushes it, each key named by its variable. `<out>` must be
   outside the checkout and empty or missing, else it exits 78, as it does
   when `--render` has no value.
 

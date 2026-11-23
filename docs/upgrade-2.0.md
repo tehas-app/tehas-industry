@@ -29,9 +29,9 @@ repository first, so the host's checkout and the repository stay the same.
    To see what each factory will be given, add `--render <out>`, an
    empty directory outside the checkout. For each instance that loads, it
    writes into `<out>/<factory>/` the files provision pushes into the
-   factory: `instance.env` with industry's lines, and the factory's own
-   `models.json`, `settings.json` and `sandbox.Dockerfile` when it has
-   them. Run tehas's own config check on each of those directories. The
+   factory: `instance.env` with industry's lines, the `models.json` it
+   runs on (its own, or industry's at the gateway), and its own
+   `settings.json` and `sandbox.Dockerfile` when it has them. Run tehas's own config check on each of those directories. The
    render holds no secret, and the login of industry's app in a factory
    with an app of its own is a stand-in.
 

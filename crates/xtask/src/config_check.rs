@@ -16,7 +16,9 @@
 //! loads, what provision pushes into its container into `<out>/<factory>/`:
 //! the files of its directory tehas reads (`settings::instance_files`), with
 //! `instance.env` as `settings::pushed_instance_env` makes it for `factory
-//! create` and `factory upgrade`. tehas's own config check can then run on
+//! create` and `factory upgrade`, and for a factory on the gateway the
+//! `models.json` `factory create` writes for it. tehas's own config check
+//! can then run on
 //! each directory. Nothing is written for an instance that fails, and the
 //! render reads no secret: an app ID only in industry's secrets fails it.
 
@@ -191,14 +193,14 @@ fn check_one(
     Ok((changes, s.factories.into_keys().collect()))
 }
 
+/// A factory's pushed files, each by its name with its bytes.
+type Form = Vec<(String, Vec<u8>)>;
+
 /// The files provision pushes into factory `f`'s instance, by name: those
-/// of its directory tehas reads, and `instance.env` as industry pushes it.
-/// `models.json` is here only when the factory holds its own: a factory on
-/// the gateway gets industry's, which provision builds from `[gateway]`.
-fn pushed_form(
-    s: &settings::Settings,
-    f: &settings::Factory,
-) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// of its directory tehas reads, `instance.env` as industry pushes it, and
+/// for a factory on the gateway industry's `models.json`
+/// ([`settings::Settings::pushed_models`]).
+fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, String> {
     let at = |e: String| format!("{}: {e}", f.name);
     let env_path = f.dir.join("instance.env");
     let text = std::fs::read_to_string(&env_path).map_err(|e| at(format!("instance.env: {e}")))?;
@@ -236,6 +238,9 @@ fn pushed_form(
         )));
     }
     let mut files = vec![("instance.env".to_owned(), env.into_bytes())];
+    if let Some(models) = s.pushed_models(f).map_err(at)? {
+        files.push((settings::MODELS.to_owned(), models.into_bytes()));
+    }
     for name in settings::instance_files().filter(|n| *n != "instance.env") {
         let path = f.dir.join(name);
         // As provision: a regular file, never a link out of the directory.
@@ -250,7 +255,7 @@ fn pushed_form(
 /// Write each factory's files into `out/<factory>/`. A factory already
 /// there was written by another instance of the same name, which is
 /// refused rather than overwritten.
-fn write_forms(out: &Path, made: &[(String, Vec<(String, Vec<u8>)>)]) -> Result<(), String> {
+fn write_forms(out: &Path, made: &[(String, Form)]) -> Result<(), String> {
     for (factory, _) in made {
         let dir = out.join(factory);
         if dir.exists() {

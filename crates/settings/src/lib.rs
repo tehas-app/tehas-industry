@@ -4788,6 +4788,65 @@ pub fn with_lines(text: &str, lines: &[(String, String)]) -> String {
     out
 }
 
+/// Industry's `models.json` for a factory in `pool`: every provider at the
+/// gateway's endpoint for the pool, its key the one tehas reads for that
+/// provider. No backup endpoint: failover between a pool's servers is the
+/// gateway's.
+pub fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
+    models_at(models, url, pool, |name| {
+        format!("${}", model_key_env(name))
+    })
+}
+
+/// Industry's `models.json` for a program that reaches the gateway through
+/// `url`, a relay that adds the key: pi needs a word in `apiKey` to call a
+/// provider at all, and the relay replaces it.
+pub fn relay_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
+    models_at(models, url, pool, |_| "relay".to_owned())
+}
+
+fn models_at(
+    models: &str,
+    url: &str,
+    pool: &str,
+    key: impl Fn(&str) -> String,
+) -> Result<String, String> {
+    let mut v: serde_json::Value =
+        serde_json::from_str(models).map_err(|e| format!("{}: {e}", MODELS))?;
+    let providers = v
+        .get_mut("providers")
+        .and_then(|p| p.as_object_mut())
+        .ok_or_else(|| format!("{}: no providers", MODELS))?;
+    for (name, p) in providers.iter_mut() {
+        let p = p
+            .as_object_mut()
+            .ok_or_else(|| format!("{}: a provider is not an object", MODELS))?;
+        p.insert("baseUrl".into(), format!("{url}/{pool}/v1").into());
+        p.insert("apiKey".into(), key(name).into());
+        p.remove("backupBaseUrl");
+        p.remove("backupApiKey");
+    }
+    let mut text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+    text.push('\n');
+    Ok(text)
+}
+
+impl Settings {
+    /// Industry's `models.json` for factory `f`, pointed at the gateway, when
+    /// the factory has none of its own; `None` when it has. What `factory
+    /// create` pushes, and what `cargo xtask config-check --render` writes.
+    pub fn pushed_models(&self, f: &Factory) -> Result<Option<String>, String> {
+        match (&self.gateway, f.has_own_models()) {
+            (_, true) => Ok(None),
+            (Some(g), false) => gateway_models(&g.models, &g.url, &f.pool).map(Some),
+            (None, false) => Err(format!(
+                "{} has no models.json and industry.toml has no [gateway]",
+                f.name
+            )),
+        }
+    }
+}
+
 /// The name tehas reads for how many cycles run side by side, set from the
 /// factory's size.
 pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
