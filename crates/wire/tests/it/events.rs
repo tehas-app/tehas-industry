@@ -1,36 +1,40 @@
-//! The dispatcher and the envelope, at their interface: listeners in order,
-//! a stop, faults and a caught panic handed back, no raise inside a raise,
-//! and the JSON form read and written again unchanged.
+//! Industry's side of the events, whose types are tehas-ports': the
+//! dispatcher at its interface (listeners in order, a stop, faults and a
+//! caught panic handed back, no raise inside a raise), an envelope's log
+//! line and stream id, the status view's news, and what industry raises
+//! held to tehas's event schemas.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
 use wire::events::{
-    Builder, CycleEnded, CycleStarted, Dispatcher, Envelope, Event, Heard, Key, LOG, LimitChanged,
-    Name, Payload, Raised, Source, rfc3339,
+    BlueprintNo, Builder, CycleEnded, CycleId, CycleStarted, Dispatcher, End, Envelope, Event,
+    Heard, How, LOG, Name, Raised, Source, rfc3339,
 };
 
 fn at(text: &str) -> wire::events::At {
-    rfc3339::parse(text).unwrap()
+    rfc3339::read(text).unwrap()
 }
 
 fn started() -> CycleStarted {
     CycleStarted {
-        cycle: None,
-        blueprint: 12,
+        cycle: CycleId::read("12-3").unwrap(),
+        blueprint: BlueprintNo::new(12).unwrap(),
+        ticket: None,
         started: at("2026-11-22T11:20:00Z"),
-        how: None,
+        how: How::Approved,
         by: None,
     }
 }
 
 fn ended() -> CycleEnded {
     CycleEnded {
-        cycle: None,
-        blueprint: 12,
+        cycle: CycleId::read("12-3").unwrap(),
+        blueprint: BlueprintNo::new(12).unwrap(),
+        ticket: None,
         started: at("2026-11-22T11:20:00Z"),
         ended: at("2026-11-22T13:20:00Z"),
         recorded: None,
-        end: None,
+        end: End::Failed,
         outcome: "failed".to_owned(),
         status: Some(10),
         parked: true,
@@ -72,7 +76,7 @@ fn a_typed_listener_hears_only_its_name() {
     let mut b = Builder::new();
     let h = heard.clone();
     b.on::<CycleEnded>("ends", 0, move |p| {
-        h.lock().unwrap().push(p.blueprint);
+        h.lock().unwrap().push(p.blueprint.get());
         Heard::Go
     });
     let d = b.build();
@@ -109,7 +113,7 @@ fn the_log_runs_first_and_a_stop_never_hides_an_event_from_it() {
     assert_eq!(raised.stopped_by, Some("stopper"));
     assert_eq!(
         *lines.lock().unwrap(),
-        ["tehas-tehas: event cycle.ended 12@2026-11-22T11:20:00Z at 2026-11-22T13:20:00Z"]
+        ["tehas-tehas: event cycle.ended 12-3 at 2026-11-22T13:20:00Z"]
     );
     assert_eq!(LOG, "log");
 }
@@ -177,158 +181,20 @@ fn note_typed(calls: &Calls) -> impl Fn(&CycleEnded) -> Heard + use<> {
     }
 }
 
-#[test]
-fn names_are_written_once_and_read_back() {
-    for n in Name::ALL {
-        assert_eq!(Name::from_word(n.as_str()), n);
-        assert!(!n.gate(), "no gate in 2.0");
-    }
-    assert_eq!(Name::from_word("ticket.acted"), Name::Unknown);
-}
-
-#[test]
-fn the_envelope_is_the_spec_s_shape_and_reads_back_unchanged() {
-    let env = Envelope::new(ended()).from(Source::new("tehas-tehas").unwrap());
-    let text = serde_json::to_string(&env).unwrap();
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(
-        v,
-        serde_json::json!({
-            "api": 1, "source": "tehas-tehas", "event": "cycle.ended", "when": "after",
-            "key": "12@2026-11-22T11:20:00Z", "at": "2026-11-22T13:20:00Z",
-            "data": {"blueprint": 12, "started": "2026-11-22T11:20:00Z",
-                     "ended": "2026-11-22T13:20:00Z", "outcome": "failed",
-                     "status": 10, "parked": true}
-        })
-    );
-    let back: Envelope = serde_json::from_str(&text).unwrap();
-    assert_eq!(back, env);
-    assert_eq!(serde_json::to_string(&back).unwrap(), text);
-}
-
-#[test]
-fn an_unknown_name_reads_as_unknown_and_is_never_written() {
-    let text = r#"{"api": 1, "event": "ticket.acted", "when": "after", "key": "12@approve@2026-11-22T13:20:00Z",
-                   "at": "2026-11-22T13:20:00Z", "data": {"ticket": "12"}}"#;
-    let env: Envelope = serde_json::from_str(text).unwrap();
-    assert_eq!(env.event, Event::Unknown);
-    assert!(serde_json::to_string(&env).is_err());
-    assert!(Envelope::of(Event::Unknown).is_none());
-}
-
-#[test]
-fn times_are_whole_seconds_in_utc() {
-    assert!(rfc3339::parse("2026-11-22T13:20:00Z").is_some());
-    assert!(rfc3339::parse("2026-11-22T13:20:00.5Z").is_none());
-    assert!(rfc3339::parse("2026-11-22T15:20:00+02:00").is_none());
-}
-
-#[test]
-fn keys_and_sources_are_checked() {
-    assert_eq!(
-        Key::join(&["12", "approve"]).unwrap().as_str(),
-        "12@approve"
-    );
-    assert!(Key::join(&["a@b", "c"]).is_none());
-    assert!(Key::new("has space").is_none());
-    assert!(Key::new(&"x".repeat(201)).is_none());
-    assert!(Source::new("tehas-tehas").is_some());
-    assert!(Source::new("Tehas").is_none());
-    assert!(Source::new("").is_none());
-}
-
-#[test]
-fn a_limit_change_is_keyed_on_when_industry_saw_it_until_the_factory_prints_set() {
-    let p = LimitChanged {
-        set: None,
-        state: factory_api::KnownLimitState::Ok,
-        cycles: Some(2),
-        plan: Some(true),
-        until: None,
-        reason: None,
-        seen: Some(at("2026-11-23T08:00:30Z")),
-    };
-    assert_eq!(p.key().as_str(), "2026-11-23T08:00:30Z");
-    let with_set = LimitChanged {
-        set: Some(at("2026-11-23T08:00:00Z")),
-        ..p
-    };
-    assert_eq!(with_set.key().as_str(), "2026-11-23T08:00:00Z");
-    assert_eq!(rfc3339::text(&with_set.at()), "2026-11-23T08:00:00Z");
-}
-
-#[test]
-fn every_name_is_written_and_read_back_unchanged() {
-    use wire::events::{CycleParked, QuestionAsked, QuestionChoice, QuestionKind};
-    let parked = CycleParked {
-        cycle: None,
-        blueprint: 12,
-        started: at("2026-11-22T11:20:00Z"),
-        at: at("2026-11-22T13:20:00Z"),
-        end: None,
-        step: Some("develop".to_owned()),
-        cap: None,
-        park_reason: Some("merge".to_owned()),
-        failure_kind: None,
-        failure_cause: None,
-        provider: true,
-        repeat: std::num::NonZeroU32::new(2),
-        change: None,
-    };
-    let asked = QuestionAsked {
-        question: 4001,
-        kind: QuestionKind::Park,
-        blueprint: 12,
-        cycle: wire::events::CycleId::read("12-3"),
-        asked_at: at("2026-11-22T13:20:00Z"),
-        choices: vec![QuestionChoice {
-            choice: "retry".to_owned(),
-            label: "Try again".to_owned(),
-        }],
-    };
-    let limit = LimitChanged {
-        set: Some(at("2026-11-22T13:00:00Z")),
-        state: factory_api::KnownLimitState::Ok,
-        cycles: Some(0),
-        plan: Some(false),
-        until: None,
-        reason: Some("draining".to_owned()),
-        seen: None,
-    };
-    let envelopes = [
-        Envelope::new(started()),
-        Envelope::new(parked),
-        Envelope::new(asked),
-        Envelope::new(ended()),
-        Envelope::new(limit),
-    ];
-    let names: Vec<Name> = envelopes.iter().map(|e| e.event.name()).collect();
-    assert_eq!(names, Name::ALL);
-    for env in envelopes {
-        let text = serde_json::to_string(&env).unwrap();
-        let back: Envelope = serde_json::from_str(&text).unwrap();
-        assert_eq!(back.event.name(), env.event.name(), "{text}");
-        assert_eq!(serde_json::to_string(&back).unwrap(), text);
-    }
-}
-
-#[test]
-fn a_known_name_whose_data_does_not_read_is_refused() {
-    let text = r#"{"api": 1, "event": "cycle.ended", "when": "after", "key": "12-3",
-                   "at": "2026-11-22T13:20:00Z", "data": {"blueprint": "twelve"}}"#;
-    assert!(serde_json::from_str::<Envelope>(text).is_err());
-}
-
 /// A relayed event's identity is `<source> <name> <key>`, as tehas's spec
 /// writes a stream of many factories' ids; without a source there is none.
 #[test]
 fn a_relayed_event_s_id_is_its_source_name_and_key() {
     let env = Envelope::new(ended());
-    assert_eq!(env.id(), None);
+    assert_eq!(wire::events::id(&env), None);
     let env = env.from(Source::new("acme-web").unwrap());
     assert_eq!(
-        env.id().as_deref(),
-        Some("acme-web cycle.ended 12@2026-11-22T11:20:00Z")
+        wire::events::id(&env).as_deref(),
+        Some("acme-web cycle.ended 12-3")
+    );
+    assert_eq!(
+        wire::events::line(&env),
+        "acme-web: event cycle.ended 12-3 at 2026-11-22T13:20:00Z"
     );
 }
 
@@ -366,9 +232,9 @@ fn a_view_s_news_are_the_events_the_last_view_did_not_hold() {
 /// and a view holding an unknown event writes without it, never failing.
 #[test]
 fn a_bad_or_unknown_envelope_is_dropped_not_the_view() {
-    let good = serde_json::json!({"api": 1, "source": "acme-web", "when": "after",
-        "key": "12@2026-11-22T11:20:00Z", "at": "2026-11-22T11:20:00Z",
-        "event": "cycle.started", "data": {"blueprint": 12, "started": "2026-11-22T11:20:00Z"}});
+    let good =
+        serde_json::to_value(Envelope::new(started()).from(Source::new("acme-web").unwrap()))
+            .unwrap();
     let malformed = serde_json::json!({"api": 1, "source": "acme-web", "when": "after",
         "key": "has space", "at": "yesterday", "event": "cycle.started", "data": {}});
     let unknown = serde_json::json!({"api": 1, "source": "acme-web", "when": "after",
@@ -391,4 +257,72 @@ fn a_bad_or_unknown_envelope_is_dropped_not_the_view() {
     });
     let written = serde_json::to_value(&view).expect("an unknown event is skipped, not an error");
     assert_eq!(written["events"], serde_json::json!([good]));
+}
+
+/// The schema of `name`'s data, as tehas ships it beside its samples.
+fn schema(name: Name) -> serde_json::Value {
+    let file = format!(
+        "{}/../../vendor/tehas/api/event-{}.schema.json",
+        env!("CARGO_MANIFEST_DIR"),
+        name.as_str().replace('.', "-")
+    );
+    serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+}
+
+/// Whether `data` has every field `schema` requires and none it does not
+/// name: the closed objects of tehas's event schemas.
+fn fits(data: &serde_json::Value, schema: &serde_json::Value) -> Result<(), String> {
+    let obj = data.as_object().ok_or("data is no object")?;
+    let props = schema["properties"].as_object().ok_or("no properties")?;
+    for r in schema["required"].as_array().into_iter().flatten() {
+        let r = r.as_str().unwrap();
+        if !obj.contains_key(r) {
+            return Err(format!("{r} is missing"));
+        }
+    }
+    match obj.keys().find(|k| !props.contains_key(*k)) {
+        Some(k) => Err(format!("{k} is not in the schema")),
+        None => Ok(()),
+    }
+}
+
+/// tehas's samples of every event read through industry's types and write
+/// back unchanged: the types are tehas-ports' own.
+#[test]
+fn tehas_s_samples_read_and_write_back_unchanged() {
+    let samples = tehas_ports::events::samples();
+    assert!(!samples.is_empty());
+    for s in samples {
+        for env in [&s.full, &s.bare] {
+            let text = serde_json::to_value(env).unwrap();
+            let back: Envelope = serde_json::from_value(text.clone()).unwrap();
+            assert_eq!(&back, env, "{}", s.name.as_str());
+            fits(&text["data"], &schema(s.name))
+                .unwrap_or_else(|e| panic!("{}: {e}", s.name.as_str()));
+        }
+    }
+}
+
+/// What industry raises from tehas's history sample has the fields of
+/// tehas's schema of each event: every field it requires, and none it does
+/// not name. Structural only: types and patterns are not validated here.
+#[test]
+fn what_industry_raises_fits_tehas_s_event_schemas() {
+    let text = include_str!("../../../../vendor/tehas/api/history.sample.json");
+    let history = factory_api::History::parse(text).unwrap();
+    let mut raised = 0;
+    for line in &history.cycles {
+        for e in wire::events::witness::line_events(line)
+            .into_iter()
+            .flatten()
+        {
+            let env = wire::events::envelope(e).unwrap();
+            let v = serde_json::to_value(&env).unwrap();
+            fits(&v["data"], &schema(env.event.name()))
+                .unwrap_or_else(|why| panic!("{}: {why}: {v}", env.event.name().as_str()));
+            raised += 1;
+        }
+    }
+    assert!(raised >= 8, "{raised}");
+    let _ = Event::Unknown;
 }

@@ -23,7 +23,7 @@ For a factory it manages, industry writes the plugin lines into the
 ```
 TEHAS_PLUGIN=on
 TEHAS_PLUGINS="floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@<40-hex commit>"
-TEHAS_PLUGIN_GRANTS_FLOORPLAN="<the same commit> view product model:2000000 action:refresh hook:after:work"
+TEHAS_PLUGIN_GRANTS_FLOORPLAN="<the same commit> view product model:2000000 action:refresh hook:after:change.offered"
 TEHAS_PLUGIN_ACCESS=write
 ```
 

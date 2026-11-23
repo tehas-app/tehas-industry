@@ -4801,7 +4801,7 @@ fn status_with(events: &[Value]) -> wire::status::View {
 }
 
 const STARTED: &str = "2026-11-18T11:20:00Z";
-const CYCLE: &str = "431@2026-11-18T11:20:00Z";
+const CYCLE: &str = "431-1";
 
 /// The events of `FACTORY` the loop raised in the sample, oldest first.
 fn sample_events() -> Vec<Value> {
@@ -4811,31 +4811,33 @@ fn sample_events() -> Vec<Value> {
             "cycle.started",
             CYCLE,
             STARTED,
-            json!({"blueprint": 431, "started": STARTED}),
+            json!({"cycle": CYCLE, "blueprint": 431, "started": STARTED, "how": "approved"}),
         ),
         envelope(
             FACTORY,
             "cycle.parked",
             CYCLE,
             "2026-11-18T11:41:00Z",
-            json!({"blueprint": 431, "started": STARTED, "at": "2026-11-18T11:41:00Z",
-                   "step": "develop", "cap": "step-failed:develop",
-                   "failureKind": "verify-failed", "failureCause": "exit-1"}),
+            json!({"cycle": CYCLE, "blueprint": 431, "at": "2026-11-18T11:41:00Z",
+                   "end": "failed", "step": "develop", "cap": "step-failed:develop",
+                   "failureKind": "verify-failed", "failureCause": "exit-1",
+                   "provider": false}),
         ),
         envelope(
             FACTORY,
             "cycle.ended",
             CYCLE,
             "2026-11-18T11:41:00Z",
-            json!({"blueprint": 431, "started": STARTED, "ended": "2026-11-18T11:41:00Z",
-                   "outcome": "failed", "status": 10, "parked": true}),
+            json!({"cycle": CYCLE, "blueprint": 431, "started": STARTED,
+                   "ended": "2026-11-18T11:41:00Z", "end": "failed", "outcome": "failed",
+                   "status": 10, "parked": true}),
         ),
         envelope(
             FACTORY,
             "factory.limit-changed",
             "2026-11-18T11:45:00Z",
             "2026-11-18T11:45:00Z",
-            json!({"state": "ok", "cycles": 2, "plan": true,
+            json!({"set": "2026-11-18T11:45:00Z", "state": "ok", "cycles": 2, "plan": true,
                    "until": "2026-11-18T11:55:00Z", "reason": "industry: priority high"}),
         ),
         envelope(
@@ -4843,7 +4845,7 @@ fn sample_events() -> Vec<Value> {
             "factory.limit-changed",
             "2026-11-18T11:50:00Z",
             "2026-11-18T11:50:00Z",
-            json!({"state": "none"}),
+            json!({"observed": "2026-11-18T11:50:00Z", "state": "none"}),
         ),
     ]
 }
@@ -4881,9 +4883,10 @@ async fn the_stream_relays_the_events_of_its_factory_once() {
             events.push(envelope(
                 OFF,
                 "cycle.started",
-                "9@2026-11-18T11:30:00Z",
+                "9-1",
                 "2026-11-18T11:30:00Z",
-                json!({"blueprint": 9, "started": "2026-11-18T11:30:00Z"}),
+                json!({"cycle": "9-1", "blueprint": 9, "started": "2026-11-18T11:30:00Z",
+                       "how": "approved"}),
             ));
         }
         events.push(e);
@@ -4909,7 +4912,11 @@ async fn the_stream_relays_the_events_of_its_factory_once() {
             format!(
                 "id: {FACTORY} {name} {}\nevent: {name}\ndata: {}\n\n",
                 e["key"].as_str().unwrap(),
-                serde_json::to_string(e).unwrap()
+                // As tehas's envelope writes it: its own field order.
+                serde_json::to_string(
+                    &serde_json::from_value::<wire::events::Envelope>(e.clone()).unwrap()
+                )
+                .unwrap()
             )
         })
         .collect();
@@ -4940,77 +4947,28 @@ const SPEC_SAMPLES: [&str; 2] = [
           "how": "approved", "by": "alice"}}"#,
 ];
 
-/// Each name's payload fields in tehas's spec ("The payloads"), and the
-/// ones its schemas require ("Schemas").
-fn tehas_payload(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
-    match name {
-        "cycle.started" => (
-            &["cycle", "blueprint", "ticket", "started", "how", "by"],
-            &["cycle", "blueprint", "started", "how"],
-        ),
-        "cycle.parked" => (
-            &[
-                "cycle",
-                "blueprint",
-                "ticket",
-                "at",
-                "end",
-                "step",
-                "cap",
-                "parkReason",
-                "failureKind",
-                "failureCause",
-                "provider",
-                "repeat",
-                "change",
-            ],
-            &["cycle", "blueprint", "at", "end"],
-        ),
-        "cycle.ended" => (
-            &[
-                "cycle",
-                "blueprint",
-                "ticket",
-                "started",
-                "ended",
-                "recorded",
-                "end",
-                "outcome",
-                "status",
-                "parked",
-                "signalled",
-                "change",
-            ],
-            &[
-                "cycle",
-                "blueprint",
-                "started",
-                "ended",
-                "end",
-                "outcome",
-                "parked",
-            ],
-        ),
-        "factory.limit-changed" => (
-            &["set", "state", "cycles", "plan", "until", "reason"],
-            &["state"],
-        ),
-        other => panic!("{other} is not raised on the stream yet"),
-    }
-}
-
-/// What industry's envelopes differ in from tehas's shape until a T11 build
-/// of tehas is vendored (docs/specs/2026-11-23-industry-events.md, "What
-/// waits for tehas"): the required fields the factory does not print yet,
-/// and `started` on `cycle.parked`, which keys the cycle meanwhile. Each
-/// goes when its field comes, and this list with it.
-fn until_t11(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
-    match name {
-        "cycle.started" => (&["cycle", "how"], &[]),
-        "cycle.parked" => (&["cycle", "end"], &["started"]),
-        "cycle.ended" => (&["cycle", "end"], &[]),
-        _ => (&[], &[]),
-    }
+/// The fields of `name`'s payload and those it requires, as tehas's
+/// vendored schema of it gives them (`vendor/tehas/api/event-*.schema.json`).
+fn tehas_payload(name: &str) -> (Vec<String>, Vec<String>) {
+    let file = format!(
+        "{}/../../vendor/tehas/api/event-{}.schema.json",
+        env!("CARGO_MANIFEST_DIR"),
+        name.replace('.', "-")
+    );
+    let schema: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let fields = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let required = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| r.as_str().unwrap().to_owned())
+        .collect();
+    (fields, required)
 }
 
 /// A whole-second UTC time, as the spec's schemas pattern every time.
@@ -5079,8 +5037,11 @@ fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
         let name = e["event"].as_str().unwrap();
         let (fields, required) = tehas_payload(name);
         let data = e["data"].as_object().unwrap();
-        assert!(data.keys().all(|k| fields.contains(&k.as_str())), "{name}");
-        assert!(required.iter().all(|k| data.contains_key(*k)), "{name}");
+        assert!(data.keys().all(|k| fields.contains(k)), "{name}");
+        assert!(
+            required.iter().all(|k| data.contains_key(k.as_str())),
+            "{name}"
+        );
     }
 
     let sse = std::fs::read_to_string(format!("{}/events.envelopes.sse", samples::DIR)).unwrap();
@@ -5104,20 +5065,18 @@ fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
             format!("{} {} {}", FACTORY, event, e["key"].as_str().unwrap())
         );
         let (fields, required) = tehas_payload(&event);
-        let (missing, extra) = until_t11(&event);
         let data = e["data"].as_object().unwrap();
         for k in data.keys() {
             assert!(
-                fields.contains(&k.as_str()) || extra.contains(&k.as_str()),
+                fields.contains(k),
                 "{event}: {k} is no field of tehas's payload"
             );
         }
-        let absent: Vec<&str> = required
-            .iter()
-            .copied()
-            .filter(|k| !data.contains_key(*k))
-            .collect();
-        assert_eq!(absent, missing, "{event}: the required fields not filled");
+        let absent: Vec<&String> = required.iter().filter(|k| !data.contains_key(*k)).collect();
+        assert!(
+            absent.is_empty(),
+            "{event}: required fields not filled: {absent:?}"
+        );
         if event == "factory.limit-changed" {
             assert!(is_time(&e["key"]), "tehas keys a limit's change on a time");
         }

@@ -1,23 +1,23 @@
 event: queue
 data: {"order":{"priority":[],"epics":[405],"loose":[431,432]},"view":{"epics":{"405":{"epic":405,"title":"The epic","parts":[{"issue":406,"title":"Issue 406","state":"Running"},{"issue":407,"title":"Issue 407","state":"CanStart"}]}},"loose":{"431":{"issue":431,"title":"Issue 431","state":"CanStart"},"432":{"issue":432,"title":"Issue 432","state":"NeedsApproval"}},"releases":{"405":{"major":0,"minor":11,"patch":0},"406":{"major":0,"minor":11,"patch":0},"407":{"major":0,"minor":11,"patch":0},"431":{"major":0,"minor":10,"patch":0}}},"next":[431],"held":{},"paused":null,"generatedAt":"2026-11-18T12:00:00Z","age":0}
 
-id: acme-web cycle.started 431@2026-11-18T11:20:00Z
+id: acme-web cycle.started 431-1
 event: cycle.started
-data: {"api":1,"source":"acme-web","when":"after","key":"431@2026-11-18T11:20:00Z","at":"2026-11-18T11:20:00Z","event":"cycle.started","data":{"blueprint":431,"started":"2026-11-18T11:20:00Z"}}
+data: {"api":1,"source":"acme-web","event":"cycle.started","data":{"cycle":"431-1","blueprint":431,"started":"2026-11-18T11:20:00Z","how":"approved"},"when":"after","key":"431-1","at":"2026-11-18T11:20:00Z"}
 
-id: acme-web cycle.parked 431@2026-11-18T11:20:00Z
+id: acme-web cycle.parked 431-1
 event: cycle.parked
-data: {"api":1,"source":"acme-web","when":"after","key":"431@2026-11-18T11:20:00Z","at":"2026-11-18T11:41:00Z","event":"cycle.parked","data":{"blueprint":431,"started":"2026-11-18T11:20:00Z","at":"2026-11-18T11:41:00Z","step":"develop","cap":"step-failed:develop","failureKind":"verify-failed","failureCause":"exit-1"}}
+data: {"api":1,"source":"acme-web","event":"cycle.parked","data":{"cycle":"431-1","blueprint":431,"at":"2026-11-18T11:41:00Z","end":"failed","step":"develop","cap":"step-failed:develop","failureKind":"verify-failed","failureCause":"exit-1","provider":false},"when":"after","key":"431-1","at":"2026-11-18T11:41:00Z"}
 
-id: acme-web cycle.ended 431@2026-11-18T11:20:00Z
+id: acme-web cycle.ended 431-1
 event: cycle.ended
-data: {"api":1,"source":"acme-web","when":"after","key":"431@2026-11-18T11:20:00Z","at":"2026-11-18T11:41:00Z","event":"cycle.ended","data":{"blueprint":431,"started":"2026-11-18T11:20:00Z","ended":"2026-11-18T11:41:00Z","outcome":"failed","status":10,"parked":true}}
+data: {"api":1,"source":"acme-web","event":"cycle.ended","data":{"cycle":"431-1","blueprint":431,"started":"2026-11-18T11:20:00Z","ended":"2026-11-18T11:41:00Z","end":"failed","outcome":"failed","status":10,"parked":true},"when":"after","key":"431-1","at":"2026-11-18T11:41:00Z"}
 
 id: acme-web factory.limit-changed 2026-11-18T11:45:00Z
 event: factory.limit-changed
-data: {"api":1,"source":"acme-web","when":"after","key":"2026-11-18T11:45:00Z","at":"2026-11-18T11:45:00Z","event":"factory.limit-changed","data":{"state":"ok","cycles":2,"plan":true,"until":"2026-11-18T11:55:00Z","reason":"industry: priority high"}}
+data: {"api":1,"source":"acme-web","event":"factory.limit-changed","data":{"set":"2026-11-18T11:45:00Z","state":"ok","cycles":2,"plan":true,"until":"2026-11-18T11:55:00Z","reason":"industry: priority high"},"when":"after","key":"2026-11-18T11:45:00Z","at":"2026-11-18T11:45:00Z"}
 
 id: acme-web factory.limit-changed 2026-11-18T11:50:00Z
 event: factory.limit-changed
-data: {"api":1,"source":"acme-web","when":"after","key":"2026-11-18T11:50:00Z","at":"2026-11-18T11:50:00Z","event":"factory.limit-changed","data":{"state":"none"}}
+data: {"api":1,"source":"acme-web","event":"factory.limit-changed","data":{"observed":"2026-11-18T11:50:00Z","state":"none"},"when":"after","key":"2026-11-18T11:50:00Z","at":"2026-11-18T11:50:00Z"}
 

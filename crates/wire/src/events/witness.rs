@@ -16,13 +16,23 @@
 
 use std::collections::BTreeSet;
 
+use super::{BlueprintNo, ChangeNo, Login};
+use chrono::{DateTime, Utc};
 use factory_api::{Cycle, CycleKind, History, KnownLimitState, Limit, LimitSet, Running};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    At, CycleEnded, CycleId, CycleParked, CycleStarted, End, Event, How, Key, LimitChanged, Name,
-    Payload,
+    At, CycleEnded, CycleId, CycleParked, CycleStarted, End, Event, How, Key, LimitChanged,
+    LimitState, Name, Payload, RunnerWord,
 };
+
+/// A time as the factory API's readers give it.
+type Time = DateTime<Utc>;
+
+/// `t` in the events' whole seconds.
+fn at(t: Time) -> At {
+    At::new(t.timestamp())
+}
 
 /// The most (name, key) pairs kept per factory. The oldest by `at` go
 /// first: a cycle's events are all raised within a few polls of its end, and
@@ -110,6 +120,24 @@ fn presence(state: KnownLimitState) -> u8 {
     }
 }
 
+/// When a limit change is keyed: on the time industry set it, or on the
+/// poll that observed it.
+#[derive(Clone, Copy)]
+enum When {
+    Set(Time),
+    Observed(Time),
+}
+
+/// tehas's word of a limit state industry knows.
+fn limit_state(s: KnownLimitState) -> LimitState {
+    match s {
+        KnownLimitState::None => LimitState::None,
+        KnownLimitState::Ok => LimitState::Ok,
+        KnownLimitState::Expired => LimitState::Expired,
+        KnownLimitState::Unreadable => LimitState::Unreadable,
+    }
+}
+
 /// Where a limit read came from, which says whether it shows the reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitSource {
@@ -170,7 +198,10 @@ impl Witness {
         let mut events: Vec<Event> = Vec::new();
         let mut now = BTreeSet::new();
         for r in running {
-            let p = started_of(r.issue, r.since, r.cycle.as_deref(), r.how, r.by.as_deref());
+            let Some(p) = started_of(r.issue, r.since, r.cycle.as_deref(), r.how, r.by.as_deref())
+            else {
+                continue;
+            };
             now.insert(p.key());
             if self.first_time(&p) {
                 events.push(p.into());
@@ -237,7 +268,7 @@ impl Witness {
     /// The limit a read from `from` showed at `seen`. The first limit known
     /// raises nothing; a limit in a state industry does not know is passed
     /// over.
-    pub fn limit_read(&mut self, limit: &Limit, from: LimitSource, seen: At) -> Option<Event> {
+    pub fn limit_read(&mut self, limit: &Limit, from: LimitSource, seen: Time) -> Option<Event> {
         let state = KnownLimitState::try_from(limit.state).ok()?;
         let next = Known {
             state,
@@ -245,11 +276,11 @@ impl Witness {
             plan: limit.plan,
             reason: (from == LimitSource::Limit).then(|| limit.reason.clone()),
         };
-        self.limit_known(next, limit.until, seen)
+        self.limit_known(next, limit.until, When::Observed(seen))
     }
 
     /// The limit industry set at `at` with `tehas limit set`.
-    pub fn limit_set(&mut self, set: &LimitSet, at: At) -> Option<Event> {
+    pub fn limit_set(&mut self, set: &LimitSet, at: Time) -> Option<Event> {
         let next = Known {
             state: KnownLimitState::Ok,
             cycles: Some(set.cycles),
@@ -257,10 +288,10 @@ impl Witness {
             reason: Some(set.reason.clone()),
         };
         let until = at.checked_add_signed(chrono::Duration::seconds(i64::from(set.for_seconds)));
-        self.limit_known(next, until, at)
+        self.limit_known(next, until, When::Set(at))
     }
 
-    fn limit_known(&mut self, next: Known, until: Option<At>, seen: At) -> Option<Event> {
+    fn limit_known(&mut self, next: Known, until: Option<Time>, when: When) -> Option<Event> {
         let Some(prev) = self.limit.take() else {
             self.limit = Some(next);
             return None;
@@ -268,16 +299,16 @@ impl Witness {
         let changed = prev.differs(&next);
         let next = prev.merged(next);
         let event = changed.then(|| {
-            LimitChanged {
-                set: None,
-                state: next.state,
-                cycles: next.cycles,
-                plan: next.plan,
-                until: until.filter(|_| presence(next.state) == 2),
-                reason: next.reason.clone().flatten(),
-                seen: Some(seen),
-            }
-            .into()
+            let state = limit_state(next.state);
+            let mut c = match when {
+                When::Set(t) => LimitChanged::written(at(t), state),
+                When::Observed(t) => LimitChanged::observed(at(t), state),
+            };
+            c.cycles = next.cycles;
+            c.plan = next.plan;
+            c.until = until.filter(|_| presence(next.state) == 2).map(at);
+            c.reason = next.reason.clone().flatten();
+            c.into()
         });
         self.limit = Some(next);
         event
@@ -310,8 +341,8 @@ impl Witness {
             Event::CycleParked(p) => self.first_time(p),
             Event::QuestionAsked(p) => self.first_time(p),
             Event::CycleEnded(p) => self.first_time(p),
-            Event::LimitChanged(p) => self.first_time(p),
-            Event::Unknown => false,
+            Event::FactoryLimitChanged(p) => self.first_time(p),
+            _ => false,
         }
     }
 }
@@ -319,36 +350,40 @@ impl Witness {
 /// `cycle.started` of the cycle of `issue` that started at `started`, with
 /// its id and how and by whom it started as the factory printed them. A
 /// start built from `status --json` and one from its history line carry
-/// the same fields, so they make the same key: the cycle id, or on a
-/// factory that prints none the issue and the start.
+/// the same fields, so they make the same key, the cycle id. None when the
+/// factory printed no cycle id or no `how`: tehas 2.0 prints both.
 pub(crate) fn started_of(
     issue: u64,
-    started: At,
+    started: Time,
     cycle: Option<&str>,
     how: Option<factory_api::How>,
     by: Option<&str>,
-) -> CycleStarted {
-    CycleStarted {
-        cycle: cycle.and_then(CycleId::read),
-        blueprint: issue,
-        started,
-        how: how.map(how_of),
-        by: by.map(str::to_owned),
-    }
+) -> Option<CycleStarted> {
+    Some(CycleStarted {
+        cycle: CycleId::read(cycle?)?,
+        blueprint: BlueprintNo::new(issue)?,
+        ticket: None,
+        started: at(started),
+        how: how_of(how?),
+        by: by.map(Login::new),
+    })
 }
 
 /// The events a work line of history witnesses, in the order within a
 /// cycle: started, parked (if it parked), ended. None for a line with no
-/// start, end or outcome to build them from.
+/// cycle id, start, end, end word or outcome to build them from.
 pub fn line_events(line: &Cycle) -> Option<Vec<Event>> {
     let started = line.started?;
     let ended = line.ended?;
     let outcome = line.outcome.clone()?;
     let parked = line.parked.unwrap_or(false);
-    let cycle = line.cycle.as_deref().and_then(CycleId::read);
+    let cycle = CycleId::read(line.cycle.as_deref()?)?;
+    let blueprint = BlueprintNo::new(line.issue)?;
     // The end word tehas decided, from its closed set; a word that is not
     // in it is no end, as tehas's spec says a reader takes it.
-    let end: Option<End> = line.end.as_deref().and_then(word);
+    let end: End = line.end.as_deref().and_then(word)?;
+    let change = line.change.and_then(ChangeNo::new);
+    let runner = |w: &Option<String>| w.as_deref().and_then(|w| RunnerWord::new(w).ok());
     let mut events: Vec<Event> = vec![
         started_of(
             line.issue,
@@ -356,25 +391,26 @@ pub fn line_events(line: &Cycle) -> Option<Vec<Event>> {
             line.cycle.as_deref(),
             line.how,
             line.by.as_deref(),
-        )
+        )?
         .into(),
     ];
-    if parked {
+    // A parked line whose end does not stop for a person raises no park.
+    if parked && let Some(stop) = end.stop() {
         events.push(
             CycleParked {
                 cycle,
-                blueprint: line.issue,
-                started,
-                at: ended,
-                end: line.end.as_deref().and_then(word),
-                step: line.step.clone(),
-                cap: line.cap.clone(),
-                park_reason: line.park_reason.clone(),
-                failure_kind: line.failure_kind.clone(),
-                failure_cause: line.failure_cause.clone(),
+                blueprint,
+                ticket: None,
+                at: at(ended),
+                end: stop,
+                step: runner(&line.step),
+                cap: runner(&line.cap),
+                park_reason: runner(&line.park_reason),
+                failure_kind: runner(&line.failure_kind),
+                failure_cause: runner(&line.failure_cause),
                 provider: line.provider.unwrap_or(false),
                 repeat: line.repeat.and_then(std::num::NonZeroU32::new),
-                change: line.change,
+                change,
             }
             .into(),
         );
@@ -382,16 +418,17 @@ pub fn line_events(line: &Cycle) -> Option<Vec<Event>> {
     events.push(
         CycleEnded {
             cycle,
-            blueprint: line.issue,
-            started,
-            ended,
-            recorded: line.recorded,
+            blueprint,
+            ticket: None,
+            started: at(started),
+            ended: at(ended),
+            recorded: line.recorded.map(at),
             end,
             outcome,
             status: line.status.and_then(|s| u8::try_from(s).ok()),
             parked,
             signalled: line.signalled.unwrap_or(false),
-            change: line.change,
+            change,
         }
         .into(),
     );
@@ -432,5 +469,17 @@ pub fn ordered(events: &mut [Event]) {
             _ => 4,
         }
     }
-    events.sort_by_key(|e| (e.key_at().map(|(_, at)| at), rank(e)));
+    events.sort_by_key(|e| (time_of(e), rank(e)));
+}
+
+/// The time an event is keyed on, or none for an unknown one.
+fn time_of(e: &Event) -> Option<At> {
+    match e {
+        Event::CycleStarted(p) => Some(p.at()),
+        Event::CycleParked(p) => Some(p.at()),
+        Event::QuestionAsked(p) => Some(p.at()),
+        Event::CycleEnded(p) => Some(p.at()),
+        Event::FactoryLimitChanged(p) => Some(p.at()),
+        _ => None,
+    }
 }

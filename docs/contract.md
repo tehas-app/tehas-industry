@@ -190,17 +190,17 @@ about `f` (tehas-obeya#102): `id: <source> <name> <key>`, `event:
 <name>`, `data: <envelope>`, the names and the envelope being tehas's
 events spec's, `source` always `f`. The stream keeps no replay:
 `Last-Event-ID` is ignored, and a page that reconnects gets the queue and
-then only the events raised after it. A cycle's events are keyed by its
-cycle id, which tehas 2.0 prints in both `tehas status` and `tehas
-history` (feature `cycle-ids`); a factory that prints it in neither keys
-them by the issue and the start, and a reader expects both or neither. `events.envelopes.sse` is the
+then only the events raised after it. The envelopes are tehas's own type
+(`tehas_ports::events`, vendored), written in its field order: `api`,
+`source`, `event`, `data`, `when`, `key`, `at`. A cycle's events are keyed
+by its cycle id, `<blueprint>-<attempt>`, which tehas 2.0 prints in both
+`tehas status` and `tehas history` (feature `cycle-ids`); a line or a
+running cycle without one raises nothing. `events.envelopes.sse` is the
 sample, and `obeya_routes.rs`
 (`the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec`) holds
-each envelope to tehas's spec, with the fields that wait for tehas's T11
-build listed. Obeya raises only an envelope that validates against tehas's
-page schema, which stays strict; until the pull request that brings T11's
-fields (the cycle id, `how` and `by`, `end`, the limit's `set`), none of
-industry's do (tehas-obeya#102).
+each envelope's data to the fields and required fields of tehas's vendored
+`api/event-*.schema.json`. Obeya copies the sample in its 2.0 shape in
+tehas-obeya#135.
 
 **The samples.** The public set is the one tehas-obeya pins: the 51 files
 its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
@@ -981,14 +981,22 @@ a reader sees of them is public from 2.0.0 (#1608): the envelopes on the
 | The envelope of each event industry raises about a factory, on that factory's `/obeya/f/<f>/events` stream: `id: <source> <name> <key>`, `event: <name>` and the envelope as `data`, `source` always the factory, no replay. Step 1 carries `cycle.started`, `cycle.parked`, `cycle.ended` and `factory.limit-changed`, and `question.asked` once it is raised; `ticket.*` and `change.*` follow I4. The shape is tehas's events spec's; the sample is `events.envelopes.sse` (see "Obeya's answers") | stream event | Obeya, which raises each as `tehas:<name>` on its pages (tehas-obeya#102) |
 | `events` in `industry status --json` (`api/status.schema.json`, `$defs/event`): the newest 64 envelopes the loop raised, oldest first, each with its factory as `source`. The gate's `status --json` carries them to the workshop, whose stream relays the ones it has not seen | field of the status view | The workshop. A reader of the view that does not know the field ignores it, by the view's rules |
 
-The fields a T11 build of tehas adds (the cycle id as the key and as
-`cycle`, `how` and `by`, `end`, `change`, `recorded`, `signalled`, the
-limit's `set`) are added to the envelopes as each is vendored: an added
-field, and a key that changes shape from `<issue>@<started>` to
-`<blueprint>-<attempt>`. That key change is agreed with Obeya in
-tehas-obeya#102 and named in this section when it lands. Until then no
-envelope of industry's validates against tehas's page schema, which stays
-strict, and Obeya raises none of them (tehas-obeya#102).
+With tehas vendored at its 2.0 output (#1646), the envelopes change shape,
+as agreed with Obeya in tehas-obeya#102 and copied in tehas-obeya#135:
+
+- A cycle's key changes from `<issue>@<started>` to `<blueprint>-<attempt>`,
+  the cycle id.
+- `cycle.parked` no longer carries `started`.
+- The payloads gain `cycle`, `how` (and `by` when a person started it),
+  `end`, `provider` on `cycle.parked`, and on `factory.limit-changed`
+  exactly one of `set` (a limit industry set) and `observed` (a change a
+  poll saw), which are its key and `at`. `change`, `recorded` and
+  `signalled` come when the line has them.
+- The envelope's fields are written in tehas's order: `api`, `source`,
+  `event`, `data`, `when`, `key`, `at`.
+
+A cycle that runs through the upgrade has its `cycle.started` raised once
+more under its new key (docs/upgrade-2.0.md).
 
 ### The concierge's filing limit is gone
 

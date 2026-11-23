@@ -34,7 +34,7 @@ use settings::{Budget, Settings};
 use factory_api::factory::{Backend, Factory, HistoryFailure, Output, REFRESH_TIMEOUT};
 use wire::disk::Hold;
 use wire::events::witness::{self, LimitSource, Witness};
-use wire::events::{Dispatcher, Envelope, Event, Source};
+use wire::events::{Dispatcher, Event, Source};
 
 use crate::alerts;
 use crate::reviews;
@@ -832,7 +832,7 @@ pub async fn raise_events<B: Backend + Sync>(
                 }
                 if lines.unkeyed > 0 {
                     log.push(format!(
-                        "{name}: {} history lines have no start, end or outcome; no event for them",
+                        "{name}: {} history lines have no cycle id, start, end, how, end word or outcome; no event for them",
                         lines.unkeyed
                     ));
                 }
@@ -855,11 +855,11 @@ pub async fn raise_events<B: Backend + Sync>(
         if let Some(set) = &p.set {
             found.extend(w.limit_set(set, at));
         }
-        let Some(source) = Source::new(name) else {
+        let Ok(source) = Source::new(name) else {
             continue;
         };
         for event in found {
-            let Some(env) = Envelope::of(event) else {
+            let Some(env) = wire::events::envelope(event) else {
                 continue;
             };
             let env = env.from(source.clone());
