@@ -52,6 +52,10 @@
 //!   (tehas#2894) and loads such a line the same way. Millwright's start
 //!   limit is its own now. `TEHAS_MILLWRIGHT_APP` was not the grant's and
 //!   stays.
+//! - `TEHAS_TOP` in a factory's `instance.env`: dropped
+//!   ([`rewrite_instance_env`]). The host panel left tehas core in 2.0
+//!   (tehas#2898) and tehas loads such a line the same way. `tehas top`
+//!   stays.
 //! - A setting under millwright's name before the rename
 //!   ([`OLD_MILLWRIGHT_NAME`]) in a factory's `instance.env`: dropped
 //!   ([`rewrite_instance_env`]). 1.0 refused one only in a factory
@@ -230,9 +234,10 @@ const ENERGY_SETTINGS: [&str; 3] = [
 
 /// The settings of the features that left tehas core in 2.0, besides energy
 /// use: for a plugin, parked as the prototype lab (tehas's T14), or dropped
-/// as outsource (tehas#2886) and the millwright's grant (tehas#2894). Each
-/// comes with the feature as the change names it.
-const PLUGIN_SETTINGS: [(&str, &str); 24] = [
+/// as outsource (tehas#2886), the millwright's grant (tehas#2894) and the
+/// host panel (tehas#2898). Each comes with the feature as the change names
+/// it.
+const PLUGIN_SETTINGS: [(&str, &str); 25] = [
     ("TEHAS_WORK_DESCRIBE", "a cycle's describe"),
     ("TEHAS_WORK_FILES", "a cycle's text files"),
     ("TEHAS_WORK_ZIPS", "a cycle's zips"),
@@ -257,6 +262,7 @@ const PLUGIN_SETTINGS: [(&str, &str); 24] = [
     ("TEHAS_MILLWRIGHT_FEED", GRANT),
     ("TEHAS_MILLWRIGHT_MAX_FEEDS", GRANT),
     ("TEHAS_MILLWRIGHT_MAX_RETRIES", GRANT),
+    ("TEHAS_TOP", "the host panel"),
 ];
 
 /// The prototype lab, as a change names it.

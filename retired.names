@@ -608,6 +608,10 @@ cli::elevate	#1595
 cluster is read-only	#1597
 tehas-energy.service	#1597
 
+# The host panel's unit, which create started: the host panel left tehas
+# core in 2.0 (tehas#2898), and tehas update removes the unit.
+tehas-top.service	#1630
+
 # I8, first part: the factory's MCP reads are named and typed in the mcp
 # crate; the concierge gate's tool list is mcp's FactoryTool::DASHBOARD, and a
 # session's logs are read by factory-api's SessionDetail::has_log.
