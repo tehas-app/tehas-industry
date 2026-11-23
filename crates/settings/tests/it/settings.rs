@@ -1670,7 +1670,6 @@ fn workshop_loads() {
             tickets: settings::Tickets::Labels,
             wizard: false,
             obeya: false,
-            terminal_chat: false,
             senders: Default::default(),
         })
     );
@@ -1798,17 +1797,29 @@ fn workshop_url_refuses_what_is_no_origin_or_not_the_industry_name() {
     }
 }
 
+/// 1.0 read `[workshop] terminal_chat`; 2.0 refuses it as an unknown key,
+/// so a 1.0.x tree that turned it on loads only once `industry upgrade`'s
+/// rewrite has taken it out, naming each factory of `[workshop]`.
 #[test]
-fn workshop_terminal_chat_is_off_unless_turned_on() {
-    let chat = workshop_repo().load().unwrap().workshop.unwrap();
-    assert!(!chat.terminal_chat);
+fn a_1_0_terminal_chat_loads_once_rewritten() {
     let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
         "pass_minutes = 10\nterminal_chat = true\n",
     );
-    assert!(repo.load().unwrap().workshop.unwrap().terminal_chat);
+    refused(&repo, "terminal_chat");
+    let rewrite = settings::rewrite(repo.path()).unwrap();
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said[0].starts_with("industry.toml: [workshop] terminal_chat = true dropped: ")
+            && said[0].contains(" it covered acme-web;"),
+        "{said:#?}"
+    );
+    rewrite.write().unwrap();
+    assert!(repo.load().is_ok());
+    assert!(settings::rewrite(repo.path()).unwrap().changes.is_empty());
 }
 
 /// `workshop_repo` with `[workshop] url` set, and `more` after it.

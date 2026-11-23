@@ -157,9 +157,6 @@
 //!                                # factory's own wins
 //! obeya = true                   # optional, false by default: Obeya, the
 //!                                # factory's big room; a factory's own wins
-//! terminal_chat = true           # optional, false by default, experimental:
-//!                                # `tehas chat <n>` on a factory signs in
-//!                                # and chats about its tickets
 //!
 //! [workshop.senders.work-session] # optional, a program that may message
 //! factories = ["acme-web"]       # these sessions; each of [workshop]
@@ -995,9 +992,6 @@ pub struct Workshop {
     pub wizard: bool,
     /// Whether every factory has Obeya unless it sets its own.
     pub obeya: bool,
-    /// Whether a terminal on a factory may sign in and chat about its
-    /// tickets (spec `2026-11-11-terminal-chat.md`). Experimental.
-    pub terminal_chat: bool,
     /// The programs that may message a factory's session, by name.
     pub senders: BTreeMap<String, Sender>,
 }
@@ -2399,7 +2393,6 @@ struct WorkshopFile {
     tickets: Option<String>,
     wizard: Option<bool>,
     obeya: Option<bool>,
-    terminal_chat: Option<bool>,
     #[serde(default)]
     senders: BTreeMap<String, SenderFile>,
 }
@@ -4932,7 +4925,6 @@ fn workshop(
         tickets,
         wizard: c.wizard.unwrap_or(false),
         obeya: c.obeya.unwrap_or(false),
-        terminal_chat: c.terminal_chat.unwrap_or(false),
         senders,
     })
 }

@@ -128,6 +128,10 @@ In the settings:
 - `[concierge.limits] filed_per_day` in `industry.toml`. The concierge
   files no issues: the ticket wizard files them, under its own
   `[wizard.limits]`. The concierge's other limits stay.
+- `[workshop] terminal_chat` in `industry.toml`, the switch of the
+  terminal chat experiment (`tehas chat <n>`), which 2.0 removes. No tehas
+  release has a `tehas chat` client. When it was `true`, the change names
+  each factory of `[workshop]`. The ticket page keeps each person's chat.
 - `[workshop] retract_links` in a factory's `factory.toml`. The workshop
   always retracts a "blocked by" link its app wrote that no blocked marker
   names any more. On a factory that held it `false` it now does so too, and

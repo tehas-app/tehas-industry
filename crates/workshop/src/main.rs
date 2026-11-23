@@ -914,8 +914,7 @@ async fn serve(s: Serve) -> ExitCode {
                 }),
             )
             .with_factories(sites)
-            .with_host_sites(r.workshop.url.is_some())
-            .with_terminals(r.workshop.terminal_chat),
+            .with_host_sites(r.workshop.url.is_some()),
         ),
         Arc::clone(&gh),
     );

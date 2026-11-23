@@ -2764,7 +2764,6 @@ fn chat_of(factories: &[&str]) -> settings::Workshop {
         tickets: settings::Tickets::Labels,
         wizard: false,
         obeya: false,
-        terminal_chat: false,
         senders: Default::default(),
     }
 }

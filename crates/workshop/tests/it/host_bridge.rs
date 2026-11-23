@@ -242,7 +242,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         (false, Some(page), None),
         (false, None, Some(releases)),
     ] {
-        let v = bridge_answer(tickets, false, wizard, rel, None, now);
+        let v = bridge_answer(tickets, wizard, rel, None, now);
         // Every field is one the contract names, as the full sample has it.
         for k in v.as_object().unwrap().keys() {
             assert!(full.get(k).is_some(), "{k} is not the contract's");
@@ -276,8 +276,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         );
     }
     assert_eq!(TICKET_LINK, "/host/ticket/{n}");
-    let with: Bridge =
-        serde_json::from_value(bridge_answer(true, false, None, None, None, now)).unwrap();
+    let with: Bridge = serde_json::from_value(bridge_answer(true, None, None, None, now)).unwrap();
     assert_eq!(with.ticket_link.as_deref(), Some(TICKET_LINK));
 }
 
@@ -298,7 +297,7 @@ fn a_factory_the_concierge_serves_has_its_item_with_its_label() {
     );
     assert_eq!(c.page("acme-site"), None);
     let page = c.page("acme-web").unwrap();
-    let v = bridge_answer(true, false, None, None, Some((&c.label, &page)), now);
+    let v = bridge_answer(true, None, None, Some((&c.label, &page)), now);
     let b: Bridge = serde_json::from_value(v.clone()).unwrap();
     assert_eq!(breaches(&b, now), Vec::<&str>::new(), "{v}");
     let got: Vec<(&str, &str, &str)> = b
@@ -308,7 +307,7 @@ fn a_factory_the_concierge_serves_has_its_item_with_its_label() {
         .map(|m| (m.id.as_str(), m.label.as_str(), m.url.as_str()))
         .collect();
     assert_eq!(got, [(CONCIERGE_ITEM, "Ask us", page.as_str())], "{v}");
-    let none = bridge_answer(true, false, None, None, None, now);
+    let none = bridge_answer(true, None, None, None, now);
     assert!(none.get("menu").is_none(), "{none}");
 }
 
@@ -557,7 +556,7 @@ fn the_merged_answer_has_the_samples_fields_and_passes_every_rule() {
         (false, None, None),
     ] {
         let v = workshop::fragment::merge(
-            bridge_answer(tickets, false, wizard, rel, None, now),
+            bridge_answer(tickets, wizard, rel, None, now),
             Some(&kept),
             origin,
             FACTORY,

@@ -1,7 +1,7 @@
 [package]
 name = "workshop-auth"
 version = "0.1.0"
-description = "The workshop's sign-in: sessions, cookies, the hand-offs between its sites, frame and terminal sign-ins, and who is at a chat's controls"
+description = "The workshop's sign-in: sessions, cookies, the hand-offs between its sites, frame sign-ins, and who is at a chat's controls"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

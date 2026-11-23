@@ -77,6 +77,12 @@
 //!   industry.toml still holds `[[app]]`. Each app's change line names the
 //!   command that unsets the token by hand, for a tree whose `[[app]]` was
 //!   merged away before the upgrade.
+//! - `[workshop] terminal_chat` in industry.toml: dropped. The terminal
+//!   chat experiment (`tehas chat <n>` signing in to the workshop) is gone.
+//!   1.0 read the key, false by default, so when it was `true` the change
+//!   names each factory of `[workshop]`, where a terminal no longer signs
+//!   in. A value that is not a bool is left for the loader, as 1.0 refused
+//!   it.
 //! - A secret of the per-role apps before the one app in `[github]`, and
 //!   millwright's own token, in any layer: unset ([`unused_secrets`]). 1.0
 //!   refused each in the shared layer at upgrade and in a factory's tokens
@@ -233,6 +239,31 @@ fn app_dropped(app: &App) -> String {
 /// retired.names, as `[mcp]` and the instance.env settings below do.
 const FILED_PER_DAY: &str = "filed_per_day";
 
+/// The key of industry.toml's `[workshop]` that let a terminal on a factory
+/// sign in and chat about its tickets, which 2.0 removes. The rewrite names
+/// the key to take it out, so it stays off retired.names, as `[mcp]` does.
+const TERMINAL_CHAT: &str = "terminal_chat";
+
+/// What is said of a `[workshop] terminal_chat` the rewrite took out, from
+/// its value and the factories of `[workshop]`.
+fn terminal_chat_dropped(on: bool, factories: &[String]) -> String {
+    if !on {
+        return format!(
+            "[workshop] {TERMINAL_CHAT} = false dropped: the terminal chat experiment is gone, \
+             and the key held it off"
+        );
+    }
+    let covered = if factories.is_empty() {
+        "no factory, as [workshop] names none".to_owned()
+    } else {
+        factories.join(", ")
+    };
+    format!(
+        "[workshop] {TERMINAL_CHAT} = true dropped: the terminal chat experiment is gone; \
+         it covered {covered}; the ticket page still holds each person's chat"
+    )
+}
+
 /// industry.toml in the 2.0 form, and what changed. The text comes back as
 /// it was when nothing did. A file that is not TOML is refused.
 pub(crate) fn rewrite_industry(text: &str) -> Rewritten {
@@ -253,6 +284,20 @@ pub(crate) fn rewrite_industry(text: &str) -> Rewritten {
              <factory>{}.<suffix>, as the key said",
             crate::HOST_LABEL
         ));
+    }
+    let factories: Vec<String> = doc
+        .get("workshop")
+        .and_then(|w| w.get("factories"))
+        .and_then(Item::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str().map(str::to_owned))
+        .collect();
+    let chat = take(&mut doc, &["workshop"], TERMINAL_CHAT, |v| {
+        v.as_bool().is_some()
+    });
+    if let Some(on) = chat.as_ref().and_then(Item::as_bool) {
+        changes.push(terminal_chat_dropped(on, &factories));
     }
     if let Some(mcp) = doc.remove(MCP_TABLE) {
         let mut what = format!(

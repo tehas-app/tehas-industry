@@ -56,20 +56,13 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 19] = [
+pub const NOT_PUBLIC: [(&str, Why); 17] = [
     // Old keys the settings still parse, to ignore them with a note or a
     // warning.
     ("setting industry.toml [disk] pause_*", Why::Old),
     ("secret INDUSTRY_GITHUB_APP_ID", Why::Old),
     // #1401: a factory's host site is <factory>-host.
     ("setting industry.toml [workshop] host_label", Why::Old),
-    // Terminal chat, experimental: `[workshop] terminal_chat`, /host/cli/*
-    // and the bridge answer's `chat`.
-    (
-        "setting industry.toml [workshop] terminal_chat",
-        Why::Building,
-    ),
-    ("field GET /host/bridge.json chat*", Why::Building),
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
