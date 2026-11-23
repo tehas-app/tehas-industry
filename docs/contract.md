@@ -1102,6 +1102,24 @@ configuration needs no change.
 
 Not on the list, and gone with it: service-containers' `concierge::panel_lines`.
 
+### The refresh ask is `tehas refresh --pr N --json`
+
+Industry asked for a pull request's refresh with `tehasbot refresh --pr
+N`, the 1.x alias of `tehas refresh`. It now runs `<home>/tehas/bin/tehas
+refresh --pr N --json`, as the factory's user, with the same `HOME` and
+`PATH`. tehas v1.0.0 and v1.0.1 list `command refresh` and `flag refresh
+--json` in their surface, and `factory_api::LOWEST` is v1.0.0, so every
+managed factory accepts the command. No public name changes. `tehasbot
+clean` stays until tehas has a public verb for it.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `refresh_pr_args` builds `refresh --pr N --json`, the arguments after `<home>/tehas/bin/tehas`, not after `tehasbot` | `factory-api` fn (its value) | provision's `Incus::refresh_pr_args`, which the loop's refresh asks run. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+| `RefreshAsk::from_exit(code, stdout, stderr)` takes the standard output too. The exit status decides; the refresh object gives a decline's reason, and one that says the other way from the exit is `Broken`. Without an object the reason is read from standard error. Either way it is one line of at most 200 characters | `factory-api` method (its signature) | industry-loop's `ask_refreshes` (tick.rs). The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+
+Not on the list: factory-api's `Refresh`, the object as industry reads it,
+which is crate-private.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

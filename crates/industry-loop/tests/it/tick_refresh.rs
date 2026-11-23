@@ -277,12 +277,35 @@ async fn a_restart_does_not_ask_again() {
     assert!(fake.refreshes().is_empty());
 }
 
+/// The object on standard output gives the reason of a decline, over the
+/// line on standard error.
+#[tokio::test]
+async fn exit_3_takes_why_from_the_object() {
+    let fake = Fake::new(V029);
+    fake.answer(Output {
+        status: Some(3),
+        stdout: json!({"api": 1, "asked": false, "pr": 1, "issue": 7,
+            "headSha": null, "why": "it does not conflict: GitHub says MERGEABLE"})
+        .to_string()
+        .into_bytes(),
+        stderr: "tehas refresh: pull request #1 is not refreshed: it does not conflict".to_owned(),
+    });
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
+    assert_eq!(
+        outcome(&m, 1),
+        Some(&Outcome::Declined {
+            why: "it does not conflict: GitHub says MERGEABLE".to_owned()
+        })
+    );
+}
+
 #[tokio::test]
 async fn exit_3_is_kept_as_declined() {
     let fake = Fake::new(V029);
     fake.answer(exit(
         3,
-        "tehasbot refresh: pull request #1 is not refreshed: its issue is closed",
+        "tehas refresh: pull request #1 is not refreshed: its issue is closed",
     ));
     let mut m = Memory::default();
     let log = turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
@@ -312,7 +335,7 @@ async fn exit_78_stops_the_asks_of_that_turn() {
     assert!(m.saved.refreshes.is_empty());
     let warned = |log: &[String]| {
         log.iter()
-            .filter(|l| l.contains("tehasbot refresh exits 78"))
+            .filter(|l| l.contains("refresh exits 78"))
             .count()
     };
     assert_eq!(warned(&log), 1, "{log:?}");
@@ -381,7 +404,7 @@ async fn a_decline_is_asked_again_when_its_reason_may_have_cleared() {
     let fake = Fake::new(V029);
     fake.answer(exit(
         3,
-        "tehasbot refresh: pull request #1 is not refreshed: #1 carries tehas:running",
+        "tehas refresh: pull request #1 is not refreshed: #1 carries tehas:running",
     ));
     let mut m = Memory::default();
     turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
@@ -497,7 +520,7 @@ async fn a_slow_runner_does_not_hold_the_limit_back() {
 }
 
 /// The asks leave the first one the backend's whole bound, which is over
-/// tehasbot's own 20 s on GitHub.
+/// tehas refresh's own 20 s on GitHub.
 #[test]
 fn the_asks_wait_out_one_whole_refresh() {
     assert!(factory_api::factory::REFRESH_TIMEOUT > Duration::from_secs(20));
@@ -518,7 +541,7 @@ async fn status_shows_the_asks() {
     let fake = Fake::new(V029);
     fake.answer(exit(
         3,
-        "tehasbot refresh: pull request #50 is not refreshed: it does not conflict",
+        "tehas refresh: pull request #50 is not refreshed: it does not conflict",
     ));
     fake.answer(exit(0, ""));
     fake.answer(exit(1, "GitHub did not answer"));

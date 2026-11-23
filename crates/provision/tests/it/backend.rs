@@ -41,7 +41,7 @@ fn stderr_is_kept_to_its_first_line() {
 }
 
 #[test]
-fn incus_runs_tehasbot_refresh_as_the_factory_s_user() {
+fn incus_runs_tehas_refresh_as_the_factory_s_user() {
     let i = Incus {
         user: "tehas".to_owned(),
     };
@@ -61,10 +61,11 @@ fn incus_runs_tehasbot_refresh_as_the_factory_s_user() {
             "env",
             "HOME=/home/tehas",
             "PATH=/home/tehas/tehas/shim:/home/tehas/tehas/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            "/home/tehas/tehas/bin/tehasbot",
+            "/home/tehas/tehas/bin/tehas",
             "refresh",
             "--pr",
             "50",
+            "--json",
         ]
     );
     assert_eq!(i.refresh_pr_args("acme-web", 0), None);

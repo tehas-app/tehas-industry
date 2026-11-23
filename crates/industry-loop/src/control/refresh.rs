@@ -1,6 +1,6 @@
 //! Which of a factory's pull requests industry asks it to refresh
 //! (tehas-industry#821). Industry schedules a refresh and the factory runs
-//! it: the loop sends `tehasbot refresh --pr N` for each [`Ask`], and the
+//! it: the loop sends `tehas refresh --pr N` for each [`Ask`], and the
 //! dispatcher checks the request again at the start.
 //!
 //! Pure (AGENTS.md rule 4). The caller reads the pull requests from GitHub,
@@ -161,7 +161,7 @@ impl Record {
 /// Each pull request's last ask, by its number.
 pub type Records = BTreeMap<u64, Record>;
 
-/// One ask to send: `tehasbot refresh --pr <pr>`, for the head and the
+/// One ask to send: `tehas refresh --pr <pr>`, for the head and the
 /// labels it was decided at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
@@ -467,7 +467,7 @@ pub fn settle(records: &Records, answers: &[Answer], now: Seconds) -> (Records, 
             }
             RefreshAsk::Broken(code) => {
                 warnings.push(format!(
-                    "tehasbot refresh exits {code}: {}; no refresh asked this turn",
+                    "tehas refresh exits {code}: {}; no refresh asked this turn",
                     a.said
                 ));
                 continue;
@@ -475,7 +475,7 @@ pub fn settle(records: &Records, answers: &[Answer], now: Seconds) -> (Records, 
             // An answer this does not know asked nothing it can count on.
             _ => {
                 warnings.push(format!(
-                    "tehasbot refresh answered in a way industry does not know: {}; no refresh asked this turn",
+                    "tehas refresh answered in a way industry does not know: {}; no refresh asked this turn",
                     a.said
                 ));
                 continue;
