@@ -378,6 +378,12 @@ pub fn state_live(
     if reserved.contains(&number) {
         return State::Held;
     }
+    // Before the pull request and the cross-project hold, which the ticket
+    // page does not read (`ticket::phase_of`): a plugin's phase may be the
+    // one that reviews the pull request.
+    if let Some(p) = ticket::phase_of(&labels) {
+        return State::Phase(p.to_owned());
+    }
     if in_review {
         return State::InReview;
     }
@@ -386,9 +392,6 @@ pub fn state_live(
     }
     if labels.contains(PLANNING) {
         return State::Planning;
-    }
-    if let Some(p) = ticket::label::phase(labels.iter().copied()) {
-        return State::Phase(p.to_owned());
     }
     // Industry's cross-project hold, which moved here with the factory's
     // improvement loop: such a finding is held as one in review is, never

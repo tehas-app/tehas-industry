@@ -44,6 +44,9 @@ fn running() -> Running {
         round: Some(2),
         round_limit: Some(3),
         step_since: Some(at(T0 + 3600)),
+        cycle: None,
+        how: None,
+        by: None,
     }
 }
 
@@ -70,6 +73,12 @@ fn line(kind: CycleKind, started: i64, ended: i64) -> Cycle {
         how: None,
         provider: None,
         repeat: None,
+        cycle: None,
+        end: None,
+        change: None,
+        recorded: None,
+        signalled: None,
+        by: None,
     }
 }
 
@@ -989,4 +998,15 @@ fn a_pull_request_from_the_history_is_one_on_github_only() {
     ] {
         assert_eq!(progress::pr_of_url(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn a_plugins_phase_is_shown_in_production_by_its_labels_name() {
+    let now = Ticket::Phase("tehas:p-audit-review".into());
+    let v = shown(&facts(&now));
+    assert_eq!(marks(&v)[3], "now");
+    assert_eq!(v["stages"][3]["fact"]["text"], "tehas:p-audit-review");
+    assert_eq!(v["detail"]["tone"], "prod");
+    assert_eq!(what(&v), "In tehas:p-audit-review");
+    assert_eq!(workshop_sync::ticket_chat::tone(&now), "run");
 }

@@ -14,8 +14,8 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assets::{
-    BUSINESS_CSS, CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS,
-    LANDING_JS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
+    CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS, LANDING_JS,
+    PAGES_CSS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
 };
 use workshop::pages;
 use workshop::web::App;
@@ -216,7 +216,7 @@ async fn chat_page_is_served() {
         "<link rel=\"modulepreload\" href=\"/swap.js\">".to_owned(),
         // The kit's rules lay the islands out before they draw.
         format!(
-            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{BUSINESS_CSS}\">\n\
+            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{PAGES_CSS}\">\n\
              <link rel=\"stylesheet\" href=\"{KIT_CSS}\">\n\
              <link rel=\"stylesheet\" href=\"{THEME_INDUSTRY_CSS}\">\n<link rel=\"stylesheet\" href=\"{CHAT_CSS}\">"
         ),
@@ -298,11 +298,11 @@ async fn chat_page_is_served() {
     }
     // Of the factory dashboard's stylesheet, only the rules the pages share
     // with it, which is what its name holds the hash of.
-    let business = s.get(BUSINESS_CSS, "chat.example.org").await;
-    assert_eq!(business.cache, "public, max-age=31536000, immutable");
-    assert_eq!(business.text(), site::theme::business().unwrap());
-    assert!(business.text().starts_with("* { box-sizing: border-box; }"));
-    assert!(!business.text().contains(".topbar nav"));
+    let pages = s.get(PAGES_CSS, "chat.example.org").await;
+    assert_eq!(pages.cache, "public, max-age=31536000, immutable");
+    assert_eq!(pages.text(), site::theme::pages().unwrap());
+    assert!(pages.text().starts_with("* { box-sizing: border-box; }"));
+    assert!(!pages.text().contains(".topbar nav"));
     // The theme is the pinned tehas release's, naming its fonts where this
     // server keeps them, and every font it names is served.
     let theme = s
@@ -700,13 +700,23 @@ async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
 async fn an_answer_that_does_not_read_is_refused_and_keeps_the_last() {
     let s = server().await;
     s.app.feed_usage(usage(), seconds_now()).unwrap();
-    let before = s.app.usage_json()["panel"].clone();
+    let before = unaged(&s.app.usage_json());
     let mut bad = usage();
     bad["hours"] = serde_json::json!("many");
     bad["at"] = serde_json::json!("2026-11-01T12:30:00Z");
     assert!(s.app.feed_usage(bad, seconds_now()).is_err());
     assert_eq!(s.app.usage_json()["at"], usage()["at"]);
-    assert_eq!(s.app.usage_json()["panel"], before);
+    assert_eq!(unaged(&s.app.usage_json()), before);
+}
+
+/// The panel without its "Read N s ago", which a second can tick between
+/// two reads of the same answer.
+fn unaged(v: &Value) -> String {
+    let panel = v["panel"].as_str().unwrap();
+    match (panel.find("Read "), panel.find(" s ago.")) {
+        (Some(a), Some(b)) if a < b => format!("{}{}", &panel[..a], &panel[b..]),
+        _ => panel.to_owned(),
+    }
 }
 
 /// `/usage.json` carries the panel and when it was read, never the gate's

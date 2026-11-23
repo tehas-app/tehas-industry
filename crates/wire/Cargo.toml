@@ -12,6 +12,7 @@ chrono.workspace = true
 factory-api = { path = "../factory-api" }
 queue = { path = "../queue" }
 serde.workspace = true
+tehas-ports.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

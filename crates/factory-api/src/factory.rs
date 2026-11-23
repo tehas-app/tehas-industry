@@ -793,6 +793,10 @@ pub struct Question {
     issue: u64,
     id: u64,
     kind: QuestionKind,
+    /// The comment that asked it, when the store has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment: Option<u64>,
+    #[serde(rename = "askedAt")]
     asked_at: DateTime<Utc>,
     choices: Vec<Offered>,
 }
@@ -803,6 +807,9 @@ struct QuestionWire {
     issue: u64,
     id: u64,
     kind: QuestionKind,
+    #[serde(default)]
+    comment: Option<u64>,
+    #[serde(rename = "askedAt")]
     asked_at: DateTime<Utc>,
     choices: Vec<Offered>,
 }
@@ -824,6 +831,8 @@ impl Question {
             Some("issue 0")
         } else if w.id == 0 {
             Some("question id 0")
+        } else if w.comment == Some(0) {
+            Some("comment id 0")
         } else if w.choices.iter().any(|c| c.choice.asks() != w.kind) {
             Some("a choice of another kind of question")
         } else if w
@@ -842,6 +851,7 @@ impl Question {
                 issue: w.issue,
                 id: w.id,
                 kind: w.kind,
+                comment: w.comment,
                 asked_at: w.asked_at,
                 choices: w.choices,
             }),
@@ -852,9 +862,15 @@ impl Question {
         self.issue
     }
 
-    /// The id of its comment.
+    /// The state store's number of it, given in order and never reused.
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The id of the comment on the issue that asked it, when the store
+    /// has one.
+    pub fn comment(&self) -> Option<u64> {
+        self.comment
     }
 
     pub fn kind(&self) -> QuestionKind {
@@ -944,6 +960,9 @@ struct Printed {
 struct PrintedQuestion {
     id: u64,
     kind: QuestionKind,
+    #[serde(default)]
+    comment: Option<u64>,
+    #[serde(rename = "askedAt")]
     asked_at: DateTime<Utc>,
     choices: Vec<Offered>,
 }
@@ -972,6 +991,7 @@ impl QuestionOutcome {
             issue: printed.issue,
             id: p.id,
             kind: p.kind,
+            comment: p.comment,
             asked_at: p.asked_at,
             choices: p.choices,
         })

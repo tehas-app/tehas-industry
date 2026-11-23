@@ -4039,8 +4039,8 @@ async fn a_label_with_odd_spacing_is_offered_as_tehas_gives_it() {
 }
 
 /// tehas's planning sample with its first option's label spaced oddly.
-const ODD: &str = r#"{"api": 1, "issue": 12, "question": {"id": 4002, "kind": "plan",
-    "asked_at": "2026-10-17T14:00:20Z", "choices": [
+const ODD: &str = r#"{"api": 1, "issue": 12, "question": {"id": 1, "kind": "plan",
+    "comment": 4002, "askedAt": "2026-10-17T14:00:20Z", "choices": [
     {"label": " Draw  it by hand ", "choice": "option:1"},
     {"label": "End this planning session", "choice": "end"}]}}"#;
 

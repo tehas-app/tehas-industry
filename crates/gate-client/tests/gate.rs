@@ -113,7 +113,7 @@ async fn an_answer_in_words_goes_on_the_gate_s_standard_input() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_question_goes_as_the_gate_s_words_and_reads_its_outcome() {
     use factory_api::factory::{Choice, QuestionOutcome};
-    let waits = r#"{"outcome":"waits","question":{"issue":12,"id":4001,"kind":"park","asked_at":"2026-10-17T14:00:20Z","choices":[{"label":"Leave it parked","choice":"park"}]}}"#;
+    let waits = r#"{"outcome":"waits","question":{"issue":12,"id":4001,"kind":"park","askedAt":"2026-10-17T14:00:20Z","choices":[{"label":"Leave it parked","choice":"park"}]}}"#;
     let script = format!(r#"[ "$*" = "factory question tehas 12" ] || exit 77; echo '{waits}'"#);
     let Ok(QuestionOutcome::Waits { question }) =
         gate_client::factory_question(&gate_running(&script), "tehas", 12).await

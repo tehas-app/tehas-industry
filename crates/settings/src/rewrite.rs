@@ -237,7 +237,7 @@ const ENERGY_SETTINGS: [&str; 3] = [
 /// as outsource (tehas#2886), the millwright's grant (tehas#2894) and the
 /// host panel (tehas#2898). Each comes with the feature as the change names
 /// it.
-const PLUGIN_SETTINGS: [(&str, &str); 25] = [
+const PLUGIN_SETTINGS: [(&str, &str); 26] = [
     ("TEHAS_WORK_DESCRIBE", "a cycle's describe"),
     ("TEHAS_WORK_FILES", "a cycle's text files"),
     ("TEHAS_WORK_ZIPS", "a cycle's zips"),
@@ -263,6 +263,7 @@ const PLUGIN_SETTINGS: [(&str, &str); 25] = [
     ("TEHAS_MILLWRIGHT_MAX_FEEDS", GRANT),
     ("TEHAS_MILLWRIGHT_MAX_RETRIES", GRANT),
     ("TEHAS_TOP", "the host panel"),
+    ("TEHAS_SPEC_PIPE", "the spec mark"),
 ];
 
 /// The prototype lab, as a change names it.

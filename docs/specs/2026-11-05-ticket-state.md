@@ -165,8 +165,12 @@ The inputs are:
    ticket flow (tehas 2.1) is a label `tehas:p-<plugin>-<phase>` that
    industry does not know. It moves the state to a phase named by that
    label, which the queue, the ticket page and Obeya (kind `phase`) show
-   as it is: never dropped, hidden or refused. A run, a planning turn, a
-   hold, a person needed or a question says more and wins. Any other
+   as it is: never dropped, hidden or refused. A label of tehas's own
+   flow says more and wins (a run, a planning turn, a refresh, shipped, a
+   person needed, a question, a pull request that waits for a merge), and
+   on the ticket page a hold does too. A phase wins over what only the
+   queue sees, its cross-project hold and an open pull request that closes
+   the issue, so the two pages agree (`queue::ticket::phase_of`). Any other
    `tehas:` label industry does not know is shown among the ticket's
    labels by its name.
 2. **An action on foreman's pages** by a signed-in person: move, pin, hold,

@@ -132,13 +132,13 @@ pub fn signin(href: &str) -> String {
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     static THEME: std::sync::LazyLock<String> =
         std::sync::LazyLock::new(|| site::theme::theme_at("/fonts/"));
-    static BUSINESS: std::sync::LazyLock<Option<String>> =
-        std::sync::LazyLock::new(|| site::theme::business().ok());
+    static PAGES: std::sync::LazyLock<Option<String>> =
+        std::sync::LazyLock::new(|| site::theme::pages().ok());
     if path == crate::assets::THEME_BEESKNEES26_CSS {
         return Some(("text/css; charset=utf-8", THEME.as_bytes()));
     }
-    if path == crate::assets::BUSINESS_CSS {
-        let css = BUSINESS.as_deref()?;
+    if path == crate::assets::PAGES_CSS {
+        let css = PAGES.as_deref()?;
         return Some(("text/css; charset=utf-8", css.as_bytes()));
     }
     if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
@@ -166,7 +166,7 @@ pub fn hashed(path: &str) -> bool {
 /// chat site's, at the same paths. Its scripts are the ones `ticket.js`
 /// imports ([`crate::assets::TICKET_JS_IMPORTS`]).
 const TICKET_ASSETS: [&str; 7] = [
-    crate::assets::BUSINESS_CSS,
+    crate::assets::PAGES_CSS,
     crate::assets::THEME_INDUSTRY_CSS,
     crate::assets::CHAT_CSS,
     crate::assets::TICKET_CSS,
