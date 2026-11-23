@@ -259,6 +259,19 @@ fn a_store_made_again_gives_the_same_id_another_key() {
     assert_ne!(k1, k2);
 }
 
+#[test]
+fn what_shaped_a_draft_is_replaced_and_kept_across_opens() {
+    let (d, s) = store();
+    let id = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    assert_eq!(s.draft_shaped_with(id).unwrap(), Vec::<String>::new());
+    s.shape_draft(id, &["Spec interview".to_owned()]).unwrap();
+    s.shape_draft(id, &["Spec interview".to_owned(), "Docs".to_owned()])
+        .unwrap();
+    drop(s);
+    let s = Store::open(&d.path().join("wizard.db")).unwrap();
+    assert_eq!(s.draft_shaped_with(id).unwrap(), ["Spec interview", "Docs"]);
+}
+
 /// A store made from `sql`, a dump of what industry v1.0.0 left on disk,
 /// opened as 2.0 opens it.
 fn left_by_1_0_0(sql: &str) -> (TestDir, Store) {
