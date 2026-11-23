@@ -7,7 +7,7 @@
   "reasons": [],
   "paused": {"local": false, "label": false},
   "limit": {"state": "ok", "cycles": 1, "plan": true, "until": "2026-10-17T14:05:00Z"},
-  "running": [{"issue": 12, "since": "2026-10-17T11:20:00Z", "step": "review"}],
+  "running": [{"issue": 12, "since": "2026-10-17T11:20:00Z", "progress": {"step": "review"}}],
   "demand": {"waiting": 2, "oldestWait": 5400},
   "hold": {"why": "limit", "text": "held by the limit: 1 cycle"},
   "room": {"cycles": 3, "maxAwaiting": 4, "slice": 2}

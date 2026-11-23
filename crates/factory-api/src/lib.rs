@@ -407,9 +407,9 @@ impl TryFrom<LimitState> for KnownLimitState {
     }
 }
 
-/// One running cycle. Where its step is (`step_number` to `step_since`)
-/// comes from tehas v0.25.0, each field left out until the driver says it;
-/// tehas 1.0 gives them under `progress` ([`hoist_progress`]). Those five
+/// One running cycle. Where its step is (`step` to `step_since`) comes under
+/// `progress` ([`hoist_progress`]), each field left out until the driver
+/// says it. Those five
 /// are shown to a person and never steer the loop, so one that does not read
 /// is none rather than a refused status: a damaged step count must not cost
 /// the loop the factory.
@@ -439,21 +439,39 @@ pub struct Running {
 
 impl<'de> Deserialize<'de> for Running {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let v = hoist_progress(Value::deserialize(d)?);
+        let v = hoist_progress(Value::deserialize(d)?, &RUNNING_PROGRESS);
         Running::deserialize(v).map_err(serde::de::Error::custom)
     }
 }
 
-/// A running cycle or a line of history with the fields of its `progress`
-/// object, where tehas 1.x gives them, at its top, where these structs keep
-/// them. A field already at the top stays as it is; anything else is left
-/// alone.
-fn hoist_progress(mut v: Value) -> Value {
-    if let Some(item) = v.as_object_mut()
-        && let Some(Value::Object(progress)) = item.remove("progress")
-    {
-        for (k, field) in progress {
-            item.entry(k).or_insert(field);
+/// The fields of a running cycle's `progress`.
+const RUNNING_PROGRESS: [&str; 6] = [
+    "step",
+    "stepNumber",
+    "stepTotal",
+    "round",
+    "roundLimit",
+    "stepSince",
+];
+
+/// The fields of a history line's `progress`.
+const CYCLE_PROGRESS: [&str; 4] = ["step", "stepNumber", "stepTotal", "round"];
+
+/// A running cycle or a line of history with the `fields` of its `progress`
+/// object at its top, where these structs keep them. Only `progress` gives
+/// them: one of `fields` at the top is dropped, and anything else in
+/// `progress` is left out. Every other field at the top, such as `cap`,
+/// stays as it is.
+fn hoist_progress(mut v: Value, fields: &[&str]) -> Value {
+    if let Some(item) = v.as_object_mut() {
+        let progress = item.remove("progress");
+        item.retain(|k, _| !fields.contains(&k.as_str()));
+        if let Some(Value::Object(progress)) = progress {
+            for (k, field) in progress {
+                if fields.contains(&k.as_str()) {
+                    item.insert(k, field);
+                }
+            }
         }
     }
     v
@@ -1241,14 +1259,14 @@ impl RefreshAsk {
     }
 }
 
-/// `tehas history --json`: what has ended, oldest first. tehas 1.0 names
-/// the list `runs`, since it holds planning turns too.
+/// `tehas history --json`: what has ended, oldest first. tehas names the
+/// list `runs`, since it holds planning turns too.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct History {
     pub(crate) api: V1,
     /// A line that does not read is left out, as tehas leaves out a line of
     /// its store it cannot read.
-    #[serde(alias = "runs", deserialize_with = "readable_items")]
+    #[serde(rename = "runs", deserialize_with = "readable_items")]
     pub cycles: Vec<Cycle>,
     #[serde(default)]
     pub next: Option<String>,
@@ -1274,11 +1292,11 @@ pub const CAP_DISK: &str = "disk";
 /// `tehas history --json` with each line kept as tehas printed it, for a
 /// reader that stores or passes on the lines rather than reading them. A
 /// list left out or null is no lines; one that is not a list does not read.
-/// The list is `runs` from tehas 1.0, as in [`History`].
+/// The list is `runs`, as in [`History`].
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct HistoryLines {
     pub(crate) api: V1,
-    #[serde(default, alias = "runs", deserialize_with = "list_or_none")]
+    #[serde(default, rename = "runs", deserialize_with = "list_or_none")]
     pub cycles: Vec<Value>,
     #[serde(default)]
     pub next: Option<String>,
@@ -1355,8 +1373,7 @@ pub enum CycleKind {
 
 /// One line of `tehas history --json`, with the fields the ticket page
 /// reads. Each is none when the line leaves it out or it does not read.
-/// Where the step was comes under `progress` from tehas 1.0
-/// ([`hoist_progress`]).
+/// Where the step was comes under `progress` ([`hoist_progress`]).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct Cycle {
@@ -1420,7 +1437,7 @@ pub struct Cycle {
 
 impl<'de> Deserialize<'de> for Cycle {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let v = hoist_progress(Value::deserialize(d)?);
+        let v = hoist_progress(Value::deserialize(d)?, &CYCLE_PROGRESS);
         Cycle::deserialize(v).map_err(serde::de::Error::custom)
     }
 }

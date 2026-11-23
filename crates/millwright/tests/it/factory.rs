@@ -43,7 +43,7 @@ case "$1 $2" in
     [ ! -e "$STUB/df-down" ] || exit 1
     full=
     [ "$2" != --full ] || full=', "full": {"places": [{"path": "'$HOME'/tehas/work", "bytes": 4096}], "docker": {"state": "unreadable"}, "stoppedContainers": 0}'
-    printf '{"api": 1, "generatedAt": "2026-11-13T10:00:00Z", "filesystems": [{"paths": ["%s/tehas"], "mount": "/", "freeBytes": 1024, "totalBytes": 9216}]%s}\n' "$HOME" "$full" ;;
+    printf '{"api": 1, "time": "2026-11-13T10:00:00Z", "filesystems": [{"paths": ["%s/tehas"], "mount": "/", "freeBytes": 1024, "totalBytes": 9216}]%s}\n' "$HOME" "$full" ;;
 esac
 "#;
 
@@ -467,9 +467,9 @@ fn a_start_refused_before_any_step_says_refused() {
     // not a work run, so neither says refused.
     f.put(
         "history.json",
-        r#"{"api":1,"cycles":[{"kind":"work","issue":6,"outcome":"parked","step":"develop"},
+        r#"{"api":1,"runs":[{"kind":"work","issue":6,"outcome":"parked","progress": {"step":"develop"}},
   {"kind":"work","issue":6,"status":78,"outcome":"refused"},{"kind":"plan","issue":5,"outcome":"refused"},
-  {"kind":"work","issue":5,"outcome":"refused","step":"review"}]}"#,
+  {"kind":"work","issue":5,"outcome":"refused","progress": {"step":"review"}}]}"#,
     );
     assert_eq!(
         f.run(&["status", "--sweep"]).grep("stopped"),
@@ -477,7 +477,7 @@ fn a_start_refused_before_any_step_says_refused() {
     );
     f.put(
         "history.json",
-        r#"{"api":1,"cycles":[{"kind":"work","issue":6,"outcome":"refused"},{"kind":"work","issue":6,"outcome":"parked","step":"develop"}]}"#,
+        r#"{"api":1,"runs":[{"kind":"work","issue":6,"outcome":"refused"},{"kind":"work","issue":6,"outcome":"parked","progress": {"step":"develop"}}]}"#,
     );
     assert_eq!(
         f.run(&["status", "--sweep"]).grep("stopped"),
@@ -588,7 +588,7 @@ fn history_is_one_compact_object_a_line_in_the_factorys_order() {
     let f = F::new();
     f.put(
         "history.json",
-        "{\"api\": 1, \"cycles\": [\n  {\"kind\": \"work\", \"issue\": 6, \"outcome\": \"parked\"},\n  {\"issue\": 7, \"kind\": \"plan\"}\n]}\n",
+        "{\"api\": 1, \"runs\": [\n  {\"kind\": \"work\", \"issue\": 6, \"outcome\": \"parked\"},\n  {\"issue\": 7, \"kind\": \"plan\"}\n]}\n",
     );
     let o = f.run(&["history"]);
     assert_eq!(
@@ -608,8 +608,8 @@ fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
     let f = F::new();
     f.put(
         "history.json",
-        r#"{"api":1,"cycles":[{"kind":"work","issue":12,"ended":"2026-01-01T00:00:00Z","outcome":"done","step":"develop","provider":false},
-  {"kind":"work","issue":12,"ended":"2026-01-02T00:00:00Z","outcome":"parked","step":"review","cap":"verify-failed","failureKind":"test","provider":true}]}"#,
+        r#"{"api":1,"runs":[{"kind":"work","issue":12,"ended":"2026-01-01T00:00:00Z","outcome":"done","progress": {"step":"develop"},"provider":false},
+  {"kind":"work","issue":12,"ended":"2026-01-02T00:00:00Z","outcome":"parked","progress": {"step":"review"},"cap":"verify-failed","failureKind":"test","provider":true}]}"#,
     );
     f.put(
         "gh.events.json",
@@ -679,7 +679,7 @@ fn eras_groups_the_runs_by_the_image_in_use_and_keeps_the_images() {
     );
     f.put(
         "history.json",
-        r#"{"api":1,"cycles":[
+        r#"{"api":1,"runs":[
   {"kind":"work","issue":1,"started":"2025-12-30T00:00:00Z","ended":"2025-12-30T00:10:00Z","cap":"x"},
   {"kind":"work","issue":2,"started":"2026-01-01T01:00:00Z","ended":"2026-01-01T01:30:00Z","pr":"u"},
   {"kind":"work","issue":3,"started":"2026-01-01T02:00:00Z","ended":"2026-01-01T02:10:00Z","cap":"verify-failed"},
