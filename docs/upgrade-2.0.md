@@ -76,6 +76,10 @@ In the settings:
   them.
 - Any `TEHAS_FIXER_<name>` line in a factory's `instance.env`,
   millwright's names before the rename. Nothing reads them.
+- `[mcp]` in `industry.toml`, the settings of industry's own MCP server,
+  which 2.0 removes. No release started it. When its `key_env` named a
+  variable other than `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, the change names
+  that variable: unset it yourself.
 
 In the secrets, each from industry's own layer and from each factory's
 layer, wherever it is set:
@@ -89,6 +93,8 @@ layer, wherever it is set:
   `INDUSTRY_WORKSHOP_CLIENT_ID`, `INDUSTRY_WORKSHOP_CLIENT_SECRET`,
   `INDUSTRY_CONCIERGE_APP_KEY` and `INDUSTRY_OAUTH_CLIENT_SECRET`.
 - `INDUSTRY_MILLWRIGHT_TOKEN`. Industry acts as the app, never as a user.
+- `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, the caller key of industry's own MCP
+  server.
 
 Each one is said as it goes. 2.0 reads none of them.
 

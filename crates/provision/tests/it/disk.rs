@@ -81,7 +81,6 @@ fn settings() -> Settings {
         concierge: None,
         wizard: None,
         obeya: None,
-        mcp: None,
         archive: None,
         warehouse: None,
         fleet: None,

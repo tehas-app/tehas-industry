@@ -210,7 +210,6 @@ fn settings_with(
         concierge: None,
         wizard: None,
         obeya: None,
-        mcp: None,
         archive: None,
         warehouse: None,
         fleet: None,
@@ -1555,9 +1554,9 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
     );
 }
 
-/// The snapshot carries what the decision read and kept, so
-/// `industry_schedule` answers from the scheduler's own record: what each
-/// factory said of itself, and the turn two of one priority take.
+/// The snapshot carries what the decision read and kept, so status answers
+/// from the scheduler's own record: what each factory said of itself, and
+/// the turn two of one priority take.
 #[tokio::test]
 async fn the_snapshot_carries_what_the_decision_saw() {
     let fake = Fake::default()

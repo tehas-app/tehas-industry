@@ -25,14 +25,12 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
-sha2.workspace = true
 tokio.workspace = true
 # Pinned to the major zero the connectors already depend on: hyper-util and
 # hyper-rustls each bring their own `tower-service`, and `Bounded` satisfies
 # hyper-util's sealed `Connect` through it. A major move by either of them
 # would leave this crate implementing a trait the client does not ask for.
 tower-service.workspace = true
-site = { path = "../site" }
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes", "schema"] }

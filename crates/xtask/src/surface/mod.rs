@@ -56,17 +56,13 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 15] = [
+pub const NOT_PUBLIC: [(&str, Why); 12] = [
     // Old keys the settings still parse, to ignore them with a note or a
     // warning.
     ("setting industry.toml [disk] pause_*", Why::Old),
     ("secret INDUSTRY_GITHUB_APP_ID", Why::Old),
     // #1401: a factory's host site is <factory>-host.
     ("setting industry.toml [workshop] host_label", Why::Old),
-    // The industry MCP server: nothing deploys it yet.
-    ("section industry.toml [mcp]", Why::Building),
-    ("setting industry.toml [mcp] *", Why::Building),
-    ("secret INDUSTRY_GATEWAY_KEY_MCP_CALLER", Why::Building),
     // Terminal chat, experimental: `[workshop] terminal_chat`, /host/cli/*
     // and the bridge answer's `chat`.
     (

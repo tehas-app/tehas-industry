@@ -4,7 +4,6 @@
 //! asks no factory anything and works while the loop holds its lock.
 
 use decision::{Priority, Seconds};
-use serde::Serialize;
 use settings::Settings;
 pub use wire::status::{API, Disk, Factory, Pool, SkillRepo, Snapshot, View};
 
@@ -171,73 +170,6 @@ fn ago(s: Seconds) -> String {
         60..3_600 => format!("{}m", s / 60),
         _ => format!("{}h", s / 3_600),
     }
-}
-
-/// One factory's place in the schedule, as `industry_schedule` answers it
-/// (docs/mcp.md): its row of the snapshot, its pool, and what follows from
-/// the two at the snapshot's own clock. Nothing here is new to the
-/// scheduler: it is what the loop wrote on its last turn.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Schedule {
-    /// The turn the snapshot was written at, and its age at `now`.
-    pub at: Seconds,
-    pub age: Seconds,
-    /// The snapshot is older than [`STOPPED_AFTER`]: the loop may have
-    /// stopped, and the limits it set have expired.
-    pub stopped: bool,
-    pub pool: SchedulePool,
-    /// The factory's row of the snapshot. Not `factory`: the server writes
-    /// that key with the factory's name on every answer, which would put the
-    /// name where the row was.
-    pub row: Factory,
-    /// When the held clock started, while it holds anything.
-    pub held_since: Option<Seconds>,
-    /// When the last limit set runs out: `limit_at` and the
-    /// `control::LIMIT_FOR` every limit is set for.
-    pub limit_until: Option<Seconds>,
-    /// The last limit set has run out at `now`.
-    pub limit_expired: bool,
-}
-
-/// The pool of a [`Schedule`]: the factory's slots are shared with the rest
-/// of it, so its ceiling and how much of it runs are what hold a factory.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct SchedulePool {
-    pub name: String,
-    pub ceiling: u32,
-    pub max_wait: Seconds,
-    /// Cycles running across the pool.
-    pub running: u32,
-}
-
-/// `factory`'s place in the schedule of `s`, read at `now`, or none for a
-/// factory the snapshot does not hold.
-pub fn schedule(s: &Snapshot, factory: &str, now: Seconds) -> Option<Schedule> {
-    let (pool, f) = s.pools.iter().find_map(|p| {
-        p.factories
-            .iter()
-            .find(|f| f.name == factory)
-            .map(|f| (p, f))
-    })?;
-    let limit_until = f
-        .limit_at
-        .map(|at| at + Seconds::from(crate::control::LIMIT_FOR));
-    let age = now - s.at;
-    Some(Schedule {
-        at: s.at,
-        age,
-        stopped: age > STOPPED_AFTER,
-        pool: SchedulePool {
-            name: pool.name.clone(),
-            ceiling: pool.ceiling,
-            max_wait: pool.max_wait,
-            running: pool.factories.iter().map(|f| f.running).sum(),
-        },
-        row: f.clone(),
-        held_since: (f.held > 0).then(|| s.at - f.held),
-        limit_until,
-        limit_expired: limit_until.is_some_and(|until| until <= now),
-    })
 }
 
 /// What `industry status` shows of `snapshot`: its view, with `installed`,
