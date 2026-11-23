@@ -417,6 +417,7 @@ mod lock;
 pub mod release_parse;
 mod rewrite;
 pub mod secrets;
+pub mod view;
 
 pub use atomic::write_atomic;
 pub use lock::{Held, Locked, lock_as};
@@ -674,7 +675,9 @@ pub struct Settings {
     /// Where the analytics copies go, when industry sets one.
     pub warehouse: Option<Warehouse>,
     /// The industries and factories industry-fleet drives, when set.
-    pub fleet: Option<Fleet>,
+    /// `[fleet]`'s industries by name, when set; industry-fleet reads them
+    /// through [`view::fleet`].
+    pub fleet: Option<BTreeMap<String, view::fleet::Industry>>,
     /// The apps industry deploys, by name.
     pub apps: BTreeMap<String, App>,
     /// The repositories whose skills industry installs beside its release's,
@@ -682,8 +685,9 @@ pub struct Settings {
     pub skills: Vec<SkillRepo>,
     /// What the night guard may patrol, when industry runs it.
     pub patrol: Option<Patrol>,
-    /// The industrial engineer, when industry runs it.
-    pub engineer: Option<Engineer>,
+    /// The industrial engineer, when industry runs it; it reads its part
+    /// through [`view::engineer`].
+    pub engineer: Option<view::engineer::Section>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`Disk::default`].
     pub disk: Disk,
@@ -801,39 +805,6 @@ fn obeya_on(factory: Option<&Factory>, workshop: Option<&Workshop>) -> bool {
         .and_then(|f| f.obeya)
         .or_else(|| workshop.map(|f| f.obeya))
         .unwrap_or(false)
-}
-
-/// `[fleet]` in industry.toml: the industries industry-fleet drives, and the
-/// factories of each, in one table per industry.
-///
-/// ```toml
-/// [fleet]
-/// [fleet.acme]                 # an industry, by name
-/// factories = ["acme-web"]     # each one a project under factories/
-/// tag = "v0.10.2"              # optional: the release the rollout moves to
-/// ```
-///
-/// An industry is a name and nothing more: every factory of this settings
-/// tree is under one `factories/`, so there is no directory to check an
-/// industry against. Each factory is checked against `factories/`, and a
-/// factory is under one industry only, since two rollouts of one factory are
-/// what the rollout lock exists to prevent. An industry named twice is a toml
-/// error, a table defined twice. Without the section nothing reads it and
-/// nothing else changes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Fleet {
-    /// The industries, by name. Never empty, or [`load`] refused the file.
-    pub industries: BTreeMap<String, FleetIndustry>,
-}
-
-/// One industry of [`Fleet`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FleetIndustry {
-    /// Its factories, in the order written. Never empty, each a project of
-    /// `factories/`, and none under another industry.
-    pub factories: Vec<String>,
-    /// The release its rollout moves to, when set. [`is_tag`] accepts it.
-    pub tag: Option<String>,
 }
 
 /// `[disk]` in industry.toml: the lines `industry disk guard` reads the
@@ -1446,39 +1417,9 @@ impl Default for WizardLimits {
     }
 }
 
-/// The industrial engineer's settings (spec `2026-11-09-cycle-scoring.md`,
-/// "Settings"): `[engineer]` in industry.toml.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Engineer {
-    /// The model that labels a cycle against a rubric.
-    pub score_model: String,
-    /// The model that checks the evidence of a label; never `score_model`.
-    pub check_model: String,
-    pub pool: String,
-    /// The factories it scores, each one of `factories/`. Every factory
-    /// when the section names none.
-    pub factories: Vec<String>,
-    pub limits: EngineerLimits,
-}
-
-/// What scoring may spend.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EngineerLimits {
-    /// The tokens scoring may spend in a UTC day, both models together.
-    pub tokens_per_day: u64,
-}
-
-impl Default for EngineerLimits {
-    fn default() -> EngineerLimits {
-        EngineerLimits {
-            tokens_per_day: 2_000_000,
-        }
-    }
-}
-
 /// The industrial engineer's name as the gateway's caller. No project may
 /// take it while `[engineer]` is set.
-pub const ENGINEER: &str = "engineer";
+const ENGINEER: &str = "engineer";
 /// The variable in industry's secrets that holds the engineer's gateway key.
 pub const ENGINEER_GATEWAY_KEY: &str = "INDUSTRY_ENGINEER_GATEWAY_KEY";
 
@@ -1727,7 +1668,17 @@ pub fn app_id_in(
     secrets: &Path,
     secret: impl FnOnce(&Path) -> Result<String, String>,
 ) -> Result<u64, String> {
-    if let Some(g) = s.github {
+    app_id_of(s.github, secrets, secret)
+}
+
+/// [`app_id_in`] of `github`, the settings' `[github]`, for a view that
+/// keeps it.
+fn app_id_of(
+    github: Option<Github>,
+    secrets: &Path,
+    secret: impl FnOnce(&Path) -> Result<String, String>,
+) -> Result<u64, String> {
+    if let Some(g) = github {
         return Ok(g.app_id);
     }
     let file = secrets.join(GITHUB_APP_ID);
@@ -4933,7 +4884,7 @@ fn key_url_problems(
     workshop: Option<&Workshop>,
     concierge: Option<&Concierge>,
     warehouse: Option<&Warehouse>,
-    engineer: Option<&Engineer>,
+    engineer: Option<&view::engineer::Section>,
     factories: &BTreeMap<String, Factory>,
 ) -> Vec<String> {
     let names = safe_hosts::Names::Under(safe_hosts::local_suffix(
@@ -5795,14 +5746,14 @@ fn warehouse(w: WarehouseFile, archive: bool, problems: &mut Vec<String>) -> Opt
     })
 }
 
-/// `[fleet]`: see [`Fleet`]. Every problem of the section is listed, and the
+/// `[fleet]`: see [`view::fleet`]. Every problem of the section is listed, and the
 /// section gives nothing back when it has one (AGENTS.md rule 2).
 fn fleet(
     f: FleetFile,
     factories: &BTreeMap<String, Factory>,
     refused: &Refused,
     problems: &mut Vec<String>,
-) -> Option<Fleet> {
+) -> Option<BTreeMap<String, view::fleet::Industry>> {
     let start = problems.len();
     if f.industries.is_empty() {
         problems.push(
@@ -5869,14 +5820,14 @@ fn fleet(
         .industries
         .into_iter()
         .map(|(name, i)| {
-            let industry = FleetIndustry {
+            let industry = view::fleet::Industry {
                 factories: i.factories.unwrap_or_default(),
                 tag: i.tag,
             };
             (name, industry)
         })
         .collect();
-    Some(Fleet { industries })
+    Some(industries)
 }
 
 /// Whether `var` holds the key of one tehas factory's MCP server: the name
@@ -6260,7 +6211,7 @@ fn engineer(
     factories: &BTreeMap<String, Factory>,
     refused: &Refused,
     problems: &mut Vec<String>,
-) -> Option<Engineer> {
+) -> Option<view::engineer::Section> {
     let start = problems.len();
     if !workshop {
         problems.push(
@@ -6321,8 +6272,8 @@ fn engineer(
             names
         }
     };
-    let d = EngineerLimits::default();
-    let limits = EngineerLimits {
+    let d = view::engineer::Limits::default();
+    let limits = view::engineer::Limits {
         tokens_per_day: e
             .limits
             .and_then(|l| l.tokens_per_day)
@@ -6337,7 +6288,7 @@ fn engineer(
     if problems.len() != start {
         return None;
     }
-    Some(Engineer {
+    Some(view::engineer::Section {
         score_model: e.score_model,
         check_model: e.check_model,
         pool: e.pool,

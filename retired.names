@@ -656,3 +656,8 @@ achievements::gate_history	#1602
 # the workshop's program under its old names.
 \bOLD_WORKSHOP_COPY\b	#1600
 industry-foreman	#1600
+# I7 step 16, first settings views: the engineer's and industry-fleet's
+# sections moved into settings::view, as view::engineer::Limits and
+# view::fleet::Industry.
+\bEngineerLimits\b	#1606
+\bFleetIndustry\b	#1606

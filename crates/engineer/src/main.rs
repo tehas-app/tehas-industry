@@ -23,6 +23,7 @@ use model_client::Gateway;
 use net::now;
 use rubrics::RubricSet;
 use serde_json::Value;
+use settings::view::engineer::Engineer;
 
 const USAGE: &str = queue::fill!(
     "usage: industry-engineer check --settings DIR [--secrets DIR]
@@ -327,7 +328,7 @@ impl FactoryReads for Reads<'_> {
 }
 
 struct Ready {
-    engineer: settings::Engineer,
+    engineer: Engineer,
     setups: Vec<(Setup, String)>,
     app: Option<(u64, String)>,
     /// Industry's gateway and the engineer's key at it.
@@ -342,23 +343,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
     for note in &s.notes {
         eprintln!("industry-engineer: {note}");
     }
-    let Some(engineer) = s.engineer.clone() else {
-        return Err(vec![
-            "industry.toml: no [engineer]; nothing is scored".to_owned(),
-        ]);
-    };
-    // load refuses [engineer] without [workshop].
-    if s.workshop.is_none() {
-        return Err(vec![
-            "industry.toml: [engineer] needs a [workshop]".to_owned(),
-        ]);
-    }
-    // load refuses [engineer] without [gateway].
-    let Some(gateway) = s.gateway.clone() else {
-        return Err(vec![
-            "industry.toml: [engineer] needs a [gateway]".to_owned(),
-        ]);
-    };
+    let engineer = Engineer::of(&s).map_err(|e| vec![e])?;
     let mut problems = Vec::new();
     let secrets = a.secrets.clone().unwrap_or_else(|| a.state.join("secrets"));
     let rubrics = scoring::shipped()
@@ -368,11 +353,13 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         .map_err(|e| problems.push(e))
         .ok();
     // [github], else the old ID beside the key, as the workshop finds it.
-    let app_id = settings::app_id_in(&s, &secrets, settings::secrets::secret).unwrap_or_else(|e| {
-        problems.push(e);
-        0
-    });
-    let setups = config::setups(&s, &engineer).unwrap_or_else(|p| {
+    let app_id = engineer
+        .app_id(&secrets, settings::secrets::secret)
+        .unwrap_or_else(|e| {
+            problems.push(e);
+            0
+        });
+    let setups = config::setups(&engineer).unwrap_or_else(|p| {
         problems.extend(p);
         Vec::new()
     });
@@ -404,10 +391,10 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         return Err(problems);
     }
     Ok(Ready {
+        gateway: (engineer.gateway.clone(), gateway_key),
         engineer,
         setups: with_keys,
         app: pem.map(|p| (app_id, p)),
-        gateway: (gateway.url, gateway_key),
         rubrics,
     })
 }

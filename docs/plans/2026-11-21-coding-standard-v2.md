@@ -872,6 +872,69 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     the table's seven names until its tests are written against its root.
 16. Settings views, one pull request per consumer, once that consumer's
     crate exists.
+    The first pull request gave the engineer and industry-fleet theirs,
+    as the two that took the most root items for the least churn: each
+    loads `Settings`, reads one section no other crate reads and a few
+    other fields, and takes the rest from the root's shared helpers.
+    `settings::view::engineer::Engineer` holds `[engineer]`, the gateway's
+    URL, the app (`app_id`, as `app_id_in` finds it) and each factory it
+    scores (name, directory, repository, domain, login);
+    `settings::view::fleet::Fleet` holds `[fleet]`'s industries, each
+    factory's planned tag and the backend's user. Each is built with
+    `of(&Settings)`, which says why there is nothing to read (no
+    `[engineer]`, no `[fleet]`). The loaded sections moved into the views'
+    modules (`view::engineer::{Section, Limits}`, `view::fleet::Industry`),
+    and `ENGINEER` became private. `Settings` still names those types in
+    public fields: five tests build a `Settings` by hand (gateway
+    config.rs, industry-loop loop.rs, provision disk.rs, lifecycle.rs and
+    create.rs), so the fields close once those load fixture trees, in the
+    step's last pull request. The settings tests of `[engineer]` and
+    `[fleet]` read the views. `settings-root-items` holds lib.rs's public
+    items, 220 to 216; `tests-reach` 263 to 266 for the three view modules.
+
+    The map, at the first pull request: the root items each consumer names
+    in its src (`settings::X` paths and `use settings::...`, not fields), and
+    those no other crate names, which its view can take. 60 root items are
+    named by no other crate (some are reached through a field or a method):
+    `App`, `Front`, `Models` and the like, the `*_DEFAULT` and `*_MAX`
+    consts, the loader's checks (`secrets_in_env`, `credentials_in_models`,
+    `is_package`, `is_user`, ...), `rewrite_industry` and
+    `rewrite_instance_env`. The ones that are consts and functions can go
+    private without a view, which is the biggest single step toward the
+    aim. Named by five or more: `load` 12, `secrets` 11, `Settings` 10,
+    `gateway_key_env` 9, `write_atomic` 9, `is_name` 8, `MILLWRIGHT` 7,
+    `GITHUB_APP_KEY`, `Tickets`, `mcp_key_env`, `Backend` 6, and
+    `dashboard_origin`, `env_value`, `Workshop`, `CHAT_NAME`, `WIZARD_KEY`,
+    `GATEWAY_KEY_MIN`, `concierge_mcp_key_env`, `Source`, `Factory`,
+    `envfile`, `CONCIERGE` 5: they stay at the root or find a shared home.
+
+    | Consumer | Names | Named by it alone |
+    | --- | --- | --- |
+    | engineer (done) | 8 | `ENGINEER_GATEWAY_KEY` (a secret's name, stays) |
+    | fleet (done) | 6 | none |
+    | provision | 40 | `CYCLE_TOKEN`, `Disk`, `DiskLine`, `Instance`, `MCP_SETTINGS`, `MODELS`, `RoleModels`, `Size`, `WAREHOUSE_ARCHIVE_KEY`, `Warehouse`, `instance_files`, `model_key_env`, `with_lines` |
+    | industry-host | 47 | `DEPLOY_TOKEN`, `GATEWAY_KEY_PREFIX`, `RELEASE_REPO_DEFAULT`, `Rewrite`, `SkillRepo`, `is_commit`, `is_skill_name`, `rewrite`, `skill_repos_text`, `unused_secrets` |
+    | service-containers | 38 | `GATEWAY_NAME`, `OBEYA_NAME`, `Obeya`, `ObeyaLimits`, `ObeyaMemory`, `ObeyaRelease`, `WIZARD_NAME`, `WORKSHOP_CONTAINER`, `workshop_files` |
+    | workshop | 33 | `NO_GITHUB`, `app_id_in`, `command_timeout`, `endpoints` |
+    | workshop-sessions | 12 | `COMMAND_TIMEOUT_DEFAULT`, `COMMAND_TIMEOUT_MIN`, `COMMAND_TIMEOUT_MAX`, `command_timeout_value` |
+    | mcp | 6 | `MCP_KEY_MIN`, `is_mcp_key_env`, `mcp_caller_key_env` (#1605 takes most) |
+    | concierge | 12 | `is_header_name`, `is_label` |
+    | xtask | 4 | `Change`, `is_instance` |
+    | wizard | 12 | `WizardLimits` |
+    | workshop-auth | 5 | `host_origin` |
+    | millwright | 5 | `is_repo_path` |
+    | patrol | 5 | `Patrol` (the workshop reads `[patrol] targets` too) |
+    | workshop-sync | 7 | none |
+    | industry-loop | 11 | none |
+    | gateway | 11 | none |
+    | industry | 24 | none |
+    | remanufacture | 4 | none |
+
+    Next: the items no other crate names, made private (no view needed);
+    then service-containers (its Obeya part first) and provision, which
+    take the most; patrol with the workshop's read of its targets; the
+    others take one to four each. The pull request's body has each
+    consumer's full list.
 17. Close: `tests-reach` at 5 or under in every crate, the edge checks at
     0 or at written departures, the crate graph redrawn, and the result
     graded under R5 and R8.
@@ -1528,3 +1591,4 @@ of main, each grade.
 | 2026-11-22 | I8, second part: the workshop's `console::Consoles` and debug output, and workshop-sync's github.rs, watch.rs, assistant.rs and flow.rs, ask mcp's named reads in factory-api's types (`Sessions`, `SessionLines`, `SessionDetail`, `LogChunk`, `StatusAnswer`); industry-mcp's `decisions` and `park-evidence` verbs (`Client::decisions_text`, `park_text`, `FactoryTool::Park`), which millwright asks in place of `call`; `StatusAnswer` reads each typed view once and keeps as given only what a reader passes on, adding `time` and `issue_lines`, with `Session::logs` (factory-api, additions only; tehas-e2e uses none of them); gate-client names industry's own reads (`industry_status`, `industry_usage`, `factory_history` into `GateHistory`) and its `Answer`, `ask` and `ask_ok` are private, the workshop's `GateAnswer`, `GATE_HISTORY_API` and `achievements::gate_history` gone into it; workshop-sync's pass-throughs `status_once`, `usage_once` and `history_once` and its second line reader `Lines::read` went, the passes calling gate-client and `Lines::of` (retired.names, #1602); millwright passes its `decisions` argument on, industry-mcp owning the limit. Callers' tests script the fake by `FactoryTool`. `mcp-tool-names` 21 to 2 (the server's); `untyped-signatures` 545 to 528; `untyped-fields` 52 to 51; `untyped-defaults` 138 to 136; the others unchanged; public items 4645 to 4643; `api/surface-1.0.txt` 1383 to 1386 names. I8 is not done: `untyped-signatures` and `untyped-fields` are not at 0 or written floors | #1602 |
 | 2026-11-22 | I12, pull request 6 (the annex's order): the upgrade floor: `industry upgrade`'s `OLDEST` is v1.0.0 (was v0.37.0), so a host neither moves to nor rolls back to a release before 1.0.0; `OLD_WORKSHOP_COPY` and "industry-chat" leave `not_a_hosts`, since no release from 1.0.0 carries either (v1.0.0's pack-release_test.sh checks it), with the pack-release comment and test lines and the millwright skill's `industry-foreman` test (now "queue without industry-workshop exits 78"); docs/upgrade-2.0.md replaces docs/upgrade-1.0.md, the operator's guide from 1.0.x with the deploy order (config-check, merge in the settings repository, then upgrade) and every name the rewrite removes; deploy/README.md's "Moving an existing industry", the v0.19.2 rule, the old container name and the 30-second status note go, and "Upgrading industry" says an upgrade starts from 1.0.x; the README points at upgrade-2.0, and the guide says that rewrite.rs owns the list and config-check shows each change on the operator's own tree; `TEHAS_WIKI` joins `PLUGIN_SETTINGS` (the product wiki left core at #1593, and tehas 2.0 ignores the line), with its fixture line; docs/contract.md's state row says 1.0.x, and "Changed in 2.0" gains "The upgrade floor is 1.0.x"; `api/surface-1.0.txt` unchanged; `OLD_WORKSHOP_COPY` and `industry-foreman` in retired.names; every checked count unchanged; public items 4644 before and after on the merged base (fbbf13e4) | #1600 |
 | 2026-11-22 | I9, tehas vendored at 6625b5f2, the tip of tehas's v2 branch (from 219cb823; 9 commits, tehas#2873, tehas#2879, tehas#2883, tehas#2884, tehas#2877, tehas#2882, tehas#2878, tehas#2876 and a port of main). What the pull changed, all from T14 (tehas#2877, the Protolab parked): `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`, `TEHAS_PROTOLAB_ZIP_HOSTS` and `TEHAS_PROTOTYPE_FILE` go from `api/settings-rules.json` (`TEHAS_PROTOLAB_URL` and `status.prototypes` from tehas's `api/surface-1.0.txt` too); `flags.protolab-zip-url` and `flags.prototype-file` from `api/api.schema.json`, the three api samples and `host/docs/api.md`; `prototype` and `prototype file` from `api/commands.txt`; `prototypes` from `api/status.schema.json`, `api/status.busy.json` and `host/docs/api.md`, with the `protolab.json` live file and the export's Protolab pages; `host/fun/business.css` renames `.s-proto` to `.s-idea` and `theme-beesknees26.css` drops `--prototype-ground`. `host/labels.tsv` keeps `tehas:prototype`, so `label::DROPPED_UPSTREAM` still holds it and no name goes to `retired.names`. The events spec (tehas#2878) and the other commits changed no vendored file. Industry read none of it (the Protolab left in #1577; the two tests with `prototypes` use it as a sample extra key), so no test or fixture changed for the pull. Industry: the config rewrite drops the Protolab's four settings, on tehas 2.0's `IGNORED`, from each factory's `instance.env` (`settings::rewrite_instance_env`, fixture `instance-env-protolab`), after `TEHAS_WIKI` (#1600); `docs/upgrade-2.0.md` lists them; the contract's "The Protolab is gone" says so, and it, the I9 Protolab note, `DROPPED_UPSTREAM`'s comment and `retired.names`' comment say T14 kept the label. Public items: `api/surface-1.0.txt` unchanged by this change; no `factory-api` item changed; public items unchanged by this change (4642 on the base after #1602) | this |
+| 2026-11-23 | I7 step 16, first pull request: settings views for the engineer and industry-fleet (`settings::view::engineer::Engineer`, `settings::view::fleet::Fleet`, each built with `of(&Settings)`); the `[engineer]` and `[fleet]` types moved into the views' modules and `ENGINEER` became private. Settings' root public items (lib.rs, as `public-items` counts them) 220 to 216, held by the new `settings-root-items` (216); `tests-reach` 263 to 266 for the three view modules. The consumer map is in step 16 | #1606 |
