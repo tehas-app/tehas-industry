@@ -20,6 +20,16 @@ fn open() -> (Store, TestDir) {
     (Store::open(&d.join("concierge.db")).unwrap(), d)
 }
 
+/// A store 1.0.x wrote, not yet opened by this build: its file, and a
+/// conversation of acme-web in it that opens with "a" and ended at `NOW`.
+fn old() -> (std::path::PathBuf, i64, TestDir) {
+    let d = dir();
+    let path = d.join("concierge.db");
+    old_draft::store(&path);
+    let a = old_draft::conversation(&path, "acme-web", &hash("a"), NOW);
+    (path, a, d)
+}
+
 fn hash(s: &str) -> [u8; 32] {
     Secret::hash(s)
 }
@@ -164,7 +174,7 @@ fn a_line_serializes_as_the_api_says() {
     assert_eq!(line["text"], "a note");
     assert_eq!(line["seq"], 1);
     assert_eq!(line["at"], NOW);
-    assert!(line.get("draft").is_none());
+    assert_eq!(line.as_object().unwrap().len(), 4, "{line}");
 }
 
 #[test]
@@ -180,32 +190,9 @@ fn a_visitor_s_line_adds_a_message_and_others_do_not() {
 }
 
 #[test]
-fn a_draft_line_is_no_longer_written() {
-    let (s, _d) = open();
-    let a = conv(&s, "a");
-    assert!(s.append(a, Kind::Draft, "t", NOW).is_err());
-}
-
-#[test]
 fn append_to_no_conversation_is_an_error() {
     let (s, _d) = open();
     assert!(s.append(99, Kind::Visitor, "x", NOW).is_err());
-}
-
-#[test]
-fn an_old_draft_is_a_line_with_its_text() {
-    let (s, d) = open();
-    let a = conv(&s, "a");
-    let id = old_draft::keep(&d.join("concierge.db"), a, "title", "body", NOW);
-    let lines = s.lines(a, 0, 10).unwrap();
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].kind, Kind::Draft);
-    let d = lines[0].draft.as_ref().unwrap();
-    assert_eq!(
-        (d.id, d.title.as_str(), d.body.as_str()),
-        (id, "title", "body")
-    );
-    assert_eq!(d.filed, None);
 }
 
 #[test]
@@ -371,10 +358,11 @@ fn a_count_of_no_conversation_is_an_error_not_zero() {
 
 #[test]
 fn sweep_removes_after_30_days_and_keeps_day_29() {
-    let (s, d) = open();
-    let a = conv(&s, "a");
-    s.append(a, Kind::Visitor, "x", NOW).unwrap();
-    old_draft::keep(&d.join("concierge.db"), a, "t", "b", NOW);
+    // A conversation of 1.0.x, so what that kept of a draft goes with it.
+    let (path, a, d) = old();
+    old_draft::line(&path, a, "visitor", "x", NOW);
+    old_draft::keep(&path, a, "t", "b", NOW);
+    let s = Store::open(&path).unwrap();
     assert_eq!(s.sweep(NOW + 29 * DAY).unwrap(), 0);
     assert_eq!(s.sweep(NOW + 30 * DAY - 1).unwrap(), 0);
     assert!(s.conversation("acme-web", &hash("a")).unwrap().is_some());
@@ -399,18 +387,17 @@ fn sweep_counts_from_the_last_message() {
 
 #[test]
 fn what_is_swept_leaves_the_disk() {
-    let (s, d) = open();
-    let a = conv(&s, "a");
-    s.append(a, Kind::Visitor, "marker-of-a-visitor", NOW)
-        .unwrap();
-    old_draft::keep(
-        &d.join("concierge.db"),
-        a,
+    let (path, a, d) = old();
+    old_draft::line(&path, a, "visitor", "marker-of-a-visitor", NOW);
+    old_draft::keep(&path, a, "marker-of-a-title", "marker-of-a-body", NOW);
+    let s = Store::open(&path).unwrap();
+    for marker in [
+        "marker-of-a-visitor",
         "marker-of-a-title",
         "marker-of-a-body",
-        NOW,
-    );
-    assert!(holds(&on_disk(&d), "marker-of-a-visitor"));
+    ] {
+        assert!(holds(&on_disk(&d), marker), "{marker}");
+    }
     s.sweep(NOW + 30 * DAY).unwrap();
     let disk = on_disk(&d);
     for marker in [
@@ -536,19 +523,15 @@ fn an_old_salt_leaves_the_disk_with_the_sweep() {
 
 #[test]
 fn stats_are_counts_only() {
-    let (s, d) = open();
-    let a = conv(&s, "a");
+    // The day's drafts are 1.0.x's count: 2.0 adds none to it.
+    let (path, old, _d) = old();
+    old_draft::keep(&path, old, "marker-of-a-title", "marker-of-a-body", NOW);
+    let s = Store::open(&path).unwrap();
+    let a = conv(&s, "b");
     let address = addr(&s, NOW);
     let day = store::day(NOW);
     s.append(a, Kind::Visitor, "marker-of-a-visitor", NOW)
         .unwrap();
-    old_draft::keep(
-        &d.join("concierge.db"),
-        a,
-        "marker-of-a-title",
-        "marker-of-a-body",
-        NOW,
-    );
     s.add_tokens(a, "acme-web", day, 12).unwrap();
     s.note_refusal("acme-web", day, "busy").unwrap();
     s.note_refusal("acme-web", day, "busy").unwrap();
@@ -676,15 +659,17 @@ fn a_turn_cut_by_a_stop_gets_its_note_and_its_message_back() {
 }
 
 #[test]
-fn a_turn_cut_after_its_card_gets_its_note() {
-    let (s, d) = open();
-    let id = conv(&s, "x");
-    s.append(id, Kind::Visitor, "a question", NOW).unwrap();
-    old_draft::keep(&d.join("concierge.db"), id, "a title", "a body", NOW);
-    assert_eq!(s.end_cut_turns(NOW + 1).unwrap(), 1);
+fn a_turn_of_1_0_that_ended_on_its_draft_is_not_ended_again() {
+    // The draft is now a line the concierge said, and a turn whose last line
+    // is one has ended.
+    let (path, id, _d) = old();
+    old_draft::line(&path, id, "visitor", "a question", NOW);
+    old_draft::keep(&path, id, "a title", "a body", NOW);
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.end_cut_turns(NOW + 1).unwrap(), 0);
     let lines = s.lines(id, 0, 10).unwrap();
-    assert_eq!(lines[1].kind, Kind::Draft);
-    assert_eq!(lines[2].kind, Kind::Note);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1].kind, Kind::Concierge);
 }
 
 #[test]
@@ -713,4 +698,234 @@ fn a_cut_turn_is_ended_once() {
     assert_eq!(s.end_cut_turns(NOW + 1).unwrap(), 1);
     assert_eq!(s.end_cut_turns(NOW + 2).unwrap(), 0);
     assert_eq!(s.lines(id, 0, 10).unwrap().len(), 2);
+}
+
+// --- a store of 1.0.x ------------------------------------------------------------
+
+const ISSUE: &str = "https://github.com/acme/web/issues/44";
+
+fn drafts_kept(path: &Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM drafts", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_store_of_1_0_opens_with_each_draft_as_a_line_the_concierge_said() {
+    let (path, a, _d) = old();
+    old_draft::line(&path, a, "visitor", "please file this", NOW + 1);
+    old_draft::line(&path, a, "concierge", "Here is a draft.", NOW + 2);
+    old_draft::keep(
+        &path,
+        a,
+        "Night mode",
+        "The page is too bright.\n\n- 'quoted' \"twice\"\n- `@alice` é",
+        NOW + 3,
+    );
+    old_draft::line(&path, a, "note", "a note", NOW + 4);
+    old_draft::line(&path, a, "visitor", "shorter", NOW + 5);
+    old_draft::keep_filed(&path, a, "Dark mode", "Too bright.", NOW + 6, Some(ISSUE));
+    old_draft::line(&path, a, "concierge", "Filed as #44.", NOW + 7);
+    let b = old_draft::conversation(&path, "acme-site", &hash("b"), NOW);
+    old_draft::keep(&path, b, "Only a draft", "", NOW + 8);
+    let before = old_draft::lines(&path, a);
+    assert_eq!(old_draft::version(&path), 0);
+
+    let s = Store::open(&path).unwrap();
+
+    assert_eq!(old_draft::version(&path), 1);
+    let after = s.lines(a, 0, 100).unwrap();
+    assert_eq!(after.len(), before.len());
+    for (line, (seq, at, kind, text)) in after.iter().zip(&before) {
+        assert_eq!((line.seq, line.at), (*seq, *at), "its place and its time");
+        if kind != "draft" {
+            assert_eq!(serde_json::to_value(line.kind).unwrap(), kind.as_str());
+            assert_eq!(&line.text, text);
+        }
+    }
+    assert_eq!(after[2].kind, Kind::Concierge);
+    assert_eq!(
+        after[2].text,
+        "I drafted this issue:\n\nNight mode\n\nThe page is too bright.\n\n- 'quoted' \"twice\"\n- `@alice` é"
+    );
+    assert_eq!(after[5].kind, Kind::Concierge);
+    assert_eq!(
+        after[5].text,
+        format!("I drafted this issue:\n\nDark mode\n\nToo bright.\n\nIt was filed as {ISSUE}")
+    );
+    let other = s.lines(b, 0, 100).unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(
+        (other[0].seq, other[0].at, other[0].kind),
+        (1, NOW + 8, Kind::Concierge)
+    );
+    assert_eq!(other[0].text, "I drafted this issue:\n\nOnly a draft");
+    // No line of the old kind is left for a reader to meet.
+    for id in [a, b] {
+        assert!(
+            old_draft::lines(&path, id)
+                .iter()
+                .all(|(_, _, kind, _)| kind != "draft")
+        );
+    }
+    // What 1.0.x counted and kept beside the lines is as it was.
+    assert_eq!(drafts_kept(&path), 3);
+    let c = s.conversation("acme-web", &hash("a")).unwrap().unwrap();
+    assert_eq!((c.id, c.last, c.messages), (a, NOW, 0));
+    let stats = s.stats(store::day(NOW)).unwrap();
+    assert_eq!(stats["factories"]["acme-web"]["drafts"], 2);
+    assert_eq!(stats["factories"]["acme-site"]["drafts"], 1);
+}
+
+#[test]
+fn a_draft_line_whose_draft_is_gone_keeps_its_title() {
+    let (path, a, _d) = old();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO lines (conversation, seq, at, kind, text, draft)
+             VALUES (?1, 1, ?2, 'draft', 'A title', 9)",
+            rusqlite::params![a, NOW],
+        )
+        .unwrap();
+    let s = Store::open(&path).unwrap();
+    let lines = s.lines(a, 0, 10).unwrap();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        (
+            lines[0].seq,
+            lines[0].at,
+            lines[0].kind,
+            lines[0].text.as_str()
+        ),
+        (1, NOW, Kind::Concierge, "A title")
+    );
+}
+
+#[test]
+fn a_store_of_1_0_with_no_draft_keeps_every_line() {
+    let (path, a, _d) = old();
+    old_draft::line(&path, a, "visitor", "a question", NOW + 1);
+    old_draft::line(&path, a, "concierge", "an answer", NOW + 2);
+    old_draft::line(&path, a, "note", "a note", NOW + 3);
+    old_draft::line(&path, a, "wizard", "Open the ticket wizard", NOW + 4);
+    let before = old_draft::lines(&path, a);
+    let s = Store::open(&path).unwrap();
+    assert_eq!(old_draft::version(&path), 1);
+    assert_eq!(old_draft::lines(&path, a), before);
+    let kinds: Vec<Kind> = s.lines(a, 0, 10).unwrap().iter().map(|l| l.kind).collect();
+    assert_eq!(
+        kinds,
+        [Kind::Visitor, Kind::Concierge, Kind::Note, Kind::Wizard]
+    );
+}
+
+#[test]
+fn the_move_is_made_once() {
+    let (path, a, _d) = old();
+    old_draft::keep_filed(&path, a, "A title", "A body.", NOW, Some(ISSUE));
+    drop(Store::open(&path).unwrap());
+    let moved = old_draft::lines(&path, a);
+    assert_eq!(
+        moved[0].3,
+        format!("I drafted this issue:\n\nA title\n\nA body.\n\nIt was filed as {ISSUE}")
+    );
+    // A line of the old kind put into a store of this version shows whether
+    // the move runs again: it does not, and no reader takes the line.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO lines (conversation, seq, at, kind, text, draft)
+             VALUES (?1, 2, ?2, 'draft', 'A title', 1)",
+            rusqlite::params![a, NOW],
+        )
+        .unwrap();
+    let s = Store::open(&path).unwrap();
+    assert_eq!(old_draft::version(&path), 1);
+    let now = old_draft::lines(&path, a);
+    assert_eq!(now[0], moved[0]);
+    assert_eq!((now[1].2.as_str(), now[1].3.as_str()), ("draft", "A title"));
+    let err = s.lines(a, 0, 10).unwrap_err();
+    assert!(err.contains("a line of kind \"draft\""), "{err}");
+}
+
+#[test]
+fn a_new_store_is_of_this_version_from_the_start() {
+    let d = dir();
+    let path = d.join("concierge.db");
+    let s = Store::open(&path).unwrap();
+    assert_eq!(old_draft::version(&path), 1);
+    let a = conv(&s, "a");
+    s.append(a, Kind::Visitor, "x", NOW).unwrap();
+    drop(s);
+    let s = Store::open(&path).unwrap();
+    assert_eq!(old_draft::version(&path), 1);
+    assert_eq!(s.lines(a, 0, 10).unwrap().len(), 1);
+    assert_eq!(
+        s.stats(store::day(NOW)).unwrap()["factories"]["acme-web"]["drafts"],
+        0
+    );
+}
+
+#[test]
+fn a_store_of_a_version_this_build_does_not_know_is_refused_and_left_as_it_is() {
+    for version in [2, 7, -1] {
+        let (path, a, _d) = old();
+        old_draft::keep(&path, a, "A title", "A body.", NOW);
+        let before = old_draft::lines(&path, a);
+        {
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+            db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        }
+        let bytes = fs::read(&path).unwrap();
+        let Err(err) = Store::open(&path) else {
+            panic!("a store of version {version} opened");
+        };
+        assert!(
+            err.contains(&format!(
+                "the store's schema is {version}, and this build reads 1"
+            )),
+            "{err}"
+        );
+        assert!(err.contains("concierge.db"), "{err}");
+        assert!(err.contains("run the release that wrote it"), "{err}");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "version {version}");
+        assert_eq!(old_draft::version(&path), version);
+        assert_eq!(old_draft::lines(&path, a), before);
+    }
+}
+
+#[test]
+fn two_that_open_a_store_of_1_0_at_once_move_it_once() {
+    // The server and `stats` are two processes on one file.
+    for _ in 0..5 {
+        let (path, a, _d) = old();
+        for i in 0..50 {
+            old_draft::keep(&path, a, &format!("Title {i}"), "A body.", NOW + i);
+        }
+        let start = std::sync::Barrier::new(4);
+        let opened: Vec<Result<usize, String>> = std::thread::scope(|scope| {
+            let hands: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        let s = Store::open(&path)?;
+                        Ok(s.lines(a, 0, 100)?.len())
+                    })
+                })
+                .collect();
+            hands.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(opened, vec![Ok(50); 4]);
+        assert_eq!(old_draft::version(&path), 1);
+        for (i, (_, _, kind, text)) in old_draft::lines(&path, a).iter().enumerate() {
+            assert_eq!(kind, "concierge");
+            assert_eq!(
+                text,
+                &format!("I drafted this issue:\n\nTitle {i}\n\nA body.")
+            );
+        }
+    }
 }

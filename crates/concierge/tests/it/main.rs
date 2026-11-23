@@ -7,7 +7,6 @@ mod old_draft;
 
 mod browser;
 mod config;
-mod draft;
 mod gate;
 mod limits;
 mod no_shell;

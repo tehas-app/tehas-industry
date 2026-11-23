@@ -26,11 +26,13 @@ concierge's request shaping and its filing (`docs/specs/2026-11-06-ticket-wizard
   visitor to sign in, and they start there in their own words.
 - A line of kind `wizard` is the card. The page shows its link only when it
   has the shape `http(s)://<host>/f/<factory>`.
-- Drafts already in a store still show as cards with the GitHub link, and
-  their lines are left out of the model's context. The filing route,
-  `POST /f/<project>/drafts/<id>/file`, was never built and still answers 404.
-  Taking the old draft cards and the filing gate out of `web.rs` and the page
-  is a follow-up of its own.
+- The draft cards are gone since 2.0 (#PRNUM), and the filing route,
+  `POST /f/<project>/drafts/<id>/file`, was never built. A draft a 1.0.x
+  store holds becomes a line the concierge said, the first time 2.0 opens
+  the store: "I drafted this issue:", its title and body, and the issue it
+  was filed as. It keeps its place in the chat, and a later turn reads it as
+  the concierge's own words. The store's `user_version` says which release
+  shaped it, 0 for 1.0.x and 1 for 2.0, and one of any other is refused.
 
 What follows about drafts, the neutral pass and filing is the design as it
 was. Where it speaks of `propose_issue`, read `offer_wizard`, which makes a

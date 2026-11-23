@@ -311,7 +311,6 @@ dependencies = [
  "settings",
  "site",
  "testing",
- "ticket-text",
  "tokio",
 ]
 

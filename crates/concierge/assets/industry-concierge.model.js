@@ -1,18 +1,14 @@
 // The concierge page's model: the words it says, which links it may make,
-// what a card offers, and what each answer of the service means for the
-// page. Pure: no DOM and no library. What it shows comes from a model, an
+// and what each answer of the service means for the page. Pure: no DOM and no library. What it shows comes from a model, an
 // issue or a stranger, so every text is drawn as text, and the one link it
 // makes it builds itself.
 
-export const WARNING = "Filing this makes it public on GitHub, under the concierge's name. Anyone can read it.";
-export const PASTE = "This text is too long for the link. Copy it, then paste it on GitHub.";
 export const ENDED = "This chat has ended. Start a new one to continue.";
 export const NOT_KEPT = "This browser will not keep this chat. It lasts until you close this page.";
 export const LOST = "The connection was lost. Trying again.";
 export const LOST_LONG = "The connection is still lost. This page keeps trying, and you can send again when it is back.";
 export const BACK = "The concierge is available again.";
 export const NOT_SENT = "The connection was lost. Your message was not sent.";
-export const NOT_FILED = "This could not be filed. You can still open it on GitHub.";
 export const WIZARD_TITLE = "Shape your request in the ticket wizard. It asks you to sign in with GitHub.";
 
 export const LINES_MAX = 100;
@@ -39,9 +35,9 @@ export const isRepo = (repo) => REPO.test(repo);
 export const issueUrl = (repo, n) => "https://github.com/" + repo + "/issues/" + n;
 
 /**
- * What a line is drawn as: the visitor's bubble, the concierge's, a draft's
- * card, the card that opens the ticket wizard, or a note for any other kind.
- * @returns {"me" | "bot" | "draft" | "wizard" | "note"}
+ * What a line is drawn as: the visitor's bubble, the concierge's, the card
+ * that opens the ticket wizard, or a note for any other kind.
+ * @returns {"me" | "bot" | "wizard" | "note"}
  */
 export function shapeOf(line) {
   switch (line.kind) {
@@ -49,8 +45,6 @@ export function shapeOf(line) {
       return "me";
     case "concierge":
       return "bot";
-    case "draft":
-      return "draft";
     case "wizard":
       return "wizard";
     default:
@@ -58,32 +52,11 @@ export function shapeOf(line) {
   }
 }
 
-/**
- * A draft's card: its text, the GitHub form when it is this project's, a
- * word to paste when the body did not fit in the link, and whether the
- * concierge may file it itself.
- */
-export function cardOf(line, repo) {
-  const link = String(line.link);
-  const ours = isRepo(repo) && link.startsWith("https://github.com/" + repo + "/issues/new?");
-  return {
-    id: String(line.id),
-    title: String(line.title),
-    body: String(line.body),
-    form: ours ? link : null,
-    paste: ours && !link.includes("&body="),
-    file: line.file === true,
-  };
-}
-
 /** The wizard card's link: the service's, from the config, and no other shape. */
 export function wizardLink(line) {
   const link = String(line.link || "");
   return WIZARD.test(link) ? link : null;
 }
-
-/** What a copy of a card gives: its title, a blank line and its body. */
-export const copyText = (card) => card.title + "\n\n" + card.body;
 
 /**
  * What a read of the lines means. `r` is the answer, `{ status, v }`, or
@@ -125,12 +98,6 @@ export function afterRead(r, tries) {
 /** Whether a closed page stays closed: a read tells with or without a secret. */
 export function stillClosed(r) {
   return !r || r.status >= 500 || (r.status === 403 && r.v.refused === "closed");
-}
-
-/** The number of the issue a filing made, or null. */
-export function filedNumber(r) {
-  const made = r && r.status === 201 && /\/issues\/([1-9]\d*)$/.exec(String(r.v.url));
-  return made ? made[1] : null;
 }
 
 /** An answer's body as JSON, an empty object when it is not one. */

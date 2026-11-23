@@ -14,21 +14,21 @@ const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 
 /// `concierge.css` as the pages name it.
-pub const CONCIERGE_CSS: &str = "/assets/concierge.3ec27932.css";
+pub const CONCIERGE_CSS: &str = "/assets/concierge.cf1bbf0c.css";
 /// `concierge.js` as the pages name it.
-pub const CONCIERGE_JS: &str = "/assets/concierge.e42d479c.js";
+pub const CONCIERGE_JS: &str = "/assets/concierge.30f5af69.js";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/assets/feed.7f9c4e66.js";
 /// `industry-ask.render.js` as the pages name it.
 pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.85860221.js";
 /// `industry-concierge.model.js` as the pages name it.
-pub const INDUSTRY_CONCIERGE_MODEL_JS: &str = "/assets/industry-concierge.model.4ab31ed9.js";
+pub const INDUSTRY_CONCIERGE_MODEL_JS: &str = "/assets/industry-concierge.model.42eed496.js";
 /// `industry-concierge.render.js` as the pages name it.
-pub const INDUSTRY_CONCIERGE_RENDER_JS: &str = "/assets/industry-concierge.render.ee67b5c7.js";
+pub const INDUSTRY_CONCIERGE_RENDER_JS: &str = "/assets/industry-concierge.render.62d9613a.js";
 /// `industry-concierge.state.js` as the pages name it.
 pub const INDUSTRY_CONCIERGE_STATE_JS: &str = "/assets/industry-concierge.state.c21cad0c.js";
 /// `industry-concierge.wire.js` as the pages name it.
-pub const INDUSTRY_CONCIERGE_WIRE_JS: &str = "/assets/industry-concierge.wire.599672ce.js";
+pub const INDUSTRY_CONCIERGE_WIRE_JS: &str = "/assets/industry-concierge.wire.8105510c.js";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/assets/kit.f86f0e8b.js";
 /// `press.js` as the pages name it.

@@ -19,14 +19,12 @@ use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
-use settings::ConciergeFactory;
 use site::{error, json, not_found, reply};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::Instant;
 
 use crate::config::Config;
-use crate::draft;
 use crate::gate::State;
 use crate::limits::{self, CALLS_AT_ONCE, Refusal, TURNS_WAITING};
 use crate::reach::{Facts, Gated};
@@ -45,7 +43,7 @@ const READ_ONLY_SECS: i64 = 86_400;
 const STORE_MAX: u64 = 256 << 20;
 const WAIT: Duration = Duration::from_secs(25);
 const REQUEST: Duration = Duration::from_secs(10);
-/// How often a read that waits looks at the gate, and for a draft made during
+/// How often a read that waits looks at the gate, and for a card made during
 /// a turn.
 const LOOK: Duration = Duration::from_secs(2);
 /// The longest a connection lives: a request, the longest wait and a reader
@@ -728,21 +726,13 @@ where
         }
     }
 
-    fn line(&self, project: &str, factory: &ConciergeFactory, line: &Line) -> Value {
+    fn line(&self, project: &str, line: &Line) -> Value {
         let mut v = json!({
             "seq": line.seq,
             "at": line.at,
             "kind": line.kind,
             "text": line.text,
         });
-        if let Some(d) = &line.draft {
-            v["id"] = json!(d.id);
-            v["title"] = json!(d.title);
-            v["body"] = json!(d.body);
-            v["link"] = json!(draft::link(&factory.repo, &d.title, &d.body));
-            // Nothing here files a draft: the wizard took filing over.
-            v["file"] = json!(false);
-        }
         // The card's link is the config's, as it is now: nothing of it was
         // stored, and nothing of it came from the model.
         if line.kind == Kind::Wizard
@@ -769,9 +759,9 @@ where
         req: Request<Incoming>,
         peer: SocketAddr,
     ) -> Response<Out> {
-        let Some(factory) = self.config.concierge.factories.get(project) else {
+        if !self.config.concierge.factories.contains_key(project) {
             return not_found();
-        };
+        }
         if !self.open(project) {
             return refusal(Refusal::Closed);
         }
@@ -802,12 +792,12 @@ where
             // With no turn running no line can come, so a place would be held
             // for nothing, by a secret that lives for 30 days.
             if !thinking || !lines.is_empty() || woken || Instant::now() >= by {
-                return self.lines_answer(project, factory, id, &lines, thinking);
+                return self.lines_answer(project, id, &lines, thinking);
             }
             if wait.is_none() {
                 wait = self.take_wait(project, &address, id);
                 if wait.is_none() {
-                    return self.lines_answer(project, factory, id, &lines, thinking);
+                    return self.lines_answer(project, id, &lines, thinking);
                 }
             }
             let look = by.min(Instant::now() + self.options.look);
@@ -843,7 +833,6 @@ where
     fn lines_answer(
         &self,
         project: &str,
-        factory: &ConciergeFactory,
         id: i64,
         lines: &[Line],
         thinking: bool,
@@ -859,10 +848,7 @@ where
                 return broken();
             }
         };
-        let lines: Vec<Value> = lines
-            .iter()
-            .map(|l| self.line(project, factory, l))
-            .collect();
+        let lines: Vec<Value> = lines.iter().map(|l| self.line(project, l)).collect();
         let state = if read_only(&c, now) {
             "read-only"
         } else {
