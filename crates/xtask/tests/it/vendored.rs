@@ -157,6 +157,10 @@ fn the_step_takes_only_the_files_it_names() {
     assert!(from_source("api/status.schema.json"));
     assert!(!from_source("api/"));
     assert!(!from_source("src/api/x.json"));
+    assert!(from_source("console/ports/Cargo.toml"));
+    assert!(from_source("console/ports/src/fake/world.rs"));
+    assert!(!from_source("console/ports/"));
+    assert!(!from_source("console/core/src/lib.rs"));
 }
 
 #[test]
@@ -656,6 +660,8 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     source.insert("host/fun/IBMPlexSans-400.woff2".into(), b"font".to_vec());
     source.insert(format!("{KIT}feed.js"), b"feed".to_vec());
     source.insert("api/status.busy.json".into(), b"{}".to_vec());
+    source.insert("console/ports/Cargo.toml".into(), b"[package]".to_vec());
+    source.insert("console/ports/src/lib.rs".into(), b"//! ports".to_vec());
     source.insert("host/env.sh".into(), b"not taken".to_vec());
 
     let (m, files) = take_commit(&at, &source_of(&top, &source), &key).unwrap();
@@ -688,6 +694,10 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
         err.ends_with("has no api/ at commit eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"),
         "{err}"
     );
+    let mut no_ports = source.clone();
+    no_ports.remove("console/ports/src/lib.rs");
+    let err = take_commit(&at, &source_of(&top, &no_ports), &key).unwrap_err();
+    assert!(err.ends_with("has no console/ports/src/lib.rs"), "{err}");
     let mut other_key = source;
     other_key.insert(
         KEY.into(),
