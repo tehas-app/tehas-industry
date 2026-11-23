@@ -33,15 +33,11 @@ pub fn programs() -> Result<Vec<&'static str>, String> {
     Ok(PROGRAMS.into_iter().chain(added_known()?).collect())
 }
 
-/// The oldest release a host moves to, back or forward: industry 1.0 upgrades
-/// from 0.37.x only. A release before the workshop rename (v0.14.0) would
-/// make a second container beside the one there, and one before 0.37.0 was
-/// never checked against this release's settings and state.
-const OLDEST: &str = "v0.37.0";
-
-/// The workshop's program under its old name, which releases before 1.0
-/// still carry beside it. A host never runs it, so it is never put in place.
-const OLD_WORKSHOP_COPY: &str = "industry-foreman";
+/// The oldest release a host moves to, back or forward: industry 2.0
+/// upgrades from 1.0.x only. A release before 1.0.0 was never checked
+/// against this release's settings and state, so going back to one is
+/// refused too.
+const OLDEST: &str = "v1.0.0";
 
 /// What was in place before the swap, so a rollback puts back only that and
 /// takes away what the host did not have.
@@ -72,15 +68,12 @@ fn added_programs(new: &Path) -> Result<Vec<String>, String> {
     Ok(added)
 }
 
-/// The programs of a release a host does not run: the laptop's, and the
-/// workshop's old names, which releases before 1.0 still carry and a host
-/// never puts in place.
+/// The programs of a release a host does not run: the laptop's.
 fn not_a_hosts() -> Result<Vec<&'static str>, String> {
     Ok(release::programs()?
         .into_iter()
         .filter(|(_, g)| *g != release::Goes::Host)
         .map(|(p, _)| p)
-        .chain([OLD_WORKSHOP_COPY, "industry-chat"])
         .collect())
 }
 

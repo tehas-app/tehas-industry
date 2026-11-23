@@ -493,7 +493,7 @@ kinds). Public within 1.x, only added to:
 - Labels and markers industry writes: `cross-project`, `tehas:millwright-escalated`, 4 markers, 4 marker actions.
 - Milestones: the title, 200 adjectives and 200 animals, the three slots, the release tracker's title and `## Parts`.
 - The analytics copy, `POST /v1/analytics/<project>` (`sends`).
-- The update from 0.37.x of the state, store and usage database. Their shapes are internal.
+- The update from 0.37.x of the state, store and usage database. Their shapes are internal. 2.0 updates from 1.0.x instead (`docs/upgrade-2.0.md`).
 
 ### Made public in this work
 

@@ -8,9 +8,7 @@
 # aarch64, INDUSTRY, GATEWAY, WORKSHOP, MCP, MILLWRIGHT, CONCIERGE, WIZARD and
 # FLEET and PATROL the built programs. FLEET, industry-fleet, is the laptop's: a host does
 # not install it. PATROL, industry-patrol, is the night guard's: the host
-# pushes it into the workshop's container. The workshop's old names,
-# industry-foreman and industry-chat, are no longer carried: every release a
-# host upgrades from knows industry-workshop.
+# pushes it into the workshop's container.
 # The programs packed are the ones crates/industry/src/release-programs
 # lists, which the upgrade reads too: a program staged here and not in the
 # list, or listed and not staged, stops the pack.
@@ -21,7 +19,7 @@
 # Exit: 0 packed, 64 a bad argument, 1 a failure.
 set -euo pipefail
 
-[ $# -eq 12 ] || { sed -n '2,22p' "$0" >&2; exit 64; }
+[ $# -eq 12 ] || { sed -n '2,19p' "$0" >&2; exit 64; }
 tag=$1 dist=$2 arch=$3
 # A release or a pre-release, the shape release.yml takes.
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $tag" >&2; exit 64; }
