@@ -57,6 +57,12 @@
 //!   ([`rewrite_instance_env`]). 1.0 refused one only in a factory
 //!   millwright decides for, so another factory may still hold one, which
 //!   nothing reads.
+//! - `[workshop] retract_links` in a factory's factory.toml: dropped
+//!   ([`rewrite_factory`]). The workshop always retracts a "blocked by" link
+//!   its app wrote that no blocked marker names any more. 1.0 read the key,
+//!   true by default, so a factory that held it `false` is named in the
+//!   change: its behaviour changes. A value that is not a bool is left for
+//!   the loader, as 1.0 refused it.
 //! - A secret of the per-role apps before the one app in `[github]`, and
 //!   millwright's own token, in any layer: unset ([`unused_secrets`]). 1.0
 //!   refused each in the shared layer at upgrade and in a factory's tokens
@@ -65,10 +71,10 @@
 //!
 //! `[fleet]` lives in industry.toml, and no key here is in a fleet table or a
 //! unit, so the rewrite reads industry.toml and each factory's
-//! `instance.env`.
+//! `factory.toml` and `instance.env`.
 //!
 //! The rewrite of a file's text is pure ([`rewrite_industry`],
-//! [`rewrite_instance_env`]). [`rewrite`]
+//! [`rewrite_factory`], [`rewrite_instance_env`]). [`rewrite`]
 //! reads a tree, and [`Rewrite::write`] and [`rewritten_copy`] are the
 //! places that write.
 
@@ -172,6 +178,41 @@ pub(crate) fn rewrite_industry(text: &str) -> Rewritten {
             "[concierge.limits] {FILED_PER_DAY} dropped: the concierge files no issues, \
              and the ticket wizard that files them has [wizard.limits] of its own"
         ));
+    }
+    if changes.is_empty() {
+        Ok((text.to_owned(), changes))
+    } else {
+        Ok((doc.to_string(), changes))
+    }
+}
+
+/// The key of a factory's `[workshop]` that held off the retraction of its
+/// app's "blocked by" links, which 2.0 removes. The rewrite names the key to
+/// take it out, so it stays off retired.names, as `[mcp]` and the
+/// instance.env settings do.
+const RETRACT_LINKS: &str = "retract_links";
+
+/// Factory `name`'s factory.toml in the 2.0 form, and what changed, as
+/// [`rewrite_industry`]. A `[workshop] retract_links` that is a bool goes;
+/// when it was `false`, the change names the factory, whose links the
+/// workshop now retracts.
+fn rewrite_factory(name: &str, text: &str) -> Rewritten {
+    let mut doc = text.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    let mut changes = Vec::new();
+    let taken = take(&mut doc, &["workshop"], RETRACT_LINKS, |v| {
+        v.as_bool().is_some()
+    });
+    match taken.as_ref().and_then(Item::as_bool) {
+        Some(true) => changes.push(format!(
+            "[workshop] {RETRACT_LINKS} dropped: the workshop always retracts a \"blocked by\" \
+             link its app wrote that no blocked marker names any more, as the key said"
+        )),
+        Some(false) => changes.push(format!(
+            "[workshop] {RETRACT_LINKS} = false dropped: on {name}'s tickets the workshop now \
+             retracts each \"blocked by\" link its app wrote that no blocked marker names any \
+             more, which the key held off; a person's link still stands"
+        )),
+        None => {}
     }
     if changes.is_empty() {
         Ok((text.to_owned(), changes))
@@ -429,6 +470,16 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
     };
     out.add(file.to_owned(), root.join(file), new, said);
     for (name, dir) in dirs {
+        let file = format!("factories/{name}/factory.toml");
+        let path = dir.join("factory.toml");
+        // A factory with no factory.toml, or one that is not TOML, is the
+        // loader's to judge, so a settings check keeps its full list.
+        if path.is_file() {
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
+            if let Ok((new, said)) = rewrite_factory(&name, &text) {
+                out.add(file, path, new, said);
+            }
+        }
         let file = format!("factories/{name}/instance.env");
         let path = dir.join("instance.env");
         // A factory with no instance.env of its own is the loader's to judge.
@@ -499,11 +550,15 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     //! The rewrite of each file, on the cleaned fixtures in
-    //! tests/fixtures/rewrite: each case is an industry.toml (`before.toml`)
-    //! or a factory's instance.env (`before.env`) before, the file after and
-    //! the changes said, one a line.
+    //! tests/fixtures/rewrite: each case is an industry.toml (`before.toml`),
+    //! a factory's factory.toml (`before.toml` in a case named `factory-*`,
+    //! of the factory [`FACTORY`]) or a factory's instance.env (`before.env`)
+    //! before, the file after and the changes said, one a line.
 
     use super::*;
+
+    /// The factory a `factory-*` case is the factory.toml of.
+    const FACTORY: &str = "acme-web";
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rewrite")
@@ -524,10 +579,15 @@ mod tests {
         fn env(text: &str) -> Rewritten {
             Ok(rewrite_instance_env(text))
         }
+        fn factory(text: &str) -> Rewritten {
+            rewrite_factory(FACTORY, text)
+        }
         for case in cases {
             let name = case.file_name().unwrap().to_string_lossy().into_owned();
             let (rewrite, ext): (fn(&str) -> Rewritten, _) = if case.join("before.env").is_file() {
                 (env, "env")
+            } else if name.starts_with("factory-") {
+                (factory, "toml")
             } else {
                 (rewrite_industry, "toml")
             };

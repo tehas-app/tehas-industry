@@ -9,7 +9,6 @@ fn fields(title: &str, place: &Place, now: &Fields, o: &Options) -> Changes {
 fn options() -> Options {
     Options {
         types: vec!["Task".into(), "Bug".into(), "Feature".into()],
-        retract: true,
     }
 }
 
@@ -76,7 +75,6 @@ fn a_type_set_by_hand_is_kept() {
 fn a_type_the_organisation_lacks_changes_nothing() {
     let o = Options {
         types: vec!["Task".into()],
-        ..Options::default()
     };
     assert_eq!(
         fields("fix: x", &Place::default(), &Fields::default(), &o).issue_type,
@@ -144,7 +142,7 @@ fn only_an_app_link_no_marker_names_is_retracted() {
 }
 
 #[test]
-fn nothing_is_retracted_unless_on_and_every_marker_reads() {
+fn nothing_is_retracted_unless_every_marker_reads() {
     let now = Fields {
         blocked_by: vec![link(11, true)],
         ..Fields::default()
@@ -153,24 +151,21 @@ fn nothing_is_retracted_unless_on_and_every_marker_reads() {
         named: None,
         ..Place::default()
     };
-    assert!(retract(&unread, &now, &options()).is_empty());
+    assert!(retract(&unread, &now).is_empty());
+    let c = fields("chore: x", &unread, &now, &options());
+    assert!(c.remove_blocked_by.is_empty(), "{c:?}");
     let read = Place {
         named: Some(vec![]),
         ..Place::default()
     };
-    assert_eq!(retract(&read, &now, &options()), [11]);
-    let off = Options {
-        retract: false,
-        ..options()
-    };
-    assert!(retract(&read, &now, &off).is_empty());
-    let c = fields("chore: x", &read, &now, &off);
-    assert!(c.remove_blocked_by.is_empty(), "{c:?}");
+    assert_eq!(retract(&read, &now), [11]);
+    let c = fields("chore: x", &read, &now, &options());
+    assert_eq!(c.remove_blocked_by, [11]);
 }
 
 #[test]
 fn a_person_s_link_is_never_retracted() {
-    // Whatever names it or not, and whatever the setting.
+    // Whatever names it or not.
     for named in [None, Some(vec![]), Some(vec![5])] {
         let now = Fields {
             blocked_by: vec![link(11, false)],
@@ -180,7 +175,7 @@ fn a_person_s_link_is_never_retracted() {
             named,
             ..Place::default()
         };
-        assert!(retract(&place, &now, &options()).is_empty());
+        assert!(retract(&place, &now).is_empty());
     }
 }
 

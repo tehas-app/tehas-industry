@@ -61,14 +61,11 @@ impl Fields {
     }
 }
 
-/// What the organisation and the App have.
+/// The issue types the organisation defines.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     /// The issue types the organisation defines.
     pub types: Vec<String>,
-    /// Whether a link the App wrote that no marker names any more is
-    /// retracted (`[workshop] retract_links`).
-    pub retract: bool,
 }
 
 /// What to write. Empty when the ticket is as it should be.
@@ -93,12 +90,12 @@ impl Changes {
     }
 }
 
-/// The App's links of `now` that `place` says no marker names any more,
-/// when `o` retracts them: the open ones only, since a closed blocker holds
-/// nothing. A person's link, a link of no seen author, and every link of a
-/// ticket whose markers do not all read stand.
-pub fn retract(place: &Place, now: &Fields, o: &Options) -> Vec<u64> {
-    let Some(named) = place.named.as_ref().filter(|_| o.retract) else {
+/// The App's links of `now` that `place` says no marker names any more: the
+/// open ones only, since a closed blocker holds nothing. A person's link, a
+/// link of no seen author, and every link of a ticket whose markers do not
+/// all read stand.
+pub fn retract(place: &Place, now: &Fields) -> Vec<u64> {
+    let Some(named) = place.named.as_ref() else {
         return Vec::new();
     };
     now.blocked_by
@@ -131,7 +128,7 @@ pub fn fields(
     {
         c.issue_type = Some(want);
     }
-    c.remove_blocked_by = retract(place, now, o);
+    c.remove_blocked_by = retract(place, now);
     for &b in &place.waits_on {
         if now.links_to(b) {
             continue;

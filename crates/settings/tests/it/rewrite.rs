@@ -105,6 +105,24 @@ fn a_file_it_cannot_read_stops_it_with_the_reason() {
     assert!(e.starts_with("industry.toml: "), "{e}");
 }
 
+/// A factory.toml that is not TOML is left for the loader, as a missing one
+/// is, so `industry settings check` keeps the loader's whole list.
+#[test]
+fn a_factory_toml_that_is_not_toml_is_left_for_the_loader() {
+    let dir = old_tree();
+    let broken = "tag = \"v1.0.0\"\n[workshop\nretract_links = false\n";
+    std::fs::write(dir.join("factories/acme-web/factory.toml"), broken).unwrap();
+    let rewrite = settings::rewrite(&dir).unwrap();
+    assert!(
+        !rewrite.files().contains(&"factories/acme-web/factory.toml"),
+        "{:#?}",
+        rewrite.files()
+    );
+    rewrite.write().unwrap();
+    assert_eq!(read(&dir.join("factories/acme-web/factory.toml")), broken);
+    assert!(settings::load(&dir).is_err());
+}
+
 #[test]
 fn the_factories_are_the_loaders_factories() {
     // The rewrite reads factories/ as the loader does, so a name the loader
