@@ -20,6 +20,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use factory_api::factory::{Backend, Factory as FactoryApi};
+use settings::view::fleet::Fleet;
 
 use crate::Seconds;
 use crate::approval::checked;
@@ -133,18 +134,16 @@ pub fn report(r: &dyn Runner, settings_dir: &Path, now: Seconds) -> Report {
         Ok(s) => s,
         Err(p) => return Report::Settings(p.0),
     };
-    let Some(fleet) = &s.fleet else {
-        return Report::Settings(vec![
-            "industry.toml: no [fleet]; name the industries industry-fleet drives".to_owned(),
-        ]);
+    let fleet = match Fleet::of(&s) {
+        Ok(f) => f,
+        Err(e) => return Report::Settings(vec![e]),
     };
-    let settings::Backend::Incus { user, .. } = &s.backend;
     let industries = fleet
         .industries
         .iter()
         .map(|(name, i)| {
-            let planned = |f: &String| s.factories.get(f).map(|f| f.tag.clone());
-            industry(r, user, name, i, &planned)
+            let planned = |f: &String| fleet.planned.get(f).cloned();
+            industry(r, &fleet.user, name, i, &planned)
         })
         .collect();
     Report::Read {
@@ -157,7 +156,7 @@ fn industry(
     r: &dyn Runner,
     user: &str,
     name: &str,
-    fleet: &settings::FleetIndustry,
+    fleet: &settings::view::fleet::Industry,
     planned: &dyn Fn(&String) -> Option<String>,
 ) -> Industry {
     let target = name.to_owned();

@@ -674,3 +674,8 @@ mcp::server	#1605
 \bSchedulePool\b	#1605
 status::schedule	#1605
 no such factory for this key	#1605
+# I7 step 16, first settings views: the engineer's and industry-fleet's
+# sections moved into settings::view, as view::engineer::Limits and
+# view::fleet::Industry.
+\bEngineerLimits\b	#1606
+\bFleetIndustry\b	#1606
