@@ -15,7 +15,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{ChatHost, History, HostMessageSet, LimitSet, OrderSet, Status};
 
-/// How long `tehasbot refresh --pr N` may take ([`Backend::refresh`]). Its
+/// How long `tehas refresh --pr N` may take ([`Backend::refresh`]). Its
 /// own calls to GitHub wait up to 20 s, and the exec into the machine comes
 /// on top. A backend runs the ask with it, and the loop bounds a flight of
 /// asks by it.
@@ -107,7 +107,7 @@ pub trait Backend {
         }
     }
 
-    /// Run `tehasbot refresh --pr <pr>` as the factory's user: ask it to
+    /// Run `tehas refresh --pr <pr> --json` as the factory's user: ask it to
     /// refresh one pull request (`control::refresh`), bounded by
     /// [`REFRESH_TIMEOUT`]. A backend that cannot says so, and the ask is
     /// made again next turn.
@@ -116,7 +116,7 @@ pub trait Backend {
         async {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "this backend runs no tehasbot refresh",
+                "this backend runs no tehas refresh",
             ))
         }
     }
@@ -210,7 +210,7 @@ impl<'a, B: Backend> Factory<'a, B> {
         self.backend.disk(self.name, full).await
     }
 
-    /// `tehasbot refresh --pr <pr>`, through the backend's own bound.
+    /// `tehas refresh --pr <pr> --json`, through the backend's own bound.
     pub async fn refresh(&self, pr: u64) -> io::Result<Output> {
         self.backend.refresh(self.name, pr).await
     }

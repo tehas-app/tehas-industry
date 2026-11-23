@@ -87,7 +87,7 @@ pub(crate) const HOST_MESSAGE: &str = "host-message";
 /// with the factory's own reason (host/docs/api.md, "Settings rules",
 /// tehas#1879, v0.29.0). [`settings_rules`] reads them.
 pub const SETTINGS_RULES: &str = "settings-rules";
-/// `tehasbot refresh --pr N` asks for the refresh of one pull request
+/// `tehas refresh --pr N` asks for the refresh of one pull request
 /// (host/docs/api.md, v0.29.0). [`refresh_pr_args`] builds it. Industry
 /// schedules every factory's refreshes this way (tehas-industry#1041).
 pub(crate) const REFRESH_PR: &str = "refresh-pr";
@@ -1155,13 +1155,19 @@ pub struct Shaping {
     pub labels: Vec<String>,
 }
 
-/// The arguments after `tehasbot` for `tehasbot refresh --pr <n>`: ask the
-/// factory to refresh pull request `n` (host/docs/api.md, "tehasbot
-/// refresh"). None for 0 or a number past [`ISSUE_MAX`].
+/// The arguments after `tehas` for `tehas refresh --pr <n> --json`: ask the
+/// factory to refresh pull request `n` (host/docs/api.md, "tehas refresh").
+/// `tehasbot refresh`, its 1.x alias, is not used. None for 0 or a number
+/// past [`ISSUE_MAX`].
 pub fn refresh_pr_args(pr: u64) -> Option<Vec<String>> {
-    (1..=ISSUE_MAX)
-        .contains(&pr)
-        .then(|| vec!["refresh".to_owned(), "--pr".to_owned(), pr.to_string()])
+    (1..=ISSUE_MAX).contains(&pr).then(|| {
+        vec![
+            "refresh".to_owned(),
+            "--pr".to_owned(),
+            pr.to_string(),
+            "--json".to_owned(),
+        ]
+    })
 }
 
 /// The arguments after `tehas` for `tehas start <issue> --json`: approve
@@ -1237,8 +1243,27 @@ impl StartAsk {
     }
 }
 
-/// What `tehasbot refresh --pr N` said, from its exit status and the first
-/// line of its standard error. An exit it does not know is
+/// What `tehas refresh --pr N --json` printed (api/refresh.schema.json), on
+/// exit 0, 3 and 1. Only what industry reads is kept.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct Refresh {
+    pub(crate) api: V1,
+    /// The request was written.
+    pub(crate) asked: bool,
+    /// Why it was not, for a person.
+    #[serde(default)]
+    pub(crate) why: Option<String>,
+}
+
+impl Refresh {
+    pub(crate) fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+/// What `tehas refresh --pr N --json` said, from its exit status, the object
+/// on its standard output and the first line of its standard error. An exit
+/// it does not know, or an object that says the other way, is
 /// [`RefreshAsk::Broken`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1261,15 +1286,26 @@ pub enum RefreshAsk {
 const DECLINED: &str = "is not refreshed: ";
 
 impl RefreshAsk {
-    pub fn from_exit(code: i32, stderr: &str) -> RefreshAsk {
+    /// The exit status decides; the object, when it reads, gives the reason
+    /// of a decline. Without one the reason is read from standard error.
+    pub fn from_exit(code: i32, stdout: &str, stderr: &str) -> RefreshAsk {
+        let said = Refresh::parse(stdout).ok();
+        if let (Some(r), 0 | 3) = (&said, code)
+            && r.asked != (code == 0)
+        {
+            return RefreshAsk::Broken(code);
+        }
         match code {
             0 => RefreshAsk::Written,
             3 => {
-                let why = stderr
-                    .split_once(DECLINED)
-                    .map_or(stderr, |(_, why)| why)
-                    .trim();
-                RefreshAsk::Declined(why.to_owned())
+                let why = said.and_then(|r| r.why).unwrap_or_else(|| {
+                    stderr
+                        .split_once(DECLINED)
+                        .map_or(stderr, |(_, why)| why)
+                        .trim()
+                        .to_owned()
+                });
+                RefreshAsk::Declined(why)
             }
             1 => RefreshAsk::Retry,
             other => RefreshAsk::Broken(other),

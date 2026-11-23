@@ -1083,7 +1083,10 @@ async fn ask_refreshes<B: Backend>(
         let (result, said) = match answer {
             Err(e) => (RefreshAsk::Retry, e.to_string()),
             Ok(o) => match o.status {
-                Some(code) => (RefreshAsk::from_exit(code, &o.stderr), o.failure()),
+                Some(code) => (
+                    RefreshAsk::from_exit(code, &String::from_utf8_lossy(&o.stdout), &o.stderr),
+                    o.failure(),
+                ),
                 None => (RefreshAsk::Retry, o.failure()),
             },
         };

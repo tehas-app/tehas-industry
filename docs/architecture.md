@@ -155,7 +155,7 @@ or the wrong one.
 | GitHub web and OAuth | github.com URLs, `/login/oauth/authorize`, `/apps/<slug>/installations/new`, manifest conversion | workshop-sync ports.rs:240-282 (`GitHubSignIn`, since I7 step 9; the workshop's github.rs:1593-1635 from step 8, auth.rs:892-905 before) and workshop-sync github.rs:899, industry-host/src/github_setup.rs |
 | GitHub Releases | release, asset and download names; release.yml with curl and jq | github-client releases.rs, download.rs; fleet releases.rs; xtask; .github/workflows/release.yml |
 | gh CLI | `gh auth token`, config.yml, hosts.yml | fleet, industry, millwright; service-containers workshop.rs (industry's before I7 step 13), workshop-sync github.rs; skills |
-| tehas, the factory (CLI) | `tehas api/status/limit/drain/history/order/start/answer/question/disk/host-message/plugin skills/export/analytics copy/update/state/setup`, `tehasbot refresh/clean`, `libexec/console`, `libexec/store` | factory-api (owner), industry backend, lifecycle, tick, disk, adopt, archive, create, millwright factory adapter, fleet report |
+| tehas, the factory (CLI) | `tehas api/status/limit/drain/history/order/start/answer/question/refresh/disk/host-message/plugin skills/export/analytics copy/update/state/setup`, `tehasbot clean`, `libexec/console`, `libexec/store` | factory-api (owner), industry backend, lifecycle, tick, disk, adopt, archive, create, millwright factory adapter, fleet report |
 | tehas, the factory (MCP server) | `factory_status`, `factory_sessions`, `factory_session`, `factory_log`, `factory_events`, `factory_decisions`, `factory_park`, `factory_issues`, `factory_endings`, `factory_stats`; `/health` | mcp::Client, factory-api::mcp; workshop, millwright, engineer, concierge |
 | tehas releases and the vendored files | `vendor/tehas`, MANIFEST (a signed tag, or on this branch an unsigned commit of tehas's `refactor/coding-standard-v2`), PIN (the one line industry includes), `vendor/tehas-front.pin`, `commands.txt`, `features.txt`, `renames-1.0.tsv`, labels.tsv, the kit | xtask (pull, `pull --commit`), site theme (web-kit's before I7 step 5), workshop assets, factory-api tests, industry create and host/front |
 | Incus | `launch`, `exec`, `file push/pull`, `config`, `query /1.0/instances/<n>/state`, `storage get`, user keys `user.industry.drain`, `user.industry.hold` | industry create, lifecycle, hold, disk, backend, host, the service modules; fleet report |
@@ -534,7 +534,7 @@ items stay internal.
 | `industry status --json` | Expected to stay; `wire::status::View` embeds factory-api's `Versions` and queue's line `Record`, so a domain refactor can change it without a schema change. Worth a guard | Obeya, dashboards, the skills, the gate's `status --json` |
 | The commands and exit statuses | Exit literals named (I7); no change of meaning expected | the skills (`skills/millwright/scripts`), operators |
 | `MW_PASS_MINUTES` and the other `millwright.env` keys | Internal by contract, yet they override the public `[workshop] pass_minutes` (settings/src/lib.rs:129,1245-1280); the owner decides which wins | the skills, operators |
-| tehasbot commands industry runs | `tehasbot refresh --pr` to `tehas refresh --pr`; `tehasbot clean` needs a public verb in tehas | tehas (proposed there, rule 1) |
+| tehasbot commands industry runs | `tehasbot refresh --pr` became `tehas refresh --pr --json` (#PRNUM); `tehasbot clean` needs a public verb in tehas | tehas (proposed there, rule 1) |
 
 ## Floors
 
