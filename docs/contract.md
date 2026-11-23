@@ -1129,8 +1129,8 @@ code, and 2.0 removes the settings with their secret.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `[[app]]` (`name`, `repo`, `factory`, `schema_floor`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted any `[[app]]`, loading a malformed one with a note, so `industry upgrade` drops every one and names each app; a 2.0 load refuses `app` with 78 as an unknown key |
-| `INDUSTRY_DEPLOY_TOKEN` | `secret` (building) | Operators who set it by hand, in the app's own layer `<app>.env`. `industry upgrade` unsets it from every layer: the shared one, millwright's and the concierge's, each factory's and each app's of `[[app]]` |
+| `[[app]]` (`name`, `repo`, `factory`, `schema_floor`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted any `[[app]]`, loading a malformed one with a note, so `industry upgrade` drops every one, and an empty `app = []`, and names each app; a 2.0 load refuses `app` with 78 as an unknown key |
+| `INDUSTRY_DEPLOY_TOKEN` | `secret` (building) | Operators who set it by hand, in the app's own layer `<app>.env`. `industry upgrade` unsets it from the shared layer, millwright's and the concierge's, each factory's and, when `industry.toml` still holds `[[app]]`, each app's. The rewrite's change line for each app names the command that unsets it by hand, for settings whose `[[app]]` was merged away first, as docs/upgrade-2.0.md's order does |
 
 Not on the list, and gone with it, all internal: `settings::App`,
 `Settings::apps`, `settings::DEPLOY_TOKEN`, the `settings::deploy_gate`

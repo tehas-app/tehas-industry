@@ -123,8 +123,8 @@ In the settings:
   that variable: unset it yourself.
 - Every `[[app]]` in `industry.toml`, with its `schema_floor`: the apps
   of epic #415's deploy commands, which were never built. Nothing read
-  them. The change names each app. 1.0 loaded a malformed app with a note,
-  so each goes whatever it holds.
+  them. The change names each app, and an empty `app = []` goes too. 1.0
+  loaded a malformed app with a note, so each goes whatever it holds.
 - `[concierge.limits] filed_per_day` in `industry.toml`. The concierge
   files no issues: the ticket wizard files them, under its own
   `[wizard.limits]`. The concierge's other limits stay.
@@ -145,8 +145,8 @@ In the concierge's store, the first time the 2.0 concierge starts or
   so the move is made once.
 
 In the secrets, each from industry's own layer, millwright's, the
-concierge's, each factory's and the own layer of each app of `[[app]]`,
-wherever it is set:
+concierge's and each factory's, and from the own layer of each app while
+`industry.toml` still holds `[[app]]`, wherever it is set:
 
 - `GH_CYCLE_TOKEN`. tehas no longer takes it. An older industry put it in
   a factory's layer.
@@ -159,12 +159,14 @@ wherever it is set:
 - `INDUSTRY_MILLWRIGHT_TOKEN`. Industry acts as the app, never as a user.
 - `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, the caller key of industry's own MCP
   server.
-- `INDUSTRY_DEPLOY_TOKEN`, an app's deploy token, which 1.0 asked for in
-  the app's own layer (`industry secrets set INDUSTRY_DEPLOY_TOKEN
-  --factory <app>`). The upgrade finds that layer by the app's name in
-  `[[app]]`, so if you merged the removal of `[[app]]` into the settings
-  repository first, unset the token yourself: `sudo industry secrets unset
-  INDUSTRY_DEPLOY_TOKEN --factory <app>`.
+- `INDUSTRY_DEPLOY_TOKEN`, an app's deploy token, from industry's own
+  layers and each factory's. 1.0 asked for it in the app's own layer
+  (`industry secrets set INDUSTRY_DEPLOY_TOKEN --factory <app>`), which
+  the upgrade finds only by the app's name in `[[app]]`. Step 2 merges
+  `[[app]]` away first, so the upgrade does not read that layer: unset the
+  token yourself. The config check's `changed` line for each app names the
+  command: `sudo industry secrets unset INDUSTRY_DEPLOY_TOKEN --factory
+  <app>`.
 
 Each one is said as it goes. 2.0 reads none of them.
 

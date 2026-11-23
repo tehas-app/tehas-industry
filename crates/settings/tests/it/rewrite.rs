@@ -385,6 +385,28 @@ fn a_tree_with_apps_loads_once_rewritten() {
     assert!(again.changes.is_empty() && again.app_layers().is_empty());
 }
 
+/// 1.0 loaded `app = []` as no apps; 2.0 refuses the key all the same, so
+/// the rewrite drops it and says so, even when nothing else changes.
+#[test]
+fn an_empty_list_of_apps_loads_once_rewritten() {
+    let dir = old_tree();
+    let industry = dir.join("industry.toml");
+    let text = read(&industry).replace("[disk]\npause_above = 92\npause_undo = 87\n", "");
+    std::fs::write(&industry, format!("app = []\n\n{text}")).unwrap();
+    assert!(settings::load(&dir).is_err());
+
+    let rewrite = settings::rewrite(&dir).unwrap();
+    assert!(rewrite.app_layers().is_empty());
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    assert!(
+        said.iter()
+            .any(|c| c.starts_with("industry.toml: [[app]] dropped: an empty list of apps")),
+        "{said:#?}"
+    );
+    rewrite.write().unwrap();
+    assert!(settings::load(&dir).is_ok());
+}
+
 /// A name `industry upgrade` unsets holds no live key: the upgrade would
 /// delete it. The per-role apps' secrets, millwright's token, every secret
 /// under the workshop's names before the renames, the MCP server's caller

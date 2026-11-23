@@ -68,12 +68,15 @@
 //!   change: its behaviour changes. A value that is not a bool is left for
 //!   the loader, as 1.0 refused it.
 //! - `[[app]]` in industry.toml, each with its `schema_floor`: dropped, each
-//!   app by name. Epic #415's deploy and rollback were never built, and 1.0
-//!   loaded a malformed app with a note, so every `[[app]]` goes whatever it
-//!   holds. Its deploy token, `INDUSTRY_DEPLOY_TOKEN`, in any layer: unset
-//!   ([`unused_secrets`]). 1.0 kept it in the app's own layer, `<app>.env`,
-//!   which is no factory's, so the upgrade reads each app's layer too
-//!   ([`Rewrite::app_layers`]).
+//!   app by name, and an empty `app = []` too. Epic #415's deploy and
+//!   rollback were never built, and 1.0 loaded a malformed app with a note,
+//!   so every `[[app]]` goes whatever it holds. Its deploy token,
+//!   `INDUSTRY_DEPLOY_TOKEN`, in any layer: unset ([`unused_secrets`]). 1.0
+//!   kept it in the app's own layer, `<app>.env`, which is no factory's, so
+//!   the upgrade reads each app's layer too ([`Rewrite::app_layers`]) while
+//!   industry.toml still holds `[[app]]`. Each app's change line names the
+//!   command that unsets the token by hand, for a tree whose `[[app]]` was
+//!   merged away before the upgrade.
 //! - A secret of the per-role apps before the one app in `[github]`, and
 //!   millwright's own token, in any layer: unset ([`unused_secrets`]). 1.0
 //!   refused each in the shared layer at upgrade and in a factory's tokens
@@ -153,30 +156,76 @@ const APP_TABLE: &str = "app";
 /// An operator set it by hand, so a 1.0.x layer may hold it.
 const DEPLOY_TOKEN: &str = "INDUSTRY_DEPLOY_TOKEN";
 
-/// The names of the apps in industry.toml's `[[app]]`, in file order, each
-/// that 1.0 could have read a layer for: a project name. An entry without
-/// one is still an app the rewrite drops.
-fn app_names(doc: &DocumentMut) -> Vec<Option<String>> {
+/// An app of industry.toml's `[[app]]`, as the rewrite reports it.
+struct App {
+    /// Its `name`, as written, when it is a string.
+    name: Option<String>,
+    /// Whether it set `schema_floor`.
+    floor: bool,
+}
+
+impl App {
+    /// The name of the layer 1.0 read its deploy token from: a project name
+    /// that is none of industry's own, as 1.0's project_layer checked it.
+    fn layer(&self) -> Option<&str> {
+        self.name
+            .as_deref()
+            .filter(|n| crate::is_name(n) && crate::reserved_factory_name(n).is_none())
+    }
+}
+
+/// The apps in industry.toml's `[[app]]`, in file order. An entry without a
+/// name, or with one that is no project name, is still an app the rewrite
+/// drops.
+fn apps_of(doc: &DocumentMut) -> Vec<App> {
     let Some(apps) = doc.get(APP_TABLE) else {
         return Vec::new();
     };
-    let named = |t: Option<&dyn toml_edit::TableLike>| {
-        t.and_then(|t| t.get("name"))
+    let app = |t: Option<&dyn toml_edit::TableLike>| App {
+        name: t
+            .and_then(|t| t.get("name"))
             .and_then(Item::as_str)
-            .filter(|n| crate::is_name(n))
-            .map(str::to_owned)
+            .map(str::to_owned),
+        floor: t.is_some_and(|t| t.contains_key("schema_floor")),
     };
     if let Some(a) = apps.as_array_of_tables() {
         a.iter()
-            .map(|t| named(Some(t as &dyn toml_edit::TableLike)))
+            .map(|t| app(Some(t as &dyn toml_edit::TableLike)))
             .collect()
     } else if let Some(a) = apps.as_array() {
         a.iter()
-            .map(|v| named(v.as_inline_table().map(|t| t as &dyn toml_edit::TableLike)))
+            .map(|v| app(v.as_inline_table().map(|t| t as &dyn toml_edit::TableLike)))
             .collect()
     } else {
         Vec::new()
     }
+}
+
+/// The change line for one dropped app. An app whose layer 1.0 could read
+/// names the command that unsets its deploy token: once the operator merges
+/// the drop into the settings repository, the upgrade no longer finds that
+/// layer from `[[app]]`.
+fn app_dropped(app: &App) -> String {
+    let who = app.name.as_ref().map_or_else(
+        || "an app without a name".to_owned(),
+        |n| format!("app {n:?}"),
+    );
+    let floor = if app.floor {
+        ", with its schema_floor"
+    } else {
+        ""
+    };
+    let mut what = format!(
+        "[[{APP_TABLE}]] {who} dropped{floor}: industry deploys no apps, \
+         and 2.0 does not read [[{APP_TABLE}]]"
+    );
+    if let Some(layer) = app.layer() {
+        what.push_str(&format!(
+            "; if {layer}.env holds {DEPLOY_TOKEN}, unset it with \
+             industry secrets unset {DEPLOY_TOKEN} --factory {layer}"
+        ));
+    }
+    what
 }
 
 /// The concierge's limit of filings a day, which 2.0 removes: the concierge
@@ -220,19 +269,17 @@ pub(crate) fn rewrite_industry(text: &str) -> Rewritten {
     }
     // 1.0 read `app` as a list of any values, so an `[[app]]` or an inline
     // array; anything else it refused, and the loader still does.
-    let apps = app_names(&doc);
+    let apps = apps_of(&doc);
     let listed = doc
         .get(APP_TABLE)
         .is_some_and(|a| a.is_array_of_tables() || a.is_array());
     if listed {
         doc.remove(APP_TABLE);
-        for app in apps {
-            let app = app.map_or_else(
-                || "an app without a name".to_owned(),
-                |n| format!("app {n:?}"),
-            );
+        changes.extend(apps.iter().map(app_dropped));
+        // 1.0 loaded `app = []` with no apps; 2.0 refuses the key all the same.
+        if apps.is_empty() {
             changes.push(format!(
-                "[[{APP_TABLE}]] {app} dropped, with its schema_floor: industry deploys no apps, \
+                "[[{APP_TABLE}]] dropped: an empty list of apps; industry deploys no apps, \
                  and 2.0 does not read [[{APP_TABLE}]]"
             ));
         }
@@ -574,10 +621,15 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
     let doc = text
         .parse::<DocumentMut>()
         .map_err(|e| format!("{file}: {e}"))?;
-    for app in app_names(&doc).into_iter().flatten() {
-        let ours = crate::reserved_factory_name(&app).is_some();
-        if !ours && !out.factories.contains(&app) && !out.app_layers.contains(&app) {
-            out.app_layers.push(app);
+    for app in apps_of(&doc) {
+        let Some(layer) = app.layer() else { continue };
+        let known = out
+            .factories
+            .iter()
+            .chain(&out.app_layers)
+            .any(|n| n == layer);
+        if !known {
+            out.app_layers.push(layer.to_owned());
         }
     }
     Ok(out)
