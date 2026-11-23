@@ -229,10 +229,12 @@ pub struct QuestionAsked {
     pub choices: Vec<QuestionChoice>,
 }
 
-/// The state of a limit, as `tehas limit --json` prints it.
+/// The state of a limit, as `tehas limit --json` prints it: the payload's
+/// copy of tehas's word, named apart from factory-api's `LimitState`, which
+/// also reads a word industry does not know.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum LimitState {
+pub enum LimitWord {
     None,
     Ok,
     Expired,
@@ -252,7 +254,7 @@ pub struct LimitChanged {
         skip_serializing_if = "Option::is_none"
     )]
     pub set: Option<At>,
-    pub state: LimitState,
+    pub state: LimitWord,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cycles: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

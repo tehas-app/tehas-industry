@@ -5,7 +5,7 @@
 use factory_api::{History, Limit, LimitSet};
 use serde_json::{Value, json};
 use wire::events::witness::{Gap, Witness, line_events, started_of};
-use wire::events::{Envelope, Event, LimitState, Name, rfc3339};
+use wire::events::{Envelope, Event, LimitWord, Name, rfc3339};
 
 const HISTORY: &str = include_str!("../../../../vendor/tehas/api/history.sample.json");
 
@@ -300,7 +300,7 @@ fn a_clear_and_a_drain_are_changes() {
     else {
         panic!("a clear is a change");
     };
-    assert_eq!(p.state, LimitState::None);
+    assert_eq!(p.state, LimitWord::None);
     assert_eq!(p.until, None);
     // A drain, held until cleared.
     let drain = factory_api::LimitShow::parse(

@@ -20,7 +20,7 @@ use factory_api::{Cycle, CycleKind, History, Limit, LimitSet, Running};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    At, CycleEnded, CycleParked, CycleStarted, Event, Key, LimitChanged, LimitState, Name, Payload,
+    At, CycleEnded, CycleParked, CycleStarted, Event, Key, LimitChanged, LimitWord, Name, Payload,
 };
 
 /// The most (name, key) pairs kept per factory. The oldest by `at` go
@@ -60,7 +60,7 @@ struct Seen {
 /// The limit as industry last knew it, with what is compared.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Known {
-    state: LimitState,
+    state: LimitWord,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cycles: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,14 +94,14 @@ impl Known {
     }
 }
 
-impl LimitState {
+impl LimitWord {
     /// Whether there is a limit: none, unreadable, or one. An expiry keeps
     /// the limit; time passing changes nothing a person wrote.
     fn presence(self) -> u8 {
         match self {
-            LimitState::None => 0,
-            LimitState::Unreadable => 1,
-            LimitState::Ok | LimitState::Expired => 2,
+            LimitWord::None => 0,
+            LimitWord::Unreadable => 1,
+            LimitWord::Ok | LimitWord::Expired => 2,
         }
     }
 }
@@ -237,7 +237,7 @@ impl Witness {
     /// The limit industry set at `at` with `tehas limit set`.
     pub fn limit_set(&mut self, set: &LimitSet, at: At) -> Option<Event> {
         let next = Known {
-            state: LimitState::Ok,
+            state: LimitWord::Ok,
             cycles: Some(set.cycles),
             plan: Some(set.plan),
             reason: Some(set.reason.clone()),
@@ -373,13 +373,13 @@ fn seq_of(cursor: &str) -> Option<u64> {
     cursor.rsplit('-').next()?.parse().ok()
 }
 
-fn state_of(limit: &Limit) -> Option<LimitState> {
+fn state_of(limit: &Limit) -> Option<LimitWord> {
     use factory_api::LimitState as S;
     match limit.state {
-        S::None => Some(LimitState::None),
-        S::Ok => Some(LimitState::Ok),
-        S::Expired => Some(LimitState::Expired),
-        S::Unreadable => Some(LimitState::Unreadable),
+        S::None => Some(LimitWord::None),
+        S::Ok => Some(LimitWord::Ok),
+        S::Expired => Some(LimitWord::Expired),
+        S::Unreadable => Some(LimitWord::Unreadable),
         _ => None,
     }
 }

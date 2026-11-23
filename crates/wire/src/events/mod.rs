@@ -31,7 +31,7 @@ pub mod witness;
 
 pub use dispatch::{Builder, Dispatcher, Fault, Heard, LOG, Raised};
 pub use payloads::{
-    CycleEnded, CycleId, CycleParked, CycleStarted, End, How, LimitChanged, LimitState,
+    CycleEnded, CycleId, CycleParked, CycleStarted, End, How, LimitChanged, LimitWord,
     QuestionAsked, QuestionChoice, QuestionKind, Stop,
 };
 
