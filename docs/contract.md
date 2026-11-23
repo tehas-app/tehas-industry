@@ -919,7 +919,7 @@ strict, and Obeya raises none of them (tehas-obeya#102).
 The concierge files no issues: the ticket wizard took filing over, and a
 draft card from before it only links to GitHub's form. 1.0 still read
 `[concierge.limits] filed_per_day`, though only to refuse a 0. 2.0 removes
-the key with the concierge's filing code (#PRNUM).
+the key with the concierge's filing code (#1619).
 
 | Removed | Kind | Readers |
 | --- | --- | --- |

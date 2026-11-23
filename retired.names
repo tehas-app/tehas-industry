@@ -701,9 +701,9 @@ create::instance_env	#1607
 # the key from a 1.0.x industry.toml (settings::rewrite_industry). may_file,
 # mark_filed, note_filed and filed_body stay off this list: the wizard and
 # millwright have their own.
-\bfiled_per_day\b	#PRNUM
-\bADDRESS_FILED\b	#PRNUM
-\baddress_filed\b	#PRNUM
-\bfactory_filed\b	#PRNUM
-\badd_draft\b	#PRNUM
-\bclosed_outside_a_round\b	#PRNUM
+\bfiled_per_day\b	#1619
+\bADDRESS_FILED\b	#1619
+\baddress_filed\b	#1619
+\bfactory_filed\b	#1619
+\badd_draft\b	#1619
+\bclosed_outside_a_round\b	#1619
