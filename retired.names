@@ -420,8 +420,8 @@ protolab	#1577
 \bALL_HANDS\b	#1584
 another project is all-hands	#1584
 another factory is all-hands	#1584
-tehas:all-hands	tehas#2881
-\ballHands\b	tehas#2881
+tehas:all-hands	#1610
+\ballHands\b	#1610
 
 # The workshop's GitHub sync, store, board and ports, moved to workshop-sync
 # in #1578: callers name workshop_sync::<module>. The stand-in traits and
