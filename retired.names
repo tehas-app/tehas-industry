@@ -651,3 +651,8 @@ achievements::gate_history	#1602
 \busage_once\b	#1602
 \bhistory_once\b	#1602
 \bLines::read\b	#1602
+# The upgrade floor from 0.37.x, removed at I12's sixth pull request:
+# industry 2.0 upgrades from 1.0.x only, and no release from 1.0.0 carries
+# the workshop's program under its old names.
+\bOLD_WORKSHOP_COPY\b	#1600
+industry-foreman	#1600
