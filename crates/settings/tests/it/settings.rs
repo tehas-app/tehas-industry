@@ -4040,8 +4040,8 @@ fn obeyas_door_is_caddy_on_the_bridge_never_obeyas_container() {
     assert_eq!(door, "192.0.2.1:80".parse().unwrap());
     let (bridge, _) = settings::bridge::bridge(&s).unwrap();
     assert_ne!(door.ip(), settings::bridge::obeya_address(bridge));
-    let mut s = s;
-    s.obeya = None;
+    // The same tree without `[obeya]` has no door.
+    let s = workshop_repo().load().unwrap();
     assert!(settings::bridge::obeya_door(&s).is_err());
 }
 
@@ -4246,7 +4246,7 @@ fn obeya_shares_millwrights_pool() {
         "{problems:#?}"
     );
     repo.write("industry.toml", &format!("{text}{OBEYA}"));
-    assert!(repo.load().unwrap().obeya.is_some());
+    assert!(repo.load().unwrap().obeya_on());
 }
 
 #[test]
@@ -4266,7 +4266,7 @@ fn obeya_and_the_wizard_need_their_own_origins() {
     );
     repo.write("industry.toml", &format!("{text}{WIZARD}"));
     let s = repo.load().unwrap();
-    assert!(s.obeya.is_some() && s.wizard.is_some());
+    assert!(s.obeya_on() && s.wizard.is_some());
     // The wizard's host on another port is still the wizard's host.
     repo.write(
         "industry.toml",
@@ -4315,7 +4315,7 @@ fn obeya_needs_a_host_of_its_own() {
             ),
         );
     }
-    assert!(with_landing(OBEYA).load().unwrap().obeya.is_some());
+    assert!(with_landing(OBEYA).load().unwrap().obeya_on());
 }
 
 #[test]
@@ -4829,8 +4829,12 @@ fn wizard_is_on_while_the_wizard_field_is_some() {
 
 #[test]
 fn obeya_is_on_while_the_obeya_field_is_some() {
+    // The field is the loader's alone, so the same tree without `[obeya]`
+    // stands for it set to none.
     let s = obeya_repo().load().unwrap();
-    feature_follows_its_field(s, "obeya", |s| s.obeya = None);
+    assert!(s.features().contains(&"obeya"), "{:?}", s.features());
+    let s = workshop_repo().load().unwrap();
+    assert!(!s.features().contains(&"obeya"), "{:?}", s.features());
 }
 
 #[test]

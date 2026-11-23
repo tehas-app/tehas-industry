@@ -58,36 +58,33 @@ fn settings() -> Settings {
             },
         )
     };
-    Settings {
-        models: Default::default(),
-        backend: settings::Backend::Incus {
-            user: "tehas".to_owned(),
-            image: settings::IMAGE_DEFAULT.to_owned(),
-            source: settings::Source::Checkout {
-                platform: "/srv/tehas".to_owned(),
-            },
+    let mut s = common::loaded();
+    s.models = Default::default();
+    s.backend = settings::Backend::Incus {
+        user: "tehas".to_owned(),
+        image: settings::IMAGE_DEFAULT.to_owned(),
+        source: settings::Source::Checkout {
+            platform: "/srv/tehas".to_owned(),
         },
-        pools: BTreeMap::new(),
-        sizes: BTreeMap::new(),
-        factories: BTreeMap::from([factory("acme-web"), factory("acme-docs")]),
-        gateway: None,
-        millwright: None,
-        workshop: None,
-        notes: Vec::new(),
-        refused: Default::default(),
-        github: Some(settings::Github { app_id: 1 }),
-        concierge: None,
-        wizard: None,
-        obeya: None,
-        archive: None,
-        warehouse: None,
-        fleet: None,
-        disk: Disk::default(),
-        developers: Default::default(),
-        skills: Default::default(),
-        patrol: None,
-        engineer: None,
-    }
+    };
+    s.pools = BTreeMap::new();
+    s.sizes = BTreeMap::new();
+    s.factories = BTreeMap::from([factory("acme-web"), factory("acme-docs")]);
+    s.gateway = None;
+    s.millwright = None;
+    s.workshop = None;
+    s.notes = Vec::new();
+    s.refused = Default::default();
+    s.github = Some(settings::Github { app_id: 1 });
+    s.concierge = None;
+    s.wizard = None;
+    s.archive = None;
+    s.warehouse = None;
+    s.disk = Disk::default();
+    s.developers = Default::default();
+    s.skills = Default::default();
+    s.patrol = None;
+    s
 }
 
 /// `df -Pk` of a file system of `total` bytes with `free` free.

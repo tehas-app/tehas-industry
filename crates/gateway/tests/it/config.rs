@@ -152,6 +152,13 @@ fn the_rest_of_the_file() {
 
 // --- From industry's settings -----------------------------------------------
 
+/// The example tree, loaded. It has no `[engineer]`, `[fleet]` or `[obeya]`,
+/// fields only the loader sets; a test sets the public fields it needs.
+fn loaded() -> settings::Settings {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    settings::load(&root).unwrap()
+}
+
 /// Two factories in pool main: one uses industry's models, the other has
 /// its own `models.json` and so is no caller.
 fn industry(dir: &std::path::Path) -> settings::Settings {
@@ -187,58 +194,55 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
     let web = factory("acme-web");
     let own = factory("acme-own");
     std::fs::write(own.dir.join("models.json"), "{}").unwrap();
-    settings::Settings {
-        models: Default::default(),
-        backend: settings::Backend::Incus {
-            user: "tehas".to_owned(),
-            image: settings::IMAGE_DEFAULT.to_owned(),
-            source: settings::Source::Checkout {
-                platform: "/srv/tehas".to_owned(),
-            },
+    let mut s = loaded();
+    s.models = Default::default();
+    s.backend = settings::Backend::Incus {
+        user: "tehas".to_owned(),
+        image: settings::IMAGE_DEFAULT.to_owned(),
+        source: settings::Source::Checkout {
+            platform: "/srv/tehas".to_owned(),
         },
-        pools: BTreeMap::from([(
+    };
+    s.pools = BTreeMap::from([(
+        "main".to_owned(),
+        settings::Pool {
+            ceiling: 1,
+            max_wait: 86_400,
+            stuck_after: settings::STUCK_AFTER_DEFAULT,
+            budget: settings::Budget::default(),
+        },
+    )]);
+    s.sizes = BTreeMap::new();
+    s.factories = BTreeMap::from([("acme-web".to_owned(), web), ("acme-own".to_owned(), own)]);
+    s.gateway = Some(settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: Some("/tmp/records.jsonl".into()),
+        servers: BTreeMap::from([(
             "main".to_owned(),
-            settings::Pool {
-                ceiling: 1,
-                max_wait: 86_400,
-                stuck_after: settings::STUCK_AFTER_DEFAULT,
-                budget: settings::Budget::default(),
-            },
+            vec![settings::Server {
+                models: Default::default(),
+                url: "https://llm.example/v1".to_owned(),
+                token_env: Some("INDUSTRY_MODEL_TOKEN_MAIN".to_owned()),
+            }],
         )]),
-        sizes: BTreeMap::new(),
-        factories: BTreeMap::from([("acme-web".to_owned(), web), ("acme-own".to_owned(), own)]),
-        gateway: Some(settings::Gateway {
-            listen: "192.0.2.1:8480".parse().unwrap(),
-            url: "http://192.0.2.1:8480".to_owned(),
-            records: Some("/tmp/records.jsonl".into()),
-            servers: BTreeMap::from([(
-                "main".to_owned(),
-                vec![settings::Server {
-                    models: Default::default(),
-                    url: "https://llm.example/v1".to_owned(),
-                    token_env: Some("INDUSTRY_MODEL_TOKEN_MAIN".to_owned()),
-                }],
-            )]),
-            models: "{}".to_owned(),
-            catalog: None,
-        }),
-        millwright: None,
-        workshop: None,
-        notes: Vec::new(),
-        refused: BTreeMap::new(),
-        github: Some(settings::Github { app_id: 1 }),
-        concierge: None,
-        wizard: None,
-        obeya: None,
-        archive: None,
-        warehouse: None,
-        fleet: None,
-        disk: Default::default(),
-        developers: Default::default(),
-        skills: Default::default(),
-        patrol: None,
-        engineer: None,
-    }
+        models: "{}".to_owned(),
+        catalog: None,
+    });
+    s.millwright = None;
+    s.workshop = None;
+    s.notes = Vec::new();
+    s.refused = BTreeMap::new();
+    s.github = Some(settings::Github { app_id: 1 });
+    s.concierge = None;
+    s.wizard = None;
+    s.archive = None;
+    s.warehouse = None;
+    s.disk = Default::default();
+    s.developers = Default::default();
+    s.skills = Default::default();
+    s.patrol = None;
+    s
 }
 
 #[test]

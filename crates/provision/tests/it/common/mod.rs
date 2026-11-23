@@ -13,6 +13,13 @@ use provision::create::Runner;
 pub use testing::fake_github_app::{GitHub, MINTED};
 use testing::fake_host::{self, Reply};
 
+/// The example tree, loaded. It has no `[engineer]`, `[fleet]` or `[obeya]`,
+/// fields only the loader sets; a test sets the public fields it needs.
+pub fn loaded() -> settings::Settings {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    settings::load(&root).unwrap()
+}
+
 /// The fake host, with a fake GitHub its runner asks.
 #[derive(Default)]
 pub struct Host(fake_host::Host, pub GitHub);
