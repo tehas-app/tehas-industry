@@ -1,32 +1,26 @@
 //! `Notices` as one fixed line on stderr per notice, in industry's words:
-//! no supplier text, no account id, no token. A notice says once what
-//! changed: the same notice is not said again in one program run until
-//! something else was said of the same state. So an outage is said when it
-//! starts and when it ends, however many handles and calls saw it, and a
-//! new outage after a recovery is said again. A ledger that is down, a
-//! token not dropped and a notice of a newer kind are said once a program.
+//! no supplier text, no account id, no token. A change of state is said
+//! each time it is given: it comes from a `swap_health` this process won,
+//! which already says one change once across every process, so a sink that
+//! held it back could leave a real outage said by no one. (While the
+//! ledger is down, `health::Watch` holds back its own repeats.) A ledger
+//! that is down, a token not dropped and a notice of a newer kind are said
+//! once a program: the record of those holds one entry per host and kind,
+//! so it is bounded by the hosts a program calls, three kinds each.
 
 use std::io::Write;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use tehas_ports::{Health, Holder, HostId, Notice, Notices, Passing, Pool, Whose};
 
-/// What a program has said: the last line under each key.
+/// The once-a-program notices a program has said, by host and kind.
 #[derive(Debug, Default)]
-pub(crate) struct Said(Vec<(Key, String)>);
+pub(crate) struct Said(Vec<(HostId, &'static str)>);
 
-/// What a line is said of. A change of state is keyed by the state it
-/// changes; a notice about the ledger or the store by its kind alone.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Key {
-    State(HostId, Whose),
-    Once(HostId, &'static str),
-}
-
-/// The lines said by every sink of this program.
+/// The once-a-program notices said by every sink of this program.
 static PROGRAM: LazyLock<Arc<Mutex<Said>>> = LazyLock::new(Arc::default);
 
-/// The sink: each notice's line, said once, to `out`.
+/// The sink: each notice's line, to `out`.
 pub(crate) struct StderrNotices {
     out: Mutex<Box<dyn Write + Send>>,
     said: Arc<Mutex<Said>>,
@@ -34,7 +28,8 @@ pub(crate) struct StderrNotices {
 
 impl StderrNotices {
     /// The program's sink, to stderr. Every sink made this way shares what
-    /// was said, so a notice is said once a program however many are made.
+    /// was said, so a once-a-program notice is said once however many are
+    /// made.
     pub(crate) fn program() -> StderrNotices {
         StderrNotices::to(Box::new(std::io::stderr()), PROGRAM.clone())
     }
@@ -54,24 +49,26 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Notices for StderrNotices {
     fn notice(&self, n: Notice) {
-        let (key, line) = say(&n);
+        let (once, line) = say(&n);
         let mut said = lock(&self.said);
-        match said.0.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, last)) if *last == line => return,
-            Some((_, last)) => *last = line.clone(),
-            None => said.0.push((key, line.clone())),
+        if let Some(kind) = once {
+            if said.0.iter().any(|(h, k)| *h == n.host && *k == kind) {
+                return;
+            }
+            said.0.push((n.host.clone(), kind));
         }
-        // Written while `said` is held, so two threads never both say it.
-        // A sink that cannot write has nowhere else to say so.
+        // Written while `said` is held, so two threads never both say a
+        // once-a-program notice. A sink that cannot write has nowhere else
+        // to say so.
         let _ = writeln!(lock(&self.out), "{line}");
     }
 }
 
-/// The key a notice is said under, and its line.
-fn say(n: &Notice) -> (Key, String) {
+/// The kind a once-a-program notice is said once under, and its line.
+fn say(n: &Notice) -> (Option<&'static str>, String) {
     let host = name(&n.host);
-    let state = || Key::State(n.host.clone(), n.whose.clone());
-    let once = |kind| Key::Once(n.host.clone(), kind);
+    let state = || None;
+    let once = Some;
     let of = whose(&n.whose);
     let (key, what) = match n.what {
         Health::Unavailable(why) => (state(), format!("{of} is out: {}", passing(why))),
@@ -241,24 +238,19 @@ mod tests {
         }
     }
 
-    // The same notice, from many handles or calls, is said once; a change
-    // after it is said, and so is the next outage after a recovery.
+    // A change of state comes from a swap this process won, so each is
+    // said, the same words again included.
     #[test]
-    fn a_notice_is_said_once_until_its_state_changes() {
+    fn a_change_of_state_is_said_each_time() {
         let (s, out) = sink();
         let out_now = || notice(Whose::Host, Health::Unavailable(Passing::Server), 5);
         s.notice(out_now());
-        s.notice(out_now());
-        s.notice(notice(Whose::Host, Health::Unavailable(Passing::Server), 9));
-        s.notice(notice(Whose::Holder(ours()), Health::SignedOut, 9));
         s.notice(notice(Whose::Host, Health::Recovered, 10));
-        s.notice(notice(Whose::Host, Health::Recovered, 11));
         s.notice(out_now());
         assert_eq!(
             out.lines(),
             [
                 "github: github.com: the host is out: it fails",
-                "github: github.com: the factory's account is signed out: its credential is no longer good",
                 "github: github.com: the host works again",
                 "github: github.com: the host is out: it fails",
             ]
@@ -281,9 +273,9 @@ mod tests {
         assert_eq!(down, 1);
     }
 
-    // Two sinks of one program share what was said.
+    // Two sinks of one program share what was said once a program.
     #[test]
-    fn sinks_of_one_program_say_a_notice_once() {
+    fn sinks_of_one_program_say_a_once_notice_once() {
         let out = Buffer::default();
         let said: Arc<Mutex<Said>> = Arc::default();
         let one = StderrNotices::to(Box::new(out.clone()), said.clone());
@@ -300,7 +292,10 @@ mod tests {
         ));
         two.notice(notice(Whose::Host, Health::LedgerDown, 2));
         one.notice(notice(Whose::Host, Health::LedgerDown, 3));
-        assert_eq!(out.lines().len(), 2, "{:?}", out.lines());
+        two.notice(notice(Whose::Host, Health::TokenNotDropped, 3));
+        one.notice(notice(Whose::Host, Health::TokenNotDropped, 4));
+        // Both changes, one LedgerDown, one TokenNotDropped.
+        assert_eq!(out.lines().len(), 4, "{:?}", out.lines());
     }
 
     #[test]

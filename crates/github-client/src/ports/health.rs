@@ -16,11 +16,16 @@
 //! A ledger that cannot be read or written never reads as healthy: the
 //! check reads it as failing (`Checked::Down`), and a change seen while it
 //! is down is still said (its notice as if the swap had won, from
-//! `Healthy`), with one `LedgerDown` notice. A call is not held because
-//! the ledger is down: GitHub answers a spent pool itself.
+//! `Healthy`), with one `LedgerDown` notice; while it stays down, this
+//! watch says such a notice once until it says another of the same state.
+//! A call is not held because the ledger is down, with one exception: a
+//! spent pool this watch has itself seen GitHub answer is held, from its
+//! own memory, until the `until` GitHub gave, so a program does not hammer
+//! GitHub after a rate limit just because the file is broken. That memory
+//! is this process's alone and is read only while the ledger is down.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tehas_ports::{
     At, Budget, Failure, Got, Health, HealthState, Holder, HostId, Ledger, LedgerDown, Notice,
@@ -33,8 +38,13 @@ use crate::meter::Headers;
 /// How many seconds of failed calls the ledger keeps: the check's window.
 pub(crate) const FAILURES_KEPT: u32 = 600;
 
-/// The time, from the caller: the laws and the tests give their own.
-pub(crate) type Clock = Arc<dyn Fn() -> At + Send + Sync>;
+pub(crate) use super::ledger::Clock;
+
+/// How many spent pools, and how many states said while the ledger is down,
+/// a watch remembers: one per holder and pool or per holder is all it
+/// needs, and the oldest goes first past this, so neither list grows with
+/// each person or anonymous caller.
+const REMEMBERED_MAX: usize = 64;
 
 /// What one site keeps its health through: the host and realm its notices
 /// name, the project its failures are kept for, the ledger and the sink
@@ -47,6 +57,10 @@ pub(crate) struct Watch {
     notices: Arc<dyn Notices>,
     clock: Clock,
     told_down: AtomicBool,
+    /// The spent pools this watch saw GitHub answer, and until when.
+    spent: Mutex<Vec<(Holder, Pool, At)>>,
+    /// The last notice said of each state while the ledger was down.
+    said_down: Mutex<Vec<(Whose, Health)>>,
 }
 
 /// A call `Watch::before` let through: whose it is and the pools it draws
@@ -91,6 +105,8 @@ impl Watch {
             notices,
             clock,
             told_down: AtomicBool::new(false),
+            spent: Mutex::default(),
+            said_down: Mutex::default(),
         }
     }
 
@@ -118,7 +134,12 @@ impl Watch {
                     return Err(Outcome::Spent { pool, until });
                 }
                 Ok(_) => {}
-                Err(LedgerDown) => self.ledger_down(now),
+                Err(LedgerDown) => {
+                    self.ledger_down(now);
+                    if let Some(until) = self.seen_spent(holder, pool, now) {
+                        return Err(Outcome::Spent { pool, until });
+                    }
+                }
             }
         }
         Ok(Attempt {
@@ -132,9 +153,13 @@ impl Watch {
     /// supplier.
     pub(crate) fn went_out(&self, attempt: Attempt, seen: &Result<(), Outcome>) {
         let now = (self.clock)();
+        if let Err(Outcome::Spent { pool, until }) = seen {
+            self.remember_spent(&attempt.holder, *pool, *until, now);
+        }
         for whose in keys(&attempt.holder, seen, &attempt.drew) {
             match self.ledger.health(&self.host, &whose) {
                 Ok(was) => {
+                    lock(&self.said_down).clear();
                     let (new, notice) = next(&self.host, &whose, self.realm, now, &was, seen);
                     if new == was {
                         continue;
@@ -144,7 +169,7 @@ impl Watch {
                         // Another process changed it first, and says its own.
                         Ok(false) => {}
                         Err(LedgerDown) => {
-                            self.say(notice);
+                            self.say_down(&whose, notice);
                             self.ledger_down(now);
                         }
                     }
@@ -152,7 +177,7 @@ impl Watch {
                 Err(LedgerDown) => {
                     let healthy = HealthState::Healthy;
                     let (_, notice) = next(&self.host, &whose, self.realm, now, &healthy, seen);
-                    self.say(notice);
+                    self.say_down(&whose, notice);
                     self.ledger_down(now);
                 }
             }
@@ -198,10 +223,49 @@ impl Watch {
         }
     }
 
+    /// A notice of a swap this process won: always said, since the swap
+    /// already says a change once across processes.
     fn say(&self, notice: Option<Notice>) {
         if let Some(n) = notice {
             self.notices.notice(n);
         }
+    }
+
+    /// A notice raised while the ledger is down, with no swap to say it
+    /// once: said unless it is what this watch last said of that state.
+    fn say_down(&self, whose: &Whose, notice: Option<Notice>) {
+        let Some(n) = notice else { return };
+        {
+            let mut said = lock(&self.said_down);
+            match said.iter_mut().find(|(w, _)| w == whose) {
+                Some((_, last)) if *last == n.what => return,
+                Some((_, last)) => *last = n.what,
+                None => {
+                    if said.len() >= REMEMBERED_MAX {
+                        said.remove(0);
+                    }
+                    said.push((whose.clone(), n.what));
+                }
+            }
+        }
+        self.notices.notice(n);
+    }
+
+    fn remember_spent(&self, holder: &Holder, pool: Pool, until: At, now: At) {
+        let mut spent = lock(&self.spent);
+        spent.retain(|(h, p, u)| *u > now && !(h == holder && *p == pool));
+        if spent.len() >= REMEMBERED_MAX {
+            spent.remove(0);
+        }
+        spent.push((holder.clone(), pool, until));
+    }
+
+    /// Until when this watch saw `holder`'s `pool` spent, if still at `now`.
+    fn seen_spent(&self, holder: &Holder, pool: Pool, now: At) -> Option<At> {
+        lock(&self.spent)
+            .iter()
+            .find(|(h, p, u)| h == holder && *p == pool && *u > now)
+            .map(|(_, _, u)| *u)
     }
 
     /// `Health::LedgerDown`, once for this watch; the sink says it once a
@@ -218,6 +282,10 @@ impl Watch {
             now,
         ));
     }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Attempt {
@@ -280,10 +348,11 @@ mod tests {
     impl Wired {
         fn new(world: World) -> Wired {
             let dir = TestDir::new("gh-health");
-            let ledger = Arc::new(FileLedger::new(dir.path()));
+            let clock = world.clock();
+            let now = clock.clone();
+            let ledger = Arc::new(FileLedger::new(dir.path(), Arc::new(move || now.now())));
             let sink = Arc::new(NoticeLog::new());
             let host = HostId::new("github.com");
-            let clock = world.clock();
             let watch = Arc::new(Watch::new(
                 host.clone(),
                 Realm::CodeHost,
@@ -701,13 +770,109 @@ mod tests {
         for _ in 0..2 {
             attempt(&wired, &[Pool::Calls], &down(Passing::Unreachable));
         }
-        let told = wired.told();
-        assert!(told.contains(&Health::Unavailable(Passing::Unreachable)));
-        let n = told.iter().filter(|h| **h == Health::LedgerDown).count();
-        assert_eq!(n, 1, "{told:?}");
+        // Said once, though no swap says it once.
+        assert_eq!(
+            wired.told(),
+            [
+                Health::LedgerDown,
+                Health::Unavailable(Passing::Unreachable)
+            ]
+        );
         // A good answer while it is down says no recovery it cannot know.
         attempt(&wired, &[Pool::Calls], &Ok(()));
         assert!(!wired.told().contains(&Health::Recovered));
+    }
+
+    // While the ledger is down, a spent pool this watch saw GitHub answer is
+    // held from its own memory until GitHub's `until`; with the ledger up,
+    // the memory is not read.
+    #[test]
+    fn a_spent_pool_seen_is_held_while_the_ledger_is_down() {
+        let wired = Wired::new(World::new());
+        let until = At::new(wired.world.now().secs() + 60);
+        let spent = Err(Outcome::Spent {
+            pool: Pool::Calls,
+            until,
+        });
+        attempt(&wired, &[Pool::Calls], &spent);
+        // Another process clears the pool in the ledger: the ledger decides.
+        let whose = Whose::Pool(ours(), Pool::Calls);
+        let kept = wired.ledger.health(&wired.host, &whose).unwrap();
+        assert!(
+            wired
+                .ledger
+                .swap_health(&wired.host, &whose, &kept, &HealthState::Healthy)
+                .unwrap()
+        );
+        assert!(wired.watch.before(&ours(), &[Pool::Calls], None).is_ok());
+        tear(&wired);
+        let held = wired.watch.before(&ours(), &[Pool::Calls], None).map(drop);
+        assert_eq!(held, spent);
+        assert!(wired.watch.before(&ours(), &[Pool::Search], None).is_ok());
+        let other = Holder::Person(AccountId::new("p"));
+        assert!(wired.watch.before(&other, &[Pool::Calls], None).is_ok());
+        wired.world.advance(60);
+        assert!(wired.watch.before(&ours(), &[Pool::Calls], None).is_ok());
+    }
+
+    /// A writer the test reads back.
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Buffer {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            lock(&self.0).extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Buffer {
+        fn text(&self) -> String {
+            String::from_utf8(lock(&self.0).clone()).unwrap()
+        }
+    }
+
+    // Two programs on one ledger, each with its own sink: whoever wins a
+    // swap says it, so an outage after another program's recovery is said
+    // again by the program that won it, never by no one.
+    #[test]
+    fn each_program_says_the_changes_it_won() {
+        use crate::ports::notices::StderrNotices;
+        let wired = Wired::new(World::new());
+        let program = |out: &Buffer| {
+            let clock = wired.world.clock();
+            Watch::new(
+                wired.host.clone(),
+                Realm::CodeHost,
+                SiteId::new("fake/project"),
+                wired.ledger.clone(),
+                Arc::new(StderrNotices::to(Box::new(out.clone()), Arc::default())),
+                Arc::new(move || clock.now()),
+            )
+        };
+        let (out_a, out_b) = (Buffer::default(), Buffer::default());
+        let (a, b) = (program(&out_a), program(&out_b));
+        let go = |w: &Watch, seen: &Result<(), Outcome>| {
+            let t = w.before(&ours(), &[Pool::Calls], None).unwrap();
+            w.went_out(t, seen);
+        };
+        go(&a, &down(Passing::Server));
+        go(&b, &Ok(()));
+        go(&a, &down(Passing::Server));
+        go(&b, &Ok(()));
+        let out = "github: github.com: the host is out: it fails\n";
+        let back = "github: github.com: the host works again\n";
+        assert_eq!(out_a.text(), format!("{out}{out}"));
+        assert_eq!(out_b.text(), format!("{back}{back}"));
+        // The same for the factory's sign-out.
+        go(&a, &Err(Outcome::SignedOut));
+        go(&b, &Ok(()));
+        go(&a, &Err(Outcome::SignedOut));
+        let signed_out = "github: github.com: the factory's account is signed out: its credential is no longer good\n";
+        assert_eq!(out_a.text(), format!("{out}{out}{signed_out}{signed_out}"));
     }
 
     #[test]
