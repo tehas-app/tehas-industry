@@ -234,7 +234,7 @@ async fn a_limit_industry_sets_is_raised_once_and_is_what_the_next_read_shows() 
     let data = serde_json::to_value(&pushed).unwrap()["data"].clone();
     assert_eq!(
         data,
-        json!({"state": "ok", "cycles": 1, "plan": true,
+        json!({"set": "2027-01-15T08:00:00Z", "state": "ok", "cycles": 1, "plan": true,
                "until": "2027-01-15T08:01:30Z", "reason": "industry: room given"})
     );
 
