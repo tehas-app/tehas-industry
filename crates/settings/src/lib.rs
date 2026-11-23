@@ -668,9 +668,9 @@ pub struct Settings {
     /// The people who call the gateway from their own machines, by name.
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
-    pub archive: Option<Archive>,
+    pub archive: Option<view::archive::Section>,
     /// Where the analytics copies go, when industry sets one.
-    pub warehouse: Option<Warehouse>,
+    pub warehouse: Option<view::archive::Warehouse>,
     /// `[fleet]`'s industries by name, when set; industry-fleet reads them
     /// through [`view::fleet`].
     pub fleet: Option<BTreeMap<String, view::fleet::Industry>>,
@@ -686,8 +686,8 @@ pub struct Settings {
     /// [`Settings::engineer_on`].
     pub engineer: Option<view::engineer::Section>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
-    /// [`Disk::default`].
-    pub disk: Disk,
+    /// [`view::disk::Section::default`].
+    pub disk: view::disk::Section,
     /// `[models]`: the model of each role for every factory on industry's
     /// models; a factory's own `[models]` wins key by key.
     pub models: RoleModels,
@@ -803,68 +803,6 @@ fn obeya_for(factory: Option<&Factory>, workshop: Option<&Workshop>) -> bool {
         .and_then(|f| f.obeya)
         .or_else(|| workshop.map(|f| f.obeya))
         .unwrap_or(false)
-}
-
-/// `[disk]` in industry.toml: the lines `industry disk guard` reads the
-/// host's disk against. The module doc says what each means.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Disk {
-    /// The Incus storage pool whose file system is watched.
-    pub pool: String,
-    /// Prune what the host can make again.
-    pub prune: DiskLine,
-    /// Start no new cycle.
-    pub hold: DiskLine,
-}
-
-/// One step's lines: percent of the file system in use, and free bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DiskLine {
-    /// The step fires above this percent in use.
-    pub above: u8,
-    /// Once on, the step stays on until the disk is at or under this.
-    pub undo: u8,
-    /// The step fires when fewer bytes than this are free.
-    pub free_bytes: u64,
-}
-
-const GIB: u64 = 1024 * 1024 * 1024;
-
-impl Default for Disk {
-    fn default() -> Disk {
-        Disk {
-            pool: "default".to_owned(),
-            prune: DiskLine {
-                above: 75,
-                undo: 70,
-                free_bytes: 32 * GIB,
-            },
-            hold: DiskLine {
-                above: 85,
-                undo: 80,
-                free_bytes: 16 * GIB,
-            },
-        }
-    }
-}
-
-/// `[archive]` in industry.toml: where a factory's archive is copied. The
-/// module doc says who reads it and what is checked of `dir`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Archive {
-    /// Where the export is written. Absolute, or [`load`] refused the file;
-    /// nothing else is checked, so a reader canonicalises it and checks the
-    /// directory.
-    pub dir: PathBuf,
-}
-
-/// `[warehouse]` in industry.toml: where the archive job posts the analytics
-/// copies. The module doc says what needs it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Warehouse {
-    /// The warehouse's base URL, `http://` or `https://`, with no trailing
-    /// slash: the job adds `/v1/analytics/<project>`.
-    pub url: String,
 }
 
 /// `[patrol]` in industry.toml: the repositories the night guard may scan.
@@ -1497,10 +1435,6 @@ pub const GITHUB_APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
 /// `factory.toml`), the base64 of its `.pem` file. Named `INDUSTRY_` so it is
 /// never pushed to the factory as a token.
 pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
-
-/// The variable in industry's secrets holding the warehouse's archive key,
-/// which `[warehouse]` posts with.
-pub const WAREHOUSE_ARCHIVE_KEY: &str = "INDUSTRY_WAREHOUSE_ARCHIVE_KEY";
 
 /// The name of an app's deploy token in the app's own layer of the secrets.
 pub const DEPLOY_TOKEN: &str = "INDUSTRY_DEPLOY_TOKEN";
@@ -4755,7 +4689,7 @@ fn key_url_problems(
     gateway: Option<&Gateway>,
     workshop: Option<&Workshop>,
     concierge: Option<&Concierge>,
-    warehouse: Option<&Warehouse>,
+    warehouse: Option<&view::archive::Warehouse>,
     engineer: Option<&view::engineer::Section>,
     factories: &BTreeMap<String, Factory>,
 ) -> Vec<String> {
@@ -5379,7 +5313,7 @@ fn millwright(
 /// as `millwright tickets` is, so a reader of part 2 canonicalises the path and
 /// checks the directory. Per spec "What is kept, and where", millwright's
 /// `tickets.db` lives in the archive too.
-fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<Archive> {
+fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<view::archive::Section> {
     let start = problems.len();
     if !a.dir.is_absolute() {
         problems.push(format!(
@@ -5387,19 +5321,21 @@ fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<Archive> {
             a.dir
         ));
     }
-    (problems.len() == start).then_some(Archive { dir: a.dir })
+    (problems.len() == start).then_some(view::archive::Section { dir: a.dir })
 }
 
-/// The disk guard's lines: `[disk]` with [`Disk::default`] for what it does
+/// The disk guard's lines: `[disk]` with [`view::disk::Section::default`] for what it does
 /// not set. Each problem names the step, so the owner knows which line to move.
-fn disk(d: DiskFile, problems: &mut Vec<String>) -> Disk {
-    let def = Disk::default();
-    let line = |above: Option<u8>, undo: Option<u8>, free: Option<u64>, def: DiskLine| DiskLine {
-        above: above.unwrap_or(def.above),
-        undo: undo.unwrap_or(def.undo),
-        free_bytes: free.unwrap_or(def.free_bytes),
+fn disk(d: DiskFile, problems: &mut Vec<String>) -> view::disk::Section {
+    let def = view::disk::Section::default();
+    let line = |above: Option<u8>, undo: Option<u8>, free: Option<u64>, def: view::disk::Line| {
+        view::disk::Line {
+            above: above.unwrap_or(def.above),
+            undo: undo.unwrap_or(def.undo),
+            free_bytes: free.unwrap_or(def.free_bytes),
+        }
     };
-    let out = Disk {
+    let out = view::disk::Section {
         pool: d.pool.unwrap_or(def.pool),
         prune: line(d.prune_above, d.prune_undo, d.prune_free_bytes, def.prune),
         hold: line(d.hold_above, d.hold_undo, d.hold_free_bytes, def.hold),
@@ -5493,7 +5429,11 @@ fn patrol(p: PatrolFile, problems: &mut Vec<String>) -> Option<Patrol> {
 /// off, so the path the job adds is never doubled. The copies wait in the
 /// archive, so a warehouse without `[archive]` is refused rather than left
 /// with nothing to post.
-fn warehouse(w: WarehouseFile, archive: bool, problems: &mut Vec<String>) -> Option<Warehouse> {
+fn warehouse(
+    w: WarehouseFile,
+    archive: bool,
+    problems: &mut Vec<String>,
+) -> Option<view::archive::Warehouse> {
     let start = problems.len();
     let url = w.url.trim_end_matches('/');
     if !is_server_url(url) {
@@ -5508,7 +5448,7 @@ fn warehouse(w: WarehouseFile, archive: bool, problems: &mut Vec<String>) -> Opt
                 .to_owned(),
         );
     }
-    (problems.len() == start).then(|| Warehouse {
+    (problems.len() == start).then(|| view::archive::Warehouse {
         url: url.to_owned(),
     })
 }

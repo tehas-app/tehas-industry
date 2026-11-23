@@ -11,6 +11,8 @@
 //! [`Settings::obeya_on`](crate::Settings::obeya_on)), which stays when the
 //! fields close.
 
+pub mod archive;
+pub mod disk;
 pub mod engineer;
 pub mod fleet;
 pub mod obeya;

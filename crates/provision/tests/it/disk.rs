@@ -13,7 +13,8 @@ use std::time::Duration;
 use common::Host;
 use provision::create::Runner;
 use provision::disk::{self, Act, Finding, Fs, Outcome, Owed, State, Steps, Stop, Via};
-use settings::{Disk, Settings};
+use settings::Settings;
+use settings::view::disk::Section as Disk;
 
 const SOURCE: &str = "/srv/pool";
 const GIB: u64 = 1024 * 1024 * 1024;

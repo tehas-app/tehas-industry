@@ -11,6 +11,8 @@ use super::code::{Code, serde_flag, serde_value};
 pub const SOURCE: &str = "crates/settings/src/lib.rs";
 /// Obeya's view of the settings, where `[obeya] memory`'s values are.
 pub const OBEYA_VIEW: &str = "crates/settings/src/view/obeya.rs";
+/// The archive's view of the settings, where the warehouse's key is named.
+pub const ARCHIVE_VIEW: &str = "crates/settings/src/view/archive.rs";
 
 /// The name a map's key stands for in a section's header, by the section it
 /// is under; `<name>` when it is not here.
