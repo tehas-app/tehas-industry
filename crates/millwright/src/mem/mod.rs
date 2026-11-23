@@ -8,18 +8,18 @@
 //! a failed query or no such row, 2 held (`hold free`), 64 a bad command, 78
 //! a setting missing or malformed, said before anything is read or written.
 
-pub mod ask;
-pub mod audit;
-pub mod case;
-pub mod db;
+pub(crate) mod ask;
+pub(crate) mod audit;
+pub(crate) mod case;
+pub(crate) mod db;
 pub mod hold;
-pub mod lesson;
-pub mod log;
-pub mod recall;
-pub mod stats;
-pub mod strays;
+pub(crate) mod lesson;
+pub(crate) mod log;
+pub(crate) mod recall;
+pub(crate) mod stats;
+pub(crate) mod strays;
 pub mod subject;
-pub mod triage;
+pub(crate) mod triage;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
