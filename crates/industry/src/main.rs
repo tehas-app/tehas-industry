@@ -2374,7 +2374,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     let recent = industry_loop::status::Recent::default();
     let events = {
         let mut b = wire::events::Builder::new();
-        b.log(log);
+        b.log("log", move |e| log(&wire::events::line(e)));
         recent.listen(&mut b);
         b.build()
     };

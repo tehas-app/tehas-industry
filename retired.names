@@ -768,6 +768,11 @@ is frozen by an earlier disk guard	#1629
 # workshop's bridge menu names the concierge instead.
 \bpanel_lines\b	#1635
 tehas panel set	#1635
+# I12, old store migrations: usage.db's moves from schema 1 to 4. 2.0
+# makes version 4 and reads only it; 1.0.x moved every older file up.
+\bTOTALS_1\b	#PRNUM
+\bMOVED_FROM\b	#PRNUM
+\bCOPY_3_NO_ISSUE\b	#PRNUM
 # I7 step 16, provision's views: [disk]'s types moved into
 # settings::view::disk as Section and Line, and [archive] and [warehouse]'s
 # into settings::view::archive as Section and Warehouse, with the
@@ -793,8 +798,6 @@ Envelope::of\(	#1646
 rfc3339::parse\(	#1646
 Name::LimitChanged\b	#1646
 Event::LimitChanged\b	#1646
-# I12, old store migrations: usage.db's moves from schema 1 to 4. 2.0
-# makes version 4 and reads only it; 1.0.x moved every older file up.
-\bTOTALS_1\b	#PRNUM
-\bMOVED_FROM\b	#PRNUM
-\bCOPY_3_NO_ISSUE\b	#PRNUM
+# The raise_envelope pull request (#1648): wire's own dispatcher went; the
+# log is registered with Builder::log("log", ...) and writes events::line.
+\bb\.log\(log\)	#1648

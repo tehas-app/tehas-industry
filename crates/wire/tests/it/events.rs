@@ -1,14 +1,13 @@
-//! Industry's side of the events, whose types are tehas-ports': the
-//! dispatcher at its interface (listeners in order, a stop, faults and a
-//! caught panic handed back, no raise inside a raise), an envelope's log
-//! line and stream id, the status view's news, and what industry raises
-//! held to tehas's event schemas.
+//! Industry's side of the events, whose types and dispatcher are
+//! tehas-ports': an envelope raised with its source, its log line and
+//! stream id, the status view's news, and what industry raises held to the
+//! fields of tehas's event schemas.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use wire::events::{
     BlueprintNo, Builder, CycleEnded, CycleId, CycleStarted, Dispatcher, End, Envelope, Event,
-    Heard, How, LOG, Name, Raised, Source, rfc3339,
+    Heard, How, Name, Raised, Source, rfc3339,
 };
 
 fn at(text: &str) -> wire::events::At {
@@ -43,142 +42,44 @@ fn ended() -> CycleEnded {
     }
 }
 
-type Calls = Arc<Mutex<Vec<String>>>;
-
-/// A listener that writes its id into `calls` and answers `heard`.
-fn note(calls: &Calls, id: &'static str, heard: Heard) -> impl Fn(&Envelope) -> Heard + use<> {
-    let calls = calls.clone();
-    move |_| {
-        calls.lock().unwrap().push(id.to_owned());
-        heard.clone()
-    }
-}
-
+/// tehas-ports' dispatcher raises industry's envelope as it is: every
+/// listener hears its `source`, the log first, in tehas's spec's line.
 #[test]
-fn listeners_run_by_priority_and_in_registration_order_within_one() {
-    let calls = Calls::default();
-    let mut b = Builder::new();
-    b.on_any("low", -5, note(&calls, "low", Heard::Go))
-        .on_any("first-zero", 0, note(&calls, "first-zero", Heard::Go))
-        .on_any("high", 10, note(&calls, "high", Heard::Go))
-        .on_any("second-zero", 0, note(&calls, "second-zero", Heard::Go));
-    let raised = b.build().raise(started());
-    assert_eq!(raised, Raised::default());
-    assert_eq!(
-        *calls.lock().unwrap(),
-        ["high", "first-zero", "second-zero", "low"]
-    );
-}
-
-#[test]
-fn a_typed_listener_hears_only_its_name() {
-    let heard: Arc<Mutex<Vec<u64>>> = Arc::default();
-    let mut b = Builder::new();
-    let h = heard.clone();
-    b.on::<CycleEnded>("ends", 0, move |p| {
-        h.lock().unwrap().push(p.blueprint.get());
-        Heard::Go
-    });
-    let d = b.build();
-    d.raise(started());
-    d.raise(ended());
-    assert_eq!(*heard.lock().unwrap(), [12]);
-}
-
-#[test]
-fn a_stop_reaches_no_later_listener() {
-    let calls = Calls::default();
-    let mut b = Builder::new();
-    b.on_any("first", 5, note(&calls, "first", Heard::Go))
-        .on_any("stopper", 3, note(&calls, "stopper", Heard::Stop))
-        .on_any("later", 1, note(&calls, "later", Heard::Go));
-    let raised = b.build().raise(started());
-    assert_eq!(raised.stopped_by, Some("stopper"));
-    assert_eq!(*calls.lock().unwrap(), ["first", "stopper"]);
-}
-
-#[test]
-fn the_log_runs_first_and_a_stop_never_hides_an_event_from_it() {
+fn an_envelope_reaches_every_listener_with_its_source_and_the_log_says_it() {
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
-    let calls = Calls::default();
+    let heard: Arc<Mutex<Vec<String>>> = Arc::default();
     let mut b = Builder::new();
-    // Asking for the log's priority gets one less, so the log stays first
-    // though it is registered last.
-    b.on_any("stopper", i16::MAX, note(&calls, "stopper", Heard::Stop));
     let l = lines.clone();
-    b.log(move |line| l.lock().unwrap().push(line.to_owned()));
-    let d = b.build();
-    let env = Envelope::new(ended()).from(Source::new("tehas-tehas").unwrap());
-    let raised = d.raise_envelope(&env);
-    assert_eq!(raised.stopped_by, Some("stopper"));
-    assert_eq!(
-        *lines.lock().unwrap(),
-        ["tehas-tehas: event cycle.ended 12-3 at 2026-11-22T13:20:00Z"]
-    );
-    assert_eq!(LOG, "log");
-}
-
-#[test]
-fn a_failure_and_a_panic_are_faults_and_the_next_listener_runs() {
-    let calls = Calls::default();
-    let mut b = Builder::new();
-    b.on_any(
-        "fails",
-        3,
-        note(&calls, "fails", Heard::Failed("no disk".to_owned())),
-    )
-    .on_any("panics", 2, |_| panic!("listener broke"))
-    .on_any("after", 1, note(&calls, "after", Heard::Go));
-    let raised = b.build().raise(started());
-    assert_eq!(*calls.lock().unwrap(), ["fails", "after"]);
-    assert_eq!(raised.stopped_by, None);
-    let faults: Vec<(&str, &str)> = raised
-        .faults
-        .iter()
-        .map(|f| (f.listener, f.why.as_str()))
-        .collect();
-    assert_eq!(
-        faults,
-        [("fails", "no disk"), ("panics", "panicked: listener broke")]
-    );
-}
-
-#[test]
-fn a_raise_inside_a_raise_is_a_fault_and_calls_no_listener() {
-    // A listener has no handle on the dispatcher by design; this one smuggles
-    // one in, and the raise it tries is refused.
-    let cell: Arc<OnceLock<Dispatcher>> = Arc::default();
-    let inner: Arc<Mutex<Option<Raised>>> = Arc::default();
-    let calls = Calls::default();
-    let mut b = Builder::new();
-    let (c, i) = (cell.clone(), inner.clone());
-    b.on::<CycleStarted>("raises", 1, move |_| {
-        let nested = c.get().unwrap().raise(ended());
-        *i.lock().unwrap() = Some(nested);
-        Heard::Go
+    b.log("log", move |e| {
+        l.lock().unwrap().push(wire::events::line(e))
     });
-    b.on::<CycleEnded>("ends", 0, note_typed(&calls));
-    assert!(cell.set(b.build()).is_ok());
-    let outer = cell.get().unwrap().raise(started());
-    assert_eq!(outer, Raised::default());
-    let nested = inner.lock().unwrap().clone().unwrap();
-    assert_eq!(nested.faults.len(), 1);
-    assert_eq!(nested.faults[0].listener, "dispatcher");
-    assert!(
-        calls.lock().unwrap().is_empty(),
-        "no listener of the nested raise ran"
+    let h = heard.clone();
+    b.on_any("stream", 0, move |e| {
+        h.lock().unwrap().push(
+            e.source
+                .as_ref()
+                .map(|s| s.as_str().to_owned())
+                .unwrap_or_default(),
+        );
+        Heard::Stop
+    });
+    let d: Dispatcher = b.build();
+    let env = Envelope::new(ended()).from(Source::new("acme-web").unwrap());
+    let raised: Raised = d.raise_envelope(&env);
+    assert_eq!(raised.stopped_by, Some("stream"));
+    assert_eq!(*heard.lock().unwrap(), ["acme-web"]);
+    let said = lines.lock().unwrap().clone();
+    assert_eq!(
+        said,
+        [format!("event {}", serde_json::to_string(&env).unwrap())]
     );
-    // Once the outer raise is over, raising works again.
-    cell.get().unwrap().raise(ended());
-    assert_eq!(*calls.lock().unwrap(), ["ends"]);
-}
-
-fn note_typed(calls: &Calls) -> impl Fn(&CycleEnded) -> Heard + use<> {
-    let calls = calls.clone();
-    move |_| {
-        calls.lock().unwrap().push("ends".to_owned());
-        Heard::Go
-    }
+    // An event this copy does not know is refused, and no listener hears it.
+    let unknown = Envelope {
+        event: Event::Unknown,
+        ..env
+    };
+    assert!(d.raise_envelope(&unknown).refused.is_some());
+    assert_eq!(heard.lock().unwrap().len(), 1);
 }
 
 /// A relayed event's identity is `<source> <name> <key>`, as tehas's spec
@@ -192,10 +93,7 @@ fn a_relayed_event_s_id_is_its_source_name_and_key() {
         wire::events::id(&env).as_deref(),
         Some("acme-web cycle.ended 12-3")
     );
-    assert_eq!(
-        wire::events::line(&env),
-        "acme-web: event cycle.ended 12-3 at 2026-11-22T13:20:00Z"
-    );
+    assert!(wire::events::line(&env).starts_with("event {\"api\":1,\"source\":\"acme-web\""));
 }
 
 /// The workshop sends the events of a status view that the view read
