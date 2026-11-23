@@ -1100,9 +1100,11 @@ fn obeya_is_asked_at_its_door_under_its_own_name() {
 
 #[test]
 fn a_plugins_phase_has_its_name_as_a_field_of_the_state() {
-    let v = obeya::state(&Ticket::Phase("tehas:p-audit-review".into()));
+    let now = Ticket::Phase("tehas:p-audit-review".into());
+    let v = serde_json::to_value(obeya::state(&now)).unwrap();
     assert_eq!(v["kind"], "phase");
     assert_eq!(v["phase"], "tehas:p-audit-review");
     assert_eq!(v["says"], "In tehas:p-audit-review");
-    assert!(obeya::state(&Ticket::Running).get("phase").is_none());
+    let running = serde_json::to_value(obeya::state(&Ticket::Running)).unwrap();
+    assert!(running.get("phase").is_none(), "{running}");
 }

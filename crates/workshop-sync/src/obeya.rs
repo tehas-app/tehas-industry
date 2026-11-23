@@ -285,21 +285,26 @@ pub fn millwright_acts(issue: &Value, n: u64) -> Vec<Value> {
 /// A ticket's state as Obeya reads it: its kind, the sentence and the
 /// tone, and for a plugin's phase its label's name as `phase`, so Obeya
 /// need not read the sentence for it.
-pub fn state(now: &Ticket) -> Value {
-    let mut v = json!({
-        "kind": kind(now),
-        "says": queue::ticket::says(now),
-        "tone": ticket_chat::tone(now),
-    });
-    with_phase(&mut v, now);
-    v
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Shown<'a> {
+    pub kind: &'static str,
+    pub says: String,
+    pub tone: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<&'a str>,
 }
 
-/// For a plugin's phase, its label's name as the state's `phase`: the one
-/// place Obeya's rows and its ticket answer both get it from.
-pub fn with_phase(state: &mut Value, now: &Ticket) {
-    if let Ticket::Phase(p) = now {
-        state["phase"] = json!(p);
+/// [`Shown`] of `now`: the one place Obeya's rows and its ticket answer
+/// both get a ticket's state from.
+pub fn state(now: &Ticket) -> Shown<'_> {
+    Shown {
+        kind: kind(now),
+        says: queue::ticket::says(now),
+        tone: ticket_chat::tone(now),
+        phase: match now {
+            Ticket::Phase(p) => Some(p),
+            _ => None,
+        },
     }
 }
 

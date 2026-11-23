@@ -700,13 +700,23 @@ async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
 async fn an_answer_that_does_not_read_is_refused_and_keeps_the_last() {
     let s = server().await;
     s.app.feed_usage(usage(), seconds_now()).unwrap();
-    let before = s.app.usage_json()["panel"].clone();
+    let before = unaged(&s.app.usage_json());
     let mut bad = usage();
     bad["hours"] = serde_json::json!("many");
     bad["at"] = serde_json::json!("2026-11-01T12:30:00Z");
     assert!(s.app.feed_usage(bad, seconds_now()).is_err());
     assert_eq!(s.app.usage_json()["at"], usage()["at"]);
-    assert_eq!(s.app.usage_json()["panel"], before);
+    assert_eq!(unaged(&s.app.usage_json()), before);
+}
+
+/// The panel without its "Read N s ago", which a second can tick between
+/// two reads of the same answer.
+fn unaged(v: &Value) -> String {
+    let panel = v["panel"].as_str().unwrap();
+    match (panel.find("Read "), panel.find(" s ago.")) {
+        (Some(a), Some(b)) if a < b => format!("{}{}", &panel[..a], &panel[b..]),
+        _ => panel.to_owned(),
+    }
 }
 
 /// `/usage.json` carries the panel and when it was read, never the gate's
