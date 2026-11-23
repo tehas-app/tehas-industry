@@ -1,0 +1,411 @@
+//! The adapter's recorded replays: a `Recorder` that keeps each request a
+//! site sends and GitHub's answer, scrubbed of every credential, and a
+//! `Player` that answers the same requests from the recording with nothing
+//! sent. The laws run over replays of the fixture project, so every answer
+//! is fixed (tehas-ports' `laws`).
+//!
+//! A recording is made live, once per question, against the fixture
+//! project, and committed scrubbed: hand-made GitHub answers hide the
+//! errors of a query (tehas's adapter lane). No test calls GitHub.
+//!
+//! A hook is what a fixture does that no port does: `Push`, a push to the
+//! project, and `Leave`, putting the fixture back as it was. A recording
+//! marks where each ran, and a played-back request past a mark not reached
+//! yet is no request the recording holds, so a test that skips its push
+//! fails instead of reading the world after it.
+//!
+//! No credential is kept (AGENTS.md rule 5): no `Authorization` header, no
+//! header but a few that hold none, and in a body every secret the site
+//! sent or was handed, every token-shaped word, and the value of every key
+//! that names a credential become `<scrubbed>`.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+use super::wire::{Ask, Fault};
+use crate::{Answer, Bytes, HeaderMap, HeaderValue};
+
+/// What a scrubbed credential reads as.
+pub(crate) const SCRUBBED: &str = "<scrubbed>";
+
+/// The headers kept: none holds a credential.
+const KEPT_HEADERS: &[&str] = &[
+    "content-type",
+    "etag",
+    "link",
+    "retry-after",
+    "x-ratelimit-limit",
+    "x-ratelimit-remaining",
+    "x-ratelimit-reset",
+    "x-ratelimit-resource",
+    "x-ratelimit-used",
+];
+
+/// How GitHub's tokens start: an installation's, a person's, an OAuth
+/// app's, a refresh token and a fine-grained one.
+const TOKEN_PREFIXES: &[&str] = &["ghs_", "ghp_", "gho_", "ghu_", "ghr_", "github_pat_"];
+
+/// The JSON keys whose string value is a credential.
+const SECRET_KEYS: &[&str] = &[
+    "token",
+    "access_token",
+    "refresh_token",
+    "client_secret",
+    "password",
+];
+
+/// A fixture's hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Hook {
+    /// A push to the fixture project.
+    Push,
+    /// The fixture put back as it was.
+    Leave,
+}
+
+/// One step of a recording.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Step {
+    /// A request and its answer.
+    Asked(Exchange),
+    /// A hook ran here.
+    Hook(Hook),
+}
+
+/// One request and GitHub's answer, scrubbed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Exchange {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tag: Option<String>,
+    pub(crate) answer: Heard,
+}
+
+/// What came back: an answer, or the fault that stopped it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Heard {
+    Answer {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: String,
+    },
+    Fault(Fault),
+}
+
+/// A recording: the fixture it was made on, and its steps in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Recording {
+    /// The fixture project and what it held, in words.
+    pub(crate) fixture: String,
+    pub(crate) steps: Vec<Step>,
+}
+
+/// Records what a live site sends and hears.
+#[derive(Debug)]
+pub(crate) struct Recorder {
+    inner: Mutex<Kept>,
+}
+
+#[derive(Default)]
+struct Kept {
+    steps: Vec<Step>,
+    /// Every credential the site sent or was handed, unscrubbed: never
+    /// printed (AGENTS.md rule 5).
+    secrets: Vec<String>,
+}
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Kept")
+            .field("steps", &self.steps.len())
+            .field("secrets", &self.secrets.len())
+            .finish()
+    }
+}
+
+impl Recorder {
+    pub(crate) fn new() -> Recorder {
+        Recorder {
+            inner: Mutex::new(Kept::default()),
+        }
+    }
+
+    /// A secret to scrub wherever it shows, such as a token the site was
+    /// handed rather than one it saw minted.
+    pub(crate) fn secret(&self, secret: &str) {
+        let mut kept = lock(&self.inner);
+        if !secret.is_empty() && !kept.secrets.iter().any(|s| s == secret) {
+            kept.secrets.push(secret.to_owned());
+        }
+    }
+
+    pub(crate) fn record(&self, ask: &Ask, answer: &Result<Answer, Fault>) {
+        if let Some(token) = &ask.token {
+            self.secret(token.expose());
+        }
+        let mut kept = lock(&self.inner);
+        let secrets = kept.secrets.clone();
+        let heard = match answer {
+            Ok(a) => Heard::Answer {
+                status: a.status,
+                headers: kept_headers(&a.headers),
+                body: scrub(&String::from_utf8_lossy(&a.body), &secrets),
+            },
+            Err(f) => Heard::Fault(*f),
+        };
+        kept.steps.push(Step::Asked(Exchange {
+            method: ask.method.to_string(),
+            path: scrub(&ask.path, &secrets),
+            body: ask.body.as_deref().map(|b| scrub(b, &secrets)),
+            tag: ask.tag.clone(),
+            answer: heard,
+        }));
+    }
+
+    pub(crate) fn hook(&self, hook: Hook) {
+        lock(&self.inner).steps.push(Step::Hook(hook));
+    }
+
+    /// The recording so far, of `fixture`.
+    pub(crate) fn recording(&self, fixture: &str) -> Recording {
+        Recording {
+            fixture: fixture.to_owned(),
+            steps: lock(&self.inner).steps.clone(),
+        }
+    }
+}
+
+/// Answers a site's requests from a recording, in its order.
+#[derive(Debug)]
+pub(crate) struct Player {
+    inner: Mutex<Playing>,
+}
+
+#[derive(Debug)]
+struct Playing {
+    steps: VecDeque<Step>,
+    misses: Vec<String>,
+}
+
+impl Player {
+    pub(crate) fn new(recording: Recording) -> Player {
+        Player {
+            inner: Mutex::new(Playing {
+                steps: recording.steps.into(),
+                misses: Vec::new(),
+            }),
+        }
+    }
+
+    /// The recording's answer to `ask`, if it is the request it holds next.
+    /// The request is matched as it was recorded, scrubbed, so a played
+    /// site may hold other secrets than the recorded one did.
+    pub(crate) fn answer(&self, ask: &Ask) -> Result<Answer, Fault> {
+        let mut playing = lock(&self.inner);
+        let method = ask.method.to_string();
+        let path = scrub(&ask.path, &[]);
+        let body = ask.body.as_deref().map(|b| scrub(b, &[]));
+        let next = playing.steps.front().cloned();
+        let matched = match &next {
+            Some(Step::Asked(ex)) => {
+                ex.method == method && ex.path == path && ex.body == body && ex.tag == ask.tag
+            }
+            _ => false,
+        };
+        let Some(Step::Asked(ex)) = next.filter(|_| matched) else {
+            let at = match playing.steps.front() {
+                Some(Step::Asked(ex)) => format!("{} {}", ex.method, ex.path),
+                Some(Step::Hook(h)) => format!("the {h:?} hook"),
+                None => "the end".to_owned(),
+            };
+            playing.misses.push(format!(
+                "{method} {path} asked where the recording holds {at}"
+            ));
+            return Err(Fault::Unrecorded);
+        };
+        playing.steps.pop_front();
+        match ex.answer {
+            Heard::Fault(f) => Err(f),
+            Heard::Answer {
+                status,
+                headers,
+                body,
+            } => {
+                let mut map = HeaderMap::new();
+                for (k, v) in headers {
+                    if let (Ok(k), Ok(v)) = (
+                        crate::header::HeaderName::from_bytes(k.as_bytes()),
+                        HeaderValue::from_str(&v),
+                    ) {
+                        map.append(k, v);
+                    }
+                }
+                Ok(Answer {
+                    status,
+                    headers: map,
+                    body: Bytes::from(body),
+                })
+            }
+        }
+    }
+
+    /// The fixture's `hook` is reached: the recording must hold it next.
+    pub(crate) fn hook(&self, hook: Hook) -> Result<(), String> {
+        let mut playing = lock(&self.inner);
+        if playing.steps.front() == Some(&Step::Hook(hook)) {
+            playing.steps.pop_front();
+            Ok(())
+        } else {
+            let why = format!("the {hook:?} hook ran where the recording holds another step");
+            playing.misses.push(why.clone());
+            Err(why)
+        }
+    }
+
+    /// What was asked that the recording did not hold, in order.
+    pub(crate) fn misses(&self) -> Vec<String> {
+        lock(&self.inner).misses.clone()
+    }
+
+    /// How many steps were not played.
+    pub(crate) fn left(&self) -> usize {
+        lock(&self.inner).steps.len()
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn kept_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+    let mut kept: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(k, _)| KEPT_HEADERS.contains(&k.as_str()))
+        .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+        .collect();
+    kept.sort();
+    kept
+}
+
+/// `text` with every credential in it `<scrubbed>`: each of `secrets`,
+/// each token-shaped word, and the string value of each key of
+/// [`SECRET_KEYS`].
+pub(crate) fn scrub(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_owned();
+    for s in secrets.iter().filter(|s| !s.is_empty()) {
+        out = out.replace(s.as_str(), SCRUBBED);
+    }
+    for prefix in TOKEN_PREFIXES {
+        out = scrub_words(&out, prefix);
+    }
+    for key in SECRET_KEYS {
+        out = scrub_key(&out, key);
+    }
+    out
+}
+
+/// Every word that starts with `prefix` and runs on in letters, digits and
+/// `_`, as a token does.
+fn scrub_words(text: &str, prefix: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(prefix) {
+        let starts_word = rest[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+        out.push_str(&rest[..at]);
+        let after = &rest[at + prefix.len()..];
+        let len = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        if starts_word && len > 0 {
+            out.push_str(SCRUBBED);
+        } else {
+            out.push_str(&rest[at..at + prefix.len() + len]);
+        }
+        rest = &after[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The string value of every `"key": "..."` in JSON text, and of every
+/// `key=...` in a query or a form.
+fn scrub_key(text: &str, key: &str) -> String {
+    let quoted = format!("\"{key}\"");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(&quoted) {
+        let end = at + quoted.len();
+        out.push_str(&rest[..end]);
+        let after = &rest[end..];
+        let colon = after.trim_start();
+        let Some(value) = colon.strip_prefix(':').map(str::trim_start) else {
+            rest = after;
+            continue;
+        };
+        let Some(inner) = value.strip_prefix('"') else {
+            rest = after;
+            continue;
+        };
+        // The value runs to the first quote that no backslash escapes.
+        let mut close = None;
+        let mut escaped = false;
+        for (i, c) in inner.char_indices() {
+            match c {
+                '\\' if !escaped => escaped = true,
+                '"' if !escaped => {
+                    close = Some(i);
+                    break;
+                }
+                _ => escaped = false,
+            }
+        }
+        let Some(close) = close else {
+            rest = after;
+            continue;
+        };
+        let lead = after.len() - value.len();
+        out.push_str(&after[..lead]);
+        out.push('"');
+        out.push_str(SCRUBBED);
+        out.push('"');
+        rest = &inner[close + 1..];
+    }
+    out.push_str(rest);
+    scrub_query(&out, key)
+}
+
+fn scrub_query(text: &str, key: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let pat = format!("{key}=");
+    while let Some(at) = rest.find(&pat) {
+        let starts = rest[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c == '?' || c == '&');
+        let end = at + pat.len();
+        out.push_str(&rest[..end]);
+        let after = &rest[end..];
+        if !starts {
+            rest = after;
+            continue;
+        }
+        let len = after
+            .find(|c: char| c == '&' || c == '#' || c == '"' || c.is_whitespace())
+            .unwrap_or(after.len());
+        if len > 0 {
+            out.push_str(SCRUBBED);
+        }
+        rest = &after[len..];
+    }
+    out.push_str(rest);
+    out
+}
