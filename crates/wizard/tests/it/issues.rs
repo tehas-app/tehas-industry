@@ -2,7 +2,7 @@ use testing::fake_http as fake;
 
 use serde_json::json;
 use wizard::Secret;
-use wizard::issues::Issues;
+use wizard::tools::Issues;
 
 fn github() -> fake::Fake {
     let g = fake::start();

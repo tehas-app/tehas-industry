@@ -832,3 +832,17 @@ draft::link	#1656
 \bcopyText\b	#1656
 \bcopySelected\b	#1656
 "/drafts/" + id + "/file"	#1656
+
+# I7 step 17's wizard pull request (#1651): seven of the wizard's modules
+# are private. `tools` re-exports checkout, issues, memory and read, `web`
+# the assets, and the root store and workshop.
+wizard::assets::	#1651
+wizard::checkout::	#1651
+wizard::issues::	#1651
+wizard::memory::	#1651
+wizard::read::	#1651
+wizard::store::	#1651
+wizard::workshop::	#1651
+# The same pull request deleted memory::search, a pass-through to
+# search_with that nothing called.
+memory::search(	#1651

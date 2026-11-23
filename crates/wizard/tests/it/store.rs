@@ -1,7 +1,7 @@
 use factory_api::Shaping;
 use testing::TestDir;
 use wizard::decide::Kind;
-use wizard::store::{Offer, Stale, Store, Who};
+use wizard::{Offer, Stale, Store, Who};
 
 const DAY: i64 = 86_400;
 

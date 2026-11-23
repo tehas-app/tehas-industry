@@ -4,8 +4,8 @@ use testing::fake_http as fake;
 
 use common::{Script, call, calls, memory_call, propose_call, says};
 use serde_json::json;
+use wizard::Who;
 use wizard::decide::Kind;
-use wizard::store::Who;
 use wizard::turn::{self, Outcome};
 
 const NOW: i64 = 1_800_000_000;
@@ -291,7 +291,7 @@ async fn issues_are_read_with_the_workshop_s_token_once_it_gives_one() {
     let workshop = fake::start();
     workshop.set("/wizard/token", 502, &json!({"error": "no token"}));
     let (mut tools, _) = common::tools(&dir, &github.url);
-    let reach = wizard::workshop::Workshop::new(
+    let reach = wizard::Workshop::new(
         &workshop.url,
         "http://industry.example.org",
         wizard::Secret::new("wizard-key"),
