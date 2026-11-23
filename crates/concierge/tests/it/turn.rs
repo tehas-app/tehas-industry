@@ -181,6 +181,14 @@ impl Setup {
     }
 }
 
+/// Who each message sent to the model is from, in order.
+fn roles(messages: &[Value]) -> Vec<&str> {
+    messages
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect()
+}
+
 fn tool_messages(messages: &[Value]) -> Vec<&Value> {
     messages.iter().filter(|m| m["role"] == "tool").collect()
 }
@@ -751,9 +759,8 @@ async fn an_earlier_card_is_in_the_context_as_its_call() {
     let model = Scripted::saying(vec![Ok(text("ok"))]);
     s.turn(&model, &FakeFacts::default()).await;
     let m = model.messages(0);
-    let roles: Vec<&str> = m.iter().map(|m| m["role"].as_str().unwrap()).collect();
     assert_eq!(
-        roles,
+        roles(&m),
         ["system", "user", "assistant", "tool", "assistant", "user"]
     );
     let called = &m[2]["tool_calls"][0];
@@ -765,8 +772,10 @@ async fn an_earlier_card_is_in_the_context_as_its_call() {
     assert_eq!(shown["untrusted"], true);
 }
 
-/// A chat 1.0.x kept goes on: its draft is a line the concierge said, so the
-/// model reads it as its own words, and as no call of a tool it no longer has.
+/// A chat 1.0.x kept goes on. Its turn had ended: the visitor's line, the
+/// draft and the reply. The draft is now a line the concierge said, so the
+/// model reads two messages of its own, the draft's text and the reply, and
+/// no call of a tool it no longer has.
 #[tokio::test]
 async fn a_draft_of_1_0_is_in_the_context_as_what_the_concierge_said() {
     let dir = TestDir::new("concierge-turn");
@@ -775,6 +784,13 @@ async fn a_draft_of_1_0_is_in_the_context_as_what_the_concierge_said() {
     let conversation = crate::old_draft::conversation(&db, F, &Secret::hash("one"), NOW);
     crate::old_draft::line(&db, conversation, "visitor", "file a night mode", NOW);
     crate::old_draft::keep(&db, conversation, "A title", "A body.", NOW);
+    crate::old_draft::line(
+        &db,
+        conversation,
+        "concierge",
+        "The draft is on the card.",
+        NOW,
+    );
     let store = Store::open(&db).unwrap();
     let address = store.address(store::day(NOW), "203.0.113.7").unwrap();
     let s = Setup {
@@ -791,9 +807,11 @@ async fn a_draft_of_1_0_is_in_the_context_as_what_the_concierge_said() {
         s.turn(&model, &FakeFacts::default()).await,
         Outcome::Replied
     );
-    // In its place between the visitor's two lines. That a line of the
-    // concierge is the model's own is `the_context_is_the_chat_so_far`'s.
     let m = model.messages(0);
+    assert_eq!(
+        roles(&m),
+        ["system", "user", "assistant", "assistant", "user"]
+    );
     let said: Vec<&str> = m[1..]
         .iter()
         .map(|m| m["content"].as_str().unwrap())
@@ -803,6 +821,7 @@ async fn a_draft_of_1_0_is_in_the_context_as_what_the_concierge_said() {
         [
             "file a night mode",
             "I drafted this issue:\n\nA title\n\nA body.",
+            "The draft is on the card.",
             "and now?"
         ]
     );

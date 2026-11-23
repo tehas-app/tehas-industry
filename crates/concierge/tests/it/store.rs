@@ -871,14 +871,14 @@ fn a_new_store_is_of_this_version_from_the_start() {
 #[test]
 fn a_store_of_a_version_this_build_does_not_know_is_refused_and_left_as_it_is() {
     for version in [2, 7, -1] {
-        let (path, a, _d) = old();
+        let (path, a, d) = old();
         old_draft::keep(&path, a, "A title", "A body.", NOW);
         let before = old_draft::lines(&path, a);
-        {
-            let db = rusqlite::Connection::open(&path).unwrap();
-            db.pragma_update(None, "user_version", version).unwrap();
-            db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
-        }
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
         let bytes = fs::read(&path).unwrap();
         let Err(err) = Store::open(&path) else {
             panic!("a store of version {version} opened");
@@ -892,9 +892,41 @@ fn a_store_of_a_version_this_build_does_not_know_is_refused_and_left_as_it_is() 
         assert!(err.contains("concierge.db"), "{err}");
         assert!(err.contains("run the release that wrote it"), "{err}");
         assert_eq!(fs::read(&path).unwrap(), bytes, "version {version}");
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "not even its mode");
         assert_eq!(old_draft::version(&path), version);
         assert_eq!(old_draft::lines(&path, a), before);
+        drop(d);
     }
+}
+
+/// The version is in the log alone, as after a stop that moved nothing into
+/// the file: the refusal reads it there and moves nothing either. The file
+/// and its log keep their bytes; SQLite may leave its index of the log, the
+/// `-shm` file, beside them, which holds nothing of its own.
+#[test]
+fn a_refused_store_keeps_its_log_as_it_is() {
+    let (path, a, d) = old();
+    old_draft::keep(&path, a, "A title", "A body.", NOW);
+    let held = rusqlite::Connection::open(&path).unwrap();
+    held.pragma_update(None, "user_version", 2).unwrap();
+    // A copy of the file and its log while a connection holds them, so no
+    // close has moved the log into the file.
+    let copy = d.join("copy");
+    fs::create_dir(&copy).unwrap();
+    let (file, log) = (copy.join("concierge.db"), copy.join("concierge.db-wal"));
+    fs::copy(&path, &file).unwrap();
+    fs::copy(d.join("concierge.db-wal"), &log).unwrap();
+    let (file_bytes, log_bytes) = (fs::read(&file).unwrap(), fs::read(&log).unwrap());
+    assert!(!log_bytes.is_empty());
+
+    let Err(err) = Store::open(&file) else {
+        panic!("a store of version 2 opened");
+    };
+    assert!(err.contains("the store's schema is 2"), "{err}");
+    assert_eq!(fs::read(&file).unwrap(), file_bytes);
+    assert_eq!(fs::read(&log).unwrap(), log_bytes);
+    drop(held);
 }
 
 #[test]

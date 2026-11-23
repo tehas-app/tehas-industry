@@ -18,7 +18,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use ring::digest::{SHA256, digest};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use settings::secrets::hex;
@@ -384,8 +386,27 @@ fn flush(db: &Connection) -> Result<(), String> {
 impl Store {
     pub fn open(path: &Path) -> Result<Store, String> {
         let at = path.display();
-        // Before SQLite opens it: the log and the shared memory file take
-        // their mode from it, and they hold what visitors said.
+        let unknown = |found: i64| {
+            format!(
+                "{at}: the store's schema is {found}, and this build reads {VERSION}; run the release that wrote it"
+            )
+        };
+        // First through a connection that cannot write, and before the
+        // file's mode is set: a store this build does not know is left as it
+        // is, its log not moved into it. A file that is not there is new.
+        let found = if path.exists() {
+            let look = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| format!("{at}: {e}"))?;
+            look.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
+            version(&look).map_err(|e| format!("{at}: {e}"))?
+        } else {
+            0
+        };
+        if !(0..=VERSION).contains(&found) {
+            return Err(unknown(found));
+        }
+        // Before SQLite opens it to write: the log and the shared memory file
+        // take their mode from it, and they hold what visitors said.
         OpenOptions::new()
             .create(true)
             .append(true)
@@ -395,17 +416,6 @@ impl Store {
             .map_err(|e| format!("{at}: {e}"))?;
         let mut db = Connection::open(path).map_err(|e| format!("{at}: {e}"))?;
         db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
-        // Read before anything is written, the journal's mode too: a store
-        // this build does not know is left as it is.
-        let unknown = |found: i64| {
-            format!(
-                "{at}: the store's schema is {found}, and this build reads {VERSION}; run the release that wrote it"
-            )
-        };
-        let found = version(&db).map_err(|e| format!("{at}: {e}"))?;
-        if !(0..=VERSION).contains(&found) {
-            return Err(unknown(found));
-        }
         // WAL lets the page read lines while a turn appends them.
         db.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| format!("{at}: {e}"))?;
