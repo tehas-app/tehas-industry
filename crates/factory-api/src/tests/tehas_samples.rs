@@ -168,7 +168,7 @@ fn the_history_sample_parses() {
     assert_eq!((work.recorded, work.signalled), (None, None));
     assert_eq!(work.how, Some(crate::How::Approved));
     // 1.x's words are gone: tehas 2.0's store step wrote them as 2.0's.
-    for old in ["label", "fixer"] {
+    for old in ["label", "fixer", "retry-tick"] {
         let line = HISTORY.replacen(r#""how": "approved""#, &format!(r#""how": "{old}""#), 1);
         let h = History::parse(&line).unwrap();
         assert_eq!(h.cycles[0].how, Some(crate::How::Unknown), "{old}");

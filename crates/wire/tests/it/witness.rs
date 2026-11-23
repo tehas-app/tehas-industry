@@ -250,12 +250,14 @@ fn with_no_cycle_id_a_cycle_is_keyed_by_its_issue_and_start() {
 
 #[test]
 fn how_a_cycle_started_is_written_in_2_0_s_words() {
-    // The payload writes tehas 2.0's words.
     let h = history(&[1, 2]);
-    let how = h.cycles[0].how.map(How::from);
-    assert_eq!(how, Some(How::Approved));
-    assert_eq!(serde_json::to_value(how).unwrap(), json!("approved"));
-    assert_eq!(h.cycles[1].how.map(How::from), Some(How::Hand));
+    let how = |i: usize| match &line_events(&h.cycles[i]).unwrap()[0] {
+        Event::CycleStarted(s) => s.how,
+        e => panic!("{e:?}"),
+    };
+    assert_eq!(how(0), Some(How::Approved));
+    assert_eq!(serde_json::to_value(how(0)).unwrap(), json!("approved"));
+    assert_eq!(how(1), Some(How::Hand));
 }
 
 fn limit(state: &str, cycles: u32, reason: Option<&str>, until: &str) -> Limit {

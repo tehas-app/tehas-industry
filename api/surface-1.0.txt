@@ -523,7 +523,6 @@ factory-api variant How::Millwright
 factory-api variant How::OutageRetry
 factory-api variant How::Refresh
 factory-api variant How::Reply
-factory-api variant How::RetryTick
 factory-api variant How::Unknown
 factory-api variant KnownLimitState::Expired
 factory-api variant KnownLimitState::None

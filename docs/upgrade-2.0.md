@@ -57,6 +57,12 @@ repository first, so the host's checkout and the repository stay the same.
 4. **Check.** `sudo industry doctor` is clean, and `industry status` shows
    every factory.
 
+A cycle that runs through the upgrade has its `cycle.started` raised a
+second time: industry 1.x keyed it by its issue and start, and tehas 2.0
+prints its cycle id, so the start is new to 2.0. Drain the factories first
+(`tehas drain`) to avoid it, or expect one repeated start per running
+cycle.
+
 ## What the upgrade removes
 
 `crates/settings/src/rewrite.rs` owns this list. The list below is what it

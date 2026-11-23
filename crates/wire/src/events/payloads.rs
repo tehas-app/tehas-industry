@@ -20,66 +20,9 @@ use super::{At, Event, Key, Name, Payload, rfc3339};
 /// (`12-3`): tehas's own type, which says what an id is.
 pub use tehas_ports::events::CycleId;
 
-/// The closed set of ends. Exhaustive: a new word is a major change.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum End {
-    Offered,
-    Merged,
-    Handoff,
-    Parked,
-    Failed,
-    Refused,
-    Stopped,
-}
-
-/// The ends that stop for a person.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Stop {
-    Handoff,
-    Parked,
-    Failed,
-    Refused,
-}
-
-/// What started a cycle, in 2.0's words. May grow: a word this copy does not
-/// know is `Unknown`. factory-api reads 1.x's words (`label`, `fixer`) into
-/// these; the payload writes only these.
-#[non_exhaustive]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum How {
-    Approved,
-    Refresh,
-    RetryTick,
-    OutageRetry,
-    Millwright,
-    Host,
-    Reply,
-    Answer,
-    Hand,
-    #[serde(other)]
-    Unknown,
-}
-
-impl From<factory_api::How> for How {
-    fn from(h: factory_api::How) -> How {
-        use factory_api::How as F;
-        match h {
-            F::Approved => How::Approved,
-            F::Refresh => How::Refresh,
-            F::RetryTick => How::RetryTick,
-            F::OutageRetry => How::OutageRetry,
-            F::Millwright => How::Millwright,
-            F::Host => How::Host,
-            F::Reply => How::Reply,
-            F::Answer => How::Answer,
-            F::Hand => How::Hand,
-            _ => How::Unknown,
-        }
-    }
-}
+/// The closed set of ends, the ends that stop for a person and what started
+/// a cycle: tehas-ports' own words, which factory-api reads too.
+pub use tehas_ports::events::{End, How, Stop};
 
 /// What kind of question: a park's or a planning session's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

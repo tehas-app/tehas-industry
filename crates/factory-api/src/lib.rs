@@ -1352,15 +1352,15 @@ pub fn speaks_v1(json: &str) -> bool {
     serde_json::from_str::<Speaks>(json).is_ok()
 }
 
-/// How a cycle started, history's and status's `how`. A word industry does
-/// not know is [`How::Unknown`].
+/// How a cycle started, history's and status's `how`, in tehas 2.0's
+/// words. A word industry does not know, 1.x's among them, is
+/// [`How::Unknown`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum How {
     Approved,
     Refresh,
-    RetryTick,
     OutageRetry,
     Millwright,
     Host,

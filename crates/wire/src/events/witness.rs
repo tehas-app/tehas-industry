@@ -332,7 +332,7 @@ pub(crate) fn started_of(
         cycle: cycle.and_then(CycleId::read),
         blueprint: issue,
         started,
-        how: how.map(How::from),
+        how: how.map(how_of),
         by: by.map(str::to_owned),
     }
 }
@@ -396,6 +396,22 @@ pub fn line_events(line: &Cycle) -> Option<Vec<Event>> {
         .into(),
     );
     Some(events)
+}
+
+/// How a cycle started, as factory-api read it, in the events' words.
+fn how_of(h: factory_api::How) -> How {
+    use factory_api::How as F;
+    match h {
+        F::Approved => How::Approved,
+        F::Refresh => How::Refresh,
+        F::OutageRetry => How::OutageRetry,
+        F::Millwright => How::Millwright,
+        F::Host => How::Host,
+        F::Reply => How::Reply,
+        F::Answer => How::Answer,
+        F::Hand => How::Hand,
+        _ => How::Unknown,
+    }
 }
 
 /// A word of a closed set as its type reads it, or none.

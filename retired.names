@@ -784,3 +784,5 @@ tehas panel set	#1635
 \bBUSINESS_NAME\b	#1643
 theme::business\(	#1643
 CycleId::parse	#1643
+# tehas 2.0 writes reply where 1.x wrote retry-tick (store step 27).
+\bRetryTick\b	#1643
