@@ -91,10 +91,7 @@ fn the_samples_read_with_their_choices_in_order() {
     let Ok(QuestionOutcome::Waits { question: q }) = read(PARK) else {
         panic!("the stop's sample reads");
     };
-    assert_eq!(
-        (q.issue(), q.id(), q.kind()),
-        (12, 4001, QuestionKind::Park)
-    );
+    assert_eq!((q.issue(), q.id(), q.kind()), (12, 2, QuestionKind::Park));
     assert_eq!(q.asked_at().to_rfc3339(), "2026-10-17T14:00:20+00:00");
     let offered = |q: &crate::factory::Question| -> Vec<(String, Choice)> {
         q.choices()
@@ -119,7 +116,7 @@ fn the_samples_read_with_their_choices_in_order() {
     let Ok(QuestionOutcome::Waits { question: p }) = read(PLAN) else {
         panic!("the planning question's sample reads");
     };
-    assert_eq!((p.id(), p.kind()), (4002, QuestionKind::Plan));
+    assert_eq!((p.id(), p.kind()), (1, QuestionKind::Plan));
     assert_eq!(
         offered(&p),
         [
