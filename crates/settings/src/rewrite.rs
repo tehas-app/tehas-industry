@@ -159,10 +159,8 @@ const PLUGIN_SETTINGS: [(&str, &str); 11] = [
     ("TEHAS_PROTOTYPE_FILE", PARKED_LAB),
 ];
 
-/// The prototype lab as a change names it, by its name. Spelled apart so
-/// that retired.names, which lists the name since industry dropped it, does
-/// not match it.
-const PARKED_LAB: &str = concat!("the Proto", "lab");
+/// The prototype lab, as a change names it.
+const PARKED_LAB: &str = "the prototype lab";
 
 /// What is said of a line that sets one of [`PLUGIN_SETTINGS`], or None.
 fn dropped_plugin_setting(name: &str) -> Option<String> {
