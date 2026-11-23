@@ -526,16 +526,15 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     // Obeya's the same way, with its own key. Its bridge fragments are
     // asked of it on the bridge, so a workshop that cannot tell where
     // Obeya's container is does not start either.
-    let obeya = settings.obeya.as_ref().and_then(|o| {
+    let obeya = settings::view::obeya::Obeya::of(&settings).and_then(|o| {
         let door = settings::bridge::obeya_door(&settings)
             .map_err(|e| problems.push(format!("[obeya]: Obeya's address on the bridge: {e}")))
             .ok();
         let key = secret(settings::OBEYA_KEY, &mut problems);
-        let on = settings.factories.keys().filter(|f| settings.obeya(f));
         Some(
-            workshop_sync::obeya::ObeyaAccess::new(o.url.clone(), key?)
+            workshop_sync::obeya::ObeyaAccess::new(o.section.url, key?)
                 .with_door(door?)
-                .with_factories(on.cloned()),
+                .with_factories(o.factories),
         )
     });
     let listen = config::loopback(workshop.listen).to_string();

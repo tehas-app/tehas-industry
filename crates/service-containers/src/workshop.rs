@@ -1541,7 +1541,7 @@ pub fn create<R: Runner>(
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let app_id = settings::app_id(s, &tokens).map_err(Stop::Settings)?;
     let mut secret_files =
-        workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), s.obeya.is_some())?;
+        workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), s.obeya_on())?;
     // Without [github] the workshop finds the ID as every command does: from
     // the old secret, handed to it beside the key.
     if s.github.is_none() {

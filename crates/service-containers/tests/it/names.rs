@@ -1026,21 +1026,6 @@ fn with_no_obeya_nothing_changes() {
     assert!(!c.contains("obeya"), "{c}");
 }
 
-#[test]
-fn the_settings_name_obeyas_site() {
-    let o = settings::Obeya {
-        listen: "0.0.0.0:8493".parse().unwrap(),
-        url: "http://obeya.tehas".to_owned(),
-        model: "m".to_owned(),
-        pool: "main".to_owned(),
-        limits: settings::ObeyaLimits::default(),
-        attachments: false,
-        memory: settings::ObeyaMemory::Local,
-        release: None,
-    };
-    assert_eq!(ObeyaNames::new(&o, bridge()), obeya_names());
-}
-
 /// The `compress` snippet, which every site but the gateway's imports.
 fn compress(c: &str) -> &str {
     let start = c.find("(compress) {").expect("a compress snippet");
