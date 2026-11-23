@@ -209,7 +209,7 @@ impl Status {
 
 /// The command that follows the rollout unit's log on the host.
 pub fn follow(industry: &str) -> String {
-    format!("journalctl -fu {}", lock::unit(industry))
+    format!("journalctl -fu {}", crate::unit::unit_name(industry))
 }
 
 fn inspect(industry: &str) -> String {

@@ -8,9 +8,9 @@ use std::io;
 use std::ops::Deref;
 use std::path::Path;
 
-use fleet::approval::hex;
 use fleet::{Output, Runner};
 use provision::layout::Layout;
+use settings::secrets::hex;
 use testing::fake_host::{self, Reply};
 
 #[derive(Default)]
@@ -139,7 +139,7 @@ pub fn key_in(dir: &Path, industry: &str, bytes: &[u8]) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let keys = dir.join("keys");
     std::fs::create_dir_all(&keys).unwrap();
-    let file = fleet::approval::path(&keys, industry);
+    let file = fleet::approval::key_file(&keys, industry);
     std::fs::write(&file, bytes).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     keys

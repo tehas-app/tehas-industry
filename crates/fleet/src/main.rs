@@ -96,9 +96,9 @@ fn config() -> Result<PathBuf, String> {
 }
 
 fn init_keys(industry: &str) -> Result<Made, String> {
-    let dir = approval::dir(&config()?);
+    let dir = approval::key_dir(&config()?);
     let here = std::env::current_dir().map_err(|e| format!("the current directory: {e}"))?;
-    approval::init(&dir, industry, approval::repository(&here).as_deref())
+    approval::init_key(&dir, industry, approval::key_repository(&here).as_deref())
 }
 
 fn main() -> ExitCode {

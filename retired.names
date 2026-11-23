@@ -846,3 +846,15 @@ wizard::workshop::	#1651
 # The same pull request deleted memory::search, a pass-through to
 # search_with that nothing called.
 memory::search(	#1651
+
+# Fleet's key file functions say they are the key's (key_dir, key_file,
+# init_key, load_key, key_repository); approval no longer passes settings'
+# hex on; the unit's name has one function, unit::unit_name.
+approval::dir(	#PRNUM
+approval::path(	#PRNUM
+approval::init(	#PRNUM
+approval::load(	#PRNUM
+approval::repository(	#PRNUM
+approval::hex	#PRNUM
+rollout::unit(	#PRNUM
+lock::unit(	#PRNUM

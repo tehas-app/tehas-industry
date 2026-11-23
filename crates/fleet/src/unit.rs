@@ -38,7 +38,8 @@ impl fmt::Display for UnitError {
 
 impl std::error::Error for UnitError {}
 
-/// The unit name for one industry: the pure half, reachable on its own.
+/// The systemd transient unit one rollout of `industry` runs as. A function
+/// of the name alone, so every laptop computes the same one.
 pub fn unit_name(industry: &str) -> String {
     format!("industry-fleet-{industry}.service")
 }
