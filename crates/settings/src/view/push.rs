@@ -7,10 +7,7 @@
 //! gateway ([`models`]), and the app the factory acts as
 //! ([`acting_app_id`]).
 
-use crate::{
-    Factory, MODELS, NO_GITHUB, Settings, app_id, envfile, instance_files, model_key_env,
-    with_lines,
-};
+use crate::{Factory, MODELS, NO_GITHUB, Settings, app_id, envfile};
 
 /// Industry's `models.json` for a factory in `pool`: every provider at the
 /// gateway's endpoint for the pool, its key the one tehas reads for that
@@ -57,7 +54,7 @@ fn models_at(
 }
 
 /// The files of factory `f`'s directory that are pushed into its
-/// instance, by name: each of [`instance_files`] that is a regular file in
+/// instance, by name: each of [`instance_files`](crate::instance_files) that is a regular file in
 /// `f.dir`, never a link out of it, and with `gateway_models`
 /// [`MODELS`] too when the factory has none of its own, for industry's copy
 /// ([`models`]). `factory create` pushes them with it,
@@ -65,7 +62,7 @@ fn models_at(
 /// `tehas update`, and no cycle reads the gateway copy between), and
 /// `cargo xtask config-check --render` writes them with it.
 pub fn files(f: &Factory, gateway_models: bool) -> Vec<String> {
-    let mut files: Vec<String> = instance_files()
+    let mut files: Vec<String> = crate::instance_files()
         .filter(|name| std::fs::symlink_metadata(f.dir.join(name)).is_ok_and(|m| m.is_file()))
         .map(str::to_owned)
         .collect();
@@ -202,7 +199,7 @@ pub struct Pushed<'a> {
 }
 
 /// `text`, a factory's `instance.env`, as industry pushes it: the lines of
-/// `[models]` ([`with_lines`](crate::with_lines)), then the app it acts as, then the size's
+/// `[models]` ([`with_lines`]), then the app it acts as, then the size's
 /// [`MAX_CYCLES`]. tehas sources the file as shell, so a later line wins.
 /// Any line of the factory's own for the app or the millwright's app is
 /// dropped, and the settings refuse [`MAX_CYCLES`] in its copy, so none of
@@ -229,4 +226,30 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> String {
         add.concurrency
     ));
     out
+}
+
+/// `text` with `lines` after it, as `instance.env` is pushed: tehas
+/// sources the file as shell, so a later line wins.
+pub fn with_lines(text: &str, lines: &[(String, String)]) -> String {
+    let mut out = text.to_owned();
+    if lines.is_empty() {
+        return out;
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("# Set by industry from [models].\n");
+    for (k, v) in lines {
+        out.push_str(&format!("{k}={v}\n"));
+    }
+    out
+}
+
+/// The variable a factory reads the key of model provider `provider` from:
+/// `TEHAS_MODEL_KEY_<PROVIDER>`, as tehas names it (`tehas setup`, `lib/models.sh`).
+pub fn model_key_env(provider: &str) -> String {
+    format!(
+        "TEHAS_MODEL_KEY_{}",
+        provider.to_ascii_uppercase().replace('-', "_")
+    )
 }

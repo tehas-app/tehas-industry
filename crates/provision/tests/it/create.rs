@@ -2535,7 +2535,7 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
 
 #[test]
 fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
-    assert!(settings::is_industry_env(github_client::app::KEY));
+    assert!(settings::secrets::is_industry_env(github_client::app::KEY));
 }
 
 /// The lines `settings::view::push::instance_env` writes before the size's: the app
