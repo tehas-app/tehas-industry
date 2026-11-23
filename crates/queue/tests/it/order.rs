@@ -525,3 +525,20 @@ fn a_held_ticket_and_one_in_review_say_which_they_are() {
         Some("it is in review, so it does not start")
     );
 }
+
+#[test]
+fn an_issue_in_a_plugins_phase_is_kept_and_named_by_its_label() {
+    let phase = || State::Phase("tehas:p-audit-review".into());
+    let v = view(vec![(1, vec![(2, phase())])], vec![(7, phase())]);
+    assert_eq!(
+        held_back(&Pin::Issue(7), &v).as_deref(),
+        Some("it is in tehas:p-audit-review, which the factory moves on")
+    );
+    let o = Order {
+        priority: vec![Pin::Issue(7)],
+        epics: vec![1],
+        loose: vec![7],
+    };
+    assert_eq!(settle(&o, &v).priority, vec![Pin::Issue(7)]);
+    assert_eq!(queue::line::counts(&v).running, 2);
+}

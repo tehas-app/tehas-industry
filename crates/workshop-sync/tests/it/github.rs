@@ -3356,3 +3356,22 @@ fn the_authorize_url_sends_people_back_to_the_site_they_came_from() {
 fn the_web_flow_s_debug_holds_no_secret() {
     assert!(!format!("{:?}", web_flow()).contains("never-shown"));
 }
+
+#[test]
+fn an_issue_in_a_plugins_phase_is_in_the_queue_by_its_labels_name() {
+    let phase = State::Phase("tehas:p-audit-review".into());
+    for labels in [
+        json!([{"name": "tehas:p-audit-review"}]),
+        json!([{"name": "tehas:ready"}, {"name": "tehas:p-audit-review"}]),
+    ] {
+        let i = json!({"number": 5, "labels": {"nodes": labels}});
+        assert_eq!(state(&i, &none(), &set(&[5]), &markers()), phase, "{i}");
+    }
+    let running = json!({"number": 5, "labels": {"nodes": [
+        {"name": "tehas:running"}, {"name": "tehas:p-audit-review"},
+    ]}});
+    assert_eq!(
+        state(&running, &none(), &set(&[5]), &markers()),
+        State::Running
+    );
+}

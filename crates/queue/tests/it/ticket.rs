@@ -904,3 +904,34 @@ fn a_close_reads_as_the_page_sends_it() {
         ["completed", "not_planned", "duplicate"]
     );
 }
+
+// --- a plugin's phase, which industry does not know -------------------------
+
+#[test]
+fn a_plugins_phase_is_kept_and_said_by_its_labels_name() {
+    let phase = "tehas:p-audit-review";
+    for l in [&[phase][..], &[phase, "tehas:ready"], &[phase, "bug"]] {
+        assert_eq!(
+            read(&labels(l), &[], false, None),
+            Ticket::Phase(phase.into()),
+            "{l:?}"
+        );
+    }
+    // What the factory runs, or a person is needed for, says more.
+    assert_eq!(
+        read(&labels(&[phase, "tehas:running"]), &[], false, None),
+        Ticket::Running
+    );
+    assert_eq!(
+        read(&labels(&[phase, "needs-human-attention"]), &[], false, None),
+        Ticket::NeedsPerson
+    );
+    let now = Ticket::Phase(phase.into());
+    assert_eq!(says(&now), "In tehas:p-audit-review");
+    assert_eq!(locked(&now), None);
+    assert_eq!(
+        words(phase, true, None),
+        "the factory moved this to tehas:p-audit-review"
+    );
+    assert_eq!(words(phase, false, None), "this left tehas:p-audit-review");
+}

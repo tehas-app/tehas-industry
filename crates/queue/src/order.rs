@@ -208,6 +208,7 @@ pub fn held_back(pin: &Pin, view: &View) -> Option<String> {
             None => Some("the factory does not have it".into()),
             Some(State::Running) => Some("it is already running".into()),
             Some(State::Planning) => Some("a blueprint turn is running on it".into()),
+            Some(State::Phase(l)) => Some(format!("it is in {l}, which the factory moves on")),
             Some(State::CanStart) => None,
             Some(State::NeedsApproval) => Some("it needs approval".into()),
             Some(State::Held) => Some("it is held, so it does not start".into()),

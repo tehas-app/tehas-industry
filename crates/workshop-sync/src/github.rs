@@ -387,6 +387,9 @@ pub fn state_live(
     if labels.contains(PLANNING) {
         return State::Planning;
     }
+    if let Some(p) = ticket::label::phase(labels.iter().copied()) {
+        return State::Phase(p.to_owned());
+    }
     // Industry's cross-project hold, which moved here with the factory's
     // improvement loop: such a finding is held as one in review is, never
     // marked to start.
