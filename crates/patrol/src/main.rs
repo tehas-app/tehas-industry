@@ -235,10 +235,8 @@ fn sync(a: &Args) -> Result<(), String> {
         (Some(target), Some(clone)) => {
             let clone = std::path::Path::new(clone);
             patrol::check(&s, target)?;
-            let toolchain =
-                s.patrol.as_ref().and_then(|p| p.toolchain.clone()).ok_or(
-                    "no [patrol] toolchain in industry.toml: the crates cannot be fetched",
-                )?;
+            let toolchain = patrol::toolchain(&s)
+                .ok_or("no [patrol] toolchain in industry.toml: the crates cannot be fetched")?;
             Some((target, clone, toolchain))
         }
         _ => None,
@@ -294,7 +292,7 @@ fn scan_cmd(a: &Args) -> Result<(), String> {
         scanner: patrol::scanner(&a.dir)?,
         sandbox: Sandbox::workshop(),
         now: now(),
-        toolchain: s.patrol.as_ref().and_then(|p| p.toolchain.clone()),
+        toolchain: patrol::toolchain(&s),
     };
     let r = scan::scan(target, clone, &o)?;
     Store::open(&a.dir)?.save_scan(&Scan {

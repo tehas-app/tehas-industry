@@ -14,9 +14,10 @@ pub const NO_ENGINEER: &str = "industry.toml: no [engineer]; nothing is scored";
 /// none.
 const TOKENS_PER_DAY_DEFAULT: u64 = 2_000_000;
 
-/// `[engineer]` in industry.toml, as loaded.
+/// `[engineer]` in industry.toml, as loaded. Crate-private: only the
+/// loader and [`Engineer::of`] name it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Section {
+pub(crate) struct Section {
     /// The model that labels a cycle against a rubric.
     pub score_model: String,
     /// The model that checks the evidence of a label; never `score_model`.

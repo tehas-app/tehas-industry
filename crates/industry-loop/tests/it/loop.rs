@@ -134,6 +134,17 @@ impl Backend for Fake {
     }
 }
 
+/// The example tree, loaded. It has no `[engineer]`, `[fleet]` or `[obeya]`,
+/// fields only the loader sets, and stops here if it gains one; a test sets
+/// the public fields it needs.
+fn loaded() -> Settings {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let s = settings::load(&root).unwrap();
+    assert!(!s.engineer_on() && !s.obeya_on());
+    assert!(settings::view::fleet::Fleet::of(&s).is_err());
+    s
+}
+
 /// The settings of one pool. `budgets` names the factories with a token
 /// budget of their own, in tokens per UTC day; the pool has none.
 pub(super) fn settings(ceiling: u32, factories: &[(&str, Priority)]) -> Settings {
@@ -188,36 +199,33 @@ fn settings_with(
             )
         })
         .collect();
-    Settings {
-        models: Default::default(),
-        backend: settings::Backend::Incus {
-            user: "tehas".to_owned(),
-            image: settings::IMAGE_DEFAULT.to_owned(),
-            source: settings::Source::Checkout {
-                platform: "/srv/tehas".to_owned(),
-            },
+    let mut s = loaded();
+    s.models = Default::default();
+    s.backend = settings::Backend::Incus {
+        user: "tehas".to_owned(),
+        image: settings::IMAGE_DEFAULT.to_owned(),
+        source: settings::Source::Checkout {
+            platform: "/srv/tehas".to_owned(),
         },
-        pools,
-        sizes: BTreeMap::new(),
-        factories,
-        gateway: None,
-        millwright: None,
-        workshop: None,
-        notes: Vec::new(),
-        refused: Default::default(),
-        github: Some(settings::Github { app_id: 1 }),
-        concierge: None,
-        wizard: None,
-        obeya: None,
-        archive: None,
-        warehouse: None,
-        fleet: None,
-        disk: Default::default(),
-        developers: Default::default(),
-        skills: Default::default(),
-        patrol: None,
-        engineer: None,
-    }
+    };
+    s.pools = pools;
+    s.sizes = BTreeMap::new();
+    s.factories = factories;
+    s.gateway = None;
+    s.millwright = None;
+    s.workshop = None;
+    s.notes = Vec::new();
+    s.refused = Default::default();
+    s.github = Some(settings::Github { app_id: 1 });
+    s.concierge = None;
+    s.wizard = None;
+    s.archive = None;
+    s.warehouse = None;
+    s.disk = Default::default();
+    s.developers = Default::default();
+    s.skills = Default::default();
+    s.patrol = None;
+    s
 }
 
 /// What a day budget of `tokens`, or none.
