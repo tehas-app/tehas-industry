@@ -1124,7 +1124,11 @@ impl App {
             wizard_api::walk_back(&issue, &now_is, &person.login, triage)
         });
         v["walk"] = json!({ "may_withdraw": withdraw && free, "may_change": change && free });
-        v["state"]["kind"] = json!(rules::kind(&now_is));
+        let shown = rules::state(&now_is);
+        v["state"]["kind"] = json!(shown.kind);
+        if let Some(p) = shown.phase {
+            v["state"]["phase"] = json!(p);
+        }
         v["text"] = json!(issue_text(&issue));
         let writers = self
             .writers(

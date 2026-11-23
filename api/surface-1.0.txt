@@ -6,6 +6,7 @@
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
 
+bridge-menu-item concierge
 bridge-menu-item obeya
 bridge-menu-item releases
 bridge-menu-item ticket

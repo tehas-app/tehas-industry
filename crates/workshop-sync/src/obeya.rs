@@ -42,6 +42,7 @@ pub fn kind(t: &Ticket) -> &'static str {
         Ticket::Waits(_) => "waits",
         Ticket::Blocked => "blocked",
         Ticket::Question => "question",
+        Ticket::Phase(_) => "phase",
         Ticket::NeedsPerson => "needs_person",
         Ticket::InReview => "in_review",
         Ticket::Done => "done",
@@ -281,11 +282,42 @@ pub fn millwright_acts(issue: &Value, n: u64) -> Vec<Value> {
         .collect()
 }
 
-/// The labels a person sees: none of tehas's or industry's own.
+/// A ticket's state as Obeya reads it: its kind, the sentence and the
+/// tone, and for a plugin's phase its label's name as `phase`, so Obeya
+/// need not read the sentence for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Shown<'a> {
+    pub kind: &'static str,
+    pub says: String,
+    pub tone: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<&'a str>,
+}
+
+/// [`Shown`] of `now`: the one place Obeya's rows and its ticket answer
+/// both get a ticket's state from.
+pub fn state(now: &Ticket) -> Shown<'_> {
+    Shown {
+        kind: kind(now),
+        says: queue::ticket::says(now),
+        tone: ticket_chat::tone(now),
+        phase: match now {
+            Ticket::Phase(p) => Some(p),
+            _ => None,
+        },
+    }
+}
+
+/// The labels a person sees: none of the tehas labels industry knows, nor
+/// industry's own. A tehas label it does not know, as a plugin's phase,
+/// is shown by its name.
 pub fn shown_labels(labels: &BTreeSet<&str>) -> Vec<String> {
     labels
         .iter()
-        .filter(|l| !l.starts_with("tehas:") && !l.starts_with("industry:"))
+        .filter(|l| {
+            let known = l.starts_with("tehas:") && queue::ticket::label::ALL.contains(l);
+            !known && !l.starts_with("industry:")
+        })
         .map(|l| (*l).to_owned())
         .collect()
 }
@@ -384,11 +416,7 @@ pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
         "url": issue["url"].as_str(),
         "author": issue["author"]["login"].as_str(),
         "createdAt": github::created(issue),
-        "state": {
-            "kind": kind(&now),
-            "says": queue::ticket::says(&now),
-            "tone": ticket_chat::tone(&now),
-        },
+        "state": state(&now),
         "hold": hold,
         "waits": ticket_chat::waits_of(view, n),
         "epic": epic,

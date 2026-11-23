@@ -153,6 +153,7 @@ fn each_state_has_its_kind() {
         (Ticket::Waits(vec![1]), "waits"),
         (Ticket::Blocked, "blocked"),
         (Ticket::Question, "question"),
+        (Ticket::Phase("tehas:p-audit-review".into()), "phase"),
         (Ticket::NeedsPerson, "needs_person"),
         (Ticket::InReview, "in_review"),
         (Ticket::Done, "done"),
@@ -488,6 +489,21 @@ fn no_act_of_the_millwright_goes_untold() {
 fn tehas_and_industry_labels_are_not_shown() {
     let labels = BTreeSet::from(["bug", "tehas:ready", "industry:held", "ui"]);
     assert_eq!(obeya::shown_labels(&labels), ["bug", "ui"]);
+}
+
+#[test]
+fn a_tehas_label_industry_does_not_know_is_shown_by_its_name() {
+    let labels = BTreeSet::from([
+        "bug",
+        "epic",
+        "tehas:p-audit-review",
+        "tehas:ready",
+        "tehas:new",
+    ]);
+    assert_eq!(
+        obeya::shown_labels(&labels),
+        ["bug", "epic", "tehas:new", "tehas:p-audit-review"]
+    );
 }
 
 #[test]
@@ -1080,4 +1096,15 @@ fn obeya_is_asked_at_its_door_under_its_own_name() {
     let o = ObeyaAccess::new("http://obeya.tehas:8080".into(), "k".into()).with_door(door);
     assert_eq!(o.door(), Some(door));
     assert_eq!(o.authority(), "obeya.tehas:8080");
+}
+
+#[test]
+fn a_plugins_phase_has_its_name_as_a_field_of_the_state() {
+    let now = Ticket::Phase("tehas:p-audit-review".into());
+    let v = serde_json::to_value(obeya::state(&now)).unwrap();
+    assert_eq!(v["kind"], "phase");
+    assert_eq!(v["phase"], "tehas:p-audit-review");
+    assert_eq!(v["says"], "In tehas:p-audit-review");
+    let running = serde_json::to_value(obeya::state(&Ticket::Running)).unwrap();
+    assert!(running.get("phase").is_none(), "{running}");
 }

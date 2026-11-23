@@ -480,6 +480,12 @@ pub fn line(f: &Facts<'_>) -> Line {
         Ticket::Planning => planning(&r),
         Ticket::Question => question(&r),
         Ticket::Running => production(&r),
+        // A plugin's phase has no stage of its own here: it is shown in
+        // production, by its label's name.
+        Ticket::Phase(l) => Line {
+            stages: r.stages(PROD, Mark::Now, fact(l.clone())),
+            detail: Detail::on(PROD, vec![vec![what(format!("In {l}"))]]),
+        },
         Ticket::Refreshing => {
             let mut row = vec![what("The factory is updating the pull request")];
             if let Some(run) = f.run {

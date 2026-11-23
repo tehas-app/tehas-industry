@@ -387,9 +387,8 @@ fn github_out_of_reach_stops_before_anything_runs() {
     let w = full_world();
     let f = Fake::default();
     fresh(&f);
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    *f.api.borrow_mut() = Some(format!("http://{}", gone.local_addr().unwrap()));
-    drop(gone);
+    // Port 1 on loopback: nothing listens there, and no other test binds it.
+    *f.api.borrow_mut() = Some("http://127.0.0.1:1".to_owned());
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains("could not be reached"), "{e}"),
         other => panic!("{other:?}"),
@@ -1046,12 +1045,12 @@ fn without_the_wizard_config_json_names_none() {
     assert!(!text.contains("wizard"), "{text}");
 }
 
-// --- The panel and the label ------------------------------------------------
+// --- The label ---------------------------------------------------------
 
-/// Industry sets no panel and clears none (decision 7): it says the one line
-/// a person runs as each factory's user, managed or not.
+/// Industry sets nothing on a factory's dashboard and says no panel line:
+/// the workshop's bridge names the concierge in the menu instead.
 #[test]
-fn no_panel_is_set_and_each_factory_is_given_its_line() {
+fn nothing_is_set_on_a_dashboard_and_no_panel_line_is_said() {
     let w = full_world();
     let f = Fake::default();
     fresh(&f);
@@ -1061,16 +1060,7 @@ fn no_panel_is_set_and_each_factory_is_given_its_line() {
         "{:#?}",
         f.every_line()
     );
-    for name in ["acme-web", "acme-site"] {
-        let line = &said[position(&said, &format!("as {name}'s user"))];
-        assert!(
-            line.ends_with(&format!(
-                ": tehas panel set concierge --label 'Ask us' \
-                 --url https://concierge.example.org/f/{name}"
-            )),
-            "{line}"
-        );
-    }
+    assert!(!said.iter().any(|l| l.contains("panel")), "{said:#?}");
 }
 
 #[test]
@@ -1268,14 +1258,14 @@ fn applied_digest_leaves_it_alone() {
 }
 
 #[test]
-fn the_lines_are_said_again_on_every_run() {
+fn a_second_run_says_no_panel_line_either() {
     let w = full_world();
     let first = Fake::default();
     fresh(&first);
     run(&first, &w).unwrap();
     let again = again_after(&first);
     let said = run(&again, &w).unwrap();
-    position(&said, "tehas panel set concierge");
+    assert!(!said.iter().any(|l| l.contains("panel")), "{said:#?}");
     assert!(!again.every_line().iter().any(|l| l.contains("panel")));
 }
 

@@ -69,7 +69,7 @@ building features.
 | `header`, `gateway-header` | A request header a route reads | The `x-industry-` literals of the workshop's web code; the gateway's `*_HEADER` consts and its bearer key |
 | `gateway-status` | A status the gateway answers with, 400 and up | Each `StatusCode` of `crates/gateway/src/proxy.rs` |
 | `field` | A field of the host bridge's answer | `bridge_answer` and Obeya's `fragment::merge_as` |
-| `bridge-menu-item` | A menu item the bridge adds to a dashboard | `WIZARD_ITEM`, `RELEASES_ITEM` and the fragment's `ITEM` |
+| `bridge-menu-item` | A menu item the bridge adds to a dashboard | `WIZARD_ITEM`, `RELEASES_ITEM`, `CONCIERGE_ITEM` and the fragment's `ITEM` |
 | `label`, `marker`, `marker-action` | What industry writes on GitHub | `queue::ticket`, `queue::blocked` and `millwright::marker` |
 | `release-tracker` | How a release's tracking issue is known | `workshop_sync::obeya::release_tracker` and the millwright's `PARTS` |
 | `milestone-title`, `milestone-adjective`, `milestone-animal` | The milestone title's shape and its two name lists | `queue::milestone`: `title`, `parse_title` and `names/*.txt` |
@@ -100,7 +100,7 @@ stops the generator with its path rather than dropping names.
 | The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
 | What Obeya reads in the answers of `/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
-| The concierge's panel URL `/f/<project>` and its `/health` | Public: `concierge create` prints the `tehas panel set` line that stores the URL in a factory | `concierge-route` |
+| The concierge's page `/f/<project>` and its `/health` | Public: the workshop's bridge menu links the page, as its `concierge` item | `concierge-route` |
 | Labels and markers industry writes on GitHub | Public: `cross-project`, `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
 | "Blocked by" links the App writes | Public: see "Blocked by links" | No |
 | Milestones industry writes | Public: see "Milestones" | `milestone-*`, `release-tracker` |
@@ -145,6 +145,13 @@ Obeya takes the new one. The old term goes only in a major release, as with
 every public name. A field is never renamed or retyped in place, and an
 answer never takes another status in place.
 
+**A ticket's state** on a row of `tickets` and in `ticket/<n>` is
+`kind`, `says` and `tone`, and for a ticket in a plugin's phase of the
+ticket flow (a `tehas:p-<plugin>-<phase>` label, tehas 2.1) also `phase`,
+the label's name, with `kind` `phase` (from 2.0.0, tehas-obeya#124).
+`phase` is left out for every other kind. `says` is for a person and is
+not parsed.
+
 **The four sentences**, `workshop_sync::obeya::says`, each listed as
 `obeya-sentence` in `api/surface-1.0.txt`. Obeya compares them as they are,
 so a change of a character is a change of the contract:
@@ -187,11 +194,12 @@ its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
 industry at 9e2458b0 (50 `.json` files and `events.sse`), and the six it
 asked for, recorded with this rule (`report.can.json`,
 `report.can.false.json`, `report.json`, `report.refused.json`,
-`releases.unplanned.json`, `skills.missing.json`): 57 in all. Four more
+`releases.unplanned.json`, `skills.missing.json`): 57 in all. Six more
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.pending.refused.json`, `act.reply.json` and
-`ticket.stopped.json`. A recorded-only sample becomes public by the same rule,
-once Obeya pins it. `events.envelopes.sse`, the stream with industry's
+`ticket.stopped.json`, and two of a ticket in a plugin's phase,
+`ticket.phase.json` and `tickets.phase.json`. A recorded-only sample
+becomes public by the same rule, once Obeya pins it. `events.envelopes.sse`, the stream with industry's
 events, is public from 2.0.0, agreed in tehas-obeya#102. The five samples
 of the answer press below
 (`act.answer.*.json`) are public from 2.0.0, agreed in
@@ -260,8 +268,10 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `ticket.missing.json` | 404 | `error` | public, in the MANIFEST |
 | `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
 | `ticket.running.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
+| `ticket.phase.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a ticket in a plugin's phase, kind `phase` and its label's name in `state.phase` (tehas-obeya#124) |
 | `ticket.stopped.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a stopped ticket and its `stop.answers` (#1562) |
 | `tickets.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
+| `tickets.phase.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | recorded only: a row in a plugin's phase, with `state.phase` (tehas-obeya#124) |
 | `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
 | `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
 | `who.json` | 200 | `login` | public, in the MANIFEST |
@@ -421,7 +431,12 @@ generator's `NOT_PUBLIC` as building.
   `plugin_skills_args` and `Factory::plugin_skills`, over tehas's
   `tehas plugin skills --json`. tehas 2.0 keeps that command outside its
   frozen surface and 2.1 reshapes it, so these stay building until tehas
-  ships plugins.
+  ships plugins. The routes that serve them, `GET /wizard/skills` and
+  `GET /obeya/f/<factory>/skills`, stay public (Obeya reads them), under
+  one rule for all of 2.x: their answers only gain optional fields (tehas
+  2.1's tools, `entry`), a name or its meaning never changes, and a reader
+  ignores a field it does not know. Industry passes on a field tehas adds
+  as tehas printed it.
 
 ## Exit statuses
 
@@ -1047,6 +1062,24 @@ wrappers of it leave the list and stay building, as tehas's do.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `PluginSkills` (with `chat`, `skills`, `from_exit`, `none`, `shaping`), `Skill` and its fields, `ChatHost` and its words, `plugin_skills_args`, `Factory::plugin_skills` | `factory-api` items, now building | The gate's `factory plugin-skills` and the wizard and Obeya skill routes, which keep working. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+
+### The concierge is in the bridge's menu, not a panel
+
+tehas 2.0 removes panels (`tehas panel`, tehas#2900); the dashboard's dock
+stays. `industry concierge create` printed a `tehas panel set` line for a
+person to run as each factory's user, so the concierge showed on its
+dashboard. That line is gone. Instead the workshop's bridge answer names a
+`concierge` item in the menu of each factory the concierge serves,
+labelled with `[concierge] label` as before (1 to 24 characters), and the
+dashboard opens it in its dock. The setting keeps its meaning, so a 1.0.x
+configuration needs no change.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The bridge menu's `concierge` item | `bridge-menu-item`, added | tehas's dashboard, which draws the menu and opens the item in its dock |
+| The `tehas panel set` line `industry concierge create` printed | command output, removed | Operators, who ran it once per factory; nothing to do now |
+
+Not on the list, and gone with it: service-containers' `concierge::panel_lines`.
 
 ### Decided, and not made yet
 

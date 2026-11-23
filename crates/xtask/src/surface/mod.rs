@@ -153,9 +153,8 @@ pub const ROUTES: [RouteSource; 7] = [
         prefix: "/",
         public: Some(&["GET /health", "* /api/<factory>/messages*"]),
     },
-    // The concierge's page and its script's routes are internal; the panel
-    // URL `tehas panel set` stores in a factory, and the health check, are
-    // not.
+    // The concierge's page and its script's routes are internal; the page
+    // the bridge menu links for a factory, and the health check, are not.
     RouteSource {
         kind: "concierge-route",
         file: "crates/concierge/src/web.rs",
@@ -278,6 +277,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         FLEET_UNLOCK,
         settings::SOURCE,
         settings::OBEYA_VIEW,
+        settings::ARCHIVE_VIEW,
     ];
     files.extend(ROUTES.iter().map(|r| r.file));
     files.extend(factory_api::MODULES.iter().map(|(f, _)| *f));
@@ -651,7 +651,7 @@ fn compared_with(file: &syn::File, field: &str) -> BTreeSet<String> {
 /// the gateway keys of the parts that are callers by a fixed name.
 fn secrets(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     let src = settings::SOURCE;
-    for rel in [src, ANALYTICS, WORKSHOP_RS, CREDS] {
+    for rel in [src, settings::ARCHIVE_VIEW, ANALYTICS, WORKSHOP_RS, CREDS] {
         for (_, v) in code.str_consts(rel)? {
             let name = v.starts_with("INDUSTRY_")
                 && !v.ends_with('_')
@@ -755,6 +755,7 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     for (rel, name) in [
         (WEB, "WIZARD_ITEM"),
         (WEB, "RELEASES_ITEM"),
+        (WEB, "CONCIERGE_ITEM"),
         (FRAGMENT, "ITEM"),
     ] {
         all.insert(format!("bridge-menu-item {}", code.str_const(rel, name)?));
