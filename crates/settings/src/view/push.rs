@@ -7,7 +7,6 @@
 //! gateway ([`models`]), and the app the factory acts as
 //! ([`acting_app_id`]).
 
-
 use crate::{Factory, MODELS, NO_GITHUB, Settings, app_id, envfile};
 
 /// Industry's `models.json` for a factory in `pool`: every provider at the
