@@ -796,3 +796,13 @@ Event::LimitChanged\b	#1646
 # The raise_envelope pull request (#1648): wire's own dispatcher went; the
 # log is registered with Builder::log("log", ...) and writes events::line.
 \bb\.log\(log\)	#1648
+# I7 step 17's wizard pull request (#1651): seven of the wizard's modules
+# are private. `tools` re-exports checkout, issues, memory and read, `web`
+# the assets, and the root store and workshop.
+wizard::assets::	#1651
+wizard::checkout::	#1651
+wizard::issues::	#1651
+wizard::memory::	#1651
+wizard::read::	#1651
+wizard::store::	#1651
+wizard::workshop::	#1651
