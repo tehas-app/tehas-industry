@@ -213,6 +213,9 @@ export function talkBlocks(draft, lines, waiting, link) {
     else if (l.who === "wizard") out.push({ t: "bot", text: l.text });
     else if (l.who === "note") out.push({ t: "note", text: l.text });
     else if (l.who === "card" && l === lastCard && draft.title) out.push({ t: "cardline", text: l.text });
+    // A line of a kind this page does not know is shown by its text, its
+    // other fields (a later plugin's `blocks`) unread.
+    else if (l.who !== "card" && typeof l.text === "string" && l.text) out.push({ t: "note", text: l.text });
     if (l === latest && l.who === "wizard" && !waiting && offers(l, link)) out.push(choiceBlock(l.choices, l.issue, link));
   }
   if (waiting) out.push({ t: "thinking", text: "Thinking…" });

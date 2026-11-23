@@ -1000,3 +1000,25 @@ fn the_browser_test_page_draws_what_the_renderer_writes() {
          UPDATE_TICKET_PARTS=1 cargo test -p workshop --test it ticket_parts::"
     );
 }
+
+/// A chat item of a kind the page does not know, with typed `blocks` a
+/// later plugin draws, is drawn by its `text` (docs/contract.md, "Chat
+/// items"): nothing of it is dropped, and its blocks are not read.
+#[test]
+fn a_chat_item_of_an_unknown_kind_is_drawn_by_its_text() {
+    let item = json!({
+        "id": 9, "at": 0, "kind": "chart", "who": "janit",
+        "text": "Builds per day: 3, 5, 2",
+        "blocks": [{"type": "bars", "values": [3, 5, 2]}],
+    });
+    let v = with(json!({"chat": [item.clone()]}));
+    let chat = ticket_parts::parts(&v)
+        .into_iter()
+        .find(|(name, _)| *name == "chat")
+        .unwrap()
+        .1;
+    assert!(chat.contains("Builds per day: 3, 5, 2"), "{chat}");
+    assert!(!chat.contains("bars"), "{chat}");
+    // The page's JSON carries the item as it came.
+    assert_eq!(v["chat"][0], item);
+}

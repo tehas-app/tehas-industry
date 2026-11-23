@@ -1108,3 +1108,46 @@ fn a_plugins_phase_has_its_name_as_a_field_of_the_state() {
     let running = serde_json::to_value(obeya::state(&Ticket::Running)).unwrap();
     assert!(running.get("phase").is_none(), "{running}");
 }
+
+/// Every chat item carries `text`, a complete plain-text rendering of it
+/// (docs/contract.md, "Chat items"), whatever its kind: a reader that does
+/// not know a kind or a field shows `text`.
+#[test]
+fn every_chat_item_carries_its_text() {
+    use workshop_sync::store::{ChatKind, ChatRow};
+    let row = |id: i64, login: &str, kind: ChatKind, text: &str| ChatRow {
+        id,
+        login: login.into(),
+        at: id,
+        kind,
+        text: text.into(),
+        logged: None,
+        shaped: false,
+    };
+    let own = [
+        row(1, "janit", ChatKind::Say, "a note"),
+        row(2, "janit", ChatKind::Press, "janit assigned this"),
+        row(3, "janit", ChatKind::Assistant, "an answer"),
+        row(
+            4,
+            "janit",
+            ChatKind::File,
+            r#"{"name": "shot.png", "kind": "image", "size": 9}"#,
+        ),
+        row(
+            5,
+            "janit",
+            ChatKind::Propose,
+            &serde_json::to_string(&queue::ticket::Action::Start).unwrap(),
+        ),
+    ];
+    let others = [row(6, "mallory", ChatKind::Press, "mallory held this")];
+    let items = workshop_sync::ticket_chat::thread(&own, &others, &[], "janit");
+    assert_eq!(items.len(), 6, "{items:?}");
+    for item in &items {
+        assert!(
+            item["text"].as_str().is_some_and(|t| !t.is_empty()),
+            "{item}"
+        );
+    }
+}
