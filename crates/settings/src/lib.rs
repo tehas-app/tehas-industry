@@ -3443,7 +3443,7 @@ fn secrets_in(text: &str, depth: usize, found: &mut Vec<String>) {
 /// so a bare upper case name counts, in a string too, and so does a value
 /// that is one. In lower case it takes a command that sets a name. A name
 /// put together when the file runs cannot be read here.
-pub(crate) fn secrets_in_env(text: &str) -> Vec<String> {
+pub fn secrets_in_env(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     secrets_in(text, 0, &mut found);
     found
