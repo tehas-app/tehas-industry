@@ -246,8 +246,8 @@ fn a_source_whose_units_cannot_be_read_stops_before_anything_moves() {
 #[test]
 fn the_units_are_the_names_of_tehas_alone() {
     assert_eq!(
-        enabled_units("tehas-clean.timer enabled enabled\ntehas-top.service enabled -\n").unwrap(),
-        ["tehas-clean.timer", "tehas-top.service"]
+        enabled_units("tehas-clean.timer enabled enabled\ntehas-mcp.service enabled -\n").unwrap(),
+        ["tehas-clean.timer", "tehas-mcp.service"]
     );
     for bad in [
         "ssh.service enabled enabled\n",
