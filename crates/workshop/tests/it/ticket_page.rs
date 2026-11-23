@@ -2279,9 +2279,9 @@ fn says(text: &str) -> Answer {
 struct Status(Value);
 
 impl Runs for Status {
-    fn status(&self) -> Fut<'_, Value> {
+    fn status(&self) -> Fut<'_, factory_api::mcp::StatusAnswer> {
         let v = self.0.clone();
-        Box::pin(async move { Ok(v) })
+        Box::pin(async move { serde_json::from_value(v).map_err(|e| e.to_string()) })
     }
 }
 
@@ -2788,6 +2788,7 @@ fn progress_says_what_runs_and_when_it_cannot_tell() {
         {"issue": 8, "running": true, "startedAt": at(now - 7200), "time": at(now - 3000)},
         {"issue": 9, "running": true},
     ]});
+    let status: factory_api::mcp::StatusAnswer = serde_json::from_value(status).unwrap();
     let p = assistant::progress(7, Ok(&status), Some((1200, 300)), now);
     assert_eq!(p["step"], "review");
     assert_eq!(p["minutes_running"], 60);

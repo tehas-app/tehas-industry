@@ -236,7 +236,7 @@ impl Reads for PageReads<'_> {
         Box::pin(self.app.read_issue(self.t, self.setup, n, Age::Recent))
     }
 
-    fn status(&self) -> Fut<'_, Value> {
+    fn status(&self) -> Fut<'_, factory_api::mcp::StatusAnswer> {
         match self.runs {
             Some(r) => r.status(),
             None => Box::pin(async { Err("no status for this factory".to_owned()) }),

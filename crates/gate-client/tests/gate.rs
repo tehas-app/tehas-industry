@@ -142,3 +142,158 @@ async fn a_question_goes_as_the_gate_s_words_and_reads_its_outcome() {
             .is_err()
     );
 }
+
+/// A gate that prints `answer` and exits `code`. The answer is written to a
+/// file and printed from there: a shell would take `{"a":1,"b":2}` apart as
+/// brace expansion.
+fn gate_printing(dir: &TestDir, answer: &str, code: i32) -> Gate {
+    let file = dir.path().join("answer.json");
+    std::fs::write(&file, answer).unwrap();
+    gate_running(&format!(
+        r#"[ "$*" = "factory history acme-web" ] || exit 77; cat '{}'; exit {code}"#,
+        file.display()
+    ))
+}
+
+/// The gate printed the lines of the window, oldest first, each read as a
+/// line of tehas history. A factory whose tehas has no history prints
+/// `lines: null` with exit 1: that is an answer of its own, and an empty
+/// window is not it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_gate_s_history_is_its_lines_or_none() {
+    let dir = TestDir::new("gate-client-history");
+    let lines = r#"{"api":1,"lines":[{"kind":"work","issue":21,"started":"2026-11-01T09:00:00Z"},{"kind":"plan","issue":20},"odd"]}"#;
+    let h = gate_client::factory_history(&gate_printing(&dir, lines, 0), "acme-web")
+        .await
+        .unwrap();
+    assert_eq!(h.cycles.len(), 2);
+    assert_eq!(h.cycles[0].issue, 21);
+    assert_eq!(h.unreadable, 1);
+    assert!(!h.none);
+    let none = r#"{"api":1,"lines":null}"#;
+    let h = gate_client::factory_history(&gate_printing(&dir, none, 1), "acme-web")
+        .await
+        .unwrap();
+    assert!(h.none && h.cycles.is_empty());
+    let empty = r#"{"api":1,"lines":[]}"#;
+    let h = gate_client::factory_history(&gate_printing(&dir, empty, 0), "acme-web")
+        .await
+        .unwrap();
+    assert!(!h.none, "an empty window is not a factory with no history");
+}
+
+/// An answer that is not the gate's is a failed read, not a factory with no
+/// history. The gate's own API version is part of an answer, because a
+/// wrapper, an older gate or a host fault that prints `lines: null` on exit
+/// 1 would otherwise read as a factory that finished nothing. The reason
+/// never quotes what the gate printed.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_that_is_not_the_gate_s_history_is_a_failed_read() {
+    let dir = TestDir::new("gate-client-history-not");
+    for answer in [
+        r#"{"api":1}"#,
+        r#"{}"#,
+        r#"{"api":1,"lines":"yes"}"#,
+        r#"{"api":1,"lines":0}"#,
+        r#"[]"#,
+        r#"{"api":2,"lines":null}"#,
+        r#"{"api":2,"lines":[{"finished":3}]}"#,
+        r#"{"lines":null}"#,
+        r#"{"api":"1","lines":null}"#,
+    ] {
+        let err = gate_client::factory_history(&gate_printing(&dir, answer, 1), "acme-web")
+            .await
+            .unwrap_err();
+        assert!(err.contains("workshop reads"), "{answer}: {err}");
+        assert!(!err.contains("finished") && !err.contains("api"), "{err}");
+    }
+}
+
+/// Industry's status is asked for as `status --json`. JSON that is not a
+/// status, a refused request and a body that is not JSON are failed reads,
+/// not an empty page.
+#[tokio::test(flavor = "current_thread")]
+async fn industry_s_status_is_asked_for_as_json() {
+    let gate = gate_running(
+        r#"[ "$*" = "status --json" ] || exit 77; echo '{"api":1,"at":1793280000,"pools":[]}'"#,
+    );
+    let v = gate_client::industry_status(&gate).await.unwrap();
+    assert_eq!(v.at, 1_793_280_000);
+    for script in [
+        r#"echo '{"asked":"status --json"}'"#,
+        "exit 77",
+        "echo hello",
+    ] {
+        let got = gate_client::industry_status(&gate_running(script)).await;
+        assert!(got.is_err(), "{script}");
+    }
+}
+
+/// The least answer `usage --json` gives: nothing read yet.
+const USAGE: &str = r#"{"at":"2026-11-01T12:00:07Z","behind_bytes":0,"last_5m":[],"hours":[],"days":[],"unreadable":0}"#;
+
+/// A factory's token use is asked for by its name, as three arguments and
+/// nothing after them: the gate splits the request on single spaces and
+/// matches it whole, so `usage --json acme-web --json` is refused with 77
+/// (tehas-industry#450). JSON that is not an answer, and a gate that does not
+/// know the form, as an older gate, are failed reads.
+#[tokio::test(flavor = "current_thread")]
+async fn a_factory_s_usage_is_asked_for_of_that_factory() {
+    let gate = gate_running(&format!(
+        r#"[ $# = 3 ] && [ "$1" = usage ] && [ "$2" = --json ] && [ "$3" = acme-web ] || exit 77; echo '{USAGE}'"#
+    ));
+    let v = gate_client::industry_usage(&gate, "acme-web")
+        .await
+        .unwrap();
+    assert_eq!(v.at, "2026-11-01T12:00:07Z");
+    for script in [r#"echo '{"n":3}'"#, "exit 77"] {
+        let got = gate_client::industry_usage(&gate_running(script), "acme-web").await;
+        assert!(got.is_err(), "{script}");
+    }
+}
+
+/// The exit code of a lock belongs to the one read that takes one. `status`
+/// and `usage` hold nothing, so a gate that answered 75 to them is a read
+/// that exited 75, not a history read someone else is running.
+#[tokio::test(flavor = "current_thread")]
+async fn a_gate_that_exits_busy_on_status_or_usage_says_so_and_not_history() {
+    let busy = gate_running("exit 75");
+    for (asked, err) in [
+        (
+            "status --json",
+            gate_client::industry_status(&busy).await.unwrap_err(),
+        ),
+        (
+            "usage --json acme-web",
+            gate_client::industry_usage(&busy, "acme-web")
+                .await
+                .unwrap_err(),
+        ),
+    ] {
+        assert!(
+            err.contains(&format!("the gate's {asked} exited 75")),
+            "{err}"
+        );
+        assert!(!err.contains("history"), "{asked}: {err}");
+    }
+}
+
+/// A history read that exits otherwise is a failed read: 75 is another read
+/// of the project holding its lock. A reason never holds what the gate
+/// printed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_history_read_that_exits_otherwise_is_a_failed_read() {
+    for (script, word) in [
+        ("exit 77", "exited 77"),
+        ("exit 78", "exited 78"),
+        ("exit 75", "another history read"),
+        ("echo not json", "not JSON"),
+        ("echo 'Bearer x'; exit 77", "exited 77"),
+    ] {
+        let err = gate_client::factory_history(&gate_running(script), "acme-web")
+            .await
+            .unwrap_err();
+        assert!(err.contains(word), "{script}: {err}");
+        assert!(!err.contains("Bearer"), "{err}");
+    }
+}

@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Deserializer};
 
 /// How to reach the gate.
 #[derive(Debug, Clone)]
@@ -45,23 +45,19 @@ impl Gate {
     }
 }
 
-/// What the gate printed for a read: JSON, which the caller reads into the
-/// type it expects. A factory's reads are typed here, by name (below); the
-/// rest are industry's own (its status, its token use, the gate's history),
-/// whose types are wire's and the workshop's, so the caller names the type.
-/// It holds the parsed JSON until I8 types those reads too.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Answer(Value);
+/// What the gate printed for a read: JSON text, checked to be JSON, which
+/// each named read below reads into its type.
+struct Answer(String);
 
 impl Answer {
     /// The answer as `T`.
-    pub fn read<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
-        T::deserialize(&self.0)
+    fn read<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        serde_json::from_str(&self.0)
     }
 
     /// The answer as JSON text, for a reader that parses text.
-    fn text(&self) -> String {
-        self.0.to_string()
+    fn text(&self) -> &str {
+        &self.0
     }
 }
 
@@ -82,7 +78,7 @@ pub const STATUS_FAILING: i32 = 3;
 /// code is the only thing the gate says of a read that went wrong, so the
 /// reason names the verb and the code, never what it printed: a line of the
 /// gate's could hold what a person typed on the machine.
-pub async fn ask(gate: &Gate, words: &[&str]) -> Result<Answer, String> {
+async fn ask(gate: &Gate, words: &[&str]) -> Result<Answer, String> {
     ask_ok(gate, words, &[OK], &[]).await
 }
 
@@ -91,7 +87,7 @@ pub async fn ask(gate: &Gate, words: &[&str]) -> Result<Answer, String> {
 /// `busy` names the codes of a read that was refused rather than broken, each
 /// with the reason the caller keeps: only a read that holds a lock passes
 /// one, so a verb that holds none never reports a lock it never took.
-pub async fn ask_ok(
+async fn ask_ok(
     gate: &Gate,
     words: &[&str],
     ok: &[i32],
@@ -161,9 +157,10 @@ async fn asked(
         },
         None => return Err(failed(format!("the gate's {asked} was killed"))),
     }
-    serde_json::from_slice(&out.stdout)
-        .map(Answer)
-        .map_err(|_| failed(format!("the gate's {asked} is not JSON")))
+    let not_json = || failed(format!("the gate's {asked} is not JSON"));
+    let text = String::from_utf8(out.stdout).map_err(|_| not_json())?;
+    serde_json::from_str::<IgnoredAny>(&text).map_err(|_| not_json())?;
+    Ok(Answer(text))
 }
 
 /// A factory's `tehas status --json`, as the gate's `factory status <p>`
@@ -196,7 +193,7 @@ pub async fn plugin_skills(
         &["factory", "plugin-skills", project, "--chat", chat.word()],
     )
     .await?;
-    factory_api::PluginSkills::from_exit(OK, &v.text(), chat)
+    factory_api::PluginSkills::from_exit(OK, v.text(), chat)
         .map_err(|_| "the gate's factory plugin-skills is not a list of skills".to_owned())
 }
 
@@ -220,8 +217,114 @@ pub async fn factory_history_issue(
 /// A factory's `tehas api --json`, as the gate's `factory api <p>` prints it.
 pub async fn factory_api(gate: &Gate, project: &str) -> Result<factory_api::Api, String> {
     let v = ask(gate, &["factory", "api", project]).await?;
-    factory_api::Api::parse(&v.text())
+    factory_api::Api::parse(v.text())
         .map_err(|_| "the gate's factory api is not an answer the workshop reads".to_owned())
+}
+
+/// Industry's status, as the gate's `status --json` prints it.
+pub async fn industry_status(gate: &Gate) -> Result<wire::status::View, String> {
+    let v = ask(gate, &["status", "--json"]).await?;
+    v.read()
+        .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())
+}
+
+/// The token use of one factory, as the gate's `usage --json <project>`
+/// prints it, which is the form the gate allows. The factory is named
+/// because the verb answers for one factory's settings only, so the gate
+/// cannot print a factory the caller was not asking about. An older gate
+/// refuses the form, which is a failed read like any other.
+pub async fn industry_usage(gate: &Gate, project: &str) -> Result<wire::usage::Answer, String> {
+    let v = ask(gate, &["usage", "--json", project]).await?;
+    v.read()
+        .map_err(|_| "the gate's usage is not an answer the workshop reads".to_owned())
+}
+
+/// The exit codes of the gate's `factory history <p>`: 1 when the factory
+/// gave no lines, 75 when another read of the project holds its lock.
+const HISTORY_NO_LINES: i32 = 1;
+const HISTORY_BUSY: i32 = 75;
+/// What a history read the gate refused because another read of the same
+/// project holds its lock says. The only verb that answers 75, and the only
+/// read that holds a lock.
+const HISTORY_BUSY_WHY: &str = "another history read of this factory is running";
+
+/// The API version the gate's `factory history <p>` names on its answer:
+/// [`factory_api::API`], which is what industry's `gate_history` prints.
+/// Read and never trusted: an answer that names another is not this answer,
+/// so a wrapper, an older gate or a host fault that prints `lines: null` on
+/// exit 1 reads as a failed read and not as a factory that finished nothing.
+const HISTORY_API: u64 = factory_api::API;
+
+/// What the gate's `factory history <p>` printed: the factory's lines of
+/// tehas history, each read as a [`factory_api::Cycle`], or that it has no
+/// history at all (`none`), which a reader shows in place of hours. An
+/// empty window is not `none`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GateHistory {
+    pub cycles: Vec<factory_api::Cycle>,
+    /// The lines that did not read as a cycle: counted, not kept.
+    pub unreadable: usize,
+    pub none: bool,
+}
+
+/// The gate's history answer on the wire. Both keys are asked for by name:
+/// `lines` must be there, null or a list, since a key left out is not a
+/// factory with no history.
+#[derive(Deserialize)]
+struct HistoryWire {
+    api: u64,
+    #[serde(deserialize_with = "history_lines")]
+    lines: Option<Vec<Option<factory_api::Cycle>>>,
+}
+
+/// `lines`: null, or a list whose items are each a cycle or not.
+fn history_lines<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<Option<factory_api::Cycle>>>, D::Error> {
+    /// One line: a cycle, or a line that does not read as one.
+    struct Line(Option<factory_api::Cycle>);
+    impl<'de> Deserialize<'de> for Line {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            let v = serde_json::Value::deserialize(d)?;
+            Ok(Line(serde_json::from_value(v).ok()))
+        }
+    }
+    let lines = Option::<Vec<Line>>::deserialize(d)?;
+    Ok(lines.map(|l| l.into_iter().map(|Line(c)| c).collect()))
+}
+
+/// One factory's history, as the gate's `factory history <p>` prints it.
+/// An answer of another API version, a `lines` that is neither null nor a
+/// list, and any other exit is a failed read; the reason names the read and
+/// never what the gate printed.
+pub async fn factory_history(gate: &Gate, project: &str) -> Result<GateHistory, String> {
+    let answer = ask_ok(
+        gate,
+        &["factory", "history", project],
+        &[OK, HISTORY_NO_LINES],
+        &[(HISTORY_BUSY, HISTORY_BUSY_WHY)],
+    )
+    .await?;
+    let unread = || "the gate's factory history is not an answer the workshop reads".to_owned();
+    let wire: HistoryWire = answer.read().map_err(|_| unread())?;
+    if wire.api != HISTORY_API {
+        return Err(unread());
+    }
+    Ok(match wire.lines {
+        None => GateHistory {
+            none: true,
+            ..GateHistory::default()
+        },
+        Some(lines) => {
+            let all = lines.len();
+            let cycles: Vec<factory_api::Cycle> = lines.into_iter().flatten().collect();
+            GateHistory {
+                unreadable: all - cycles.len(),
+                cycles,
+                none: false,
+            }
+        }
+    })
 }
 
 /// Why an answer sent through the gate has no outcome.
@@ -346,7 +449,7 @@ pub async fn factory_order_clear(
 
 /// What the gate printed for an order request, read as tehas's answer.
 fn order_answer(v: &Answer) -> Result<factory_api::OrderShow, String> {
-    factory_api::OrderShow::parse(&v.text())
+    factory_api::OrderShow::parse(v.text())
         .map_err(|_| "the gate's factory order is not an order the workshop reads".to_owned())
 }
 

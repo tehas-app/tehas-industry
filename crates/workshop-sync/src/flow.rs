@@ -6,6 +6,8 @@
 //! Every function here is pure. The reads are the route's
 //! (`GET /obeya/f/<factory>/ticket/<n>/debug`).
 
+use factory_api::mcp::{SessionLines, StatusAnswer};
+use mcp::FactoryTool;
 use serde_json::{Map, Value, json};
 
 use crate::obeya::Machine;
@@ -173,20 +175,25 @@ pub fn press_events(presses: &[ChatRow]) -> Vec<Event> {
         .collect()
 }
 
-/// What the factory API reports of issue `n`: each run `factory_sessions`
-/// lists, and each cycle or planning turn `factory_status` has running.
-/// `plan_line` is the factory's own line, whole; the other fields are taken
-/// from it where it has them, else null. `read_at` places a line that names
-/// no time of its own.
-pub fn factory_events(sessions: &Value, status: &Value, n: u64, read_at: i64) -> Vec<Event> {
-    let of_n = |s: &&Value| s["issue"].as_u64() == Some(n);
+/// What the factory API reports of issue `n`: each run of its sessions, and
+/// each cycle or planning turn its status has running, from whichever of the
+/// two reads worked. `plan_line` is the factory's own line, whole; the other
+/// fields are taken from it where it has them, else null. `from` names the
+/// tool the line came from. `read_at` places a line that names no time of
+/// its own.
+pub fn factory_events(
+    sessions: Option<&SessionLines>,
+    status: Option<&StatusAnswer>,
+    n: u64,
+    read_at: i64,
+) -> Vec<Event> {
     let mut out = Vec::new();
     let text = |s: &Value, keys: &[&str]| -> Value {
         keys.iter()
             .find_map(|k| s[*k].as_str().filter(|t| !t.is_empty()))
             .map_or(Value::Null, |t| json!(t))
     };
-    let mut push = |s: &Value, from: &str, fallback: i64| {
+    let mut push = |s: &Value, from: FactoryTool, fallback: i64| {
         let started = text(s, &["started", "startedAt", "since"]);
         let ended = text(s, &["ended", "endedAt"]);
         let at = started
@@ -199,7 +206,7 @@ pub fn factory_events(sessions: &Value, status: &Value, n: u64, read_at: i64) ->
             s["by"].as_str(),
             "factory",
             json!({
-                "from": from,
+                "from": from.name(),
                 "plan_line": s,
                 "turn": s.get("turn").cloned().unwrap_or(Value::Null),
                 "started": started,
@@ -208,18 +215,14 @@ pub fn factory_events(sessions: &Value, status: &Value, n: u64, read_at: i64) ->
             }),
         ));
     };
-    for s in sessions["sessions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(of_n)
-    {
-        push(s, "factory_sessions", read_at);
+    let runs = sessions.into_iter().flat_map(|s| &s.sessions);
+    for s in runs.filter(|s| s["issue"].as_u64() == Some(n)) {
+        push(s, FactoryTool::Sessions, read_at);
     }
-    let status_at = status["time"].as_str().and_then(epoch).unwrap_or(read_at);
-    for field in ["cycles", "planning"] {
-        for s in status[field].as_array().into_iter().flatten().filter(of_n) {
-            push(s, "factory_status", status_at);
+    if let Some(status) = status {
+        let status_at = status.time().and_then(epoch).unwrap_or(read_at);
+        for s in status.issue_lines(n) {
+            push(s, FactoryTool::Status, status_at);
         }
     }
     out
@@ -384,17 +387,20 @@ mod tests {
         ]});
         let status = json!({"time": "2026-11-20T12:00:00Z",
             "cycles": [{"issue": 5, "running": true, "step": "implement"}]});
-        let got = factory_events(&sessions, &status, 5, 0);
+        let lines: SessionLines = serde_json::from_value(sessions.clone()).unwrap();
+        let read: StatusAnswer = serde_json::from_value(status).unwrap();
+        let got = factory_events(Some(&lines), Some(&read), 5, 0);
         assert_eq!(got.len(), 2);
         assert_eq!(
             got[0].to_json(),
             json!({"at": "2026-11-20T10:00:00Z", "who": null, "kind": "factory",
-                   "from": "factory_sessions", "plan_line": sessions["sessions"][0],
+                   "from": FactoryTool::Sessions.name(), "plan_line": sessions["sessions"][0],
                    "turn": 2, "started": "2026-11-20T10:00:00Z", "ended": null,
                    "input": "Per address"})
         );
         assert_eq!(got[1].at, epoch("2026-11-20T12:00:00Z").unwrap());
-        assert_eq!(got[1].fields["from"], "factory_status");
+        assert_eq!(got[1].fields["from"], FactoryTool::Status.name());
+        assert_eq!(factory_events(None, None, 5, 0), Vec::new());
         assert_eq!(got[1].fields["turn"], Value::Null);
     }
 

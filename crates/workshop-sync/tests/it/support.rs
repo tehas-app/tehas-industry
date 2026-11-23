@@ -7,6 +7,7 @@ use queue::View;
 use tokio::sync::broadcast;
 use wire::status::View as Status;
 use workshop_sessions::session::Sink;
+use workshop_sync::achievements::Lines;
 use workshop_sync::board::{Board, Change, Usage};
 use workshop_sync::milestones;
 use workshop_sync::store::Store;
@@ -78,4 +79,20 @@ impl Hub for Hubbed {
     }
 
     fn refilled(&self, _f: &str, _r: milestones::Refilled) {}
+}
+
+/// The gate's history of `lines`, lines of tehas history as the gate prints
+/// them, kept as a pass keeps it (`Lines::of`). A line that does not read as
+/// a cycle is counted, as gate-client counts it.
+pub(crate) fn history_lines(lines: Vec<serde_json::Value>, none: bool) -> Lines {
+    let all = lines.len();
+    let cycles: Vec<factory_api::Cycle> = lines
+        .into_iter()
+        .filter_map(|l| serde_json::from_value(l).ok())
+        .collect();
+    Lines::of(gate_client::GateHistory {
+        unreadable: all - cycles.len(),
+        cycles,
+        none,
+    })
 }

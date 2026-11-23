@@ -1,4 +1,5 @@
-//! The adapter's verbs over MCP: `status-sweep`, `history` and `events`,
+//! The adapter's verbs over MCP: `status-sweep`, `history`, `events`,
+//! `decisions` and `park-evidence`,
 //! run as the command against the fake server.
 
 use testing::fake_mcp as fake;
@@ -7,6 +8,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use fake::{KEY, Script};
+use mcp::FactoryTool;
 use serde_json::{Value, json};
 use testing::TestDir;
 
@@ -1007,4 +1009,56 @@ fn status_lines_need_a_status() {
     let answer = StatusLines::read(&json!({"queue": {"inLine": 1}})).unwrap();
     let err = mcp::verbs::status_lines(&answer).unwrap_err();
     assert!(err.contains("no status"), "{err}");
+}
+
+/// How many times `tool` was called.
+fn calls(fake: &fake::Fake, tool: FactoryTool) -> usize {
+    fake.seen()
+        .iter()
+        .filter(|s| s.body["method"] == "tools/call" && s.body["params"]["name"] == tool.name())
+        .count()
+}
+
+#[test]
+fn decisions_and_park_evidence_print_the_answer_whole() {
+    let decisions = json!({"decisions": [{"decision": "wait", "issue": 5}], "lane": 1});
+    let park = json!({"issue": 12, "step": "gate"});
+    let fake = fake::start(
+        Script::default()
+            .tool(FactoryTool::Decisions.name(), decisions.clone())
+            .tool(FactoryTool::Park.name(), park.clone()),
+    );
+    for (args, answer) in [
+        (&["decisions"][..], &decisions),
+        (&["decisions", "200"], &decisions),
+        (&["park-evidence", "12"], &park),
+    ] {
+        let out = stdout(&run(&fake, "whole", args));
+        assert_eq!(out.lines().count(), 1, "{args:?}: {out}");
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), *answer);
+    }
+    assert_eq!(calls(&fake, FactoryTool::Decisions), 2);
+    assert_eq!(calls(&fake, FactoryTool::Park), 1);
+    for bad in [
+        &["decisions", "0"][..],
+        &["decisions", "201"],
+        &["decisions", "x"],
+        &["park-evidence"],
+        &["park-evidence", "012"],
+    ] {
+        let out = run(&fake, "whole-bad", bad);
+        assert_eq!(out.status.code(), Some(64), "{bad:?}: {out:?}");
+    }
+    assert_eq!(
+        calls(&fake, FactoryTool::Decisions),
+        2,
+        "nothing more asked"
+    );
+}
+
+#[test]
+fn park_evidence_exits_69_until_the_factory_has_it() {
+    let fake = fake::start(Script::default().tool(FactoryTool::Status.name(), json!({})));
+    let out = run(&fake, "nopark", &["park-evidence", "12"]);
+    assert_eq!(out.status.code(), Some(69), "{out:?}");
 }

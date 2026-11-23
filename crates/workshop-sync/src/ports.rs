@@ -225,8 +225,8 @@ pub trait Reads: Send + Sync {
     /// Ticket `n` of the page's project, in the shape of
     /// `github::ISSUE_QUERY`; None when there is no such ticket.
     fn ticket(&self, n: u64) -> Fut<'_, Option<Value>>;
-    /// The factory's `factory_status`.
-    fn status(&self) -> Fut<'_, Value>;
+    /// The factory's status, as its MCP server gives it.
+    fn status(&self) -> Fut<'_, factory_api::mcp::StatusAnswer>;
     /// The tokens the gateway counted for ticket `n`, input and output, when
     /// the gate's usage has a row for it.
     fn tokens(&self, n: u64) -> Option<(u64, u64)>;
