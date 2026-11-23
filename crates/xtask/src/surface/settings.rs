@@ -9,6 +9,8 @@ use super::code::{Code, serde_flag, serde_value};
 
 /// The settings crate's source, where the file structs are.
 pub const SOURCE: &str = "crates/settings/src/lib.rs";
+/// Obeya's view of the settings, where `[obeya] memory`'s values are.
+pub const OBEYA_VIEW: &str = "crates/settings/src/view/obeya.rs";
 
 /// The name a map's key stands for in a section's header, by the section it
 /// is under; `<name>` when it is not here.

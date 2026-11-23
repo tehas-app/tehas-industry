@@ -694,3 +694,12 @@ create::instance_env	#1607
 # I7 step 16, private items: two settings consts nothing used.
 \bsettings::WORKSHOP\b	#1611
 \bWORKSHOP_SECRET_PREFIX\b	#1611
+# I7 step 16, service-containers' Obeya view: [obeya]'s types moved into
+# settings::view::obeya as Limits, Memory and Release, OBEYA_NAME became
+# view::obeya::NAME, and service-containers' obeya::on became the view's
+# factories.
+\bObeyaLimits\b	#OBEYAPR
+\bObeyaMemory\b	#OBEYAPR
+\bObeyaRelease\b	#OBEYAPR
+\bOBEYA_NAME\b	#OBEYAPR
+obeya::on(	#OBEYAPR
