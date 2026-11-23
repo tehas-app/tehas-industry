@@ -609,43 +609,6 @@ pub fn instance_files() -> impl Iterator<Item = &'static str> {
         .filter(|file| *file != "factory.toml")
 }
 
-/// A factory's files the workshop reads when it starts, and whether the
-/// factory may leave each out.
-const WORKSHOP_FILES: &[(&str, bool)] = &[
-    ("factory.toml", false),
-    ("instance.env", false),
-    ("millwright.env", true),
-];
-
-/// The files of the settings `repo` the workshop reads when it starts, by
-/// their path in it: `industry.toml` and, for each of `factories`, the
-/// factory's `factory.toml`, `instance.env` and `millwright.env`. A file a
-/// factory may leave out is named as missing; one that cannot be read stops
-/// the caller.
-pub fn workshop_files<'a>(
-    repo: &Path,
-    factories: impl IntoIterator<Item = (&'a str, &'a Path)>,
-) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let read = |path: &Path, optional: bool| match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if optional && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    };
-    let mut out = Vec::new();
-    let industry = read(&repo.join("industry.toml"), false)?.unwrap_or_default();
-    out.push(("industry.toml".to_owned(), industry));
-    for (name, dir) in factories {
-        for (file, optional) in WORKSHOP_FILES {
-            let at = format!("factories/{name}/{file}");
-            match read(&dir.join(file), *optional)? {
-                Some(bytes) => out.push((at, bytes)),
-                None => out.push((format!("{at} (none)"), Vec::new())),
-            }
-        }
-    }
-    Ok(out)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub backend: Backend,

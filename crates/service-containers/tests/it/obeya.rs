@@ -15,9 +15,9 @@ use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 use serde_json::json;
-use service_containers::names::{ObeyaNames, Sites};
 use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use service_containers::workshop::Stop;
+use settings::view::names::{ObeyaNames, Sites};
 use settings::view::obeya::Obeya;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");

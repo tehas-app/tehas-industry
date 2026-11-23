@@ -178,7 +178,7 @@ pub fn run<R: Runner, P: Prompt>(
     }
     if let Some(domain) = &a.names {
         let bridge = settings::bridge::bridge(&s).map_err(Stop::Settings)?;
-        let sites = names::Sites::of(&s, bridge.0);
+        let sites = settings::view::names::Sites::of(&s, bridge.0);
         names::apply(r, l, domain, bridge, &sites, say).map_err(Stop::Failed)?;
     } else if !s.developers.is_empty() {
         say(

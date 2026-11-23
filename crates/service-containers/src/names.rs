@@ -75,123 +75,7 @@ use crate::concierge::CONTAINER as CONCIERGE_CONTAINER;
 use crate::workshop::CONTAINER;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
-use settings::bridge::{concierge_address, obeya_address, wizard_address};
-
-/// What the names need of `[workshop]`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkshopNames {
-    /// The port of `[workshop] listen`, in the workshop's container.
-    pub port: u16,
-    /// The factories with a session, whose MCP server the workshop reads.
-    pub factories: Vec<String>,
-    /// Whether each factory has a host site, `<factory>-host`: with
-    /// `[workshop] url`, where the sign-in sends people back.
-    pub host_sites: bool,
-}
-
-impl From<&settings::Workshop> for WorkshopNames {
-    fn from(c: &settings::Workshop) -> Self {
-        Self {
-            port: c.listen.port(),
-            factories: c.factories.clone(),
-            host_sites: c.url.is_some(),
-        }
-    }
-}
-
-/// What the names need of `[concierge]`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConciergeNames {
-    /// The container's fixed address on the bridge.
-    pub address: Ipv4Addr,
-    /// The header the service reads a visitor's address from.
-    pub address_header: String,
-    /// The port of `[concierge] listen`, in the concierge's container.
-    pub port: u16,
-    /// The managed factories, whose MCP server the concierge reads here. One
-    /// that is not managed is served on a host of its own.
-    pub factories: Vec<String>,
-}
-
-impl ConciergeNames {
-    /// `c`'s names on the bridge at `bridge`.
-    pub fn new(c: &settings::Concierge, bridge: Ipv4Addr) -> Self {
-        Self {
-            address: concierge_address(bridge),
-            address_header: c.address_header.clone(),
-            port: c.listen.port(),
-            factories: c
-                .factories
-                .iter()
-                .filter(|(_, f)| f.managed)
-                .map(|(name, _)| name.clone())
-                .collect(),
-        }
-    }
-}
-
-/// What the names need of `[wizard]`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WizardNames {
-    /// The container's fixed address on the bridge.
-    pub address: Ipv4Addr,
-    /// The port of `[wizard] listen`, in the wizard's container.
-    pub port: u16,
-}
-
-impl WizardNames {
-    /// `w`'s names on the bridge at `bridge`.
-    pub fn new(w: &settings::Wizard, bridge: Ipv4Addr) -> Self {
-        Self {
-            address: wizard_address(bridge),
-            port: w.listen.port(),
-        }
-    }
-}
-
-/// What the names need of `[obeya]`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ObeyaNames {
-    /// The container's fixed address on the bridge.
-    pub address: Ipv4Addr,
-    /// The port of `[obeya] listen`, in Obeya's container.
-    pub port: u16,
-}
-
-impl ObeyaNames {
-    /// `o`'s names on the bridge at `bridge`.
-    pub fn new(o: &settings::view::obeya::Obeya, bridge: Ipv4Addr) -> Self {
-        Self {
-            address: obeya_address(bridge),
-            port: o.section.listen.port(),
-        }
-    }
-}
-
-/// The sites besides the factories' wildcards.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Sites {
-    pub chat: Option<WorkshopNames>,
-    pub concierge: Option<ConciergeNames>,
-    /// See [`gateway_site`].
-    pub gateway: Option<std::net::SocketAddr>,
-    pub wizard: Option<WizardNames>,
-    pub obeya: Option<ObeyaNames>,
-}
-
-impl Sites {
-    /// The sites the settings `s` name, on the bridge at `bridge`. One list
-    /// for every writer of the Caddyfile, so none drops a site another wrote.
-    pub fn of(s: &settings::Settings, bridge: Ipv4Addr) -> Self {
-        Self {
-            chat: s.workshop.as_ref().map(WorkshopNames::from),
-            concierge: s.concierge.as_ref().map(|c| ConciergeNames::new(c, bridge)),
-            gateway: gateway_site(s),
-            wizard: s.wizard.as_ref().map(|w| WizardNames::new(w, bridge)),
-            obeya: settings::view::obeya::Obeya::of(s).map(|o| ObeyaNames::new(&o, bridge)),
-        }
-    }
-}
+use settings::view::names::Sites;
 
 /// The MCP server's port on a factory's machine.
 const MCP_PORT: u16 = 8082;
@@ -460,15 +344,6 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         ));
     }
     out
-}
-
-/// The gateway's address for its tailnet name: there is one only when the
-/// settings name a person and run a gateway.
-pub fn gateway_site(s: &settings::Settings) -> Option<std::net::SocketAddr> {
-    if s.developers.is_empty() {
-        return None;
-    }
-    s.gateway.as_ref().map(|g| g.listen)
 }
 
 /// Caddy may start before Incus brings the bridge up, when it cannot bind

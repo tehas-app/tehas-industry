@@ -13,11 +13,10 @@ use std::net::Ipv4Addr;
 
 use common::Host;
 use provision::layout::Layout;
-use service_containers::names::{
-    ConciergeNames, ObeyaNames, REFUSED, Sites, WizardNames, WorkshopNames, apply, caddyfile_of,
-};
+use service_containers::names::{REFUSED, apply, caddyfile_of};
 use service_containers::workshop::CONTAINER;
 use settings::bridge::{PREFIX, concierge_address, obeya_address, wizard_address};
+use settings::view::names::{ConciergeNames, ObeyaNames, Sites, WizardNames, WorkshopNames};
 
 /// The sites of a chat, a concierge and a gateway, and no wizard or Obeya.
 fn three_sites(

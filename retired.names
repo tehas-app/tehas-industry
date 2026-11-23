@@ -865,3 +865,10 @@ lock::unit(	#1660
 \bsettings::with_lines\b	#1661
 \bsettings::model_key_env\b	#1661
 \bsettings::is_industry_env\b	#1661
+
+# I7 step 16's sixth pull request: the workshop container's start files
+# and the sites Caddy serves moved into settings::view::names, the view of
+# service-containers' names.
+\bsettings::workshop_files\b	#PRNUM
+\bcrate::names::Sites\b	#PRNUM
+\bservice_containers::names::Sites\b	#PRNUM
