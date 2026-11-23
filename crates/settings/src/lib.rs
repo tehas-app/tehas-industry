@@ -753,6 +753,28 @@ impl Settings {
         self.obeya.is_some()
     }
 
+    /// The targets a patrol may scan now, in the order `[patrol] targets`
+    /// lists them: a factory's product is left out until its own
+    /// `[patrol] product = true` allows it, since it waits for the trial and
+    /// the owner's approval. None without `[patrol]`. The one answer, for the
+    /// patrol's scan and for the workshop's read token, so the token reaches
+    /// no repository the patrol may not scan.
+    pub fn patrolled(&self) -> Option<Vec<String>> {
+        let p = self.patrol.as_ref()?;
+        Some(
+            p.targets
+                .iter()
+                .filter(|t| {
+                    !self
+                        .factories
+                        .values()
+                        .any(|f| &f.repo == *t && !f.patrol_product)
+                })
+                .cloned()
+                .collect(),
+        )
+    }
+
     /// Whether `factory` has Obeya: its own `[workshop] obeya`, else
     /// industry's, else not.
     pub fn obeya(&self, factory: &str) -> bool {
