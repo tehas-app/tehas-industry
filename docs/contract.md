@@ -601,7 +601,7 @@ plan's Decisions say so.
    it experimental and it is off by default. tehas calls the routes, so
    when it ships they are public. Applied: building, with
    `[workshop] terminal_chat` and the bridge answer's `chat`. Removed in
-   2.0 (#PRNUM): see "Changed in 2.0".
+   2.0 (#1671): see "Changed in 2.0".
 4. **The gate's own commands.** Recommended: internal. The workshop calls
    them over SSH, and `industry upgrade` runs `workshop create`, so both
    sides ship together. Applied: not on the list. The usage text of
