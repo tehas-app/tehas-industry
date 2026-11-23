@@ -74,6 +74,13 @@ In the settings:
   `TEHAS_PROTOLAB_ZIP_HOSTS` and `TEHAS_PROTOTYPE_FILE` in a factory's
   `instance.env`. tehas 2.0 parked the Protolab, and tehas no longer reads
   them.
+- `TEHAS_OUTSOURCE`, `TEHAS_OUTSOURCE_TIMEOUT`, `TEHAS_OUTSOURCE_GRACE`,
+  `TEHAS_OUTSOURCE_RETRIES`, `TEHAS_OUTSOURCE_REST`,
+  `TEHAS_OUTSOURCE_REPOS`, `TEHAS_OUTSOURCE_CONTRACTORS`,
+  `TEHAS_OUTSOURCE_JOIN_TTL`, `TEHAS_OUTSOURCE_PROXY_ADDR` and
+  `TEHAS_OUTSOURCE_PROXY_IDLE` in a factory's `instance.env`. Outsource,
+  its model proxy and its contractors left tehas core in 2.0, and tehas no
+  longer reads them. No release had outsource on.
 - Any `TEHAS_FIXER_<name>` line in a factory's `instance.env`,
   millwright's names before the rename. Nothing reads them.
 - `[mcp]` in `industry.toml`, the settings of industry's own MCP server,

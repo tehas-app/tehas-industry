@@ -394,7 +394,6 @@ generator's `NOT_PUBLIC` as building.
 - Spend limits beyond the token budgets.
 - Messages between factories (#660 to #671).
 - The merge queue (`docs/specs/2026-11-05-merge-queue.md`, a draft).
-- The contractors view (#1387), with tehas outsource in 1.1.
 - The change watcher and webhooks (#1402, #1403), with tehas#2436.
 - Field reports from tehas-om (`docs/specs/2026-11-21-om-intake.md`):
   `industry om intake`, a factory's `[om]`, the `om` and `om:p1` to `om:p3`
@@ -790,6 +789,21 @@ it: `settings::Decides::gives_files`, which read `TEHAS_WORK_IMAGES` and
 setting one of the six from each factory's `instance.env`
 (`settings::rewrite_instance_env`) and say so. `gives_files` is in
 `retired.names`.
+
+### Outsource leaves tehas core
+
+tehas 2.0 drops outsource, its model proxy and its contractors
+(tehas#2886, vendored at 2c892c20): `tehas outsource`, `flags.outsource`
+of `tehas api`, `contractors` of `tehas status --json` and the factory
+MCP's `factory_contractors` go, and no release had outsource on. tehas
+loads a line setting one of the ten `TEHAS_OUTSOURCE*` settings with a
+warning and reads nothing of it.
+
+No public name of industry changes, and no `factory-api` item: industry
+read none of it. The contractors view (#1387), which was building, is not
+coming. `industry upgrade` and `cargo xtask config-check` drop a line
+setting one of the ten from each factory's `instance.env`
+(`settings::rewrite_instance_env`) and say so.
 
 ### The per-role apps' refusals are gone
 
