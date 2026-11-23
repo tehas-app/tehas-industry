@@ -73,3 +73,9 @@ that release's files with `cargo xtask tehas pull`.
 Plugins v2 is in tehas `docs/plans/2026-11-21-plugins-v2.md`, the handover,
 which has a section on industry. Industry's part of v2 is written
 separately, by its owner.
+
+## Model endpoints (tehas 1.7.0)
+
+A grant may name a provider, and an endpoint plugin adds providers that
+industry registers for its factories. Industry's part is
+`2026-11-23-plugin-endpoints.md`.
