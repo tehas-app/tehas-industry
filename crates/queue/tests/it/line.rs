@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use queue::line::{Counts, Feed, Holds, Pass, Queue, Record, Shift, Slots};
+use queue::line::{Counts, Holds, Pass, Queue, Record, Shift, Slots};
 use queue::{Epic, Item, State, Unnamed, View};
 
 fn item(issue: u64, state: State) -> Item {
@@ -74,13 +74,6 @@ fn the_oldest_approval_is_the_earliest_created_issue_that_needs_one() {
     );
 }
 
-fn feed() -> Feed {
-    Feed {
-        on: true,
-        from: "TEHAS_MILLWRIGHT_FEED=\"1\" in factories/tehas/instance.env".into(),
-    }
-}
-
 fn record(at: i64) -> Record {
     let created: BTreeMap<u64, i64> = [(2, 0)].into_iter().collect();
     let v = view();
@@ -105,7 +98,6 @@ fn record(at: i64) -> Record {
             peak: 201_000,
             last_end: Some("hours".into()),
         }),
-        feed: feed(),
         holds: Some(Holds {
             day: "2026-11-04".into(),
             count: 212,
@@ -123,7 +115,6 @@ fn a_pass_without_a_queue_read_records_none() {
         read: None,
         created: &created,
         shift: None,
-        feed: feed(),
         holds: None,
     });
     assert_eq!(r.queue, None);
@@ -181,16 +172,21 @@ fn the_table_has_a_column_per_factory_and_says_what_is_stale() {
     );
     assert!(table.contains("| Last shift ended on | hours |"), "{table}");
     assert!(
-        table.contains(
-            "| Feed | on (TEHAS_MILLWRIGHT_FEED=\"1\" in factories/tehas/instance.env) |"
-        ),
-        "{table}"
-    );
-    assert!(
         table.contains("| Guard holds | 212 on 2026-11-04 |"),
         "{table}"
     );
-    assert_eq!(lines.len(), 2 + 14);
+    assert_eq!(lines.len(), 2 + 13);
+}
+
+/// A record written before tehas 2.0 dropped the millwright's grant carries
+/// the feed it was given. It still reads, and the feed is not kept.
+#[test]
+fn a_record_with_the_feed_of_before_2_0_still_reads() {
+    let mut v = serde_json::to_value(record(1000)).unwrap();
+    v["feed"] = serde_json::json!({ "on": true, "from": "settings" });
+    let r: Record = serde_json::from_value(v).unwrap();
+    assert_eq!(r, record(1000));
+    assert!(serde_json::to_value(&r).unwrap().get("feed").is_none());
 }
 
 #[test]

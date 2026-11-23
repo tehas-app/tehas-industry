@@ -25,10 +25,9 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
 use crate::ask::Waits;
-use crate::feed;
 use crate::leftovers;
 use crate::line::{Kind, Line};
-use crate::pacer::{Action, Input, PASS_PROMPT, Pacer, Schedule};
+use crate::pacer::{Action, Input, Pacer, Schedule};
 use crate::rpc::{self, FromPi, ToPi, Turn};
 use crate::scratch;
 use crate::scrub::Scrub;
@@ -83,10 +82,6 @@ const FIRST_REFUSED: &str =
 pub struct Spec {
     pub factory: String,
     pub program: PathBuf,
-    /// The factory's `instance.env` in the settings clone, read again for
-    /// each pass so the pass is told the feed as it is now. `None` tells
-    /// it nothing.
-    pub instance_env: Option<PathBuf>,
     pub args: Vec<String>,
     /// pi's environment beside `KEPT_ENV`. No secret goes here or in `args`:
     /// pi's tools read both.
@@ -144,9 +139,6 @@ pub struct Reach {
     pub mcp_url: String,
     /// Its key, a file of mode 600; the skill's adapter reads it.
     pub mcp_key_file: PathBuf,
-    /// Its `instance.env` in the clone of the settings repository, the copy
-    /// industry keeps: the factory's own files are not the chat's to read.
-    pub instance_env: PathBuf,
     /// `gh`'s configuration, which holds the App's token (`write_gh_config`).
     pub gh_config_dir: PathBuf,
     /// The patrol's own `gh` configuration, when industry.toml has a
@@ -187,11 +179,6 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
     let mut env = vec![
         ("MW_FACTORY".to_string(), factory.to_string()),
         ("MW_REACH".to_string(), "mcp".to_string()),
-        ("MW_GRANT".to_string(), "millwright".to_string()),
-        (
-            "MW_FEED".to_string(),
-            feed::mw_feed(&feed::read(&reach.instance_env)).to_string(),
-        ),
         // The chat keeps the watch, so the skill's `factory follow` stops.
         ("MW_WATCHED".to_string(), "1".to_string()),
         ("MW_MCP_URL".to_string(), reach.mcp_url.clone()),
@@ -757,10 +744,6 @@ impl Keeper {
             }
             for action in actions {
                 match action {
-                    Action::Send(ToPi::Prompt(p)) if p == PASS_PROMPT => {
-                        let p = self.pass_prompt();
-                        self.send(&ToPi::Prompt(p)).await;
-                    }
                     Action::Send(m) => self.send(&m).await,
                     Action::Handover(p) => {
                         self.handing_over = true;
@@ -966,27 +949,6 @@ impl Keeper {
             .filter(|(m, answered)| !answered || unknown || self.queue.contains(m))
             .map(|(m, _)| m.clone())
             .collect()
-    }
-
-    /// The pass prompt, with the feed as the settings hold it now. The
-    /// reading goes to the transcript too, so a pass's rule can be checked.
-    fn pass_prompt(&mut self) -> String {
-        let Some(path) = self.spec.instance_env.clone() else {
-            return PASS_PROMPT.to_string();
-        };
-        let now = feed::read(&path);
-        self.record(&serde_json::json!({
-            "industry-workshop": "pass",
-            "feed": feed::mw_feed(&now),
-            "from": now.from,
-        }));
-        let started = self
-            .spec
-            .env
-            .iter()
-            .find(|(n, _)| n == "MW_FEED")
-            .map(|(_, v)| v.as_str());
-        feed::pass_prompt(PASS_PROMPT, &now, started)
     }
 
     async fn send(&mut self, m: &ToPi) {

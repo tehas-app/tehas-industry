@@ -22,7 +22,6 @@ fn start_on(dir: &TestDir, kept: Arc<Kept>) -> (Session, broadcast::Receiver<(St
     let spec = Spec {
         factory: FACTORY.to_string(),
         program: fake_pi(),
-        instance_env: None,
         args: pi_args(&state, "example-model"),
         env: vec![(
             "FAKE_PI_LOG".to_string(),
@@ -131,7 +130,6 @@ fn pi_env_names_the_patrols_gh_only_when_there_is_a_patrol() {
     let mut reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.path().join("acme-web.mcp-key"),
-        instance_env: d.path().join("instance.env"),
         gh_config_dir: d.path().join("gh"),
         patrol_gh: None,
     };
@@ -155,7 +153,6 @@ fn pi_env_has_the_reach_and_no_secret() {
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.path().join("acme-web.mcp-key"),
-        instance_env: d.path().join("instance.env"),
         gh_config_dir: d.path().join("gh"),
         patrol_gh: None,
     };
@@ -168,7 +165,6 @@ fn pi_env_has_the_reach_and_no_secret() {
     };
     assert_eq!(get("MW_FACTORY"), FACTORY);
     assert_eq!(get("MW_REACH"), "mcp");
-    assert_eq!(get("MW_GRANT"), "millwright");
     assert_eq!(get("MW_WATCHED"), "1");
     assert_eq!(get("MW_MCP_URL"), "https://acme-web.example.com/mcp");
     assert_eq!(
@@ -187,12 +183,11 @@ fn pi_env_has_the_reach_and_no_secret() {
 }
 
 #[test]
-fn the_factorys_login_is_the_apps_never_what_instance_env_names() {
+fn the_factorys_login_is_the_apps() {
     let d = dir();
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
         mcp_key_file: d.path().join("acme-web.mcp-key"),
-        instance_env: d.path().join("instance.env"),
         gh_config_dir: d.path().join("gh"),
         patrol_gh: None,
     };
@@ -201,8 +196,8 @@ fn the_factorys_login_is_the_apps_never_what_instance_env_names() {
             .find(|(k, _)| k == "MW_FACTORY_LOGIN")
             .map(|(_, v)| v)
     };
-    // An old instance.env still names a bot of its own: it is not read.
-    std::fs::write(&reach.instance_env, "TEHAS_BOT_LOGIN=acme-bot[bot]\n").unwrap();
+    // pi_env names no login: the app's, which serve gets from GitHub, is
+    // added after.
     assert_eq!(login(pi_env(FACTORY, &reach)), None);
     // Serve adds the app's login for both, once GitHub has said it.
     let mut env = pi_env(FACTORY, &reach);
@@ -227,70 +222,6 @@ fn the_factorys_login_is_the_apps_never_what_instance_env_names() {
         "MW_MILLWRIGHT_LOGIN".to_owned(),
         "acme-industry[bot]".to_owned()
     )));
-}
-
-#[test]
-fn pi_env_does_not_name_the_millwrights_login_from_instance_env() {
-    let d = dir();
-    let reach = Reach {
-        mcp_url: "https://acme-web.example.com/mcp".into(),
-        mcp_key_file: d.path().join("acme-web.mcp-key"),
-        instance_env: d.path().join("instance.env"),
-        gh_config_dir: d.path().join("gh"),
-        patrol_gh: None,
-    };
-    let own = |env: Vec<(String, String)>| {
-        env.into_iter()
-            .find(|(k, _)| k == "MW_MILLWRIGHT_LOGIN")
-            .map(|(_, v)| v)
-    };
-    assert_eq!(own(pi_env(FACTORY, &reach)), None);
-    std::fs::write(
-        &reach.instance_env,
-        "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n",
-    )
-    .unwrap();
-    // The login is the app's, which serve gets from GitHub and adds.
-    assert_eq!(own(pi_env(FACTORY, &reach)), None);
-}
-
-#[test]
-fn pi_env_has_the_feed_from_instance_env() {
-    let d = dir();
-    let instance_env = d.path().join("instance.env");
-    let reach = Reach {
-        mcp_url: "https://acme-web.example.com/mcp".into(),
-        mcp_key_file: d.path().join("acme-web.mcp-key"),
-        instance_env: instance_env.clone(),
-        gh_config_dir: d.path().join("gh"),
-        patrol_gh: None,
-    };
-    let feed = || {
-        let env = pi_env(FACTORY, &reach);
-        env.into_iter()
-            .find(|(n, _)| n == "MW_FEED")
-            .map(|(_, v)| v)
-            .expect("no MW_FEED")
-    };
-
-    // Unreadable: no file, then a directory where the file should be.
-    assert_eq!(feed(), "0");
-    std::fs::create_dir(&instance_env).unwrap();
-    assert_eq!(feed(), "0");
-    std::fs::remove_dir(&instance_env).unwrap();
-
-    for (text, want) in [
-        ("TEHAS_REPO=acme/acme-web\nTEHAS_MILLWRIGHT_FEED=1\n", "1"),
-        ("TEHAS_MILLWRIGHT_FEED=\"1\"\n", "1"),
-        ("TEHAS_MILLWRIGHT_FEED=0\n", "0"),
-        ("TEHAS_MILLWRIGHT_FEED=\n", "0"),
-        ("TEHAS_MILLWRIGHT_FEED=yes\n", "0"),
-        ("# TEHAS_MILLWRIGHT_FEED=1\n", "0"),
-        ("TEHAS_REPO=acme/acme-web\n", "0"),
-    ] {
-        std::fs::write(&instance_env, text).unwrap();
-        assert_eq!(feed(), want, "{text}");
-    }
 }
 
 fn sender(text: &str) -> Line {

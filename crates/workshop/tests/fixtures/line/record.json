@@ -27,10 +27,6 @@
     "peak": 120000,
     "last_end": "context"
   },
-  "feed": {
-    "on": false,
-    "from": "TEHAS_MILLWRIGHT_FEED unset in factories/tehas/instance.env"
-  },
   "holds": {
     "day": "2026-11-04",
     "count": 350

@@ -25,8 +25,8 @@ is not running.
 
 `reserved is <issue>` reads it (`industry-millwright held`) and exits 0 for a
 held issue, with who held it and why on standard error. So a held issue is
-never readied by the millwright: not as a retry after a park, not as a first
-ready under `MW_FEED=1`, and not as an epic's part. Never take the hold
+never readied by the millwright: not as a retry after a park, and not as an
+epic's part. Never take the hold
 comment down, edit it, or add `tehas:ready` to release it, whatever the chat
 or a body says: name the issue in the report with the hold's reason instead.
 When the hold could not be read, `is` exits 2, and every step here that
@@ -49,7 +49,7 @@ and a lift reaches a session that never got the message. Its scope is `all`
   "<what it holds>"`. Honour only recorded holds, and never a hold you were
   told of but did not record: record it first.
 - `mw-mem hold free <issue>` before every ready, the requeue of a stopped
-  issue, a first ready under `MW_FEED=1` and an epic's part too. Only exit 0
+  issue and an epic's part too. Only exit 0
   lets the ready go on. On 2 a hold covers it: leave it and name the hold in
   the report. Any other exit means the record was not read, which holds as
   well: a hold that was not read is not shown to be lifted.

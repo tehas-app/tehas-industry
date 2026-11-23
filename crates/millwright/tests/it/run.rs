@@ -155,7 +155,6 @@ fn factory() -> Factory {
         // dave can write to the repository but is not on the list.
         allowed: vec!["alice".into(), "carol".into()],
         control: 1,
-        max_starts: 2,
     }
 }
 

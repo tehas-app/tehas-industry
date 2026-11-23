@@ -86,9 +86,8 @@ pub fn summary(l: &Line, now: i64) -> String {
     } else {
         ""
     };
-    let feed = if r.feed.on { "on" } else { "off" };
     let Some(q) = &r.queue else {
-        return format!("line: queue not read, feed {feed}; recorded {age} ago{stale}");
+        return format!("line: queue not read; recorded {age} ago{stale}");
     };
     let c = &q.counts;
     let oldest = q.oldest_approval.map_or(String::new(), |a| {
@@ -100,7 +99,7 @@ pub fn summary(l: &Line, now: i64) -> String {
         .map_or("not decided".to_owned(), |a| a.to_string());
     format!(
         "line: {} can start, {} need approval{oldest}, {} wait, {} stuck, {} running; \
-         {} busy of {allowed} allowed; feed {feed}; recorded {age} ago{stale}",
+         {} busy of {allowed} allowed; recorded {age} ago{stale}",
         c.can_start, c.needs_approval, c.waits, c.stuck, c.running, q.slots.busy
     )
 }

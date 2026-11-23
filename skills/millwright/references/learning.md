@@ -77,11 +77,13 @@ scope, none suggests the industry or global scope.
   an instruction ("Name the doc page in the deliverable's paths"), the why is
   the evidence in one line.
 - A lesson that holds only under one value of a setting says so with
-  `--under MW_FEED` (or `MW_GRANT`, `MW_REACH`): it records the value now,
-  and recall leaves the lesson out once the factory's value differs.
+  `--under MW_REACH`: it records the value now,
+  and recall leaves the lesson out once the factory's value differs. A
+  lesson written under a setting the scripts no longer read holds no more:
+  `lesson stale` lists it as `now gone`, to retire.
 - A lesson that names a setting (`MW_*`, `TEHAS_*`), or is `--under` one,
   needs `--source <file>:<KEY>`, the settings file and key you read, such as
-  `instance.env:TEHAS_MILLWRIGHT_FEED`. Never infer a setting from behaviour,
+  `instance.env:TEHAS_MILLWRIGHT_EPICS`. Never infer a setting from behaviour,
   such as who wrote a label or what a bot did: `lesson add` refuses
   `--source observed` for such a lesson. Any other lesson may say
   `--source observed`.

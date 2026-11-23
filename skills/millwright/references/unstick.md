@@ -16,7 +16,7 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
    for this cap before. A lesson scoped to this factory beats one scoped to
    one of its traits, which beats one scoped to the industry, which beats a
    global one. Recall first prints the settings it read, such as
-   `MW_FEED=1 (the environment)`; when you act on one, state its value and
+   `MW_REACH=mcp (the environment)`; when you act on one, state its value and
    that source. A lesson written under another value is left out.
 3. Find the real cause. The adapter's `parks.md` lists the causes seen per
    cap, and its `causes.md` says how to tell them apart. Check the claim against the code on the

@@ -121,6 +121,6 @@ have not read in the code: a stub's artefact is not the program's behaviour.
 
 `gh issue view N -R $MW_REPO --json body -q .body > body.md`, edit, then
 `gh issue edit N -R $MW_REPO --body-file body.md`, then the label.
-With `MW_GRANT=millwright`, a body edit ends the approval: do not apply the
-label, hand the issue to the owner in the chat with its link (README, "Grant
-mode").
+A body edit ends the approval: unless `gh` is an allowed labeller's, do not
+apply the label, hand the issue to the owner in the chat with its link
+(README, "Who starts a cycle").

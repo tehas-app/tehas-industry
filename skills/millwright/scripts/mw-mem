@@ -22,7 +22,7 @@ set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 from_env=""
-for k in MW_FEED MW_GRANT MW_REACH; do [ -n "${!k+x}" ] && from_env+=" $k=${!k}"; done
+for k in MW_REACH; do [ -n "${!k+x}" ] && from_env+=" $k=${!k}"; done
 mw_load || exit
 command -v industry-millwright >/dev/null || { echo "millwright: mw-mem needs industry-millwright on PATH" >&2; exit 78; }
 MW_FROM_ENV=$from_env MW_SCRIPTS_DIR=$(dirname "$0") exec industry-millwright mem "$@"
