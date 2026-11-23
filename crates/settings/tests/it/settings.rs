@@ -4037,8 +4037,8 @@ fn obeyas_view_holds_what_its_container_reads() {
     let Backend::Incus { image, .. } = &s.backend;
     assert_eq!(&o.image, image);
     assert_eq!(o.bridge(), Ok(settings::bridge::bridge(&s).unwrap().0));
-    assert_eq!(o.app_id(""), Ok(1));
-    assert_eq!(o.app_id(""), settings::app_id(&s, ""));
+    assert_eq!(o.app_id(), Ok(1));
+    assert_eq!(o.app_id(), settings::app_id(&s));
 }
 
 /// The workshop and Obeya each run in a port-isolated container, and
@@ -5510,9 +5510,7 @@ fn the_engineers_view_holds_its_factories_gateway_and_app() {
         "{}",
         e.gateway
     );
-    // [github] app_id wins: the secrets are not read.
-    let read = |_: &Path| -> Result<String, String> { panic!("read a secret") };
-    assert_eq!(e.app_id(repo.path(), read), Ok(1));
+    assert_eq!(e.app_id(), Ok(1));
 }
 
 /// Without the workshop or the gateway beside `[engineer]` nothing is
@@ -5692,43 +5690,25 @@ fn github_section_reads_app_id() {
 }
 
 #[test]
-fn settings_without_github_load_with_a_warning_and_the_app_id_is_asked_at_use() {
+fn settings_without_github_load_with_a_note_and_the_app_id_is_asked_at_use() {
     let repo = Repo::new();
     repo.factory("acme-web");
     rewrite_industry(&repo, "[github]\napp_id = 1\n", "");
-    let s = repo.load().expect("a missing [github] is no load error");
+    let s = repo
+        .load()
+        .expect("a missing [github] is no load error, as in 1.0");
     assert_eq!(s.github, None);
-    let warn = "industry.toml has no [github]: add [github] app_id (industry github setup); falling back to INDUSTRY_GITHUB_APP_ID";
+    let warn = "industry.toml has no [github]: add [github] app_id in a pull request (industry github setup prints it); until then nothing that acts as the app runs";
     assert_eq!(
         s.notes.iter().filter(|n| *n == warn).count(),
         1,
         "{:#?}",
         s.notes
     );
-    // The old secret stands in; with neither, the refusal names the setup.
-    assert_eq!(settings::app_id(&s, "INDUSTRY_GITHUB_APP_ID=77\n"), Ok(77));
-    // The wizard keeps the ID there until [github] is merged: the warning
-    // says what to add, not that the name is unused.
-    assert_eq!(
-        settings::obsolete(&s, "INDUSTRY_GITHUB_APP_ID=77\n"),
-        [
-            "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: add [github] app_id = 77 in a pull request"
-        ]
-    );
-    for none in [
-        "",
-        "INDUSTRY_GITHUB_APP_ID=0\n",
-        "INDUSTRY_GITHUB_APP_ID=x\n",
-    ] {
-        let e = settings::app_id(&s, none).unwrap_err();
-        assert!(e.contains("industry github setup"), "{e}");
-    }
-    // [github] wins over the secret.
-    let with = Repo::new();
-    assert_eq!(
-        settings::app_id(&with.load().unwrap(), "INDUSTRY_GITHUB_APP_ID=77\n"),
-        Ok(1)
-    );
+    // [github] app_id is the one place: the refusal names the setup.
+    let e = settings::app_id(&s).unwrap_err();
+    assert!(e.contains("industry github setup"), "{e}");
+    assert_eq!(settings::app_id(&Repo::new().load().unwrap()), Ok(1));
     // No factory, and nothing that acts as the app: nothing to say.
     let bare = Repo::new();
     rewrite_industry(&bare, "[github]\napp_id = 1\n", "");
@@ -5801,9 +5781,8 @@ fn the_per_role_apps_secrets_are_not_refused() {
     assert_eq!(settings::refused_secrets(secrets), Vec::<String>::new());
     // The cycle token an older industry wrote in a factory's layer is said,
     // not refused: factory create leaves it out.
-    let s = Repo::new().load().unwrap();
     assert_eq!(
-        settings::obsolete(&s, secrets),
+        settings::obsolete(secrets),
         [
             "GH_CYCLE_TOKEN is no longer used: industry acts as the app in [github]; \
           remove it with industry secrets unset GH_CYCLE_TOKEN"
@@ -6520,21 +6499,16 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     repo.factory("acme-web");
     let mut s = repo.load().unwrap();
     let mut f = s.factories["acme-web"].clone();
-    assert_eq!(settings::view::push::acting_app_id(&s, &f, None), Ok(1));
+    assert_eq!(settings::view::push::acting_app_id(&s, &f), Ok(1));
     f.app = Some(settings::FactoryGithub {
         app_id: 77,
         slug: "acme-web-app".to_owned(),
     });
-    assert_eq!(settings::view::push::acting_app_id(&s, &f, None), Ok(77));
+    assert_eq!(settings::view::push::acting_app_id(&s, &f), Ok(77));
     f.app = None;
     s.github = None;
     assert_eq!(
-        settings::view::push::acting_app_id(&s, &f, None),
-        Err(settings::NO_GITHUB.to_owned()),
-        "no secret is read without secrets"
-    );
-    assert_eq!(
-        settings::view::push::acting_app_id(&s, &f, Some("INDUSTRY_GITHUB_APP_ID=9\n")),
-        Ok(9)
+        settings::view::push::acting_app_id(&s, &f),
+        Err(settings::NO_GITHUB.to_owned())
     );
 }

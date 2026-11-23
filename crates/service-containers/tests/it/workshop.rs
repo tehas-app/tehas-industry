@@ -2532,8 +2532,11 @@ fn the_first_clone_reads_the_settings_with_its_own_gh_and_leaves_pis_alone() {
     );
 }
 
+/// The app's ID is `[github] app_id` alone: without it the workshop is not
+/// made, whatever 1.0's secret holds, and no copy of the secret is handed
+/// to it.
 #[test]
-fn without_github_the_workshop_gets_the_old_app_id_beside_the_key() {
+fn without_github_the_old_app_id_secret_makes_no_workshop() {
     let mut s = all_secrets();
     s.push(("INDUSTRY_GITHUB_APP_ID", "123456".to_owned()));
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -2547,12 +2550,11 @@ fn without_github_the_workshop_gets_the_old_app_id_beside_the_key() {
     let f = Fake::default();
     fresh(&f);
     fix_repo_answers(&f, &w);
-    run(&f, &w).unwrap();
-    assert_eq!(
+    let e = format!("{:?}", run(&f, &w).unwrap_err());
+    assert!(e.contains("industry github setup"), "{e}");
+    assert!(
         f.input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_ID")
-            .unwrap()
-            .trim(),
-        "123456"
+            .is_none()
     );
 }
 

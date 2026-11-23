@@ -944,3 +944,15 @@ release_gate.rs	#1668
 \bapprove_url\b	#1671
 \bnormal_code\b	#1671
 \bCODE_LETTERS\b	#1671
+
+# The app's ID from the INDUSTRY_GITHUB_APP_ID secret, 1.0's stand-in while
+# industry.toml had no [github]: every reader asks settings::app_id, which
+# reads [github] app_id alone. industry upgrade moves the secret into
+# [github] app_id and unsets it (settings::Rewrite::move_app_id), so the
+# secret's name stays out of this list.
+\bGITHUB_APP_ID\b	#PRNUM
+\bapp_id_in\b	#PRNUM
+\bapp_id_of\b	#PRNUM
+\bapp_id_with\b	#PRNUM
+\bold_app_id\b	#PRNUM
+\bconfig::app_id\b	#PRNUM

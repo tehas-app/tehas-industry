@@ -23,8 +23,9 @@ pub struct Needs {
     pub deploy_key: Option<String>,
     /// The secrets no one has given yet, by name.
     pub secrets: Vec<String>,
-    /// The industry has no GitHub App yet, and no one was there to run the
-    /// wizard: `industry github setup` makes or takes one.
+    /// industry.toml has no `[github]` yet: `industry github setup` makes or
+    /// takes the app and prints the `[github] app_id` lines, and the host
+    /// waits for the pull request that adds them to reach it.
     pub github: bool,
 }
 
@@ -287,9 +288,11 @@ fn mark_stale(path: PathBuf) -> Result<(), String> {
 
 /// The secrets the settings name: asked when a person can give them,
 /// generated when they are keys, listed when no one is there. Without
-/// `[github]` and without the ID an earlier industry kept as a secret, the
-/// GitHub wizard runs first; with them, only the app's key is asked (and
-/// the sign-in's client ID and secret for a workshop).
+/// `[github]` and without the app's key, the GitHub wizard runs first; it
+/// prints the `[github] app_id` lines for a pull request, and the host waits
+/// for that merge, since the ID is kept nowhere else. With `[github]`, only
+/// the app's key is asked (and the sign-in's client ID and secret for a
+/// workshop).
 fn secrets<R: Runner, P: Prompt>(
     r: &R,
     l: &Layout,
@@ -305,16 +308,19 @@ fn secrets<R: Runner, P: Prompt>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    for line in settings::obsolete(s, &first) {
+    for line in settings::obsolete(&first) {
         say(&line);
     }
-    let mut no_app = false;
-    if s.github.is_none() && envfile::value_of(&first, "INDUSTRY_GITHUB_APP_ID").is_none() {
-        let o = github_setup::Options::default();
-        match github_setup::setup(r, l, s, dir, settings_url, &o, p, &mut RealClock, say) {
-            Ok(_) => {}
-            Err(github_setup::Stop::NoOne(_)) => no_app = true,
-            Err(github_setup::Stop::Failed(e)) => return Err(e),
+    let no_app = s.github.is_none();
+    if no_app {
+        if settings::app_key(&first).is_err() {
+            let o = github_setup::Options::default();
+            match github_setup::setup(r, l, s, dir, settings_url, &o, p, &mut RealClock, say) {
+                Ok(_) | Err(github_setup::Stop::NoOne(_)) => {}
+                Err(github_setup::Stop::Failed(e)) => return Err(e),
+            }
+        } else {
+            say("the app's key is in industry.env, and industry.toml has no [github] app_id yet");
         }
     }
     // The wizard writes the layer itself, so it is read after it.

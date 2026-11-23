@@ -1183,27 +1183,17 @@ fn without_github(s: &Setup) {
     std::fs::write(&toml, text).unwrap();
 }
 
+/// The app's ID is `[github] app_id` alone: the file a 1.0.x `workshop
+/// create` left beside the key is not read.
 #[tokio::test]
-async fn without_github_the_old_app_id_beside_the_key_starts_the_workshop() {
-    // The upgrade runs the new workshop before [github] is merged; it finds
-    // the ID as every command does, so it keeps its clone pulled meanwhile.
-    let gh = fake_github::start(fake_github::Script::default());
+async fn without_github_is_78_before_pi_starts_whatever_file_holds_an_old_app_id() {
     let s = setup("http://127.0.0.1:9/mcp");
     without_github(&s);
     s.fakes();
     let secrets = s.secrets();
     write_mode(&secrets.join("INDUSTRY_GITHUB_APP_ID"), "123456\n", 0o600);
-    let _served = s.serve(&secrets, &gh.url).await;
-    s.up().await;
-}
-
-#[tokio::test]
-async fn without_github_or_the_old_app_id_is_78_before_pi_starts() {
-    let s = setup("http://127.0.0.1:9/mcp");
-    without_github(&s);
-    s.fakes();
     let out = s
-        .command(&s.secrets(), "http://127.0.0.1:9")
+        .command(&secrets, "http://127.0.0.1:9")
         .output()
         .await
         .unwrap();

@@ -39,7 +39,7 @@ or the wrong one.
 | gh's config.yml and hosts.yml text | none | service-containers/src/workshop.rs:783-789 (industry's before I7 step 13), workshop-sync/src/github.rs:2732-2748 |
 | The App's JWT, token mint, installation, scopes | github-client `app` (github-app until I7) | github-client (mint, renew); since I7 `installation_token` is the one parse of the mint answer (github-client/src/app.rs:255); `token_answer`, which had no caller, went |
 | Secret name INDUSTRY_GITHUB_APP_KEY | settings/src/lib.rs:1677 | github-client/src/app.rs:18 (a second const; github-client does not depend on settings) |
-| INDUSTRY_GITHUB_APP_ID | settings/src/lib.rs:1686 | settings/src/lib.rs:1839 (literal), industry-host/src/github_setup.rs:350 (own const), settings_phase.rs:328 (literal) |
+| INDUSTRY_GITHUB_APP_ID, 1.0's stand-in for `[github] app_id` | settings/src/rewrite.rs (`OLD_APP_ID`), which only the upgrade's move and unset read | none since #PRNUM: every reader asks `settings::app_id`, which reads `[github] app_id` alone (four places before: settings lib.rs's const and literal, github_setup.rs's own const, settings_phase.rs's literal) |
 | owner/name validity | github-client `split_repo` | queue::login `is_repo` (since I7 step 4; settings `is_repo` before), the shape of industry's own settings until I4 gives it to the adapter; wizard `valid_repo`, millwright main.rs:342 and factory/read.rs:385 |
 | Rate-limit signals and waits | github-client/src/limit.rs | meter.rs:62-75 (a second header parser), anonymous.rs:22-25,99-113 (a third, with its own waits) |
 | Request headers (x-github-api-version, Accept, Bearer) | github-client | lib.rs, repo.rs, download.rs, anonymous.rs (4 builders), millwright/src/github.rs |

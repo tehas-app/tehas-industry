@@ -1,0 +1,1 @@
+industry.toml: industry.toml has no [github], and INDUSTRY_GITHUB_APP_ID is 5452597 in industry.env but 77 in acme-web.env: 1.0 acted as acme-web.env's value for its part and as 5452597 for the rest, and 2.0 acts as one app; industry secrets unset INDUSTRY_GITHUB_APP_ID --factory acme-web if 5452597 is the app, or add [github] app_id in a pull request

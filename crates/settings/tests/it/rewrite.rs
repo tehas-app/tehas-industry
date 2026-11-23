@@ -1,8 +1,10 @@
 //! `industry upgrade`'s rewrite of a 1.0.x tree to the 2.0 form, through
-//! `rewrite`, `rewritten_copy` and `unused_secrets`.
+//! `rewrite`, `rewritten_copy`, `Rewrite::move_app_id` and `unused_secrets`.
 //! tests/fixtures/unused-secrets holds a layer of secrets and the names unset
-//! from it. The rewrite of each file, on the fixtures in
-//! tests/fixtures/rewrite, is tested in src/rewrite.rs.
+//! from it. tests/fixtures/app-id holds 1.0.x cases of the app's ID: an
+//! industry.toml and the layers 1.0 read the ID from. The rewrite of each
+//! file, on the fixtures in tests/fixtures/rewrite, is tested in
+//! src/rewrite.rs.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -441,4 +443,137 @@ fn a_name_the_upgrade_unsets_is_named() {
             "{kept}"
         );
     }
+}
+
+/// A loadable tree with `industry` as its industry.toml and one factory that
+/// holds nothing the rewrite takes out.
+fn tree_with(industry: &str) -> testing::TestDir {
+    let dir = testing::TestDir::new("settings-app-id");
+    let write = |path: &str, text: &str| {
+        let p = dir.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    write("industry.toml", industry);
+    write(
+        "factories/acme-web/factory.toml",
+        "tag = \"v1.0.0\"\npool = \"main\"\nsize = \"small\"\n",
+    );
+    write(
+        "factories/acme-web/instance.env",
+        "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n",
+    );
+    write(
+        "factories/acme-web/models.json",
+        r#"{"providers":{"local":{"baseUrl":"https://models.example.org/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN"}}}"#,
+    );
+    dir
+}
+
+/// Each 1.0.x case of the app's ID: only the secret, only the setting, both
+/// equal, both different, and the cases 2.0 refuses. A case holds its
+/// industry.toml, the layers 1.0 read the ID from (`industry.env` first,
+/// then the others in name order), and either `refused.txt` or `said.txt`
+/// (the changes, then each layer's unset line), `id.txt` (the ID 2.0 acts
+/// as once rewritten, which is the one 1.0 acted as) and, when industry.toml
+/// changes, `after.toml`.
+#[test]
+fn the_app_id_moves_into_github_as_1_0_chose_it() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/app-id");
+    let mut cases: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    cases.sort();
+    assert_eq!(cases.len(), 7, "{cases:#?}");
+    for case in cases {
+        let name = case.file_name().unwrap().to_string_lossy().into_owned();
+        let before = read(&case.join("industry.toml"));
+        let dir = tree_with(&before);
+        let mut others: Vec<String> = std::fs::read_dir(&case)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|f| f.ends_with(".env") && f != "industry.env")
+            .collect();
+        others.sort();
+        let layers: Vec<(String, String)> = std::iter::once("industry.env".to_owned())
+            .chain(others)
+            .map(|f| {
+                let text = read(&case.join(&f));
+                (f, text)
+            })
+            .collect();
+        let mut rewrite = settings::rewrite(&dir).unwrap();
+        let moved = rewrite.move_app_id(&layers);
+        if case.join("refused.txt").is_file() {
+            let e = moved.expect_err(&name);
+            assert_eq!(e, read(&case.join("refused.txt")).trim_end(), "{name}");
+            assert!(rewrite.files().is_empty(), "{name}: nothing changes");
+            continue;
+        }
+        let (written, unset) = moved.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(unset.len(), layers.len(), "{name}");
+        let mut said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+        for ((layer, _), u) in layers.iter().zip(&unset) {
+            if let Some((secret, why)) = u {
+                assert_eq!(secret, "INDUSTRY_GITHUB_APP_ID", "{name}");
+                // unused_secrets lists the secret in that layer too.
+                assert!(
+                    settings::unused_secrets(&layers.iter().find(|l| &l.0 == layer).unwrap().1)
+                        .iter()
+                        .any(|(n, _)| n == secret),
+                    "{name}: {layer}"
+                );
+                said.push(format!("{layer}: {why}"));
+            }
+        }
+        let want: Vec<String> = read(&case.join("said.txt"))
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(said, want, "{name}");
+        rewrite.write().unwrap();
+        let after = read(&dir.join("industry.toml"));
+        let want = if case.join("after.toml").is_file() {
+            read(&case.join("after.toml"))
+        } else {
+            before.clone()
+        };
+        assert_eq!(after, want, "{name}");
+        let s = settings::load(&dir).unwrap_or_else(|p| panic!("{name}: {p:?}"));
+        let id: u64 = read(&case.join("id.txt")).trim().parse().unwrap();
+        assert_eq!(settings::app_id(&s), Ok(id), "{name}");
+        assert_eq!(written, Some(id), "{name}: as industry.toml writes it");
+        // The 2.0 form is a fixed point: the secret gone, nothing moves.
+        let mut again = settings::rewrite(&dir).unwrap();
+        assert!(again.changes.is_empty(), "{name}");
+        let empty: Vec<(String, String)> = layers
+            .iter()
+            .map(|(f, _)| (f.clone(), String::new()))
+            .collect();
+        let (again_id, unset) = again.move_app_id(&empty).unwrap();
+        assert_eq!(again_id, Some(id), "{name}");
+        assert!(unset.iter().all(Option::is_none), "{name}");
+        assert!(again.files().is_empty(), "{name}");
+    }
+}
+
+/// The upgrade's copy carries the moved ID: what this release loads and
+/// the new release's check judges.
+#[test]
+fn the_copy_holds_the_moved_app_id() {
+    let case = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/app-id/only-secret");
+    let dir = tree_with(&read(&case.join("industry.toml")));
+    let mut rewrite = settings::rewrite(&dir).unwrap();
+    let layers = [("industry.env".to_owned(), read(&case.join("industry.env")))];
+    let (written, _) = rewrite.move_app_id(&layers).unwrap();
+    assert_eq!(written, Some(5_452_597));
+    let copy = testing::TestDir::new("settings-app-id-copy");
+    let at = copy.join("tree");
+    rewrite.copy_to(&dir, &at).unwrap();
+    let s = settings::load(&at).unwrap();
+    assert_eq!(settings::app_id(&s), Ok(5_452_597));
+    // The tree itself is only read.
+    assert!(!read(&dir.join("industry.toml")).contains("app_id"));
+    assert!(rewrite.copy_to(&dir, &dir.join("inside")).is_err());
 }

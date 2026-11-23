@@ -146,9 +146,8 @@ impl Obeya {
     }
 
     /// The ID of the app industry acts as, found as
-    /// [`app_id`](crate::app_id) finds it in `secrets`, industry's shared
-    /// layer as text.
-    pub fn app_id(&self, secrets: &str) -> Result<u64, String> {
-        crate::app_id_with(self.github, secrets)
+    /// [`app_id`](crate::app_id) finds it.
+    pub fn app_id(&self) -> Result<u64, String> {
+        crate::github_app_id(self.github)
     }
 }

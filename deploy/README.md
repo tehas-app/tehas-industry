@@ -22,7 +22,8 @@ use industry makes of a user's token: it keeps none.
 or, from a laptop with `gh` signed in, `industry bootstrap root@<host>`, which
 brings the programs over ssh and runs `init` there. `init` asks for the
 settings repository, makes a deploy key for it, sets up the industry's GitHub
-App (see "The industry's GitHub App"), asks for each token the settings name,
+App (see "The industry's GitHub App") and waits for the pull request that adds
+its `[github] app_id`, asks for each token the settings name,
 generates each factory's gateway key, starts the units and checks them. A
 second run changes nothing that is right. `init --preseed FILE` takes the
 answers from a file (`init --dump` prints one) and asks nothing: it finishes
@@ -198,7 +199,7 @@ nothing else on the host reads them in plain text.
 ```
 sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET < secret-file
 sudo industry secrets set ANOTHER_NAME --factory acme-web < value-file
-sudo industry secrets unset GH_CYCLE_TOKEN INDUSTRY_GITHUB_APP_ID
+sudo industry secrets unset GH_CYCLE_TOKEN
 sudo industry secrets list
 ```
 
@@ -618,10 +619,19 @@ A new app is made with GitHub's manifest flow: the wizard prints one link, you
 open it in a browser, click Create, and paste the code GitHub shows. The
 wizard stores the key, the client ID and the client secret, prints the install
 link, waits for the installation and checks that it reaches every repository
-the settings name. Until `[github] app_id` is merged, it also stores the ID as
-`INDUSTRY_GITHUB_APP_ID`; add the setting by pull request. Run again on a
-configured host, it checks reach and offers repairs; it never makes a second
-app.
+the settings name. Then it prints the `[github]` lines with the app's ID. The
+ID is kept nowhere else, so on a first run:
+
+1. Add the lines to `industry.toml` in a pull request on the settings
+   repository, and merge it.
+2. Once the merge has reached the host (`sudo systemctl start
+   industry-pull`), run `sudo industry init` again. Until then `init` says
+   `waiting for [github] app_id in industry.toml`, and nothing acts as the
+   app.
+
+Run again before that merge, the wizard stops and says it waits for the
+pull request; it never makes a second app over the stored key. Run again on
+a configured host, it checks reach and offers repairs.
 
 With `--existing` it takes the app's ID and key file. GitHub gives the client
 ID and secret only on the app's page, so when the settings have `[workshop]`
@@ -774,11 +784,12 @@ Industry acts as the one app of `[github]`, never as a user: `GH_TOKEN` in
 `industry.env` or a factory's layer is refused with 78, so a host stops
 before it touches a machine.
 
-Two are still warned of, with `; remove it with industry secrets unset
-<name>`: `INDUSTRY_GITHUB_APP_ID` once `[github] app_id` is set (without
-`[github]` it stands in until the setting is merged), and `GH_CYCLE_TOKEN`,
-which an older industry put in a factory's layer and `factory create` leaves
-out of a factory's tokens (tehas v0.27.0 refuses it there). A factory's
+One is still warned of, with `; remove it with industry secrets unset
+<name>`: `GH_CYCLE_TOKEN`, which an older industry put in a factory's layer
+and `factory create` leaves out of a factory's tokens (tehas v0.27.0 refuses
+it there). `INDUSTRY_GITHUB_APP_ID`, where 1.0's wizard kept the app's ID
+until `[github] app_id` was merged, is not read: 2.0's `industry upgrade`
+moves it into `[github] app_id` and unsets it (docs/upgrade-2.0.md). A factory's
 `instance.env` must not set `TEHAS_CYCLE_LOGIN`: tehas v0.27.0 refuses it.
 
 2.0's `industry upgrade` unsets the secrets of the per-role apps

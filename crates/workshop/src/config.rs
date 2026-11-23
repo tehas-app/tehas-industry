@@ -107,12 +107,6 @@ pub fn loopback(listen: SocketAddr) -> SocketAddr {
 /// A secret from its file: readable by its owner only, and not empty.
 pub use settings::secrets::secret;
 
-/// The app's ID, found as every command finds it: [`settings::app_id_in`]
-/// with the secrets read by [`secret`].
-pub fn app_id(s: &settings::Settings, secrets: &Path) -> Result<u64, String> {
-    settings::app_id_in(s, secrets, secret)
-}
-
 /// Each sender's key from `secrets`, by the sender's name. A sender with
 /// no file, or with a file anyone but its owner can read, stops the start
 /// as a missing setting does (AGENTS rule 2). Each problem names the file,

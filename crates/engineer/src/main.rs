@@ -46,7 +46,6 @@ const USAGE: &str = queue::fill!(
   --state       where the store is (default /var/lib/industry-engineer)
   --secrets     the secrets as files of mode 600, each named by its
                 variable: INDUSTRY_GITHUB_APP_KEY (the app's key),
-                INDUSTRY_GITHUB_APP_ID while industry.toml has no [github],
                 INDUSTRY_ENGINEER_GATEWAY_KEY, and each factory's MCP key
                 (default <state>/secrets)
   --github-api  GitHub's API root, for a stand-in in tests
@@ -352,13 +351,10 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
     let gateway_key = settings::secrets::secret(&secrets.join(settings::ENGINEER_GATEWAY_KEY))
         .map_err(|e| problems.push(e))
         .ok();
-    // [github], else the old ID beside the key, as the workshop finds it.
-    let app_id = engineer
-        .app_id(&secrets, settings::secrets::secret)
-        .unwrap_or_else(|e| {
-            problems.push(e);
-            0
-        });
+    let app_id = engineer.app_id().unwrap_or_else(|e| {
+        problems.push(e);
+        0
+    });
     let setups = config::setups(&engineer).unwrap_or_else(|p| {
         problems.extend(p);
         Vec::new()

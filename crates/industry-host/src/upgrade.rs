@@ -122,25 +122,10 @@ fn output<R: Runner>(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// The app's ID when this release cannot read the settings: the old
-/// `INDUSTRY_GITHUB_APP_ID` in the shared secrets, as before `[github]`.
-fn old_app_id(tokens: &str) -> Result<u64, String> {
-    settings::envfile::value_of(tokens, settings::GITHUB_APP_ID)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|id| *id > 0)
-        .ok_or_else(|| {
-            format!(
-                "this release cannot read the settings, and {} is not in industry's secrets to read the release with",
-                settings::GITHUB_APP_ID
-            )
-        })
-}
-
 /// What industry reads its own releases with: none when the release
 /// repository is public, else a token of its app's installation on the
-/// releases' owner that can read code and nothing else. `app_id` is `[github] app_id`, or
-/// the old ID secret; the key is in the shared secrets
-/// (`INDUSTRY_GITHUB_APP_KEY`).
+/// releases' owner that can read code and nothing else. `app_id` is `[github] app_id`;
+/// the key is in the shared secrets (`INDUSTRY_GITHUB_APP_KEY`).
 pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<Option<String>, String> {
     let app = github_client::app::App::from(app_id, &settings::app_key(tokens)?)?;
     provision::github::release_token(r, &app, provision::layout::release::REPO)
@@ -170,6 +155,9 @@ struct Pending {
     /// The settings rewritten, on a copy: what this release loads and the
     /// new release's check judges.
     copy: Scratch,
+    /// `[github] app_id` as the rewritten industry.toml writes it: the ID
+    /// the release is read with when this release cannot load the settings.
+    app_id: Option<u64>,
 }
 
 /// Work out the rewrite of the settings in `dir` and of the secrets'
@@ -181,31 +169,49 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
             dir.display()
         )
     };
-    let rewrite = settings::rewrite(dir).map_err(stop)?;
-    let mut unset = Vec::new();
+    let mut rewrite = settings::rewrite(dir).map_err(stop)?;
     // Every layer 1.0's `industry secrets set` wrote that a name could be
     // found from: the shared one, industry's own, each factory's, and each
-    // app's, where 1.0 kept its deploy token.
+    // app's, where 1.0 kept its deploy token. 1.0 read the app's ID from
+    // all of them but the apps'.
+    let read_id = 1 + creds::OWN_LAYERS.len() + rewrite.factories().len();
     let named = creds::OWN_LAYERS
         .iter()
         .map(|n| (*n).to_owned())
         .chain(rewrite.factories().iter().cloned())
         .chain(rewrite.app_layers().iter().cloned());
+    let mut layers = Vec::new();
     for layer_of in std::iter::once(None).chain(named.map(Some)) {
         let layer = creds::layer(layer_of.as_deref());
         let text = creds::read(r, l, &layer).map_err(|e| format!("{e}; nothing was changed"))?;
-        let names = settings::unused_secrets(&text);
+        layers.push((layer_of, layer, text));
+    }
+    let by_name: Vec<(String, String)> = layers[..read_id]
+        .iter()
+        .map(|(_, layer, text)| (layer.clone(), text.clone()))
+        .collect();
+    let (app_id, said) = rewrite.move_app_id(&by_name).map_err(stop)?;
+    let mut unset = Vec::new();
+    for (i, (layer_of, _, text)) in layers.into_iter().enumerate() {
+        let mut names = settings::unused_secrets(&text);
+        // A layer whose app ID 1.0 did not act as says so as it is unset.
+        if let Some(Some((name, why))) = said.get(i) {
+            for (_, w) in names.iter_mut().filter(|(n, _)| n == name) {
+                w.clone_from(why);
+            }
+        }
         if !names.is_empty() {
             unset.push((layer_of, names));
         }
     }
     let copy = Scratch(l.home().join("upgrade-settings"));
     let _ = std::fs::remove_dir_all(&copy.0);
-    settings::rewritten_copy(dir, &copy.0).map_err(stop)?;
+    rewrite.copy_to(dir, &copy.0).map_err(stop)?;
     Ok(Pending {
         rewrite,
         unset,
         copy,
+        app_id,
     })
 }
 
@@ -281,11 +287,11 @@ pub fn run<R: Runner>(
     let tokens = creds::read(r, l, &creds::layer(None))?;
     // Settings this program cannot read (a table a newer release added,
     // merged before the upgrade) do not stop it before the new release's
-    // `settings check` has judged them: the release is read with the old ID
-    // secret meanwhile. Settings without `[github]` read, and the old ID
-    // stands in with `obsolete`'s warning. What is no longer used is said
+    // `settings check` has judged them: the release is read with the ID
+    // written in `[github] app_id` meanwhile. What is no longer used is said
     // only of settings this program read.
-    // This release reads the settings as the rewrite leaves them.
+    // This release reads the settings as the rewrite leaves them, the app's
+    // ID moved into `[github]`.
     let loaded = settings_phase::load(&pending.copy.0);
     let app_id = match &loaded {
         Ok(s) => {
@@ -298,17 +304,20 @@ pub fn run<R: Runner>(
                     .flat_map(|(_, names)| names)
                     .any(|(n, _)| line.starts_with(n))
             };
-            for line in settings::obsolete(s, &tokens).iter().filter(|l| !unsets(l)) {
+            for line in settings::obsolete(&tokens).iter().filter(|l| !unsets(l)) {
                 say(line);
             }
-            settings::app_id(s, &tokens)?
+            settings::app_id(s)?
         }
         Err(e) => {
             say(&format!(
                 "this release cannot read the settings; the new release's check judges them: {}",
                 e.lines().next().unwrap_or_default()
             ));
-            old_app_id(&tokens)?
+            pending.app_id.ok_or(
+                "this release cannot read the settings, and industry.toml has no [github] \
+                 app_id to read the release with",
+            )?
         }
     };
     let refused = settings::refused_secrets(&tokens);

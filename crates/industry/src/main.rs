@@ -2327,7 +2327,7 @@ fn reviews_reader(
     repo: &Path,
 ) -> Result<industry_loop::reviews::Reader, String> {
     let shared = provision::create::shared_tokens(secrets, repo)?;
-    let id = settings::app_id(settings, &shared)?;
+    let id = settings::app_id(settings)?;
     let app = github_client::App::from(id, &settings::app_key(&shared)?)?;
     Ok(industry_loop::reviews::Reader::new(
         github_client::Client::new(provision::github::AGENT, app),

@@ -1027,8 +1027,7 @@ impl FactoryApp {
         f: &settings::Factory,
         tokens: &str,
     ) -> Result<FactoryApp, String> {
-        let industry =
-            crate::github::App::from(settings::app_id(s, tokens)?, &settings::app_key(tokens)?)?;
+        let industry = crate::github::App::from(settings::app_id(s)?, &settings::app_key(tokens)?)?;
         let Some(g) = &f.app else {
             return Ok(FactoryApp {
                 app: industry.clone(),
@@ -1037,7 +1036,7 @@ impl FactoryApp {
             });
         };
         let app = crate::github::App::from(
-            settings::view::push::acting_app_id(s, f, Some(tokens))?,
+            settings::view::push::acting_app_id(s, f)?,
             &settings::factory_app_key(tokens, &f.name)?,
         )?;
         // The slug in the settings is what the workshop knows the factory's
@@ -2438,7 +2437,7 @@ pub fn install<R: Runner>(
     let all_tokens = tokens(secrets, repo, name)?;
     // What is no longer used is said first, once; what is refused stops the
     // command before it touches a machine or GitHub.
-    for line in settings::obsolete(settings, &all_tokens) {
+    for line in settings::obsolete(&all_tokens) {
         say(&line);
     }
     let refused = settings::refused_secrets(&all_tokens);

@@ -427,7 +427,7 @@ fn release_token<R: Runner>(r: &R, o: &Obeya, tokens: &str) -> Result<Option<Str
     if provision::github::is_public(r, provision::layout::release::OBEYA_REPO) {
         return Ok(None);
     }
-    let app = github_client::app::App::from(o.app_id(tokens)?, &settings::app_key(tokens)?)?;
+    let app = github_client::app::App::from(o.app_id()?, &settings::app_key(tokens)?)?;
     provision::github::release_token(r, &app, provision::layout::release::OBEYA_REPO)
 }
 

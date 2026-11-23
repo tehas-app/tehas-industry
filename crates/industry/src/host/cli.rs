@@ -215,7 +215,11 @@ fn waiting(needs: &Needs) {
         ));
     }
     if needs.github {
-        say("waiting for the industry's GitHub App: sudo industry github setup");
+        say(
+            "waiting for [github] app_id in industry.toml: sudo industry github setup makes or \
+             takes the app and prints the lines; merge them in the settings repository and let \
+             the merge reach this host (sudo systemctl start industry-pull)",
+        );
     }
     if !needs.nothing() {
         say("then run sudo industry init again");
@@ -479,7 +483,7 @@ fn github(args: &[String]) -> Option<ExitCode> {
             return code(1);
         }
     };
-    settings::obsolete(&s, &secrets).iter().for_each(|w| say(w));
+    settings::obsolete(&secrets).iter().for_each(|w| say(w));
     let refused = settings::refused_secrets(&secrets);
     if !refused.is_empty() {
         refused.iter().for_each(|e| say(e));
@@ -623,7 +627,7 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             refused.extend(provision::lifecycle::unset_required(&s));
             refused.extend(match secrets {
                 Some(secrets) => secrets_refused_in(&s, dir, secrets),
-                None => host_secrets_refused(&s),
+                None => host_secrets_refused(&s, dir),
             });
             if !refused.is_empty() {
                 refused.iter().for_each(|p| say(p));
@@ -663,8 +667,12 @@ fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Ve
 
 /// The same of the host's encrypted secrets, when this runs as root on a
 /// host init set up; nothing anywhere else, where there are none to read.
-/// A layer that cannot be read is said: the check cannot vouch for it.
-fn host_secrets_refused(s: &settings::Settings) -> Vec<String> {
+/// A layer that cannot be read is said: the check cannot vouch for it. So
+/// is an app ID the upgrade would still move from the shared layer into the
+/// settings in `dir`: a 1.0.x program's upgrade runs no rewrite, so 2.0
+/// would read no ID, and 2.0's own upgrade gives this check the settings
+/// with the ID moved.
+fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let l = Layout::system();
     if !is_root(&status) || !matches!(answers::load(&l), Ok(Some(_))) {
@@ -673,16 +681,41 @@ fn host_secrets_refused(s: &settings::Settings) -> Vec<String> {
     let mut out = Vec::new();
     for layer in checked_layers(s) {
         match creds::read(&System, &l, &layer) {
-            Ok(text) => out.extend(
-                settings::envfile::problems(&text)
-                    .into_iter()
-                    .chain(settings::refused_names(&text))
-                    .map(|e| format!("{layer}: {e}")),
-            ),
+            Ok(text) => {
+                out.extend(
+                    settings::envfile::problems(&text)
+                        .into_iter()
+                        .chain(settings::refused_names(&text))
+                        .map(|e| format!("{layer}: {e}")),
+                );
+                if layer == creds::layer(None) {
+                    out.extend(unmoved_app_id(dir, &layer, text));
+                }
+            }
             Err(e) => out.push(e),
         }
     }
     out
+}
+
+/// Why the settings in `dir` are refused while the shared layer, `layer`
+/// with `text`, still holds an app ID the upgrade would move into them, or
+/// cannot move.
+fn unmoved_app_id(dir: &Path, layer: &str, text: String) -> Option<String> {
+    let mut rewrite = match settings::rewrite(dir) {
+        Ok(r) => r,
+        Err(e) => return Some(e),
+    };
+    let said = rewrite.changes.len();
+    match rewrite.move_app_id(&[(layer.to_owned(), text)]) {
+        Err(e) => Some(e),
+        Ok(_) => rewrite.changes.get(said).map(|c| {
+            format!(
+                "{c}; industry upgrade makes this change only from 2.0 on: make it in a pull \
+                 request on the settings repository first"
+            )
+        }),
+    }
 }
 
 /// A factory command on a host init set up: run as root, without `--repo`.

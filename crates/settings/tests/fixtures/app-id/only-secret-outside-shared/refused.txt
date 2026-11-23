@@ -1,0 +1,1 @@
+industry.toml: industry.toml has no [github], and INDUSTRY_GITHUB_APP_ID is in millwright.env but not in industry.env: 1.0 read the app's ID from industry.env for the upgrade and every part but millwright.env's, and 2.0 acts as one app; add [github] app_id in a pull request, or industry secrets unset INDUSTRY_GITHUB_APP_ID --factory millwright

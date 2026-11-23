@@ -381,9 +381,8 @@ fn conversion_stores_three_secrets_never_prints_them() {
     assert_eq!(v("INDUSTRY_GITHUB_APP_KEY"), Some(b64(KEY)));
     assert_eq!(v("INDUSTRY_GITHUB_CLIENT_ID").as_deref(), Some(CLIENT));
     assert_eq!(v("INDUSTRY_GITHUB_CLIENT_SECRET").as_deref(), Some(SECRET));
-    // The ID in the same write: until [github] is merged it stands in, so a
-    // second run finds the app and makes no other.
-    assert_eq!(v("INDUSTRY_GITHUB_APP_ID").as_deref(), Some("9"));
+    // The ID is no secret: it goes into [github] app_id by a pull request.
+    assert_eq!(v("INDUSTRY_GITHUB_APP_ID"), None);
     assert_eq!(r.count("systemd-creds encrypt"), 1, "one write");
     for line in &said {
         for bad in ["BEGIN", SECRET, &b64(KEY)] {
@@ -654,14 +653,17 @@ fn setup_makes_a_new_app_end_to_end() {
         .input_of("systemd-creds encrypt --name=industry.env")
         .unwrap();
     assert_eq!(
-        settings::envfile::value_of(&written, "INDUSTRY_GITHUB_APP_ID").as_deref(),
-        Some("9")
+        settings::envfile::value_of(&written, "INDUSTRY_GITHUB_APP_ID"),
+        None
     );
     assert!(
         all.contains("https://github.com/apps/example-org-industry/installations/new"),
         "{all}"
     );
-    assert!(all.contains("[github]\napp_id = 9"), "{all}");
+    assert!(
+        all.contains("[github]\napp_id = 9\nthe app's ID is kept nowhere else"),
+        "{all}"
+    );
     for bad in ["BEGIN", SECRET, &b64(KEY)] {
         assert!(!all.contains(bad), "{all}");
     }
@@ -749,12 +751,15 @@ fn a_pasted_url_without_a_state_is_refused() {
     assert_eq!(r.count("app-manifests"), 0);
 }
 
+/// A second run before the `[github]` pull request is merged finds the key
+/// the first run stored and makes no other app: it says what it waits for.
 #[test]
-fn a_rerun_after_make_without_github_only_checks() {
+fn a_rerun_after_make_without_github_waits_for_the_pull_request() {
     let (_root, l) = host();
     without_github(&l);
     let s = industry_host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
+    // The 1.0 secret beside the key is not read.
     r.on(
         "systemd-creds decrypt",
         0,
@@ -763,24 +768,10 @@ fn a_rerun_after_make_without_github_only_checks() {
             b64(KEY)
         ),
         "",
-    )
-    .on(
-        "https://api.github.com/app\n",
-        0,
-        r#"{"slug":"example-org-industry","permissions":{}}"#,
-        "",
-    )
-    .on(
-        "access_tokens",
-        0,
-        r#"{"token":"ghs_x","expires_at":"2026-10-24T20:00:00Z"}"#,
-        "",
-    )
-    .on("/installation", 0, r#"{"id":77}"#, "");
+    );
     let mut p = Script::default();
     p.lines.push_back("new".into());
-    let mut said = Vec::new();
-    let done = github_setup::setup(
+    let e = github_setup::setup(
         &r,
         &l,
         &s,
@@ -789,18 +780,23 @@ fn a_rerun_after_make_without_github_only_checks() {
         &Options::default(),
         &mut p,
         &mut ticks(),
-        &mut |m| said.push(m.to_owned()),
+        &mut |_| {},
     )
-    .unwrap();
-    assert_eq!(done, Done::Checked);
-    assert!(p.asked.is_empty(), "{:?}", p.asked);
-    assert_eq!(r.count("app-manifests") + r.count("/users/"), 0);
-    assert_eq!(r.count("systemd-creds encrypt"), 0);
-    let all = said.join("\n");
+    .unwrap_err();
+    let github_setup::Stop::Failed(e) = e else {
+        panic!("{e:?}")
+    };
+    assert_eq!(e, github_setup::waiting_for_app_id());
     assert!(
-        all.contains("[github]\napp_id = 9"),
-        "the lines again: {all}"
+        e.contains("[github] app_id") && e.contains("--existing --app-id"),
+        "{e}"
     );
+    assert!(p.asked.is_empty(), "{:?}", p.asked);
+    assert_eq!(
+        r.count("app-manifests") + r.count("/users/") + r.count("api.github.com"),
+        0
+    );
+    assert_eq!(r.count("systemd-creds encrypt"), 0);
 }
 
 #[test]
@@ -889,8 +885,8 @@ fn setup_takes_an_existing_app() {
         Some(b64(KEY))
     );
     assert_eq!(
-        settings::envfile::value_of(&written, "INDUSTRY_GITHUB_APP_ID").as_deref(),
-        Some("5452597")
+        settings::envfile::value_of(&written, "INDUSTRY_GITHUB_APP_ID"),
+        None
     );
     let all = said.join("\n");
     assert!(all.contains("[github]\napp_id = 5452597"), "{all}");
@@ -953,6 +949,42 @@ fn init_runs_the_wizard_when_github_is_absent() {
         industry_host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
             .unwrap();
     assert!(needs.github, "{needs:?}");
+}
+
+/// Once the wizard has stored the app's key, init waits for the pull request
+/// that adds `[github]`, whatever a 1.0 secret beside the key says: the ID is
+/// kept nowhere else, so nothing acts as the app before it.
+#[test]
+fn init_with_the_key_and_without_github_waits_for_the_pull_request() {
+    let (_root, l) = host();
+    without_github(&l);
+    let h = init_host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!(
+            "INDUSTRY_GITHUB_APP_ID=9\nINDUSTRY_GITHUB_APP_KEY={}\n",
+            b64(KEY)
+        ),
+    );
+    let mut p = Script::default();
+    let mut said = Vec::new();
+    let needs =
+        industry_host::settings_phase::run(&h, &l, &answers(), &facts(), &mut p, &mut |m| {
+            said.push(m.to_owned())
+        })
+        .unwrap();
+    assert!(needs.github, "{needs:?}");
+    assert!(
+        !p.asked.iter().any(|q| q.contains("new GitHub App")),
+        "no second app: {:?}",
+        p.asked
+    );
+    assert!(
+        said.iter()
+            .any(|s| s.contains("industry.toml has no [github] app_id yet")),
+        "{said:#?}"
+    );
 }
 
 #[test]

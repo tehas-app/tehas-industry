@@ -483,9 +483,10 @@ usage text names some of them where it describes a command.
   is no longer refused: `industry upgrade` drops it from `instance.env`.
   The upgrade unsets the per-role apps' secrets and
   `INDUSTRY_MILLWRIGHT_TOKEN`, and no setting may name one of them for a
-  live key. Still warned of in 1.0, and refused in 1.1:
-  `INDUSTRY_GITHUB_APP_ID` while `[github]` is missing, `GH_CYCLE_TOKEN`, and
-  `[disk] pause_*`. `[workshop] host_label` is taken only as `"-host"`, with
+  live key. Still warned of in 1.0, and refused in 1.1: `GH_CYCLE_TOKEN`
+  and `[disk] pause_*`. 2.0 reads the app's ID from `[github] app_id`
+  alone, and `industry upgrade` moves 1.0's `INDUSTRY_GITHUB_APP_ID` there
+  (see "Changed in 2.0"). `[workshop] host_label` is taken only as `"-host"`, with
   a note, so a tree 0.37.x still reads can be upgraded from.
 - One factory's bad files refuse that factory, not the industry: the loop
   and the gate go on for the others, and every other command refuses them
@@ -1165,6 +1166,30 @@ sessions (`TERMINAL_TTL`, `TERMINAL_ASKS_MAX`, `TerminalPoll`,
 `factory-api` item changes, and the end-to-end tests call none of these
 routes, so they are not affected. The distinctive names are in
 `retired.names`.
+
+### The app's ID is `[github] app_id` alone
+
+1.0 read the app's ID from `[github] app_id`, else, while `industry.toml`
+had no `[github]`, from the secret `INDUSTRY_GITHUB_APP_ID`: the stand-in
+`industry github setup` wrote so a new app worked before its pull request
+was merged. The owner decided on 2026-11-22 that industry 2.0 drops the
+GitHub first-run legacy paths. 2.0 reads the ID only from `[github]
+app_id`, and `industry github setup` no longer writes the secret.
+
+| Removed | Kind | Readers |
+| --- | --- | --- |
+| `INDUSTRY_GITHUB_APP_ID` | `secret` (outside the surface, as an old name) | Hosts set up with `industry github setup` before `[github]` was merged, and every command and part that acts as the app. `industry upgrade` keeps 1.0's choice: with `[github] app_id` set it stays, and each layer whose secret held another value, or no app ID, says so as the secret is unset. Without `[github]`, the shared layer's value goes into `[github] app_id` in the host's checkout, said as a change for the settings repository. It stops with nothing changed when that value is no app ID, when only a part's own layer holds the secret, or when a part's layer, millwright's, the concierge's or a factory's, holds another value: 1.0 acted as that part's value there, and 2.0 acts as one app. Then the secret is unset from every layer, each named |
+| The first run's stand-in | behaviour | Operators. `industry github setup` stores the app's key and the sign-in's client ID and secret, prints the `[github] app_id` lines for a pull request, and keeps the ID nowhere else. Nothing acts as the app until that merge reaches the host: `industry init` waits for it (`waiting for [github] app_id in industry.toml`), and a second `industry github setup` stops and says the same instead of checking. `industry workshop create` no longer puts the ID in the workshop's secrets, and the workshop and the engineer read no such file |
+
+Not on the list, and gone with it, all internal: `settings::GITHUB_APP_ID`,
+`settings::app_id_in` and the private `app_id_of` and `app_id_with`, the
+`secrets` argument of `settings::app_id`, of
+`settings::view::push::acting_app_id` and of the engineer's and Obeya's
+views' `app_id`, the `Settings` argument of `settings::obsolete`, the
+workshop's `config::app_id` and the upgrade's `old_app_id`. No
+`factory-api` item changes, so the end-to-end tests are not affected. The
+distinctive names are in `retired.names`; the secret's name stays off it,
+since the rewrite names it.
 
 ### Decided, and not made yet
 
