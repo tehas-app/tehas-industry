@@ -154,13 +154,13 @@ g_off=$(MW_REACH=ssh gm lesson add --under MW_REACH --source local.env:MW_REACH 
   factory reach-first "read the decisions over SSH" "the reach is ssh")
 check "a lesson under a setting records the value now" "MW_REACH=ssh|local.env:MW_REACH" \
   "$(sqlite3 "$tmp/setting.db" "select setting || '|' || source from lessons where id = $g_off")"
-out=$(MW_REACH=ssh gm recall "" ready)
+out=$(MW_REACH=ssh gm recall "" decisions)
 check "a lesson written under reach=ssh is recalled while the reach is ssh" 1 "$(grep -c reach-first <<<"$out")"
 check "recall names the value and where it was read" 1 "$(grep -cx 'MW_REACH=ssh (the environment)' <<<"$out")"
-out=$(MW_REACH=mcp gm recall "" ready)
+out=$(MW_REACH=mcp gm recall "" decisions)
 check "a lesson written under reach=ssh is not recalled once the reach is mcp" 0 "$(grep -c reach-first <<<"$out")"
 check "recall says the reach it read" 1 "$(grep -cx 'MW_REACH=mcp (the environment)' <<<"$out")"
-check "an unset reach reads as ssh" 1 "$(unset MW_REACH; gm recall "" ready | grep -cx 'MW_REACH=ssh (unset, so ssh)')"
+check "an unset reach reads as ssh" 1 "$(unset MW_REACH; gm recall "" decisions | grep -cx 'MW_REACH=ssh (unset, so ssh)')"
 check "nor is it exported once the reach is mcp" 0 "$(MW_REACH=mcp gm export 1 | grep -c reach-first)"
 check "lesson stale lists it once the reach is mcp, young as it is" 1 \
   "$(MW_REACH=mcp gm lesson stale 14 | grep -c "^#$g_off | .* | the reach is ssh | written under MW_REACH=ssh, now MW_REACH=mcp$")"
