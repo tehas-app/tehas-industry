@@ -56,7 +56,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 12] = [
+pub const NOT_PUBLIC: [(&str, Why); 21] = [
     // Old keys the settings still parse, to ignore them with a note or a
     // warning.
     ("setting industry.toml [disk] pause_*", Why::Old),
@@ -80,6 +80,19 @@ pub const NOT_PUBLIC: [(&str, Why); 12] = [
     ("flag industry om intake *", Why::Building),
     ("section factory.toml [om]", Why::Building),
     ("setting factory.toml [om] *", Why::Building),
+    // tehas's `tehas plugin skills --json` (api/plugin-skills.schema.json)
+    // is a building feature outside tehas 2.0's frozen surface, and 2.1
+    // reshapes it; a frozen type over it would force a 3.0. Building here
+    // too, until tehas ships plugins.
+    ("factory-api struct PluginSkills", Why::Building),
+    ("factory-api field PluginSkills::*", Why::Building),
+    ("factory-api method PluginSkills::*", Why::Building),
+    ("factory-api struct Skill", Why::Building),
+    ("factory-api field Skill::*", Why::Building),
+    ("factory-api enum ChatHost", Why::Building),
+    ("factory-api * ChatHost::*", Why::Building),
+    ("factory-api fn plugin_skills_args", Why::Building),
+    ("factory-api method factory::Factory::plugin_skills", Why::Building),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the

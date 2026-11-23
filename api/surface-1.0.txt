@@ -98,7 +98,6 @@ factory-api const factory::REFRESH_TIMEOUT
 factory-api const factory::TEXT_MAX
 factory-api const settings_rules::CONSOLE
 factory-api const settings_rules::NO_SUCH_VERB
-factory-api enum ChatHost
 factory-api enum CycleKind
 factory-api enum Cycles
 factory-api enum Error
@@ -190,8 +189,6 @@ factory-api field Planning::turn
 factory-api field PlatformVersion::behind
 factory-api field PlatformVersion::latest
 factory-api field PlatformVersion::release
-factory-api field PluginSkills::chat
-factory-api field PluginSkills::skills
 factory-api field Preview::number
 factory-api field Preview::state
 factory-api field Preview::url
@@ -213,14 +210,6 @@ factory-api field Running::step_total
 factory-api field Shaping::labels
 factory-api field Shaping::section
 factory-api field Shaping::skills
-factory-api field Skill::about
-factory-api field Skill::chats
-factory-api field Skill::commit
-factory-api field Skill::id
-factory-api field Skill::label
-factory-api field Skill::plugin
-factory-api field Skill::sha256
-factory-api field Skill::text
 factory-api field Status::demand
 factory-api field Status::hold
 factory-api field Status::limit
@@ -340,7 +329,6 @@ factory-api fn mcp::status_of_health
 factory-api fn mcp::status_repo
 factory-api fn order_clear
 factory-api fn order_show
-factory-api fn plugin_skills_args
 factory-api fn refresh_pr_args
 factory-api fn settings_rules::rules_args
 factory-api fn settings_rules::valid_answers
@@ -352,8 +340,6 @@ factory-api fn thaw_args
 factory-api method Api::check_manageable
 factory-api method Api::has
 factory-api method Api::parse
-factory-api method ChatHost::from_word
-factory-api method ChatHost::word
 factory-api method DiskCycles::parse
 factory-api method Drain::parse
 factory-api method Freeze::parse
@@ -368,9 +354,6 @@ factory-api method LimitShow::parse
 factory-api method OrderSet::args
 factory-api method OrderShow::holds
 factory-api method OrderShow::parse
-factory-api method PluginSkills::from_exit
-factory-api method PluginSkills::none
-factory-api method PluginSkills::shaping
 factory-api method RefreshAsk::from_exit
 factory-api method Room::least
 factory-api method Start::approved
@@ -405,7 +388,6 @@ factory-api method factory::Factory::limit_clear
 factory-api method factory::Factory::limit_set
 factory-api method factory::Factory::new
 factory-api method factory::Factory::order
-factory-api method factory::Factory::plugin_skills
 factory-api method factory::Factory::question
 factory-api method factory::Factory::refresh
 factory-api method factory::Factory::start
@@ -478,13 +460,11 @@ factory-api struct OrderShow
 factory-api struct Paused
 factory-api struct Planning
 factory-api struct PlatformVersion
-factory-api struct PluginSkills
 factory-api struct Preview
 factory-api struct Room
 factory-api struct RukasVersion
 factory-api struct Running
 factory-api struct Shaping
-factory-api struct Skill
 factory-api struct Start
 factory-api struct Status
 factory-api struct Versions
@@ -518,9 +498,6 @@ factory-api struct mcp::StatusLimit
 factory-api struct mcp::StatusLines
 factory-api struct settings_rules::Rules
 factory-api trait factory::Backend
-factory-api variant ChatHost::Assistant
-factory-api variant ChatHost::Obeya
-factory-api variant ChatHost::Wizard
 factory-api variant CycleKind::Plan
 factory-api variant CycleKind::Unknown
 factory-api variant CycleKind::Work

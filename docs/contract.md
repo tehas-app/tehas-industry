@@ -417,6 +417,11 @@ generator's `NOT_PUBLIC` as building.
   `industry om intake`, a factory's `[om]`, the `om` and `om:p1` to `om:p3`
   labels and the `<!-- tehas-om fingerprint=<fingerprint> -->` marker, and
   the `industry-om` units. Deployed nowhere yet.
+- Plugin skills: `factory_api::PluginSkills`, `Skill`, `ChatHost`,
+  `plugin_skills_args` and `Factory::plugin_skills`, over tehas's
+  `tehas plugin skills --json`. tehas 2.0 keeps that command outside its
+  frozen surface and 2.1 reshapes it, so these stay building until tehas
+  ships plugins.
 
 ## Exit statuses
 
@@ -1002,6 +1007,18 @@ Not on the list, and gone with it, all internal: `Settings::retract_links`,
 changes, so the end-to-end tests are not affected. The key stays off
 `retired.names`, since `industry upgrade`'s rewrite names it to drop it,
 and none of the internal names is distinctive enough for it.
+
+### Plugin skills are building
+
+tehas 2.0 keeps `tehas plugin skills --json`
+(`api/plugin-skills.schema.json`) outside its frozen surface, as a
+building feature, and 2.1 reshapes it. A frozen type over it would force
+industry 2.0 onto a 3.0 when tehas ships plugins, so factory-api's
+wrappers of it leave the list and stay building, as tehas's do.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `PluginSkills` (with `chat`, `skills`, `from_exit`, `none`, `shaping`), `Skill` and its fields, `ChatHost` and its words, `plugin_skills_args`, `Factory::plugin_skills` | `factory-api` items, now building | The gate's `factory plugin-skills` and the wizard and Obeya skill routes, which keep working. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
 
 ### Decided, and not made yet
 
