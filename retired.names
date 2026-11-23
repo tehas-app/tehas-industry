@@ -884,5 +884,5 @@ lock::unit(	#1660
 
 # I7 step 16's eighth pull request: the endpoint list the workshop's
 # landing page shows moved from settings' root into settings::view::workshop.
-\bsettings::Endpoint\b	#PRNUM
-\bsettings::endpoints\b	#PRNUM
+\bsettings::Endpoint\b	#1665
+\bsettings::endpoints\b	#1665
