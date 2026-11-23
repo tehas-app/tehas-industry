@@ -3,8 +3,17 @@
 //! is signed in with here. The token travels only in a request's header,
 //! never in an argument, an environment value, a log or a file (AGENTS.md
 //! rule 5).
+//!
+//! What a rollout asks of GitHub is named through this module too: whether
+//! the planned release may roll out (`check`), the push of the moved tags
+//! to the settings repository (`push_moved`) and the pull request for that
+//! branch (`open_pull_request`).
 
 use crate::run::Runner;
+
+pub use crate::pull_request::{PullError, PullOutcome, body, open_pull_request, title};
+pub use crate::push::{ASKPASS, MovedFactory, PushError, PushOutcome, branch, push_moved};
+pub use crate::releases::{Checked, Refusal, check, may_roll_out};
 
 /// The user agent GitHub requires.
 pub const AGENT: &str = "industry-fleet";

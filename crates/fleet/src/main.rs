@@ -5,9 +5,9 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
-use fleet::control::{self, Answer};
-use fleet::keys::{self, Made};
-use fleet::run::{Output, Runner};
+use fleet::approval::{self, Made};
+use fleet::rollout::{self, Answer};
+use fleet::{Output, Runner};
 
 const USAGE: &str = "usage: industry-fleet init-keys <industry>
        industry-fleet unlock [--force] <industry>
@@ -96,9 +96,9 @@ fn config() -> Result<PathBuf, String> {
 }
 
 fn init_keys(industry: &str) -> Result<Made, String> {
-    let dir = keys::dir(&config()?);
+    let dir = approval::dir(&config()?);
     let here = std::env::current_dir().map_err(|e| format!("the current directory: {e}"))?;
-    keys::init(&dir, industry, keys::repository(&here).as_deref())
+    approval::init(&dir, industry, approval::repository(&here).as_deref())
 }
 
 fn main() -> ExitCode {
@@ -119,11 +119,11 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        ["unlock", industry] => answered(control::unlock_on_host(&System, industry, false)),
+        ["unlock", industry] => answered(rollout::unlock_on_host(&System, industry, false)),
         ["unlock", "--force", industry] => {
-            answered(control::unlock_on_host(&System, industry, true))
+            answered(rollout::unlock_on_host(&System, industry, true))
         }
-        ["status", industry] => answered(control::status(&System, industry)),
+        ["status", industry] => answered(rollout::status(&System, industry)),
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             ExitCode::SUCCESS
