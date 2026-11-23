@@ -15,6 +15,7 @@ pub mod archive;
 pub mod disk;
 pub mod engineer;
 pub mod fleet;
+pub mod host;
 pub mod names;
 pub mod obeya;
 pub mod push;

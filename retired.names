@@ -881,3 +881,7 @@ lock::unit(	#1660
 \bservice_containers::names::ObeyaNames\b	#1663
 \bservice_containers::names::gateway_site\b	#1663
 \bsettings::release_parse\b	#1663
+
+# I7 step 16's seventh pull request: the text of the installed skills'
+# record, which only industry upgrade writes, moved into settings::view::host.
+\bsettings::skill_repos_text\b	#PRNUM

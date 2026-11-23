@@ -874,7 +874,8 @@ pub fn is_commit(s: &str) -> bool {
 
 /// The file beside the skills that says which repository put which skills
 /// there, at which commit: one line per repository, `<repo> <commit> <ref>
-/// <skill>...`. `industry upgrade` writes it; `industry status`, the
+/// <skill>...`. `industry upgrade` writes it
+/// ([`view::host::skill_repos_text`]); `industry status`, the
 /// workshop's install and the shift record read it.
 pub const SKILL_REPOS_FILE: &str = "REPOS";
 
@@ -928,26 +929,6 @@ pub fn installed_skill_repos(text: &str) -> Vec<InstalledSkillRepo> {
             })
         })
         .collect()
-}
-
-/// [`SKILL_REPOS_FILE`]'s text for `repos`.
-pub fn skill_repos_text(repos: &[InstalledSkillRepo]) -> String {
-    let mut t = String::from(
-        "# The skills from other repositories, written by industry upgrade:\n# <repo> <commit> <ref> <skill>...\n",
-    );
-    for r in repos {
-        t.push_str(&r.repo);
-        t.push(' ');
-        t.push_str(&r.commit);
-        t.push(' ');
-        t.push_str(&r.git_ref);
-        for s in &r.skills {
-            t.push(' ');
-            t.push_str(s);
-        }
-        t.push('\n');
-    }
-    t
 }
 
 /// An app industry deploys to one factory's machine: `[[app]]` in
