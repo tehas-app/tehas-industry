@@ -79,7 +79,6 @@ factory-api const CAP_DISK
 factory-api const CLEAN
 factory-api const CYCLE_WRITES
 factory-api const DISK
-factory-api const FREEZE
 factory-api const HISTORY
 factory-api const HOST_MESSAGES_MAX
 factory-api const HOST_MESSAGE_TEXT_MAX
@@ -148,8 +147,6 @@ factory-api field Demand::waiting
 factory-api field DiskCycles::cycles
 factory-api field Drain::drained
 factory-api field Drain::running
-factory-api field Freeze::asked
-factory-api field Freeze::issue
 factory-api field History::cycles
 factory-api field History::next
 factory-api field HistoryLines::cycles
@@ -336,13 +333,11 @@ factory-api fn settings_rules::valid_args
 factory-api fn settings_rules::valid_input
 factory-api fn speaks_v1
 factory-api fn start_args
-factory-api fn thaw_args
 factory-api method Api::check_manageable
 factory-api method Api::has
 factory-api method Api::parse
 factory-api method DiskCycles::parse
 factory-api method Drain::parse
-factory-api method Freeze::parse
 factory-api method History::parse
 factory-api method HistoryLines::parse
 factory-api method HostMessageSet::args
@@ -444,7 +439,6 @@ factory-api struct CycleWrites
 factory-api struct Demand
 factory-api struct DiskCycles
 factory-api struct Drain
-factory-api struct Freeze
 factory-api struct History
 factory-api struct HistoryLines
 factory-api struct Hold
@@ -575,7 +569,6 @@ feature-word answer
 feature-word clean
 feature-word cycle-writes
 feature-word disk
-feature-word freeze
 feature-word history
 feature-word host-message
 feature-word host-start

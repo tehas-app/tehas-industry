@@ -740,3 +740,23 @@ references/grant.md	#1627
 Grant mode	#1627
 tehas:prototype	#1627
 \bDROPPED_UPSTREAM\b	#1627
+
+# The disk guard's thaw of what a guard before #828 froze, and the Earlier
+# variants that read back a finding from before #1010 or #828: no 1.0.x
+# finding holds either. factory-api's Freeze, thaw_args and FREEZE went with
+# it, and the status view's hold.frozen and hold.freezes (api 2).
+\bFREEZE\b	#1629
+Freeze::parse	#1629
+\bthaw_args\b	#1629
+\bthaw_call\b	#1629
+\bfreeze_line\b	#1629
+\bFreezing\b	#1629
+Hand::Freeze	#1629
+Hand::Thaw	#1629
+disk::thaw(	#1629
+disk::Frozen	#1629
+Via::Earlier	#1629
+Act::Earlier	#1629
+hold.frozen	#1629
+hold.freezes	#1629
+is frozen by an earlier disk guard	#1629

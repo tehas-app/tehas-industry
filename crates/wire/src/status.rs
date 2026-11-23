@@ -51,7 +51,7 @@ pub struct Snapshot {
 
 /// The version of [`View`] that `industry status --json` prints in `api`. A
 /// field is only added within it; a change of meaning is a new version.
-pub const API: u32 = 1;
+pub const API: u32 = 2;
 
 /// What `industry status --json` prints and the gate passes to the
 /// workshop: the snapshot of the loop's last turn, with the skills the host
