@@ -228,13 +228,13 @@ fn settings(a: &Args) -> Result<settings::Settings, String> {
 
 fn sync(a: &Args) -> Result<(), String> {
     let s = settings(a)?;
-    scan::patrol(&s)?;
+    patrol::patrol(&s)?;
     // A target, and the toolchain to fetch its crates with, are checked
     // before anything is downloaded.
     let fetch_for = match (&a.target, a.clones.first()) {
         (Some(target), Some(clone)) => {
             let clone = std::path::Path::new(clone);
-            scan::check(&s, target)?;
+            patrol::check(&s, target)?;
             let toolchain =
                 s.patrol.as_ref().and_then(|p| p.toolchain.clone()).ok_or(
                     "no [patrol] toolchain in industry.toml: the crates cannot be fetched",
@@ -288,7 +288,7 @@ fn scan_cmd(a: &Args) -> Result<(), String> {
         .first()
         .map_or(std::path::Path::new("."), std::path::Path::new);
     let s = settings(a)?;
-    scan::check(&s, target)?;
+    patrol::check(&s, target)?;
     let o = Options {
         dir: a.dir.clone(),
         scanner: patrol::scanner(&a.dir)?,
@@ -325,9 +325,9 @@ fn scan_cmd(a: &Args) -> Result<(), String> {
 
 fn next_cmd(a: &Args, clones: &BTreeMap<String, PathBuf>) -> Result<(), String> {
     let s = settings(a)?;
-    let names = scan::patrolled(&s)?;
+    let names = patrol::patrolled(&s)?;
     for t in clones.keys() {
-        if let Err(why) = scan::check(&s, t) {
+        if let Err(why) = patrol::check(&s, t) {
             eprintln!("industry-patrol: note: --clone of {t} is not read: {why}");
         }
     }
@@ -361,7 +361,7 @@ fn next_cmd(a: &Args, clones: &BTreeMap<String, PathBuf>) -> Result<(), String> 
 
 fn done_cmd(a: &Args, d: &Done) -> Result<(), String> {
     let s = settings(a)?;
-    scan::check(&s, &d.target)?;
+    patrol::check(&s, &d.target)?;
     let r =
         Store::open(&a.dir)?.done(&d.target, d.copy_synced_at, &d.lockfiles, &d.filed, now())?;
     println!(

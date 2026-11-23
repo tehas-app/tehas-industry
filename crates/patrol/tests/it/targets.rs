@@ -1,7 +1,6 @@
 //! Which repositories a patrol may scan: those in `[patrol] targets`, and
 //! a factory's product only once its own setting allows it.
 
-use patrol::scan;
 use testing::TestDir;
 
 const INDUSTRY: &str = r#"
@@ -44,11 +43,11 @@ const PATROL: &str = "\n[patrol]\ntargets = [\"tehas/tools\", \"tehas/web\"]\n";
 fn no_patrol_section_stops() {
     let s = settings(INDUSTRY, FACTORY);
     assert_eq!(
-        scan::patrol(&s).unwrap_err(),
+        patrol::patrol(&s).unwrap_err(),
         "no [patrol] in industry.toml"
     );
     assert_eq!(
-        scan::check(&s, "tehas/tools").unwrap_err(),
+        patrol::check(&s, "tehas/tools").unwrap_err(),
         "no [patrol] in industry.toml"
     );
 }
@@ -56,14 +55,14 @@ fn no_patrol_section_stops() {
 #[test]
 fn an_unknown_target_is_refused() {
     let s = settings(&format!("{INDUSTRY}{PATROL}"), FACTORY);
-    assert!(scan::check(&s, "tehas/tools").is_ok());
-    let why = scan::check(&s, "tehas/other").unwrap_err();
+    assert!(patrol::check(&s, "tehas/tools").is_ok());
+    let why = patrol::check(&s, "tehas/other").unwrap_err();
     assert_eq!(
         why,
         "tehas/other is not in [patrol] targets in industry.toml"
     );
     assert!(
-        scan::check(&s, "TEHAS/TOOLS").is_err(),
+        patrol::check(&s, "TEHAS/TOOLS").is_err(),
         "names match exactly"
     );
 }
@@ -73,7 +72,7 @@ fn an_unknown_target_is_refused() {
 #[test]
 fn a_product_is_refused_by_default() {
     let s = settings(&format!("{INDUSTRY}{PATROL}"), FACTORY);
-    let why = scan::check(&s, "tehas/web").unwrap_err();
+    let why = patrol::check(&s, "tehas/web").unwrap_err();
     assert!(why.contains("factory tehas-web's product"), "{why}");
     assert!(why.contains("[patrol] product = true"), "{why}");
 
@@ -81,11 +80,11 @@ fn a_product_is_refused_by_default() {
         &format!("{INDUSTRY}{PATROL}"),
         &format!("{FACTORY}\n[patrol]\nproduct = false\n"),
     );
-    assert!(scan::check(&s, "tehas/web").is_err());
+    assert!(patrol::check(&s, "tehas/web").is_err());
 
     let s = settings(
         &format!("{INDUSTRY}{PATROL}"),
         &format!("{FACTORY}\n[patrol]\nproduct = true\n"),
     );
-    assert!(scan::check(&s, "tehas/web").is_ok());
+    assert!(patrol::check(&s, "tehas/web").is_ok());
 }

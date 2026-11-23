@@ -13,12 +13,12 @@
 //! Reach (#678): for a target with a `Cargo.lock`, the scanner's call
 //! analysis builds the target, `build.rs` and all, so the build runs in
 //! the sandbox too, offline, from the crates the sync fetched for that tag
-//! ([`crate::crates`]). The scan checks out the whole tree at the tag for
+//! (`crates.rs`). The scan checks out the whole tree at the tag for
 //! it. No toolchain, no crates fetched for the tag, or a build that failed
 //! or could not be read leaves every Rust candidate's reach unknown, and
 //! the report says why. It is never not reached then. Nor is it for a
 //! workspace with no binary, or one the scan cannot tell has one
-//! ([`crate::binaries`]): the analysis then saw only libraries.
+//! (`binaries.rs`): the analysis then saw only libraries.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -37,9 +37,8 @@ use crate::copy::Copy;
 pub use crate::binaries::has_binary;
 pub use crate::clone::lockfile_hashes;
 use crate::crates;
-pub use crate::crates::{Fetched, fetch, fetched, folder, workspaces};
+pub use crate::crates::{Fetched, fetch, folder};
 use crate::sandbox::{NOT_MADE, Run, Sandbox};
-pub use crate::targets::{NO_PATROL, check, patrol, patrolled};
 use crate::{Binary, Candidate, MAX_AGE, Reach, output, parse, sha256_hex};
 
 /// The lockfiles looked for, by file name. The scanner reads all of them

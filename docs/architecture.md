@@ -231,7 +231,7 @@ or the wrong one.
 | gateway model servers (no trait) | forwarding a pool's calls | hyper Client | fake model servers | the supplier's (adapter) |
 | gateway records sink | appending usage records | a tokio writer | a channel | ours |
 | `net::Resolver` (web-kit's before I7 step 3) | DNS lookup | GaiResolver | tests | ours |
-| patrol `fetch::Fetch` | downloads for sync | `Https` | a Table fake | the supplier's: URLs |
+| patrol `copy::Fetch` | downloads for sync | `Https` | a Table fake | the supplier's: URLs |
 | patrol `Sandbox` (no trait) | running the scanner as patrol-scan | sudo, unshare, setpriv | a stand-in script | the supplier's |
 | patrol git, remanufacture `read::Product` (no traits) | reading a clone | git | real git | the supplier's |
 | fleet `run::Runner` | ssh, git, gh on the laptop; also the GitHub API root | `System` twice (run.rs, main.rs) | testing::fake_host | the supplier's |

@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use patrol::copy::Advisory;
 use patrol::record::{self, Lockfiles, Record, Target};
-use patrol::scan;
 use testing::TestDir;
 
 /// The copy the records were patrolled against: 2026-11-01T00:00:00Z.
@@ -258,7 +257,7 @@ fn settings(factory: &str) -> settings::Settings {
 fn a_product_is_never_named_without_its_setting() {
     let recs = records(vec![record("tehas/tools", LOCK, &[])]);
     let pick = |s: &settings::Settings| {
-        let list: Vec<Target> = scan::patrolled(s)
+        let list: Vec<Target> = patrol::patrolled(s)
             .unwrap()
             .into_iter()
             .map(|n| target(&n, LOCK))
@@ -266,14 +265,17 @@ fn a_product_is_never_named_without_its_setting() {
         record::due(&list, &recs, &BTreeMap::new()).map(|d| d.target)
     };
     let off = settings(FACTORY);
-    assert_eq!(scan::patrolled(&off).unwrap(), ["tehas/tools"]);
+    assert_eq!(patrol::patrolled(&off).unwrap(), ["tehas/tools"]);
     assert_eq!(pick(&off), None);
 
     let off = settings(&format!("{FACTORY}\n[patrol]\nproduct = false\n"));
     assert_eq!(pick(&off), None);
 
     let on = settings(&format!("{FACTORY}\n[patrol]\nproduct = true\n"));
-    assert_eq!(scan::patrolled(&on).unwrap(), ["tehas/web", "tehas/tools"]);
+    assert_eq!(
+        patrol::patrolled(&on).unwrap(),
+        ["tehas/web", "tehas/tools"]
+    );
     assert_eq!(pick(&on).as_deref(), Some("tehas/web"));
 
     let none = {
@@ -285,5 +287,5 @@ fn a_product_is_never_named_without_its_setting() {
         .unwrap();
         settings::load(&d).unwrap()
     };
-    assert_eq!(scan::patrolled(&none).unwrap_err(), scan::NO_PATROL);
+    assert_eq!(patrol::patrolled(&none).unwrap_err(), patrol::NO_PATROL);
 }
