@@ -1,0 +1,482 @@
+//! The adapter's words: the label each of tehas's marks is on GitHub, and
+//! how each of tehas's markers is written. Both come from tehas's vendored
+//! tables, compiled in: the labels from `host/labels.tsv`'s first column
+//! (the label) and fourth (the port's word for it), the markers from
+//! `host/markers.tsv`. No word is written here, so a label or a marker
+//! tehas adds, renames or drops reaches the adapter with the next pull.
+//!
+//! Each port word and marker kind is read by tehas-ports' own Deserialize,
+//! so this module holds no copy of the ports' names. A row that does not
+//! read is left out, and the tests hold both files to none left out: a mark
+//! with no row names `""`, which is never written.
+
+use std::sync::OnceLock;
+
+use serde_json::json;
+use tehas_ports::{Act, Choice, Mark, MarkerKind, State};
+
+/// tehas's labels: name, colour, text and the port's word, a tab between.
+const LABELS: &str = include_str!("../../../../vendor/tehas/host/labels.tsv");
+
+/// tehas's markers: kind, open text, close text and fields, a tab between.
+const MARKERS: &str = include_str!("../../../../vendor/tehas/host/markers.tsv");
+
+/// How an HTML comment opens, before a marker's word.
+const COMMENT: &str = "<!-- ";
+
+/// One row of the markers' table, as the adapter writes and finds it. Its
+/// fields are left to the marker's reader, which takes them through
+/// `Marker`'s Deserialize.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MarkerRow {
+    pub(crate) kind: MarkerKind,
+    /// The word after the comment's opening, such as the question's.
+    pub(crate) word: &'static str,
+    /// The open line, `{name}` standing for each field's value.
+    pub(crate) open: &'static str,
+    /// The close line of a block, None for a one-line marker.
+    pub(crate) close: Option<&'static str>,
+}
+
+struct Words {
+    labels: Vec<(&'static str, Mark)>,
+    markers: Vec<MarkerRow>,
+}
+
+fn words() -> &'static Words {
+    static WORDS: OnceLock<Words> = OnceLock::new();
+    WORDS.get_or_init(|| Words {
+        labels: rows(LABELS).filter_map(label_row).collect(),
+        markers: rows(MARKERS).filter_map(marker_row).collect(),
+    })
+}
+
+/// A table's rows: its lines but the empty ones and the `#` comments.
+fn rows(table: &'static str) -> impl Iterator<Item = &'static str> {
+    table
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+}
+
+fn label_row(line: &'static str) -> Option<(&'static str, Mark)> {
+    let cols: Vec<&str> = line.split('\t').collect();
+    let [name, _colour, _about, word] = cols[..] else {
+        return None;
+    };
+    Some((name, port_word(word)?)).filter(|(name, _)| !name.is_empty())
+}
+
+/// A mark from the port's word in the labels' table, `Act::Approve` or
+/// `Mark::Epic`, read by `Mark`'s Deserialize. A word this copy of the
+/// ports does not know is no word.
+fn port_word(word: &str) -> Option<Mark> {
+    let (group, name) = word.split_once("::")?;
+    let shape = match group {
+        "Mark" => json!({ "type": name }),
+        _ => json!({ "type": group, "value": name }),
+    };
+    let mark: Mark = serde_json::from_value(shape).ok()?;
+    let unknown = matches!(
+        mark,
+        Mark::Unknown
+            | Mark::Project(_)
+            | Mark::Act(Act::Unknown)
+            | Mark::State(State::Unknown)
+            | Mark::Choice(Choice::Unknown)
+    );
+    (!unknown).then_some(mark)
+}
+
+fn marker_row(line: &'static str) -> Option<MarkerRow> {
+    let cols: Vec<&str> = line.split('\t').collect();
+    let [kind, open, close, _fields] = cols[..] else {
+        return None;
+    };
+    let kind: MarkerKind = serde_json::from_value(json!({ "type": kind })).ok()?;
+    if matches!(kind, MarkerKind::Unknown | MarkerKind::Project(_)) {
+        return None;
+    }
+    let word = open.strip_prefix(COMMENT)?.split(' ').next()?;
+    (!word.is_empty()).then_some(MarkerRow {
+        kind,
+        word,
+        open,
+        close: Some(close).filter(|c| !c.is_empty()),
+    })
+}
+
+/// `Site::mark_name`: a mark as GitHub spells it, its label. A project's
+/// own mark is its name; `""` for a mark no label is, which is never
+/// written.
+pub(crate) fn mark_name(mark: &Mark) -> String {
+    match mark {
+        Mark::Project(name) => name.as_str().to_owned(),
+        _ => words()
+            .labels
+            .iter()
+            .find(|(_, m)| m == mark)
+            .map(|(name, _)| (*name).to_owned())
+            .unwrap_or_default(),
+    }
+}
+
+/// The mark a label is: tehas's word, else a project's own mark by its
+/// name. None for a name no mark can have.
+pub(crate) fn mark_of(label: &str) -> Option<Mark> {
+    match words().labels.iter().find(|(name, _)| *name == label) {
+        Some((_, mark)) => Some(mark.clone()),
+        None => tehas_ports::MarkName::new(label).ok().map(Mark::Project),
+    }
+}
+
+/// `Cite::Mark`: a mark's label as GitHub shows code, so a reader knows it
+/// for a label. `""` for a mark no label is.
+pub(crate) fn cite_mark(mark: &Mark) -> String {
+    let name = mark_name(mark);
+    if name.is_empty() {
+        return name;
+    }
+    let longest = name.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if name.starts_with('`') || name.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{name}{pad}{fence}")
+}
+
+/// Every row of the markers' table, in its order.
+pub(crate) fn marker_rows() -> &'static [MarkerRow] {
+    &words().markers
+}
+
+/// The row of a marker's kind. None for a project's own kind, whose text is
+/// the consumer's, and for a kind the table has no row of.
+pub(crate) fn marker_row_of(kind: &MarkerKind) -> Option<&'static MarkerRow> {
+    words().markers.iter().find(|r| r.kind == *kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+    use std::sync::Arc;
+
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{
+        Actor, Attachment, AttachmentId, Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo,
+        BlueprintWrites, Blueprints, Board, Bound, Caller, ChangeToken, Cite, Cites, CodeHost,
+        CodeHostWrites, Comment, CommentId, Cursor, Depth, Did, Edit, Got, Identity, MarkName,
+        Marker, MarkerEdit, MeterRow, NewBlueprint, Posted, Realm, Report, Reports, Revision,
+        Scope, Site, TicketKey, TicketWrites, Tickets, Took, WebLink, Whole, Within, laws,
+    };
+
+    use super::*;
+
+    const C: Caller = Caller::new("github-client.words");
+
+    /// The fake's site, naming and citing marks as this adapter does, so
+    /// the ports' laws of marks run against the adapter's words.
+    struct Named(FakeSite);
+
+    impl Site for Named {
+        fn realms(&self) -> &[Realm] {
+            self.0.realms()
+        }
+        fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+            self.0.tickets(by, caller)
+        }
+        fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+            self.0.ticket_writes(by, caller)
+        }
+        fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+            self.0.blueprints(by, caller)
+        }
+        fn blueprint_writes(
+            &self,
+            by: &Actor,
+            caller: Caller,
+        ) -> Got<Box<dyn BlueprintWrites + Send>> {
+            Ok(Box::new(Cited(self.0.blueprint_writes(by, caller)?)))
+        }
+        fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+            self.0.code_host(by, caller)
+        }
+        fn code_host_writes(
+            &self,
+            by: &Actor,
+            caller: Caller,
+        ) -> Got<Box<dyn CodeHostWrites + Send>> {
+            self.0.code_host_writes(by, caller)
+        }
+        fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+            self.0.identity(by, caller)
+        }
+        fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+            self.0.board(by, caller)
+        }
+        fn meter(&self) -> Vec<MeterRow> {
+            self.0.meter()
+        }
+        fn mark_name(&self, mark: &Mark) -> String {
+            mark_name(mark)
+        }
+    }
+
+    /// The fake's blueprint writes, citing a mark as this adapter does.
+    struct Cited(Box<dyn BlueprintWrites + Send>);
+
+    impl Reports for Cited {
+        fn take_reports(&mut self) -> Vec<Report> {
+            self.0.take_reports()
+        }
+    }
+
+    impl Cites for Cited {
+        fn cite(&self, what: &Cite) -> String {
+            match what {
+                Cite::Mark(m) => cite_mark(m),
+                other => self.0.cite(other),
+            }
+        }
+    }
+
+    impl Blueprints for Cited {
+        fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
+            self.0.blueprint(no, depth)
+        }
+        fn several(
+            &mut self,
+            nos: &[BlueprintNo],
+            depth: Depth,
+        ) -> Vec<(BlueprintNo, Got<Blueprint>)> {
+            self.0.several(nos, depth)
+        }
+        fn comments(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Comment>> {
+            self.0.comments(no, bound)
+        }
+        fn comments_by_id(&mut self, ids: &[CommentId]) -> Vec<(CommentId, Got<Comment>)> {
+            self.0.comments_by_id(ids)
+        }
+        fn body_edits(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Edit>> {
+            self.0.body_edits(no, bound)
+        }
+        fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+            self.0.comment_edits(id, bound)
+        }
+        fn search(
+            &mut self,
+            words: &str,
+            within: Within,
+            open: Option<bool>,
+            first: NonZeroU32,
+        ) -> Got<Took<BlueprintHit>> {
+            self.0.search(words, within, open, first)
+        }
+        fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>> {
+            self.0.attachments(no)
+        }
+        fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+            self.0.fetch(a, limit, into)
+        }
+        fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+            self.0.changed(since)
+        }
+        fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
+            self.0.delta(from, bound)
+        }
+    }
+
+    impl BlueprintWrites for Cited {
+        fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>> {
+            self.0.open(new)
+        }
+        fn edit(
+            &mut self,
+            no: BlueprintNo,
+            title: Option<&str>,
+            body: Option<&str>,
+            markers: &MarkerEdit,
+            since: &Revision,
+        ) -> Got<WebLink> {
+            self.0.edit(no, title, body, markers, since)
+        }
+        fn comment(
+            &mut self,
+            no: BlueprintNo,
+            body: &str,
+            markers: &[Marker],
+        ) -> Got<Posted<CommentId>> {
+            self.0.comment(no, body, markers)
+        }
+        fn edit_comment(
+            &mut self,
+            id: &CommentId,
+            body: &str,
+            markers: &MarkerEdit,
+            since: &Revision,
+        ) -> Got<WebLink> {
+            self.0.edit_comment(id, body, markers, since)
+        }
+        fn close(&mut self, no: BlueprintNo, done: bool) -> Did {
+            self.0.close(no, done)
+        }
+    }
+
+    fn ok(law: laws::Law) {
+        if let Err(broken) = law {
+            panic!("{}: {}", broken.law, broken.what);
+        }
+    }
+
+    fn project() -> Vec<Mark> {
+        vec![Mark::Project(MarkName::new("bug").unwrap())]
+    }
+
+    #[test]
+    fn factory_marks_each_have_a_row_of_the_labels_table() {
+        let marks = laws::marks::factory_marks();
+        assert_eq!(marks.len(), rows(LABELS).count(), "a row with no mark");
+        for m in &marks {
+            assert!(!mark_name(m).is_empty(), "{m:?} has no label");
+        }
+    }
+
+    #[test]
+    fn every_mark_names_a_word() {
+        for w in [World::same_item(), World::split()] {
+            ok(laws::marks::every_mark_names_a_word(
+                &Named(FakeSite::new(&w)),
+                &project(),
+            ));
+        }
+    }
+
+    #[test]
+    fn a_cited_mark_reads_back_as_its_name() {
+        for w in [World::same_item(), World::split()] {
+            let no = match w.key(1) {
+                TicketKey::Number(_) => 1,
+                _ => 101,
+            };
+            let w = w.blueprint(no, |b| b.title("a plan"));
+            let site = Named(FakeSite::new(&w));
+            let mut h = site.blueprint_writes(&Actor::Ours(Scope::Full), C).unwrap();
+            let no = BlueprintNo::new(no).unwrap();
+            for m in laws::marks::factory_marks().iter().chain(&project()) {
+                ok(laws::marks::a_cited_mark_reads_back_as_its_name(
+                    &site,
+                    h.as_mut(),
+                    no,
+                    m,
+                ));
+            }
+            let setup = tehas_ports::Setup::One(Arc::new(site));
+            assert_eq!(
+                setup.mark_name(Realm::Tickets, &Mark::Epic),
+                mark_name(&Mark::Epic)
+            );
+        }
+    }
+
+    #[test]
+    fn every_row_of_both_tables_reads() {
+        let w = words();
+        assert_eq!(w.labels.len(), rows(LABELS).count(), "a label row left out");
+        assert_eq!(
+            w.markers.len(),
+            rows(MARKERS).count(),
+            "a marker row left out"
+        );
+    }
+
+    #[test]
+    fn a_label_reads_back_as_its_mark() {
+        for (name, mark) in &words().labels {
+            assert_eq!(mark_of(name).as_ref(), Some(mark), "{name}");
+            assert_eq!(&mark_name(mark), name);
+        }
+        let own = mark_of("area: docs").unwrap();
+        assert_eq!(own, Mark::Project(MarkName::new("area: docs").unwrap()));
+        assert_eq!(mark_name(&own), "area: docs");
+        assert_eq!(mark_name(&Mark::Unknown), "");
+        assert_eq!(mark_name(&Mark::Act(Act::Unknown)), "");
+        assert_eq!(cite_mark(&Mark::Unknown), "");
+    }
+
+    #[test]
+    fn a_port_word_outside_this_copy_is_no_word() {
+        for word in [
+            "Act::Bogus",
+            "State::Unknown",
+            "Mark::Bogus",
+            "Mark::Project",
+            "Bogus::Approve",
+            "Act Approve",
+            "",
+        ] {
+            assert_eq!(port_word(word), None, "{word:?}");
+        }
+        assert_eq!(port_word("Mark::Epic"), Some(Mark::Epic));
+        assert_eq!(port_word("Act::Approve"), Some(Mark::Act(Act::Approve)));
+    }
+
+    #[test]
+    fn a_marker_row_outside_this_copy_is_left_out() {
+        for line in [
+            "Bogus\t<!-- x -->\t\t",
+            "Project\t<!-- x -->\t\t",
+            "Unreadable\t<!-- x -->\t\t",
+            "HoldCleared\tno comment\t\t",
+            "HoldCleared\t<!-- x -->\t",
+        ] {
+            assert_eq!(marker_row(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn each_marker_kind_has_one_row_and_one_word() {
+        let rows = marker_rows();
+        for (i, r) in rows.iter().enumerate() {
+            assert_eq!(marker_row_of(&r.kind), Some(r));
+            assert!(r.open.contains(r.word), "{r:?}");
+            for other in &rows[i + 1..] {
+                assert_ne!(r.kind, other.kind);
+                assert_ne!(r.word, other.word);
+            }
+            if let Some(close) = r.close {
+                assert!(close.starts_with(COMMENT), "{r:?}");
+            }
+        }
+        let own = MarkerKind::Project(MarkName::new("hold").unwrap());
+        assert_eq!(marker_row_of(&own), None);
+    }
+
+    /// A vendored value written by serde and read back: the same value.
+    macro_rules! round {
+        ($v:expr, $t:ty) => {{
+            let text = serde_json::to_string($v).unwrap();
+            let back: $t = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(&back, $v, "{text}");
+            back
+        }};
+    }
+
+    #[test]
+    fn the_tables_types_read_back_through_serde() {
+        for (name, mark) in &words().labels {
+            round!(mark, Mark);
+            round!(&Mark::Project(MarkName::new(*name).unwrap()), Mark);
+        }
+        for r in marker_rows() {
+            round!(&r.kind, MarkerKind);
+            // The kind's word, read as a marker, is of that kind: a known
+            // tag with no payload reads as Unreadable of its kind, or the
+            // marker itself where it carries none.
+            let m: Marker = serde_json::from_value(serde_json::to_value(&r.kind).unwrap())
+                .unwrap_or_else(|e| panic!("{r:?}: {e}"));
+            assert_eq!(m.kind(), r.kind, "{r:?}");
+            assert_eq!(round!(&m, Marker).kind(), r.kind);
+        }
+    }
+}
