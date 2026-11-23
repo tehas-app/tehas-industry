@@ -49,7 +49,7 @@ fn host() -> (testing::TestDir, Layout, Host) {
     h.answer("uname -m", 0, "x86_64\n");
     h.answer("systemd-creds decrypt", 0, &app_secrets());
     let same = format!("v{CURRENT}");
-    for tag in ["v9.0.0", "v0.0.1", "v0.37.0", &same] {
+    for tag in ["v9.0.0", "v0.0.1", "v0.37.0", "v1.0.0", &same] {
         released(&h, tag);
     }
     (r, l, h)
@@ -177,13 +177,21 @@ fn the_same_release_needs_force_and_no_rollback_note() {
 
 #[test]
 fn a_forced_downgrade_below_the_oldest_release_is_refused_before_any_download() {
-    // Industry 1.0 upgrades from 0.37.x only, and goes back no further: a
-    // release from before the workshop rename would make a second container.
+    // Industry 2.0 upgrades from 1.0.x only, and goes back no further.
+    for tag in ["v0.0.1", "v0.37.0"] {
+        let (_r, l, h) = host();
+        let e = run(&h, &l, CURRENT, Some(tag), true, signed, &mut quiet()).unwrap_err();
+        assert!(e.contains("older than v1.0.0"), "{tag}: {e}");
+        assert!(e.contains("nothing was changed"), "{tag}: {e}");
+        assert!(downloads(&h, tag).is_empty(), "{tag}");
+    }
+}
+
+#[test]
+fn a_forced_downgrade_to_the_oldest_release_goes_ahead() {
     let (_r, l, h) = host();
-    let e = run(&h, &l, CURRENT, Some("v0.0.1"), true, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("older than v0.37.0"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    assert!(downloads(&h, "v0.0.1").is_empty());
+    run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
+    assert!(!downloads(&h, "v1.0.0").is_empty());
 }
 
 #[test]
@@ -916,30 +924,6 @@ fn a_workshop_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded
     );
 }
 
-#[test]
-fn a_rollback_leaves_the_workshops_old_program_name_out() {
-    // A release before 1.0 carries industry-workshop under its old name too;
-    // a host never runs that copy, so it is not put in place.
-    let (_r, l, h) = host();
-    let (bin, _, new) = paths(&l);
-    std::fs::create_dir_all(&new).unwrap();
-    std::fs::write(format!("{new}/industry-workshop"), "old").unwrap();
-    std::fs::write(format!("{new}/industry-foreman"), "old").unwrap();
-    run(&h, &l, CURRENT, Some("v0.37.0"), true, signed, &mut quiet()).unwrap();
-    assert!(
-        h.ran(&format!(
-            "install -m 0755 {new}/industry-workshop {bin}/industry-workshop"
-        )),
-        "{:#?}",
-        h.calls.borrow()
-    );
-    assert!(
-        !h.ran(&format!("{bin}/industry-foreman")),
-        "{:#?}",
-        h.calls.borrow()
-    );
-}
-
 /// The example's settings with `[millwright]` over acme-web, and its unit
 /// written as `init --units-only` would.
 fn with_millwright(l: &Layout) {
@@ -1275,16 +1259,11 @@ fn a_failed_check_puts_the_repositories_skills_of_before_back() {
 
 /// A release that carries a program this upgrade's lists do not name, as
 /// v0.19.0 carried industry-patrol for a host on v0.18.1 (#753), beside the
-/// laptop's and the workshop's old name, which a host never puts in place.
+/// laptop's, which a host never puts in place.
 fn with_a_later_program(l: &Layout) {
     let (_, _, new) = paths(l);
     std::fs::create_dir_all(&new).unwrap();
-    for p in [
-        "industry-later",
-        "industry-fleet",
-        "industry-foreman",
-        "industry-workshop",
-    ] {
+    for p in ["industry-later", "industry-fleet", "industry-workshop"] {
         std::fs::write(format!("{new}/{p}"), "new").unwrap();
     }
     // Not a program of the release.
@@ -1305,12 +1284,7 @@ fn a_program_this_upgrade_does_not_name_is_put_in_place_from_the_release() {
         "{:#?}",
         h.calls.borrow()
     );
-    for p in [
-        "industry-fleet",
-        "industry-foreman",
-        "install",
-        "industry-dir",
-    ] {
+    for p in ["industry-fleet", "install", "industry-dir"] {
         assert!(
             !h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}")),
             "{p}: {:#?}",

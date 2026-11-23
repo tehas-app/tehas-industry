@@ -4,3 +4,4 @@ TEHAS_WORK_DESCRIBE dropped: a cycle's describe left tehas core in 2.0, and teha
 TEHAS_WORK_COMMENTS dropped: a cycle's comment links left tehas core in 2.0, and tehas no longer reads it
 TEHAS_REVIEW dropped: the review loop left tehas core in 2.0, and tehas no longer reads it
 TEHAS_REVIEW_REPO dropped: the review loop left tehas core in 2.0, and tehas no longer reads it
+TEHAS_WIKI dropped: the product wiki left tehas core in 2.0, and tehas no longer reads it

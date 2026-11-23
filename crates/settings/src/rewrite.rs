@@ -16,7 +16,8 @@
 //! - `[workshop] host_label` set to `-host` in industry.toml: dropped. The
 //!   host site is always `<factory>-host`. Any other value is left for the
 //!   loader to refuse, as 1.0 refuses it.
-//! - `GH_CYCLE_TOKEN` in industry's secrets: unset ([`unused_secrets`]).
+//! - `GH_CYCLE_TOKEN` in any layer of industry's secrets: unset
+//!   ([`unused_secrets`]).
 //!   `factory create` already keeps it out of a factory's tokens.
 //! - A secret under the workshop's names before the renames, foreman's or
 //!   the chat era's, in any layer: unset ([`unused_secrets`]). Nothing reads
@@ -31,6 +32,8 @@
 //!   describe, text files, zips and comment links (tehas#2875) and the review
 //!   loop (tehas#2857) left tehas core in 2.0 the same way. A cycle is given
 //!   images only, so `TEHAS_WORK_IMAGES` stays.
+//! - `TEHAS_WIKI` in a factory's `instance.env`: dropped. The product wiki
+//!   left tehas core at the pull of #1593, and tehas 2.0 ignores the line.
 //! - A setting under millwright's name before the rename
 //!   ([`OLD_MILLWRIGHT_NAME`]) in a factory's `instance.env`: dropped
 //!   ([`rewrite_instance_env`]). 1.0 refused one only in a factory
@@ -137,13 +140,14 @@ const ENERGY_SETTINGS: [&str; 3] = [
 
 /// The settings of the features that left tehas core in 2.0 for a plugin,
 /// besides energy use, each with the feature as the change names it.
-const PLUGIN_SETTINGS: [(&str, &str); 6] = [
+const PLUGIN_SETTINGS: [(&str, &str); 7] = [
     ("TEHAS_WORK_DESCRIBE", "a cycle's describe"),
     ("TEHAS_WORK_FILES", "a cycle's text files"),
     ("TEHAS_WORK_ZIPS", "a cycle's zips"),
     ("TEHAS_WORK_COMMENTS", "a cycle's comment links"),
     ("TEHAS_REVIEW", "the review loop"),
     ("TEHAS_REVIEW_REPO", "the review loop"),
+    ("TEHAS_WIKI", "the product wiki"),
 ];
 
 /// What is said of a line that sets one of [`PLUGIN_SETTINGS`], or None.

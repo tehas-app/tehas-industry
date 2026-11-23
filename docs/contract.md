@@ -105,7 +105,7 @@ stops the generator with its path rather than dropping names.
 | "Blocked by" links the App writes | Public: see "Blocked by links" | `setting` for `[workshop] retract_links` |
 | Milestones industry writes | Public: see "Milestones" | `milestone-*`, `release-tracker` |
 | The analytics copy posted to the warehouse, `POST /v1/analytics/<project>` | Public for what industry sends and when it deletes a copy. The export's shape is tehas's | `sends` |
-| State under `--state`, the workshop's store, the usage database | The update from 0.37.x is public. The files' shapes are internal | No |
+| State under `--state`, the workshop's store, the usage database | The update from 1.0.x is public (`docs/upgrade-2.0.md`). The files' shapes are internal | No |
 
 GitHub's things are named as GitHub's: a label, a milestone, a comment, the
 App. Industry's own vocabulary is not put on them.
@@ -802,6 +802,23 @@ refusals (#1598).
 | The six per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`: no longer refused; `industry upgrade` unsets them from every layer, and `[mcp] key_env` or a pool's `token_env` naming one is refused with 78 | secret refusals | Operators, and `industry settings check --secrets` |
 
 `GH_TOKEN` is still refused: industry never acts as a user.
+
+### The upgrade floor is 1.0.x
+
+Industry 2.0 upgrades from 1.0.x only, the host and its settings both: the
+owner's rule, migrations cover only 1.0.x to 2.0. `industry upgrade` moves
+to no release older than v1.0.0, back or forward, so a host cannot roll
+back to 0.x. `docs/upgrade-2.0.md` replaces `docs/upgrade-1.0.md` and says
+what the upgrade rewrites.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The update of the state, the store and the usage database: from 1.0.x, not 0.37.x | the row "State under `--state`" above | Operators, who move a host to the newest 1.0.x first |
+| `industry upgrade`'s oldest release: v1.0.0, not v0.37.0 | behaviour of `industry upgrade` | Operators. A forced move to an older release is refused with nothing changed |
+
+Not on the list, and gone with it, all internal: the upgrade's
+`OLD_WORKSHOP_COPY` and its skipping of `industry-foreman` and
+`industry-chat` in a release, which no release from 1.0.0 carries.
 
 ### Industry raises events from its polls
 
