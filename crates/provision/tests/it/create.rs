@@ -15,10 +15,10 @@ use provision::backend::Output;
 use provision::create::{
     Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
     Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
-    forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
-    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
-    merge_tokens, providers, refused_tokens, release_files, release_steps, restore_steps,
-    run_steps, slice_check, tokens, upgrade_files, with_mcp,
+    forget_steps, gateway_models, install_steps, instance_on_machine, instance_push_steps,
+    keep_steps, machine_extra_steps, machine_steps, memory_bytes, merge_tokens, providers,
+    refused_tokens, release_files, release_steps, restore_steps, run_steps, slice_check, tokens,
+    upgrade_files, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -28,6 +28,30 @@ PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
 /// A factory's own lines for the app ID and the millwright's app, which
 /// industry writes itself.
 const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-app\n";
+
+/// `text` as industry pushes it ([`settings::pushed_instance_env`]).
+fn pushed(
+    text: &str,
+    models: &[(String, String)],
+    app_id: u64,
+    millwright: Option<&str>,
+    concurrency: u32,
+) -> String {
+    settings::pushed_instance_env(
+        text,
+        &settings::Pushed {
+            models,
+            app_id,
+            millwright,
+            concurrency,
+        },
+    )
+}
+
+/// The last lines of a pushed `instance.env` at a size of `n` cycles.
+fn size_lines(n: u32) -> String {
+    format!("# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES={n}\n")
+}
 /// `[github].app_id` of the settings these tests use.
 const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
@@ -659,7 +683,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     );
     // The copy itself is checked too, from the file that would be pushed:
     // whatever the reader, the last line of the copy must be the size's.
-    let sized = instance_env(&format!("{ENV}TEHAS_MAX_CYCLES=99\n"), 3);
+    let sized = pushed(&format!("{ENV}TEHAS_MAX_CYCLES=99\n"), &[], APP_ID, None, 3);
     assert!(
         sized.ends_with("TEHAS_MAX_CYCLES=3\n"),
         "the last line wins for the shell: {sized:?}"
@@ -1310,13 +1334,12 @@ fn the_tokens_files_are_private_and_outside_the_repository() {
 #[test]
 fn instance_env_gets_the_size_concurrency_last() {
     assert_eq!(
-        instance_env("TEHAS_REPO=acme/web", 3),
-        "TEHAS_REPO=acme/web\n# Set by industry from the factory's size.\n\
-         TEHAS_MAX_CYCLES=3\n"
+        pushed("TEHAS_REPO=acme/web", &[], APP_ID, None, 3),
+        format!("TEHAS_REPO=acme/web\n{ID_LINES}{}", size_lines(3))
     );
     assert_eq!(
-        instance_env("", 1),
-        "# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
+        pushed("", &[], APP_ID, None, 1),
+        format!("{ID_LINES}{}", size_lines(1))
     );
 }
 
@@ -2575,7 +2598,8 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
     assert!(settings::is_industry_env(github_client::app::KEY));
 }
 
-/// The lines `with_app_id` writes last: the app industry acts as.
+/// The lines `pushed_instance_env` writes before the size's: the app
+/// industry acts as.
 const ID_LINES: &str = "# Set by industry: the app it acts as.\n\
                         TEHAS_GITHUB_APP_ID=5452597\n";
 
@@ -2584,8 +2608,8 @@ fn the_instance_env_names_only_the_industrys_app() {
     // The factory's own app lines go, and only the industry's app is
     // written.
     let text = format!("{ENV}{OLD_APP_ENV}");
-    let got = provision::create::with_app_id(&text, APP_ID, None);
-    assert_eq!(got, format!("{ENV}{ID_LINES}"));
+    let got = pushed(&text, &[], APP_ID, None, 1);
+    assert_eq!(got, format!("{ENV}{ID_LINES}{}", size_lines(1)));
 }
 
 #[test]
@@ -4343,17 +4367,20 @@ fn models_reach_the_pushed_instance_env_and_tehas_setup() {
 
 #[test]
 fn an_upgrade_pushes_the_models_lines_too() {
-    let text = instance_env(
-        &settings::with_lines(
-            "TEHAS_REPO=acme/web",
-            &[("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())],
-        ),
+    let text = pushed(
+        "TEHAS_REPO=acme/web",
+        &[("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())],
+        APP_ID,
+        None,
         3,
     );
     assert_eq!(
         text,
-        "TEHAS_REPO=acme/web\n# Set by industry from [models].\nPI_ENSEMBLE_MODEL_DEVELOPER=coder\n\
-         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
+        format!(
+            "TEHAS_REPO=acme/web\n# Set by industry from [models].\nPI_ENSEMBLE_MODEL_DEVELOPER=coder\n\
+             {ID_LINES}{}",
+            size_lines(3)
+        )
     );
 }
 
@@ -4385,19 +4412,20 @@ fn with_factory_app(d: &Dirs, tag: &str, key: bool) -> settings::Settings {
 #[test]
 fn the_instance_env_of_a_factory_app_names_industrys_app_as_its_millwright() {
     let text = format!("{ENV}TEHAS_MILLWRIGHT_APP=someone[bot]\n");
-    let got = provision::create::with_app_id(&text, 77, Some("acme-industry[bot]"));
+    let got = pushed(&text, &[], 77, Some("acme-industry[bot]"), 1);
     assert_eq!(
         got,
         format!(
             "{ENV}# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
              # Set by industry: its millwright, industry's app.\n\
-             TEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"
+             TEHAS_MILLWRIGHT_APP=acme-industry[bot]\n{}",
+            size_lines(1)
         )
     );
     // Without an app of its own the factory's line goes too: its millwright
     // is the app it acts as.
-    let got = provision::create::with_app_id(&text, APP_ID, None);
-    assert_eq!(got, format!("{ENV}{ID_LINES}"));
+    let got = pushed(&text, &[], APP_ID, None, 1);
+    assert_eq!(got, format!("{ENV}{ID_LINES}{}", size_lines(1)));
 }
 
 #[test]

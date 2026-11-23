@@ -4788,6 +4788,62 @@ pub fn with_lines(text: &str, lines: &[(String, String)]) -> String {
     out
 }
 
+/// The name tehas reads for how many cycles run side by side, set from the
+/// factory's size.
+pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
+
+/// The setting of tehas that names a second app the factory trusts as its
+/// millwright. Industry writes it and drops any line of the factory's own
+/// copy.
+pub const MILLWRIGHT_APP: &str = "TEHAS_MILLWRIGHT_APP";
+
+/// What industry adds to a factory's own `instance.env` when it pushes it.
+/// Each is a name or a number, never a secret: a secret reaches the factory
+/// in its tokens file, by its own variable.
+pub struct Pushed<'a> {
+    /// The factory's [`Settings::model_lines`].
+    pub models: &'a [(String, String)],
+    /// The app the factory acts as: its own `[github]`, else industry's.
+    pub app_id: u64,
+    /// The login of industry's app, when the factory acts as an app of its
+    /// own and trusts industry's as its millwright.
+    pub millwright: Option<&'a str>,
+    /// The size's concurrency.
+    pub concurrency: u32,
+}
+
+/// `text`, a factory's `instance.env`, as industry pushes it: the lines of
+/// `[models]` ([`with_lines`]), then the app it acts as, then the size's
+/// [`MAX_CYCLES`]. tehas sources the file as shell, so a later line wins.
+/// Any line of the factory's own for the app or the millwright's app is
+/// dropped, and the settings refuse [`MAX_CYCLES`] in its copy, so none of
+/// industry's lines has another to win over. The one place the pushed text
+/// is made: `factory create`, `factory upgrade` and `cargo xtask
+/// config-check --render` all write this.
+pub fn pushed_instance_env(text: &str, add: &Pushed<'_>) -> String {
+    let mut out: String = with_lines(text, add.models)
+        .lines()
+        .filter(|l| {
+            envfile::sets(l).is_none_or(|n| n != "TEHAS_GITHUB_APP_ID" && n != MILLWRIGHT_APP)
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    out.push_str(&format!(
+        "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID={}\n",
+        add.app_id
+    ));
+    if let Some(login) = add.millwright {
+        out.push_str(&format!(
+            "# Set by industry: its millwright, industry's app.\n{MILLWRIGHT_APP}={login}\n"
+        ));
+    }
+    out.push_str(&format!(
+        "# Set by industry from the factory's size.\n{MAX_CYCLES}={}\n",
+        add.concurrency
+    ));
+    out
+}
+
 /// The roles of factory `f` on industry's models: its own `[models]` over
 /// `industry`'s.
 pub fn roles_of(f: &Factory, industry: &RoleModels) -> RoleModels {

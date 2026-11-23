@@ -26,6 +26,15 @@ repository first, so the host's checkout and the repository stay the same.
    <instance>/<factory>` for each factory it loaded and `pass <instance>`,
    or `fail <instance>: <reason>`. It exits 1 on any failure.
 
+   To see what each factory will be given, add `--render <out>`, an
+   empty directory outside the checkout. For each instance that loads, it
+   writes into `<out>/<factory>/` the files provision pushes into the
+   factory: `instance.env` with industry's lines, and the factory's own
+   `models.json`, `settings.json` and `sandbox.Dockerfile` when it has
+   them. Run tehas's own config check on each of those directories. The
+   render holds no secret, and the login of industry's app in a factory
+   with an app of its own is a stand-in.
+
 2. **Merge the changes there.** For each `changed` line, make that change
    in a pull request on the settings repository, and merge it. 1.0.x reads
    the 2.0 form too, so the hosts on 1.0.x keep running. Run the check

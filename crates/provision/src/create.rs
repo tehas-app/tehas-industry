@@ -31,6 +31,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
+use settings::MAX_CYCLES;
 use settings::envfile::{sets, value_of};
 
 /// One command, with what it is for.
@@ -1018,7 +1019,7 @@ impl FactoryApp {
     /// [`settings::FACTORY_APP_KEY`], else industry's app. Both logins are
     /// looked up only for a factory with an app of its own, whose slug must
     /// be its key's. Every tehas industry manages trusts a second app as its
-    /// millwright ([`MILLWRIGHT_APP`]).
+    /// millwright ([`settings::MILLWRIGHT_APP`]).
     pub fn of<R: Runner>(
         r: &R,
         s: &settings::Settings,
@@ -1055,32 +1056,6 @@ impl FactoryApp {
         })
     }
 }
-
-/// `text`, a factory's `instance.env`, naming the industry's app: the ID is
-/// `[github] app_id`, and any line of the factory's own for the ID or the
-/// millwright's app is dropped. tehas looks up the installation and logins
-/// itself. tehas sources the file as shell, so the ID's line is last.
-pub fn with_app_id(text: &str, app_id: u64, millwright: Option<&str>) -> String {
-    let mut out: String = text
-        .lines()
-        .filter(|l| sets(l).is_none_or(|n| n != "TEHAS_GITHUB_APP_ID" && n != MILLWRIGHT_APP))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    out.push_str(&format!(
-        "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID={app_id}\n"
-    ));
-    if let Some(login) = millwright {
-        out.push_str(&format!(
-            "# Set by industry: its millwright, industry's app.\n{MILLWRIGHT_APP}={login}\n"
-        ));
-    }
-    out
-}
-
-/// The setting of tehas that names a
-/// second app the factory trusts as its millwright. Industry writes it and
-/// drops any line of the factory's own copy.
-pub const MILLWRIGHT_APP: &str = "TEHAS_MILLWRIGHT_APP";
 
 impl Setup {
     /// The arguments after `tehas`.
@@ -1371,9 +1346,14 @@ pub fn upgrade_files(
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let sized = instance_env(
-        &settings::with_lines(&with_app_id(&text, app_id, millwright), models),
-        size.concurrency,
+    let sized = settings::pushed_instance_env(
+        &text,
+        &settings::Pushed {
+            models,
+            app_id,
+            millwright,
+            concurrency: size.concurrency,
+        },
     );
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
@@ -1980,25 +1960,6 @@ fn apply<R: Runner>(
     run_steps(runner, &parts.finish, say)
 }
 
-/// The name tehas reads for how many cycles run side by side, set from the
-/// factory's size.
-pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
-
-/// The factory's `instance.env` with its size's concurrency as
-/// [`MAX_CYCLES`]. tehas sources the file as shell, so the last line wins;
-/// settings refuse the name in the repository's copy, so there is no other
-/// to win over.
-pub fn instance_env(text: &str, concurrency: u32) -> String {
-    let mut out = text.to_owned();
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str(&format!(
-        "# Set by industry from the factory's size.\n{MAX_CYCLES}={concurrency}\n"
-    ));
-    out
-}
-
 /// Run `steps` in order. Stops at the first that fails and says which.
 pub fn run_steps<R: Runner>(
     runner: &R,
@@ -2580,10 +2541,10 @@ pub fn install<R: Runner>(
     let repo_env = f.dir.join("instance.env");
     // The repository's copy with the lines [models] adds: what the factory
     // reads, and what tehas setup is given its model from.
-    let env_text = settings::with_lines(
-        &std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?,
-        &settings.model_lines(f)?,
-    );
+    let repo_text =
+        std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    let model_lines = settings.model_lines(f)?;
+    let env_text = settings::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
     // What is no longer used is said first, once; what is refused stops the
     // command before it touches a machine or GitHub.
@@ -2652,9 +2613,14 @@ pub fn install<R: Runner>(
     let write_instance_env = || {
         std::fs::write(
             &instance_env_file,
-            instance_env(
-                &with_app_id(&env_text, app.id, apps.millwright.as_deref()),
-                size.concurrency,
+            settings::pushed_instance_env(
+                &repo_text,
+                &settings::Pushed {
+                    models: &model_lines,
+                    app_id: app.id,
+                    millwright: apps.millwright.as_deref(),
+                    concurrency: size.concurrency,
+                },
             ),
         )
         .map_err(|e| format!("{}: {e}", instance_env_file.display()))

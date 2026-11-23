@@ -44,6 +44,19 @@ real configurations. It was agreed with tehas's session.
   failure keeps its one `fail <instance>: <reason>` line.
 - It exits 1 on any failure, and 78 when `--settings` is missing or names
   no directory. It never skips.
+- With `--render <out>` (asked for by the trio's program manager for the
+  final end-to-end check), it also writes each loaded factory's pushed
+  form into `<out>/<factory>/`: the files of its directory tehas reads,
+  and `instance.env` as provision pushes it, from the same function
+  (`settings::pushed_instance_env`, which `factory create` and `factory
+  upgrade` call). tehas's own config check then runs on each directory.
+  Nothing is written for an instance that fails. It reads no secret: the
+  app ID comes from `[github]` or the factory's own app, and the login of
+  industry's app, which provision asks GitHub for, is a stand-in
+  (`xtask::MILLWRIGHT_STAND_IN`). A factory on the gateway gets industry's
+  `models.json` from provision, so its render holds none. `<out>` must be
+  outside the checkout and empty or missing, else it exits 78, as it does
+  when `--render` has no value.
 
 The final review runs it against the private settings checkout. The gate
 tests the same rewrite on committed, cleaned fixtures, with no host or
