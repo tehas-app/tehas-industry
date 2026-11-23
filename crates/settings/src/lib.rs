@@ -4791,8 +4791,8 @@ pub fn with_lines(text: &str, lines: &[(String, String)]) -> String {
 /// Industry's `models.json` for a factory in `pool`: every provider at the
 /// gateway's endpoint for the pool, its key the one tehas reads for that
 /// provider. No backup endpoint: failover between a pool's servers is the
-/// gateway's.
-pub fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
+/// gateway's. Reached through [`Settings::pushed_models`].
+fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
     models_at(models, url, pool, |name| {
         format!("${}", model_key_env(name))
     })
@@ -4800,7 +4800,8 @@ pub fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, Str
 
 /// Industry's `models.json` for a program that reaches the gateway through
 /// `url`, a relay that adds the key: pi needs a word in `apiKey` to call a
-/// provider at all, and the relay replaces it.
+/// provider at all, and the relay replaces it. Public for the workshop's
+/// relay, which no factory's settings name.
 pub fn relay_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
     models_at(models, url, pool, |_| "relay".to_owned())
 }
@@ -4831,6 +4832,39 @@ fn models_at(
     Ok(text)
 }
 
+/// The files of factory `f`'s directory that are pushed into its
+/// instance, by name: each of [`instance_files`] that is a regular file in
+/// `f.dir`, never a link out of it, and with `gateway_models`
+/// [`MODELS`] too when the factory has none of its own, for industry's copy
+/// ([`Settings::pushed_models`]). `factory create` pushes them with it,
+/// `factory upgrade` without it (it pushes the factory's own files before
+/// `tehas update`, and no cycle reads the gateway copy between), and
+/// `cargo xtask config-check --render` writes them with it.
+pub fn pushed_files(f: &Factory, gateway_models: bool) -> Vec<String> {
+    let mut files: Vec<String> = instance_files()
+        .filter(|name| std::fs::symlink_metadata(f.dir.join(name)).is_ok_and(|m| m.is_file()))
+        .map(str::to_owned)
+        .collect();
+    if gateway_models && !f.has_own_models() {
+        files.push(MODELS.to_owned());
+    }
+    files
+}
+
+/// The ID of the app factory `f` acts as: its own `[github]`, else
+/// industry's ([`app_id`], from `[github] app_id` or, with `secrets`,
+/// industry's shared layer). With no `secrets` no secret is read, and an ID
+/// found only there is [`NO_GITHUB`]. `factory create` and `factory upgrade`
+/// pass the tokens; `cargo xtask config-check --render` passes none.
+pub fn acting_app_id(s: &Settings, f: &Factory, secrets: Option<&str>) -> Result<u64, String> {
+    match (&f.app, s.github, secrets) {
+        (Some(g), _, _) => Ok(g.app_id),
+        (None, Some(g), _) => Ok(g.app_id),
+        (None, None, Some(secrets)) => app_id(s, secrets),
+        (None, None, None) => Err(NO_GITHUB.to_owned()),
+    }
+}
+
 impl Settings {
     /// Industry's `models.json` for factory `f`, pointed at the gateway, when
     /// the factory has none of its own; `None` when it has. What `factory
@@ -4851,10 +4885,15 @@ impl Settings {
 /// factory's size.
 pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
 
+/// The setting of tehas that names the app the factory acts as
+/// ([`acting_app_id`]). Industry writes it and drops any line of the
+/// factory's own copy.
+const ACTING_APP: &str = "TEHAS_GITHUB_APP_ID";
+
 /// The setting of tehas that names a second app the factory trusts as its
 /// millwright. Industry writes it and drops any line of the factory's own
 /// copy.
-pub const MILLWRIGHT_APP: &str = "TEHAS_MILLWRIGHT_APP";
+const MILLWRIGHT_APP: &str = "TEHAS_MILLWRIGHT_APP";
 
 /// What industry adds to a factory's own `instance.env` when it pushes it.
 /// Each is a name or a number, never a secret: a secret reaches the factory
@@ -4865,7 +4904,9 @@ pub struct Pushed<'a> {
     /// The app the factory acts as: its own `[github]`, else industry's.
     pub app_id: u64,
     /// The login of industry's app, when the factory acts as an app of its
-    /// own and trusts industry's as its millwright.
+    /// own ([`Factory::app`]) and trusts industry's as its millwright: due
+    /// exactly when `app` is set. Provision's `FactoryApp::of` and the
+    /// render of `cargo xtask config-check` both decide it so.
     pub millwright: Option<&'a str>,
     /// The size's concurrency.
     pub concurrency: u32,
@@ -4882,13 +4923,11 @@ pub struct Pushed<'a> {
 pub fn pushed_instance_env(text: &str, add: &Pushed<'_>) -> String {
     let mut out: String = with_lines(text, add.models)
         .lines()
-        .filter(|l| {
-            envfile::sets(l).is_none_or(|n| n != "TEHAS_GITHUB_APP_ID" && n != MILLWRIGHT_APP)
-        })
+        .filter(|l| envfile::sets(l).is_none_or(|n| n != ACTING_APP && n != MILLWRIGHT_APP))
         .map(|l| format!("{l}\n"))
         .collect();
     out.push_str(&format!(
-        "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID={}\n",
+        "# Set by industry: the app it acts as.\n{ACTING_APP}={}\n",
         add.app_id
     ));
     if let Some(login) = add.millwright {

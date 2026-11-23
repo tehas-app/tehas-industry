@@ -30,7 +30,7 @@
 //! and 78 when `--settings` is missing or names no directory.
 //! `cargo xtask config-check --settings <path> --render <out>` also writes
 //! each loaded factory's pushed form into `<out>/<factory>/`
-//! ([`xtask::config_check_render`]); it exits 78 when `--render` has no
+//! ([`xtask::config_check`]); it exits 78 when `--render` has no
 //! value, or names a path inside the checkout or one that is not empty.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
@@ -117,17 +117,14 @@ fn config_check(args: &[&str]) -> ExitCode {
         );
         return ExitCode::from(78);
     }
-    if let Some(why) = render.and_then(|out| xtask::render_refused(path, out)) {
-        eprintln!("config-check: --render {why}");
-        return ExitCode::from(78);
-    }
     let scratch =
         std::env::temp_dir().join(format!("industry-config-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
-    let checked = match render {
-        Some(out) => xtask::config_check_render(path, &scratch, out),
-        None => xtask::config_check(path, &scratch),
-    };
+    let checked = xtask::config_check(path, &scratch, render);
+    if let Some(why) = &checked.refused {
+        eprintln!("config-check: --render {why}");
+        return ExitCode::from(78);
+    }
     let _ = std::fs::remove_dir_all(&scratch);
     for line in &checked.lines {
         println!("{line}");

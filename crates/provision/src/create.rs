@@ -1018,8 +1018,9 @@ impl FactoryApp {
     /// For `f` at `tag`, from its tokens: its own `[github]` with
     /// [`settings::FACTORY_APP_KEY`], else industry's app. Both logins are
     /// looked up only for a factory with an app of its own, whose slug must
-    /// be its key's. Every tehas industry manages trusts a second app as its
-    /// millwright ([`settings::MILLWRIGHT_APP`]).
+    /// be its key's. The ID it acts as is [`settings::acting_app_id`]'s, and
+    /// the millwright's login is due exactly when the factory has an app of
+    /// its own ([`settings::Pushed::millwright`]).
     pub fn of<R: Runner>(
         r: &R,
         s: &settings::Settings,
@@ -1035,7 +1036,10 @@ impl FactoryApp {
                 millwright: None,
             });
         };
-        let app = crate::github::App::from(g.app_id, &settings::factory_app_key(tokens, &f.name)?)?;
+        let app = crate::github::App::from(
+            settings::acting_app_id(s, f, Some(tokens))?,
+            &settings::factory_app_key(tokens, &f.name)?,
+        )?;
         // The slug in the settings is what the workshop knows the factory's
         // pull requests by: it must be the key's.
         let login = crate::github::login(r, &app)?;
@@ -1267,19 +1271,11 @@ pub struct InstancePush<'a> {
     pub models: Option<&'a Path>,
 }
 
-/// The file of a factory's directory tehas reads in its instance, by name.
-const INSTANCE_NAMES: [&str; 4] = [
-    "instance.env",
-    settings::MODELS,
-    "settings.json",
-    "sandbox.Dockerfile",
-];
-
 /// The pushes of the instance files tehas reads: the files the image is
 /// built on. `install` pushes them inside its own steps; an upgrade from a
 /// release pushes them before `tehas update`, so the new release builds its
 /// image on what the factory's files say now and not on what they said
-/// before. A name outside [`INSTANCE_NAMES`] pushes nothing: it would be an
+/// before. A name outside [`settings::instance_files`] pushes nothing: it would be an
 /// absolute path or a `../` on the destination of an `incus file push`.
 pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -> Vec<Step> {
     let uid = ids.uid.to_string();
@@ -1302,7 +1298,7 @@ pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -
     };
     push.files
         .iter()
-        .filter(|f| INSTANCE_NAMES.contains(&f.as_str()))
+        .filter(|f| settings::instance_files().any(|n| n == f.as_str()))
         .map(|f| {
             let from = match (f.as_str(), push.models) {
                 ("instance.env", _) => push.instance_env.to_path_buf(),
@@ -1318,7 +1314,7 @@ pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -
 }
 
 /// The files an upgrade from a release pushes before `tehas update`, chosen
-/// where the install chooses them ([`instance_files`]): the same set, minus
+/// where the install chooses them ([`settings::pushed_files`]): the same set, minus
 /// industry's gateway `models.json`, which is built from industry's own
 /// models and the pool's servers, and no cycle runs between the two pushes
 /// to read the old one.
@@ -1396,7 +1392,7 @@ pub fn upgrade_files(
     Ok(UpgradeFiles {
         work,
         dir: f.dir.clone(),
-        files: instance_files(f, false),
+        files: settings::pushed_files(f, false),
     })
 }
 
@@ -1446,28 +1442,6 @@ impl UpgradeFiles {
         ));
         steps
     }
-}
-
-/// The files of `f.dir` tehas reads as its instance:
-/// [`settings::instance_files`], each present one by its own name, and
-/// `models.json` by industry's copy when the factory runs on the gateway. `instance.env` is
-/// required by settings, so a factory without one never reaches here.
-fn instance_files(f: &settings::Factory, via_gateway: bool) -> Vec<String> {
-    let mut files: Vec<String> = settings::instance_files()
-        .filter(|file| regular_in(&f.dir, file))
-        .map(str::to_owned)
-        .collect();
-    if via_gateway {
-        files.push(settings::MODELS.to_owned());
-    }
-    files
-}
-
-/// A regular file `name` in `dir`: not missing, and not a symlink out of it.
-/// A settings checkout is moved by root's pull, but reading a host file into
-/// a factory's instance is not something to allow on trust (AGENTS.md rule 2).
-fn regular_in(dir: &Path, name: &str) -> bool {
-    std::fs::symlink_metadata(dir.join(name)).is_ok_and(|md| md.is_file())
 }
 
 /// [`install_steps`], in its [`Parts`].
@@ -2473,7 +2447,6 @@ pub fn install<R: Runner>(
         source,
     } = &settings.backend;
     pool_has_servers(settings, f)?;
-    let via_gateway = !f.has_own_models();
     let models = settings.pushed_models(f)?;
     let gateway_providers = match &models {
         Some(text) => Some(providers(text)?),
@@ -2509,7 +2482,7 @@ pub fn install<R: Runner>(
     )?;
     let (chat, concierge) = mcp_readers(settings, name);
     let mcp = chat || concierge;
-    let instance_files = instance_files(f, via_gateway);
+    let instance_files = settings::pushed_files(f, true);
     let m = Machine {
         name,
         user,
