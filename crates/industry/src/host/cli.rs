@@ -214,7 +214,13 @@ fn waiting(needs: &Needs) {
             "waiting for {name}: printf '%s' \"$VALUE\" | sudo industry secrets set {name}"
         ));
     }
-    if needs.github {
+    if needs.github && needs.app_key {
+        say(
+            "waiting for [github] app_id in industry.toml: merge the [github] lines industry \
+             github setup printed in the settings repository and let the merge reach this host \
+             (sudo systemctl start industry-pull)",
+        );
+    } else if needs.github {
         say(
             "waiting for [github] app_id in industry.toml: sudo industry github setup makes or \
              takes the app and prints the lines; merge them in the settings repository and let \
@@ -689,7 +695,7 @@ fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
                         .map(|e| format!("{layer}: {e}")),
                 );
                 if layer == creds::layer(None) {
-                    out.extend(unmoved_app_id(dir, &layer, text));
+                    out.extend(unmoved_app_id(dir, &text));
                 }
             }
             Err(e) => out.push(e),
@@ -698,23 +704,14 @@ fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
     out
 }
 
-/// Why the settings in `dir` are refused while the shared layer, `layer`
-/// with `text`, still holds an app ID the upgrade would move into them, or
-/// cannot move.
-fn unmoved_app_id(dir: &Path, layer: &str, text: String) -> Option<String> {
-    let mut rewrite = match settings::rewrite(dir) {
-        Ok(r) => r,
-        Err(e) => return Some(e),
-    };
-    let said = rewrite.changes.len();
-    match rewrite.move_app_id(&[(layer.to_owned(), text)]) {
+/// Why the settings in `dir` are refused while the shared layer, whose
+/// text is `shared`, still holds an app ID the upgrade would move into
+/// them, or cannot move. `settings::Rewrite::unmoved_app_id` decides, and
+/// its tests are in the settings crate.
+fn unmoved_app_id(dir: &Path, shared: &str) -> Option<String> {
+    match settings::rewrite(dir) {
+        Ok(rewrite) => rewrite.unmoved_app_id(shared),
         Err(e) => Some(e),
-        Ok(_) => rewrite.changes.get(said).map(|c| {
-            format!(
-                "{c}; industry upgrade makes this change only from 2.0 on: make it in a pull \
-                 request on the settings repository first"
-            )
-        }),
     }
 }
 

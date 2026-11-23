@@ -623,7 +623,8 @@ fn only_the_secret_moves_into_github_and_is_unset() {
         said.iter().any(|s| s
             == "settings rewritten: industry.toml: [github] app_id = 123456 added: the app's ID, \
                 from INDUSTRY_GITHUB_APP_ID in industry.env, which 1.0 read while industry.toml \
-                had no [github]; 2.0 reads it only here"),
+                had no [github]; 2.0 reads it only here, and the workshop, which reads its own \
+                clone of the settings repository, waits until a pull request adds it there"),
         "{said:#?}"
     );
     for layer in ID_LAYERS {

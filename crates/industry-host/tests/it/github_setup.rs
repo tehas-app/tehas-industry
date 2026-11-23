@@ -949,6 +949,10 @@ fn init_runs_the_wizard_when_github_is_absent() {
         industry_host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
             .unwrap();
     assert!(needs.github, "{needs:?}");
+    assert!(
+        !needs.app_key,
+        "no key, so setup is still to run: {needs:?}"
+    );
 }
 
 /// Once the wizard has stored the app's key, init waits for the pull request
@@ -975,6 +979,7 @@ fn init_with_the_key_and_without_github_waits_for_the_pull_request() {
         })
         .unwrap();
     assert!(needs.github, "{needs:?}");
+    assert!(needs.app_key, "only the merge is left: {needs:?}");
     assert!(
         !p.asked.iter().any(|q| q.contains("new GitHub App")),
         "no second app: {:?}",

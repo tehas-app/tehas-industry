@@ -1,3 +1,3 @@
-industry.toml: [github] app_id = 5452597 added: the app's ID, from INDUSTRY_GITHUB_APP_ID in industry.env, which 1.0 read while industry.toml had no [github]; 2.0 reads it only here
+industry.toml: [github] app_id = 5452597 added: the app's ID, from INDUSTRY_GITHUB_APP_ID in industry.env, which 1.0 read while industry.toml had no [github]; 2.0 reads it only here, and the workshop, which reads its own clone of the settings repository, waits until a pull request adds it there
 industry.env: INDUSTRY_GITHUB_APP_ID unset: the app's ID is [github] app_id in industry.toml, and 2.0 reads it only there
 millwright.env: INDUSTRY_GITHUB_APP_ID unset: the app's ID is [github] app_id in industry.toml, and 2.0 reads it only there

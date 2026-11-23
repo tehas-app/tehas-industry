@@ -577,3 +577,78 @@ fn the_copy_holds_the_moved_app_id() {
     assert!(!read(&dir.join("industry.toml")).contains("app_id"));
     assert!(rewrite.copy_to(&dir, &dir.join("inside")).is_err());
 }
+
+/// What a 1.0.x program's upgrade gets from 2.0's settings check: it runs
+/// no rewrite, so a shared layer whose app ID would still move, or cannot
+/// move, is refused, and settings with `[github] app_id` pass. Only the
+/// shared layer is read, as the check reads it.
+#[test]
+fn an_app_id_that_would_still_move_is_refused_to_a_release_that_runs_no_rewrite() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/app-id");
+    let first = "make it in a pull request on the settings repository first";
+    for (name, refused) in [
+        ("only-secret", true),
+        ("only-secret-not-an-id", true),
+        ("only-setting", false),
+        ("both-equal", false),
+        ("both-different", false),
+    ] {
+        let case = root.join(name);
+        let dir = tree_with(&read(&case.join("industry.toml")));
+        let shared = read(&case.join("industry.env"));
+        let rewrite = settings::rewrite(&dir).unwrap();
+        let said = rewrite.unmoved_app_id(&shared);
+        assert!(rewrite.files().is_empty(), "{name}: nothing changes");
+        match (refused, said) {
+            (false, None) => {}
+            (true, Some(e)) if case.join("refused.txt").is_file() => {
+                assert_eq!(e, read(&case.join("refused.txt")).trim_end(), "{name}");
+            }
+            (true, Some(e)) => {
+                let change = read(&case.join("said.txt"))
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                assert_eq!(
+                    e,
+                    format!(
+                        "{change}; industry upgrade makes this change only from 2.0 on: {first}"
+                    ),
+                    "{name}"
+                );
+            }
+            (_, said) => panic!("{name}: {said:?}"),
+        }
+    }
+    // 2.0's own upgrade gives the check its copy with the ID moved: it passes.
+    let case = root.join("only-secret");
+    let dir = tree_with(&read(&case.join("industry.toml")));
+    let shared = read(&case.join("industry.env"));
+    let mut rewrite = settings::rewrite(&dir).unwrap();
+    rewrite
+        .move_app_id(&[("industry.env".to_owned(), shared.clone())])
+        .unwrap();
+    let copy = testing::TestDir::new("settings-app-id-moved");
+    let at = copy.join("tree");
+    rewrite.copy_to(&dir, &at).unwrap();
+    assert_eq!(
+        settings::rewrite(&at).unwrap().unmoved_app_id(&shared),
+        None
+    );
+    // With a change in a later file, the move's own line is still the one said.
+    let factory = dir.join("factories/acme-web/instance.env");
+    let env = read(&factory);
+    std::fs::write(&factory, format!("{env}TEHAS_ENERGY=on\n")).unwrap();
+    let later = settings::rewrite(&dir).unwrap();
+    assert!(
+        later.changes.iter().any(|c| c.file != "industry.toml"),
+        "{:?}",
+        later.changes
+    );
+    let e = later.unmoved_app_id(&shared).unwrap();
+    assert!(
+        e.starts_with("industry.toml: [github] app_id = 5452597 added"),
+        "{e}"
+    );
+}

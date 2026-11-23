@@ -722,7 +722,9 @@ pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result
     doc.insert("github", Item::Table(github));
     let what = format!(
         "[github] app_id = {id} added: the app's ID, from {OLD_APP_ID} in {shared}, which 1.0 \
-         read while industry.toml had no [github]; 2.0 reads it only here"
+         read while industry.toml had no [github]; 2.0 reads it only here, and the workshop, \
+         which reads its own clone of the settings repository, waits until a pull request adds \
+         it there"
     );
     Ok(Moved {
         industry: Some((doc.to_string(), what)),
@@ -835,6 +837,26 @@ impl Rewrite {
             .and_then(|i| u64::try_from(i).ok())
             .filter(|id| *id > 0);
         Ok((written, moved.unset))
+    }
+
+    /// Why a release that runs no rewrite must not take this tree while
+    /// `shared`, the text of the shared layer of the secrets
+    /// (`industry.env`), holds [`OLD_APP_ID`]: the move this release's
+    /// upgrade would make into industry.toml, or why it cannot make it.
+    /// None when nothing would move. 1.0.x's upgrade runs only the new
+    /// release's settings check, so the ID would reach 2.0 in no setting.
+    /// It decides from the move's own answer, and changes nothing.
+    pub fn unmoved_app_id(&self, shared: &str) -> Option<String> {
+        let layers = [("industry.env".to_owned(), shared.to_owned())];
+        match move_app_id(&self.industry.1, &layers) {
+            Err(e) => Some(format!("industry.toml: {e}")),
+            Ok(moved) => moved.industry.map(|(_, what)| {
+                format!(
+                    "industry.toml: {what}; industry upgrade makes this change only from 2.0 \
+                     on: make it in a pull request on the settings repository first"
+                )
+            }),
+        }
     }
 }
 

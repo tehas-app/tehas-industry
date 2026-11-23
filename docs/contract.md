@@ -485,8 +485,8 @@ usage text names some of them where it describes a command.
   `INDUSTRY_MILLWRIGHT_TOKEN`, and no setting may name one of them for a
   live key. Still warned of in 1.0, and refused in 1.1: `GH_CYCLE_TOKEN`
   and `[disk] pause_*`. 2.0 reads the app's ID from `[github] app_id`
-  alone, and `industry upgrade` moves 1.0's `INDUSTRY_GITHUB_APP_ID` there
-  (see "Changed in 2.0"). `[workshop] host_label` is taken only as `"-host"`, with
+  alone, and from 2.0 on `industry upgrade` moves 1.0's
+  `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0"). `[workshop] host_label` is taken only as `"-host"`, with
   a note, so a tree 0.37.x still reads can be upgraded from.
 - One factory's bad files refuse that factory, not the industry: the loop
   and the gate go on for the others, and every other command refuses them
@@ -1178,7 +1178,7 @@ app_id`, and `industry github setup` no longer writes the secret.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `INDUSTRY_GITHUB_APP_ID` | `secret` (outside the surface, as an old name) | Hosts set up with `industry github setup` before `[github]` was merged, and every command and part that acts as the app. `industry upgrade` keeps 1.0's choice: with `[github] app_id` set it stays, and each layer whose secret held another value, or no app ID, says so as the secret is unset. Without `[github]`, the shared layer's value goes into `[github] app_id` in the host's checkout, said as a change for the settings repository. It stops with nothing changed when that value is no app ID, when only a part's own layer holds the secret, or when a part's layer, millwright's, the concierge's or a factory's, holds another value: 1.0 acted as that part's value there, and 2.0 acts as one app. Then the secret is unset from every layer, each named |
+| `INDUSTRY_GITHUB_APP_ID` | `secret` (outside the surface, as an old name) | Hosts set up with `industry github setup` before `[github]` was merged, and every command and part that acts as the app. `industry upgrade` keeps 1.0's choice: with `[github] app_id` set it stays, and each layer whose secret held another value, or no app ID, says so as the secret is unset. Without `[github]`, the shared layer's value goes into `[github] app_id` in the host's checkout, said as a change for the settings repository. It stops with nothing changed when that value is no app ID, when only a part's own layer holds the secret, or when a part's layer, millwright's, the concierge's or a factory's, holds another value: 1.0 acted as that part's value there, and 2.0 acts as one app. Then the secret is unset from every layer, each named. The move and the unset run only when 2.0 or later runs `industry upgrade`. The jump from 1.0.x is run by the 1.0.x program, which runs no rewrite, so 2.0's `industry settings check`, run as root on a host, refuses while `industry.env` holds the secret and `industry.toml` has no `[github]`: that upgrade stops with nothing changed until `[github] app_id` is merged. A secret left after the jump is unset at the next upgrade, or by `industry secrets unset INDUSTRY_GITHUB_APP_ID [--factory <name>]` |
 | The first run's stand-in | behaviour | Operators. `industry github setup` stores the app's key and the sign-in's client ID and secret, prints the `[github] app_id` lines for a pull request, and keeps the ID nowhere else. Nothing acts as the app until that merge reaches the host: `industry init` waits for it (`waiting for [github] app_id in industry.toml`), and a second `industry github setup` stops and says the same instead of checking. `industry workshop create` no longer puts the ID in the workshop's secrets, and the workshop and the engineer read no such file |
 
 Not on the list, and gone with it, all internal: `settings::GITHUB_APP_ID`,

@@ -27,6 +27,10 @@ pub struct Needs {
     /// takes the app and prints the `[github] app_id` lines, and the host
     /// waits for the pull request that adds them to reach it.
     pub github: bool,
+    /// The app's key is already in the shared layer, as the wizard left it
+    /// or a person stored it: of `github`, only the merge is left, and a
+    /// second `industry github setup` would stop.
+    pub app_key: bool,
 }
 
 impl Needs {
@@ -301,7 +305,7 @@ fn secrets<R: Runner, P: Prompt>(
     settings_url: &str,
     p: &mut P,
     say: &mut impl FnMut(&str),
-) -> Result<(Vec<String>, bool), String> {
+) -> Result<(Vec<String>, bool, bool), String> {
     let layer = creds::layer(None);
     let first = creds::read(r, l, &layer)?;
     let refused = settings::refused_secrets(&first);
@@ -412,7 +416,8 @@ fn secrets<R: Runner, P: Prompt>(
         creds::write(r, l, &layer, &text)?;
         say("the secrets: written");
     }
-    Ok((missing, no_app))
+    let app_key = no_app && settings::app_key(&before).is_ok();
+    Ok((missing, no_app, app_key))
 }
 
 /// The settings phase. `facts` is the preflight's, for the bridge's clash
@@ -439,11 +444,12 @@ pub fn run<R: Runner, P: Prompt>(
     }
     network(r, b, a.names.as_deref(), say)?;
     let dir = settings_dir(l, a);
-    let (secrets, github) = secrets(r, l, &s, &dir, &a.settings_url, p, say)?;
+    let (secrets, github, app_key) = secrets(r, l, &s, &dir, &a.settings_url, p, say)?;
     Ok(Needs {
         deploy_key: None,
         secrets,
         github,
+        app_key,
     })
 }
 

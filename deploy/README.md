@@ -788,8 +788,11 @@ One is still warned of, with `; remove it with industry secrets unset
 <name>`: `GH_CYCLE_TOKEN`, which an older industry put in a factory's layer
 and `factory create` leaves out of a factory's tokens (tehas v0.27.0 refuses
 it there). `INDUSTRY_GITHUB_APP_ID`, where 1.0's wizard kept the app's ID
-until `[github] app_id` was merged, is not read: 2.0's `industry upgrade`
-moves it into `[github] app_id` and unsets it (docs/upgrade-2.0.md). A factory's
+until `[github] app_id` was merged, is not read. The move into `[github]
+app_id` and the unset run only when 2.0 or later runs `industry upgrade`.
+The jump from 1.0.x is run by the 1.0.x program: merge `[github] app_id`
+first, and the secret stays until the next upgrade or `industry secrets
+unset INDUSTRY_GITHUB_APP_ID [--factory <name>]` (docs/upgrade-2.0.md). A factory's
 `instance.env` must not set `TEHAS_CYCLE_LOGIN`: tehas v0.27.0 refuses it.
 
 2.0's `industry upgrade` unsets the secrets of the per-role apps

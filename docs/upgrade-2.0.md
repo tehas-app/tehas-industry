@@ -50,7 +50,10 @@ repository first, so the host's checkout and the repository stay the same.
    stands in until industry.toml has [github] app_id: add [github] app_id =
    <ID> in a pull request`. The new release's settings check stops the
    upgrade, with nothing changed, while `industry.env` holds the secret and
-   `industry.toml` has no `[github]`.
+   `industry.toml` has no `[github]`. 1.0.x runs that check quietly, so it
+   prints only `<tag> refuses the settings in <dir>; nothing was changed`.
+   On a host whose `industry.toml` has no `[github]`, that line means the
+   `[github] app_id` pull request is still missing.
 
 3. **Upgrade the host.** Once the merge has reached the host (`sudo
    systemctl start industry-pull`), run:
@@ -158,7 +161,13 @@ In the concierge's store, the first time the 2.0 concierge starts or
   was filed. No text of a chat is removed. The store is marked as 2.0's,
   so the move is made once.
 
-The app's ID, from the secrets into the settings:
+The app's ID, from the secrets into the settings, only when 2.0 or later
+runs `industry upgrade`. The jump from 1.0.x is run by the 1.0.x program,
+which makes neither change: a host without `[github]` is refused until
+`[github] app_id` is merged (step 2), and a host with it keeps the secret
+in every layer. 2.0 does not read it. The next upgrade unsets it, or unset
+it yourself: `sudo industry secrets unset INDUSTRY_GITHUB_APP_ID`, and with
+`--factory <name>` for millwright's, the concierge's or a factory's layer.
 
 - `INDUSTRY_GITHUB_APP_ID`, which 1.0 read while `industry.toml` had no
   `[github]`. With `[github] app_id` set, 1.0 acted as the setting, so it
@@ -176,7 +185,8 @@ In the secrets, each from industry's own layer, millwright's, the
 concierge's and each factory's, and from the own layer of each app while
 `industry.toml` still holds `[[app]]`, wherever it is set:
 
-- `INDUSTRY_GITHUB_APP_ID`, once its value is in `[github] app_id` (above).
+- `INDUSTRY_GITHUB_APP_ID`, once its value is in `[github] app_id`, when
+  2.0 or later runs the upgrade (above).
 
 - `GH_CYCLE_TOKEN`. tehas no longer takes it. An older industry put it in
   a factory's layer.
