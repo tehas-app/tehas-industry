@@ -1001,7 +1001,7 @@ more under its new key (docs/upgrade-2.0.md).
 ### The concierge's filing limit is gone
 
 The concierge files no issues: the ticket wizard took filing over, and a
-draft from before it is a line of its chat, with no card (#PRNUM). 1.0 still read
+draft from before it is a line of its chat, with no card (#1656). 1.0 still read
 `[concierge.limits] filed_per_day`, though only to refuse a 0. 2.0 removes
 the key with the concierge's filing code (#1619).
 

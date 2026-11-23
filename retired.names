@@ -812,11 +812,11 @@ fleet::run::	#1649
 
 # The concierge's draft cards and the press to a filing route never built.
 # A 1.0.x store's draft lines become the concierge's lines when 2.0 opens it.
-Kind::Draft	#PRNUM
-draft::link	#PRNUM
-\bLINK_BYTES\b	#PRNUM
-\bdraftCard\b	#PRNUM
-\bcardOf\b	#PRNUM
-\bfiledNumber\b	#PRNUM
-\bcopySelected\b	#PRNUM
-"/drafts/" + id + "/file"	#PRNUM
+Kind::Draft	#1656
+draft::link	#1656
+\bLINK_BYTES\b	#1656
+\bdraftCard\b	#1656
+\bcardOf\b	#1656
+\bfiledNumber\b	#1656
+\bcopySelected\b	#1656
+"/drafts/" + id + "/file"	#1656

@@ -26,7 +26,7 @@ concierge's request shaping and its filing (`docs/specs/2026-11-06-ticket-wizard
   visitor to sign in, and they start there in their own words.
 - A line of kind `wizard` is the card. The page shows its link only when it
   has the shape `http(s)://<host>/f/<factory>`.
-- The draft cards are gone since 2.0 (#PRNUM), and the filing route,
+- The draft cards are gone since 2.0 (#1656), and the filing route,
   `POST /f/<project>/drafts/<id>/file`, was never built. A draft a 1.0.x
   store holds becomes a line the concierge said, the first time 2.0 opens
   the store: "I drafted this issue:", its title and body, and the issue it
