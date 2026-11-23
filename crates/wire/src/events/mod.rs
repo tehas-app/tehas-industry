@@ -5,8 +5,9 @@
 //! The events are tehas's own, `tehas_ports::events` (its
 //! `docs/specs/2026-11-22-events.md`), vendored with the ports: their names,
 //! payloads, keys and envelopes have one owner. Industry keeps what is its
-//! own: the witness, which reads them from its polls, and a dispatcher that
-//! raises an envelope with its `source`, the factory's name. The words are
+//! own: the witness, which reads them from its polls, and the log's line and
+//! a stream's id of an envelope. tehas-ports' dispatcher raises an envelope
+//! with its `source`, the factory's name. The words are
 //! the spec's:
 //!
 //! - **event**: a fact, recorded once, named and typed;
@@ -29,13 +30,13 @@
 //! industry (`event-names` in architecture.toml). Code names
 //! [`Name::CycleEnded`].
 
-mod dispatch;
+mod envelope;
 pub mod witness;
 
-pub use dispatch::{Builder, Dispatcher, Fault, Heard, LOG, Raised, envelope, id, line};
+pub use envelope::{envelope, id, line};
 pub use tehas_ports::events::{
-    API, CycleEnded, CycleId, CycleParked, CycleStarted, End, Envelope, Event, How, Key,
-    LimitChanged, LimitState, Name, Payload, QuestionAsked, QuestionChoice, QuestionNo, RunnerWord,
-    Source, Stop, When, rfc3339,
+    API, Builder, CycleEnded, CycleId, CycleParked, CycleStarted, Dispatcher, End, Envelope, Event,
+    Fault, Heard, How, Key, LOG, LimitChanged, LimitState, Name, Payload, QuestionAsked,
+    QuestionChoice, QuestionNo, Raised, Refused, RunnerWord, Source, Stop, When, rfc3339,
 };
 pub use tehas_ports::{At, BlueprintNo, ChangeNo, Login, TicketKey};
