@@ -15,8 +15,10 @@ use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 use serde_json::json;
+use service_containers::names::{ObeyaNames, Sites};
 use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use service_containers::workshop::Stop;
+use settings::view::obeya::Obeya;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/fixtures");
@@ -225,6 +227,11 @@ struct World {
 impl World {
     fn settings(&self) -> settings::Settings {
         settings::load(&self.repo).unwrap_or_else(|p| panic!("{p}"))
+    }
+
+    /// Obeya's view of the loaded settings.
+    fn obeya(&self) -> Obeya {
+        Obeya::of(&self.settings()).expect("[obeya]")
     }
 
     fn write_secrets(&self, secrets: &[(&str, String)]) {
@@ -789,7 +796,7 @@ fn no_secret_is_on_a_command_line() {
 fn the_config_has_the_specs_names_and_no_more() {
     let w = world();
     // A version that is no crate's: the config has the one it is given.
-    let text = obeya::config_json(&w.settings(), "9.8.7").unwrap_or_else(|e| panic!("{e:?}"));
+    let text = obeya::config_json(&w.obeya(), "9.8.7").unwrap_or_else(|e| panic!("{e:?}"));
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         v,
@@ -927,9 +934,9 @@ fn on_a_host_with_names_the_workshop_and_obeya_must_be_on_them() {
         e.contains("obeya url \"http://obeya.tehas\" is not on obeya.lan"),
         "{e}"
     );
-    let s = w.settings();
-    assert!(obeya::names_problems(&s, "tehas").is_empty());
-    assert_eq!(obeya::names_problems(&s, "example.org").len(), 2);
+    let o = w.obeya();
+    assert!(obeya::names_problems(&o, "tehas").is_empty());
+    assert_eq!(obeya::names_problems(&o, "example.org").len(), 2);
 }
 
 #[test]
@@ -1044,12 +1051,21 @@ fn a_failed_apply_fails_the_run_and_touches_no_factory() {
 #[test]
 fn the_page_of_a_factory_is_under_f() {
     let w = world();
-    let s = w.settings();
-    assert_eq!(
-        obeya::page(s.obeya.as_ref().unwrap(), "acme-web"),
-        "http://obeya.tehas/f/acme-web"
-    );
-    assert_eq!(obeya::on(&s), ["acme-web"]);
+    let o = w.obeya();
+    assert_eq!(obeya::page(&o, "acme-web"), "http://obeya.tehas/f/acme-web");
+    assert_eq!(o.factories, ["acme-web"]);
+}
+
+#[test]
+fn the_settings_name_obeyas_site() {
+    let s = world().settings();
+    let (bridge, _) = settings::bridge::bridge(&s).unwrap();
+    let names = ObeyaNames {
+        address: settings::bridge::obeya_address(bridge),
+        port: 8493,
+    };
+    assert_eq!(ObeyaNames::new(&Obeya::of(&s).unwrap(), bridge), names);
+    assert_eq!(Sites::of(&s, bridge).obeya, Some(names));
 }
 
 /// The `[Service]` lines of a unit that are not about which program runs.
@@ -1118,8 +1134,7 @@ fn sample(name: &str, text: &str) {
 #[test]
 fn the_samples_are_what_obeya_create_writes() {
     let w = world();
-    let text =
-        obeya::config_json(&w.settings(), INDUSTRY_VERSION).unwrap_or_else(|e| panic!("{e:?}"));
+    let text = obeya::config_json(&w.obeya(), INDUSTRY_VERSION).unwrap_or_else(|e| panic!("{e:?}"));
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["industry_version"] = json!("0.0.0");
     sample(

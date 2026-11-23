@@ -261,6 +261,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         RELEASE,
         FLEET_UNLOCK,
         settings::SOURCE,
+        settings::OBEYA_VIEW,
     ];
     files.extend(ROUTES.iter().map(|r| r.file));
     files.extend(factory_api::MODULES.iter().map(|(f, _)| *f));
@@ -548,10 +549,13 @@ fn values(
                 .collect(),
         ),
     ];
-    let memory = code.enumeration(src, "ObeyaMemory")?;
+    let memory = code.enumeration(settings::OBEYA_VIEW, "Memory")?;
     let lower = code::serde_value(&memory.attrs, "rename_all").as_deref() == Some("lowercase");
     if !lower {
-        return Err(format!("{src}: ObeyaMemory is not renamed lowercase"));
+        return Err(format!(
+            "{}: Memory is not renamed lowercase",
+            settings::OBEYA_VIEW
+        ));
     }
     found.push((
         vec!["industry.toml [obeya] memory"],
