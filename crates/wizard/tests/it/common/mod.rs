@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 
 use model_client::{Answer, Call, Failure, Model};
 use serde_json::{Value, json};
+use wizard::Store;
 use wizard::Token;
-use wizard::checkout::Checkout;
-use wizard::issues::Issues;
-use wizard::store::Store;
+use wizard::tools::Checkout;
+use wizard::tools::Issues;
 use wizard::tools::Tools;
 
 /// A model that gives its answers in order, and keeps what it was asked and

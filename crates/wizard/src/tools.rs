@@ -7,6 +7,9 @@
 //! store and nowhere else. `offer_choices` writes nothing: the turn keeps its
 //! buttons, and the open issue it names, with the reply. An error is a result
 //! in this file's own words.
+//!
+//! What the tools read with is named here too: the checkout and the reads
+//! of its tree, the project's issues and its memory.
 
 use std::sync::Arc;
 
@@ -17,9 +20,11 @@ use serde_json::{Value, json};
 use settings::WizardLimits;
 use ticket_text::{BODY_CHARS, TITLE_CHARS};
 
-use crate::checkout::Checkout;
+pub use crate::checkout::{Busy, Checkout};
 use crate::decide::Kind;
-use crate::issues::Issues;
+pub use crate::issues::Issues;
+pub use crate::memory::{Memory, search_with};
+pub use crate::read::{Hit, NotHere, file, search};
 use crate::store::{Offer, Store};
 use crate::{Secret, Token, memory};
 
