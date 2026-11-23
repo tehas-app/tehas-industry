@@ -4406,3 +4406,46 @@ fn a_factory_app_whose_slug_is_not_its_keys_is_refused() {
         fake.calls()
     );
 }
+
+/// The secrets `secret_names` lists, which `config-check --render` writes
+/// as `env.redacted`, are exactly those the push writes into a factory's
+/// `~/.config/tehas/env`, in its order: the push and the render's list
+/// cannot drift (tehas-backlog #1828). Read on the render's own fixture, a
+/// factory on the gateway that the chat and the concierge both read, with
+/// stand-in secrets: a pushed line names a secret when its value is one.
+#[test]
+fn the_pushed_secrets_are_the_render_s_secret_names() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../xtask/tests/fixtures/config-check/acme");
+    let root = testing::TestDir::new("provision-secret-names");
+    let copy = root.join("acme");
+    settings::rewritten_copy(&fixture, &copy).unwrap();
+    let s = settings::load(&copy).unwrap();
+    let mut checked = 0;
+    for f in s.factories.values() {
+        let gateway = format!("gk-{}", "a".repeat(32));
+        let chat = format!("mcp-chat-{}", "b".repeat(32));
+        let concierge = format!("mcp-desk-{}", "c".repeat(32));
+        let all = format!(
+            "{}={gateway}\n{}={chat}\n{}={concierge}\n",
+            settings::gateway_key_env(&f.name),
+            settings::mcp_key_env(&f.name),
+            settings::concierge_mcp_key_env(&f.name),
+        );
+        let env = provision::create::upgrade_tokens(&s, f, &all, "2.0.0").unwrap();
+        let stand_ins = [&gateway, &chat, &concierge];
+        let pushed: Vec<String> = env
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .filter(|(_, v)| stand_ins.iter().any(|s| s.as_str() == *v))
+            .map(|(n, _)| n.to_owned())
+            .collect();
+        let names = settings::view::push::secret_names(&s, f).unwrap();
+        assert_eq!(pushed, names, "{}", f.name);
+        checked += names.len();
+    }
+    assert!(
+        checked >= 3,
+        "a gateway key and both MCP keys were checked: {checked}"
+    );
+}

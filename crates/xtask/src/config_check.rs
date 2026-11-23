@@ -22,7 +22,12 @@
 //! secret industry pushes into the factory's `~/.config/tehas/env` that the
 //! settings name (`settings::view::push::secret_names`), one `NAME=<redacted>`
 //! line each, never quoted and never a value. tehas's own config check can
-//! then run on each directory, with `--env <out>/<factory>/env.redacted`. An
+//! then run on each directory, with `--env <out>/<factory>/env.redacted`.
+//! A token a person keeps in industry's secrets for the factory is not
+//! named: the render reads no secret, so it cannot vouch for one that
+//! tehas's check requires, which a host's `industry doctor` checks instead.
+//! provision's test `the_pushed_secrets_are_the_render_s_secret_names`
+//! holds the list to what the push writes. An
 //! instance that loads says `rendered <instance>/<factory>:
 //! <path>` for each. Nothing is written for an instance that fails: its
 //! factories are written into a staging directory inside `<out>` and moved
