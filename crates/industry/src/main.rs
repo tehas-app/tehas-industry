@@ -2382,11 +2382,13 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         }
     };
 
-    // The events the loop raises from its polls. The log listens first; no
-    // other listener is wired yet.
+    // The events the loop raises from its polls. The log listens first; the
+    // snapshot keeps the newest for the workshop's /obeya stream.
+    let recent = industry_loop::status::Recent::default();
     let events = {
         let mut b = wire::events::Builder::new();
         b.log(log);
+        recent.listen(&mut b);
         b.build()
     };
 
@@ -2560,6 +2562,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 )
             });
         }
+        snapshot.events = recent.envelopes();
         snapshot.liveness = industry_loop::liveness::parts(&live, &verdicts);
         snapshot.alerts.clone_from(&live.alerts);
         snapshot.lines =

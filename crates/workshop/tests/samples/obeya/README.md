@@ -33,6 +33,12 @@ What industry hands tehas-obeya, as the tests make it:
   fails `samples::the_directory_holds_every_sample_and_no_other`.
 - `events.sse` is the stream of `/obeya/f/<factory>/events`, event by
   event as it was written.
+- `events.envelopes.sse` is the same stream with the events industry
+  raises: each one `id: <source> <name> <key>`, `event: <name>` and the
+  envelope as `data`, from `obeya_routes.rs`
+  (`the_stream_relays_the_events_of_its_factory_once`). Public from 2.0.0
+  (tehas-obeya#102); `the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec`
+  holds it to tehas's events spec.
 - `fragment.json` is a bridge fragment the workshop takes whole
   (`crates/workshop/tests/it/fragment.rs`).
 - `config.json` and `install.json` are what `industry obeya create` writes
@@ -45,7 +51,7 @@ is meant, write them again and copy them into tehas-obeya, where its tests
 parse each one through Obeya's own client:
 
 ```
-UPDATE_OBEYA_SAMPLES=1 cargo test -p workshop --test it -- obeya_routes::the_samples obeya_routes::the_release_samples obeya_routes::the_rolling_sample obeya_routes::release_is_refused obeya_routes::a_tickets_debug_output obeya_routes::a_debug_output_is_filed obeya_routes::a_person_without_access_cannot_file obeya_routes::obeya_s_sentences fragment::the_sample
+UPDATE_OBEYA_SAMPLES=1 cargo test -p workshop --test it -- obeya_routes::the_samples obeya_routes::the_release_samples obeya_routes::the_rolling_sample obeya_routes::release_is_refused obeya_routes::a_tickets_debug_output obeya_routes::a_debug_output_is_filed obeya_routes::a_person_without_access_cannot_file obeya_routes::obeya_s_sentences obeya_routes::the_stream_relays fragment::the_sample
 UPDATE_OBEYA_SAMPLES=1 cargo test -p industry --test it -- obeya::the_samples
 ```
 
