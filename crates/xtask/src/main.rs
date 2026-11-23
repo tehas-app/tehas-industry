@@ -28,6 +28,10 @@
 //! it as 2.0 ([`xtask::config_check`]), with a `pass` line for each factory
 //! loaded and one for its instance. It exits 1 when any instance fails,
 //! and 78 when `--settings` is missing or names no directory.
+//! `cargo xtask config-check --settings <path> --render <out>` also writes
+//! each loaded factory's pushed form into `<out>/<factory>/`
+//! ([`xtask::config_check`]); it exits 78 when `--render` has no
+//! value, or names a path inside the checkout or one that is not empty.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
@@ -49,7 +53,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas front <tag>
        cargo xtask web [check]
        cargo xtask surface [check]
-       cargo xtask config-check --settings <path>
+       cargo xtask config-check --settings <path> [--render <out>]
        cargo xtask quick [base]";
 
 fn main() -> ExitCode {
@@ -90,13 +94,19 @@ fn main() -> ExitCode {
     }
 }
 
-/// `config-check --settings <path>`: 78 before anything is read when the
-/// path is not given or is no directory, 1 when an instance fails.
+/// `config-check --settings <path> [--render <out>]`: 78 before anything
+/// is read when the path is not given or is no directory, or when `--render`
+/// has no value or names a path the render refuses; 1 when an instance
+/// fails.
 fn config_check(args: &[&str]) -> ExitCode {
-    let path = match args {
-        ["--settings", path] => std::path::Path::new(path),
+    use std::path::Path;
+    let (path, render) = match args {
+        ["--settings", path] => (Path::new(path), None),
+        ["--settings", path, "--render", out] | ["--render", out, "--settings", path] => {
+            (Path::new(path), Some(Path::new(out)))
+        }
         _ => {
-            eprintln!("usage: cargo xtask config-check --settings <path>");
+            eprintln!("usage: cargo xtask config-check --settings <path> [--render <out>]");
             return ExitCode::from(78);
         }
     };
@@ -110,7 +120,11 @@ fn config_check(args: &[&str]) -> ExitCode {
     let scratch =
         std::env::temp_dir().join(format!("industry-config-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
-    let checked = xtask::config_check(path, &scratch);
+    let checked = xtask::config_check(path, &scratch, render);
+    if let Some(why) = &checked.refused {
+        eprintln!("config-check: --render {why}");
+        return ExitCode::from(78);
+    }
     let _ = std::fs::remove_dir_all(&scratch);
     for line in &checked.lines {
         println!("{line}");

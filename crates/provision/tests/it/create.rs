@@ -15,10 +15,10 @@ use provision::backend::Output;
 use provision::create::{
     Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
     Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
-    forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
-    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
-    merge_tokens, providers, refused_tokens, release_files, release_steps, restore_steps,
-    run_steps, slice_check, tokens, upgrade_files, with_mcp,
+    forget_steps, install_steps, instance_on_machine, instance_push_steps, keep_steps,
+    machine_extra_steps, machine_steps, memory_bytes, merge_tokens, providers, refused_tokens,
+    release_files, release_steps, restore_steps, run_steps, slice_check, tokens, upgrade_files,
+    with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -28,6 +28,7 @@ PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
 /// A factory's own lines for the app ID and the millwright's app, which
 /// industry writes itself.
 const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-app\n";
+
 /// `[github].app_id` of the settings these tests use.
 const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
@@ -513,7 +514,8 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         memory_gib: 8,
         concurrency: 3,
     };
-    let src = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[]).unwrap();
+    let models = [("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())];
+    let src = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &models).unwrap();
     let steps = src.push_steps(
         &machine(),
         Ids {
@@ -574,11 +576,14 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         steps[0].args.join(" ")
     );
     let sized = std::fs::read_to_string(&steps[0].args[2]).unwrap();
-    assert!(
-        sized.ends_with("TEHAS_MAX_CYCLES=3\n") && sized.starts_with(ENV),
-        "the factory's file with the size's line: {sized:?}"
+    assert_eq!(
+        sized,
+        format!(
+            "{ENV}# Set by industry from [models].\nPI_ENSEMBLE_MODEL_DEVELOPER=coder\n\
+             {ID_LINES}# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
+        ),
+        "the factory's file with industry's lines, the size's last"
     );
-    assert!(sized.contains(ID_LINES), "{sized}");
     // A file the factory does not have is not pushed, and a symlink out of
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
@@ -656,13 +661,6 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     assert!(
         e.contains("TEHAS_MAX_CYCLES") && e.contains("take it out"),
         "named as the size's variable: {e}"
-    );
-    // The copy itself is checked too, from the file that would be pushed:
-    // whatever the reader, the last line of the copy must be the size's.
-    let sized = instance_env(&format!("{ENV}TEHAS_MAX_CYCLES=99\n"), 3);
-    assert!(
-        sized.ends_with("TEHAS_MAX_CYCLES=3\n"),
-        "the last line wins for the shell: {sized:?}"
     );
 }
 
@@ -1303,23 +1301,6 @@ fn the_tokens_files_are_private_and_outside_the_repository() {
     assert!(fake.calls().is_empty(), "checked before the clone");
 }
 
-/// The factory's `instance.env` with the size's concurrency appended: what
-/// the instance gets, and what the upgrade pushes before `tehas update`.
-/// tehas 1.x reads `TEHAS_MAX_CYCLES` and refuses the old name, so it is the
-/// one name, whatever the tag.
-#[test]
-fn instance_env_gets_the_size_concurrency_last() {
-    assert_eq!(
-        instance_env("TEHAS_REPO=acme/web", 3),
-        "TEHAS_REPO=acme/web\n# Set by industry from the factory's size.\n\
-         TEHAS_MAX_CYCLES=3\n"
-    );
-    assert_eq!(
-        instance_env("", 1),
-        "# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
-    );
-}
-
 /// tehas 1.x spells the option as `TEHAS_ALLOWED_LABELERS` and answers the
 /// old `--labellers` with exit 64, so setup names the labelers one way.
 #[test]
@@ -1598,30 +1579,16 @@ fn a_factory_through_the_gateway_needs_a_good_key() {
 }
 
 #[test]
-fn industrys_models_point_at_the_gateway_for_the_pool() {
-    let models = r#"{"providers":{"fleet":{"api":"openai-completions","baseUrl":"https://llm.example/v1",
-        "apiKey":"$TEHAS_MODEL_KEY_MAIN","backupBaseUrl":"https://b/v1","backupApiKey":"$TEHAS_MODEL_KEY_B",
-        "models":[{"id":"m"}]}}}"#;
-    let out: serde_json::Value =
-        serde_json::from_str(&gateway_models(models, "http://192.0.2.1:8480", "main").unwrap())
-            .unwrap();
-    let fleet = &out["providers"]["fleet"];
-    assert_eq!(fleet["baseUrl"], "http://192.0.2.1:8480/main/v1");
-    assert_eq!(
-        fleet["apiKey"], "$TEHAS_MODEL_KEY_FLEET",
-        "the provider's own name: tehas setup reads the key by it"
-    );
+fn the_providers_and_the_endpoint_are_read_from_a_models_json() {
+    // Industry's copy at the gateway (`settings::view::push::models` makes it).
+    let models = r#"{"providers":{"fleet":{"baseUrl":"http://192.0.2.1:8480/main/v1",
+        "apiKey":"$TEHAS_MODEL_KEY_FLEET","models":[{"id":"m"}]}}}"#;
     assert_eq!(providers(models).unwrap(), ["fleet"]);
     assert_eq!(
-        endpoint(&out.to_string(), "fleet").unwrap(),
+        endpoint(models, "fleet").unwrap(),
         "http://192.0.2.1:8480/main/v1"
     );
     assert!(endpoint(models, "nope").unwrap_err().contains("nope"));
-    assert!(fleet.get("backupBaseUrl").is_none() && fleet.get("backupApiKey").is_none());
-    assert_eq!(
-        fleet["models"][0]["id"], "m",
-        "the models as industry lists them"
-    );
 }
 
 #[test]
@@ -2575,18 +2542,10 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
     assert!(settings::is_industry_env(github_client::app::KEY));
 }
 
-/// The lines `with_app_id` writes last: the app industry acts as.
+/// The lines `settings::view::push::instance_env` writes before the size's: the app
+/// industry acts as.
 const ID_LINES: &str = "# Set by industry: the app it acts as.\n\
                         TEHAS_GITHUB_APP_ID=5452597\n";
-
-#[test]
-fn the_instance_env_names_only_the_industrys_app() {
-    // The factory's own app lines go, and only the industry's app is
-    // written.
-    let text = format!("{ENV}{OLD_APP_ENV}");
-    let got = provision::create::with_app_id(&text, APP_ID, None);
-    assert_eq!(got, format!("{ENV}{ID_LINES}"));
-}
 
 #[test]
 fn create_writes_only_the_app_id() {
@@ -4320,17 +4279,16 @@ fn models_reach_the_pushed_instance_env_and_tehas_setup() {
     let fake = fresh_release_machine();
     run_create(&fake, &d, &s).unwrap();
     let env = Dirs::instance_env_pushed(&fake);
-    assert!(
-        env.contains(
-            "# Set by industry from [models].\nPI_ENSEMBLE_SUBAGENT_MODEL=coder\n\
+    assert_eq!(
+        env,
+        format!(
+            "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
+             # Set by industry from [models].\nPI_ENSEMBLE_SUBAGENT_MODEL=coder\n\
              PI_ENSEMBLE_SUBAGENT_PROVIDER=big\nPI_ENSEMBLE_MODEL_OPS=small-model\n\
-             PI_ENSEMBLE_PROVIDER_OPS=local\n"
+             PI_ENSEMBLE_PROVIDER_OPS=local\n\
+             {ID_LINES}# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
         ),
-        "{env}"
-    );
-    assert!(
-        env.ends_with("TEHAS_MAX_CYCLES=1\n"),
-        "the size's line stays last: {env}"
+        "the size's line stays last"
     );
     assert!(
         fake.calls()
@@ -4338,22 +4296,6 @@ fn models_reach_the_pushed_instance_env_and_tehas_setup() {
             .any(|c| c.contains("--provider big --model coder --endpoint https://big.example/v1")),
         "tehas setup is given the default of [models]: {:#?}",
         fake.calls()
-    );
-}
-
-#[test]
-fn an_upgrade_pushes_the_models_lines_too() {
-    let text = instance_env(
-        &settings::with_lines(
-            "TEHAS_REPO=acme/web",
-            &[("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())],
-        ),
-        3,
-    );
-    assert_eq!(
-        text,
-        "TEHAS_REPO=acme/web\n# Set by industry from [models].\nPI_ENSEMBLE_MODEL_DEVELOPER=coder\n\
-         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
     );
 }
 
@@ -4380,24 +4322,6 @@ fn with_factory_app(d: &Dirs, tag: &str, key: bool) -> settings::Settings {
     };
     d.layer("acme-web.env", &own);
     s
-}
-
-#[test]
-fn the_instance_env_of_a_factory_app_names_industrys_app_as_its_millwright() {
-    let text = format!("{ENV}TEHAS_MILLWRIGHT_APP=someone[bot]\n");
-    let got = provision::create::with_app_id(&text, 77, Some("acme-industry[bot]"));
-    assert_eq!(
-        got,
-        format!(
-            "{ENV}# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
-             # Set by industry: its millwright, industry's app.\n\
-             TEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"
-        )
-    );
-    // Without an app of its own the factory's line goes too: its millwright
-    // is the app it acts as.
-    let got = provision::create::with_app_id(&text, APP_ID, None);
-    assert_eq!(got, format!("{ENV}{ID_LINES}"));
 }
 
 #[test]

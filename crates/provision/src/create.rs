@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
 use settings::envfile::{sets, value_of};
+use settings::view::push::MAX_CYCLES;
 
 /// One command, with what it is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1017,8 +1018,9 @@ impl FactoryApp {
     /// For `f` at `tag`, from its tokens: its own `[github]` with
     /// [`settings::FACTORY_APP_KEY`], else industry's app. Both logins are
     /// looked up only for a factory with an app of its own, whose slug must
-    /// be its key's. Every tehas industry manages trusts a second app as its
-    /// millwright ([`MILLWRIGHT_APP`]).
+    /// be its key's. The ID it acts as is [`settings::view::push::acting_app_id`]'s, and
+    /// the millwright's login is due exactly when the factory has an app of
+    /// its own ([`settings::view::push::Pushed::millwright`]).
     pub fn of<R: Runner>(
         r: &R,
         s: &settings::Settings,
@@ -1034,7 +1036,10 @@ impl FactoryApp {
                 millwright: None,
             });
         };
-        let app = crate::github::App::from(g.app_id, &settings::factory_app_key(tokens, &f.name)?)?;
+        let app = crate::github::App::from(
+            settings::view::push::acting_app_id(s, f, Some(tokens))?,
+            &settings::factory_app_key(tokens, &f.name)?,
+        )?;
         // The slug in the settings is what the workshop knows the factory's
         // pull requests by: it must be the key's.
         let login = crate::github::login(r, &app)?;
@@ -1055,32 +1060,6 @@ impl FactoryApp {
         })
     }
 }
-
-/// `text`, a factory's `instance.env`, naming the industry's app: the ID is
-/// `[github] app_id`, and any line of the factory's own for the ID or the
-/// millwright's app is dropped. tehas looks up the installation and logins
-/// itself. tehas sources the file as shell, so the ID's line is last.
-pub fn with_app_id(text: &str, app_id: u64, millwright: Option<&str>) -> String {
-    let mut out: String = text
-        .lines()
-        .filter(|l| sets(l).is_none_or(|n| n != "TEHAS_GITHUB_APP_ID" && n != MILLWRIGHT_APP))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    out.push_str(&format!(
-        "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID={app_id}\n"
-    ));
-    if let Some(login) = millwright {
-        out.push_str(&format!(
-            "# Set by industry: its millwright, industry's app.\n{MILLWRIGHT_APP}={login}\n"
-        ));
-    }
-    out
-}
-
-/// The setting of tehas that names a
-/// second app the factory trusts as its millwright. Industry writes it and
-/// drops any line of the factory's own copy.
-pub const MILLWRIGHT_APP: &str = "TEHAS_MILLWRIGHT_APP";
 
 impl Setup {
     /// The arguments after `tehas`.
@@ -1292,19 +1271,11 @@ pub struct InstancePush<'a> {
     pub models: Option<&'a Path>,
 }
 
-/// The file of a factory's directory tehas reads in its instance, by name.
-const INSTANCE_NAMES: [&str; 4] = [
-    "instance.env",
-    settings::MODELS,
-    "settings.json",
-    "sandbox.Dockerfile",
-];
-
 /// The pushes of the instance files tehas reads: the files the image is
 /// built on. `install` pushes them inside its own steps; an upgrade from a
 /// release pushes them before `tehas update`, so the new release builds its
 /// image on what the factory's files say now and not on what they said
-/// before. A name outside [`INSTANCE_NAMES`] pushes nothing: it would be an
+/// before. A name outside [`settings::instance_files`] pushes nothing: it would be an
 /// absolute path or a `../` on the destination of an `incus file push`.
 pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -> Vec<Step> {
     let uid = ids.uid.to_string();
@@ -1327,7 +1298,7 @@ pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -
     };
     push.files
         .iter()
-        .filter(|f| INSTANCE_NAMES.contains(&f.as_str()))
+        .filter(|f| settings::instance_files().any(|n| n == f.as_str()))
         .map(|f| {
             let from = match (f.as_str(), push.models) {
                 ("instance.env", _) => push.instance_env.to_path_buf(),
@@ -1343,7 +1314,7 @@ pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -
 }
 
 /// The files an upgrade from a release pushes before `tehas update`, chosen
-/// where the install chooses them ([`instance_files`]): the same set, minus
+/// where the install chooses them ([`settings::view::push::files`]): the same set, minus
 /// industry's gateway `models.json`, which is built from industry's own
 /// models and the pool's servers, and no cycle runs between the two pushes
 /// to read the old one.
@@ -1371,9 +1342,14 @@ pub fn upgrade_files(
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let sized = instance_env(
-        &settings::with_lines(&with_app_id(&text, app_id, millwright), models),
-        size.concurrency,
+    let sized = settings::view::push::instance_env(
+        &text,
+        &settings::view::push::Pushed {
+            models,
+            app_id,
+            millwright,
+            concurrency: size.concurrency,
+        },
     );
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
@@ -1416,7 +1392,7 @@ pub fn upgrade_files(
     Ok(UpgradeFiles {
         work,
         dir: f.dir.clone(),
-        files: instance_files(f, false),
+        files: settings::view::push::files(f, false),
     })
 }
 
@@ -1466,28 +1442,6 @@ impl UpgradeFiles {
         ));
         steps
     }
-}
-
-/// The files of `f.dir` tehas reads as its instance:
-/// [`settings::instance_files`], each present one by its own name, and
-/// `models.json` by industry's copy when the factory runs on the gateway. `instance.env` is
-/// required by settings, so a factory without one never reaches here.
-fn instance_files(f: &settings::Factory, via_gateway: bool) -> Vec<String> {
-    let mut files: Vec<String> = settings::instance_files()
-        .filter(|file| regular_in(&f.dir, file))
-        .map(str::to_owned)
-        .collect();
-    if via_gateway {
-        files.push(settings::MODELS.to_owned());
-    }
-    files
-}
-
-/// A regular file `name` in `dir`: not missing, and not a symlink out of it.
-/// A settings checkout is moved by root's pull, but reading a host file into
-/// a factory's instance is not something to allow on trust (AGENTS.md rule 2).
-fn regular_in(dir: &Path, name: &str) -> bool {
-    std::fs::symlink_metadata(dir.join(name)).is_ok_and(|md| md.is_file())
 }
 
 /// [`install_steps`], in its [`Parts`].
@@ -1980,25 +1934,6 @@ fn apply<R: Runner>(
     run_steps(runner, &parts.finish, say)
 }
 
-/// The name tehas reads for how many cycles run side by side, set from the
-/// factory's size.
-pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
-
-/// The factory's `instance.env` with its size's concurrency as
-/// [`MAX_CYCLES`]. tehas sources the file as shell, so the last line wins;
-/// settings refuse the name in the repository's copy, so there is no other
-/// to win over.
-pub fn instance_env(text: &str, concurrency: u32) -> String {
-    let mut out = text.to_owned();
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str(&format!(
-        "# Set by industry from the factory's size.\n{MAX_CYCLES}={concurrency}\n"
-    ));
-    out
-}
-
 /// Run `steps` in order. Stops at the first that fails and says which.
 pub fn run_steps<R: Runner>(
     runner: &R,
@@ -2309,49 +2244,6 @@ pub fn endpoint(models: &str, provider: &str) -> Result<String, String> {
         })
 }
 
-/// Industry's `models.json` for a factory in `pool`: every provider at the
-/// gateway's endpoint for the pool, its key the one tehas reads for that
-/// provider. No backup endpoint: failover between a pool's servers is the
-/// gateway's.
-pub fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
-    models_at(models, url, pool, |name| {
-        format!("${}", settings::model_key_env(name))
-    })
-}
-
-/// Industry's `models.json` for a program that reaches the gateway through
-/// `url`, a relay that adds the key: pi needs a word in `apiKey` to call a
-/// provider at all, and the relay replaces it.
-pub fn relay_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
-    models_at(models, url, pool, |_| "relay".to_owned())
-}
-
-fn models_at(
-    models: &str,
-    url: &str,
-    pool: &str,
-    key: impl Fn(&str) -> String,
-) -> Result<String, String> {
-    let mut v: serde_json::Value =
-        serde_json::from_str(models).map_err(|e| format!("{}: {e}", settings::MODELS))?;
-    let providers = v
-        .get_mut("providers")
-        .and_then(|p| p.as_object_mut())
-        .ok_or_else(|| format!("{}: no providers", settings::MODELS))?;
-    for (name, p) in providers.iter_mut() {
-        let p = p
-            .as_object_mut()
-            .ok_or_else(|| format!("{}: a provider is not an object", settings::MODELS))?;
-        p.insert("baseUrl".into(), format!("{url}/{pool}/v1").into());
-        p.insert("apiKey".into(), key(name).into());
-        p.remove("backupBaseUrl");
-        p.remove("backupApiKey");
-    }
-    let mut text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    text.push('\n');
-    Ok(text)
-}
-
 /// Industry's shared tokens alone, [`SHARED`] in `secrets`: what a program
 /// that is no factory's reads, such as the loop acting as the App.
 pub fn shared_tokens(secrets: &Path, repo: &Path) -> Result<String, String> {
@@ -2448,22 +2340,6 @@ pub fn pool_has_servers(
     }
 }
 
-/// Industry's `models.json` for factory `f`, pointed at the gateway, when
-/// the factory has none of its own; `None` when it has.
-fn models_for(
-    settings: &settings::Settings,
-    f: &settings::Factory,
-) -> Result<Option<String>, String> {
-    match (&settings.gateway, f.has_own_models()) {
-        (_, true) => Ok(None),
-        (Some(g), false) => gateway_models(&g.models, &g.url, &f.pool).map(Some),
-        (None, false) => Err(format!(
-            "{} has no models.json and industry.toml has no [gateway]",
-            f.name
-        )),
-    }
-}
-
 /// The factory's `~/.config/tehas/env` from industry's tokens (`all`), as
 /// `create` pushes it: [`factory_tokens`], the MCP switch and keys when
 /// `[workshop]` or `[concierge]` reads the factory, and `industry_version`,
@@ -2499,7 +2375,7 @@ pub fn upgrade_tokens(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let gateway = match models_for(settings, f)? {
+    let gateway = match settings::view::push::models(settings, f)? {
         Some(text) => Some(providers(&text)?),
         None => None,
     };
@@ -2571,8 +2447,7 @@ pub fn install<R: Runner>(
         source,
     } = &settings.backend;
     pool_has_servers(settings, f)?;
-    let via_gateway = !f.has_own_models();
-    let models = models_for(settings, f)?;
+    let models = settings::view::push::models(settings, f)?;
     let gateway_providers = match &models {
         Some(text) => Some(providers(text)?),
         None => None,
@@ -2580,10 +2455,10 @@ pub fn install<R: Runner>(
     let repo_env = f.dir.join("instance.env");
     // The repository's copy with the lines [models] adds: what the factory
     // reads, and what tehas setup is given its model from.
-    let env_text = settings::with_lines(
-        &std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?,
-        &settings.model_lines(f)?,
-    );
+    let repo_text =
+        std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    let model_lines = settings.model_lines(f)?;
+    let env_text = settings::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
     // What is no longer used is said first, once; what is refused stops the
     // command before it touches a machine or GitHub.
@@ -2607,7 +2482,7 @@ pub fn install<R: Runner>(
     )?;
     let (chat, concierge) = mcp_readers(settings, name);
     let mcp = chat || concierge;
-    let instance_files = instance_files(f, via_gateway);
+    let instance_files = settings::view::push::files(f, true);
     let m = Machine {
         name,
         user,
@@ -2652,9 +2527,14 @@ pub fn install<R: Runner>(
     let write_instance_env = || {
         std::fs::write(
             &instance_env_file,
-            instance_env(
-                &with_app_id(&env_text, app.id, apps.millwright.as_deref()),
-                size.concurrency,
+            settings::view::push::instance_env(
+                &repo_text,
+                &settings::view::push::Pushed {
+                    models: &model_lines,
+                    app_id: app.id,
+                    millwright: apps.millwright.as_deref(),
+                    concurrency: size.concurrency,
+                },
             ),
         )
         .map_err(|e| format!("{}: {e}", instance_env_file.display()))

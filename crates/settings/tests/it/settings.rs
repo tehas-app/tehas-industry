@@ -6883,3 +6883,201 @@ fn a_millwright_s_mcp_url_is_checked_when_it_is_given() {
 fn the_concierge_label_is_the_service_name() {
     assert_eq!(queue::ticket::industry::CONCIERGE, settings::CONCIERGE);
 }
+
+// --- The pushed form: what provision pushes into a factory -------------------
+
+/// `text` as industry pushes it.
+fn pushed(
+    text: &str,
+    models: &[(String, String)],
+    app_id: u64,
+    millwright: Option<&str>,
+    concurrency: u32,
+) -> String {
+    settings::view::push::instance_env(
+        text,
+        &settings::view::push::Pushed {
+            models,
+            app_id,
+            millwright,
+            concurrency,
+        },
+    )
+}
+
+/// The app lines for app 5, and the size's lines for `n` cycles.
+const ID_LINES: &str = "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=5\n";
+fn size_lines(n: u32) -> String {
+    format!("# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES={n}\n")
+}
+
+#[test]
+fn the_pushed_instance_env_names_only_the_app_it_acts_as() {
+    // A factory's own lines for the app and the millwright's app go.
+    let text = format!("{ENV}TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-app\n");
+    assert_eq!(
+        pushed(&text, &[], 5, None, 1),
+        format!("{ENV}{ID_LINES}{}", size_lines(1))
+    );
+    assert_eq!(
+        pushed("", &[], 5, None, 1),
+        format!("{ID_LINES}{}", size_lines(1))
+    );
+    assert_eq!(
+        pushed("TEHAS_REPO=acme/web", &[], 5, None, 3),
+        format!("TEHAS_REPO=acme/web\n{ID_LINES}{}", size_lines(3)),
+        "a last line with no newline gets one"
+    );
+}
+
+#[test]
+fn a_factory_with_its_own_app_trusts_industrys_as_its_millwright() {
+    let text = format!("{ENV}TEHAS_MILLWRIGHT_APP=someone[bot]\n");
+    assert_eq!(
+        pushed(&text, &[], 77, Some("acme-industry[bot]"), 1),
+        format!(
+            "{ENV}# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
+             # Set by industry: its millwright, industry's app.\n\
+             TEHAS_MILLWRIGHT_APP=acme-industry[bot]\n{}",
+            size_lines(1)
+        )
+    );
+}
+
+/// The `[models]` block, then the app, then the size's line last: tehas
+/// sources the file as shell, so the last line wins.
+#[test]
+fn the_models_block_comes_before_the_app_and_the_size_is_last() {
+    let models = lines(&[
+        ("PI_ENSEMBLE_SUBAGENT_MODEL", "coder"),
+        ("PI_ENSEMBLE_SUBAGENT_PROVIDER", "big"),
+    ]);
+    assert_eq!(
+        pushed("TEHAS_REPO=acme/web\n", &models, 5, Some("i[bot]"), 2),
+        format!(
+            "TEHAS_REPO=acme/web\n# Set by industry from [models].\n\
+             PI_ENSEMBLE_SUBAGENT_MODEL=coder\nPI_ENSEMBLE_SUBAGENT_PROVIDER=big\n\
+             {ID_LINES}# Set by industry: its millwright, industry's app.\n\
+             TEHAS_MILLWRIGHT_APP=i[bot]\n{}",
+            size_lines(2)
+        )
+    );
+    // Whatever the factory's copy says, the size's line is the last.
+    let sized = pushed(&format!("{ENV}TEHAS_MAX_CYCLES=99\n"), &[], 5, None, 3);
+    assert!(sized.ends_with("TEHAS_MAX_CYCLES=3\n"), "{sized}");
+}
+
+#[test]
+fn industrys_models_point_at_the_gateway_for_the_factorys_pool() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write(
+        "models.json",
+        r#"{"providers":{"fleet":{"api":"openai-completions","baseUrl":"https://llm.example/v1",
+        "apiKey":"$TEHAS_MODEL_KEY_MAIN","backupBaseUrl":"https://b/v1","backupApiKey":"$TEHAS_MODEL_KEY_B",
+        "models":[{"id":"m"}]}}}"#,
+    );
+    repo.factory("acme-web").factory("acme-api");
+    repo.remove("factories/acme-api/models.json");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        settings::view::push::models(&s, &s.factories["acme-web"]).unwrap(),
+        None
+    );
+    let text = settings::view::push::models(&s, &s.factories["acme-api"])
+        .unwrap()
+        .expect("industry's copy");
+    let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let fleet = &out["providers"]["fleet"];
+    assert_eq!(fleet["baseUrl"], "http://192.0.2.1:8480/main/v1");
+    assert_eq!(
+        fleet["apiKey"], "$TEHAS_MODEL_KEY_FLEET",
+        "the provider's own name: tehas setup reads the key by it"
+    );
+    assert!(fleet.get("backupBaseUrl").is_none() && fleet.get("backupApiKey").is_none());
+    assert_eq!(
+        fleet["models"][0]["id"], "m",
+        "the models as industry lists them"
+    );
+}
+
+#[test]
+fn a_factory_without_models_needs_a_gateway() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let mut s = repo.load().unwrap();
+    let f = s.factories.get_mut("acme-web").unwrap();
+    std::fs::remove_file(f.dir.join("models.json")).unwrap();
+    let f = s.factories["acme-web"].clone();
+    s.gateway = None;
+    let e = settings::view::push::models(&s, &f).unwrap_err();
+    assert!(e.contains("no [gateway]"), "{e}");
+}
+
+#[test]
+fn the_relay_gets_industrys_models_with_a_word_for_a_key() {
+    let out: serde_json::Value = serde_json::from_str(
+        &settings::view::push::relay_models(MODELS, "http://127.0.0.1:9", "main").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        out["providers"]["local"]["baseUrl"],
+        "http://127.0.0.1:9/main/v1"
+    );
+    assert_eq!(out["providers"]["local"]["apiKey"], "relay");
+}
+
+#[test]
+fn the_pushed_files_are_the_regular_instance_files_and_the_gateway_copy() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.factory("acme-web").factory("acme-api");
+    repo.remove("factories/acme-api/models.json");
+    repo.write("factories/acme-web/sandbox.Dockerfile", "FROM x\n");
+    repo.write("factories/acme-web/millwright.env", "MW_X=1\n");
+    let s = repo.load().unwrap();
+    let web = &s.factories["acme-web"];
+    let api = &s.factories["acme-api"];
+    assert_eq!(
+        settings::view::push::files(web, true),
+        ["instance.env", "models.json", "sandbox.Dockerfile"],
+        "the millwright's files never reach an instance"
+    );
+    assert_eq!(
+        settings::view::push::files(api, true),
+        ["instance.env", "models.json"]
+    );
+    assert_eq!(
+        settings::view::push::files(api, false),
+        ["instance.env"],
+        "without industry's copy"
+    );
+    // A link is no regular file: a host file never reaches an instance.
+    std::os::unix::fs::symlink("/etc/hostname", web.dir.join("settings.json")).unwrap();
+    assert!(!settings::view::push::files(web, true).contains(&"settings.json".to_owned()));
+}
+
+#[test]
+fn the_acting_app_is_the_factorys_own_else_industrys() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let mut s = repo.load().unwrap();
+    let mut f = s.factories["acme-web"].clone();
+    assert_eq!(settings::view::push::acting_app_id(&s, &f, None), Ok(1));
+    f.app = Some(settings::FactoryGithub {
+        app_id: 77,
+        slug: "acme-web-app".to_owned(),
+    });
+    assert_eq!(settings::view::push::acting_app_id(&s, &f, None), Ok(77));
+    f.app = None;
+    s.github = None;
+    assert_eq!(
+        settings::view::push::acting_app_id(&s, &f, None),
+        Err(settings::NO_GITHUB.to_owned()),
+        "no secret is read without secrets"
+    );
+    assert_eq!(
+        settings::view::push::acting_app_id(&s, &f, Some("INDUSTRY_GITHUB_APP_ID=9\n")),
+        Ok(9)
+    );
+}

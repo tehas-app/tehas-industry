@@ -1,0 +1,165 @@
+//! What provision pushes into a factory's instance, made once for every
+//! caller: `factory create` and `factory upgrade` push it, and `cargo xtask
+//! config-check --render` writes it out for tehas's own config check (plan
+//! `2026-11-21-coding-standard-v2.md`, I12). Which of the factory's files
+//! go ([`files`]), its `instance.env` with industry's lines
+//! ([`instance_env`]), industry's `models.json` for a factory on the
+//! gateway ([`models`]), and the app the factory acts as
+//! ([`acting_app_id`]).
+
+use crate::{
+    Factory, MODELS, NO_GITHUB, Settings, app_id, envfile, instance_files, model_key_env,
+    with_lines,
+};
+
+/// Industry's `models.json` for a factory in `pool`: every provider at the
+/// gateway's endpoint for the pool, its key the one tehas reads for that
+/// provider. No backup endpoint: failover between a pool's servers is the
+/// gateway's. Reached through [`models`].
+fn gateway_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
+    models_at(models, url, pool, |name| {
+        format!("${}", model_key_env(name))
+    })
+}
+
+/// Industry's `models.json` for a program that reaches the gateway through
+/// `url`, a relay that adds the key: pi needs a word in `apiKey` to call a
+/// provider at all, and the relay replaces it. Public for the workshop's
+/// relay, which no factory's settings name.
+pub fn relay_models(models: &str, url: &str, pool: &str) -> Result<String, String> {
+    models_at(models, url, pool, |_| "relay".to_owned())
+}
+
+fn models_at(
+    models: &str,
+    url: &str,
+    pool: &str,
+    key: impl Fn(&str) -> String,
+) -> Result<String, String> {
+    let mut v: serde_json::Value =
+        serde_json::from_str(models).map_err(|e| format!("{}: {e}", MODELS))?;
+    let providers = v
+        .get_mut("providers")
+        .and_then(|p| p.as_object_mut())
+        .ok_or_else(|| format!("{}: no providers", MODELS))?;
+    for (name, p) in providers.iter_mut() {
+        let p = p
+            .as_object_mut()
+            .ok_or_else(|| format!("{}: a provider is not an object", MODELS))?;
+        p.insert("baseUrl".into(), format!("{url}/{pool}/v1").into());
+        p.insert("apiKey".into(), key(name).into());
+        p.remove("backupBaseUrl");
+        p.remove("backupApiKey");
+    }
+    let mut text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// The files of factory `f`'s directory that are pushed into its
+/// instance, by name: each of [`instance_files`] that is a regular file in
+/// `f.dir`, never a link out of it, and with `gateway_models`
+/// [`MODELS`] too when the factory has none of its own, for industry's copy
+/// ([`models`]). `factory create` pushes them with it,
+/// `factory upgrade` without it (it pushes the factory's own files before
+/// `tehas update`, and no cycle reads the gateway copy between), and
+/// `cargo xtask config-check --render` writes them with it.
+pub fn files(f: &Factory, gateway_models: bool) -> Vec<String> {
+    let mut files: Vec<String> = instance_files()
+        .filter(|name| std::fs::symlink_metadata(f.dir.join(name)).is_ok_and(|m| m.is_file()))
+        .map(str::to_owned)
+        .collect();
+    if gateway_models && !f.has_own_models() {
+        files.push(MODELS.to_owned());
+    }
+    files
+}
+
+/// The ID of the app factory `f` acts as: its own `[github]`, else
+/// industry's ([`app_id`], from `[github] app_id` or, with `secrets`,
+/// industry's shared layer). With no `secrets` no secret is read, and an ID
+/// found only there is [`NO_GITHUB`]. `factory create` and `factory upgrade`
+/// pass the tokens; `cargo xtask config-check --render` passes none.
+pub fn acting_app_id(s: &Settings, f: &Factory, secrets: Option<&str>) -> Result<u64, String> {
+    match (&f.app, s.github, secrets) {
+        (Some(g), _, _) => Ok(g.app_id),
+        (None, Some(g), _) => Ok(g.app_id),
+        (None, None, Some(secrets)) => app_id(s, secrets),
+        (None, None, None) => Err(NO_GITHUB.to_owned()),
+    }
+}
+
+/// Industry's `models.json` for factory `f`, pointed at the gateway, when
+/// the factory has none of its own; `None` when it has. What `factory
+/// create` pushes, and what `cargo xtask config-check --render` writes.
+pub fn models(s: &Settings, f: &Factory) -> Result<Option<String>, String> {
+    match (&s.gateway, f.has_own_models()) {
+        (_, true) => Ok(None),
+        (Some(g), false) => gateway_models(&g.models, &g.url, &f.pool).map(Some),
+        (None, false) => Err(format!(
+            "{} has no models.json and industry.toml has no [gateway]",
+            f.name
+        )),
+    }
+}
+
+/// The name tehas reads for how many cycles run side by side, set from the
+/// factory's size.
+pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
+
+/// The setting of tehas that names the app the factory acts as
+/// ([`acting_app_id`]). Industry writes it and drops any line of the
+/// factory's own copy.
+const ACTING_APP: &str = "TEHAS_GITHUB_APP_ID";
+
+/// The setting of tehas that names a second app the factory trusts as its
+/// millwright. Industry writes it and drops any line of the factory's own
+/// copy.
+const MILLWRIGHT_APP: &str = "TEHAS_MILLWRIGHT_APP";
+
+/// What industry adds to a factory's own `instance.env` when it pushes it.
+/// Each is a name or a number, never a secret: a secret reaches the factory
+/// in its tokens file, by its own variable.
+pub struct Pushed<'a> {
+    /// The factory's [`Settings::model_lines`](crate::Settings::model_lines).
+    pub models: &'a [(String, String)],
+    /// The app the factory acts as: its own `[github]`, else industry's.
+    pub app_id: u64,
+    /// The login of industry's app, when the factory acts as an app of its
+    /// own ([`Factory::app`](crate::Factory::app)) and trusts industry's as its millwright: due
+    /// exactly when `app` is set. Provision's `FactoryApp::of` and the
+    /// render of `cargo xtask config-check` both decide it so.
+    pub millwright: Option<&'a str>,
+    /// The size's concurrency.
+    pub concurrency: u32,
+}
+
+/// `text`, a factory's `instance.env`, as industry pushes it: the lines of
+/// `[models]` ([`with_lines`](crate::with_lines)), then the app it acts as, then the size's
+/// [`MAX_CYCLES`]. tehas sources the file as shell, so a later line wins.
+/// Any line of the factory's own for the app or the millwright's app is
+/// dropped, and the settings refuse [`MAX_CYCLES`] in its copy, so none of
+/// industry's lines has another to win over. The one place the pushed text
+/// is made: `factory create`, `factory upgrade` and `cargo xtask
+/// config-check --render` all write this.
+pub fn instance_env(text: &str, add: &Pushed<'_>) -> String {
+    let mut out: String = with_lines(text, add.models)
+        .lines()
+        .filter(|l| envfile::sets(l).is_none_or(|n| n != ACTING_APP && n != MILLWRIGHT_APP))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    out.push_str(&format!(
+        "# Set by industry: the app it acts as.\n{ACTING_APP}={}\n",
+        add.app_id
+    ));
+    if let Some(login) = add.millwright {
+        out.push_str(&format!(
+            "# Set by industry: its millwright, industry's app.\n{MILLWRIGHT_APP}={login}\n"
+        ));
+    }
+    out.push_str(&format!(
+        "# Set by industry from the factory's size.\n{MAX_CYCLES}={}\n",
+        add.concurrency
+    ));
+    out
+}
