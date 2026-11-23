@@ -550,6 +550,7 @@ is in its check's `why` too.
 | `industry-headers` | 3 | one constant per header, in one module, once I7 names the module; no owner today, so the check has no `allowed` and counts the constants too |
 | `repo-names` | 3 | tehas, tehas-industry and tehas-obeya, each once; no single owner today (settings, layout/release.rs (host/release.rs before I7 step 10), workshop report.rs) |
 | `instance-env-keys` | 0 outside settings; settings' own 14 literals become 4 constants | settings is `allowed`, so the four constants it should define are not counted |
+| `provision-loop` | 1 | provision names industry-loop once, for `limit_known`: the owner's D3 keeps it in `industry_loop::control`. 0 at the fork, where neither crate existed |
 
 The R1 checks with no `allowed` count occurrences, not owners. Since
 #1552 the ones whose owner exists name it: `gh-token`
@@ -558,6 +559,111 @@ The R1 checks with no `allowed` count occurrences, not owners. Since
 `pull-structs` and `exit-literals` have no owner yet; the step that makes
 one puts it in `allowed` and lowers the aim to 0. `label-words-prompts` and
 `industry-labels` are at 0 and their owner is outside their files.
+
+### Fork values
+
+Each check measured at the fork, industry 033fd78a, by today's
+`scripts/architecture.py` and `architecture.toml` (`--root` a checkout of
+033fd78a, `--force`): the number the final review holds every max to. A
+check whose files did not exist at the fork measures 0 there. A check whose
+files moved since the fork is measured on today's paths, so code that was
+at an older path then is missed; for those, "At fork-era paths" measures
+again with each of the check's files mapped to where it was at the fork
+(the workshop's files for workshop-sync's, industry's for industry-host's
+and service-containers', `crates/control` for industry-loop's `control`,
+industry's tests/it/common for testing's fake_github_app.rs,
+industry/Cargo.toml for industry-host's), and that number is the one held.
+
+| Check | Rule | At the fork | At fork-era paths | Max now |
+| --- | --- | --- | --- | --- |
+| `github-rest-paths` | R1 | 111 |  | 111 |
+| `github-graphql` | R1 | 30 |  | 29 |
+| `github-calls` | R2 | 64 |  | 62 |
+| `github-calls-split` | R2 | 31 |  | 30 |
+| `github-state-words` | R1 | 71 |  | 71 |
+| `github-error-text` | R6 | 7 |  | 7 |
+| `github-remote-parse` | R1 | 16 |  | 16 |
+| `github-web-urls` | R1 | 23 |  | 21 |
+| `gh-token` | R1 | 3 |  | 3 |
+| `tests-github-paths` | R7 | 197 |  | 185 |
+| `fake-github-shapes` | R7 | 25 | 31 | 30 |
+| `mcp-tool-names` | R1 | 38 |  | 0 |
+| `tehas-argv` | R1 | 32 |  | 1 |
+| `factory-one-way` | R2 | 20 |  | 0 |
+| `tehas-install-layout` | R1 | 49 |  | 32 |
+| `tehasbot-commands` | R2 | 4 |  | 3 |
+| `incus-argv` | R2 | 199 |  | 192 |
+| `hand-copied-tehas-fixtures` | R7 | 24 |  | 24 |
+| `label-words` | R1 | 19 |  | 0 |
+| `label-words-prompts` | R1 | 11 |  | 0 |
+| `industry-labels` | R1 | 7 |  | 0 |
+| `markers` | R1 | 7 |  | 7 |
+| `industry-headers` | R1 | 12 |  | 12 |
+| `repo-names` | R1 | 7 |  | 6 |
+| `instance-env-keys` | R1 | 23 |  | 23 |
+| `settings-files` | R1 | 12 |  | 0 |
+| `settings-root-items` | R5 | 229 |  | 156 |
+| `settings-items` | R5 | 255 |  | 250 |
+| `issue-max` | R1 | 8 |  | 8 |
+| `tag-order` | R1 | 11 |  | 10 |
+| `pull-structs` | R1 | 8 |  | 8 |
+| `beat-type` | R1 | 2 |  | 1 |
+| `live-json` | R1 | 8 |  | 8 |
+| `foreign-sql` | R1 | 16 | 17 | 17 |
+| `pi-wire` | R1 | 23 |  | 8 |
+| `chat-wire` | R2 | 52 |  | 52 |
+| `exit-literals` | R1 | 87 |  | 85 |
+| `untyped-signatures` | R4 | 570 |  | 512 |
+| `untyped-fields` | R4 | 53 |  | 51 |
+| `untyped-fakes` | R4 | 108 | 111 | 110 |
+| `core-effects` | R3 | 2 |  | 0 |
+| `core-untyped` | R4 | 8 |  | 8 |
+| `core-supplier-words` | R2 | 21 | 23 | 23 |
+| `core-inward` | R8 | 1 |  | 0 |
+| `untyped-defaults` | R4 | 141 |  | 134 |
+| `github-statuses` | R6 | 25 | 47 | 43 |
+| `tests-incus-argv` | R7 | 326 |  | 321 |
+| `tests-tehas-argv` | R7 | 68 |  | 66 |
+| `tests-chat-wire` | R7 | 63 |  | 64 |
+| `tests-graphql-text` | R7 | 25 |  | 25 |
+| `pages-untyped` | R4 | 23 |  | 23 |
+| `pages-json-parse` | R4 | 4 |  | 4 |
+| `feature-words` | R1 | 0 |  | 0 |
+| `labels-tsv` | R1 | 0 |  | 0 |
+| `factory-api-types` | R1 | 0 |  | 0 |
+| `event-names` | R1 | 0 |  | 0 |
+| `obeya-sentences` | R1 | 6 |  | 0 |
+| `tests-reach` | R5 | 265 |  | 277 |
+| `adapters-inward` | R8 | 2 |  | 2 |
+| `shared-inward` | R8 | 0 |  | 0 |
+| `loop-control-inward` | R8 | 0 |  | 0 |
+| `loop-control-packages` | R8 | 0 |  | 0 |
+| `exit-outside-industry` | R9 | 0 |  | 0 |
+| `workshop-sessions-inward` | R8 | 0 |  | 0 |
+| `workshop-auth-inward` | R8 | 0 |  | 0 |
+| `workshop-sync-inward` | R8 | 0 |  | 0 |
+| `provision-inward` | R8 | 0 |  | 0 |
+| `provision-loop` | R8 | 0 |  | 1 |
+| `industry-loop-inward` | R8 | 0 |  | 0 |
+| `service-containers-inward` | R8 | 0 |  | 0 |
+| `industry-host-inward` | R8 | 0 |  | 0 |
+| `industry-host-millwright` | R8 | 0 | 1 | 1 |
+| `wire-dispatcher` | R1 | 0 |  | 0 |
+
+### Temporary rises
+
+The counts whose max is above their fork value at fork-era paths, each
+with what raised it and the step that brings it back. The trio's gate
+fails any count left above its fork value at the end, so each must be
+cleared before readiness. `provision-loop` (0 at the fork, 1 now) is no
+rise but a floor, the owner's D3 (see Floors). The six other counts above
+their fork value at today's paths are at or below it at fork-era paths:
+the moves raised the count, not the code.
+
+| Check | At the fork | Max now | Why | Removed by | Rough date |
+| --- | --- | --- | --- | --- | --- |
+| `tests-chat-wire` | 63 | 64 | one test line more at #1562 (the answer press) | I4's workshop step: the concierge's, the wizard's and the sessions' tests drive the model port, which takes their chat-wire lines | 2026-12-02 |
+| `tests-reach` | 265 | 277 | the carve into new crates (I7 steps 2 to 16) keeps moved modules public, and each settings view adds one | I7 step 17: the crates' surfaces narrow to D4's aim of 5 reached modules each | 2026-12-04 |
 
 ## Departures
 
