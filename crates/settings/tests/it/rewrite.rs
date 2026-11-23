@@ -308,7 +308,10 @@ fn the_mcp_caller_key_is_unset() {
     let layer = read(&case.join("layer.env"));
     let unset = settings::unused_secrets(&layer);
     let names: Vec<&str> = unset.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, read(&case.join("unset.txt")).lines().collect::<Vec<_>>());
+    assert_eq!(
+        names,
+        read(&case.join("unset.txt")).lines().collect::<Vec<_>>()
+    );
     assert_eq!(
         unset[0].1,
         "INDUSTRY_GATEWAY_KEY_MCP_CALLER unset: the caller key of industry's own MCP server, \
