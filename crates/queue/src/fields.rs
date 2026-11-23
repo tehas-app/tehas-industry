@@ -61,7 +61,7 @@ impl Fields {
     }
 }
 
-/// What the organisation and the App have.
+/// The issue types the organisation defines.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     /// The issue types the organisation defines.

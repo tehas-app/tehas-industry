@@ -48,8 +48,7 @@
 //!   ([`rewrite_instance_env`]). 1.0 refused one only in a factory
 //!   millwright decides for, so another factory may still hold one, which
 //!   nothing reads.
-//! - A factory's `[workshop]` key that held off the retraction of its
-//!   links ([`RETRACT_LINKS`]) in its factory.toml: dropped
+//! - `[workshop] retract_links` in a factory's factory.toml: dropped
 //!   ([`rewrite_factory`]). The workshop always retracts a "blocked by" link
 //!   its app wrote that no blocked marker names any more. 1.0 read the key,
 //!   true by default, so a factory that held it `false` is named in the
@@ -168,12 +167,13 @@ pub(crate) fn rewrite_industry(text: &str) -> Rewritten {
 }
 
 /// The key of a factory's `[workshop]` that held off the retraction of its
-/// app's "blocked by" links, which 2.0 removes. Spelled apart so that
-/// retired.names, which lists the key, does not match it.
-const RETRACT_LINKS: &str = concat!("retract", "_links");
+/// app's "blocked by" links, which 2.0 removes. The rewrite names the key to
+/// take it out, so it stays off retired.names, as `[mcp]` and the
+/// instance.env settings do.
+const RETRACT_LINKS: &str = "retract_links";
 
 /// Factory `name`'s factory.toml in the 2.0 form, and what changed, as
-/// [`rewrite_industry`]. A `[workshop]` [`RETRACT_LINKS`] that is a bool goes;
+/// [`rewrite_industry`]. A `[workshop] retract_links` that is a bool goes;
 /// when it was `false`, the change names the factory, whose links the
 /// workshop now retracts.
 fn rewrite_factory(name: &str, text: &str) -> Rewritten {
@@ -445,11 +445,13 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
     for (name, dir) in dirs {
         let file = format!("factories/{name}/factory.toml");
         let path = dir.join("factory.toml");
-        // A factory with no factory.toml is the loader's to judge.
+        // A factory with no factory.toml, or one that is not TOML, is the
+        // loader's to judge, so a settings check keeps its full list.
         if path.is_file() {
             let text = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
-            let (new, said) = rewrite_factory(&name, &text).map_err(|e| format!("{file}: {e}"))?;
-            out.add(file, path, new, said);
+            if let Ok((new, said)) = rewrite_factory(&name, &text) {
+                out.add(file, path, new, said);
+            }
         }
         let file = format!("factories/{name}/instance.env");
         let path = dir.join("instance.env");

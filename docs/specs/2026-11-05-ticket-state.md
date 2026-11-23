@@ -604,8 +604,9 @@ Who wrote a link decides what industry may do with it (amended 2026-11-19,
   removes a link it did not write.
 - Industry writes no link that would close a cycle of links. It says the
   cycle once, naming each issue on it, and a person cuts one of its links.
-- A factory's `factory.toml` can hold the retraction off with `[workshop]
-  retract_links = false`; it is on by default. Adds go on either way.
+- From 2.0 the retraction cannot be held off: 1.x's `[workshop]
+  retract_links = false` is gone (#1622). A person who wants to keep a link
+  the App wrote adds it again; then it is the person's, and it stands.
 
 Industry reads both forms in one module, `queue::blocked`, only so it never
 ranks, orders or offers Start for an issue the factory would hold. A link to

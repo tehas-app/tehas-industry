@@ -929,10 +929,12 @@ comments could not all be read.
 
 Not on the list, and gone with it, all internal: `Settings::retract_links`,
 `settings::Factory::retract_links`, `queue::fields::Options::retract` (and
-`queue::fields::retract` takes no options), `workshop_sync::fields::Rules::retract`
-and `workshop_sync::watch::Factory::retract_links`. No `factory-api` item
-changes, so the end-to-end tests are not affected. The distinctive names
-are in `retired.names`.
+`queue::fields::retract` takes no options), `workshop_sync::fields::Rules`
+(`plan` and `keep` take the App's login) and
+`workshop_sync::watch::Watched::retract_links`. No `factory-api` item
+changes, so the end-to-end tests are not affected. The key stays off
+`retired.names`, since `industry upgrade`'s rewrite names it to drop it,
+and none of the internal names is distinctive enough for it.
 
 ### Decided, and not made yet
 

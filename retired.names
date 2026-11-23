@@ -694,8 +694,3 @@ create::instance_env	#1607
 # I7 step 16, private items: two settings consts nothing used.
 \bsettings::WORKSHOP\b	#1611
 \bWORKSHOP_SECRET_PREFIX\b	#1611
-
-# A factory's [workshop] key that held off the retraction of the app's
-# "blocked by" links: 2.0 always retracts. industry upgrade drops it from a
-# 1.0.x factory.toml (settings::rewrite).
-\bretract_links\b	#1622
