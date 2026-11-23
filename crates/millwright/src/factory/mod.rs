@@ -868,7 +868,7 @@ impl<'a> Tehas<'a> {
             .pages(&format!(
                 "repos/{}/issues?state=open&labels={}&per_page=100",
                 self.repo,
-                github::escape(label::READY, false)
+                github::escape(label::READY)
             ))
             .map(|items| {
                 Value::Array(

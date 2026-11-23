@@ -1,0 +1,2 @@
+[[app]] app "billing" dropped, with its schema_floor: industry deploys no apps, and 2.0 does not read [[app]]
+[[app]] an app without a name dropped, with its schema_floor: industry deploys no apps, and 2.0 does not read [[app]]

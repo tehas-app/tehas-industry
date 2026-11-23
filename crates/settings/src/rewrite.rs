@@ -67,6 +67,13 @@
 //!   true by default, so a factory that held it `false` is named in the
 //!   change: its behaviour changes. A value that is not a bool is left for
 //!   the loader, as 1.0 refused it.
+//! - `[[app]]` in industry.toml, each with its `schema_floor`: dropped, each
+//!   app by name. Epic #415's deploy and rollback were never built, and 1.0
+//!   loaded a malformed app with a note, so every `[[app]]` goes whatever it
+//!   holds. Its deploy token, `INDUSTRY_DEPLOY_TOKEN`, in any layer: unset
+//!   ([`unused_secrets`]). 1.0 kept it in the app's own layer, `<app>.env`,
+//!   which is no factory's, so the upgrade reads each app's layer too
+//!   ([`Rewrite::app_layers`]).
 //! - A secret of the per-role apps before the one app in `[github]`, and
 //!   millwright's own token, in any layer: unset ([`unused_secrets`]). 1.0
 //!   refused each in the shared layer at upgrade and in a factory's tokens
@@ -138,6 +145,40 @@ const MCP_TABLE: &str = "mcp";
 /// An operator set it by hand, so a 1.0.x layer may hold it.
 const MCP_CALLER_KEY: &str = "INDUSTRY_GATEWAY_KEY_MCP_CALLER";
 
+/// The array of tables of the apps epic #415 would deploy, which 2.0
+/// removes with `schema_floor`, a key of each app.
+const APP_TABLE: &str = "app";
+
+/// The variable 1.0 named for an app's deploy token, in the app's own layer.
+/// An operator set it by hand, so a 1.0.x layer may hold it.
+const DEPLOY_TOKEN: &str = "INDUSTRY_DEPLOY_TOKEN";
+
+/// The names of the apps in industry.toml's `[[app]]`, in file order, each
+/// that 1.0 could have read a layer for: a project name. An entry without
+/// one is still an app the rewrite drops.
+fn app_names(doc: &DocumentMut) -> Vec<Option<String>> {
+    let Some(apps) = doc.get(APP_TABLE) else {
+        return Vec::new();
+    };
+    let named = |t: Option<&dyn toml_edit::TableLike>| {
+        t.and_then(|t| t.get("name"))
+            .and_then(Item::as_str)
+            .filter(|n| crate::is_name(n))
+            .map(str::to_owned)
+    };
+    if let Some(a) = apps.as_array_of_tables() {
+        a.iter()
+            .map(|t| named(Some(t as &dyn toml_edit::TableLike)))
+            .collect()
+    } else if let Some(a) = apps.as_array() {
+        a.iter()
+            .map(|v| named(v.as_inline_table().map(|t| t as &dyn toml_edit::TableLike)))
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
 /// The concierge's limit of filings a day, which 2.0 removes: the concierge
 /// files no issues. The rewrite names the key to take it out, so it stays off
 /// retired.names, as `[mcp]` and the instance.env settings below do.
@@ -176,6 +217,25 @@ pub(crate) fn rewrite_industry(text: &str) -> Rewritten {
             ));
         }
         changes.push(what);
+    }
+    // 1.0 read `app` as a list of any values, so an `[[app]]` or an inline
+    // array; anything else it refused, and the loader still does.
+    let apps = app_names(&doc);
+    let listed = doc
+        .get(APP_TABLE)
+        .is_some_and(|a| a.is_array_of_tables() || a.is_array());
+    if listed {
+        doc.remove(APP_TABLE);
+        for app in apps {
+            let app = app.map_or_else(
+                || "an app without a name".to_owned(),
+                |n| format!("app {n:?}"),
+            );
+            changes.push(format!(
+                "[[{APP_TABLE}]] {app} dropped, with its schema_floor: industry deploys no apps, \
+                 and 2.0 does not read [[{APP_TABLE}]]"
+            ));
+        }
     }
     if take(&mut doc, &["concierge", "limits"], FILED_PER_DAY, |_| true).is_some() {
         changes.push(format!(
@@ -361,9 +421,9 @@ fn under_old_workshop_name(name: &str) -> bool {
 /// with what the upgrade says as it unsets it: `GH_CYCLE_TOKEN`, which tehas
 /// refuses since v0.27.0, every secret under the workshop's names before
 /// the renames, which no release since 0.37.x reads, and the secrets of the
-/// per-role apps ([`ROLE_APP_SECRETS`]), which 1.0 refused, and the caller
-/// key of industry's own MCP server ([`MCP_CALLER_KEY`]). A commented line
-/// sets nothing.
+/// per-role apps ([`ROLE_APP_SECRETS`]), which 1.0 refused, the caller
+/// key of industry's own MCP server ([`MCP_CALLER_KEY`]) and an app's deploy
+/// token ([`DEPLOY_TOKEN`]). A commented line sets nothing.
 pub fn unused_secrets(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let set = text
@@ -399,6 +459,10 @@ fn why_unused(name: &str) -> Option<String> {
         Some(format!(
             "{name} unset: the caller key of industry's own MCP server, which 2.0 removes"
         ))
+    } else if name == DEPLOY_TOKEN {
+        Some(format!(
+            "{name} unset: the deploy token of an app of [[{APP_TABLE}]], which 2.0 removes"
+        ))
     } else {
         None
     }
@@ -415,6 +479,7 @@ pub(crate) fn is_unused_secret(name: &str) -> bool {
 pub struct Rewrite {
     files: Vec<(String, PathBuf, String)>,
     factories: Vec<String>,
+    app_layers: Vec<String>,
     /// Every change, in file order.
     pub changes: Vec<Change>,
 }
@@ -424,6 +489,14 @@ impl Rewrite {
     /// a project name, and none of industry's own.
     pub fn factories(&self) -> &[String] {
         &self.factories
+    }
+
+    /// The apps of 1.0's `[[app]]` whose own layer of the secrets may hold
+    /// a deploy token: each a project name that is no factory's and none of
+    /// industry's own, as 1.0 checked them, in file order. Empty once the
+    /// rewrite is written.
+    pub fn app_layers(&self) -> &[String] {
+        &self.app_layers
     }
 
     /// The files that change, by their paths in the tree.
@@ -473,6 +546,7 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
     let mut out = Rewrite {
         files: Vec::new(),
         factories: Vec::new(),
+        app_layers: Vec::new(),
         changes: Vec::new(),
     };
     out.add(file.to_owned(), root.join(file), new, said);
@@ -496,6 +570,15 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
             out.add(file, path, new, said);
         }
         out.factories.push(name);
+    }
+    let doc = text
+        .parse::<DocumentMut>()
+        .map_err(|e| format!("{file}: {e}"))?;
+    for app in app_names(&doc).into_iter().flatten() {
+        let ours = crate::reserved_factory_name(&app).is_some();
+        if !ours && !out.factories.contains(&app) && !out.app_layers.contains(&app) {
+            out.app_layers.push(app);
+        }
     }
     Ok(out)
 }

@@ -163,8 +163,9 @@ type Unset = Vec<(String, String)>;
 /// upgrade leaves the settings and the secrets as they were.
 struct Pending {
     rewrite: settings::Rewrite,
-    /// Each layer's names to unset: `None` is the shared layer, else the
-    /// factory's, under the name the settings checked.
+    /// Each layer's names to unset: `None` is the shared layer, else
+    /// millwright's or the concierge's, a factory's, under the name the
+    /// settings checked, or the own layer of an app of 1.0's `[[app]]`.
     unset: Vec<(Option<String>, Unset)>,
     /// The settings rewritten, on a copy: what this release loads and the
     /// new release's check judges.
@@ -182,13 +183,20 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
     };
     let rewrite = settings::rewrite(dir).map_err(stop)?;
     let mut unset = Vec::new();
-    let layers = std::iter::once(None).chain(rewrite.factories().iter().map(Some));
-    for factory in layers {
-        let layer = creds::layer(factory.map(String::as_str));
+    // Every layer 1.0's `industry secrets set` wrote that a name could be
+    // found from: the shared one, industry's own, each factory's, and each
+    // app's, where 1.0 kept its deploy token.
+    let named = creds::OWN_LAYERS
+        .iter()
+        .map(|n| (*n).to_owned())
+        .chain(rewrite.factories().iter().cloned())
+        .chain(rewrite.app_layers().iter().cloned());
+    for layer_of in std::iter::once(None).chain(named.map(Some)) {
+        let layer = creds::layer(layer_of.as_deref());
         let text = creds::read(r, l, &layer).map_err(|e| format!("{e}; nothing was changed"))?;
         let names = settings::unused_secrets(&text);
         if !names.is_empty() {
-            unset.push((factory.cloned(), names));
+            unset.push((layer_of, names));
         }
     }
     let copy = Scratch(l.home().join("upgrade-settings"));

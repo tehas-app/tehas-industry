@@ -85,7 +85,6 @@ fn settings() -> Settings {
         disk: Disk::default(),
         developers: Default::default(),
         skills: Default::default(),
-        apps: Default::default(),
         patrol: None,
         engineer: None,
     }

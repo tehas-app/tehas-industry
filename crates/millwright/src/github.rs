@@ -108,12 +108,11 @@ fn not_a_list(v: &Value) -> String {
     }
 }
 
-/// `s` percent-encoded for a URL: every byte but the unreserved ones, and
-/// `/` kept as it is when `slash`.
-pub(crate) fn escape(s: &str, slash: bool) -> String {
+/// `s` percent-encoded for a URL: every byte but the unreserved ones.
+pub(crate) fn escape(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) || (slash && b == b'/') {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
             out.push(char::from(b));
         } else {
             out.push_str(&format!("%{b:02X}"));
@@ -499,62 +498,6 @@ impl Gh {
         self.graphql(query, vars)
     }
 
-    /// A deploy's reads go only as the app's own token. The ambient `gh` is
-    /// the caller's own login, so a reader without a token, or with an empty
-    /// one, is refused before anything is sent.
-    fn own_token(&self, repo: &str) -> Result<(), String> {
-        match &self.token {
-            Token::Given(t) if !t.trim().is_empty() => {}
-            _ => return Err(format!("{repo}: a deploy read needs the app's own token")),
-        }
-        if !queue::login::is_repo(repo) {
-            return Err(format!("{repo:?} is not owner/name"));
-        }
-        Ok(())
-    }
-
-    /// The tag names of `repo`, verbatim and in GitHub's order: the caller
-    /// checks and orders them. An answer that is not a list of tags is an
-    /// error, never an empty list, since "no tags" would read as nothing to
-    /// roll back to.
-    pub fn tags(&self, repo: &str) -> Result<Vec<String>, String> {
-        self.own_token(repo)?;
-        let of = |e: String| format!("the tags of {repo}: {e}");
-        let items = self
-            .pages(&format!("repos/{repo}/tags?per_page=100"))
-            .map_err(of)?;
-        items
-            .iter()
-            .map(|item| match item.get("name").and_then(Value::as_str) {
-                Some(name) => Ok(name.to_owned()),
-                None => Err(of("a tag without a name".to_owned())),
-            })
-            .collect()
-    }
-
-    /// The text of `path` in `repo` at `tag`, read through the contents API
-    /// as raw bytes. An answer that is not UTF-8 is an error.
-    pub fn file_at(&self, repo: &str, tag: &str, path: &str) -> Result<String, String> {
-        self.own_token(repo)?;
-        let of = |e: String| format!("{path} at {tag} of {repo}: {e}");
-        if !settings::is_repo_path(path) {
-            return Err(of("not a path in a repository".to_owned()));
-        }
-        if tag.is_empty() {
-            return Err(of("no tag".to_owned()));
-        }
-        let url = format!(
-            "{}/repos/{repo}/contents/{}?ref={}",
-            self.api().map_err(of)?,
-            escape(path, true),
-            escape(tag, false)
-        );
-        let got = self
-            .send(Method::GET, &url, "application/vnd.github.raw", None)
-            .map_err(of)?;
-        String::from_utf8(got.body.to_vec()).map_err(|_| of("not UTF-8".to_owned()))
-    }
-
     /// What [`crate::overlap::overlap`] reads: the issue's body, the running
     /// and readied issues and the open pull requests with their changed files. An issue
     /// that is not there is an error, as is a line too long to read whole.
@@ -799,7 +742,7 @@ impl Titles for Gh {
 
 fn since_query(since: Option<&str>) -> String {
     since
-        .map(|t| format!("&since={}", escape(t, false)))
+        .map(|t| format!("&since={}", escape(t)))
         .unwrap_or_default()
 }
 
@@ -816,7 +759,7 @@ impl GitHub for Gh {
     fn parked(&self, repo: &str) -> Result<Vec<u64>, String> {
         let items = self.pages(&format!(
             "repos/{repo}/issues?state=open&labels={}&per_page=100",
-            escape(label::NEEDS_PERSON, false)
+            escape(label::NEEDS_PERSON)
         ))?;
         Ok(items
             .iter()
@@ -891,10 +834,7 @@ impl GitHub for Gh {
     }
 
     fn can_write(&self, repo: &str, login: &str) -> Result<bool, String> {
-        let path = format!(
-            "repos/{repo}/collaborators/{}/permission",
-            escape(login, false)
-        );
+        let path = format!("repos/{repo}/collaborators/{}/permission", escape(login));
         let v = match self.json(&path) {
             Ok(v) => v,
             // GitHub's answer for an account that is no collaborator.
@@ -1001,7 +941,7 @@ impl GitHub for Gh {
         match made {
             Ok(_) => Ok(()),
             Err(why) if why.starts_with("GitHub answered 422 ") => self
-                .json(&format!("repos/{repo}/labels/{}", escape(label, false)))
+                .json(&format!("repos/{repo}/labels/{}", escape(label)))
                 .map(|_| ())
                 .map_err(|e| format!("the label {label} of {repo}: {why}; and then {e}")),
             Err(why) => Err(format!("the label {label} of {repo}: {why}")),
@@ -1011,10 +951,7 @@ impl GitHub for Gh {
     fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
         match self.write(
             Method::DELETE,
-            &format!(
-                "repos/{repo}/issues/{number}/labels/{}",
-                escape(label, false)
-            ),
+            &format!("repos/{repo}/issues/{number}/labels/{}", escape(label)),
             &json!({}),
         ) {
             Ok(_) => Ok(()),
@@ -1184,7 +1121,7 @@ impl crate::release::Tracker for TrackerGh {
         let v = self.gh.json(&format!(
             "repos/{}/releases/tags/{}",
             self.repo,
-            escape(tag, false)
+            escape(tag)
         ))?;
         v["published_at"]
             .as_str()
@@ -1328,7 +1265,7 @@ impl file_issue::Tracker for Gh {
             Err(_) => self
                 .write(
                     Method::PATCH,
-                    &format!("repos/{repo}/labels/{}", escape(name, false)),
+                    &format!("repos/{repo}/labels/{}", escape(name)),
                     &json!({ "color": color }),
                 )
                 .map(|_| ()),

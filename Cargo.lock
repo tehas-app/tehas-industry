@@ -939,7 +939,6 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "github-client",
- "millwright",
  "net",
  "provision",
  "queue",

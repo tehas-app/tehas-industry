@@ -56,7 +56,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 21] = [
+pub const NOT_PUBLIC: [(&str, Why); 19] = [
     // Old keys the settings still parse, to ignore them with a note or a
     // warning.
     ("setting industry.toml [disk] pause_*", Why::Old),
@@ -70,9 +70,6 @@ pub const NOT_PUBLIC: [(&str, Why); 21] = [
         Why::Building,
     ),
     ("field GET /host/bridge.json chat*", Why::Building),
-    // [[app]] and its deploy token: read by nothing yet (epic #415).
-    ("setting industry.toml app", Why::Building),
-    ("secret INDUSTRY_DEPLOY_TOKEN", Why::Building),
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),

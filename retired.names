@@ -881,3 +881,27 @@ lock::unit(	#1660
 \bservice_containers::names::ObeyaNames\b	#1663
 \bservice_containers::names::gateway_site\b	#1663
 \bsettings::release_parse\b	#1663
+
+# Epic #415's deploy code, removed in I12 by the owner's decision of
+# 2026-11-22: no deploy or rollback command was built, and nothing read the
+# settings. industry upgrade drops [[app]] with its schema_floor from
+# industry.toml (settings::rewrite_industry) and unsets INDUSTRY_DEPLOY_TOKEN
+# from every layer (settings::unused_secrets), so the table, the key and the
+# secret's name stay out of this list. GitHub's tag list stays for the
+# workshop's milestones (workshop_sync's Forge::tags), so Gh's tags is not
+# listed either.
+\bdeploy_gate\b	#PRNUM
+deploy_gate.rs	#PRNUM
+release_gate.rs	#PRNUM
+\bBelowAppFloor\b	#PRNUM
+\bForwardStepTooLarge\b	#PRNUM
+\bDiskDisagrees\b	#PRNUM
+\bAboveMinRollbackCeiling\b	#PRNUM
+\bsettings::App\b	#PRNUM
+\bAppFile\b	#PRNUM
+\bsettings::DEPLOY_TOKEN\b	#PRNUM
+\bcreds::DEPLOY_TOKEN\b	#PRNUM
+\bdeploy_token\b	#PRNUM
+\bdeploy_reader\b	#PRNUM
+\bown_token\b	#PRNUM
+\bfile_at\b	#PRNUM
