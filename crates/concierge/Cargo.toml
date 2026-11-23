@@ -33,8 +33,6 @@ site = { path = "../site" }
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes"] }
-# Old drafts in the store were made neutral this way.
-ticket-text = { path = "../ticket-text" }
 
 [lints]
 workspace = true

@@ -796,6 +796,43 @@ Event::LimitChanged\b	#1646
 # The raise_envelope pull request (#1648): wire's own dispatcher went; the
 # log is registered with Builder::log("log", ...) and writes events::line.
 \bb\.log\(log\)	#1648
+# I7 step 17, fleet (#1649): these modules are private; their items are named
+# through fleet::approval, fleet::rollout, fleet::github and the root.
+fleet::keys::	#1649
+fleet::plan::	#1649
+fleet::ticket::	#1649
+fleet::hex::	#1649
+fleet::lock::	#1649
+fleet::unit::	#1649
+fleet::control::	#1649
+fleet::releases::	#1649
+fleet::push::	#1649
+fleet::pull_request::	#1649
+fleet::run::	#1649
+
+# I7 step 17: patrol's tests reach 5 modules. These 8 are private modules
+# now; their items are named through patrol::copy, scan, severity and record.
+patrol::binaries::	#1650
+patrol::clone::	#1650
+patrol::crates::	#1650
+patrol::fetch::	#1650
+patrol::next::	#1650
+patrol::parse::	#1650
+patrol::provenance::	#1650
+patrol::targets::	#1650
+
+# The concierge's draft cards and the press to a filing route never built.
+# A 1.0.x store's draft lines become the concierge's lines when 2.0 opens it.
+Kind::Draft	#1656
+draft::link	#1656
+\bLINK_BYTES\b	#1656
+\bdraftCard\b	#1656
+\bcardOf\b	#1656
+\bfiledNumber\b	#1656
+\bcopyText\b	#1656
+\bcopySelected\b	#1656
+"/drafts/" + id + "/file"	#1656
+
 # I7 step 17's wizard pull request (#1651): seven of the wizard's modules
 # are private. `tools` re-exports checkout, issues, memory and read, `web`
 # the assets, and the root store and workshop.

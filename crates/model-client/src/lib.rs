@@ -18,7 +18,7 @@ use hyper_util::rt::TokioExecutor;
 use serde_json::Value;
 
 pub mod chat;
-pub mod prompt;
+mod prompt;
 
 pub use chat::{Answer, CALLS_KEPT, Call, Failure, Model, USAGE_MISSING};
 pub use prompt::{Prompt, Reply};

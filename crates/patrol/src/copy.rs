@@ -24,7 +24,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::fetch::{Fetch, Got};
+// What a sync brings beside the copy: the downloads (fetch.rs) and the
+// scanner, taken only when its provenance verifies (provenance.rs).
+pub use crate::fetch::{Fetch, Got, Https};
+pub use crate::provenance::{Outcome, Tool, Tools, sync_scanner};
 use crate::{ECOSYSTEMS, allowed};
 
 /// Where OSV publishes each ecosystem's `all.zip`.

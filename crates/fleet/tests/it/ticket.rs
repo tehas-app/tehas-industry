@@ -2,8 +2,7 @@
 //! test reads a clock.
 
 use fleet::Seconds;
-use fleet::keys::Key;
-use fleet::ticket::{Refused, TICKET_LIFE, Ticket, sign, verify};
+use fleet::approval::{Key, Refused, TICKET_LIFE, Ticket, sign, verify};
 
 const SHOWN: Seconds = 1_800_000_000;
 const PLAN: &[u8] = br#"{"format":1,"industry":"tehas","settings":"","release":{"from":"","to":""},"factories":[]}"#;

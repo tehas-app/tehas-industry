@@ -130,6 +130,16 @@ In the settings:
   the change names that factory. A person's link still stands; to keep one
   the app wrote, add it again yourself.
 
+In the concierge's store, the first time the 2.0 concierge starts or
+`industry concierge status` reads it, not at `industry upgrade`:
+
+- The draft cards of chats 1.0.x kept. The concierge files no issues and
+  2.0 has no card for a draft, so each becomes a line the concierge said,
+  in the same place in its chat: "I drafted this issue:", then the draft's
+  title and body, and "It was filed as" with the issue's address when it
+  was filed. No text of a chat is removed. The store is marked as 2.0's,
+  so the move is made once.
+
 In the secrets, each from industry's own layer and from each factory's
 layer, wherever it is set:
 
@@ -165,4 +175,5 @@ sudo industry secrets unset INDUSTRY_CHAT_APP_KEY --factory acme-web
 
 To go back, `sudo industry upgrade --force --version <a 1.0.x tag>`. 2.0
 moves to no release older than v1.0.0. The settings in the 2.0 form load
-in 1.0.x, so nothing else needs to change.
+in 1.0.x, so nothing else needs to change. The concierge's store opens in
+1.0.x too: a draft that 2.0 made a line stays a line.

@@ -127,8 +127,7 @@ fn opening(store: &Store, scope: &Scope<'_>, prompt: &str) -> Result<Vec<Value>,
                 messages.push(json!({"role": "assistant", "content": line.text}));
             }
             Kind::Wizard => messages.extend(tools::offered(line.seq)),
-            // A draft is from before the wizard took filing over.
-            Kind::Note | Kind::Draft => {}
+            Kind::Note => {}
         }
     }
     Ok(messages)
