@@ -1265,3 +1265,70 @@ fn a_line_cut_off_at_rotation_is_counted_as_unreadable() {
     assert!(r.first_error.unwrap().contains("rotated"));
     assert_eq!(today(&d).input, 11);
 }
+
+// --- What industry 1.0.0 left on disk ----------------------------------------
+
+/// A database made from `sql`, a dump of what industry v1.0.0 left on disk,
+/// made by running that code in a checkout of the tag.
+fn left_by_1_0_0(sql: &str) -> TestDir {
+    let d = dir();
+    Connection::open(d.join("usage.db"))
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+    d
+}
+
+/// Industry 2.0 updates from 1.0.x. A file v1.0.0 made opens as it is,
+/// keeps its totals and its place, and reads on.
+#[test]
+fn a_database_as_1_0_0_made_it_opens_and_reads_on() {
+    let d = left_by_1_0_0(include_str!("../fixtures/usage-1.0.0-new.sql"));
+    assert_eq!(today(&d).input, 10);
+    // The record v1.0.0 read, which its offset is past, and one more.
+    append(&d.join("records.jsonl"), &line(10));
+    append(&d.join("records.jsonl"), &streamed(now(), 100, 2_000));
+    let r = catch_up(&d);
+    assert_eq!((r.first_error, r.unreadable), (None, 0));
+    let day = today(&d);
+    assert_eq!(
+        (day.requests, day.input, day.timed, day.rate_sum),
+        (2, 20, 1, 50_000),
+        "the first record is not counted again"
+    );
+}
+
+/// And one an older release made, which v1.0.0 moved up when it opened it:
+/// the totals it carried are there, and a new record adds to them.
+#[test]
+fn a_database_1_0_0_moved_up_opens_and_keeps_every_total() {
+    let d = left_by_1_0_0(include_str!("../fixtures/usage-1.0.0-grown.sql"));
+    let day = today(&d);
+    assert_eq!(
+        (
+            day.factory.as_str(),
+            day.person.as_str(),
+            day.issue,
+            day.requests,
+            day.unknown,
+            day.input,
+            day.output,
+            day.cached
+        ),
+        ("acme-web", "-", None, 3, 1, 40, 5, 2)
+    );
+    append(&d.join("records.jsonl"), &line(10));
+    append(&d.join("records.jsonl"), &issue_line(now(), 378, 100, 20));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
+    assert_eq!(today(&d).input, 50, "the row of no issue");
+    let rows = issue_rows(&store, "acme-web");
+    assert_eq!(
+        rows.iter()
+            .map(|g| (g.issue, g.input, g.output))
+            .collect::<Vec<_>>(),
+        [(Some(378), 100, 20)]
+    );
+}
