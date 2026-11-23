@@ -810,6 +810,17 @@ fleet::push::	#1649
 fleet::pull_request::	#1649
 fleet::run::	#1649
 
+# I7 step 17: patrol's tests reach 5 modules. These 8 are private modules
+# now; their items are named through patrol::copy, scan, severity and record.
+patrol::binaries::	#1650
+patrol::clone::	#1650
+patrol::crates::	#1650
+patrol::fetch::	#1650
+patrol::next::	#1650
+patrol::parse::	#1650
+patrol::provenance::	#1650
+patrol::targets::	#1650
+
 # The concierge's draft cards and the press to a filing route never built.
 # A 1.0.x store's draft lines become the concierge's lines when 2.0 opens it.
 Kind::Draft	#1656
@@ -818,5 +829,6 @@ draft::link	#1656
 \bdraftCard\b	#1656
 \bcardOf\b	#1656
 \bfiledNumber\b	#1656
+\bcopyText\b	#1656
 \bcopySelected\b	#1656
 "/drafts/" + id + "/file"	#1656

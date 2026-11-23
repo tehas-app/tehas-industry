@@ -7,14 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use net::now;
-use patrol::copy::Copy;
-use patrol::fetch::Https;
-use patrol::next::{self, Target};
-use patrol::provenance::{Outcome, Tools};
-use patrol::record::{self, Scan, Store};
+use patrol::copy::{self, Copy, Https, Outcome, Tools};
+use patrol::record::{self, Scan, Store, Target};
 use patrol::sandbox::{self, Sandbox};
-use patrol::scan::{Options, Report};
-use patrol::{clone, copy, crates, provenance, scan, targets};
+use patrol::scan::{self, Options, Report};
 
 const USAGE: &str =
     "usage: industry-patrol sync [--target OWNER/NAME --clone DIR] [--dir DIR] [--settings DIR]
@@ -232,13 +228,13 @@ fn settings(a: &Args) -> Result<settings::Settings, String> {
 
 fn sync(a: &Args) -> Result<(), String> {
     let s = settings(a)?;
-    targets::patrol(&s)?;
+    patrol::patrol(&s)?;
     // A target, and the toolchain to fetch its crates with, are checked
     // before anything is downloaded.
     let fetch_for = match (&a.target, a.clones.first()) {
         (Some(target), Some(clone)) => {
             let clone = std::path::Path::new(clone);
-            targets::check(&s, target)?;
+            patrol::check(&s, target)?;
             let toolchain =
                 s.patrol.as_ref().and_then(|p| p.toolchain.clone()).ok_or(
                     "no [patrol] toolchain in industry.toml: the crates cannot be fetched",
@@ -253,7 +249,7 @@ fn sync(a: &Args) -> Result<(), String> {
     };
     let fetch = Https::new()?;
     let tools = Tools::pinned(std::env::consts::ARCH)?;
-    let scanner = provenance::sync_scanner(&a.dir, &tools, &fetch).map_err(old_age)?;
+    let scanner = copy::sync_scanner(&a.dir, &tools, &fetch).map_err(old_age)?;
     let c = copy::sync(&a.dir, &fetch, now()).map_err(old_age)?;
     let m = c.meta();
     for (eco, list) in &m.advisories {
@@ -273,7 +269,7 @@ fn sync(a: &Args) -> Result<(), String> {
         hours(c.age(now()))
     );
     if let Some((target, clone, toolchain)) = fetch_for {
-        match crates::fetch(target, clone, &a.dir, &toolchain, now())? {
+        match scan::fetch(target, clone, &a.dir, &toolchain, now())? {
             Some(f) => println!(
                 "crates: fetched for {target} at {} ({})",
                 f.reference,
@@ -292,7 +288,7 @@ fn scan_cmd(a: &Args) -> Result<(), String> {
         .first()
         .map_or(std::path::Path::new("."), std::path::Path::new);
     let s = settings(a)?;
-    targets::check(&s, target)?;
+    patrol::check(&s, target)?;
     let o = Options {
         dir: a.dir.clone(),
         scanner: patrol::scanner(&a.dir)?,
@@ -329,9 +325,9 @@ fn scan_cmd(a: &Args) -> Result<(), String> {
 
 fn next_cmd(a: &Args, clones: &BTreeMap<String, PathBuf>) -> Result<(), String> {
     let s = settings(a)?;
-    let names = targets::patrolled(&s)?;
+    let names = patrol::patrolled(&s)?;
     for t in clones.keys() {
-        if let Err(why) = targets::check(&s, t) {
+        if let Err(why) = patrol::check(&s, t) {
             eprintln!("industry-patrol: note: --clone of {t} is not read: {why}");
         }
     }
@@ -342,7 +338,7 @@ fn next_cmd(a: &Args, clones: &BTreeMap<String, PathBuf>) -> Result<(), String> 
         .map(|name| {
             let lockfiles = match clones.get(&name) {
                 None => None,
-                Some(dir) => match clone::lockfile_hashes(dir) {
+                Some(dir) => match scan::lockfile_hashes(dir) {
                     Ok(h) => Some(h),
                     Err(e) => {
                         eprintln!("industry-patrol: note: {name}'s lockfiles are not read: {e}");
@@ -353,7 +349,7 @@ fn next_cmd(a: &Args, clones: &BTreeMap<String, PathBuf>) -> Result<(), String> 
             Target { name, lockfiles }
         })
         .collect();
-    match next::due(&list, &records, &copy.index()) {
+    match record::due(&list, &records, &copy.index()) {
         Some(d) => {
             println!("{}", d.target);
             eprintln!("industry-patrol: {} is due: {}", d.target, d.why());
@@ -365,7 +361,7 @@ fn next_cmd(a: &Args, clones: &BTreeMap<String, PathBuf>) -> Result<(), String> 
 
 fn done_cmd(a: &Args, d: &Done) -> Result<(), String> {
     let s = settings(a)?;
-    targets::check(&s, &d.target)?;
+    patrol::check(&s, &d.target)?;
     let r =
         Store::open(&a.dir)?.done(&d.target, d.copy_synced_at, &d.lockfiles, &d.filed, now())?;
     println!(
