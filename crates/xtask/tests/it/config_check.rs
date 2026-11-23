@@ -60,7 +60,7 @@ fn each_instance_is_rewritten_on_a_copy_and_loaded() {
     let dir = checkout(&["acme", "example-org"]);
     let before = files(&dir);
     let scratch = testing::TestDir::new("xtask-config-check-scratch");
-    let checked = xtask::config_check(&dir, &scratch.join("copies"));
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), None);
     assert!(!checked.failed, "{:#?}", checked.lines);
     let changed: Vec<&String> = checked
         .lines
@@ -90,7 +90,7 @@ fn each_instance_is_rewritten_on_a_copy_and_loaded() {
 fn an_instance_that_does_not_load_fails_with_its_reason() {
     let dir = checkout(&["broken", "example-org"]);
     let scratch = testing::TestDir::new("xtask-config-check-scratch");
-    let checked = xtask::config_check(&dir, &scratch.join("copies"));
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), None);
     assert!(checked.failed);
     assert_eq!(
         checked.lines,
@@ -113,7 +113,7 @@ fn each_factory_loaded_has_its_line_before_the_instance() {
     let text = std::fs::read_to_string(&env).unwrap();
     std::fs::write(&env, text.replace("example-org/web", "example-org/api")).unwrap();
     let scratch = testing::TestDir::new("xtask-config-check-scratch");
-    let checked = xtask::config_check(&dir, &scratch.join("copies"));
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), None);
     assert_eq!(
         checked.lines,
         [
@@ -129,7 +129,7 @@ fn a_tree_with_no_instance_fails() {
     let dir = testing::TestDir::new("xtask-config-check-empty");
     std::fs::create_dir_all(dir.join("docs")).unwrap();
     let scratch = testing::TestDir::new("xtask-config-check-scratch");
-    let checked = xtask::config_check(&dir, &scratch.join("copies"));
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), None);
     assert!(checked.failed);
     assert_eq!(checked.lines.len(), 1);
     assert!(
@@ -142,11 +142,11 @@ fn the_instance_is_named_by_its_directory() {
     let dir = checkout(&["example-org"]);
     let one = dir.join("example-org");
     let scratch = testing::TestDir::new("xtask-config-check-scratch");
-    let checked = xtask::config_check(&one, &scratch.join("copies"));
+    let checked = xtask::config_check(&one, &scratch.join("copies"), None);
     assert_eq!(checked.lines, ["pass example-org/web", "pass example-org"]);
     // A directory under an instance is not searched for another.
     copy(&fixtures().join("broken"), &one.join("docs/nested"));
-    let checked = xtask::config_check(&dir, &scratch.join("again"));
+    let checked = xtask::config_check(&dir, &scratch.join("again"), None);
     assert_eq!(checked.lines, ["pass example-org/web", "pass example-org"]);
 }
 
@@ -177,4 +177,240 @@ fn the_exit_status_says_pass_fail_or_no_settings() {
         (code, out.as_str()),
         (Some(1), "fail broken: industry.toml: no [backend]\n")
     );
+}
+
+// --- The render -----------------------------------------------------------------
+
+/// The `models.json` and the roles of provision's models test
+/// (`models_reach_the_pushed_instance_env_and_tehas_setup` in
+/// crates/provision/tests/it/create.rs), on example-org's factory.
+fn with_models(dir: &Path) {
+    let web = dir.join("example-org/factories/web");
+    std::fs::write(
+        web.join("models.json"),
+        r#"{"providers":{"local":{"baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]},"big":{"baseUrl":"https://big.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"coder"}]}}}"#,
+    )
+    .unwrap();
+    let toml = web.join("factory.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(
+        &toml,
+        format!("{text}\n[models]\ndefault = \"coder\"\nops = \"small-model\"\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_render_writes_what_provision_pushes() {
+    let dir = checkout(&["acme", "example-org"]);
+    with_models(&dir);
+    let before = files(&dir);
+    let scratch = testing::TestDir::new("xtask-config-check-scratch");
+    let out = scratch.join("render");
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), Some(&out));
+    assert!(!checked.failed, "{:#?}", checked.lines);
+    let env = std::fs::read_to_string(out.join("web/instance.env")).unwrap();
+    // The block provision's models test pins, in the same order.
+    assert!(
+        env.contains(
+            "# Set by industry from [models].\nPI_ENSEMBLE_SUBAGENT_MODEL=coder\n\
+             PI_ENSEMBLE_SUBAGENT_PROVIDER=big\nPI_ENSEMBLE_MODEL_OPS=small-model\n\
+             PI_ENSEMBLE_PROVIDER_OPS=local\n"
+        ),
+        "{env}"
+    );
+    assert_eq!(
+        env,
+        "TEHAS_REPO=example-org/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"bob\"\n\
+         # Set by industry from [models].\nPI_ENSEMBLE_SUBAGENT_MODEL=coder\n\
+         PI_ENSEMBLE_SUBAGENT_PROVIDER=big\nPI_ENSEMBLE_MODEL_OPS=small-model\n\
+         PI_ENSEMBLE_PROVIDER_OPS=local\n\
+         # Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=2\n\
+         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n",
+        "the size's line stays last"
+    );
+    // The factory's own models.json goes as it is; the millwright's files
+    // never reach an instance, and a factory on the gateway gets industry's
+    // models.json at the gateway, each key named by its variable.
+    let names = |f: &str| -> Vec<String> {
+        let mut n: Vec<String> = std::fs::read_dir(out.join(f))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        n.sort();
+        n
+    };
+    assert_eq!(names("web"), ["instance.env", "models.json"]);
+    assert_eq!(
+        std::fs::read(out.join("web/models.json")).unwrap(),
+        std::fs::read(dir.join("example-org/factories/web/models.json")).unwrap()
+    );
+    assert_eq!(names("acme-web"), ["instance.env", "models.json"]);
+    let gateway = std::fs::read_to_string(out.join("acme-web/models.json")).unwrap();
+    assert!(
+        gateway.contains("\"baseUrl\": \"http://192.0.2.1:8480/main/v1\"")
+            && gateway.contains("\"apiKey\": \"$TEHAS_MODEL_KEY_"),
+        "{gateway}"
+    );
+    let acme = std::fs::read_to_string(out.join("acme-web/instance.env")).unwrap();
+    assert!(acme.ends_with("TEHAS_MAX_CYCLES=1\n"), "{acme}");
+    assert!(settings::secrets_in_env(&acme).is_empty(), "{acme}");
+    assert!(
+        checked.lines.contains(&format!(
+            "rendered example-org/web: {}",
+            out.join("web").display()
+        )),
+        "{:#?}",
+        checked.lines
+    );
+    assert_eq!(files(&dir), before, "the checkout is only read");
+}
+
+#[test]
+fn nothing_is_rendered_for_an_instance_that_fails() {
+    let dir = checkout(&["broken", "example-org"]);
+    let scratch = testing::TestDir::new("xtask-config-check-scratch");
+    let out = scratch.join("render");
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), Some(&out));
+    assert!(checked.failed);
+    assert_eq!(
+        std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+        ["web"],
+        "example-org's web alone; broken's web is not written"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("web/instance.env"))
+            .unwrap()
+            .lines()
+            .next(),
+        Some("TEHAS_REPO=example-org/web")
+    );
+    // A factory the render cannot make fails its instance, and nothing of
+    // that instance is written: here, the app ID is only in the secrets.
+    let dir = checkout(&["example-org"]);
+    let toml = dir.join("example-org/industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replace("[github]\napp_id = 2\n", "")).unwrap();
+    let out = scratch.join("render-no-app");
+    let checked = xtask::config_check(&dir, &scratch.join("copies-no-app"), Some(&out));
+    assert!(checked.failed, "{:#?}", checked.lines);
+    assert!(
+        checked
+            .lines
+            .iter()
+            .any(|l| l.starts_with("fail example-org: web: industry.toml has no [github]")),
+        "{:#?}",
+        checked.lines
+    );
+    assert!(!out.exists(), "nothing written");
+}
+
+#[test]
+fn a_render_inside_the_settings_is_refused() {
+    let dir = checkout(&["example-org"]);
+    let inside = dir.join("example-org/rendered");
+    let scratch = testing::TestDir::new("xtask-config-check-scratch");
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), Some(&inside));
+    assert!(
+        checked.lines.is_empty(),
+        "nothing read: {:#?}",
+        checked.lines
+    );
+    let why = checked.refused.unwrap();
+    assert!(why.contains("inside the settings checkout"), "{why}");
+    assert!(!inside.exists());
+    // A path that only leaves the checkout by its words is still inside.
+    let sneaky = scratch
+        .join("..")
+        .join(dir.file_name().unwrap())
+        .join("out");
+    assert!(!sneaky.starts_with(&*dir));
+    let why = xtask::config_check(&dir, &scratch.join("copies"), Some(&sneaky))
+        .refused
+        .unwrap();
+    assert!(why.contains("inside the settings checkout"), "{why}");
+
+    let settings_arg = dir.display().to_string();
+    let (code, out) = xtask(&[
+        "config-check",
+        "--settings",
+        &settings_arg,
+        "--render",
+        &inside.display().to_string(),
+    ]);
+    assert_eq!((code, out.as_str()), (Some(78), ""));
+    assert!(!inside.exists());
+    let (code, _) = xtask(&["config-check", "--settings", &settings_arg, "--render"]);
+    assert_eq!(code, Some(78), "--render with no value");
+    // A directory that already holds files is refused too.
+    let full = scratch.join("full");
+    std::fs::create_dir_all(full.join("web")).unwrap();
+    let (code, _) = xtask(&[
+        "config-check",
+        "--settings",
+        &settings_arg,
+        "--render",
+        &full.display().to_string(),
+    ]);
+    assert_eq!(code, Some(78), "not empty");
+
+    let out_dir = scratch.join("fresh");
+    let (code, out) = xtask(&[
+        "config-check",
+        "--settings",
+        &settings_arg,
+        "--render",
+        &out_dir.display().to_string(),
+    ]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out_dir.join("web/instance.env").is_file());
+}
+
+/// A factory with an app of its own acts as it, and trusts industry's app
+/// as its millwright: the render writes a stand-in for industry's login,
+/// which provision asks GitHub for and the render cannot.
+#[test]
+fn a_factory_with_its_own_app_is_rendered_with_a_stand_in_millwright() {
+    let dir = checkout(&["example-org"]);
+    let toml = dir.join("example-org/factories/web/factory.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(
+        &toml,
+        format!("{text}\n[github]\napp_id = 77\nslug = \"example-web-app\"\n"),
+    )
+    .unwrap();
+    let scratch = testing::TestDir::new("xtask-config-check-scratch");
+    let out = scratch.join("render");
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), Some(&out));
+    assert!(!checked.failed, "{:#?}", checked.lines);
+    let env = std::fs::read_to_string(out.join("web/instance.env")).unwrap();
+    assert!(
+        env.ends_with(
+            "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
+             # Set by industry: its millwright, industry's app.\n\
+             TEHAS_MILLWRIGHT_APP=industry-app-stand-in[bot]\n\
+             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
+        ),
+        "{env}"
+    );
+}
+
+/// The staging directory each instance is written through is gone after
+/// the render, so `<out>` holds only the factories.
+#[test]
+fn the_render_leaves_no_staging_directory() {
+    let dir = checkout(&["acme", "example-org"]);
+    let scratch = testing::TestDir::new("xtask-config-check-scratch");
+    let out = scratch.join("render");
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), Some(&out));
+    assert!(!checked.failed, "{:#?}", checked.lines);
+    let mut names: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["acme-web", "web"]);
 }

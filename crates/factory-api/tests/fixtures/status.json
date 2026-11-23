@@ -6,7 +6,6 @@
   "state": "pass",
   "reasons": [],
   "paused": {"local": false, "label": false},
-  "allHands": false,
   "limit": {"state": "ok", "cycles": 1, "plan": true, "until": "2026-10-17T14:05:00Z"},
   "running": [{"issue": 12, "since": "2026-10-17T11:20:00Z", "step": "review"}],
   "demand": {"waiting": 2, "oldestWait": 5400},

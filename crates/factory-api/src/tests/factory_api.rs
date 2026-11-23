@@ -211,22 +211,6 @@ fn stale_is_read() {
 }
 
 #[test]
-fn the_all_hands_field_of_tehas_1_is_ignored() {
-    // tehas 1.x sends allHands and tehas 2.0 drops it. Industry no longer
-    // reads it, so any value, or none, parses to the same status.
-    let without = status_with(|v| {
-        v.as_object_mut().unwrap().remove("allHands");
-    })
-    .unwrap();
-    for value in [json!(true), json!(false), Value::Null, json!("yes")] {
-        assert_eq!(
-            status_with(|v| v["allHands"] = value.clone()).unwrap(),
-            without
-        );
-    }
-}
-
-#[test]
 fn each_limit_state() {
     let none = status_with(|v| v["limit"] = json!({"state": "none"})).unwrap();
     assert_eq!(none.limit.state, LimitState::None);

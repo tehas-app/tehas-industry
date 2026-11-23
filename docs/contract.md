@@ -710,9 +710,10 @@ pull requests.
 ### All hands is gone
 
 tehas 2.0 drops all-hands (`tehas:all-hands`, `status.allHands`, the
-feature word `all-hands`). Industry goes first. Priority, the waiting
-limit and the person's hold stay. The distinctive removed names are in
-`retired.names`.
+feature word `all-hands`). Industry went first (#1584), and tehas
+followed in tehas#2881, vendored at bf6a70d3. Priority, the waiting
+limit and the person's hold stay. The distinctive removed names, with
+`tehas:all-hands` and `allHands`, are in `retired.names`.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
@@ -730,11 +731,12 @@ Not on the list, and gone with it:
 - A fresh status that does not say `allHands` was down; it is now up, as
   tehas 2.0 sends none. A stale or missing answer is still down. A tehas
   1.x status that carries `allHands` still parses: `Status` ignores fields
-  it does not know.
+  it does not know (`unknown_fields_are_ignored`).
 - `queue::ticket::label::ALL_HANDS`: industry never wrote
   `tehas:all-hands`, and it no longer requires the label in tehas's
-  `labels.tsv`. `label::DROPPED_UPSTREAM` names it until tehas's All hands
-  step is vendored.
+  `labels.tsv`. tehas's All hands step dropped it from `labels.tsv`, so
+  `label::DROPPED_UPSTREAM` no longer names it. tehas does not delete the
+  label from repositories; a label left on a control issue does nothing.
 
 ### The state check is gone
 

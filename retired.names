@@ -412,15 +412,16 @@ protolab	#1577
 
 # tehas 2.0 drops all-hands (the plan's I9). Industry goes first: the
 # decision's pool rule and its reason, factory-api's Status::all_hands and
-# the all_hands field of a status row go. Neither tehas:all-hands nor
-# allHands is here: tehas still ships both until its All hands step is
-# vendored, queue's label::DROPPED_UPSTREAM names the label until then, and
-# a factory-api test holds that a status carrying the field still parses.
+# the all_hands field of a status row go. tehas:all-hands and allHands
+# followed once tehas's All hands step (tehas#2881) was vendored at
+# bf6a70d3: the label left label::DROPPED_UPSTREAM, the field the fixtures.
 \ball_hands\b	#1584
 \bAllHands\b	#1584
 \bALL_HANDS\b	#1584
 another project is all-hands	#1584
 another factory is all-hands	#1584
+tehas:all-hands	#1610
+\ballHands\b	#1610
 
 # The workshop's GitHub sync, store, board and ports, moved to workshop-sync
 # in #1578: callers name workshop_sync::<module>. The stand-in traits and
@@ -674,6 +675,17 @@ mcp::server	#1605
 \bSchedulePool\b	#1605
 status::schedule	#1605
 no such factory for this key	#1605
+
+# Provision's halves of the pushed instance.env and models.json, now
+# settings::view::push::instance_env and settings::view::push::models.
+\bwith_app_id\b	#1607
+\bmodels_for\b	#1607
+create::gateway_models	#1607
+create::relay_models	#1607
+create::MILLWRIGHT_APP	#1607
+create::MAX_CYCLES	#1607
+create::instance_env	#1607
+
 # I7 step 16, first settings views: the engineer's and industry-fleet's
 # sections moved into settings::view, as view::engineer::Limits and
 # view::fleet::Industry.

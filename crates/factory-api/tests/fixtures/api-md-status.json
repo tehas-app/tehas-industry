@@ -6,7 +6,6 @@
   "state": "warn",
   "reasons": ["The factory is paused."],
   "paused": {"local": true, "label": false},
-  "allHands": false,
   "limit": {"state": "none"},
   "running": [{"issue": 12, "since": "2026-10-17T11:20:00Z", "step": "review"}],
   "demand": {"waiting": 2, "oldestWait": 5400},

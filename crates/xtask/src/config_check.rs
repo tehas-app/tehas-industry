@@ -11,22 +11,101 @@
 //! a factory by its instance and its directory under `factories/`: an
 //! instance that loads says `pass <instance>/<factory>` for each factory
 //! it loaded, then `pass <instance>`, so the lines show what was covered.
+//!
+//! `--render <out>` also writes, for each factory of each instance that
+//! loads, what provision pushes into its container into `<out>/<factory>/`:
+//! the files of its directory tehas reads (`settings::instance_files`), with
+//! `instance.env` as `settings::view::push::instance_env` makes it for `factory
+//! create` and `factory upgrade`, and for a factory on the gateway the
+//! `models.json` `factory create` writes for it, each chosen by
+//! `settings::view::push::files`. tehas's own config check can then run on each
+//! directory. An instance that loads says `rendered <instance>/<factory>:
+//! <path>` for each. Nothing is written for an instance that fails: its
+//! factories are written into a staging directory inside `<out>` and moved
+//! into place only once all are written. The render reads no secret: an app
+//! ID only in industry's secrets fails the instance.
 
 use std::path::{Path, PathBuf};
 
 /// What the check found: its lines, in order, and whether any instance
-/// failed.
+/// failed. `refused` says why nothing was checked when `render` names a
+/// directory the render cannot take, which the command exits 78 for.
 #[derive(Debug, Default)]
 pub struct Checked {
     pub lines: Vec<String>,
     pub failed: bool,
+    pub refused: Option<String>,
 }
+
+/// The login a render writes for industry's app, which a factory with an
+/// app of its own trusts as its millwright. Provision asks GitHub for it
+/// with industry's key; the render reads no key, so it writes this stand-in,
+/// of the shape tehas's rule takes (`<slug>[bot]`).
+const MILLWRIGHT_STAND_IN: &str = "industry-app-stand-in[bot]";
 
 /// Check every instance under `settings`, copying each into `scratch`,
 /// which must not be inside `settings`. A tree with no instance fails: the
-/// check never passes on nothing.
-pub fn config_check(settings: &Path, scratch: &Path) -> Checked {
+/// check never passes on nothing. With `render`, each loaded factory's
+/// pushed form goes into `render/<factory>/`; `render` must be outside
+/// `settings` and empty or missing, else nothing is read and the result is
+/// `refused`.
+pub fn config_check(settings: &Path, scratch: &Path, render: Option<&Path>) -> Checked {
     let mut out = Checked::default();
+    if let Some(why) = render.and_then(|r| render_refused(settings, r)) {
+        out.refused = Some(why);
+        return out;
+    }
+    run(settings, scratch, render, out)
+}
+
+/// Why `render` cannot take a render of `settings`, if it cannot: inside
+/// the checkout, or already holding files. Each path is resolved first, so
+/// a `..` or a link does not hide where it is.
+fn render_refused(settings: &Path, render: &Path) -> Option<String> {
+    let (Ok(settings), Ok(out)) = (resolved(settings), resolved(render)) else {
+        return Some(format!("{} cannot be resolved", render.display()));
+    };
+    if out.starts_with(&settings) {
+        return Some(format!(
+            "{} is inside the settings checkout; render outside it",
+            render.display()
+        ));
+    }
+    match std::fs::read_dir(&out).map(|mut entries| entries.next().is_some()) {
+        Ok(true) => Some(format!(
+            "{} is not empty; render into an empty or new directory",
+            render.display()
+        )),
+        Ok(false) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(format!("{}: {e}", render.display())),
+    }
+}
+
+/// `path` with its longest part that exists made canonical, and the rest
+/// after it as written.
+fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let mut base = path.as_path();
+    let mut rest = Vec::new();
+    loop {
+        match base.canonicalize() {
+            Ok(real) => return Ok(rest.iter().rev().fold(real, |p, part| p.join(part))),
+            Err(e) => {
+                let (Some(parent), Some(name)) = (base.parent(), base.file_name()) else {
+                    return Err(e);
+                };
+                if name == ".." {
+                    return Err(e);
+                }
+                rest.push(name.to_owned());
+                base = parent;
+            }
+        }
+    }
+}
+
+fn run(settings: &Path, scratch: &Path, render: Option<&Path>, mut out: Checked) -> Checked {
     let fail = |out: &mut Checked, name: &str, why: &str| {
         out.lines.push(format!("fail {name}: {why}"));
         out.failed = true;
@@ -58,13 +137,19 @@ pub fn config_check(settings: &Path, scratch: &Path) -> Checked {
     for (i, dir) in found.iter().enumerate() {
         let name = instance_name(settings, dir);
         let copy = scratch.join(i.to_string());
-        match check_one(dir, &copy) {
+        match check_one(dir, &copy, render.map(|r| (r, i))) {
             Ok((changes, factories)) => {
                 for c in changes {
                     out.lines.push(format!("changed {name}: {c}"));
                 }
-                for f in factories {
+                for f in &factories {
                     out.lines.push(format!("pass {name}/{f}"));
+                }
+                if let Some(r) = render {
+                    for f in &factories {
+                        out.lines
+                            .push(format!("rendered {name}/{f}: {}", r.join(f).display()));
+                    }
                 }
                 out.lines.push(format!("pass {name}"));
             }
@@ -83,13 +168,126 @@ type Failed = (Vec<settings::Change>, String);
 
 /// Copy `dir` to `copy` rewritten, and load it: the changes and the
 /// factories loaded, in name order, or the changes made before the reason
-/// it fails.
-fn check_one(dir: &Path, copy: &Path) -> Result<(Vec<settings::Change>, Vec<String>), Failed> {
+/// it fails. With `render`, the render's directory and the instance's
+/// number, each factory's pushed form is written there once every
+/// factory's is made.
+fn check_one(
+    dir: &Path,
+    copy: &Path,
+    render: Option<(&Path, usize)>,
+) -> Result<(Vec<settings::Change>, Vec<String>), Failed> {
     let changes = settings::rewritten_copy(dir, copy).map_err(|e| (Vec::new(), e))?;
-    match settings::load(copy) {
-        Ok(s) => Ok((changes, s.factories.into_keys().collect())),
-        Err(p) => Err((changes, one_line(&p.to_string()))),
+    let s = match settings::load(copy) {
+        Ok(s) => s,
+        Err(p) => return Err((changes, one_line(&p.to_string()))),
+    };
+    if let Some((out, i)) = render {
+        let made = s
+            .factories
+            .values()
+            .map(|f| pushed_form(&s, f).map(|files| (f.name.clone(), files)))
+            .collect::<Result<Vec<_>, String>>();
+        let written = made.and_then(|made| write_forms(out, i, &made));
+        if let Err(why) = written {
+            return Err((changes, why));
+        }
     }
+    Ok((changes, s.factories.into_keys().collect()))
+}
+
+/// A factory's pushed files, each by its name with its bytes.
+type Form = Vec<(String, Vec<u8>)>;
+
+/// The files provision pushes into factory `f`'s instance, by name: those
+/// of its directory tehas reads, `instance.env` as industry pushes it, and
+/// for a factory on the gateway industry's `models.json`
+/// ([`settings::view::push::models`]).
+fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, String> {
+    let at = |e: String| format!("{}: {e}", f.name);
+    let env_path = f.dir.join("instance.env");
+    let text = std::fs::read_to_string(&env_path).map_err(|e| at(format!("instance.env: {e}")))?;
+    let models = s.model_lines(f).map_err(at)?;
+    let app_id = settings::view::push::acting_app_id(s, f, None)
+        .map_err(|e| at(format!("{e} (the render reads no secret)")))?;
+    let size = s
+        .sizes
+        .get(&f.size)
+        .ok_or_else(|| at(format!("no size {}", f.size)))?;
+    let env = settings::view::push::instance_env(
+        &text,
+        &settings::view::push::Pushed {
+            models: &models,
+            app_id,
+            // Due exactly when the factory has an app of its own
+            // (`settings::view::push::Pushed::millwright`).
+            millwright: f.app.as_ref().map(|_| MILLWRIGHT_STAND_IN),
+            concurrency: size.concurrency,
+        },
+    );
+    // The pushed copy names a secret by its variable only; one set in it
+    // would land in the render, and in the factory.
+    let secrets = settings::secrets_in_env(&env);
+    if !secrets.is_empty() {
+        return Err(at(format!(
+            "the pushed instance.env sets {}, which look like secrets",
+            secrets.join(", ")
+        )));
+    }
+    let gateway = settings::view::push::models(s, f).map_err(at)?;
+    settings::view::push::files(f, true)
+        .into_iter()
+        .map(|name| {
+            let bytes = match (name.as_str(), &gateway) {
+                ("instance.env", _) => env.clone().into_bytes(),
+                (settings::MODELS, Some(models)) => models.clone().into_bytes(),
+                _ => std::fs::read(f.dir.join(&name)).map_err(|e| at(format!("{name}: {e}")))?,
+            };
+            Ok((name, bytes))
+        })
+        .collect()
+}
+
+/// Write instance `i`'s factories into `out/<factory>/`. Each is written
+/// into `out/.staging-<i>/` first and moved into place only once all are
+/// written, so a failed write leaves none of the instance's factories. A
+/// rename that fails after them (on one file system, it does not for want
+/// of space) leaves those moved before it. The staging directory goes
+/// either way. A factory already there was written
+/// by another instance of the same name, which is refused rather than
+/// overwritten.
+fn write_forms(out: &Path, i: usize, made: &[(String, Form)]) -> Result<(), String> {
+    for (factory, _) in made {
+        let dir = out.join(factory);
+        if dir.exists() {
+            return Err(format!(
+                "{factory}: {} is already rendered from another instance",
+                dir.display()
+            ));
+        }
+    }
+    let staging = out.join(format!(".staging-{i}"));
+    let staged = stage(&staging, made).and_then(|()| {
+        made.iter().try_for_each(|(factory, _)| {
+            let to = out.join(factory);
+            std::fs::rename(staging.join(factory), &to)
+                .map_err(|e| format!("{}: {e}", to.display()))
+        })
+    });
+    let _ = std::fs::remove_dir_all(&staging);
+    staged
+}
+
+/// Write each factory's files into `staging/<factory>/`.
+fn stage(staging: &Path, made: &[(String, Form)]) -> Result<(), String> {
+    for (factory, files) in made {
+        let dir = staging.join(factory);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for (name, bytes) in files {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn one_line(text: &str) -> String {

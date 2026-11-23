@@ -1562,8 +1562,12 @@ pub fn create<R: Runner>(
         .find(|(n, _)| n == settings::GITHUB_APP_KEY)
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
-    let models = create::relay_models(&g.models, &format!("http://{RELAY_LISTEN}"), &chat.pool)
-        .map_err(Stop::Settings)?;
+    let models = settings::view::push::relay_models(
+        &g.models,
+        &format!("http://{RELAY_LISTEN}"),
+        &chat.pool,
+    )
+    .map_err(Stop::Settings)?;
 
     let bin = l.bin();
     for p in PROGRAMS {
