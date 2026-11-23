@@ -209,7 +209,9 @@ fn past_the_most_kept_the_oldest_etag_goes() {
 async fn a_read_that_began_while_a_write_was_out_is_not_served_after_it() {
     let fake = fake_github::start(fake_github::Script {
         options: json!({"repository": {"issueTypes": {"nodes": [{"id": "T1", "name": "Bug"}]}}}),
-        write_delay_ms: 400,
+        // Long enough that the read below ends while the write is out, on
+        // a machine with more work than cores; the test waits it once.
+        write_delay_ms: 3000,
         ..Default::default()
     });
     let c = std::sync::Arc::new(client(&fake));
@@ -237,7 +239,10 @@ async fn a_read_that_began_while_a_write_was_out_is_not_served_after_it() {
     c.graphql_kept("acme/acme-web", types_query(), name, max)
         .await
         .unwrap();
-    assert!(!writer.is_finished(), "the write was still out");
+    assert!(
+        !writer.is_finished(),
+        "the read ended after the write came back, so this run checked nothing"
+    );
     writer.await.unwrap().unwrap();
     c.graphql_kept("acme/acme-web", types_query(), name, max)
         .await
