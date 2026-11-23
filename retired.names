@@ -786,10 +786,10 @@ theme::business\(	#1643
 CycleId::parse	#1643
 # tehas 2.0 writes reply where 1.x wrote retry-tick (store step 27).
 \bRetryTick\b	#1643
-# I4's events pull request (#PR): wire's copies of tehas's event types gave
+# I4's events pull request (#1646): wire's copies of tehas's event types gave
 # way to tehas_ports::events; an envelope is made with wire::events::envelope,
 # read with rfc3339::read, and the limit's name is FactoryLimitChanged.
-Envelope::of\(	#PR
-rfc3339::parse\(	#PR
-Name::LimitChanged\b	#PR
-Event::LimitChanged\b	#PR
+Envelope::of\(	#1646
+rfc3339::parse\(	#1646
+Name::LimitChanged\b	#1646
+Event::LimitChanged\b	#1646
