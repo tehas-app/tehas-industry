@@ -53,7 +53,6 @@ fn settings() -> Settings {
                 remanufacture: settings::Remanufacture::default(),
                 patrol_product: false,
                 om_outbox: None,
-                retract_links: None,
                 app: None,
             },
         )

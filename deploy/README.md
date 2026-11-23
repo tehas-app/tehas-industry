@@ -1398,13 +1398,8 @@ link, and one whose author the workshop cannot see, is never touched. A link
 that would close a cycle is not written; the workshop log names the cycle
 once, and a person cuts one of its links.
 
-To hold the retraction off for one factory, such as until a person has
-looked at its links, set in its `factory.toml`:
-
-```toml
-[workshop]
-retract_links = false
-```
+The retraction cannot be held off. To keep a link the app wrote, add it
+again as a person: then it is the person's, and it stands.
 
 ### Local work through the gateway
 

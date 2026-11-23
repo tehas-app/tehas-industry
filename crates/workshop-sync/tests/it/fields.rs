@@ -12,10 +12,6 @@ const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-k
 const REPO: &str = "acme/acme-web";
 /// The App's login, as GraphQL names it.
 const APP: &str = "acme-app";
-const RULES: fields::Rules<'static> = fields::Rules {
-    login: APP,
-    retract: true,
-};
 
 /// The options query's `data`: three issue types and, when `priority`, a
 /// Priority field of the kind industry once wrote to.
@@ -151,7 +147,7 @@ fn a_link_already_there_is_not_written_again_even_to_a_closed_issue() {
     let mut i = node(8, "x");
     i["blockedBy"] = json!({"totalCount": 1, "nodes": [link(2, "CLOSED", REPO)]});
     let issues = vec![node(2, "x"), node(5, "x"), i];
-    let plan = fields::plan(&issues, REPO, &v, &Org::default(), RULES, &Value::Null);
+    let plan = fields::plan(&issues, REPO, &v, &Org::default(), APP, &Value::Null);
     let w = plan.iter().find(|w| w.issue == 8).expect("a write for #8");
     assert_eq!(w.changes.add_blocked_by, [5]);
 }
@@ -166,7 +162,7 @@ fn a_person_who_clears_the_app_s_type_is_not_overruled() {
     let f = fields::now(&i, REPO, APP);
     assert_eq!(f.issue_type, None);
     assert!(f.type_by_person, "{f:?}");
-    let plan = fields::plan(&[i], REPO, &view(), &org, RULES, &Value::Null);
+    let plan = fields::plan(&[i], REPO, &view(), &org, APP, &Value::Null);
     assert!(
         plan.is_empty(),
         "the App wrote back a person's removal: {plan:?}"
@@ -201,14 +197,7 @@ fn a_hold_on_no_named_blocker_writes_what_an_empty_wait_writes() {
     let plan_of = |state: State| {
         let mut v = view();
         v.loose.insert(7, item(7, state));
-        fields::plan(
-            &[node(7, "feat: held")],
-            REPO,
-            &v,
-            &org,
-            RULES,
-            &Value::Null,
-        )
+        fields::plan(&[node(7, "feat: held")], REPO, &v, &org, APP, &Value::Null)
     };
     let unreadable = plan_of(State::Unreadable);
     assert_eq!(unreadable, plan_of(State::Waits(vec![])));
@@ -244,7 +233,7 @@ fn the_plan_types_and_links_what_the_queue_knows() {
         by_hand,
         node(99, "not in the queue"),
     ];
-    let plan = fields::plan(&issues, REPO, &view(), &org, RULES, &Value::Null);
+    let plan = fields::plan(&issues, REPO, &view(), &org, APP, &Value::Null);
     let got: BTreeMap<u64, _> = plan.iter().map(|w| (w.issue, w)).collect();
     assert!(!got.contains_key(&99), "{plan:?}");
     assert!(!got.contains_key(&6), "a person's type stands");
@@ -261,7 +250,7 @@ fn the_plan_types_and_links_what_the_queue_knows() {
 fn a_link_names_the_blocking_issue_s_id() {
     let org = Org::default();
     let issues = vec![node(2, "x"), node(3, "x")];
-    let plan = fields::plan(&issues, REPO, &view(), &org, RULES, &Value::Null);
+    let plan = fields::plan(&issues, REPO, &view(), &org, APP, &Value::Null);
     assert_eq!(plan.len(), 1, "{plan:?}");
     assert_eq!(plan[0].issue, 3);
     assert_eq!(plan[0].changes.add_blocked_by, [2]);
@@ -275,7 +264,7 @@ fn a_blocker_this_read_did_not_see_is_not_linked() {
         REPO,
         &view(),
         &Org::default(),
-        RULES,
+        APP,
         &Value::Null,
     );
     assert!(plan.is_empty(), "{plan:?}");
@@ -299,15 +288,7 @@ fn gh(fake: &fake_github::Fake) -> Gh {
 const NOW: i64 = 1_800_000_000;
 
 async fn keep(fake: &fake_github::Fake) -> Result<fields::Report, String> {
-    fields::keep(
-        &gh(fake),
-        REPO,
-        &view(),
-        RULES,
-        &mut Refused::default(),
-        NOW,
-    )
-    .await
+    fields::keep(&gh(fake), REPO, &view(), APP, &mut Refused::default(), NOW).await
 }
 
 #[tokio::test]
@@ -393,7 +374,7 @@ async fn a_repo_that_is_not_owner_name_asks_nothing() {
     let fake = fake_github::start(fake_github::Script::default());
     let mut refused = Refused::default();
     assert!(
-        fields::keep(&gh(&fake), "acme", &view(), RULES, &mut refused, NOW)
+        fields::keep(&gh(&fake), "acme", &view(), APP, &mut refused, NOW)
             .await
             .is_err()
     );
@@ -454,7 +435,7 @@ fn links(fake: &fake_github::Fake) -> usize {
 async fn a_refused_link_is_said_once_and_not_tried_again() {
     let fake = cycle();
     let mut refused = Refused::default();
-    let r = fields::keep(&gh(&fake), REPO, &view(), RULES, &mut refused, NOW)
+    let r = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW)
         .await
         .expect("a refusal for good does not fail the pass");
     assert_eq!(links(&fake), 1);
@@ -464,7 +445,7 @@ async fn a_refused_link_is_said_once_and_not_tried_again() {
     assert!(r.refused[0].contains("would create a cycle"), "{r:?}");
     assert!(!r.refused[0].contains(fake_github::TOKEN));
     for later in [120, 3600, 12 * 3600] {
-        let r = fields::keep(&gh(&fake), REPO, &view(), RULES, &mut refused, NOW + later)
+        let r = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW + later)
             .await
             .unwrap();
         assert!(r.refused.is_empty(), "said again: {r:?}");
@@ -472,7 +453,7 @@ async fn a_refused_link_is_said_once_and_not_tried_again() {
     assert_eq!(links(&fake), 1, "tried again: {:?}", fake.mutations());
     // After the hold it is tried once more.
     let after = NOW + queue::fields::REFUSED_HOLD_SECS;
-    let r = fields::keep(&gh(&fake), REPO, &view(), RULES, &mut refused, after)
+    let r = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, after)
         .await
         .unwrap();
     assert_eq!(links(&fake), 2);
@@ -483,7 +464,7 @@ async fn a_refused_link_is_said_once_and_not_tried_again() {
 async fn a_refused_link_is_tried_again_once_either_issue_changes() {
     let fake = cycle();
     let mut refused = Refused::default();
-    fields::keep(&gh(&fake), REPO, &view(), RULES, &mut refused, NOW)
+    fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW)
         .await
         .unwrap();
     // The blocker's links change: the cycle may be gone.
@@ -493,7 +474,7 @@ async fn a_refused_link_is_tried_again_once_either_issue_changes() {
         fields: vec![page(vec![blocker, typed(3)])],
         ..s
     });
-    fields::keep(&gh(&fake), REPO, &view(), RULES, &mut refused, NOW + 120)
+    fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW + 120)
         .await
         .unwrap();
     assert_eq!(links(&fake), 2);
@@ -504,7 +485,7 @@ async fn a_refused_link_is_tried_again_once_either_issue_changes() {
         fields: vec![page(vec![typed(2), issue])],
         ..s
     });
-    fields::keep(&gh(&fake), REPO, &view(), RULES, &mut refused, NOW + 240)
+    fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW + 240)
         .await
         .unwrap();
     assert_eq!(links(&fake), 3);
@@ -520,7 +501,7 @@ async fn a_failure_that_is_not_a_refusal_is_tried_again() {
     });
     let mut refused = Refused::default();
     for at in [NOW, NOW + 120] {
-        let err = fields::keep(&gh(&fake), REPO, &view(), RULES, &mut refused, at)
+        let err = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, at)
             .await
             .unwrap_err();
         assert!(err.contains("blocked by link of #3"), "{err}");
@@ -531,7 +512,7 @@ async fn a_failure_that_is_not_a_refusal_is_tried_again() {
 #[test]
 fn a_held_link_costs_no_write_and_a_write_left_empty_goes() {
     let issues = vec![typed(2), typed(3)];
-    let plan = fields::plan(&issues, REPO, &view(), &Org::default(), RULES, &Value::Null);
+    let plan = fields::plan(&issues, REPO, &view(), &Org::default(), APP, &Value::Null);
     assert_eq!(plan.len(), 1, "{plan:?}");
     let mut refused = Refused::default();
     let seen = fields::seen(&issues[1], &issues[0], REPO);
@@ -551,7 +532,7 @@ fn a_held_link_leaves_the_type_and_the_other_links() {
     eight["updatedAt"] = json!("2026-11-19T08:00:00Z");
     let issues = vec![typed(2), typed(5), eight];
     let org = fields::org(&options_data(false));
-    let plan = fields::plan(&issues, REPO, &v, &org, RULES, &Value::Null);
+    let plan = fields::plan(&issues, REPO, &v, &org, APP, &Value::Null);
     let mut refused = Refused::default();
     refused.refused(8, 2, fields::seen(&issues[2], &issues[0], REPO), NOW);
     let held = fields::held_back(plan, &issues, REPO, &refused, NOW);
@@ -643,7 +624,7 @@ fn no_chain_link_is_written_between_an_epic_s_parts() {
         REPO,
         &parallel(),
         &Org::default(),
-        RULES,
+        APP,
         &Value::Null,
     );
     assert!(
@@ -664,13 +645,13 @@ fn linked_by(actor: Option<Value>) -> Value {
     i
 }
 
-fn retracted(issue: Value, rules: fields::Rules<'_>, named: &Value) -> Vec<u64> {
+fn retracted(issue: Value, login: &str, named: &Value) -> Vec<u64> {
     let plan = fields::plan(
         &[typed(2), issue],
         REPO,
         &view(),
         &Org::default(),
-        rules,
+        login,
         named,
     );
     plan.iter()
@@ -686,7 +667,7 @@ fn an_app_link_no_marker_names_is_retracted() {
         REPO,
         &view(),
         &Org::default(),
-        RULES,
+        APP,
         &named,
     );
     assert_eq!(plan.len(), 1, "{plan:?}");
@@ -694,10 +675,7 @@ fn an_app_link_no_marker_names_is_retracted() {
     assert_eq!(plan[0].unblocking, ["I_2"]);
     assert!(plan[0].changes.add_blocked_by.is_empty(), "not added back");
     // The App's login as REST gives it is the same account.
-    let rest = fields::Rules {
-        login: "acme-app[bot]",
-        ..RULES
-    };
+    let rest = "acme-app[bot]";
     assert_eq!(retracted(linked_by(Some(actor("bot"))), rest, &named), [2]);
 }
 
@@ -712,10 +690,7 @@ fn only_app_links_are_ever_removed() {
         linked_by(None),
         linked_by(Some(other_bot)),
     ] {
-        assert!(
-            retracted(issue.clone(), RULES, &named).is_empty(),
-            "{issue}"
-        );
+        assert!(retracted(issue.clone(), APP, &named).is_empty(), "{issue}");
     }
     // A person who removed the App's link and added it again owns it.
     let mut again = linked_by(Some(actor("bot")));
@@ -723,24 +698,18 @@ fn only_app_links_are_ever_removed() {
         json!({"__typename": "BlockedByAddedEvent", "actor": actor("person"),
             "blockingIssue": {"number": 2, "repository": {"nameWithOwner": REPO}}}),
     );
-    assert!(retracted(again, RULES, &named).is_empty());
+    assert!(retracted(again, APP, &named).is_empty());
 }
 
 #[test]
 fn an_app_link_stands_while_anything_names_it_or_nothing_is_known() {
     let app = || linked_by(Some(actor("bot")));
     // A marker still names it.
-    assert!(retracted(app(), RULES, &json!({"3": [2]})).is_empty());
+    assert!(retracted(app(), APP, &json!({"3": [2]})).is_empty());
     // Its markers do not read, or the queue's read said nothing of it.
-    assert!(retracted(app(), RULES, &json!({"3": null})).is_empty());
-    assert!(retracted(app(), RULES, &json!({})).is_empty());
-    assert!(retracted(app(), RULES, &Value::Null).is_empty());
-    // The setting is off.
-    let off = fields::Rules {
-        retract: false,
-        ..RULES
-    };
-    assert!(retracted(app(), off, &json!({"3": []})).is_empty());
+    assert!(retracted(app(), APP, &json!({"3": null})).is_empty());
+    assert!(retracted(app(), APP, &json!({})).is_empty());
+    assert!(retracted(app(), APP, &Value::Null).is_empty());
 }
 
 #[test]
@@ -753,7 +722,7 @@ fn a_cycle_closing_add_is_refused_and_kept_to_be_said() {
         REPO,
         &view(),
         &Org::default(),
-        RULES,
+        APP,
         &Value::Null,
     );
     let w = plan
@@ -776,12 +745,12 @@ async fn a_cycle_closing_add_is_never_sent_and_said_once() {
         ..Default::default()
     });
     let mut refused = Refused::default();
-    let r = fields::keep(&gh(&fake), REPO, &view(), RULES, &mut refused, NOW)
+    let r = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW)
         .await
         .unwrap();
     assert_eq!(r.refused.len(), 1, "{r:?}");
     assert!(r.refused[0].contains("cycle"), "{r:?}");
-    let r = fields::keep(&gh(&fake), REPO, &view(), RULES, &mut refused, NOW + 120)
+    let r = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW + 120)
         .await
         .unwrap();
     assert!(r.refused.is_empty(), "said again: {r:?}");
@@ -813,12 +782,12 @@ async fn keep_retracts_the_app_s_link_after_a_sync_says_no_marker_names_it() {
     let gh = gh(&fake);
     // Without the queue's read, nothing says what the markers name.
     let mut refused = Refused::default();
-    fields::keep(&gh, REPO, &view(), RULES, &mut refused, NOW)
+    fields::keep(&gh, REPO, &view(), APP, &mut refused, NOW)
         .await
         .unwrap();
     assert!(fake.mutations().is_empty(), "{:?}", fake.mutations());
     gh.issues(REPO).await.expect("the queue's read");
-    let r = fields::keep(&gh, REPO, &view(), RULES, &mut refused, NOW + 120)
+    let r = fields::keep(&gh, REPO, &view(), APP, &mut refused, NOW + 120)
         .await
         .unwrap();
     assert_eq!(r.written, [3]);
@@ -858,5 +827,5 @@ fn an_issue_whose_comments_the_read_did_not_all_see_names_nothing_known() {
 fn a_person_whose_login_is_the_app_s_slug_keeps_their_link() {
     let named = json!({"3": []});
     let namesake = json!({"__typename": "User", "login": "acme-app"});
-    assert!(retracted(linked_by(Some(namesake)), RULES, &named).is_empty());
+    assert!(retracted(linked_by(Some(namesake)), APP, &named).is_empty());
 }

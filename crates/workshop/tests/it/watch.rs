@@ -172,7 +172,6 @@ pub(crate) async fn pass_on(app: &App, store: &Store, features: Vec<&'static str
         login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
         ordering,
-        retract_links: true,
         index: 0,
         of: 1,
     };

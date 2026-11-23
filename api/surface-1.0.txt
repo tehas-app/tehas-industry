@@ -1281,7 +1281,6 @@ setting factory.toml [release] roll
 setting factory.toml [remanufacture] depth
 setting factory.toml [workshop] milestones
 setting factory.toml [workshop] obeya
-setting factory.toml [workshop] retract_links
 setting factory.toml [workshop] tickets
 setting factory.toml [workshop] wizard
 setting factory.toml pool

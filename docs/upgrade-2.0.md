@@ -101,6 +101,11 @@ In the settings:
 - `[concierge.limits] filed_per_day` in `industry.toml`. The concierge
   files no issues: the ticket wizard files them, under its own
   `[wizard.limits]`. The concierge's other limits stay.
+- `[workshop] retract_links` in a factory's `factory.toml`. The workshop
+  always retracts a "blocked by" link its app wrote that no blocked marker
+  names any more. On a factory that held it `false` it now does so too, and
+  the change names that factory. A person's link still stands; to keep one
+  the app wrote, add it again yourself.
 
 In the secrets, each from industry's own layer and from each factory's
 layer, wherever it is set:
