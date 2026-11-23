@@ -2,7 +2,8 @@
 //! the repository, the account its cycles open pull requests as, where its
 //! MCP server is, and its `MW_TRAITS`, which pick its rubrics. Anything missing stops the start (AGENTS.md rule 2).
 
-use settings::{Engineer, Settings, env_value};
+use settings::env_value;
+use settings::view::engineer::Engineer;
 
 use crate::finder::Target;
 
@@ -24,14 +25,11 @@ pub struct Setup {
 }
 
 /// Each factory of `engineer`, or every problem found.
-pub fn setups(settings: &Settings, engineer: &Engineer) -> Result<Vec<Setup>, Vec<String>> {
+pub fn setups(engineer: &Engineer) -> Result<Vec<Setup>, Vec<String>> {
     let mut problems = Vec::new();
     let mut out = Vec::new();
-    for name in &engineer.factories {
-        let Some(f) = settings.factories.get(name) else {
-            problems.push(format!("factories/{name}: missing"));
-            continue;
-        };
+    for f in &engineer.factories {
+        let name = &f.name;
         if let Err(e) = std::fs::read_to_string(f.dir.join("instance.env")) {
             problems.push(format!("factories/{name}/instance.env: {e}"));
             continue;
@@ -69,7 +67,7 @@ pub fn setups(settings: &Settings, engineer: &Engineer) -> Result<Vec<Setup>, Ve
                 repo: f.repo.clone(),
                 // The factory's own app's login when it has one, else
                 // industry's app's, which GitHub gives the running engineer.
-                login: f.app.as_ref().map(settings::FactoryGithub::login),
+                login: f.login.clone(),
             },
             mcp_url,
             traits,

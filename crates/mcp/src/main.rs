@@ -439,7 +439,7 @@ fn millwright() -> Result<Millwright, String> {
         db: db.unwrap_or(m.tickets),
         login,
         factories,
-        engineer: settings.engineer.is_some(),
+        engineer: settings.engineer_on(),
     })
 }
 
@@ -1375,7 +1375,8 @@ fn scores_verb(project: Option<&str>) -> Result<(), String> {
     let asked = asked(&settings, project.as_ref())?;
     if !settings.engineer {
         return Err(format!(
-            "{MISSING}industry.toml has no [engineer]: no cycle is scored"
+            "{MISSING}{}",
+            settings::view::engineer::NO_ENGINEER
         ));
     }
     let path = match std::env::var("MW_ENGINEER_DB") {
