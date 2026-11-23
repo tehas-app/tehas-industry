@@ -779,7 +779,7 @@ tehas panel set	#1635
 \bsettings::WAREHOUSE_ARCHIVE_KEY\b	#1640
 # I12, old store migrations: the column adds of the wizard's and the
 # workshop's stores, and the drafts.token backfill. 1.0.x made them all.
-\badd_column\b	#PRNUM
+\badd_column\b	#1655
 # I4's tehas pull at T11.6 (#1643): tehas's business.css is pages.css, so the
 # workshop's PAGES_CSS and site::theme::pages name it; wire's own CycleId
 # is tehas-ports' (CycleId::read, not parse).
