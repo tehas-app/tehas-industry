@@ -124,9 +124,11 @@ fn comment_on_434(who: &str, id: u64, body: &str) -> Value {
 }
 
 /// The id of the comment tehas's sample of a planning question names.
+/// The comment that asked tehas's planning sample's question: its
+/// `comment`, not its `id`, which is the store's number of it.
 fn plan_q_id() -> u64 {
     let v: Value = serde_json::from_str(QUESTION_PLAN).unwrap();
-    v["question"]["id"].as_u64().unwrap()
+    v["question"]["comment"].as_u64().unwrap()
 }
 
 /// 434 in a planning session: the turn-1 question answered, then the

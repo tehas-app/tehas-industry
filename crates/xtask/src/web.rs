@@ -58,9 +58,9 @@ pub const THEME: Source = Source {
 /// share, as the pinned tehas release writes them: the base, the top bar, the
 /// panels and the foot. `chat.css` loads after them and keeps only what
 /// differs.
-pub const BUSINESS: Source = Source {
+pub const PAGES: Source = Source {
     dir: "vendor/tehas/host/fun",
-    only: &[site::theme::BUSINESS_NAME],
+    only: &[site::theme::PAGES_NAME],
     pick: &site::theme::SHARED,
     keep_path: false,
 };
@@ -116,7 +116,7 @@ pub const WORKSHOP: Target = Target {
             keep_path: false,
         },
         THEME,
-        BUSINESS,
+        PAGES,
         KIT,
         SOLID,
     ],

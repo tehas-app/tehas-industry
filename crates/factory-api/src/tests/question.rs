@@ -92,6 +92,7 @@ fn the_samples_read_with_their_choices_in_order() {
         panic!("the stop's sample reads");
     };
     assert_eq!((q.issue(), q.id(), q.kind()), (12, 2, QuestionKind::Park));
+    assert_eq!(q.comment(), Some(4003), "the comment that asked it");
     assert_eq!(q.asked_at().to_rfc3339(), "2026-10-17T14:00:20+00:00");
     let offered = |q: &crate::factory::Question| -> Vec<(String, Choice)> {
         q.choices()
@@ -135,7 +136,7 @@ fn the_samples_read_with_their_choices_in_order() {
     let question = &schema["properties"]["question"];
     assert_eq!(
         question["required"],
-        serde_json::json!(["id", "kind", "asked_at", "choices"])
+        serde_json::json!(["id", "kind", "askedAt", "choices"])
     );
     assert_eq!(
         question["properties"]["kind"]["enum"],
@@ -186,7 +187,7 @@ fn a_question_off_the_schema_does_not_read() {
         });
         assert!(gone.is_err(), "{field}");
     }
-    for field in ["id", "kind", "asked_at", "choices"] {
+    for field in ["id", "kind", "askedAt", "choices"] {
         let gone = changed(&|v| {
             v["question"].as_object_mut().unwrap().remove(field);
         });
@@ -206,7 +207,7 @@ fn a_question_off_the_schema_does_not_read() {
         ("/issue", serde_json::json!(13)),
         ("/question/id", serde_json::json!(0)),
         ("/question/kind", serde_json::json!("stop")),
-        ("/question/asked_at", serde_json::json!("yesterday")),
+        ("/question/askedAt", serde_json::json!("yesterday")),
         ("/question/choices/0/label", serde_json::json!("")),
         ("/question/choices/0/choice", serde_json::json!("text")),
         ("/question/choices/0/choice", serde_json::json!("option:21")),

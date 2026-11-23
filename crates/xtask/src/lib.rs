@@ -69,7 +69,7 @@ pub const TEHAS_BRANCH: &str = "refactor/coding-standard-v2";
 pub const INDUSTRY_BRANCH: &str = "refactor/coding-standard-v2";
 
 /// The files taken from the release tarball by exact path. The fonts are
-/// taken by pattern, see [`from_release`]. `business.css` is the factory
+/// taken by pattern, see [`from_release`]. `pages.css` is the factory
 /// dashboard's base, top bar, panel and foot, which the workshop's pages
 /// wear under their own rules. `tehas-logotype.svg` is the wordmark their
 /// top bars draw beside the logo. `host/docs/api.md` is the factory API's
@@ -80,7 +80,7 @@ pub const RELEASE_FILES: [&str; 9] = [
     "host/docs/api.md",
     KEY,
     "host/fun/theme-beesknees26.css",
-    "host/fun/business.css",
+    "host/fun/pages.css",
     "host/fun/favicon.svg",
     "host/fun/tehas-logotype.svg",
     "host/fun/IBMPlex-OFL.txt",

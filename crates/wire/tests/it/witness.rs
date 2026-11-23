@@ -50,7 +50,11 @@ fn said(events: &[Event]) -> Vec<String> {
         .collect()
 }
 
+/// A running cycle as `tehas status` prints it, with its cycle id: the
+/// sample's second line, `12-2`, started at 11:20, and its first, `12-1`,
+/// at 11:19.
 fn running(issue: u64, since: &str) -> factory_api::Running {
+    let attempt = if since.ends_with("11:19:00Z") { 1 } else { 2 };
     factory_api::Running {
         issue,
         since: at(since),
@@ -60,15 +64,18 @@ fn running(issue: u64, since: &str) -> factory_api::Running {
         round: None,
         round_limit: None,
         step_since: None,
+        cycle: Some(format!("{issue}-{attempt}")),
+        how: None,
+        by: None,
     }
 }
 
 #[test]
 fn the_first_read_sets_the_cursor_and_raises_nothing() {
     let mut w = Witness::default();
-    let read = w.history(&history(&[1, 2, 3, 4]));
+    let read = w.history(&history(&[1, 2, 3, 4, 5]));
     assert!(read.events.is_empty());
-    assert_eq!(w.cursor(), Some("1760700300-7-4"));
+    assert_eq!(w.cursor(), Some("1760700300-7-5"));
 }
 
 #[test]
@@ -82,9 +89,9 @@ fn a_first_read_with_no_line_leaves_the_next_line_news() {
     assert_eq!(
         said(&read.events),
         [
-            "cycle.started 12@2025-10-17T11:20:00Z",
-            "cycle.parked 12@2025-10-17T11:20:00Z",
-            "cycle.ended 12@2025-10-17T11:20:00Z",
+            "cycle.started 12-2",
+            "cycle.parked 12-2",
+            "cycle.ended 12-2",
         ]
     );
 }
@@ -93,21 +100,25 @@ fn a_first_read_with_no_line_leaves_the_next_line_news() {
 fn new_lines_raise_in_order_of_at_then_within_a_cycle() {
     let mut w = Witness::default();
     w.history(&history(&[1]));
-    let read = w.history(&history(&[1, 2, 3, 4]));
+    let read = w.history(&history(&[1, 2, 3, 4, 5]));
     assert!(read.gaps.is_empty());
     assert_eq!(
         said(&read.events),
         [
-            "cycle.started 12@2025-10-17T11:20:00Z",
-            "cycle.started 9@2025-10-17T11:21:00Z",
-            "cycle.parked 12@2025-10-17T11:20:00Z",
-            "cycle.ended 12@2025-10-17T11:20:00Z",
-            "cycle.parked 9@2025-10-17T11:21:00Z",
-            "cycle.ended 9@2025-10-17T11:21:00Z",
+            // The start that died without a word (tehas T11.3) has its
+            // start and its end, by when it was last heard from.
+            "cycle.started 5-1",
+            "cycle.started 12-2",
+            "cycle.ended 5-1",
+            "cycle.started 9-1",
+            "cycle.parked 12-2",
+            "cycle.ended 12-2",
+            "cycle.parked 9-1",
+            "cycle.ended 9-1",
         ]
     );
     // The plan line moved the cursor and raised nothing.
-    assert_eq!(w.cursor(), Some("1760700300-7-4"));
+    assert_eq!(w.cursor(), Some("1760700300-7-5"));
 }
 
 #[test]
@@ -116,7 +127,7 @@ fn a_fact_seen_twice_is_raised_once() {
     w.history(&history(&[1]));
     // Seen running first: its start is raised from status.
     let s = w.running(&[running(12, "2025-10-17T11:20:00Z")]);
-    assert_eq!(said(&s.events), ["cycle.started 12@2025-10-17T11:20:00Z"]);
+    assert_eq!(said(&s.events), ["cycle.started 12-2"]);
     assert!(!s.left);
     // The same status again raises nothing.
     assert!(
@@ -129,10 +140,7 @@ fn a_fact_seen_twice_is_raised_once() {
     let read = w.history(&history(&[1, 2]));
     assert_eq!(
         said(&read.events),
-        [
-            "cycle.parked 12@2025-10-17T11:20:00Z",
-            "cycle.ended 12@2025-10-17T11:20:00Z",
-        ]
+        ["cycle.parked 12-2", "cycle.ended 12-2",]
     );
     // A read that overlaps the last one raises nothing more.
     assert!(w.history(&history(&[1, 2])).events.is_empty());
@@ -180,11 +188,7 @@ fn a_gap_in_history_s_numbers_is_reported_and_raises_nothing_for_it() {
     );
     assert_eq!(
         said(&read.events),
-        [
-            "cycle.started 9@2025-10-17T11:21:00Z",
-            "cycle.parked 9@2025-10-17T11:21:00Z",
-            "cycle.ended 9@2025-10-17T11:21:00Z",
-        ]
+        ["cycle.started 9-1", "cycle.parked 9-1", "cycle.ended 9-1",]
     );
 }
 
@@ -199,23 +203,54 @@ fn a_line_s_events_carry_its_fields() {
     assert_eq!(
         data,
         [
-            json!({"blueprint": 12, "started": "2025-10-17T11:19:00Z"}),
-            json!({"blueprint": 12, "started": "2025-10-17T11:19:00Z", "at": "2025-10-17T11:20:00Z",
-                   "step": "develop", "cap": "step-failed:develop", "failureKind": "verify-failed",
-                   "failureCause": "exit-1"}),
-            json!({"blueprint": 12, "started": "2025-10-17T11:19:00Z", "ended": "2025-10-17T11:20:00Z",
-                   "outcome": "failed", "status": 10, "parked": true}),
+            json!({"cycle": "12-1", "blueprint": 12, "started": "2025-10-17T11:19:00Z",
+                   "how": "approved", "by": "alice"}),
+            json!({"cycle": "12-1", "blueprint": 12, "started": "2025-10-17T11:19:00Z",
+                   "at": "2025-10-17T11:20:00Z", "end": "failed", "step": "develop",
+                   "cap": "step-failed:develop", "failureKind": "verify-failed",
+                   "failureCause": "exit-1", "change": 9}),
+            json!({"cycle": "12-1", "blueprint": 12, "started": "2025-10-17T11:19:00Z",
+                   "ended": "2025-10-17T11:20:00Z", "end": "failed", "outcome": "failed",
+                   "status": 10, "parked": true, "change": 9}),
         ]
     );
     // A start from status and one from history are the same fact.
     let mut w = Witness::default();
-    let from_status = w.running(&[running(12, "2025-10-17T11:19:00Z")]).events;
+    let mut r = running(12, "2025-10-17T11:19:00Z");
+    r.how = Some(factory_api::How::Approved);
+    r.by = Some("alice".into());
+    let from_status = w.running(&[r]).events;
     assert_eq!(from_status, [events[0].clone()]);
+}
+
+/// A factory that prints no cycle id keys a cycle by its issue and start,
+/// from status and from history alike.
+#[test]
+fn with_no_cycle_id_a_cycle_is_keyed_by_its_issue_and_start() {
+    let mut h = history(&[2]);
+    h.cycles[0].cycle = None;
+    let events = line_events(&h.cycles[0]).unwrap();
+    assert_eq!(
+        said(&events),
+        [
+            "cycle.started 12@2025-10-17T11:20:00Z",
+            "cycle.parked 12@2025-10-17T11:20:00Z",
+            "cycle.ended 12@2025-10-17T11:20:00Z",
+        ]
+    );
+    let mut r = running(12, "2025-10-17T11:20:00Z");
+    r.cycle = None;
+    let mut w = Witness::default();
+    let from_status = w.running(&[r]).events;
+    assert_eq!(
+        said(&from_status),
+        ["cycle.started 12@2025-10-17T11:20:00Z"]
+    );
 }
 
 #[test]
 fn how_a_cycle_started_is_written_in_2_0_s_words() {
-    // factory-api reads 1.x's `label` as approved; the payload writes it so.
+    // The payload writes tehas 2.0's words.
     let h = history(&[1, 2]);
     let how = h.cycles[0].how.map(How::from);
     assert_eq!(how, Some(How::Approved));

@@ -40,7 +40,7 @@ pub const SOLID_JS: &str = "/assets/solid.445e62f1.js";
 /// `state.js` as the pages name it.
 pub const STATE_JS: &str = "/assets/state.b369a912.js";
 /// `theme-beesknees26.css` as the pages name it.
-pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.e856b083.css";
+pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.d1998a72.css";
 /// `theme-industry.css` as the pages name it.
 pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.e350442f.css";
 

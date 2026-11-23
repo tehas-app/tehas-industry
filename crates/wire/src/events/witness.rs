@@ -19,7 +19,10 @@ use std::collections::BTreeSet;
 use factory_api::{Cycle, CycleKind, History, KnownLimitState, Limit, LimitSet, Running};
 use serde::{Deserialize, Serialize};
 
-use super::{At, CycleEnded, CycleParked, CycleStarted, Event, Key, LimitChanged, Name, Payload};
+use super::{
+    At, CycleEnded, CycleId, CycleParked, CycleStarted, End, Event, How, Key, LimitChanged, Name,
+    Payload,
+};
 
 /// The most (name, key) pairs kept per factory. The oldest by `at` go
 /// first: a cycle's events are all raised within a few polls of its end, and
@@ -167,7 +170,7 @@ impl Witness {
         let mut events: Vec<Event> = Vec::new();
         let mut now = BTreeSet::new();
         for r in running {
-            let p = started_of(r.issue, r.since);
+            let p = started_of(r.issue, r.since, r.cycle.as_deref(), r.how, r.by.as_deref());
             now.insert(p.key());
             if self.first_time(&p) {
                 events.push(p.into());
@@ -313,17 +316,24 @@ impl Witness {
     }
 }
 
-/// `cycle.started` of the cycle of `issue` that started at `started`. The
-/// factory prints neither the cycle id nor how and by whom it started in
-/// `status --json` yet, so a start built from status and one built from a
-/// history line carry the same fields: those two, and the key they make.
-pub(crate) fn started_of(issue: u64, started: At) -> CycleStarted {
+/// `cycle.started` of the cycle of `issue` that started at `started`, with
+/// its id and how and by whom it started as the factory printed them. A
+/// start built from `status --json` and one from its history line carry
+/// the same fields, so they make the same key: the cycle id, or on a
+/// factory that prints none the issue and the start.
+pub(crate) fn started_of(
+    issue: u64,
+    started: At,
+    cycle: Option<&str>,
+    how: Option<factory_api::How>,
+    by: Option<&str>,
+) -> CycleStarted {
     CycleStarted {
-        cycle: None,
+        cycle: cycle.and_then(CycleId::read),
         blueprint: issue,
         started,
-        how: None,
-        by: None,
+        how: how.map(How::from),
+        by: by.map(str::to_owned),
     }
 }
 
@@ -335,15 +345,28 @@ pub fn line_events(line: &Cycle) -> Option<Vec<Event>> {
     let ended = line.ended?;
     let outcome = line.outcome.clone()?;
     let parked = line.parked.unwrap_or(false);
-    let mut events: Vec<Event> = vec![started_of(line.issue, started).into()];
+    let cycle = line.cycle.as_deref().and_then(CycleId::read);
+    // The end word tehas decided, from its closed set; a word that is not
+    // in it is no end, as tehas's spec says a reader takes it.
+    let end: Option<End> = line.end.as_deref().and_then(word);
+    let mut events: Vec<Event> = vec![
+        started_of(
+            line.issue,
+            started,
+            line.cycle.as_deref(),
+            line.how,
+            line.by.as_deref(),
+        )
+        .into(),
+    ];
     if parked {
         events.push(
             CycleParked {
-                cycle: None,
+                cycle,
                 blueprint: line.issue,
                 started,
                 at: ended,
-                end: None,
+                end: line.end.as_deref().and_then(word),
                 step: line.step.clone(),
                 cap: line.cap.clone(),
                 park_reason: line.park_reason.clone(),
@@ -351,28 +374,34 @@ pub fn line_events(line: &Cycle) -> Option<Vec<Event>> {
                 failure_cause: line.failure_cause.clone(),
                 provider: line.provider.unwrap_or(false),
                 repeat: line.repeat.and_then(std::num::NonZeroU32::new),
-                change: None,
+                change: line.change,
             }
             .into(),
         );
     }
     events.push(
         CycleEnded {
-            cycle: None,
+            cycle,
             blueprint: line.issue,
             started,
             ended,
-            recorded: None,
-            end: None,
+            recorded: line.recorded,
+            end,
             outcome,
             status: line.status.and_then(|s| u8::try_from(s).ok()),
             parked,
-            signalled: false,
-            change: None,
+            signalled: line.signalled.unwrap_or(false),
+            change: line.change,
         }
         .into(),
     );
     Some(events)
+}
+
+/// A word of a closed set as its type reads it, or none.
+fn word<'a, T: Deserialize<'a>>(w: &'a str) -> Option<T> {
+    let d = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(w);
+    T::deserialize(d).ok()
 }
 
 /// By `at`, then the order within a cycle; the sort is stable, so the read's

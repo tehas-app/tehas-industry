@@ -101,8 +101,13 @@ async fn turn(fake: &Fake, m: &mut Memory, at: i64, events: &Dispatcher) -> Vec<
     log
 }
 
+/// The sample's second line, cycle `12-2`, as `tehas status` shows it
+/// while it runs: with the id its history line will carry.
 fn running_12() -> factory_api::factory::Output {
-    status(|v| v["running"] = json!([{"issue": 12, "since": "2025-10-17T11:20:00Z"}]))
+    status(|v| {
+        v["running"] = json!([{"issue": 12, "cycle": "12-2", "since": "2025-10-17T11:20:00Z",
+                               "how": "hand"}])
+    })
 }
 
 #[tokio::test]
@@ -127,7 +132,7 @@ async fn a_cycle_s_start_and_end_are_raised_once_and_are_what_its_history_line_s
         .unwrap()
         .retain(|e| e.event.name() != Name::LimitChanged);
     let pushed_start = heard.lock().unwrap()[0].clone();
-    assert_eq!(cycles(&heard), ["a cycle.started 12@2025-10-17T11:20:00Z"]);
+    assert_eq!(cycles(&heard), ["a cycle.started 12-2"]);
 
     // Still running: nothing new, and history is not read again.
     turn(&fake, &mut m, T + 30, &events).await;
@@ -148,10 +153,7 @@ async fn a_cycle_s_start_and_end_are_raised_once_and_are_what_its_history_line_s
     let pushed: Vec<Envelope> = heard.lock().unwrap().clone();
     assert_eq!(
         cycles(&heard),
-        [
-            "a cycle.parked 12@2025-10-17T11:20:00Z",
-            "a cycle.ended 12@2025-10-17T11:20:00Z",
-        ]
+        ["a cycle.parked 12-2", "a cycle.ended 12-2",]
     );
 
     // Pull: the line, read later through the factory API, witnesses the same
@@ -196,9 +198,9 @@ async fn a_cycle_that_started_and_ended_between_two_turns_is_raised_from_history
     assert_eq!(
         cycles(&heard),
         [
-            "a cycle.started 9@2025-10-17T11:21:00Z",
-            "a cycle.parked 9@2025-10-17T11:21:00Z",
-            "a cycle.ended 9@2025-10-17T11:21:00Z",
+            "a cycle.started 9-1",
+            "a cycle.parked 9-1",
+            "a cycle.ended 9-1",
         ]
     );
     // Line 2 was not read: the log says it is missing.
@@ -416,7 +418,7 @@ async fn the_snapshot_keeps_the_newest_events_raised() {
     let kept = recent.envelopes();
     let names: Vec<String> = kept.iter().filter_map(Envelope::id).collect();
     assert!(
-        names.contains(&"a cycle.started 12@2025-10-17T11:20:00Z".to_owned()),
+        names.contains(&"a cycle.started 12-2".to_owned()),
         "{names:?}"
     );
     assert!(kept.iter().all(|e| e.source.is_some()));

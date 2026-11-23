@@ -430,6 +430,16 @@ pub struct Running {
     /// When the step started.
     #[serde(default, deserialize_with = "readable")]
     pub step_since: Option<DateTime<Utc>>,
+    /// The cycle's id, `<issue>-<attempt>`, the one its history line will
+    /// carry (feature `cycle-ids`).
+    #[serde(default, deserialize_with = "readable")]
+    pub cycle: Option<String>,
+    /// How it started.
+    #[serde(default, deserialize_with = "readable")]
+    pub how: Option<How>,
+    /// Who asked for it; none for a cycle run by hand.
+    #[serde(default, deserialize_with = "readable")]
+    pub by: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Running {
@@ -583,6 +593,11 @@ fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Opti
 /// is not one.
 fn count<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     Ok(readable::<D, u32>(d)?.filter(|n| *n >= 1))
+}
+
+/// A number from 1, as an issue's or a change's: none when it is not one.
+fn number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(readable::<D, u64>(d)?.filter(|n| *n >= 1))
 }
 
 /// The same for a count the item cannot do without: the item does not read.
@@ -1337,19 +1352,16 @@ pub fn speaks_v1(json: &str) -> bool {
     serde_json::from_str::<Speaks>(json).is_ok()
 }
 
-/// How a cycle started, history's `how`. tehas 1.x's words read as their
-/// 2.0 names: `label` as [`How::Approved`], `fixer` as [`How::Millwright`].
-/// A word industry does not know is [`How::Unknown`].
+/// How a cycle started, history's and status's `how`. A word industry does
+/// not know is [`How::Unknown`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum How {
-    #[serde(alias = "label")]
     Approved,
     Refresh,
     RetryTick,
     OutageRetry,
-    #[serde(alias = "fixer")]
     Millwright,
     Host,
     Reply,
@@ -1436,6 +1448,28 @@ pub struct Cycle {
     /// stopped exactly as this one did, so 1 on the first repeat.
     #[serde(default, deserialize_with = "count")]
     pub repeat: Option<u32>,
+    /// The cycle's id, `<issue>-<attempt>`, on a work line: the one a
+    /// running cycle has in `tehas status` (feature `cycle-ids`).
+    #[serde(default, deserialize_with = "readable")]
+    pub cycle: Option<String>,
+    /// The end word tehas decided for a work line, from its closed set
+    /// (`offered`, `merged`, `handoff`, `parked`, `failed`, `refused`,
+    /// `stopped`).
+    #[serde(default, deserialize_with = "readable")]
+    pub end: Option<String>,
+    /// The number of the change the line names, whose address is `pr`.
+    #[serde(default, deserialize_with = "number")]
+    pub change: Option<u64>,
+    /// When a line was written after its end: a lost cycle's, whose `ended`
+    /// is when it was last heard from.
+    #[serde(default, deserialize_with = "readable")]
+    pub recorded: Option<DateTime<Utc>>,
+    /// True when a signal stopped the cycle; left out otherwise.
+    #[serde(default, deserialize_with = "readable")]
+    pub signalled: Option<bool>,
+    /// Who asked for the cycle or the turn; none for one run by hand.
+    #[serde(default, deserialize_with = "readable")]
+    pub by: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Cycle {

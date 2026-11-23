@@ -133,7 +133,7 @@ fn the_step_takes_only_the_files_it_names() {
         "host/versions.env",
         KEY,
         "host/fun/theme-beesknees26.css",
-        "host/fun/business.css",
+        "host/fun/pages.css",
         "host/fun/favicon.svg",
         "host/fun/tehas-logotype.svg",
         "host/fun/IBMPlex-OFL.txt",
@@ -144,8 +144,8 @@ fn the_step_takes_only_the_files_it_names() {
         assert!(from_release(take), "{take}");
     }
     for leave in [
-        "host/fun/business.html",
-        "host/fun/business-view.js",
+        "host/fun/index.html",
+        "host/fun/panels.js",
         "host/fun/IBMPlex/x.woff2",
         "host/env.sh",
         "bin/tehas",
