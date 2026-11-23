@@ -44,6 +44,9 @@ fn running() -> Running {
         round: Some(2),
         round_limit: Some(3),
         step_since: Some(at(T0 + 3600)),
+        cycle: None,
+        how: None,
+        by: None,
     }
 }
 
@@ -70,6 +73,12 @@ fn line(kind: CycleKind, started: i64, ended: i64) -> Cycle {
         how: None,
         provider: None,
         repeat: None,
+        cycle: None,
+        end: None,
+        change: None,
+        recorded: None,
+        signalled: None,
+        by: None,
     }
 }
 

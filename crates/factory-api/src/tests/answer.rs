@@ -194,13 +194,13 @@ fn a_choice_reads_from_its_word_and_back() {
 fn the_samples_read() {
     let a = Answered::parse(SAMPLE).unwrap();
     assert_eq!(a.issue, 12);
-    assert_eq!((a.question.id, a.question.kind), (4001, QuestionKind::Park));
+    assert_eq!((a.question.id, a.question.kind), (1, QuestionKind::Park));
     assert_eq!(a.answer.choice, ChoiceWord::Retry);
     assert_eq!(a.answer.option, None);
     assert_eq!(a.answer.by, "alice");
     assert!(!a.replaced);
     let o = Answered::parse(OPTION).unwrap();
-    assert_eq!((o.question.id, o.question.kind), (4002, QuestionKind::Plan));
+    assert_eq!((o.question.id, o.question.kind), (1, QuestionKind::Plan));
     assert_eq!(o.answer.choice, ChoiceWord::Option);
     assert_eq!(o.answer.option, Some(2));
     assert!(o.replaced);

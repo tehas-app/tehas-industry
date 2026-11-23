@@ -36,6 +36,8 @@ members = [
     "crates/workshop-sync",
     "crates/xtask",
 ]
+# A path dependency under the root would join the members on its own.
+exclude = ["vendor/tehas/console/ports"]
 
 [workspace.dependencies]
 # One feature set per dependency, the union of what the crates ask for, so a
@@ -62,6 +64,9 @@ ring = "0.17"
 rpassword = "7"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+# tehas's shared ports, vendored whole by `cargo xtask tehas pull`: built as
+# a path crate and kept out of the members (docs/specs/2026-11-23-taking-tehas-ports.md).
+tehas-ports = { path = "vendor/tehas/console/ports" }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 syn = { version = "2", features = ["extra-traits", "full", "visit"] }

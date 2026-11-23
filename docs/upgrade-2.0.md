@@ -57,6 +57,12 @@ repository first, so the host's checkout and the repository stay the same.
 4. **Check.** `sudo industry doctor` is clean, and `industry status` shows
    every factory.
 
+A cycle that runs through the upgrade has its `cycle.started` raised a
+second time: industry 1.x keyed it by its issue and start, and tehas 2.0
+prints its cycle id, so the start is new to 2.0. Drain the factories first
+(`tehas drain`) to avoid it, or expect one repeated start per running
+cycle.
+
 ## What the upgrade removes
 
 `crates/settings/src/rewrite.rs` owns this list. The list below is what it
@@ -98,6 +104,9 @@ In the settings:
   Industry's millwright starts an issue at most twice after a person
   approved it, a limit of its own. `TEHAS_MILLWRIGHT_APP` stays: industry
   still writes it.
+- `TEHAS_SPEC_PIPE` in a factory's `instance.env`. The spec mark left
+  tehas core in 2.0 (tehas#2892), and tehas drops the setting with a
+  warning. `industry upgrade` removes the line and says so.
 - `TEHAS_TOP` in a factory's `instance.env`. The host panel left tehas
   core in 2.0, and tehas no longer reads it. `tehas top` stays, and
   `tehas update` removes the `tehas-top.service` unit.

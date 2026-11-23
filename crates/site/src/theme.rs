@@ -5,8 +5,8 @@
 //! file, `crates/workshop/assets/theme-industry.css`.
 //!
 //! The workshop's pages also wear the base, the top bar, the panels and the
-//! foot of the factory's dashboard, [`business`]: the rules of the release's
-//! `business.css` they share, picked by selector, so the rest of the
+//! foot of the factory's dashboard, [`pages`]: the rules of the release's
+//! `pages.css` they share, picked by selector, so the rest of the
 //! dashboard's stylesheet never reaches them.
 
 /// The theme's file in the vendored folder, the name `cargo xtask web` hashes.
@@ -83,10 +83,10 @@ pub fn font_file(name: &str) -> Option<(&'static str, &'static [u8])> {
 }
 
 /// The dashboard's stylesheet's file in the vendored folder.
-pub const BUSINESS_NAME: &str = "business.css";
+pub const PAGES_NAME: &str = "pages.css";
 
 /// The factory dashboard's stylesheet as tehas ships it.
-pub const BUSINESS: &str = include_str!("../../../vendor/tehas/host/fun/business.css");
+pub const PAGES: &str = include_str!("../../../vendor/tehas/host/fun/pages.css");
 
 /// The selectors of the dashboard's rules the workshop's pages share, each
 /// as the stylesheet writes it: the base, the top bar, the logo mark, the
@@ -199,8 +199,8 @@ pub fn top_level_rules(css: &str) -> Result<Vec<&str>, String> {
 
 /// The dashboard's rules the workshop's pages share ([`SHARED`]), as the
 /// pinned release writes them.
-pub fn business() -> Result<String, String> {
-    pick(BUSINESS, &SHARED)
+pub fn pages() -> Result<String, String> {
+    pick(PAGES, &SHARED)
 }
 
 #[cfg(test)]
@@ -268,12 +268,12 @@ mod tests {
 
     #[test]
     fn the_dashboard_rules_the_pages_share_are_all_there() {
-        let picked = business().unwrap();
+        let picked = pages().unwrap();
         assert_eq!(picked.matches('{').count(), SHARED.len(), "{picked}");
         // Each is the release's rule as it writes it, and nothing else of the
         // dashboard comes with them.
         for line in picked.lines() {
-            assert!(BUSINESS.contains(line), "{line}");
+            assert!(PAGES.contains(line), "{line}");
         }
         for not in [".topbar nav", ".card", "table", ".state", "@media", ".wrap"] {
             assert!(
@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn the_dashboard_name_is_the_vendored_file() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vendor/tehas/host/fun/");
-        let on_disk = std::fs::read_to_string(format!("{path}{BUSINESS_NAME}")).unwrap();
-        assert_eq!(on_disk, BUSINESS);
+        let on_disk = std::fs::read_to_string(format!("{path}{PAGES_NAME}")).unwrap();
+        assert_eq!(on_disk, PAGES);
     }
 }

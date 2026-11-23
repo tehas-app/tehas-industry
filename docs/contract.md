@@ -180,7 +180,10 @@ about `f` (tehas-obeya#102): `id: <source> <name> <key>`, `event:
 <name>`, `data: <envelope>`, the names and the envelope being tehas's
 events spec's, `source` always `f`. The stream keeps no replay:
 `Last-Event-ID` is ignored, and a page that reconnects gets the queue and
-then only the events raised after it. `events.envelopes.sse` is the
+then only the events raised after it. A cycle's events are keyed by its
+cycle id, which tehas 2.0 prints in both `tehas status` and `tehas
+history` (feature `cycle-ids`); a factory that prints it in neither keys
+them by the issue and the start, and a reader expects both or neither. `events.envelopes.sse` is the
 sample, and `obeya_routes.rs`
 (`the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec`) holds
 each envelope to tehas's spec, with the fields that wait for tehas's T11

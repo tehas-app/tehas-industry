@@ -1760,6 +1760,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-ports"
+version = "0.0.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "testing"
 version = "0.1.0"
 dependencies = [
@@ -2232,6 +2239,7 @@ dependencies = [
  "queue",
  "serde",
  "serde_json",
+ "tehas-ports",
 ]
 
 [[package]]

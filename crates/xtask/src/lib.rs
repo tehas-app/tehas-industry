@@ -14,9 +14,9 @@
 //! names where the files are from, which industry includes as it is.
 //!
 //! The release tarball is checked against the release key already trusted
-//! (the vendored one, or `--key` for the first pull or a new key). `api/` is
-//! not in the tarball, so it comes from the source of the tag's commit,
-//! fetched from GitHub by that commit's hash.
+//! (the vendored one, or `--key` for the first pull or a new key). `api/` and
+//! the ports crate ([`PORTS`]) are not in the tarball, so they come from the
+//! source of the tag's commit, fetched from GitHub by that commit's hash.
 //!
 //! The front-end kit (`host/fun/kit/`) comes with the release from the tag
 //! that first ships it. Until then `cargo xtask tehas kit <checkout>` takes
@@ -69,7 +69,7 @@ pub const TEHAS_BRANCH: &str = "refactor/coding-standard-v2";
 pub const INDUSTRY_BRANCH: &str = "refactor/coding-standard-v2";
 
 /// The files taken from the release tarball by exact path. The fonts are
-/// taken by pattern, see [`from_release`]. `business.css` is the factory
+/// taken by pattern, see [`from_release`]. `pages.css` is the factory
 /// dashboard's base, top bar, panel and foot, which the workshop's pages
 /// wear under their own rules. `tehas-logotype.svg` is the wordmark their
 /// top bars draw beside the logo. `host/docs/api.md` is the factory API's
@@ -80,7 +80,7 @@ pub const RELEASE_FILES: [&str; 9] = [
     "host/docs/api.md",
     KEY,
     "host/fun/theme-beesknees26.css",
-    "host/fun/business.css",
+    "host/fun/pages.css",
     "host/fun/favicon.svg",
     "host/fun/tehas-logotype.svg",
     "host/fun/IBMPlex-OFL.txt",
@@ -180,9 +180,27 @@ pub fn from_release(path: &str) -> bool {
             .is_some_and(|rest| rest.ends_with(".woff2") && !rest.contains('/'))
 }
 
+/// Where tehas's ports crate is, in tehas's source and in [`VENDOR`].
+/// Industry builds it as a path crate, so it comes whole: its manifest,
+/// `src/` with the laws and fakes, and `tests/`
+/// (docs/specs/2026-11-23-taking-tehas-ports.md).
+pub const PORTS: &str = "console/ports/";
+
 /// A path inside the source archive, below its top folder, is one to take.
 pub fn from_source(path: &str) -> bool {
-    path.starts_with("api/") && path.len() > "api/".len()
+    ["api/", PORTS]
+        .iter()
+        .any(|dir| path.starts_with(dir) && path.len() > dir.len() && !path.ends_with('/'))
+}
+
+/// The source's files have tehas's ports crate: its manifest and its lib.
+fn check_ports(files: &BTreeMap<String, Vec<u8>>, what: &str) -> Result<(), String> {
+    for want in ["Cargo.toml", "src/lib.rs"] {
+        if !files.contains_key(&format!("{PORTS}{want}")) {
+            return Err(format!("{what} has no {PORTS}{want}"));
+        }
+    }
+    Ok(())
 }
 
 /// Lowercase hex SHA-256.
@@ -793,9 +811,10 @@ pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>
     let commit = tag_commit(&String::from_utf8_lossy(&listed), tag)?;
     let source = fetch(&source_url(&commit))?;
     let api = untar(&source, from_source)?;
-    if api.is_empty() {
+    if !api.keys().any(|p| p.starts_with("api/")) {
         return Err(format!("{REPO} has no api/ at {tag}"));
     }
+    check_ports(&api, &format!("{REPO} at {tag}"))?;
     files.extend(api);
     let pin = Pin::Tag {
         tag: tag.to_owned(),
@@ -871,9 +890,10 @@ pub fn take_commit(
 ) -> Result<(Manifest, BTreeMap<String, Vec<u8>>), String> {
     let files = untar(source, |p| from_release(p) || from_source(p))?;
     check_release_files(&files, &format!("{REPO} at commit {commit}"), key)?;
-    if !files.keys().any(|p| from_source(p)) {
+    if !files.keys().any(|p| p.starts_with("api/")) {
         return Err(format!("{REPO} has no api/ at commit {commit}"));
     }
+    check_ports(&files, &format!("{REPO} at commit {commit}"))?;
     let pin = Pin::Commit {
         branch: TEHAS_BRANCH.to_owned(),
     };

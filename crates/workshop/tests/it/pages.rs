@@ -14,8 +14,8 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assets::{
-    BUSINESS_CSS, CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS,
-    LANDING_JS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
+    CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS, LANDING_JS,
+    PAGES_CSS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
 };
 use workshop::pages;
 use workshop::web::App;
@@ -216,7 +216,7 @@ async fn chat_page_is_served() {
         "<link rel=\"modulepreload\" href=\"/swap.js\">".to_owned(),
         // The kit's rules lay the islands out before they draw.
         format!(
-            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{BUSINESS_CSS}\">\n\
+            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{PAGES_CSS}\">\n\
              <link rel=\"stylesheet\" href=\"{KIT_CSS}\">\n\
              <link rel=\"stylesheet\" href=\"{THEME_INDUSTRY_CSS}\">\n<link rel=\"stylesheet\" href=\"{CHAT_CSS}\">"
         ),
@@ -298,11 +298,11 @@ async fn chat_page_is_served() {
     }
     // Of the factory dashboard's stylesheet, only the rules the pages share
     // with it, which is what its name holds the hash of.
-    let business = s.get(BUSINESS_CSS, "chat.example.org").await;
-    assert_eq!(business.cache, "public, max-age=31536000, immutable");
-    assert_eq!(business.text(), site::theme::business().unwrap());
-    assert!(business.text().starts_with("* { box-sizing: border-box; }"));
-    assert!(!business.text().contains(".topbar nav"));
+    let pages = s.get(PAGES_CSS, "chat.example.org").await;
+    assert_eq!(pages.cache, "public, max-age=31536000, immutable");
+    assert_eq!(pages.text(), site::theme::pages().unwrap());
+    assert!(pages.text().starts_with("* { box-sizing: border-box; }"));
+    assert!(!pages.text().contains(".topbar nav"));
     // The theme is the pinned tehas release's, naming its fonts where this
     // server keeps them, and every font it names is served.
     let theme = s

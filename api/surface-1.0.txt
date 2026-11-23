@@ -117,8 +117,12 @@ factory-api enum factory::QuestionOutcome
 factory-api enum mcp::DecisionKind
 factory-api field Api::repo
 factory-api field Api::tehas
+factory-api field Cycle::by
 factory-api field Cycle::cap
+factory-api field Cycle::change
 factory-api field Cycle::cursor
+factory-api field Cycle::cycle
+factory-api field Cycle::end
 factory-api field Cycle::ended
 factory-api field Cycle::failure_cause
 factory-api field Cycle::failure_kind
@@ -130,8 +134,10 @@ factory-api field Cycle::park_reason
 factory-api field Cycle::parked
 factory-api field Cycle::pr
 factory-api field Cycle::provider
+factory-api field Cycle::recorded
 factory-api field Cycle::repeat
 factory-api field Cycle::round
+factory-api field Cycle::signalled
 factory-api field Cycle::started
 factory-api field Cycle::status
 factory-api field Cycle::step
@@ -197,6 +203,9 @@ factory-api field Room::slice
 factory-api field RukasVersion::behind
 factory-api field RukasVersion::latest
 factory-api field RukasVersion::version
+factory-api field Running::by
+factory-api field Running::cycle
+factory-api field Running::how
 factory-api field Running::issue
 factory-api field Running::round
 factory-api field Running::round_limit
@@ -397,6 +406,7 @@ factory-api method factory::Output::ok
 factory-api method factory::Output::status
 factory-api method factory::Question::asked_at
 factory-api method factory::Question::choices
+factory-api method factory::Question::comment
 factory-api method factory::Question::id
 factory-api method factory::Question::issue
 factory-api method factory::Question::kind
@@ -513,7 +523,6 @@ factory-api variant How::Millwright
 factory-api variant How::OutageRetry
 factory-api variant How::Refresh
 factory-api variant How::Reply
-factory-api variant How::RetryTick
 factory-api variant How::Unknown
 factory-api variant KnownLimitState::Expired
 factory-api variant KnownLimitState::None

@@ -9,117 +9,20 @@
 //! of a park, `set` of a limit. tehas's T11 build prints them; the industry
 //! events spec lists each.
 
-use std::fmt;
 use std::num::NonZeroU32;
 
 use factory_api::KnownLimitState;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use super::{At, Event, Key, Name, Payload, rfc3339};
 
-/// `<blueprint>-<attempt>`, the identity of one cycle within one store:
-/// `12-3`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct CycleId {
-    pub blueprint: u64,
-    pub attempt: NonZeroU32,
-}
+/// `<blueprint>-<attempt>`, the identity of one cycle within one store
+/// (`12-3`): tehas's own type, which says what an id is.
+pub use tehas_ports::events::CycleId;
 
-impl fmt::Display for CycleId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}-{}", self.blueprint, self.attempt)
-    }
-}
-
-impl CycleId {
-    /// `12-3` as a cycle id: two whole numbers from 1, joined with `-`.
-    pub fn parse(text: &str) -> Option<CycleId> {
-        let (b, a) = text.split_once('-')?;
-        let digits =
-            |s: &str| !s.is_empty() && s.len() <= 9 && s.bytes().all(|c| c.is_ascii_digit());
-        if !digits(b) || !digits(a) || b.starts_with('0') || a.starts_with('0') {
-            return None;
-        }
-        Some(CycleId {
-            blueprint: b.parse().ok()?,
-            attempt: a.parse().ok()?,
-        })
-    }
-}
-
-impl Serialize for CycleId {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for CycleId {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(d)?;
-        CycleId::parse(&text).ok_or_else(|| serde::de::Error::custom("not a cycle id"))
-    }
-}
-
-/// The closed set of ends. Exhaustive: a new word is a major change.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum End {
-    Offered,
-    Merged,
-    Handoff,
-    Parked,
-    Failed,
-    Refused,
-    Stopped,
-}
-
-/// The ends that stop for a person.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Stop {
-    Handoff,
-    Parked,
-    Failed,
-    Refused,
-}
-
-/// What started a cycle, in 2.0's words. May grow: a word this copy does not
-/// know is `Unknown`. factory-api reads 1.x's words (`label`, `fixer`) into
-/// these; the payload writes only these.
-#[non_exhaustive]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum How {
-    Approved,
-    Refresh,
-    RetryTick,
-    OutageRetry,
-    Millwright,
-    Host,
-    Reply,
-    Answer,
-    Hand,
-    #[serde(other)]
-    Unknown,
-}
-
-impl From<factory_api::How> for How {
-    fn from(h: factory_api::How) -> How {
-        use factory_api::How as F;
-        match h {
-            F::Approved => How::Approved,
-            F::Refresh => How::Refresh,
-            F::RetryTick => How::RetryTick,
-            F::OutageRetry => How::OutageRetry,
-            F::Millwright => How::Millwright,
-            F::Host => How::Host,
-            F::Reply => How::Reply,
-            F::Answer => How::Answer,
-            F::Hand => How::Hand,
-            _ => How::Unknown,
-        }
-    }
-}
+/// The closed set of ends, the ends that stop for a person and what started
+/// a cycle: tehas-ports' own words, which factory-api reads too.
+pub use tehas_ports::events::{End, How, Stop};
 
 /// What kind of question: a park's or a planning session's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

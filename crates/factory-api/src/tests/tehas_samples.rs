@@ -136,7 +136,7 @@ fn a_quiet_factory() {
 #[test]
 fn the_history_sample_parses() {
     let h = History::parse(HISTORY).unwrap();
-    assert_eq!(h.cycles.len(), 4);
+    assert_eq!(h.cycles.len(), 5);
     let work = &h.cycles[0];
     assert_eq!((work.kind, work.issue), (CycleKind::Work, 12));
     assert_eq!(
@@ -162,11 +162,17 @@ fn the_history_sample_parses() {
     assert_eq!(work.cursor.as_deref(), Some("1760700000-12-1"));
     assert_eq!(work.failure_cause.as_deref(), Some("exit-1"));
     assert_eq!(work.repeat, None);
-    assert_eq!(
-        work.how,
-        Some(crate::How::Approved),
-        "1.x's label reads as approved"
-    );
+    assert_eq!(work.cycle.as_deref(), Some("12-1"));
+    assert_eq!(work.end.as_deref(), Some("failed"));
+    assert_eq!(work.change, Some(9));
+    assert_eq!((work.recorded, work.signalled), (None, None));
+    assert_eq!(work.how, Some(crate::How::Approved));
+    // 1.x's words are gone: tehas 2.0's store step wrote them as 2.0's.
+    for old in ["label", "fixer", "retry-tick"] {
+        let line = HISTORY.replacen(r#""how": "approved""#, &format!(r#""how": "{old}""#), 1);
+        let h = History::parse(&line).unwrap();
+        assert_eq!(h.cycles[0].how, Some(crate::How::Unknown), "{old}");
+    }
     assert_eq!(h.cycles[1].repeat, Some(1));
     assert_eq!(h.cycles[1].how, Some(crate::How::Hand));
     assert_eq!(
@@ -174,7 +180,19 @@ fn the_history_sample_parses() {
             .iter()
             .map(|c| c.cursor.as_deref().and_then(crate::cursor_seq))
             .collect::<Vec<_>>(),
-        [Some(1), Some(2), Some(3), Some(4)]
+        [Some(1), Some(2), Some(3), Some(4), Some(5)]
+    );
+    assert_eq!(h.cycles[2].signalled, Some(true));
+    // A start that died without a word has its line, written after its end.
+    let lost = &h.cycles[3];
+    assert_eq!((lost.issue, lost.outcome.as_deref()), (5, Some("lost")));
+    assert_eq!(
+        (lost.cycle.as_deref(), lost.end.as_deref()),
+        (Some("5-1"), Some("failed"))
+    );
+    assert_eq!(
+        lost.recorded.map(|t| t.timestamp()),
+        Some(unix("2025-10-17T11:23:00Z"))
     );
     // A cycle that leaves out what it does not know reads as unknown.
     let short = &h.cycles[2];
@@ -188,14 +206,15 @@ fn the_history_sample_parses() {
         (short.repeat, short.failure_cause.as_deref()),
         (None, Some("findings-open"))
     );
-    let plan = &h.cycles[3];
+    let plan = &h.cycles[4];
     assert_eq!(
         (plan.kind, plan.issue, plan.turn),
         (CycleKind::Plan, 7, Some(1))
     );
     assert_eq!(plan.step, None);
     assert_eq!((plan.status, plan.cap.as_deref()), (Some(0), None));
-    assert_eq!(h.next.as_deref(), Some("1760700300-7-4"));
+    assert_eq!((plan.cycle.as_deref(), plan.end.as_deref()), (None, None));
+    assert_eq!(h.next.as_deref(), Some("1760700300-7-5"));
 
     let none = History::parse(NO_HISTORY).unwrap();
     assert!(none.cycles.is_empty());
@@ -206,14 +225,14 @@ fn the_history_sample_parses() {
 #[test]
 fn the_history_sample_reads_as_whole_lines() {
     let h = HistoryLines::parse(HISTORY).unwrap();
-    assert_eq!(h.cycles.len(), 4);
+    assert_eq!(h.cycles.len(), 5);
     assert_eq!(h.cycles[0]["failureCause"], "exit-1");
     assert_eq!(h.cycles[2]["parkReason"], "findings-open");
     assert_eq!(
         crate::line_ended(&h.cycles[1]).map(|t| t.timestamp()),
         Some(unix("2025-10-17T11:21:00Z"))
     );
-    assert_eq!(h.next.as_deref(), Some("1760700300-7-4"));
+    assert_eq!(h.next.as_deref(), Some("1760700300-7-5"));
 }
 
 /// `tehas disk --cycles --json`: each cycle's figures, and a figure tehas

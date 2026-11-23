@@ -279,7 +279,7 @@ fn every_name_is_written_and_read_back_unchanged() {
         question: 4001,
         kind: QuestionKind::Park,
         blueprint: 12,
-        cycle: wire::events::CycleId::parse("12-3"),
+        cycle: wire::events::CycleId::read("12-3"),
         asked_at: at("2026-11-22T13:20:00Z"),
         choices: vec![QuestionChoice {
             choice: "retry".to_owned(),

@@ -847,14 +847,17 @@ pub fn view(p: &Page<'_>) -> Value {
 }
 
 /// The logbook with the comment of the question that waits as a `question`
-/// entry: `tehas question` names that comment by its id, which is the
-/// entry's. A comment it does not name is no question, whatever it says.
+/// entry: `tehas question` names that comment by its id (`comment`), which
+/// is the entry's. A comment it does not name is no question, whatever it
+/// says, and a question the store keeps no comment for marks none.
 /// The ticket view is the one owner of the kind, since only it asks the
 /// factory: [`whole`], [`entry`] and [`logbook`] mark no question, nor do
 /// the assistant's `read_ticket` and `read_entry` or Obeya's entry route.
 fn with_question(mut entries: Vec<Value>, asked: &Asked) -> Vec<Value> {
-    if let Asked::Read(QuestionOutcome::Waits { question }) = asked {
-        let id = question.id().to_string();
+    if let Asked::Read(QuestionOutcome::Waits { question }) = asked
+        && let Some(comment) = question.comment()
+    {
+        let id = comment.to_string();
         for e in entries
             .iter_mut()
             .filter(|e| e["id"] == id.as_str() && e["kind"] == "")
