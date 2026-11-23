@@ -209,7 +209,7 @@ impl Store {
                 other => break other.map_err(failed)?,
             }
         };
-        if version < VERSION {
+        if (1..VERSION).contains(&version) {
             return Err(format!(
                 "{name}: schema version {version} is from before industry 1.0, and 2.0 reads \
                  only {VERSION}: read it once with industry 1.0.x, which moves it up, or \

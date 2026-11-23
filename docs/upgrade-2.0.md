@@ -166,11 +166,17 @@ sudo industry secrets unset INDUSTRY_CHAT_APP_KEY --factory acme-web
 `usage.db`, beside the gateway's records, is read as 1.0.x left it. Every
 release from 0.9.0 to 1.0.x moved an older file up when it opened it: the
 loop does at each turn that has a budget to hold, and the workshop does
-for each factory while it runs. 2.0 moves nothing. A file that no such
+every few seconds while it runs. 2.0 moves nothing. A file that no such
 release ever opened is refused, by its path and its schema version, and
-is left as it is. Let 1.0.x read it once before the upgrade (open the
-workshop's token panel), or delete it: the totals then start again from
-the records files that are still there.
+is left as it is. While it is refused, a turn of the loop cannot read the
+totals, so it holds every factory and pool that has a budget, and the
+workshop's token panel shows a failed read.
+
+Such a file is one that 0.8.x or older made, on a host that since had no
+running workshop and no budget. Let 1.0.x read it once before the upgrade:
+a running workshop does, and so does the gate's `usage --json <factory>`.
+Or delete it: the totals then start again from the records files that
+are still there.
 
 ## Going back
 

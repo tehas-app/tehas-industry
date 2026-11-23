@@ -772,6 +772,10 @@ tehas panel set	#1635
 # makes version 4 and reads only it; 1.0.x moved every older file up.
 \bTOTALS_1\b	#1653
 \bMOVED_FROM\b	#1653
+\bFIRST_VERSION\b	#1653
+\bCOPY_1\b	#1653
+\bCOPY_2\b	#1653
+\bCOPY_3\b	#1653
 \bCOPY_3_NO_ISSUE\b	#1653
 # I7 step 16, provision's views: [disk]'s types moved into
 # settings::view::disk as Section and Line, and [archive] and [warehouse]'s
