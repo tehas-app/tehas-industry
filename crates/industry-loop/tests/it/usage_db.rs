@@ -606,12 +606,11 @@ fn a_database_from_a_later_version_does_not_open() {
     assert!(e.contains("version"), "{e}");
 }
 
-#[test]
-fn a_database_of_version_1_moves_up_and_keeps_every_total() {
-    let d = dir();
-    {
-        let old = Connection::open(d.join("usage.db")).unwrap();
-        old.execute_batch(
+/// The tables of version 1 with one day's row, at `user_version` `version`.
+fn old_tables(d: &TestDir, version: i64) {
+    Connection::open(d.join("usage.db"))
+        .unwrap()
+        .execute_batch(&format!(
             "CREATE TABLE totals (
                span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
                pool TEXT NOT NULL, model TEXT NOT NULL,
@@ -621,68 +620,127 @@ fn a_database_of_version_1_moves_up_and_keeps_every_total() {
              CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              INSERT INTO totals VALUES ('day', '2026-11-01', 'acme-web', 'main', 'm', 3, 1, 40, 5, 2);
              INSERT INTO kv VALUES ('offset', '0');
-             PRAGMA user_version = 1;",
+             PRAGMA user_version = {version};"
+        ))
+        .unwrap();
+}
+
+/// What `old_tables` made is still there: its version, its one row and the
+/// columns it had.
+fn assert_untouched(d: &TestDir, version: i64) {
+    let db = Connection::open(d.join("usage.db")).unwrap();
+    let found: i64 = db
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(found, version);
+    let (rows, input): (i64, i64) = db
+        .query_row("SELECT count(*), sum(input) FROM totals", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((rows, input), (1, 40));
+    let columns: i64 = db
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('totals')",
+            [],
+            |r| r.get(0),
         )
         .unwrap();
+    assert_eq!(columns, 10, "the table of version 1, as it was");
+}
+
+/// Industry 2.0 updates from 1.0.x only, and every release from 0.9.0 on
+/// moved an older file up to 4 when it opened it. A file no such release
+/// opened is refused with what to do, and nothing in it changes.
+#[test]
+fn a_database_older_than_1_0_is_refused_and_left_as_it_is() {
+    for version in 1..=3 {
+        let d = dir();
+        old_tables(&d, version);
+        let e = Store::open(&d.join("usage.db")).err().expect("refused");
+        assert!(
+            e.contains(&format!(
+                "schema version {version} is from before industry 1.0"
+            )),
+            "{e}"
+        );
+        assert!(e.contains("industry 1.0.x"), "{e}");
+        assert_untouched(&d, version);
     }
+}
+
+/// A file from before the version was kept has tables and says 0, which is
+/// what a new file says. It is refused, not made again over its rows.
+#[test]
+fn a_database_of_version_0_with_old_tables_is_refused_not_overwritten() {
+    let d = dir();
+    old_tables(&d, 0);
+    assert!(Store::open(&d.join("usage.db")).is_err());
+    assert_untouched(&d, 0);
+}
+
+/// A database made from `sql`, a dump of what industry v1.0.0 left on disk.
+fn left_by_1_0_0(sql: &str) -> TestDir {
+    let d = dir();
+    Connection::open(d.join("usage.db"))
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+    d
+}
+
+/// The guard on dropping the moves from 1 to 4: a file v1.0.0 made opens
+/// under 2.0 as it is, keeps its totals and its place, and reads on.
+#[test]
+fn a_database_as_1_0_0_made_it_opens_and_reads_on() {
+    let d = left_by_1_0_0(include_str!("../fixtures/usage-1.0.0-new.sql"));
+    assert_eq!(today(&d).input, 10);
+    // The record v1.0.0 read, which its offset is past, and one more.
+    append(&d.join("records.jsonl"), &line(10));
+    append(&d.join("records.jsonl"), &streamed(now(), 100, 2_000));
+    let r = catch_up(&d);
+    assert_eq!((r.first_error, r.unreadable), (None, 0));
+    let day = today(&d);
+    assert_eq!(
+        (day.requests, day.input, day.timed, day.rate_sum),
+        (2, 20, 1, 50_000),
+        "the first record is not counted again"
+    );
+}
+
+/// And one an older release made, which v1.0.0 moved up when it opened it:
+/// the totals it carried are there, and a new record adds to them.
+#[test]
+fn a_database_1_0_0_moved_up_opens_and_keeps_every_total() {
+    let d = left_by_1_0_0(include_str!("../fixtures/usage-1.0.0-grown.sql"));
     let day = today(&d);
     assert_eq!(
         (
             day.factory.as_str(),
             day.person.as_str(),
+            day.issue,
             day.requests,
             day.unknown,
             day.input,
             day.output,
             day.cached
         ),
-        ("acme-web", "-", 3, 1, 40, 5, 2)
+        ("acme-web", "-", None, 3, 1, 40, 5, 2)
     );
-    let version: i64 = Connection::open(d.join("usage.db"))
-        .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 4);
-    // Reading on adds to the same row.
     append(&d.join("records.jsonl"), &line(10));
+    append(&d.join("records.jsonl"), &issue_line(now(), 378, 100, 20));
     let mut store = Store::open(&d.join("usage.db")).unwrap();
     store
         .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
         .unwrap();
-    assert_eq!(today(&d).input, 50);
-}
-
-#[test]
-fn a_database_of_version_2_keeps_every_total_and_has_no_speed_before() {
-    let d = dir();
-    {
-        let old = Connection::open(d.join("usage.db")).unwrap();
-        old.execute_batch(
-            "CREATE TABLE totals (
-               span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
-               person TEXT NOT NULL DEFAULT '-', pool TEXT NOT NULL, model TEXT NOT NULL,
-               requests INTEGER NOT NULL, unknown INTEGER NOT NULL,
-               input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL,
-               PRIMARY KEY (span, at, factory, person, pool, model));
-             CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO totals VALUES ('day', '2026-11-01', 'acme-web', '-', 'main', 'm', 3, 1, 40, 5, 2);
-             INSERT INTO kv VALUES ('offset', '0');
-             PRAGMA user_version = 2;",
-        )
-        .unwrap();
-    }
-    let day = today(&d);
+    assert_eq!(today(&d).input, 50, "the row of no issue");
+    let rows = issue_rows(&store, "acme-web");
     assert_eq!(
-        (day.requests, day.input, day.cached, day.timed, day.rate_sum),
-        (3, 40, 2, 0, 0)
+        rows.iter()
+            .map(|g| (g.issue, g.input, g.output))
+            .collect::<Vec<_>>(),
+        [(Some(378), 100, 20)]
     );
-    append(&d.join("records.jsonl"), &streamed(now(), 100, 2_000));
-    let mut store = Store::open(&d.join("usage.db")).unwrap();
-    store
-        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
-        .unwrap();
-    let day = today(&d);
-    assert_eq!((day.requests, day.timed, day.rate_sum), (4, 1, 50_000));
 }
 
 /// A streamed answer of `output` tokens whose headers came `ms` before it
@@ -773,130 +831,6 @@ fn a_broken_offset_fails_rather_than_counting_again() {
             .is_err()
     );
     assert_eq!(today(&d).requests, 1);
-}
-
-#[test]
-fn a_database_of_version_3_keeps_every_total_and_has_no_issue_before() {
-    let d = dir();
-    {
-        let old = Connection::open(d.join("usage.db")).unwrap();
-        old.execute_batch(
-            "CREATE TABLE totals (
-               span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
-               person TEXT NOT NULL DEFAULT '-', pool TEXT NOT NULL, model TEXT NOT NULL,
-               requests INTEGER NOT NULL, unknown INTEGER NOT NULL,
-               input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL,
-               timed INTEGER NOT NULL DEFAULT 0, rate_sum INTEGER NOT NULL DEFAULT 0,
-               PRIMARY KEY (span, at, factory, person, pool, model));
-             CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO totals VALUES ('day', '2026-11-01', 'acme-web', '-', 'main', 'm', 3, 1, 40, 5, 2, 1, 50000);
-             INSERT INTO totals VALUES ('day', '2026-11-01', 'acme-web', 'alice', 'main', 'm', 2, 0, 7, 1, 0, 0, 0);
-             INSERT INTO kv VALUES ('offset', '0');
-             PRAGMA user_version = 2;",
-        )
-        .unwrap();
-        // A database of version 3: the column is there, the primary key does
-        // not take it, and the version says so.
-        old.execute_batch("ALTER TABLE totals ADD COLUMN issue INTEGER; PRAGMA user_version = 3;")
-            .unwrap();
-        let schema: String = old
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE name = 'totals'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(schema.contains("issue INTEGER"), "{schema}");
-        assert!(
-            !schema.contains("issue, pool"),
-            "the key of version 3, which the migration is there to change: {schema}"
-        );
-    }
-    let day = today(&d);
-    assert_eq!(
-        (
-            day.factory.as_str(),
-            day.person.as_str(),
-            day.issue,
-            day.requests,
-            day.unknown,
-            day.input,
-            day.output,
-            day.cached,
-            day.timed,
-            day.rate_sum,
-        ),
-        ("acme-web", "-", None, 3, 1, 40, 5, 2, 1, 50_000),
-        "every total of the row kept, and no issue known for it"
-    );
-    let version: i64 = Connection::open(d.join("usage.db"))
-        .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 4);
-    // Reading on adds to the row that is there, and makes a row of its own
-    // for the issue the new record names.
-    append(&d.join("records.jsonl"), &line(10));
-    append(&d.join("records.jsonl"), &issue_line(now(), 378, 100, 20));
-    let mut store = Store::open(&d.join("usage.db")).unwrap();
-    store
-        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
-        .unwrap();
-    assert_eq!(today(&d).input, 50, "the row of no issue");
-    let rows = issue_rows(&store, "acme-web");
-    assert_eq!(rows.len(), 1, "the new record's row");
-    assert_eq!(
-        (rows[0].issue, rows[0].input, rows[0].output),
-        (Some(378), 100, 20)
-    );
-}
-
-/// Version 3 as 0.8.x made it, with no `issue` column at all: the shape of
-/// a host that had token use before 0.9.0. Its move to 4 failed with "no
-/// such column: issue" until the copy asked what the table holds.
-#[test]
-fn a_database_of_version_3_as_released_keeps_every_total() {
-    let d = dir();
-    {
-        let old = Connection::open(d.join("usage.db")).unwrap();
-        old.execute_batch(
-            "CREATE TABLE totals (
-               span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
-               person TEXT NOT NULL DEFAULT '-', pool TEXT NOT NULL, model TEXT NOT NULL,
-               requests INTEGER NOT NULL, unknown INTEGER NOT NULL,
-               input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL,
-               timed INTEGER NOT NULL DEFAULT 0, rate_sum INTEGER NOT NULL DEFAULT 0,
-               PRIMARY KEY (span, at, factory, person, pool, model));
-             CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO totals VALUES ('day', '2026-11-01', 'acme-web', '-', 'main', 'm', 3, 1, 40, 5, 2, 1, 50000);
-             INSERT INTO kv VALUES ('offset', '0');
-             PRAGMA user_version = 3;",
-        )
-        .unwrap();
-    }
-    let day = today(&d);
-    assert_eq!(
-        (
-            day.issue,
-            day.requests,
-            day.input,
-            day.cached,
-            day.timed,
-            day.rate_sum
-        ),
-        (None, 3, 40, 2, 1, 50_000)
-    );
-    let version: i64 = Connection::open(d.join("usage.db"))
-        .unwrap()
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 4);
-    append(&d.join("records.jsonl"), &line(10));
-    let mut store = Store::open(&d.join("usage.db")).unwrap();
-    store
-        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
-        .unwrap();
-    assert_eq!(today(&d).input, 50);
 }
 
 // --- The rows of an issue -----------------------------------------------------

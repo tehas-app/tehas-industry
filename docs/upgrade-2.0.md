@@ -161,6 +161,17 @@ sudo industry secrets unset INDUSTRY_CHAT_APP_KEY --factory acme-web
 `secrets unset` refuses a name the layer does not hold, so name only what
 `secrets list` shows.
 
+## The token totals
+
+`usage.db`, beside the gateway's records, is read as 1.0.x left it. Every
+release from 0.9.0 to 1.0.x moved an older file up when it opened it: the
+loop does at each turn that has a budget to hold, and the workshop does
+for each factory while it runs. 2.0 moves nothing. A file that no such
+release ever opened is refused, by its path and its schema version, and
+is left as it is. Let 1.0.x read it once before the upgrade (open the
+workshop's token panel), or delete it: the totals then start again from
+the records files that are still there.
+
 ## Going back
 
 To go back, `sudo industry upgrade --force --version <a 1.0.x tag>`. 2.0

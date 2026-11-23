@@ -23,17 +23,16 @@ use crate::usage::{self, Answer, Group, Spending, Stored, Tally};
 /// what is left.
 pub const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
 
-/// The versions of the schema and what each added: 2 added `person` (spec
-/// `2026-11-02-developer-callers.md`, "Totals"), 3 added `timed` and
-/// `rate_sum`, 4 added `issue` (spec `2026-11-03-achievements.md`, "Tokens").
+/// The one version of the schema this reads, the one industry 1.0 kept: a
+/// row names its `person`, its speeds (`timed`, `rate_sum`) and its `issue`
+/// (specs `2026-11-02-developer-callers.md`, "Totals", and
+/// `2026-11-03-achievements.md`, "Tokens"). Every release from 0.9.0 to
+/// 1.0.x moved an older file up to it when it opened it, and 2.0 updates
+/// from 1.0.x only, so nothing older is moved here.
 const VERSION: i64 = 4;
 
-/// The version whose rows are the first to be moved: below it there is
-/// nothing to move, only the tables to make. A database of [`FIRST_VERSION`]
-/// has the tables of 1 and no version of its own, which is a file made before
-/// the pragma was kept, so all three moves are made for it.
-const MOVED_FROM: i64 = 1;
-const FIRST_VERSION: i64 = 0;
+/// The version of a file SQLite has just made: nothing is in it yet.
+const NEW: i64 = 0;
 
 const TOTALS: &str = "
     CREATE TABLE totals (
@@ -52,25 +51,6 @@ const TOTALS: &str = "
       timed INTEGER NOT NULL DEFAULT 0,
       rate_sum INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (span, at, factory, person, issue, pool, model)
-    );
-";
-/// What 1 made, so a new database and one that grew through the versions
-/// reach the same shape by the same road: 1 had no `person`, no speeds and no
-/// issue, and the columns a later move adds each say what nothing was known
-/// for (`COPY_1`, `COPY_2`).
-const TOTALS_1: &str = "
-    CREATE TABLE totals (
-      span TEXT NOT NULL,
-      at TEXT NOT NULL,
-      factory TEXT NOT NULL,
-      pool TEXT NOT NULL,
-      model TEXT NOT NULL,
-      requests INTEGER NOT NULL,
-      unknown INTEGER NOT NULL,
-      input INTEGER NOT NULL,
-      output INTEGER NOT NULL,
-      cached INTEGER NOT NULL,
-      PRIMARY KEY (span, at, factory, pool, model)
     );
 ";
 
@@ -147,67 +127,6 @@ impl TotalsRow {
 /// SQLite keeps it as i64, and every count read goes through here.
 fn count(n: i64, field: &str, name: &str, of: impl Display) -> Result<u64, String> {
     u64::try_from(n).map_err(|_| format!("{name}: {field} {n} of {of} is below zero"))
-}
-
-/// One step up the schema: the table of the version before is renamed, this
-/// version's is made, and the rows are copied into it. No total changes on any
-/// of them.
-///
-/// SQLite cannot change a primary key in place, so a move that adds a column
-/// of the key has to move the rows, and all three go the one way that works
-/// for any of them. From 1 nobody was known, so every row is the factory's
-/// own; from 2 no speed is known, so those rows have none and the speeds start
-/// with the next read; from 3 no issue is known, so those rows name none. A
-/// version 3 table that has an `issue` column holds numbers, which version 4
-/// cannot keep in a key, so a row of none or of what does not read as a number
-/// moves to `-`, which is what the column means from 4 on. One as 0.8.x made
-/// it has no such column, and `COPY_3_NO_ISSUE` moves it.
-const MOVES: &[(&str, &str); 3] = &[
-    ("totals_1", COPY_1),
-    ("totals_2", COPY_2),
-    ("totals_3", COPY_3),
-];
-
-/// No person, no speeds and no issue were known, so the rows of a version 1
-/// database are all a factory's own, and none has a speed.
-const COPY_1: &str = "
-    INSERT INTO totals (span, at, factory, person, issue, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
-    SELECT span, at, factory, '-', '-', pool, model, requests, unknown, input, output, cached, 0, 0 FROM totals_1;
-";
-
-/// The speeds of what was read before 3 are not known, so the rows of a
-/// version 2 database come into 3 with none, and the speeds start with the
-/// next read.
-const COPY_2: &str = "
-    INSERT INTO totals (span, at, factory, person, issue, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
-    SELECT span, at, factory, person, '-', pool, model, requests, unknown, input, output, cached, 0, 0 FROM totals_2;
-";
-
-/// The issues of a version 3 database are numbers in a column the key does
-/// not take; from 4 the key does, and a row that names none says `-`
-/// (`NO_ISSUE`).
-const COPY_3: &str = "
-    INSERT INTO totals (span, at, factory, person, issue, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
-    SELECT span, at, factory, person,
-           CASE WHEN issue IS NULL OR CAST(issue AS TEXT) GLOB '*[^0-9]*'
-                THEN '-' ELSE CAST(issue AS TEXT) END,
-           pool, model, requests, unknown, input, output, cached, timed, rate_sum
-    FROM totals_3;
-";
-
-/// A database of version 3 as every release of it made it: no `issue` at
-/// all, so its rows name none. `COPY_3` is for one that has the column, as a
-/// database moved up from 1 or 2 does, since each move makes the newest table.
-const COPY_3_NO_ISSUE: &str = "
-    INSERT INTO totals (span, at, factory, person, issue, pool, model, requests, unknown, input, output, cached, timed, rate_sum)
-    SELECT span, at, factory, person, '-', pool, model, requests, unknown, input, output, cached, timed, rate_sum
-    FROM totals_3;
-";
-
-/// Whether `table` has a column named `column`.
-fn has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
-    tx.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
-        .exists([table, column])
 }
 
 /// The rows of one span the answer is built from, oldest first, in the order
@@ -290,6 +209,13 @@ impl Store {
                 other => break other.map_err(failed)?,
             }
         };
+        if version < VERSION {
+            return Err(format!(
+                "{name}: schema version {version} is from before industry 1.0, and 2.0 reads \
+                 only {VERSION}: read it once with industry 1.0.x, which moves it up, or \
+                 delete it and the totals start again from the records files still there"
+            ));
+        }
         if version != VERSION {
             return Err(format!("{name}: schema version {version} is not {VERSION}"));
         }
@@ -457,44 +383,20 @@ impl Store {
     }
 }
 
-/// WAL on, the tables made if nobody has made them, and a database of an
-/// older version brought up to this one, in one transaction. The version it
-/// finds after that; one it does not know, or one older than the store can
-/// read, is left as it is.
+/// WAL on, and the tables made in a file that has none, in one transaction.
+/// The version it finds after that. A file of any other version is left as it
+/// is, and `open` says so. One of no version that already holds tables is not
+/// this database, or is one from before the version was kept: making the
+/// tables fails on it, and nothing in it changes.
 fn prepare(db: &mut Connection) -> rusqlite::Result<i64> {
     db.pragma_update(None, "journal_mode", "WAL")?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    // A database of [`FIRST_VERSION`] has the tables of 1 and no version of
-    // its own, which is a file made before the pragma was kept: `kv` is made
-    // with the tables, which are the ones of 1 and have no `person`, no
-    // speeds and no issue. One older than 1 or newer than this is left as it
-    // is, and `open` says so.
-    let version = match version {
-        FIRST_VERSION => {
-            // Nothing is there yet: the tables are made as 1 had them, and
-            // the three moves take them from there, which is how a new
-            // database gets the same shape as one that grew through them.
-            tx.execute_batch(TOTALS_1)?;
-            tx.execute_batch(KV)?;
-            MOVED_FROM
-        }
-        MOVED_FROM..=VERSION => version,
-        _ => return Ok(version),
-    };
-    // Every move from the version found on is made, so a database of 1 takes
-    // the person of 2, the speeds of 3 and the key of 4: each move expects
-    // the shape of the version it comes from, which is why they go in order.
-    for (table, copy) in MOVES.iter().skip((version - MOVED_FROM) as usize) {
-        tx.execute_batch(&format!("ALTER TABLE totals RENAME TO {table};"))?;
-        tx.execute_batch(TOTALS)?;
-        let copy = if *table == "totals_3" && !has_column(&tx, table, "issue")? {
-            COPY_3_NO_ISSUE
-        } else {
-            copy
-        };
-        tx.execute_batch(copy)?;
+    if version != NEW {
+        return Ok(version);
     }
+    tx.execute_batch(TOTALS)?;
+    tx.execute_batch(KV)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
     Ok(VERSION)
