@@ -639,8 +639,9 @@ pub struct Settings {
     pub wizard: Option<Wizard>,
     /// Obeya, when industry runs it; its two consumers, Obeya's container
     /// and the workshop, read it through [`view::obeya`], and any other
-    /// reader asks [`Settings::obeya_on`].
-    pub obeya: Option<view::obeya::Section>,
+    /// reader asks [`Settings::obeya_on`]. Private: the view is the only
+    /// way in.
+    pub(crate) obeya: Option<view::obeya::Section>,
     /// The people who call the gateway from their own machines, by name.
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
@@ -648,8 +649,8 @@ pub struct Settings {
     /// Where the analytics copies go, when industry sets one.
     pub warehouse: Option<view::archive::Warehouse>,
     /// `[fleet]`'s industries by name, when set; industry-fleet reads them
-    /// through [`view::fleet`].
-    pub fleet: Option<BTreeMap<String, view::fleet::Industry>>,
+    /// through [`view::fleet`], the only way in.
+    pub(crate) fleet: Option<BTreeMap<String, view::fleet::Industry>>,
     /// The repositories whose skills industry installs beside its release's,
     /// in the order `[[skills]]` names them.
     pub skills: Vec<SkillRepo>,
@@ -657,8 +658,8 @@ pub struct Settings {
     pub patrol: Option<Patrol>,
     /// The industrial engineer, when industry runs it; the engineer reads
     /// its part through [`view::engineer`], and any other reader asks
-    /// [`Settings::engineer_on`].
-    pub engineer: Option<view::engineer::Section>,
+    /// [`Settings::engineer_on`]. Private: the view is the only way in.
+    pub(crate) engineer: Option<view::engineer::Section>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`view::disk::Section::default`].
     pub disk: view::disk::Section,

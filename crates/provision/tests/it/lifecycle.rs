@@ -1031,75 +1031,71 @@ impl Dirs {
         // here: nothing of ours has it open for writing at an exec.
         std::fs::write(&env, key_line()).unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let settings = settings::Settings {
-            models: Default::default(),
-            refused: Default::default(),
-            backend: settings::Backend::Incus {
-                user: "tehas".to_owned(),
-                image: settings::IMAGE_DEFAULT.to_owned(),
-                source,
-            },
-            pools: BTreeMap::from([(
-                "main".to_owned(),
-                settings::Pool {
-                    ceiling: 1,
-                    max_wait: 86_400,
-                    stuck_after: settings::STUCK_AFTER_DEFAULT,
-                    budget: settings::Budget::default(),
-                },
-            )]),
-            sizes: BTreeMap::from([(
-                "small".to_owned(),
-                settings::Size {
-                    cpus: 4,
-                    memory_gib: 8,
-                    concurrency: 3,
-                },
-            )]),
-            factories: BTreeMap::from([(
-                "a".to_owned(),
-                settings::Factory {
-                    models: Default::default(),
-                    name: "a".to_owned(),
-                    dir,
-                    tag: tag.to_owned(),
-                    pool: "main".to_owned(),
-                    size: "small".to_owned(),
-                    priority: decision::Priority::Normal,
-                    wip: None,
-                    machine: settings::FactoryMachine::default(),
-                    budget: settings::Budget::default(),
-                    tickets: None,
-                    wizard: None,
-                    obeya: None,
-                    milestones: None,
-                    release: None,
-                    alerts: settings::Alerts::default(),
-                    repo: "acme/web".to_owned(),
-                    domain: None,
-                    remanufacture: settings::Remanufacture::default(),
-                    patrol_product: false,
-                    om_outbox: None,
-                    app: None,
-                },
-            )]),
-            gateway: None,
-            millwright: None,
-            workshop: None,
-            notes: Vec::new(),
-            github: Some(settings::Github { app_id: 1 }),
-            concierge: None,
-            wizard: None,
-            obeya: None,
-            archive: None,
-            warehouse: None,
-            fleet: None,
-            disk: Default::default(),
-            developers: Default::default(),
-            skills: Default::default(),
-            patrol: None,
-            engineer: None,
+        let mut settings = common::loaded();
+        settings.models = Default::default();
+        settings.refused = Default::default();
+        settings.backend = settings::Backend::Incus {
+            user: "tehas".to_owned(),
+            image: settings::IMAGE_DEFAULT.to_owned(),
+            source,
         };
+        settings.pools = BTreeMap::from([(
+            "main".to_owned(),
+            settings::Pool {
+                ceiling: 1,
+                max_wait: 86_400,
+                stuck_after: settings::STUCK_AFTER_DEFAULT,
+                budget: settings::Budget::default(),
+            },
+        )]);
+        settings.sizes = BTreeMap::from([(
+            "small".to_owned(),
+            settings::Size {
+                cpus: 4,
+                memory_gib: 8,
+                concurrency: 3,
+            },
+        )]);
+        settings.factories = BTreeMap::from([(
+            "a".to_owned(),
+            settings::Factory {
+                models: Default::default(),
+                name: "a".to_owned(),
+                dir,
+                tag: tag.to_owned(),
+                pool: "main".to_owned(),
+                size: "small".to_owned(),
+                priority: decision::Priority::Normal,
+                wip: None,
+                machine: settings::FactoryMachine::default(),
+                budget: settings::Budget::default(),
+                tickets: None,
+                wizard: None,
+                obeya: None,
+                milestones: None,
+                release: None,
+                alerts: settings::Alerts::default(),
+                repo: "acme/web".to_owned(),
+                domain: None,
+                remanufacture: settings::Remanufacture::default(),
+                patrol_product: false,
+                om_outbox: None,
+                app: None,
+            },
+        )]);
+        settings.gateway = None;
+        settings.millwright = None;
+        settings.workshop = None;
+        settings.notes = Vec::new();
+        settings.github = Some(settings::Github { app_id: 1 });
+        settings.concierge = None;
+        settings.wizard = None;
+        settings.archive = None;
+        settings.warehouse = None;
+        settings.disk = Default::default();
+        settings.developers = Default::default();
+        settings.skills = Default::default();
+        settings.patrol = None;
         Dirs {
             root,
             repo,
