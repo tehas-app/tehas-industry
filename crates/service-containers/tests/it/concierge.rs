@@ -387,9 +387,8 @@ fn github_out_of_reach_stops_before_anything_runs() {
     let w = full_world();
     let f = Fake::default();
     fresh(&f);
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    *f.api.borrow_mut() = Some(format!("http://{}", gone.local_addr().unwrap()));
-    drop(gone);
+    // Port 1 on loopback: nothing listens there, and no other test binds it.
+    *f.api.borrow_mut() = Some("http://127.0.0.1:1".to_owned());
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains("could not be reached"), "{e}"),
         other => panic!("{other:?}"),

@@ -8,7 +8,7 @@ use testing::fake_http as fake;
 
 use net::now;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -189,12 +189,73 @@ fn stats_with_no_store_exits_78() {
     assert!(!d.path().join("state").join("concierge.db").exists());
 }
 
-struct Server(Child);
+struct Server {
+    child: Child,
+    said: Option<std::thread::JoinHandle<String>>,
+}
+
+impl Server {
+    /// Starts the service on a free port and waits for it to say it listens.
+    /// A free port can be taken by another test between the pick and the
+    /// bind, so a start that cannot listen tries again on another port.
+    fn start(d: &Path, config: impl Fn(u16) -> Value, extra: &[String]) -> (Server, u16) {
+        let mut args = serve_args(d);
+        args.extend_from_slice(extra);
+        let mut last = String::new();
+        for _ in 0..5 {
+            let port = free_port();
+            fs::write(d.join("config.json"), config(port).to_string()).unwrap();
+            let mut child = Command::new(PROGRAM)
+                .args(&args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stderr = child.stderr.take().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let said = std::thread::spawn(move || {
+                let mut text = String::new();
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if line.contains("listening") {
+                        let _ = tx.send(true);
+                    }
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+                let _ = tx.send(false);
+                text
+            });
+            let mut server = Server {
+                child,
+                said: Some(said),
+            };
+            match rx.recv_timeout(Duration::from_secs(60)) {
+                Ok(true) => return (server, port),
+                Ok(false) => last = server.said(),
+                Err(_) => panic!("the service never said it listens"),
+            }
+            if !last.contains("listen:") {
+                break;
+            }
+        }
+        panic!("the service did not start: {last}");
+    }
+
+    /// Stops the service and returns all it wrote to stderr.
+    fn said(&mut self) -> String {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.said
+            .take()
+            .map(|t| t.join().unwrap())
+            .unwrap_or_default()
+    }
+}
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -238,13 +299,11 @@ fn answers(config: &Path, wait: &str) -> Output {
 #[test]
 fn answers_is_0_once_the_service_answers() {
     let d = good_dir();
-    let child = Command::new(PROGRAM)
-        .args(serve_args(d.path()))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _server = Server(child);
+    let (_server, _) = Server::start(
+        d.path(),
+        |port| config(port, "http://127.0.0.1:1", "http://127.0.0.1:1/mcp"),
+        &[],
+    );
     let out = answers(&d.path().join("config.json"), "20");
     assert_eq!(out.status.code(), Some(0), "{out:?}");
 }
@@ -317,20 +376,14 @@ fn a_start_ends_a_turn_the_last_stop_cut() {
         s.append(id, Kind::Visitor, "a question", today).unwrap();
         (secret_text, id)
     };
-    let port = free_port();
-    let c = config(port, &gateway.url, &mcp.url);
-    fs::write(d.path().join("config.json"), c.to_string()).unwrap();
     secret(d.path(), GATEWAY_FILE, "a-gateway-key", 0o600);
     secret(d.path(), MCP_FILE, fake_mcp::KEY, 0o600);
-    let mut args = serve_args(d.path());
-    args.extend(["--github-api".to_owned(), github.url.clone()]);
-    let child = Command::new(PROGRAM)
-        .args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _server = Server(child);
+    let github_api = ["--github-api".to_owned(), github.url.clone()];
+    let (_server, port) = Server::start(
+        d.path(),
+        |port| config(port, &gateway.url, &mcp.url),
+        &github_api,
+    );
 
     let lines = format!("GET /f/{F}/lines HTTP/1.1\r\nAuthorization: Bearer {secret_text}");
     let (_, answer) = until("the gate never opened", || {
@@ -363,20 +416,14 @@ fn a_message_goes_through_the_program() {
     );
 
     let d = dir();
-    let port = free_port();
-    let c = config(port, &gateway.url, &mcp.url);
-    fs::write(d.path().join("config.json"), c.to_string()).unwrap();
     secret(d.path(), GATEWAY_FILE, "a-gateway-key", 0o600);
     secret(d.path(), MCP_FILE, fake_mcp::KEY, 0o600);
-    let mut args = serve_args(d.path());
-    args.extend(["--github-api".to_owned(), github.url.clone()]);
-    let child = Command::new(PROGRAM)
-        .args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut server = Server(child);
+    let github_api = ["--github-api".to_owned(), github.url.clone()];
+    let (mut server, port) = Server::start(
+        d.path(),
+        |port| config(port, &gateway.url, &mcp.url),
+        &github_api,
+    );
 
     until("the service never answered", || {
         ask(port, "GET /health HTTP/1.1", "").filter(|(s, _)| *s == 200)
@@ -409,15 +456,7 @@ fn a_message_goes_through_the_program() {
     assert_eq!(printed["gates"][F]["open"], true);
     assert_eq!(printed["today"]["factories"][F]["tokens"], 42);
 
-    server.0.kill().unwrap();
-    let mut said = String::new();
-    server
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut said)
-        .unwrap();
+    let said = server.said();
     assert!(said.contains(&format!("{F} replied")), "{said}");
     for held in [marker, "203.0.113.7", secret_text.as_str(), "a-gateway-key"] {
         assert!(!said.contains(held), "{held} in {said}");
