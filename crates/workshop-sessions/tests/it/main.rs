@@ -4,7 +4,6 @@
 
 mod ask;
 mod ask_report;
-mod feed;
 mod pacer;
 mod relay;
 mod rpc;

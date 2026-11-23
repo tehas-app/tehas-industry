@@ -36,10 +36,10 @@ not read, and the epic waits for a pass where it reads):
    until it closes: a part added to it later is taken the same way.
 
 The epic's ready carries the person's approval to its parts only where the
-factory says so. Where it does not (grant mode, the adapter says when), queue
-what the grant allows, plan and shape the rest as far as the grant lets you,
-and ask the owner once per epic for the readies and planning sessions left,
-one row per part with its link, in the report's table.
+factory says so (the adapter says when). Where it does not, plan and shape
+the parts as far as you may, and ask the owner once per epic for the
+readies and planning sessions left, one row per part with its link, in the
+report's table.
 
 A part that stops is unstuck as any other run. The epic is not done until
 `chain` shows every part done: then say so in the report, and leave closing

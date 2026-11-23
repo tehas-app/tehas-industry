@@ -41,14 +41,12 @@ Read with `parks.md` when a run stops. Used by the pass and by `millwright-diagn
    at the commit step: the container hit its process limit (the baseline gate
    and the developer at once). The issue is not at fault. A role with zero
    turns means a review lane did not run: read which lanes ran before calling
-   the change reviewed. What the pass does next depends on the grant:
-   - `MW_GRANT=owner`: requeue with a one-line note, once no draft of the
-     cycle is open.
-   - `MW_GRANT=millwright`: the grant cannot requeue after a park, and another
-     account may have started the run. Do not comment or label. The retry is
-     the person's: a reply `retry` to the park comment, or `tehas answer
-     <issue> retry --by <login>`, and only once no draft of the cycle is open (`parks.md`, "Stuck pull requests"). The one-line note
-     goes in the hand-off to them (README, "Grant mode").
+   the change reviewed. The retry after a park is the person's, and another
+   account may have started the run. Do not comment or label. The person
+   retries with a reply `retry` to the park comment, or `tehas answer
+   <issue> retry --by <login>`, and only once no draft of the cycle is open
+   (`parks.md`, "Stuck pull requests"). The one-line note goes in the
+   hand-off to them (README, "Who starts a cycle").
 8. `child-timeout:adversarial` with cause `self-killed:child-bound`: the
    adversarial reviewer hit its own bound, `PI_ENSEMBLE_ADVERSARIAL_BOUND_MS`.
    pi-rukas reads it per call: 30 minutes by default, a value it cannot read

@@ -298,7 +298,7 @@ impl F {
     fn mcp(&self, extra: &[&str]) {
         self.put("mcp.key", "key\n");
         let key = format!("MW_MCP_KEY_FILE={}", self.dir.join("mcp.key").display());
-        let mut lines = vec!["MW_REACH=mcp", "MW_GRANT=millwright", "MW_MCP_URL=http://f"];
+        let mut lines = vec!["MW_REACH=mcp", "MW_MCP_URL=http://f"];
         lines.push(&key);
         lines.extend_from_slice(extra);
         self.settings(&lines);

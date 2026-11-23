@@ -1,5 +1,5 @@
 //! The markers in comments: the bot's park marker (tehas `host/docs/operating.md`,
-//! "The millwright's grant") and millwright's own.
+//! "The millwright") and millwright's own.
 //! A marker proves nothing by itself: the caller checks who wrote the comment.
 
 use serde::{Deserialize, Serialize};

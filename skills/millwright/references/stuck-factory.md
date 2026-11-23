@@ -31,7 +31,7 @@ is in `references/tools.md`.
    A cause none of them names goes to `millwright-diagnose`.
 5. Answer with each issue in line and what it waits on, and the one step
    that clears it. Change nothing unless the person asks; when they do, the
-   steps below and the grant's rules apply as in a pass.
+   steps below and "Who starts work" apply as in a pass.
 
 
 ## A factory reported stuck
@@ -50,7 +50,7 @@ On a stuck report, in that factory's pass:
 1. Read what each issue in line waits on. The landing page lists the blockers
    when the factory's tehas says them; when it does not, `factory decisions`
    (the dispatcher's `wait`, `skip` and `hold` lines) does.
-2. Clear what the grant lets you: a blocker that has closed, a stale block,
+2. Clear what you may: a blocker that has closed, a stale block,
    a part that can be queued in its place ("Feed the line").
 3. A blocker that is the owner's approval goes in the pass's approval
    digest ("One approval digest a pass"), not in an ask. For each other

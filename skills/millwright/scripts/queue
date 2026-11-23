@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The queue's order of the configured factory, kept by industry-workshop. In
-# grant mode this is the only way to change it: on each sync industry-workshop
+# The queue's order of the configured factory, kept by industry-workshop. This
+# is the only way to change it: on each sync industry-workshop
 # sends its queue rule's ranking to the factory with
 # `tehas order set --issues <list> --only`, so a ready issue it leaves out
 # waits.

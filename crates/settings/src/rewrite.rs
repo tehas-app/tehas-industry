@@ -46,6 +46,12 @@
 //!   `TEHAS_PROTOLAB_ZIP_HOSTS` and `TEHAS_PROTOTYPE_FILE` in a factory's
 //!   `instance.env`: dropped ([`rewrite_instance_env`]). tehas 2.0 parked
 //!   the prototype lab (tehas#2877) and loads such a line the same way.
+//! - `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and
+//!   `TEHAS_MILLWRIGHT_MAX_RETRIES` in a factory's `instance.env`: dropped
+//!   ([`rewrite_instance_env`]). tehas 2.0 dropped the millwright's grant
+//!   (tehas#2894) and loads such a line the same way. Millwright's start
+//!   limit is its own now. `TEHAS_MILLWRIGHT_APP` was not the grant's and
+//!   stays.
 //! - A setting under millwright's name before the rename
 //!   ([`OLD_MILLWRIGHT_NAME`]) in a factory's `instance.env`: dropped
 //!   ([`rewrite_instance_env`]). 1.0 refused one only in a factory
@@ -223,10 +229,10 @@ const ENERGY_SETTINGS: [&str; 3] = [
 ];
 
 /// The settings of the features that left tehas core in 2.0, besides energy
-/// use: for a plugin, parked as the prototype lab (tehas's T14) or dropped
-/// as outsource (tehas#2886). Each comes with the feature as the change
-/// names it.
-const PLUGIN_SETTINGS: [(&str, &str); 21] = [
+/// use: for a plugin, parked as the prototype lab (tehas's T14), or dropped
+/// as outsource (tehas#2886) and the millwright's grant (tehas#2894). Each
+/// comes with the feature as the change names it.
+const PLUGIN_SETTINGS: [(&str, &str); 24] = [
     ("TEHAS_WORK_DESCRIBE", "a cycle's describe"),
     ("TEHAS_WORK_FILES", "a cycle's text files"),
     ("TEHAS_WORK_ZIPS", "a cycle's zips"),
@@ -248,6 +254,9 @@ const PLUGIN_SETTINGS: [(&str, &str); 21] = [
     ("TEHAS_OUTSOURCE_JOIN_TTL", OUTSOURCE),
     ("TEHAS_OUTSOURCE_PROXY_ADDR", OUTSOURCE),
     ("TEHAS_OUTSOURCE_PROXY_IDLE", OUTSOURCE),
+    ("TEHAS_MILLWRIGHT_FEED", GRANT),
+    ("TEHAS_MILLWRIGHT_MAX_FEEDS", GRANT),
+    ("TEHAS_MILLWRIGHT_MAX_RETRIES", GRANT),
 ];
 
 /// The prototype lab, as a change names it.
@@ -256,6 +265,10 @@ const PARKED_LAB: &str = "the prototype lab";
 /// Outsource, with its model proxy and contractors (tehas#2886), as a
 /// change names it.
 const OUTSOURCE: &str = "outsource";
+
+/// The millwright's grant (tehas#2894), as a change names it.
+/// `TEHAS_MILLWRIGHT_APP` was not the grant's and stays.
+const GRANT: &str = "the millwright's grant";
 
 /// What is said of a line that sets one of [`PLUGIN_SETTINGS`], or None.
 fn dropped_plugin_setting(name: &str) -> Option<String> {

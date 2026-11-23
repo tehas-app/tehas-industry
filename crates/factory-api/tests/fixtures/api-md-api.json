@@ -3,6 +3,6 @@
   "tehas": "v0.8.0",
   "commit": "cb6912a",
   "repo": "janit/tehas",
-  "features": ["status", "fixer-grant"],
+  "features": ["status"],
   "fixer": null
 }

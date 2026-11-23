@@ -97,7 +97,6 @@ fn the_core_names_its_files_and_the_rules_of_reading() {
         "read a section, not the",
         "## Hard rules",
         "### Before any ready",
-        "## The feed's value",
     ] {
         assert!(core.contains(want), "{want:?} not in SKILL.md");
     }
