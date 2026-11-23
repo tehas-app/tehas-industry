@@ -121,7 +121,7 @@ const MCP_CALLER_KEY: &str = "INDUSTRY_GATEWAY_KEY_MCP_CALLER";
 
 /// industry.toml in the 2.0 form, and what changed. The text comes back as
 /// it was when nothing did. A file that is not TOML is refused.
-pub fn rewrite_industry(text: &str) -> Rewritten {
+pub(crate) fn rewrite_industry(text: &str) -> Rewritten {
     let mut doc = text.parse::<DocumentMut>().map_err(|e| e.to_string())?;
     let mut changes = Vec::new();
     for key in PAUSE_KEYS {
@@ -227,7 +227,7 @@ fn dropped_from_instance_env(name: &str) -> Option<String> {
 /// that sets one of [`ENERGY_SETTINGS`] or [`PLUGIN_SETTINGS`], or a name
 /// under [`OLD_MILLWRIGHT_NAME`], goes, and every other line stays as it
 /// was. A commented line sets nothing and stays.
-pub fn rewrite_instance_env(text: &str) -> (String, Vec<String>) {
+pub(crate) fn rewrite_instance_env(text: &str) -> (String, Vec<String>) {
     let mut changes: Vec<String> = Vec::new();
     let mut kept = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
@@ -316,7 +316,7 @@ fn why_unused(name: &str) -> Option<String> {
 
 /// Whether `industry upgrade` unsets a secret named `name` ([`unused_secrets`]).
 /// No setting may name one for a live key: the upgrade would delete it.
-pub fn is_unused_secret(name: &str) -> bool {
+pub(crate) fn is_unused_secret(name: &str) -> bool {
     why_unused(name).is_some()
 }
 
@@ -452,4 +452,59 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! The rewrite of each file, on the cleaned fixtures in
+    //! tests/fixtures/rewrite: each case is an industry.toml (`before.toml`)
+    //! or a factory's instance.env (`before.env`) before, the file after and
+    //! the changes said, one a line.
+
+    use super::*;
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rewrite")
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    #[test]
+    fn each_fixture_gives_its_2_0_text_and_its_changes() {
+        let mut cases: Vec<_> = std::fs::read_dir(fixtures())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        cases.sort();
+        assert!(cases.len() >= 8, "{cases:#?}");
+        fn env(text: &str) -> Rewritten {
+            Ok(rewrite_instance_env(text))
+        }
+        for case in cases {
+            let name = case.file_name().unwrap().to_string_lossy().into_owned();
+            let (rewrite, ext): (fn(&str) -> Rewritten, _) = if case.join("before.env").is_file() {
+                (env, "env")
+            } else {
+                (rewrite_industry, "toml")
+            };
+            let before = read(&case.join(format!("before.{ext}")));
+            let (text, changes) = rewrite(&before).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(text, read(&case.join(format!("after.{ext}"))), "{name}");
+            let want: Vec<String> = read(&case.join("changes.txt"))
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(changes, want, "{name}");
+            // The 2.0 form is a fixed point.
+            let (again, more) = rewrite(&text).unwrap();
+            assert_eq!((again.as_str(), more.len()), (text.as_str(), 0), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_toml_is_refused() {
+        assert!(rewrite_industry("[disk\npause_above = 1\n").is_err());
+    }
 }

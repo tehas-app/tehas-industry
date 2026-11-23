@@ -408,7 +408,7 @@
 //! `TEHAS_REPO` is the one setting every load requires, since industry
 //! builds its own GitHub API paths from it.
 
-pub mod atomic;
+mod atomic;
 pub mod bridge;
 pub mod deploy_gate;
 pub mod edit;
@@ -419,12 +419,13 @@ mod rewrite;
 pub mod secrets;
 pub mod view;
 
+#[cfg(test)]
+mod tests;
+
 pub use atomic::write_atomic;
 pub use lock::{Held, Locked, lock_as};
-pub use rewrite::{
-    Change, Rewrite, is_instance, is_unused_secret, rewrite, rewrite_industry,
-    rewrite_instance_env, rewritten_copy, unused_secrets,
-};
+use rewrite::is_unused_secret;
+pub use rewrite::{Change, Rewrite, is_instance, rewrite, rewritten_copy, unused_secrets};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -437,7 +438,7 @@ use queue::milestone::is_tag;
 use serde::{Deserialize, Serialize};
 
 /// The pool's waiting limit when it sets none: a day.
-pub const MAX_WAIT_DEFAULT: i64 = 86_400;
+pub(crate) const MAX_WAIT_DEFAULT: i64 = 86_400;
 
 /// How long a factory may have room and issues in line and start nothing
 /// before it is reported stuck, when the pool sets none: sixty loop turns.
@@ -488,10 +489,10 @@ fn budget_problems(where_: &str, budget: &Budget) -> Vec<String> {
 
 /// When `pause_after` is not set: a factory that takes no new work for two
 /// hours is paused too long (tehas-industry#470).
-pub const PAUSE_AFTER_DEFAULT: i64 = 2 * 3600;
+pub(crate) const PAUSE_AFTER_DEFAULT: i64 = 2 * 3600;
 /// When `freeze_after` is not set: work that waits while nothing moves for
 /// ninety minutes is frozen.
-pub const FREEZE_AFTER_DEFAULT: i64 = 90 * 60;
+pub(crate) const FREEZE_AFTER_DEFAULT: i64 = 90 * 60;
 
 /// `[alerts]`, in industry.toml and in a factory's factory.toml, whose keys
 /// win: how long a factory may take no new work (`pause_after`) and how long
@@ -1111,7 +1112,7 @@ pub fn sender_key_env(name: &str) -> String {
 
 /// A sender's name: lowercase letters, digits and single `-` inside, at
 /// most 32. It becomes a variable's name, so nothing else is taken.
-pub fn is_sender_name(s: &str) -> bool {
+pub(crate) fn is_sender_name(s: &str) -> bool {
     is_name(s) && s.len() <= 32 && !s.contains("--") && s.as_bytes()[0].is_ascii_lowercase()
 }
 
@@ -1172,28 +1173,28 @@ fn tickets_of(at: &str, value: Option<&str>, problems: &mut Vec<String>) -> Opti
 }
 
 /// The pass's interval when `[workshop]` sets none.
-pub const PASS_MINUTES_DEFAULT: u32 = 10;
+pub(crate) const PASS_MINUTES_DEFAULT: u32 = 10;
 /// The longest pass interval: past two hours a stopped run waits too long.
-pub const PASS_MINUTES_MAX: u32 = 120;
+pub(crate) const PASS_MINUTES_MAX: u32 = 120;
 /// The longest shift when `[workshop]` sets none, in hours.
 pub const SHIFT_HOURS_DEFAULT: u32 = 8;
 /// The most `shift_hours` may be.
-pub const SHIFT_HOURS_MAX: u32 = 24;
+pub(crate) const SHIFT_HOURS_MAX: u32 = 24;
 /// The context that ends a shift when `[workshop]` sets none.
 pub const SHIFT_CONTEXT_TOKENS_DEFAULT: u64 = 56000;
 /// The least `shift_context_tokens` may be.
-pub const SHIFT_CONTEXT_TOKENS_MIN: u64 = 16000;
+pub(crate) const SHIFT_CONTEXT_TOKENS_MIN: u64 = 16000;
 /// pi's default `reserveTokens`. pi compacts once the context comes this close
 /// to the window, so a shift must end before that.
-pub const PI_RESERVE_TOKENS: u64 = 16384;
+pub(crate) const PI_RESERVE_TOKENS: u64 = 16384;
 /// The least `contextWindow` of the workshop's model. A compaction leaves pi's
 /// `keepRecentTokens`, 20000, and a summary of up to 0.8 of `reserveTokens`,
 /// 13107. Below this that does not fit under pi's threshold, so compaction
 /// frees nothing, pi sends `max_tokens` of 1, and no reply comes and no note
 /// says why.
-pub const PI_COMPACT_WINDOW_MIN: u64 = 20000 + 13107 + PI_RESERVE_TOKENS;
+pub(crate) const PI_COMPACT_WINDOW_MIN: u64 = 20000 + 13107 + PI_RESERVE_TOKENS;
 /// The longest interval of a slower job in the workshop, in hours.
-pub const HOURS_MAX: u32 = 168;
+pub(crate) const HOURS_MAX: u32 = 168;
 
 /// How often the workshop asks a factory's millwright for each job. The pass
 /// counts from its last start; the slower jobs fall on the clock.
@@ -1323,8 +1324,6 @@ pub fn command_timeout(name: &str, millwright_env: &str) -> Result<u32, String> 
     })
 }
 
-/// What every workshop secret's name starts with.
-pub const WORKSHOP_SECRET_PREFIX: &str = "INDUSTRY_WORKSHOP_";
 /// The workshop's Incus container, which no factory may take: a factory's
 /// machine is a container of its name.
 pub const WORKSHOP_CONTAINER: &str = "workshop";
@@ -1738,17 +1737,17 @@ pub struct Gateway {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Models {
     #[serde(default)]
-    pub providers: BTreeMap<String, Provider>,
+    pub(crate) providers: BTreeMap<String, Provider>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-pub struct Provider {
+pub(crate) struct Provider {
     #[serde(default)]
     pub models: Vec<Model>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Model {
+pub(crate) struct Model {
     pub id: String,
     #[serde(rename = "contextWindow")]
     pub context_window: Option<u64>,
@@ -1760,7 +1759,7 @@ pub struct Model {
 
 impl Models {
     /// The ids of the models, under every provider.
-    pub fn ids(&self) -> Vec<String> {
+    pub(crate) fn ids(&self) -> Vec<String> {
         self.providers
             .values()
             .flat_map(|p| p.models.iter().map(|m| m.id.clone()))
@@ -1768,14 +1767,14 @@ impl Models {
     }
 
     /// Whether `id` is one of the models.
-    pub fn has(&self, id: &str) -> bool {
+    pub(crate) fn has(&self, id: &str) -> bool {
         self.providers
             .values()
             .any(|p| p.models.iter().any(|m| m.id == id))
     }
 
     /// Whether `id` reads images under every provider that has it.
-    pub fn sees_images(&self, id: &str) -> bool {
+    pub(crate) fn sees_images(&self, id: &str) -> bool {
         let mut found = self
             .providers
             .values()
@@ -1788,7 +1787,7 @@ impl Models {
     /// The `contextWindow` of a model. An id under several providers gives
     /// the smallest, and `None` if any of them has none: the limit must hold
     /// whichever one pi uses.
-    pub fn context_window(&self, id: &str) -> Option<u64> {
+    pub(crate) fn context_window(&self, id: &str) -> Option<u64> {
         self.providers
             .values()
             .flat_map(|p| p.models.iter())
@@ -1799,7 +1798,7 @@ impl Models {
     }
 
     /// The providers that offer `id`, in their order.
-    pub fn providers_of(&self, id: &str) -> Vec<&str> {
+    pub(crate) fn providers_of(&self, id: &str) -> Vec<&str> {
         self.providers
             .iter()
             .filter(|(_, p)| p.models.iter().any(|m| m.id == id))
@@ -1816,7 +1815,7 @@ impl Gateway {
 
     /// A server of the pool takes calls for `model`. A pool without servers
     /// serves nothing; that is its own problem, said apart.
-    pub fn serves(&self, pool: &str, model: &str) -> bool {
+    pub(crate) fn serves(&self, pool: &str, model: &str) -> bool {
         self.servers
             .get(pool)
             .is_some_and(|s| s.iter().any(|s| s.serves(model)))
@@ -1838,7 +1837,7 @@ pub struct Server {
 
 impl Server {
     /// Whether the gateway may send a call for `model` here.
-    pub fn serves(&self, model: &str) -> bool {
+    pub(crate) fn serves(&self, model: &str) -> bool {
         self.models
             .as_ref()
             .is_none_or(|m| m.iter().any(|m| m == model))
@@ -1869,13 +1868,13 @@ pub struct RoleModels(pub BTreeMap<String, String>);
 
 impl RoleModels {
     /// These, with `base`'s for each key these do not set.
-    pub fn over(&self, base: &RoleModels) -> RoleModels {
+    pub(crate) fn over(&self, base: &RoleModels) -> RoleModels {
         let mut out = base.0.clone();
         out.extend(self.0.iter().map(|(k, v)| (k.clone(), v.clone())));
         RoleModels(out)
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
@@ -1912,7 +1911,7 @@ impl RoleModels {
 
     /// The variables of `instance.env` these set, so the factory's own copy
     /// must not.
-    pub fn vars(&self) -> Vec<String> {
+    pub(crate) fn vars(&self) -> Vec<String> {
         self.0.keys().flat_map(|r| role_vars(r)).collect()
     }
 }
@@ -2054,7 +2053,7 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
 /// variable more than once. Names that differ only in case or in `-` and
 /// `_` fold to one variable, so this is the check that two names the
 /// settings take are two secrets.
-pub fn secret_clashes(owners: &[(String, String)]) -> Vec<String> {
+pub(crate) fn secret_clashes(owners: &[(String, String)]) -> Vec<String> {
     let mut first: BTreeMap<&str, &str> = BTreeMap::new();
     let mut out = Vec::new();
     for (var, who) in owners {
@@ -2262,7 +2261,7 @@ impl FactoryGithub {
 }
 
 /// The largest `wip` a factory may set.
-pub const WIP_MAX: u32 = 100;
+pub(crate) const WIP_MAX: u32 = 100;
 
 /// A factory's `[remanufacture]` (issue #658, part 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2273,7 +2272,7 @@ pub struct Remanufacture {
 }
 
 /// The deepest module directory a factory may set.
-pub const REMANUFACTURE_DEPTH_MAX: u8 = 6;
+pub(crate) const REMANUFACTURE_DEPTH_MAX: u8 = 6;
 
 impl Default for Remanufacture {
     /// Two levels: `crates/x` in a workspace, `src` in a single crate.
@@ -2330,7 +2329,7 @@ fn roll_of(at: &str, value: Option<&str>, problems: &mut Vec<String>) -> Option<
 }
 
 /// The most files a release changes.
-pub const RELEASE_FILES_MAX: usize = 20;
+pub(crate) const RELEASE_FILES_MAX: usize = 20;
 /// The longest release pattern.
 const RELEASE_PATTERN_MAX: usize = 200;
 
@@ -2822,7 +2821,7 @@ impl BudgetFile {
 
 /// A Debian package name. Each goes on apt-get's command line, so nothing it
 /// could read as an option.
-pub fn is_package(s: &str) -> bool {
+pub(crate) fn is_package(s: &str) -> bool {
     s.len() >= 2
         && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
         && s.bytes()
@@ -2832,7 +2831,7 @@ pub fn is_package(s: &str) -> bool {
 /// One public key as `authorized_keys` takes it: a key type, its base64 and
 /// perhaps a comment. Nothing before the type, so no `command=` or other
 /// option, and a single line.
-pub fn is_ssh_key(s: &str) -> bool {
+pub(crate) fn is_ssh_key(s: &str) -> bool {
     const TYPES: [&str; 7] = [
         "ssh-ed25519",
         "ssh-rsa",
@@ -2869,7 +2868,7 @@ pub fn is_name(s: &str) -> bool {
 
 /// A plain account name, as tehas's bootstrap.sh takes one. It goes into a
 /// command line, so nothing else is taken.
-pub fn is_user(s: &str) -> bool {
+pub(crate) fn is_user(s: &str) -> bool {
     s.len() <= 32
         && s.bytes()
             .next()
@@ -2880,7 +2879,7 @@ pub fn is_user(s: &str) -> bool {
 
 /// Where git can clone the platform from: a URL or a path, never one that
 /// carries a password (rule 5), and nothing git would read as an option.
-pub fn is_platform(s: &str) -> bool {
+pub(crate) fn is_platform(s: &str) -> bool {
     if s.is_empty() || s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return false;
@@ -3274,7 +3273,7 @@ fn shell_tokens(text: &str) -> (Vec<Token>, bool) {
 
 /// Whether a file the shell sources could be followed to its end. If it
 /// could not, what the other checks saw in it says nothing.
-pub fn env_is_readable(text: &str) -> bool {
+pub(crate) fn env_is_readable(text: &str) -> bool {
     shell_tokens(text).1
 }
 
@@ -3444,7 +3443,7 @@ fn secrets_in(text: &str, depth: usize, found: &mut Vec<String>) {
 /// so a bare upper case name counts, in a string too, and so does a value
 /// that is one. In lower case it takes a command that sets a name. A name
 /// put together when the file runs cannot be read here.
-pub fn secrets_in_env(text: &str) -> Vec<String> {
+pub(crate) fn secrets_in_env(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     secrets_in(text, 0, &mut found);
     found
@@ -3453,7 +3452,7 @@ pub fn secrets_in_env(text: &str) -> Vec<String> {
 /// Why an `instance.env` cannot run at a size with `concurrency` cycles, if
 /// it cannot. The size sets `TEHAS_MAX_CYCLES`, and tehas refuses it above 1
 /// together with `TEHAS_CONCURRENCY` above 1.
-pub fn concurrency_in_env(text: &str, concurrency: u32) -> Vec<String> {
+pub(crate) fn concurrency_in_env(text: &str, concurrency: u32) -> Vec<String> {
     assignments(text)
         .into_iter()
         .filter_map(|(name, value)| match name.as_str() {
@@ -3492,7 +3491,7 @@ fn is_model_key(k: &str) -> bool {
 /// The providers in `models.json` whose `apiKey` or `backupApiKey` could
 /// be a key itself: anything but `$TEHAS_MODEL_KEY_<NAME>` or a short
 /// lowercase word such as `unused`.
-pub fn secrets_in_models(text: &str) -> Result<Vec<String>, String> {
+pub(crate) fn secrets_in_models(text: &str) -> Result<Vec<String>, String> {
     let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let Some(providers) = v.get("providers").and_then(|p| p.as_object()) else {
         return Ok(Vec::new());
@@ -3583,7 +3582,7 @@ fn credentials(v: &serde_json::Value, path: &str, out: &mut Vec<String>) {
 }
 
 /// The places in a `settings.json` that hold a credential.
-pub fn credentials_in_settings(text: &str) -> Result<Vec<String>, String> {
+pub(crate) fn credentials_in_settings(text: &str) -> Result<Vec<String>, String> {
     let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     credentials(&v, "", &mut out);
@@ -3595,7 +3594,7 @@ pub fn credentials_in_settings(text: &str) -> Result<Vec<String>, String> {
 /// provider's `apiKey` and `backupApiKey` to [`secrets_in_models`]. `create`
 /// puts a `baseUrl` on `tehas setup`'s command line, so a provider's URLs
 /// follow [`is_server_url`].
-pub fn credentials_in_models(text: &str) -> Result<Vec<String>, String> {
+pub(crate) fn credentials_in_models(text: &str) -> Result<Vec<String>, String> {
     let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     credentials(&v, "", &mut out);
@@ -4196,7 +4195,7 @@ fn may_be_tag(r: &str) -> bool {
 
 /// What is wrong with `r` as a `[[skills]]` ref, or None for a full commit
 /// or a name that may be a tag. Whether it is a tag is the install's to ask.
-pub fn skills_ref_problem(r: &str) -> Option<String> {
+pub(crate) fn skills_ref_problem(r: &str) -> Option<String> {
     let hex = !r.is_empty() && r.bytes().all(|b| b.is_ascii_hexdigit());
     if is_commit(r) {
         None
@@ -4748,7 +4747,7 @@ pub fn with_lines(text: &str, lines: &[(String, String)]) -> String {
 
 /// The roles of factory `f` on industry's models: its own `[models]` over
 /// `industry`'s.
-pub fn roles_of(f: &Factory, industry: &RoleModels) -> RoleModels {
+pub(crate) fn roles_of(f: &Factory, industry: &RoleModels) -> RoleModels {
     if f.has_own_models() {
         f.models.clone()
     } else {
@@ -5066,7 +5065,7 @@ pub fn instance_in_env(text: &str) -> Instance {
 
 /// What millwright needs of a factory, from its `instance.env`, or why it
 /// cannot decide for it.
-pub fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
+pub(crate) fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
     let mut problems = Vec::new();
     let repo = env_value(text, "TEHAS_REPO").unwrap_or_default();
     if repo.is_empty() {
@@ -5326,7 +5325,7 @@ fn host_site_problems(
 /// takes from that origin alone. On http there is no prefix, and only a
 /// suffix of one label keeps a sibling from setting a cookie for the whole
 /// suffix: browsers take an unknown one-label suffix as a public one.
-pub fn host_sites_apart(url: &str) -> bool {
+pub(crate) fn host_sites_apart(url: &str) -> bool {
     if url.starts_with("https://") {
         return true;
     }
@@ -6340,11 +6339,9 @@ fn concierge(
 
 /// The name the sign-in service answers at, `login.<domain>`. No project
 /// may take it.
-pub const LOGIN_NAME: &str = "login";
+pub(crate) const LOGIN_NAME: &str = "login";
 /// The chat's name, `chat.<domain>`. No project may take it.
 pub const CHAT_NAME: &str = "chat";
-/// The workshop's name in what the settings say of its login.
-pub const WORKSHOP: &str = "workshop";
 /// The landing page's name, `industry.<domain>`. No project may take it.
 pub const INDUSTRY_NAME: &str = "industry";
 /// The ticket wizard's name, `wizard.<domain>`, and its container's. No
@@ -6372,7 +6369,7 @@ pub struct Exposed {
 
 /// A domain as industry's front proxy serves one: lowercase labels, at least
 /// two.
-pub fn is_domain(s: &str) -> bool {
+pub(crate) fn is_domain(s: &str) -> bool {
     s.len() <= 253 && s.split('.').count() >= 2 && s.split('.').all(is_name)
 }
 
@@ -6434,7 +6431,7 @@ pub fn env_value(text: &str, name: &str) -> Option<String> {
 
 /// Why a factory's `instance.env` cannot be served by the front proxy at
 /// `domain`, if it cannot.
-pub fn front_env_problems(text: &str, project: &str, domain: &str) -> Vec<String> {
+pub(crate) fn front_env_problems(text: &str, project: &str, domain: &str) -> Vec<String> {
     let mut problems = Vec::new();
     if env_value(text, "TEHAS_REPO").is_none_or(|r| r.is_empty()) {
         problems.push("TEHAS_REPO is not set; the login checks who may read it".into());

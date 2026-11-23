@@ -1,58 +1,14 @@
-//! `industry upgrade`'s rewrite of a 1.0.x tree to the 2.0 form, on the
-//! cleaned fixtures in tests/fixtures/rewrite: each case is an industry.toml
-//! (`before.toml`) or a factory's instance.env (`before.env`) before, the
-//! file after and the changes said, one a line. tests/fixtures/unused-secrets
-//! holds a layer of secrets and the names unset from it.
+//! `industry upgrade`'s rewrite of a 1.0.x tree to the 2.0 form, through
+//! `rewrite`, `rewritten_copy` and `unused_secrets`.
+//! tests/fixtures/unused-secrets holds a layer of secrets and the names unset
+//! from it. The rewrite of each file, on the fixtures in
+//! tests/fixtures/rewrite, is tested in src/rewrite.rs.
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-
-/// A file's text in the 2.0 form and the changes said, or why it is refused.
-type Rewritten = Result<(String, Vec<String>), String>;
-
-fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rewrite")
-}
+use std::path::Path;
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-#[test]
-fn each_fixture_gives_its_2_0_text_and_its_changes() {
-    let mut cases: Vec<_> = std::fs::read_dir(fixtures())
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    cases.sort();
-    assert!(cases.len() >= 8, "{cases:#?}");
-    fn env(text: &str) -> Rewritten {
-        Ok(settings::rewrite_instance_env(text))
-    }
-    for case in cases {
-        let name = case.file_name().unwrap().to_string_lossy().into_owned();
-        let (rewrite, ext): (fn(&str) -> Rewritten, _) = if case.join("before.env").is_file() {
-            (env, "env")
-        } else {
-            (settings::rewrite_industry, "toml")
-        };
-        let before = read(&case.join(format!("before.{ext}")));
-        let (text, changes) = rewrite(&before).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(text, read(&case.join(format!("after.{ext}"))), "{name}");
-        let want: Vec<String> = read(&case.join("changes.txt"))
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        assert_eq!(changes, want, "{name}");
-        // The 2.0 form is a fixed point.
-        let (again, more) = rewrite(&text).unwrap();
-        assert_eq!((again.as_str(), more.len()), (text.as_str(), 0), "{name}");
-    }
-}
-
-#[test]
-fn a_file_that_is_not_toml_is_refused() {
-    assert!(settings::rewrite_industry("[disk\npause_above = 1\n").is_err());
 }
 
 /// A loadable 1.0.x tree holding every key the rewrite takes out.
@@ -364,7 +320,8 @@ fn a_name_the_upgrade_unsets_is_named() {
         "INDUSTRY_GATEWAY_KEY_MCP_CALLER",
         "GH_CYCLE_TOKEN",
     ] {
-        assert!(settings::is_unused_secret(unset), "{unset}");
+        let line = format!("{unset}=x\n");
+        assert_eq!(settings::unused_secrets(&line).len(), 1, "{unset}");
     }
     for kept in [
         "INDUSTRY_WORKSHOP_GATE_KEY",
@@ -372,6 +329,9 @@ fn a_name_the_upgrade_unsets_is_named() {
         "INDUSTRY_MODEL_TOKEN_MAIN",
         "INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
     ] {
-        assert!(!settings::is_unused_secret(kept), "{kept}");
+        assert!(
+            settings::unused_secrets(&format!("{kept}=x\n")).is_empty(),
+            "{kept}"
+        );
     }
 }
