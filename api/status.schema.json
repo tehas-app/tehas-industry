@@ -288,7 +288,7 @@
       "required": ["api", "source", "when", "key", "at", "event", "data"],
       "additionalProperties": false,
       "properties": {
-        "api": {"const": 2},
+        "api": {"const": 1},
         "source": {"type": "string", "description": "The factory's name."},
         "when": {"const": "after"},
         "key": {"type": "string", "description": "The event's identity within its name and factory."},

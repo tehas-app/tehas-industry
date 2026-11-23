@@ -126,7 +126,7 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     assert_eq!(before.feed, feed());
 
     app.set_status(snapshot(json!({
-        "api": 1,
+        "api": 2,
         "at": NOW,
         "pools": [{ "name": "main", "ceiling": 4, "max_wait": 3600, "factories": [
             { "name": "other", "priority": "normal", "tag": "v1", "running": 0, "held": 0,
@@ -161,7 +161,7 @@ fn snapshot(v: Value) -> View {
 
 fn status_with(record: &Value) -> View {
     snapshot(json!({
-        "api": 1,
+        "api": 2,
         "at": NOW,
         "pools": [],
         "lines": [
@@ -195,7 +195,7 @@ fn a_status_without_records_draws_no_panel() {
     assert_eq!(workshop::record::panel(None, NOW), "");
     assert_eq!(
         workshop::record::panel(
-            Some(&snapshot(json!({ "api": 1, "at": NOW, "pools": [] }))),
+            Some(&snapshot(json!({ "api": 2, "at": NOW, "pools": [] }))),
             NOW
         ),
         ""

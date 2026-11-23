@@ -481,7 +481,7 @@ kinds). Public within 1.x, only added to:
 
 - The `industry` commands and flags (53 commands, 104 flags), the two usage texts, `tehas industry` and the `tehas` front.
 - Exit statuses (8 lines): 0, 1, 3, 64, 69, 75, 77, 78 and their meanings.
-- `industry status --json` with `"api": 1`, `api/status.schema.json` and its two samples.
+- `industry status --json` with `"api": 1`, `api/status.schema.json` and its two samples. 2.0 prints `"api": 2`, without the disk guard's frozen cycles (contract, "Changed in 2.0").
 - `industry.toml`, `factory.toml` and a factory directory's files: 12 files, 39 sections, 134 settings, 17 values; a malformed one stops with 78.
 - The secrets' names (16) and the secrets file's grammar.
 - factory-api's public items (366), under semver, with `LOWEST = v1.0.0` and the 16 feature words.

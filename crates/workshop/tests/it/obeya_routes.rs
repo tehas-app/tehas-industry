@@ -4761,7 +4761,7 @@ fn envelope(source: &str, event: &str, key: &str, at: &str, data: Value) -> Valu
 /// A status view holding `events`, as the gate passes it to the workshop.
 fn status_with(events: &[Value]) -> wire::status::View {
     serde_json::from_value(json!({
-        "api": 1, "at": 0, "pools": [], "liveness": [], "alerts": [],
+        "api": 2, "at": 0, "pools": [], "liveness": [], "alerts": [],
         "features": [], "lines": [], "disk": null, "skill_repos": [],
         "events": events,
     }))

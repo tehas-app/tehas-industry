@@ -44,14 +44,14 @@ fn the_schema_refuses_what_is_not_the_view() {
     let schema = json(SCHEMA);
     let mut extra = json(SAMPLE);
     extra["pools"][0]["factories"][0]["new"] = Value::Bool(true);
-    let mut two = json(SAMPLE);
-    two["api"] = 2.into();
+    let mut one = json(SAMPLE);
+    one["api"] = 1.into();
     let mut lacks = json(SAMPLE);
     lacks["pools"][0]["factories"][1]
         .as_object_mut()
         .unwrap()
         .remove("why");
-    for (what, v) in [("extra", extra), ("two", two), ("lacks", lacks)] {
+    for (what, v) in [("extra", extra), ("one", one), ("lacks", lacks)] {
         assert!(!check(&schema, &v).is_empty(), "{what} passed");
     }
 }
@@ -71,10 +71,13 @@ fn the_view_of_the_sample_s_snapshot_is_the_sample() {
 fn a_reader_takes_only_its_version() {
     let read = |v: Value| serde_json::from_value::<View>(v);
     assert!(read(json(SAMPLE)).is_ok());
-    let mut two = json(SAMPLE);
-    two["api"] = 2.into();
-    let e = read(two).unwrap_err().to_string();
-    assert!(e.contains("status api 2"), "{e}");
+    // Version 1 was industry 1.x's, with the disk guard's frozen cycles.
+    for other in [1, 3] {
+        let mut v = json(SAMPLE);
+        v["api"] = other.into();
+        let e = read(v).unwrap_err().to_string();
+        assert!(e.contains(&format!("status api {other}")), "{e}");
+    }
     let mut none = json(SAMPLE);
     none.as_object_mut().unwrap().remove("api");
     assert!(read(none).is_err(), "no api, no view");
