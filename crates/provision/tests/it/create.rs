@@ -1580,7 +1580,7 @@ fn a_factory_through_the_gateway_needs_a_good_key() {
 
 #[test]
 fn the_providers_and_the_endpoint_are_read_from_a_models_json() {
-    // Industry's copy at the gateway (settings' `pushed_models` makes it).
+    // Industry's copy at the gateway (`settings::view::push::models` makes it).
     let models = r#"{"providers":{"fleet":{"baseUrl":"http://192.0.2.1:8480/main/v1",
         "apiKey":"$TEHAS_MODEL_KEY_FLEET","models":[{"id":"m"}]}}}"#;
     assert_eq!(providers(models).unwrap(), ["fleet"]);
@@ -2542,7 +2542,7 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
     assert!(settings::is_industry_env(github_client::app::KEY));
 }
 
-/// The lines `pushed_instance_env` writes before the size's: the app
+/// The lines `settings::view::push::instance_env` writes before the size's: the app
 /// industry acts as.
 const ID_LINES: &str = "# Set by industry: the app it acts as.\n\
                         TEHAS_GITHUB_APP_ID=5452597\n";

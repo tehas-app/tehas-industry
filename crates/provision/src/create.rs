@@ -31,8 +31,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::backend::{Output, first_line};
-use settings::MAX_CYCLES;
 use settings::envfile::{sets, value_of};
+use settings::view::push::MAX_CYCLES;
 
 /// One command, with what it is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1018,9 +1018,9 @@ impl FactoryApp {
     /// For `f` at `tag`, from its tokens: its own `[github]` with
     /// [`settings::FACTORY_APP_KEY`], else industry's app. Both logins are
     /// looked up only for a factory with an app of its own, whose slug must
-    /// be its key's. The ID it acts as is [`settings::acting_app_id`]'s, and
+    /// be its key's. The ID it acts as is [`settings::view::push::acting_app_id`]'s, and
     /// the millwright's login is due exactly when the factory has an app of
-    /// its own ([`settings::Pushed::millwright`]).
+    /// its own ([`settings::view::push::Pushed::millwright`]).
     pub fn of<R: Runner>(
         r: &R,
         s: &settings::Settings,
@@ -1037,7 +1037,7 @@ impl FactoryApp {
             });
         };
         let app = crate::github::App::from(
-            settings::acting_app_id(s, f, Some(tokens))?,
+            settings::view::push::acting_app_id(s, f, Some(tokens))?,
             &settings::factory_app_key(tokens, &f.name)?,
         )?;
         // The slug in the settings is what the workshop knows the factory's
@@ -1314,7 +1314,7 @@ pub fn instance_push_steps(m: &Machine<'_>, ids: Ids, push: &InstancePush<'_>) -
 }
 
 /// The files an upgrade from a release pushes before `tehas update`, chosen
-/// where the install chooses them ([`settings::pushed_files`]): the same set, minus
+/// where the install chooses them ([`settings::view::push::files`]): the same set, minus
 /// industry's gateway `models.json`, which is built from industry's own
 /// models and the pool's servers, and no cycle runs between the two pushes
 /// to read the old one.
@@ -1342,9 +1342,9 @@ pub fn upgrade_files(
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let sized = settings::pushed_instance_env(
+    let sized = settings::view::push::instance_env(
         &text,
-        &settings::Pushed {
+        &settings::view::push::Pushed {
             models,
             app_id,
             millwright,
@@ -1392,7 +1392,7 @@ pub fn upgrade_files(
     Ok(UpgradeFiles {
         work,
         dir: f.dir.clone(),
-        files: settings::pushed_files(f, false),
+        files: settings::view::push::files(f, false),
     })
 }
 
@@ -2375,7 +2375,7 @@ pub fn upgrade_tokens(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let gateway = match settings.pushed_models(f)? {
+    let gateway = match settings::view::push::models(settings, f)? {
         Some(text) => Some(providers(&text)?),
         None => None,
     };
@@ -2447,7 +2447,7 @@ pub fn install<R: Runner>(
         source,
     } = &settings.backend;
     pool_has_servers(settings, f)?;
-    let models = settings.pushed_models(f)?;
+    let models = settings::view::push::models(settings, f)?;
     let gateway_providers = match &models {
         Some(text) => Some(providers(text)?),
         None => None,
@@ -2482,7 +2482,7 @@ pub fn install<R: Runner>(
     )?;
     let (chat, concierge) = mcp_readers(settings, name);
     let mcp = chat || concierge;
-    let instance_files = settings::pushed_files(f, true);
+    let instance_files = settings::view::push::files(f, true);
     let m = Machine {
         name,
         user,
@@ -2527,9 +2527,9 @@ pub fn install<R: Runner>(
     let write_instance_env = || {
         std::fs::write(
             &instance_env_file,
-            settings::pushed_instance_env(
+            settings::view::push::instance_env(
                 &repo_text,
-                &settings::Pushed {
+                &settings::view::push::Pushed {
                     models: &model_lines,
                     app_id: app.id,
                     millwright: apps.millwright.as_deref(),

@@ -4,10 +4,12 @@
 use std::path::{Path, PathBuf};
 
 use decision::Priority;
+use settings::view::engineer::{Engineer, Limits};
+use settings::view::fleet::Fleet;
 use settings::{
-    Backend, FactoryMachine, FleetIndustry, Instance, Settings, Source, concurrency_in_env,
-    credentials_in_models, credentials_in_settings, env_is_readable, env_value, instance_in_env,
-    is_name, is_platform, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
+    Backend, FactoryMachine, Instance, Settings, Source, concurrency_in_env, credentials_in_models,
+    credentials_in_settings, env_is_readable, env_value, instance_in_env, is_name, is_platform,
+    is_user, load, model_key_env, secrets_in_env, secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
@@ -5577,29 +5579,38 @@ fn fleet_repo(fleet: &str) -> Repo {
 #[test]
 fn fleet_is_optional() {
     let s = fleet_repo("").load().unwrap();
-    assert_eq!(s.fleet, None);
+    assert_eq!(
+        Fleet::of(&s),
+        Err(settings::view::fleet::NO_FLEET.to_owned())
+    );
 }
 
 #[test]
 fn a_fleet_loads() {
-    let fleet = fleet_repo(FLEET).load().unwrap().fleet.unwrap();
+    let fleet = Fleet::of(&fleet_repo(FLEET).load().unwrap()).unwrap();
     assert_eq!(
         fleet.industries,
         std::collections::BTreeMap::from([(
             "acme".to_owned(),
-            FleetIndustry {
+            settings::view::fleet::Industry {
                 factories: vec!["acme-web".to_owned()],
                 tag: Some("v0.10.2".to_owned()),
             }
         )])
     );
+    // The tag each factory is set to, and the backend's user.
+    assert_eq!(
+        fleet.planned,
+        std::collections::BTreeMap::from([("acme-web".to_owned(), "v0.8.0".to_owned())])
+    );
+    assert_eq!(fleet.user, "tehas");
 }
 
 /// `tag` is optional: without it the industry loads with none.
 #[test]
 fn a_fleet_tag_is_optional() {
     let repo = fleet_repo("\n[fleet.acme]\nfactories = [\"acme-web\"]\n");
-    let fleet = repo.load().unwrap().fleet.unwrap();
+    let fleet = Fleet::of(&repo.load().unwrap()).unwrap();
     assert_eq!(fleet.industries["acme"].tag, None);
 }
 
@@ -5715,7 +5726,7 @@ fn the_examples_commented_fleet_loads() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
-    let fleet = repo.load().unwrap().fleet.unwrap();
+    let fleet = Fleet::of(&repo.load().unwrap()).unwrap();
     assert_eq!(fleet.industries["acme"].factories, ["acme-web"]);
     assert_eq!(fleet.industries["acme"].tag.as_deref(), Some("v0.10.2"));
 }
@@ -6015,26 +6026,72 @@ fn engineer_repo(extra: &str) -> Repo {
 #[test]
 fn engineer_is_off_when_unset() {
     let s = workshop_repo().load().unwrap();
-    assert_eq!(s.engineer, None);
+    assert_eq!(
+        Engineer::of(&s),
+        Err(settings::view::engineer::NO_ENGINEER.to_owned())
+    );
+    assert!(!s.engineer_on());
     assert!(!s.features().contains(&"engineer"));
 }
 
 #[test]
 fn engineer_loads_every_factory_and_the_default_limit() {
     let s = engineer_repo("").load().unwrap();
+    let e = Engineer::of(&s).unwrap();
+    assert_eq!(e.score_model, "arex-2");
+    assert_eq!(e.check_model, "qwen3.8-flash-next");
+    assert_eq!(e.pool, "main");
+    let names: Vec<&str> = e.factories.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["acme-api", "acme-web"]);
     assert_eq!(
-        s.engineer,
-        Some(settings::Engineer {
-            score_model: "arex-2".to_owned(),
-            check_model: "qwen3.8-flash-next".to_owned(),
-            pool: "main".to_owned(),
-            factories: vec!["acme-api".to_owned(), "acme-web".to_owned()],
-            limits: settings::EngineerLimits {
-                tokens_per_day: 2_000_000
-            },
-        })
+        e.limits,
+        Limits {
+            tokens_per_day: 2_000_000
+        }
     );
+    assert_eq!(e.limits, Limits::default());
+    assert!(s.engineer_on());
     assert!(s.features().contains(&"engineer"));
+}
+
+/// The view holds what the engineer reads of each factory, the gateway it
+/// calls and the app it acts as, so the engineer reads nothing else.
+#[test]
+fn the_engineers_view_holds_its_factories_gateway_and_app() {
+    let repo = engineer_repo("factories = [\"acme-web\"]\n");
+    let s = repo.load().unwrap();
+    let e = Engineer::of(&s).unwrap();
+    let web = &e.factories[0];
+    assert_eq!(web.name, "acme-web");
+    assert_eq!(web.repo, "acme/web");
+    assert_eq!(web.dir, s.factories["acme-web"].dir);
+    assert_eq!(web.domain, s.factories["acme-web"].domain);
+    assert_eq!(web.login, None, "it acts as industry's app");
+    assert!(
+        e.gateway.starts_with("http://192.0.2.1:8480"),
+        "{}",
+        e.gateway
+    );
+    // [github] app_id wins: the secrets are not read.
+    let read = |_: &Path| -> Result<String, String> { panic!("read a secret") };
+    assert_eq!(e.app_id(repo.path(), read), Ok(1));
+}
+
+/// Without the workshop or the gateway beside `[engineer]` nothing is
+/// scored; load refuses both, so only settings made by hand meet it.
+#[test]
+fn the_engineers_view_needs_the_workshop_and_the_gateway() {
+    let mut s = engineer_repo("").load().unwrap();
+    s.gateway = None;
+    assert_eq!(
+        Engineer::of(&s),
+        Err("industry.toml: [engineer] needs a [gateway]".to_owned())
+    );
+    s.workshop = None;
+    assert_eq!(
+        Engineer::of(&s),
+        Err("industry.toml: [engineer] needs a [workshop]".to_owned())
+    );
 }
 
 #[test]
@@ -6043,8 +6100,9 @@ fn engineer_takes_its_factories_and_limit() {
         engineer_repo("factories = [\"acme-web\"]\n\n[engineer.limits]\ntokens_per_day = 5000\n")
             .load()
             .unwrap();
-    let e = s.engineer.unwrap();
-    assert_eq!(e.factories, ["acme-web"]);
+    let e = Engineer::of(&s).unwrap();
+    let names: Vec<&str> = e.factories.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["acme-web"]);
     assert_eq!(e.limits.tokens_per_day, 5000);
 }
 
@@ -6836,9 +6894,9 @@ fn pushed(
     millwright: Option<&str>,
     concurrency: u32,
 ) -> String {
-    settings::pushed_instance_env(
+    settings::view::push::instance_env(
         text,
-        &settings::Pushed {
+        &settings::view::push::Pushed {
             models,
             app_id,
             millwright,
@@ -6922,9 +6980,11 @@ fn industrys_models_point_at_the_gateway_for_the_factorys_pool() {
     repo.factory("acme-web").factory("acme-api");
     repo.remove("factories/acme-api/models.json");
     let s = repo.load().unwrap();
-    assert_eq!(s.pushed_models(&s.factories["acme-web"]).unwrap(), None);
-    let text = s
-        .pushed_models(&s.factories["acme-api"])
+    assert_eq!(
+        settings::view::push::models(&s, &s.factories["acme-web"]).unwrap(),
+        None
+    );
+    let text = settings::view::push::models(&s, &s.factories["acme-api"])
         .unwrap()
         .expect("industry's copy");
     let out: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -6950,14 +7010,14 @@ fn a_factory_without_models_needs_a_gateway() {
     std::fs::remove_file(f.dir.join("models.json")).unwrap();
     let f = s.factories["acme-web"].clone();
     s.gateway = None;
-    let e = s.pushed_models(&f).unwrap_err();
+    let e = settings::view::push::models(&s, &f).unwrap_err();
     assert!(e.contains("no [gateway]"), "{e}");
 }
 
 #[test]
 fn the_relay_gets_industrys_models_with_a_word_for_a_key() {
     let out: serde_json::Value = serde_json::from_str(
-        &settings::relay_models(MODELS, "http://127.0.0.1:9", "main").unwrap(),
+        &settings::view::push::relay_models(MODELS, "http://127.0.0.1:9", "main").unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -6979,22 +7039,22 @@ fn the_pushed_files_are_the_regular_instance_files_and_the_gateway_copy() {
     let web = &s.factories["acme-web"];
     let api = &s.factories["acme-api"];
     assert_eq!(
-        settings::pushed_files(web, true),
+        settings::view::push::files(web, true),
         ["instance.env", "models.json", "sandbox.Dockerfile"],
         "the millwright's files never reach an instance"
     );
     assert_eq!(
-        settings::pushed_files(api, true),
+        settings::view::push::files(api, true),
         ["instance.env", "models.json"]
     );
     assert_eq!(
-        settings::pushed_files(api, false),
+        settings::view::push::files(api, false),
         ["instance.env"],
         "without industry's copy"
     );
     // A link is no regular file: a host file never reaches an instance.
     std::os::unix::fs::symlink("/etc/hostname", web.dir.join("settings.json")).unwrap();
-    assert!(!settings::pushed_files(web, true).contains(&"settings.json".to_owned()));
+    assert!(!settings::view::push::files(web, true).contains(&"settings.json".to_owned()));
 }
 
 #[test]
@@ -7003,21 +7063,21 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     repo.factory("acme-web");
     let mut s = repo.load().unwrap();
     let mut f = s.factories["acme-web"].clone();
-    assert_eq!(settings::acting_app_id(&s, &f, None), Ok(1));
+    assert_eq!(settings::view::push::acting_app_id(&s, &f, None), Ok(1));
     f.app = Some(settings::FactoryGithub {
         app_id: 77,
         slug: "acme-web-app".to_owned(),
     });
-    assert_eq!(settings::acting_app_id(&s, &f, None), Ok(77));
+    assert_eq!(settings::view::push::acting_app_id(&s, &f, None), Ok(77));
     f.app = None;
     s.github = None;
     assert_eq!(
-        settings::acting_app_id(&s, &f, None),
+        settings::view::push::acting_app_id(&s, &f, None),
         Err(settings::NO_GITHUB.to_owned()),
         "no secret is read without secrets"
     );
     assert_eq!(
-        settings::acting_app_id(&s, &f, Some("INDUSTRY_GITHUB_APP_ID=9\n")),
+        settings::view::push::acting_app_id(&s, &f, Some("INDUSTRY_GITHUB_APP_ID=9\n")),
         Ok(9)
     );
 }

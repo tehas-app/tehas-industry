@@ -15,10 +15,10 @@
 //! `--render <out>` also writes, for each factory of each instance that
 //! loads, what provision pushes into its container into `<out>/<factory>/`:
 //! the files of its directory tehas reads (`settings::instance_files`), with
-//! `instance.env` as `settings::pushed_instance_env` makes it for `factory
+//! `instance.env` as `settings::view::push::instance_env` makes it for `factory
 //! create` and `factory upgrade`, and for a factory on the gateway the
 //! `models.json` `factory create` writes for it, each chosen by
-//! `settings::pushed_files`. tehas's own config check can then run on each
+//! `settings::view::push::files`. tehas's own config check can then run on each
 //! directory. An instance that loads says `rendered <instance>/<factory>:
 //! <path>` for each. Nothing is written for an instance that fails: its
 //! factories are written into a staging directory inside `<out>` and moved
@@ -201,25 +201,25 @@ type Form = Vec<(String, Vec<u8>)>;
 /// The files provision pushes into factory `f`'s instance, by name: those
 /// of its directory tehas reads, `instance.env` as industry pushes it, and
 /// for a factory on the gateway industry's `models.json`
-/// ([`settings::Settings::pushed_models`]).
+/// ([`settings::view::push::models`]).
 fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, String> {
     let at = |e: String| format!("{}: {e}", f.name);
     let env_path = f.dir.join("instance.env");
     let text = std::fs::read_to_string(&env_path).map_err(|e| at(format!("instance.env: {e}")))?;
     let models = s.model_lines(f).map_err(at)?;
-    let app_id = settings::acting_app_id(s, f, None)
+    let app_id = settings::view::push::acting_app_id(s, f, None)
         .map_err(|e| at(format!("{e} (the render reads no secret)")))?;
     let size = s
         .sizes
         .get(&f.size)
         .ok_or_else(|| at(format!("no size {}", f.size)))?;
-    let env = settings::pushed_instance_env(
+    let env = settings::view::push::instance_env(
         &text,
-        &settings::Pushed {
+        &settings::view::push::Pushed {
             models: &models,
             app_id,
             // Due exactly when the factory has an app of its own
-            // (`settings::Pushed::millwright`).
+            // (`settings::view::push::Pushed::millwright`).
             millwright: f.app.as_ref().map(|_| MILLWRIGHT_STAND_IN),
             concurrency: size.concurrency,
         },
@@ -233,8 +233,8 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
             secrets.join(", ")
         )));
     }
-    let gateway = s.pushed_models(f).map_err(at)?;
-    settings::pushed_files(f, true)
+    let gateway = settings::view::push::models(s, f).map_err(at)?;
+    settings::view::push::files(f, true)
         .into_iter()
         .map(|name| {
             let bytes = match (name.as_str(), &gateway) {

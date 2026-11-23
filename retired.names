@@ -676,7 +676,7 @@ status::schedule	#1605
 no such factory for this key	#1605
 
 # Provision's halves of the pushed instance.env and models.json, now
-# settings::pushed_instance_env and Settings::pushed_models.
+# settings::view::push::instance_env and settings::view::push::models.
 \bwith_app_id\b	#1607
 \bmodels_for\b	#1607
 create::gateway_models	#1607
@@ -684,3 +684,9 @@ create::relay_models	#1607
 create::MILLWRIGHT_APP	#1607
 create::MAX_CYCLES	#1607
 create::instance_env	#1607
+
+# I7 step 16, first settings views: the engineer's and industry-fleet's
+# sections moved into settings::view, as view::engineer::Limits and
+# view::fleet::Industry.
+\bEngineerLimits\b	#1606
+\bFleetIndustry\b	#1606

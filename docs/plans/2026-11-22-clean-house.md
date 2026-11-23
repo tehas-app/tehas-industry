@@ -48,17 +48,17 @@ real configurations. It was agreed with tehas's session.
   no directory. It never skips.
 - With `--render <out>` (asked for by the trio's program manager for the
   final end-to-end check), it also writes each loaded factory's pushed
-  form into `<out>/<factory>/`: the files `settings::pushed_files` picks,
+  form into `<out>/<factory>/`: the files `settings::view::push::files` picks,
   with `instance.env` as provision pushes it, from the same function
-  (`settings::pushed_instance_env`, which `factory create` and `factory
+  (`settings::view::push::instance_env`, which `factory create` and `factory
   upgrade` call). tehas's own config check then runs on each directory.
   Nothing is written for an instance that fails: its factories are
   written into a staging directory inside `<out>` and moved into place
   once all are written. It reads no secret: the app ID is
-  `settings::acting_app_id`'s with no secrets, from `[github]` or the
+  `settings::view::push::acting_app_id`'s with no secrets, from `[github]` or the
   factory's own app, and the login of industry's app, which provision
   asks GitHub for, is the stand-in `industry-app-stand-in[bot]`. A factory on the gateway gets industry's
-  `models.json`, from `Settings::pushed_models` as `factory create`
+  `models.json`, from `settings::view::push::models` as `factory create`
   pushes it, each key named by its variable. `<out>` must be
   outside the checkout and empty or missing, else it exits 78, as it does
   when `--render` has no value.
