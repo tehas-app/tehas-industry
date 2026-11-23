@@ -3680,7 +3680,7 @@ fn no_factory_may_be_called_gateway() {
 fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     let repo = workshop_repo();
     assert!(
-        settings::endpoints(&repo.load().unwrap()).is_empty(),
+        settings::view::workshop::endpoints(&repo.load().unwrap()).is_empty(),
         "no person"
     );
     with_developer(
@@ -3688,7 +3688,7 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
         "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
     );
     assert!(
-        settings::endpoints(&repo.load().unwrap()).is_empty(),
+        settings::view::workshop::endpoints(&repo.load().unwrap()).is_empty(),
         "no [workshop] url"
     );
     rewrite_industry(
@@ -3696,11 +3696,11 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
         "model = \"qwen3.8-flash-next\"\n",
         "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\n",
     );
-    let e = settings::endpoints(&repo.load().unwrap());
+    let e = settings::view::workshop::endpoints(&repo.load().unwrap());
     assert_eq!(e.len(), 2, "each pool with a server: {e:?}");
     assert_eq!(
         e[0],
-        settings::Endpoint {
+        settings::view::workshop::Endpoint {
             pool: "main".to_owned(),
             url: "http://gateway.tehas/main/v1".to_owned(),
             models: vec!["qwen3.8-flash-next".to_owned()],
@@ -5375,6 +5375,30 @@ fn patrol_refuses_an_empty_list_and_unknown_keys() {
     refused(&repo, "unknown field `every`");
     repo.write("industry.toml", &format!("{INDUSTRY}\n[patrol]\n"));
     refused(&repo, "missing field `targets`");
+}
+
+/// The one answer to what a patrol may scan, which its read token reaches
+/// too: a factory's product is left out until it says `product = true`.
+#[test]
+fn patrolled_leaves_out_a_product_until_it_is_allowed() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert_eq!(repo.load().unwrap().patrolled(), None, "no [patrol]");
+    repo.write("industry.toml", &format!("{INDUSTRY}{PATROL}"));
+    assert_eq!(
+        repo.load().unwrap().patrolled(),
+        Some(vec!["tehas/tools".to_owned()]),
+        "acme/web is acme-web's product"
+    );
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[patrol]\nproduct = true\n"),
+    );
+    assert_eq!(
+        repo.load().unwrap().patrolled(),
+        Some(vec!["tehas/tools".to_owned(), "acme/web".to_owned()]),
+        "in [patrol] targets' order"
+    );
 }
 
 #[test]

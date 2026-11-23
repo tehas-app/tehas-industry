@@ -487,7 +487,7 @@ pub fn releases(name: &str, origin: Option<&str>) -> String {
 /// The endpoints a person points a tool at: each pool's base URL and its
 /// models. No key and no person: the page has no login. Nothing at all when
 /// there are none, so the page never shows a URL that does not answer.
-pub fn endpoints(list: &[settings::Endpoint]) -> String {
+pub fn endpoints(list: &[settings::view::workshop::Endpoint]) -> String {
     if list.is_empty() {
         return String::new();
     }

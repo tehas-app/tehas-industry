@@ -882,6 +882,11 @@ lock::unit(	#1660
 \bservice_containers::names::gateway_site\b	#1663
 \bsettings::release_parse\b	#1663
 
+# I7 step 16's eighth pull request: the endpoint list the workshop's
+# landing page shows moved from settings' root into settings::view::workshop.
+\bsettings::Endpoint\b	#1665
+\bsettings::endpoints\b	#1665
+
 # Epic #415's deploy code, removed in I12 by the owner's decision of
 # 2026-11-22: no deploy or rollback command was built, and nothing read the
 # settings. industry upgrade drops [[app]] with its schema_floor from

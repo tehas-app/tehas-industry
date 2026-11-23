@@ -1101,7 +1101,7 @@ async fn every_page_names_the_release_in_its_foot() {
 
 #[test]
 fn the_endpoints_show_each_pools_url_and_models_and_no_key() {
-    let html = pages::endpoints(&[settings::Endpoint {
+    let html = pages::endpoints(&[settings::view::workshop::Endpoint {
         pool: "main".to_owned(),
         url: "http://gateway.tehas/main/v1".to_owned(),
         models: vec!["qwen3.8-flash-next".to_owned(), "<x>".to_owned()],
@@ -1135,7 +1135,7 @@ fn with_liveness_and_line() -> Value {
 #[test]
 fn the_landing_page_shows_pools_tokens_line_and_liveness_activity_endpoints_features_disk() {
     let mut k = known();
-    k.endpoints = vec![settings::Endpoint {
+    k.endpoints = vec![settings::view::workshop::Endpoint {
         pool: "main".to_owned(),
         url: "http://gateway.tehas/main/v1".to_owned(),
         models: vec!["m".to_owned()],
@@ -1246,7 +1246,7 @@ fn one_of_line_and_liveness_is_no_row() {
 #[test]
 fn each_section_with_an_id_is_a_menu_item_in_page_order() {
     let mut k = known();
-    k.endpoints = vec![settings::Endpoint {
+    k.endpoints = vec![settings::view::workshop::Endpoint {
         pool: "main".to_owned(),
         url: "http://gateway.tehas/main/v1".to_owned(),
         models: vec!["m".to_owned()],

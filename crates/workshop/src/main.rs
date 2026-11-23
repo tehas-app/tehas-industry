@@ -550,7 +550,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let mut known = Known {
         factories: settings.factories.keys().cloned().collect(),
         repos: BTreeMap::new(),
-        endpoints: settings::endpoints(&settings),
+        endpoints: settings::view::workshop::endpoints(&settings),
     };
     let mut factories = Vec::new();
     let mut milestones = Vec::new();
@@ -710,11 +710,9 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         factories,
         gate,
         archive: settings.archive.is_some(),
-        patrol: settings
-            .patrol
-            .as_ref()
-            .map(|p| p.targets.clone())
-            .unwrap_or_default(),
+        // What the patrol may scan, not every listed target: its read token
+        // reaches no factory product the owner has not approved.
+        patrol: settings.patrolled().unwrap_or_default(),
         scrub,
         lines,
         passed,
