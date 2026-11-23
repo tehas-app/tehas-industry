@@ -738,6 +738,7 @@ dependencies = [
  "net",
  "ring",
  "serde_json",
+ "tehas-ports",
  "testing",
  "tokio",
 ]
