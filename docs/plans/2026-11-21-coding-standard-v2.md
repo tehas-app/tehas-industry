@@ -872,6 +872,81 @@ step 3 changes `web_kit::now` to `net::now` in `core-effects`.
     the table's seven names until its tests are written against its root.
 16. Settings views, one pull request per consumer, once that consumer's
     crate exists.
+    The first pull request gave the engineer and industry-fleet theirs,
+    as the two that took the most root items for the least churn: each
+    loads `Settings`, reads one section whole and a few other fields, and
+    takes the rest from the root's shared helpers.
+    `settings::view::engineer::Engineer` holds `[engineer]`, the gateway's
+    URL, the app (`app_id`, as `app_id_in` finds it) and each factory it
+    scores (name, directory, repository, domain, login);
+    `settings::view::fleet::Fleet` holds `[fleet]`'s industries, each
+    factory's planned tag and the backend's user. Each is built with
+    `of(&Settings)`, which says why there is nothing to read
+    (`NO_ENGINEER`, `NO_FLEET`). `[fleet]` has no other reader. `[engineer]`
+    has one more: mcp asks only whether it is there, for `failing-scores`,
+    so that question has one owner, `Settings::engineer_on`, which the
+    feature list asks too and which stays when the fields close; mcp says
+    `NO_ENGINEER` when it is off. The loaded sections moved into the views'
+    modules (`view::engineer::{Section, Limits}`, `view::fleet::Industry`),
+    and `ENGINEER` became private. `Settings` still names those types in
+    public fields: five tests build a `Settings` by hand (gateway
+    config.rs, industry-loop loop.rs, provision disk.rs, lifecycle.rs and
+    create.rs), so the fields close once those load fixture trees, in the
+    step's last pull request. The settings tests of `[engineer]` and
+    `[fleet]` read the views. `settings-root-items` holds lib.rs's public
+    items, 215 to 212 (220 before #1605), and `settings-items` the whole
+    crate's, 270 to 280: the views add 13 and lib.rs nets 3 fewer, so the
+    crate grows while the root shrinks, until the fields close and the
+    items no other crate names go private. `tests-reach` 273 to 276 for
+    the three view modules.
+
+    The map, at the first pull request. Names: the root items each
+    consumer names in its src (`settings::X` paths and `use settings::...`).
+    Alone: those no other crate names, which its view can take. Fields:
+    the `Settings` fields its src reads, found by the receiver's name
+    (`s.`, `settings.`, `cfg.` and the like), so approximate: each view's
+    pull request checks its own. From now on the map counts both. 59 root
+    items are named by no other crate (some are reached through a field or
+    a method): `App`, `Front`, `Models` and the like, the `*_DEFAULT` and
+    `*_MAX` consts, the loader's checks (`secrets_in_env`,
+    `credentials_in_models`, `is_package`, `is_user`, ...),
+    `rewrite_industry` and `rewrite_instance_env`. The ones that are
+    consts and functions can go private without a view, which is the
+    biggest single step toward the aim. Named by five or more: `load` 12,
+    `secrets` 11, `Settings` 9, `write_atomic` 9, `is_name` 8,
+    `gateway_key_env` 8, `Tickets`, `MILLWRIGHT`, `Backend` 6, and
+    `mcp_key_env`, `envfile`, `env_value`, `dashboard_origin`, `Workshop`,
+    `Source`, `GITHUB_APP_KEY`, `GATEWAY_KEY_MIN`, `Factory`, `CHAT_NAME` 5:
+    they stay at the root or find a shared home.
+
+    | Consumer | Names | Named by it alone | Fields |
+    | --- | --- | --- | --- |
+    | engineer (done) | 8 | `ENGINEER_GATEWAY_KEY` (a secret's name, stays) | `notes`; the rest through its view |
+    | fleet (done) | 6 | none | none; all through its view |
+    | provision | 40 | `CYCLE_TOKEN`, `Disk`, `DiskLine`, `Instance`, `MCP_SETTINGS`, `MODELS`, `RoleModels`, `Size`, `WAREHOUSE_ARCHIVE_KEY`, `Warehouse`, `instance_files`, `is_industry_env`, `model_key_env`, `with_lines` | `archive`, `backend`, `concierge`, `disk`, `factories`, `gateway`, `refused`, `sizes`, `warehouse`, `workshop` |
+    | industry-host | 47 | `DEPLOY_TOKEN`, `GATEWAY_KEY_PREFIX`, `RELEASE_REPO_DEFAULT`, `Rewrite`, `SkillRepo`, `is_commit`, `is_skill_name`, `rewrite`, `skill_repos_text`, `unused_secrets` | `backend`, `concierge`, `developers`, `factories`, `gateway`, `github`, `millwright`, `obeya`, `sizes`, `skills`, `wizard`, `workshop` |
+    | service-containers | 38 | `GATEWAY_NAME`, `OBEYA_NAME`, `Obeya`, `ObeyaLimits`, `ObeyaMemory`, `ObeyaRelease`, `WIZARD_NAME`, `WORKSHOP_CONTAINER`, `workshop_files` | `backend`, `concierge`, `developers`, `factories`, `gateway`, `github`, `obeya`, `sizes`, `wizard`, `workshop` |
+    | workshop | 33 | `NO_GITHUB`, `app_id_in`, `command_timeout`, `endpoints` | `archive`, `factories`, `gateway`, `notes`, `obeya`, `patrol` (its targets), `pools`, `sizes`, `wizard`, `workshop` |
+    | workshop-sessions | 12 | `COMMAND_TIMEOUT_DEFAULT`, `COMMAND_TIMEOUT_MIN`, `COMMAND_TIMEOUT_MAX`, `command_timeout_value` | none (holds no `Settings`) |
+    | mcp | 2 | none (`is_name`, `load`, since #1605) | `factories`, `millwright`; `engineer_on()` in place of `engineer` |
+    | concierge | 12 | `is_header_name`, `is_label` | none (reads its own config.json) |
+    | xtask | 4 | `Change`, `is_instance` | `factories` |
+    | wizard | 12 | `WizardLimits` | none (reads its own config.json) |
+    | workshop-auth | 5 | `host_origin` | none |
+    | millwright | 5 | `is_repo_path` | none |
+    | patrol | 5 | `Patrol` (the workshop reads `[patrol] targets` too) | `factories`, `notes`, `patrol` |
+    | workshop-sync | 7 | none | none (holds no `Settings`) |
+    | industry-loop | 11 | none | `disk`, `factories`, `gateway`, `pools`, `refused`, `workshop` |
+    | gateway | 11 | none | `concierge`, `developers`, `factories`, `gateway`, `millwright`, `models`, `pools`, `workshop` |
+    | industry | 24 | none | `archive`, `backend`, `developers`, `factories`, `gateway`, `millwright`, `notes`, `refused`, `sizes`, `skills`, `workshop` |
+    | remanufacture | 4 | none | `factories` |
+
+    Next: the items no other crate names, made private (no view needed);
+    then service-containers (its Obeya part first) and provision, which
+    take the most; patrol with the workshop's read of its targets (one
+    owner for it, as `engineer_on` is for `[engineer]`); the others take
+    one to four each. The pull request's body has each consumer's full
+    list.
 17. Close: `tests-reach` at 5 or under in every crate, the edge checks at
     0 or at written departures, the crate graph redrawn, and the result
     graded under R5 and R8.
@@ -1557,3 +1632,4 @@ of main, each grade.
 | 2026-11-22 | I9, tehas vendored at 6625b5f2, the tip of tehas's v2 branch (from 219cb823; 9 commits, tehas#2873, tehas#2879, tehas#2883, tehas#2884, tehas#2877, tehas#2882, tehas#2878, tehas#2876 and a port of main). What the pull changed, all from T14 (tehas#2877, the Protolab parked): `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`, `TEHAS_PROTOLAB_ZIP_HOSTS` and `TEHAS_PROTOTYPE_FILE` go from `api/settings-rules.json` (`TEHAS_PROTOLAB_URL` and `status.prototypes` from tehas's `api/surface-1.0.txt` too); `flags.protolab-zip-url` and `flags.prototype-file` from `api/api.schema.json`, the three api samples and `host/docs/api.md`; `prototype` and `prototype file` from `api/commands.txt`; `prototypes` from `api/status.schema.json`, `api/status.busy.json` and `host/docs/api.md`, with the `protolab.json` live file and the export's Protolab pages; `host/fun/business.css` renames `.s-proto` to `.s-idea` and `theme-beesknees26.css` drops `--prototype-ground`. `host/labels.tsv` keeps `tehas:prototype`, so `label::DROPPED_UPSTREAM` still holds it and no name goes to `retired.names`. The events spec (tehas#2878) and the other commits changed no vendored file. Industry read none of it (the Protolab left in #1577; the two tests with `prototypes` use it as a sample extra key), so no test or fixture changed for the pull. Industry: the config rewrite drops the Protolab's four settings, on tehas 2.0's `IGNORED`, from each factory's `instance.env` (`settings::rewrite_instance_env`, fixture `instance-env-protolab`), after `TEHAS_WIKI` (#1600); `docs/upgrade-2.0.md` lists them; the contract's "The Protolab is gone" says so, and it, the I9 Protolab note, `DROPPED_UPSTREAM`'s comment and `retired.names`' comment say T14 kept the label. Public items: `api/surface-1.0.txt` unchanged by this change; no `factory-api` item changed; public items unchanged by this change (4642 on the base after #1602) | this |
 | 2026-11-23 | I12, the annex's waiting item 3, decided: the owner dropped industry's own MCP server, keeping the industry-mcp command, `mcp::Client` with its named reads (#1599, #1602) and `mcp::records`. `mcp::server` goes with its tests (server.rs, output.rs, settings_mcp.rs, industry's mcp_records.rs) and `api/mcp/`, and so does what only it used: `[mcp]` (`McpOptions`, `McpFile`, `Settings::mcp` and the `mcp` feature word, so `api/status.schema.json`'s description drops it), `mcp_caller_key_env`, `other_key_of` with its tests (caller_key.rs; its `is_unused_secret` cases move to rewrite.rs, and `is_unused_secret` stays for a pool's `token_env`), `is_mcp_key_env`, `MCP_KEY_MIN`, `industry_loop::status::schedule` with `Schedule` and `SchedulePool`, and mcp's `sha2` and `site` dependencies; three NOT_PUBLIC entries go. 1.0 accepted `[mcp]`, so `rewrite_industry` drops the table and says so, naming a `key_env` other than the caller key for the operator to unset, with two cleaned fixtures; an operator set `INDUSTRY_GATEWAY_KEY_MCP_CALLER` by hand, so `unused_secrets` unsets it from every layer, and a factory named `mcp-caller`, whose gateway key it would be, is refused (`reserved_factory_name` asks `is_unused_secret`). The gateway and the concierge held no caller-key handling of their own. docs/contract.md's "Changed in 2.0" gains "Industry's own MCP server is gone"; docs/mcp.md now describes the client; upgrade-2.0, architecture.md, the install and messages specs and the README follow. `api/surface-1.0.txt` unchanged (1386 names: the server's names were building); no factory-api item changes, so the end-to-end tests are not affected; the code names in retired.names, not `[mcp]` or the secret's name, which the rewrite and the unset still name. `mcp-tool-names` 2 to 0; `untyped-signatures` 528 to 513; `untyped-defaults` 136 to 134; `tests-reach` 263 to 262; the others unchanged; public items 4642 to 4606 on the merged base (cae9da00) | #1605 |
 | 2026-11-23 | I11, first pull request: industry's events dispatcher in `wire::events` (`Name`, `Event`, `Payload`, `Envelope`, `Builder` with `on` and `on_any`, `Dispatcher`, `Heard`, `Fault`, `Raised`), copied from tehas's events spec (0a44d46f, tehas#2878), and the events raised from the loop's polls: `cycle.started`, `cycle.parked`, `cycle.ended` and `factory.limit-changed` (`wire::events::witness`, `tick::raise_events`, called after the refresh asks are sent); the log listener in `run_loop`. factory-api adds `Cycle::cursor`, `failure_cause`, `repeat` and `how` with `How` (1.x's words read as 2.0's), `KnownLimitState` (the known states once, asked by `control::limit_known` and the witness), `cursor_seq`, and the typed `Factory::history_read` with `factory::HistoryFailure`. Public items 4,606 to 4,682 (base after #1605); `api/surface-1.0.txt` 1,386 to 1,412 names. Every check holds: `event-names` new at 0; `core-effects` reads the events module (0); `tests-reach` 262 to 273, counting wire now that it has integration tests; `factory-api-types` names `KnownLimitState` (0). Spec `docs/specs/2026-11-23-industry-events.md`, with what waits for tehas's T11 build | #1604 |
+| 2026-11-23 | I7 step 16, first pull request: settings views for the engineer and industry-fleet (`settings::view::engineer::Engineer`, `settings::view::fleet::Fleet`, each built with `of(&Settings)`); the `[engineer]` and `[fleet]` types moved into the views' modules and `ENGINEER` became private. Settings' root public items (lib.rs, as `public-items` counts them) 215 to 212 (220 before #1605, merged in), held by the new `settings-root-items` (212); the whole crate's 270 to 280, held by the new `settings-items` (280); `Settings::engineer_on` is the one answer to whether industry runs the engineer, which mcp and the feature list ask, and `view::engineer::NO_ENGINEER` the one message; `tests-reach` 273 to 276 for the three view modules. The consumer map is in step 16 | #1606 |

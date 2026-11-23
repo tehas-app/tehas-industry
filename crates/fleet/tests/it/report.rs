@@ -204,8 +204,8 @@ fn industries_in_the_settings_order_and_factories_as_fleet_lists_them() {
         names,
         [("acme", vec!["acme-web"]), ("tehas", vec!["tehas", "beta"])]
     );
-    let s = settings::load(&dir).unwrap();
-    let order: Vec<&String> = s.fleet.as_ref().unwrap().industries.keys().collect();
+    let fleet = settings::view::fleet::Fleet::of(&settings::load(&dir).unwrap()).unwrap();
+    let order: Vec<&String> = fleet.industries.keys().collect();
     assert_eq!(order, ["acme", "tehas"]);
     only_reads(&h);
 }
