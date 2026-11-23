@@ -57,7 +57,7 @@ pub fn obeya_door(s: &Settings) -> Result<SocketAddr, String> {
 }
 
 /// The port Caddy serves the sites on, on the bridge's address.
-pub const CADDY_PORT: u16 = 80;
+pub(crate) const CADDY_PORT: u16 = 80;
 
 /// The top addresses of the bridge's prefix, below its broadcast, leaving out
 /// the bridge's own: the concierge's, the wizard's, then Obeya's.

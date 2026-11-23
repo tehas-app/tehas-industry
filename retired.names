@@ -691,3 +691,6 @@ create::instance_env	#1607
 # view::fleet::Industry.
 \bEngineerLimits\b	#1606
 \bFleetIndustry\b	#1606
+# I7 step 16, private items: two settings consts nothing used.
+\bsettings::WORKSHOP\b	#1611
+\bWORKSHOP_SECRET_PREFIX\b	#1611

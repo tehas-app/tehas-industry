@@ -2,10 +2,11 @@
 //! as, that bash reads every taken line the same way, and that a refused
 //! line is named by its number and never by its value.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use settings::envfile::{self, Line};
+use settings::envfile;
 
 /// A value no message may hold.
 const SECRET: &str = "s3cr3t-value";
@@ -32,9 +33,10 @@ const TAKEN: [(&str, &str, &str); 15] = [
 #[test]
 fn a_line_the_grammar_takes_reads_as_its_name_and_value() {
     for (line, name, value) in TAKEN {
+        assert!(envfile::problems(line).is_empty(), "{line:?}");
         assert_eq!(
-            envfile::line(line),
-            Ok(Line::Set(name, value.to_owned())),
+            envfile::parse(line),
+            BTreeMap::from([(name.to_owned(), value.to_owned())]),
             "{line:?}"
         );
         assert_eq!(envfile::sets(line), Some(name), "{line:?}");
@@ -45,7 +47,8 @@ fn a_line_the_grammar_takes_reads_as_its_name_and_value() {
         );
     }
     for nothing in ["", "   ", "\t", "# a comment", "  # FOO=bar"] {
-        assert_eq!(envfile::line(nothing), Ok(Line::Nothing), "{nothing:?}");
+        assert!(envfile::problems(nothing).is_empty(), "{nothing:?}");
+        assert!(envfile::parse(nothing).is_empty(), "{nothing:?}");
         assert_eq!(envfile::sets(nothing), None);
     }
 }
@@ -107,7 +110,9 @@ fn a_line_the_shell_reads_otherwise_is_refused() {
         (format!("={SECRET}"), "no variable name"),
     ];
     for (line, says) in &refused {
-        let why = envfile::line(line).expect_err(line);
+        let why = envfile::problems(line);
+        assert_eq!(why.len(), 1, "{line:?}: {why:?}");
+        let why = &why[0];
         assert!(why.contains(says), "{line:?}: {why}");
         assert!(!why.contains(SECRET), "the value is never said: {why}");
     }
