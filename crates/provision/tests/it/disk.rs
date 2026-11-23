@@ -907,7 +907,7 @@ const API_NO_FREEZE: &str =
     r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "history", "cycle-writes"]}"#;
 const API_OLD: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit"]}"#;
 /// An empty `tehas history --json`.
-const NO_HISTORY: &str = r#"{"api": 1, "cycles": [], "next": null}"#;
+const NO_HISTORY: &str = r#"{"api": 1, "runs": [], "next": null}"#;
 
 /// acme-web's #12, as an earlier guard froze it.
 fn web_12() -> Frozen {
@@ -1111,7 +1111,7 @@ fn line(issue: u64, ended: i64, cap: &str) -> serde_json::Value {
 
 /// A `tehas history --json` of these lines, whose `next` is `next`.
 fn history(lines: &[serde_json::Value], next: &str) -> String {
-    serde_json::json!({"api": 1, "cycles": lines, "next": next}).to_string()
+    serde_json::json!({"api": 1, "runs": lines, "next": next}).to_string()
 }
 
 /// A last finding of a quiet disk whose acme-web and acme-docs cursors are
@@ -1441,7 +1441,7 @@ fn cycles_answer(list: &[Cycle]) -> String {
         .collect();
     serde_json::json!({
         "api": 1,
-        "generatedAt": "2026-11-12T09:14:07Z",
+        "time": "2026-11-12T09:14:07Z",
         "filesystems": [],
         "cycles": {"state": "read", "list": list},
     })
@@ -1609,7 +1609,7 @@ fn an_unreadable_tehas_api_reads_nothing_more() {
 /// parse, and a read that fails.
 #[test]
 fn unreadable_cycles_give_no_writer() {
-    let unreadable = r#"{"api": 1, "generatedAt": "2026-11-12T09:14:07Z", "filesystems": [],
+    let unreadable = r#"{"api": 1, "time": "2026-11-12T09:14:07Z", "filesystems": [],
         "cycles": {"state": "unreadable", "why": "docker ps: no answer in 10 s"}}"#;
     let broken = &cycles_answer(&[(12, None, Some(GIB), None)]);
     for (answer, status, line) in [

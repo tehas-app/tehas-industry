@@ -171,9 +171,9 @@ impl Floor for Floors {
                     "api": 1, "time": since, "age": 1, "stale": false, "state": "pass",
                     "reasons": [], "paused": {"local": false, "label": false},
                     "limit": {"state": "none"},
-                    "running": [{"issue": 400, "since": since, "step": "lens-review",
-                        "stepNumber": 9, "stepTotal": 11, "round": 2, "roundLimit": 3,
-                        "stepSince": since}],
+                    "running": [{"issue": 400, "since": since, "progress": {
+                        "step": "lens-review", "stepNumber": 9, "stepTotal": 11, "round": 2,
+                        "roundLimit": 3, "stepSince": since}}],
                     "planning": [],
                 })
                 .to_string(),
@@ -185,7 +185,7 @@ impl Floor for Floors {
     fn history<'a>(&'a self, _: &'a str, n: u64) -> Fut<'a, factory_api::History> {
         Box::pin(async move {
             factory_api::History::parse(
-                &json!({"api": 1, "cycles": [
+                &json!({"api": 1, "runs": [
                     {"kind": "plan", "issue": n, "turn": 1,
                      "started": "2026-11-04T09:00:00Z", "ended": "2026-11-04T09:10:00Z"},
                     {"kind": "plan", "issue": n + 1, "turn": 1}
