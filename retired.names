@@ -772,8 +772,8 @@ tehas panel set	#1635
 # settings::view::disk as Section and Line, and [archive] and [warehouse]'s
 # into settings::view::archive as Section and Warehouse, with the
 # warehouse's key.
-\bsettings::Disk\b	#PR
-\bsettings::DiskLine\b	#PR
-\bsettings::Archive\b	#PR
-\bsettings::Warehouse\b	#PR
-\bsettings::WAREHOUSE_ARCHIVE_KEY\b	#PR
+\bsettings::Disk\b	#1640
+\bsettings::DiskLine\b	#1640
+\bsettings::Archive\b	#1640
+\bsettings::Warehouse\b	#1640
+\bsettings::WAREHOUSE_ARCHIVE_KEY\b	#1640
