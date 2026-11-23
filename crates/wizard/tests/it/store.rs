@@ -455,7 +455,11 @@ fn takes_what_1_0_added(s: &Store, id: i64) {
 fn a_store_as_1_0_0_made_it_opens_and_keeps_its_drafts() {
     let (_d, s) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-new.sql"));
     assert!(s.owned(1, "acme", "ann").unwrap().is_some());
-    assert!(s.filing_key(1).unwrap().starts_with("w1-"));
+    assert_eq!(
+        s.filing_key(1).unwrap(),
+        "w1-e3e943272f5730045daa739d89fc76c5",
+        "the token v1.0.0 gave it"
+    );
     let lines = s.lines(1, 0).unwrap();
     assert_eq!(lines[0].text, "the chat jumps");
     assert_eq!(
@@ -476,7 +480,10 @@ fn a_store_1_0_0_brought_up_to_date_opens_and_keeps_its_drafts() {
     let (_d, s) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-grown.sql"));
     assert!(s.owned(1, "acme", "ann").unwrap().is_some());
     let key = s.filing_key(1).unwrap();
-    assert!(key.starts_with("w1-") && key.len() > 3, "{key}");
+    assert_eq!(
+        key, "w1-60f0ce410771ba71f6024742788c502d",
+        "the token v1.0.0's backfill gave it, left alone"
+    );
     let lines = s.lines(1, 0).unwrap();
     assert_eq!(
         (

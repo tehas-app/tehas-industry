@@ -2300,10 +2300,11 @@ fn shape(m: &Mem) -> String {
          FROM (SELECT name, sql FROM sqlite_master ORDER BY name)",
     );
     let rows = m.one(
-        "SELECT (SELECT count(*) FROM cases) || (SELECT count(*) FROM lessons)
-        || (SELECT count(*) FROM lesson_cases) || (SELECT count(*) FROM actions)
-        || (SELECT count(*) FROM observations) || (SELECT count(*) FROM audits)
-        || (SELECT count(*) FROM asks)",
+        "SELECT (SELECT count(*) FROM cases) || '|' || (SELECT count(*) FROM lessons)
+        || '|' || (SELECT count(*) FROM lesson_cases) || '|' || (SELECT count(*) FROM actions)
+        || '|' || (SELECT count(*) FROM observations) || '|' || (SELECT count(*) FROM audits)
+        || '|' || (SELECT count(*) FROM asks) || '|' || (SELECT count(*) FROM holds)
+        || '|' || (SELECT count(*) FROM triage)",
     );
     format!("{tables} {rows}")
 }
@@ -2335,7 +2336,7 @@ fn takes_what_1_0_added(m: &Mem) {
 }
 
 /// Industry 2.0 updates from 1.0.x: a memory v1.0.0 made opens under 2.0
-/// as it is, keeps its rows and takes every kind of row.
+/// as it is, keeps its rows and takes what 1.0 added.
 #[test]
 fn a_memory_as_1_0_0_made_it_opens_and_keeps_its_rows() {
     let m = left_by_1_0_0(include_str!("../fixtures/mem-1.0.0-new.sql"));
@@ -2358,7 +2359,7 @@ fn a_memory_1_0_0_brought_up_to_date_opens_and_keeps_every_row() {
     let before = shape(&m);
     m.ok(&["init"]);
     assert_eq!(shape(&m), before, "nothing to add and nothing changed");
-    assert!(before.ends_with(" 1111111"), "{before}");
+    assert!(before.ends_with(" 1|1|1|1|1|1|1|0|0"), "{before}");
     assert_eq!(
         m.one("SELECT l.id || '|' || l.seen || '|' || lc.case_id FROM lessons l JOIN lesson_cases lc ON lc.lesson = l.id"),
         "1|3|1",
