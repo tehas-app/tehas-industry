@@ -43,7 +43,6 @@ fn config(port: u16, gateway: &str, mcp: &str) -> Value {
             "limits": {
                 "tokens_per_day": 500_000,
                 "conversations_per_day": 100,
-                "filed_per_day": 5,
                 "messages_per_conversation": 12,
             },
             "factories": {

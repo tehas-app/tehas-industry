@@ -22,7 +22,6 @@ fn good() -> Value {
             "limits": {
                 "tokens_per_day": 500000,
                 "conversations_per_day": 100,
-                "filed_per_day": 5,
                 "messages_per_conversation": 12
             },
             "factories": {
@@ -141,7 +140,6 @@ fn what_settings_checked_is_checked_again() {
         ("/concierge/pool", json!("../other")),
         ("/concierge/limits/tokens_per_day", json!(0)),
         ("/concierge/limits/conversations_per_day", json!(0)),
-        ("/concierge/limits/filed_per_day", json!(0)),
         ("/concierge/limits/messages_per_conversation", json!(0)),
         ("/concierge/factories", json!({})),
         ("/concierge/factories/acme-web/repo", json!("acme")),

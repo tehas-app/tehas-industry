@@ -70,14 +70,10 @@ fn problems(c: &Config) -> Vec<String> {
     let Limits {
         tokens_per_day,
         conversations_per_day,
-        filed_per_day,
         messages_per_conversation,
     } = s.limits;
     check(
-        tokens_per_day != 0
-            && conversations_per_day != 0
-            && filed_per_day != 0
-            && messages_per_conversation != 0,
+        tokens_per_day != 0 && conversations_per_day != 0 && messages_per_conversation != 0,
         "a limit of 0 lets no one in",
     );
     factory_problems(s, &s.factories, &mut check);

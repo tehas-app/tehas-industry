@@ -691,6 +691,7 @@ create::instance_env	#1607
 # view::fleet::Industry.
 \bEngineerLimits\b	#1606
 \bFleetIndustry\b	#1606
+
 # I7 step 16, private items: two settings consts nothing used.
 \bsettings::WORKSHOP\b	#1611
 \bWORKSHOP_SECRET_PREFIX\b	#1611
@@ -704,6 +705,17 @@ create::instance_env	#1607
 \bObeyaRelease\b	#1620
 \bOBEYA_NAME\b	#1620
 obeya::on(	#1620
+
+# The concierge's filing remnants: the concierge files no issues, the
+# ticket wizard does. `[concierge.limits] filed_per_day` stays off this list,
+# since industry upgrade's rewrite names it to drop it from a 1.0.x
+# industry.toml. may_file, mark_filed, note_filed and filed_body stay off it
+# too: the wizard and millwright have their own.
+\bADDRESS_FILED\b	#1619
+\baddress_filed\b	#1619
+\bfactory_filed\b	#1619
+\badd_draft\b	#1619
+\bclosed_outside_a_round\b	#1619
 
 # tehas 2.0 drops the millwright's grant (tehas#2894) and the prototype
 # label and kind (tehas#2899), vendored at 40ee4124. The feed and the chat's

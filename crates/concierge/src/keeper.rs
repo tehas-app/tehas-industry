@@ -52,9 +52,9 @@ impl Keeper {
     }
 }
 
-/// The gate, at start and in `rounds`, and what a recheck closes between
-/// rounds, so `stats` and the log cannot say open while requests hear closed.
-/// Passes real times: `Live::state` holds them against the wall clock.
+/// The gate, at start and in `rounds`, so `stats` and the log cannot say open
+/// while requests hear closed. Passes real times: `Live::state` holds them
+/// against the wall clock.
 pub async fn keep_gate(
     live: Arc<Live>,
     store: Arc<Store>,
@@ -73,12 +73,6 @@ pub async fn keep_gate(
         let now = wall_clock()();
         keeper.live.check(now).await;
         keeper.note(now);
-        let next = Instant::now() + keeper.until_next(rounds, now);
-        loop {
-            tokio::select! {
-                () = tokio::time::sleep_until(next) => break,
-                () = keeper.live.closed_outside_a_round() => keeper.note(wall_clock()()),
-            }
-        }
+        tokio::time::sleep_until(Instant::now() + keeper.until_next(rounds, now)).await;
     }
 }

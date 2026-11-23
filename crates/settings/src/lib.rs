@@ -278,7 +278,6 @@
 //! [concierge.limits]                    # optional, each one; these are the defaults
 //! tokens_per_day = 500000
 //! conversations_per_day = 100
-//! filed_per_day = 5
 //! messages_per_conversation = 12
 //!
 //! [concierge.factory.acme-web]          # a factory of factories/
@@ -1376,7 +1375,6 @@ pub struct ConciergeFactory {
 pub struct Limits {
     pub tokens_per_day: u64,
     pub conversations_per_day: u32,
-    pub filed_per_day: u32,
     pub messages_per_conversation: u32,
 }
 
@@ -1385,7 +1383,6 @@ impl Default for Limits {
         Limits {
             tokens_per_day: 500_000,
             conversations_per_day: 100,
-            filed_per_day: 5,
             messages_per_conversation: 12,
         }
     }
@@ -2628,7 +2625,6 @@ struct ConciergeFile {
 struct LimitsFile {
     tokens_per_day: Option<u64>,
     conversations_per_day: Option<u32>,
-    filed_per_day: Option<u32>,
     messages_per_conversation: Option<u32>,
 }
 
@@ -6069,7 +6065,6 @@ fn concierge_limits(l: Option<LimitsFile>, problems: &mut Vec<String>) -> Limits
     let limits = Limits {
         tokens_per_day: l.tokens_per_day.unwrap_or(d.tokens_per_day),
         conversations_per_day: l.conversations_per_day.unwrap_or(d.conversations_per_day),
-        filed_per_day: l.filed_per_day.unwrap_or(d.filed_per_day),
         messages_per_conversation: l
             .messages_per_conversation
             .unwrap_or(d.messages_per_conversation),
@@ -6077,7 +6072,6 @@ fn concierge_limits(l: Option<LimitsFile>, problems: &mut Vec<String>) -> Limits
     for (name, zero) in [
         ("tokens_per_day", limits.tokens_per_day == 0),
         ("conversations_per_day", limits.conversations_per_day == 0),
-        ("filed_per_day", limits.filed_per_day == 0),
         (
             "messages_per_conversation",
             limits.messages_per_conversation == 0,

@@ -11,7 +11,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mcp::{Client, FactoryTool};
 use serde_json::{Map, Value, json};
-use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::gate::{self, Look, Seen, State};
@@ -90,8 +89,6 @@ pub struct Live {
     github: Anonymous,
     gates: Mutex<BTreeMap<String, State>>,
     kept: Mutex<Kept>,
-    /// Told when a gate closes outside a round, which nobody else would note.
-    closed: Notify,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -163,7 +160,6 @@ impl Live {
             sites,
             gates: Mutex::new(BTreeMap::new()),
             kept: Mutex::new(Kept::default()),
-            closed: Notify::new(),
         })
     }
 
@@ -224,42 +220,9 @@ impl Live {
         }
     }
 
-    /// The visibility check again, just before a filing. Private closes the
-    /// factory. An answer that cannot be read leaves the reads to the gate's
-    /// 30 minutes, but this filing is told closed: a doubt about visibility
-    /// must not end in a public write. Nothing here opens or renews a gate.
-    pub async fn recheck(&self, factory: &str, now: i64) -> State {
-        let Some(site) = self.sites.get(factory) else {
-            return State::default();
-        };
-        let seen = self.github.visibility(&site.repo).await;
-        let look = Look {
-            repo: seen,
-            tools: None,
-            repo_said: None,
-        };
-        let state = self.take(factory, &site.repo, &look, now);
-        if matches!(state, State::Closed { .. }) {
-            self.closed.notify_one();
-        }
-        match (seen, state) {
-            (Seen::Public, state) => state,
-            (_, State::Open { .. }) => State::Closed {
-                why: "unknown".to_owned(),
-                since: now,
-            },
-            (_, state) => state,
-        }
-    }
-
     /// When GitHub's allowance renews, if the gate was refused and told.
     pub fn renews(&self) -> Option<i64> {
         self.github.renews()
-    }
-
-    /// Ends when a recheck has found a gate closed.
-    pub async fn closed_outside_a_round(&self) {
-        self.closed.notified().await;
     }
 
     fn open(&self, factory: &str) -> Result<&Site, String> {
