@@ -698,8 +698,8 @@ create::instance_env	#1607
 # settings::view::obeya as Limits, Memory and Release, OBEYA_NAME became
 # view::obeya::NAME, and service-containers' obeya::on became the view's
 # factories.
-\bObeyaLimits\b	#OBEYAPR
-\bObeyaMemory\b	#OBEYAPR
-\bObeyaRelease\b	#OBEYAPR
-\bOBEYA_NAME\b	#OBEYAPR
-obeya::on(	#OBEYAPR
+\bObeyaLimits\b	#1620
+\bObeyaMemory\b	#1620
+\bObeyaRelease\b	#1620
+\bOBEYA_NAME\b	#1620
+obeya::on(	#1620
