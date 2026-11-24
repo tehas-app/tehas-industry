@@ -98,6 +98,12 @@ impl Handles {
         self.site.code_host(by, self.caller)
     }
 
+    /// A code host writes handle for `by` (slice 16, the millwright's
+    /// `titles`).
+    pub fn code_host_writes(&self, by: &Actor) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.site.code_host_writes(by, self.caller)
+    }
+
     /// A tickets handle for `by`.
     pub fn tickets(&self, by: &Actor) -> Got<Box<dyn Tickets + Send>> {
         self.site.tickets(by, self.caller)

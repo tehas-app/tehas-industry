@@ -57,6 +57,12 @@
 //! with `holds_marker` and `same_title` for their checks. The operator is
 //! never ours: `AccountKind::Ours` is the App's bot account, by its type
 //! and numeric id, and nothing the operator's credential reads or makes.
+//!
+//! Slice 16, the millwright's last verbs: `gh_login`, the operator's
+//! credential as `gh` holds it (`GhLogin`, which builds `operator_site`),
+//! moved here from the millwright's `Gh`; `CodeHost::activity` and
+//! `open_changes`' activity, each change's timeline in one question; and
+//! the operator's code host writes of a change's title, body and marks.
 #![cfg_attr(
     not(test),
     expect(
@@ -80,6 +86,7 @@ mod code_host_writes;
 // The three deltas: tickets, blueprints and changes since a cursor (slice
 // 14).
 mod deltas;
+mod gh_login;
 mod identity;
 mod issue_reads;
 mod keyring;
@@ -118,6 +125,7 @@ pub(crate) use wire::Fault;
 pub use bridge::{Handles, blocking_on as blocking, off_runtime};
 pub use callers::{ENGINEER, FILE_ISSUE, LOOP, MILLWRIGHT};
 pub use deltas::{Of as DeltaOf, resume_cursor};
+pub use gh_login::{GH_BOUND, GhLogin, api_root};
 pub use ledger::WAIT as LEDGER_WAIT;
 pub use site::{Program, app_site, operator_site};
 

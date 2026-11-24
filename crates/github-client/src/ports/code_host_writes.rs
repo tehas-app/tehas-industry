@@ -436,9 +436,12 @@ impl Handle {
             // A person's own standing on GitHub decides; a write GitHub
             // accepts and does not apply is `Forbidden` from its answer.
             Cred::Person(..) => true,
-            // No operator's tool writes to the code host yet: refused, the
-            // stricter reading, until one does.
-            Cred::Operator(_) | Cred::Deploy(_) | Cred::Anonymous => false,
+            // The operator's tool writes a change's title and marks alone
+            // (the millwright's `titles`, slice 16), its own standing on
+            // GitHub deciding; anything else stays refused, the stricter
+            // reading, until a tool needs it.
+            Cred::Operator(_) => matches!(op, Op::EditChange | Op::MarkChange | Op::UnmarkChange),
+            Cred::Deploy(_) | Cred::Anonymous => false,
         };
         if ok { Ok(()) } else { Err(Outcome::Forbidden) }
     }

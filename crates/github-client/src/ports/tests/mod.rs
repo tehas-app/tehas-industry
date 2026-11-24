@@ -15,6 +15,7 @@ use super::site::{GitHub, Options};
 use super::tokens::Tokens;
 use crate::App;
 
+mod activity;
 mod blueprints;
 mod board;
 mod board_cache;

@@ -1203,8 +1203,6 @@ fn every_read_not_built_yet_is_unsupported_with_no_request() {
     let no = ChangeNo::new(1).unwrap();
     let answers = [
         h.changed_files(no, ALL_MAX).map(|_| ()),
-        h.activity(no, tehas_ports::Window::Whole(ALL_MAX))
-            .map(|_| ()),
         h.changed(None).map(|_| ()),
         h.remote(tehas_ports::Access::Fetch).map(|_| ()),
     ];

@@ -58,10 +58,10 @@
 //! does not read (GitHub's resource limits, a part null with its error)
 //! or a list that moved are read again light, as slice 9 read them: the
 //! answer is never kept, as no `open_changes` answer is. The pages stop at
-//! the same thousand changes as the light list's, forty of 25. An ask of
-//! each change's activity is `Refused(Unsupported)` before any request: the
-//! code host's events are not read yet (slice 4 answers `activity` the
-//! same way).
+//! the same thousand changes as the light list's, forty of 25. Each
+//! change's activity, when asked, is `CodeHost::activity`'s one question
+//! of that change (slice 16), the newest up to a hundred; a wider window
+//! is `Refused(Unsupported)` before any request, as `activity` answers it.
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -113,6 +113,10 @@ pub(crate) const CLOSERS_OF_ONE: usize = 100;
 /// The open pull requests read apart, slice 4's ten pages of a hundred,
 /// as workshop-sync's `PULLS_PAGES_MAX`.
 pub(crate) const OPEN_PULLS: u32 = 1000;
+
+/// The widest `Window::Last` of each change's activity one question gives
+/// (`CodeHost::activity`).
+const ACTIVITY_LAST_MAX: u32 = 100;
 
 /// The files one REST page of a change gives.
 pub(crate) const FILES_PAGE: u32 = 100;
@@ -1486,7 +1490,14 @@ impl Work {
     /// are read again as slice 9 read them: the list alone, every part
     /// apart.
     fn open_changes_of(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
-        if ask.activity.is_some() {
+        // A window `activity` does not answer is refused before any
+        // request, not after the list was read.
+        if let Some(Window::Last(n)) = ask.activity
+            && n.get() > ACTIVITY_LAST_MAX
+        {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        }
+        if let Some(Window::Whole(_)) = ask.activity {
             return Err(Outcome::Refused(Refusal::Unsupported));
         }
         let in_list = match ask.files.is_some() || ask.closing {
@@ -1580,10 +1591,15 @@ impl Work {
                 }
                 _ => Vec::new(),
             };
+            let activity = match ask.activity {
+                Some(window) => Some(self.items.h.activity_of(change.no, window)?),
+                None => None,
+            };
             let mut item = ChangeItem::new(change);
             item.files = files;
             item.closing = closing;
             item.siblings = siblings;
+            item.activity = activity;
             items.push(item);
         }
         Ok(Whole::new(items))
