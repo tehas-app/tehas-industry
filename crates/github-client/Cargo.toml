@@ -15,6 +15,8 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 net = { path = "../net" }
+# The owner of the names of industry's own markers (slice 5b).
+queue = { path = "../queue" }
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -22,7 +24,6 @@ tehas-ports.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-queue = { path = "../queue" }
 testing = { path = "../testing", features = ["fakes"] }
 tokio.workspace = true
 
