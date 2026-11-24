@@ -245,6 +245,12 @@ fn a_graphql_read_is_not_asked_anonymously() {
         h.changes(&every(), ALL_MAX).map(|_| ()),
         Err(Outcome::Refused(Refusal::Unsupported))
     );
+    let mut numbers = every();
+    numbers.numbers = vec![ChangeNo::new(1).unwrap()];
+    assert_eq!(
+        h.changes(&numbers, ALL_MAX).map(|_| ()),
+        Err(Outcome::Refused(Refusal::Unsupported))
+    );
     p.all_asked();
 }
 
@@ -470,7 +476,7 @@ fn carrying_asks_the_labels_and_takes_changes_with_every_mark() {
 }
 
 #[test]
-fn a_mark_no_label_can_be_and_a_filter_of_bodies_ask_nothing() {
+fn a_mark_no_label_can_be_asks_nothing() {
     let p = played(Vec::new());
     let unknown = ChangeFilter {
         carrying: vec![Mark::Unknown],
@@ -479,14 +485,6 @@ fn a_mark_no_label_can_be_and_a_filter_of_bodies_ask_nothing() {
     assert_eq!(
         changes(&p, &unknown, ALL_MAX),
         Err(Outcome::Refused(Refusal::Invalid))
-    );
-    let bodies = ChangeFilter {
-        bodies: true,
-        ..every()
-    };
-    assert_eq!(
-        changes(&p, &bodies, ALL_MAX),
-        Err(Outcome::Refused(Refusal::Unsupported))
     );
     p.all_asked();
     assert_eq!(p.calls(Pool::Priced), 0);
@@ -509,13 +507,6 @@ fn the_filter_narrows_what_it_answers() {
                 ..every()
             },
             vec![2],
-        ),
-        (
-            ChangeFilter {
-                numbers: vec![ChangeNo::new(3).unwrap()],
-                ..every()
-            },
-            vec![3],
         ),
         (
             ChangeFilter {
@@ -1179,7 +1170,6 @@ fn every_read_not_built_yet_is_unsupported_with_no_request() {
     let mut sink = Vec::new();
     let answers = [
         h.compare(&commit(BASE), &commit(HEAD)).map(|_| ()),
-        h.change(no, ALL_MAX).map(|_| ()),
         h.changed_files(no, ALL_MAX).map(|_| ()),
         h.activity(no, tehas_ports::Window::Whole(ALL_MAX))
             .map(|_| ()),
@@ -1215,6 +1205,7 @@ fn past_the_deadline_every_code_host_read_times_out_with_no_request() {
         h.branch(&Branch::new("main").unwrap()).map(|_| ()),
         h.file(&readme(), &main_rev(), 10).map(|_| ()),
         h.changes(&every(), ALL_MAX).map(|_| ()),
+        h.change(ChangeNo::new(1).unwrap(), ALL_MAX).map(|_| ()),
         h.checks(&commit(HEAD), None).map(|_| ()),
     ];
     for a in answers {

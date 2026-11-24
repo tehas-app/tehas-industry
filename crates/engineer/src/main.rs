@@ -102,17 +102,20 @@ fn args() -> Result<Args, String> {
 /// the filing route mints its token with.
 struct AppGithub(Arc<github_client::Client>, Option<String>);
 
-/// The site of `repo` the engineer reads through.
-///
-/// INTERIM, until the adapter's code host reads a change whole: its GitHub
-/// site answers the merged changes and the backlog, but not `change` or a
-/// filter of bodies, which the scoring reads, so production reads through
-/// `github_client::ports::Interim`, the engineer's old REST path behind the
-/// same ports. The pull request that adds those two reads gives the
-/// adapter's site here and deletes `Interim`; nothing else changes in the
-/// engineer.
-fn site(gh: &AppGithub, repo: &str) -> Result<Arc<dyn Site>, String> {
-    github_client::ports::Interim::over(Arc::clone(&gh.0), repo)
+/// The site of `repo` the engineer reads through: the adapter's GitHub
+/// site, as the App, its tokens minted with the App's key and narrowed to
+/// an agent's over `repo` alone. The settings hold no id of the App's bot
+/// account, and the engineer decides nothing by `Ours` (a cycle's change
+/// is kept by its branch and its author's login), so none is given.
+fn site(app: &(u64, String), api: Option<&str>, repo: &str) -> Result<Arc<dyn Site>, String> {
+    let (id, pem) = app.clone();
+    github_client::ports::app_site(
+        "industry-engineer",
+        repo,
+        github_client::app::App { id, pem },
+        api,
+        None,
+    )
 }
 
 /// What a pass's reads met, said once each.
@@ -585,9 +588,14 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
     }
     repos.sort();
     repos.dedup();
-    let mut gh =
-        github_client::Client::new("industry-engineer", github_client::app::App { id, pem })
-            .as_agent(&repos);
+    let mut gh = github_client::Client::new(
+        "industry-engineer",
+        github_client::app::App {
+            id,
+            pem: pem.clone(),
+        },
+    )
+    .as_agent(&repos);
     if let Some(api) = &a.github_api {
         gh = gh.with_api(api);
     }
@@ -603,16 +611,18 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
         })
         .collect();
     let gh = AppGithub(Arc::new(gh), a.github_api.clone());
+    let app = (id, pem);
+    let api = a.github_api.as_deref();
     let sites = Sites {
         factories: targets
             .iter()
-            .map(|t| site(&gh, &t.repo))
+            .map(|t| site(&app, api, &t.repo))
             .collect::<Result<_, _>>()?,
         backlogs: r
             .setups
             .iter()
             .map(|(s, _)| match &s.filing {
-                Ok(f) => site(&gh, &f.backlog).map(Some),
+                Ok(f) => site(&app, api, &f.backlog).map(Some),
                 Err(_) => Ok(None),
             })
             .collect::<Result<_, String>>()?,

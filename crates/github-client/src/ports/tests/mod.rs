@@ -19,6 +19,7 @@ mod blueprints;
 mod board;
 mod board_cache;
 mod bridge;
+mod change_reads;
 mod code_host_reads;
 mod first_read;
 mod identity_reads;

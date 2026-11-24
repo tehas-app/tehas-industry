@@ -181,7 +181,7 @@ or the wrong one.
 
 | Port | For what | Adapters | Fake | Our terms or the supplier's |
 | --- | --- | --- | --- | --- |
-| github-client `Client` (no trait): `call`, `ask`, `list`, `graphql`, `mutation`, `merged_pulls` | GitHub as the App | itself | testing::fake_github (HTTP, by path and query text) | the supplier's: method, path and `Value` |
+| github-client `Client` (no trait): `call`, `ask`, `list`, `graphql`, `mutation` | GitHub as the App | itself | testing::fake_github (HTTP, by path and query text) | the supplier's: method, path and `Value` |
 | github-client `Http`, `Anonymous`, `Releases`, `Repo` (no trait) | transport, stranger reads, releases, repo GET and POST by path | themselves | testing::fake_http | the supplier's |
 | workshop-sync `Gh` (no trait, github.rs:775; the workshop's before I7 step 9) | the workshop's GitHub, with `as_person(method, path, Value)` | itself over github-client | fake_github | the supplier's |
 | millwright `Gh` (github.rs:84) | the workspace's second GitHub client, used by industry and engineer too | itself | a fake HTTP GitHub through MW_GITHUB_API | the supplier's |

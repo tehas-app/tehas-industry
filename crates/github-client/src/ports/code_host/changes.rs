@@ -17,6 +17,11 @@
 //! no pull request twice, and the pages must end on that total: otherwise
 //! the list moved while it was read, `Unread(Inconsistent)`, never a list
 //! of two moments.
+//!
+//! A filter of numbers asks for those pull requests alone, a hundred
+//! numbers a question (`by_numbers`). A filter of bodies asks each pull
+//! request's body, read without our markers, and gives what the text says
+//! it closes by GitHub's closing words (`says_closes`).
 
 use std::collections::BTreeSet;
 
@@ -28,25 +33,41 @@ use tehas_ports::{
 };
 
 use super::super::identity::account_of;
+use super::super::issue_reads::{Var, body};
+use super::super::marker_text;
+use super::super::pools::{Asked, GRAPHQL};
 use super::super::site::Handle;
+use super::super::wire::Ask;
 use super::super::words;
+use crate::Method;
 
 /// The most pages one `changes` reads: a thousand pull requests. A list
 /// longer than that is `Unread(Cut)`, as a bound is.
 pub(crate) const PAGES_MAX: u32 = 10;
 
+/// What every question of a pull request asks of it: its digest's fields,
+/// and its body when `bodies`.
+pub(crate) fn node_fields(bodies: bool) -> String {
+    let account = "{ __typename login ... on User { databaseId } ... on Bot { databaseId } }";
+    let body = if bodies { "body " } else { "" };
+    format!(
+        "number title {body}state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid createdAt updatedAt mergedAt closedAt lastEditedAt additions deletions changedFiles mergeable mergeStateStatus url authorAssociation author {account} editor {account} mergedBy {account} mergeCommit {{ oid }} labels(first: 100) {{ totalCount nodes {{ name }} }} closingIssuesReferences(first: 100) {{ totalCount nodes {{ number repository {{ databaseId nameWithOwner }} }} }}"
+    )
+}
+
 /// The question of one page of pull requests, with the account asking
-/// when `me`, newest updated first when `newest`, else oldest made first.
-pub(crate) fn changes_query(me: bool, newest: bool) -> String {
+/// when `me`, newest updated first when `newest`, else oldest made first,
+/// and each body when `bodies`.
+pub(crate) fn changes_query(me: bool, newest: bool, bodies: bool) -> String {
     let viewer = if me { "viewer { databaseId } " } else { "" };
     let order = if newest {
         "{field: UPDATED_AT, direction: DESC}"
     } else {
         "{field: CREATED_AT, direction: ASC}"
     };
-    let account = "{ __typename login ... on User { databaseId } ... on Bot { databaseId } }";
     format!(
-        "query($owner: String!, $name: String!, $states: [PullRequestState!], $head: String, $labels: [String!], $after: String) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {order}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ number title state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid createdAt updatedAt mergedAt closedAt lastEditedAt additions deletions changedFiles mergeable mergeStateStatus url authorAssociation author {account} editor {account} mergedBy {account} mergeCommit {{ oid }} labels(first: 100) {{ totalCount nodes {{ name }} }} closingIssuesReferences(first: 100) {{ totalCount nodes {{ number repository {{ databaseId nameWithOwner }} }} }} }} }} }} }}"
+        "query($owner: String!, $name: String!, $states: [PullRequestState!], $head: String, $labels: [String!], $after: String) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {order}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {} }} }} }} }}",
+        node_fields(bodies)
     )
 }
 
@@ -95,6 +116,7 @@ pub(crate) fn changes_ask(
         changes_query(
             matches!(filter.author, Some(Author::Me)),
             since(filter).is_some(),
+            filter.bodies,
         ),
         ask,
     ))
@@ -157,24 +179,24 @@ struct Repo {
 }
 
 #[derive(Deserialize)]
-struct Connection<T> {
+pub(super) struct Connection<T> {
     #[serde(rename = "totalCount")]
-    total: u64,
+    pub(super) total: u64,
     #[serde(rename = "pageInfo", default)]
-    page: Option<PageInfo>,
-    nodes: Vec<T>,
+    pub(super) page: Option<PageInfo>,
+    pub(super) nodes: Vec<T>,
 }
 
 #[derive(Deserialize)]
-struct PageInfo {
+pub(super) struct PageInfo {
     #[serde(rename = "hasNextPage")]
-    more: bool,
+    pub(super) more: bool,
     #[serde(rename = "endCursor")]
-    cursor: Option<String>,
+    pub(super) cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct Who {
+pub(super) struct Who {
     #[serde(rename = "__typename")]
     kind: String,
     login: String,
@@ -210,8 +232,11 @@ struct ClosingRepo {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Node {
-    number: u64,
+    pub(crate) number: u64,
     title: String,
+    /// Asked only with bodies.
+    #[serde(default)]
+    body: Option<String>,
     state: String,
     is_draft: bool,
     is_cross_repository: bool,
@@ -220,7 +245,7 @@ pub(crate) struct Node {
     base_ref_name: String,
     base_ref_oid: String,
     created_at: String,
-    updated_at: String,
+    pub(super) updated_at: String,
     merged_at: Option<String>,
     closed_at: Option<String>,
     last_edited_at: Option<String>,
@@ -255,6 +280,82 @@ pub(crate) fn relation(word: &str) -> Relation {
     }
 }
 
+/// GitHub's closing words: one of them, then an issue, links a pull
+/// request to the issue it closes.
+const CLOSING: [&str; 9] = [
+    "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+];
+
+/// The blueprints a pull request's text names with GitHub's closing
+/// syntax, in the order it names them, each once: a closing word, a colon
+/// or not, then `#n`, `owner/name#n` or the issue's link. `project` is this
+/// project's `owner/name`, which is `Ref::Here` in any case. GitHub's
+/// rule that a word in code closes nothing is not read here: a text that
+/// quotes its closing words in code says it closes them.
+pub(crate) fn says_closes(text: &str, project: &str) -> Vec<Ref<BlueprintNo>> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out: Vec<Ref<BlueprintNo>> = Vec::new();
+    for (i, word) in words.iter().enumerate() {
+        let word = word.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+        // `fixes:#3` holds the issue in the same word as the closing word.
+        let (keyword, rest) = match word.split_once(':') {
+            Some((k, r)) => (k, Some(r).filter(|r| !r.is_empty())),
+            None => (word, None),
+        };
+        if !CLOSING.iter().any(|c| c.eq_ignore_ascii_case(keyword)) {
+            continue;
+        }
+        let Some(target) = rest.or_else(|| words.get(i + 1).copied()) else {
+            continue;
+        };
+        let target = target.trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
+        if let Some(r) = issue_ref(target, project)
+            && !out.contains(&r)
+        {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// An issue as a closing word names it: `#n`, `owner/name#n`, or
+/// `https://github.com/owner/name/issues/n`.
+fn issue_ref(target: &str, project: &str) -> Option<Ref<BlueprintNo>> {
+    let (repo, number) = match target.strip_prefix("https://github.com/") {
+        Some(path) => {
+            let mut parts = path.split('/');
+            let (owner, name, issues, n) =
+                (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            if issues != "issues" || parts.next().is_some() {
+                return None;
+            }
+            (Some(format!("{owner}/{name}")), n)
+        }
+        None => {
+            let (repo, n) = target.split_once('#')?;
+            let repo = (!repo.is_empty()).then(|| repo.to_owned());
+            if repo
+                .as_deref()
+                .is_some_and(|r| r.split('/').count() != 2 || r.split('/').any(str::is_empty))
+            {
+                return None;
+            }
+            (repo, n)
+        }
+    };
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) || number.starts_with('0') {
+        return None;
+    }
+    let no = BlueprintNo::new(number.parse().ok()?)?;
+    Some(match repo {
+        Some(r) if !r.eq_ignore_ascii_case(project) => Ref::Elsewhere {
+            project: ProjectName::new(r),
+            item: ItemName::new(no.get().to_string()),
+        },
+        _ => Ref::Here(no),
+    })
+}
+
 /// What `changes` reads of a pull request to filter it, beside its digest.
 pub(crate) struct Read {
     pub(crate) digest: ChangeDigest,
@@ -262,11 +363,11 @@ pub(crate) struct Read {
     merged: Option<At>,
 }
 
-fn malformed() -> Outcome {
+pub(super) fn malformed() -> Outcome {
     Outcome::Unread(Unread::Malformed)
 }
 
-fn at(text: &str) -> Result<At, Outcome> {
+pub(super) fn at(text: &str) -> Result<At, Outcome> {
     crate::app::epoch_of(text)
         .and_then(|t| i64::try_from(t).ok())
         .map(At::new)
@@ -279,7 +380,7 @@ fn at_maybe(text: Option<&str>) -> Result<Option<At>, Outcome> {
 
 /// An account of GraphQL's answer, by `account_of`: its `__typename` and
 /// `databaseId` decide whether it is the factory's bot account, `bot`.
-fn account(a: Option<Who>, bot: Option<u64>) -> Option<Account> {
+pub(super) fn account(a: Option<Who>, bot: Option<u64>) -> Option<Account> {
     a.map(|a| account_of(&a.login, Some(&a.kind), a.id, bot))
 }
 
@@ -296,8 +397,25 @@ fn whole<T>(part: Connection<T>) -> Result<Vec<T>, Outcome> {
 
 /// One pull request read whole, in the port's words. `here` is the
 /// repository's id, so a closed issue of this project is `Ref::Here`;
-/// `bot` the user id of the App's bot account, if the site knows it.
-pub(crate) fn read_node(n: Node, here: u64, bot: Option<u64>) -> Result<Read, Outcome> {
+/// `project` its `owner/name`, which a body's closing words name it by;
+/// `bot` the user id of the App's bot account, if the site knows it. A
+/// body asked is read without our markers, and what it says it closes is
+/// read from what is left.
+pub(crate) fn read_node(
+    n: Node,
+    here: u64,
+    project: &str,
+    bot: Option<u64>,
+) -> Result<ChangeDigest, Outcome> {
+    read_whole(n, here, project, bot).map(|r| r.digest)
+}
+
+pub(crate) fn read_whole(
+    n: Node,
+    here: u64,
+    project: &str,
+    bot: Option<u64>,
+) -> Result<Read, Outcome> {
     let no = ChangeNo::new(n.number).ok_or_else(malformed)?;
     let merged = at_maybe(n.merged_at.as_deref())?;
     let state = match n.state.as_str() {
@@ -359,6 +477,11 @@ pub(crate) fn read_node(n: Node, here: u64, bot: Option<u64>) -> Result<Read, Ou
     digest.size = Some(size);
     digest.edited = at_maybe(n.last_edited_at.as_deref())?;
     digest.editor = digest.edited.and_then(|_| account(n.editor, bot));
+    if let Some(body) = n.body {
+        let text = marker_text::read(&body, None).text;
+        digest.says_closes = says_closes(&text, project);
+        digest.body = Some(text);
+    }
     Ok(Read {
         digest,
         author: author_id,
@@ -397,19 +520,86 @@ fn takes(f: &ChangeFilter, me: Option<&AccountId>, r: &Read) -> bool {
         && (f.numbers.is_empty() || f.numbers.contains(&d.no))
 }
 
+/// The most numbers one question asks for: a page.
+const NUMBERS_PER_QUESTION: usize = 100;
+
+/// The question of the pull requests numbered by `$n0`.. `$n<count-1>`,
+/// each under its alias `k<i>`, with their bodies when `bodies`: no number
+/// is written into the question's text.
+pub(crate) fn numbers_query(count: usize, bodies: bool) -> String {
+    let decls: String = (0..count).map(|i| format!(", $n{i}: Int!")).collect();
+    let fields = node_fields(bodies);
+    let each: Vec<String> = (0..count)
+        .map(|i| format!("{}: pullRequest(number: $n{i}) {{ {fields} }}", alias(i)))
+        .collect();
+    format!(
+        "query($owner: String!, $name: String!{decls}) {{ repository(owner: $owner, name: $name) {{ databaseId {} }} }}",
+        each.join(" ")
+    )
+}
+
+/// The variables of the question of `numbers` on `owner/name`.
+pub(crate) fn numbers_vars(owner: &str, name: &str, numbers: &[ChangeNo]) -> Vec<(String, Var)> {
+    let mut vars = vec![
+        ("owner".to_owned(), Var::Text(owner.to_owned())),
+        ("name".to_owned(), Var::Text(name.to_owned())),
+    ];
+    vars.extend(
+        numbers
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (format!("n{i}"), Var::Int(n.get()))),
+    );
+    vars
+}
+
+/// The alias of the `i`th number asked.
+fn alias(i: usize) -> String {
+    format!("k{i}")
+}
+
+#[derive(Deserialize)]
+struct NumbersAnswer {
+    data: Option<NumbersData>,
+    #[serde(default)]
+    errors: Vec<PathError>,
+}
+
+#[derive(Deserialize)]
+struct NumbersData {
+    repository: Option<NumbersRepo>,
+}
+
+#[derive(Deserialize)]
+struct NumbersRepo {
+    #[serde(rename = "databaseId")]
+    id: u64,
+    #[serde(flatten)]
+    pulls: std::collections::HashMap<String, Option<Node>>,
+}
+
+#[derive(Deserialize)]
+struct PathError {
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    path: Vec<serde_json::Value>,
+}
+
 impl Handle {
     /// Read to the end, to one past the bound, or `PAGES_MAX` pages: past
     /// the bound or those pages, `Unread(Cut)`. In the order of their
-    /// numbers. A filter that asks for bodies is not answered yet.
+    /// numbers. A filter that asks for bodies asks each page for them.
     pub(crate) fn changes_of(
         &mut self,
         filter: &ChangeFilter,
         bound: Bound,
     ) -> Result<Whole<ChangeDigest>, Outcome> {
-        if filter.bodies {
-            return Err(Outcome::Refused(Refusal::Unsupported));
-        }
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
+        let project = format!("{owner}/{name}");
+        if !filter.numbers.is_empty() && !matches!(filter.author, Some(Author::Me)) {
+            return self.by_numbers(filter, bound, &project);
+        }
         let (query, mut ask) = changes_ask(&owner, &name, filter)?;
         let mut taken = Vec::new();
         let mut numbers = BTreeSet::new();
@@ -439,7 +629,7 @@ impl Handle {
                 if !numbers.insert(node.number) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
-                let read = read_node(node, repo.id, self.shared.bot())?;
+                let read = read_whole(node, repo.id, &project, self.shared.bot())?;
                 if since.is_some_and(|t| read.digest.updated < t) {
                     older = true;
                     break;
@@ -465,6 +655,88 @@ impl Handle {
                     return Err(Outcome::Unread(Unread::Cut));
                 }
                 (true, Some(c)) => ask.after(&c),
+            }
+        }
+        taken.sort_by_key(|d| d.no);
+        Ok(Whole::new(taken))
+    }
+}
+
+impl Handle {
+    /// A filter of numbers asks for those pull requests alone, a page of
+    /// numbers a question, rather than reading every pull request to find
+    /// them: the ports' "in one question where the site allows". A number
+    /// GitHub holds no pull request of narrows, as a filter does: GitHub
+    /// names it in a `NOT_FOUND` error of its alias, and it is not taken.
+    /// Any other error fails the read, and so does a null no error names.
+    fn by_numbers(
+        &mut self,
+        filter: &ChangeFilter,
+        bound: Bound,
+        project: &str,
+    ) -> Result<Whole<ChangeDigest>, Outcome> {
+        self.graphql_allowed()?;
+        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
+        let mut numbers = filter.numbers.clone();
+        numbers.sort();
+        numbers.dedup();
+        let mut taken = Vec::new();
+        for chunk in numbers.chunks(NUMBERS_PER_QUESTION) {
+            self.within()?;
+            let doc = numbers_query(chunk.len(), filter.bodies);
+            let mut ask = Ask::new(Method::POST, GRAPHQL);
+            ask.body = Some(body(&doc, &numbers_vars(&owner, &name, chunk)));
+            let answer = self.send_as_actor(Asked::Query, ask)?;
+            let read: NumbersAnswer =
+                serde_json::from_slice(&answer.body).unwrap_or(NumbersAnswer {
+                    data: None,
+                    errors: Vec::new(),
+                });
+            let aliases: Vec<String> = (0..chunk.len()).map(alias).collect();
+            let absent: Option<Vec<&str>> = read
+                .errors
+                .iter()
+                .map(|e| match (e.kind.as_deref(), e.path.as_slice()) {
+                    (Some("NOT_FOUND"), [_, a]) => {
+                        a.as_str().filter(|a| aliases.iter().any(|x| x == a))
+                    }
+                    _ => None,
+                })
+                .collect();
+            match &absent {
+                // Every error names a number asked that GitHub holds no
+                // pull request of: the rest of the answer is judged whole.
+                Some(names) if !names.is_empty() && answer.status == 200 => {
+                    let whole = crate::Answer {
+                        status: answer.status,
+                        headers: answer.headers.clone(),
+                        body: bytes::Bytes::from_static(br#"{"data":{}}"#),
+                    };
+                    self.judged(&whole, Asked::Query)?;
+                }
+                _ => self.judged(&answer, Asked::Query)?,
+            }
+            let absent = absent.unwrap_or_default();
+            let mut repo = read.data.and_then(|d| d.repository).ok_or_else(malformed)?;
+            for (i, no) in chunk.iter().enumerate() {
+                let a = alias(i);
+                let named = absent.contains(&a.as_str());
+                match (repo.pulls.remove(&a).ok_or_else(malformed)?, named) {
+                    (None, true) => {}
+                    (Some(node), false) => {
+                        if node.number != no.get() {
+                            return Err(Outcome::Unread(Unread::Inconsistent));
+                        }
+                        let read = read_whole(node, repo.id, project, self.shared.bot())?;
+                        if takes(filter, None, &read) {
+                            taken.push(read.digest);
+                        }
+                    }
+                    (Some(_), true) | (None, false) => return Err(malformed()),
+                }
+            }
+            if taken.len() > bound.get() as usize {
+                return Err(Outcome::Unread(Unread::Cut));
             }
         }
         taken.sort_by_key(|d| d.no);

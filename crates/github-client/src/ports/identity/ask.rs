@@ -92,6 +92,16 @@ impl Handle {
         read(&answer.body)
     }
 
+    /// `Refused(Unsupported)` for an anonymous handle, before anything is
+    /// sent: GitHub's GraphQL answers no anonymous question. Every GraphQL
+    /// read asks this first, also one that reads its answer itself.
+    pub(crate) fn graphql_allowed(&self) -> Result<(), Outcome> {
+        if matches!(self.cred, Cred::Anonymous) {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        }
+        Ok(())
+    }
+
     /// A GraphQL question, its `data` read as `T`. An answer with an error
     /// in it is never read, whatever data it holds: its first error's type
     /// names the outcome (`outcome::of`).
@@ -100,10 +110,7 @@ impl Handle {
         query: &str,
         variables: &impl Serialize,
     ) -> Result<T, Outcome> {
-        if matches!(self.cred, Cred::Anonymous) {
-            // GitHub's GraphQL answers no anonymous question.
-            return Err(Outcome::Refused(Refusal::Unsupported));
-        }
+        self.graphql_allowed()?;
         let mut ask = Ask::new(Method::POST, GRAPHQL);
         ask.body = Some(graphql_body(query, variables));
         let answer = self.send_as_actor(Asked::Query, ask)?;
