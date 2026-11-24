@@ -104,7 +104,7 @@ fn read(
 }
 
 /// Whether `planned` may be rolled out while `latest` is GitHub's latest
-/// release: it is that release, or a pre-release (`-beta.N`, `-rc.N`) of a
+/// release: it is that release, or a pre-release (`-alpha.N`, `-beta.N`, `-rc.N`) of a
 /// later one. A pre-release is never GitHub's latest, so a rollout names it;
 /// one older than the latest release is as stale as any older tag.
 pub fn may_roll_out(planned: &str, latest: &str) -> bool {
