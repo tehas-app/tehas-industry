@@ -4,24 +4,31 @@
 //! made as the handle's actor (`identity::ask`), bounded by the pass's
 //! deadline, and counted in the meter.
 //!
-//! Every other read answers `Refused(Unsupported)` before any request, as
-//! slice 2 answers a read not built yet, and so does a filter that asks for
-//! bodies, and `change`: a body and a comment are read without our markers,
-//! and the reader of markers comes with the ticket and blueprint reads
-//! (slice 5). GitHub's GraphQL answers no anonymous question, so an
-//! anonymous handle reads `facts`, `file` and `checks` alone.
+//! `change` reads one pull request whole (`change`), and a filter that asks
+//! for bodies gives each digest its body and what it says it closes: a body
+//! and a comment are read without our markers by slice 5's reader (I4,
+//! slice 4b). Every other read answers `Refused(Unsupported)` before any
+//! request, as slice 2 answers a read not built yet. GitHub's GraphQL
+//! answers no anonymous question, so an anonymous handle reads `facts`,
+//! `file` and `checks` alone.
 //!
 //! Reached through `Site::code_host` and a pass's `code_host`, both by
 //! `GitHub::code_host_until`, so a handle holds the deadline of the site's
 //! call or of the pass.
 
+mod change;
 pub(crate) mod changes;
 mod checks;
 mod recent;
 
 #[cfg(test)]
 pub(crate) use {
-    changes::{PAGES_MAX, changes_ask, mergeable, relation},
+    change::{
+        List, change_query, change_vars, notes_query, notes_vars, page_query, page_vars, verdict,
+    },
+    changes::{
+        PAGES_MAX, changes_ask, mergeable, numbers_query, numbers_vars, relation, says_closes,
+    },
     checks::{conclusion, runs_path, status_state, statuses_path},
     recent::{releases_path, tags_ask},
 };
@@ -348,8 +355,11 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    fn change(&mut self, _no: ChangeNo, _bound: Bound) -> Got<Change> {
-        self.not_yet()
+    /// One GraphQL question when each of its lists fits a page, one more
+    /// a page past it (`change`).
+    fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
+        let answer = self.within().and_then(|()| self.read_change(no, bound));
+        self.answered(answer)
     }
 
     fn changed_files(&mut self, _no: ChangeNo, _bound: Bound) -> Got<Whole<ChangedFile>> {

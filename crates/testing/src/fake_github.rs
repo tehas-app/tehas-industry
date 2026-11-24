@@ -1,7 +1,8 @@
 //! A fake GitHub API on 127.0.0.1: the installation token, the sign-in, the
 //! GraphQL issues query and the GraphQL closed issues query, the `epic` label
 //! writes, which it records in the order they came,
-//! a release's git writes, a pull request with its files and review comments,
+//! a release's git writes, a pull request, the code host's pull requests as
+//! GraphQL nodes,
 //! the issues a person files and changes with their own token, a comment's
 //! edit history, and a person's reads and filings in another repository. It is the
 //! one fake GitHub of the workspace's tests.
@@ -91,10 +92,14 @@ pub struct Script {
     pub pulls: Vec<Value>,
     /// What `GET .../pulls/<number>` answers for any number. Null: 404.
     pub pull: Value,
-    /// The files of that pull request, all on the first page.
-    pub pull_files: Vec<Value>,
-    /// Its review comments, all on the first page.
-    pub review_comments: Vec<Value>,
+    /// The pull requests the code host's list question (github-client's
+    /// ports, `changes`) gives, as GraphQL nodes in the order given, all on
+    /// one page.
+    pub pull_requests: Vec<Value>,
+    /// What the code host's question of one pull request whole (`change`)
+    /// answers for any number, as a GraphQL node. Null: GitHub's NOT_FOUND
+    /// error.
+    pub pull_request: Value,
     /// Answer the installation token's requests on one budget as GitHub
     /// answers a spent one.
     pub limited: Option<Limited>,
@@ -180,8 +185,8 @@ impl Default for Script {
             invalid_mutation: None,
             pulls: Vec::new(),
             pull: Value::Null,
-            pull_files: Vec::new(),
-            review_comments: Vec::new(),
+            pull_requests: Vec::new(),
+            pull_request: Value::Null,
             limited: None,
             tags: Vec::new(),
             milestones: Vec::new(),
@@ -302,6 +307,8 @@ pub struct Record {
     pub commit: Option<Value>,
     /// Every GraphQL mutation's variables, as (the mutation's field, variables).
     pub mutations: Vec<(String, Value)>,
+    /// How many GraphQL requests came, questions and mutations alike.
+    pub questions: usize,
 }
 
 pub struct Fake {
@@ -382,6 +389,11 @@ impl Fake {
 
     pub fn mutations(&self) -> Vec<(String, Value)> {
         self.record.lock().unwrap().mutations.clone()
+    }
+
+    /// How many GraphQL requests came, questions and mutations alike.
+    pub fn questions(&self) -> usize {
+        self.record.lock().unwrap().questions
     }
 
     pub fn closed_queries(&self) -> Vec<Value> {
@@ -656,6 +668,7 @@ fn respond(
         }
     }
     if method == Method::POST && path == "/graphql" {
+        record.lock().unwrap().questions += 1;
         // The two queries are answered apart, each from its own pages. The
         // closed read is the one that sends a `since`, which is what the
         // production query's variables name; routing on a word of the query
@@ -693,6 +706,34 @@ fn respond(
                 );
             }
             return reply(200, json!({"data": {field: {"issue": {"number": 1}}}}));
+        }
+        // The code host's reads in github-client's ports, told apart by the
+        // variables each sends, not its text: the pull requests a filter
+        // takes (its states), and one pull request whole (its number and
+        // how many of each list).
+        let vars = &body["variables"];
+        if vars["states"].is_array() {
+            return reply(
+                200,
+                json!({"data": {"repository": {"databaseId": 1, "pullRequests": {
+                    "totalCount": script.pull_requests.len(),
+                    "pageInfo": {"hasNextPage": false, "endCursor": null},
+                    "nodes": script.pull_requests}}}}),
+            );
+        }
+        if vars["number"].is_u64() && vars["first"].is_u64() {
+            if script.pull_request.is_null() {
+                return reply(
+                    200,
+                    json!({"data": {"repository": {"databaseId": 1, "pullRequest": null}},
+                           "errors": [{"type": "NOT_FOUND", "path": ["repository", "pullRequest"],
+                                       "message": "Could not resolve to a PullRequest."}]}),
+                );
+            }
+            return reply(
+                200,
+                json!({"data": {"repository": {"databaseId": 1, "pullRequest": script.pull_request}}}),
+            );
         }
         if query.contains("pullRequest(number:") {
             if script.pull_files_data.is_null() {
@@ -834,27 +875,15 @@ fn respond(
         return reply(200, Value::Array(items));
     }
     if method == Method::GET
-        && let Some((n, more)) = rest
+        && let Some(n) = rest
             .strip_prefix("pulls/")
-            .map(|r| r.split_once(['/', '?']).unwrap_or((r, "")))
+            .map(|r| r.split('?').next().unwrap_or(r))
         && n.parse::<u64>().is_ok()
     {
         if script.pull.is_null() {
             return reply(404, json!({"message": "Not Found"}));
         }
-        let first = !rest.contains("page=") || rest.contains("&page=1");
-        let page = |items: &Vec<Value>| {
-            reply(
-                200,
-                Value::Array(if first { items.clone() } else { Vec::new() }),
-            )
-        };
-        return match more.split('?').next().unwrap_or("") {
-            "" => reply(200, script.pull.clone()),
-            "files" => page(&script.pull_files),
-            "comments" => page(&script.review_comments),
-            _ => reply(404, json!({"message": "Not Found"})),
-        };
+        return reply(200, script.pull.clone());
     }
     if let Some(n) = rest
         .strip_prefix("issues/")

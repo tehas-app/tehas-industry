@@ -1,6 +1,7 @@
 //! `industry-engineer` itself: its settings and secrets fail closed, and a
-//! pass reads GitHub as the workshop's App and the factory over MCP, and
-//! scores what it queued through the gateway.
+//! pass reads GitHub as the workshop's App through the adapter's site (its
+//! GraphQL questions on the fake) and the factory over MCP, and scores what
+//! it queued through the gateway.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -256,32 +257,60 @@ fn factory() -> fake_mcp::Fake {
     )
 }
 
-/// A merged pull request of GitHub's REST answers.
+/// A merged pull request as the code host's GraphQL question gives it.
 fn pull(number: u64, url: &str, head: &str, login: &str, merged_at: &str) -> serde_json::Value {
-    json!({"number": number, "html_url": url,
-           "head": {"ref": head, "sha": "1111111111111111111111111111111111111111"},
-           "base": {"ref": "main", "sha": "2222222222222222222222222222222222222222"},
-           "user": {"login": login, "id": 7, "type": "Bot"},
-           "created_at": "2099-01-01T00:30:00Z", "updated_at": "2099-01-01T02:00:00Z",
-           "merged_at": merged_at, "closed_at": merged_at,
-           "merge_commit_sha": "3333333333333333333333333333333333333333"})
+    json!({"number": number, "title": format!("Change {number}"), "state": "MERGED",
+           "isDraft": false, "isCrossRepository": false,
+           "headRefName": head, "headRefOid": "1111111111111111111111111111111111111111",
+           "baseRefName": "main", "baseRefOid": "2222222222222222222222222222222222222222",
+           "createdAt": "2099-01-01T00:30:00Z", "updatedAt": "2099-01-01T02:00:00Z",
+           "mergedAt": merged_at, "closedAt": merged_at, "lastEditedAt": null,
+           "additions": 40, "deletions": 2, "changedFiles": 1,
+           "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN",
+           "url": url, "authorAssociation": "NONE",
+           "author": {"__typename": "Bot", "login": login, "databaseId": 7},
+           "editor": null, "mergedBy": null,
+           "mergeCommit": {"oid": "3333333333333333333333333333333333333333"},
+           "labels": {"totalCount": 0, "nodes": []},
+           "closingIssuesReferences": {"totalCount": 0, "nodes": []}})
 }
 
-/// GitHub with pull request 9 merged, and a person's release bump.
+/// A list of GitHub's GraphQL answers, all on one page.
+fn page(nodes: Vec<serde_json::Value>) -> serde_json::Value {
+    json!({"totalCount": nodes.len(),
+           "pageInfo": {"hasNextPage": false, "endCursor": null},
+           "nodes": nodes})
+}
+
+/// GitHub with pull request 9 merged, and a person's release bump: the
+/// merged list, and pull request 9 read whole with its file and a review's
+/// note on it.
 fn merged(gh: &fake_github::Fake) {
     let mut nine = pull(
         9,
         URL,
         "feature/issue-5-x",
-        "acme-industry[bot]",
+        "acme-industry",
         "2099-01-01T01:30:00Z",
     );
     nine["title"] = json!("Add the export button");
-    nine["body"] = json!("Adds the export button. Tested with cargo test.");
-    nine["changed_files"] = json!(1);
+    let mut whole = nine.clone();
+    whole["body"] = json!("Adds the export button. Tested with cargo test.");
+    whole["files"] = page(vec![
+        json!({"path": "src/export.rs", "additions": 40, "deletions": 2}),
+    ]);
+    whole["reviews"] = page(vec![json!({
+        "id": "PRR_1", "databaseId": 1, "state": "COMMENTED", "body": "",
+        "submittedAt": "2099-01-01T01:10:00Z", "createdAt": "2099-01-01T01:10:00Z",
+        "author": {"__typename": "User", "login": "a-reviewer", "databaseId": 11},
+        "comments": page(vec![json!({
+            "databaseId": 21, "path": "src/export.rs", "body": "Fine.",
+            "author": {"__typename": "User", "login": "a-reviewer", "databaseId": 11}})]),
+    })]);
+    whole["comments"] = page(Vec::new());
     gh.with(|script| fake_github::Script {
-        pulls: vec![
-            nine.clone(),
+        pull_requests: vec![
+            nine,
             pull(
                 8,
                 "https://github.com/acme/acme-web/pull/8",
@@ -290,11 +319,7 @@ fn merged(gh: &fake_github::Fake) {
                 "2099-01-01T01:00:00Z",
             ),
         ],
-        pull: nine,
-        pull_files: vec![json!({"filename": "src/export.rs", "additions": 40, "deletions": 2})],
-        review_comments: vec![
-            json!({"user": {"login": "a-reviewer"}, "path": "src/export.rs", "body": "Fine."}),
-        ],
+        pull_request: whole,
         ..script
     });
 }
@@ -322,14 +347,16 @@ fn once_finds_a_merged_cycle_and_scores_it() {
     assert!(out.contains("acme-web: merged 2 found 1 queued 1"), "{out}");
     assert!(out.contains("scored 1 unscored 0"), "{out}");
     assert!(out.contains("scored: 1"), "{out}");
-    // It only read GitHub: every request but its token mints is a read.
+    // It only read GitHub: every request but its token mints is a REST
+    // read or a GraphQL request, and no GraphQL request is a mutation.
     let mints = gh.record.lock().unwrap().mint_bodies.len();
     let writes = gh
         .requests()
         .iter()
         .filter(|r| !r.starts_with("GET "))
         .count();
-    assert_eq!(writes, mints, "{:?}", gh.requests());
+    assert_eq!(writes, mints + gh.questions(), "{:?}", gh.requests());
+    assert!(gh.questions() > 0 && gh.mutations().is_empty());
     // One page of the issue's runs, the session, and the log twice: its size,
     // then its tail. What each call carries is mcp's to pin (tests/it/reads.rs).
     let calls = |tool: FactoryTool| {

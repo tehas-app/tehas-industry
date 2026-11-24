@@ -68,8 +68,6 @@ const RENEW_BEFORE: u64 = 5 * 60;
 /// How many pages of a REST list are read before giving up: 10 pages of 100
 /// is more than one pass needs.
 pub const REST_PAGES_MAX: usize = 10;
-/// How many pages of closed pull requests [`Client::merged_pulls`] reads.
-pub const MERGED_PAGES_MAX: u32 = 20;
 
 /// Why a mutation did not go through.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1008,56 +1006,6 @@ impl Client {
             }
             _ => Err(WriteFailure::Failed(format!("the {name} gave no data"))),
         }
-    }
-
-    /// The pull requests of `repo` merged at or after `since` (seconds since
-    /// the epoch), newest update first, as GitHub's REST list gives them. The
-    /// list is sorted by update, and a merge updates one, so the pages stop
-    /// at the first one updated before `since`. A list longer than
-    /// [`MERGED_PAGES_MAX`] pages is `None`: no part of it is given, and its
-    /// reader says it was cut rather than failed, since asking again would
-    /// meet the same list.
-    pub async fn merged_pulls(&self, repo: &str, since: i64) -> Result<Option<Vec<Value>>, String> {
-        split_repo(repo)?;
-        let token = self.act_token(repo).await?;
-        let since_u = u64::try_from(since).unwrap_or(0);
-        let mut out = Vec::new();
-        for page in 1..=MERGED_PAGES_MAX {
-            let url = format!(
-                "{}/repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={page}",
-                self.api
-            );
-            let (status, body) = self.ask(Method::GET, &url, &token, None).await?;
-            if status != 200 {
-                return Err(format!(
-                    "GitHub answered {status} to the list of closed pull requests"
-                ));
-            }
-            let v: Value = serde_json::from_slice(&body)
-                .map_err(|_| "the list of closed pull requests could not be read".to_owned())?;
-            let items = v
-                .as_array()
-                .ok_or("the list of closed pull requests is not a list")?;
-            let mut older = false;
-            for p in items {
-                let updated = p["updated_at"].as_str().and_then(app::epoch_of);
-                if updated.is_some_and(|u| u < since_u) {
-                    older = true;
-                    break;
-                }
-                if p["merged_at"]
-                    .as_str()
-                    .and_then(app::epoch_of)
-                    .is_some_and(|m| m >= since_u)
-                {
-                    out.push(p.clone());
-                }
-            }
-            if older || items.len() < 100 {
-                return Ok(Some(out));
-            }
-        }
-        Ok(None)
     }
 }
 

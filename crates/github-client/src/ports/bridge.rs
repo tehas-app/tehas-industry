@@ -108,8 +108,7 @@ impl Handles {
 
 /// `ports::blocking` for a consumer: runs `pass` on tokio's blocking pool
 /// with the `Handles` of `site` for `caller`, as `blocking` runs a pass of
-/// GitHub. The site is the caller's: the adapter's, a fake, or, until the
-/// adapter reads a change whole, the engineer's `Interim`.
+/// GitHub. The site is the caller's: the adapter's (`app_site`) or a fake.
 pub async fn blocking_on<T, F>(site: &Arc<dyn Site>, caller: Caller, pass: F) -> Got<T>
 where
     T: Send + 'static,

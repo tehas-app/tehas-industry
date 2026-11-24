@@ -133,64 +133,6 @@ async fn debug_holds_no_key_or_token() {
     assert!(!shown.contains("PRIVATE KEY"), "{shown}");
 }
 
-#[tokio::test]
-async fn merged_pulls_keeps_the_merged_ones_since_and_stops_at_older() {
-    let pull = |n: u64, updated: &str, merged: Option<&str>| json!({"number": n, "updated_at": updated, "merged_at": merged});
-    let fake = fake_github::start(fake_github::Script {
-        pulls: vec![
-            pull(9, "2026-11-09T10:00:00Z", Some("2026-11-09T09:00:00Z")),
-            // Closed without a merge.
-            pull(8, "2026-11-09T09:30:00Z", None),
-            // Merged before the cursor, updated after it.
-            pull(7, "2026-11-09T09:10:00Z", Some("2026-11-01T00:00:00Z")),
-            // Merged at the cursor itself: kept.
-            pull(6, "2026-11-09T08:00:00Z", Some("2026-11-09T08:00:00Z")),
-            // Updated before the cursor: the list stops here.
-            pull(5, "2026-11-09T07:59:59Z", Some("2026-11-09T07:59:59Z")),
-            pull(4, "2026-11-10T00:00:00Z", Some("2026-11-10T00:00:00Z")),
-        ],
-        ..fake_github::Script::default()
-    });
-    // 2026-11-09T08:00:00Z.
-    let got = client(&fake)
-        .merged_pulls("acme/acme-web", 1_794_211_200)
-        .await
-        .unwrap()
-        .unwrap();
-    let numbers: Vec<u64> = got.iter().filter_map(|p| p["number"].as_u64()).collect();
-    assert_eq!(numbers, [9, 6]);
-    assert!(
-        fake.requests()
-            .iter()
-            .all(|r| r.starts_with("POST /app/") || r.starts_with("GET ")),
-        "{:?}",
-        fake.requests()
-    );
-}
-
-#[tokio::test]
-async fn merged_pulls_past_their_pages_are_none() {
-    let pull = json!({"number": 1, "updated_at": "2026-11-10T00:00:00Z",
-                      "merged_at": "2026-11-10T00:00:00Z"});
-    let pages = usize::try_from(github_client::MERGED_PAGES_MAX).unwrap();
-    let fake = fake_github::start(fake_github::Script {
-        pulls: vec![pull; pages * 100],
-        ..fake_github::Script::default()
-    });
-    let got = client(&fake)
-        .merged_pulls("acme/acme-web", 0)
-        .await
-        .unwrap();
-    assert!(got.is_none());
-}
-
-#[tokio::test]
-async fn merged_pulls_of_a_bad_repo_ask_nothing() {
-    let fake = fake_github::start(fake_github::Script::default());
-    assert!(client(&fake).merged_pulls("acme", 0).await.is_err());
-    assert!(fake.requests().is_empty());
-}
-
 #[test]
 fn a_repo_is_owner_and_name() {
     assert_eq!(split_repo("acme/acme-web"), Ok(("acme", "acme-web")));
@@ -211,9 +153,9 @@ fn a_repo_is_owner_and_name() {
 async fn an_agent_client_reads_with_the_scoped_token_and_a_plain_one_does_not() {
     let fake = fake_github::start(fake_github::Script::default());
     let agent = client(&fake).as_agent(&["acme/acme-web".to_owned()]);
-    agent.merged_pulls("acme/acme-web", 0).await.unwrap();
+    agent.act_token("acme/acme-web").await.unwrap();
     let plain = client(&fake);
-    plain.merged_pulls("acme/acme-web", 0).await.unwrap();
+    plain.act_token("acme/acme-web").await.unwrap();
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
     let want = Scope::agents(&["acme-web".to_owned()]).json();
     assert_eq!(bodies, [(77, want), (77, serde_json::Value::Null)]);

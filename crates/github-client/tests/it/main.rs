@@ -7,7 +7,6 @@ mod app;
 mod cache;
 mod client;
 mod http;
-mod interim;
 mod legacy;
 mod limit;
 mod meter;
