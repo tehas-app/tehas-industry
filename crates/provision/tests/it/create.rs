@@ -6,9 +6,12 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::common;
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::{Actor, Scope, Site};
 
 use decision::Priority;
 use provision::backend::Output;
@@ -32,16 +35,11 @@ const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-ap
 const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
-const APP_TOKEN: &str = common::MINTED;
+/// The start of every token tehas's fake World mints for the App.
+const APP_TOKEN: &str = "minted-";
 /// The version of industry an install is given: the binary's, passed in,
 /// and no crate's, so a read of a crate's own version fails the tests.
 const INDUSTRY_VERSION: &str = "9.8.7";
-/// How industry asks GitHub for a token of the app's installation.
-const MINT: &str = "POST /app/installations/174742089/access_tokens";
-/// How industry looks up the app's installation on the release repository's owner.
-const LOOKUP: &str = "GET /repos/";
-/// How industry asks GitHub who the app is.
-const APP_LOGIN: &str = "GET /app";
 const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]}}}"#;
 
 /// The end of the line that asks the console of the machine's release for
@@ -71,7 +69,27 @@ struct Fake {
     /// The machine's files by path, a directory as None: what the pushes
     /// and the factory user's file commands leave there.
     files: RefCell<BTreeMap<String, Option<String>>>,
-    github: common::GitHub,
+    /// The App each login was asked of, by its ID (the App's setup).
+    logins: RefCell<Vec<u64>>,
+    /// The code host tehas's releases are read from (I4 slice 22b).
+    code: Code,
+}
+
+/// `tehas-app/tehas-factory` on tehas's fake site, private to a stranger as the
+/// 1.x tests had it, so a release is read as the App with a token; and a
+/// fault every call of one method answers, if any.
+struct Code {
+    world: World,
+    fault: RefCell<Option<(Op, Fault)>>,
+}
+
+impl Default for Code {
+    fn default() -> Code {
+        Code {
+            world: World::new().named("tehas-app/tehas-factory").private(),
+            fault: RefCell::default(),
+        }
+    }
 }
 
 impl Fake {
@@ -288,20 +306,10 @@ impl Fake {
                 ..Output::default()
             });
         }
-        let minted = format!(r#"{{"token":"{APP_TOKEN}","expires_at":"2030-01-01T00:00:00Z"}}"#);
         let stdout = sized
             .iter()
             .find(|(starts, _)| line.starts_with(starts))
             .map(|(_, out)| (*out).to_owned())
-            // The app's installation and its token, unless a test answers otherwise.
-            .or_else(|| {
-                line.starts_with(LOOKUP)
-                    .then(|| r#"{"id":174742089}"#.to_owned())
-            })
-            .or_else(|| line.starts_with(MINT).then_some(minted))
-            .or_else(|| {
-                (line == APP_LOGIN).then(|| r#"{"slug":"acme-industry","id":5452597}"#.to_owned())
-            })
             .map(String::into_bytes)
             .unwrap_or_default();
         Ok(self.answered(line).unwrap_or(Output {
@@ -318,7 +326,32 @@ impl Fake {
 
 impl Runner for Fake {
     fn github_api(&self) -> String {
-        self.github.url()
+        // Nothing listens there: no test reaches GitHub.
+        "http://127.0.0.1:9".to_owned()
+    }
+
+    /// The App's login, as GitHub gives it: the factory's own App
+    /// (`FACTORY_APP_ID`) or industry's.
+    fn app_login(&self, app: &provision::github::App) -> Result<String, String> {
+        self.logins.borrow_mut().push(app.id);
+        Ok(if app.id == FACTORY_APP_ID {
+            "acme-web-app[bot]".to_owned()
+        } else {
+            "acme-industry[bot]".to_owned()
+        })
+    }
+
+    fn code_host_site(
+        &self,
+        repo: &str,
+        _reach: provision::github::Reach,
+    ) -> Result<Arc<dyn Site>, String> {
+        assert_eq!(repo, "tehas-app/tehas-factory");
+        let site = FakeSite::new(&self.code.world);
+        Ok(match *self.code.fault.borrow() {
+            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+            None => Arc::new(site),
+        })
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -1709,25 +1742,18 @@ fn fresh_release_machine() -> Fake {
     fake
 }
 
-/// The release v1.0.0 of tehas-app/tehas-factory on the fake GitHub, carrying
+/// The release v1.0.0 of tehas-app/tehas-factory on the fake code host, carrying
 /// `files`, each holding its own name.
 fn publish(fake: &Fake, files: &[String]) {
-    let files: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), f.as_str())).collect();
-    fake.github
-        .release("tehas-app/tehas-factory", "v1.0.0", &files);
+    let files: Vec<(&str, &[u8])> = files.iter().map(|f| (f.as_str(), f.as_bytes())).collect();
+    let _ = fake.code.world.clone().release("v1.0.0", &files);
 }
 
-/// The requests for the release's files, which the API answers with a
-/// redirect to the storage.
-fn downloads(fake: &Fake) -> Vec<testing::fake_http::Seen> {
-    fake.github
-        .seen()
-        .into_iter()
-        .filter(|s| {
-            s.path
-                .starts_with("/repos/tehas-app/tehas-factory/releases/assets/")
-        })
-        .collect()
+/// How many of the code host's answers went to the App with a token that
+/// reads code alone: the release read twice (its files, then before the
+/// download) and each file once.
+fn read_as_files(fake: &Fake) -> u64 {
+    fake.code.world.sent_by(&Actor::Ours(Scope::Files))
 }
 
 fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<String>, String> {
@@ -1796,21 +1822,10 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         "{}",
         calls[push]
     );
-    let got = downloads(&fake);
-    assert_eq!(got.len(), release_files("v1.0.0").len(), "every file once");
-    for s in &got {
-        assert_eq!(
-            s.header("authorization"),
-            Some(format!("Bearer {APP_TOKEN}").as_str()),
-            "the app's token goes to the API in a header"
-        );
-    }
-    assert!(
-        fake.github
-            .stored()
-            .iter()
-            .all(|s| s.header("authorization").is_none()),
-        "and never to the storage"
+    assert_eq!(
+        read_as_files(&fake),
+        release_files("v1.0.0").len() as u64 + 2,
+        "every file once, as the App with a token that reads code alone"
     );
     assert!(
         !calls.iter().any(|c| c.contains(TOKEN)),
@@ -2563,14 +2578,11 @@ fn create_writes_only_the_app_id() {
     for gone in ["other-app", "GH_TOKEN", "older than"] {
         assert!(!env.contains(gone), "{gone} in {env}");
     }
-    let asked = fake.github.lines();
     assert!(
-        !asked
-            .iter()
-            .any(|c| c == &format!("{LOOKUP}acme/web/installation")),
-        "nothing is looked up for tehas: {asked:#?}"
+        fake.logins.borrow().is_empty(),
+        "nothing is looked up for tehas: {:?}",
+        fake.logins.borrow()
     );
-    assert!(!asked.iter().any(|c| c == APP_LOGIN), "{asked:#?}");
     let pushed = fake.pushed.borrow();
     let (_, tokens) = pushed
         .iter()
@@ -2606,34 +2618,17 @@ fn create_passes_app_id_and_key_to_setup() {
 }
 
 #[test]
-fn a_factory_is_downloaded_with_a_minted_token_and_set_up_as_the_app() {
+fn a_factory_is_downloaded_with_a_token_and_set_up_as_the_app() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
     run_create(&fake, &d, &d.release()).unwrap();
-    let seen = fake.github.seen();
-    let mint = seen.iter().find(|s| s.line() == MINT).expect("a mint");
-    assert!(
-        mint.header("authorization")
-            .is_some_and(|a| a.starts_with("Bearer ")),
-        "the app's JSON Web Token goes as a bearer"
-    );
     let calls = fake.calls();
-    let lookups = fake.github.lines();
-    assert!(
-        lookups
-            .iter()
-            .any(|c| c == &format!("{LOOKUP}tehas-app/tehas-factory/installation")),
-        "the installation is looked up on the release repository: {lookups:#?}"
+    assert!(read_as_files(&fake) > 0, "read as the App, with a token");
+    assert_eq!(
+        fake.code.world.sent_by(&Actor::Operator),
+        0,
+        "never as the operator"
     );
-    let got = downloads(&fake);
-    assert!(!got.is_empty());
-    for s in &got {
-        assert_eq!(
-            s.header("authorization"),
-            Some(format!("Bearer {APP_TOKEN}").as_str()),
-            "the app's token"
-        );
-    }
     assert!(
         !calls
             .iter()
@@ -2730,14 +2725,13 @@ fn a_tehas_older_than_lowest_is_refused_before_anything_is_touched() {
 }
 
 #[test]
-fn a_mint_that_fails_touches_no_machine() {
+fn a_release_read_that_fails_touches_no_machine() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
-    fake.github
-        .set(MINT, 401, r#"{"message":"Bad credentials"}"#);
+    *fake.code.fault.borrow_mut() = Some((Op::CodeHost(CodeHostOp::Release), Fault::SignedOut));
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.contains("installation on tehas-app/tehas-factory") && e.contains("401"),
+        e.contains("tehas-app/tehas-factory") && e.contains("no longer good"),
         "{e}"
     );
     assert!(
@@ -4341,7 +4335,7 @@ fn create_gives_a_factory_its_own_app_and_industrys_app_as_its_millwright() {
         "{env}"
     );
     assert!(
-        fake.github.lines().iter().any(|c| c == APP_LOGIN),
+        fake.logins.borrow().contains(&APP_ID),
         "industry's login is looked up"
     );
     let pushed = fake.pushed.borrow();

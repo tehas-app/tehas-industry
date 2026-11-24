@@ -498,7 +498,7 @@ act.answer.json	#1562
 \bstart_by\b	#1585
 \bask_start_by\b	#1585
 \brender_by\b	#1585
-Action::Change	#1585
+\bAction::Change\b	#1585
 \bchange_of\b	#1585
 \blast_change\b	#1585
 \bCHANGE_HEAD\b	#1585
@@ -1052,6 +1052,25 @@ marker::line	I4 slice 14
 \bmarker_action\b	I4 slice 14
 records::is_marker	I4 slice 14
 
+# I4 slice 16: the millwright's overlap, stuck, titles, stale and approvals read
+# and write through tehas's ports as the operator, so their GitHub questions,
+# their answers' readers and the pull request shapes of their own go.
+\bapprovals_answer\b	I4 slice 16
+\bline_query\b	I4 slice 16
+impl Titles for	I4 slice 16
+pulls::Titles	I4 slice 16
+pulls::Linked	I4 slice 16
+pulls::Note	I4 slice 16
+overlap::Pull	I4 slice 16
+stale::query	I4 slice 16
+stale::items	I4 slice 16
+approvals::query	I4 slice 16
+approvals::waiting	I4 slice 16
+\bSTOPS_QUERY\b	I4 slice 16
+\bEPIC_QUERY\b	I4 slice 16
+\bparts_query\b	I4 slice 16
+\bparts_errors\b	I4 slice 16
+\bblockers_query\b	I4 slice 16
 # I4 slice 21: industry om files its field reports through tehas's ports,
 # so its GitHub tracker over github-client's raw calls goes.
 om::Github	I4 slice 21
@@ -1070,3 +1089,52 @@ impl Subjects for Gh	I4 slice 15
 \bTAG_TARGET\b	I4 slice 15
 \bSEARCH_QUERY\b	I4 slice 15
 \btag_query\b	I4 slice 15
+
+# I4 slice 17: the workshop's ticket page reads a ticket as the board's
+# WorkItem and presses through the tickets port as the person, so the
+# page's GitHub trait, its issue question, the press's REST writes and the
+# progress line's own pull request type go.
+ports::Issues	I4 slice 17
+\bISSUE_QUERY\b	I4 slice 17
+\bwrite_step\b	I4 slice 17
+\bprogress::Pr\b	I4 slice 17
+
+# I4 slice 16, merged on slice 15: the millwright's own GitHub transport,
+# `Gh`, went with its last verbs.
+millwright::github	I4 slice 16
+Gh::ambient	I4 slice 16
+# I4 slice 22b: the host's and provision's release, tag and tarball reads go
+# through github-client's code host port by the reader's rule, the App's
+# tokens through its identity port, and the App's setup is github-client's
+# App setup, so provision's token for a release, its raw requests as the App
+# and as a stranger, its raw repository read and the upgrade's release token
+# go.
+\brelease_token\b	I4 slice 22b
+\bget_as_app\b	I4 slice 22b
+\bpost_anonymous\b	I4 slice 22b
+\brepo_get\b	I4 slice 22b
+\bgithub_token\b	I4 slice 22b
+
+# I4 slice 22c: the concierge's setup reads a repository's facts as a
+# stranger and makes its label through tehas's ports, and the fleet reads
+# its releases and opens its pull request through them, so provision's 1.x
+# App client, its bridge and its raw anonymous read go, with the fleet's
+# bridge and the concierge's parse of GitHub's repository answer.
+\bget_anonymous\b	I4 slice 22c
+github::app(	I4 slice 22c
+github::blocking(	I4 slice 22c
+concierge::public(	I4 slice 22c
+
+# I4 slice 23's preparation: industry-fleet's release check and rollout pull
+# request, which no command called since d45bf22f and 1.0 shipped without,
+# go with the fleet's code host site and github-client's caller for it; a
+# rollout's pull request is a 2.1 feature on the ports.
+fleet::github::check	I4 slice 23 prep
+\bmay_roll_out\b	I4 slice 23 prep
+\bNotLatest\b	I4 slice 23 prep
+\bBadLatest\b	I4 slice 23 prep
+\bNoAsset\b	I4 slice 23 prep
+\bopen_pull_request\b	I4 slice 23 prep
+\bPullOutcome\b	I4 slice 23 prep
+\bPullError\b	I4 slice 23 prep
+ports::FLEET	I4 slice 23 prep

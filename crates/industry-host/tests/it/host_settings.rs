@@ -628,3 +628,28 @@ fn names_added_later_are_set_on_the_bridge() {
         h.ran("incus network set incusbr0 raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/")
     );
 }
+
+/// init writes generated keys and asked tokens into a layer that is there
+/// only after keeping the previous one, as `industry secrets set` does
+/// (#1462).
+#[test]
+fn the_secrets_init_writes_keep_the_previous_layer_first() {
+    let (_root, l) = host();
+    let h = Host::default();
+    absent_bridge(&h);
+    let mut p = Script::default();
+    p.hidden
+        .extend(["ghp_x".into(), "main-token".into(), "backup-token".into()]);
+    run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
+    let calls = h.calls.borrow();
+    let at = l.credstore().join("industry.env").display().to_string();
+    let cp = calls
+        .iter()
+        .position(|c| *c == format!("cp -p -- {at} {at}.previous"))
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    let encrypt = calls
+        .iter()
+        .position(|c| c.starts_with("systemd-creds encrypt --name=industry.env"))
+        .unwrap();
+    assert!(cp < encrypt, "{calls:?}");
+}

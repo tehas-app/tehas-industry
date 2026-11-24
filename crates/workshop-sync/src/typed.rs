@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use github_client::legacy;
 use queue::blocked::{Link, Linked, Note};
-use queue::ticket::{self, Source, Step};
+use queue::ticket::{self, Source};
 use serde_json::Value;
 use tehas_ports::{Mark, MarkName, Marker};
 
@@ -98,12 +98,6 @@ pub(crate) fn hold_text(text: &str) -> (Vec<Marker>, String) {
     }
 }
 
-/// The comment a step posts, its markers written in as the adapter writes
-/// them. None when one of them cannot be written.
-pub(crate) fn comment(step: &Step) -> Option<String> {
-    legacy::write(&step.comment, &step.markers)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,7 +115,7 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         step.comment = body;
         step.markers = vec![marker];
-        let text = comment(&step).unwrap_or_default();
+        let text = legacy::write(&step.comment, &step.markers).unwrap_or_default();
         let (markers, body) = hold_text(&text);
         let said = [ticket::Said {
             at: 1,

@@ -108,6 +108,13 @@ CREATE TABLE IF NOT EXISTS pending (
     at INTEGER NOT NULL,
     PRIMARY KEY (factory, issue)
 );
+CREATE TABLE IF NOT EXISTS cut_presses (
+    factory TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    login TEXT NOT NULL,
+    cut TEXT NOT NULL,
+    PRIMARY KEY (factory, issue, login)
+);
 CREATE TABLE IF NOT EXISTS holds (
     factory TEXT NOT NULL,
     issue INTEGER NOT NULL,
@@ -900,6 +907,57 @@ impl Store {
                  ON CONFLICT (factory, issue) DO UPDATE SET kind = excluded.kind,
                      choice = excluded.choice, by = excluded.by, at = excluded.at",
                 params![factory, issue_key(issue)?, p.kind, p.choice, p.by, p.at],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// The press `login` made on `factory`'s `issue` that GitHub took part
+    /// of, if one is kept (`ticket_chat::Cut`). One that does not read is
+    /// none.
+    pub fn cut(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+    ) -> Result<Option<crate::ticket_chat::Cut>, String> {
+        let text: Option<String> = self
+            .db()
+            .query_row(
+                "SELECT cut FROM cut_presses WHERE factory = ?1 AND issue = ?2 AND login = ?3",
+                params![factory, issue_key(issue)?, login.to_ascii_lowercase()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+    }
+
+    /// Keeps `cut` as `login`'s cut press on `issue`, in place of any before.
+    pub fn set_cut(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+        cut: &crate::ticket_chat::Cut,
+    ) -> Result<(), String> {
+        let text = serde_json::to_string(cut).map_err(|e| e.to_string())?;
+        self.db()
+            .execute(
+                "INSERT INTO cut_presses (factory, issue, login, cut) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (factory, issue, login) DO UPDATE SET cut = excluded.cut",
+                params![factory, issue_key(issue)?, login.to_ascii_lowercase(), text],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// `login` has no cut press on `issue` any more.
+    pub fn clear_cut(&self, factory: &str, issue: u64, login: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "DELETE FROM cut_presses WHERE factory = ?1 AND issue = ?2 AND login = ?3",
+                params![factory, issue_key(issue)?, login.to_ascii_lowercase()],
             )
             .map(|_| ())
             .map_err(sqlerr)

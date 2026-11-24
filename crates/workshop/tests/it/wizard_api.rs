@@ -745,21 +745,33 @@ fn the_author_or_triage_may_close() {
     assert!(!may_close(false, false));
 }
 
-/// An open issue as the App's GraphQL read gives it, filed by janit.
-fn read_issue(labels: &[&str]) -> Value {
-    json!({
-        "state": "OPEN",
-        "author": {"login": "janit"},
-        "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
-        "timelineItems": {"nodes": []},
-        "closedByPullRequestsReferences": {"nodes": []},
-        "refs": {"nodes": []},
-    })
+/// Ticket 1 as the board reads it for its page: open, filed by janit,
+/// with `marks` and the history `events`.
+fn read_issue(
+    marks: &[tehas_ports::Mark],
+    events: &[tehas_ports::Happened],
+) -> tehas_ports::WorkItem {
+    use tehas_ports::{Actor, Caller, Scope, Site};
+    let world = tehas_ports::fake::World::new().ticket(1, |mut t| {
+        t = t.author("janit");
+        for m in marks {
+            t = t.mark(m.clone());
+        }
+        for e in events {
+            t = t.event(e.clone(), Some("tehas"), Some(tehas_ports::At::new(1)));
+        }
+        t
+    });
+    tehas_ports::fake::FakeSite::new(&world)
+        .board(&Actor::Ours(Scope::Read), Caller::new("workshop.test"))
+        .unwrap()
+        .work_item(&world.key(1), &workshop::web::page_ask())
+        .unwrap()
 }
 
 #[test]
 fn the_page_decides_withdraw_and_change_from_the_issue_it_read() {
-    let fresh = read_issue(&[]);
+    let fresh = read_issue(&[], &[]);
     assert_eq!(
         walk_back(&fresh, &Ticket::NotReady, "Janit", false),
         (true, true)
@@ -775,7 +787,7 @@ fn the_page_decides_withdraw_and_change_from_the_issue_it_read() {
     );
     // A closed issue: neither.
     let mut closed = fresh.clone();
-    closed["state"] = json!("CLOSED");
+    closed.ticket.digest.state = tehas_ports::TicketState::Closed(tehas_ports::CloseReason::Done);
     assert_eq!(
         walk_back(&closed, &Ticket::Done, "janit", true),
         (false, false)
@@ -785,39 +797,47 @@ fn the_page_decides_withdraw_and_change_from_the_issue_it_read() {
         walk_back(&fresh, &Ticket::Planning, "janit", false),
         (false, false)
     );
-    // An issue no read could be made of offers nothing.
+    // A ticket whose author the site does not name is no one's.
+    let mut nobody = fresh.clone();
+    nobody.ticket.digest.author = None;
     assert_eq!(
-        walk_back(&json!({}), &Ticket::NotReady, "janit", false),
+        walk_back(&nobody, &Ticket::NotReady, "janit", false),
         (false, false)
     );
 }
 
 #[test]
 fn a_pull_request_or_a_past_cycle_stops_withdraw_but_not_change() {
-    let mut linked = read_issue(&[]);
-    linked["closedByPullRequestsReferences"]["nodes"] = json!([{"number": 9}]);
-    let mut named = read_issue(&[]);
-    named["refs"]["nodes"] = json!([{"__typename": "CrossReferencedEvent",
-                                     "source": {"__typename": "PullRequest"}}]);
-    let mut connected = read_issue(&[]);
-    connected["refs"]["nodes"] = json!([{"__typename": "ConnectedEvent"}]);
-    let mut ran = read_issue(&[]);
-    ran["timelineItems"]["nodes"] = json!([{"__typename": "LabeledEvent",
-        "createdAt": "2026-11-04T08:40:00Z", "actor": {"login": "tehas"},
-        "label": {"name": "tehas:running"}}]);
-    for issue in [linked, named, connected, ran] {
+    use tehas_ports::{ChangeNo, Happened, Ref};
+    let change = |no: u64| ChangeNo::new(no).unwrap();
+    // A change that closes it, in any state.
+    let world = tehas_ports::fake::World::new()
+        .change(9, "work", |c| c.closes(1))
+        .ticket(1, |t| t.author("janit"));
+    let linked = {
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        tehas_ports::fake::FakeSite::new(&world)
+            .board(&Actor::Ours(Scope::Read), Caller::new("workshop.test"))
+            .unwrap()
+            .work_item(&world.key(1), &workshop::web::page_ask())
+            .unwrap()
+    };
+    assert!(!linked.changes.items.is_empty(), "{linked:?}");
+    // A pull request that names it, or is connected to it.
+    let mut named = read_issue(&[], &[]);
+    named.ticket.mentioned_by.push(Ref::Here(change(9)));
+    let running = github_client::legacy::mark_of("tehas:running");
+    let ran = read_issue(&[], &[Happened::Marked(running)]);
+    for issue in [linked, named, ran] {
         assert_eq!(
             walk_back(&issue, &Ticket::Queued, "janit", false),
             (false, true),
-            "{issue}"
+            "{issue:?}"
         );
     }
-    // Another issue that names it is no pull request.
-    let mut mentioned = read_issue(&[]);
-    mentioned["refs"]["nodes"] = json!([{"__typename": "CrossReferencedEvent",
-                                         "source": {"__typename": "Issue"}}]);
+    // Nothing names it: both.
     assert_eq!(
-        walk_back(&mentioned, &Ticket::Queued, "janit", false),
+        walk_back(&read_issue(&[], &[]), &Ticket::Queued, "janit", false),
         (true, true)
     );
 }

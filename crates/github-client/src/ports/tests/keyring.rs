@@ -106,3 +106,26 @@ fn one_mint_of_a_token_at_a_time() {
     drop(held);
     assert!(store.lock(&site, Scope::Full, 0).is_some(), "freed");
 }
+
+/// The people of a person site (slice 17): a token GitHub refused, handed
+/// in again by a session that still holds it, stays refused; a new token,
+/// from a sign-in, is held.
+#[test]
+fn a_refused_token_held_again_stays_refused_and_a_new_one_is_held() {
+    let people = super::super::site::People::new();
+    let key = PersonKey::new("workshop:janit");
+    people.hold(&key, "janit", "gho_one");
+    let ring = people.keyring();
+    assert_eq!(
+        ring.secret(&key).map(|s| s.expose().to_owned()),
+        Some("gho_one".into())
+    );
+    ring.signed_out(&key);
+    people.hold(&key, "janit", "gho_one");
+    assert!(ring.secret(&key).is_none(), "the refused token stays out");
+    people.hold(&key, "janit", "gho_two");
+    assert_eq!(
+        ring.secret(&key).map(|s| s.expose().to_owned()),
+        Some("gho_two".into())
+    );
+}

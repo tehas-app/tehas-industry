@@ -1,29 +1,46 @@
 //! Abandoned work (spec 2026-11-02, "Finding abandoned work"): a stopped
 //! issue or a factory's pull request that nobody has touched for some hours.
 //! The millwright's own activity does not count, so it cannot keep a ticket
-//! looking fresh by touching it. What GitHub answers is read by [`items`],
-//! and industry's refresh asks by [`asks`]; [`stale`] decides, with no
-//! network, clock or files.
+//! looking fresh by touching it. GitHub is read by [`read`], through
+//! tehas's ports as the operator (I4 slice 16), and industry's refresh asks
+//! by [`asks`]; [`stale`] decides, with no network, clock or files.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use chrono::DateTime;
 use queue::pull;
-use serde_json::Value;
+use tehas_ports::{
+    Account, At, Author, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, ChangeStates, Depth,
+    Filter, Mark, Mergeable, NotMergeable, Site, State, TicketState, Window, WorkItem,
+};
 pub use wire::refreshes::Ask;
 
-use crate::pulls::{STOP_LABEL, ago};
+use crate::pulls::{ago, iso};
+use crate::site::{self, OPERATOR, Said};
 
-/// The label a handoff puts on an issue beside [`STOP_LABEL`].
-pub use queue::ticket::label::QUESTION;
+/// The mark a handoff puts on an issue beside the stop.
+pub const QUESTION: Mark = Mark::State(State::Question);
 /// A refresh is queued or running.
-pub use queue::ticket::label::REFRESHING;
+pub const REFRESHING: Mark = Mark::State(State::Refreshing);
 /// A run owns the issue.
-pub use queue::ticket::label::RUNNING;
+pub const RUNNING: Mark = Mark::State(State::Running);
+/// A cycle stopped on the issue.
+pub const STOPPED: Mark = Mark::State(State::NeedsPerson);
+
+/// The most stopped or questioned issues, and the most open pull requests,
+/// a read takes: past it the read fails, never a short list.
+pub const LIST_MAX: u32 = 100;
+
+/// The open pull requests that close one issue a read takes for `also=`:
+/// past it the read fails.
+pub const SIBLINGS_MAX: u32 = 10;
 
 /// The most hours a setting may give: a month.
 pub const HOURS_MAX: u64 = 720;
 
-/// How many timeline items are read per ticket. When every one is the
-/// millwright's own, the last other activity is older than all of them.
+/// How many comments and events are read per ticket. When every one is
+/// the millwright's own, the last other activity is older than all of them.
 pub const EVENTS: u32 = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,11 +49,24 @@ pub enum Kind {
     Pull,
 }
 
-/// One touch of a ticket: who and when.
+/// One touch of a ticket: who, by login as the line names it and by
+/// account as the ignored are told, and when.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Touch {
     pub who: String,
+    pub by: Option<Account>,
     pub at: String,
+}
+
+impl Touch {
+    /// A touch by `by` at `at`; `-` for no account, as for a deleted one.
+    pub fn new(by: Option<&Account>, at: At) -> Touch {
+        Touch {
+            who: by.map_or_else(|| "-".to_owned(), |a| a.login.as_str().to_owned()),
+            by: by.cloned(),
+            at: iso(at.secs()),
+        }
+    }
 }
 
 /// An open issue or pull request, as far as staleness goes.
@@ -49,10 +79,10 @@ pub struct Item {
     pub opened: Touch,
     /// Its touches, in any order.
     pub touches: Vec<Touch>,
-    /// The timeline was cut at [`EVENTS`].
+    /// The comments or the events were cut at [`EVENTS`].
     pub cut: bool,
-    /// Its own labels, and for a pull request its issue's too.
-    pub labels: Vec<String>,
+    /// Its own marks, and for a pull request its issue's too.
+    pub marks: Vec<Mark>,
     /// For a pull request: the issue its branch names.
     pub issue: Option<u64>,
     /// For a pull request: its head commit.
@@ -77,14 +107,15 @@ fn seconds(at: &str) -> Option<i64> {
 }
 
 impl Item {
-    fn has(&self, label: &str) -> bool {
-        self.labels.iter().any(|l| l == label)
+    fn has(&self, mark: &Mark) -> bool {
+        self.marks.contains(mark)
     }
 
     /// The newest touch by anyone not ignored, or None when none can be
-    /// known: every touch read is ignored and the timeline was cut.
-    pub fn last(&self, ignore: &[String]) -> Option<&Touch> {
-        let counted = |t: &&Touch| !ignore.iter().any(|i| queue::login::same_login(i, &t.who));
+    /// known: every touch read is ignored and the timeline was cut. The
+    /// ignored are told by account, never by login.
+    pub fn last(&self, ignore: &[Account]) -> Option<&Touch> {
+        let counted = |t: &&Touch| !ignored(ignore, t);
         let newest = self
             .touches
             .iter()
@@ -102,11 +133,11 @@ impl Item {
 
     /// The millwright's newest touch, when it is newer than `last`: it has
     /// acted since anyone else did, and the ticket waits on someone else.
-    pub fn acted(&self, ignore: &[String], last: &Touch) -> Option<&Touch> {
+    pub fn acted(&self, ignore: &[Account], last: &Touch) -> Option<&Touch> {
         let after = seconds(&last.at)?;
         self.touches
             .iter()
-            .filter(|t| ignore.iter().any(|i| queue::login::same_login(i, &t.who)))
+            .filter(|t| ignored(ignore, t))
             .filter_map(|t| seconds(&t.at).map(|s| (s, t)))
             .filter(|(s, _)| *s > after)
             .max_by_key(|(s, _)| *s)
@@ -136,7 +167,7 @@ impl Item {
         self.kind == Kind::Pull
             && self.conflicting
             && self.issue_open == Some(true)
-            && !self.has(REFRESHING)
+            && !self.has(&REFRESHING)
             && self.others.is_empty()
             && !self.head.is_empty()
             && asks.iter().any(|a| {
@@ -162,11 +193,17 @@ impl Item {
 /// closed, `-` when the pull request does not close it.
 /// `takeover=yes` is [`Item::takeover`] with `asks`. An item whose last
 /// touch cannot be known is left out: a wrong `stale` would act on it.
-pub fn stale(items: &[Item], asks: &[Ask], ignore: &[String], hours: u64, now: i64) -> Vec<String> {
+pub fn stale(
+    items: &[Item],
+    asks: &[Ask],
+    ignore: &[Account],
+    hours: u64,
+    now: i64,
+) -> Vec<String> {
     let bound = i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX);
     let mut found: Vec<(i64, String)> = Vec::new();
     for it in items {
-        if it.has(RUNNING) {
+        if it.has(&RUNNING) {
             continue;
         }
         let Some(last) = it.last(ignore) else {
@@ -228,137 +265,69 @@ pub fn hours(text: &str) -> Result<u64, String> {
     }
 }
 
-/// The query [`items`] reads: the stopped and questioned issues, and the open
-/// pull requests, each with its last touches.
-pub fn query() -> String {
-    let touches = |extra: &str| {
-        format!(
-            "timelineItems(last: {EVENTS}, itemTypes: [ISSUE_COMMENT, LABELED_EVENT, UNLABELED_EVENT, \
-             REOPENED_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT{extra}]) {{ totalCount nodes {{ __typename
-        ... on IssueComment {{ createdAt author {{ login }} }}
-        ... on LabeledEvent {{ createdAt actor {{ login }} }}
-        ... on UnlabeledEvent {{ createdAt actor {{ login }} }}
-        ... on ReopenedEvent {{ createdAt actor {{ login }} }}
-        ... on AssignedEvent {{ createdAt actor {{ login }} }}
-        ... on CrossReferencedEvent {{ createdAt actor {{ login }} }}"
-        )
+/// Whether `t` is by one of the ignored accounts.
+fn ignored(ignore: &[Account], t: &Touch) -> bool {
+    ignore.iter().any(|a| site::same_account(t.by.as_ref(), a))
+}
+
+fn last(n: u32) -> Window {
+    Window::Last(NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN))
+}
+
+fn bound(n: u32) -> Bound {
+    Bound::from(NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN))
+}
+
+/// How the stopped and questioned issues are read: their last [`EVENTS`]
+/// comments and events, and the open pull requests that close each, so
+/// one in review is told.
+fn issues_ask() -> BoardAsk {
+    let mut ask = BoardAsk::new(Depth::Last {
+        notes: NonZeroU32::new(EVENTS).unwrap_or(NonZeroU32::MIN),
+    });
+    ask.history = Some(last(EVENTS));
+    ask.changes = Some((ChangeStates::Open, last(SIBLINGS_MAX)));
+    ask.filter = Filter {
+        carrying_any: vec![STOPPED, QUESTION],
+        ..Filter::default()
     };
-    let issue = touches("");
-    let pull = touches(
-        ", PULL_REQUEST_COMMIT, PULL_REQUEST_REVIEW, READY_FOR_REVIEW_EVENT, \
-         CONVERT_TO_DRAFT_EVENT, HEAD_REF_FORCE_PUSHED_EVENT",
+    ask
+}
+
+/// An open issue in GitHub's answer, or None when an open pull request
+/// closes it: it is in review, not stopped.
+fn issue_item(w: &WorkItem) -> Option<Item> {
+    if !w.changes.items.is_empty() {
+        return None;
+    }
+    let d = &w.ticket.digest;
+    let number = d.key.same_item()?.get();
+    let notes = w.ticket_comments();
+    let mut touches: Vec<Touch> = notes
+        .items
+        .iter()
+        .map(|c| Touch::new(c.author.as_ref(), c.created))
+        .collect();
+    touches.extend(
+        w.ticket
+            .history
+            .items
+            .iter()
+            .filter_map(|e| e.at.map(|at| Touch::new(e.by.as_ref(), at))),
     );
-    format!(
-        "query($owner: String!, $name: String!) {{
-  repository(owner: $owner, name: $name) {{
-    stopped: issues(states: OPEN, labels: [\"{STOP_LABEL}\"], first: 100) {{ totalCount nodes {{ ...I }} }}
-    asked: issues(states: OPEN, labels: [\"{QUESTION}\"], first: 100) {{ totalCount nodes {{ ...I }} }}
-    pullRequests(states: OPEN, first: 100) {{ totalCount nodes {{
-      number title isDraft mergeable headRefName headRefOid createdAt lastEditedAt
-      author {{ login }} editor {{ login }}
-      labels(first: 50) {{ nodes {{ name }} }}
-      closingIssuesReferences(first: 5) {{ nodes {{ number state labels(first: 50) {{ nodes {{ name }} }}
-        closedByPullRequestsReferences(first: 10, includeClosedPrs: false) {{ nodes {{ number }} }} }} }}
-      {pull}
-        ... on PullRequestCommit {{ commit {{ committedDate author {{ user {{ login }} }} }} }}
-        ... on PullRequestReview {{ createdAt author {{ login }} }}
-        ... on ReadyForReviewEvent {{ createdAt actor {{ login }} }}
-        ... on ConvertToDraftEvent {{ createdAt actor {{ login }} }}
-        ... on HeadRefForcePushedEvent {{ createdAt actor {{ login }} }} }} }}
-    }} }}
-  }}
-}}
-fragment I on Issue {{
-  number title createdAt lastEditedAt author {{ login }} editor {{ login }}
-  labels(first: 50) {{ nodes {{ name }} }}
-  closedByPullRequestsReferences(first: 1, includeClosedPrs: false) {{ totalCount }}
-  {issue} }} }}
-}}"
-    )
-}
-
-fn text(v: &Value, key: &str) -> String {
-    v[key].as_str().unwrap_or_default().to_owned()
-}
-
-/// The nodes of the list `v`, which the query asks for. One the answer does
-/// not carry is a broken read, never an empty list: no rows would read as
-/// nothing to take over (tehas-industry#1189).
-fn nodes<'a>(v: &'a Value, what: &str) -> Result<&'a [Value], String> {
-    v["nodes"]
-        .as_array()
-        .map(Vec::as_slice)
-        .ok_or_else(|| format!("{what}: no list of nodes"))
-}
-
-fn names(v: &Value, what: &str) -> Result<Vec<String>, String> {
-    nodes(&v["labels"], &format!("{what}: labels"))?
-        .iter()
-        .map(|l| {
-            l["name"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("{what}: a label with no name"))
-        })
-        .collect()
-}
-
-fn flag(v: &Value, key: &str, what: &str) -> Result<bool, String> {
-    v[key].as_bool().ok_or_else(|| format!("{what}: no {key}"))
-}
-
-fn touch(who: &Value, at: &Value) -> Option<Touch> {
-    Some(Touch {
-        who: who["login"].as_str().unwrap_or("-").to_owned(),
-        at: at.as_str()?.to_owned(),
-    })
-}
-
-/// Who touched it and when, from the timeline and the last edit of its text,
-/// and whether the timeline was cut. A touch with no time, or a timeline
-/// with no count, is an error: the last touch decides what is stale.
-fn touches(v: &Value, what: &str) -> Result<(Vec<Touch>, bool), String> {
-    let line = &v["timelineItems"];
-    let what = format!("{what}: timelineItems");
-    let read = nodes(line, &what)?;
-    let mut found: Vec<Touch> = read
-        .iter()
-        .map(|e| {
-            let t = if let Some(c) = e.get("commit") {
-                touch(&c["author"]["user"], &c["committedDate"])
-            } else {
-                let who = if e.get("actor").is_some() {
-                    &e["actor"]
-                } else {
-                    &e["author"]
-                };
-                touch(who, &e["createdAt"])
-            };
-            t.ok_or_else(|| format!("{what}: an item with no time"))
-        })
-        .collect::<Result<_, _>>()?;
-    found.extend(touch(&v["editor"], &v["lastEditedAt"]));
-    let total = line["totalCount"]
-        .as_u64()
-        .ok_or_else(|| format!("{what}: no count"))?;
-    Ok((found, total > read.len() as u64))
-}
-
-fn base(v: &Value, kind: Kind, list: &str) -> Result<Item, String> {
-    let number = v["number"]
-        .as_u64()
-        .ok_or_else(|| format!("{list}: an item with no number"))?;
-    let what = format!("{list} #{number}");
-    let (touches, cut) = touches(v, &what)?;
-    Ok(Item {
-        kind,
+    if let Some(b) = w.blueprints.iter().find(|b| b.no.get() == number)
+        && let Some(at) = b.edited
+    {
+        touches.push(Touch::new(b.editor.as_ref(), at));
+    }
+    Some(Item {
+        kind: Kind::Issue,
         number,
-        title: text(v, "title"),
-        opened: touch(&v["author"], &v["createdAt"])
-            .ok_or_else(|| format!("{what}: no createdAt"))?,
+        title: d.title.clone(),
+        opened: Touch::new(d.author.as_ref(), d.created),
         touches,
-        cut,
-        labels: names(v, &what)?,
+        cut: notes.more || w.ticket.history.more,
+        marks: d.marks.clone(),
         issue: None,
         head: String::new(),
         draft: false,
@@ -369,96 +338,155 @@ fn base(v: &Value, kind: Kind, list: &str) -> Result<Item, String> {
     })
 }
 
-/// The items in GitHub's answer to [`query`]: the stopped or questioned
-/// issues with no open pull request, and the pull requests `login` opened
-/// from a cycle's branch. Any list past one page is an error: a half-read
-/// answer would hide what is stale. So is a list or a field the query asks
-/// for that the answer does not carry, since it would leave an item out or
-/// read it as not conflicting (tehas-industry#1189).
-pub fn items(answer: &Value, login: &str) -> Result<Vec<Item>, String> {
-    let repo = &answer["data"]["repository"];
-    if repo.is_null() {
-        return Err("GitHub did not answer for the repository".into());
+/// A pull request of the factory's from a cycle's branch, with its
+/// newest touches, its issue's marks and state, and the other open pull
+/// requests that close that issue.
+fn pull_item(p: &ChangeItem) -> Option<Item> {
+    let c = &p.change;
+    let number = pull::issue_of(c.head.as_str())?;
+    let activity = p.activity.as_ref()?;
+    let mut touches: Vec<Touch> = activity
+        .items
+        .iter()
+        .map(|e| Touch::new(e.by.as_ref(), e.at))
+        .collect();
+    if let Some(at) = c.edited {
+        touches.push(Touch::new(c.editor.as_ref(), at));
     }
-    let mut found: Vec<Item> = Vec::new();
-    for list in ["stopped", "asked", "pullRequests"] {
-        let total = repo[list]["totalCount"]
-            .as_u64()
-            .ok_or_else(|| format!("{list}: no count"))?;
-        if total > 100 {
-            return Err(format!("{list}: {total} open, more than one page of 100"));
+    let mut marks = c.marks.clone();
+    let mut issue_open = None;
+    let mut others = Vec::new();
+    if let Some((_, ticket)) = p.closing.iter().find(|(b, _)| b.no.get() == number) {
+        if let Some(t) = ticket {
+            marks.extend(t.marks.iter().cloned());
+            issue_open = Some(t.state == TicketState::Open);
         }
-    }
-    for list in ["stopped", "asked"] {
-        for i in nodes(&repo[list], list)? {
-            let it = base(i, Kind::Issue, list)?;
-            let in_review = i["closedByPullRequestsReferences"]["totalCount"]
-                .as_u64()
-                .ok_or_else(|| {
-                    format!(
-                        "{list} #{}: closedByPullRequestsReferences: no count",
-                        it.number
-                    )
-                })?
-                > 0;
-            if in_review {
-                continue;
-            }
-            if !found
-                .iter()
-                .any(|f| f.kind == Kind::Issue && f.number == it.number)
-            {
-                found.push(it);
-            }
-        }
-    }
-    for p in nodes(&repo["pullRequests"], "pullRequests")? {
-        let mut it = base(p, Kind::Pull, "pullRequests")?;
-        let what = format!("pullRequests #{}", it.number);
-        let head = p["headRefName"]
-            .as_str()
-            .ok_or_else(|| format!("{what}: no headRefName"))?;
-        let Some(number) = pull::issue_of(head) else {
-            continue;
-        };
-        if !queue::login::same_login(p["author"]["login"].as_str().unwrap_or_default(), login) {
-            continue;
-        }
-        let closes = nodes(
-            &p["closingIssuesReferences"],
-            &format!("{what}: closingIssuesReferences"),
-        )?;
-        if let Some(issue) = closes.iter().find(|i| i["number"].as_u64() == Some(number)) {
-            let of = format!("{what}: issue #{number}");
-            it.labels.extend(names(issue, &of)?);
-            it.others = nodes(
-                &issue["closedByPullRequestsReferences"],
-                &format!("{of}: closedByPullRequestsReferences"),
-            )?
+        others = p
+            .siblings
             .iter()
-            .filter_map(|o| o["number"].as_u64())
-            .filter(|o| *o != it.number)
+            .filter(|s| {
+                s.closes
+                    .iter()
+                    .any(|r| matches!(r, tehas_ports::Ref::Here(n) if n.get() == number))
+            })
+            .map(|s| s.no.get())
+            .filter(|n| *n != c.no.get())
             .collect();
-            it.issue_open = match issue["state"].as_str() {
-                Some("OPEN") => Some(true),
-                Some(_) => Some(false),
-                None => return Err(format!("{of}: no state")),
-            };
-        }
-        it.issue = Some(number);
-        it.head = text(p, "headRefOid");
-        it.draft = flag(p, "isDraft", &what)?;
-        match p["mergeable"].as_str() {
-            Some("CONFLICTING") => it.conflicting = true,
-            Some("MERGEABLE") => {}
-            // GitHub works it out lazily, and may name a state this reader
-            // does not know: neither is read as a conflict or as none.
-            Some(_) => it.mergeable_unknown = true,
-            None => return Err(format!("{what}: no mergeable")),
-        }
-        found.push(it);
     }
-    Ok(found)
+    let (conflicting, mergeable_unknown) = match c.merge_state {
+        Mergeable::No(NotMergeable::Conflict) => (true, false),
+        Mergeable::Yes | Mergeable::No(_) => (false, false),
+        Mergeable::Unknown => (false, true),
+    };
+    Some(Item {
+        kind: Kind::Pull,
+        number: c.no.get(),
+        title: c.title.clone(),
+        opened: Touch::new(c.author.as_ref(), c.created),
+        touches,
+        cut: activity.more,
+        marks,
+        issue: Some(number),
+        head: c.head_commit.as_str().to_owned(),
+        draft: c.draft,
+        conflicting,
+        mergeable_unknown,
+        issue_open,
+        others,
+    })
+}
+
+/// What [`stale`] reads, as the operator: the factory's account by
+/// `login`, the ignored accounts by their logins (one GitHub has no
+/// account of ignores nothing), the open issues carrying the stop or a
+/// question that no open pull request closes, and the factory's open
+/// pull requests from a cycle's branch, each with its newest [`EVENTS`]
+/// events. Any list past [`LIST_MAX`], or an item that does not read,
+/// fails the read: a half-read answer would hide what is stale.
+pub async fn read(
+    site: &Arc<dyn Site>,
+    said: &Said,
+    login: &str,
+    ignore: &[String],
+) -> Result<(Vec<Item>, Vec<Account>), String> {
+    let factory_login = login.to_owned();
+    let factory = site::pass(site, said, move |h| {
+        site::factory_account(h, &factory_login)
+    })
+    .await
+    .map_err(|o| site::failed(&format!("the factory's login {login}"), &o))?;
+    let logins = ignore.to_vec();
+    let ignored = site::pass(site, said, move |h| {
+        let mut who = match h.identity(&OPERATOR) {
+            Ok(w) => w,
+            Err(o) => return (Err(o), Vec::new()),
+        };
+        let mut found = Vec::new();
+        let mut got = Ok(());
+        for l in &logins {
+            // As given, never folded: `<slug>[bot]` names the App's bot.
+            match who.account_by_login(&tehas_ports::Login::new(l.as_str())) {
+                Ok(a) => found.push(a),
+                // Said, never skipped silently: its touches all count.
+                Err(tehas_ports::Outcome::NotFound) => {
+                    eprintln!(
+                        "industry-millwright: --ignore {l}: GitHub has no such account; its touches count"
+                    );
+                }
+                Err(o) => {
+                    got = Err(o);
+                    break;
+                }
+            }
+        }
+        (got.map(|()| found), who.take_reports())
+    })
+    .await
+    .map_err(|o| site::failed("the ignored logins", &o))?;
+    let issues = site::pass(site, said, |h| {
+        let mut board = match h.board(&OPERATOR) {
+            Ok(b) => b,
+            Err(o) => return (Err(o), Vec::new()),
+        };
+        let got = board.open_work(&issues_ask(), bound(LIST_MAX));
+        (got, board.take_reports())
+    })
+    .await
+    .map_err(|o| site::failed("the stopped and questioned issues", &o))?;
+    let mut found = Vec::new();
+    for (key, item) in issues.items.into_items() {
+        let item = item.map_err(|o| site::failed(&format!("issue {key:?}"), &o))?;
+        found.extend(issue_item(&item));
+    }
+    let author = factory.id.clone();
+    let pulls = site::pass(site, said, move |h| {
+        let mut board = match h.board(&OPERATOR) {
+            Ok(b) => b,
+            Err(o) => return (Err(o), Vec::new()),
+        };
+        let ask = ChangeAsk {
+            filter: ChangeFilter {
+                author: author.map(Author::Account),
+                ..ChangeFilter::default()
+            },
+            files: None,
+            closing: true,
+            siblings: Some(bound(SIBLINGS_MAX)),
+            activity: Some(last(EVENTS)),
+        };
+        let got = board.open_changes(&ask, bound(LIST_MAX));
+        (got, board.take_reports())
+    })
+    .await
+    .map_err(|o| site::failed("the open pull requests", &o))?;
+    for p in pulls.into_items() {
+        if site::same_account(p.change.author.as_ref(), &factory)
+            && let Some(it) = pull_item(&p)
+        {
+            found.push(it);
+        }
+    }
+    Ok((found, ignored))
 }
 
 /// The refresh asks of `factory` in `snapshot`, what `industry status

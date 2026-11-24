@@ -1,0 +1,278 @@
+//! The App's setup (I4 slice 22b), what `industry github setup | check`
+//! asks, and a command's site (`ports::command_site` on
+//! `ports::on_own_runtime`), against a fake GitHub: the manifest's code
+//! traded for the App, the App's installations, its login and its
+//! installation on an owner, an owner's kind, and a private release read as
+//! the App with a token that reads code over that one repository alone.
+//! They were provision's and industry-host's tests of the same requests.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use github_client::App;
+use github_client::app::{self, OwnerKind};
+use github_client::ports::{self, Reach};
+use serde_json::json;
+use tehas_ports::{Actor, FileName, Scope, TagName};
+use testing::fake_http::{self, Answer, Seen};
+
+const KEY: &str = include_str!("../fixtures/test-app-key.pem");
+const AGENT: &str = "industry-test";
+
+fn the_app() -> App {
+    App {
+        id: 5452597,
+        pem: KEY.to_owned(),
+    }
+}
+
+/// The App's JSON Web Token as a request carried it.
+fn jwt_of(s: &Seen) -> Option<&str> {
+    s.header("authorization")?.strip_prefix("Bearer ")
+}
+
+#[test]
+fn login_is_the_slug_and_bot_asked_as_the_app() {
+    let f = fake_http::start();
+    f.set("/app", 200, &json!({"slug": "acme-industry"}));
+    assert_eq!(
+        app::login(&f.url, AGENT, &the_app()).unwrap(),
+        "acme-industry[bot]"
+    );
+    let seen = f.seen();
+    assert_eq!(seen[0].line(), "GET /app");
+    assert_eq!(jwt_of(&seen[0]).unwrap().split('.').count(), 3);
+    f.set("/app", 200, &json!({}));
+    assert!(app::login(&f.url, AGENT, &the_app()).is_err());
+}
+
+#[test]
+fn the_apps_permissions_and_installations_are_read_as_the_app() {
+    let f = fake_http::start();
+    f.set(
+        "/app",
+        200,
+        &json!({"slug": "acme-industry", "permissions": {"issues": "write"}}),
+    );
+    f.set(
+        "/app/installations",
+        200,
+        &json!([{"id": 7, "account": {"login": "acme"}}, {"id": 0}]),
+    );
+    let info = app::app_info(&f.url, AGENT, &the_app()).unwrap();
+    assert_eq!(info.slug, "acme-industry");
+    assert_eq!(info.permissions["issues"], "write");
+    assert_eq!(info.permissions.len(), 1);
+    assert_eq!(
+        app::installations(&f.url, AGENT, &the_app()).unwrap(),
+        [(7, "acme".to_owned())]
+    );
+    assert!(f.seen().iter().all(|s| jwt_of(s).is_some()));
+}
+
+#[test]
+fn a_missing_installation_names_the_owner_and_githubs_status() {
+    let f = fake_http::start();
+    let e = app::installation(&f.url, AGENT, &the_app(), "nobody-acme/w").unwrap_err();
+    assert!(
+        e.contains("nobody-acme") && e.trim_end().ends_with("(404)"),
+        "{e}"
+    );
+    f.set("/repos/acme/w/installation", 200, &json!({"id": 174742089}));
+    assert_eq!(
+        app::installation(&f.url, AGENT, &the_app(), "acme/w").unwrap(),
+        174742089
+    );
+}
+
+#[test]
+fn the_code_is_traded_for_the_app_with_no_credential() {
+    let f = fake_http::start();
+    f.set(
+        "/app-manifests/abc123/conversions",
+        201,
+        &json!({"id": 9, "slug": "acme-industry", "owner": {"login": "acme"}, "pem": KEY,
+                "client_id": "Iv1", "client_secret": "s3cret"}),
+    );
+    let c = app::convert(&f.url, AGENT, "abc123").unwrap();
+    assert_eq!(
+        (c.id, c.slug.as_str(), c.owner.as_str()),
+        (9, "acme-industry", "acme")
+    );
+    assert!(!format!("{c:?}").contains("s3cret"), "the secret stays out");
+    assert_eq!(f.seen()[0].header("authorization"), None);
+    // A code is spent once: GitHub's 404 says so, and nothing of the
+    // answer is said.
+    let e = app::convert(&f.url, AGENT, "spent").unwrap_err();
+    assert!(e.contains("404") && e.contains("works once"), "{e}");
+    // Not a code: nothing is asked.
+    let asked = f.seen().len();
+    assert!(app::convert(&f.url, AGENT, "a/b").is_err());
+    assert_eq!(f.seen().len(), asked);
+}
+
+#[test]
+fn an_owner_is_an_organisation_or_a_person_by_its_public_answer() {
+    let f = fake_http::start();
+    f.set("/users/acme", 200, &json!({"type": "Organization"}));
+    f.set("/users/alice", 200, &json!({"type": "User"}));
+    assert_eq!(
+        app::owner_kind(&f.url, AGENT, "acme"),
+        Some(OwnerKind::Organisation)
+    );
+    assert_eq!(
+        app::owner_kind(&f.url, AGENT, "alice"),
+        Some(OwnerKind::Person)
+    );
+    assert_eq!(app::owner_kind(&f.url, AGENT, "nobody"), None);
+    assert!(f.seen().iter().all(|s| s.header("authorization").is_none()));
+}
+
+/// The minted token, GitHub's storage and what each request carried.
+struct Private {
+    api: fake_http::Fake,
+    storage: fake_http::Fake,
+    mints: Arc<Mutex<Vec<String>>>,
+}
+
+/// GitHub with `acme/w` private, its release `v1.0.0` carrying one file,
+/// which redirects to a storage of another origin.
+fn private_release() -> Private {
+    let storage = fake_http::start_with(|_| Answer::new(200, "the file"));
+    let to = storage.url.clone();
+    let mints: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept = Arc::clone(&mints);
+    let api = fake_http::start_with(move |s| match (s.method.as_str(), s.path.as_str()) {
+        ("GET", "/repos/acme/w") => Answer::new(404, r#"{"message":"Not Found"}"#),
+        ("GET", "/repos/acme/w/installation") => Answer::new(200, r#"{"id":174742089}"#),
+        ("POST", "/app/installations/174742089/access_tokens") => {
+            kept.lock().unwrap().push(s.body.clone());
+            Answer::new(
+                201,
+                r#"{"token":"ghs_readsw","expires_at":"2099-01-01T00:00:00Z"}"#,
+            )
+        }
+        ("GET", "/repos/acme/w/releases") => Answer::new(
+            200,
+            json!([{"id": 1, "tag_name": "v1.0.0", "draft": false, "prerelease": false,
+                    "published_at": "2026-11-01T00:00:00Z",
+                    "html_url": "https://github.com/acme/w/releases/tag/v1.0.0",
+                    "assets": [{"id": 11, "name": "w.tar.gz", "size": 8}]}])
+            .to_string(),
+        ),
+        ("GET", "/repos/acme/w/releases/assets/11") => {
+            Answer::new(302, "").with_header("location", &format!("{to}/w.tar.gz"))
+        }
+        _ => Answer::new(404, r#"{"message":"Not Found"}"#),
+    });
+    Private {
+        api,
+        storage,
+        mints,
+    }
+}
+
+/// A private release read through a command's site as the App: a stranger
+/// is refused, so the App mints a token that reads code over that one
+/// repository alone; it goes to GitHub's API, never to the storage.
+#[test]
+fn a_private_release_is_read_with_a_token_over_that_repository_alone() {
+    let g = private_release();
+    let api = g.api.url.clone();
+    let got = ports::on_own_runtime(
+        || {
+            ports::command_site(
+                AGENT,
+                "acme/w",
+                Reach::App(the_app()),
+                Some(&api),
+                Duration::from_secs(30),
+            )
+        },
+        ports::HOST,
+        |h| {
+            let public = h
+                .code_host(&Actor::Anonymous)?
+                .facts()
+                .is_ok_and(|f| f.public);
+            let mut code = h.code_host(&Actor::Ours(Scope::Files))?;
+            let tag = TagName::new("v1.0.0").unwrap();
+            let mut bytes = Vec::new();
+            code.download(
+                &tag,
+                &FileName::new("w.tar.gz").unwrap(),
+                1 << 20,
+                &mut bytes,
+            )?;
+            Ok((public, bytes))
+        },
+    )
+    .expect("a site");
+    let (public, bytes) = got.expect("the release");
+    assert!(!public);
+    assert_eq!(bytes, b"the file");
+    let mints = g.mints.lock().unwrap().clone();
+    assert_eq!(mints.len(), 1, "one token for the pass");
+    let body: serde_json::Value = serde_json::from_str(&mints[0]).unwrap();
+    assert_eq!(
+        body,
+        json!({"repositories": ["w"], "permissions": {"contents": "read"}})
+    );
+    for s in g.api.seen() {
+        let auth = s.header("authorization");
+        match s.path.as_str() {
+            "/repos/acme/w" => assert_eq!(auth, None, "the stranger's read"),
+            "/repos/acme/w/installation" | "/app/installations/174742089/access_tokens" => {
+                assert_eq!(jwt_of(&s).unwrap().split('.').count(), 3)
+            }
+            _ => assert_eq!(auth, Some("Bearer ghs_readsw"), "{}", s.line()),
+        }
+    }
+    let stored = g.storage.seen();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].header("authorization"), None);
+}
+
+/// A command's site may be made and asked from inside another runtime: its
+/// own runs on a thread of its own.
+#[tokio::test]
+async fn a_commands_pass_runs_from_inside_a_runtime() {
+    let f = fake_http::start();
+    f.set(
+        "/repos/acme/w",
+        200,
+        &json!({"full_name": "acme/w", "private": false, "has_issues": true,
+                "archived": false, "default_branch": "main"}),
+    );
+    let api = f.url.clone();
+    let got = ports::on_own_runtime(
+        || {
+            ports::command_site(
+                AGENT,
+                "acme/w",
+                Reach::Anonymous,
+                Some(&api),
+                Duration::from_secs(30),
+            )
+        },
+        ports::HOST,
+        |h| h.code_host(&Actor::Anonymous)?.facts(),
+    )
+    .expect("a site")
+    .expect("the facts");
+    assert!(got.public);
+    let made = ports::on_own_runtime(
+        || {
+            ports::command_site(
+                AGENT,
+                "not-a-repo",
+                Reach::Anonymous,
+                Some(&api),
+                Duration::from_secs(1),
+            )
+        },
+        ports::HOST,
+        |_| Ok(()),
+    );
+    assert!(made.is_err(), "a malformed name makes no site");
+}

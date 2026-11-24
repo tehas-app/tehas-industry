@@ -18,10 +18,9 @@
 //! Five modules are public, one for each thing a caller or a test asks:
 //! [`approval`] (with the plan, the key and the ticket), [`report`],
 //! [`rollout`] (with the lock, the unit and the laptop's `unlock` and
-//! `status`), [`unlock`] (the host side) and [`github`] (with the release
-//! check, the push and the pull request). The process port, [`Runner`], is
-//! here at the root. The rest are private modules, their items named
-//! through those five.
+//! `status`), [`unlock`] (the host side) and [`github`] (with the push of
+//! the moved tags). The process port, [`Runner`], is here at the root. The
+//! rest are private modules, their items named through those five.
 //!
 //! The crate does not depend on the `industry` crate. It carries its own
 //! layout and its own runner, so no crate in the workspace depends back on
@@ -34,9 +33,7 @@ mod hex;
 mod keys;
 mod lock;
 mod plan;
-mod pull_request;
 mod push;
-mod releases;
 pub mod report;
 pub mod rollout;
 mod run;

@@ -10,20 +10,28 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice, Output};
+use github_client::legacy;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use net::now;
 use queue::milestone::{self as ms, Version};
-use queue::ticket::{Step, label};
+use queue::ticket::label;
 use queue::{Epic, Item, State, View};
 use serde_json::{Value, json};
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{
+    AccountKind, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CloseReason, CodeHost,
+    CodeHostWrites, Got, Identity, Mark, Marker, MeterRow, Outcome, Passing, Realm, Scope, Sent,
+    Site, Standing, TicketKey, TicketWrites, Tickets, Write,
+};
 use testing::TestDir;
 use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
+use workshop::web::{page_ask, person_key};
 use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
@@ -32,8 +40,8 @@ use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Mileston
 use workshop_sync::obeya::ObeyaAccess;
 use workshop_sync::ports::AnswerFault;
 use workshop_sync::ports::Answering;
+use workshop_sync::ports::Floor;
 use workshop_sync::ports::GitHubSignIn;
-use workshop_sync::ports::{Floor, Issues};
 use workshop_sync::store::Store;
 use workshop_sync::ticket_chat::{Fut, Setup};
 
@@ -62,45 +70,188 @@ impl Sink for Heard {
     }
 }
 
-/// GitHub as the ticket pages reach it: the issues it has, and each write
-/// with the token it came with.
-#[derive(Default)]
+/// GitHub as the ticket pages reach it: tehas's fake World, read through a
+/// counting site, the press of each person written there as them. While
+/// `refuse` holds an outcome, every press's handle is refused with it.
 struct Tracker {
-    issues: Mutex<BTreeMap<u64, Value>>,
-    writes: Mutex<Vec<(u64, Step, String)>>,
-    /// Set: every write fails with it, as GitHub's refusal is worded.
-    refuse: Mutex<Option<String>>,
+    world: World,
+    refuse: Arc<Mutex<Option<Outcome>>>,
+}
+
+/// One press as the World took it: its note, the labels it took off and
+/// put on, its close, and the login it was written as.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Written {
+    comment: String,
+    add: Vec<String>,
+    remove: Vec<String>,
+    close: Option<queue::ticket::Reason>,
 }
 
 impl Tracker {
-    fn writes(&self) -> Vec<(u64, Step, String)> {
-        self.writes.lock().unwrap().clone()
+    fn new() -> Tracker {
+        let world = World::new()
+            .with_account("janit", AccountKind::Person, Standing::Write)
+            .person(person_key("janit").as_str(), "janit");
+        for (_, v) in issues() {
+            crate::ports_fake::put(&world, &v);
+        }
+        Tracker {
+            world,
+            refuse: Arc::default(),
+        }
+    }
+
+    /// The site the workshop reads and presses through.
+    fn site(&self) -> Arc<dyn Site> {
+        Arc::new(Refusing {
+            inner: crate::ports_fake::Counted::new(&self.world).site(),
+            refuse: Arc::clone(&self.refuse),
+        })
+    }
+
+    /// `login` signed in to the World, as a reader who may comment.
+    fn sign_in(&self, login: &str) {
+        self.world.clone().person(person_key(login).as_str(), login);
+    }
+
+    /// Files `v` as the 1.x read gave it.
+    fn insert(&self, v: Value) {
+        crate::ports_fake::put(&self.world, &v);
+    }
+
+    /// A comment on `n` by `login`, its markers read out of `body`.
+    fn comment(&self, n: u64, login: &str, body: &str) {
+        let (markers, body) = crate::ports_fake::read_markers(body);
+        self.world
+            .clone()
+            .ticket(n, |t| t.comment_marked(login, &body, markers));
+    }
+
+    /// Closes `n`, as the factory's account.
+    fn close(&self, n: u64) {
+        let site = FakeSite::new(&self.world);
+        site.ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap()
+            .close(&self.world.key(n), &CloseReason::Done)
+            .unwrap();
+    }
+
+    /// The numbers of `n`'s comments, oldest first, as the page names them.
+    fn comment_ids(&self, n: u64) -> Vec<u64> {
+        let site = crate::ports_fake::Counted::new(&self.world).site();
+        let mut board = site
+            .board(&Actor::Ours(Scope::Read), Caller::new("test"))
+            .unwrap();
+        let item = board.work_item(&self.world.key(n), &page_ask()).unwrap();
+        item.ticket_comments()
+            .items
+            .iter()
+            .map(|c| c.id.as_str().parse().unwrap())
+            .collect()
+    }
+
+    /// Each press a person made, (ticket, what, login): a note starts one,
+    /// and the marks and the close the same person wrote on the same
+    /// ticket after it belong to it.
+    fn writes(&self) -> Vec<(u64, Written, String)> {
+        let mut out: Vec<(u64, Written, String)> = Vec::new();
+        let n = |k: &TicketKey| match k {
+            TicketKey::Number(n) => n.get(),
+            _ => 0,
+        };
+        for w in self.world.wrote() {
+            if w.by.kind != AccountKind::Person {
+                continue;
+            }
+            let login = w.by.login.as_str().to_owned();
+            match w.what {
+                Write::TicketNote { ticket, body, .. } => out.push((
+                    n(&ticket),
+                    Written {
+                        comment: match body {
+                            tehas_ports::Body::Text(t) => t,
+                            _ => String::new(),
+                        },
+                        ..Written::default()
+                    },
+                    login,
+                )),
+                Write::Mark { ticket, mark } => {
+                    if let Some(last) = out.last_mut().filter(|l| l.0 == n(&ticket)) {
+                        last.1.add.push(legacy::label_of(&mark));
+                    }
+                }
+                Write::Unmark { ticket, mark } => {
+                    if let Some(last) = out.last_mut().filter(|l| l.0 == n(&ticket)) {
+                        last.1.remove.push(legacy::label_of(&mark));
+                    }
+                }
+                Write::Close { ticket, reason } => {
+                    if let Some(last) = out.last_mut().filter(|l| l.0 == n(&ticket)) {
+                        last.1.close = Some(match reason {
+                            CloseReason::NotPlanned => queue::ticket::Reason::NotPlanned,
+                            CloseReason::Duplicate(_) => queue::ticket::Reason::Duplicate,
+                            _ => queue::ticket::Reason::Completed,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
     }
 }
 
-impl Issues for Tracker {
-    fn issue<'a>(&'a self, _repo: &'a str, n: u64) -> Fut<'a, Option<Value>> {
-        Box::pin(async move { Ok(self.issues.lock().unwrap().get(&n).cloned()) })
-    }
+/// A site whose press handles are refused with the outcome `refuse`
+/// holds, while it holds one; everything else is `inner`'s.
+struct Refusing {
+    inner: Arc<dyn Site>,
+    refuse: Arc<Mutex<Option<Outcome>>>,
+}
 
-    fn write<'a>(
-        &'a self,
-        _repo: &'a str,
-        n: u64,
-        step: &'a Step,
-        token: &'a str,
-    ) -> Fut<'a, String> {
-        Box::pin(async move {
-            if let Some(e) = self.refuse.lock().unwrap().clone() {
-                return Err(e);
-            }
-            let mut w = self.writes.lock().unwrap();
-            w.push((n, step.clone(), token.to_owned()));
-            Ok(format!(
-                "https://github.com/acme/acme-web/issues/{n}#issuecomment-{}",
-                w.len()
-            ))
-        })
+impl Site for Refusing {
+    fn realms(&self) -> &[Realm] {
+        self.inner.realms()
+    }
+    fn tickets(&self, by: &Actor, c: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.inner.tickets(by, c)
+    }
+    fn ticket_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        if let Some(o) = self.refuse.lock().unwrap().clone() {
+            return Err(o);
+        }
+        self.inner.ticket_writes(by, c)
+    }
+    fn blueprints(&self, by: &Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.inner.blueprints(by, c)
+    }
+    fn blueprint_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.inner.blueprint_writes(by, c)
+    }
+    fn code_host(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        self.inner.code_host(by, c)
+    }
+    fn code_host_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.inner.code_host_writes(by, c)
+    }
+    fn identity(&self, by: &Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.inner.identity(by, c)
+    }
+    fn board(&self, by: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
+        self.inner.board(by, c)
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        self.inner.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.inner.mark_name(mark)
+    }
+    fn marker_text(&self, marker: &Marker) -> String {
+        self.inner.marker_text(marker)
+    }
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        self.inner.until(until)
     }
 }
 
@@ -112,23 +263,14 @@ const PLAN_Q: &str = "How should the ball be drawn?\n\n\
      Only an answer from an account that may authorise work counts.\n\n\
      <!-- tehas:question kind=plan issue=434 turn=2 -->";
 
-/// A comment on 434 by `who`, number `id`.
-fn comment_on_434(who: &str, id: u64, body: &str) -> Value {
+/// A comment on 434 by `who`. Its number is the World's.
+fn comment_on_434(who: &str, body: &str) -> Value {
     json!({
         "createdAt": "2026-11-04T09:00:00Z",
-        "url": format!("https://github.com/acme/acme-web/issues/434#issuecomment-{id}"),
         "author": {"login": who},
         "editor": null,
         "body": body,
     })
-}
-
-/// The id of the comment tehas's sample of a planning question names.
-/// The comment that asked tehas's planning sample's question: its
-/// `comment`, not its `id`, which is the store's number of it.
-fn plan_q_id() -> u64 {
-    let v: Value = serde_json::from_str(QUESTION_PLAN).unwrap();
-    v["question"]["comment"].as_u64().unwrap()
 }
 
 /// 434 in a planning session: the turn-1 question answered, then the
@@ -139,8 +281,8 @@ fn planning() -> Value {
         434,
         &[label::QUESTION],
         vec![
-            comment_on_434("acme-bot", 7, &old),
-            comment_on_434("acme-bot", plan_q_id(), PLAN_Q),
+            comment_on_434("acme-bot", &old),
+            comment_on_434("acme-bot", PLAN_Q),
         ],
     )
 }
@@ -157,15 +299,17 @@ fn a_sample_with_a_waiting_question_marks_one_question_entry() {
     ] {
         let text = std::fs::read_to_string(format!("{}/{name}", samples::DIR)).unwrap();
         let v: Value = serde_json::from_str(&text).unwrap();
-        let kinds: Vec<(&str, &str)> = v["body"]["logbook"]
+        let kinds: Vec<&str> = v["body"]["logbook"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|e| e["kind"] != "opened")
-            .map(|e| (e["id"].as_str().unwrap(), e["kind"].as_str().unwrap()))
+            .map(|e| e["kind"].as_str().unwrap())
             .collect();
-        let waiting = plan_q_id().to_string();
-        assert_eq!(kinds, [("7", ""), (waiting.as_str(), "question")], "{name}");
+        // The ids are the comments' numbers, the World's here. A press the
+        // sample made after the question is a plain comment after it.
+        assert_eq!(kinds[..2], ["", "question"], "{name}");
+        assert!(kinds[2..].iter().all(|k| k.is_empty()), "{name}: {kinds:?}");
     }
 }
 
@@ -315,6 +459,9 @@ struct Floors {
     /// What its next `tehas question` prints, in place of tehas's sample of
     /// a planning question; empty for exit 3, nothing waits.
     asks: Mutex<Option<&'static str>>,
+    /// The number of the comment its planning question names, in place of
+    /// the sample's: the World numbers comments itself.
+    comment: Mutex<Option<u64>>,
 }
 
 /// tehas's samples of `tehas question --json`: a planning question and a
@@ -403,12 +550,15 @@ impl Floor for Floors {
     ) -> Fut<'a, factory_api::factory::QuestionOutcome> {
         self.questions.lock().unwrap().push((factory.to_owned(), n));
         let printed = self.asks.lock().unwrap().take().unwrap_or(QUESTION_PLAN);
+        let comment = *self.comment.lock().unwrap();
         Box::pin(async move {
+            let mut printed = printed.replace(r#""issue": 12"#, &format!(r#""issue": {n}"#));
+            if let Some(c) = comment {
+                printed = printed.replace(r#""comment": 4002"#, &format!(r#""comment": {c}"#));
+            }
             let out = Output {
                 status: Some(if printed.is_empty() { 3 } else { 0 }),
-                stdout: printed
-                    .replace(r#""issue": 12"#, &format!(r#""issue": {n}"#))
-                    .into_bytes(),
+                stdout: printed.into_bytes(),
                 stderr: String::new(),
             };
             factory_api::factory::QuestionOutcome::read(n, &out)
@@ -650,8 +800,7 @@ async fn rig_kept(
         ]),
         endpoints: Vec::new(),
     });
-    let tracker = Arc::new(Tracker::default());
-    *tracker.issues.lock().unwrap() = issues();
+    let tracker = Arc::new(Tracker::new());
     app.keep_tickets(
         vec![Setup {
             factory: FACTORY.into(),
@@ -663,7 +812,8 @@ async fn rig_kept(
                 factory: "acme-bot".into(),
             },
         }],
-        Arc::clone(&tracker) as Arc<dyn Issues>,
+        BTreeMap::from([(FACTORY.to_owned(), tracker.site())]),
+        None,
     );
     let floor = Arc::new(Floors::default());
     app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>);
@@ -782,6 +932,14 @@ impl Rig {
     }
 
     /// A frame session for janit, the way Obeya gets one.
+    /// 434 in a planning session, the factory's question naming the
+    /// comment that asks it.
+    fn plan_434(&self) {
+        self.tracker.insert(planning());
+        let asked = self.tracker.comment_ids(434).last().copied();
+        *self.floor.comment.lock().unwrap() = asked;
+    }
+
     async fn session(&self) -> String {
         self.session_of(&self.cookie).await
     }
@@ -1374,7 +1532,7 @@ async fn a_press_is_the_ticket_pages_own_and_written_as_the_person() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].0, 432);
     assert_eq!(writes[0].1.add, vec![label::READY]);
-    assert_eq!(writes[0].2, TOKEN);
+    assert_eq!(writes[0].2, "janit", "written as the person");
     // The same refusals as the ticket page's.
     let (status, body) = r
         .obeya(
@@ -1420,7 +1578,7 @@ fn closed(r: &Rig) -> Vec<(u64, Option<queue::ticket::Reason>, String)> {
         .writes()
         .into_iter()
         .map(|(n, step, token)| {
-            assert_eq!(token, TOKEN, "written as the person");
+            assert_eq!(token, "janit", "written as the person");
             (n, step.close, step.comment)
         })
         .collect()
@@ -1591,7 +1749,7 @@ async fn a_ticket_being_built_or_an_epic_with_open_parts_is_not_closed() {
         "Epic #405 has 2 open tickets. Close them first."
     );
     // A closed ticket is closed already.
-    r.tracker.issues.lock().unwrap().get_mut(&432).unwrap()["state"] = json!("CLOSED");
+    r.tracker.close(432);
     let (status, body) = r
         .obeya(
             &session,
@@ -1727,22 +1885,18 @@ async fn a_comment_where_the_millwright_asks_is_held_until_it_answers() {
         )
         .await;
     assert_eq!(status, 200, "{body}");
-    assert!(body["url"].as_str().unwrap().contains("issuecomment"));
+    // The note's address, as the site gives it.
+    assert!(!body["url"].as_str().unwrap().is_empty(), "{body}");
     let writes = r.tracker.writes();
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].1.comment, "Per account.");
     assert!(writes[0].1.add.is_empty() && writes[0].1.remove.is_empty());
-    assert_eq!(writes[0].2, TOKEN);
+    assert_eq!(writes[0].2, "janit", "written as the person");
 }
 
 /// A comment on 431 by `login`, after the millwright's ask.
 fn after_the_ask(r: &Rig, login: &str) {
-    let mut by = comment("Per address.");
-    by["author"]["login"] = json!(login);
-    r.tracker.issues.lock().unwrap().insert(
-        431,
-        issue(431, &[label::NEEDS_PERSON], vec![comment(ASK), by]),
-    );
+    r.tracker.comment(431, login, "Per address.");
 }
 
 #[tokio::test]
@@ -1797,6 +1951,7 @@ async fn a_comment_of_someone_who_may_not_write_is_an_ordinary_one() {
         .auth
         .session_for(Person::new("passer-by".into(), TOKEN.into()), now())
         .unwrap();
+    r.tracker.sign_in("passer-by");
     let session = r.session_of(&format!("industry_session={id}")).await;
     let (status, view) = r.obeya(&session, "GET", "ticket/431", None).await;
     assert_eq!(status, 200, "{view}");
@@ -2288,8 +2443,7 @@ async fn a_filing_pressed_again_while_the_first_may_be_on_its_way_says_so_plainl
 async fn a_token_the_tracker_refuses_ends_the_session() {
     let r = rig().await;
     let session = r.session().await;
-    *r.tracker.refuse.lock().unwrap() =
-        Some("GitHub answered 401 to the comment on #432".to_owned());
+    *r.tracker.refuse.lock().unwrap() = Some(Outcome::SignedOut);
     let (status, body) = r
         .obeya(
             &session,
@@ -2308,8 +2462,10 @@ async fn a_token_the_tracker_refuses_ends_the_session() {
         .session_for(Person::new("janit".into(), TOKEN.into()), now())
         .unwrap();
     let session = r.session_of(&format!("industry_session={id}")).await;
-    *r.tracker.refuse.lock().unwrap() =
-        Some("GitHub answered 502 to the comment on #432".to_owned());
+    *r.tracker.refuse.lock().unwrap() = Some(Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::No,
+    });
     let (status, _) = r
         .obeya(
             &session,
@@ -2708,7 +2864,7 @@ async fn a_refill_reaches_the_stream_as_its_release_and_tickets() {
 #[tokio::test]
 async fn the_old_answer_press_is_no_press() {
     let r = rig().await;
-    r.tracker.issues.lock().unwrap().insert(434, planning());
+    r.plan_434();
     let session = r.session().await;
     let (status, v) = r.obeya(&session, "GET", "ticket/434", None).await;
     assert_eq!(status, 200, "{v}");
@@ -2748,12 +2904,8 @@ async fn the_old_answer_press_is_no_press() {
 #[tokio::test]
 async fn the_answers_are_the_choices_tehas_question_gives() {
     let r = rig().await;
-    r.tracker.issues.lock().unwrap().insert(434, planning());
-    r.tracker
-        .issues
-        .lock()
-        .unwrap()
-        .insert(435, issue(435, &[label::NEEDS_PERSON], vec![]));
+    r.plan_434();
+    r.tracker.insert(issue(435, &[label::NEEDS_PERSON], vec![]));
     let session = r.session().await;
     let (status, v) = r.obeya(&session, "GET", "ticket/434", None).await;
     assert_eq!(status, 200, "{v}");
@@ -2812,7 +2964,7 @@ async fn the_answers_are_the_choices_tehas_question_gives() {
 async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
     use workshop_sync::ticket_chat as tc;
     let r = rig().await;
-    r.tracker.issues.lock().unwrap().insert(434, planning());
+    r.plan_434();
     r.app.board().answer_read(FACTORY, false);
     let session = r.session().await;
     for press in [
@@ -2847,7 +2999,7 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
 #[tokio::test]
 async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
     let r = rig().await;
-    r.tracker.issues.lock().unwrap().insert(434, planning());
+    r.plan_434();
     let session = r.session().await;
     let (status, v) = r
         .obeya(
@@ -3031,7 +3183,7 @@ async fn the_answer_press_says_why_not() {
 #[tokio::test]
 async fn a_reply_posts_the_persons_words_to_the_planner() {
     let r = rig().await;
-    r.tracker.issues.lock().unwrap().insert(434, planning());
+    r.plan_434();
     let session = r.session().await;
     let (status, v) = r
         .obeya(
@@ -3050,7 +3202,7 @@ async fn a_reply_posts_the_persons_words_to_the_planner() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].1.comment, "A look-and-confirm by eye.");
     assert!(writes[0].1.add.is_empty() && writes[0].1.remove.is_empty());
-    assert_eq!(writes[0].2, TOKEN);
+    assert_eq!(writes[0].2, "janit", "written as the person");
     assert_eq!(v["pending"]["kind"], "reply");
     assert_eq!(v["pending"]["choice"], Value::Null);
     // Only while a question of the planner waits, and with words in it.
@@ -3088,7 +3240,7 @@ async fn a_reply_posts_the_persons_words_to_the_planner() {
 #[tokio::test]
 async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves() {
     let r = rig().await;
-    r.tracker.issues.lock().unwrap().insert(434, planning());
+    r.plan_434();
     let session = r.session().await;
     let end = json!({"issue": 434, "choice": "end", "by": "janit"});
     let (status, _) = r
@@ -3174,7 +3326,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
 #[tokio::test]
 async fn a_pending_press_older_than_half_an_hour_is_stale_and_may_be_pressed_again() {
     let r = rig().await;
-    r.tracker.issues.lock().unwrap().insert(434, planning());
+    r.plan_434();
     r.store
         .set_pending(
             FACTORY,
@@ -3205,7 +3357,7 @@ async fn a_pending_press_older_than_half_an_hour_is_stale_and_may_be_pressed_aga
 #[tokio::test]
 async fn a_press_without_the_persons_own_sign_in_is_refused() {
     let r = rig().await;
-    r.tracker.issues.lock().unwrap().insert(434, planning());
+    r.plan_434();
     // janit's access is read once with their token and kept; a sign-in
     // that holds no token of theirs then reaches the press.
     let _ = r.obeya(&r.session().await, "GET", "ticket/434", None).await;
@@ -3540,7 +3692,7 @@ async fn the_samples_are_what_the_routes_answer() {
     // A planning question: a reply sends words, and a press sent again
     // while it waits is refused.
     let r = rig().await;
-    r.tracker.issues.lock().unwrap().insert(434, planning());
+    r.plan_434();
     let session = r.session().await;
     let end = json!({"issue": 434, "choice": "end", "by": "janit"});
     let (status, _) = r
@@ -3550,7 +3702,7 @@ async fn the_samples_are_what_the_routes_answer() {
     let (status, body) = r.obeya(&session, "POST", "ticket/434/act", Some(end)).await;
     samples::check("act.pending.refused.json", answer(status, body));
     let r = rig().await;
-    r.tracker.issues.lock().unwrap().insert(434, planning());
+    r.plan_434();
     let session = r.session().await;
     let (status, body) = r
         .obeya(
@@ -3564,7 +3716,7 @@ async fn the_samples_are_what_the_routes_answer() {
     // The answer press of industry 2.0, recorded by the factory's `tehas
     // answer`, and refused: by the factory, and for another account.
     let r = rig().await;
-    r.tracker.issues.lock().unwrap().insert(434, planning());
+    r.plan_434();
     let session = r.session().await;
     let press = json!({"issue": 434, "choice": "option:1", "by": "janit"});
     let (status, body) = r
@@ -3604,11 +3756,7 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("act.answer.not-yours.json", answer(status, body));
     // A stopped ticket, with the choices its stop offers.
     let r = rig().await;
-    r.tracker
-        .issues
-        .lock()
-        .unwrap()
-        .insert(435, issue(435, &[label::NEEDS_PERSON], vec![]));
+    r.tracker.insert(issue(435, &[label::NEEDS_PERSON], vec![]));
     r.floor.will_ask(QUESTION_PARK);
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/435", None).await;
@@ -3616,10 +3764,7 @@ async fn the_samples_are_what_the_routes_answer() {
     // A ticket in a plugin's phase, which Obeya reads by `state.phase`.
     let r = rig().await;
     r.tracker
-        .issues
-        .lock()
-        .unwrap()
-        .insert(436, issue(436, &["tehas:p-audit-review"], vec![]));
+        .insert(issue(436, &["tehas:p-audit-review"], vec![]));
     let mut phased = view();
     phased
         .loose

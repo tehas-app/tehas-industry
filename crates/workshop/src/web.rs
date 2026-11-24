@@ -30,6 +30,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use queue::{Move, View};
 use serde_json::{Value, json};
+use tehas_ports::WorkItem;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, broadcast, mpsc};
 
@@ -54,7 +55,7 @@ use workshop_sync::assistant::{self, Ask, Runs};
 use workshop_sync::board::{Board, Book, Change, Known, Lines, Tab, Usage};
 use workshop_sync::github::Gh;
 use workshop_sync::milestones::{self, Press, Refused, Setup};
-use workshop_sync::ports::{Floor, Issues, Reads};
+use workshop_sync::ports::{Floor, Reads};
 use workshop_sync::progress;
 use workshop_sync::store::{ChatKind, Store};
 use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
@@ -62,6 +63,13 @@ use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
 mod debug_output;
 mod fragments;
 mod obeya;
+// The ticket pages' reads and presses through tehas's ports (I4 slice 17).
+mod ticket_port;
+use ticket_port::Pressed;
+/// What the ticket pages ask of the board, the key a person's token is
+/// held under, and what a page says of an outcome: the tests build their
+/// fake sites and their expectations by them.
+pub use ticket_port::{page_ask, person_key, says};
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -171,6 +179,9 @@ const FLOOR_WAIT: Duration = Duration::from_secs(5);
 /// How long a page waits for a question the last sync had not seen, read
 /// after the other slow reads rather than beside them.
 const QUESTION_LATE_WAIT: Duration = Duration::from_secs(2);
+/// How many of a ticket read's freshness periods it may be old and still
+/// draw a first view.
+const FIRST_VIEW_PERIODS: i64 = 4;
 /// The most ticket histories kept read.
 const HISTORIES_KEPT: usize = 256;
 
@@ -180,11 +191,15 @@ fn previews_of(s: Option<&factory_api::Status>) -> Option<Vec<factory_api::Previ
     s.filter(|s| !s.stale).and_then(|s| s.previews.clone())
 }
 
-/// The ticket pages of the factories of `[workshop]`: what each needs, GitHub
-/// to read and write a ticket, the issues read lately, and the reads on
-/// their way, one lock per issue so two callers never read it at once.
+/// The ticket pages of the factories of `[workshop]`: what each needs, the
+/// site of each factory's tickets (tehas's ports), the people signed in to
+/// those sites, the tickets read lately, and the reads on their way, one
+/// lock per ticket so two callers never read it at once.
 struct Tickets {
-    issues: Arc<dyn Issues>,
+    sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
+    /// Where a person's user token is held for their presses; None where
+    /// the sites hold their people themselves (a test's fake).
+    people: Option<github_client::ports::People>,
     setups: BTreeMap<String, TicketSetup>,
     read: Arc<IssuesKept>,
     reading: Mutex<BTreeMap<(String, u64), Turn>>,
@@ -204,6 +219,16 @@ enum Age {
 
 /// The lock a read of one issue holds while it is on its way.
 type Turn = Arc<tokio::sync::Mutex<()>>;
+
+impl Tickets {
+    /// The site of `f`'s tickets.
+    fn site(&self, f: &str) -> Result<Arc<dyn tehas_ports::Site>, String> {
+        self.sites
+            .get(f)
+            .cloned()
+            .ok_or_else(|| format!("no site holds {f}'s tickets"))
+    }
+}
 
 /// How many assistant turns run at once, across every chat.
 const ASSISTANT_PLACES: usize = 2;
@@ -230,7 +255,7 @@ struct PageReads<'a> {
 }
 
 impl Reads for PageReads<'_> {
-    fn ticket(&self, n: u64) -> Fut<'_, Option<Value>> {
+    fn ticket(&self, n: u64) -> Fut<'_, Option<WorkItem>> {
         Box::pin(self.app.read_issue(self.t, self.setup, n, Age::Recent))
     }
 
@@ -540,8 +565,8 @@ fn is_frame_form(parts: &[&str], query: &str) -> bool {
 
 /// The issue's text without the line the wizard files it with, which a
 /// change keeps by itself.
-fn issue_text(issue: &Value) -> String {
-    let body = issue["body"].as_str().unwrap_or("");
+fn issue_text(issue: &WorkItem) -> String {
+    let body = issue.ticket.text.as_str();
     body.strip_prefix(wizard_api::SHAPED)
         .unwrap_or(body)
         .trim_start()
@@ -911,11 +936,18 @@ impl App {
         })
     }
 
-    /// The factories whose ticket pages this serves, and GitHub to read and
-    /// write their tickets.
-    pub fn keep_tickets(&self, setups: Vec<TicketSetup>, issues: Arc<dyn Issues>) {
+    /// The factories whose ticket pages this serves, each one's site to read
+    /// and write its tickets through (factories without one serve no ticket
+    /// page), and where people's tokens are held for those sites.
+    pub fn keep_tickets(
+        &self,
+        setups: Vec<TicketSetup>,
+        sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
+        people: Option<github_client::ports::People>,
+    ) {
         let _ = self.tickets.set(Tickets {
-            issues,
+            sites,
+            people,
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
             read: Arc::new(IssuesKept::new(ISSUES_KEPT)),
             reading: Mutex::new(BTreeMap::new()),
@@ -1102,7 +1134,7 @@ impl App {
         &self,
         f: &str,
         n: u64,
-        issue: &Value,
+        issue: &WorkItem,
         now_is: &queue::ticket::Ticket,
         epic: Option<(u64, usize)>,
         floor: (Option<factory_api::Status>, Option<Lines>),
@@ -1127,18 +1159,20 @@ impl App {
             Ticket::Queued => self.place_of(f, n),
             _ => None,
         };
-        let pr = ticket_chat::pull_request(issue).or_else(|| {
-            history
-                .as_ref()?
-                .iter()
-                .rev()
-                .find_map(|c| c.pr.as_deref().and_then(progress::pr_of_url))
-        });
+        let pr = ticket_chat::pull_request(issue)
+            .map(progress::Change::Read)
+            .or_else(|| {
+                history
+                    .as_ref()?
+                    .iter()
+                    .rev()
+                    .find_map(|c| c.pr.as_deref().and_then(progress::pr_of_url))
+            });
         let closed_by = ticket_chat::closed_by(issue);
         let milestone = ticket_chat::milestone(issue);
         let facts = progress::Facts {
             now: now_is,
-            shipped: ticket_chat::shipped(issue, pr.as_ref()),
+            shipped: ticket_chat::shipped(issue, ticket_chat::pull_request(issue)),
             closed_by: closed_by.as_deref(),
             closed_at: ticket_chat::closed_at(issue),
             planning_labels: ticket_chat::planning_labels(issue),
@@ -1147,7 +1181,7 @@ impl App {
             run,
             turn,
             history: history.as_deref(),
-            pr: pr.as_ref(),
+            pr,
             milestone: milestone.as_deref(),
             tokens: self.tokens_of(f, n).map(|(i, o)| i.saturating_add(o)),
         };
@@ -1388,10 +1422,10 @@ impl App {
         };
         match reply {
             Some(r) => {
-                // Only GitHub refusing the person's token answers 401 here.
-                // Its sessions end, so the wizard asks for a sign-in and the
-                // sign-in mints a new token.
-                if r.status == 401 {
+                // GitHub refusing the person's token ends their sessions,
+                // so the wizard asks for a sign-in and the sign-in mints a
+                // new token.
+                if r.signed_out {
                     auth.end_login(&person.login);
                 }
                 json_answer(
@@ -1469,7 +1503,7 @@ impl App {
                     now: now(),
                 };
                 let mut r = wizard_api::who(&env, &query, &person).await;
-                if r.status == 401 {
+                if r.signed_out {
                     auth.end_login(&person.login);
                 }
                 if r.status == 200
@@ -2389,8 +2423,8 @@ impl App {
         Ok((t, setup, n))
     }
 
-    /// Issue `n` of `setup`'s repository, as old as `age` allows. One read
-    /// of an issue runs at a time: a caller that finds one on its way waits
+    /// Ticket `n` of `setup`'s factory, as the board reads it, as old as
+    /// `age` allows. One read of a ticket runs at a time: a caller that finds one on its way waits
     /// for it and takes what it read, so two streams opened together cost
     /// one query. [`Age::Now`] waits too but reads again, since what it
     /// follows may have been written after that read began.
@@ -2400,7 +2434,7 @@ impl App {
         setup: &TicketSetup,
         n: u64,
         age: Age,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Option<WorkItem>, String> {
         let key = (setup.factory.clone(), n);
         let fresh_for = self.issue_fresh.load(Ordering::Relaxed);
         let kept = || {
@@ -2437,17 +2471,20 @@ impl App {
         got
     }
 
-    /// Issue `n` read from GitHub now, and kept.
+    /// Ticket `n` read through the board now, and kept.
     async fn read_now(
         &self,
         t: &Tickets,
         setup: &TicketSetup,
         n: u64,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Option<WorkItem>, String> {
         let key = (setup.factory.clone(), n);
+        let site = t.site(&setup.factory)?;
         let at = now();
         let started = t.read.start();
-        let got = t.issues.issue(&setup.repo, n).await?;
+        let got = ticket_port::work_item(&site, n)
+            .await
+            .map_err(|o| ticket_port::says(&o))?;
         t.read.keep(started, at, key, got.clone());
         Ok(got)
     }
@@ -2460,18 +2497,23 @@ impl App {
         if !t.read.begin_refresh(&key) {
             return;
         }
-        let issues = Arc::clone(&t.issues);
+        let Ok(site) = t.site(&setup.factory) else {
+            t.read.end_refresh(&key);
+            return;
+        };
         let read = Arc::clone(&t.read);
-        let repo = setup.repo.clone();
         let changes = self.board.changes.clone();
+        // The task makes its own pass, and its handles with it: none is
+        // shared with the page that started it.
         tokio::spawn(async move {
             let (started, at) = (read.start(), now());
-            let changed = match issues.issue(&repo, n).await {
+            let changed = match ticket_port::work_item(&site, n).await {
                 Ok(got) => read.keep(started, at, key.clone(), got),
-                Err(e) => {
+                Err(o) => {
                     eprintln!(
-                        "industry-workshop: {} #{n}: a read behind the page: {e}",
-                        key.0
+                        "industry-workshop: {} #{n}: a read behind the page: {}",
+                        key.0,
+                        ticket_port::says(&o)
                     );
                     false
                 }
@@ -2509,7 +2551,7 @@ impl App {
         n: u64,
         login: &str,
         age: Age,
-    ) -> Result<(Value, Value, queue::ticket::Ticket), Box<Response<Out>>> {
+    ) -> Result<(Value, WorkItem, queue::ticket::Ticket), Box<Response<Out>>> {
         let f = setup.factory.as_str();
         // The slow reads run together, so a cold open waits for the
         // slowest of them, not their sum. The history is read whatever the
@@ -2520,7 +2562,11 @@ impl App {
             .tabs
             .get(f)
             .and_then(|tab| lock(&tab.synced).open.get(&n).cloned());
-        let early = synced.is_some_and(|i| self.question_asks(setup, n, &i));
+        let early = synced.is_some_and(|i| {
+            let (waits, unnamed, _) = self.waits_of(f, n);
+            let now_is = ticket_chat::state(&i, setup.managed(), &waits, unnamed);
+            self.question_asks(setup, &now_is)
+        });
         let (issue, status, history, early_asked) = tokio::join!(
             self.read_issue(t, setup, n, age),
             self.floor_status(f),
@@ -2539,7 +2585,9 @@ impl App {
         };
         // A question the sync has not seen yet is read now, with a shorter
         // bound, since it comes after the other reads.
-        let asked = match (self.question_asks(setup, n, &issue), early_asked) {
+        let (waits, unnamed, _) = self.waits_of(f, n);
+        let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
+        let asked = match (self.question_asks(setup, &now_is), early_asked) {
             (false, _) => ticket_chat::Asked::NotAsked,
             (true, Some(asked)) => asked,
             (true, None) => self.floor_question(f, n, QUESTION_LATE_WAIT).await,
@@ -2551,17 +2599,14 @@ impl App {
         Ok((v, issue, now_is))
     }
 
-    /// Whether the view of ticket `n` asks the factory's `tehas question`:
-    /// on a managed ticket whose `issue` shows a question or a stop, of a
-    /// factory that has the verbs.
-    fn question_asks(&self, setup: &TicketSetup, n: u64, issue: &Value) -> bool {
+    /// Whether the view of a ticket asks the factory's `tehas question`: on
+    /// a managed ticket whose state `now_is` shows a question or a stop, of
+    /// a factory that has the verbs.
+    fn question_asks(&self, setup: &TicketSetup, now_is: &queue::ticket::Ticket) -> bool {
         use queue::ticket::Ticket;
-        let f = setup.factory.as_str();
-        let (waits, unnamed, _) = self.waits_of(f, n);
-        let now_is = ticket_chat::state(issue, setup.managed(), &waits, unnamed);
         setup.managed()
             && matches!(now_is, Ticket::Question | Ticket::NeedsPerson)
-            && self.answer_of(f) == Some(true)
+            && self.answer_of(&setup.factory) == Some(true)
     }
 
     /// What `f`'s `tehas question` says of ticket `n`, read afresh within
@@ -2581,17 +2626,23 @@ impl App {
         }
     }
 
-    /// `login`'s first view of ticket `n` of `f`, built from the issue as
-    /// the last sync read it and the local store, with no call to GitHub or
-    /// the factory. What needs them is unknown in it: the progress line,
-    /// and Withdraw and "Change it", which the full view brings. None when
-    /// the sync does not hold the issue, as a closed one.
+    /// `login`'s first view of ticket `n` of `f`, built from the ticket as
+    /// a page last read it, of any age, and the local store, with no call
+    /// to GitHub or the factory. What needs them is unknown in it: the
+    /// progress line, and Withdraw and "Change it", which the full view
+    /// brings. None when no page has read the ticket yet. The sync's copy
+    /// of the issue is not the board's ticket, so it draws no first view
+    /// until slice 18 reads the queue through the board.
     fn first_view(&self, f: &str, n: u64, login: &str) -> Option<Value> {
-        let setup = self.tickets.get()?.setups.get(f)?;
-        let issue = lock(&self.board.tabs.get(f)?.synced)
-            .open
-            .get(&n)
-            .cloned()?;
+        let t = self.tickets.get()?;
+        let setup = t.setups.get(f)?;
+        // A read older than a few freshness periods is not painted: the full
+        // view brings the ticket as it is.
+        let fresh_for = self.issue_fresh.load(Ordering::Relaxed);
+        let (_, issue) = t
+            .read
+            .get(&(f.to_owned(), n))
+            .filter(|(when, _)| now() - when < fresh_for.saturating_mul(FIRST_VIEW_PERIODS))?;
         let not_asked = ticket_chat::Asked::NotAsked;
         let (mut v, _, _) = self.page_view(setup, n, login, &issue, &not_asked).ok()?;
         v["progress"] = Value::Null;
@@ -2607,13 +2658,13 @@ impl App {
         setup: &TicketSetup,
         n: u64,
         login: &str,
-        issue: &Value,
+        issue: &WorkItem,
         asked: &ticket_chat::Asked,
     ) -> Result<PageView, String> {
         let f = setup.factory.as_str();
         let (waits, unnamed, epic) = self.waits_of(f, n);
         let managed = setup.managed();
-        let now_is = ticket_chat::state(issue, managed, &waits, unnamed);
+        let now_is = ticket_chat::item_state(issue, managed, &waits, unnamed);
         let own = self.store.chat(f, n, login)?;
         let presses = self.store.presses(f, n)?;
         let history = if managed {
@@ -2934,7 +2985,7 @@ impl App {
             return Err(Box::new(not_found()));
         };
         if r.status != 200 {
-            if r.status == 401 {
+            if r.signed_out {
                 walk.auth.end_login(&person.login);
             }
             return Err(Box::new(json_answer(
@@ -3382,7 +3433,7 @@ impl App {
         person: &auth::Person,
         action: &queue::ticket::Action,
         logs: Option<i64>,
-        check: impl FnOnce(&Value) -> Result<(), Box<Response<Out>>>,
+        check: impl FnOnce(&WorkItem) -> Result<(), Box<Response<Out>>>,
     ) -> Result<String, Box<Response<Out>>> {
         // A close needs what the queue read, which the state alone does not
         // say: it has its own path.
@@ -3418,8 +3469,14 @@ impl App {
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
         check(&issue)?;
+        // A press of the same action GitHub took part of is finished first.
+        if let Some(cut) = self.cut_of(f, n, login, action)? {
+            return self
+                .finish_cut(t, setup, n, person, &cut, &issue, logs)
+                .await;
+        }
         let (waits, unnamed, _) = self.waits_of(f, n);
-        let now_is = ticket_chat::state(&issue, setup.managed(), &waits, unnamed);
+        let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
         if let Some(why) =
             ticket_chat::refused(&now_is, action, login, setup.markers.contains(login))
         {
@@ -3434,7 +3491,7 @@ impl App {
         {
             return Err(r);
         }
-        self.write_press(t, setup, n, person, action, &step, logs)
+        self.write_press(t, setup, n, person, action, &step, None, logs)
             .await
     }
 
@@ -3572,14 +3629,21 @@ impl App {
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
-        // The ticket a duplicate names, read only when the rule asks it.
+        // A close GitHub took part of is finished first, as any press.
+        if let Some(cut) = self.cut_of(f, n, &person.login, action)? {
+            let url = self
+                .finish_cut(t, setup, n, person, &cut, &issue, None)
+                .await?;
+            return Ok((url, ticket_chat::pressed(action, &person.login)));
+        }
+        // Whether the number a duplicate names is a ticket, read only when
+        // the rule asks it.
         let of_found = match (reason, of) {
             (queue::ticket::Reason::Duplicate, Some(m)) if *m != n => {
-                match t.issues.issue(&setup.repo, *m).await {
-                    Ok(Some(i)) => i["__typename"].as_str().is_none_or(|k| k == "Issue"),
-                    Ok(None) => false,
-                    Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
-                }
+                let site = t.site(f).map_err(|e| refuse(StatusCode::BAD_GATEWAY, &e))?;
+                ticket_port::is_ticket(&site, *m)
+                    .await
+                    .map_err(|o| refuse(StatusCode::BAD_GATEWAY, &ticket_port::says(&o)))?
             }
             _ => true,
         };
@@ -3590,7 +3654,7 @@ impl App {
             ));
         };
         let (waits, unnamed, _) = self.waits_of(f, n);
-        let now_is = ticket_chat::state(&issue, setup.managed(), &waits, unnamed);
+        let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
         let closed = queue::ticket::close(
             &now_is,
             &closing,
@@ -3601,7 +3665,7 @@ impl App {
         )
         .map_err(|why| refuse(StatusCode::CONFLICT, &why))?;
         let url = self
-            .write_press(t, setup, n, person, action, &closed.step, None)
+            .write_press(t, setup, n, person, action, &closed.step, *of, None)
             .await?;
         Ok((url, closed.said))
     }
@@ -3613,23 +3677,35 @@ impl App {
         &self,
         f: &str,
         n: u64,
-        issue: &Value,
+        issue: &WorkItem,
         of_found: bool,
     ) -> Option<queue::ticket::Closing> {
         let view = self.board.tabs.get(f)?;
         let view = lock(&view.synced).view.clone()?;
         Some(queue::ticket::Closing {
             number: n,
-            open: issue["state"].as_str().is_none_or(|s| s == "OPEN"),
+            open: ticket_chat::is_open(issue),
             underway: queue::release::underway(&view, n),
             open_parts: view.epics.get(&n).map_or(0, |e| e.parts.len()),
-            pull: workshop_sync::obeya::open_pulls(issue).first().copied(),
+            pull: workshop_sync::obeya::item_open_pulls(issue)
+                .first()
+                .copied(),
             of_found,
         })
     }
 
-    /// Writes `step` of `action` on ticket `n` as `person`, keeps the press
-    /// in the chats about it and tells every page: the tail of every press.
+    /// Writes `step` of `action` on ticket `n` as `person`, through the
+    /// tickets port with their own token, keeps the press in the chats
+    /// about it and tells every page: the tail of every press. `of` is the
+    /// ticket a duplicate names. The answer is the address of the note the
+    /// press posted.
+    ///
+    /// A token GitHub no longer takes (`Outcome::SignedOut`) ends the
+    /// person's sessions everywhere, as the wizard's writes do; the site
+    /// drops it, so a press that finds it after that sends nothing. A press
+    /// cut after its note is in the logbook and not whole on the ticket: it
+    /// is kept in the chats as written, waits as nothing, and is said as
+    /// failed, so the person presses again.
     #[allow(clippy::too_many_arguments)]
     async fn write_press(
         &self,
@@ -3639,28 +3715,194 @@ impl App {
         person: &auth::Person,
         action: &queue::ticket::Action,
         step: &queue::ticket::Step,
+        of: Option<u64>,
+        logs: Option<i64>,
+    ) -> Result<String, Box<Response<Out>>> {
+        let Some(step) = ticket_chat::port_step(step, of) else {
+            return Err(refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the press names a label or a ticket the workshop cannot write",
+            ));
+        };
+        self.send_press(t, setup, n, person, action, step, None, logs)
+            .await
+    }
+
+    /// `login`'s cut press of `action` on `n` that a press of the same
+    /// action finishes (`ticket_chat::Cut`); None when there is none, or it
+    /// is stale, and then it is dropped.
+    fn cut_of(
+        &self,
+        f: &str,
+        n: u64,
+        login: &str,
+        action: &queue::ticket::Action,
+    ) -> Result<Option<ticket_chat::Cut>, Box<Response<Out>>> {
+        let cut = self
+            .store
+            .cut(f, n, login)
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        match cut {
+            Some(c) if c.stale(now()) => {
+                if let Err(e) = self.store.clear_cut(f, n, login) {
+                    eprintln!("industry-workshop: {f}: #{n}: {e}");
+                }
+                Ok(None)
+            }
+            Some(c) if c.action == *action => Ok(Some(c)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Finishes `cut`, settled by `issue`, read just now: its note found,
+    /// the parts left alone are applied; not found, the press is posted
+    /// again whole. Neither the state nor the rule is asked again: the
+    /// press was decided when it was first pressed, and the half-applied
+    /// state it left must not refuse its end.
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_cut(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        cut: &ticket_chat::Cut,
+        issue: &WorkItem,
+        logs: Option<i64>,
+    ) -> Result<String, Box<Response<Out>>> {
+        let step = if cut.noted(issue, &person.login) {
+            cut.finish()
+        } else {
+            cut.again()
+        };
+        self.send_press(t, setup, n, person, &cut.action, step, Some(cut), logs)
+            .await
+    }
+
+    /// Sends `step` of `action` as `person` and keeps what came of it: a
+    /// whole press in the chats and as pending, as every press; a press
+    /// GitHub took part of as a cut (`ticket_chat::Cut`), which the next
+    /// press of the same action finishes. `base` is the cut this finishes.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_press(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        action: &queue::ticket::Action,
+        step: tehas_ports::Step,
+        base: Option<&ticket_chat::Cut>,
         logs: Option<i64>,
     ) -> Result<String, Box<Response<Out>>> {
         let f = setup.factory.as_str();
         let login = person.login.as_str();
-        let written = t.issues.write(&setup.repo, n, step, person.token()).await;
-        let url = match written {
-            Ok(u) => u,
-            Err(e) => {
+        let site = t.site(f).map_err(|e| refuse(StatusCode::BAD_GATEWAY, &e))?;
+        let key = ticket_port::person_key(login);
+        if let Some(people) = &t.people {
+            people.hold(&key, login, person.token());
+        }
+        let started = base.map_or_else(now, |c| c.at);
+        let failed = |o: &tehas_ports::Outcome, says: String| {
+            eprintln!("industry-workshop: {f}: #{n}: a press: {says}");
+            if *o == tehas_ports::Outcome::SignedOut
+                && let Some(auth) = self.auth.get()
+            {
+                auth.end_login(login);
+                return refuse(StatusCode::UNAUTHORIZED, "sign in first");
+            }
+            refuse(StatusCode::BAD_GATEWAY, &says)
+        };
+        // What is left to finish, the note as first pressed kept to find it by.
+        let keep = |mut cut: ticket_chat::Cut| {
+            if let Some(b) = base {
+                cut.note.clone_from(&b.note);
+                cut.markers.clone_from(&b.markers);
+                cut.posted = cut.posted.or_else(|| b.posted.clone());
+            }
+            if let Err(e) = self.store.set_cut(f, n, login, &cut) {
                 eprintln!("industry-workshop: {f}: #{n}: {e}");
-                // A token GitHub no longer takes ends the person's sessions
-                // everywhere, as the wizard's writes do.
-                if workshop_sync::obeya::sign_in_refused(&e)
-                    && let Some(auth) = self.auth.get()
-                {
-                    auth.end_login(&person.login);
-                    return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
-                }
-                return Err(refuse(StatusCode::BAD_GATEWAY, &e));
             }
         };
-        self.keep_press(t, f, n, login, action, Some(&url), logs);
+        let url = match ticket_port::press(&site, key, n, step.clone()).await {
+            Pressed::Done(link) => link.unwrap_or_default(),
+            Pressed::Failed(o) => return Err(failed(&o, ticket_port::says(&o))),
+            Pressed::Unsure(o) => {
+                keep(ticket_chat::Cut::of(action, &step, &[], None, started));
+                t.read.forget(&(f.to_owned(), n));
+                return Err(failed(
+                    &o,
+                    format!(
+                        "{} GitHub did not say whether the note was posted. Press it again: \
+                         it is finished, and the note is not posted twice.",
+                        ticket_port::says(&o)
+                    ),
+                ));
+            }
+            Pressed::Cut {
+                link,
+                posted,
+                done,
+                why,
+            } => {
+                keep(ticket_chat::Cut::of(action, &step, &done, posted, started));
+                self.keep_cut(t, f, n, login, action, link.as_deref(), logs);
+                return Err(failed(
+                    &why,
+                    format!(
+                        "GitHub took part of the press and stopped: {} Press it again to \
+                         finish it: the note is not posted twice.",
+                        ticket_port::says(&why)
+                    ),
+                ));
+            }
+        };
+        if let Err(e) = self.store.clear_cut(f, n, login) {
+            eprintln!("industry-workshop: {f}: #{n}: {e}");
+        }
+        self.keep_press(
+            t,
+            f,
+            n,
+            login,
+            action,
+            Some(url.as_str()).filter(|u| !u.is_empty()),
+            logs,
+        );
         Ok(url)
+    }
+
+    /// A press cut after its note: the note is kept in the chats as
+    /// written, logged at `url`, with nothing pending, and every page reads
+    /// the ticket afresh.
+    #[allow(clippy::too_many_arguments)]
+    fn keep_cut(
+        &self,
+        t: &Tickets,
+        f: &str,
+        n: u64,
+        login: &str,
+        action: &queue::ticket::Action,
+        url: Option<&str>,
+        logs: Option<i64>,
+    ) {
+        let words = format!("{} (cut short)", ticket_chat::pressed(action, login));
+        let kept = self
+            .store
+            .chat_add(f, n, login, now(), ChatKind::Press, &words)
+            .and_then(|id| url.map_or(Ok(()), |u| self.store.chat_logged(id, u)))
+            .and_then(|()| match (logs, url) {
+                (Some(id), Some(u)) => self.store.chat_logged(id, u),
+                _ => Ok(()),
+            });
+        if let Err(e) = kept {
+            eprintln!("industry-workshop: {f}: #{n}: {e}");
+        }
+        t.read.forget(&(f.to_owned(), n));
+        if let Some(tab) = self.board.tabs.get(f) {
+            tab.sync.notify_one();
+        }
+        let _ = self.board.changes.send(Change::Ticket(f.to_owned(), n));
     }
 
     /// The tail of every press once the factory or GitHub has it: the press
@@ -4851,6 +5093,30 @@ pub fn plain_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ticket the page's ask cannot read whole is read again with less,
+    /// never blank: a note too large is read cut, and more open changes
+    /// than the page reads is read with none, its list empty with `more`.
+    #[tokio::test]
+    async fn a_ticket_too_large_or_closed_by_too_many_changes_is_read_with_less() {
+        use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, World};
+        let world = World::new().ticket(1, |t| t.comment("janit", "words"));
+        for fault in [Fault::TooLarge, Fault::Cut] {
+            let site: Arc<dyn tehas_ports::Site> = Arc::new(
+                Faulty::new(FakeSite::new(&world))
+                    .on(Op::Board(BoardOp::WorkItem), fault)
+                    .times(1),
+            );
+            let item = ticket_port::work_item(&site, 1)
+                .await
+                .unwrap_or_else(|o| panic!("{fault:?}: {o:?}"))
+                .unwrap();
+            match fault {
+                Fault::TooLarge => assert!(item.ticket_comments().more),
+                _ => assert!(item.changes.more && item.changes.items.is_empty()),
+            }
+        }
+    }
 
     #[test]
     fn a_page_carries_a_tag_of_its_bytes() {
