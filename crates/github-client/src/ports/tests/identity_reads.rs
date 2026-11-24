@@ -51,10 +51,17 @@ fn standing(p: &Played, who: &str) -> Result<Standing, Outcome> {
     p.identity(&ours()).standing(&id(who))
 }
 
+/// A role_name, a legacy word, and the standing they are.
+type Row = (
+    Option<&'static str>,
+    Option<&'static str>,
+    Result<Standing, Outcome>,
+);
+
 #[test]
 fn the_rule_of_who_may_act_folds_every_role_github_sends() {
     let malformed = Err(Outcome::Unread(Unread::Malformed));
-    let table: &[(Option<&str>, Option<&str>, Result<Standing, Outcome>)] = &[
+    let table: &[Row] = &[
         // A base role is its own level, whatever the legacy word says.
         (Some("admin"), Some("admin"), Ok(Standing::Admin)),
         (Some("maintain"), Some("write"), Ok(Standing::Maintain)),
