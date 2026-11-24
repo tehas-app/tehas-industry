@@ -574,9 +574,7 @@ impl release::Memory for MwMem {
 fn release_verb(r: &Release) -> ExitCode {
     let operator = millwright::Operator::default();
     let repo = r.repo.clone();
-    let gh = release::Tracker::new(tehas_ports::Actor::Operator, move || {
-        operator.site(&repo)
-    });
+    let gh = release::Tracker::new(tehas_ports::Actor::Operator, move || operator.site(&repo));
     let now = now();
     let today = chrono::DateTime::from_timestamp(now, 0)
         .map(|d| d.format("%Y-%m-%d").to_string())
