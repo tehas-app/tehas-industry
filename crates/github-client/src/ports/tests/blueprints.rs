@@ -406,6 +406,13 @@ fn law_several_edits_are_each_ones() {
     let mut h = items(&site);
     let unsupported = Outcome::Refused(tehas_ports::Refusal::Unsupported);
     let got = h.body_edits_of(&nos, Bound::new(1).unwrap());
+    assert_eq!(got.iter().map(|(n, _)| *n).collect::<Vec<_>>(), nos);
+    assert!(
+        got.iter()
+            .all(|(_, g)| g.as_ref().err() == Some(&unsupported))
+    );
+    let got = h.comment_edits_of(&ids, Bound::new(1).unwrap());
+    assert_eq!(got.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>(), ids);
     assert!(
         got.iter()
             .all(|(_, g)| g.as_ref().err() == Some(&unsupported))
