@@ -15,6 +15,7 @@ use super::site::{GitHub, Options};
 use super::tokens::Tokens;
 use crate::App;
 
+mod activity;
 mod blueprints;
 mod board;
 mod board_cache;
@@ -43,6 +44,7 @@ mod ours;
 mod outcome;
 mod p3;
 mod p3_reads;
+mod prepare_one;
 mod project_markers;
 mod reads;
 mod recorded;

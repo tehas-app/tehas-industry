@@ -436,9 +436,13 @@ impl Handle {
             // A person's own standing on GitHub decides; a write GitHub
             // accepts and does not apply is `Forbidden` from its answer.
             Cred::Person(..) => true,
-            // No operator's tool writes to the code host yet: refused, the
-            // stricter reading, until one does.
-            Cred::Operator(_) | Cred::Deploy(_) | Cred::Anonymous => false,
+            // The operator's tool writes a change's title (`edit_change`
+            // refuses a body or a marker from it) and marks alone (the
+            // millwright's `titles`, slice 16), its own standing on GitHub
+            // deciding; anything else stays refused, the stricter reading,
+            // until a tool needs it.
+            Cred::Operator(_) => matches!(op, Op::EditChange | Op::MarkChange | Op::UnmarkChange),
+            Cred::Deploy(_) | Cred::Anonymous => false,
         };
         if ok { Ok(()) } else { Err(Outcome::Forbidden) }
     }
@@ -929,6 +933,14 @@ impl CodeHostWrites for Handle {
         body: Option<&str>,
         markers: &MarkerEdit,
     ) -> Got<WebLink> {
+        // The operator writes a change's title alone (the millwright's
+        // `titles`): a body or a marker from its tool is `Forbidden`
+        // before any request.
+        let text = body.is_some() || !markers.set.is_empty() || !markers.drop.is_empty();
+        if matches!(self.cred, Cred::Operator(_)) && text {
+            let refused = self.within().and(Err(Outcome::Forbidden));
+            return self.answered(refused);
+        }
         self.writing(Op::EditChange, |h| h.edit_of(no, title, body, markers))
     }
 
