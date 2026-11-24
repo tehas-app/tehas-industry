@@ -6,7 +6,7 @@
 # `cargo xtask tehas check --branch --again` pulls the commit
 # again and compares.
 branch refactor/coding-standard-v2
-commit 62ce2d2b408ca640a47aed6d21e8642127f21114
+commit 196e14d2834302c6d9cf828d7ebbcfbcdf58e000
 unsigned
 file a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 api/LICENSE
 file ce8e4c1cf12fb10d93644d76ff6819d6fce28a871fa48ada8924d2728f5b6ca3 api/analytics-copy.empty.json
@@ -199,7 +199,7 @@ file 9bd88ce0e1f5d465d26505b0e7928d4015d61df2afc710b28e9db5b1b9b23eb8 console/po
 file 98b527bf3575d1a183ea1e64cbdf41ec91b8819d4160f25ff07c0955498136c0 console/ports/src/outcome.rs
 file 7c52093c374d2464e6bd2bb5842514909a0184dbc0eaae9ff6b5e84b5cc3d227 console/ports/src/report.rs
 file 9270205d562991f06222df1ce306277ee68df907ba71b2b938dc0e0742f07c60 console/ports/src/site.rs
-file 5c14e177cc514e10ccde737fbc17cd66575630bfd4022d45af156792fb8f6b6d console/ports/src/tickets.rs
+file d65cfb05b2dfeeda4cd7b218ee922c13fef2079385392eb61b67259ab316970b console/ports/src/tickets.rs
 file b6950e75ad33371a219e3f3644f424442f32c2b2ed16cae7d38e38a4a4710491 console/ports/src/variant.rs
 file 202e25088f5bf364d460c2508d314a76b0c82f4f75edf2eaf323625eeedb533d console/ports/src/write.rs
 file 880f05939c508c184ca5c5525e34d050fc1d2d813650430a408f98f6dd181f36 console/ports/tests/build.rs
