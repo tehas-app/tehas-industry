@@ -484,6 +484,16 @@ generator's `NOT_PUBLIC` as building.
   own wizard reads it (`crates/wizard/src/workshop.rs`), so it is building
   in 2.x. It is still a line of `api/surface-1.0.txt` and leaves the list
   when `api/surface-2.0.txt` is written, at step I9.
+- Plugin event delivery: **specified, not delivered**
+  (`docs/specs/2026-11-24-plugin-delivery.md`, plan I11). How an event
+  reaches a plugin (tehas's envelope as JSON, held to tehas's
+  `api/event*.schema.json`; a notify run after the fact, or a gate that may
+  hold the step, each with a time limit) and each event as a `hook:` grant
+  a person reviews, checked again on every install, enable and pin move.
+  Plugins are off in 2.0.0 and the owner has promised no plugin surface
+  yet, so industry 2.0 promises none of it: no command, setting, field,
+  schema or grant word, and `api/surface-1.0.txt` names none. Industry
+  delivers no event to a plugin, and its own events reach none.
 
 ## Exit statuses
 
