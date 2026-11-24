@@ -26,6 +26,10 @@
 //! Slice 3: `ledger`, the file `Ledger` of one trust domain; `notices`, its
 //! one-line notices; `health`, the watch over both.
 //!
+//! Slice 9: `board`, the joined reads (`Board`) on slices 4 and 5's
+//! handle and mappings, and `board_cache`, what it keeps between reads.
+//! No route reaches it yet: the wiring gives `Site::board` its handle.
+//!
 //! Slice 7, the engineer first: `blocking` and `Handles` for a consumer,
 //! and `Interim`, the engineer's old REST reads behind the code host and
 //! tickets ports. It goes once the adapter's code host answers `change`
@@ -40,6 +44,9 @@
 )]
 
 mod blueprints;
+// The board and the cache of its reads (slice 9).
+mod board;
+mod board_cache;
 mod bridge;
 mod callers;
 mod code_host;
