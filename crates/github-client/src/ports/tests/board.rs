@@ -1178,7 +1178,9 @@ fn every_failure_of_open_changes_is_its_outcome() {
             (closing_q(&[7]), ok(&closing)),
         ],
         run,
-        unlike: Vec::new(),
+        // A passing failure of the page, or one that does not read, is
+        // read again light (board_changes shows it).
+        unlike: vec![(0, "502"), (0, "late"), (0, "malformed")],
     });
 }
 

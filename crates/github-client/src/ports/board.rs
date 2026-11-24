@@ -47,7 +47,18 @@
 //! a part (more files or closing issues than it gives) has that part read
 //! apart, for that change alone: its files by REST (asked again with their
 //! ETag), its blueprints by one question of several. A filter of numbers,
-//! which is not read in pages, reads every change's parts apart. An ask of
+//! which is not read in pages, reads every change's parts apart. Files
+//! from the page are not kept with an ETag: they come with the head they
+//! belong to, and a GraphQL page has no ETag to ask again with. The
+//! closing issues are asked twice on purpose: the digest's own count of
+//! a hundred, by number, names what a change closes for every caller and
+//! for siblings; the page's five carry what a blueprint is read with, and
+//! are taken only where they are the digest's, told by the repository's
+//! id. Pages with the parts that fail as a passing outage, an answer that
+//! does not read (GitHub's resource limits, a part null with its error)
+//! or a list that moved are read again light, as slice 9 read them: the
+//! answer is never kept, as no `open_changes` answer is. The pages stop at
+//! the same thousand changes as the light list's, forty of 25. An ask of
 //! each change's activity is `Refused(Unsupported)` before any request: the
 //! code host's events are not read yet (slice 4 answers `activity` the
 //! same way).
@@ -347,7 +358,7 @@ pub(crate) fn parts_fields(files: Option<Bound>, closing: bool) -> String {
     }
     if closing {
         parts.push(format!(
-            "closing: closingIssuesReferences(first: {CLOSING_IN_LIST}) {{ totalCount nodes {{ __typename number repository {{ nameWithOwner }} {} }} }}",
+            "closing: closingIssuesReferences(first: {CLOSING_IN_LIST}) {{ totalCount nodes {{ __typename number repository {{ databaseId nameWithOwner }} {} }} }}",
             closing_fields()
         ));
     }
@@ -507,6 +518,13 @@ struct FileNode {
 /// The blueprints a change closes, each with its ticket's digest.
 type Closed = Vec<(Blueprint, Option<TicketDigest>)>;
 
+/// A closing issue of the list's page: its number and its repository's id.
+#[derive(Deserialize)]
+struct ClosingHead {
+    number: u64,
+    repository: HereNode,
+}
+
 /// One file of a change as the list's page gives it.
 #[derive(Deserialize)]
 struct ListedFile {
@@ -544,6 +562,14 @@ impl Paged for InList {
             },
         )
     }
+}
+
+/// Whether a failure of the pages with the parts is one the light list
+/// may answer: a passing outage, an answer that does not read, or a list
+/// that moved. A refusal of the credential, a spent pool or a cut answers
+/// the light list alike, so it is the answer.
+fn light_again(o: &Outcome) -> bool {
+    matches!(o, Outcome::Unavailable { .. }) || *o == MALFORMED || *o == INCONSISTENT
 }
 
 /// A change's files from the list's page: whole when the page holds every
@@ -1403,10 +1429,12 @@ impl Work {
     /// None when the page holds less than every closing issue (a count
     /// past what it holds, a node missing, no count), or when this
     /// project's issues among them are not `here`: then they are read
-    /// apart. An issue of another project is left out, as `here` leaves it.
+    /// apart. An issue of another repository than `repo` (by its id, as
+    /// `nested_closers` tells them) is left out, as `here` leaves it.
     fn closing_in_list(
         &mut self,
         here: &[BlueprintNo],
+        repo: u64,
         page: Option<Page<Typed>>,
     ) -> Got<Option<Closed>> {
         let Some(page) = page else {
@@ -1421,10 +1449,10 @@ impl Work {
             let Some(node) = node else {
                 return Ok(None);
             };
-            let Ok(head) = from_node::<Head>(&node) else {
+            let Ok(head) = from_node::<ClosingHead>(&node) else {
                 return Ok(None);
             };
-            if self.items.mine(&head.repository) {
+            if head.repository.database_id == repo {
                 mine.push((head.number, node));
             }
         }
@@ -1450,7 +1478,11 @@ impl Work {
 
     /// The changes `ask` names with what it asks of each: the files and
     /// closing blueprints in the list's pages, a change whose page holds
-    /// less (or a filter of numbers) read apart.
+    /// less (or a filter of numbers) read apart. Pages with the parts that
+    /// fail as a passing outage, an answer that does not read (GitHub's
+    /// resource limits, a part null with its error) or a list that moved
+    /// are read again as slice 9 read them: the list alone, every part
+    /// apart.
     fn open_changes_of(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
         if ask.activity.is_some() {
             return Err(Outcome::Refused(Refusal::Unsupported));
@@ -1458,21 +1490,32 @@ impl Work {
         let in_list = match ask.files.is_some() || ask.closing {
             true => {
                 let parts = parts_fields(ask.files, ask.closing);
-                self.items.settled(|me| {
+                let got = self.items.settled(|me| {
                     me.h.changes_with::<InList>(&ask.filter, bound, PARTS_PAGE, &parts)
-                })?
+                });
+                match got {
+                    Err(o) if light_again(&o) => {
+                        self.items.h.within()?;
+                        None
+                    }
+                    got => got?,
+                }
             }
             false => None,
         };
-        let (changes, parts): (Vec<ChangeDigest>, Vec<Option<Parts>>) = match in_list {
-            Some(read) => read.into_iter().map(|(c, p)| (c, Some(p))).unzip(),
+        let (changes, parts, repo): (Vec<ChangeDigest>, Vec<Option<Parts>>, u64) = match in_list {
+            Some(read) => {
+                let (changes, parts) = read.taken.into_iter().map(|(c, p)| (c, Some(p))).unzip();
+                (changes, parts, read.repo)
+            }
             None => {
                 let changes = self
                     .items
                     .settled(|me| me.h.changes_of(&ask.filter, bound))?
                     .into_items();
                 let parts = changes.iter().map(|_| None).collect();
-                (changes, parts)
+                // No page holds a part, so no closer is told by its id.
+                (changes, parts, 0)
             }
         };
         let open: Option<Vec<ChangeDigest>> = match ask.siblings {
@@ -1509,7 +1552,7 @@ impl Work {
                 None => None,
             };
             let closing = match ask.closing {
-                true => match self.closing_in_list(&here, closing_page)? {
+                true => match self.closing_in_list(&here, repo, closing_page)? {
                     Some(closing) => closing,
                     None => self.closing_of(&here)?,
                 },

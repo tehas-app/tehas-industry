@@ -223,6 +223,13 @@ pub(crate) trait Paged: serde::de::DeserializeOwned {
 /// The pull requests a page read took, each with its parts.
 pub(crate) type Taken<P> = Vec<(ChangeDigest, P)>;
 
+/// What `changes_with` read: the repository's id its pages gave, and the
+/// pull requests it took.
+pub(crate) struct Listed<P> {
+    pub(crate) repo: u64,
+    pub(crate) taken: Taken<P>,
+}
+
 impl Paged for Node {
     type Parts = ();
     fn split(self) -> (Node, ()) {
@@ -666,7 +673,7 @@ impl Handle {
             return self.by_numbers(filter, bound, &project);
         }
         let (query, ask) = changes_ask(&owner, &name, filter)?;
-        let taken = self.pulls_paged::<Node>(filter, bound, &query, ask, PAGES_MAX)?;
+        let (_, taken) = self.pulls_paged::<Node>(filter, bound, &query, ask, PAGES_MAX)?;
         Ok(Whole::new(taken.into_iter().map(|(d, ())| d).collect()))
     }
 
@@ -681,7 +688,7 @@ impl Handle {
         bound: Bound,
         page: usize,
         parts: &str,
-    ) -> Result<Option<Taken<N::Parts>>, Outcome> {
+    ) -> Result<Option<Listed<N::Parts>>, Outcome> {
         if !filter.numbers.is_empty() && !matches!(filter.author, Some(Author::Me)) {
             return Ok(None);
         }
@@ -690,10 +697,11 @@ impl Handle {
         let pages = u32::try_from((PAGES_MAX as usize * PAGE).div_ceil(page.max(1)))
             .map_err(|_| malformed())?;
         self.pulls_paged::<N>(filter, bound, &query, ask, pages)
-            .map(Some)
+            .map(|(repo, taken)| Some(Listed { repo, taken }))
     }
 
-    /// The pages of `query`, as `changes_of` reads them, at most `pages_max`.
+    /// The pages of `query`, as `changes_of` reads them, at most
+    /// `pages_max`, and the repository's id they give.
     fn pulls_paged<N: Paged>(
         &mut self,
         filter: &ChangeFilter,
@@ -701,12 +709,13 @@ impl Handle {
         query: &str,
         mut ask: ChangesAsk,
         pages_max: u32,
-    ) -> Result<Taken<N::Parts>, Outcome> {
+    ) -> Result<(u64, Taken<N::Parts>), Outcome> {
         let project = format!("{}/{}", self.shared.owner, self.shared.name);
         let mut taken = Vec::new();
         let mut numbers = BTreeSet::new();
         let mut cursors = BTreeSet::new();
         let mut total = None;
+        let mut repo_id = None;
         let since = since(filter);
         for pages in 1.. {
             let data: Data<N> = self.graphql_read(query, &ask)?;
@@ -718,6 +727,9 @@ impl Handle {
                 _ => None,
             };
             let repo = data.repository.ok_or_else(malformed)?;
+            if *repo_id.get_or_insert(repo.id) != repo.id {
+                return Err(Outcome::Unread(Unread::Inconsistent));
+            }
             let list = repo.pulls;
             if *total.get_or_insert(list.total) != list.total {
                 return Err(Outcome::Unread(Unread::Inconsistent));
@@ -761,7 +773,7 @@ impl Handle {
             }
         }
         taken.sort_by_key(|(d, _)| d.no);
-        Ok(taken)
+        Ok((repo_id.unwrap_or_default(), taken))
     }
 }
 
