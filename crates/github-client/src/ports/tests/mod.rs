@@ -29,6 +29,7 @@ mod marker_text;
 mod outcome;
 mod p3;
 mod p3_reads;
+mod project_markers;
 mod reads;
 mod replay;
 mod samples;

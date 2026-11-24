@@ -15,7 +15,7 @@
 //! route to this handle once slices 4 and 5 land; until then a handle is
 //! made with `GitHub::port`.
 
-mod changes;
+pub(crate) mod changes;
 mod checks;
 mod recent;
 

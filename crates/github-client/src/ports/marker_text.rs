@@ -39,7 +39,7 @@
 use std::num::NonZeroU64;
 
 use serde_json::json;
-use tehas_ports::{BlueprintNo, KeyText, Marker, MarkerKind, Ref, TicketKey};
+use tehas_ports::{BlueprintNo, KeyText, MarkName, Marker, MarkerKey, MarkerKind, Ref, TicketKey};
 
 use super::words::{self, MarkerRow};
 
@@ -204,6 +204,9 @@ pub(crate) fn read(body: &str, item: Option<BlueprintNo>) -> Read {
     let mut found = wrapped(body, &lines, &dead, rows, &wrap, item);
     let bare = bare(body, &lines, &dead, &found, rows, &wrap, item);
     found.extend(bare);
+    found.extend(hold(body, &lines));
+    let om = fingerprints(body, &lines, &dead, &wrap);
+    found.extend(om);
     found.sort_by_key(|f| f.at);
     let spans: Vec<(usize, usize)> = found.iter().filter_map(|f| f.span).collect();
     let mut markers: Vec<Marker> = found.into_iter().filter_map(|f| f.marker).collect();
@@ -212,6 +215,171 @@ pub(crate) fn read(body: &str, item: Option<BlueprintNo>) -> Read {
         text: without(body, &lines, &spans),
         markers,
     }
+}
+
+/// Industry's own markers, as industry 1.0 wrote them, read here as the
+/// ports' `Marker::Project`: the adapter is their one reader. Each 1.0 form
+/// keeps 1.0's reading where a sample shows it.
+///
+/// - The hold, `industry:hold` with `by` and, when it waited on tickets,
+///   `waited_on`: a comment's first line (`project_line`, 1.0's rule).
+/// - om's fingerprint, `tehas-om` with `fingerprint`, 16 lower-case hex: on
+///   any line outside a quote and code, found by its fingerprint.
+/// - The millwright's own question, the millwright's word with `asked` and
+///   its key alone: on any line outside a quote and code, found by its key.
+pub(crate) const HOLD: &str = "industry:hold";
+/// om's fingerprint marker.
+pub(crate) const OM: &str = "tehas-om";
+/// The field of om's marker, and of its key.
+const FINGERPRINT: &str = "fingerprint";
+/// The millwright's own question, as a project marker.
+pub(crate) const ASKED: &str = "millwright:asked";
+/// The field of the millwright's question, and of its key.
+const ASKED_FIELD: &str = "asked";
+
+/// A project marker of `name` whose `key` names it, its fields as written.
+fn project_of(name: &str, fields: Vec<(String, String)>, key: Option<String>) -> Option<Marker> {
+    Some(Marker::Project {
+        name: MarkName::new(name).ok()?,
+        key: key.and_then(|k| MarkerKey::new(k).ok()),
+        fields,
+    })
+}
+
+fn unreadable_project(name: &str) -> Marker {
+    match MarkName::new(name) {
+        Ok(n) => Marker::Unreadable {
+            kind: MarkerKind::Project(n),
+        },
+        Err(_) => Marker::Unknown,
+    }
+}
+
+/// The millwright's question of `inner`, the text between its word and
+/// the comment's close: `asked=<key>` alone. None for anything else, which
+/// reads by the millwright's row.
+fn asked(inner: &str) -> Option<Marker> {
+    let (name, key) = inner.split_once('=')?;
+    if name != ASKED_FIELD || key.is_empty() || key.contains(char::is_whitespace) {
+        return None;
+    }
+    project_of(
+        ASKED,
+        vec![(ASKED_FIELD.to_owned(), key.to_owned())],
+        Some(format!("{ASKED_FIELD}={key}")),
+    )
+}
+
+/// A project marker of `name` that opens `text`, and the text after its
+/// line, by industry 1.0's rule for a hold. It is one when the first line
+/// that is not blank, with any quote marks (`>`) and spaces before it taken
+/// off, begins the comment's opening and `name`: such a comment was meant
+/// as one, so it is `Unreadable` of its kind unless that line is the
+/// first, ends in the comment's close and holds only `field=value` words.
+/// A quoted hold is unreadable, not text, as 1.0 read it. GitHub keeps a
+/// comment typed in its web editor with CRLF endings; 1.0 took this line
+/// with `lines()`, which drops the `\r`.
+pub(crate) fn project_line<'t>(text: &'t str, name: &MarkName) -> Option<(Marker, &'t str)> {
+    let wrap = wrap()?;
+    let open = format!("{}{}", wrap.open, name.as_str());
+    let meant = text
+        .lines()
+        .map(|l| l.trim_start_matches(|c: char| c == '>' || c.is_whitespace()))
+        .find(|l| !l.is_empty())
+        .is_some_and(|l| l.starts_with(&open));
+    if !meant {
+        return None;
+    }
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let first = first.strip_suffix('\r').unwrap_or(first);
+    let fields = first
+        .strip_prefix(&open)
+        .and_then(|l| l.strip_suffix(wrap.close))
+        .and_then(|words| {
+            words
+                .split_whitespace()
+                .map(|w| w.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
+                .collect::<Option<Vec<_>>>()
+        });
+    let marker = match fields {
+        Some(fields) => Marker::Project {
+            name: name.clone(),
+            key: None,
+            fields,
+        },
+        None => Marker::Unreadable {
+            kind: MarkerKind::Project(name.clone()),
+        },
+    };
+    Some((marker, rest))
+}
+
+/// The hold of a text, by 1.0's rule (`project_line`). Its line is taken
+/// out of the text when it is the first; a hold meant on a later line, as
+/// a quoted one, is unreadable and its words stay.
+fn hold(body: &str, lines: &[Line]) -> Option<Found> {
+    let name = MarkName::new(HOLD).ok()?;
+    let (marker, _) = project_line(body, &name)?;
+    let first = lines.first()?;
+    let on_first = wrap().is_some_and(|w| body[first.start..first.end].starts_with(w.open));
+    let span = on_first.then_some((first.start, first.next));
+    Some(Found {
+        at: if on_first { first.start } else { 0 },
+        span,
+        shadow: span.unwrap_or((0, 0)),
+        marker: Some(marker),
+    })
+}
+
+/// om's fingerprint markers outside a quote and code: exactly the comment
+/// with `fingerprint=` and 16 lower-case hex digits, else unreadable of
+/// om's kind. Each is taken out of the text.
+fn fingerprints(body: &str, lines: &[Line], dead: &[(usize, usize)], wrap: &Wrap) -> Vec<Found> {
+    let open = format!("{}{OM} ", wrap.open);
+    let mut out = Vec::new();
+    for (at, _) in body.match_indices(&open) {
+        if within(dead, at) {
+            continue;
+        }
+        let Some(line) = lines.iter().find(|l| (l.start..l.end).contains(&at)) else {
+            continue;
+        };
+        let rest = &body[at + open.len()..line.end];
+        let Some(close) = rest.find(wrap.close) else {
+            out.push(Found {
+                at,
+                span: None,
+                shadow: (at, line.end),
+                marker: Some(unreadable_project(OM)),
+            });
+            continue;
+        };
+        let end = at + open.len() + close + wrap.close.len();
+        let print = rest[..close]
+            .trim_end()
+            .strip_prefix(FINGERPRINT)
+            .and_then(|r| r.strip_prefix('='))
+            .filter(|v| {
+                v.len() == 16
+                    && v.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            });
+        let marker = match print {
+            Some(v) if rest[..close].ends_with(' ') => project_of(
+                OM,
+                vec![(FINGERPRINT.to_owned(), v.to_owned())],
+                Some(format!("{FINGERPRINT}={v}")),
+            ),
+            _ => None,
+        };
+        out.push(Found {
+            at,
+            span: Some((at, end)),
+            shadow: (at, end),
+            marker: Some(marker.unwrap_or_else(|| unreadable_project(OM))),
+        });
+    }
+    out
 }
 
 /// One line: where it starts, where its text ends, and where the next line
@@ -564,7 +732,19 @@ fn wrapped(
         };
         let whole = &body[at..end];
         let mut span = (at, end);
+        let asked = row
+            .filter(|r| r.kind == MarkerKind::Millwright)
+            .and_then(|r| {
+                whole
+                    .strip_prefix(wrap.open)?
+                    .strip_prefix(r.word)?
+                    .strip_suffix(wrap.close)?
+                    .strip_suffix(' ')?
+                    .strip_prefix(' ')
+            })
+            .and_then(asked);
         let marker = match row {
+            _ if asked.is_some() => asked.unwrap_or(Marker::Unknown),
             None => unread(word, rows),
             Some(row) => {
                 let values = whole

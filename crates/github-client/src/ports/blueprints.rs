@@ -19,7 +19,7 @@ use serde::Deserialize;
 use tehas_ports::{
     ALL_MAX, Attachment, AttachmentId, Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo,
     Blueprints, Bound, ChangeToken, Comment, CommentId, Cursor, Depth, Did, Edit, Got, Outcome,
-    Refusal, Relation, Took, WebLink, Whole, Within,
+    Refusal, Took, WebLink, Whole, Within,
 };
 
 use super::issue_reads::{
@@ -249,20 +249,6 @@ pub(crate) fn attachments_of(text: &str) -> Vec<Attachment> {
     out
 }
 
-/// How GitHub words an author's relation to the project. A word this
-/// copy does not know is `Unknown`, which counts as none of them.
-fn relation(word: &str) -> Relation {
-    match word {
-        "OWNER" => Relation::Owner,
-        "MEMBER" => Relation::Member,
-        "COLLABORATOR" => Relation::Collaborator,
-        "CONTRIBUTOR" | "FIRST_TIMER" | "FIRST_TIME_CONTRIBUTOR" | "MANNEQUIN" | "NONE" => {
-            Relation::Outside
-        }
-        _ => Relation::Unknown,
-    }
-}
-
 impl Items {
     /// The one reading of a comment of blueprint `no`.
     fn comment(&self, c: &CommentNode, no: BlueprintNo, cut: bool) -> Got<Comment> {
@@ -411,7 +397,10 @@ impl Items {
         b.body = read.text;
         b.open = open;
         b.author = node.author.as_ref().map(account);
-        b.author_relation = node.author_association.as_deref().map(relation);
+        b.author_relation = node
+            .author_association
+            .as_deref()
+            .map(super::code_host::changes::relation);
         b.editor = editor;
         b.edited = edited;
         b.markers = read.markers;
