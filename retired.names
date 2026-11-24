@@ -973,11 +973,11 @@ blocked::Marker	#1685
 # shapes go: decide.rs's Pull and record.rs's Pr read ChangeDigest and
 # Change, and its GitHub traits give way to the code host and tickets ports
 # over a Site its caller gives.
-\bdecide::Pull\b	#PRNUM
-\bPull::from_rest\b	#PRNUM
-\brecord::Pr\b	#PRNUM
-\bPr::from_rest\b	#PRNUM
-\bPrFile\b	#PRNUM
-\brecord::Comment\b	#PRNUM
-\bfinder::Github\b	#PRNUM
-\bPullApi\b	#PRNUM
+\bdecide::Pull\b	#1690
+\bPull::from_rest\b	#1690
+\brecord::Pr\b	#1690
+\bPr::from_rest\b	#1690
+\bPrFile\b	#1690
+\brecord::Comment\b	#1690
+\bfinder::Github\b	#1690
+\bPullApi\b	#1690
