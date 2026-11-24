@@ -190,6 +190,11 @@ pub trait Runner {
     ) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
         crate::github::site(self, repo, reach)
     }
+    /// The login the App `app` acts under, `<slug>[bot]`: github-client's
+    /// App setup on [`Runner::github_api`]. A fake answers it instead.
+    fn app_login(&self, app: &crate::github::App) -> Result<String, String> {
+        github_client::app::login(&self.github_api(), crate::github::AGENT, app)
+    }
 }
 
 pub struct System;

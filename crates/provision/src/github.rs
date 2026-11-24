@@ -20,10 +20,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use github_client::ports::{self, Handles};
-use github_client::{Bytes, Client, Failure, Full, Http, Method};
 use tehas_ports::{
-    Actor, Caller, CodeHost, CommitId, FileName, Got, Outcome, ProjectName, Release,
-    Scope as PortScope, Secret, Site, TagName, Unread,
+    Actor, Caller, CodeHost, CommitId, Facts, FileName, Got, MarkSpec, Outcome, ProjectName,
+    Release, Scope as PortScope, Secret, Site, TagName, Unread,
 };
 
 pub use github_client::app::{App, Scope};
@@ -106,13 +105,21 @@ fn reader(h: &Handles, reach: &Reach) -> Actor {
     }
 }
 
+/// What GitHub shows a stranger of `repo`: `CodeHost::facts` as
+/// `Actor::Anonymous`, with no credential, so it sees no more than a
+/// stranger does. Err: no site could be made: why.
+pub fn stranger_facts<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<Got<Facts>, String> {
+    ports::on_own_runtime(
+        || r.code_host_site(repo, Reach::Anonymous),
+        ports::HOST,
+        |h| h.code_host(&Actor::Anonymous)?.facts(),
+    )
+}
+
 /// Whether a stranger can read `repo`: GitHub shows it with no credential.
 /// Any other answer, or none, counts as private.
 pub fn is_public<R: Runner + ?Sized>(r: &R, repo: &str) -> bool {
-    pass(r, repo, Reach::Anonymous, "", |h| {
-        h.code_host(&Actor::Anonymous)?.facts()
-    })
-    .is_ok_and(|f| f.public)
+    stranger_facts(r, repo).is_ok_and(|got| got.is_ok_and(|f| f.public))
 }
 
 /// The installation of the App on `repo`'s owner (`owner/name`). Asked
@@ -122,9 +129,26 @@ pub fn installation<R: Runner + ?Sized>(r: &R, a: &App, repo: &str) -> Result<u6
     github_client::app::installation(&r.github_api(), AGENT, a, repo)
 }
 
-/// The login the App acts under, `<slug>[bot]`.
+/// The login the App acts under, `<slug>[bot]`: the App's setup, asked
+/// through the runner (`Runner::app_login`), so a test answers it.
 pub fn login<R: Runner + ?Sized>(r: &R, a: &App) -> Result<String, String> {
-    github_client::app::login(&r.github_api(), AGENT, a)
+    r.app_login(a)
+}
+
+/// A project's own mark on `repo` (`owner/name`) made, or its colour and
+/// text put back as `spec` gives them: `TicketWrites::ensure_mark` as the
+/// App, with an agent's token over that one repository.
+pub fn ensure_mark<R: Runner + ?Sized>(
+    r: &R,
+    a: &App,
+    repo: &str,
+    spec: MarkSpec,
+) -> Result<(), String> {
+    let what = format!("the label {} on {repo}", spec.name.as_str());
+    pass(r, repo, Reach::App(a.clone()), &what, move |h| {
+        h.ticket_writes(&Actor::Ours(PortScope::Agent))?
+            .ensure_mark(&spec)
+    })
 }
 
 /// The ports' scope of a 1.x scope's permissions: code read is `Files`,
@@ -478,40 +502,5 @@ pub fn tarball<R: Runner + ?Sized>(
         let actor = reader(h, &by);
         let mut code = h.code_host(&actor)?;
         into_file(&to, disk, |f| code.archive(&at, DOWNLOAD_MAX, f))
-    })
-}
-
-// What the concierge's setup still asks by 1.x's calls, until it moves
-// onto the ports with the rest of service-containers (slice 22c): the
-// App's client, the bridge for it, and an anonymous read of a repository.
-
-/// The industry's one App, at the API root `r` names.
-pub fn app<R: Runner + ?Sized>(r: &R, app: &App) -> Client {
-    Client::new(AGENT, app.clone()).with_api(&r.github_api())
-}
-
-/// `work` run to its end from a program that is not async.
-pub fn blocking<T: Send>(
-    work: impl Future<Output = Result<T, String>> + Send,
-) -> Result<T, String> {
-    github_client::blocking(work).unwrap_or_else(|| Err("GitHub could not be asked".to_owned()))
-}
-
-/// An anonymous GET of `path` under the API root: its status and body. It
-/// carries no credential, so it sees what a stranger sees.
-pub fn get_anonymous<R: Runner + ?Sized>(r: &R, path: &str) -> Result<(u16, Bytes), String> {
-    let url = format!("{}{path}", r.github_api().trim_end_matches('/'));
-    blocking(async {
-        let http = Http::new(AGENT);
-        let req = http
-            .request(Method::GET, &url, "application/vnd.github+json")
-            .body(Full::new(Bytes::new()))
-            .map_err(|_| "the request could not be made".to_owned())?;
-        match http.exchange(req).await {
-            Ok(a) => Ok((a.status, a.body)),
-            Err(Failure::Unreached) => Err("GitHub could not be reached".to_owned()),
-            Err(Failure::BrokeOff) => Err("GitHub's answer could not be read".to_owned()),
-            Err(Failure::Late) => Err("GitHub did not answer in time".to_owned()),
-        }
     })
 }

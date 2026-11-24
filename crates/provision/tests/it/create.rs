@@ -35,16 +35,11 @@ const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-ap
 const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
-const APP_TOKEN: &str = common::MINTED;
+/// The start of every token tehas's fake World mints for the App.
+const APP_TOKEN: &str = "minted-";
 /// The version of industry an install is given: the binary's, passed in,
 /// and no crate's, so a read of a crate's own version fails the tests.
 const INDUSTRY_VERSION: &str = "9.8.7";
-/// How industry asks GitHub for a token of the app's installation.
-const MINT: &str = "POST /app/installations/174742089/access_tokens";
-/// How industry looks up the app's installation on the release repository's owner.
-const LOOKUP: &str = "GET /repos/";
-/// How industry asks GitHub who the app is.
-const APP_LOGIN: &str = "GET /app";
 const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]}}}"#;
 
 /// The end of the line that asks the console of the machine's release for
@@ -74,7 +69,8 @@ struct Fake {
     /// The machine's files by path, a directory as None: what the pushes
     /// and the factory user's file commands leave there.
     files: RefCell<BTreeMap<String, Option<String>>>,
-    github: common::GitHub,
+    /// The App each login was asked of, by its ID (the App's setup).
+    logins: RefCell<Vec<u64>>,
     /// The code host tehas's releases are read from (I4 slice 22b).
     code: Code,
 }
@@ -310,20 +306,10 @@ impl Fake {
                 ..Output::default()
             });
         }
-        let minted = format!(r#"{{"token":"{APP_TOKEN}","expires_at":"2030-01-01T00:00:00Z"}}"#);
         let stdout = sized
             .iter()
             .find(|(starts, _)| line.starts_with(starts))
             .map(|(_, out)| (*out).to_owned())
-            // The app's installation and its token, unless a test answers otherwise.
-            .or_else(|| {
-                line.starts_with(LOOKUP)
-                    .then(|| r#"{"id":174742089}"#.to_owned())
-            })
-            .or_else(|| line.starts_with(MINT).then_some(minted))
-            .or_else(|| {
-                (line == APP_LOGIN).then(|| r#"{"slug":"acme-industry","id":5452597}"#.to_owned())
-            })
             .map(String::into_bytes)
             .unwrap_or_default();
         Ok(self.answered(line).unwrap_or(Output {
@@ -340,7 +326,19 @@ impl Fake {
 
 impl Runner for Fake {
     fn github_api(&self) -> String {
-        self.github.url()
+        // Nothing listens there: no test reaches GitHub.
+        "http://127.0.0.1:9".to_owned()
+    }
+
+    /// The App's login, as GitHub gives it: the factory's own App
+    /// (`FACTORY_APP_ID`) or industry's.
+    fn app_login(&self, app: &provision::github::App) -> Result<String, String> {
+        self.logins.borrow_mut().push(app.id);
+        Ok(if app.id == FACTORY_APP_ID {
+            "acme-web-app[bot]".to_owned()
+        } else {
+            "acme-industry[bot]".to_owned()
+        })
     }
 
     fn code_host_site(
@@ -2580,14 +2578,11 @@ fn create_writes_only_the_app_id() {
     for gone in ["other-app", "GH_TOKEN", "older than"] {
         assert!(!env.contains(gone), "{gone} in {env}");
     }
-    let asked = fake.github.lines();
     assert!(
-        !asked
-            .iter()
-            .any(|c| c == &format!("{LOOKUP}acme/web/installation")),
-        "nothing is looked up for tehas: {asked:#?}"
+        fake.logins.borrow().is_empty(),
+        "nothing is looked up for tehas: {:?}",
+        fake.logins.borrow()
     );
-    assert!(!asked.iter().any(|c| c == APP_LOGIN), "{asked:#?}");
     let pushed = fake.pushed.borrow();
     let (_, tokens) = pushed
         .iter()
@@ -4340,7 +4335,7 @@ fn create_gives_a_factory_its_own_app_and_industrys_app_as_its_millwright() {
         "{env}"
     );
     assert!(
-        fake.github.lines().iter().any(|c| c == APP_LOGIN),
+        fake.logins.borrow().contains(&APP_ID),
         "industry's login is looked up"
     );
     let pushed = fake.pushed.borrow();

@@ -12,16 +12,15 @@ use github_client::ports::HOST;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::{
-    App, Reach, Scope, ambient_token, download_release, get_anonymous, is_public, mint, mint_read,
-    release_files_if_any,
+    App, Reach, Scope, ambient_token, download_release, ensure_mark, is_public, mint, mint_read,
+    release_files_if_any, stranger_facts,
 };
-use serde_json::json;
 use tehas_ports::fake::{Asked, FakeSite, MemoryTokens, World};
 use tehas_ports::{
-    Actor, Body, Caller, Covers, NewRelease, ProjectName, Scope as PortScope, Site, SiteId, TagName,
+    Actor, Body, Caller, Colour, Covers, MarkName, MarkSpec, NewRelease, ProjectName,
+    Scope as PortScope, Site, SiteId, TagName, Write,
 };
 use testing::TestDir;
-use testing::fake_http::{self, Fake};
 
 /// A key made for these tests alone.
 const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
@@ -232,18 +231,38 @@ fn a_release_file_lands_whole_under_its_name() {
     assert!(!dir.join("tehas.tar.gz.part").exists());
 }
 
+/// A stranger's view of a repository is `CodeHost::facts` as
+/// `Actor::Anonymous`, on a site that holds no credential.
 #[test]
-fn an_anonymous_read_carries_no_credential() {
-    let f: Fake = fake_http::start();
-    f.set("/zen", 200, &json!({"private": false}));
-    let l = Laptop::new(&f.url, None);
-    let (status, body) = get_anonymous(&l, "/zen").unwrap();
-    assert_eq!(status, 200);
-    assert_eq!(&body[..], br#"{"private":false}"#);
-    let seen = f.seen();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].header("authorization"), None);
-    assert!(seen[0].header("user-agent").is_some());
+fn a_strangers_facts_are_read_with_no_credential() {
+    let h = host(World::new().named("acme/w"));
+    let facts = stranger_facts(&h, "acme/w").unwrap().unwrap();
+    assert!(facts.public);
+    assert_eq!(facts.name.as_str(), "acme/w");
+    assert_eq!(*h.reaches.lock().unwrap(), ["anonymous"]);
+    assert_eq!(h.world.sent_by(&Actor::Anonymous), h.world.sent());
+    let h = host(World::new().named("acme/w").private());
+    assert_eq!(
+        stranger_facts(&h, "acme/w").unwrap(),
+        Err(tehas_ports::Outcome::NotFound)
+    );
+}
+
+/// A project's own label is made as the App, with an agent's token over
+/// the one repository.
+#[test]
+fn a_projects_own_label_is_made_as_the_app() {
+    let h = host(World::new().named("acme/w"));
+    let spec = MarkSpec {
+        name: MarkName::new("concierge").unwrap(),
+        colour: Colour::new("ededed").ok(),
+        about: Some("For a visitor".to_owned()),
+    };
+    ensure_mark(&h, &app(), "acme/w", spec.clone()).unwrap();
+    assert_eq!(*h.reaches.lock().unwrap(), ["app"]);
+    let wrote: Vec<Write> = h.world.wrote().into_iter().map(|w| w.what).collect();
+    assert_eq!(wrote, [Write::EnsureMark(spec)]);
+    assert!(h.world.sent_by(&Actor::Ours(PortScope::Agent)) > 0);
 }
 
 /// A laptop whose `gh auth token` answers `gh` (its exit status and what it

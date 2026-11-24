@@ -1352,6 +1352,40 @@ No public name of the surface changes. `provision::github::release_token`,
 go; they are in `retired.names`. No `factory-api` item changes, so the
 end-to-end tests are not affected.
 
+### The concierge's setup and the fleet's GitHub go through tehas's ports
+
+`industry concierge create` asks whether a stranger sees each served
+repository with `CodeHost::facts` as `Actor::Anonymous`, and makes its
+`concierge` label with `TicketWrites::ensure_mark` as the App, with an
+agent's token over that one repository (I4 slice 22c). The concierge
+service's own gate and tools keep their anonymous reads through
+`github_client::anonymous` until 2.1, a written departure. `industry
+workshop create` reads the App's key with github-client's App setup and
+mints the settings clone's token through the identity port, as 22b's
+`provision::github::mint_read`. `industry-fleet`'s release check reads
+`CodeHost::latest_release` and `release` as the operator, or as a stranger
+when `gh` has no sign-in, and its pull request is
+`CodeHostWrites::open_change` as the operator. What changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A served repository GitHub names otherwise | behaviour | Operators. `industry concierge create` refuses a repository GitHub knows by another name, moved or renamed, and names that name (`GitHub names it example-org/new`), where it refused GitHub's answer that it moved (`GitHub answered 301`) |
+| A visibility read that fails in passing | exit code | Operators. `industry concierge create` stops with exit 1 when GitHub is out of reach, its budget is spent or it failed, where a spent budget (403) and a server's error (5xx) were refused as a setting (78). Not public, not found, a refusal and an answer that does not read stay 78 |
+| The concierge's label | behaviour | Operators. The label is read first and made only when it is missing. One already there gets its colour (`ededed`) and its text put back, where GitHub's 422 was taken as there and the label left as it was. It is made with an agent's token over that one repository, where the token had every permission of the installation over every repository |
+| The words of a failed concierge check or label | log line | Operators. They say the ports' outcome in our words (`ask GitHub about example-org/web: the site could not be reached`, `the label concierge on example-org/web: this actor may not do this`), where they said GitHub's status |
+| The words of the fleet's failed release read | log line | Operators. `reading the latest release failed: the site could not be reached`, and `GitHub has no latest release` for none, where the reason was GitHub's status or the transport's words |
+| The fleet's refused pull request | log line | Operators. The reason is the ports' outcome (`this actor may not do this`), where it was GitHub's status and the start of its message (`GitHub answered 422: Validation Failed`) |
+| The fleet's pull request whose answer was lost | behaviour | Operators. It is asked once, and one that may have been opened is settled by a read with the operator's own credential (22b's operator arm). The advice to look for one on the branch before trying again is said when it may have been opened (a lost answer, a failure after it went out, an answer that does not read), and no longer when GitHub could not be reached, since then nothing went out |
+| A branch or base that is no branch name | behaviour | Operators. `industry-fleet` refuses a branch or a base git would not take before `gh` or GitHub is asked, where GitHub refused it |
+
+No public name of the surface changes. `provision::github::app`,
+`blocking` and `get_anonymous`, `fleet::github::blocking` and
+`service_containers::concierge::public` go; they are in `retired.names`.
+testing's shared fake GitHub of the host's commands (`fake_github_app`)
+goes: the tests read from tehas's fake site over a `World`, and the App's
+login is asked through `Runner::app_login`. No `factory-api` item
+changes, so the end-to-end tests are not affected.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

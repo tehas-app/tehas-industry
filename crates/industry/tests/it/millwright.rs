@@ -1,21 +1,30 @@
 //! The batch millwright acts as the industry's app.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::{Arc, Mutex};
 
 use industry::millwright::{act_as, factories};
 use provision::backend::Output;
 use provision::create::Runner;
-use provision::github::{App, Scope};
+use provision::github::{App, Reach};
 use settings::{Decides, Millwright};
+use tehas_ports::fake::{Asked, FakeSite, MemoryTokens, World};
+use tehas_ports::{Actor, Covers, ProjectName, Scope, Site};
 
 const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
-/// Runs nothing; GitHub is a fake that gives the app's login, its
-/// installation and a token.
-#[derive(Default)]
+/// Runs nothing; the App's login is its setup's answer, and its tokens are
+/// minted by tehas's fake site over a `World` of `acme/api`, which the App
+/// is granted with `acme/web` (I4 slice 22c).
 struct Fake {
-    github: testing::fake_github_app::GitHub,
+    world: World,
+    tokens: Arc<MemoryTokens>,
+    /// The App each login was asked of, by its ID.
+    logins: RefCell<Vec<u64>>,
+    /// Each site's repository and who it acts as.
+    sites: Mutex<Vec<(String, &'static str)>>,
 }
 
 impl Runner for Fake {
@@ -26,7 +35,22 @@ impl Runner for Fake {
         self.ask(p, a)
     }
     fn github_api(&self) -> String {
-        self.github.url()
+        // Nothing listens there: no test reaches GitHub.
+        "http://127.0.0.1:9".to_owned()
+    }
+    fn app_login(&self, app: &App) -> Result<String, String> {
+        self.logins.borrow_mut().push(app.id);
+        Ok("acme-industry[bot]".to_owned())
+    }
+    fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
+        let kind = match reach {
+            Reach::App(_) => "app",
+            Reach::Operator(_) => "operator",
+            Reach::Anonymous => "anonymous",
+        };
+        self.sites.lock().unwrap().push((repo.to_owned(), kind));
+        let tokens: Arc<dyn tehas_ports::TokenStore> = self.tokens.clone();
+        Ok(Arc::new(FakeSite::new(&self.world).with_tokens(tokens)))
     }
 }
 
@@ -58,7 +82,14 @@ fn app() -> App {
 }
 
 fn fake() -> Fake {
-    Fake::default()
+    let world = World::new().named("acme/api").grant(&["acme/web"]);
+    let tokens = Arc::new(MemoryTokens::new(world.clock()));
+    Fake {
+        world,
+        tokens,
+        logins: RefCell::default(),
+        sites: Mutex::default(),
+    }
 }
 
 #[test]
@@ -78,20 +109,29 @@ fn millwright_runs_when_bot_is_me() {
 fn millwright_token_is_scoped() {
     let r = fake();
     let a = act_as(&r, &millwright(), &app()).unwrap();
-    assert_eq!(a.token, testing::fake_github_app::MINTED);
-    let seen = r.github.seen();
-    let lines: Vec<String> = seen.iter().map(|s| s.line()).collect();
+    assert!(a.token.starts_with("minted-"), "{}", a.token);
+    // The login once, then one mint as the App on the first repository's
+    // site, an agent's token over the factories' repositories and no more.
+    assert_eq!(*r.logins.borrow(), [5452597]);
+    assert_eq!(*r.sites.lock().unwrap(), [("acme/api".to_owned(), "app")]);
+    assert_eq!(r.world.sent(), 1);
+    assert_eq!(r.world.sent_by(&Actor::Ours(Scope::Agent)), 1);
+    let kept: Vec<(Covers, Scope)> = r
+        .tokens
+        .asked()
+        .into_iter()
+        .filter_map(|a| match a {
+            Asked::Keep(covers, scope) => Some((covers, scope)),
+            Asked::Forget(..) => None,
+        })
+        .collect();
+    let [(Covers::Projects { projects, .. }, Scope::Agent)] = kept.as_slice() else {
+        panic!("{kept:?}")
+    };
     assert_eq!(
-        lines,
-        [
-            "GET /app",
-            "GET /repos/acme/api/installation",
-            "POST /app/installations/174742089/access_tokens"
-        ]
+        projects.as_slice(),
+        [ProjectName::new("acme/api"), ProjectName::new("acme/web")]
     );
-    let want = Scope::agents(&["api".to_owned(), "web".to_owned()]).json();
-    let sent: serde_json::Value = serde_json::from_str(&seen[2].body).unwrap();
-    assert_eq!(sent, want);
 }
 
 /// The example settings with acme-web at `tag`.

@@ -1212,7 +1212,6 @@ pub(crate) fn word(v: &str) -> bool {
 /// Every problem names the variable, never its value.
 fn workshop_secrets(
     tokens: &str,
-    app_id: u64,
     chat: &settings::Workshop,
     wizard: bool,
     obeya: bool,
@@ -1224,10 +1223,9 @@ fn workshop_secrets(
     let key_name = settings::GITHUB_APP_KEY;
     match value_of(tokens, key_name) {
         None => problems.push(missing(key_name)),
-        Some(b64) => match github_client::app::pem_of_base64(&b64).and_then(|pem| {
-            github_client::app::jwt(app_id, &pem, u64::try_from(net::now()).unwrap_or(0))
-                .map(|_| pem)
-        }) {
+        // github-client's App setup reads the key as an RSA key the App
+        // signs with, with no clock and no request.
+        Some(b64) => match github_client::app::pem_of_base64(&b64) {
             Ok(pem) => out.push((key_name.to_owned(), pem)),
             Err(_) => problems.push(format!(
                 "{key_name}: not the base64 of the App's .pem file (base64 -w0 key.pem)"
@@ -1540,7 +1538,7 @@ pub fn create<R: Runner>(
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let app_id = settings::app_id(s).map_err(Stop::Settings)?;
-    let secret_files = workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), s.obeya_on())?;
+    let secret_files = workshop_secrets(&tokens, chat, s.wizard.is_some(), s.obeya_on())?;
     gate_user(r)?;
     let tools = toolchain_of(toolchain::VENDORED)?;
     let arch = std::env::consts::ARCH;
@@ -1701,20 +1699,9 @@ pub fn create<R: Runner>(
             .strip_prefix("https://github.com/")
             .and_then(|p| p.strip_suffix(".git"))
             .unwrap_or_default();
-        let name = settings_repo
-            .split_once('/')
-            .map(|(_, n)| n)
-            .unwrap_or_default();
-        let scope = github_client::app::Scope::read(&[name.to_owned()]);
-        // The workshop's setup is a host command's.
-        let token = provision::github::mint(
-            r,
-            &app,
-            settings_repo,
-            Some(&scope),
-            github_client::ports::HOST,
-        )
-        .map_err(Stop::Failed)?;
+        // The workshop's setup is a host command's: a token that reads the
+        // settings' code alone, over that one repository.
+        let token = provision::github::mint_read(r, &app, settings_repo).map_err(Stop::Failed)?;
         run_steps(r, &clone_steps(&c, &token), say).map_err(Stop::Failed)?;
     }
     let public = asked(
