@@ -669,7 +669,6 @@ impl Items {
     }
 }
 
-
 /// A 2xx to a state set must name the state asked; else the write was not
 /// applied (`NOT_APPLIED`).
 fn state_held(answer: &Answer, state: &str) -> Did {

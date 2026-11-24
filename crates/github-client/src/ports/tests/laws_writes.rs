@@ -51,8 +51,9 @@ fn label_answer(color: Option<&str>) -> Heard {
 
 /// `EnsureMark` sent twice through `Writes` answers the same receipt and
 /// leaves the label as one send did: the second finds it as the spec says
-/// and sends nothing. `Prepare`, the law's other ticket write, is not
-/// built yet.
+/// and sends nothing. `Prepare`, the law's other ticket write, is held
+/// to the same by `writes_more`'s prepare tests: a project as the table
+/// says reads once and sends nothing.
 #[test]
 fn ensure_mark_is_idempotent_by_its_inputs() {
     let made = Step::Asked(Exchange {

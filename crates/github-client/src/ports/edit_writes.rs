@@ -140,10 +140,19 @@ fn rewritten(
             .iter()
             .any(|(kind, key)| m.kind() == *kind && m.key() == *key)
     };
-    if was.markers.iter().any(|m| restrains(&m.kind()) && dropped(m)) {
+    if was
+        .markers
+        .iter()
+        .any(|m| restrains(&m.kind()) && dropped(m))
+    {
         return Err(invalid());
     }
-    let mut markers: Vec<Marker> = was.markers.iter().filter(|m| !dropped(m)).cloned().collect();
+    let mut markers: Vec<Marker> = was
+        .markers
+        .iter()
+        .filter(|m| !dropped(m))
+        .cloned()
+        .collect();
     for set in &edit.set {
         match markers
             .iter()
@@ -191,7 +200,7 @@ impl Items {
         if !ends_with_folded(base, &format!("/{}/issues", self.project())) {
             return Err(INCONSISTENT);
         }
-        BlueprintNo::new(n).map_err(|_| MALFORMED)
+        BlueprintNo::new(n).ok_or(MALFORMED)
     }
 
     /// A ticket filed: its text and markers as `marker_write` writes them,
@@ -214,7 +223,11 @@ impl Items {
         if new.priority != Priority::Normal || new.parent.is_some() {
             return Err(Outcome::Refused(Refusal::Unsupported));
         }
-        let labels = new.marks.iter().map(label_of).collect::<Got<Vec<String>>>()?;
+        let labels = new
+            .marks
+            .iter()
+            .map(label_of)
+            .collect::<Got<Vec<String>>>()?;
         let kind = new.kind.as_ref().map(kind_name).transpose()?;
         let milestone = new.target.as_ref().map(target_number).transpose()?;
         let body = marker_write::write(text, &new.markers, None)?;
@@ -225,7 +238,10 @@ impl Items {
             milestone,
             kind,
         };
-        let path = format!("/repos/{}/{}/issues", self.h.shared.owner, self.h.shared.name);
+        let path = format!(
+            "/repos/{}/{}/issues",
+            self.h.shared.owner, self.h.shared.name
+        );
         let answer = self.judged_write(Method::POST, path, Some(&filed))?;
         let made: Filed = serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
         let link = self.issue_link(&made.html_url, made.number)?;
