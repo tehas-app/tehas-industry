@@ -120,7 +120,7 @@ struct CommentHeld {
 /// given) with the markers `held` holds changed as `edit` says, composed
 /// and read back by `marker_write::write`. None when neither the text nor
 /// a marker changes: the body is left as it is.
-fn rewritten(
+pub(crate) fn rewritten(
     held: &str,
     text: Option<&str>,
     edit: &MarkerEdit,

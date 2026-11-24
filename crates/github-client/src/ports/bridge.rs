@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use tehas_ports::{
     Actor, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Outcome, Passing, PortName, Sent, Site, TicketWrites, Tickets,
+    Outcome, Passing, Sent, Site, TicketWrites, Tickets,
 };
 
 use super::replay::Hook;
@@ -60,7 +60,8 @@ impl Pass {
     }
 
     pub(crate) fn code_host_writes(&self, by: &Actor) -> Got<Box<dyn CodeHostWrites + Send>> {
-        self.not_yet(by, PortName::CodeHost, true)
+        self.site
+            .code_host_writes_until(by, self.caller, self.deadline)
     }
 
     pub(crate) fn board(&self, by: &Actor) -> Got<Box<dyn Board + Send>> {
@@ -74,11 +75,6 @@ impl Pass {
         live: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         self.site.shared().wire.hook(hook, live)
-    }
-
-    fn not_yet<T>(&self, by: &Actor, port: PortName, write: bool) -> Got<T> {
-        self.site
-            .not_yet(by, self.caller, port, write, self.deadline)
     }
 }
 

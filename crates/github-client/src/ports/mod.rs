@@ -35,6 +35,9 @@
 //! The routes: `Site::board` and a pass's `board` reach `Work` on the
 //! site's one cache (`Shared::board_cache`), and the ticket and blueprint
 //! writes (slice 8) reach `Items` telling that cache of each write.
+//! Slice 10: `code_host_writes`, the code host's writes on slice 4's
+//! handle, telling the same cache of each write; `Site::code_host_writes`
+//! and a pass's reach it.
 //! Slice 13, the loop: `Program`, the ledger, notices and tokens one
 //! program's sites share, each site keeping GitHub's health in that
 //! ledger; `off_runtime`, the bridge for a consumer that holds its sites
@@ -61,6 +64,8 @@ mod board_cache;
 mod bridge;
 mod callers;
 mod code_host;
+// The code host's writes (slice 10).
+mod code_host_writes;
 mod identity;
 mod issue_reads;
 mod keyring;
