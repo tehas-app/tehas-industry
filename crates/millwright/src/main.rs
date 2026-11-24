@@ -610,18 +610,10 @@ fn stale_verb(s: &Stale, stdin: Option<String>) -> ExitCode {
         );
         Vec::new()
     });
-    let found = Gh::ambient()
-        .stale_answer(&s.repo)
-        .and_then(|a| stale::items(&a, &s.login));
-    match found {
-        Ok(items) => {
-            for line in stale::stale(&items, &asks, &s.ignore, hours, now()) {
-                println!("{line}");
-            }
-            ExitCode::SUCCESS
-        }
-        Err(why) => not_read(&s.repo, "stale", &why),
-    }
+    on_operator(&s.repo, "stale", |site, said| async move {
+        let (items, ignore) = stale::read(&site, &said, &s.login, &s.ignore).await?;
+        Ok(stale::stale(&items, &asks, &ignore, hours, now()))
+    })
 }
 
 /// The queue's order and view out of `industry-workshop queue`'s answer.
@@ -664,12 +656,11 @@ fn approvals_verb(a: &Approvals) -> ExitCode {
     };
     let awaiting = queue::awaiting(&order, &view);
     let (read, unread) = approvals::split(&awaiting);
-    let waiting = if read.is_empty() {
+    let numbers = read.to_vec();
+    let waiting = if numbers.is_empty() {
         Ok(Vec::new())
     } else {
-        Gh::ambient()
-            .approvals_answer(&a.repo, read)
-            .and_then(|answer| approvals::waiting(&answer, read))
+        read_waiting(&a.repo, &numbers)
     };
     let waiting = match waiting {
         Ok(w) => w,
@@ -686,6 +677,19 @@ fn approvals_verb(a: &Approvals) -> ExitCode {
         println!("{line}");
     }
     ExitCode::SUCCESS
+}
+
+/// The waiting issues `numbers` of `repo`, read as the operator; what the
+/// read met is said once.
+fn read_waiting(repo: &str, numbers: &[u64]) -> Result<Vec<approvals::Waiting>, String> {
+    let rt = millwright::site_runtime()?;
+    let said = millwright::Said::default();
+    let got = rt.block_on(async {
+        let site = millwright::Operator::default().site(repo)?;
+        approvals::read(&site, &said, numbers).await
+    });
+    millwright::say_once(repo, &said);
+    got
 }
 
 /// Replaces `path` whole, through a file beside it, so a reader never sees
@@ -743,8 +747,21 @@ fn held_verb(o: &OneIssue) -> ExitCode {
     }
 }
 
+/// The line of issue `issue` of `repo`, read as the operator; what the
+/// read met is said once.
+fn read_line(repo: &str, issue: u64) -> Result<overlap::Line, String> {
+    let rt = millwright::site_runtime()?;
+    let said = millwright::Said::default();
+    let got = rt.block_on(async {
+        let site = millwright::Operator::default().site(repo)?;
+        overlap::line(&site, &said, issue).await
+    });
+    millwright::say_once(repo, &said);
+    got
+}
+
 fn overlap_verb(o: &OneIssue) -> ExitCode {
-    let line = match Gh::ambient().line(&o.repo, o.issue) {
+    let line = match read_line(&o.repo, o.issue) {
         Ok(l) => l,
         Err(why) => return not_read(&o.repo, "overlap", &why),
     };

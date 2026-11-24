@@ -1,11 +1,30 @@
 //! Overlap: which running cycles, readied issues and open pull requests
 //! change the files an issue names, so the millwright queues the issue
-//! behind them instead of readying it into a conflict. It reads only GitHub;
-//! the rules are pure functions here. The paths an issue names are read by
-//! the queue's one rule, [`queue::paths`], which the workshop's queue holds
-//! by too.
+//! behind them instead of readying it into a conflict. It reads only GitHub,
+//! through tehas's ports as the operator ([`line`], I4 slice 16); the rules
+//! are pure functions here. The paths an issue names are read by the
+//! queue's one rule, [`queue::paths`], which the workshop's queue holds by
+//! too.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
 
 pub use queue::paths::{meets, path, paths, shared};
+use tehas_ports::{
+    Act, BlueprintNo, BoardAsk, Bound, ChangeAsk, ChangeFilter, Depth, Filter, Mark, Ref, Site,
+    State,
+};
+
+use crate::site::{self, OPERATOR, Said};
+
+/// The most running and readied issues together, and the most open pull
+/// requests, [`line`] reads: past it the line is not read whole, so it is
+/// not read at all.
+pub const LINE_MAX: u32 = 200;
+
+/// The most files of one open pull request [`line`] reads, GitHub's own
+/// most for a pull request's list: one past it fails the read.
+pub const FILES_MAX: u32 = 3000;
 
 /// What GitHub says of the line, as [`overlap`] needs it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -18,7 +37,7 @@ pub struct Line {
     /// the issue once it is readied too.
     pub ready: Vec<Running>,
     /// Open pull requests.
-    pub pulls: Vec<Pull>,
+    pub pulls: Vec<Change>,
 }
 
 /// An open issue ahead of the one checked, with its body.
@@ -28,8 +47,9 @@ pub struct Running {
     pub body: String,
 }
 
+/// An open pull request, with what it changes and closes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pull {
+pub struct Change {
     pub number: u64,
     /// The changed files.
     pub files: Vec<String>,
@@ -120,4 +140,107 @@ pub fn overlap(issue: u64, line: &Line) -> Vec<Found> {
         }
     }
     found
+}
+
+fn bound(n: u32) -> Bound {
+    Bound::from(NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN))
+}
+
+/// What [`overlap`] reads, as the operator: the issue's body
+/// (`Blueprints::blueprint`), the open issues carrying `tehas:running` or
+/// `tehas:ready` with their bodies (`Board::open_work`), and the open pull
+/// requests with their files and what they close
+/// (`Board::open_changes`). An issue that is not there is an error, as is
+/// a line too long to read whole, an item of it that does not read, or a
+/// pull request past [`FILES_MAX`] files.
+pub async fn line(site: &Arc<dyn Site>, said: &Said, issue: u64) -> Result<Line, String> {
+    let no = BlueprintNo::new(issue).ok_or_else(|| format!("#{issue} is no issue number"))?;
+    let running = Mark::State(State::Running);
+    let ready = Mark::Act(Act::Approve);
+    let (r, y) = (running.clone(), ready.clone());
+    let (body, work, changes) = site::pass(site, said, move |h| {
+        let mut reports = Vec::new();
+        let got = (|| {
+            let mut b = h.blueprints(&OPERATOR)?;
+            let body = b.blueprint(no, Depth::Cut { notes: 0 }).map(|b| b.body);
+            reports.extend(b.take_reports());
+            let body = body?;
+            let mut board = h.board(&OPERATOR)?;
+            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+            let mut filter = Filter::default();
+            filter.carrying_any = vec![r, y];
+            ask.filter = filter;
+            let work = board.open_work(&ask, bound(LINE_MAX));
+            let changes = work.and_then(|w| {
+                let ask = ChangeAsk {
+                    filter: ChangeFilter::default(),
+                    files: Some(bound(FILES_MAX)),
+                    closing: false,
+                    siblings: None,
+                    activity: None,
+                };
+                board.open_changes(&ask, bound(LINE_MAX)).map(|c| (w, c))
+            });
+            reports.extend(board.take_reports());
+            let (work, changes) = changes?;
+            Ok((body, work, changes))
+        })();
+        (got, reports)
+    })
+    .await
+    .map_err(|o| site::failed(&format!("#{issue}"), &o))?;
+    let (mut running_list, mut ready_list) = (Vec::new(), Vec::new());
+    for (key, item) in work.items.into_items() {
+        let item = item.map_err(|o| site::failed(&format!("issue {key:?}"), &o))?;
+        let Some(n) = item.ticket.digest.key.same_item() else {
+            continue;
+        };
+        let body = item
+            .blueprints
+            .iter()
+            .find(|b| b.no == n)
+            .map_or_else(|| item.ticket.text.clone(), |b| b.body.clone());
+        let r = Running {
+            number: n.get(),
+            body,
+        };
+        let marks = &item.ticket.digest.marks;
+        if marks.contains(&ready) {
+            ready_list.push(r.clone());
+        }
+        if marks.contains(&running) {
+            running_list.push(r);
+        }
+    }
+    let pulls = changes
+        .into_items()
+        .into_iter()
+        .map(|c| Change {
+            number: c.change.no.get(),
+            files: c
+                .files
+                .map(|f| {
+                    f.into_items()
+                        .into_iter()
+                        .map(|f| f.path.as_str().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            closes: c
+                .change
+                .closes
+                .iter()
+                .filter_map(|r| match r {
+                    Ref::Here(n) => Some(n.get()),
+                    _ => None,
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(Line {
+        body,
+        running: running_list,
+        ready: ready_list,
+        pulls,
+    })
 }
