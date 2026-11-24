@@ -12,6 +12,7 @@ use serde_json::json;
 use tehas_ports::{Actor, At, Covers, PortName, Scope, Secret, SiteId, Token, TokenStore};
 
 use super::super::issue_reads::{self, Items, Var};
+use super::super::pools::GRAPHQL;
 use super::super::replay::{Exchange, Heard, Player, Recording, Step};
 use super::super::site::{GitHub, Options};
 use super::super::tokens::Tokens;
@@ -29,7 +30,7 @@ pub(super) const T2: &str = "2026-01-03T00:00:00Z";
 pub(super) fn step(body: String, answer: Heard) -> Step {
     Step::Asked(Exchange {
         method: "POST".to_owned(),
-        path: "/graphql".to_owned(),
+        path: GRAPHQL.to_owned(),
         body: Some(body),
         tag: None,
         answer,
