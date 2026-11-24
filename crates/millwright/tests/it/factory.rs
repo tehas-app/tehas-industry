@@ -37,8 +37,8 @@ cd "$STUB/home" && HOME=$STUB/home exec bash -c "$cmd"
 const TEHAS: &str = r#"#!/usr/bin/env bash
 echo "$*" >>"$STUB/tehas.log"
 case "$1 $2" in
-  "status --json") cat "$STUB/status.json" 2>/dev/null; exit "${STATUS_RC:-0}" ;;
-  "status ") echo "the factory, in short" ;;
+  "status --json") cat "$STUB/status.json" 2>/dev/null; exit "${STATUS_RC:-$(cat "$STUB/status.rc" 2>/dev/null || echo 0)}" ;;
+  "status ") echo "the factory, in short"; exit "$(cat "$STUB/status.rc" 2>/dev/null || echo 0)" ;;
   "history --json") cat "$STUB/history.json" 2>/dev/null || exit 1 ;;
   "api --json") cat "$STUB/api.json" 2>/dev/null || exit 1 ;;
   # One file system with 1 KiB free of 9 KiB, unless the case says it cannot
@@ -363,8 +363,27 @@ fn status_is_the_factorys_own_words() {
     f.put("status.json", r#"{"api":1}"#);
     assert_eq!(f.run(&["status", "--json"]).lines(), r#"{"api":1}"#);
     assert_eq!(f.run(&["status", "--full"]).code, 64);
+    // tehas's 3 (fail or stale) is an answer: the object and the 3, and for
+    // the text its words and 1, as 1.x gave.
+    f.put("status.rc", "3");
+    let o = f.run(&["status", "--json"]);
+    assert_eq!((o.code, o.lines()), (3, r#"{"api":1}"#.to_owned()));
+    let o = f.run(&["status"]);
+    assert_eq!((o.code, o.lines()), (1, "the factory, in short".to_owned()));
+    // A command that failed gave no answer: nothing on stdout, a cut object
+    // being no status, and 1.
+    f.put("status.rc", "1");
+    let o = f.run(&["status", "--json"]);
+    assert_eq!((o.code, o.out.as_str()), (1, ""), "--json");
+    let o = f.run(&["status"]);
+    assert_eq!((o.code, o.out.as_str()), (1, ""), "the text");
+    f.rm("status.rc");
     f.put("host-down", "");
-    assert_eq!(f.run(&["status"]).code, 1);
+    let o = f.run(&["status", "--json"]);
+    assert_eq!((o.code, o.out.as_str()), (1, ""), "--json");
+    assert!(o.err.contains("no route to host"), "{}", o.err);
+    let o = f.run(&["status"]);
+    assert_eq!((o.code, o.out.as_str()), (1, ""), "the text");
 }
 
 #[test]
@@ -386,6 +405,30 @@ fn bare_status_names_the_traits_with_no_file() {
     assert!(
         !f.run(&["status", "--json"]).err.contains("traits"),
         "once a pass, on bare status"
+    );
+}
+
+/// The factory's commands go through factory-api's handle, which refuses an
+/// issue number past `ISSUE_MAX` before anything runs; 1.x sent it on.
+#[test]
+fn an_issue_number_tehas_does_not_take_runs_nothing() {
+    let f = F::new();
+    for verb in ["history", "park-evidence"] {
+        let o = f.run(&[verb, "1000000000"]);
+        assert_eq!(o.code, 64, "{verb}");
+        assert!(
+            o.err
+                .contains("not an issue number tehas takes: 1000000000"),
+            "{verb}: {}",
+            o.err
+        );
+        assert_eq!(o.out, "", "{verb}: nothing printed");
+    }
+    assert_eq!(f.read("ssh.log"), "", "nothing reached the host");
+    f.run(&["history", "999999999"]);
+    assert!(
+        f.read("tehas.log")
+            .contains("history --json --issue 999999999")
     );
 }
 

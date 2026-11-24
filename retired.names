@@ -1126,6 +1126,8 @@ fleet::github::check	I4 slice 23 prep
 \bPullOutcome\b	I4 slice 23 prep
 \bPullError\b	I4 slice 23 prep
 ports::FLEET	I4 slice 23 prep
+\btehas_on_host\b	I6 millwright
+\bhistory_issue_line\b	I6 millwright
 
 # I4 slice 20a: the workshop's sign-in and its tokens on tehas's identity
 # port. GitHub's web flow behind workshop-auth's own trait went into the
