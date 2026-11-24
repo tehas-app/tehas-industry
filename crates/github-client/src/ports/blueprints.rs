@@ -182,10 +182,11 @@ struct BodyNode {
 fn edited(
     when: Option<&str>,
     who: Option<&Who>,
+    bot: Option<u64>,
 ) -> Got<(Option<tehas_ports::Account>, Option<tehas_ports::At>)> {
     match (when, who) {
         (None, _) => Ok((None, None)),
-        (Some(t), Some(w)) => Ok((Some(account(w)), Some(at(t)?))),
+        (Some(t), Some(w)) => Ok((Some(account(w, bot)), Some(at(t)?))),
         (Some(t), None) => {
             let ghost = tehas_ports::Account::new(
                 tehas_ports::Realm::CodeHost,
@@ -271,14 +272,18 @@ impl Items {
         }
         let link = WebLink::new(c.url.clone()).map_err(|_| MALFORMED)?;
         let read = marker_text::read(&c.body, Some(no));
-        let (editor, edited) = edited(c.last_edited_at.as_deref(), c.editor.as_ref())?;
+        let (editor, edited) = edited(
+            c.last_edited_at.as_deref(),
+            c.editor.as_ref(),
+            self.h.shared.bot(),
+        )?;
         let mut comment = Comment::new(
             CommentId::new(c.database_id.to_string()),
             at(&c.created_at)?,
             revision(&[&c.body]),
             link,
         );
-        comment.author = c.author.as_ref().map(account);
+        comment.author = c.author.as_ref().map(|a| account(a, self.h.shared.bot()));
         comment.editor = editor;
         comment.edited = edited;
         comment.body = if cut {
@@ -399,7 +404,11 @@ impl Items {
             "CLOSED" => false,
             _ => return Err(MALFORMED),
         };
-        let (editor, edited) = edited(node.last_edited_at.as_deref(), node.editor.as_ref())?;
+        let (editor, edited) = edited(
+            node.last_edited_at.as_deref(),
+            node.editor.as_ref(),
+            self.h.shared.bot(),
+        )?;
         let read = marker_text::read(&node.body, Some(no));
         let mut b = Blueprint::new(
             no,
@@ -410,7 +419,10 @@ impl Items {
         b.title = node.title;
         b.body = read.text;
         b.open = open;
-        b.author = node.author.as_ref().map(account);
+        b.author = node
+            .author
+            .as_ref()
+            .map(|a| account(a, self.h.shared.bot()));
         b.author_relation = node.author_association.as_deref().map(relation);
         b.editor = editor;
         b.edited = edited;

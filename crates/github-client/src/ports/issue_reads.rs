@@ -245,13 +245,12 @@ pub(crate) struct Who {
     id: Option<u64>,
 }
 
-/// The one reading of an account, slice 4's `identity::account_of`: its
-/// login folded once over GitHub's two spellings, its kind from what
-/// GitHub says it is, and its id. GitHub's
-/// answers say nothing of the factory's own account, and the site gives no
-/// rule for it, so no account read here is `AccountKind::Ours`.
-pub(crate) fn account(who: &Who) -> Account {
-    account_of(&who.login, who.kind.as_deref(), who.id)
+/// The one reading of an account, `identity::account_of`: its login folded
+/// once over GitHub's two spellings, its kind from what GitHub says it is,
+/// and its id. It is `AccountKind::Ours` only when GitHub types it Bot and
+/// its id is `bot`, the site's bot account id; with no id known, never.
+pub(crate) fn account(who: &Who, bot: Option<u64>) -> Account {
+    account_of(&who.login, who.kind.as_deref(), who.id, bot)
 }
 
 /// A GitHub time, `YYYY-MM-DDTHH:MM:SSZ`, as the ports' `At`.

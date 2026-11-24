@@ -196,6 +196,47 @@ async fn a_setup_past_its_deadline_times_out_on_every_site() {
     assert_eq!(r.requests() + code_host.requests(), 0);
 }
 
+/// The code host's handle, reached from the site and from a pass, stops at
+/// their deadline with no request; before it, both reach the same reads.
+#[tokio::test]
+async fn the_code_host_is_reached_from_the_site_and_a_pass_under_their_deadline() {
+    let r = rig(|_| {});
+    let view = r.site.until(from_now(0));
+    let from_site = blocking(&r.site, C, move |_| {
+        view.code_host(&Actor::Ours(Scope::Full), C)?
+            .facts()
+            .map(|_| ())
+    })
+    .await;
+    assert_eq!(from_site, Err(timeout()));
+    let past = r.site.until_at(from_now(0));
+    let from_pass = blocking(&past, C, |h| {
+        h.code_host(&Actor::Anonymous)?.facts().map(|_| ())
+    })
+    .await;
+    assert_eq!(from_pass, Err(timeout()));
+    assert_eq!(r.requests(), 0);
+    assert!(r.site.meter().is_empty());
+
+    // Before the deadline, both routes read: one request each.
+    let facts = || super::reads::Q::Get(super::REPO_PATH.to_owned());
+    let sample = include_str!("samples/repo.json");
+    let p = super::reads::played(vec![
+        facts().step(super::reads::ok(sample)),
+        facts().step(super::reads::ok(sample)),
+    ]);
+    let site = Arc::clone(&p.site);
+    let names = blocking(&p.site, C, move |h| {
+        let by_site = site.code_host(&Actor::Ours(Scope::Full), C)?.facts()?;
+        let by_pass = h.code_host(&Actor::Ours(Scope::Full))?.facts()?;
+        Ok((by_site.name, by_pass.name))
+    })
+    .await
+    .expect("both reads");
+    assert_eq!(names.0, names.1);
+    p.all_asked();
+}
+
 /// Health's law of the deadline against GitHub's view. The law asks a
 /// ticket, and this slice answers no ticket read yet: the tickets handle
 /// is `Refused(Unsupported)` until slice 5, so the law stops there, before

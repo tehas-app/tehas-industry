@@ -1,0 +1,14 @@
+[
+  "<!-- tehas:question kind=plan issue=7 turn=2 -->",
+  "<!-- tehas:blocked by=3,12 -->",
+  "<!-- tehas:hold-cleared -->",
+  "<!-- tehas:park issue=7 step=verify kind=tests provider=1 sig=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -->",
+  "<!-- tehas:finish issue=7 result=opened -->",
+  "<!-- tehas:finish issue=7 result=stopped by=poll -->",
+  "<!-- tehas:last-attempt base=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -->\nwhat it learned\n<!-- /tehas:last-attempt -->",
+  "<!-- tehas:millwright issue=7 action=ask -->",
+  "<!-- tehas:ticket-of ticket=9 -->",
+  "<!-- tehas:link blueprint=7 -->",
+  "<!-- tehas:link blueprint=7 remove=1 -->",
+  "<!-- tehas:declined question=1234567890123 -->"
+]

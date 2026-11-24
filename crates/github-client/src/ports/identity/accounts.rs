@@ -160,7 +160,12 @@ impl Handle {
     pub(super) fn account_of_id(&mut self, who: &AccountId) -> Result<Account, Outcome> {
         let id = id_of(who)?;
         let s = self.someone(id)?;
-        Ok(account_of(&s.login, Some(&s.kind), Some(s.id)))
+        Ok(account_of(
+            &s.login,
+            Some(&s.kind),
+            Some(s.id),
+            self.shared.bot(),
+        ))
     }
 
     /// An organisation is no account a login gives: `NotFound`, as no
@@ -170,7 +175,12 @@ impl Handle {
         if s.kind == ORGANISATION {
             return Err(Outcome::NotFound);
         }
-        Ok(account_of(&s.login, Some(&s.kind), Some(s.id)))
+        Ok(account_of(
+            &s.login,
+            Some(&s.kind),
+            Some(s.id),
+            self.shared.bot(),
+        ))
     }
 
     pub(super) fn organisation(&mut self, name: &Login) -> Result<bool, Outcome> {

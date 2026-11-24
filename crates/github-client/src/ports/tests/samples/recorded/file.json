@@ -1,0 +1,47 @@
+{
+  "fixture": "tehas-app/tehas, public, read anonymously: file",
+  "steps": [
+    {
+      "Asked": {
+        "method": "GET",
+        "path": "/repos/tehas-app/tehas/contents/api/limit.empty.json?ref=1641015e605f6dcd998166bb3857712e335db7f1",
+        "answer": {
+          "Answer": {
+            "status": 200,
+            "headers": [
+              [
+                "content-type",
+                "application/json; charset=utf-8"
+              ],
+              [
+                "etag",
+                "\"893b40131057dfc992d511ad6e9975e2b7b4c7f9\""
+              ],
+              [
+                "x-ratelimit-limit",
+                "60"
+              ],
+              [
+                "x-ratelimit-remaining",
+                "49"
+              ],
+              [
+                "x-ratelimit-reset",
+                "1795492049"
+              ],
+              [
+                "x-ratelimit-resource",
+                "core"
+              ],
+              [
+                "x-ratelimit-used",
+                "11"
+              ]
+            ],
+            "body": "{\"name\":\"limit.empty.json\",\"path\":\"api/limit.empty.json\",\"sha\":\"893b40131057dfc992d511ad6e9975e2b7b4c7f9\",\"size\":34,\"url\":\"https://api.github.com/repos/tehas-app/tehas/contents/api/limit.empty.json?ref=1641015e605f6dcd998166bb3857712e335db7f1\",\"html_url\":\"https://github.com/tehas-app/tehas/blob/1641015e605f6dcd998166bb3857712e335db7f1/api/limit.empty.json\",\"git_url\":\"https://api.github.com/repos/tehas-app/tehas/git/blobs/893b40131057dfc992d511ad6e9975e2b7b4c7f9\",\"download_url\":\"https://raw.githubusercontent.com/tehas-app/tehas/1641015e605f6dcd998166bb3857712e335db7f1/api/limit.empty.json\",\"type\":\"file\",\"content\":\"ewogICJhcGkiOiAxLAogICJzdGF0ZSI6ICJub25lIgp9Cg==\\n\",\"encoding\":\"base64\",\"_links\":{\"self\":\"https://api.github.com/repos/tehas-app/tehas/contents/api/limit.empty.json?ref=1641015e605f6dcd998166bb3857712e335db7f1\",\"git\":\"https://api.github.com/repos/tehas-app/tehas/git/blobs/893b40131057dfc992d511ad6e9975e2b7b4c7f9\",\"html\":\"https://github.com/tehas-app/tehas/blob/1641015e605f6dcd998166bb3857712e335db7f1/api/limit.empty.json\"}}"
+          }
+        }
+      }
+    }
+  ]
+}

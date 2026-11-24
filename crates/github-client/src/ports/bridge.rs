@@ -37,6 +37,9 @@ impl Pass {
         self.site.identity_until(by, self.caller, self.deadline)
     }
 
+    // Slice 5 routes `tickets` and `blueprints` through the site's
+    // `tickets_until` and `blueprints_until`, as `identity` and
+    // `code_host` are routed here.
     pub(crate) fn tickets(&self, by: &Actor) -> Got<Box<dyn Tickets + Send>> {
         self.not_yet(by, PortName::Tickets, false)
     }
@@ -54,7 +57,7 @@ impl Pass {
     }
 
     pub(crate) fn code_host(&self, by: &Actor) -> Got<Box<dyn CodeHost + Send>> {
-        self.not_yet(by, PortName::CodeHost, false)
+        self.site.code_host_until(by, self.caller, self.deadline)
     }
 
     pub(crate) fn code_host_writes(&self, by: &Actor) -> Got<Box<dyn CodeHostWrites + Send>> {

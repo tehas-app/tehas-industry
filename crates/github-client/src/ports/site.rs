@@ -13,6 +13,21 @@
 //! view's `until`. Past a handle's deadline every call answers
 //! `Unavailable { Timeout, sent: No }` with no request.
 //!
+//! The site reaches the identity and code host handles through
+//! `identity_until` and `code_host_until`, each bound to the deadline of a
+//! site's call or of a pass. The tickets and blueprints handles come with
+//! slice 5, which adds `tickets_until` and `blueprints_until` beside them;
+//! until then those ports, the writes and the board answer
+//! `Refused(Unsupported)` after the actor's check.
+//!
+//! Which account is the factory's own (`AccountKind::Ours`) is one rule,
+//! tehas's (#3028): GitHub types it `Bot` and its numeric id is the user id
+//! of the App's bot account, `<slug>[bot]`, not the App's id. The login
+//! decides nothing. The site knows that id when the program gives it
+//! (`Options::bot`) or once `Identity::me` has read it from GitHub by the
+//! App's login read fresh from `/app`, never by a kept one; with no id
+//! known, or an id of 0, no account is `Ours`.
+//!
 //! Each request is counted in the meter by caller, port and pool. Once
 //! GitHub says a holder's pool is spent, the site holds that holder's
 //! requests in the pool until the reset, answering `Spent` with no request,
@@ -26,7 +41,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{
     AccountId, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
-    DeployCredential, Got, Holder, HolderId, Identity, Keyring as _, Links, Mark, MeterRow,
+    DeployCredential, Got, Holder, HolderId, Identity, Keyring as _, Links, Mark, Marker, MeterRow,
     Outcome, Passing, PersonKey, Pool, PortName, Realm, Refusal, Report, Reports, Scope, Secret,
     Sent, Setup, Site, SiteId, Split, TicketWrites, Tickets, Token, TokenStore,
 };
@@ -67,6 +82,9 @@ pub(crate) struct Options {
     pub(crate) play: Option<Arc<Player>>,
     /// The OAuth client a person signs in through.
     pub(crate) sign_in_client: Option<String>,
+    /// The user id of the App's bot account, `<slug>[bot]`, as the program
+    /// was given it. None: `Identity::me` reads it from GitHub.
+    pub(crate) bot: Option<u64>,
 }
 
 impl Options {
@@ -83,6 +101,7 @@ impl Options {
             record: None,
             play: None,
             sign_in_client: None,
+            bot: None,
         }
     }
 }
@@ -112,6 +131,8 @@ pub(crate) struct Shared {
     pub(crate) wire: Wire,
     pub(crate) pass: Duration,
     pub(crate) sign_in_client: Option<String>,
+    /// The user id of the App's bot account: given, or read by `me`.
+    bot: Mutex<Option<u64>>,
     meter: Mutex<Meter>,
     holds: Mutex<HashMap<(Holder, Pool), i64>>,
 }
@@ -158,6 +179,7 @@ impl GitHub {
             wire,
             pass: options.pass,
             sign_in_client: options.sign_in_client,
+            bot: Mutex::new(options.bot),
             meter: Mutex::default(),
             holds: Mutex::default(),
         });
@@ -254,6 +276,21 @@ impl GitHub {
         Ok(Box::new(h))
     }
 
+    /// A code host handle bound to `deadline`: slice 4's reads.
+    pub(crate) fn code_host_until(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        deadline: Instant,
+    ) -> Got<Box<dyn CodeHost + Send>> {
+        let h = self.port(by, caller, PortName::CodeHost, false, deadline)?;
+        Ok(Box::new(h))
+    }
+
+    // Slice 5 adds `tickets_until` and `blueprints_until` here, in this
+    // shape, and routes `Site::tickets`, `Site::blueprints` and the
+    // bridge's `Pass` through them.
+
     /// A port this slice does not answer yet: the actor is checked as for
     /// any handle, then `Refused(Unsupported)`, which fails closed.
     pub(crate) fn not_yet<T>(
@@ -340,6 +377,22 @@ impl Shared {
     /// is signed in again, so the site keeps no guard of its own.
     pub(crate) fn signed_out(&self, key: &PersonKey) {
         self.keyring.signed_out(key);
+    }
+
+    /// The user id of the App's bot account, if the site knows it: given,
+    /// or read by `me`. An id of 0 is no id.
+    pub(crate) fn bot(&self) -> Option<u64> {
+        (*lock(&self.bot)).filter(|id| *id != 0)
+    }
+
+    /// Keeps `id`, read from GitHub by `me`, as the bot account's, unless
+    /// the site already knows one: an id the program gave is never
+    /// replaced by a read.
+    pub(crate) fn learn_bot(&self, id: u64) {
+        let mut bot = lock(&self.bot);
+        if bot.is_none_or(|known| known == 0) && id != 0 {
+            *bot = Some(id);
+        }
     }
 
     /// The pool of `pools` that `holder` is held on at `now`, and until
@@ -497,7 +550,7 @@ impl Site for GitHub {
     }
 
     fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
-        self.not_yet(by, caller, PortName::CodeHost, false, self.deadline())
+        self.code_host_until(by, caller, self.deadline())
     }
 
     fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
@@ -531,6 +584,13 @@ impl Site for GitHub {
     /// words); `""` for a mark with no word, which is never written.
     fn mark_name(&self, mark: &Mark) -> String {
         super::words::mark_name(mark)
+    }
+
+    /// How a person writes the marker on GitHub, from tehas's vendored
+    /// table (slice 1's words), not quoted; `""` for a marker that is not
+    /// writable and for a project's own, whose text is the consumer's.
+    fn marker_text(&self, marker: &Marker) -> String {
+        super::words::marker_text(marker)
     }
 
     fn until(&self, until: At) -> Arc<dyn Site> {
