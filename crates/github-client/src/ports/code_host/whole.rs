@@ -1,13 +1,15 @@
 //! `CodeHost::tags`, `releases` and `latest_release` on GitHub (I4, slice
 //! 22a): the whole lists, and the newest published release.
 //!
-//! A whole list is read as its newest page (`recent`) one past the bound,
-//! so past the bound is `Unread(Cut)` and at it the list is whole, never a
-//! guess. Tags read that way come from GraphQL, which answers no
-//! anonymous question: an anonymous handle reads GitHub's REST list of
-//! tags, pages of a hundred, which names each tag's commit, peeled, and
-//! says neither when it was made nor whether it is annotated, so such a
-//! tag has no time and reads as not annotated.
+//! A whole list is read as its newest page (`recent`), so past the bound
+//! is `Unread(Cut)` and at it the list is whole, never a guess. Releases
+//! are read one past the bound. Tags come from GraphQL, whose first page
+//! says the list's total: past the bound is `Unread(Cut)` on that page,
+//! with nothing more read. GraphQL answers no anonymous question, so an
+//! anonymous handle reads GitHub's REST list of tags, pages of a hundred
+//! one past the bound, which names each tag's commit, peeled, and says
+//! neither when it was made nor whether it is annotated, so such a tag
+//! has no time and reads as not annotated.
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -65,7 +67,7 @@ impl Handle {
         if self.graphql_allowed().is_err() {
             return self.rest_tags(bound);
         }
-        whole(self.recent_tags_of(bound_of(bound))?)
+        whole(self.newest_tags(bound_of(bound), true)?)
     }
 
     /// Every release, drafts among them, or `Unread(Cut)` past `bound`.

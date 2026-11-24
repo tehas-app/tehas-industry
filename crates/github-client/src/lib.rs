@@ -256,8 +256,11 @@ impl Http {
 
     /// [`Http::exchange_within`] for a download: a body of at most `most`
     /// bytes, read as it comes. Past `most` it stops with the rest unread:
-    /// `TooLarge`. Within `within`, at most 15 minutes, since a release
-    /// file takes longer than an API answer.
+    /// `TooLarge`. Only a 2xx body is the download; a redirect's or a
+    /// refusal's is held to the API's bound, as any answer is. Within
+    /// `within`, at most 15 minutes, since a release file takes longer than
+    /// an API answer. The body is held in memory whole, so `most` is what
+    /// a download may cost.
     pub(crate) async fn exchange_up_to(
         &self,
         req: Request<Full<Bytes>>,
@@ -273,7 +276,16 @@ impl Http {
                 }
             })?;
             let (parts, mut body) = resp.into_parts();
-            let mut bytes = Vec::new();
+            let most = body_most(parts.status, most);
+            // Sized once from what the answer says it holds, never past
+            // `most`, so a large file is not copied as the buffer grows.
+            let said = parts
+                .headers
+                .get(header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
+            let mut bytes = Vec::with_capacity(usize::try_from(said.min(most)).unwrap_or(0));
             while let Some(frame) = body.frame().await {
                 let frame = frame.map_err(|_| ports::Fault::BrokeOff)?;
                 if let Ok(data) = frame.into_data() {
@@ -292,6 +304,17 @@ impl Http {
         tokio::time::timeout(within.min(DOWNLOAD_TIME), answer)
             .await
             .map_err(|_| ports::Fault::Late)?
+    }
+}
+
+/// The most bytes of a download's answer with `status` that are read: the
+/// caller's `most` for the file itself, a 2xx, and the API's own bound for
+/// any other, so a refusal past a small limit is still read as a refusal.
+pub(crate) fn body_most(status: hyper::StatusCode, most: u64) -> u64 {
+    if status.is_success() {
+        most
+    } else {
+        ANSWER_MAX as u64
     }
 }
 

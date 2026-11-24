@@ -12,6 +12,10 @@
 //!
 //! The body is read whole before any of it is written, so a body past the
 //! limit (`Unread(TooLarge)`) or one cut off leaves the writer as it was.
+//! It is held in memory, so the limit is also what a download may cost
+//! there; a caller picks it with that in mind. The limit is the file's:
+//! a redirect's or a refusal's body is held to the API's own bound, so a
+//! 404 past a small limit is still `NotFound`.
 
 use tehas_ports::{CommitId, FileName, Outcome, Passing, Sent, TagName, Unread};
 

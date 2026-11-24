@@ -394,8 +394,9 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    /// The newest-first GraphQL question of `recent_tags`, one past the
-    /// bound; for an anonymous handle, REST pages of a hundred (`whole`).
+    /// The newest-first GraphQL question of `recent_tags`, cut by the
+    /// total its first page says; for an anonymous handle, REST pages of a
+    /// hundred one past the bound (`whole`).
     fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>> {
         let answer = self.within().and_then(|()| self.tags_of(bound));
         self.answered(answer)

@@ -159,10 +159,13 @@ impl Recorder {
         let mut kept = lock(&self.inner);
         let secrets = kept.secrets.clone();
         let heard = match answer {
-            Ok(a) => Heard::Answer {
-                status: a.status,
-                headers: kept_headers(&a.headers, &secrets),
-                body: scrub(&String::from_utf8_lossy(&a.body), &secrets),
+            Ok(a) => match kept_body(ask, &a.body, &secrets) {
+                Some(body) => Heard::Answer {
+                    status: a.status,
+                    headers: kept_headers(&a.headers, &secrets),
+                    body,
+                },
+                None => Heard::Fault(Fault::Unrecorded),
             },
             Err(f) => Heard::Fault(*f),
         };
@@ -290,6 +293,20 @@ impl Player {
     pub(crate) fn left(&self) -> usize {
         lock(&self.inner).steps.len()
     }
+}
+
+/// An answer's body as a recording keeps it, scrubbed, or None when the
+/// recording could not give back the bytes heard: a body that is not
+/// UTF-8, or a download's that scrubbing would change. Such a step is kept
+/// as `Fault::Unrecorded`, so playing it is `Unread(Inconsistent)`, never
+/// other bytes than the live answer's.
+fn kept_body(ask: &Ask, body: &[u8], secrets: &[String]) -> Option<String> {
+    let text = std::str::from_utf8(body).ok()?;
+    let kept = scrub(text, secrets);
+    if ask.limit.is_some() && kept != text {
+        return None;
+    }
+    Some(kept)
 }
 
 /// A request's path as a recording keeps it. A whole URL asked with no

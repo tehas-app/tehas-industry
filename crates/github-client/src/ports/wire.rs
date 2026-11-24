@@ -71,8 +71,9 @@ pub(crate) struct Ask {
     /// The media type asked for, when not GitHub's JSON: a release file's
     /// bytes.
     pub(crate) accept: Option<&'static str>,
-    /// The most bytes of the answer's body a download reads; past it the
-    /// answer is `Fault::TooLarge`. None for an API answer, held to the
+    /// The most bytes of a download's file, a 2xx answer's body, that are
+    /// read; past it the answer is `Fault::TooLarge`. A redirect's or a
+    /// refusal's body, and an API answer's (None), are held to the
     /// client's own bound.
     pub(crate) limit: Option<u64>,
 }
@@ -161,11 +162,15 @@ impl Wire {
             Wire::Play(player) => player.answer(ask),
         }?;
         // A live answer stopped at the limit already; a played one is held
-        // to it here.
-        match ask.limit {
-            Some(most) if answer.body.len() as u64 > most => Err(Fault::TooLarge),
-            _ => Ok(answer),
+        // to it here, by the same rule.
+        let Some(most) = ask.limit else {
+            return Ok(answer);
+        };
+        let status = hyper::StatusCode::from_u16(answer.status).map_err(|_| Fault::BrokeOff)?;
+        if answer.body.len() as u64 > crate::body_most(status, most) {
+            return Err(Fault::TooLarge);
         }
+        Ok(answer)
     }
 
     /// A hook the fixture runs, such as a push: run live, run and marked in
