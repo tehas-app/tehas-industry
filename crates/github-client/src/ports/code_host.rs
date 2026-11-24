@@ -1,0 +1,367 @@
+//! The code host's reads on GitHub (I4, slice 4): what GitHub says of the
+//! project, a branch's commit, a file at a revision, the changes a filter
+//! takes (`changes`) and the checks on a commit (`checks`). Each read is
+//! made as the handle's actor (`identity::ask`), bounded by the pass's
+//! deadline, and counted in the meter.
+//!
+//! Every other read answers `Refused(Unsupported)` before any request, as
+//! slice 2 answers a read not built yet, and so does a filter that asks for
+//! bodies, and `change`: a body and a comment are read without our markers,
+//! and the reader of markers comes with the ticket and blueprint reads
+//! (slice 5). GitHub's GraphQL answers no anonymous question, so an
+//! anonymous handle reads `facts`, `file` and `checks` alone.
+//!
+//! Not reached through `Site::code_host` yet: the site makes the handle
+//! with `GitHub::code_host_until` until a consumer moves onto it.
+
+mod changes;
+mod checks;
+
+#[cfg(test)]
+pub(crate) use {
+    changes::{PAGES_MAX, changes_ask, mergeable},
+    checks::{conclusion, runs_path},
+};
+
+use std::time::Instant;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
+use tehas_ports::{
+    Access, Actor, Bound, Branch, Caller, Change, ChangeDelta, ChangeDigest, ChangeEvent,
+    ChangeFilter, ChangeNo, ChangeToken, ChangedFile, Checks, Cite, Cites, CodeHost, CommitId,
+    Compared, Cursor, Did, Facts, FileName, Got, Outcome, PortName, ProjectName, Ref, Release,
+    Remote, RepoPath, Rev, Tag, TagName, TicketKey, Took, Unread, Whole, Window,
+};
+
+use super::site::{GitHub, Handle};
+use super::words;
+use crate::encoded;
+
+impl GitHub {
+    /// A code host handle bound to `deadline`: the actor is checked as for
+    /// any handle. The site's `code_host` answers it once a consumer moves.
+    pub(crate) fn code_host_until(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        deadline: Instant,
+    ) -> Got<Box<dyn CodeHost + Send>> {
+        let h = self.port(by, caller, PortName::CodeHost, false, deadline)?;
+        Ok(Box::new(h))
+    }
+}
+
+/// GitHub's REST answer for the repository.
+#[derive(Deserialize)]
+struct Repository {
+    full_name: String,
+    private: bool,
+    has_issues: bool,
+    archived: bool,
+    default_branch: String,
+}
+
+/// GitHub's contents answer: a file, or a folder's list.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Contents {
+    File(Content),
+    Folder(
+        #[expect(dead_code, reason = "a folder's entries are not read, only told apart")]
+        Vec<serde::de::IgnoredAny>,
+    ),
+}
+
+/// A file's contents, or a blob: its bytes in base64 when GitHub gives
+/// them in the answer (`encoding` `none` past a megabyte).
+#[derive(Deserialize)]
+struct Content {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    size: u64,
+    sha: String,
+    #[serde(default)]
+    encoding: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
+}
+
+const BRANCH: &str = "query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid } } } }";
+
+/// The variables of the branch question.
+#[derive(Serialize)]
+pub(crate) struct BranchAsk<'a> {
+    owner: &'a str,
+    name: &'a str,
+    #[serde(rename = "ref")]
+    qualified: String,
+}
+
+#[derive(Deserialize)]
+struct BranchData {
+    repository: Option<BranchRepo>,
+}
+
+#[derive(Deserialize)]
+struct BranchRepo {
+    #[serde(rename = "ref")]
+    found: Option<BranchRef>,
+}
+
+#[derive(Deserialize)]
+struct BranchRef {
+    target: Option<Target>,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    oid: String,
+}
+
+/// The branch question of `name` on `owner/repo`: its text and variables,
+/// as `branch` sends them.
+pub(crate) fn branch_question<'a>(
+    owner: &'a str,
+    repo: &'a str,
+    name: &Branch,
+) -> (&'static str, BranchAsk<'a>) {
+    (
+        BRANCH,
+        BranchAsk {
+            owner,
+            name: repo,
+            qualified: format!("refs/heads/{}", name.as_str()),
+        },
+    )
+}
+
+/// A path in the repository as a URL's path: each part encoded, `/`
+/// between.
+fn url_path(path: &RepoPath) -> String {
+    path.as_str()
+        .split('/')
+        .map(encoded)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A revision as GitHub's `ref` names it, whole, so a branch and a tag of
+/// one name are never mistaken for each other.
+fn ref_of(at: &Rev) -> String {
+    match at {
+        Rev::Commit(c) => c.as_str().to_owned(),
+        Rev::Branch(b) => format!("refs/heads/{}", b.as_str()),
+        Rev::Tag(t) => format!("refs/tags/{}", t.as_str()),
+    }
+}
+
+/// The bytes of a file or a blob in base64, held to the size GitHub gives.
+fn decoded(content: &str, size: u64) -> Result<Vec<u8>, Outcome> {
+    let text: String = content.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = STANDARD
+        .decode(text)
+        .map_err(|_| Outcome::Unread(Unread::Malformed))?;
+    if bytes.len() as u64 != size {
+        return Err(Outcome::Unread(Unread::Malformed));
+    }
+    Ok(bytes)
+}
+
+impl Handle {
+    fn facts_of(&mut self) -> Result<Facts, Outcome> {
+        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
+        let r: Repository = self.rest_read(format!("/repos/{owner}/{name}"))?;
+        let configured = format!("{owner}/{name}");
+        let name = if r.full_name.eq_ignore_ascii_case(&configured) {
+            configured
+        } else {
+            r.full_name
+        };
+        let default =
+            Branch::new(r.default_branch).map_err(|_| Outcome::Unread(Unread::Malformed))?;
+        let mut facts = Facts::new(ProjectName::new(name), default);
+        facts.public = !r.private;
+        facts.tracker_on = r.has_issues;
+        facts.archived = r.archived;
+        Ok(facts)
+    }
+
+    fn branch_of(&mut self, name: &Branch) -> Result<Option<CommitId>, Outcome> {
+        let (owner, repo) = (self.shared.owner.clone(), self.shared.name.clone());
+        let (query, ask) = branch_question(&owner, &repo, name);
+        let data: BranchData = self.graphql_read(query, &ask)?;
+        // GitHub names a repository it cannot show in an error; one with
+        // neither is no answer.
+        let repo = data.repository.ok_or(Outcome::Unread(Unread::Malformed))?;
+        let Some(found) = repo.found else {
+            return Ok(None);
+        };
+        let oid = found.target.ok_or(Outcome::Unread(Unread::Malformed))?.oid;
+        CommitId::new(oid)
+            .map(Some)
+            .map_err(|_| Outcome::Unread(Unread::Malformed))
+    }
+
+    /// The contents read, and for a file past what GitHub gives inline,
+    /// its blob by the sha the first answer named, so both are of one
+    /// moment. Past `limit` is `Unread(TooLarge)`, with no second read.
+    fn file_of(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Result<Vec<u8>, Outcome> {
+        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
+        let contents: Contents = self.rest_read(format!(
+            "/repos/{owner}/{name}/contents/{}?ref={}",
+            url_path(path),
+            encoded(&ref_of(at))
+        ))?;
+        let file = match contents {
+            Contents::File(f) if f.kind.as_deref() == Some("file") => f,
+            // A folder, a link or a submodule: no file at that path.
+            Contents::File(_) | Contents::Folder(_) => return Err(Outcome::NotFound),
+        };
+        if file.size > limit {
+            return Err(Outcome::Unread(Unread::TooLarge));
+        }
+        if let (Some("base64"), Some(content)) = (file.encoding.as_deref(), &file.content) {
+            return decoded(content, file.size);
+        }
+        let blob: Content = self.rest_read(format!(
+            "/repos/{owner}/{name}/git/blobs/{}",
+            encoded(&file.sha)
+        ))?;
+        if blob.sha != file.sha {
+            return Err(Outcome::Unread(Unread::Inconsistent));
+        }
+        match (blob.encoding.as_deref(), &blob.content) {
+            (Some("base64"), Some(content)) => decoded(content, file.size),
+            _ => Err(Outcome::Unread(Unread::Malformed)),
+        }
+    }
+}
+
+impl Cites for Handle {
+    /// A ticket, a blueprint or a change as GitHub links it, `#n` here and
+    /// `owner/name#n` elsewhere; an account as a mention; a mark as its
+    /// label shown as code. A marker cites as `""` until the writer of
+    /// markers comes (slice 8): no body names one through this handle yet.
+    fn cite(&self, what: &Cite) -> String {
+        fn named<T>(r: &Ref<T>, here: impl Fn(&T) -> String) -> String {
+            match r {
+                Ref::Here(t) => format!("#{}", here(t)),
+                Ref::Elsewhere { project, item } => {
+                    format!("{}#{}", project.as_str(), item.as_str())
+                }
+            }
+        }
+        match what {
+            Cite::Ticket(r) => named(r, |k| match k {
+                TicketKey::Number(n) => n.get().to_string(),
+                TicketKey::Key(k) => k.as_str().to_owned(),
+            }),
+            Cite::Blueprint(r) => named(r, |n| n.get().to_string()),
+            Cite::Change(r) => named(r, |n| n.get().to_string()),
+            Cite::Account(login) => format!("@{}", login.as_str()),
+            Cite::Mark(m) => words::cite_mark(m),
+            // A marker, or a cite this copy does not know, names nothing
+            // rather than a wrong item.
+            _ => String::new(),
+        }
+    }
+}
+
+impl CodeHost for Handle {
+    /// The repository's REST read: one call. The name is the configured
+    /// spelling where GitHub's differs from it in case alone, GitHub's
+    /// where the project moved. An internal repository is not public.
+    fn facts(&mut self) -> Got<Facts> {
+        let answer = self.within().and_then(|()| self.facts_of());
+        self.answered(answer)
+    }
+
+    /// One GraphQL question of the branch's ref: `None` when the project
+    /// has no such branch, `NotFound` when the project cannot be seen.
+    fn branch(&mut self, name: &Branch) -> Got<Option<CommitId>> {
+        let answer = self.within().and_then(|()| self.branch_of(name));
+        self.answered(answer)
+    }
+
+    fn compare(&mut self, _base: &CommitId, _head: &CommitId) -> Got<Compared> {
+        self.not_yet()
+    }
+
+    /// The contents read: one REST call, two for a file past a megabyte.
+    fn file(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>> {
+        let answer = self.within().and_then(|()| self.file_of(path, at, limit));
+        self.answered(answer)
+    }
+
+    /// One GraphQL question a page of a hundred pull requests (`changes`).
+    fn changes(&mut self, filter: &ChangeFilter, bound: Bound) -> Got<Whole<ChangeDigest>> {
+        let answer = self.within().and_then(|()| self.changes_of(filter, bound));
+        self.answered(answer)
+    }
+
+    fn change(&mut self, _no: ChangeNo, _bound: Bound) -> Got<Change> {
+        self.not_yet()
+    }
+
+    fn changed_files(&mut self, _no: ChangeNo, _bound: Bound) -> Got<Whole<ChangedFile>> {
+        self.not_yet()
+    }
+
+    fn activity(&mut self, _no: ChangeNo, _window: Window) -> Got<Took<ChangeEvent>> {
+        self.not_yet()
+    }
+
+    /// One REST call a page of a hundred check runs (`checks`).
+    fn checks(&mut self, at: &CommitId, name: Option<&str>) -> Got<Checks> {
+        let answer = self.within().and_then(|()| self.checks_of(at, name));
+        self.answered(answer)
+    }
+
+    fn tags(&mut self, _bound: Bound) -> Got<Whole<Tag>> {
+        self.not_yet()
+    }
+
+    fn resolve_tag(&mut self, _name: &TagName) -> Got<CommitId> {
+        self.not_yet()
+    }
+
+    fn releases(&mut self, _bound: Bound) -> Got<Whole<Release>> {
+        self.not_yet()
+    }
+
+    fn latest_release(&mut self) -> Got<Option<Release>> {
+        self.not_yet()
+    }
+
+    fn release(&mut self, _tag: &TagName) -> Got<Release> {
+        self.not_yet()
+    }
+
+    fn download(
+        &mut self,
+        _tag: &TagName,
+        _file: &FileName,
+        _limit: u64,
+        _into: &mut dyn std::io::Write,
+    ) -> Did {
+        self.not_yet()
+    }
+
+    fn archive(&mut self, _at: &CommitId, _limit: u64, _into: &mut dyn std::io::Write) -> Did {
+        self.not_yet()
+    }
+
+    fn changed(&mut self, _since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        self.not_yet()
+    }
+
+    fn delta(&mut self, _from: Option<&Cursor>, _bound: Bound) -> Got<ChangeDelta> {
+        self.not_yet()
+    }
+
+    fn remote(&mut self, _access: Access) -> Got<Remote> {
+        self.not_yet()
+    }
+}

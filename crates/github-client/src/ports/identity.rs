@@ -12,7 +12,23 @@
 //! repositories"), which is `Forbidden` too, with nothing kept.
 //!
 //! GitHub spells an App's account two ways, `name[bot]` in REST and `name`
-//! in GraphQL; `login` folds both to one `Login`, once, here.
+//! in GraphQL; `login` folds both to one `Login`, once, here, and
+//! `account_of` makes every `Account` the adapter answers from it.
+//!
+//! The reads of other accounts and of standing are in `accounts` (slice
+//! 4), and how a handle's reads go out as its actor in `ask`. A person's
+//! sign-in waits for the workshop's slice (20a): the site holds the OAuth
+//! client's id and no secret to finish one with.
+
+mod accounts;
+mod ask;
+
+pub(crate) use ask::read;
+#[cfg(test)]
+pub(crate) use {
+    accounts::{id_of, standing_of},
+    ask::graphql_body,
+};
 
 use serde::Deserialize;
 use tehas_ports::{
@@ -99,6 +115,22 @@ fn mint_body(names: &[String], scope: Scope) -> Result<String, Outcome> {
         body["permissions"] = serde_json::Value::Object(map);
     }
     Ok(body.to_string())
+}
+
+/// The `Account` of one of GitHub's spellings of a login, its account
+/// type as GitHub names it (`User`, `Bot`, `Organization`), and its id.
+/// A login spelled as an App's is a bot's whatever the type says; an
+/// organisation, or a type GitHub has not named, is `Unknown`.
+pub(crate) fn account_of(spelling: &str, kind: Option<&str>, id: Option<u64>) -> Account {
+    let (name, bot) = login(spelling);
+    let kind = match (bot, kind) {
+        (true, _) | (_, Some("Bot")) => AccountKind::Bot,
+        (_, Some("User")) => AccountKind::Person,
+        _ => AccountKind::Unknown,
+    };
+    let mut account = Account::new(Realm::CodeHost, name, kind);
+    account.id = id.map(|n| AccountId::new(n.to_string()));
+    account
 }
 
 #[derive(Deserialize)]
@@ -287,17 +319,8 @@ impl Handle {
                     }
                     return Err(o);
                 }
-                let user: User = serde_json::from_slice(&answer.body)
-                    .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))?;
-                let (name, bot) = login(&user.login);
-                let kind = match (bot, user.kind.as_deref()) {
-                    (true, _) | (_, Some("Bot")) => AccountKind::Bot,
-                    (_, Some("User")) => AccountKind::Person,
-                    _ => AccountKind::Unknown,
-                };
-                let mut account = Account::new(Realm::CodeHost, name, kind);
-                account.id = user.id.map(|n| AccountId::new(n.to_string()));
-                Ok(account)
+                let user: User = read(&answer.body)?;
+                Ok(account_of(&user.login, user.kind.as_deref(), user.id))
             }
             Cred::Deploy(_) | Cred::Anonymous => Err(Outcome::Refused(Refusal::Unsupported)),
         }
@@ -305,14 +328,15 @@ impl Handle {
 
     /// A read a later slice brings: past the deadline a timeout, as any
     /// call, else `Refused(Unsupported)`, which fails closed.
-    fn not_yet<T>(&mut self) -> Result<T, Outcome> {
+    pub(super) fn not_yet<T>(&mut self) -> Result<T, Outcome> {
         let answer = self
             .within()
             .and(Err(Outcome::Refused(Refusal::Unsupported)));
         self.answered(answer)
     }
 
-    fn answered<T>(&mut self, answer: Result<T, Outcome>) -> Result<T, Outcome> {
+    /// `answer`, its outcome counted for the pass's report when it failed.
+    pub(super) fn answered<T>(&mut self, answer: Result<T, Outcome>) -> Result<T, Outcome> {
         if let Err(o) = &answer {
             self.report(o);
         }
@@ -326,26 +350,38 @@ impl Identity for Handle {
         self.answered(answer)
     }
 
-    // The reads below come with the code host's slice of I4; until then
-    // they fail closed.
-    fn standing(&mut self, _who: &AccountId) -> tehas_ports::Got<Standing> {
-        self.not_yet()
+    /// The account read, then its permission on the project, folded by
+    /// `standing_of`: two REST calls; one for an organisation or an App's
+    /// account, which hold no standing of their own; three when the
+    /// permission read finds nothing.
+    fn standing(&mut self, who: &AccountId) -> tehas_ports::Got<Standing> {
+        let answer = self.within().and_then(|()| self.standing_on(who));
+        self.answered(answer)
     }
 
-    fn account(&mut self, _who: &AccountId) -> tehas_ports::Got<Account> {
-        self.not_yet()
+    /// One REST call.
+    fn account(&mut self, who: &AccountId) -> tehas_ports::Got<Account> {
+        let answer = self.within().and_then(|()| self.account_of_id(who));
+        self.answered(answer)
     }
 
-    fn account_by_login(&mut self, _login: &Login) -> tehas_ports::Got<Account> {
-        self.not_yet()
+    /// One REST call; two for an App's account asked by its bare name.
+    fn account_by_login(&mut self, login: &Login) -> tehas_ports::Got<Account> {
+        let answer = self.within().and_then(|()| self.account_of_login(login));
+        self.answered(answer)
     }
 
-    fn is_organisation(&mut self, _name: &Login) -> tehas_ports::Got<bool> {
-        self.not_yet()
+    /// One REST call; two for an App's account asked by its bare name.
+    fn is_organisation(&mut self, name: &Login) -> tehas_ports::Got<bool> {
+        let answer = self.within().and_then(|()| self.organisation(name));
+        self.answered(answer)
     }
 
-    fn assignable(&mut self, _who: &AccountId) -> tehas_ports::Got<bool> {
-        self.not_yet()
+    /// The account read, then GitHub's assignees check: two REST calls,
+    /// three when the check finds nothing.
+    fn assignable(&mut self, who: &AccountId) -> tehas_ports::Got<bool> {
+        let answer = self.within().and_then(|()| self.may_be_assigned(who));
+        self.answered(answer)
     }
 
     fn token(&mut self, scope: Scope) -> tehas_ports::Got<Token> {

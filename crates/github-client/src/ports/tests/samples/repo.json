@@ -1,0 +1,16 @@
+{
+  "id": 4242,
+  "node_id": "R_kgDOAAAQkg",
+  "name": "Web",
+  "full_name": "Acme/Web",
+  "private": true,
+  "visibility": "private",
+  "owner": { "login": "acme", "id": 303, "type": "Organization" },
+  "html_url": "https://github.com/Acme/Web",
+  "has_issues": true,
+  "has_projects": false,
+  "archived": false,
+  "disabled": false,
+  "default_branch": "main",
+  "pushed_at": "2026-11-20T10:00:00Z"
+}
