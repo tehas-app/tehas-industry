@@ -15,7 +15,6 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::bounded::{self, Kill};
-use crate::github;
 use crate::mem;
 use crate::reserved::{self, HoldRead};
 
@@ -356,7 +355,7 @@ fn as_factory(env: &HashMap<String, String>, file: &Path) -> HashMap<String, Str
             !k.starts_with("MW_")
                 || matches!(
                     k.as_str(),
-                    "MW_MEMORY" | "MW_CONFIG_DIR" | "MW_FACTORY_CMD" | github::API_SETTING
+                    "MW_MEMORY" | "MW_CONFIG_DIR" | "MW_FACTORY_CMD" | crate::API_SETTING
                 )
         })
         .map(|(k, v)| (k.clone(), v.clone()))

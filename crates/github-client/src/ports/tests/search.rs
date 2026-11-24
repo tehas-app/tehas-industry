@@ -417,3 +417,31 @@ async fn the_operators_reads_carry_the_operators_credential_and_spend_their_budg
     assert!(!holders.is_empty());
     assert!(holders.iter().all(|(h, _)| *h == operator), "{holders:?}");
 }
+
+/// The operator's code host writes are a change's title and marks alone
+/// (slice 16, the millwright's `titles`): a body, a marker, or any other
+/// write of the code host is `Forbidden` before any request.
+#[tokio::test]
+async fn the_operator_writes_a_changes_title_and_marks_alone() {
+    let r = super::rig(|o| o.operator = Some(Secret::new("gho_theoperators")));
+    let site = Arc::clone(&r.site);
+    let refused = tokio::task::spawn_blocking(move || {
+        let _pass = super::super::wire::InPass::enter();
+        let mut w = tehas_ports::Site::code_host_writes(&*site, &Actor::Operator, super::C)
+            .expect("a write handle");
+        let no = tehas_ports::ChangeNo::new(7).expect("a change");
+        let none = tehas_ports::MarkerEdit::default();
+        [
+            w.edit_change(no, Some("t"), Some("a body"), &none)
+                .map(|_| ()),
+            w.close_change(no).map(|_| ()),
+            w.comment_change(no, "x", &[]).map(|_| ()),
+        ]
+    })
+    .await
+    .expect("the pass");
+    for got in refused {
+        assert_eq!(got, Err(Outcome::Forbidden));
+    }
+    assert_eq!(r.requests(), 0);
+}

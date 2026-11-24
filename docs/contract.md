@@ -1531,6 +1531,42 @@ but `Gh::issue`, a name the millwright's own client still has, are in
 `retired.names`. No `factory-api` item changes, so the end-to-end tests
 are not affected.
 
+### The millwright's skill verbs go through tehas's ports
+
+`industry-millwright`'s `overlap`, `stuck`, `titles`, `stale` and
+`approvals`, and `scripts/factory`'s sweep, `park-evidence` and `chain`,
+read and write through tehas's ports (I4 slice 16) as the operator's `gh`
+login (`Actor::Operator`, on github-client's `GhLogin`, which asks
+`gh auth token` once and builds slice 12's operator site), on
+`MW_GITHUB_API`'s root in tests. `overlap` reads the issue's blueprint,
+`Board::open_work` of the open issues carrying `tehas:running` or
+`tehas:ready` and `Board::open_changes` with each one's files; `stuck`
+and `titles` read `Board::open_changes` with the issues each closes,
+`stuck` reads a stuck one's issue (`Board::work_item`) and its head's
+`CodeHost::checks`, and `titles` writes `mark_change`, `unmark_change`
+and `edit_change` of the title alone; `stale` reads `Board::open_work` of
+the open issues carrying `needs-human-attention` or `tehas:question`
+and `Board::open_changes` of the factory's pull requests with their
+newest 50 events (`CodeHost::activity`, built in this slice);
+`approvals` reads `Blueprints::several` and `Tickets::several`. What
+going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| Whose pull requests are the factory's | behaviour | Operators. `stuck`, `titles` and `stale` read `MW_FACTORY_LOGIN` as an account (`Identity::account_by_login`) once a verb: a `<slug>[bot]` login must name a bot account with an id, any other a person's. The rule for every bot millwright resolves, the batch run's factory with an App of its own too: a bot is asked by its full login with the `[bot]` suffix, never by the bare slug folded from it, since the slug may be an organisation's (`tehas-app` the organisation, `tehas-app[bot]` the App), and is then compared by its numeric id. A pull request is the factory's when its author is that account, by id and kind, never by the login's text; the factory's pull requests are asked by that author, so others' open pull requests never push the read past its bound. A login that names no such account stops the verb with exit 2 (`the factory's login <login>: not found`) |
+| The millwright's own touches | behaviour | Operators. `stale --ignore <login>` reads each login as an account once a verb, as given, and passes over the touches of that account, by id and kind; a login GitHub has no account of passes over nothing, so every touch counts, and stderr says so (`--ignore <login>: GitHub has no such account; its touches count`). A pull request closed between the list and its events' read is left out, not the run |
+| What touches an issue | behaviour | Operators. An issue's touches are its last 50 comments and its last 50 events, of every kind the ports read (a mark on or off, an assignment, a reopen, a title, a target, a blocker), and the last edit of its text; a cross reference from elsewhere no longer counts on an issue, since the ports have no word for it. The touches are cut when either list held more. A pull request's touches are its newest 50 events as before, a cross reference and a draft turned ready among them |
+| Two jobs of one name | behaviour | `stuck`'s readers. Every check run is read (`filter=all`) and the newest of each App, check suite and name is kept, the ports' law (Decided 129): a failed `test` of one workflow beside a passing `test` of another is `failing`, whatever GitHub's own latest fold would take |
+| An unknown end of a check | output | `stuck`'s readers. A check that ended in a word industry does not fold (GitHub's `action_required` or `stale`, and any word GitHub adds) is `checks=unreadable`, where 1.x read it as `failing`; a failed check beside it is still `failing`. A cancelled check is `failing`, as before |
+| `titles`' writes | behaviour | Operators. A mark goes on or off and a title is written through the ports as the operator; the adapter takes the operator's writes of a change's title and marks alone (a body or a marker from the operator is `Forbidden` before any request), its standing on GitHub deciding. A failed write's line names the outcome in industry's words (`failed #<pr> <outcome>`), never GitHub's message |
+| `approvals`' record | behaviour | Operators. An issue counts as approved by the `tehas:ready` or `tehas:refine` mark, and its edit time is the body's last edit as the ports read it, to the second in UTC, as GitHub wrote it, so a record 1.x wrote reads the same |
+| `overlap`'s lists | behaviour | Operators. The running and readied issues are one list of at most 200 (100 each before), and each open pull request's files are read whole up to 3000, GitHub's own most; one past it fails the read (1.x read a hundred pages). An issue of the line that does not read fails the read |
+| The sweep's stops | behaviour | `scripts/industry` and the millwright's agent. `status --sweep`'s `stopped` lines are `Board::open_work` of the open issues carrying `needs-human-attention`, read whole up to 200, where 1.x took the first 50 of a search; past 200, or with one stopped issue that does not read, or more than 20 open pull requests closing one, the sweep fails (exit 1, `<factory>: the stops not read: <why>`). An issue is in review only when an open pull request of the same repository closes it. A stop's time is the newest of the 20 newest times the mark went on, else the issue's last update, in UTC to the second |
+| The sweep's `queued` | behaviour | `scripts/industry`. The ready issues are read whole up to 1000, where 1.x counted the first 200; past 1000 the sweep fails rather than count short |
+| `park-evidence`'s GitHub part | output | The millwright's agent. The label changes and the park comment come from one read of the issue (every comment and every mark event, whole up to 1000). A change counts as a person's when its account is a person's, by kind; the factory's account, bots and deleted accounts are left out, and the login is printed folded. The park comment is its text without tehas's markers. A read that fails says `<factory>: #<n> not read: <why>` once, prints nothing under those two headings, still prints the host's sections, and exits 2, where 1.x printed `none` and exited with the last host command's code |
+| `chain`'s reads | behaviour | The millwright's agent. The epic, its parts and their blockers are read through the ports: an epic that is not there says `GitHub not read (epic): #<n>: <outcome>`; its sub-issues are read whole (1.x took 50); a sub-issue of another repository is named as the site names it, `done` or `elsewhere`, with no title; a part of another repository is read on that repository's own operator site, and one the token cannot see still says `GitHub shows no such repository to this token`; up to 20 open closing pull requests a part are read (1.x read 5) and more fails the chain; a part's blocked-by list too long to read whole fails the chain (exit 2), where 1.x printed it as held. Reading part by part costs more requests than 1.x's one question |
+| The words of a failure | log line | Operators. `<repo>: <verb>: GitHub not read: <what>: <outcome>` in industry's words, never GitHub's text; what the verb's handles met is said once at its end, `<repo>: the board: <outcome> (<n> calls)` |
+
 ### The sign-in and the workshop's tokens go through tehas's ports
 
 A person signs in to the workshop through tehas's identity port (I4 slice

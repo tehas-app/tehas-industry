@@ -57,6 +57,12 @@
 //! with `holds_marker` and `same_title` for their checks. The operator is
 //! never ours: `AccountKind::Ours` is the App's bot account, by its type
 //! and numeric id, and nothing the operator's credential reads or makes.
+//!
+//! Slice 16, the millwright's last verbs: `gh_login`, the operator's
+//! credential as `gh` holds it (`GhLogin`, which builds `operator_site`),
+//! moved here from the millwright's `Gh`; `CodeHost::activity` and
+//! `open_changes`' activity, each change's timeline in one question; and
+//! the operator's code host writes of a change's title, body and marks.
 //! Slice 21: `Tickets::find_marked`, and `OM`, the caller of `industry om`,
 //! which files field reports through the ticket writes; `handoff`, the
 //! reading of pi-rukas's handoff marker, which is no port marker.
@@ -94,6 +100,7 @@ mod code_host_writes;
 // The three deltas: tickets, blueprints and changes since a cursor (slice
 // 14).
 mod deltas;
+mod gh_login;
 // pi-rukas's handoff marker, read as industry's own (slice 21).
 mod handoff;
 mod identity;
@@ -137,6 +144,7 @@ pub use callers::{
     WORKSHOP_SIGN_IN, WORKSHOP_TOKENS,
 };
 pub use deltas::{Of as DeltaOf, resume_cursor};
+pub use gh_login::{GH_BOUND, GhLogin, api_root};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
 pub use site::{People, Program, SignInClient, app_site, operator_site, person_site};
