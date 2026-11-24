@@ -608,7 +608,7 @@ impl Items {
                     let link = WebLink::new(c.url.clone()?).ok()?;
                     Some(Closer::change_elsewhere(
                         tehas_ports::ProjectName::new(repo.name_with_owner.clone()),
-                        tehas_ports::ItemName::new(format!("#{n}")),
+                        tehas_ports::ItemName::new(n.to_string()),
                         link,
                     ))
                 }

@@ -235,9 +235,21 @@ fn a_snapshot_whose_first_page_moved_is_read_again_once() {
     moved_up.updated = T2;
     let pages = |again: &Issue| {
         vec![
-            issues_step(&q, None, issues_answer(&[a.clone()], Some("c1"), 3)),
-            issues_step(&q, Some("c1"), issues_answer(&[b.clone()], Some("c2"), 3)),
-            issues_step(&q, None, issues_answer(&[again.clone()], Some("c1"), 3)),
+            issues_step(
+                &q,
+                None,
+                issues_answer(std::slice::from_ref(&a), Some("c1"), 3),
+            ),
+            issues_step(
+                &q,
+                Some("c1"),
+                issues_answer(std::slice::from_ref(&b), Some("c2"), 3),
+            ),
+            issues_step(
+                &q,
+                None,
+                issues_answer(std::slice::from_ref(again), Some("c1"), 3),
+            ),
         ]
     };
     // Issue 1 was updated while the pages were read: it leads the first

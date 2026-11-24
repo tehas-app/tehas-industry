@@ -23,18 +23,15 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use tehas_ports::{
-    Account, AccountId, AccountKind, At, Cite, Cites, Got, Holder, HolderId, Identity, ItemName,
-    Kept, Outcome, ProjectName, Realm, Ref, Refusal, Report, Reports, Revision, Secret, TicketKey,
-    Unread, WebLink,
+    Account, At, Cite, Cites, Got, ItemName, Outcome, ProjectName, Ref, Refusal, Report, Reports,
+    Revision, Unread, WebLink,
 };
 
-use super::identity::login;
+use super::identity::account_of;
 use super::marker_text;
-use super::outcome;
 use super::pools::{Asked, GRAPHQL};
 use super::site::{Cred, Handle};
 use super::wire::Ask;
-use super::words;
 use crate::Method;
 
 pub(crate) const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
@@ -57,8 +54,6 @@ pub(crate) const ACCOUNT: &str =
 /// the meter; the ports' outcomes it meets are counted once each.
 pub(crate) struct Items {
     pub(crate) h: Handle,
-    /// An outcome already counted where it was met, as a token's.
-    told: Option<Outcome>,
 }
 
 impl Reports for Items {
@@ -68,62 +63,24 @@ impl Reports for Items {
 }
 
 impl Cites for Items {
-    /// How GitHub names an item in a body: `#n` here, `owner/name#n`
-    /// elsewhere; an account by `@login`; a marker and a mark as code.
+    /// As slice 4's handle cites: `#n` here, `owner/name#n` elsewhere, an
+    /// account by `@login`, a mark as code. A marker is written by this
+    /// slice's writer, as code, so no reader takes it for one.
     fn cite(&self, what: &Cite) -> String {
-        let item = |r: &Ref<u64>| match r {
-            Ref::Here(n) => format!("#{n}"),
-            Ref::Elsewhere { project, item } => format!("{}{}", project.as_str(), item.as_str()),
-        };
         match what {
-            Cite::Ticket(Ref::Here(TicketKey::Number(n))) => item(&Ref::Here(n.get())),
-            // A key of another tracker has no form in GitHub's text.
-            Cite::Ticket(Ref::Here(TicketKey::Key(_))) => String::new(),
-            Cite::Ticket(Ref::Elsewhere { project, item: i }) => item(&Ref::Elsewhere {
-                project: project.clone(),
-                item: i.clone(),
-            }),
-            Cite::Blueprint(r) => item(&numbered(r, |n| n.get())),
-            Cite::Change(r) => item(&numbered(r, |n| n.get())),
-            Cite::Account(l) => format!("@{}", l.as_str()),
             Cite::Marker(m) => marker_text::cite(m),
-            Cite::Mark(m) => words::cite_mark(m),
-            // A cite this copy does not know names nothing.
-            _ => String::new(),
+            _ => self.h.cite(what),
         }
     }
 
-    /// The link each read of this project's item gives, and an account's
-    /// page; None for a mark, a marker and an item of another project.
+    /// Slice 4's link: an item of this project or an account's page.
     fn link(&self, what: &Cite) -> Option<WebLink> {
-        let page = |path: String| WebLink::new(format!("{}{path}", web_root())).ok();
-        let project = self.project();
-        match what {
-            Cite::Ticket(Ref::Here(TicketKey::Number(n))) => page(format!("/{project}/issues/{n}")),
-            Cite::Blueprint(Ref::Here(n)) => page(format!("/{project}/issues/{}", n.get())),
-            Cite::Change(Ref::Here(n)) => page(format!("/{project}/pull/{}", n.get())),
-            Cite::Account(l) => page(format!("/{}", l.as_str())),
-            _ => None,
-        }
+        self.h.link(what)
     }
 }
 
 /// GitHub's web root.
 pub(crate) const WEB: &str = "https://github.com";
-
-fn web_root() -> &'static str {
-    WEB
-}
-
-fn numbered<T: Copy>(r: &Ref<T>, get: impl Fn(T) -> u64) -> Ref<u64> {
-    match r {
-        Ref::Here(n) => Ref::Here(get(*n)),
-        Ref::Elsewhere { project, item } => Ref::Elsewhere {
-            project: project.clone(),
-            item: item.clone(),
-        },
-    }
-}
 
 /// A variable of a question.
 pub(crate) enum Var {
@@ -288,20 +245,13 @@ pub(crate) struct Who {
     id: Option<u64>,
 }
 
-/// The one reading of an account: its login folded once over GitHub's two
-/// spellings, its kind from what GitHub says it is, and its id. GitHub's
+/// The one reading of an account, slice 4's `identity::account_of`: its
+/// login folded once over GitHub's two spellings, its kind from what
+/// GitHub says it is, and its id. GitHub's
 /// answers say nothing of the factory's own account, and the site gives no
 /// rule for it, so no account read here is `AccountKind::Ours`.
 pub(crate) fn account(who: &Who) -> Account {
-    let (name, bot) = login(&who.login);
-    let kind = match (bot, who.kind.as_deref()) {
-        (true, _) | (_, Some("Bot")) => AccountKind::Bot,
-        (_, Some("User")) => AccountKind::Person,
-        _ => AccountKind::Unknown,
-    };
-    let mut account = Account::new(Realm::CodeHost, name, kind);
-    account.id = who.id.map(|n| AccountId::new(n.to_string()));
-    account
+    account_of(&who.login, who.kind.as_deref(), who.id)
 }
 
 /// A GitHub time, `YYYY-MM-DDTHH:MM:SSZ`, as the ports' `At`.
@@ -345,7 +295,7 @@ impl Typed {
 
 impl Items {
     pub(crate) fn new(h: Handle) -> Items {
-        Items { h, told: None }
+        Items { h }
     }
 
     /// The project's `owner/name`.
@@ -370,7 +320,7 @@ impl Items {
         }
         Ok(Ref::Elsewhere {
             project: ProjectName::new(repo.name_with_owner.clone()),
-            item: ItemName::new(format!("#{number}")),
+            item: ItemName::new(number.to_string()),
         })
     }
 
@@ -378,10 +328,7 @@ impl Items {
     /// every call; its failure counted once for the pass's report.
     pub(crate) fn answer<T>(&mut self, read: impl FnOnce(&mut Items) -> Got<T>) -> Got<T> {
         let got = self.h.within().and_then(|()| read(self));
-        let told = self.told.take();
-        if let Err(o) = &got
-            && told.as_ref() != Some(o)
-        {
+        if let Err(o) = &got {
             self.h.report(o);
         }
         got
@@ -400,57 +347,17 @@ impl Items {
         }
     }
 
-    /// The credential the handle's actor sends and the holder whose
-    /// budget it spends. The factory's token is the identity handle's,
-    /// kept or minted; a person's is their own. GitHub's GraphQL takes no
-    /// anonymous reader, and a deploy credential reads no issues.
-    fn credential(&mut self) -> Got<(Secret, Holder)> {
-        match self.h.cred.clone() {
-            Cred::Ours(scope) => {
-                let token = self.token(scope)?;
-                let shared = std::sync::Arc::clone(&self.h.shared);
-                let id = match shared.tokens.fact(&shared.site, Kept::Grant) {
-                    Some(n) => format!("installation:{n}"),
-                    None => format!("site:{}", shared.site.as_str()),
-                };
-                Ok((token, Holder::Ours(HolderId::new(id))))
-            }
-            Cred::Given(key, _, scope) => {
-                let token = self.token(scope)?;
-                Ok((token, self.h.person_holder(&key)))
-            }
-            Cred::Person(key, secret) => Ok((secret, self.h.person_holder(&key))),
-            Cred::Deploy(_) => Err(Outcome::Forbidden),
-            Cred::Anonymous => Err(Outcome::Refused(Refusal::Unsupported)),
-        }
-    }
-
-    /// The identity handle's token of `scope`; a failure is counted there.
-    fn token(&mut self, scope: tehas_ports::Scope) -> Got<Secret> {
-        match Identity::token(&mut self.h, scope) {
-            Ok(t) => Ok(t.secret),
-            Err(o) => {
-                self.told = Some(o.clone());
-                Err(o)
-            }
-        }
-    }
-
-    /// One question sent, and GitHub's answer whole: its outcome when it
-    /// is none, a person's credential GitHub no longer takes told to the
-    /// keyring.
+    /// One question sent as the handle's actor through slice 4's
+    /// `send_as_actor`, which picks its credential and the holder it
+    /// spends, and GitHub's answer whole. GitHub's GraphQL takes no
+    /// anonymous reader: nothing is sent for one.
     fn send<S: AsRef<str>>(&mut self, doc: &str, vars: &[(S, Var)]) -> Got<crate::Answer> {
-        let (token, holder) = self.credential()?;
+        if matches!(self.h.cred, Cred::Anonymous) {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        }
         let mut ask = Ask::new(Method::POST, GRAPHQL);
         ask.body = Some(body(doc, vars));
-        ask.token = Some(token);
-        self.h.exchange(Asked::Query, ask, &holder)
-    }
-
-    fn signed_out(&self, o: &Outcome) {
-        if let (Outcome::SignedOut, Cred::Person(key, _)) = (o, &self.h.cred) {
-            self.h.shared.signed_out(key);
-        }
+        self.h.send_as_actor(Asked::Query, ask)
     }
 
     /// One question, its answer's `data.repository` read as `T`. Any
@@ -461,10 +368,7 @@ impl Items {
         vars: &[(S, Var)],
     ) -> Got<T> {
         let answer = self.send(doc, vars)?;
-        if let Err(o) = outcome::of(&answer, Asked::Query, net::now()) {
-            self.signed_out(&o);
-            return Err(o);
-        }
+        self.h.judged(&answer, Asked::Query)?;
         let envelope: Envelope<T> = serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
         envelope.data.and_then(|d| d.repository).ok_or(MALFORMED)
     }
@@ -516,10 +420,7 @@ impl Items {
                 answer.body.clone()
             },
         };
-        if let Err(o) = outcome::of(&judged, Asked::Query, net::now()) {
-            self.signed_out(&o);
-            return Err(o);
-        }
+        self.h.judged(&judged, Asked::Query)?;
         let named: Vec<&str> = errors
             .iter()
             .filter(|e| not_found(e))

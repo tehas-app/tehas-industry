@@ -33,6 +33,7 @@
 mod blueprints;
 mod bridge;
 mod callers;
+mod code_host;
 mod identity;
 mod issue_reads;
 mod keyring;

@@ -1,0 +1,8 @@
+{
+  "total_count": 3,
+  "check_runs": [
+    { "id": 10, "name": "build", "status": "completed", "conclusion": "failure", "app": { "id": 1, "slug": "old-ci" } },
+    { "id": 11, "name": "lint", "status": "completed", "conclusion": "neutral", "app": { "id": 2, "slug": "new-ci" } },
+    { "id": 12, "name": "build", "status": "completed", "conclusion": "success", "app": { "id": 2, "slug": "new-ci" } }
+  ]
+}

@@ -194,7 +194,7 @@ fn a_change_of_another_project_that_closed_it_is_named_with_its_link() {
         .unwrap();
     let want = Closer::change_elsewhere(
         tehas_ports::ProjectName::new("acme/tools"),
-        tehas_ports::ItemName::new("#12"),
+        tehas_ports::ItemName::new("12"),
         tehas_ports::WebLink::new("https://github.com/acme/tools/pull/12").unwrap(),
     );
     assert_eq!(t.closer, Some(want));

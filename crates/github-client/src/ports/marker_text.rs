@@ -264,7 +264,7 @@ fn list_item(text: &str) -> bool {
         Some(b'-' | b'*' | b'+') => &text[1..],
         Some(b) if b.is_ascii_digit() => {
             let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-            match text[digits..].as_bytes().first() {
+            match text.as_bytes()[digits..].first() {
                 Some(b'.' | b')') if digits <= 9 => &text[digits + 1..],
                 _ => return false,
             }
@@ -367,9 +367,9 @@ fn dead(body: &str, lines: &[Line]) -> Vec<(usize, usize)> {
             fence = Some(open);
             continue;
         }
-        if text.starts_with('>') {
+        if let Some(quoted) = text.strip_prefix('>') {
             out.push((l.start, l.next));
-            let inner = text[1..].trim();
+            let inner = quoted.trim();
             before = if inner.is_empty() {
                 Before::Blank
             } else {
