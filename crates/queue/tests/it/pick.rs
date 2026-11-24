@@ -201,6 +201,7 @@ fn an_issue_meeting_running_work_is_held_and_its_lane_goes_on() {
             busy: true,
             shared: vec!["lib/a.sh".into()],
             refresh: None,
+            unread: false,
         })
     );
     // Without paths nothing is held: the same as pick.
@@ -235,6 +236,7 @@ fn a_refresh_of_a_pull_request_in_review_holds_as_a_run_does() {
             busy: true,
             shared: vec!["src/q.rs".into()],
             refresh: None,
+            unread: false,
         }
     );
 }
@@ -259,6 +261,7 @@ fn an_asked_refresh_holds_an_issue_and_says_so() {
             busy: true,
             shared: vec!["src/q.rs".into()],
             refresh: Some(40),
+            unread: false,
         }
     );
 }
@@ -289,6 +292,7 @@ fn two_issues_that_meet_are_not_picked_together() {
             busy: false,
             shared: vec!["src/q.rs".into()],
             refresh: None,
+            unread: false,
         }
     );
 }

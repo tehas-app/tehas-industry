@@ -412,6 +412,18 @@ async fn app_login(app: &github_client::app::App, api: Option<String>) -> Result
         .map_err(|e| format!("who the App is: {e}"))?
 }
 
+/// The numeric id of the App's bot account, read with `Identity::me` on
+/// `home`'s site (`ports::bot_id`): what the workshop gives every site of
+/// its program, so the factory's own account is told by GitHub's type and
+/// that id, never by a login.
+async fn bot_id(sites: &watch::SiteOf, home: Option<&str>) -> Result<u64, String> {
+    let home = home.ok_or_else(|| "no factory to ask on".to_owned())?;
+    let site = sites(home)?;
+    github_client::ports::bot_id(&site, github_client::ports::WORKSHOP_TOKENS)
+        .await
+        .map_err(|o| workshop_sync::github::outcome_says("its read", &o))
+}
+
 /// Everything serve needs, read and checked before anything starts.
 struct Ready {
     workshop: settings::Workshop,
@@ -793,11 +805,59 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let gh = Arc::new(r.gh);
     // Every GitHub site of the workshop is on its one program: the ledger
-    // under its state, its notices and the factory's tokens (I4 slice 20a).
+    // under its state, its notices, the factory's tokens and the board's
+    // cache, so one outage or spent pool holds them all and is said once
+    // (I4 slices 18 and 20a).
     let program = Arc::new(github_client::ports::Program::new(&s.state));
     let sites_of = token_sites(&program, &r.app, r.github_api.clone());
+    // The App's bot account by its numeric id, read once and given to
+    // every site, so the factory's own account is told by GitHub's type
+    // and that id, never by a login. Not read, no account is ours (fail
+    // closed): each queue's site asks again at the start of each sync
+    // until it reads (`github::ask_me`); the ticket pages' sites keep none
+    // until a restart.
+    let bot = match bot_id(&sites_of, r.factories.first().map(|f| f.c.repo.as_str())).await {
+        Ok(id) => Some(id),
+        Err(e) => {
+            eprintln!(
+                "industry-workshop: the App's bot account could not be read, so no account counts as the App's until a sync reads it: {e}"
+            );
+            None
+        }
+    };
+    let mut queues = BTreeMap::new();
+    for f in &r.factories {
+        match program.queue_site(
+            TICKETS_AGENT,
+            &f.c.repo,
+            r.app.clone(),
+            r.github_api.as_deref(),
+            bot,
+        ) {
+            Ok((site, kept)) => {
+                queues.insert(
+                    f.c.repo.clone(),
+                    workshop_sync::github::QueueSite {
+                        site,
+                        kept: Some(kept),
+                        // Not read at the start: each sync asks again
+                        // until it reads, quietly, and says it once read.
+                        me: if bot.is_some() {
+                            workshop_sync::github::Me::known()
+                        } else {
+                            workshop_sync::github::Me::unread()
+                        },
+                    },
+                );
+            }
+            Err(e) => {
+                eprintln!("industry-workshop: {}: the queue's site: {e}", f.c.name);
+                return ExitCode::from(78);
+            }
+        }
+    }
+    let gh = Arc::new(r.gh.with_queues(queues.clone()));
     // The workshop acts as the App, whose login is what GitHub says it is.
     let login = match app_login(&r.app, r.github_api.clone()).await {
         Ok(l) => l,
@@ -917,6 +977,7 @@ async fn serve(s: Serve) -> ExitCode {
             gate: gate.clone(),
             project: project.clone(),
         }));
+        let queue = queues[&c.repo].clone();
         watched.push((
             Arc::new(Watched {
                 name: c.name,
@@ -929,6 +990,7 @@ async fn serve(s: Serve) -> ExitCode {
                 milestones,
                 login: login.clone(),
                 mcp,
+                queue,
                 ordering,
                 index,
                 of,
@@ -970,7 +1032,7 @@ async fn serve(s: Serve) -> ExitCode {
                 &home,
                 r.app.clone(),
                 r.github_api.as_deref(),
-                None,
+                bot,
                 &people,
                 Some(client),
             ) {
@@ -1013,7 +1075,7 @@ async fn serve(s: Serve) -> ExitCode {
             &w.repo,
             r.app.clone(),
             r.github_api.as_deref(),
-            None,
+            bot,
             &people,
             None,
         ) {
@@ -1102,12 +1164,10 @@ async fn serve(s: Serve) -> ExitCode {
         tokio::spawn(watch::keep_queue(
             Arc::clone(&app),
             Arc::clone(&store),
-            Arc::clone(&gh),
             Arc::clone(&w),
         ));
         tokio::spawn(watch::keep_achievements(
             Arc::clone(&app),
-            Arc::clone(&gh),
             history.clone(),
             w,
             r.scrub.clone(),

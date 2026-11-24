@@ -32,7 +32,6 @@ use tehas_ports::{
 
 use factory_api::factory::{Offered, QuestionKind, QuestionOutcome};
 
-use crate::github;
 use crate::store::{ChatKind, ChatRow, HistoryRow};
 
 /// The largest issue number a page is asked for: nine digits, which
@@ -312,54 +311,10 @@ fn login(a: Option<&Account>) -> Option<&str> {
     a.map(|a| a.login.as_str())
 }
 
-/// The ticket's live hold, as `github::hold_of` reads the queue's copy:
-/// its hold comments, as `queue::ticket::hold_live` reads them, against
-/// the newest approval mark put on in its history. A hold comment someone
-/// other than its author edited holds nothing.
+/// The ticket's live hold, as the queue reads it (`github::hold_of`): its
+/// hold comments against the newest approval mark put on in its history.
 pub fn hold_of(item: &WorkItem) -> Option<Hold> {
-    let said: Vec<Said<'_>> = item
-        .ticket_comments()
-        .items
-        .iter()
-        .filter(|c| c.editor.is_none() || login(c.editor.as_ref()) == login(c.author.as_ref()))
-        .filter_map(|c| {
-            Some(Said {
-                at: u64::try_from(c.created.secs()).ok()?,
-                author: login(c.author.as_ref())?,
-                markers: &c.markers,
-                body: &c.body,
-            })
-        })
-        .collect();
-    let ready = legacy::mark_of(label::READY);
-    let ready_at = item
-        .ticket
-        .history
-        .items
-        .iter()
-        .filter(|e| matches!(&e.what, Happened::Marked(m) if *m == ready))
-        .filter_map(|e| e.at)
-        .map(|at| at.secs())
-        .max()
-        .and_then(|t| u64::try_from(t).ok());
-    ticket::hold_live(&said, ready_at)
-}
-
-/// The ticket's state from the queue's copy of the issue, as the sync read
-/// it (the rows of Obeya's list, and whether a page asks the factory its
-/// question before the board's read lands). Slice 18 reads the queue as
-/// WorkItem, and [`item_state`] takes this one's place.
-pub fn state(issue: &Value, managed: bool, waits: &[u64], unnamed: bool) -> Ticket {
-    if issue["state"].as_str().is_some_and(|s| s != "OPEN") {
-        return Ticket::Done;
-    }
-    let marks = crate::typed::marks(&github::labels_of(issue));
-    let hold = if managed {
-        github::hold_of(issue, &github::label_events(issue)).map(|(h, _)| h)
-    } else {
-        None
-    };
-    ticket::read(&marks, waits, unnamed, hold.as_ref())
+    crate::github::hold_of(item).map(|(h, _)| h)
 }
 
 /// Whether an action needs an account the factory takes work from: each

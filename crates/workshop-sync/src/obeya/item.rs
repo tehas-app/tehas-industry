@@ -4,9 +4,7 @@
 //! that close it. The millwright's and the factory's markers come typed,
 //! as the adapter read them from each comment, never by their words.
 //!
-//! The same rules as the parent's readers of the queue's copy of an issue,
-//! which the rows of Obeya's list still read; slice 18 reads the queue as
-//! WorkItem too, and those go.
+//! The rows of Obeya's list read the sync's WorkItem with them (slice 18).
 
 use std::collections::BTreeSet;
 

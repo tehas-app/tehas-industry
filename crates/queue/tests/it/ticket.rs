@@ -643,24 +643,50 @@ fn only_the_hold_comment_names_ready() {
 
 // --- who changed a label ------------------------------------------------------
 
+/// An account as a site names it, of `kind`.
+fn account(login: &str, kind: tehas_ports::AccountKind) -> tehas_ports::Account {
+    tehas_ports::Account::new(
+        tehas_ports::Realm::Tickets,
+        tehas_ports::Login::new(login),
+        kind,
+    )
+}
+
 #[test]
-fn a_label_s_source_is_the_app_the_factory_or_a_person() {
+fn a_label_s_source_is_the_app_the_factory_a_bot_or_a_person() {
     use queue::ticket::{Source, source_of};
-    let app = "acme-workshop[bot]";
-    assert_eq!(source_of(&READY, Some("acme-workshop"), app), Source::App);
+    use tehas_ports::AccountKind::{Bot, Ours, Person, Unknown};
+    let ours = account("acme-workshop[bot]", Ours);
+    assert_eq!(source_of(&READY, Some(&ours)), Source::App);
     assert_eq!(
-        source_of(&READY, Some("acme-workshop[bot]"), app),
-        Source::App
-    );
-    assert_eq!(
-        source_of(&RUNNING, Some("acme-factory"), app),
+        source_of(&RUNNING, Some(&account("acme-factory", Person))),
         Source::Factory
     );
     assert_eq!(
-        source_of(&READY, Some("acme-owner"), app),
+        source_of(&READY, Some(&account("acme-owner", Person))),
         Source::Person("acme-owner".into())
     );
-    assert_eq!(source_of(&READY, None, app), Source::Factory);
+    assert_eq!(
+        source_of(&READY, Some(&account("acme-owner", Unknown))),
+        Source::Person("acme-owner".into())
+    );
+    assert_eq!(
+        source_of(&READY, Some(&account("acme-bot[bot]", Bot))),
+        Source::Bot("acme-bot[bot]".into())
+    );
+    assert_eq!(source_of(&READY, None), Source::Factory);
+}
+
+/// The login decides nothing: a bot under the App's own login that the
+/// site does not name as the factory's account is another program's.
+#[test]
+fn a_bot_with_the_app_s_login_but_not_ours_is_another_program() {
+    use queue::ticket::{Source, source_of};
+    let other = account("acme-workshop[bot]", tehas_ports::AccountKind::Bot);
+    assert_eq!(
+        source_of(&READY, Some(&other)),
+        Source::Bot("acme-workshop[bot]".into())
+    );
 }
 
 #[test]
@@ -1012,21 +1038,26 @@ fn a_label_that_says_more_wins_over_a_plugins_phase() {
     );
 }
 
-/// An App's label change is never a person's act: a plugin acts as the
-/// factory's bot (tehas 2.1), so its change is the factory's.
+/// An App's label change is never a person's act, nor the factory's: it is
+/// another program's (I4 slice 18; 1.x read GraphQL's bare slug as a
+/// person). A mark only the factory writes stays the factory's.
 #[test]
 fn an_app_s_label_change_is_never_a_person_s() {
     use queue::ticket::{Source, source_of};
-    let app = "acme-workshop";
+    let bot = account("acme-bot[bot]", tehas_ports::AccountKind::Bot);
     for label in [READY, PLAN, own("bug")] {
         assert_eq!(
-            source_of(&label, Some("acme-bot[bot]"), app),
-            Source::Factory,
+            source_of(&label, Some(&bot)),
+            Source::Bot("acme-bot[bot]".into()),
             "{label:?}"
         );
     }
+    assert_eq!(source_of(&RUNNING, Some(&bot)), Source::Factory);
     assert_eq!(
-        source_of(&READY, Some("alice"), app),
+        source_of(
+            &READY,
+            Some(&account("alice", tehas_ports::AccountKind::Person))
+        ),
         Source::Person("alice".into())
     );
 }

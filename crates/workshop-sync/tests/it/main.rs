@@ -10,6 +10,7 @@ mod milestones;
 mod news;
 mod obeya;
 mod progress;
+mod queue_ports;
 mod store;
 mod support;
 mod tickets;

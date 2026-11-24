@@ -2,14 +2,13 @@ use mcp::FactoryTool;
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use queue::ticket::Ticket;
 use queue::{Order, Pin, State, Unnamed};
 use serde_json::{Value, json};
-use workshop_sync::achievements;
 use workshop_sync::github::{self, Gh};
 
+use crate::support::{self, item, items};
 use testing::fake_github;
 use testing::fake_mcp;
 
@@ -18,12 +17,6 @@ const REPO: &str = "acme/acme-web";
 
 fn pages() -> Vec<Value> {
     serde_json::from_str(include_str!("../fixtures/issues-pages.json")).unwrap()
-}
-
-/// The fake's answers to the closed issues query: an epic with two parts and
-/// the pulls that closed them, on two pages, one issue closed as not planned.
-fn closed_pages() -> Vec<Value> {
-    serde_json::from_str(include_str!("../fixtures/closed-issues-pages.json")).unwrap()
 }
 
 fn issues() -> Vec<Value> {
@@ -56,13 +49,18 @@ fn state(
     open: &BTreeSet<u64>,
     markers: &BTreeSet<String>,
 ) -> State {
-    github::state(&unlinked(issue), REPO, reserved, open, markers)
+    github::state(&item(&unlinked(issue)), REPO, reserved, open, markers)
 }
 
 /// `github::view` of the factory `REPO`, as [`state`] reads each issue.
 fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<String>) -> queue::View {
-    let issues: Vec<Value> = issues.iter().map(unlinked).collect();
-    github::view(&issues, REPO, reserved, markers)
+    // A pull request is no ticket: the board lists tickets alone.
+    let issues: Vec<Value> = issues
+        .iter()
+        .filter(|i| i["__typename"] != "PullRequest")
+        .map(unlinked)
+        .collect();
+    github::view(&items(&issues), REPO, reserved, markers)
 }
 
 fn issue(n: u64) -> Value {
@@ -111,7 +109,7 @@ fn parts_prefer_sub_issues() {
         "subIssues": {"nodes": [{"number": 3}, {"number": 2}, {"number": 3}]},
         "comments": {"nodes": [{"author": {"login": "x"}, "body": "<!-- tehas:blocked by=30 -->"}]},
     });
-    assert_eq!(github::parts(&epic), vec![3, 2]);
+    assert_eq!(github::parts(&item(&epic)), vec![3, 2]);
 }
 
 #[test]
@@ -125,18 +123,18 @@ fn parts_fall_back_to_marker() {
             {"author": {"login": "y"}, "body": "Now: <!-- tehas:blocked by=32,31,32 -->"},
         ]},
     });
-    assert_eq!(github::parts(&epic), vec![32, 31]);
+    assert_eq!(github::parts(&item(&epic)), vec![32, 31]);
 }
 
 #[test]
 fn parts_fall_back_to_list() {
-    assert_eq!(github::parts(&issue(4)), vec![6, 7]);
+    assert_eq!(github::parts(&item(&issue(4))), vec![6, 7]);
     let epic = json!({
         "body": "Intro #1\n* #12 and #11\n  1. #13\n2. #12 again\n-#14 not a list item",
         "subIssues": {"nodes": []},
         "comments": {"nodes": []},
     });
-    assert_eq!(github::parts(&epic), vec![12, 11, 13]);
+    assert_eq!(github::parts(&item(&epic)), vec![12, 11, 13]);
 }
 
 // --- state ---
@@ -239,10 +237,10 @@ fn an_asked_refresh_holds_an_issue_whose_paths_meet_it() {
         epics: vec![],
         loose: vec![4, 5, 6],
     };
-    let paths = github::issue_paths(&issues);
+    let paths = github::issue_paths(&items(&issues));
     let rank = |asked: &[u64]| {
         let mut v = view(&issues, &none(), &markers());
-        github::refreshes_asked(&mut v, &issues, &asked.iter().copied().collect());
+        github::refreshes_asked(&mut v, &items(&issues), &asked.iter().copied().collect());
         queue::rank(&order, &v, 2, &paths, &Default::default())
     };
     // Nothing asked: both start.
@@ -458,7 +456,7 @@ fn both(body: &str) -> (Vec<u64>, State) {
         format!("<!-- {body} -->")
     };
     (
-        github::parts(&epic_marked(body)),
+        github::parts(&item(&epic_marked(body))),
         state(&held(&hold), &none(), &open, &markers()),
     )
 }
@@ -602,11 +600,11 @@ fn a_hold_reads_only_wrapped_markers_and_skips_one_that_does_not_read() {
 #[test]
 fn an_epic_reads_a_wrapped_marker_after_bare_text_that_does_not_read() {
     let body = "Hold with `tehas:blocked by=712`.\n<!-- tehas:blocked by=712 -->";
-    assert_eq!(github::parts(&epic_marked(body)), vec![712]);
+    assert_eq!(github::parts(&item(&epic_marked(body))), vec![712]);
     // A wrapped marker that reads is taken before a bare one, so the epic
     // and the hold name the same numbers.
     let body = "Set tehas:blocked by=5\n<!-- tehas:blocked by=6 -->";
-    assert_eq!(github::parts(&epic_marked(body)), vec![6]);
+    assert_eq!(github::parts(&item(&epic_marked(body))), vec![6]);
 }
 
 #[test]
@@ -1019,27 +1017,25 @@ fn a_link_to_another_repository_holds() {
     );
 }
 
+/// A ticket the board could not read whole (more links than it gives, a
+/// node that does not read) fails alone (I4 slice 18): it is in no view, and
+/// a marker that names it still holds, as on an open ticket. In 1.x the
+/// read gave a cut link list and the ticket was held on it.
 #[test]
-fn an_unreadable_link_list_holds() {
-    // More links than were read, and none read at all: either may hide an
-    // open blocker, so the ticket is held.
-    let mut cut = linked(ready(9), vec![link(5, "CLOSED", REPO)]);
-    cut["blockedBy"]["totalCount"] = json!(51);
-    let mut missing = ready(9);
-    missing["blockedBy"] = Value::Null;
-    for i in [cut, missing] {
-        assert_eq!(
-            github::state(&i, REPO, &none(), &set(&[9]), &markers()),
-            State::Unnamed(Unnamed::Linked),
-            "{i}"
-        );
-    }
-    let mut no_list = ready(9);
-    no_list.as_object_mut().unwrap().remove("blockedBy");
-    assert_eq!(
-        github::state(&no_list, REPO, &none(), &set(&[9]), &markers()),
-        State::Unnamed(Unnamed::Linked)
-    );
+fn a_ticket_that_did_not_read_still_holds_what_names_it() {
+    let owner = json!({"author": {"login": "acme-owner"}, "editor": null,
+        "body": "<!-- tehas:blocked by=9 -->"});
+    let mut waits = ready(11);
+    waits["labels"] = json!({"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]});
+    waits["comments"] = json!({"nodes": [owner]});
+    let read = items(&[waits]);
+    let unread = set(&[9]);
+    let v = github::view_live(&read, REPO, &none(), &markers(), None, &unread);
+    assert_eq!(v.state(11), Some(&State::Waits(vec![9])));
+    assert_eq!(v.state(9), None, "an unread ticket is in no view");
+    // Read with nothing unread, #9 is not open and holds nothing.
+    let v = github::view_live(&read, REPO, &none(), &markers(), None, &none());
+    assert_eq!(v.state(11), Some(&State::CanStart));
 }
 
 #[test]
@@ -1054,7 +1050,7 @@ fn a_link_nobody_can_name_holds_the_ticket_page_too() {
         let v = view(std::slice::from_ref(&i), &none(), &markers());
         assert!(workshop_sync::ticket_chat::unnamed_of(&v, 9));
         let waits = workshop_sync::ticket_chat::waits_of(&v, 9);
-        let now = workshop_sync::ticket_chat::state(&i, true, &waits, true);
+        let now = workshop_sync::ticket_chat::item_state(&item(&i), true, &waits, true);
         assert_eq!(now, Ticket::Blocked, "{i}");
         let why = workshop_sync::ticket_chat::refused(
             &now,
@@ -1064,7 +1060,7 @@ fn a_link_nobody_can_name_holds_the_ticket_page_too() {
         );
         assert_eq!(why.as_deref(), Some(queue::ticket::BLOCKED_WHY));
         // The history reads it as the page does.
-        let reads = github::ticket_reads(std::slice::from_ref(&i), &v);
+        let reads = github::ticket_reads(&[item(&i)], &v);
         assert_eq!(reads[0].ticket, Ticket::Blocked);
     }
 }
@@ -1201,303 +1197,6 @@ async fn debug_of_gh_holds_no_key_or_token() {
     assert!(!shown.contains("PRIVATE KEY"), "{shown}");
 }
 
-#[tokio::test]
-async fn issues_are_read_page_by_page() {
-    let fake = fake_github::start(fake_github::Script {
-        pages: pages(),
-        ..Default::default()
-    });
-    let got = gh(&fake).issues(REPO).await.unwrap();
-    let numbers: Vec<u64> = got.iter().map(|i| i["number"].as_u64().unwrap()).collect();
-    assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6, 7, 8, 10]);
-    let asked = fake.graphql();
-    assert_eq!(asked.len(), 2);
-    assert_eq!(asked[0]["variables"]["owner"], "acme");
-    assert_eq!(asked[0]["variables"]["name"], "acme-web");
-    assert_eq!(asked[0]["variables"]["after"], Value::Null);
-    assert_eq!(asked[1]["variables"]["after"], "c1");
-}
-
-#[tokio::test]
-async fn graphql_errors_are_an_error() {
-    let fake = fake_github::start(fake_github::Script {
-        pages: vec![json!({"errors": [{"message": "Something went wrong"}]})],
-        ..Default::default()
-    });
-    let err = gh(&fake).issues(REPO).await.unwrap_err();
-    assert!(err.contains("Something went wrong"), "{err}");
-}
-
-#[tokio::test]
-async fn closed_issues_are_read_page_by_page() {
-    let fake = fake_github::start(fake_github::Script {
-        closed: closed_pages(),
-        ..Default::default()
-    });
-    // The same instant eight days back, as `since` takes it.
-    let now = 1_793_683_200;
-    let got = gh(&fake)
-        .closed_issues(REPO, now - achievements::KEEP_DAYS * 86_400)
-        .await
-        .unwrap();
-    let numbers: Vec<u64> = got.iter().map(|i| i["number"].as_u64().unwrap()).collect();
-    assert_eq!(numbers, vec![20, 21, 22, 23]);
-    let asked = fake.closed_queries();
-    assert_eq!(asked.len(), 2);
-    assert_eq!(asked[0]["variables"]["owner"], "acme");
-    assert_eq!(asked[0]["variables"]["name"], "acme-web");
-    assert_eq!(
-        asked[0]["variables"]["since"],
-        // 1793683200 is 2026-11-03T05:20:00Z, the read's own clock.
-        "2026-10-26T05:20:00Z"
-    );
-    assert_eq!(asked[0]["variables"]["after"], Value::Null);
-    assert_eq!(asked[1]["variables"]["after"], "c1");
-    // GitHub orders issues by update and filters them by update time: it has
-    // no close to order or filter by, and a query that names one fails.
-    let line = asked[0]["query"].as_str().unwrap();
-    assert!(line.contains("field: UPDATED_AT"), "{line}");
-    assert!(line.contains("since:"), "{line}");
-    assert!(line.contains("$since: DateTime!"), "{line}");
-    assert!(!line.contains("CLOSED_AT"), "{line}");
-    assert!(!line.contains("closedSince"), "{line}");
-    // What a card reads is there: the state reason, the close, and the lines
-    // of the pulls that closed the issue.
-    assert_eq!(got[1]["stateReason"], "COMPLETED");
-    assert_eq!(got[1]["closedAt"], "2026-11-01T10:30:00Z");
-    assert_eq!(
-        got[1]["closedByPullRequestsReferences"]["nodes"][0]["additions"],
-        120
-    );
-    assert_eq!(
-        got[1]["closedByPullRequestsReferences"]["nodes"][0]["deletions"],
-        40
-    );
-    assert_eq!(got[3]["stateReason"], "NOT_PLANNED");
-    // The queue's query was not asked, and neither was the other's: the read
-    // went to the closed handler and nowhere else.
-    assert!(fake.graphql().is_empty());
-    assert_eq!(
-        fake.closed_queries().len(),
-        2,
-        "both pages were the closed read"
-    );
-}
-
-/// One page of the closed issues answer holding `nodes`, the last page.
-fn closed_page_of(nodes: Value) -> Value {
-    json!({"data": {"repository": {"issues": {
-        "pageInfo": {"hasNextPage": false, "endCursor": "c1"},
-        "nodes": nodes,
-    }}}})
-}
-
-/// A closed issue as the closed issues query answers it, closed at `closed_at`.
-fn closed_node(number: u64, closed_at: Value) -> Value {
-    json!({"__typename": "Issue", "number": number, "title": "An issue",
-        "state": "CLOSED", "body": "", "closedAt": closed_at,
-        "stateReason": "COMPLETED", "labels": {"nodes": []},
-        "subIssues": {"nodes": []},
-        "closedByPullRequestsReferences": {"nodes": []}})
-}
-
-#[tokio::test]
-async fn closed_issues_keep_only_the_closes_in_the_window() {
-    // Both were updated in the window, which is what the query asks: #40 was
-    // closed in it, #41 closed before it and only commented on since.
-    let fake = fake_github::start(fake_github::Script {
-        closed: vec![closed_page_of(json!([
-            closed_node(40, json!("2026-11-02T09:00:00Z")),
-            closed_node(41, json!("2026-10-20T09:00:00Z")),
-        ]))],
-        ..Default::default()
-    });
-    // 1793683200 is 2026-11-03T05:20:00Z; the window opens 2026-10-26T05:20:00Z.
-    let now = 1_793_683_200;
-    let got = gh(&fake)
-        .closed_issues(REPO, now - achievements::KEEP_DAYS * 86_400)
-        .await
-        .unwrap();
-    let numbers: Vec<u64> = got.iter().map(|i| i["number"].as_u64().unwrap()).collect();
-    assert_eq!(numbers, vec![40]);
-}
-
-#[tokio::test]
-async fn closed_issues_with_no_close_time_are_dropped() {
-    let fake = fake_github::start(fake_github::Script {
-        closed: vec![closed_page_of(json!([
-            closed_node(50, Value::Null),
-            closed_node(51, json!("2026-11-02T09:00:00Z")),
-        ]))],
-        ..Default::default()
-    });
-    let now = 1_793_683_200;
-    let got = gh(&fake)
-        .closed_issues(REPO, now - achievements::KEEP_DAYS * 86_400)
-        .await
-        .unwrap();
-    let numbers: Vec<u64> = got.iter().map(|i| i["number"].as_u64().unwrap()).collect();
-    assert_eq!(numbers, vec![51]);
-}
-
-#[tokio::test]
-async fn closed_issues_of_a_second_that_names_no_date_are_refused() {
-    let fake = fake_github::start(fake_github::Script::default());
-    // A clock past the last year chrono can name a date of GitHub's shape: the
-    // read is refused rather than asking GitHub for a window it cannot name.
-    let err = gh(&fake).closed_issues(REPO, i64::MAX).await.unwrap_err();
-    assert!(err.contains("not a GitHub time"), "{err}");
-    assert!(fake.requests().is_empty(), "{:?}", fake.requests());
-}
-
-#[tokio::test]
-async fn closed_issues_errors_are_an_error() {
-    let fake = fake_github::start(fake_github::Script {
-        closed: vec![json!({"errors": [{"message": "Something went wrong"}]})],
-        ..Default::default()
-    });
-    let err = gh(&fake)
-        .closed_issues(REPO, 1_793_277_005)
-        .await
-        .unwrap_err();
-    assert!(err.contains("Something went wrong"), "{err}");
-}
-
-#[tokio::test]
-async fn closed_issues_without_a_next_cursor_are_an_error() {
-    let fake = fake_github::start(fake_github::Script {
-        closed: vec![json!({"data": {"repository": {"issues": {
-            "pageInfo": {"hasNextPage": true, "endCursor": Value::Null},
-            "nodes": []
-        }}}})],
-        ..Default::default()
-    });
-    let err = gh(&fake)
-        .closed_issues(REPO, 1_793_277_005)
-        .await
-        .unwrap_err();
-    assert!(err.contains("no next page"), "{err}");
-}
-
-#[tokio::test]
-async fn closed_issues_that_repeat_their_page_are_an_error() {
-    // A layer that replays one answer - a proxy's cache, a GitHub edge with a
-    // stale payload - says `hasNextPage` with the same cursor every time. The
-    // read asks for that cursor once and no more: a read whose end depends
-    // wholly on a field the other side supplies must not hang the task that
-    // runs it every ten minutes.
-    let one = json!({"data": {"repository": {"issues": {
-        "pageInfo": {"hasNextPage": true, "endCursor": "c0"},
-        "nodes": [{"__typename": "Issue", "number": 20, "state": "CLOSED"}]
-    }}}});
-    let fake = fake_github::start(fake_github::Script {
-        closed: vec![one.clone()],
-        ..Default::default()
-    });
-    let got = tokio::time::timeout(
-        Duration::from_secs(10),
-        gh(&fake).closed_issues(REPO, 1_793_277_005),
-    )
-    .await
-    .expect("the read ends rather than paging forever");
-    let err = got.unwrap_err();
-    assert!(err.contains("repeated its page"), "{err}");
-    // Once for the page, once for the cursor it repeated: no storm of POSTs.
-    assert_eq!(fake.closed_queries().len(), 2, "{:?}", fake.requests());
-}
-
-#[tokio::test]
-async fn closed_issues_of_more_pages_than_this_reads_are_an_error() {
-    // Every page is a new cursor, so nothing repeats and the read is bounded
-    // only by the ceiling on pages. The script holds page 0 and the fake is
-    // told to hand back a cursor of its own for any cursor beyond it, so the
-    // read lands on that one page over and over while the cursor it asks with
-    // is always new - nothing here can be mistaken for the read stuck on a
-    // cursor it has seen. A factory's eight-day window holds nowhere near this
-    // many closes; a repository, or a proxy, that says otherwise gets an error,
-    // not a task that asks GitHub a thousand times.
-    let page = json!({"data": {"repository": {"issues": {
-        "pageInfo": {"hasNextPage": true, "endCursor": "c0"},
-        "nodes": [{"__typename": "Issue", "number": 1, "state": "CLOSED"}]
-    }}}});
-    let fake = fake_github::start(fake_github::Script {
-        closed: vec![page],
-        ..Default::default()
-    });
-    fake.closed_fresh_cursor("next-");
-    let got = tokio::time::timeout(
-        Duration::from_secs(30),
-        gh(&fake).closed_issues(REPO, 1_793_277_005),
-    )
-    .await
-    .expect("the read ends at the page bound");
-    let err = got.unwrap_err();
-    assert!(err.contains("more than 40 pages"), "{err}");
-    // 40 pages asked - `after` null for the first, then 39 cursors - and the
-    // read stops there rather than paging on.
-    assert_eq!(fake.closed_queries().len(), 40, "{:?}", fake.requests());
-    assert_eq!(
-        fake.closed_queries()[1]["variables"]["after"],
-        "next-1",
-        "a cursor the fake made, which the read has not asked with before"
-    );
-    assert_eq!(
-        fake.closed_queries()[2]["variables"]["after"],
-        "next-2",
-        "and a new one every page"
-    );
-}
-
-#[tokio::test]
-async fn a_closed_issues_answer_that_is_not_json_is_an_error() {
-    // The fake answers a page of its own; a body that is not JSON at all is
-    // what an intermediate proxy's page looks like to the read.
-    let fake = fake_github::start(fake_github::Script {
-        closed: vec![json!({"not": "the shape GitHub gives"})],
-        ..Default::default()
-    });
-    let err = gh(&fake)
-        .closed_issues(REPO, 1_793_277_005)
-        .await
-        .unwrap_err();
-    assert!(err.contains("gave no issues"), "{err}");
-}
-
-#[tokio::test]
-async fn a_closed_issues_answer_that_is_not_200_is_an_error() {
-    // A proxy's page, a rate limit, a repository that is not there: the read
-    // is refused, and the reason names the query and no request, so no token
-    // can be in it.
-    for status in [401u16, 403, 404, 500] {
-        let fake = fake_github::start(fake_github::Script::default());
-        fake.closed_status(status);
-        let err = gh(&fake)
-            .closed_issues(REPO, 1_793_277_005)
-            .await
-            .unwrap_err();
-        // The read reached the closed handler: were it answered by the queue's
-        // pages instead, this would assert the ceiling against the wrong one.
-        assert_eq!(fake.closed_queries().len(), 1, "{status}");
-        assert!(
-            err.contains(&format!("{status} to the closed issues query")),
-            "{err}"
-        );
-        assert!(!err.contains(fake_github::TOKEN), "{err}");
-    }
-}
-
-#[tokio::test]
-async fn a_repo_that_is_not_owner_name_is_refused() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let g = gh(&fake);
-    for bad in ["acme", "acme/web/x", "acme/../x", "acme/we b", "/x"] {
-        assert!(g.issues(bad).await.is_err(), "{bad}");
-        assert!(g.closed_issues(bad, 1_793_277_005).await.is_err(), "{bad}");
-        assert!(g.add_label(bad, 1, "epic").await.is_err(), "{bad}");
-    }
-    assert!(fake.requests().is_empty(), "{:?}", fake.requests());
-}
-
 // --- sync ---
 
 /// The fake's answers for the ticket state: label events with who and when,
@@ -1518,11 +1217,14 @@ fn ticket_issue(n: u64) -> Value {
 
 #[test]
 fn label_events_say_who_and_when() {
-    let events = github::label_events(&ticket_issue(7));
+    let events = github::label_events(&item(&ticket_issue(7)));
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].label, "tehas:ready");
     assert!(events[0].added);
-    assert_eq!(events[0].actor.as_deref(), Some("acme-owner"));
+    assert_eq!(
+        events[0].actor.as_ref().map(|a| a.login.as_str()),
+        Some("acme-owner")
+    );
     assert_eq!(events[0].at, 1_793_865_600, "2026-11-05T08:00:00Z");
     assert!(!events[1].added);
 }
@@ -1530,8 +1232,7 @@ fn label_events_say_who_and_when() {
 #[test]
 fn a_hold_comment_is_read_until_ready_comes_after_it() {
     let issue = ticket_issue(7);
-    let events = github::label_events(&issue);
-    let (hold, posted) = github::hold_of(&issue, &events).unwrap();
+    let (hold, posted) = github::hold_of(&item(&issue)).unwrap();
     assert_eq!(hold.by, "acme-owner");
     assert_eq!(hold.reason, "waits for the design review");
     assert_eq!(posted, 1_793_876_400, "2026-11-05T11:00:00Z");
@@ -1544,8 +1245,7 @@ fn a_hold_comment_is_read_until_ready_comes_after_it() {
             json!({"__typename": "LabeledEvent", "createdAt": "2026-11-05T12:00:00Z",
             "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}}),
         );
-    let events = github::label_events(&released);
-    assert_eq!(github::hold_of(&released, &events), None);
+    assert_eq!(github::hold_of(&item(&released)), None);
 }
 
 /// A press writes the hold marker with the person's folded login, while
@@ -1553,10 +1253,11 @@ fn a_hold_comment_is_read_until_ready_comes_after_it() {
 /// read, with what it waited on, so its release puts the blocked mark back.
 #[test]
 fn a_mixed_case_person_s_hold_is_read_with_what_it_waited_on() {
-    let issue = json!({"comments": {"nodes": [{"createdAt": "2026-11-05T11:00:00Z",
-        "author": {"login": "JaniT"},
-        "body": "<!-- industry:hold by=janit waited_on=423 -->\nHeld by janit: later It waited on #423.\n\nAdd `tehas:ready` again to release it."}]}});
-    let (hold, posted) = github::hold_of(&issue, &[]).expect("held");
+    let mut issue = ticket_issue(7);
+    issue["comments"]["nodes"] = json!([{"createdAt": "2026-11-05T11:00:00Z",
+        "author": {"login": "JaniT"}, "editor": null,
+        "body": "<!-- industry:hold by=janit waited_on=423 -->\nHeld by janit: later It waited on #423.\n\nAdd `tehas:ready` again to release it."}]);
+    let (hold, posted) = github::hold_of(&item(&issue)).expect("held");
     assert_eq!(hold.by, "janit");
     assert_eq!(hold.reason, "later");
     assert_eq!(hold.waited_on, [423]);
@@ -1567,7 +1268,7 @@ fn a_mixed_case_person_s_hold_is_read_with_what_it_waited_on() {
 fn a_hold_comment_edited_by_someone_else_holds_nothing() {
     let mut issue = ticket_issue(7);
     issue["comments"]["nodes"][0]["editor"] = json!({"login": "someone-else"});
-    assert_eq!(github::hold_of(&issue, &github::label_events(&issue)), None);
+    assert_eq!(github::hold_of(&item(&issue)), None);
 }
 
 /// The legacy read of slice 6: a hold comment as a 1.0.x install wrote it
@@ -1595,7 +1296,7 @@ fn a_one_zero_hold_comment_still_holds() {
         ),
     ];
     for (body, waited_on) in written {
-        let (hold, _) = github::hold_of(&issue(body), &[]).unwrap_or_else(|| panic!("{body}"));
+        let (hold, _) = github::hold_of(&item(&issue(body))).unwrap_or_else(|| panic!("{body}"));
         assert_eq!(hold.by, "acme-owner");
         assert_eq!(hold.reason, "later");
         assert_eq!(hold.waited_on, waited_on);
@@ -1607,7 +1308,7 @@ fn a_one_zero_hold_comment_still_holds() {
         "<!-- industry:hold by=acme-owner extra=1 -->\nHeld by acme-owner: later",
         "<!-- industry:hold by=someone -->\nHeld by someone: later",
     ] {
-        let (hold, _) = github::hold_of(&issue(body), &[]).unwrap_or_else(|| panic!("{body}"));
+        let (hold, _) = github::hold_of(&item(&issue(body))).unwrap_or_else(|| panic!("{body}"));
         assert_eq!(hold.by, "acme-owner", "{body}");
         assert!(
             hold.reason
@@ -1617,7 +1318,7 @@ fn a_one_zero_hold_comment_still_holds() {
         );
     }
     assert_eq!(
-        github::hold_of(&issue("Held by acme-owner: later"), &[]),
+        github::hold_of(&item(&issue("Held by acme-owner: later"))),
         None
     );
 }
@@ -1629,27 +1330,11 @@ fn ticket_reads_give_each_open_issue_its_state() {
         .unwrap()
         .clone();
     let view = view(&issues, &none(), &markers());
-    let reads = github::ticket_reads(&issues, &view);
+    let reads = github::ticket_reads(&items(&issues), &view);
     let state = |n: u64| &reads.iter().find(|r| r.issue == n).unwrap().ticket;
     assert_eq!(reads.len(), 4);
     assert_eq!(state(2), &Ticket::Queued);
     assert!(matches!(state(7), Ticket::Held(_)), "{:?}", state(7));
-}
-
-#[tokio::test]
-async fn the_issues_query_asks_for_label_events_and_comment_times() {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: ticket_pages(),
-        ..Default::default()
-    });
-    gh(&gh_fake).issues(REPO).await.unwrap();
-    let query = gh_fake.graphql()[0]["query"].as_str().unwrap().to_owned();
-    assert!(query.contains("LABELED_EVENT, UNLABELED_EVENT"), "{query}");
-    assert!(query.contains("actor { login } label { name }"), "{query}");
-    assert!(
-        query.contains("comments(last: 100) { nodes { createdAt"),
-        "{query}"
-    );
 }
 
 async fn ticket_sync(managed: Option<&str>) -> github::SyncReport {
@@ -1677,17 +1362,14 @@ fn order_two_first() -> Order {
 #[tokio::test]
 async fn unreadable_status_sends_no_order() {
     let orders = FakeOrders::default();
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: pages(),
-        ..Default::default()
-    });
+    let (q, world) = support::queue_of(&support::issues_of_pages(&pages()));
     let mcp_fake = fake_mcp::start(fake_mcp::Script {
         status: Some(500),
         ..Default::default()
     });
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let got = github::sync(
-        &gh(&gh_fake),
+        &q,
         &mcp,
         REPO,
         &order_two_first(),
@@ -1705,23 +1387,20 @@ async fn unreadable_status_sends_no_order() {
     .await;
     assert!(got.is_err(), "{got:?}");
     assert!(orders.asked().is_empty(), "{:?}", orders.asked());
-    assert!(gh_fake.writes().is_empty(), "{:?}", gh_fake.writes());
+    assert!(world.wrote().is_empty(), "{:?}", world.wrote());
 }
 
 #[tokio::test]
 async fn status_of_another_repo_sends_no_order() {
     let orders = FakeOrders::default();
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: pages(),
-        ..Default::default()
-    });
+    let (q, world) = support::queue_of(&support::issues_of_pages(&pages()));
     let mut status = status_running_one();
     status["repo"] = json!("acme/elsewhere");
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let err = github::sync(
-        &gh(&gh_fake),
+        &q,
         &mcp,
         REPO,
         &order_two_first(),
@@ -1740,7 +1419,7 @@ async fn status_of_another_repo_sends_no_order() {
     .unwrap_err();
     assert!(err.contains("acme/elsewhere"), "{err}");
     assert!(orders.asked().is_empty(), "{:?}", orders.asked());
-    assert!(gh_fake.writes().is_empty());
+    assert!(world.wrote().is_empty());
 }
 
 #[tokio::test]
@@ -1759,16 +1438,13 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
             }
         }
     }
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages,
-        ..Default::default()
-    });
+    let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));
     let mcp_fake = fake_mcp::start(
         fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
     );
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let report = github::sync(
-        &gh(&gh_fake),
+        &q,
         &mcp,
         REPO,
         &order_two_first(),
@@ -1785,13 +1461,6 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
     )
     .await
     .unwrap();
-    assert!(
-        gh_fake.graphql()[0]["query"]
-            .as_str()
-            .unwrap()
-            .contains("blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }"),
-        "the issues query does not ask for the links"
-    );
     assert_eq!(report.view.state(2), Some(&State::Waits(vec![5])));
     assert!(!report.next.contains(&2), "{:?}", report.next);
     assert!(!report.ranked.contains(&2), "{:?}", report.ranked);
@@ -2075,17 +1744,19 @@ async fn the_tag_is_made_as_the_app_and_kept_when_it_is_there() {
 
 /// `sync` over the usual issues with `status` as the factory's answer, and
 /// the writes it made to GitHub.
-async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(String, u64)>) {
+async fn sync_with(
+    status: Value,
+) -> (
+    Result<github::SyncReport, String>,
+    Vec<tehas_ports::fake::Wrote>,
+) {
     let orders = FakeOrders::default();
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: pages(),
-        ..Default::default()
-    });
+    let (q, world) = support::queue_of(&support::issues_of_pages(&pages()));
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let report = github::sync(
-        &gh(&gh_fake),
+        &q,
         &mcp,
         REPO,
         &order_two_first(),
@@ -2101,7 +1772,7 @@ async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(S
         },
     )
     .await;
-    (report, gh_fake.writes())
+    (report, world.wrote())
 }
 
 #[tokio::test]
@@ -2153,14 +1824,11 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
     let orders = FakeOrders::default();
     // #6 runs and changes `lib/`; #5 says, in the factory's list form, that
     // it changes a file under it.
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: pages_with_bodies(&[
-            (6, "Rework `lib/`."),
-            (5, "Fix it. [paths: `lib/a.sh`, docs/x.md (new)]"),
-            (2, "Change `src/main.rs`."),
-        ]),
-        ..Default::default()
-    });
+    let (q, world) = support::queue_of(&support::issues_of_pages(&pages_with_bodies(&[
+        (6, "Rework `lib/`."),
+        (5, "Fix it. [paths: `lib/a.sh`, docs/x.md (new)]"),
+        (2, "Change `src/main.rs`."),
+    ])));
     let mcp_fake = fake_mcp::start(
         fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
     );
@@ -2171,7 +1839,7 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
         loose: vec![2, 5, 8, 10],
     };
     let report = github::sync(
-        &gh(&gh_fake),
+        &q,
         &mcp,
         REPO,
         &order,
@@ -2189,7 +1857,7 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
     .await
     .unwrap();
     // Pinned first, #5 is held all the same, and its lane goes to #2.
-    assert!(gh_fake.writes().is_empty(), "{:?}", gh_fake.writes());
+    assert!(world.wrote().is_empty(), "{:?}", world.wrote());
     assert_eq!(report.next, vec![2]);
     assert!(!report.ranked.contains(&5), "{:?}", report.ranked);
     let held = &report.held[&5];
@@ -2208,7 +1876,7 @@ fn issue_paths_leave_out_bodies_that_name_none() {
         json!({"number": 2, "body": "Nothing named."}),
         json!({"number": 3}),
     ];
-    let got = github::issue_paths(&all);
+    let got = github::issue_paths(&items(&all));
     assert_eq!(got.keys().copied().collect::<Vec<_>>(), vec![1]);
     assert_eq!(got[&1], vec!["a/b.rs".to_owned(), "c.md".to_owned()]);
 }
@@ -2233,13 +1901,13 @@ fn a_refreshed_pull_requests_files_are_its_issues_paths() {
         loose: vec![4, 5, 6, 7],
     };
     let mut v = view(&issues, &none(), &markers());
-    github::refreshes_asked(&mut v, &issues, &set(&[104]));
+    github::refreshes_asked(&mut v, &items(&issues), &set(&[104]));
     let rank = |files: &[(u64, &[&str])]| {
         let files = files
             .iter()
             .map(|(n, f)| (*n, f.iter().map(|s| (*s).to_owned()).collect()))
             .collect();
-        let mut paths = github::issue_paths(&issues);
+        let mut paths = github::issue_paths(&items(&issues));
         github::refresh_paths(&mut paths, &v, &files);
         queue::rank(&order, &v, 3, &paths, &Default::default())
     };
@@ -2257,30 +1925,14 @@ fn a_refreshed_pull_requests_files_are_its_issues_paths() {
     assert_eq!(got.held.keys().copied().collect::<Vec<_>>(), vec![5, 6]);
 }
 
-#[test]
-fn pull_files_leave_out_a_pull_request_not_all_read() {
-    let data = json!({"repository": {
-        "p1": {"number": 1, "files": {"totalCount": 2, "nodes": [{"path": "a.rs"}, {"path": "b/c.md"}]}},
-        "p2": {"number": 2, "files": {"totalCount": 101, "nodes": [{"path": "a.rs"}]}},
-        "p3": {"number": 3, "files": {"nodes": [{"path": "a.rs"}]}},
-        "p4": {"number": 4, "files": {"totalCount": 0, "nodes": []}},
-    }});
-    let got = github::pull_files(&data);
-    assert_eq!(got.keys().copied().collect::<Vec<_>>(), vec![1, 4]);
-    assert_eq!(got[&1], vec!["a.rs".to_owned(), "b/c.md".to_owned()]);
-    let q = github::files_query(REPO, &set(&[40, 7])).unwrap().unwrap();
-    let text = q["query"].as_str().unwrap();
-    assert!(text.contains("p7: pullRequest(number: 7)"), "{text}");
-    assert!(text.contains("p40: pullRequest(number: 40)"), "{text}");
-    assert!(github::files_query(REPO, &none()).unwrap().is_none());
-}
-
 /// #824 end to end: a refresh industry asked for, of a pull request whose
 /// issue names no paths, keeps out of the order sent an issue that meets
 /// the files it changes; when they cannot be read, the issue waits too.
 #[tokio::test]
 async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
-    let mut pages = pages_with_bodies(&[(2, "Change `src/main.rs`.")]);
+    use std::sync::Arc;
+    use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op};
+    let mut issues = support::issues_of_pages(&pages_with_bodies(&[(2, "Change `src/main.rs`.")]));
     let mut review = in_review(
         40,
         &["tehas:awaiting-merge"],
@@ -2288,18 +1940,29 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
         &[],
     );
     review["body"] = json!("Nothing named.");
-    pages[0]["data"]["repository"]["issues"]["nodes"]
-        .as_array_mut()
+    // Its pull request is put with the files it changes, below.
+    review
+        .as_object_mut()
         .unwrap()
-        .push(review);
-    let files = json!({"repository": {"p140": {"number": 140, "files": {"totalCount": 1, "nodes": [{"path": "src/main.rs"}]}}}});
-    for (data, unread) in [(files, false), (Value::Null, true)] {
+        .remove("closedByPullRequestsReferences");
+    issues.push(review);
+    // The board reads the changed files; past a fault of that read they
+    // count as every path an issue names.
+    for unread in [false, true] {
         let orders = FakeOrders::default();
-        let gh_fake = fake_github::start(fake_github::Script {
-            pages: pages.clone(),
-            pull_files_data: data,
-            ..Default::default()
+        let (_, world) = support::queue_of(&issues);
+        world.clone().change(140, "feature/issue-40-a-word", |c| {
+            c.closes(40).file("src/main.rs", 1, 0)
         });
+        let mut faulty = Faulty::new(FakeSite::new(&world));
+        if unread {
+            faulty = faulty.on(Op::Board(BoardOp::OpenChanges), Fault::Unreachable);
+        }
+        let q = github::QueueSite {
+            site: Arc::new(faulty),
+            kept: None,
+            me: workshop_sync::github::Me::known(),
+        };
         let mcp_fake = fake_mcp::start(
             fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
         );
@@ -2310,7 +1973,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
             loose: vec![2, 5, 8, 10, 40],
         };
         let report = github::sync(
-            &gh(&gh_fake),
+            &q,
             &mcp,
             REPO,
             &order,
@@ -2443,20 +2106,21 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
             issue(42, "Page", &["tehas:ready"], "", json!([])),
             issue(50, "Epic: old plan", &[], "- #51", taken_off),
             issue(51, "Old part", &[], "", json!([])),
-            issue(60, "[Epic] unread", &[], "- #61", Value::Null),
+            // Its marks put on fill their window: an older removal may be
+            // cut, so it is not marked (1.x: a timeline not read).
+            issue(60, "[Epic] unread", &[], "- #61", Value::Array(vec![json!(
+                {"__typename": "LabeledEvent", "createdAt": "2026-11-01T08:00:00Z",
+                 "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}}); 101])),
             issue(61, "Unread part", &[], "", json!([])),
         ],
     }}}});
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: vec![page],
-        ..Default::default()
-    });
+    let (q, world) = support::queue_of(&support::issues_of_pages(&[page]));
     let mcp_fake = fake_mcp::start(
         fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
     );
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let report = github::sync(
-        &gh(&gh_fake),
+        &q,
         &mcp,
         REPO,
         &Order {
@@ -2477,7 +2141,17 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
     )
     .await
     .unwrap();
-    assert_eq!(gh_fake.writes(), vec![("epic".to_owned(), 40)]);
+    // The mark, as the factory's account (I4 slice 18), where 1.x posted
+    // the label by REST: `prepare_one` of that mark first sends nothing
+    // while it is right, and the project's whole set is never prepared.
+    let wrote: Vec<_> = world.wrote().into_iter().map(|w| w.what).collect();
+    assert_eq!(
+        wrote,
+        vec![tehas_ports::Write::Mark {
+            ticket: world.key(40),
+            mark: tehas_ports::Mark::Epic,
+        }]
+    );
     assert_eq!(report.labelled, vec![40]);
     assert!(report.unlabelled.is_empty(), "{:?}", report.unlabelled);
     assert_eq!(report.next, vec![41, 42]);
@@ -2499,94 +2173,23 @@ fn an_epic_label_is_written_only_on_an_open_issue_with_a_whole_timeline() {
         "__typename": "Issue", "number": 7, "title": "Epic: search", "state": "OPEN",
         "labels": {"nodes": []}, "timelineItems": {"nodes": []},
     });
-    assert!(github::epic_to_label(&i));
-    assert!(github::is_epic(&i));
+    assert!(github::epic_to_label(&item(&i)));
+    assert!(github::is_epic(&item(&i)));
     i["state"] = json!("CLOSED");
-    assert!(!github::epic_to_label(&i));
+    assert!(!github::epic_to_label(&item(&i)));
     i["state"] = json!("OPEN");
-    // 100 label events is as many as the read asks: an older removal of
-    // `epic` may be missing.
-    let other = json!({"__typename": "LabeledEvent", "label": {"name": "tehas:ready"}});
+    // A window of marks put on that holds more than the 100 it reads may
+    // have cut an older removal of `epic` (I4 slice 18: each kind in a
+    // window of its own, `github::QUEUE_HISTORY`).
+    let other = json!({"__typename": "LabeledEvent", "createdAt": "2026-11-01T08:00:00Z",
+        "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}});
+    i["timelineItems"]["nodes"] = Value::Array(vec![other.clone(); 101]);
+    assert!(github::history_cut(&item(&i)));
+    assert!(!github::epic_to_label(&item(&i)));
+    assert!(!github::is_epic(&item(&i)));
+    // 100 of them fit the window whole.
     i["timelineItems"]["nodes"] = Value::Array(vec![other; 100]);
-    assert!(!github::epic_to_label(&i));
-    assert!(!github::is_epic(&i));
-    i["timelineItems"]["nodes"] = Value::Array(Vec::new());
-    i["__typename"] = json!("PullRequest");
-    assert!(!github::epic_to_label(&i));
-}
-
-#[test]
-fn the_issues_query_reads_as_many_label_events_as_the_epic_rule_counts() {
-    // `epic_read` calls a timeline of 100 events cut.
-    assert!(
-        include_str!("../../src/github.rs")
-            .contains("timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT])")
-    );
-}
-
-// --- the start order (#1001) ---
-
-/// A factory's start order as the gate would answer: what was asked, and an
-/// answer that holds it, or `refuse` as the failure.
-#[derive(Default)]
-struct FakeOrders {
-    asked: std::sync::Mutex<Vec<String>>,
-    features: Vec<&'static str>,
-    refuse: Option<String>,
-    /// What the factory answers after a clear. None answers that it holds none,
-    /// as tehas does; some other state stands for an order that survived it.
-    clear_state: Option<&'static str>,
-}
-
-impl FakeOrders {
-    fn asked(&self) -> Vec<String> {
-        self.asked.lock().unwrap().clone()
-    }
-    fn answer(&self, json: String) -> Result<factory_api::OrderShow, String> {
-        match &self.refuse {
-            Some(why) => Err(why.clone()),
-            None => factory_api::OrderShow::parse(&json).map_err(|e| e.to_string()),
-        }
-    }
-}
-
-impl workshop_sync::ports::Orders for FakeOrders {
-    fn api(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::Api> {
-        let features = self.features.clone();
-        Box::pin(async move {
-            let json = json!({"api": 1, "repo": REPO, "features": features}).to_string();
-            factory_api::Api::parse(&json).map_err(|e| e.to_string())
-        })
-    }
-    fn set<'a>(
-        &'a self,
-        issues: &'a [u64],
-    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::OrderShow> {
-        Box::pin(async move {
-            let list: Vec<String> = issues.iter().map(u64::to_string).collect();
-            self.asked
-                .lock()
-                .unwrap()
-                .push(format!("set {} --only", list.join(",")));
-            self.answer(
-                json!({"api": 1, "state": "ok", "issues": issues, "only": true,
-                       "reason": "industry queue"})
-                .to_string(),
-            )
-        })
-    }
-
-    fn clear(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::OrderShow> {
-        Box::pin(async move {
-            self.asked.lock().unwrap().push("clear".to_owned());
-            let state = self.clear_state.unwrap_or("none");
-            let mut shown = json!({"api": 1, "state": state});
-            if state != "none" {
-                shown["only"] = json!(true);
-            }
-            self.answer(shown.to_string())
-        })
-    }
+    assert!(github::epic_to_label(&item(&i)));
 }
 
 /// `pages()` with every label taken off: no issue can start and none is held.
@@ -2610,7 +2213,10 @@ async fn order_sync(
     status: Value,
     orders: &FakeOrders,
     managed: Option<&str>,
-) -> (Result<github::SyncReport, String>, Vec<(String, u64)>) {
+) -> (
+    Result<github::SyncReport, String>,
+    Vec<tehas_ports::fake::Wrote>,
+) {
     order_reserved(pages, status, orders, managed, &none()).await
 }
 
@@ -2637,16 +2243,16 @@ async fn order_reserved(
     orders: &FakeOrders,
     managed: Option<&str>,
     reserved: &BTreeSet<u64>,
-) -> (Result<github::SyncReport, String>, Vec<(String, u64)>) {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages,
-        ..Default::default()
-    });
+) -> (
+    Result<github::SyncReport, String>,
+    Vec<tehas_ports::fake::Wrote>,
+) {
+    let (q, world) = support::queue_of(&support::issues_of_pages(&pages));
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     let report = github::sync(
-        &gh(&gh_fake),
+        &q,
         &mcp,
         REPO,
         &order_two_first(),
@@ -2662,7 +2268,7 @@ async fn order_reserved(
         },
     )
     .await;
-    (report, gh_fake.writes())
+    (report, world.wrote())
 }
 
 /// A sync of `pages` with lanes free and no cycle running, whose
@@ -2674,10 +2280,7 @@ async fn stall_sync(
     stalls: &queue::stall::Stalls,
 ) -> github::SyncReport {
     let orders = FakeOrders::default();
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages,
-        ..Default::default()
-    });
+    let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));
     let status = json!({
         "status": "pass", "stale": false, "repo": REPO, "paused": false,
         "queue": {"inLine": 1, "building": 0}, "cycles": [],
@@ -2690,7 +2293,7 @@ async fn stall_sync(
     let mcp_fake = fake_mcp::start(script);
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
     github::sync(
-        &gh(&gh_fake),
+        &q,
         &mcp,
         REPO,
         &order_two_first(),
@@ -2816,7 +2419,7 @@ fn the_running_label_is_read_against_the_live_cycles() {
         }))
     };
     let st = |i: &Value, live: Option<&github::Live>| {
-        github::state_live(i, REPO, &none(), &set(&[5]), &markers(), live)
+        github::state_live(&item(i), REPO, &none(), &set(&[5]), &markers(), live)
     };
     let live = |issues: &[u64]| {
         github::Live::of(&answer(json!({
@@ -2905,10 +2508,7 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
         epics: vec![],
         loose: vec![2],
     };
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages,
-        ..Default::default()
-    });
+    let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
@@ -2922,9 +2522,7 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
         milestones: settings::Milestones::Industry,
         stalls: &Default::default(),
     };
-    let report = github::sync(&gh(&gh_fake), &mcp, REPO, &order, &rules)
-        .await
-        .unwrap();
+    let report = github::sync(&q, &mcp, REPO, &order, &rules).await.unwrap();
     assert!(report.ranked.is_empty(), "{:?}", report.ranked);
     let asked = orders.asked();
     assert_eq!(asked, vec!["set  --only".to_owned()]);
@@ -3100,150 +2698,6 @@ async fn a_linked_block_keeps_an_issue_out_of_the_start_order() {
     assert!(!report.ranked.contains(&2), "{:?}", report.ranked);
     assert_eq!(orders.asked(), vec!["set 5 --only".to_owned()]);
     assert!(writes.is_empty(), "{writes:?}");
-}
-
-#[test]
-fn closing_pull_requests_take_their_labels_by_id() {
-    let mut issues = vec![
-        json!({"number": 5, "closedByPullRequestsReferences": {"nodes": [
-            {"id": "PR_a", "number": 105, "headRefName": "feature/issue-5-a"},
-            {"id": "PR_b", "number": 106, "headRefName": "feature/issue-5-b"}]}}),
-        json!({"number": 6, "closedByPullRequestsReferences": {"nodes": []}}),
-        json!({"number": 7}),
-    ];
-    assert_eq!(
-        github::closing_pulls(&issues),
-        BTreeSet::from(["PR_a".to_owned(), "PR_b".to_owned()])
-    );
-    let read = vec![
-        json!({"id": "PR_a", "labels": {"nodes": [{"name": "needs-human-attention"}]}}),
-        Value::Null,
-        json!({"labels": {"nodes": [{"name": "lost"}]}}),
-    ];
-    let labels = github::labels_by_id(&read);
-    assert_eq!(labels.len(), 1);
-    github::put_pull_labels(&mut issues, &labels);
-    let pulls = &issues[0]["closedByPullRequestsReferences"]["nodes"];
-    assert_eq!(
-        pulls[0]["labels"],
-        json!({"nodes": [{"name": "needs-human-attention"}]})
-    );
-    // One not read has none: in review, and not stuck.
-    assert_eq!(pulls[1]["labels"], json!({"nodes": []}));
-    assert_eq!(issues[2], json!({"number": 7}));
-}
-
-#[tokio::test]
-async fn the_issues_read_asks_the_pull_requests_labels_apart_and_reads_the_same() {
-    let needs = "needs-human-attention";
-    let issue = in_review(5, &[needs], "feature/issue-5-a-word", &[needs]);
-    let page = json!({"data": {"repository": {"issues": {
-        "pageInfo": {"hasNextPage": false, "endCursor": null},
-        "nodes": [issue]}}}});
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: vec![page],
-        ..Default::default()
-    });
-    let issues = gh(&gh_fake).issues(REPO).await.unwrap();
-    let query = gh_fake.graphql()[0]["query"].as_str().unwrap().to_owned();
-    assert!(
-        query.contains("closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { id number headRefName } }"),
-        "{query}"
-    );
-    assert_eq!(gh_fake.pull_labels().len(), 1);
-    assert_eq!(
-        state(&issues[0], &none(), &none(), &markers()),
-        State::Stuck(105)
-    );
-    // No closing pull request: nothing more is read.
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: ticket_pages(),
-        ..Default::default()
-    });
-    gh(&gh_fake).issues(REPO).await.unwrap();
-    assert!(gh_fake.pull_labels().is_empty());
-}
-
-/// One page of `n` issues, each stopped with a pull request that needs a
-/// person: each reads as stuck only when its pull request's labels are read.
-fn stuck_page(n: u64) -> Value {
-    let needs = "needs-human-attention";
-    let nodes: Vec<Value> = (1..=n)
-        .map(|i| in_review(i, &[needs], &format!("feature/issue-{i}-a-word"), &[needs]))
-        .collect();
-    json!({"data": {"repository": {"issues": {
-        "pageInfo": {"hasNextPage": false, "endCursor": null},
-        "nodes": nodes}}}})
-}
-
-fn all_stuck(issues: &[Value]) -> bool {
-    issues.iter().all(|i| {
-        let n = i["number"].as_u64().unwrap();
-        state(i, &none(), &none(), &markers()) == State::Stuck(n + 100)
-    })
-}
-
-#[test]
-fn the_nested_read_asks_for_the_labels_the_cheap_one_leaves_out() {
-    let q = github::nested_issues_query();
-    assert!(
-        q.contains("{ id number headRefName labels(first: 50) { nodes { name } } }"),
-        "{q}"
-    );
-    let body = br#"{"data":{"nodes":[{"id":"PR_1","labels":{"nodes":[]}},null]},"errors":[{"type":"NOT_FOUND"}]}"#;
-    assert_eq!(github::answered_nodes(body).unwrap().len(), 2);
-    assert_eq!(
-        github::answered_nodes(br#"{"errors":[{"message":"x"}]}"#),
-        None
-    );
-}
-
-#[tokio::test]
-async fn too_many_open_pull_requests_read_the_labels_nested_for_that_sync() {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: vec![stuck_page(3)],
-        open_pulls_endless: true,
-        ..Default::default()
-    });
-    let issues = gh(&gh_fake).issues(REPO).await.unwrap();
-    assert_eq!(gh_fake.pull_labels().len(), 10);
-    let asked = gh_fake.graphql();
-    assert_eq!(asked.len(), 2);
-    assert!(
-        asked[1]["query"]
-            .as_str()
-            .unwrap()
-            .contains("headRefName labels(first: 50)")
-    );
-    assert!(all_stuck(&issues));
-}
-
-#[tokio::test]
-async fn closing_pull_requests_not_open_are_read_by_id_a_hundred_at_a_time() {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: vec![stuck_page(150)],
-        open_pulls_none: true,
-        ..Default::default()
-    });
-    let issues = gh(&gh_fake).issues(REPO).await.unwrap();
-    assert_eq!(gh_fake.node_ids(), vec![100, 50]);
-    assert_eq!(gh_fake.graphql().len(), 1, "no nested read");
-    assert_eq!(issues.len(), 150);
-    assert!(all_stuck(&issues));
-}
-
-#[tokio::test]
-async fn an_id_github_does_not_resolve_reads_the_labels_nested() {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: vec![stuck_page(3)],
-        open_pulls_none: true,
-        unresolvable: vec!["PR_102".to_owned()],
-        ..Default::default()
-    });
-    let issues = gh(&gh_fake).issues(REPO).await.unwrap();
-    assert_eq!(gh_fake.node_ids(), vec![3]);
-    assert_eq!(gh_fake.graphql().len(), 2, "the nested read");
-    assert!(all_stuck(&issues));
 }
 
 #[tokio::test]
@@ -3517,4 +2971,67 @@ fn every_label_a_press_writes_is_a_mark() {
         }
     }
     assert!(checked > 20, "{checked}");
+}
+
+/// A factory's start order as the gate would answer: what was asked, and an
+/// answer that holds it, or `refuse` as the failure.
+#[derive(Default)]
+struct FakeOrders {
+    asked: std::sync::Mutex<Vec<String>>,
+    features: Vec<&'static str>,
+    refuse: Option<String>,
+    /// What the factory answers after a clear. None answers that it holds none,
+    /// as tehas does; some other state stands for an order that survived it.
+    clear_state: Option<&'static str>,
+}
+
+impl FakeOrders {
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+    fn answer(&self, json: String) -> Result<factory_api::OrderShow, String> {
+        match &self.refuse {
+            Some(why) => Err(why.clone()),
+            None => factory_api::OrderShow::parse(&json).map_err(|e| e.to_string()),
+        }
+    }
+}
+
+impl workshop_sync::ports::Orders for FakeOrders {
+    fn api(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::Api> {
+        let features = self.features.clone();
+        Box::pin(async move {
+            let json = json!({"api": 1, "repo": REPO, "features": features}).to_string();
+            factory_api::Api::parse(&json).map_err(|e| e.to_string())
+        })
+    }
+    fn set<'a>(
+        &'a self,
+        issues: &'a [u64],
+    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::OrderShow> {
+        Box::pin(async move {
+            let list: Vec<String> = issues.iter().map(u64::to_string).collect();
+            self.asked
+                .lock()
+                .unwrap()
+                .push(format!("set {} --only", list.join(",")));
+            self.answer(
+                json!({"api": 1, "state": "ok", "issues": issues, "only": true,
+                       "reason": "industry queue"})
+                .to_string(),
+            )
+        })
+    }
+
+    fn clear(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::OrderShow> {
+        Box::pin(async move {
+            self.asked.lock().unwrap().push("clear".to_owned());
+            let state = self.clear_state.unwrap_or("none");
+            let mut shown = json!({"api": 1, "state": state});
+            if state != "none" {
+                shown["only"] = json!(true);
+            }
+            self.answer(shown.to_string())
+        })
+    }
 }

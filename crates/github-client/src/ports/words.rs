@@ -609,6 +609,22 @@ mod tests {
         assert_eq!(cite_mark(&Mark::Unknown), "");
     }
 
+    /// The labels departure for alpha.1 (#1736, ends at 2.1): a label
+    /// whose name is outside tehas's `MarkName` rule is no mark, so a
+    /// ticket's read leaves it out and the workshop never shows it.
+    #[test]
+    fn a_label_outside_the_mark_name_rule_is_left_out() {
+        for name in [
+            "won't fix",
+            "good first issue \u{1f680}",
+            "p(1)",
+            &"x".repeat(51),
+        ] {
+            assert_eq!(mark_of(name), None, "{name}");
+        }
+        assert!(mark_of("wontfix").is_some());
+    }
+
     /// Every label of the table comes with the colour and the text its
     /// row gives: six hex digits, and a text GitHub keeps (at most 100
     /// characters).

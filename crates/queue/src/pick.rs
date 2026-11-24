@@ -194,6 +194,12 @@ pub struct Overlap {
     /// that is what holds it ([`View::refreshing`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<u64>,
+    /// `with` is an open ticket whose read failed: it may name any path, or
+    /// have a cycle or a refresh running on it, so the hold counts it as
+    /// meeting every path this issue names (`shared`). Set by the workshop's
+    /// sync, never by [`rank`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
 }
 
 /// What [`rank`] chose.
@@ -280,6 +286,7 @@ pub fn rank(
                 busy: is_busy,
                 shared,
                 refresh: is_busy.then(|| view.refreshing.get(&m).copied()).flatten(),
+                unread: false,
             })
         });
         match hit {

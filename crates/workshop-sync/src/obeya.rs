@@ -17,12 +17,12 @@ use github_client::legacy;
 use queue::milestone::{self as ms, Version};
 use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
 use queue::ticket::Ticket;
-use queue::ticket::label::{NEEDS_PERSON, PLAN, PLANNING, READY, REFINE, RUNNING};
+use queue::ticket::label::{PLAN, PLANNING, READY, REFINE, RUNNING};
 use queue::{Order, Pin, State, View};
 use serde::Serialize;
 use serde_json::{Value, json};
 use settings::secrets::same;
-use tehas_ports::{Marker, MarkerKind, MillwrightAction, MillwrightAction as Port};
+use tehas_ports::WorkItem;
 
 use crate::github;
 use crate::milestones;
@@ -75,68 +75,11 @@ pub struct Machine {
     pub factory: String,
 }
 
-impl Machine {
-    // An account not known is nobody's: a comment with no author is not
-    // taken for the machine's.
-    fn millwrights(&self, c: &Value) -> bool {
-        !self.millwright.is_empty() && queue::login::same_login(author(c), &self.millwright)
-    }
-
-    pub(crate) fn factorys(&self, c: &Value) -> bool {
-        !self.factory.is_empty() && queue::login::same_login(author(c), &self.factory)
-    }
-
-    /// Whether `c` is by one of the two, whose comment answers nothing.
-    fn wrote(&self, c: &Value) -> bool {
-        self.factorys(c) || self.millwrights(c)
-    }
-}
-
 /// An open ask of the millwright on a ticket: its question and choices.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Ask {
     pub question: String,
     pub options: Vec<String>,
-}
-
-fn comments(issue: &Value) -> impl Iterator<Item = &Value> {
-    issue["comments"]["nodes"].as_array().into_iter().flatten()
-}
-
-fn body(c: &Value) -> &str {
-    c["body"].as_str().unwrap_or("")
-}
-
-/// What a millwright's marker on ticket `n` says, as the adapter's reader
-/// of markers reads the comment (I4 slice 14): its decision, or a marker of
-/// the millwright's that does not read. The workshop reads it without
-/// depending on the millwright's crate, and never by its words.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Marked {
-    Said(MillwrightAction),
-    Unreadable,
-}
-
-/// The millwright's first marker for `n` in `body`, if any.
-fn marked(body: &str, n: u64) -> Option<Marked> {
-    legacy::markers(body, n)
-        .0
-        .into_iter()
-        .find_map(|m| match m {
-            Marker::Millwright(d) if d.blueprint.get() == n => Some(Marked::Said(d.action)),
-            Marker::Unreadable {
-                kind: MarkerKind::Millwright,
-            } => Some(Marked::Unreadable),
-            _ => None,
-        })
-}
-
-/// The millwright's decision on `n` that a comment's marker names.
-fn decision(body: &str, n: u64) -> Option<MillwrightAction> {
-    match marked(body, n)? {
-        Marked::Said(a) => Some(a),
-        Marked::Unreadable => None,
-    }
 }
 
 /// The quoted block under `head`.
@@ -167,93 +110,6 @@ fn listed(body: &str, head: &str) -> Vec<String> {
     got
 }
 
-/// Whether `body` holds the factory's park for ticket `n` and no marker of
-/// the millwright's, as millwright's `facts.rs` reads a park.
-fn parks(body: &str, n: u64) -> bool {
-    let (markers, _) = legacy::markers(body, n);
-    !markers.iter().any(|m| m.kind() == MarkerKind::Millwright)
-        && markers
-            .iter()
-            .any(|m| matches!(m, Marker::Park(p) if p.blueprint.get() == n))
-}
-
-/// Whether the millwright reads an answer on the ticket now, by its labels
-/// and state as millwright's `facts::read` takes them: an open ticket that
-/// waits for a person, with no cycle, planning session or start on it. A
-/// hold does not count against it: the millwright passes over a held
-/// ticket, but reads the ask's answer once the hold lifts, so a comment
-/// posted meanwhile still answers it.
-fn reads_answers(issue: &Value) -> bool {
-    let labels = github::labels_of(issue);
-    issue["state"] == "OPEN"
-        && labels.contains(NEEDS_PERSON)
-        && !BUSY.iter().any(|l| labels.contains(l))
-}
-
-/// Where the millwright's ask on ticket `n` that it still waits on is among
-/// the issue's comments, and the comments: its newest decision, when that
-/// is an ask with no park of the factory after it, on a ticket it reads
-/// answers on ([`reads_answers`]). The millwright reads an answer only to
-/// its last decision since the last park (millwright's `facts.rs`), so an
-/// ask it has since decided past, or one a new park came after, waits on
-/// nobody. A decision counts only from the millwright's login and a park
-/// only from the factory's, as there: a marker a person pasted is neither.
-fn last_ask<'a>(issue: &'a Value, n: u64, who: &Machine) -> Option<(usize, Vec<&'a Value>)> {
-    if !reads_answers(issue) {
-        return None;
-    }
-    let all: Vec<&Value> = comments(issue).collect();
-    let at = all
-        .iter()
-        .rposition(|c| who.millwrights(c) && decision(body(c), n).is_some())?;
-    let later_park = all[at + 1..]
-        .iter()
-        .any(|c| who.factorys(c) && parks(body(c), n));
-    (decision(body(all[at]), n) == Some(MillwrightAction::Ask) && !later_park).then_some((at, all))
-}
-
-fn author(c: &Value) -> &str {
-    c["author"]["login"].as_str().unwrap_or("")
-}
-
-/// The logins of the people who commented on ticket `n` after the
-/// millwright's newest ask, each once, in lower case: whose write access
-/// decides whether the ask is answered ([`open_ask`]). Neither the
-/// millwright's login nor the factory's is a person's.
-pub fn ask_candidates(issue: &Value, n: u64, who: &Machine) -> BTreeSet<String> {
-    let Some((at, all)) = last_ask(issue, n, who) else {
-        return BTreeSet::new();
-    };
-    all[at + 1..]
-        .iter()
-        .filter(|c| !who.wrote(c))
-        .map(|c| author(c).to_ascii_lowercase())
-        .filter(|l| !l.is_empty())
-        .collect()
-}
-
-/// The millwright's ask on ticket `n` that no person has answered yet: the
-/// ask it still waits on, with no comment after it from a person who may
-/// write to the repository. The millwright takes the first such comment after its
-/// ask as the answer and passes over anyone else's (millwright's
-/// `facts.rs`), so a comment posted there by a writer answers it. `writers`
-/// holds the logins known to have write access, in lower case; a login not
-/// in it counts as not answering, so the ask stays open and the guard warns.
-pub fn open_ask(issue: &Value, n: u64, who: &Machine, writers: &BTreeSet<String>) -> Option<Ask> {
-    let (at, all) = last_ask(issue, n, who)?;
-    let answered = all[at + 1..]
-        .iter()
-        .any(|c| !who.wrote(c) && writers.contains(&author(c).to_ascii_lowercase()));
-    if answered {
-        return None;
-    }
-    let b = body(all[at]);
-    Some(Ask {
-        question: quoted(b, QUESTION_HEAD).unwrap_or_default(),
-        options: listed(b, OPTIONS_HEAD),
-    })
-}
-
 /// Whether `body` holds a section the millwright writes into a ticket's
 /// text: its decisions, or its resume notes.
 fn rewritten(body: &str) -> bool {
@@ -263,41 +119,6 @@ fn rewritten(body: &str) -> bool {
             && (head.trim_start().starts_with("Decisions by millwright")
                 || head.trim_start().starts_with("Resume notes"))
     })
-}
-
-/// What the millwright did on ticket `n`, oldest first, in Obeya's words:
-/// `{"what", "at"}`, told by its marker and never by the login, which it
-/// shares with the factory. A section it wrote into the text comes first,
-/// with no time, since the text does not say when it was written.
-pub fn millwright_acts(issue: &Value, n: u64) -> Vec<Value> {
-    let text = rewritten(issue["body"].as_str().unwrap_or(""))
-        .then(|| json!({ "what": "The millwright changed the ticket's text.", "at": null }));
-    text.into_iter()
-        .chain(comments(issue).filter_map(|c| {
-            let b = body(c);
-            let what = match marked(b, n)? {
-                Marked::Said(MillwrightAction::Retry) => {
-                    "The millwright asked the factory to try again.".to_owned()
-                }
-                Marked::Said(Port::Change) => {
-                    "The millwright asked the factory to try again, working differently.".to_owned()
-                }
-                Marked::Said(MillwrightAction::Person) => {
-                    "The millwright left this to a person.".to_owned()
-                }
-                Marked::Said(MillwrightAction::Ask) => match quoted(b, QUESTION_HEAD) {
-                    Some(q) => format!("The millwright asks: {q}"),
-                    None => "The millwright asks a question.".to_owned(),
-                },
-                Marked::Said(MillwrightAction::Finish) => "The millwright asked the factory to finish this as it is, since what failed is outside the change.".to_owned(),
-                Marked::Said(MillwrightAction::Answer) => {
-                    "The millwright answered the factory's question.".to_owned()
-                }
-                Marked::Unreadable => "The millwright commented on this.".to_owned(),
-            };
-            Some(json!({ "what": what, "at": github::created(c) }))
-        }))
-        .collect()
 }
 
 /// A ticket's state as Obeya reads it: its kind, the sentence and the
@@ -329,31 +150,37 @@ pub fn state(now: &Ticket) -> Shown<'_> {
 /// The labels a person sees: none of the tehas labels industry knows, nor
 /// industry's own. A tehas label it does not know, as a plugin's phase,
 /// is shown by its name.
-pub fn shown_labels(labels: &BTreeSet<&str>) -> Vec<String> {
+pub fn shown_labels(labels: &BTreeSet<String>) -> Vec<String> {
     labels
         .iter()
         .filter(|l| {
-            let known = l.starts_with("tehas:") && crate::typed::is_tehas(l);
+            let tehas = !matches!(
+                legacy::mark_of(l),
+                tehas_ports::Mark::Project(_) | tehas_ports::Mark::Unknown
+            );
+            let known = l.starts_with("tehas:") && tehas;
             !known && !l.starts_with("industry:")
         })
-        .map(|l| (*l).to_owned())
+        .cloned()
         .collect()
 }
 
 /// The state of open ticket `n` as the ticket page reads it.
-pub fn state_of(issue: &Value, view: &View, n: u64, managed: bool) -> Ticket {
+pub fn state_of(item: &WorkItem, view: &View, n: u64, managed: bool) -> Ticket {
     let waits = ticket_chat::waits_of(view, n);
     let unnamed = ticket_chat::unnamed_of(view, n);
-    ticket_chat::state(issue, managed, &waits, unnamed)
+    ticket_chat::item_state(item, managed, &waits, unnamed)
 }
 
 /// Whether open ticket `n` is urgent, by `queue::release::urgent`.
-pub fn urgent_of(issue: &Value, view: &View, n: u64, managed: bool) -> bool {
-    let now = state_of(issue, view, n, managed);
+pub fn urgent_of(item: &WorkItem, view: &View, n: u64, managed: bool) -> bool {
+    let now = state_of(item, view, n, managed);
     // An issue the queue does not list, as an epic's own, has no factory
     // state; one that waits for approval adds nothing to urgency.
     let state = view.state(n).cloned().unwrap_or(State::NeedsApproval);
-    release::urgent(&now, &state, &github::labels_of(issue), None)
+    let labels = github::labels_of(item);
+    let labels: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
+    release::urgent(&now, &state, &labels, None)
 }
 
 /// Whether a priority pin names ticket `n` or its epic.
@@ -370,19 +197,6 @@ pub fn pinned(order: &Order, view: &View, n: u64) -> bool {
 /// waiting or held is not.
 pub fn place(next: &[u64], n: u64) -> Option<usize> {
     next.iter().position(|i| *i == n).map(|i| i + 1)
-}
-
-/// The open pull requests GitHub links to the issue, as it lists them. The
-/// queue's read asks for open ones alone and says no state; a ticket
-/// page's read says each one's.
-pub fn open_pulls(issue: &Value) -> Vec<u64> {
-    issue["closedByPullRequestsReferences"]["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| p.get("state").is_none_or(|s| s == "OPEN") && !p["mergedAt"].is_string())
-        .filter_map(|p| p["number"].as_u64())
-        .collect()
 }
 
 /// The preview of a ticket's pull request, `{"url", "state"}`, or null: the
@@ -414,9 +228,9 @@ pub struct Rows<'a> {
 }
 
 /// One open ticket as the list shows it.
-pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
+pub fn ticket_row(n: u64, item: &WorkItem, r: &Rows) -> Value {
     let (view, managed) = (r.view, r.managed);
-    let now = state_of(issue, view, n, managed);
+    let now = state_of(item, view, n, managed);
     let hold = match &now {
         Ticket::Held(h) => json!({ "by": h.by, "reason": h.reason }),
         _ => Value::Null,
@@ -427,13 +241,14 @@ pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
         .get(&n)
         .map(|e| e.parts.iter().map(|p| p.issue).collect())
         .unwrap_or_default();
-    let pulls = open_pulls(issue);
+    let pulls = item_open_pulls(item);
+    let digest = &item.ticket.digest;
     json!({
         "issue": n,
-        "title": issue["title"].as_str().unwrap_or(""),
-        "url": issue["url"].as_str(),
-        "author": issue["author"]["login"].as_str(),
-        "createdAt": github::created(issue),
+        "title": digest.title,
+        "url": digest.link.as_str(),
+        "author": digest.author.as_ref().map(|a| a.login.as_str()),
+        "createdAt": github::created(item),
         "state": state(&now),
         "hold": hold,
         "waits": ticket_chat::waits_of(view, n),
@@ -447,10 +262,10 @@ pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
             .map(ToString::to_string),
         "queue": view.state(n),
         "place": place(r.next, n),
-        "labels": shown_labels(&github::labels_of(issue)),
-        "urgent": urgent_of(issue, view, n, managed),
+        "labels": shown_labels(&github::labels_of(item)),
+        "urgent": urgent_of(item, view, n, managed),
         "pinned": pinned(r.order, view, n),
-        "asked": open_ask(issue, n, r.machine, r.writers).is_some(),
+        "asked": item_open_ask(item, n, r.machine, r.writers).is_some(),
         "pulls": pulls,
         "preview": preview_of(r.previews, &pulls),
     })
@@ -508,13 +323,13 @@ pub fn releases_of(v: &milestones::View) -> Option<Releases> {
 pub fn board_of(
     order: &Order,
     view: &View,
-    open: &BTreeMap<u64, Value>,
+    open: &BTreeMap<u64, WorkItem>,
     managed: bool,
     slots: &Slots,
 ) -> Board {
     let urgent = open
         .iter()
-        .filter(|(n, issue)| urgent_of(issue, view, **n, managed))
+        .filter(|(n, item)| urgent_of(item, view, **n, managed))
         .map(|(n, _)| *n)
         .collect();
     let facts = Facts {
@@ -647,14 +462,14 @@ pub fn sign_in_refused(failure: &str) -> bool {
     failure.contains("GitHub answered 401 ")
 }
 
-/// Whether `issue` is the tracking issue of a release the millwright keeps
+/// Whether `item` is the tracking ticket of a release the millwright keeps
 /// (its `millwright-release` skill): a title that names a version `vX.Y.Z`
-/// and a body with a `## Parts` section. The tracker carries no label or
+/// and a text with a `## Parts` section. The tracker carries no mark or
 /// marker of its own, so this is the closest sign there is; a person's
-/// issue shaped the same way is left out of the strays too, which only
+/// ticket shaped the same way is left out of the strays too, which only
 /// leaves it where it is.
-pub fn release_tracker(issue: &Value) -> bool {
-    let title = issue["title"].as_str().unwrap_or("");
+pub fn release_tracker(item: &WorkItem) -> bool {
+    let title = item.ticket.digest.title.as_str();
     let named = title.match_indices('v').any(|(i, _)| {
         let mut parts = title[i + 1..].splitn(3, '.');
         let mut number = || {
@@ -666,30 +481,26 @@ pub fn release_tracker(issue: &Value) -> bool {
         let (a, b) = (number(), number());
         a && b && number()
     });
-    named
-        && issue["body"]
-            .as_str()
-            .unwrap_or("")
-            .lines()
-            .any(|l| l.trim_end() == "## Parts")
+    named && item.ticket.text.lines().any(|l| l.trim_end() == "## Parts")
 }
 
-/// Whether `issue` is in an open milestone of the project's own, not one
-/// of industry's naming: a release pass leaves it there.
-pub fn in_own_milestone(issue: &Value) -> bool {
-    let m = &issue["milestone"];
-    m.is_object()
-        && m["state"].as_str() != Some("CLOSED")
-        && m["title"]
-            .as_str()
-            .is_none_or(|t| ms::parse_title(t).is_none())
+/// Whether `item` is in an open target of the project's own, not one of
+/// industry's naming: a release pass leaves it there. A target whose
+/// openness the read does not say counts as open, as 1.x counted any
+/// milestone not closed.
+pub fn in_own_milestone(item: &WorkItem) -> bool {
+    item.ticket
+        .digest
+        .target
+        .as_ref()
+        .is_some_and(|t| t.open != Some(false) && ms::parse_title(&t.title).is_none())
 }
 
-/// The open issues a milestones pass never places in a release, of those
-/// the last sync read: the releases' tracking issues, and issues in a
-/// milestone of the project's own. The control issue is the pass's own to
+/// The open tickets a milestones pass never places in a release, of those
+/// the last sync read: the releases' tracking tickets, and tickets in a
+/// target of the project's own. The control ticket is the pass's own to
 /// add, from the factory's settings.
-pub fn not_placed(open: &BTreeMap<u64, Value>) -> BTreeSet<u64> {
+pub fn not_placed(open: &BTreeMap<u64, WorkItem>) -> BTreeSet<u64> {
     open.iter()
         .filter(|(_, i)| release_tracker(i) || in_own_milestone(i))
         .map(|(n, _)| *n)

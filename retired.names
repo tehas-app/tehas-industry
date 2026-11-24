@@ -1099,6 +1099,36 @@ ports::Issues	I4 slice 17
 \bwrite_step\b	I4 slice 17
 \bprogress::Pr\b	I4 slice 17
 
+# I4 slice 18: the workshop reads its queue, its tickets' fields and its
+# closed tickets through tehas's ports (Board::open_work and closed_work,
+# set_kind, wait_on, stop_waiting), so the queue's GraphQL documents, the
+# fields' documents and slice 6's Value-to-typed stand-in go.
+\bISSUES_QUERY\b	I4 slice 18
+\bPULL_LABELS_QUERY\b	I4 slice 18
+\bNODE_LABELS_QUERY\b	I4 slice 18
+\bnested_issues_query\b	I4 slice 18
+\banswered_nodes\b	I4 slice 18
+\bCLOSED_QUERY\b	I4 slice 18
+\bISSUES_NAME\b	I4 slice 18
+\bNODE_IDS_MAX\b	I4 slice 18
+\blabels_by_id\b	I4 slice 18
+\bput_pull_labels\b	I4 slice 18
+\bfiles_query\b	I4 slice 18
+\bOPTIONS_QUERY\b	I4 slice 18
+\bFIELDS_QUERY\b	I4 slice 18
+\bTYPE_MUTATION\b	I4 slice 18
+\bBLOCKED_BY_MUTATION\b	I4 slice 18
+\bUNBLOCKED_BY_MUTATION\b	I4 slice 18
+\bNAMED_PART\b	I4 slice 18
+\bnamed_of\b	I4 slice 18
+\bwith_pull_labels\b	I4 slice 18
+\bCLOSED_PAGES_MAX\b	I4 slice 18
+\bISSUES_PAGES_MAX\b	I4 slice 18
+\bFIELDS_NAME\b	I4 slice 18
+\bcomment_markers\b	I4 slice 18
+\bbody_markers\b	I4 slice 18
+\bhold_text\b	I4 slice 18
+crate::typed	I4 slice 18
 # I4 slice 16, merged on slice 15: the millwright's own GitHub transport,
 # `Gh`, went with its last verbs.
 millwright::github	I4 slice 16

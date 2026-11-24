@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use tehas_ports::WorkItem;
 
 /// How often both reads run for each of the workshop's factories. Closed issues
 /// change slowly, and each read is a GraphQL query and a gate call a factory.
@@ -38,10 +38,10 @@ pub const KEEP_DAYS: i64 = super::READ_DAYS;
 /// as a factory with nothing closed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Closed {
-    /// The issues closed since `since` (seconds since the epoch), each as
-    /// GitHub gave it: number, title, body, labels, sub-issues, `closedAt`,
-    /// `stateReason`, and the merged pull requests that closed it.
-    issues: Vec<Value>,
+    /// The tickets closed since `since` (seconds since the epoch), each as
+    /// the board read it (`Board::closed_work`): its digest, text, parts,
+    /// close, and the newest merged changes that closed it.
+    issues: Vec<WorkItem>,
     /// The moment the window started, as the read asked for it. None for a
     /// failed read of a factory whose issues were never read: there is no
     /// window to name, and the panel draws no window rather than one from 1970.
@@ -82,7 +82,7 @@ fn kept<T: Clone>(last: Option<&T>, of: impl FnOnce(&T) -> T) -> Option<T> {
 impl Closed {
     /// The issues of a read that worked, asked for at `since`. The only way to
     /// hold closed issues that are not the last good read of a failed one.
-    pub fn read(issues: Vec<Value>, since: i64) -> Closed {
+    pub fn read(issues: Vec<WorkItem>, since: i64) -> Closed {
         Closed {
             issues,
             since: Some(since),
@@ -122,7 +122,7 @@ impl Closed {
     }
 
     /// The issues of the last read that worked, as GitHub gave them.
-    pub fn issues(&self) -> &[Value] {
+    pub fn issues(&self) -> &[WorkItem] {
         &self.issues
     }
 
@@ -242,7 +242,7 @@ impl Factory {
 
     /// The closed issues the cards are built from: those of the last read that
     /// worked, or none before the first.
-    pub fn closed_issues(&self) -> &[Value] {
+    pub fn closed_issues(&self) -> &[WorkItem] {
         self.closed.as_ref().map_or(&[], |c| c.issues())
     }
 }

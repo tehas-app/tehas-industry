@@ -3,7 +3,7 @@
 //! the work order, the releases, one ticket, its presses and comments, a
 //! filing and the live stream, with GitHub stood in for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -832,7 +832,8 @@ async fn rig_kept(
     if read {
         app.milestones_read(FACTORY, Ok(if release { offered() } else { milestones() }));
         app.synced(FACTORY, view(), vec![431]).await.unwrap();
-        app.board().open_read(FACTORY, issues());
+        app.board()
+            .open_read(FACTORY, crate::ports_fake::open_items(issues()));
     }
     let id = auth
         .session_for(Person::new("janit".into(), TOKEN.into()), now())
@@ -1065,6 +1066,27 @@ async fn the_skills_are_the_factory_s_for_obeya() {
     assert_eq!(body["chat"], "obeya");
     assert_eq!(body["skills"][0]["id"], "grill");
     assert_eq!(body["skills"].as_array().unwrap().len(), 2);
+}
+
+/// Obeya's list is dated by the read the sync took, a kept one's own
+/// time, not by the sync (#1736).
+#[tokio::test]
+async fn the_tickets_are_dated_by_the_read() {
+    let r = rig().await;
+    let session = r.session().await;
+    let read_at = now() - 150;
+    r.app
+        .synced_at(FACTORY, view(), vec![431], read_at)
+        .await
+        .unwrap();
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "{body}");
+    let at = chrono::DateTime::from_timestamp(read_at, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    assert_eq!(body["generatedAt"], json!(at));
+    let age = body["age"].as_i64().expect("an age in seconds");
+    assert!((150..210).contains(&age), "{age}");
 }
 
 #[tokio::test]
@@ -3275,7 +3297,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         &r.store,
         FACTORY,
         &[read(&[label::QUESTION], vec![])],
-        "acme-app",
+        &BTreeSet::new(),
         at - 5,
     )
     .unwrap();
@@ -3284,13 +3306,17 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         at: at + 1,
         label: label::LEAN.to_owned(),
         added: true,
-        actor: Some("janit".to_owned()),
+        actor: Some(tehas_ports::Account::new(
+            tehas_ports::Realm::Tickets,
+            tehas_ports::Login::new("janit"),
+            tehas_ports::AccountKind::Person,
+        )),
     };
     workshop_sync::tickets::record(
         &r.store,
         FACTORY,
         &[read(&[label::QUESTION, label::LEAN], vec![own.clone()])],
-        "acme-app",
+        &BTreeSet::new(),
         at + 1,
     )
     .unwrap();
@@ -3299,13 +3325,17 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         at: at + 2,
         label: label::QUESTION.to_owned(),
         added: false,
-        actor: Some("acme-bot".to_owned()),
+        actor: Some(tehas_ports::Account::new(
+            tehas_ports::Realm::Tickets,
+            tehas_ports::Login::new("acme-bot[bot]"),
+            tehas_ports::AccountKind::Bot,
+        )),
     };
     workshop_sync::tickets::record(
         &r.store,
         FACTORY,
         &[read(&[label::LEAN], vec![own, gone])],
-        "acme-app",
+        &BTreeSet::new(),
         at + 2,
     )
     .unwrap();
@@ -3763,7 +3793,9 @@ async fn the_samples_are_what_the_routes_answer() {
     let mut open = issues();
     open.insert(436, issue(436, &["tehas:p-audit-review"], vec![]));
     r.app.synced(FACTORY, phased, vec![431]).await.unwrap();
-    r.app.board().open_read(FACTORY, open);
+    r.app
+        .board()
+        .open_read(FACTORY, crate::ports_fake::open_items(open));
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/436", None).await;
     assert_eq!(body["state"]["phase"], "tehas:p-audit-review", "{body}");

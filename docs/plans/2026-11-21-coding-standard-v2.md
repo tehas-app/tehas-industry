@@ -490,6 +490,15 @@ one transport with the same numbers (six a factory and four). Slice 23
 keeps anonymous.rs and its public items; docs/architecture.md's R2
 departures list them.
 
+Written departure (the lead's ruling on slice 18, #1736), for alpha.1: a
+label whose name is outside tehas's `MarkName` rule (ASCII letters,
+digits, `-_:./` and space, 1 to 50 characters) is not shown in a ticket's
+`labels` and does not count for `urgent`, on Obeya's `tickets` and
+`releases` and on the workshop's own pages. tehas's ports carry a label
+only as a `Mark`, and the adapter leaves such a name out of a ticket's
+marks. It ends at 2.1, or sooner once tehas's ports carry a label's raw
+name; contract.md's "Changed in 2.0" row says it to the readers.
+
 ### I5. settings owns its files
 
 The settings crate writes what it reads: `industry/src/edit.rs` moves
@@ -1693,7 +1702,11 @@ Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 
 Append a line per event: the fork, each step's pull requests, each port
 of main, each grade. A row may name its branch in place of its pull
-request, which is not known before the push.
+request, which is not known before the push. A pull request may write its
+line as a file of its own instead, `docs/plans/log.d/<pr>.md` or
+`docs/plans/log.d/<branch>.md` (the branch's name with `-` for `/`), one
+table row, so two pull requests never meet on this table; the rows there
+are read with it, by date.
 
 | Date | What | Commit or PR |
 | --- | --- | --- |

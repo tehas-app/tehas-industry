@@ -10,7 +10,7 @@
 //! are in [`industry`].
 
 use serde::{Deserialize, Serialize};
-use tehas_ports::{Act, Mark, MarkName, Marker, MarkerKind, State};
+use tehas_ports::{Account, AccountKind, Act, Mark, MarkName, Marker, MarkerKind, State};
 
 pub use label::{
     AWAITING_MERGE, BLOCKED, NEEDS_PERSON, PLAN, PLANNING, QUESTION, READY, REFINE, REFRESHING,
@@ -494,27 +494,31 @@ pub enum Source {
     Person(String),
     /// The workshop's own App: what the queue writes.
     App,
+    /// Another program's account (an App that is not the factory's own),
+    /// by its login: never a person, and not the factory (I4 slice 18).
+    Bot(String),
 }
 
-/// Who changed `mark`: the workshop's App when `actor` is `app` (either form of
-/// its login, `<slug>` or `<slug>[bot]`), the factory for a mark only it
-/// writes or for any other App (`<slug>[bot]`), else the person `actor`
-/// names. An App is never a person: a plugin acts as the factory's bot
-/// (tehas 2.1), and what it does is not an allowed person's act. An event
-/// with no actor (a deleted account) is the factory's: nobody can be named
-/// for it.
+/// Who changed `mark`, by the account the site names (`by`): the workshop's
+/// App when it is the factory's own account (`AccountKind::Ours`, which the
+/// site tells by the account's type and id, never its login), the factory
+/// for a mark only it writes, another program for any other bot, else the
+/// person it names. A program is never a person: what it does is not an
+/// allowed person's act. An event with no account (a deleted one), or one
+/// with no login, is the factory's: nobody can be named for it.
 ///
 /// It compares marks, not a label's id: the label-pin rule of tehas-ports
 /// (a consumer refuses a pinned mark that `Tickets::marks` does not list or
 /// cannot read, refuses an event whose mark is refused before comparing
 /// ids, and otherwise compares the id with its pin) applies where a label
 /// event is read with its `mark_id`, the Board read of slice 9.
-pub fn source_of(mark: &Mark, actor: Option<&str>, app: &str) -> Source {
-    match actor {
-        Some(a) if crate::login::same_login(a, app) => Source::App,
+pub fn source_of(mark: &Mark, by: Option<&Account>) -> Source {
+    let login = by.map(|a| a.login.as_str()).filter(|l| !l.is_empty());
+    match (by.map(|a| &a.kind), login) {
+        (Some(AccountKind::Ours), _) => Source::App,
         _ if FACTORY_MARKS.contains(mark) => Source::Factory,
-        Some(a) if a.ends_with("[bot]") => Source::Factory,
-        Some(a) if !a.is_empty() => Source::Person(a.to_owned()),
+        (Some(AccountKind::Bot), Some(l)) => Source::Bot(l.to_owned()),
+        (Some(_), Some(l)) => Source::Person(l.to_owned()),
         _ => Source::Factory,
     }
 }

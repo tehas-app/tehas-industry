@@ -1149,7 +1149,7 @@ impl Items {
     /// A list of the project paged by `question`, read whole to `bound`:
     /// past it, `Unread(Cut)` from the first page's count, with no page
     /// more asked.
-    fn paged<P: serde::de::DeserializeOwned, T>(
+    pub(super) fn paged<P: serde::de::DeserializeOwned, T>(
         &mut self,
         question: &str,
         bound: Bound,
@@ -1602,8 +1602,9 @@ impl Tickets for Items {
         self.answer(|me| me.find_marked_of(mark, kind, key, open))
     }
 
+    /// The types of issue the project offers (`kinds`).
     fn kinds(&mut self) -> Got<Whole<Kind>> {
-        self.not_yet()
+        self.answer(|me| me.kinds_of())
     }
 
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {

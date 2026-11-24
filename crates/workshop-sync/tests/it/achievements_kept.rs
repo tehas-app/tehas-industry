@@ -11,8 +11,15 @@ fn history_fixture() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-fn issue(n: u64) -> Value {
-    json!({"number": n, "stateReason": "COMPLETED"})
+/// Ticket `n`, closed as done, as the achievements read gives it.
+fn issue(n: u64) -> tehas_ports::WorkItem {
+    crate::support::closed_items(&[json!({"__typename": "Issue", "number": n, "title": "x",
+        "state": "CLOSED", "stateReason": "COMPLETED"})])
+    .remove(0)
+}
+
+fn number(i: &tehas_ports::WorkItem) -> u64 {
+    workshop_sync::github::number_of(&i.ticket.digest.key).unwrap()
 }
 
 /// The gate printed the lines of the window, oldest first, and workshop keeps
@@ -84,7 +91,7 @@ fn a_failed_read_keeps_the_last_cards_and_records_when() {
 
     let closed = kept.factories["acme-web"].closed.clone().unwrap();
     assert_eq!(closed.issues().len(), 1, "the last issues are kept");
-    assert_eq!(closed.issues()[0]["number"], 7);
+    assert_eq!(number(&closed.issues()[0]), 7);
     assert_eq!(
         closed.since(),
         Some(500),
@@ -104,7 +111,7 @@ fn a_failed_read_keeps_the_last_cards_and_records_when() {
     // A good read replaces both.
     kept.set_closed("acme-web", Closed::read(vec![issue(8)], 600), 2800);
     let closed = kept.factories["acme-web"].closed.clone().unwrap();
-    assert_eq!(closed.issues()[0]["number"], 8);
+    assert_eq!(number(&closed.issues()[0]), 8);
     assert_eq!(closed.failure(), None);
 }
 

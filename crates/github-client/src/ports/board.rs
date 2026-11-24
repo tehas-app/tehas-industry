@@ -152,6 +152,54 @@ pub(crate) const QUEUE_HISTORY: [(HappenedKind, Window); 2] = [
     ),
 ];
 
+/// A GitHub site's kept reads of the open work, for a consumer that
+/// reuses a recent read rather than ask GitHub again (I4 slice 18): the
+/// workshop's sync, so the milestones' pass can take the epics from the
+/// same answer. Made by `Program::queue_site` beside the site it reads.
+#[derive(Clone)]
+pub struct KeptReads {
+    site: Arc<super::site::GitHub>,
+}
+
+impl KeptReads {
+    pub(crate) fn new(site: Arc<super::site::GitHub>) -> KeptReads {
+        KeptReads { site }
+    }
+
+    /// The site it reads.
+    #[cfg(test)]
+    pub(crate) fn site(&self) -> &Arc<super::site::GitHub> {
+        &self.site
+    }
+
+    /// `Board::open_work` as `by`, counted under `caller`, or the answer
+    /// the site kept of the same ask by the same reader while younger than
+    /// `max_age` seconds and nothing was written to the project through a
+    /// site of the program since; with the wall time its read began when
+    /// it was kept. A handle of its own, bound to the site's pass length:
+    /// call it inside a pass of `ports::blocking`.
+    pub fn open_work(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+        ask: &BoardAsk,
+        bound: Bound,
+        max_age: i64,
+    ) -> Got<(Arc<OpenWork>, Option<i64>)> {
+        let mut work = self.site.work_until(by, caller, self.site.deadline())?;
+        Ok(match work.open_work_kept(ask, bound, max_age)? {
+            Served::Fresh(w) => (Arc::new(w), None),
+            Served::Kept { answer, at, .. } => (answer, Some(at)),
+        })
+    }
+}
+
+impl std::fmt::Debug for KeptReads {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeptReads(..)")
+    }
+}
+
 /// The board's handle: slice 5's `Items`, on slice 2's handle made for
 /// `PortName::Board`, and the site's cache.
 pub(crate) struct Work {

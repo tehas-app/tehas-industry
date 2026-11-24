@@ -881,8 +881,14 @@ impl workshop_sync::watch::Hub for App {
     fn note(&self, factory: &str, text: &str) {
         App::note(self, factory, text);
     }
-    fn synced<'a>(&'a self, factory: &'a str, view: View, next: Vec<u64>) -> Fut<'a, ()> {
-        Box::pin(App::synced(self, factory, view, next))
+    fn synced<'a>(
+        &'a self,
+        factory: &'a str,
+        view: View,
+        next: Vec<u64>,
+        read_at: i64,
+    ) -> Fut<'a, ()> {
+        Box::pin(App::synced_at(self, factory, view, next, read_at))
     }
     fn set_status(&self, status: Status) {
         App::set_status(self, status);
@@ -1871,9 +1877,24 @@ impl App {
         }
     }
 
-    /// A sync of `factory` went through ([`Board::synced`]).
+    /// A sync of `factory` went through ([`Board::synced`]), its read made
+    /// now.
     pub async fn synced(&self, factory: &str, view: View, next: Vec<u64>) -> Result<(), String> {
-        self.board.synced(&self.store, factory, view, next).await
+        self.synced_at(factory, view, next, now()).await
+    }
+
+    /// A sync of `factory` went through ([`Board::synced`]), its read begun
+    /// at `read_at`: the queue's `generatedAt` and `age` are the read's.
+    pub async fn synced_at(
+        &self,
+        factory: &str,
+        view: View,
+        next: Vec<u64>,
+        read_at: i64,
+    ) -> Result<(), String> {
+        self.board
+            .synced(&self.store, factory, view, next, read_at)
+            .await
     }
 
     /// Whether `factory`'s features list `answer`, as last read; None before
@@ -2058,7 +2079,7 @@ impl App {
                     .map(|k| (f.clone(), k.history_lines()))
             })
             .collect();
-        let issues: BTreeMap<String, Vec<Value>> = factories
+        let issues: BTreeMap<String, Vec<tehas_ports::WorkItem>> = factories
             .iter()
             .filter_map(|f| {
                 kept.factories
@@ -2678,7 +2699,7 @@ impl App {
             .and_then(|tab| lock(&tab.synced).open.get(&n).cloned());
         let early = synced.is_some_and(|i| {
             let (waits, unnamed, _) = self.waits_of(f, n);
-            let now_is = ticket_chat::state(&i, setup.managed(), &waits, unnamed);
+            let now_is = ticket_chat::item_state(&i, setup.managed(), &waits, unnamed);
             self.question_asks(setup, &now_is)
         });
         let (issue, status, history, early_asked) = tokio::join!(
@@ -2741,22 +2762,30 @@ impl App {
     }
 
     /// `login`'s first view of ticket `n` of `f`, built from the ticket as
-    /// a page last read it, of any age, and the local store, with no call
-    /// to GitHub or the factory. What needs them is unknown in it: the
-    /// progress line, and Withdraw and "Change it", which the full view
-    /// brings. None when no page has read the ticket yet. The sync's copy
-    /// of the issue is not the board's ticket, so it draws no first view
-    /// until slice 18 reads the queue through the board.
+    /// a page last read it, while that read is at most a few freshness
+    /// periods old, else as the last sync read it (the board's `WorkItem`,
+    /// I4 slice 18), and the local store, with no call to GitHub or the
+    /// factory. What needs them is unknown in it: the progress line, and
+    /// Withdraw and "Change it", which the full view brings. None when
+    /// neither has read the ticket.
     fn first_view(&self, f: &str, n: u64, login: &str) -> Option<Value> {
         let t = self.tickets.get()?;
         let setup = t.setups.get(f)?;
         // A read older than a few freshness periods is not painted: the full
         // view brings the ticket as it is.
         let fresh_for = self.issue_fresh.load(Ordering::Relaxed);
-        let (_, issue) = t
+        let paged = t
             .read
             .get(&(f.to_owned(), n))
-            .filter(|(when, _)| now() - when < fresh_for.saturating_mul(FIRST_VIEW_PERIODS))?;
+            .filter(|(when, _)| now() - when < fresh_for.saturating_mul(FIRST_VIEW_PERIODS))
+            .map(|(_, issue)| issue);
+        let issue = match paged {
+            Some(i) => i,
+            None => lock(&self.board.tabs.get(f)?.synced)
+                .open
+                .get(&n)
+                .cloned()?,
+        };
         let not_asked = ticket_chat::Asked::NotAsked;
         let (mut v, _, _) = self.page_view(setup, n, login, &issue, &not_asked).ok()?;
         v["progress"] = Value::Null;

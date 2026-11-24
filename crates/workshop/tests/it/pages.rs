@@ -1523,7 +1523,10 @@ fn read_one(app: &App) {
     let now = seconds_now();
     app.board().closed_read(
         FACTORY,
-        achievements::Closed::read(vec![closed_issue(31, "Rework the footer")], now),
+        achievements::Closed::read(
+            crate::ports_fake::closed_items(&[closed_issue(31, "Rework the footer")]),
+            now,
+        ),
         now,
     );
     app.board().history_read(

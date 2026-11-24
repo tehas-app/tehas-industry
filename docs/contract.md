@@ -1553,6 +1553,48 @@ but `Gh::issue`, a name the millwright's own client still has, are in
 `retired.names`. No `factory-api` item changes, so the end-to-end tests
 are not affected.
 
+### The queue, the fields and the achievements read through tehas's ports
+
+The workshop's sync reads a factory's open tickets through tehas's ports
+(I4 slice 18): `Board::open_work` as the factory's account, each ticket
+with its newest 100 notes, its newest 100 marks put on and 100 taken off
+(each kind in a window of its own), its newest 20 kind changes and 25
+links added, and the five open changes that close it. The fields pass
+reads the same answer and writes with `TicketWrites::set_kind`,
+`wait_on` and `stop_waiting`; the achievements panel reads
+`Board::closed_work`; the `epic` mark is `TicketWrites::mark` after `prepare_one` of that mark alone. One
+`Program` a workshop process holds the ledger under `<state>/ledger/`,
+the notices and the tokens, and the ticket pages' sites and the sync's are
+built on it, so one outage or spent pool holds both and is said once. The
+first view of a ticket page comes from the sync's `WorkItem` again when no
+page has read the ticket lately (slice 17's interim goes), and Obeya's
+rows read it with the readers of the ticket's own answer. What going
+through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A ticket that does not read | behaviour, log line | Operators and people. In 1.x any failure failed the whole sync and paused the queue. Now a ticket whose read fails (past a bound, malformed) fails alone: it is in no view and is not started, a marker naming it still holds as on an open ticket, its kept state stands (it is never read as closed), and the log says it once while it stands. The rest of the queue is synced. While one does not read, the start order is never cleared: the ranking goes with `--only` even when it is empty, so the factory starts nothing outside it by its labels; and every ticket whose text names a path is held out of the order (`/queue`'s `held` says `#<n> did not read`), since the read cannot say what the unread one changes or whether a cycle or a refresh runs on it. A ticket that names no path still starts |
+| More than five open pull requests close a ticket | behaviour | People. 1.x took the first five; now that ticket does not read (`Unread(Cut)`), as above |
+| The label history | behaviour, store | People. 1.x read the last 100 label events of every kind together; now the newest 100 marks put on and 100 taken off, each apart, so a burst of one cuts none of the other. A ticket whose window is full, and whose events since the last sync's are not all in it, keeps its kept state with no history row, said once; it is never closed or failed for it. Its `epic` title is not marked while a window is full |
+| The `epic` mark | behaviour | People. Written with `TicketWrites::mark`, that one mark made sure of first with `prepare_one`, never a preparation of the project's whole set on the sync's path; the set is prepared when a factory is made, adopted or checked. A mark that cannot be made sure of is still put on. A mark that cannot be written is said and tried on the next sync |
+| A recent read reused | behaviour | People. A sync takes a read of the open tickets made at most 180 s before by a site of the workshop (the milestones' pass's), as the milestones' pass took the sync's in 1.x. A write through any site of the workshop drops it; a write through the milestones' and the wizard's own client, or by anyone else, is seen by the next read past it, at most 180 s on. The queue's `generatedAt` and `age` (`/api/<f>/queue`, `/obeya/f/<f>/tickets`, `/obeya/f/<f>/releases`) are those of the read the sync took, a kept read's own time, not the sync's. That client's writes not dropping it is a temporary limit, named and ending at I4 slice 20b, when the last of them goes through the program's sites |
+| The fields pass | behaviour | People. It reads the sync's answer, no read of its own; the project's types come from `Tickets::kinds`. A link is the App's when the factory's own account added it (`AccountKind::Ours`: GitHub types it a bot and its id is the App's bot's, which the workshop reads with `Identity::me` at its start and gives its sites; the login decides nothing. A read that fails is said once, and with no id known no account is the App's, so no link is retracted (fail closed): each queue's site asks again at the start of each sync, quietly, until it reads, and says once that it did; the ticket pages' sites keep no id until a restart); a type is a person's unless the factory's account or another program set it last. A write GitHub refuses for good is held as before; any other failure stops the pass, as before. The types are the enabled issue types the project offers (`Repository.issueTypes`, the field 1.x read with the App's installation token), read whole (at most 1000) where 1.x read the first 25; a person's project offers GitHub's own (Task, Bug, Feature), as in 1.x; a type turned off, or whose name no kind can be, is left out (#1736) |
+| The changed files of a refreshed pull request | behaviour | Operators. Read only for the pull requests a held ticket's refresh is asked for or runs on, through `Board::open_changes` with each change's files up to 100; a change past it is read apart (`CodeHost::changed_files`, REST's list), and only that one counts as changing every path. A change whose files GitHub will not list, past the bound or not found counts as changing every path too, and its hold stands; it never fails the files' read (#1736). The loop's read of a factory's open changes does the same, and reads a change whose files' answer cannot be read (malformed, a path twice) as cut too: such a change may change anything, and the factory's count stands; a failure of GitHub itself (unreachable, late, spent, signed out, forbidden) fails that turn's read, as the list's own read does |
+| The achievements read | behaviour | People. `Board::closed_work` since the window, with each ticket's two newest merged changes and their sizes, where 1.x took the first two closing pull requests and counted the merged among them. A card is a ticket closed as done (`CloseReason::Done`). A ticket that does not read fails the read, as a page of 1.x's did |
+| A milestone and its rank | behaviour | People. A ticket's release is its target's title while the target is open (`TargetName.open`); a target whose openness the read does not say counts as none. A milestone kept by hand ranks by its number as the adapter reads it from the target's id (`ports::milestone_of`); the workshop never parses one |
+| The epics the milestones read | behaviour | People. Read through the board, a fresh read for a person's press and a read at most 180 s old for the background pass; a ticket that does not read fails that read, never a short list of epics |
+| A label event by another program | store, debug output | People and Obeya. 1.x read GraphQL's bare slug of another App as a person. Now an account the site types a bot that is not the factory's own is another program's: the history row's source is `Source::Bot` with its login (`read_from: "bot"` in the debug output's state events), never a person and never the factory. A mark only the factory writes stays the factory's |
+| A ticket's `pulls` and `preview` | Obeya's wire | Obeya. `pulls` on `/obeya/f/<f>/tickets` (and through it `/queue` and `/releases`) lists a ticket's open closing pull requests in ascending number order, as the board gives them, where 1.x gave GitHub's order of `closedByPullRequestsReferences`. `preview` takes the first of `pulls` the factory lists a preview for, so with two previews it may name another one than 1.x did |
+| A pull request of another repository that closes a ticket | behaviour, Obeya's wire | People and Obeya. The board reads only the factory's own repository's pull requests as a ticket's changes, so one from another repository is left out of `pulls` and does not put the ticket in review: a ticket closed only by another repository's pull request is no longer `in_review` (1.x listed it and read it as in review) |
+| A label whose name tehas's ports cannot hold | Obeya's wire, page | People and Obeya. A departure for alpha.1, ending at 2.1, or sooner once tehas's ports carry a label's raw name. A label whose name is outside tehas's `MarkName` rule (ASCII letters, digits, `-`, `_`, `:`, `.`, `/` and space, 1 to 50 characters), such as `won't fix` or one with an emoji, is not read by the board: it is not shown in a ticket's `labels` on `/obeya/f/<f>/tickets` and `/obeya/f/<f>/releases`, nor on the workshop's own pages, and it does not count for `urgent`. 1.x showed every label |
+| The words of a failed read or write | log line, tab | Operators. In our words (`GitHub could not be reached`, the budget's `until`), never GitHub's |
+
+No public name of the surface changes. The queue's and the fields' GraphQL
+documents, `Gh::issues`, `open_epics`, `closed_issues`, `add_label`,
+`pull_files` and slice 6's `typed` module go; their names are in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests
+are not affected.
+
 ### The millwright's skill verbs go through tehas's ports
 
 `industry-millwright`'s `overlap`, `stuck`, `titles`, `stale` and

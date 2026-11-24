@@ -84,6 +84,13 @@
 //! from `Handles`; and a person's or given credential GitHub refuses on
 //! any port is dropped at once (`Handle::exchange`), so the next handle
 //! for it answers `SignedOut` with no request.
+//!
+//! Slice 18, the workshop's queue: `Program::person_site` and
+//! `Program::queue_site`, so a workshop's ticket pages and its sync share
+//! one ledger, one set of notices and one board cache; `KeptReads`, the
+//! sync's reuse of a kept read of the open work; the callers
+//! `WORKSHOP_SYNC` and `WORKSHOP_ACHIEVEMENTS`; and `milestone_of`, the
+//! adapter's reading of a 1.0 milestone number as a target.
 #![cfg_attr(
     not(test),
     expect(
@@ -112,7 +119,9 @@ mod gh_login;
 mod handoff;
 mod identity;
 mod issue_reads;
+// `Tickets::kinds`: the project's issue types (#1736).
 mod keyring;
+mod kinds;
 // The reader of markers; legacy's 1.0 project markers read through it
 // (slice 5b).
 pub(crate) mod marker_text;
@@ -145,10 +154,11 @@ pub(crate) use wire::Fault;
 // What a consumer outside this crate names (I4 slice 7, the engineer
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
+pub use board::KeptReads;
 pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime};
 pub use callers::{
-    ENGINEER, FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_PAGE,
-    WORKSHOP_SIGN_IN, WORKSHOP_TOKENS,
+    ENGINEER, FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
+    WORKSHOP_PAGE, WORKSHOP_SIGN_IN, WORKSHOP_SYNC, WORKSHOP_TOKENS,
 };
 pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use gh_login::{GH_BOUND, GhLogin, api_root};
@@ -164,6 +174,44 @@ pub use site::{
 /// it before any request, so such a text is refused with nothing sent.
 pub fn holds_marker(text: &str) -> bool {
     marker_write::foreign_text(text)
+}
+
+/// The numeric id of the App's bot account, `<slug>[bot]`, as
+/// `Identity::me` reads it on `site` as the factory's account (one pass of
+/// `blocking` under `caller`): what a program gives its sites as `bot`, so
+/// an account is `AccountKind::Ours` by its type and id, never its login.
+/// `Unread(Malformed)` when the answer names no bot account of the App's.
+pub async fn bot_id(
+    site: &std::sync::Arc<dyn tehas_ports::Site>,
+    caller: tehas_ports::Caller,
+) -> tehas_ports::Got<u64> {
+    use tehas_ports::{AccountKind, Actor, Outcome, Scope, Unread};
+    let me = blocking(site, caller, |h| {
+        h.identity(&Actor::Ours(Scope::Read))?.me()
+    })
+    .await?;
+    let id = me
+        .id
+        .as_ref()
+        .and_then(|i| i.as_str().parse::<u64>().ok())
+        .filter(|id| *id != 0);
+    match (me.kind, id) {
+        (AccountKind::Ours, Some(id)) => Ok(id),
+        _ => Err(Outcome::Unread(Unread::Malformed)),
+    }
+}
+
+/// The number of the milestone a target names on GitHub, where a target is
+/// a milestone and its id that number (`link_writes`): for a 1.0 store,
+/// and the milestones' pass, which still keep milestones by number, so the
+/// consumer never parses a target's id itself. None for an id that is no
+/// such number.
+pub fn milestone_of(target: &tehas_ports::TargetId) -> Option<u64> {
+    let text = target.as_str();
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) || text.starts_with('0') {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// Whether a title GitHub answered is the title sent, as the adapter's

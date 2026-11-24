@@ -944,7 +944,9 @@ fn synced_as_github(s: &Server, numbers: &[u64]) {
         .iter()
         .map(|&n| (n, s.fake.issues.lock().unwrap()[&n].clone()))
         .collect();
-    s.app.board().open_read(MANAGED, open);
+    s.app
+        .board()
+        .open_read(MANAGED, crate::ports_fake::open_items(open));
 }
 
 #[tokio::test]
@@ -956,8 +958,9 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
         vec![comment("teammate", "A comment from GitHub.")],
     ));
     synced_as_github(&s, &[398]);
-    // The first view paints from the ticket as a page last read it (the
-    // sync's copy is no board read until slice 18): this say reads it.
+    // The first view paints from the ticket as a page last read it, else
+    // as the sync read it (the board's WorkItem since slice 18): this say
+    // reads it.
     s.say(&s.janit, 398, "Kept in the workshop").await;
     s.fake.hold(true);
     let mut stream = s.stream(&s.janit, 398).await;
@@ -4280,4 +4283,189 @@ async fn a_reply_to_a_question_of_an_unknown_kind_is_one_note_and_no_answer() {
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert!(writes[0].1.comment.contains("Draw it round."), "{writes:?}");
+}
+
+/// The in-process sync's setup on `s`: a factory status the fake MCP
+/// answers, a gate that is a script logging each call to the answer's path,
+/// and the managed factory watched through `queue`.
+fn in_process(
+    s: &Server,
+    queue: workshop_sync::github::QueueSite,
+) -> (
+    workshop_sync::watch::Watched,
+    std::path::PathBuf,
+    testing::fake_mcp::Fake,
+) {
+    use mcp::FactoryTool;
+    use testing::fake_mcp;
+    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool(
+        FactoryTool::Status.name(),
+        json!({"status": "pass", "stale": false, "repo": "acme/acme-web", "paused": false,
+               "queue": {"inLine": 5, "building": 0}, "cycles": []}),
+    ));
+    let log = s._dir.path().join("gate.log");
+    let script = format!(
+        "echo \"$*\" >>'{log}'\ncase \"$*\" in\n*'factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\"]}}' ;;\n*'factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
+        log = log.display(),
+    );
+    let gate = workshop_sync::watch::Gate {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script, "sh".into()],
+    };
+    let watched = workshop_sync::watch::Watched {
+        name: MANAGED.into(),
+        repo: "acme/acme-web".into(),
+        project: MANAGED.into(),
+        lanes: 2,
+        reserved: Default::default(),
+        markers: ["janit".to_owned()].into(),
+        tickets: settings::Tickets::Managed,
+        milestones: settings::Milestones::Industry,
+        login: "tehas-app[bot]".into(),
+        mcp: Arc::new(mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap()),
+        queue,
+        ordering: workshop_sync::watch::Ordering::new(Arc::new(workshop_sync::watch::GateOrders {
+            gate,
+            project: MANAGED.into(),
+        })),
+        index: 0,
+        of: 1,
+    };
+    (watched, log, mcp_fake)
+}
+
+/// The sync, in process, on the real App (the lead's ruling (b) on #1736):
+/// a queue site over tehas's World holding the page's tickets, one
+/// `watch::queue_pass` with the start order going to a gate that is a
+/// script, then the App's own routes. Three things are read back: a synced
+/// view on `GET /api/<f>/queue`, the order reaching the gate, and a
+/// ticket's first view drawn from the sync's `WorkItem` while the page's
+/// own read of GitHub is held. The subprocess's end-to-end test
+/// (`serve::serves_a_factory_end_to_end`) keeps what only a process shows.
+#[tokio::test]
+async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_view() {
+    let s = server().await;
+    let queue = workshop_sync::github::QueueSite::new(
+        Arc::new(tehas_ports::fake::FakeSite::new(s.fake.world())),
+        None,
+    );
+    let (watched, log, _mcp) = in_process(&s, queue);
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        workshop_sync::watch::queue_pass(&*s.app, &s.store, &watched),
+    )
+    .await
+    .expect("the queue pass ends")
+    .unwrap();
+
+    // A synced view.
+    let (status, body) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/queue"),
+            Some(&s.janit),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let q: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(q["view"]["loose"]["398"]["title"], "Issue 398", "{q}");
+    assert!(q["paused"].is_null(), "{q}");
+    assert!(q["next"].as_array().is_some_and(|n| !n.is_empty()), "{q}");
+
+    // The order reached the gate.
+    let asked = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        asked.contains(&format!("factory order {MANAGED} --issues ")) && asked.contains("--only"),
+        "{asked}"
+    );
+
+    // A ticket's first view, from the sync's WorkItem: no page has read
+    // #398, and the page's read of GitHub is held.
+    s.fake.hold(true);
+    let mut stream = s.stream(&s.janit, 398).await;
+    let parts = tokio::time::timeout(Duration::from_secs(20), stream.view()).await;
+    s.fake.hold(false);
+    let parts = parts.expect("a first view, from the sync's WorkItem");
+    let head = &parts["head"];
+    assert!(
+        head.contains("data-partial") && head.contains("Issue 398</h1>"),
+        "{head}"
+    );
+}
+
+/// The lead's ruling on #1736: the App's bot account not read at the start
+/// is asked again at the start of each sync until it reads (the first
+/// failure was said at the start, a further one is quiet; on GitHub the
+/// site tells no account as the App's until then). The App is told by its account,
+/// never its login: a label another App put on under the App's own login is
+/// that program's (`Source::Bot`), one the factory's account put on is the
+/// App's.
+#[tokio::test]
+async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_its_account() {
+    use tehas_ports::fake::{Fault, Faulty, IdentityOp, Op};
+    use tehas_ports::{AccountKind, Standing};
+    let s = server().await;
+    let world = s.fake.world().clone();
+    world
+        .clone()
+        .with_account("tehas-app[bot]", AccountKind::Bot, Standing::Write);
+    ports_fake::put(
+        &world,
+        &json!({
+            "number": 398, "title": "Issue 398", "body": "",
+            "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "bug"}]},
+            "timelineItems": {"nodes": [
+                {"__typename": "LabeledEvent", "label": {"name": "tehas:ready"},
+                 "actor": {"login": tehas_ports::fake::FACTORY},
+                 "createdAt": "2026-11-20T10:00:00Z"},
+                {"__typename": "LabeledEvent", "label": {"name": "bug"},
+                 "actor": {"login": "tehas-app[bot]"},
+                 "createdAt": "2026-11-20T10:01:00Z"},
+            ]},
+        }),
+    );
+    let faulty = Faulty::new(tehas_ports::fake::FakeSite::new(&world))
+        .on(Op::Identity(IdentityOp::Me), Fault::Unreachable)
+        .times(1);
+    let queue = workshop_sync::github::QueueSite {
+        site: Arc::new(faulty),
+        kept: None,
+        me: workshop_sync::github::Me::unread(),
+    };
+    let me = queue.me.clone();
+    let (watched, _log, _mcp) = in_process(&s, queue);
+    let pass = || async {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            workshop_sync::watch::queue_pass(&*s.app, &s.store, &watched),
+        )
+        .await
+        .expect("the queue pass ends")
+        .unwrap()
+    };
+    pass().await;
+    assert!(
+        !me.is_known(),
+        "the first ask failed, quietly, and the sync went on"
+    );
+    pass().await;
+    assert!(me.is_known(), "a later sync read it");
+
+    let (_, rows) = s.store.ticket(MANAGED, 398).unwrap().unwrap();
+    let source = |when: &str| {
+        let at = chrono::DateTime::parse_from_rfc3339(when)
+            .unwrap()
+            .timestamp();
+        rows.iter()
+            .find(|r| r.at == at)
+            .map(|r| r.source.clone())
+            .unwrap_or_else(|| panic!("no row at {when}: {rows:?}"))
+    };
+    assert_eq!(source("2026-11-20T10:00:00Z"), Source::App, "{rows:?}");
+    assert_eq!(
+        source("2026-11-20T10:01:00Z"),
+        Source::Bot("tehas-app[bot]".into()),
+        "{rows:?}"
+    );
 }
