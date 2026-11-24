@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use tehas_ports::{
-    ChangeFilter, ChangeStates, CheckStatus, CommitId, Conclusion, Mark, MarkName, laws,
+    ChangeFilter, ChangeStates, CheckStatus, CommitId, Conclusion, Mark, MarkName, Outcome, laws,
 };
 
 use super::super::bridge::blocking;
-use super::super::code_host::{changes_ask, runs_path};
+use super::super::code_host::{changes_ask, runs_path, statuses_path};
 use super::C;
 use super::reads::{Q, code_host_of, ok, ours, played, sample};
 
@@ -53,13 +53,20 @@ fn ok_law(law: Result<laws::Law, tehas_ports::Outcome>) {
     }
 }
 
-#[tokio::test]
-async fn checks_hold_the_newest_run_of_each_name() {
+/// The checks law over the runs `all` and `build` and the commit's
+/// statuses, none, as the adapter reads them inside a pass.
+async fn checks_law(
+    all: &'static str,
+    build: &'static str,
+    whole: bool,
+) -> Result<laws::Law, Outcome> {
     let at = CommitId::new(HEAD).unwrap();
+    let statuses = || Q::Get(statuses_path("acme", "web", &at, 1));
     let p = played(vec![
-        Q::Get(runs_path("acme", "web", &at, None, 1)).step(ok(sample!("check_runs.json"))),
-        Q::Get(runs_path("acme", "web", &at, Some("build"), 1))
-            .step(ok(sample!("check_runs_build.json"))),
+        Q::Get(runs_path("acme", "web", &at, None, 1)).step(ok(all)),
+        statuses().step(ok(sample!("statuses_none.json"))),
+        Q::Get(runs_path("acme", "web", &at, Some("build"), 1)).step(ok(build)),
+        statuses().step(ok(sample!("statuses_none.json"))),
     ]);
     let site = Arc::clone(&p.site);
     let law = blocking(&p.site, C, move |_| {
@@ -72,8 +79,46 @@ async fn checks_hold_the_newest_run_of_each_name() {
         ))
     })
     .await;
-    ok_law(law);
-    p.all_asked();
+    if whole {
+        p.all_asked();
+    }
+    law
+}
+
+#[tokio::test]
+async fn checks_hold_the_newest_run_of_each_name() {
+    // One App ran build twice: the newer pass is held, the older failure
+    // not.
+    ok_law(
+        checks_law(
+            sample!("check_runs_rerun.json"),
+            sample!("check_runs_build.json"),
+            true,
+        )
+        .await,
+    );
+}
+
+/// Two Apps' runs of one name are each held, so the law as vendored at
+/// P3, which asks one entry per name, is broken by them. tehas's coming
+/// ports change words it "the newest of each App and name"; this pin
+/// flips to a pass when the lead vendors it.
+#[tokio::test]
+async fn two_apps_runs_of_one_name_break_the_law_as_vendored_at_p3() {
+    let law = checks_law(
+        sample!("check_runs.json"),
+        sample!("check_runs_build_two_apps.json"),
+        false,
+    )
+    .await;
+    let Ok(Err(broken)) = law else {
+        panic!("the law as vendored at P3 asks one run of each name: {law:?}");
+    };
+    assert_eq!(
+        broken.law,
+        "code_host::checks_hold_the_newest_run_of_each_name"
+    );
+    assert_eq!(broken.what, "build is given more than once");
 }
 
 #[tokio::test]

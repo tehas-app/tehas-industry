@@ -1,7 +1,7 @@
 {
   "total_count": 2,
   "check_runs": [
-    { "id": 10, "name": "build", "status": "completed", "conclusion": "failure", "app": { "slug": "old-ci" } },
-    { "id": 12, "name": "build", "status": "completed", "conclusion": "success", "app": { "slug": "new-ci" } }
+    { "id": 10, "name": "build", "status": "completed", "conclusion": "failure", "app": { "id": 2, "slug": "new-ci" } },
+    { "id": 12, "name": "build", "status": "completed", "conclusion": "success", "app": { "id": 2, "slug": "new-ci" } }
   ]
 }

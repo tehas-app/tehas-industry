@@ -1,0 +1,8 @@
+{
+  "state": "pending",
+  "sha": "2222222222222222222222222222222222222222",
+  "total_count": 1,
+  "statuses": [
+    { "id": 503, "context": "ci/external", "state": "pending", "description": "running", "target_url": null }
+  ]
+}

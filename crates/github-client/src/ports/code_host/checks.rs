@@ -1,12 +1,19 @@
-//! `CodeHost::checks` on GitHub: a commit's check runs, the newest of each
-//! name alone, read whole in REST pages, and what they add up to by the
-//! ports' `Overall::of`.
+//! `CodeHost::checks` on GitHub: a commit's check runs and its commit
+//! statuses, each read whole in REST pages, folded into one list of checks,
+//! and what they add up to by the ports' `Overall::of`.
 //!
-//! GitHub's `filter=latest` gives the newest run of each name of each App;
-//! two Apps may run checks of one name, so the newest of a name is held
-//! again here, by GitHub's run id, which grows. Every page must say the
-//! same total and no run twice: a commit whose runs changed while they were
-//! read is `Unread(Inconsistent)`.
+//! GitHub keeps two kinds of check on a commit. A check run belongs to an
+//! App; `filter=latest` gives the newest run of each name of each App, and
+//! the newest of an App and name is held again here by GitHub's run id,
+//! which grows. A commit status belongs to a context; the combined status
+//! gives the newest state of each context, held as a check named by its
+//! context. Nothing is folded across Apps or kinds: two Apps' runs of one
+//! name, and a context of a run's name, are each held, and `Overall::of`
+//! reads every one, so no pass hides another's failure.
+//!
+//! Every page must say the same total and hold nothing twice: a commit
+//! whose checks changed while they were read is `Unread(Inconsistent)`. A
+//! failure of either read fails the whole answer.
 
 use std::collections::BTreeSet;
 
@@ -19,13 +26,13 @@ use super::super::identity::read;
 use super::super::pools::Asked;
 use super::super::site::Handle;
 use super::super::wire::Ask;
-use crate::{Method, encoded};
+use crate::{Answer, Method, encoded};
 
-/// How many runs one page asks for.
+/// How many runs or statuses one page asks for.
 const PAGE: u32 = 100;
 
 #[derive(Deserialize)]
-struct Page {
+struct RunsPage {
     total_count: u64,
     check_runs: Vec<Run>,
 }
@@ -37,6 +44,25 @@ struct Run {
     status: String,
     #[serde(default)]
     conclusion: Option<String>,
+    #[serde(default)]
+    app: Option<App>,
+}
+
+#[derive(Deserialize)]
+struct App {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct StatusPage {
+    total_count: u64,
+    statuses: Vec<Status>,
+}
+
+#[derive(Deserialize)]
+struct Status {
+    context: String,
+    state: String,
 }
 
 /// The path of page `page` of the runs on `at` of `owner/name`, named
@@ -53,6 +79,15 @@ pub(crate) fn runs_path(
         .unwrap_or_default();
     format!(
         "/repos/{owner}/{name}/commits/{}/check-runs?filter=latest&per_page={PAGE}&page={page}{named}",
+        at.as_str()
+    )
+}
+
+/// The path of page `page` of the combined status of `at` on
+/// `owner/name`, as `checks` asks it.
+pub(crate) fn statuses_path(owner: &str, name: &str, at: &CommitId, page: u32) -> String {
+    format!(
+        "/repos/{owner}/{name}/commits/{}/status?per_page={PAGE}&page={page}",
         at.as_str()
     )
 }
@@ -74,7 +109,7 @@ pub(crate) fn conclusion(word: Option<&str>) -> Conclusion {
 /// How far a run is: done with its conclusion, running, or else waiting
 /// (`queued`, `requested`, `waiting`, `pending`, or a word not known yet,
 /// which is never read as done).
-fn status(run: &Run) -> CheckStatus {
+fn run_status(run: &Run) -> CheckStatus {
     match run.status.as_str() {
         "completed" => CheckStatus::Done(conclusion(run.conclusion.as_deref())),
         "in_progress" => CheckStatus::Running,
@@ -82,27 +117,44 @@ fn status(run: &Run) -> CheckStatus {
     }
 }
 
+/// A commit status's state in the port's words: `success` passes,
+/// `failure` and `error` fail, `pending` waits, any other word is done in
+/// a way not known, never a pass.
+pub(crate) fn status_state(state: &str) -> CheckStatus {
+    match state {
+        "success" => CheckStatus::Done(Conclusion::Passed),
+        "failure" | "error" => CheckStatus::Done(Conclusion::Failed),
+        "pending" => CheckStatus::Queued,
+        _ => CheckStatus::Done(Conclusion::Unknown),
+    }
+}
+
 impl Handle {
-    /// One REST call a page of a hundred, read whole up to `ALL_MAX` runs.
-    /// GitHub answers 422 for a commit the repository does not hold:
-    /// `NotFound`.
-    pub(super) fn checks_of(
+    /// One page of a checks read: GitHub's answer when it is done. GitHub
+    /// answers 422 for a commit the repository does not hold: `NotFound`.
+    fn checks_page(&mut self, path: String) -> Result<Answer, Outcome> {
+        let answer = self.send_as_actor(Asked::Read, Ask::new(Method::GET, path))?;
+        if answer.status == 422 {
+            return Err(Outcome::NotFound);
+        }
+        self.judged(&answer, Asked::Read)?;
+        Ok(answer)
+    }
+
+    /// The commit's check runs, whole, the newest of each App and name.
+    fn runs_of(
         &mut self,
+        owner: &str,
+        repo: &str,
         at: &CommitId,
         name: Option<&str>,
-    ) -> Result<Checks, Outcome> {
-        let (owner, repo) = (self.shared.owner.clone(), self.shared.name.clone());
+    ) -> Result<Vec<Run>, Outcome> {
         let mut runs: Vec<Run> = Vec::new();
         let mut ids = BTreeSet::new();
         let mut total = None;
         for page in 1u32.. {
-            let path = runs_path(&owner, &repo, at, name, page);
-            let answer = self.send_as_actor(Asked::Read, Ask::new(Method::GET, path))?;
-            if answer.status == 422 {
-                return Err(Outcome::NotFound);
-            }
-            self.judged(&answer, Asked::Read)?;
-            let read: Page = read(&answer.body)?;
+            let answer = self.checks_page(runs_path(owner, repo, at, name, page))?;
+            let read: RunsPage = read(&answer.body)?;
             if read.total_count > u64::from(ALL_MAX.get()) {
                 return Err(Outcome::Unread(Unread::Cut));
             }
@@ -124,19 +176,78 @@ impl Handle {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
         }
-        // The newest run of each name, in the order GitHub gave them.
         let mut newest: Vec<Run> = Vec::new();
         for run in runs {
-            match newest.iter_mut().find(|r| r.name == run.name) {
+            let app = run.app.as_ref().map(|a| a.id);
+            let same = |r: &&mut Run| r.name == run.name && r.app.as_ref().map(|a| a.id) == app;
+            match newest.iter_mut().find(same) {
                 Some(kept) if kept.id < run.id => *kept = run,
                 Some(_) => {}
                 None => newest.push(run),
             }
         }
+        Ok(newest)
+    }
+
+    /// The commit's combined status, whole: the newest state of each
+    /// context.
+    fn statuses_of(
+        &mut self,
+        owner: &str,
+        repo: &str,
+        at: &CommitId,
+    ) -> Result<Vec<Status>, Outcome> {
+        let mut statuses: Vec<Status> = Vec::new();
+        let mut contexts = BTreeSet::new();
+        let mut total = None;
+        for page in 1u32.. {
+            let answer = self.checks_page(statuses_path(owner, repo, at, page))?;
+            let read: StatusPage = read(&answer.body)?;
+            if read.total_count > u64::from(ALL_MAX.get()) {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
+            if *total.get_or_insert(read.total_count) != read.total_count {
+                return Err(Outcome::Unread(Unread::Inconsistent));
+            }
+            let empty = read.statuses.is_empty();
+            for status in read.statuses {
+                if !contexts.insert(status.context.clone()) {
+                    return Err(Outcome::Unread(Unread::Inconsistent));
+                }
+                statuses.push(status);
+            }
+            let held = statuses.len() as u64;
+            if held == read.total_count {
+                break;
+            }
+            if held > read.total_count || empty {
+                return Err(Outcome::Unread(Unread::Inconsistent));
+            }
+        }
+        Ok(statuses)
+    }
+
+    /// The runs' REST pages, then the statuses' REST pages: two calls for
+    /// a commit with up to a hundred of each. Asked by name, the runs of
+    /// that name and the status of that context alone.
+    pub(super) fn checks_of(
+        &mut self,
+        at: &CommitId,
+        name: Option<&str>,
+    ) -> Result<Checks, Outcome> {
+        let (owner, repo) = (self.shared.owner.clone(), self.shared.name.clone());
+        let runs = self.runs_of(&owner, &repo, at, name)?;
+        let statuses = self.statuses_of(&owner, &repo, at)?;
         let mut checks = Checks::default();
-        checks.runs = newest
+        checks.runs = runs
             .iter()
-            .map(|r| Check::new(r.name.clone(), status(r)))
+            .map(|r| Check::new(r.name.clone(), run_status(r)))
+            .chain(
+                statuses
+                    .iter()
+                    .filter(|s| name.is_none_or(|n| s.context == n))
+                    .map(|s| Check::new(s.context.clone(), status_state(&s.state))),
+            )
             .collect();
         checks.overall = Overall::of(&checks.runs);
         Ok(checks)

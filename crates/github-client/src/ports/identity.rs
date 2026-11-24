@@ -377,8 +377,9 @@ impl Identity for Handle {
         self.answered(answer)
     }
 
-    /// The account read, then GitHub's assignees check: two REST calls,
-    /// three when the check finds nothing.
+    /// The account read, then GitHub's assignees check: two REST calls;
+    /// four when the check finds nothing (the account and the project read
+    /// again, so a rename or a project not seen is never a "no").
     fn assignable(&mut self, who: &AccountId) -> tehas_ports::Got<bool> {
         let answer = self.within().and_then(|()| self.may_be_assigned(who));
         self.answered(answer)

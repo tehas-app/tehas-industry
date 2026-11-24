@@ -11,7 +11,8 @@ use tehas_ports::{
 };
 
 use super::super::code_host::{
-    PAGES_MAX, branch_question, changes_ask, conclusion, mergeable, runs_path,
+    PAGES_MAX, branch_question, changes_ask, conclusion, mergeable, runs_path, status_state,
+    statuses_path,
 };
 use super::REPO_PATH;
 use super::reads::{
@@ -170,6 +171,45 @@ fn facts_of_a_moved_project_give_githubs_name() {
     assert!(f.public && !f.tracker_on && f.archived);
     assert_eq!(f.default_branch, Branch::new("trunk").unwrap());
     p.all_asked();
+}
+
+fn moved(location: &str) -> super::super::replay::Heard {
+    super::super::replay::Heard::Answer {
+        status: 301,
+        headers: vec![("location".to_owned(), location.to_owned())],
+        body: r#"{"message":"Moved Permanently","url":"see location"}"#.to_owned(),
+    }
+}
+
+#[test]
+fn facts_of_a_renamed_project_follow_githubs_id_once() {
+    let by_id = format!("{}/repositories/4242", crate::API);
+    let p = played(vec![
+        facts_q().step(moved(&by_id)),
+        Q::Get("/repositories/4242".to_owned()).step(ok(sample!("repo_moved.json"))),
+    ]);
+    let f = p.code_host(&ours()).facts().expect("the facts");
+    assert_eq!(f.name, ProjectName::new("acme/web-app"));
+    p.all_asked();
+    assert_eq!(p.calls(Pool::Calls), 2);
+}
+
+#[test]
+fn a_move_to_anywhere_but_githubs_id_is_not_followed() {
+    for location in [
+        "https://elsewhere.example.test/repositories/4242".to_owned(),
+        format!("{}/repos/acme/web-app", crate::API),
+        format!("{}/repositories/4242?x=1", crate::API),
+        format!("{}/repositories/", crate::API),
+    ] {
+        let p = played(vec![facts_q().step(moved(&location))]);
+        assert_eq!(
+            p.code_host(&ours()).facts().map(|_| ()),
+            Err(Outcome::Unread(Unread::Malformed)),
+            "{location}"
+        );
+        p.all_asked();
+    }
 }
 
 // ----- branch -----
@@ -449,7 +489,7 @@ fn a_mark_no_label_can_be_and_a_filter_of_bodies_ask_nothing() {
 
 #[test]
 fn the_filter_narrows_what_it_answers() {
-    let all = || vec![changes_q(&every(), None).step(ok(&page(3, None, &three(), None)))];
+    let all = |f: &ChangeFilter| vec![changes_q(f, None).step(ok(&page(3, None, &three(), None)))];
     let cases: Vec<(ChangeFilter, Vec<u64>)> = vec![
         (
             ChangeFilter {
@@ -488,7 +528,7 @@ fn the_filter_narrows_what_it_answers() {
         ),
     ];
     for (filter, want) in cases {
-        let p = played(all());
+        let p = played(all(&filter));
         assert_eq!(changes(&p, &filter, ALL_MAX), Ok(want), "{filter:?}");
         p.all_asked();
     }
@@ -594,28 +634,133 @@ fn changes_past_the_pages_one_read_takes_are_cut() {
     assert_eq!(p.calls(Pool::Priced), PAGES_MAX);
 }
 
-// ----- checks -----
+/// A pull request updated at `updated`, merged then when `merged`.
+fn pr_at(no: u64, updated: &str, merged: bool) -> String {
+    let state = if merged { "MERGED" } else { "OPEN" };
+    pr(no, state, &[], "null")
+        .replace(
+            r#""updatedAt":"2026-11-22T08:00:00Z""#,
+            &format!(r#""updatedAt":"{updated}""#),
+        )
+        .replace(
+            r#""mergedAt":"2026-11-21T12:00:00Z""#,
+            &format!(r#""mergedAt":"{updated}""#),
+        )
+}
+
+/// 2026-11-23T00:00:00Z, the time "merged since yesterday" asks.
+const YESTERDAY: i64 = 1_795_392_000;
 
 #[test]
-fn checks_are_the_newest_run_of_each_name_asked_with_filter_latest() {
+fn merged_since_reads_newest_updated_first_and_stops_at_the_since() {
+    let since = ChangeFilter {
+        states: ChangeStates::Merged,
+        merged_since: Some(At::new(YESTERDAY)),
+        ..Default::default()
+    };
+    // 1500 merged pull requests; three merged since, the rest long before.
+    let mut nodes = vec![
+        pr_at(1500, "2026-11-24T09:00:00Z", true),
+        pr_at(1499, "2026-11-23T18:00:00Z", true),
+        pr_at(1498, "2026-11-23T01:00:00Z", true),
+    ];
+    for no in (1401..1498).rev() {
+        nodes.push(pr_at(no, "2026-10-01T00:00:00Z", true));
+    }
+    let p = played(vec![changes_q(&since, None).step(ok(&page(
+        1500,
+        Some("c1"),
+        &nodes,
+        None,
+    )))]);
+    // Whole, in the order of their numbers, from one page: never Cut.
+    assert_eq!(changes(&p, &since, ALL_MAX), Ok(vec![1498, 1499, 1500]));
+    p.all_asked();
+    assert_eq!(p.calls(Pool::Priced), 1);
+    let (query, _) = changes_ask("acme", "web", &since).unwrap();
+    assert!(query.contains("UPDATED_AT, direction: DESC"), "{query}");
+    let (query, _) = changes_ask("acme", "web", &every()).unwrap();
+    assert!(query.contains("CREATED_AT, direction: ASC"), "{query}");
+}
+
+#[test]
+fn the_stop_at_the_since_holds_across_a_page_boundary() {
+    let since = ChangeFilter {
+        states: ChangeStates::Merged,
+        merged_since: Some(At::new(YESTERDAY)),
+        ..Default::default()
+    };
+    // The first page is all since; the second starts before it.
+    let first: Vec<String> = (1401..=1500)
+        .rev()
+        .map(|no| pr_at(no, "2026-11-23T12:00:00Z", no % 2 == 0))
+        .collect();
+    let second = vec![
+        pr_at(1400, "2026-11-22T23:59:59Z", true),
+        pr_at(1399, "2026-11-22T00:00:00Z", true),
+    ];
+    let p = played(vec![
+        changes_q(&since, None).step(ok(&page(1500, Some("c1"), &first, None))),
+        changes_q(&since, Some("c1")).step(ok(&page(1500, Some("c2"), &second, None))),
+    ]);
+    let got = changes(&p, &since, ALL_MAX).expect("the changes");
+    assert_eq!(got.len(), 50);
+    assert!(
+        got.windows(2).all(|w| w[0] < w[1]),
+        "in the order of numbers"
+    );
+    assert!(!got.contains(&1400));
+    p.all_asked();
+    assert_eq!(p.calls(Pool::Priced), 2);
+    // A pull request read twice across the pages: the list moved.
+    let p = played(vec![
+        changes_q(&since, None).step(ok(&page(1500, Some("c1"), &first, None))),
+        changes_q(&since, Some("c1")).step(ok(&page(1500, None, &first[99..], None))),
+    ]);
+    assert_eq!(
+        changes(&p, &since, ALL_MAX),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+}
+
+// ----- checks -----
+
+fn statuses_q(page: u32) -> Q {
+    Q::Get(statuses_path("acme", "web", &commit(HEAD), page))
+}
+
+fn checks_of(runs: &str, statuses: &str) -> (Played, Result<tehas_ports::Checks, Outcome>) {
+    let p = played(vec![
+        runs_q(None, 1).step(ok(runs)),
+        statuses_q(1).step(ok(statuses)),
+    ]);
+    let got = p.code_host(&ours()).checks(&commit(HEAD), None);
+    (p, got)
+}
+
+fn named(checks: &tehas_ports::Checks) -> Vec<(&str, CheckStatus)> {
+    checks
+        .runs
+        .iter()
+        .map(|r| (r.name.as_str(), r.status))
+        .collect()
+}
+
+#[test]
+fn checks_ask_for_the_newest_runs_and_the_combined_status() {
     let Q::Get(path) = runs_q(None, 1) else {
         unreachable!()
     };
     assert!(path.contains("filter=latest"), "{path}");
-    let p = played(vec![runs_q(None, 1).step(ok(sample!("check_runs.json")))]);
-    let checks = p
-        .code_host(&ours())
-        .checks(&commit(HEAD), None)
-        .expect("the checks");
-    let runs: Vec<(&str, CheckStatus)> = checks
-        .runs
-        .iter()
-        .map(|r| (r.name.as_str(), r.status))
-        .collect();
-    // The old failure of build beside its passing re-run is not read; a
-    // neutral end passes.
+    let (p, got) = checks_of(
+        sample!("check_runs_rerun.json"),
+        sample!("statuses_none.json"),
+    );
+    let checks = got.expect("the checks");
+    // The old failure of build beside its passing re-run by the same App
+    // is not read; a neutral end passes.
     assert_eq!(
-        runs,
+        named(&checks),
         [
             ("build", CheckStatus::Done(Conclusion::Passed)),
             ("lint", CheckStatus::Done(Conclusion::Passed)),
@@ -623,7 +768,121 @@ fn checks_are_the_newest_run_of_each_name_asked_with_filter_latest() {
     );
     assert_eq!(checks.overall, Overall::Pass);
     p.all_asked();
-    assert_eq!(p.calls(Pool::Calls), 1);
+    assert_eq!(p.calls(Pool::Calls), 2);
+}
+
+#[test]
+fn one_apps_failure_is_never_hidden_by_another_apps_pass() {
+    let (p, got) = checks_of(sample!("check_runs.json"), sample!("statuses_none.json"));
+    let checks = got.expect("the checks");
+    assert_eq!(
+        named(&checks),
+        [
+            ("build", CheckStatus::Done(Conclusion::Failed)),
+            ("lint", CheckStatus::Done(Conclusion::Passed)),
+            ("build", CheckStatus::Done(Conclusion::Passed)),
+        ]
+    );
+    assert_eq!(checks.overall, Overall::Fail);
+    p.all_asked();
+}
+
+#[test]
+fn a_failed_commit_status_beside_a_passing_run_fails_the_checks() {
+    let one_pass = r#"{"total_count":1,"check_runs":[{"id":12,"name":"build","status":"completed","conclusion":"success","app":{"id":2}}]}"#;
+    let (p, got) = checks_of(one_pass, sample!("statuses_failed.json"));
+    let checks = got.expect("the checks");
+    assert_eq!(
+        named(&checks),
+        [
+            ("build", CheckStatus::Done(Conclusion::Passed)),
+            ("ci/external", CheckStatus::Done(Conclusion::Failed)),
+            ("deploy/preview", CheckStatus::Done(Conclusion::Passed)),
+        ]
+    );
+    assert_eq!(checks.overall, Overall::Fail);
+    p.all_asked();
+    // A pending status keeps the checks pending.
+    let (_, got) = checks_of(one_pass, sample!("statuses_pending.json"));
+    assert_eq!(got.expect("the checks").overall, Overall::Pending);
+    // Statuses alone, and runs alone.
+    let none = r#"{"total_count":0,"check_runs":[]}"#;
+    let (_, got) = checks_of(none, sample!("statuses_failed.json"));
+    let checks = got.expect("statuses alone");
+    assert_eq!((checks.runs.len(), checks.overall), (2, Overall::Fail));
+    let (_, got) = checks_of(one_pass, sample!("statuses_none.json"));
+    assert_eq!(got.expect("runs alone").overall, Overall::Pass);
+    let (_, got) = checks_of(none, sample!("statuses_none.json"));
+    assert_eq!(got.expect("nothing").overall, Overall::None);
+    for (word, want) in [
+        ("success", CheckStatus::Done(Conclusion::Passed)),
+        ("failure", CheckStatus::Done(Conclusion::Failed)),
+        ("error", CheckStatus::Done(Conclusion::Failed)),
+        ("pending", CheckStatus::Queued),
+        ("stale", CheckStatus::Done(Conclusion::Unknown)),
+    ] {
+        assert_eq!(status_state(word), want, "{word}");
+    }
+}
+
+#[test]
+fn a_failed_statuses_request_fails_the_checks() {
+    let one_pass = r#"{"total_count":1,"check_runs":[{"id":12,"name":"build","status":"completed","conclusion":"success","app":{"id":2}}]}"#;
+    let p = played(vec![
+        runs_q(None, 1).step(ok(one_pass)),
+        statuses_q(1).step(answer(502, "")),
+    ]);
+    assert_eq!(
+        p.code_host(&ours()).checks(&commit(HEAD), None).map(|_| ()),
+        Err(Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            sent: tehas_ports::Sent::Maybe,
+        })
+    );
+    p.all_asked();
+}
+
+fn statuses_page(total: u64, ids: std::ops::Range<u64>, state: &str) -> String {
+    let statuses: Vec<String> = ids
+        .map(|id| format!(r#"{{"id":{id},"context":"ctx/{id}","state":"{state}"}}"#))
+        .collect();
+    format!(
+        r#"{{"state":"{state}","total_count":{total},"statuses":[{}]}}"#,
+        statuses.join(",")
+    )
+}
+
+#[test]
+fn statuses_over_two_pages_hold_together_or_are_inconsistent() {
+    let none = r#"{"total_count":0,"check_runs":[]}"#;
+    let p = played(vec![
+        runs_q(None, 1).step(ok(none)),
+        statuses_q(1).step(ok(&statuses_page(101, 1..101, "success"))),
+        statuses_q(2).step(ok(&statuses_page(101, 101..102, "failure"))),
+    ]);
+    let checks = p
+        .code_host(&ours())
+        .checks(&commit(HEAD), None)
+        .expect("the checks");
+    assert_eq!((checks.runs.len(), checks.overall), (101, Overall::Fail));
+    p.all_asked();
+    assert_eq!(p.calls(Pool::Calls), 3);
+    for second in [
+        statuses_page(102, 101..102, "success"),
+        statuses_page(101, 100..101, "success"),
+        statuses_page(101, 0..0, "success"),
+    ] {
+        let p = played(vec![
+            runs_q(None, 1).step(ok(none)),
+            statuses_q(1).step(ok(&statuses_page(101, 1..101, "success"))),
+            statuses_q(2).step(ok(&second)),
+        ]);
+        assert_eq!(
+            p.code_host(&ours()).checks(&commit(HEAD), None).map(|_| ()),
+            Err(Outcome::Unread(Unread::Inconsistent)),
+            "{second}"
+        );
+    }
 }
 
 #[test]
@@ -695,11 +954,8 @@ fn checks_add_up_by_the_ports_rule() {
             runs.len(),
             runs.join(",")
         );
-        let p = played(vec![runs_q(None, 1).step(ok(&body))]);
-        let checks = p
-            .code_host(&ours())
-            .checks(&commit(HEAD), None)
-            .expect("the checks");
+        let (_, got) = checks_of(&body, sample!("statuses_none.json"));
+        let checks = got.expect("the checks");
         assert_eq!(checks.overall, want, "{body}");
         assert_eq!(checks.overall, Overall::of(&checks.runs));
     }
@@ -723,14 +979,30 @@ fn checks_add_up_by_the_ports_rule() {
 fn checks_of_a_name_and_of_a_commit_the_project_does_not_hold() {
     let p = played(vec![
         runs_q(Some("build"), 1).step(ok(sample!("check_runs_build.json"))),
+        statuses_q(1).step(ok(sample!("statuses_failed.json"))),
     ]);
     let checks = p
         .code_host(&ours())
         .checks(&commit(HEAD), Some("build"))
         .expect("the checks of build");
-    assert_eq!(checks.runs.len(), 1);
-    assert_eq!(checks.runs[0].status, CheckStatus::Done(Conclusion::Passed));
+    // The statuses of other contexts are not the check named.
+    assert_eq!(
+        named(&checks),
+        [("build", CheckStatus::Done(Conclusion::Passed))]
+    );
     p.all_asked();
+    let p = played(vec![
+        runs_q(Some("ci/external"), 1).step(ok(r#"{"total_count":0,"check_runs":[]}"#)),
+        statuses_q(1).step(ok(sample!("statuses_failed.json"))),
+    ]);
+    let checks = p
+        .code_host(&ours())
+        .checks(&commit(HEAD), Some("ci/external"))
+        .expect("the checks of a context");
+    assert_eq!(
+        named(&checks),
+        [("ci/external", CheckStatus::Done(Conclusion::Failed))]
+    );
     let p = played(vec![runs_q(None, 1).step(answer(
         422,
         r#"{"message":"No commit found for SHA: 2222222"}"#,
@@ -758,6 +1030,7 @@ fn checks_over_two_pages_hold_together_or_are_inconsistent() {
     let p = played(vec![
         runs_q(None, 1).step(ok(&runs_page(101, 1..101))),
         runs_q(None, 2).step(ok(&runs_page(101, 101..102))),
+        statuses_q(1).step(ok(sample!("statuses_none.json"))),
     ]);
     let checks = p
         .code_host(&ours())
@@ -765,7 +1038,7 @@ fn checks_over_two_pages_hold_together_or_are_inconsistent() {
         .expect("the checks");
     assert_eq!(checks.runs.len(), 101);
     p.all_asked();
-    assert_eq!(p.calls(Pool::Calls), 2);
+    assert_eq!(p.calls(Pool::Calls), 3);
     for second in [
         runs_page(102, 101..102),
         runs_page(101, 100..101),
@@ -843,7 +1116,10 @@ fn every_code_host_read_fails_as_its_named_outcome_on_each_request() {
         },
         Read {
             name: "checks",
-            steps: vec![(runs_q(None, 1), ok(sample!("check_runs.json")))],
+            steps: vec![
+                (runs_q(None, 1), ok(sample!("check_runs.json"))),
+                (statuses_q(1), ok(sample!("statuses_failed.json"))),
+            ],
             run: |p| p.code_host(&ours()).checks(&commit(HEAD), None).map(|_| ()),
             unlike: Vec::new(),
         },

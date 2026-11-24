@@ -51,13 +51,19 @@ struct PermissionOf {
 /// Who may act, as one rule: GitHub's `role_name` first, its legacy
 /// `permission` word only when `role_name` is missing or null.
 ///
-/// A base role is its own level. Any other role, a custom one or an empty
-/// one, is never above `Read`, whatever the legacy word says: `Read` when
-/// the word shows access, `None` when it says none, and no answer to read
-/// without a word. The legacy word alone is one of GitHub's four, which
-/// fold maintain into `write` and triage into `read`, so it never answers
-/// `Maintain` or `Triage`. Every word is GitHub's spelling exactly: a role
-/// in another case is no base role, so it is never above `Read` either.
+/// GitHub's own answers agree: the legacy word is the role folded, maintain
+/// into `write` and triage into `read`. A base role is its own level when
+/// no word comes, and no higher than the word allows when one does (`admin`
+/// allows Admin, `write` Maintain, `read` Triage, `none` None): a role and
+/// a word that disagree are an answer that cannot be read whole, so the
+/// lower reading stands, never above what `role_name` says. A word outside
+/// GitHub's four beside a base role is no answer to read. Any other role, a
+/// custom one or an empty one, is never above `Read`, whatever the word
+/// says: `Read` when the word shows access, `None` when it says none, and
+/// no answer to read without a word. The word alone is one of GitHub's
+/// four, so it never answers `Maintain` or `Triage`. Every word is GitHub's
+/// spelling exactly: a role in another case is no base role, so it is never
+/// above `Read` either.
 pub(crate) fn standing_of(
     role_name: Option<&str>,
     permission: Option<&str>,
@@ -72,19 +78,30 @@ pub(crate) fn standing_of(
             _ => Err(malformed),
         };
     };
-    match role {
-        "admin" => Ok(Standing::Admin),
-        "maintain" => Ok(Standing::Maintain),
-        "write" => Ok(Standing::Write),
-        "triage" => Ok(Standing::Triage),
-        "read" => Ok(Standing::Read),
-        "none" => Ok(Standing::None),
-        _ => match permission {
-            Some("admin" | "maintain" | "write" | "triage" | "read") => Ok(Standing::Read),
-            Some("none") => Ok(Standing::None),
-            _ => Err(malformed),
-        },
-    }
+    let base = match role {
+        "admin" => Standing::Admin,
+        "maintain" => Standing::Maintain,
+        "write" => Standing::Write,
+        "triage" => Standing::Triage,
+        "read" => Standing::Read,
+        "none" => Standing::None,
+        _ => {
+            return match permission {
+                Some("admin" | "maintain" | "write" | "triage" | "read") => Ok(Standing::Read),
+                Some("none") => Ok(Standing::None),
+                _ => Err(malformed),
+            };
+        }
+    };
+    let cap = match permission {
+        None => return Ok(base),
+        Some("admin") => Standing::Admin,
+        Some("write") => Standing::Maintain,
+        Some("read") => Standing::Triage,
+        Some("none") => Standing::None,
+        Some(_) => return Err(malformed),
+    };
+    Ok(base.min(cap))
 }
 
 /// GitHub's id in an `AccountId`, or `Refused(Invalid)` for one GitHub
@@ -161,7 +178,8 @@ impl Handle {
     }
 
     /// GitHub's assignees check: yes when it answers, no when it finds
-    /// nothing under a login that held for the whole read.
+    /// nothing under a login that held for the whole read on a project
+    /// this handle can see; `NotFound` when it cannot see the project.
     pub(super) fn may_be_assigned(&mut self, who: &AccountId) -> Result<bool, Outcome> {
         if matches!(self.cred, Cred::Anonymous) {
             return Err(Outcome::Forbidden);
@@ -176,7 +194,13 @@ impl Handle {
         );
         match self.rest_get(path) {
             Ok(_) => Ok(true),
-            Err(Outcome::NotFound) => self.same_login(id, &s.login).map(|()| false),
+            Err(Outcome::NotFound) => {
+                self.same_login(id, &s.login)?;
+                // GitHub answers 404 too for a project this actor cannot
+                // see: that is no "no", it is `NotFound`.
+                let project = format!("/repos/{}/{}", self.shared.owner, self.shared.name);
+                self.rest_get(project).map(|_| false)
+            }
             Err(o) => Err(o),
         }
     }

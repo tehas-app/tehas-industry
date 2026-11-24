@@ -320,27 +320,28 @@ fn a_failure_is_never_standing_none() {
 
 #[test]
 fn standings_are_ranked() {
+    // GitHub's answers, each role beside its legacy word.
     let roles = [
-        ("admin", Standing::Admin),
-        ("maintain", Standing::Maintain),
-        ("write", Standing::Write),
-        ("triage", Standing::Triage),
-        ("read", Standing::Read),
-        ("none", Standing::None),
+        ("admin", "admin", Standing::Admin),
+        ("maintain", "write", Standing::Maintain),
+        ("write", "write", Standing::Write),
+        ("triage", "read", Standing::Triage),
+        ("read", "read", Standing::Read),
+        ("none", "none", Standing::None),
     ];
     let mut steps = Vec::new();
-    for (role, _) in roles {
+    for (role, word, _) in roles {
         steps.push(Q::Get("/user/101".to_owned()).step(ok(sample!("user_person.json"))));
         steps.push(
             Q::Get(format!("{REPO_PATH}/collaborators/Octo-Person/permission")).step(ok(&format!(
-                r#"{{"permission":"read","role_name":"{role}","user":{{"login":"Octo-Person","id":101}}}}"#
+                r#"{{"permission":"{word}","role_name":"{role}","user":{{"login":"Octo-Person","id":101}}}}"#
             ))),
         );
     }
     let p = played(steps);
     let ranked: Vec<(AccountId, Standing)> = roles
         .iter()
-        .map(|(_, s)| (AccountId::new("101"), *s))
+        .map(|(_, _, s)| (AccountId::new("101"), *s))
         .collect();
     law(laws::identity::standings_are_ranked(
         &mut *p.identity(&ours()),

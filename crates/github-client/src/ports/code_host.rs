@@ -22,7 +22,7 @@ mod recent;
 #[cfg(test)]
 pub(crate) use {
     changes::{PAGES_MAX, changes_ask, mergeable, relation},
-    checks::{conclusion, runs_path},
+    checks::{conclusion, runs_path, status_state, statuses_path},
     recent::{releases_path, tags_ask},
 };
 
@@ -38,9 +38,12 @@ use tehas_ports::{
     TicketKey, Took, Unread, WebLink, Whole, Window,
 };
 
+use super::identity::read;
+use super::pools::Asked;
 use super::site::Handle;
+use super::wire::{Ask, Wire};
 use super::words;
-use crate::encoded;
+use crate::{Answer, Method, encoded};
 
 /// GitHub's REST answer for the repository.
 #[derive(Deserialize)]
@@ -158,10 +161,42 @@ fn decoded(content: &str, size: u64) -> Result<Vec<u8>, Outcome> {
     Ok(bytes)
 }
 
+/// Where GitHub says a renamed or moved repository is now: a 301 whose
+/// `Location` is `/repositories/<id>` on the same API root. Anything else,
+/// another host or path among them, is not followed.
+fn moved_to(answer: &Answer, api: &str) -> Option<String> {
+    if answer.status != 301 {
+        return None;
+    }
+    let location = answer.headers.get("location")?.to_str().ok()?;
+    let path = location.strip_prefix(api)?;
+    let id = path.strip_prefix("/repositories/")?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && !id.starts_with('0'))
+        .then(|| path.to_owned())
+}
+
 impl Handle {
+    /// The API root this site's requests go to, as a `Location` names it.
+    fn api_root(&self) -> String {
+        match &self.shared.wire {
+            Wire::Live(live) | Wire::Record(live, _) => live.api.clone(),
+            Wire::Play(_) => crate::API.to_owned(),
+        }
+    }
+
     fn facts_of(&mut self) -> Result<Facts, Outcome> {
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
-        let r: Repository = self.rest_read(format!("/repos/{owner}/{name}"))?;
+        let path = format!("/repos/{owner}/{name}");
+        let answer = self.send_as_actor(Asked::Read, Ask::new(Method::GET, path))?;
+        let answer = match moved_to(&answer, &self.api_root()) {
+            // A renamed or moved project: GitHub names it by its id, once.
+            Some(by_id) => self.rest_get(by_id)?,
+            None => {
+                self.judged(&answer, Asked::Read)?;
+                answer
+            }
+        };
+        let r: Repository = read(&answer.body)?;
         let configured = format!("{owner}/{name}");
         let name = if r.full_name.eq_ignore_ascii_case(&configured) {
             configured
@@ -280,9 +315,11 @@ impl Cites for Handle {
 }
 
 impl CodeHost for Handle {
-    /// The repository's REST read: one call. The name is the configured
-    /// spelling where GitHub's differs from it in case alone, GitHub's
-    /// where the project moved. An internal repository is not public.
+    /// The repository's REST read: one call, two for a project renamed or
+    /// moved, which GitHub answers 301 to the old name and is read once
+    /// more by its id. The name is the configured spelling where GitHub's
+    /// differs from it in case alone, GitHub's current one where the
+    /// project moved. An internal repository is not public.
     fn facts(&mut self) -> Got<Facts> {
         let answer = self.within().and_then(|()| self.facts_of());
         self.answered(answer)

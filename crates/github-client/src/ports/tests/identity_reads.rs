@@ -69,10 +69,20 @@ fn the_rule_of_who_may_act_folds_every_role_github_sends() {
         (Some("triage"), Some("read"), Ok(Standing::Triage)),
         (Some("read"), Some("read"), Ok(Standing::Read)),
         (Some("none"), Some("none"), Ok(Standing::None)),
-        // role_name and permission disagree: role_name wins.
+        // role_name and permission disagree: the lower reading, never
+        // above role_name.
         (Some("triage"), Some("write"), Ok(Standing::Triage)),
         (Some("read"), Some("admin"), Ok(Standing::Read)),
-        (Some("write"), Some("read"), Ok(Standing::Write)),
+        (Some("write"), Some("read"), Ok(Standing::Triage)),
+        (Some("admin"), Some("write"), Ok(Standing::Maintain)),
+        (Some("maintain"), Some("read"), Ok(Standing::Triage)),
+        (Some("admin"), Some("none"), Ok(Standing::None)),
+        // A base role with no legacy word: role_name decides.
+        (Some("write"), None, Ok(Standing::Write)),
+        (Some("maintain"), None, Ok(Standing::Maintain)),
+        // A legacy word outside GitHub's four beside a base role.
+        (Some("write"), Some("maintain"), malformed.clone()),
+        (Some("admin"), Some(""), malformed.clone()),
         // A custom role is never above Read.
         (Some("release-manager"), Some("admin"), Ok(Standing::Read)),
         (Some("release-manager"), Some("write"), Ok(Standing::Read)),
@@ -103,6 +113,37 @@ fn the_rule_of_who_may_act_folds_every_role_github_sends() {
     for (role, word, want) in table {
         assert_eq!(&standing_of(*role, *word), want, "{role:?} {word:?}");
     }
+}
+
+#[test]
+fn a_role_and_a_word_that_disagree_take_the_lower_standing() {
+    // GitHub folds maintain into write and triage into read: a word below
+    // the role is an answer that cannot be read whole.
+    assert_eq!(
+        standing_of(Some("write"), Some("read")),
+        Ok(Standing::Triage)
+    );
+    assert_eq!(standing_of(Some("read"), Some("admin")), Ok(Standing::Read));
+    assert_eq!(
+        standing_of(Some("triage"), Some("write")),
+        Ok(Standing::Triage)
+    );
+    // GitHub's own answers agree, and read as their role.
+    for (role, word, want) in [
+        ("admin", "admin", Standing::Admin),
+        ("maintain", "write", Standing::Maintain),
+        ("write", "write", Standing::Write),
+        ("triage", "read", Standing::Triage),
+        ("read", "read", Standing::Read),
+    ] {
+        assert_eq!(standing_of(Some(role), Some(word)), Ok(want), "{role}");
+    }
+    let p = played(vec![
+        user(PERSON_ID).step(ok(sample!("user_person.json"))),
+        permission_of("Octo-Person").step(ok(&permission(Some(r#""write""#), "read"))),
+    ]);
+    assert_eq!(standing(&p, PERSON_ID), Ok(Standing::Triage));
+    p.all_asked();
 }
 
 #[test]
@@ -367,9 +408,24 @@ fn assignable_is_githubs_check_held_to_one_login() {
         user(PERSON_ID).step(ok(sample!("user_person.json"))),
         assignee("Octo-Person").step(answer(404, r#"{"message":"Not Found"}"#)),
         user(PERSON_ID).step(ok(sample!("user_person.json"))),
+        Q::Get(REPO_PATH.to_owned()).step(ok(sample!("repo.json"))),
     ]);
     assert_eq!(no.identity(&ours()).assignable(&id(PERSON_ID)), Ok(false));
     no.all_asked();
+    assert_eq!(no.calls(Pool::Calls), 4);
+    // GitHub answers 404 too for a project this handle cannot see: that is
+    // no "no".
+    let unseen = played(vec![
+        user(PERSON_ID).step(ok(sample!("user_person.json"))),
+        assignee("Octo-Person").step(answer(404, r#"{"message":"Not Found"}"#)),
+        user(PERSON_ID).step(ok(sample!("user_person.json"))),
+        Q::Get(REPO_PATH.to_owned()).step(answer(404, r#"{"message":"Not Found"}"#)),
+    ]);
+    assert_eq!(
+        unseen.identity(&ours()).assignable(&id(PERSON_ID)),
+        Err(Outcome::NotFound)
+    );
+    unseen.all_asked();
     let moved = played(vec![
         user(PERSON_ID).step(ok(sample!("user_person.json"))),
         assignee("Octo-Person").step(answer(404, r#"{"message":"Not Found"}"#)),

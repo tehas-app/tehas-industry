@@ -3,7 +3,14 @@
 //! two words for whether a pull request can merge.
 //!
 //! The pages run oldest first, so a pull request opened while they are
-//! read lands on a later page and none moves past the cursor. The states,
+//! read lands on a later page and none moves past the cursor. A filter
+//! with a time (`merged_since`, `updated_since`) reads newest updated
+//! first instead, and stops at the first pull request updated before it:
+//! a merge or any change updates a pull request, so none older is taken,
+//! and a long history costs the pages of what changed since, not all of
+//! it. A pull request updated while those pages are read moves to the
+//! front and shifts the rest, which reads one twice: `Inconsistent`. The
+//! answer is in the order of the numbers either way. The states,
 //! the branch and the labels of the marks carried narrow the question; the
 //! author, the blueprints closed, the numbers, the times and every mark
 //! carried narrow what it answers. Every page must say the same total and
@@ -29,12 +36,17 @@ use super::super::words;
 pub(crate) const PAGES_MAX: u32 = 10;
 
 /// The question of one page of pull requests, with the account asking
-/// when `me`.
-pub(crate) fn changes_query(me: bool) -> String {
+/// when `me`, newest updated first when `newest`, else oldest made first.
+pub(crate) fn changes_query(me: bool, newest: bool) -> String {
     let viewer = if me { "viewer { databaseId } " } else { "" };
+    let order = if newest {
+        "{field: UPDATED_AT, direction: DESC}"
+    } else {
+        "{field: CREATED_AT, direction: ASC}"
+    };
     let account = "{ __typename login ... on User { databaseId } ... on Bot { databaseId } }";
     format!(
-        "query($owner: String!, $name: String!, $states: [PullRequestState!], $head: String, $labels: [String!], $after: String) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {{field: CREATED_AT, direction: ASC}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ number title state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid createdAt updatedAt mergedAt closedAt lastEditedAt additions deletions changedFiles mergeable mergeStateStatus url authorAssociation author {account} editor {account} mergedBy {account} mergeCommit {{ oid }} labels(first: 100) {{ totalCount nodes {{ name }} }} closingIssuesReferences(first: 100) {{ totalCount nodes {{ number repository {{ databaseId nameWithOwner }} }} }} }} }} }} }}"
+        "query($owner: String!, $name: String!, $states: [PullRequestState!], $head: String, $labels: [String!], $after: String) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {order}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ number title state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid createdAt updatedAt mergedAt closedAt lastEditedAt additions deletions changedFiles mergeable mergeStateStatus url authorAssociation author {account} editor {account} mergedBy {account} mergeCommit {{ oid }} labels(first: 100) {{ totalCount nodes {{ name }} }} closingIssuesReferences(first: 100) {{ totalCount nodes {{ number repository {{ databaseId nameWithOwner }} }} }} }} }} }} }}"
     )
 }
 
@@ -80,9 +92,18 @@ pub(crate) fn changes_ask(
         after: None,
     };
     Ok((
-        changes_query(matches!(filter.author, Some(Author::Me))),
+        changes_query(
+            matches!(filter.author, Some(Author::Me)),
+            since(filter).is_some(),
+        ),
         ask,
     ))
+}
+
+/// The time a filter's pull requests are all updated at or after: the
+/// later of its two times, None without one.
+fn since(filter: &ChangeFilter) -> Option<At> {
+    filter.merged_since.max(filter.updated_since)
 }
 
 impl ChangesAsk {
@@ -391,6 +412,7 @@ impl Handle {
         let mut numbers = BTreeSet::new();
         let mut cursors = BTreeSet::new();
         let mut total = None;
+        let since = since(filter);
         for pages in 1.. {
             let data: Data = self.graphql_read(&query, &ask)?;
             let me = match (&filter.author, data.viewer) {
@@ -409,17 +431,25 @@ impl Handle {
             if page.more && list.nodes.is_empty() {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
+            let mut older = false;
             for node in list.nodes {
                 if !numbers.insert(node.number) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
                 let read = read_node(node, repo.id)?;
+                if since.is_some_and(|t| read.digest.updated < t) {
+                    older = true;
+                    break;
+                }
                 if takes(filter, me.as_ref(), &read) {
                     taken.push(read.digest);
                     if taken.len() > bound.get() as usize {
                         return Err(Outcome::Unread(Unread::Cut));
                     }
                 }
+            }
+            if older {
+                break;
             }
             match (page.more, page.cursor) {
                 (false, _) if numbers.len() as u64 == list.total => break,
