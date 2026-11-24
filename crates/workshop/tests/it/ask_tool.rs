@@ -19,9 +19,10 @@ impl millwright::mem::subject::Subjects for AllOpen {
             .map(|n| {
                 let open = millwright::mem::subject::Subject {
                     pull: false,
-                    state: "OPEN".into(),
-                    updated_at: "2026-11-04T00:00:00Z".into(),
-                    labels: Vec::new(),
+                    is: millwright::mem::subject::Is::Open,
+                    // 2026-11-04T00:00:00Z.
+                    updated: tehas_ports::At::new(1_793_750_400),
+                    marks: Vec::new(),
                 };
                 (*n, Ok(open))
             })
@@ -49,7 +50,7 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
     .unwrap();
     let mem = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-        millwright::mem::run(&args, &settings, &AllOpen)
+        millwright::mem::run(&args, &settings, &AllOpen, &mut std::io::sink())
     };
     let run = |args: &[&str]| -> String {
         mem(args).unwrap_or_else(|stop| panic!("mw-mem {args:?}: {}", stop.why))

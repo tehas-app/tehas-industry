@@ -1,16 +1,22 @@
 //! The millwright's memory: every verb of `mw-mem`, run as
 //! `industry-millwright mem` the way `mw-mem` runs it, against a file in a
 //! scratch directory. These are the script's cases from
-//! `skills/millwright/scripts/test.sh`.
+//! `skills/millwright/scripts/test.sh`. The `ask` verbs read each ask's
+//! issue and pull request through tehas's ports (I4 slice 15), so they run
+//! here as the binary runs them, `mem::run` with the settings it would
+//! read, over a `World` of the repository made for each read from what the
+//! test says of each number.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use millwright::mem::{self, subject};
 use rusqlite::Connection;
-use serde_json::Value;
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{Act, Actor, At, ChangeState, CloseReason, Mark, Site, State};
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake};
 
@@ -44,15 +50,117 @@ struct Out {
     stderr: String,
 }
 
+/// What GitHub has of a number of `o/r`.
+#[derive(Clone, Debug)]
+enum Node {
+    Issue {
+        open: bool,
+        updated: &'static str,
+        marks: Vec<Mark>,
+    },
+    Pull {
+        state: &'static str,
+        updated: &'static str,
+    },
+    /// Neither an issue nor a pull request.
+    Gone,
+}
+
+/// The default of a number the test says nothing of: an open issue.
+const OPEN: Node = Node::Issue {
+    open: true,
+    updated: "2099-01-01T00:00:00Z",
+    marks: Vec::new(),
+};
+
+fn at(text: &str) -> At {
+    At::new(
+        chrono::DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .timestamp(),
+    )
+}
+
+/// A world of `o/r` holding each of `numbers` as `says` has it.
+fn world_of(says: &HashMap<u64, Node>, numbers: &[u64]) -> World {
+    let mut w = World::new().named("o/r");
+    let all: BTreeSet<u64> = numbers.iter().chain(says.keys()).copied().collect();
+    for n in all {
+        match says.get(&n).cloned().unwrap_or(OPEN) {
+            Node::Issue {
+                open,
+                updated,
+                marks,
+            } => {
+                w.set_now(at(updated));
+                w = w.ticket(n, |mut t| {
+                    for m in marks {
+                        t = t.mark(m);
+                    }
+                    if open { t } else { t.closed(CloseReason::Done) }
+                });
+            }
+            Node::Pull { state, updated } => {
+                let when = at(updated);
+                w.set_now(when);
+                let state = match state {
+                    "MERGED" => ChangeState::Merged {
+                        at: when,
+                        by: None,
+                        commit: None,
+                    },
+                    "CLOSED" => ChangeState::Closed { at: when },
+                    _ => ChangeState::Open,
+                };
+                w = w.change(n, &format!("b{n}"), |c| c.state(state));
+            }
+            Node::Gone => {}
+        }
+    }
+    w
+}
+
+/// Each read's repository and numbers.
+type Asked = Arc<Mutex<Vec<(String, Vec<u64>)>>>;
+
+/// The subjects as the binary reads them, on a world made for each read
+/// from what the test says; each read's repository and numbers are kept.
+struct Github {
+    says: Arc<Mutex<HashMap<u64, Node>>>,
+    down: Arc<AtomicBool>,
+    asked: Asked,
+}
+
+impl subject::Subjects for Github {
+    fn subjects(&self, repo: &str, numbers: &[u64]) -> subject::Read {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((repo.to_owned(), numbers.to_vec()));
+        let down = self.down.load(Ordering::SeqCst);
+        let w = world_of(&self.says.lock().unwrap(), numbers);
+        subject::SiteSubjects::new(Actor::Operator, move |r| {
+            if down {
+                return Err("GitHub could not be reached".to_owned());
+            }
+            assert_eq!(r, "o/r");
+            Ok(Arc::new(FakeSite::new(&w)) as Arc<dyn Site>)
+        })
+        .subjects(repo, numbers)
+    }
+}
+
 struct Mem {
     dir: TestDir,
     db: PathBuf,
-    /// The GitHub `ask` reads an ask's issue on, as `o/r`.
+    /// A GitHub that answers no request: no verb but `ask` reads it.
     fake: Fake,
-    /// What it says of a number: missing is an open issue, `Null` none.
-    github: Arc<Mutex<HashMap<u64, Value>>>,
+    /// What it says of a number: missing is an open issue.
+    github: Arc<Mutex<HashMap<u64, Node>>>,
     /// While set, it answers nothing it can read.
     down: Arc<AtomicBool>,
+    /// Each read's repository and numbers.
+    asked: Asked,
 }
 
 impl Mem {
@@ -72,71 +180,110 @@ impl Mem {
         }
         let db = dir.join("m.db");
         github_reach::gh_on_path(&dir.join("bin"));
-        let github: Arc<Mutex<HashMap<u64, Value>>> = Arc::default();
-        let down = Arc::new(AtomicBool::new(false));
-        let (says, off) = (github.clone(), down.clone());
-        let fake = testing::fake_http::start_with(move |a| {
-            if off.load(Ordering::SeqCst) {
-                return Answer::new(502, "{}");
-            }
-            let v: Value = serde_json::from_str(&a.body).unwrap_or_default();
-            let Some(numbers) =
-                github_reach::subject_numbers(v["query"].as_str().unwrap_or_default())
-            else {
-                return Answer::new(404, r#"{"message":"Not Found"}"#);
-            };
-            let says = says.lock().unwrap();
-            github_reach::subjects(&numbers, |n| {
-                Some(says.get(&n).cloned().unwrap_or_else(|| {
-                    github_reach::subject("Issue", "OPEN", "2099-01-01T00:00:00Z", &[])
-                }))
-                .filter(|v| !v.is_null())
-            })
-        });
+        let fake = testing::fake_http::start_with(|_| Answer::new(502, "{}"));
         Mem {
             dir,
             db,
             fake,
-            github,
-            down,
+            github: Arc::default(),
+            down: Arc::new(AtomicBool::new(false)),
+            asked: Arc::default(),
         }
     }
 
     /// GitHub says `n` is `node` from now on.
-    fn says(&self, n: u64, node: Value) {
+    fn says(&self, n: u64, node: Node) {
         self.github.lock().unwrap().insert(n, node);
     }
 
-    /// The GraphQL requests GitHub was sent.
+    /// How many reads of GitHub the `ask` verbs made.
     fn reads(&self) -> usize {
-        self.fake.asked("/graphql")
+        self.asked.lock().unwrap().len()
     }
 
-    /// One verb as factory `f`, with `env` added.
-    fn run_as(&self, f: &Factory, env: &[(&str, &str)], args: &[&str]) -> Out {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_industry-millwright"));
-        c.arg("mem");
-        c.args(args)
-            .env_clear()
-            .env(
+    /// The last read's repository and numbers.
+    fn last_read(&self) -> (String, Vec<u64>) {
+        self.asked.lock().unwrap().last().cloned().unwrap()
+    }
+
+    /// The settings the binary is given, as factory `f` with `env` added.
+    fn env(&self, f: &Factory, env: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut all: Vec<(String, String)> = [
+            (
                 "PATH",
                 format!(
                     "{}:{}",
                     self.dir.join("bin").display(),
                     std::env::var("PATH").unwrap_or_default()
                 ),
-            )
-            .env("MW_GITHUB_API", &self.fake.url)
-            .env("MW_REPO", "o/r")
-            .env("HOME", &self.dir)
-            .env("MW_FACTORY", f.name)
-            .env("MW_MEMORY", &self.db)
-            .env("GIT_CEILING_DIRECTORIES", &self.dir)
-            .env("MW_INDUSTRY", f.industry)
-            .env("MW_TRAITS", f.traits);
+            ),
+            ("MW_GITHUB_API", self.fake.url.clone()),
+            ("MW_REPO", "o/r".to_owned()),
+            ("HOME", self.dir.display().to_string()),
+            ("MW_FACTORY", f.name.to_owned()),
+            ("MW_MEMORY", self.db.display().to_string()),
+            ("GIT_CEILING_DIRECTORIES", self.dir.display().to_string()),
+            ("MW_INDUSTRY", f.industry.to_owned()),
+            ("MW_TRAITS", f.traits.to_owned()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
         for (k, v) in env {
-            c.env(k, v);
+            all.retain(|(key, _)| key != k);
+            all.push(((*k).to_owned(), (*v).to_owned()));
         }
+        all
+    }
+
+    /// An `ask` verb as the binary runs it: the settings read from `env`,
+    /// then `mem::run` with the subjects of the world the test says.
+    fn ask_as(&self, f: &Factory, env: &[(&str, &str)], args: &[&str]) -> Out {
+        let vars = self.env(f, env);
+        let get = |k: &str| {
+            vars.iter()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v.clone())
+        };
+        let github = Github {
+            says: Arc::clone(&self.github),
+            down: Arc::clone(&self.down),
+            asked: Arc::clone(&self.asked),
+        };
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let mut err = Vec::new();
+        let done = mem::Settings::read(get).and_then(|s| mem::run(&args, &s, &github, &mut err));
+        let mut stderr = String::from_utf8(err).unwrap();
+        match done {
+            Ok(out) => Out {
+                code: 0,
+                stdout: out,
+                stderr,
+            },
+            Err(stop) => {
+                if !stop.why.is_empty() {
+                    stderr.push_str(&stop.why);
+                    stderr.push('\n');
+                }
+                Out {
+                    code: i32::from(stop.code),
+                    stdout: stop.out,
+                    stderr,
+                }
+            }
+        }
+    }
+
+    /// One verb as factory `f`, with `env` added.
+    /// The `ask` verbs run in this process (`ask_as`), every other through
+    /// the binary.
+    fn run_as(&self, f: &Factory, env: &[(&str, &str)], args: &[&str]) -> Out {
+        if args.first() == Some(&"ask") {
+            return self.ask_as(f, env, args);
+        }
+        let mut c = Command::new(env!("CARGO_BIN_EXE_industry-millwright"));
+        c.arg("mem");
+        c.args(args).env_clear().envs(self.env(f, env));
         let o = c.output().expect("the memory runs");
         Out {
             code: o.status.code().unwrap_or(-1),
@@ -1195,9 +1342,92 @@ fn an_ask_is_open_until_answered_and_stale_after_the_hours() {
     assert_eq!(m.code(&["ask", "answer", "1"]), 64);
 }
 
-/// An issue or a pull request in `state`, last changed at `updated`.
-fn node(kind: &str, state: &str, updated: &str, labels: &[&str]) -> Value {
-    github_reach::subject(kind, state, updated, labels)
+/// An issue or a pull request in `state`, last changed at `updated`,
+/// carrying `marks`.
+fn node(kind: &str, state: &'static str, updated: &'static str, marks: &[Mark]) -> Node {
+    match kind {
+        "Issue" => Node::Issue {
+            open: state == "OPEN",
+            updated,
+            marks: marks.to_vec(),
+        },
+        _ => Node::Pull { state, updated },
+    }
+}
+
+/// What each number of an ask reads as through the ports: `what_are`,
+/// then the issues by `several` and the pull requests by `changes`, each
+/// number with its own answer, so one that failed fails alone.
+#[test]
+fn the_subjects_keep_each_numbers_own_answer() {
+    use subject::{Is, SiteSubjects, Subject, Subjects};
+    use tehas_ports::fake::{CodeHostOp, Fault, Faulty, Op, TicketsOp};
+    let w = World::new().named("o/r");
+    w.set_now(at("2026-11-05T10:00:00Z"));
+    let w = w
+        .ticket(1, |t| t.mark(Mark::State(State::NeedsPerson)))
+        .change(2, "b2", |c| {
+            c.state(ChangeState::Merged {
+                at: at("2026-11-05T10:00:00Z"),
+                by: None,
+                commit: None,
+            })
+        });
+    let read = |site: Arc<dyn Site>| {
+        SiteSubjects::new(Actor::Operator, move |_| Ok(Arc::clone(&site)))
+            .subjects("o/r", &[1, 2, 3])
+    };
+    let whole = read(Arc::new(FakeSite::new(&w)));
+    assert_eq!(
+        whole[0],
+        (
+            1,
+            Ok(Subject {
+                pull: false,
+                is: Is::Open,
+                updated: at("2026-11-05T10:00:00Z"),
+                marks: vec![(
+                    Mark::State(State::NeedsPerson),
+                    "state:needsperson".to_owned()
+                )],
+            })
+        )
+    );
+    assert!(matches!(&whole[1], (2, Ok(s)) if s.pull && s.is == Is::Merged));
+    assert_eq!(
+        whole[2],
+        (3, Err("not found, or not visible to this actor".to_owned()))
+    );
+
+    let faulty = |op: Op| -> Arc<dyn Site> {
+        Arc::new(Faulty::new(FakeSite::new(&w)).on(op, Fault::Timeout))
+    };
+    let partial = read(faulty(Op::Tickets(TicketsOp::Several)));
+    assert_eq!(partial[0], (1, Err("timed out before sending".to_owned())));
+    assert!(
+        matches!(&partial[1], (2, Ok(s)) if s.is == Is::Merged),
+        "the pull request reads on its own: {partial:?}"
+    );
+    let partial = read(faulty(Op::CodeHost(CodeHostOp::Changes)));
+    assert!(
+        matches!(&partial[0], (1, Ok(s)) if s.is == Is::Open),
+        "{partial:?}"
+    );
+    assert_eq!(partial[1], (2, Err("timed out before sending".to_owned())));
+    let none = read(faulty(Op::Tickets(TicketsOp::WhatAre)));
+    assert!(
+        none.iter().all(|(_, got)| got.is_err()),
+        "what_are failed whole: {none:?}"
+    );
+    let unreached =
+        SiteSubjects::new(Actor::Operator, |_| Err("no site".to_owned())).subjects("o/r", &[1, 2]);
+    assert_eq!(
+        unreached,
+        vec![
+            (1, Err("no site".to_owned())),
+            (2, Err("no site".to_owned()))
+        ]
+    );
 }
 
 #[test]
@@ -1248,20 +1478,14 @@ fn ask_open_shows_only_asks_whose_work_is_not_done() {
     assert_eq!(
         lines[2..],
         [
-            "(not shown: ask 1 on #12 is retired, issue #12 is CLOSED; settle it with `mw-mem ask answer 1 \"retired: issue #12 is CLOSED\"`)",
-            "(not shown: ask 2 on #13 is retired, pull request #40 is MERGED; settle it with `mw-mem ask answer 2 \"retired: pull request #40 is MERGED\"`)",
+            "(not shown: ask 1 on #12 is retired, issue #12 is closed; settle it with `mw-mem ask answer 1 \"retired: issue #12 is closed\"`)",
+            "(not shown: ask 2 on #13 is retired, pull request #40 is merged; settle it with `mw-mem ask answer 2 \"retired: pull request #40 is merged\"`)",
         ]
     );
     assert_eq!(m.ok(&["ask", "open", "--all"]), open);
-    let q = github_reach::queries(&m.fake);
-    let (vars, query) = q.last().unwrap();
-    assert_eq!(
-        (vars["owner"].as_str(), vars["name"].as_str()),
-        (Some("o"), Some("r"))
-    );
-    for n in ["n12:", "n13:", "n14:", "n15:", "n40:", "n41:"] {
-        assert!(query.contains(n), "{n}: {query}");
-    }
+    let (repo, numbers) = m.last_read();
+    assert_eq!(repo, "o/r");
+    assert_eq!(numbers, [12, 13, 14, 15, 40, 41]);
 
     m.exec("UPDATE asks SET at = '2026-01-01T00:00:00Z'");
     let stale = m.ok(&["ask", "stale"]);
@@ -1276,16 +1500,10 @@ fn ask_open_shows_only_asks_whose_work_is_not_done() {
     );
 
     // Settled as the line says, the row is gone and the issue no longer read.
-    m.ok(&["ask", "answer", "1", "retired: issue #12 is CLOSED"]);
-    m.ok(&["ask", "answer", "2", "retired: pull request #40 is MERGED"]);
+    m.ok(&["ask", "answer", "1", "retired: issue #12 is closed"]);
+    m.ok(&["ask", "answer", "2", "retired: pull request #40 is merged"]);
     assert_eq!(m.ok(&["ask", "open"]).lines().count(), 2);
-    assert!(
-        !github_reach::queries(&m.fake)
-            .last()
-            .unwrap()
-            .1
-            .contains("n12:")
-    );
+    assert!(!m.last_read().1.contains(&12));
 }
 
 #[test]
@@ -1293,12 +1511,12 @@ fn ask_open_names_an_ask_it_could_not_read_and_never_shows_it_live() {
     let m = Mem::new();
     m.ok(&["ask", "add", "12", "Read it?"]);
     m.ok(&["ask", "add", "13", "Merge it?"]);
-    m.says(13, Value::Null);
+    m.says(13, Node::Gone);
     let o = m.run(&["ask", "open"]);
     assert_eq!(o.code, 1, "{}", o.stderr);
     assert_eq!(
         o.stdout.lines().collect::<Vec<_>>()[1],
-        "(not shown: ask 2 on #13 was not read, so it is not known to be live, and it still holds #13: #13 was not read: Could not resolve to an issue or pull request with the number of 13.)"
+        "(not shown: ask 2 on #13 was not read, so it is not known to be live, and it still holds #13: #13 was not read: not found, or not visible to this actor)"
     );
     assert!(o.stdout.starts_with("1\t"), "the issue that read is shown");
     assert_eq!(
@@ -1347,7 +1565,7 @@ fn ask_add_refuses_a_closed_issue_and_says_when_the_pull_merged() {
         (o.code, o.stderr.trim()),
         (
             1,
-            "millwright: ask add: issue #12 is CLOSED; an ask on it waits on work that is done; nothing recorded"
+            "millwright: ask add: issue #12 is closed; an ask on it waits on work that is done; nothing recorded"
         )
     );
     assert_eq!(
@@ -1359,7 +1577,7 @@ fn ask_add_refuses_a_closed_issue_and_says_when_the_pull_merged() {
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(
         o.stderr.trim(),
-        "millwright: ask add: pull request #40 is MERGED; the ask is recorded, so say in it what is left to decide"
+        "millwright: ask add: pull request #40 is merged; the ask is recorded, so say in it what is left to decide"
     );
     assert_eq!(
         m.run(&["ask", "add", "13", "Merge it?", "--pr", "41"]).code,
@@ -1457,13 +1675,21 @@ fn ask_stale_names_a_settled_issue_that_still_waits_on_a_person() {
             "Issue",
             "OPEN",
             "2026-11-05T00:00:00Z",
-            &["needs-human-attention", "tehas:question"],
+            &[
+                Mark::State(State::NeedsPerson),
+                Mark::State(State::Question),
+            ],
         ),
     );
     m.says(671, node("Issue", "OPEN", "2026-10-24T21:42:06Z", &[]));
     m.says(
         672,
-        node("Issue", "OPEN", "2026-11-03T00:00:00Z", &["tehas:ready"]),
+        node(
+            "Issue",
+            "OPEN",
+            "2026-11-03T00:00:00Z",
+            &[Mark::Act(Act::Approve)],
+        ),
     );
     m.says(
         673,
@@ -1471,7 +1697,7 @@ fn ask_stale_names_a_settled_issue_that_still_waits_on_a_person() {
             "Issue",
             "CLOSED",
             "2026-10-01T00:00:00Z",
-            &["needs-human-attention"],
+            &[Mark::State(State::NeedsPerson)],
         ),
     );
     m.says(
@@ -1480,13 +1706,13 @@ fn ask_stale_names_a_settled_issue_that_still_waits_on_a_person() {
             "Issue",
             "OPEN",
             "2026-10-01T00:00:00Z",
-            &["needs-human-attention"],
+            &[Mark::State(State::NeedsPerson)],
         ),
     );
     let before = m.reads();
     assert_eq!(
         m.ok(&["ask", "stale"]),
-        "(#670 carries needs-human-attention and no open ask: ask 1 was answered 2026-11-01T09:45 (\"superseded by a wording correction\"). Ask again, or report it held by that answer)\n\
+        "(#670 carries state:needsperson and no open ask: ask 1 was answered 2026-11-01T09:45 (\"superseded by a wording correction\"). Ask again, or report it held by that answer)\n\
          (#671 is untouched since ask 2 was answered 2026-11-01T09:45 (\"Leave it\"). Report it held by that answer, or ask again)"
     );
     assert_eq!(
@@ -1494,11 +1720,10 @@ fn ask_stale_names_a_settled_issue_that_still_waits_on_a_person() {
         1,
         "the settled issues in one read; no stale ask to read"
     );
-    let q = github_reach::queries(&m.fake);
-    let query = &q.last().unwrap().1;
+    let (_, numbers) = m.last_read();
     assert!(
-        !query.contains("n674:") && !query.contains("n675:"),
-        "{query}"
+        !numbers.contains(&674) && !numbers.contains(&675),
+        "{numbers:?}"
     );
 }
 

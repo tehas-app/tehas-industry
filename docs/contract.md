@@ -1458,6 +1458,38 @@ queries, `make_label`, the marker text readers of the millwright, the mcp
 verbs and Obeya go; they are in `retired.names`. No `factory-api` item
 changes, so the end-to-end tests are not affected.
 
+### The release tracker and an ask's subjects go through tehas's ports
+
+The millwright's `release` verbs and `mw-mem ask`'s reads of an ask's issue
+and pull request go through tehas's ports (I4 slice 15), as the operator's
+own `gh` login (`Actor::Operator`, on slice 12's `operator_site`), the site
+made when a verb first reaches GitHub. The tracking issue is read by
+`Blueprints::blueprint` and written by `BlueprintWrites::edit` held to the
+revision it was read at; its parts are what `Tickets::what_are` says each
+number is, read by `several`, `parts` and `CodeHost::changes`; the merged
+pull requests are `changes` of the merged since a time; the tags and
+releases are `latest_release`, `release`, `resolve_tag` and `recent_tags`.
+An ask's issues are `what_are`, then `several`, and its pull
+requests `changes`, each number with its own answer. What going through the
+ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| An edit of the tracker | behaviour | Operators and the millwright's agent. `take`, `drop`, `tick` and `shipped` hold each edit to the text they read: an edit someone made before the adapter's read for the write (`Conflict(Changed)`) is read again, the edit planned again from the new text, and tried once more; a second loss stops the verb, exit 1, `millwright: #<n> changed while it was edited, twice: nothing written; run the verb again`, nothing written and nothing logged. This narrows the overwrite, it does not close it: GitHub takes no condition with the write (no If-Match), so a person's edit in the moment between the adapter's read and its write is still written over. An edit whose answer was lost (sent, no answer that reads) says it may have been written, exit 1, nothing logged; the run again finds it done (`#<n> is already a part`, `#<n> is already moved out of #<t>`), exit 0, and logs it. Before, an edit wrote over whatever the issue held, and a `drop` of a part already moved out was refused |
+| `shipped` | behaviour | Operators. The done parts are ticked, moved under `## Shipped in <tag>` and the tracker renamed in one edit, where it was three writes (the ticks, the body, the title), any of which could fail after another had written |
+| More than 200 merged pull requests | behaviour | Operators and the millwright's agent. `show` reads the pull requests merged since the last release whole, at most 200. Past it, the line `untracked not-read: more than 200 merged since <tag> (<n> in all)`, or `more pull requests changed since <tag> than one read of the code host takes` when even a count of 1000 does not read, and a list that moved while it was read twice says so; each is said in place of the untracked lines, and the parts' verdict and its exit stand. Before, the list was cut at 200 and the rest not said. `--since <tag>` starts at the tag's release, or, with none published, when the tag itself was made; a lightweight tag with no published release has no time to start from and fails |
+| The latest release | behaviour | Operators. The newest release made that is published and no prerelease, read from the list of releases a page of a hundred at a time, as GitHub's own latest; before, from the newest twenty alone, and none past them |
+| A tag's age | behaviour | Operators and the millwright's agent. A tag's age is when the tag was made, as tehas's port says (`Tag.at`, Decided 128): the adapter reads an annotated tag's tagger date from the tag object and never a commit's date, so an annotated tag made just now on an old commit is pending, not stuck. A lightweight tag has no time of its own: `not-read <tag>: no time of its own (a lightweight tag), so its age is not known`, exit 2, never stuck; 1.x took its commit's date. The line says `<tag>: <n> min old`. The tag and its release are two reads, the tag first, so a release published between them is read as published; the newest tag is the newest made, of every tag (the adapter reads them all, up to 1000, since GitHub pages them by their commits' dates), and a named tag is read by its name and dated from the same whole list whatever its age; past 1000 tags a tag's age is `not-read`, never stuck |
+| A missing tag | output | Operators. `tag       not-read the tag <tag>: no such tag`, or `the newest tag: no such tag`, where it said `<repo> has no tag <tag>` |
+| A part's state | behaviour | Operators. An issue's open closing pull request is the open one of the lowest number among those whose closing references name it, where it was the first of three GitHub gave; its sub-issues are its parts in this repository; `blocked` and `queued` are the block and approve marks. A taken number that is neither an issue nor a pull request stops `take`, exit 1 |
+| An ask's subject | output | Operators and the workshop's deck. A retired ask's line says `issue #<n> is closed` and `pull request #<n> is merged` (lower case), where it said `CLOSED` and `MERGED`; a waiting issue is named by the mark as the site spells it; a number that is nothing reads `not found, or not visible to this actor`. An issue updated after the answer is compared by time, not by text; an answer's time that does not read is never settled |
+| The words of a failure | log line | Operators. `millwright: <what>: <outcome>` in the ports' words, never GitHub's text |
+
+No public name of the surface changes. `TrackerGh`, the tracker's queries,
+`impl Subjects for Gh` and the subjects' query and its parse go; they are in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests are
+not affected.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
