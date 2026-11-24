@@ -22,7 +22,7 @@ use super::super::issue_reads::{Items, of_item};
 use super::super::marker_text::{ASKED, ASKED_FIELD, HOLD, OM, OM_FINGERPRINT, OM_WORD};
 use super::super::replay::{Exchange, Heard, Player, Step};
 use super::super::site::GitHub;
-use super::super::ticket_writes::{LABEL, STATE_FIELDS};
+use super::super::ticket_writes::{LABEL, LABELS_FIELDS, STATE_FIELDS};
 use super::super::wire::Fault;
 use super::super::words::{mark_name, marker_row_of};
 use super::issues::*;
@@ -83,6 +83,25 @@ fn state_step(n: u64, answer: Heard) -> Step {
         body(&of_item("", STATE_FIELDS), &vars(Some(n), None)),
         answer,
     )
+}
+
+/// The read before a mark or an unmark, and its answer.
+fn labels_step(n: u64, answer: Heard) -> Step {
+    step(
+        body(&of_item("", LABELS_FIELDS), &vars(Some(n), None)),
+        answer,
+    )
+}
+
+/// GitHub's answer to a label write: the labels the issue carries now.
+fn labels_answer(labels: &[String]) -> Heard {
+    let all: Vec<_> = labels.iter().map(|l| json!({ "name": l })).collect();
+    status(200, &json!(all).to_string())
+}
+
+/// GitHub's answer to an issue's state set.
+fn state_answer(state: &str) -> Heard {
+    status(200, &json!({ "number": 7, "state": state }).to_string())
 }
 
 /// The read before a comment, and its answer.
@@ -233,12 +252,12 @@ fn a_comment_on_a_blueprint_posts_one_comment() {
 fn a_mark_puts_its_label_on_with_one_post() {
     let label = mark_name(&approve());
     let (site, player) = played(vec![
-        state_step(7, open(7)),
+        labels_step(7, open(7)),
         rest(
             "POST",
             format!("{}/labels", issue_path(7)),
             Some(json!({ "labels": [label] }).to_string()),
-            status(200, "[]"),
+            labels_answer(&[mark_name(&approve())]),
         ),
     ]);
     writer(&site).mark(&key(7), &approve()).expect("the mark");
@@ -249,7 +268,7 @@ fn a_mark_puts_its_label_on_with_one_post() {
 #[test]
 fn a_mark_already_on_is_done_with_nothing_sent() {
     let label = mark_name(&approve());
-    let (site, player) = played(vec![state_step(7, open_with(7, &[label]))]);
+    let (site, player) = played(vec![labels_step(7, open_with(7, &[label]))]);
     writer(&site).mark(&key(7), &approve()).expect("done");
     all_played(&player);
     assert_eq!(writes(&site), 0);
@@ -261,7 +280,7 @@ fn an_unmark_takes_its_label_off_with_one_delete_its_name_encoded() {
     let encoded = crate::encoded(&label);
     assert_ne!(encoded, label, "the label holds a character a path encodes");
     let (site, player) = played(vec![
-        state_step(7, open_with(7, std::slice::from_ref(&label))),
+        labels_step(7, open_with(7, std::slice::from_ref(&label))),
         rest(
             "DELETE",
             format!("{}/labels/{encoded}", issue_path(7)),
@@ -277,7 +296,7 @@ fn an_unmark_takes_its_label_off_with_one_delete_its_name_encoded() {
 
 #[test]
 fn an_unmark_of_an_absent_mark_is_done_with_nothing_sent() {
-    let (site, player) = played(vec![state_step(7, open(7))]);
+    let (site, player) = played(vec![labels_step(7, open(7))]);
     writer(&site).unmark(&key(7), &approve()).expect("done");
     all_played(&player);
     assert_eq!(writes(&site), 0);
@@ -287,7 +306,7 @@ fn an_unmark_of_an_absent_mark_is_done_with_nothing_sent() {
 fn an_unmark_github_answers_404_is_done_as_one_zero_read_it() {
     let label = mark_name(&approve());
     let (site, player) = played(vec![
-        state_step(7, open_with(7, std::slice::from_ref(&label))),
+        labels_step(7, open_with(7, std::slice::from_ref(&label))),
         rest(
             "DELETE",
             format!("{}/labels/{}", issue_path(7), crate::encoded(&label)),
@@ -312,7 +331,12 @@ fn a_close_patches_the_state_and_its_reason() {
     ] {
         let (site, player) = played(vec![
             state_step(7, open(7)),
-            rest("PATCH", issue_path(7), close_body(word), status(200, "{}")),
+            rest(
+                "PATCH",
+                issue_path(7),
+                close_body(word),
+                state_answer("closed"),
+            ),
         ]);
         TicketWrites::close(&mut writer(&site), &key(7), &reason).expect("the close");
         all_played(&player);
@@ -337,7 +361,7 @@ fn a_duplicate_github_refuses_with_422_closes_as_not_planned() {
             "PATCH",
             issue_path(7),
             close_body("not_planned"),
-            status(200, "{}"),
+            state_answer("closed"),
         ),
     ]);
     TicketWrites::close(&mut writer(&site), &key(7), &CloseReason::Duplicate(key(3)))
@@ -409,7 +433,7 @@ fn a_reopen_patches_the_state_open_and_an_open_issue_is_done() {
             "PATCH",
             issue_path(7),
             Some(json!({ "state": "open" }).to_string()),
-            status(200, "{}"),
+            state_answer("open"),
         ),
         state_step(7, open(7)),
     ]);
@@ -425,7 +449,12 @@ fn a_blueprint_closes_as_completed_or_not_planned() {
     for (done, word) in [(true, "completed"), (false, "not_planned")] {
         let (site, player) = played(vec![
             state_step(4, open(4)),
-            rest("PATCH", issue_path(4), close_body(word), status(200, "{}")),
+            rest(
+                "PATCH",
+                issue_path(4),
+                close_body(word),
+                state_answer("closed"),
+            ),
         ]);
         BlueprintWrites::close(&mut writer(&site), no(4), done).expect("closed");
         all_played(&player);
@@ -464,10 +493,7 @@ fn ensure_mark_makes_an_absent_label_with_its_colour_and_text() {
         rest(
             "POST",
             format!("{REPO_PATH}/labels"),
-            Some(
-                json!({ "name": "area-docs", "color": "0e8a16", "description": "Docs work" })
-                    .to_string(),
-            ),
+            Some(r#"{"name":"area-docs","color":"0e8a16","description":"Docs work"}"#.to_owned()),
             status(201, "{}"),
         ),
     ]);
@@ -556,7 +582,7 @@ fn ops() -> Vec<Op> {
         },
         Op {
             name: "mark",
-            before: || state_step(7, open(7)),
+            before: || labels_step(7, open(7)),
             write: (
                 "POST",
                 format!("{}/labels", issue_path(7)),
@@ -567,7 +593,7 @@ fn ops() -> Vec<Op> {
         },
         Op {
             name: "unmark",
-            before: || state_step(7, open_with(7, &[mark_name(&approve())])),
+            before: || labels_step(7, open_with(7, &[mark_name(&approve())])),
             write: (
                 "DELETE",
                 format!("{}/labels/{}", issue_path(7), crate::encoded(&label)),
@@ -808,11 +834,9 @@ fn write_failures(reads_answer: bool) -> Vec<Failure> {
 fn every_failure_of_the_write_is_named_with_its_sent_and_is_sent_once() {
     for op in ops() {
         let mut failures = write_failures(op.reads_answer);
-        // `unmark` reads GitHub's 404 as done; every other write's 404 is
-        // not found.
-        if op.name != "unmark" {
-            failures.push(("404", status(404, "{}"), |o| *o == Outcome::NotFound));
-        }
+        // A 404 that does not say the label is not there is not found,
+        // for `unmark` too.
+        failures.push(("404", status(404, "{}"), |o| *o == Outcome::NotFound));
         for (what, answer, want) in failures {
             let (method, path, body) = op.write.clone();
             let (site, player) = played(vec![(op.before)(), rest(method, path, body, answer)]);
@@ -837,14 +861,14 @@ fn a_write_the_site_holds_spent_is_not_sent() {
     // write, and the player would answer a miss.
     let label = mark_name(&approve());
     let (site, player) = played(vec![
-        state_step(7, open(7)),
+        labels_step(7, open(7)),
         rest(
             "POST",
             format!("{}/labels", issue_path(7)),
             Some(json!({ "labels": [label] }).to_string()),
             with_headers(403, SECONDARY, &[("retry-after", "60".to_owned())]),
         ),
-        state_step(7, open(7)),
+        labels_step(7, open(7)),
     ]);
     let mut h = writer(&site);
     let first = h.mark(&key(7), &approve());
@@ -890,7 +914,7 @@ fn past_the_deadline_no_write_and_no_read_is_sent() {
 fn a_pull_requests_number_is_not_found_with_no_write() {
     let (site, player) = played(vec![
         there_step(9, ok(one(pull(9)))),
-        state_step(9, ok(one(pull(9)))),
+        labels_step(9, ok(one(pull(9)))),
     ]);
     let mut h = writer(&site);
     assert_eq!(h.note(&key(9), "x", &[]), Err(Outcome::NotFound));
@@ -920,7 +944,7 @@ fn more_labels_than_a_page_is_cut_with_no_write() {
     let json = i
         .json()
         .replace(r#""totalCount":100"#, r#""totalCount":101"#);
-    let (site, player) = played(vec![state_step(7, ok(one(json)))]);
+    let (site, player) = played(vec![labels_step(7, ok(one(json)))]);
     let got = writer(&site).unmark(&key(7), &approve());
     all_played(&player);
     assert_eq!(got, Err(Outcome::Unread(Unread::Cut)));
@@ -1037,26 +1061,26 @@ fn apply_runs_note_unmarks_marks_and_close_in_order() {
             comment_body("Done here."),
             made(11, 7),
         ),
-        state_step(7, open_with(7, std::slice::from_ref(&run_label))),
+        labels_step(7, open_with(7, std::slice::from_ref(&run_label))),
         rest(
             "DELETE",
             format!("{}/labels/{}", issue_path(7), crate::encoded(&run_label)),
             None,
             status(200, "[]"),
         ),
-        state_step(7, open(7)),
+        labels_step(7, open(7)),
         rest(
             "POST",
             format!("{}/labels", issue_path(7)),
             Some(json!({ "labels": [approve_label] }).to_string()),
-            status(200, "[]"),
+            labels_answer(&[mark_name(&approve())]),
         ),
         state_step(7, open(7)),
         rest(
             "PATCH",
             issue_path(7),
             close_body("completed"),
-            status(200, "{}"),
+            state_answer("closed"),
         ),
     ]);
     let (applied, posted) = writer(&site).apply(&key(7), &press);
@@ -1092,7 +1116,7 @@ fn apply_stops_at_the_first_part_that_fails_and_names_how_far_it_got() {
             comment_body("Hold on."),
             made(12, 7),
         ),
-        state_step(7, open(7)),
+        labels_step(7, open(7)),
         rest(
             "POST",
             format!("{}/labels", issue_path(7)),
@@ -1449,4 +1473,238 @@ fn industrys_own_markers_are_written_in_their_one_zero_forms_and_sent() {
         .note(&key(7), text, &[asked])
         .expect("the question");
     all_played(&player);
+}
+
+// After the first read: a 404 that is not the label's, a write GitHub
+// accepted and did not apply, a cycle's unbuilt write with markers, a
+// close of an issue with many labels, and whose credential a write sends.
+
+#[test]
+fn an_unmark_404_that_is_not_the_labels_is_not_found_in_one_request() {
+    let label = mark_name(&approve());
+    for body in [
+        r#"{"message":"Not Found"}"#,
+        r#"{"message":"This issue was moved"}"#,
+        "",
+    ] {
+        let (site, player) = played(vec![
+            labels_step(7, open_with(7, std::slice::from_ref(&label))),
+            rest(
+                "DELETE",
+                format!("{}/labels/{}", issue_path(7), crate::encoded(&label)),
+                None,
+                status(404, body),
+            ),
+        ]);
+        let got = writer(&site).unmark(&key(7), &approve());
+        all_played(&player);
+        assert_eq!(got, Err(Outcome::NotFound), "{body:?}");
+        assert_eq!(writes(&site), 1);
+    }
+}
+
+#[test]
+fn a_write_github_accepts_and_does_not_apply_is_forbidden() {
+    let label = mark_name(&approve());
+    let mark_path = format!("{}/labels", issue_path(7));
+    let mark_body = Some(json!({ "labels": [label] }).to_string());
+    let del_path = format!("{}/labels/{}", issue_path(7), crate::encoded(&label));
+    type Run = fn(&mut Items) -> Result<(), Outcome>;
+    let cases: Vec<(&str, Vec<Step>, Run)> = vec![
+        (
+            "a mark the answer does not hold",
+            vec![
+                labels_step(7, open(7)),
+                rest(
+                    "POST",
+                    mark_path.clone(),
+                    mark_body.clone(),
+                    labels_answer(&[]),
+                ),
+            ],
+            |h| h.mark(&key(7), &approve()),
+        ),
+        (
+            "an unmark the answer still holds",
+            vec![
+                labels_step(7, open_with(7, std::slice::from_ref(&label))),
+                rest(
+                    "DELETE",
+                    del_path.clone(),
+                    None,
+                    labels_answer(std::slice::from_ref(&label)),
+                ),
+            ],
+            |h| h.unmark(&key(7), &approve()),
+        ),
+        (
+            "a close the answer says is open",
+            vec![
+                state_step(7, open(7)),
+                rest(
+                    "PATCH",
+                    issue_path(7),
+                    close_body("completed"),
+                    state_answer("open"),
+                ),
+            ],
+            |h| TicketWrites::close(h, &key(7), &CloseReason::Done),
+        ),
+        (
+            "a reopen the answer says is closed",
+            vec![
+                state_step(7, closed(7)),
+                rest(
+                    "PATCH",
+                    issue_path(7),
+                    Some(json!({ "state": "open" }).to_string()),
+                    state_answer("closed"),
+                ),
+            ],
+            |h| h.reopen(&key(7)),
+        ),
+    ];
+    for (what, steps, run) in cases {
+        let (site, player) = played(steps);
+        let got = run(&mut writer(&site));
+        all_played(&player);
+        assert_eq!(got, Err(Outcome::Forbidden), "{what}");
+    }
+}
+
+#[test]
+fn a_2xx_to_a_label_or_state_write_that_does_not_read_is_malformed() {
+    let label = mark_name(&approve());
+    let (site, player) = played(vec![
+        labels_step(7, open(7)),
+        rest(
+            "POST",
+            format!("{}/labels", issue_path(7)),
+            Some(json!({ "labels": [label] }).to_string()),
+            status(200, "{not json"),
+        ),
+        state_step(7, open(7)),
+        rest(
+            "PATCH",
+            issue_path(7),
+            close_body("completed"),
+            status(200, "{}"),
+        ),
+    ]);
+    let mut h = writer(&site);
+    assert_eq!(
+        h.mark(&key(7), &approve()),
+        Err(Outcome::Unread(Unread::Malformed))
+    );
+    assert_eq!(
+        TicketWrites::close(&mut h, &key(7), &CloseReason::Done),
+        Err(Outcome::Unread(Unread::Malformed))
+    );
+    all_played(&player);
+}
+
+#[test]
+fn a_cycles_unbuilt_write_with_markers_is_forbidden_before_unsupported() {
+    let (site, player) = played_as(vec![], &[Scope::Cycle]);
+    let mut h = writer_as(&site, &Actor::Ours(Scope::Cycle)).unwrap();
+    let since = tehas_ports::Revision::new("r");
+    let mut marked = tehas_ports::MarkerEdit::default();
+    marked.set.push(Marker::HoldCleared);
+    let bare = tehas_ports::MarkerEdit::default();
+    let forbidden = Err(Outcome::Forbidden);
+    let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
+    assert_eq!(
+        TicketWrites::edit(&mut h, &key(7), None, Some("x"), &marked, &since).map(|_| ()),
+        forbidden
+    );
+    assert_eq!(
+        TicketWrites::edit(&mut h, &key(7), None, Some("x"), &bare, &since).map(|_| ()),
+        unsupported
+    );
+    assert_eq!(
+        BlueprintWrites::edit(&mut h, no(7), None, Some("x"), &marked, &since).map(|_| ()),
+        forbidden
+    );
+    let mut new = tehas_ports::NewBlueprint {
+        title: "t".to_owned(),
+        body: tehas_ports::Body::Text("b".to_owned()),
+        markers: vec![Marker::HoldCleared],
+    };
+    assert_eq!(h.open(&new).map(|_| ()), forbidden);
+    new.markers.clear();
+    assert_eq!(h.open(&new).map(|_| ()), unsupported);
+    // A comment's edit is no cycle's write, with markers or without.
+    assert_eq!(
+        h.edit_comment(&CommentId::new("1"), "x", &marked, &since)
+            .map(|_| ()),
+        forbidden
+    );
+    all_played(&player);
+}
+
+#[test]
+fn a_close_and_a_reopen_read_no_labels_so_many_labels_do_not_stop_them() {
+    let mut i = Issue::new(7);
+    i.labels = (0..101)
+        .map(|n| (format!("L{n}"), format!("l{n}")))
+        .collect();
+    let many = ok(one(i.json()));
+    let (site, player) = played(vec![
+        state_step(7, many),
+        rest(
+            "PATCH",
+            issue_path(7),
+            close_body("completed"),
+            state_answer("closed"),
+        ),
+    ]);
+    TicketWrites::close(&mut writer(&site), &key(7), &CloseReason::Done).expect("closed");
+    all_played(&player);
+}
+
+/// A person's write goes out with the person's own credential, and a
+/// given token's actor's with that token: never the factory's.
+#[tokio::test]
+async fn a_persons_and_a_given_actors_writes_carry_their_own_credential() {
+    let r = super::rig(|_| {});
+    r.keyring.person(
+        PersonKey::new("pressing"),
+        "a-person",
+        Secret::new("gho_thepersonsown"),
+    );
+    r.keyring.give(
+        PersonKey::new("handed"),
+        Token::new(Secret::new("ghs_handedin"), At::new(net::now() + 3600)),
+        Scope::Agent,
+    );
+    let site = Arc::clone(&r.site);
+    let sent = tokio::task::spawn_blocking(move || {
+        let _pass = super::super::wire::InPass::enter();
+        let path = format!("{}/comments", issue_path(7));
+        for by in [
+            Actor::Person(PersonKey::new("pressing")),
+            Actor::Given(PersonKey::new("handed")),
+        ] {
+            let mut h = writer_as(&site, &by).expect("a write handle");
+            let body = json!({ "body": "x" });
+            let _ = h.send_write(crate::Method::POST, path.clone(), Some(&body));
+        }
+    })
+    .await;
+    assert!(sent.is_ok());
+    let auth: Vec<String> = r
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.1.ends_with("/issues/7/comments"))
+        .map(|c| c.2)
+        .collect();
+    assert_eq!(
+        auth,
+        vec![
+            "Bearer gho_thepersonsown".to_owned(),
+            "Bearer ghs_handedin".to_owned()
+        ]
+    );
+    assert_eq!(r.fake.mints(), 0, "the factory's token is never minted");
 }

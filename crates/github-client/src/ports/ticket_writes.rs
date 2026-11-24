@@ -13,11 +13,18 @@
 //!   tehas-ports' fake allows), a given token by its scope, or a person
 //!   (GitHub then decides). Any other is `Forbidden` before any request;
 //!   an anonymous one gets no write handle from slice 2's site at all.
-//! - The issue is read first, one GraphQL question, so a pull request's
-//!   number is `NotFound` and a mark already on or off is done, with
-//!   nothing sent. A failure of that read is its outcome with nothing
+//! - A 2xx is held to what was asked: a label put on is in the answer's
+//!   list, one taken off is not, a close or a reopen answers that state.
+//!   GitHub accepts a write from an account that may not make it and
+//!   leaves the issue as it was; that is `Forbidden`, as the fake answers
+//!   a person below write, for every actor.
+//! - The issue is read first, one GraphQL question asking only what the
+//!   write needs (a close or a reopen its state, a mark its labels), so a
+//!   pull request's number is `NotFound` and a mark already on or off is
+//!   done, with nothing sent. A failure of that read is its outcome with nothing
 //!   sent: a passing one says `Sent::No`.
-//! - The write is one REST request, its body JSON in the request's body,
+//! - The write is one REST request, its body a typed struct sent as JSON
+//!   in the request's body,
 //!   never in its path or query; a label's name in a path is encoded. It
 //!   is sent once and nothing sends it again: a time limit or a server's
 //!   error after it went out is `Unavailable { sent: Maybe }`, which stays
@@ -27,8 +34,7 @@
 //! - Past the handle's deadline nothing is sent: `Unavailable { Timeout,
 //!   sent: No }`, the read before a write and the write alike.
 
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use tehas_ports::{
     Applied, At, BlueprintNo, CloseReason, CommentId, Did, Got, Item, Kind, Mark, MarkSpec, Marker,
     MarkerEdit, NewTicket, Outcome, Posted, Priority, Refusal, Revision, Scope, Sent, Step,
@@ -56,29 +62,34 @@ pub(crate) enum Grant {
     Factory,
 }
 
-/// The fields the read before a mark, an unmark, a close or a reopen asks
-/// of the issue: its state and its labels.
-pub(crate) const STATE_FIELDS: &str = "state labels(first: 100) { totalCount nodes { name } }";
+/// The field the read before a close or a reopen asks of the issue: its
+/// state alone, so an issue with many labels closes as any other.
+pub(crate) const STATE_FIELDS: &str = "state";
+
+/// The fields the read before a mark or an unmark asks of the issue: its
+/// labels, one page.
+pub(crate) const LABELS_FIELDS: &str = "labels(first: 100) { totalCount nodes { name } }";
 
 /// The question `ensure_mark` asks first: the project's label of a name.
 pub(crate) const LABEL: &str = "query($owner: String!, $name: String!, $label: String!) { repository(owner: $owner, name: $name) { label(name: $label) { name color description } } }";
+
+/// GitHub's message in a 404 to taking off a label the issue does not
+/// carry. Any other 404 is the issue or the project gone or hidden.
+const NO_LABEL: &str = "Label does not exist";
 
 #[derive(Deserialize)]
 struct Name {
     name: String,
 }
 
-/// An issue's state and labels, as the read before a write gives them.
 #[derive(Deserialize)]
 struct StateNode {
     state: String,
-    labels: Page<Name>,
 }
 
-/// What the read before a write found.
-pub(crate) struct Now {
-    pub(crate) open: bool,
-    pub(crate) labels: Vec<String>,
+#[derive(Deserialize)]
+struct LabelsNode {
+    labels: Page<Name>,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +109,50 @@ struct LabelNode {
 struct Made {
     id: u64,
     html_url: String,
+}
+
+/// GitHub's answer to an issue's state set.
+#[derive(Deserialize)]
+struct StateSet {
+    state: String,
+}
+
+/// GitHub's message in an error's answer.
+#[derive(Deserialize)]
+struct Said {
+    #[serde(default)]
+    message: Option<String>,
+}
+
+/// The body of a comment made.
+#[derive(Serialize)]
+struct CommentBody<'a> {
+    body: &'a str,
+}
+
+/// The body of a label put on an issue.
+#[derive(Serialize)]
+struct LabelsBody<'a> {
+    labels: [&'a str; 1],
+}
+
+/// The body of an issue's state set, with why it closes.
+#[derive(Serialize)]
+struct StateBody<'a> {
+    state: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state_reason: Option<&'a str>,
+}
+
+/// The body of a label made, or of what changes of one (no name).
+#[derive(Serialize)]
+struct LabelBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
 }
 
 /// A failure of the read before a write: the write was not sent.
@@ -141,6 +196,18 @@ fn close_word(reason: &CloseReason) -> &'static str {
     }
 }
 
+/// The labels a 2xx to a label write says the issue carries now.
+fn labels_after(answer: &Answer) -> Got<Vec<String>> {
+    let labels: Vec<Name> = serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
+    Ok(labels.into_iter().map(|l| l.name).collect())
+}
+
+/// A 2xx GitHub gave to a write it did not apply: it accepts a mark, a
+/// close or a reopen from an account that may not make it and leaves the
+/// issue as it was. tehas-ports' fake answers such a write `Forbidden`
+/// (`below_write_may`), and so does this adapter, for every actor.
+const NOT_APPLIED: Outcome = Outcome::Forbidden;
+
 impl Items {
     /// Whether this handle's actor may make a write of `grant`; `bare`: it
     /// carries text alone, no marker, mark or field. `Forbidden` before any
@@ -148,7 +215,8 @@ impl Items {
     pub(crate) fn may(&self, grant: Grant, bare: bool) -> Did {
         let scope = match &self.h.cred {
             Cred::Ours(s) | Cred::Given(_, _, s) => *s,
-            // A person's own standing on GitHub decides.
+            // A person's own standing on GitHub decides; a write GitHub
+            // accepts and does not apply is `Forbidden` from its answer.
             Cred::Person(..) => return Ok(()),
             Cred::Deploy(_) | Cred::Anonymous => return Err(Outcome::Forbidden),
         };
@@ -178,9 +246,11 @@ impl Items {
     }
 
     /// A write this slice does not make: the actor's check, then
-    /// `Refused(Unsupported)`, with no request (slice 2's pattern).
-    pub(crate) fn not_built<T>(&mut self, grant: Grant) -> Got<T> {
-        self.writing(grant, true, |_| Err(Outcome::Refused(Refusal::Unsupported)))
+    /// `Refused(Unsupported)`, with no request (slice 2's pattern). `bare`
+    /// as `may` takes it, so a cycle's write with markers is refused as
+    /// the fake refuses it, before the answer that it is not built.
+    pub(crate) fn not_built<T>(&mut self, grant: Grant, bare: bool) -> Got<T> {
+        self.writing(grant, bare, |_| Err(Outcome::Refused(Refusal::Unsupported)))
     }
 
     /// The REST path of issue `n` of this project.
@@ -199,57 +269,81 @@ impl Items {
         )
     }
 
-    /// The read before a write: that issue `n` is this project's issue.
+    /// The read before a write: `fields` of issue `n`, which must be this
+    /// project's issue. Its failure is its outcome with nothing sent.
+    fn before<T: serde::de::DeserializeOwned>(&mut self, n: u64, fields: &str) -> Got<T> {
+        let read = |me: &mut Items| {
+            let vars = project_vars(me, Some(n));
+            let item: ByNumber = me.query(&of_item("", fields), &vars)?;
+            me.issue(item.item, n)
+        };
+        read(self).map_err(unsent)
+    }
+
+    /// The read before a comment: that issue `n` is this project's issue.
     pub(crate) fn there(&mut self, n: u64) -> Did {
-        let read = |me: &mut Items| {
-            let vars = project_vars(me, Some(n));
-            let item: ByNumber = me.query(&of_item("", ""), &vars)?;
-            let _: issue_reads::Head = me.issue(item.item, n)?;
-            Ok(())
-        };
-        read(self).map_err(unsent)
+        let _: issue_reads::Head = self.before(n, "")?;
+        Ok(())
     }
 
-    /// The read before a write: issue `n`'s state and labels. More labels
-    /// than one page holds is `Unread(Cut)`, never a short list.
-    pub(crate) fn now(&mut self, n: u64) -> Got<Now> {
-        let read = |me: &mut Items| {
-            let vars = project_vars(me, Some(n));
-            let item: ByNumber = me.query(&of_item("", STATE_FIELDS), &vars)?;
-            let node: StateNode = me.issue(item.item, n)?;
-            let open = match node.state.as_str() {
-                "OPEN" => true,
-                "CLOSED" => false,
-                _ => return Err(MALFORMED),
-            };
-            let labels = node
-                .labels
-                .one_page()?
-                .into_iter()
-                .map(|l| l.name)
-                .collect();
-            Ok(Now { open, labels })
-        };
-        read(self).map_err(unsent)
+    /// The read before a close or a reopen: whether issue `n` is open.
+    pub(crate) fn is_open(&mut self, n: u64) -> Got<bool> {
+        let node: StateNode = self.before(n, STATE_FIELDS)?;
+        match node.state.as_str() {
+            "OPEN" => Ok(true),
+            "CLOSED" => Ok(false),
+            _ => Err(MALFORMED),
+        }
     }
 
-    /// One REST write as the handle's actor, its body JSON, sent once:
-    /// GitHub's answer unread, for a caller that reads its status first.
-    pub(crate) fn send_write(
+    /// The read before a mark or an unmark: issue `n`'s labels. More than
+    /// one page holds is `Unread(Cut)`, never a short list.
+    pub(crate) fn labels(&mut self, n: u64) -> Got<Vec<String>> {
+        let node: LabelsNode = self.before(n, LABELS_FIELDS)?;
+        Ok(node
+            .labels
+            .one_page()?
+            .into_iter()
+            .map(|l| l.name)
+            .collect())
+    }
+
+    // Every write here goes out through `send_write`. Slice 9's read cache
+    // (`BoardCache`, #1695) is told of each, as `Client` tells its cache
+    // today (github-client/src/lib.rs, the REST write and the mutation):
+    // `BoardCache::wrote(project)` before the request, after the read
+    // before the write and every refusal, and again once the answer is
+    // back, on every outcome, the close's fallback PATCH and the comment's
+    // POST included. It is built in this slice's next pass, once #1695 is
+    // on the base.
+
+    /// One REST write as the handle's actor, its body `body` as JSON, sent
+    /// once: GitHub's answer unread, for a caller that reads its status
+    /// first. None sends no body.
+    pub(crate) fn send_write<B: Serialize>(
         &mut self,
         method: Method,
         path: String,
-        body: Option<String>,
+        body: Option<&B>,
     ) -> Got<Answer> {
         let mut ask = Ask::new(method, path);
-        ask.body = body;
+        ask.body = body
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| invalid())?;
         self.h.send_as_actor(Asked::Write, ask)
     }
 
-    /// One REST write, sent once: done, or its outcome.
-    pub(crate) fn write(&mut self, method: Method, path: String, body: Option<String>) -> Did {
+    /// A REST write's answer when it is done, else its outcome.
+    fn judged_write<B: Serialize>(
+        &mut self,
+        method: Method,
+        path: String,
+        body: Option<&B>,
+    ) -> Got<Answer> {
         let answer = self.send_write(method, path, body)?;
-        self.h.judged(&answer, Asked::Write)
+        self.h.judged(&answer, Asked::Write)?;
+        Ok(answer)
     }
 
     /// A comment on issue `n`, its text and markers written by
@@ -269,12 +363,7 @@ impl Items {
         }
         self.there(n)?;
         let path = format!("{}/comments", self.issue_path(n));
-        let answer = self.send_write(
-            Method::POST,
-            path,
-            Some(json!({ "body": body }).to_string()),
-        )?;
-        self.h.judged(&answer, Asked::Write)?;
+        let answer = self.judged_write(Method::POST, path, Some(&CommentBody { body: &body }))?;
         self.posted(&answer, n)
     }
 
@@ -292,6 +381,19 @@ impl Items {
         Ok(Posted::new(CommentId::new(made.id.to_string()), link))
     }
 
+    /// Issue `n`'s state set to `state` with why, and the answer held to
+    /// it: a 2xx whose issue is not in that state is `NOT_APPLIED`, one
+    /// that does not read `Unread(Malformed)`.
+    fn set_state(&mut self, n: u64, state: &str, reason: Option<&str>) -> Did {
+        let path = self.issue_path(n);
+        let body = StateBody {
+            state,
+            state_reason: reason,
+        };
+        let answer = self.judged_write(Method::PATCH, path, Some(&body))?;
+        state_held(&answer, state)
+    }
+
     /// Issue `n` closed with `word`, unless it is closed already, which is
     /// done with nothing sent. `duplicate`: 1.0's fallback is kept as 1.0
     /// wrote it (workshop-sync/src/github.rs, `close_issue`, lines 1499 to
@@ -299,62 +401,75 @@ impl Items {
     /// second request. That one is no resend: the first was refused, and
     /// a refusal is an answer, not a write that may have landed.
     pub(crate) fn close_issue(&mut self, n: u64, word: &str, duplicate: bool) -> Did {
-        if !self.now(n)?.open {
+        if !self.is_open(n)? {
             return Ok(());
         }
         let path = self.issue_path(n);
-        let body = |w: &str| json!({ "state": "closed", "state_reason": w });
-        let answer = self.send_write(Method::PATCH, path.clone(), Some(body(word).to_string()))?;
-        let judged = self.h.judged(&answer, Asked::Write);
-        if answer.status == 422 && duplicate && matches!(judged, Err(Outcome::Refused(_))) {
-            return self.write(Method::PATCH, path, Some(body("not_planned").to_string()));
+        let body = StateBody {
+            state: "closed",
+            state_reason: Some(word),
+        };
+        let answer = self.send_write(Method::PATCH, path, Some(&body))?;
+        match self.h.judged(&answer, Asked::Write) {
+            Err(Outcome::Refused(_)) if answer.status == 422 && duplicate => {
+                self.set_state(n, "closed", Some("not_planned"))
+            }
+            Err(o) => Err(o),
+            Ok(()) => state_held(&answer, "closed"),
         }
-        judged
     }
 
+    /// A 2xx's answer must hold the label after it is put on.
     fn mark_on(&mut self, key: &TicketKey, mark: &Mark) -> Did {
         let label = label_of(mark)?;
         let n = number(key)?;
-        if self.now(n)?.labels.contains(&label) {
+        if self.labels(n)?.contains(&label) {
             return Ok(());
         }
         let path = format!("{}/labels", self.issue_path(n));
-        self.write(
-            Method::POST,
-            path,
-            Some(json!({ "labels": [label] }).to_string()),
-        )
+        let answer =
+            self.judged_write(Method::POST, path, Some(&LabelsBody { labels: [&label] }))?;
+        if labels_after(&answer)?.contains(&label) {
+            Ok(())
+        } else {
+            Err(NOT_APPLIED)
+        }
     }
 
-    /// GitHub's 404 to taking a label off is done: the issue no longer has
-    /// it, which is the aim, as 1.0 read it (workshop-sync/src/github.rs
-    /// line 1459, millwright/src/github.rs line 958). The issue itself was
-    /// read just before.
+    /// GitHub's 404 that says the label is not there is done: the issue no
+    /// longer has it, which is the aim, as 1.0 read it
+    /// (workshop-sync/src/github.rs line 1459, millwright/src/github.rs
+    /// line 958). Any other 404 is the issue or the project gone or hidden
+    /// since it was read: `NotFound`. A 2xx's answer must not hold the
+    /// label.
     fn mark_off(&mut self, key: &TicketKey, mark: &Mark) -> Did {
         let label = label_of(mark)?;
         let n = number(key)?;
-        if !self.now(n)?.labels.contains(&label) {
+        if !self.labels(n)?.contains(&label) {
             return Ok(());
         }
         let path = format!("{}/labels/{}", self.issue_path(n), encoded(&label));
-        let answer = self.send_write(Method::DELETE, path, None)?;
+        let answer = self.send_write::<()>(Method::DELETE, path, None)?;
         if answer.status == 404 {
-            return Ok(());
+            let said: Option<Said> = serde_json::from_slice(&answer.body).ok();
+            if said.and_then(|s| s.message).as_deref() == Some(NO_LABEL) {
+                return Ok(());
+            }
         }
-        self.h.judged(&answer, Asked::Write)
+        self.h.judged(&answer, Asked::Write)?;
+        if labels_after(&answer)?.contains(&label) {
+            Err(NOT_APPLIED)
+        } else {
+            Ok(())
+        }
     }
 
     fn reopen_issue(&mut self, key: &TicketKey) -> Did {
         let n = number(key)?;
-        if self.now(n)?.open {
+        if self.is_open(n)? {
             return Ok(());
         }
-        let path = self.issue_path(n);
-        self.write(
-            Method::PATCH,
-            path,
-            Some(json!({ "state": "open" }).to_string()),
-        )
+        self.set_state(n, "open", None)
     }
 
     /// A project's own label made, or its colour and text put back where
@@ -377,34 +492,41 @@ impl Items {
             .colour
             .as_ref()
             .map(|c| c.as_str().to_ascii_lowercase());
+        let about = spec.about.as_deref();
         let Some(have) = found else {
-            let mut made = serde_json::Map::new();
-            made.insert("name".to_owned(), json!(name));
-            if let Some(c) = &colour {
-                made.insert("color".to_owned(), json!(c));
-            }
-            if let Some(about) = &spec.about {
-                made.insert("description".to_owned(), json!(about));
-            }
+            let made = LabelBody {
+                name: Some(name),
+                color: colour.as_deref(),
+                description: about,
+            };
             let path = self.labels_path();
-            return self.write(Method::POST, path, Some(Value::Object(made).to_string()));
+            self.judged_write(Method::POST, path, Some(&made))?;
+            return Ok(());
         };
-        let mut change = serde_json::Map::new();
-        if let Some(c) = colour.filter(|c| !c.eq_ignore_ascii_case(&have.color)) {
-            change.insert("color".to_owned(), json!(c));
-        }
-        if let Some(about) = spec
-            .about
-            .as_ref()
-            .filter(|a| Some(a.as_str()) != have.description.as_deref())
-        {
-            change.insert("description".to_owned(), json!(about));
-        }
-        if change.is_empty() {
+        let change = LabelBody {
+            name: None,
+            color: colour
+                .as_deref()
+                .filter(|c| !c.eq_ignore_ascii_case(&have.color)),
+            description: about.filter(|a| Some(*a) != have.description.as_deref()),
+        };
+        if change.color.is_none() && change.description.is_none() {
             return Ok(());
         }
         let path = format!("{}/{}", self.labels_path(), encoded(name));
-        self.write(Method::PATCH, path, Some(Value::Object(change).to_string()))
+        self.judged_write(Method::PATCH, path, Some(&change))?;
+        Ok(())
+    }
+}
+
+/// A 2xx to a state set must name the state asked; else the write was not
+/// applied (`NOT_APPLIED`).
+fn state_held(answer: &Answer, state: &str) -> Did {
+    let set: StateSet = serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
+    if set.state == state {
+        Ok(())
+    } else {
+        Err(NOT_APPLIED)
     }
 }
 
@@ -462,7 +584,8 @@ impl TicketWrites for Items {
     /// Not built: it makes every label of tehas's table with its colour
     /// and text, which slice 1's words do not give the adapter yet.
     fn prepare(&mut self) -> Result<(), Unprepared> {
-        self.not_built(Grant::Factory).map_err(Unprepared::from)
+        self.not_built(Grant::Factory, true)
+            .map_err(Unprepared::from)
     }
 
     fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {
@@ -514,10 +637,10 @@ impl TicketWrites for Items {
         _key: &TicketKey,
         _title: Option<&str>,
         _text: Option<&str>,
-        _markers: &MarkerEdit,
+        markers: &MarkerEdit,
         _since: &Revision,
     ) -> Got<WebLink> {
-        self.not_built(Grant::Text)
+        self.not_built(Grant::Text, *markers == MarkerEdit::default())
     }
 
     fn reopen(&mut self, key: &TicketKey) -> Did {
@@ -525,42 +648,42 @@ impl TicketWrites for Items {
     }
 
     fn set_kind(&mut self, _key: &TicketKey, _kind: Option<&Kind>) -> Did {
-        self.not_built(Grant::Factory)
+        self.not_built(Grant::Factory, true)
     }
 
     fn set_priority(&mut self, _key: &TicketKey, _p: Priority) -> Did {
-        self.not_built(Grant::Factory)
+        self.not_built(Grant::Factory, true)
     }
 
     fn wait_on(&mut self, _key: &TicketKey, _on: &Item) -> Did {
-        self.not_built(Grant::Factory)
+        self.not_built(Grant::Factory, true)
     }
 
     fn stop_waiting(&mut self, _key: &TicketKey, _on: &Item) -> Did {
-        self.not_built(Grant::Factory)
+        self.not_built(Grant::Factory, true)
     }
 
     fn assign(&mut self, _key: &TicketKey, _who: &tehas_ports::AccountId) -> Did {
-        self.not_built(Grant::Factory)
+        self.not_built(Grant::Factory, true)
     }
 
     fn add_part(&mut self, _parent: &TicketKey, _child: &TicketKey) -> Did {
-        self.not_built(Grant::Factory)
+        self.not_built(Grant::Factory, true)
     }
 
     fn remove_part(&mut self, _parent: &TicketKey, _child: &TicketKey) -> Did {
-        self.not_built(Grant::Factory)
+        self.not_built(Grant::Factory, true)
     }
 
     fn new_target(&mut self, _title: &str, _due: Option<At>) -> Got<TargetId> {
-        self.not_built(Grant::Factory)
+        self.not_built(Grant::Factory, true)
     }
 
     fn edit_target(&mut self, _id: &TargetId, _edit: &TargetEdit) -> Did {
-        self.not_built(Grant::Factory)
+        self.not_built(Grant::Factory, true)
     }
 
     fn set_target(&mut self, _key: &TicketKey, _target: Option<&TargetId>) -> Did {
-        self.not_built(Grant::Factory)
+        self.not_built(Grant::Factory, true)
     }
 }

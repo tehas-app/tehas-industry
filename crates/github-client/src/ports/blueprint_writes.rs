@@ -15,8 +15,8 @@ use super::issue_reads::Items;
 use super::ticket_writes::Grant;
 
 impl BlueprintWrites for Items {
-    fn open(&mut self, _new: &NewBlueprint) -> Got<Posted<BlueprintNo>> {
-        self.not_built(Grant::Text)
+    fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>> {
+        self.not_built(Grant::Text, new.markers.is_empty())
     }
 
     fn edit(
@@ -24,10 +24,10 @@ impl BlueprintWrites for Items {
         _no: BlueprintNo,
         _title: Option<&str>,
         _body: Option<&str>,
-        _markers: &MarkerEdit,
+        markers: &MarkerEdit,
         _since: &Revision,
     ) -> Got<WebLink> {
-        self.not_built(Grant::Text)
+        self.not_built(Grant::Text, *markers == MarkerEdit::default())
     }
 
     /// The issue read, then one `POST` of the comment, its text and
@@ -47,10 +47,10 @@ impl BlueprintWrites for Items {
         &mut self,
         _id: &CommentId,
         _body: &str,
-        _markers: &MarkerEdit,
+        markers: &MarkerEdit,
         _since: &Revision,
     ) -> Got<WebLink> {
-        self.not_built(Grant::Text)
+        self.not_built(Grant::Text, *markers == MarkerEdit::default())
     }
 
     /// The issue read, then one `PATCH`: closed as completed when its work

@@ -17,7 +17,7 @@ use tehas_ports::{
 use super::super::issue_reads::{Items, Var, of_item};
 use super::super::replay::{Exchange, Heard, Step};
 use super::super::site::GitHub;
-use super::super::ticket_writes::{LABEL, STATE_FIELDS};
+use super::super::ticket_writes::{LABEL, LABELS_FIELDS};
 use super::super::tickets::{list_question, narrow, ticket_question};
 use super::super::words::mark_name;
 use super::issues::*;
@@ -58,10 +58,7 @@ fn ensure_mark_is_idempotent_by_its_inputs() {
     let made = Step::Asked(Exchange {
         method: "POST".to_owned(),
         path: format!("{REPO_PATH}/labels"),
-        body: Some(
-            json!({ "name": "area-docs", "color": "0e8a16", "description": "Docs work" })
-                .to_string(),
-        ),
+        body: Some(r#"{"name":"area-docs","color":"0e8a16","description":"Docs work"}"#.to_owned()),
         tag: None,
         answer: status(201, "{}"),
     });
@@ -114,7 +111,7 @@ fn removing_an_absent_mark_is_done() {
     let (site, player) = played(vec![
         step(ticket.clone(), seven.clone()),
         step(
-            body(&of_item("", STATE_FIELDS), &vars(Some(7), None)),
+            body(&of_item("", LABELS_FIELDS), &vars(Some(7), None)),
             seven.clone(),
         ),
         step(ticket, seven),
