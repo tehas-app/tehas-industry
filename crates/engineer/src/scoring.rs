@@ -135,7 +135,6 @@ pub struct Models<'a, S, C> {
 /// Scores queued cycles of `factories`, oldest merge first, until the queue
 /// is empty, the day's `limit` of tokens is spent, a model does not answer,
 /// or [`PASS_MAX`] cycles are done. What the code host met goes to `said`.
-#[allow(clippy::too_many_arguments)]
 pub async fn pass<A: CycleApi>(
     store: &mut Store,
     factories: &[Factory<'_, A>],

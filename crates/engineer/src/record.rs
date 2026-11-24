@@ -230,7 +230,7 @@ pub fn build(c: &Cycle) -> Record {
         part(
             "pr.cut".to_owned(),
             format!(
-                "{all} files; its files, reviews and comments are past {CHANGE_MAX} each and were not read"
+                "{all} files; one of its files, reviews or comments runs past {CHANGE_MAX}, so none of them was read"
             ),
         );
     }

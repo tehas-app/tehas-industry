@@ -228,7 +228,7 @@ fn a_change_past_the_bound_is_its_digest_and_says_so() {
     assert_eq!(
         text(&c, "pr.cut"),
         format!(
-            "1200 files; its files, reviews and comments are past {CHANGE_MAX} each and were not read"
+            "1200 files; one of its files, reviews or comments runs past {CHANGE_MAX}, so none of them was read"
         )
     );
     assert_eq!(text(&c, "pr.title"), "Add the export button");

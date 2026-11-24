@@ -14,6 +14,9 @@
 //! no part of such a list is read, so the cursor moves to now and those
 //! changes are not scored, as a factory's first read leaves what merged
 //! before it. Asking for the same list again would be cut on every pass.
+//! A site may cut a list it cannot read to its end for its own reasons, as
+//! the interim does past its pages of closed pull requests; that is read
+//! the same way.
 
 use std::future::Future;
 use std::num::NonZeroU32;

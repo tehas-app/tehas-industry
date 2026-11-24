@@ -1014,8 +1014,10 @@ impl Client {
     /// the epoch), newest update first, as GitHub's REST list gives them. The
     /// list is sorted by update, and a merge updates one, so the pages stop
     /// at the first one updated before `since`. A list longer than
-    /// [`MERGED_PAGES_MAX`] pages is a failed read, not a part of one.
-    pub async fn merged_pulls(&self, repo: &str, since: i64) -> Result<Vec<Value>, String> {
+    /// [`MERGED_PAGES_MAX`] pages is `None`: no part of it is given, and its
+    /// reader says it was cut rather than failed, since asking again would
+    /// meet the same list.
+    pub async fn merged_pulls(&self, repo: &str, since: i64) -> Result<Option<Vec<Value>>, String> {
         split_repo(repo)?;
         let token = self.act_token(repo).await?;
         let since_u = u64::try_from(since).unwrap_or(0);
@@ -1052,12 +1054,10 @@ impl Client {
                 }
             }
             if older || items.len() < 100 {
-                return Ok(out);
+                return Ok(Some(out));
             }
         }
-        Err(format!(
-            "the list of closed pull requests runs past {MERGED_PAGES_MAX} pages"
-        ))
+        Ok(None)
     }
 }
 

@@ -6,7 +6,8 @@
 //!
 //! It answers three reads, each as the App's agent client did before:
 //! - `CodeHost::changes` for the changes merged since a time, from the
-//!   closed list `Client::merged_pulls` reads, and for one change by
+//!   closed list `Client::merged_pulls` reads, cut past the bound or past
+//!   the client's pages of closed pull requests, and for one change by
 //!   number with its body;
 //! - `CodeHost::change`, from the pull request, its files and its review
 //!   comments, each review comment a review of its own whose verdict is
@@ -443,6 +444,10 @@ impl CodeHost for Old {
                 let (client, repo) = (Arc::clone(&self.site.client), self.site.repo.clone());
                 let pulls =
                     self.run(async move { client.merged_pulls(&repo, since.secs()).await })?;
+                // Past the client's pages: cut, as a list past the bound is.
+                let Some(pulls) = pulls else {
+                    return Err(self.report(Outcome::Unread(Unread::Cut)));
+                };
                 let digests = pulls
                     .into_iter()
                     .filter_map(|p| serde_json::from_value::<RestPull>(p).ok())

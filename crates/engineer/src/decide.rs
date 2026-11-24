@@ -76,8 +76,9 @@ pub enum Keep {
 /// (`TEHAS_BOT_LOGIN`, when the factory acts as an App). A cycle's branch
 /// names its issue. A factory that acts with a token has no login in the
 /// settings, so its changes are kept on the branch alone, and one a person
-/// opened on such a branch finds no cycle and is recorded unscored. A
-/// change whose author the site does not name is not the factory's.
+/// opened on such a branch finds no cycle and is recorded unscored. When
+/// the factory's login is known, a change whose author the site does not
+/// name is not the factory's.
 pub fn keep(change: &ChangeDigest, login: Option<&str>) -> Keep {
     let Some(issue) = queue::pull::issue_of(change.head.as_str()) else {
         return Keep::Skip("not a cycle's branch");
