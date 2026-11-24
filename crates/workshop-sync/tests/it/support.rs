@@ -227,11 +227,16 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
             } else {
                 format!("{l}[bot]")
             };
-            world.clone().with_account(
-                &l,
-                tehas_ports::AccountKind::Bot,
-                tehas_ports::Standing::None,
-            );
+            // The fixture names the factory's own account (`"ours": true`):
+            // the site tells it by its type and id, never by its login.
+            let kind = if e["actor"]["ours"] == true {
+                tehas_ports::AccountKind::Ours
+            } else {
+                tehas_ports::AccountKind::Bot
+            };
+            world
+                .clone()
+                .with_account(&l, kind, tehas_ports::Standing::None);
         }
     }
     if let Some(title) = v["milestone"]["title"].as_str() {

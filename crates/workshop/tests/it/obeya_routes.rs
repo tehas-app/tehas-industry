@@ -3286,7 +3286,6 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         FACTORY,
         &[read(&[label::QUESTION], vec![])],
         &BTreeSet::new(),
-        "acme-app",
         at - 5,
     )
     .unwrap();
@@ -3295,14 +3294,17 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         at: at + 1,
         label: label::LEAN.to_owned(),
         added: true,
-        actor: Some("janit".to_owned()),
+        actor: Some(tehas_ports::Account::new(
+            tehas_ports::Realm::Tickets,
+            tehas_ports::Login::new("janit"),
+            tehas_ports::AccountKind::Person,
+        )),
     };
     workshop_sync::tickets::record(
         &r.store,
         FACTORY,
         &[read(&[label::QUESTION, label::LEAN], vec![own.clone()])],
         &BTreeSet::new(),
-        "acme-app",
         at + 1,
     )
     .unwrap();
@@ -3311,14 +3313,17 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         at: at + 2,
         label: label::QUESTION.to_owned(),
         added: false,
-        actor: Some("acme-bot".to_owned()),
+        actor: Some(tehas_ports::Account::new(
+            tehas_ports::Realm::Tickets,
+            tehas_ports::Login::new("acme-bot[bot]"),
+            tehas_ports::AccountKind::Bot,
+        )),
     };
     workshop_sync::tickets::record(
         &r.store,
         FACTORY,
         &[read(&[label::LEAN], vec![own, gone])],
         &BTreeSet::new(),
-        "acme-app",
         at + 2,
     )
     .unwrap();

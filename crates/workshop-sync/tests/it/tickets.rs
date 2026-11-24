@@ -9,12 +9,31 @@ fn labels(l: &[&str]) -> BTreeSet<String> {
     l.iter().map(|s| (*s).to_owned()).collect()
 }
 
+/// The account `login` names, as a site would: the App's own account is
+/// the factory's (`Ours`), another `[bot]` a program's, anyone else a
+/// person.
+fn account(login: &str) -> tehas_ports::Account {
+    use tehas_ports::AccountKind;
+    let kind = if login == APP {
+        AccountKind::Ours
+    } else if login.ends_with("[bot]") {
+        AccountKind::Bot
+    } else {
+        AccountKind::Person
+    };
+    tehas_ports::Account::new(
+        tehas_ports::Realm::Tickets,
+        tehas_ports::Login::new(login),
+        kind,
+    )
+}
+
 fn event(at: i64, label: &str, added: bool, actor: &str) -> LabelEvent {
     LabelEvent {
         at,
         label: label.into(),
         added,
-        actor: Some(actor.into()),
+        actor: Some(account(actor)),
     }
 }
 
@@ -40,7 +59,7 @@ fn each_event_has_the_state_before_and_after_it() {
         false,
         None,
     );
-    let rows = history(&read, None, None, APP, 30);
+    let rows = history(&read, None, None, 30);
     let said: Vec<(&str, &str, &str)> = rows
         .iter()
         .map(|r| (r.before.as_str(), r.after.as_str(), r.what.as_str()))
@@ -84,7 +103,7 @@ fn events_before_seen_are_not_rows_again() {
         false,
         None,
     );
-    let rows = history(&read, Some(&Ticket::Queued), Some(20), APP, 30);
+    let rows = history(&read, Some(&Ticket::Queued), Some(20), 30);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].what, "acme-owner chose the lean driver");
 }
@@ -100,13 +119,13 @@ fn a_change_without_an_event_is_one_row_now() {
         false,
         None,
     );
-    let rows = history(&read, Some(&Ticket::Waits(vec![3])), Some(20), APP, 30);
+    let rows = history(&read, Some(&Ticket::Waits(vec![3])), Some(20), 30);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].at, 30);
     assert_eq!(rows[0].what, "what it waited on closed");
     assert_eq!(rows[0].after, "Assigned to be worked on");
     // Nothing changed, nothing to say.
-    assert!(history(&read, Some(&Ticket::Queued), Some(20), APP, 30).is_empty());
+    assert!(history(&read, Some(&Ticket::Queued), Some(20), 30).is_empty());
 }
 
 #[test]
@@ -122,7 +141,7 @@ fn a_ticket_held_on_an_unnamed_blocker_reads_blocked() {
         None,
     );
     assert_eq!(read.ticket, Ticket::Blocked);
-    let rows = history(&read, Some(&Ticket::Queued), Some(20), APP, 30);
+    let rows = history(&read, Some(&Ticket::Queued), Some(20), 30);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].after, "Blocked on a ticket not named here");
 }
@@ -140,7 +159,7 @@ fn a_hold_reads_from_its_comment_on() {
         false,
         Some((hold(), 101)),
     );
-    let rows = history(&read, None, None, APP, 200);
+    let rows = history(&read, None, None, 200);
     assert_eq!(rows[0].before, "Not assigned", "not held before the hold");
     assert_eq!(rows[1].what, "acme-owner held this");
     assert_eq!(rows[1].after, "Held: waits for the design review");

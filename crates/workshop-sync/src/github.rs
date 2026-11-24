@@ -201,19 +201,6 @@ fn carries(item: &WorkItem, label: &str) -> bool {
     item.ticket.digest.marks.contains(&legacy::mark_of(label))
 }
 
-/// An account's login as the 1.x read named it for a label event: an App's
-/// (the factory's own, or another program's) with its `[bot]`, so it is
-/// never read as a person (`queue::ticket::source_of`).
-fn actor_login(a: &Account) -> String {
-    let login = a.login.as_str();
-    match a.kind {
-        AccountKind::Ours | AccountKind::Bot if !login.ends_with("[bot]") => {
-            queue::login::bot_login(login)
-        }
-        _ => login.to_owned(),
-    }
-}
-
 /// How many events of `kind` a ticket's history holds.
 fn events_of(item: &WorkItem, kind: HappenedKind) -> usize {
     item.ticket
@@ -778,7 +765,7 @@ pub fn label_events(item: &WorkItem) -> Vec<LabelEvent> {
                 at: e.at?.secs(),
                 label,
                 added,
-                actor: e.by.as_ref().map(actor_login),
+                actor: e.by.clone(),
             })
         })
         .collect()

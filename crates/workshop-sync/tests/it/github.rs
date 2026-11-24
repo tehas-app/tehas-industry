@@ -1221,7 +1221,10 @@ fn label_events_say_who_and_when() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].label, "tehas:ready");
     assert!(events[0].added);
-    assert_eq!(events[0].actor.as_deref(), Some("acme-owner"));
+    assert_eq!(
+        events[0].actor.as_ref().map(|a| a.login.as_str()),
+        Some("acme-owner")
+    );
     assert_eq!(events[0].at, 1_793_865_600, "2026-11-05T08:00:00Z");
     assert!(!events[1].added);
 }

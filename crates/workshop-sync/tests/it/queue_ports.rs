@@ -164,7 +164,6 @@ async fn a_history_whose_deciding_event_is_past_the_window_keeps_the_kept_state(
         "acme",
         &report.tickets,
         &BTreeSet::new(),
-        APP,
         2_000,
     )
     .unwrap();
@@ -223,7 +222,7 @@ async fn a_ticket_that_does_not_read_is_never_closed() {
         .set_ticket("acme", 4, &Ticket::Queued, Some(50), &[], 40)
         .unwrap();
     let unread: BTreeSet<u64> = report.unread.keys().copied().collect();
-    tickets::record(&store, "acme", &report.tickets, &unread, APP, 2_000).unwrap();
+    tickets::record(&store, "acme", &report.tickets, &unread, 2_000).unwrap();
     let (state, _) = store.ticket("acme", 4).unwrap().unwrap();
     assert_eq!(state, Ticket::Queued, "not closed");
 }

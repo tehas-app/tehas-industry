@@ -135,6 +135,7 @@ pub fn state_events(history: &[HistoryRow]) -> Vec<Event> {
                 queue::ticket::Source::Factory => ("factory", None),
                 queue::ticket::Source::App => ("app", None),
                 queue::ticket::Source::Person(l) => ("person", Some(l.as_str())),
+                queue::ticket::Source::Bot(l) => ("bot", Some(l.as_str())),
             };
             Event::new(
                 h.at,

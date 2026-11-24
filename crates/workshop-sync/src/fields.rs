@@ -73,20 +73,12 @@ fn by_person(by: Option<&tehas_ports::Account>) -> bool {
     by.is_none_or(|a| !matches!(a.kind, AccountKind::Ours | AccountKind::Bot))
 }
 
-/// Whether `by` is the App: the factory's own account, or a program's
-/// account under the App's `login` (the site may not know the App's id).
-fn is_app(by: &tehas_ports::Account, login: &str) -> bool {
-    match by.kind {
-        AccountKind::Ours => true,
-        AccountKind::Bot => !login.is_empty() && queue::login::same_login(by.login.as_str(), login),
-        _ => false,
-    }
-}
-
 /// Whether the newest event of `item` that added a link to `blocker` was
-/// made by the App (`login`). None seen is not the App's: the link is a
+/// made by the App: the factory's own account (`AccountKind::Ours`), which
+/// the site tells by the account's type and id; the login decides nothing.
+/// None seen, or no id known to the site, is not the App's: the link is a
 /// person's (AGENTS.md rule 2).
-fn added_by_app(item: &WorkItem, blocker: u64, login: &str) -> bool {
+fn added_by_app(item: &WorkItem, blocker: u64) -> bool {
     item.ticket
         .history
         .items
@@ -95,7 +87,7 @@ fn added_by_app(item: &WorkItem, blocker: u64, login: &str) -> bool {
             Happened::BlockerAdded(Ref::Here(on)) => item_number(on) == Some(blocker),
             _ => false,
         })
-        .is_some_and(|e| e.by.as_ref().is_some_and(|by| is_app(by, login)))
+        .is_some_and(|e| e.by.as_ref().is_some_and(|by| by.kind == AccountKind::Ours))
 }
 
 fn item_number(on: &Item) -> Option<u64> {
@@ -106,8 +98,8 @@ fn item_number(on: &Item) -> Option<u64> {
 }
 
 /// A ticket's fields as GitHub has them now, from the sync's read of
-/// `repo`. `login` is the App's: a link it added is its own.
-pub fn now(item: &WorkItem, repo: &str, login: &str) -> Fields {
+/// `repo`. A link the factory's own account added is the App's.
+pub fn now(item: &WorkItem, repo: &str) -> Fields {
     let issue_type = item.ticket.digest.kind.as_ref().and_then(kind_name);
     let newest_kind = item
         .ticket
@@ -121,14 +113,14 @@ pub fn now(item: &WorkItem, repo: &str, login: &str) -> Fields {
             None => issue_type.is_some(),
         },
         issue_type,
-        blocked_by: links(item, repo, login),
+        blocked_by: links(item, repo),
     }
 }
 
 /// The links of `item` to tickets of `repo`, as
 /// `queue::blocked::link_numbers` reads them, each with whether its blocker
 /// is open and whether the App added it.
-fn links(item: &WorkItem, repo: &str, login: &str) -> Vec<fields::Link> {
+fn links(item: &WorkItem, repo: &str) -> Vec<fields::Link> {
     let read = github::links_of(item, repo);
     let open: BTreeSet<u64> = read
         .iter()
@@ -140,7 +132,7 @@ fn links(item: &WorkItem, repo: &str, login: &str) -> Vec<fields::Link> {
         .map(|number| fields::Link {
             number,
             open: open.contains(&number),
-            by_app: added_by_app(item, number, login),
+            by_app: added_by_app(item, number),
         })
         .collect()
 }
@@ -201,7 +193,7 @@ fn numbered(items: &[WorkItem]) -> BTreeMap<u64, &WorkItem> {
 /// not see is not written. A write whose only change is a link refused for
 /// a cycle is kept, so the caller can say it. Pure: the reads are the
 /// caller's.
-pub fn plan(items: &[WorkItem], repo: &str, view: &View, org: &Org, login: &str) -> Vec<Write> {
+pub fn plan(items: &[WorkItem], repo: &str, view: &View, org: &Org) -> Vec<Write> {
     let seen = numbered(items);
     // Each ticket the queue knows, with where it stands and what it has. A
     // ticket the queue has no place for is not the factory's to type or link.
@@ -211,7 +203,7 @@ pub fn plan(items: &[WorkItem], repo: &str, view: &View, org: &Org, login: &str)
             if view.state(n).is_none() && !view.epics.contains_key(&n) {
                 return None;
             }
-            Some((n, *i, place(n, view, named(i)), now(i, repo, login)))
+            Some((n, *i, place(n, view, named(i)), now(i, repo)))
         })
         .collect();
     // The links as they will stand once the App's own are retracted, so an
@@ -333,7 +325,6 @@ pub async fn keep(
     work: &OpenWork,
     repo: &str,
     view: &View,
-    login: &str,
     refused: &mut Refused,
     now: i64,
 ) -> Result<Report, String> {
@@ -345,7 +336,7 @@ pub async fn keep(
     let org = org(&kinds);
     let (items, _) = github::split_work(work);
     let mut report = Report::default();
-    let planned = plan(&items, repo, view, &org, login);
+    let planned = plan(&items, repo, view, &org);
     let cycles: Vec<Vec<u64>> = planned
         .iter()
         .flat_map(|w| w.changes.cycles.iter().cloned())
