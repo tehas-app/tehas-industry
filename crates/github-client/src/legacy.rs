@@ -16,7 +16,7 @@ use std::num::NonZeroU64;
 use serde_json::Value;
 use tehas_ports::{Mark, MarkName, Marker, MarkerKind, Ref, TicketKey};
 
-use crate::ports::words;
+use crate::ports::{marker_text, words};
 
 /// The HTML comment a marker is written in.
 const WRAP: &str = "<!-- ";
@@ -142,45 +142,11 @@ fn numbers(list: &str) -> Option<Vec<Ref<TicketKey>>> {
         .collect()
 }
 
-/// A project marker that opens `text`, and the text after its line. It is
-/// one when the first line that is not blank, with any quote marks (`>`) and
-/// spaces before it taken off, begins `<!-- <name>`: such a comment was
-/// meant as one, so it is `Unreadable` of its kind unless that line is the
-/// first, ends in `-->` and holds only `field=value` words.
+/// A project marker that opens `text`, and the text after its line, by
+/// 1.0's rule, which the adapter's reader of markers owns
+/// (`ports::marker_text::project_line`).
 fn project<'t>(text: &'t str, name: &MarkName) -> Option<(Marker, &'t str)> {
-    let open = format!("{WRAP}{}", name.as_str());
-    let meant = text
-        .lines()
-        .map(|l| l.trim_start_matches(|c: char| c == '>' || c.is_whitespace()))
-        .find(|l| !l.is_empty())
-        .is_some_and(|l| l.starts_with(&open));
-    if !meant {
-        return None;
-    }
-    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-    // GitHub keeps a comment typed in its web editor with CRLF endings;
-    // 1.0 took this line with `lines()`, which drops the `\r`.
-    let first = first.strip_suffix('\r').unwrap_or(first);
-    let fields = first
-        .strip_prefix(&open)
-        .and_then(|l| l.strip_suffix("-->"))
-        .and_then(|words| {
-            words
-                .split_whitespace()
-                .map(|w| w.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
-                .collect::<Option<Vec<_>>>()
-        });
-    let marker = match fields {
-        Some(fields) => Marker::Project {
-            name: name.clone(),
-            key: None,
-            fields,
-        },
-        None => Marker::Unreadable {
-            kind: MarkerKind::Project(name.clone()),
-        },
-    };
-    Some((marker, rest))
+    marker_text::project_line(text, name)
 }
 
 /// A comment's text: each project marker on a line of its own, as 1.0
