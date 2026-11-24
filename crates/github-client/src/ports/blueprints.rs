@@ -380,7 +380,7 @@ impl Items {
     /// `Blueprints::blueprint`: one question for the issue and its first
     /// page of comments, one for each page after, and one to read the
     /// issue again after more than one page.
-    fn blueprint_of(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
+    pub(crate) fn blueprint_of(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         let n = no.get();
         let take = Take::of(depth);
         let vars = project_vars(self, Some(n));

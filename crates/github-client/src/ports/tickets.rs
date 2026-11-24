@@ -1322,6 +1322,46 @@ impl Items {
             .map(Whole::new)
     }
 
+    /// `Tickets::find_marked` (I4 slice 21): the issues carrying `mark`,
+    /// open, closed or both as `open` asks, listed whole (`list_of`), and
+    /// each read whole as its blueprint, its body and every comment, since
+    /// ticket and blueprint are one item on GitHub. A ticket is kept when a
+    /// marker of `kind` and `key` stands in either. One question for the
+    /// list, a page a hundred, then one a ticket and a page of its
+    /// comments: a caller asks it only to settle a write that may have
+    /// been made. Any read that fails is the answer: a ticket not read is
+    /// never left out.
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
+    )]
+    fn find_marked_of(
+        &mut self,
+        mark: &Mark,
+        kind: &MarkerKind,
+        key: &MarkerKey,
+        open: Option<bool>,
+    ) -> Got<Whole<TicketKey>> {
+        let mut filter = Filter::default();
+        filter.open = open;
+        filter.carrying = vec![mark.clone()];
+        let listed = self.settled(|me| me.list_of(&filter, ALL_MAX))?;
+        let holds = |markers: &[tehas_ports::Marker]| {
+            markers
+                .iter()
+                .any(|m| m.kind() == *kind && m.key().as_ref() == Some(key))
+        };
+        let mut found = Vec::new();
+        for digest in listed.into_items() {
+            let no = tehas_ports::BlueprintNo::new(number(&digest.key)?).ok_or(MALFORMED)?;
+            let read = self.settled(|me| me.blueprint_of(no, Depth::All))?;
+            if holds(&read.markers) || read.comments.items.iter().any(|c| holds(&c.markers)) {
+                found.push(digest.key);
+            }
+        }
+        Ok(Whole::new(found))
+    }
+
     /// One issue's parts or blockers, by its own question.
     fn parts_node(&mut self, key: &TicketKey, fields: &str) -> Got<PartsNode> {
         let n = number(key)?;
@@ -1489,12 +1529,12 @@ impl Tickets for Items {
 
     fn find_marked(
         &mut self,
-        _mark: &Mark,
-        _kind: &MarkerKind,
-        _key: &MarkerKey,
-        _open: Option<bool>,
+        mark: &Mark,
+        kind: &MarkerKind,
+        key: &MarkerKey,
+        open: Option<bool>,
     ) -> Got<Whole<TicketKey>> {
-        self.not_yet()
+        self.answer(|me| me.find_marked_of(mark, kind, key, open))
     }
 
     fn kinds(&mut self) -> Got<Whole<Kind>> {

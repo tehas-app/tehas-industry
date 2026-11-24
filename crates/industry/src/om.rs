@@ -6,13 +6,27 @@
 //! so a draft is filed once, and a pending write is looked for by its
 //! marker before it is tried again. Nothing it files carries a `tehas:`
 //! label: a field report waits for a person's approval as every ticket does.
+//!
+//! It reaches GitHub through the adapter's ports alone (I4 slice 21), as
+//! the App's agent: `Tickets::find_marked` and a search of the
+//! fingerprint's text look for a pending write, and `TicketWrites`
+//! makes the labels, files the issue with its marker, and raises it with a
+//! note and a label. The marker is the adapter's to write, as industry 1.0
+//! wrote it, so an issue 1.0 filed is found by the same marker.
 
 use std::collections::BTreeMap;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use github_client::ports::{self, Program};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tehas_ports::{
+    Actor, Body, Got, Mark, MarkName, MarkSpec, Marker, MarkerKey, NewTicket, Outcome, Priority,
+    Scope, Site, TicketKey, Within,
+};
 
 /// The labels a field report carries, besides its priority's.
 pub use queue::ticket::industry::OM as LABEL;
@@ -75,14 +89,26 @@ pub fn parse(text: &str) -> Result<Draft, String> {
     })
 }
 
-/// The marker industry adds after the neutral pass.
-pub fn marker(fingerprint: &str) -> String {
-    format!("<!-- tehas-om fingerprint={fingerprint} -->")
+/// The marker of the issue filed for `fingerprint`, which the adapter
+/// writes beside the text as industry 1.0 wrote it (`<!-- tehas-om
+/// fingerprint=… -->`): `queue::ticket::OM`, found by its fingerprint.
+pub fn marker(fingerprint: &str) -> Result<Marker, String> {
+    let name = MarkName::new(queue::ticket::OM).map_err(|_| "om's marker has no name")?;
+    let field = queue::ticket::OM_FINGERPRINT;
+    let key = MarkerKey::new(format!("{field}={fingerprint}"))
+        .map_err(|_| format!("{fingerprint:?} is no marker's key"))?;
+    Ok(Marker::Project {
+        name,
+        key: Some(key),
+        fields: vec![(field.to_owned(), fingerprint.to_owned())],
+    })
 }
 
 /// The title and body as filed on `repo`: through the neutral pass, the
-/// title cut to [`ticket_text::TITLE_CHARS`], the head line first and the
-/// marker last. A body over [`BODY_CHARS`] after the pass is refused.
+/// title cut to [`ticket_text::TITLE_CHARS`], the head line first. The
+/// marker is not in it: it goes beside the text ([`marker`]). A body over
+/// [`BODY_CHARS`] after the pass is refused, and so is a text that still
+/// holds a marker of tehas's or industry's, which the adapter writes alone.
 pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
     let title: String = ticket_text::neutral(&d.title, repo)
         .chars()
@@ -92,11 +118,10 @@ pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
     if body.chars().count() > BODY_CHARS {
         return Err(format!("the body is over {BODY_CHARS} characters"));
     }
-    let body = format!(
-        "{HEAD}\n\n{}\n\n{}\n",
-        body.trim_end(),
-        marker(&d.fingerprint)
-    );
+    let body = format!("{HEAD}\n\n{}\n", body.trim_end());
+    if ports::holds_marker(&body) || ports::holds_marker(&title) {
+        return Err("the text holds a marker of tehas's or industry's".to_owned());
+    }
     Ok((title.trim().to_owned(), body))
 }
 
@@ -203,14 +228,31 @@ pub fn step(entry_digest: &str, entry_name: &str, d: &Draft, s: &State) -> Step 
     }
 }
 
-/// The tracker the drafts are filed on: GitHub as the App in production,
-/// a record in tests.
+/// The tracker the drafts are filed on: GitHub as the App in production
+/// ([`OnPorts`]), a record in tests.
 #[allow(async_fn_in_trait)]
 pub trait Tracker {
-    /// The issue labelled [`LABEL`] whose body holds `marker`, if any.
-    async fn find(&self, marker: &str) -> Result<Option<u64>, String>;
-    async fn open(&self, title: &str, body: &str, labels: &[String]) -> Result<u64, String>;
-    async fn raise(&self, issue: u64, comment: &str, labels: &[String]) -> Result<(), String>;
+    /// The issue labelled [`LABEL`] that holds `fingerprint`'s marker, if
+    /// any, open or closed.
+    async fn find(&self, fingerprint: &str) -> Result<Option<u64>, String>;
+    /// Files an issue of `title` and `body`, `fingerprint`'s marker beside
+    /// it, with `labels`.
+    async fn open(
+        &self,
+        title: &str,
+        body: &str,
+        labels: &[String],
+        fingerprint: &str,
+    ) -> Result<u64, String>;
+    /// Comments `comment` on `issue`, `fingerprint`'s marker beside it, and
+    /// puts `labels` on it.
+    async fn raise(
+        &self,
+        issue: u64,
+        comment: &str,
+        labels: &[String],
+        fingerprint: &str,
+    ) -> Result<(), String>;
 }
 
 /// What one pass over a factory's outbox did.
@@ -243,7 +285,7 @@ pub async fn intake<T: Tracker>(
         // A write begun on an earlier pass may have reached GitHub.
         if state.pending.contains_key(&d.fingerprint) && !state.issues.contains_key(&d.fingerprint)
         {
-            match tracker.find(&marker(&d.fingerprint)).await {
+            match tracker.find(&d.fingerprint).await {
                 Ok(Some(n)) => {
                     state.issues.insert(d.fingerprint.clone(), n);
                     if d.kind == Kind::File {
@@ -284,11 +326,14 @@ pub async fn intake<T: Tracker>(
             return r;
         }
         let done = match s {
-            Step::Open => tracker.open(&title, &body, &labels).await.map(|n| {
+            Step::Open => tracker.open(&title, &body, &labels, &d.fingerprint).await.map(|n| {
                 state.issues.insert(d.fingerprint.clone(), n);
                 r.opened.push((d.fingerprint.clone(), n));
             }),
-            Step::Raise(n) => tracker.raise(n, &body, &labels[1..]).await.map(|()| {
+            Step::Raise(n) => tracker
+                .raise(n, &body, &labels[1..], &d.fingerprint)
+                .await
+                .map(|()| {
                 r.raised.push((d.fingerprint.clone(), n));
             }),
             Step::Done => Ok(()),
@@ -309,73 +354,166 @@ pub async fn intake<T: Tracker>(
     r
 }
 
-/// GitHub as the industry's App, on one repository.
-pub struct Github<'a> {
-    pub client: &'a github_client::Client,
-    pub repo: &'a str,
+/// How many hits of the fingerprint's text a search looks at: one issue
+/// is filed for a fingerprint, so a few are plenty.
+const SEARCH_FIRST: NonZeroU32 = NonZeroU32::new(10).expect("ten is not zero");
+
+/// Who om acts as: the App's agent, as the millwright's batch run does.
+fn by() -> Actor {
+    Actor::Ours(Scope::Agent)
 }
 
-impl Tracker for Github<'_> {
-    async fn find(&self, marker: &str) -> Result<Option<u64>, String> {
-        let issues = self
-            .client
-            .list(
-                self.repo,
-                &format!("/repos/{}/issues?labels={LABEL}&state=all", self.repo),
-                "list the om issues",
-            )
-            .await?;
-        Ok(issues.iter().find_map(|i| {
-            let body = i.get("body").and_then(Value::as_str)?;
-            body.contains(marker)
-                .then(|| i.get("number").and_then(Value::as_u64))
-                .flatten()
-        }))
+/// A label of om's as a project's own mark.
+fn mark_of(label: &str) -> Result<Mark, String> {
+    MarkName::new(label)
+        .map(Mark::Project)
+        .map_err(|_| format!("{label:?} is not a label's name"))
+}
+
+/// The spec that makes a label of om's exist: its name alone, so a colour
+/// or text a person gave it is kept.
+fn spec_of(mark: &Mark) -> Got<MarkSpec> {
+    match mark {
+        Mark::Project(name) => Ok(MarkSpec {
+            name: name.clone(),
+            colour: None,
+            about: None,
+        }),
+        _ => Err(Outcome::Refused(tehas_ports::Refusal::Invalid)),
+    }
+}
+
+fn key_of(issue: u64) -> Result<TicketKey, String> {
+    NonZeroU64::new(issue)
+        .map(TicketKey::Number)
+        .ok_or_else(|| "issue 0 is no issue".to_owned())
+}
+
+fn number_of(key: &TicketKey) -> Option<u64> {
+    match key {
+        TicketKey::Number(n) => Some(n.get()),
+        _ => None,
+    }
+}
+
+/// GitHub as the industry's App, on one repository: the adapter's site of
+/// it, the App's agent acting (I4 slice 21).
+pub struct OnPorts {
+    site: Arc<dyn Site>,
+}
+
+impl OnPorts {
+    pub fn new(site: Arc<dyn Site>) -> OnPorts {
+        OnPorts { site }
     }
 
-    async fn open(&self, title: &str, body: &str, labels: &[String]) -> Result<u64, String> {
-        let token = self.client.act_token(self.repo).await?;
-        let answer = self
-            .client
-            .call(
-                &token,
-                github_client::Method::POST,
-                &format!("/repos/{}/issues", self.repo),
-                Some(serde_json::json!({ "title": title, "body": body, "labels": labels })),
-                &[201],
-                "open the issue",
-            )
-            .await?;
-        let v: Value = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
-        v.get("number")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| "GitHub's answer has no issue number".to_owned())
+    /// One pass of the site as om, its outcome in om's words after `what`.
+    async fn pass<T: Send + 'static>(
+        &self,
+        what: &'static str,
+        run: impl FnOnce(&ports::Handles) -> Got<T> + Send + 'static,
+    ) -> Result<T, String> {
+        ports::blocking(&self.site, ports::OM, run)
+            .await
+            .map_err(|o| format!("{what}: {}", o.line()))
+    }
+}
+
+impl Tracker for OnPorts {
+    /// The issues carrying [`LABEL`] that hold the fingerprint's marker,
+    /// read by the adapter (`find_marked`), open or closed, and, when it
+    /// finds none, a search of the fingerprint's text among issues carrying
+    /// [`LABEL`]: the raw text beside the marker, so an issue whose marker
+    /// no longer reads is not filed again. The lowest number is the one
+    /// filed first. Any failure is an error, and nothing is filed.
+    async fn find(&self, fingerprint: &str) -> Result<Option<u64>, String> {
+        let om = mark_of(LABEL)?;
+        let marker = marker(fingerprint)?;
+        let key = marker.key().ok_or("om's marker has no key")?;
+        let kind = marker.kind();
+        let words = fingerprint.to_owned();
+        self.pass("the search for its marker", move |h| {
+            let mut t = h.tickets(&by())?;
+            let marked = t.find_marked(&om, &kind, &key, None)?;
+            let mut found: Vec<u64> = marked.items().iter().filter_map(number_of).collect();
+            if found.is_empty() {
+                let hits = t.search(&words, Within::Everything, None, SEARCH_FIRST)?;
+                found = hits
+                    .items
+                    .iter()
+                    .filter(|d| d.marks.contains(&om))
+                    .filter_map(|d| number_of(&d.key))
+                    .collect();
+            }
+            Ok(found.into_iter().min())
+        })
+        .await
     }
 
-    async fn raise(&self, issue: u64, comment: &str, labels: &[String]) -> Result<(), String> {
-        let token = self.client.act_token(self.repo).await?;
-        let path = format!("/repos/{}/issues/{issue}", self.repo);
-        self.client
-            .call(
-                &token,
-                github_client::Method::POST,
-                &format!("{path}/comments"),
-                Some(serde_json::json!({ "body": comment })),
-                &[201],
-                "comment on the issue",
-            )
+    /// Makes each label exist, then files the issue with them, its marker
+    /// beside the text. A label is asked for, not promised: the issue made
+    /// is the answer.
+    async fn open(
+        &self,
+        title: &str,
+        body: &str,
+        labels: &[String],
+        fingerprint: &str,
+    ) -> Result<u64, String> {
+        let marks = labels
+            .iter()
+            .map(|l| mark_of(l))
+            .collect::<Result<Vec<_>, _>>()?;
+        let new = NewTicket {
+            title: title.to_owned(),
+            text: Body::Text(body.to_owned()),
+            markers: vec![marker(fingerprint)?],
+            marks,
+            kind: None,
+            priority: Priority::Normal,
+            target: None,
+            parent: None,
+        };
+        let posted = self
+            .pass("open the issue", move |h| {
+                let mut w = h.ticket_writes(&by())?;
+                for m in &new.marks {
+                    w.ensure_mark(&spec_of(m)?)?;
+                }
+                w.file(&new)
+            })
             .await?;
-        self.client
-            .call(
-                &token,
-                github_client::Method::POST,
-                &format!("{path}/labels"),
-                Some(serde_json::json!({ "labels": labels })),
-                &[200, 201],
-                "label the issue",
-            )
-            .await?;
-        Ok(())
+        number_of(&posted.id).ok_or_else(|| "GitHub's answer has no issue number".to_owned())
+    }
+
+    /// Makes each label exist, comments on the issue, the marker beside
+    /// the comment, and puts the labels on.
+    async fn raise(
+        &self,
+        issue: u64,
+        comment: &str,
+        labels: &[String],
+        fingerprint: &str,
+    ) -> Result<(), String> {
+        let key = key_of(issue)?;
+        let marks = labels
+            .iter()
+            .map(|l| mark_of(l))
+            .collect::<Result<Vec<_>, _>>()?;
+        let markers = vec![marker(fingerprint)?];
+        let comment = comment.to_owned();
+        self.pass("raise the issue", move |h| {
+            let mut w = h.ticket_writes(&by())?;
+            for m in &marks {
+                w.ensure_mark(&spec_of(m)?)?;
+            }
+            w.note(&key, &comment, &markers)?;
+            for m in &marks {
+                w.mark(&key, m)?;
+            }
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -391,11 +529,15 @@ pub enum Stop {
 
 /// `industry om intake`: one pass over every factory with `[om]`. True when
 /// every draft read was filed or already filed.
+///
+/// Each factory's repository is reached through the adapter's site of it,
+/// built on `program`: the host programs' ledger, notices and tokens.
 pub async fn once(
     s: &settings::Settings,
     repo: &Path,
     state: &Path,
     secrets: &Path,
+    program: &Program,
     say: &mut dyn FnMut(&str),
 ) -> Result<bool, Stop> {
     let factories: Vec<_> = s
@@ -411,7 +553,6 @@ pub async fn once(
     let id = settings::app_id(s).map_err(Stop::Settings)?;
     let app = github_client::App::from(id, &settings::app_key(&shared).map_err(Stop::Settings)?)
         .map_err(Stop::Settings)?;
-    let client = github_client::Client::new(provision::github::AGENT, app);
     let mut clean = true;
     for (f, outbox) in factories {
         if f.app.is_some() {
@@ -444,9 +585,14 @@ pub async fn once(
                 continue;
             }
         };
-        let gh = Github {
-            client: &client,
-            repo: &f.repo,
+        let gh = match program.app_site(provision::github::AGENT, &f.repo, app.clone(), None, None)
+        {
+            Ok((site, _)) => OnPorts::new(site),
+            Err(why) => {
+                say(&format!("{}: {why}", f.name));
+                clean = false;
+                continue;
+            }
         };
         let now = chrono::Utc::now().to_rfc3339();
         let mut save_state = |st: &State| save(&path, st);
@@ -498,10 +644,16 @@ mod tests {
     }
 
     impl Tracker for Record {
-        async fn find(&self, _marker: &str) -> Result<Option<u64>, String> {
+        async fn find(&self, _fingerprint: &str) -> Result<Option<u64>, String> {
             Ok(self.found)
         }
-        async fn open(&self, title: &str, body: &str, labels: &[String]) -> Result<u64, String> {
+        async fn open(
+            &self,
+            title: &str,
+            body: &str,
+            labels: &[String],
+            _fingerprint: &str,
+        ) -> Result<u64, String> {
             if self.fail_open {
                 return Err("GitHub answered 502 to open the issue".into());
             }
@@ -511,7 +663,13 @@ mod tests {
                 .push((title.into(), body.into(), labels.to_vec()));
             Ok(100 + *self.next.borrow())
         }
-        async fn raise(&self, issue: u64, _c: &str, labels: &[String]) -> Result<(), String> {
+        async fn raise(
+            &self,
+            issue: u64,
+            _c: &str,
+            labels: &[String],
+            _fingerprint: &str,
+        ) -> Result<(), String> {
             self.raised.borrow_mut().push((issue, labels.to_vec()));
             Ok(())
         }
@@ -526,26 +684,13 @@ mod tests {
     const FP: &str = "55e9e1dd33558317";
 
     #[test]
-    fn a_tehas_om_body_keeps_its_fence_and_loses_its_own_mentions() {
-        let body = "## Where it surfaces in the source\n\nRead at `v1.4.2`.\n\n```\n>17 | raise TimeoutError(@someone)\n```\n\nPing @someone, see #12.\n\n<!-- tehas-om fingerprint=55e9e1dd33558317 -->\n";
-        let d = Draft {
-            kind: Kind::File,
-            fingerprint: FP.into(),
-            priority: "p3".into(),
-            title: "shop: TimeoutError in charge".into(),
-            body: body.into(),
-        };
-        let (_, out) = text(&d, "o/shop").unwrap();
-        // The fence is code: kept as written.
-        assert!(
-            out.contains("```\n>17 | raise TimeoutError(@someone)\n```"),
-            "{out}"
+    fn the_marker_is_oms_found_by_its_fingerprint() {
+        let m = marker(FP).unwrap();
+        assert_eq!(
+            m.key().unwrap().as_str(),
+            format!("fingerprint={FP}").as_str()
         );
-        // Outside it, a mention does not reach a person.
-        assert!(!out.contains("Ping @someone"), "{out}");
-        // Industry's own marker, once, at the end.
-        assert_eq!(out.matches(&marker(FP)).count(), 1, "{out}");
-        assert!(out.trim_end().ends_with(&marker(FP)));
+        assert!(matches!(&m, Marker::Project { name, .. } if name.as_str() == "industry:om"));
     }
 
     #[test]
@@ -570,7 +715,7 @@ mod tests {
         let (title, body, labels) = t.opened.borrow()[0].clone();
         assert_eq!(title, "shop: TimeoutError in charge");
         assert!(body.starts_with("Filed by tehas-om"));
-        assert!(body.trim_end().ends_with(&marker(FP)));
+        assert!(!github_client::ports::holds_marker(&body), "{body}");
         assert_eq!(labels, vec!["om".to_string(), "om:p1".to_string()]);
         assert!(labels.iter().all(|l| !l.starts_with("tehas:")));
     }
