@@ -15,7 +15,8 @@
 //! built yet. GitHub's GraphQL answers no anonymous question, so an
 //! anonymous handle reads `facts`, `file`, `checks`, `compare`, `tags`
 //! (from REST), `resolve_tag`, `releases`, `latest_release`, `release`,
-//! `download` and `archive` alone.
+//! `download` and `archive` alone. Slice 15: a tag's `at` is its tagger's
+//! date, and `recent_tags` the newest made of the whole list (`recent`).
 //!
 //! Reached through `Site::code_host` and a pass's `code_host`, both by
 //! `GitHub::code_host_until`, and beside the writes through
@@ -402,8 +403,8 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    /// One GraphQL question a page of a hundred, newest first by the date
-    /// of the commit each tag names (`recent`).
+    /// The whole list of tags, then the newest `first` by when each was
+    /// made, the lightweight ones last (`recent`).
     fn recent_tags(&mut self, first: NonZeroU32) -> Got<Took<Tag>> {
         let answer = self.within().and_then(|()| self.recent_tags_of(first));
         self.answered(answer)
