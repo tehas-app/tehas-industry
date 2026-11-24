@@ -245,6 +245,12 @@ fn a_graphql_read_is_not_asked_anonymously() {
         h.changes(&every(), ALL_MAX).map(|_| ()),
         Err(Outcome::Refused(Refusal::Unsupported))
     );
+    let mut numbers = every();
+    numbers.numbers = vec![ChangeNo::new(1).unwrap()];
+    assert_eq!(
+        h.changes(&numbers, ALL_MAX).map(|_| ()),
+        Err(Outcome::Refused(Refusal::Unsupported))
+    );
     p.all_asked();
 }
 

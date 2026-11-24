@@ -670,6 +670,7 @@ impl Handle {
         bound: Bound,
         project: &str,
     ) -> Result<Whole<ChangeDigest>, Outcome> {
+        self.graphql_allowed()?;
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
         let mut numbers = filter.numbers.clone();
         numbers.sort();

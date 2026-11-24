@@ -423,6 +423,37 @@ fn a_model_down_leaves_the_cycle_queued_and_fails_the_pass() {
 }
 
 #[test]
+fn a_merged_pull_without_a_merge_commit_holds_the_cursor() {
+    // GitHub's schema lets a merged pull request's merge commit be null.
+    // The read fails closed on it and the cursor holds, so once GitHub
+    // answers it whole, what merged is found.
+    let mcp = factory();
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = Setup::new(&mcp.url);
+    assert!(s.run("once", Some(&gh.url)).status.success());
+    merged(&gh);
+    gh.with(|script| {
+        let mut nodes = script.pull_requests.clone();
+        nodes[0]["mergeCommit"] = json!(null);
+        fake_github::Script {
+            pull_requests: nodes,
+            ..script
+        }
+    });
+    let o = s.run("once", Some(&gh.url));
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        text(&o).contains("acme-web: the code host: the answer does not read"),
+        "{}",
+        text(&o)
+    );
+    merged(&gh);
+    let o = s.run("once", Some(&gh.url));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("acme-web: merged 2 found 1"), "{}", text(&o));
+}
+
+#[test]
 fn a_missing_gateway_key_or_a_bad_trait_stops_it() {
     let s = Setup::new("http://127.0.0.1:9/mcp");
     std::fs::remove_file(s.dir.join("secrets").join(settings::ENGINEER_GATEWAY_KEY)).unwrap();
