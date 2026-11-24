@@ -26,12 +26,15 @@ pub(crate) enum Asked {
     App,
 }
 
+/// GitHub's GraphQL endpoint, under the API root.
+pub(crate) const GRAPHQL: &str = "/graphql";
+
 impl Asked {
     /// The kind of `method` at `path`, under the API root. `mutation` says
     /// whether a GraphQL request's text is a mutation.
     pub(crate) fn of(method: &Method, path: &str, mutation: bool) -> Asked {
         let path = path.split(['?', '#']).next().unwrap_or("");
-        if path == "/graphql" {
+        if path == GRAPHQL {
             if mutation {
                 Asked::Mutation
             } else {

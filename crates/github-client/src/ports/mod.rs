@@ -19,6 +19,9 @@
 //! - `callers`: the names the meter counts callers under.
 //! - `words`: the label of each of tehas's marks and how each marker is
 //!   written (slice 1).
+//!
+//! Slice 3: `ledger`, the file `Ledger` of one trust domain; `notices`, its
+//! one-line notices; `health`, the watch over both.
 #![cfg_attr(
     not(test),
     expect(
@@ -38,6 +41,11 @@ mod site;
 mod tokens;
 mod wire;
 mod words;
+// No caller until a consumer is wired to the ledger, its health and its
+// notices (I4, slice 13).
+mod health;
+mod ledger;
+mod notices;
 
 #[cfg(test)]
 mod tests;

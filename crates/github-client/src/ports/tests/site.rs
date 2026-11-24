@@ -34,7 +34,7 @@ fn quiet(realms: Vec<Realm>) -> Arc<GitHub> {
 }
 
 /// The read the holds' tests send: the fixture project.
-const READ: &str = "/repos/acme/web";
+const READ: &str = super::REPO_PATH;
 
 fn refused<T>(got: tehas_ports::Got<T>) -> Option<Outcome> {
     got.err()

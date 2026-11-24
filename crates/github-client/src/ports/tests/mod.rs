@@ -21,6 +21,7 @@ mod laws_identity;
 mod outcome;
 mod replay;
 mod site;
+mod until;
 
 /// github-client's own test key, not a copy of anything of tehas's.
 const PEM: &str = include_str!(concat!(
@@ -33,6 +34,10 @@ const C: Caller = callers::WORKSHOP_SYNC;
 
 /// The fixture project on the fake.
 const REPO: &str = "acme/web";
+
+/// The fixture project's REST root, which the adapter's tests build each
+/// of its paths on: GitHub's path shape is named once here.
+const REPO_PATH: &str = "/repos/acme/web";
 
 fn app() -> App {
     App {

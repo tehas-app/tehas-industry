@@ -303,6 +303,15 @@ impl Handle {
         }
     }
 
+    /// A read a later slice brings: past the deadline a timeout, as any
+    /// call, else `Refused(Unsupported)`, which fails closed.
+    fn not_yet<T>(&mut self) -> Result<T, Outcome> {
+        let answer = self
+            .within()
+            .and(Err(Outcome::Refused(Refusal::Unsupported)));
+        self.answered(answer)
+    }
+
     fn answered<T>(&mut self, answer: Result<T, Outcome>) -> Result<T, Outcome> {
         if let Err(o) = &answer {
             self.report(o);
@@ -313,39 +322,39 @@ impl Handle {
 
 impl Identity for Handle {
     fn me(&mut self) -> tehas_ports::Got<Account> {
-        let answer = self.me_of_actor();
+        let answer = self.within().and_then(|()| self.me_of_actor());
         self.answered(answer)
     }
 
     // The reads below come with the code host's slice of I4; until then
     // they fail closed.
     fn standing(&mut self, _who: &AccountId) -> tehas_ports::Got<Standing> {
-        self.answered(Err(Outcome::Refused(Refusal::Unsupported)))
+        self.not_yet()
     }
 
     fn account(&mut self, _who: &AccountId) -> tehas_ports::Got<Account> {
-        self.answered(Err(Outcome::Refused(Refusal::Unsupported)))
+        self.not_yet()
     }
 
     fn account_by_login(&mut self, _login: &Login) -> tehas_ports::Got<Account> {
-        self.answered(Err(Outcome::Refused(Refusal::Unsupported)))
+        self.not_yet()
     }
 
     fn is_organisation(&mut self, _name: &Login) -> tehas_ports::Got<bool> {
-        self.answered(Err(Outcome::Refused(Refusal::Unsupported)))
+        self.not_yet()
     }
 
     fn assignable(&mut self, _who: &AccountId) -> tehas_ports::Got<bool> {
-        self.answered(Err(Outcome::Refused(Refusal::Unsupported)))
+        self.not_yet()
     }
 
     fn token(&mut self, scope: Scope) -> tehas_ports::Got<Token> {
-        let answer = self.of_actor(scope);
+        let answer = self.within().and_then(|()| self.of_actor(scope));
         self.answered(answer)
     }
 
     fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> tehas_ports::Got<Token> {
-        let answer = self.over_set(scope, projects);
+        let answer = self.within().and_then(|()| self.over_set(scope, projects));
         self.answered(answer)
     }
 
@@ -367,6 +376,6 @@ impl Identity for Handle {
 
     // The workshop's sign-in moves onto the ports in its own slice (20a).
     fn signed_in(&mut self, _code: &SignInCode) -> tehas_ports::Got<(Account, Secret)> {
-        self.answered(Err(Outcome::Refused(Refusal::Unsupported)))
+        self.not_yet()
     }
 }

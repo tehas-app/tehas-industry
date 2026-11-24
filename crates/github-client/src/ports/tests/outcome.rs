@@ -4,8 +4,9 @@
 use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
 use super::super::outcome::{of, of_fault};
-use super::super::pools::Asked;
+use super::super::pools::{Asked, GRAPHQL};
 use super::super::wire::Fault;
+use super::REPO_PATH;
 use crate::{Answer, Bytes, HeaderMap, HeaderValue};
 
 const NOW: i64 = 1_800_000_000;
@@ -336,63 +337,63 @@ fn each_kind_of_request_draws_on_its_pools() {
     let table = [
         (
             Method::GET,
-            "/repos/acme/web/issues?page=2",
+            format!("{REPO_PATH}/issues?page=2"),
             false,
             Asked::Read,
             &[Pool::Calls][..],
         ),
         (
             Method::POST,
-            "/repos/acme/web/issues",
+            format!("{REPO_PATH}/issues"),
             false,
             Asked::Write,
             &[Pool::Calls, Pool::Writes],
         ),
         (
             Method::PATCH,
-            "/repos/acme/web/labels/x",
+            format!("{REPO_PATH}/labels/x"),
             false,
             Asked::Write,
             &[Pool::Calls, Pool::Writes],
         ),
         (
             Method::POST,
-            "/graphql",
+            GRAPHQL.to_owned(),
             false,
             Asked::Query,
             &[Pool::Priced],
         ),
         (
             Method::POST,
-            "/graphql",
+            GRAPHQL.to_owned(),
             true,
             Asked::Mutation,
             &[Pool::Priced, Pool::Writes],
         ),
         (
             Method::GET,
-            "/search/issues?q=x",
+            "/search/issues?q=x".to_owned(),
             false,
             Asked::Search,
             &[Pool::Search],
         ),
         (
             Method::POST,
-            "/app/installations/77/access_tokens",
+            crate::app::access_tokens_path(77),
             false,
             Asked::App,
             &[Pool::Calls],
         ),
         (
             Method::GET,
-            "/repos/acme/web/installation",
+            format!("{REPO_PATH}/installation"),
             false,
             Asked::App,
             &[Pool::Calls],
         ),
         (
             Method::GET,
-            "/orgs/acme/installation",
+            "/orgs/acme/installation".to_owned(),
             false,
             Asked::App,
             &[Pool::Calls],
@@ -400,21 +401,22 @@ fn each_kind_of_request_draws_on_its_pools() {
         // A file named `installation` is the code host's, and a write.
         (
             Method::PUT,
-            "/repos/acme/web/contents/docs/installation",
+            format!("{REPO_PATH}/contents/docs/installation"),
             false,
             Asked::Write,
             &[Pool::Calls, Pool::Writes],
         ),
+        // A file whose path ends as GraphQL's does is the project's, a read.
         (
             Method::GET,
-            "/repos/search/graphql",
+            format!("{REPO_PATH}/contents/search{GRAPHQL}"),
             false,
             Asked::Read,
             &[Pool::Calls],
         ),
     ];
     for (method, path, mutation, kind, pools) in table {
-        let asked = Asked::of(&method, path, mutation);
+        let asked = Asked::of(&method, &path, mutation);
         assert_eq!(asked, kind, "{method} {path}");
         assert_eq!(asked.pools(), pools, "{method} {path}");
         assert_eq!(asked.writes(), pools.contains(&Pool::Writes));

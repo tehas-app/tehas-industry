@@ -8,6 +8,11 @@
 //! the credential its actor resolved to when it was made. It is `Send` and
 //! not `Sync`: it serves one task. The site is shared in an `Arc`.
 //!
+//! `Site::until` gives a view of the site: the same meter, holds, store and
+//! keyring, whose handles stop at the earlier of the pass's length and the
+//! view's `until`. Past a handle's deadline every call answers
+//! `Unavailable { Timeout, sent: No }` with no request.
+//!
 //! Each request is counted in the meter by caller, port and pool. Once
 //! GitHub says a holder's pool is spent, the site holds that holder's
 //! requests in the pool until the reset, answering `Spent` with no request,
@@ -20,10 +25,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tehas_ports::{
-    AccountId, Actor, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
+    AccountId, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
     DeployCredential, Got, Holder, HolderId, Identity, Keyring as _, Links, Mark, MeterRow,
-    Outcome, PersonKey, Pool, PortName, Realm, Refusal, Report, Reports, Scope, Secret, Setup,
-    Site, SiteId, Split, TicketWrites, Tickets, Token, TokenStore,
+    Outcome, Passing, PersonKey, Pool, PortName, Realm, Refusal, Report, Reports, Scope, Secret,
+    Sent, Setup, Site, SiteId, Split, TicketWrites, Tickets, Token, TokenStore,
 };
 use tokio::runtime::Handle as Runtime;
 
@@ -85,8 +90,15 @@ impl Options {
 /// Calls and points by caller, port and pool.
 type Meter = HashMap<(Caller, PortName, Pool), (u32, u32)>;
 
-/// The `Site` of one project on GitHub.
-pub(crate) struct GitHub(Arc<Shared>);
+/// The `Site` of one project on GitHub, or a view of it with a deadline
+/// (`Site::until`): the view shares the site's meter, holds, tokens and
+/// keyring, and each handle it makes stops at the earlier of the pass's
+/// length and `until`.
+pub(crate) struct GitHub {
+    shared: Arc<Shared>,
+    /// The view's deadline, None for the site itself.
+    until: Option<At>,
+}
 
 /// What a site and its handles share.
 pub(crate) struct Shared {
@@ -135,7 +147,7 @@ impl GitHub {
                 }
             }
         };
-        Ok(Arc::new(GitHub(Arc::new(Shared {
+        let shared = Arc::new(Shared {
             owner: owner.to_owned(),
             name: name.to_owned(),
             site: SiteId::new(format!("{owner}/{name}")),
@@ -148,11 +160,28 @@ impl GitHub {
             sign_in_client: options.sign_in_client,
             meter: Mutex::default(),
             holds: Mutex::default(),
-        }))))
+        });
+        Ok(Arc::new(GitHub {
+            shared,
+            until: None,
+        }))
     }
 
     pub(crate) fn shared(&self) -> &Arc<Shared> {
-        &self.0
+        &self.shared
+    }
+
+    /// The same site seen with the deadline `until`, kept as the earlier
+    /// of it and this view's own: a view of a view never runs later.
+    pub(crate) fn until_at(&self, until: At) -> Arc<GitHub> {
+        let until = match self.until {
+            Some(own) if own <= until => own,
+            _ => until,
+        };
+        Arc::new(GitHub {
+            shared: Arc::clone(&self.shared),
+            until: Some(until),
+        })
     }
 
     /// A handle of `port` for `by`, bound to `deadline`, or the outcome
@@ -172,14 +201,14 @@ impl GitHub {
             // A port this copy does not know is served by no realm.
             _ => return Err(Outcome::Refused(Refusal::Unsupported)),
         };
-        if needs.is_some_and(|r| !self.0.realms.contains(&r))
-            || (port == PortName::Board && self.0.realms.len() < 2)
+        if needs.is_some_and(|r| !self.shared.realms.contains(&r))
+            || (port == PortName::Board && self.shared.realms.len() < 2)
         {
             return Err(Outcome::Refused(Refusal::Unsupported));
         }
-        let cred = self.0.resolve(by, port, write)?;
+        let cred = self.shared.resolve(by, port, write)?;
         Ok(Handle {
-            shared: Arc::clone(&self.0),
+            shared: Arc::clone(&self.shared),
             cred,
             caller,
             port,
@@ -189,8 +218,18 @@ impl GitHub {
         })
     }
 
-    fn deadline(&self) -> Instant {
-        Instant::now() + self.0.pass
+    /// The deadline of a handle or a pass made now: the site's pass length
+    /// from now, or this view's `until` when that comes first. `until` is
+    /// a time of the site's clock, in seconds; one at or before now is a
+    /// deadline already past.
+    pub(crate) fn deadline(&self) -> Instant {
+        let now = Instant::now();
+        let pass = now + self.shared.pass;
+        let Some(until) = self.until else {
+            return pass;
+        };
+        let left = u64::try_from(until.secs().saturating_sub(net::now())).unwrap_or(0);
+        pass.min(now + Duration::from_secs(left))
     }
 
     /// An identity handle bound to `deadline`.
@@ -382,6 +421,18 @@ impl Handle {
         Ok(answer)
     }
 
+    /// Past the handle's deadline, every call answers a timeout that was
+    /// never sent, one answered from a kept or given token too.
+    pub(crate) fn within(&self) -> Got<()> {
+        if Instant::now() >= self.deadline {
+            return Err(Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            });
+        }
+        Ok(())
+    }
+
     /// Counts an outcome this handle met, for the pass to log once.
     pub(crate) fn report(&mut self, outcome: &Outcome) {
         if let Some(r) = self
@@ -413,7 +464,7 @@ impl Reports for Handle {
 
 impl Site for GitHub {
     fn realms(&self) -> &[Realm] {
-        &self.0.realms
+        &self.shared.realms
     }
 
     fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
@@ -449,7 +500,7 @@ impl Site for GitHub {
     }
 
     fn meter(&self) -> Vec<MeterRow> {
-        let meter = lock(&self.0.meter);
+        let meter = lock(&self.shared.meter);
         let mut rows: Vec<MeterRow> = meter
             .iter()
             .map(|((caller, port, pool), (calls, points))| {
@@ -467,6 +518,10 @@ impl Site for GitHub {
     /// words); `""` for a mark with no word, which is never written.
     fn mark_name(&self, mark: &Mark) -> String {
         super::words::mark_name(mark)
+    }
+
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        self.until_at(until)
     }
 }
 
