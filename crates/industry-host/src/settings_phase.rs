@@ -413,7 +413,7 @@ fn secrets<R: Runner, P: Prompt>(
         // The loop reads the App's key and ID from the same layer; a
         // restart of it stops no cycle, so any change restarts it.
         mark_stale(l.loop_stale())?;
-        creds::write(r, l, &layer, &text)?;
+        creds::write(r, l, &layer, &text, say)?;
         say("the secrets: written");
     }
     let app_key = no_app && settings::app_key(&before).is_ok();
