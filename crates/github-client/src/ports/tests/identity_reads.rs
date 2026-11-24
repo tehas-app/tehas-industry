@@ -616,3 +616,30 @@ fn past_the_deadline_every_identity_read_times_out_with_no_request() {
     p.all_asked();
     assert_eq!(p.calls(Pool::Calls), 0);
 }
+
+/// An App and an organisation of one slug, as tehas-app's are: the
+/// organisation `tehas-app` (344514095) and the App's bot account
+/// `tehas-app[bot]` (347290281). The bot is found by its full login alone;
+/// the bare slug names the organisation, which is no account a login
+/// resolves to (I4 slice 16: millwright asks the full login, never the
+/// slug folded from it).
+#[test]
+fn an_apps_bot_is_found_by_its_full_login_when_an_organisation_has_its_slug() {
+    let org = r#"{"login":"tehas-app","id":344514095,"type":"Organization"}"#;
+    let bot = r#"{"login":"tehas-app[bot]","id":347290281,"type":"Bot"}"#;
+    let full = played(vec![users("tehas-app%5Bbot%5D").step(ok(bot))]);
+    let a = full
+        .identity(&ours())
+        .account_by_login(&Login::new("tehas-app[bot]"))
+        .expect("the App's bot by its full login");
+    full.all_asked();
+    assert_eq!(a.kind, AccountKind::Bot);
+    assert_eq!(a.id, Some(id("347290281")));
+    let bare = played(vec![users("tehas-app").step(ok(org))]);
+    assert_eq!(
+        bare.identity(&ours())
+            .account_by_login(&Login::new("tehas-app")),
+        Err(Outcome::NotFound),
+        "the bare slug is the organisation's, never the bot's"
+    );
+}

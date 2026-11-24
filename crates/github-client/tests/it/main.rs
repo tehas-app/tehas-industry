@@ -6,6 +6,7 @@ mod anonymous;
 mod app;
 mod cache;
 mod client;
+mod gh_login;
 mod http;
 mod legacy;
 mod limit;

@@ -4,7 +4,8 @@
     {
       "Asked": {
         "method": "GET",
-        "path": "/repos/tehas-app/tehas-factory/commits/1641015e605f6dcd998166bb3857712e335db7f1/check-runs?filter=latest&per_page=100&page=1&check_name=gate",
+        "path": "/repos/tehas-app/tehas-factory/commits/1641015e605f6dcd998166bb3857712e335db7f1/check-runs?filter=all&per_page=100&page=1&check_name=gate",
+        "bearer": false,
         "answer": {
           "Answer": {
             "status": 200,
@@ -23,11 +24,11 @@
               ],
               [
                 "x-ratelimit-remaining",
-                "49"
+                "50"
               ],
               [
                 "x-ratelimit-reset",
-                "1795511917"
+                "1795525108"
               ],
               [
                 "x-ratelimit-resource",
@@ -35,7 +36,7 @@
               ],
               [
                 "x-ratelimit-used",
-                "11"
+                "10"
               ]
             ],
             "body": "{\"total_count\":1,\"check_runs\":[{\"id\":138060727344,\"name\":\"gate\",\"node_id\":\"CR_kwDOVB1zmM8AAAAgJQ-EMA\",\"head_sha\":\"1641015e605f6dcd998166bb3857712e335db7f1\",\"external_id\":\"8c7283f5-98aa-5d16-8aec-a630d53feadc\",\"url\":\"https://api.github.com/repos/tehas-app/tehas-factory/check-runs/138060727344\",\"html_url\":\"https://github.com/tehas-app/tehas-factory/actions/runs/45279734959/job/138060727344\",\"details_url\":\"https://github.com/tehas-app/tehas-factory/actions/runs/45279734959/job/138060727344\",\"status\":\"completed\",\"conclusion\":\"success\",\"started_at\":\"2026-11-23T22:26:47Z\",\"completed_at\":\"2026-11-23T22:41:35Z\",\"output\":{\"title\":null,\"summary\":null,\"text\":null,\"annotations_count\":0,\"annotations_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/check-runs/138060727344/annotations\"},\"check_suite\":{\"id\":122528576955},\"app\":{\"id\":15368,\"client_id\":\"Iv1.05c79e9ad1f6bdfa\",\"slug\":\"github-actions\",\"node_id\":\"MDM6QXBwMTUzNjg=\",\"owner\":{\"login\":\"github\",\"id\":9919,\"node_id\":\"MDEyOk9yZ2FuaXphdGlvbjk5MTk=\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/9919?v=4\",\"gravatar_id\":\"\",\"url\":\"https://api.github.com/users/github\",\"html_url\":\"https://github.com/github\",\"followers_url\":\"https://api.github.com/users/github/followers\",\"following_url\":\"https://api.github.com/users/github/following{/other_user}\",\"gists_url\":\"https://api.github.com/users/github/gists{/gist_id}\",\"starred_url\":\"https://api.github.com/users/github/starred{/owner}{/repo}\",\"subscriptions_url\":\"https://api.github.com/users/github/subscriptions\",\"organizations_url\":\"https://api.github.com/users/github/orgs\",\"repos_url\":\"https://api.github.com/users/github/repos\",\"events_url\":\"https://api.github.com/users/github/events{/privacy}\",\"received_events_url\":\"https://api.github.com/users/github/received_events\",\"type\":\"Organization\",\"user_view_type\":\"public\",\"site_admin\":false},\"name\":\"GitHub Actions\",\"description\":\"Automate your workflow from idea to production\",\"external_url\":\"https://help.github.com/en/actions\",\"html_url\":\"https://github.com/apps/github-actions\",\"created_at\":\"2018-07-30T09:30:17Z\",\"updated_at\":\"2026-06-18T16:17:48Z\",\"permissions\":{\"actions\":\"write\",\"administration\":\"read\",\"artifact_metadata\":\"write\",\"attestations\":\"write\",\"checks\":\"write\",\"code_quality\":\"write\",\"contents\":\"write\",\"copilot_requests\":\"write\",\"deployments\":\"write\",\"discussions\":\"write\",\"drives\":\"write\",\"issues\":\"write\",\"merge_queues\":\"write\",\"metadata\":\"read\",\"models\":\"read\",\"packages\":\"write\",\"pages\":\"write\",\"pull_requests\":\"write\",\"repository_hooks\":\"write\",\"repository_projects\":\"write\",\"security_events\":\"write\",\"statuses\":\"write\",\"vulnerability_alerts\":\"read\"},\"events\":[\"branch_protection_rule\",\"check_run\",\"check_suite\",\"create\",\"delete\",\"deployment\",\"deployment_status\",\"discussion\",\"discussion_comment\",\"fork\",\"gollum\",\"issues\",\"issue_comment\",\"label\",\"merge_group\",\"milestone\",\"page_build\",\"public\",\"pull_request\",\"pull_request_review\",\"pull_request_review_comment\",\"push\",\"registry_package\",\"release\",\"repository\",\"repository_dispatch\",\"status\",\"watch\",\"workflow_dispatch\",\"workflow_run\"]},\"pull_requests\":[]}]}"
@@ -47,6 +48,7 @@
       "Asked": {
         "method": "GET",
         "path": "/repos/tehas-app/tehas-factory/commits/1641015e605f6dcd998166bb3857712e335db7f1/status?per_page=100&page=1",
+        "bearer": false,
         "answer": {
           "Answer": {
             "status": 200,
@@ -65,11 +67,11 @@
               ],
               [
                 "x-ratelimit-remaining",
-                "48"
+                "49"
               ],
               [
                 "x-ratelimit-reset",
-                "1795511917"
+                "1795525108"
               ],
               [
                 "x-ratelimit-resource",
@@ -77,7 +79,7 @@
               ],
               [
                 "x-ratelimit-used",
-                "12"
+                "11"
               ]
             ],
             "body": "{\"state\":\"pending\",\"statuses\":[],\"sha\":\"1641015e605f6dcd998166bb3857712e335db7f1\",\"total_count\":0,\"repository\":{\"id\":1411216280,\"node_id\":\"R_kgDOVB1zmA\",\"name\":\"tehas-factory\",\"full_name\":\"tehas-app/tehas-factory\",\"private\":false,\"owner\":{\"login\":\"tehas-app\",\"id\":344514095,\"node_id\":\"O_kgDOFIjeLw\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/344514095?v=4\",\"gravatar_id\":\"\",\"url\":\"https://api.github.com/users/tehas-app\",\"html_url\":\"https://github.com/tehas-app\",\"followers_url\":\"https://api.github.com/users/tehas-app/followers\",\"following_url\":\"https://api.github.com/users/tehas-app/following{/other_user}\",\"gists_url\":\"https://api.github.com/users/tehas-app/gists{/gist_id}\",\"starred_url\":\"https://api.github.com/users/tehas-app/starred{/owner}{/repo}\",\"subscriptions_url\":\"https://api.github.com/users/tehas-app/subscriptions\",\"organizations_url\":\"https://api.github.com/users/tehas-app/orgs\",\"repos_url\":\"https://api.github.com/users/tehas-app/repos\",\"events_url\":\"https://api.github.com/users/tehas-app/events{/privacy}\",\"received_events_url\":\"https://api.github.com/users/tehas-app/received_events\",\"type\":\"Organization\",\"user_view_type\":\"public\",\"site_admin\":false},\"html_url\":\"https://github.com/tehas-app/tehas-factory\",\"description\":\"A software factory on pi-rukas: GitHub issues in, reviewed pull requests out, on self-hosted models.\",\"fork\":false,\"url\":\"https://api.github.com/repos/tehas-app/tehas-factory\",\"forks_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/forks\",\"keys_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/keys{/key_id}\",\"collaborators_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/collaborators{/collaborator}\",\"teams_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/teams\",\"hooks_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/hooks\",\"issue_events_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/issues/events{/number}\",\"events_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/events\",\"assignees_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/assignees{/user}\",\"branches_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/branches{/branch}\",\"tags_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/tags\",\"blobs_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/git/blobs{/sha}\",\"git_tags_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/git/tags{/sha}\",\"git_refs_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/git/refs{/sha}\",\"trees_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/git/trees{/sha}\",\"statuses_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/statuses/{sha}\",\"languages_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/languages\",\"stargazers_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/stargazers\",\"contributors_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/contributors\",\"subscribers_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/subscribers\",\"subscription_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/subscription\",\"commits_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/commits{/sha}\",\"git_commits_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/git/commits{/sha}\",\"comments_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/comments{/number}\",\"issue_comment_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/issues/comments{/number}\",\"contents_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/contents/{+path}\",\"compare_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/compare/{base}...{head}\",\"merges_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/merges\",\"archive_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/{archive_format}{/ref}\",\"downloads_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/downloads\",\"issues_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/issues{/number}\",\"pulls_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/pulls{/number}\",\"milestones_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/milestones{/number}\",\"notifications_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/notifications{?since,all,participating}\",\"labels_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/labels{/name}\",\"releases_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/releases{/id}\",\"deployments_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/deployments\"},\"commit_url\":\"https://api.github.com/repos/tehas-app/tehas-factory/commits/1641015e605f6dcd998166bb3857712e335db7f1\",\"url\":\"https://api.github.com/repos/tehas-app/tehas-factory/commits/1641015e605f6dcd998166bb3857712e335db7f1/status\"}"

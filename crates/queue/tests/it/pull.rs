@@ -121,3 +121,36 @@ fn the_branch_of_a_cycle_names_its_issue() {
     assert_eq!(issue_of("takeover/issue-7"), None);
     assert_eq!(issue_of("feature/issue-"), None);
 }
+
+/// The rule on marks says what it says on labels, for every set of the
+/// four labels it reads on the issue and on the pull request.
+#[test]
+fn the_rule_on_marks_is_the_rule_on_labels() {
+    use queue::pull::{STATE_MARKS, mark_of, wanted_of};
+    use tehas_ports::{Mark as M, State};
+    let words = [
+        (RUNNING, M::State(State::Running)),
+        (NEEDS, M::State(State::NeedsPerson)),
+        ("tehas:awaiting-merge", M::State(State::AwaitingMerge)),
+        (REFRESHING, M::State(State::Refreshing)),
+    ];
+    let sets: Vec<Vec<usize>> = (0..16u8)
+        .map(|bits| (0..4).filter(|i| bits & (1 << i) != 0).collect())
+        .collect();
+    for issue in &sets {
+        for pull in &sets {
+            let names = |s: &[usize]| labels(&s.iter().map(|&i| words[i].0).collect::<Vec<_>>());
+            let marks = |s: &[usize]| s.iter().map(|&i| words[i].1.clone()).collect::<Vec<_>>();
+            assert_eq!(
+                mark_of(&marks(issue), &marks(pull)),
+                mark(&names(issue), &names(pull))
+            );
+            let want = wanted(&names(issue), &names(pull));
+            let typed = wanted_of(&marks(issue), &marks(pull));
+            assert_eq!(
+                typed.map(|m| STATE_LABELS[STATE_MARKS.iter().position(|s| *s == m).unwrap()]),
+                want
+            );
+        }
+    }
+}

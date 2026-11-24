@@ -1,15 +1,17 @@
-//! Overlap: the paths an issue names, where they meet a change's, and the
-//! command against a fake GitHub of the test's own.
+//! Overlap: the paths an issue names, where they meet a change's,
+//! `overlap::line` on tehas's fake site as the operator (I4 slice 16),
+//! and the command's own failures.
 
-use crate::github_reach;
+use crate::unreached;
 
-use std::process::{Command, Output};
+use std::sync::Arc;
 
-use millwright::github::{LINE_MAX, line_query};
-use millwright::overlap::{Found, Kind, Line, Pull, Running, meets, overlap, paths, shared};
-use serde_json::{Value, json};
-use testing::TestDir;
-use testing::fake_http::Fake;
+use millwright::Said;
+use millwright::overlap::{
+    self, Change, FILES_MAX, Found, Kind, LINE_MAX, Line, Running, meets, overlap, paths, shared,
+};
+use tehas_ports::fake::{BlueprintsOp, BoardOp, ChangeSpec, FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::{Act, At, Mark, Pool, Site, State};
 
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
@@ -95,28 +97,28 @@ fn line() -> Line {
         ],
         pulls: vec![
             // Closes the running #11, so its files are #11's.
-            Pull {
+            Change {
                 number: 20,
                 files: v(&["libexec/work", "docs/x.md"]),
                 closes: vec![11],
             },
-            Pull {
+            Change {
                 number: 21,
                 files: v(&["libexec/work"]),
                 closes: vec![],
             },
-            Pull {
+            Change {
                 number: 22,
                 files: v(&["README.md"]),
                 closes: vec![],
             },
-            Pull {
+            Change {
                 number: 24,
                 files: v(&["lib/config.sh"]),
                 closes: vec![15],
             },
             // The issue's own pull request.
-            Pull {
+            Change {
                 number: 23,
                 files: v(&["lib/config.sh"]),
                 closes: vec![12],
@@ -174,179 +176,171 @@ fn the_issue_itself_and_a_body_without_paths_overlap_nothing() {
     assert!(overlap(12, &l).is_empty());
 }
 
-// The command, with a fake GitHub that answers from a value or fails.
+// `overlap::line` on tehas's fake site, as the operator.
 
-struct Stub {
-    dir: TestDir,
-    fake: Fake,
+const RUNNING: Mark = Mark::State(State::Running);
+const READY: Mark = Mark::Act(Act::Approve);
+
+/// acme/web, where issue 12 changes `lib/config.sh` and `libexec/`.
+fn world() -> World {
+    World::new()
+        .named("acme/web")
+        .ticket(12, |t| t.text("Change `lib/config.sh` and `libexec/`."))
 }
 
-fn stub(name: &str, answer: Option<&Value>) -> Stub {
-    let answer = answer.cloned();
-    Stub {
-        dir: github_reach::dir(&format!("industry-millwright-overlap-{name}")),
-        fake: github_reach::start(move |_| github_reach::graphql(answer.as_ref())),
+fn site(w: &World) -> Arc<dyn Site> {
+    Arc::new(FakeSite::new(w))
+}
+
+async fn found(w: &World) -> Vec<String> {
+    let line = overlap::line(&site(w), &Said::default(), 12).await.unwrap();
+    overlap(12, &line).iter().map(Found::line).collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn line_reads_the_body_the_running_the_ready_and_the_open_changes() {
+    let w = world()
+        .ticket(10, |t| t.text("Edits `lib/config.sh`.").mark(RUNNING))
+        .ticket(13, |t| t.text("Edits `libexec/work`.").mark(READY))
+        .ticket(14, |t| t.text("Edits `lib/config.sh`."))
+        .change(21, "work-21", |c| c.file("README.md", 1, 0).closes(10));
+    let line = overlap::line(&site(&w), &Said::default(), 12)
+        .await
+        .unwrap();
+    assert_eq!(line.body, "Change `lib/config.sh` and `libexec/`.");
+    assert_eq!(
+        line.running,
+        [Running {
+            number: 10,
+            body: "Edits `lib/config.sh`.".into()
+        }]
+    );
+    assert_eq!(
+        line.ready.iter().map(|r| r.number).collect::<Vec<_>>(),
+        [13]
+    );
+    assert_eq!(
+        line.pulls,
+        [Change {
+            number: 21,
+            files: v(&["README.md"]),
+            closes: vec![10],
+        }]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn no_overlap_is_no_line() {
+    let w = world()
+        .ticket(10, |t| t.text("Edits `docs/x.md`.").mark(RUNNING))
+        .change(20, "work-20", |c| c.file("README.md", 1, 0));
+    assert!(found(&w).await.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_overlap_with_a_running_cycle() {
+    let w = world().ticket(10, |t| t.text("Edits `lib/config.sh`.").mark(RUNNING));
+    assert_eq!(found(&w).await, ["running #10 lib/config.sh"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_overlap_with_a_ready_issue_and_not_with_itself() {
+    let w = world()
+        .ticket(12, |t| t.mark(READY))
+        .ticket(13, |t| t.text("Edits `lib/config.sh`.").mark(READY));
+    assert_eq!(found(&w).await, ["ready #13 lib/config.sh"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_overlap_with_an_open_pull_request() {
+    let w = world().change(21, "work-21", |c| {
+        c.file("libexec/work", 1, 0)
+            .file("libexec/status", 1, 0)
+            .file("README.md", 1, 0)
+    });
+    assert_eq!(found(&w).await, ["pull #21 libexec/status libexec/work"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_issue_that_is_not_there_fails_the_read() {
+    let got = overlap::line(&site(&world()), &Said::default(), 99).await;
+    assert!(got.is_err(), "{got:?}");
+}
+
+/// A pull request's files read whole up to GitHub's own most: one past it
+/// fails the read, never a short list that would miss an overlap.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pull_request_past_the_files_bound_fails_the_read() {
+    let files =
+        |n: u32| move |c: ChangeSpec| (0..n).fold(c, |c, i| c.file(&format!("src/f{i}.rs"), 1, 0));
+    let w = world().change(21, "work-21", files(FILES_MAX));
+    let line = overlap::line(&site(&w), &Said::default(), 12)
+        .await
+        .unwrap();
+    assert_eq!(line.pulls[0].files.len(), FILES_MAX as usize);
+    let w = world().change(21, "work-21", files(FILES_MAX + 1));
+    let got = overlap::line(&site(&w), &Said::default(), 12).await;
+    assert!(got.is_err(), "{:?}", got.map(|l| l.pulls[0].files.len()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_line_past_its_bound_fails_the_read() {
+    let mut w = world();
+    for n in 1..=u64::from(LINE_MAX) + 1 {
+        w = w.change(100 + n, &format!("work-{n}"), |c| c);
+    }
+    assert!(
+        overlap::line(&site(&w), &Said::default(), 12)
+            .await
+            .is_err()
+    );
+    let mut w = world();
+    for n in 1..=u64::from(LINE_MAX) + 1 {
+        w = w.ticket(100 + n, |t| t.mark(READY));
+    }
+    assert!(
+        overlap::line(&site(&w), &Said::default(), 12)
+            .await
+            .is_err()
+    );
+}
+
+/// A read the budget or the clock stopped fails closed: no line is never
+/// "no overlap".
+#[tokio::test(flavor = "current_thread")]
+async fn a_read_that_fails_fails_closed() {
+    let w = world().ticket(10, |t| t.text("Edits `lib/config.sh`.").mark(RUNNING));
+    let spent = Fault::Spent {
+        pool: Pool::Priced,
+        until: At::new(2_000_000),
+    };
+    for (op, fault) in [
+        (Op::Board(BoardOp::OpenWork), spent),
+        (Op::Board(BoardOp::OpenChanges), Fault::Timeout),
+        (Op::Blueprints(BlueprintsOp::Blueprint), Fault::Timeout),
+    ] {
+        let s: Arc<dyn Site> = Arc::new(Faulty::new(FakeSite::new(&w)).on(op, fault));
+        let got = overlap::line(&s, &Said::default(), 12).await;
+        assert!(got.is_err(), "{op:?}: {got:?}");
     }
 }
 
-fn run(d: &Stub, args: &[&str]) -> Output {
-    github_reach::reach(
-        &mut Command::new(env!("CARGO_BIN_EXE_industry-millwright")),
-        &d.dir,
-        &d.fake,
-    )
-    .args(args)
-    .output()
-    .unwrap()
-}
-
-fn answer(running: Value, pulls: Value) -> Value {
-    answer_with_ready(running, json!([]), pulls)
-}
-
-fn answer_with_ready(running: Value, ready: Value, pulls: Value) -> Value {
-    json!({"data": {"repository": {
-        "issue": {"body": "Change `lib/config.sh` and `libexec/`."},
-        "running": {"totalCount": running.as_array().unwrap().len(), "nodes": running},
-        "ready": {"totalCount": ready.as_array().unwrap().len(), "nodes": ready},
-        "pullRequests": {"totalCount": pulls.as_array().unwrap().len(), "nodes": pulls},
-    }}})
-}
-
-fn pull(number: u64, files: &[&str], closes: &[u64]) -> Value {
-    json!({
-        "number": number,
-        "files": {"totalCount": files.len(), "nodes": files.iter().map(|f| json!({"path": f})).collect::<Vec<_>>()},
-        "closingIssuesReferences": {"nodes": closes.iter().map(|n| json!({"number": n})).collect::<Vec<_>>()},
-    })
-}
-
-#[test]
-fn no_overlap_exits_0() {
-    let a = answer(
-        json!([{"number": 10, "body": "Edits `docs/x.md`."}]),
-        json!([pull(20, &["README.md"], &[])]),
-    );
-    let d = stub("none", Some(&a));
-    let out = run(&d, &["overlap", "--repo", "o/r", "12"]);
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert!(out.stdout.is_empty());
-    let (vars, _) = &github_reach::queries(&d.fake)[0];
-    assert_eq!(vars, &json!({"owner": "o", "name": "r", "n": 12}));
-}
-
-#[test]
-fn an_overlap_with_a_running_cycle_exits_1() {
-    let a = answer(
-        json!([{"number": 10, "body": "Edits `lib/config.sh`."}]),
-        json!([]),
-    );
-    let out = run(
-        &stub("running", Some(&a)),
-        &["overlap", "--repo", "o/r", "12"],
-    );
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "running #10 lib/config.sh\n"
-    );
-}
-
-#[test]
-fn an_overlap_with_an_open_pull_request_exits_1() {
-    let a = answer(
-        json!([]),
-        json!([pull(21, &["libexec/work", "libexec/status"], &[])]),
-    );
-    let out = run(&stub("pull", Some(&a)), &["overlap", "--repo", "o/r", "12"]);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "pull #21 libexec/status libexec/work\n"
-    );
-}
+// The command, with no GitHub to reach.
 
 #[test]
 fn an_unreadable_line_exits_2() {
-    let out = run(&stub("fails", None), &["overlap", "--repo", "o/r", "12"]);
+    let d = unreached::dir("industry-millwright-overlap-unread");
+    let out = unreached::command(&d)
+        .args(["overlap", "--repo", "o/r", "12"])
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(2), "{out:?}");
-    let missing = json!({"data": {"repository": {"issue": null,
-        "running": {"totalCount": 0, "nodes": []}, "ready": {"totalCount": 0, "nodes": []},
-        "pullRequests": {"totalCount": 0, "nodes": []}}}});
-    let out = run(
-        &stub("missing", Some(&missing)),
-        &["overlap", "--repo", "o/r", "12"],
-    );
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no such issue"));
-    let long = json!({"data": {"repository": {"issue": {"body": "`a.rs`"},
-        "running": {"totalCount": 0, "nodes": []}, "ready": {"totalCount": 0, "nodes": []},
-        "pullRequests": {"totalCount": 101, "nodes": []}}}});
-    let out = run(
-        &stub("long", Some(&long)),
-        &["overlap", "--repo", "o/r", "12"],
-    );
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    let long_ready = json!({"data": {"repository": {"issue": {"body": "`a.rs`"},
-        "running": {"totalCount": 0, "nodes": []}, "ready": {"totalCount": 101, "nodes": []},
-        "pullRequests": {"totalCount": 0, "nodes": []}}}});
-    let out = run(
-        &stub("long-ready", Some(&long_ready)),
-        &["overlap", "--repo", "o/r", "12"],
-    );
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-}
-
-#[test]
-fn an_overlap_with_a_ready_issue_exits_1() {
-    let a = answer_with_ready(
-        json!([]),
-        json!([{"number": 12, "body": "Itself: `lib/config.sh`."},
-               {"number": 13, "body": "Edits `lib/config.sh`."}]),
-        json!([]),
-    );
-    let out = run(
-        &stub("ready", Some(&a)),
-        &["overlap", "--repo", "o/r", "12"],
-    );
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "ready #13 lib/config.sh\n"
-    );
-}
-
-#[test]
-fn an_issue_without_paths_exits_3() {
-    let mut a = answer(
-        json!([{"number": 10, "body": "Edits `lib/config.sh`."}]),
-        json!([]),
-    );
-    a["data"]["repository"]["issue"]["body"] = json!("No paths named.");
-    let out = run(
-        &stub("nopaths", Some(&a)),
-        &["overlap", "--repo", "o/r", "12"],
-    );
-    assert_eq!(out.status.code(), Some(3), "{out:?}");
     assert!(out.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing compared"));
-}
-
-#[test]
-fn the_query_reads_as_many_as_it_checks() {
-    let q = line_query();
-    let page = format!("first: {LINE_MAX})");
-    let connections: Vec<&str> = q
-        .lines()
-        .filter(|l| l.contains("issues(") || l.contains("pullRequests("))
-        .collect();
-    assert_eq!(connections.len(), 3, "{q}");
-    assert!(connections.iter().all(|l| l.contains(&page)), "{q}");
 }
 
 #[test]
 fn bad_arguments_exit_64() {
-    let d = stub("args", Some(&answer(json!([]), json!([]))));
+    let d = unreached::dir("industry-millwright-overlap-args");
     for args in [
         &["overlap", "12"][..],
         &["overlap", "--repo", "o/r"],
@@ -357,11 +351,7 @@ fn bad_arguments_exit_64() {
         &["nope", "--repo", "o/r", "12"],
         &[],
     ] {
-        let out = run(&d, args);
+        let out = unreached::command(&d).args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(64), "{args:?}: {out:?}");
     }
-    assert!(
-        d.fake.seen().is_empty(),
-        "GitHub was asked on a bad argument"
-    );
 }
