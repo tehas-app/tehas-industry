@@ -12,7 +12,6 @@ use workshop_sync::github::{self, QueueSite};
 use crate::support;
 
 const REPO: &str = "acme/acme-web";
-/// The App's login, as GraphQL names it.
 
 /// The organisation's kinds: Task, Bug and Feature, as the options query
 /// gave them.
