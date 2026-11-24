@@ -48,7 +48,9 @@ base64 = "0.22"
 bytes = "1"
 calamine = { version = "0.38.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-comrak = { version = "0.28", default-features = false }
+# Pinned: github-client's marker oracle holds its reader to a corpus
+# recorded with this comrak (src/ports/tests/markers_oracle.rs).
+comrak = { version = "=0.28.0", default-features = false }
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http-body = "1"

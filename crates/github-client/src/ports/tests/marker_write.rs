@@ -5,15 +5,19 @@
 //! where 1.0's writer is out of this crate's reach, its expected bytes are
 //! copied with the file and line they come from, the word from the table.
 
+use std::num::NonZeroU64;
+
 use tehas_ports::{
-    BlueprintNo, FinishMarker, FinishResult, MarkName, Marker, MarkerEdit, MarkerKey, MarkerKind,
-    MillwrightAction, MillwrightMarker,
+    BlueprintNo, FinishMarker, FinishResult, LastAttemptMarker, MarkName, Marker, MarkerEdit,
+    MarkerKey, MarkerKind, MillwrightAction, MillwrightMarker, Outcome, Ref, Refusal, Sha256,
+    TicketKey,
 };
 
 use super::super::marker_text::{ASKED, ASKED_FIELD, HOLD, OM, OM_FINGERPRINT, OM_WORD, read};
 use super::super::marker_write::{Place, edit, foreign_text, laid_out, place, render, write};
 use super::super::words::{marker_row_of, marker_text};
 use super::marker_text::every_kind;
+use super::markers_oracle::{Class, oracle};
 
 fn no(n: u64) -> BlueprintNo {
     BlueprintNo::new(n).unwrap()
@@ -332,6 +336,19 @@ const OPEN_ENDINGS: &[&str] = &[
     "    indented",
 ];
 
+/// That comrak, the oracle of where GitHub shows a marker, holds every
+/// occurrence of `m`'s word in `body` as hidden HTML: the reader's own
+/// read back is not the only judge of a posted restraint.
+fn hidden(m: &Marker, body: &str) {
+    let words = render(m).unwrap();
+    let word = words.split(' ').nth(1).unwrap();
+    let classes = oracle(body, word);
+    assert!(
+        !classes.is_empty() && classes.iter().all(|c| *c == Class::Live),
+        "{m:?} posted as {classes:?}: {body:?}"
+    );
+}
+
 /// Whether each write and each in-place edit of `m` after each open
 /// ending is posted: a body posted with `m` dead panics. A dead read of a
 /// restraint makes the factory do more, so the writer reads the whole
@@ -345,6 +362,7 @@ fn outcomes(m: &Marker) -> Vec<(&'static str, bool, bool)> {
                 read(body, Some(no(7))).markers.contains(m),
                 "{m:?} written dead after {text:?}: {body:?}"
             );
+            hidden(m, body);
         }
         let asked = MarkerEdit {
             set: vec![m.clone()],
@@ -356,6 +374,7 @@ fn outcomes(m: &Marker) -> Vec<(&'static str, bool, bool)> {
                 read(body, Some(no(7))).markers.contains(m),
                 "{m:?} edited in dead after {text:?}: {body:?}"
             );
+            hidden(m, body);
         }
         out.push((*text, written.is_ok(), matches!(edited, Ok(Some(_)))));
     }
@@ -385,4 +404,103 @@ fn a_restraint_after_an_unclosed_fence_is_refused() {
             }
         }
     }
+}
+
+fn unsupported() -> Outcome {
+    Outcome::Refused(Refusal::Unsupported)
+}
+
+/// A text to replace found once, but across a comment the reader holds as
+/// a marker (unknown here), is refused: replacing it there would rewrite
+/// the marker's bytes. The same edit with the marker on its own line away
+/// from the text is made.
+#[test]
+fn a_text_replaced_across_a_markers_bytes_is_refused() {
+    // A comment of ours with a word no row has, from the rows' wrapper.
+    let w = super::super::marker_text::wrap().unwrap();
+    let unknown = |words: &str| format!("{}{}zzz {words}{}", w.open, w.ours, w.close);
+    let across = format!("a\n{}\nb", unknown("a\nb "));
+    let back = read(&across, None);
+    assert_eq!(
+        (back.text.as_str(), back.markers),
+        ("a\nb", vec![Marker::Unknown])
+    );
+    assert_eq!(
+        edit(&across, Some("a\n b"), &MarkerEdit::default(), None),
+        Err(unsupported())
+    );
+    let away = format!("a\nb\n\n{}", unknown("c "));
+    assert_eq!(
+        edit(&away, Some("a\n b"), &MarkerEdit::default(), None),
+        Ok(Some(format!("a\n b\n\n{}", unknown("c "))))
+    );
+}
+
+/// The same across a marker that reads: a last attempt's note holds the
+/// text the reader leaves around the block.
+#[test]
+fn a_text_replaced_across_a_readable_markers_bytes_is_refused() {
+    let mut last = LastAttemptMarker::new(Sha256::new("b".repeat(64)).unwrap());
+    last.note = "a\nb".to_owned();
+    let m = Marker::LastAttempt(last);
+    let body = format!("a\n{}\nb", render(&m).unwrap());
+    let back = read(&body, Some(no(7)));
+    assert_eq!((back.text.as_str(), back.markers), ("a\nb", vec![m]));
+    assert_eq!(
+        edit(&body, Some("a\n b"), &MarkerEdit::default(), Some(no(7))),
+        Err(unsupported())
+    );
+}
+
+/// Beside a marker that does not read, a set and a drop change only their
+/// own markers, in place, and the unreadable one stays byte for byte.
+#[test]
+fn a_set_and_a_drop_beside_an_unreadable_marker_are_made_in_place() {
+    let bad = marker_row_of(&MarkerKind::Question).unwrap().open;
+    let cleared = render(&Marker::HoldCleared).unwrap();
+    let blocked = Marker::Blocked {
+        by: vec![Ref::Here(TicketKey::Number(NonZeroU64::new(3).unwrap()))],
+    };
+    let by = render(&blocked).unwrap();
+    let was = format!("Words.\n\n{bad}\n{cleared}");
+    let both = MarkerEdit {
+        set: vec![blocked.clone()],
+        drop: vec![(MarkerKind::HoldCleared, None)],
+    };
+    assert_eq!(
+        edit(&was, None, &both, Some(no(7))),
+        Ok(Some(format!("Words.\n\n{bad}\n{by}")))
+    );
+    let set = MarkerEdit {
+        set: vec![blocked],
+        ..Default::default()
+    };
+    assert_eq!(
+        edit(&was, Some("New."), &set, Some(no(7))),
+        Ok(Some(format!("New.\n\n{bad}\n{cleared}\n{by}")))
+    );
+}
+
+/// A marker taken out of a CRLF body takes its own line end with it and
+/// leaves every other CR where it was.
+#[test]
+fn a_drop_from_a_crlf_body_keeps_its_line_ends() {
+    let cleared = render(&Marker::HoldCleared).unwrap();
+    let drop = MarkerEdit {
+        drop: vec![(MarkerKind::HoldCleared, None)],
+        ..Default::default()
+    };
+    let dropped = |body: String| edit(&body, None, &drop, Some(no(7)));
+    assert_eq!(
+        dropped(format!("Words.\r\n\r\n{cleared}\r\nMore.\r\n")),
+        Ok(Some("Words.\r\n\r\nMore.\r\n".to_owned()))
+    );
+    assert_eq!(
+        dropped(format!("Words.\r\n\r\n{cleared}")),
+        Ok(Some("Words.\r\n".to_owned()))
+    );
+    assert_eq!(
+        dropped(format!("Words. {cleared} more\r\nnext")),
+        Ok(Some("Words. more\r\nnext".to_owned()))
+    );
 }

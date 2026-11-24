@@ -214,6 +214,23 @@ pub(crate) fn located(
     body: &str,
     item: Option<BlueprintNo>,
 ) -> (Read, Vec<Option<(usize, usize)>>) {
+    let (read, at) = placed(body, item);
+    (read, at.into_iter().map(|p| p.span).collect())
+}
+
+/// Where a marker read stands in a body: the bytes taken out of the text
+/// for it (None when its words stay in the text), and the bytes its words
+/// cover either way, the whole comment from its opening for one that has
+/// a close, to its line's end for one that has none, and a hold's line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Placed {
+    pub(crate) span: Option<(usize, usize)>,
+    pub(crate) covers: (usize, usize),
+}
+
+/// [`located`], with the bytes each marker's words cover: an edit's text
+/// replaced over any of them would change a marker (`marker_write::edit`).
+pub(crate) fn placed(body: &str, item: Option<BlueprintNo>) -> (Read, Vec<Placed>) {
     let Some(wrap) = wrap() else {
         let read = Read {
             text: body.to_owned(),
@@ -232,9 +249,15 @@ pub(crate) fn located(
     found.extend(om);
     found.sort_by_key(|f| f.at);
     let spans: Vec<(usize, usize)> = found.iter().filter_map(|f| f.span).collect();
-    let (mut markers, at): (Vec<Marker>, Vec<Option<(usize, usize)>>) = found
+    let (mut markers, at): (Vec<Marker>, Vec<Placed>) = found
         .into_iter()
-        .filter_map(|f| Some((f.marker?, f.span)))
+        .filter_map(|f| {
+            let at = Placed {
+                span: f.span,
+                covers: f.shadow,
+            };
+            Some((f.marker?, at))
+        })
         .unzip();
     twice(&mut markers, rows);
     let read = Read {
@@ -306,7 +329,9 @@ fn asked(inner: &str) -> Option<Marker> {
 /// first, ends in the comment's close and holds only `field=value` words.
 /// A quoted hold is unreadable, not text, as 1.0 read it. GitHub keeps a
 /// comment typed in its web editor with CRLF endings; 1.0 took this line
-/// with `lines()`, which drops the `\r`.
+/// with `lines()`, which drops the `\r`. A byte order mark before the text
+/// is skipped, as CommonMark skips it: 1.0 read no hold behind one, and a
+/// hold missed is a restraint missed.
 ///
 /// The comment's opening and close come from slice 1's rows; a test there
 /// (`words::tests::every_row_of_both_tables_reads`) holds a row for every
@@ -319,6 +344,7 @@ pub(crate) fn project_line<'t>(text: &'t str, name: &MarkName) -> Option<(Marker
         };
         return Some((unreadable, text));
     };
+    let text = text.strip_prefix(BOM).unwrap_or(text);
     let open = format!("{}{}", wrap.open, name.as_str());
     let meant = text
         .lines()
@@ -359,15 +385,31 @@ fn hold(body: &str, lines: &[Line]) -> Option<Found> {
     let name = MarkName::new(HOLD).ok()?;
     let (marker, _) = project_line(body, &name)?;
     let first = lines.first()?;
-    let on_first = wrap().is_some_and(|w| body[first.start..first.end].starts_with(w.open));
-    let span = on_first.then_some((first.start, first.end));
+    let bom = if body[first.start..].starts_with(BOM) {
+        BOM.len_utf8()
+    } else {
+        0
+    };
+    // The mark goes out of the text with the hold's line.
+    let start = first.start;
+    let on_first = wrap().is_some_and(|w| body[start + bom..first.end].starts_with(w.open));
+    let span = on_first.then_some((start, first.end));
+    // A hold meant on a later line covers the first line that is not blank.
+    let meant = lines
+        .iter()
+        .find(|l| !body[l.start..l.end].trim().is_empty())
+        .map_or((0, 0), |l| (l.start, l.end));
     Some(Found {
-        at: if on_first { first.start } else { 0 },
+        at: if on_first { start } else { 0 },
         span,
-        shadow: span.unwrap_or((0, 0)),
+        shadow: span.unwrap_or(meant),
         marker: Some(marker),
     })
 }
+
+/// The byte order mark an editor may put before a text: no part of the
+/// first line's words, as CommonMark skips it.
+const BOM: char = '\u{feff}';
 
 /// om's fingerprint markers outside a quote and code: exactly the comment
 /// with `fingerprint=` and 16 lower-case hex digits, else unreadable of

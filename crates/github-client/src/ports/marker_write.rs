@@ -27,7 +27,7 @@
 use tehas_ports::{BlueprintNo, Got, MarkName, Marker, MarkerEdit, MarkerKind, Outcome, Refusal};
 
 use super::marker_text::{
-    ASKED, ASKED_FIELD, HOLD, OM, OM_FINGERPRINT, OM_WORD, Wrap, located, names, read, wrap,
+    ASKED, ASKED_FIELD, HOLD, OM, OM_FINGERPRINT, OM_WORD, Wrap, located, names, placed, read, wrap,
 };
 use super::words;
 
@@ -376,7 +376,11 @@ fn once(body: &str, what: &str) -> Option<usize> {
 /// `drop` is taken out: its own line, or its words and the one space beside
 /// them where it shares a line. A marker that does not read (unreadable,
 /// bare, unknown), another item's marker and a kept text stay byte for
-/// byte where they stand. None when the body would not change.
+/// byte where they stand. Besides what is asked, an edit may take the
+/// white space off the body's end when it adds a marker after the text (as
+/// 1.x did), joining the markers it adds with LF, and a blank line next to
+/// a line it takes out. An empty text leaves the markers alone. None when
+/// the body would not change.
 ///
 /// The whole result is read back: its markers must be the ones the body
 /// held, changed as asked, in order, and its text the one asked.
@@ -384,7 +388,9 @@ fn once(body: &str, what: &str) -> Option<usize> {
 /// that `render` refuses, a text beside a marker that is not as `kept`
 /// gives it, and a result that holds more comment openings of ours outside
 /// its typed markers than the body did. `Refused(Unsupported)`: a text to
-/// replace that does not stand in the body in one piece, a marker to
+/// replace that does not stand in the body in one piece or whose bytes
+/// overlap the bytes any marker's words cover (`marker_text::placed`:
+/// read or not, the whole comment of one), a marker to
 /// change whose words stay in the text, a second marker that would have to
 /// be the first line, or a result that does not read back as asked.
 pub(crate) fn edit(
@@ -398,13 +404,13 @@ pub(crate) fn edit(
         return Err(invalid());
     }
     let words = edit.set.iter().map(render).collect::<Got<Vec<String>>>()?;
-    let (before, at) = located(body, item);
+    let (before, placed) = placed(body, item);
     let mut slots: Vec<Slot> = before
         .markers
         .iter()
         .cloned()
-        .zip(at)
-        .map(|(m, s)| (m, s, true))
+        .zip(&placed)
+        .map(|(m, p)| (m, p.span, true))
         .collect();
     let leads = |m: &Marker| place(m) == Place::Lead;
     // Changes to the stored bytes: a range and what takes its place.
@@ -433,7 +439,18 @@ pub(crate) fn edit(
         }
         Some(t) => {
             let s = once(body, &before.text).ok_or_else(unsupported)?;
-            cuts.push((s, s + before.text.len(), t.to_owned()));
+            let e = s + before.text.len();
+            // The text found once may still lie across a marker's bytes, as
+            // in a comment the reader holds as a marker: replacing it there
+            // would change the marker.
+            let over = |(a, b): (usize, usize)| a < e && s < b;
+            if placed
+                .iter()
+                .any(|p| p.span.is_some_and(over) || over(p.covers))
+            {
+                return Err(unsupported());
+            }
+            cuts.push((s, e, t.to_owned()));
         }
         None => {}
     }

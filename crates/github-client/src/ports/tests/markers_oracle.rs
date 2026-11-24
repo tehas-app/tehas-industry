@@ -1,7 +1,8 @@
 //! The marker reader held to a CommonMark and GFM parser, comrak, as the
 //! oracle of where GitHub shows a marker, as tehas's reader is held to it
-//! (tehas's console/github/tests/markers_oracle.rs at da5c55804). comrak is
-//! a dev-dependency of this crate alone; nothing outside its tests uses it.
+//! (tehas's console/github/tests/markers_oracle.rs at da5c55804). comrak,
+//! pinned to 0.28.0 by the workspace, is a dev-dependency of this crate;
+//! nothing of it outside its tests uses it.
 //!
 //! The classes, from comrak's tree, for each marker in a body:
 //! - `live`: its words are an HTML block or inline HTML at the text's
@@ -187,7 +188,7 @@ fn om() -> Shape {
 }
 
 /// The classes comrak gives the markers of `body`, in their order.
-fn oracle(body: &str, word: &str) -> Vec<Class> {
+pub(super) fn oracle(body: &str, word: &str) -> Vec<Class> {
     // GFM's tagfilter is left off: it changes how HTML is written out, not
     // the tree.
     let mut o = Options::default();

@@ -6,11 +6,12 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use tehas_ports::{
-    BlueprintNo, FinishMarker, FinishResult, KeyText, LastAttemptMarker, Marker, MarkerKind,
-    MillwrightAction, MillwrightMarker, ParkMarker, QuestionKind, Ref, Sha256, TicketKey,
+    BlueprintNo, FinishMarker, FinishResult, KeyText, LastAttemptMarker, MarkName, Marker,
+    MarkerKind, MillwrightAction, MillwrightMarker, ParkMarker, QuestionKind, Ref, Sha256,
+    TicketKey,
 };
 
-use super::super::marker_text::{cite, read, typed};
+use super::super::marker_text::{HOLD, cite, read, typed};
 use super::super::words::marker_row_of;
 
 fn no(n: u64) -> BlueprintNo {
@@ -489,4 +490,27 @@ fn the_old_millwright_word_of_this_item_is_unreadable_and_of_another_stays() {
     let r = read(&other, Some(no(7)));
     assert!(r.markers.is_empty());
     assert_eq!(r.text, other);
+}
+
+/// A hold behind a byte order mark is the hold, as CommonMark skips the
+/// mark: a missed hold would let the factory run. The mark goes out of the
+/// text with the hold's line; a quoted hold behind one is still meant,
+/// unreadable, and holds.
+#[test]
+fn a_hold_after_a_byte_order_mark_is_the_hold() {
+    let hold = Marker::Project {
+        name: MarkName::new(HOLD).unwrap(),
+        key: None,
+        fields: vec![("by".to_owned(), "x".to_owned())],
+    };
+    let line = super::super::marker_write::render(&hold).unwrap();
+    let back = read(&format!("\u{feff}{line}\nwords"), None);
+    assert_eq!((back.markers, back.text.as_str()), (vec![hold], "words"));
+    let quoted = read(&format!("\u{feff}> {line}\nwords"), None);
+    assert_eq!(
+        quoted.markers,
+        [Marker::Unreadable {
+            kind: MarkerKind::Project(MarkName::new(HOLD).unwrap())
+        }]
+    );
 }
