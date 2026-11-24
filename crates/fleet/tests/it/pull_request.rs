@@ -238,6 +238,9 @@ fn an_open_whose_answer_was_lost_warns_against_a_second() {
     for fault in [
         Fault::TimeoutMaybe { applied: true },
         Fault::Server { applied: true },
+        // The site failed after the request went out: from here it may have
+        // been opened, whatever the site did.
+        Fault::Server { applied: false },
         Fault::Malformed,
     ] {
         let h = laptop(BRANCH);
@@ -265,6 +268,19 @@ fn an_unreachable_github_is_a_failure() {
     assert_eq!(e.exit_code(), 1);
     let text = e.to_string();
     assert!(text.contains("could not be reached"), "{text}");
+    // Nothing went out, so there is no pull request to look for.
+    assert!(!text.contains("before trying again"), "{text}");
+}
+
+#[test]
+fn a_timeout_before_the_request_went_out_says_nothing_of_looking() {
+    let h = laptop(BRANCH);
+    h.code
+        .fail(REPO, Op::CodeHost(CodeHostOp::OpenChange), Fault::Timeout);
+    let e = open(&h, BRANCH, &rollout()).unwrap_err();
+    assert_eq!(e.exit_code(), 1);
+    let text = e.to_string();
+    assert!(!text.contains("before trying again"), "{text}");
 }
 
 #[test]

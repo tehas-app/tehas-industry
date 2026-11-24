@@ -1362,10 +1362,12 @@ service's own gate and tools keep their anonymous reads through
 `github_client::anonymous` until 2.1, a written departure. `industry
 workshop create` reads the App's key with github-client's App setup and
 mints the settings clone's token through the identity port, as 22b's
-`provision::github::mint_read`. `industry-fleet`'s release check reads
-`CodeHost::latest_release` and `release` as the operator, or as a stranger
-when `gh` has no sign-in, and its pull request is
-`CodeHostWrites::open_change` as the operator. What changes:
+`provision::github::mint_read`. The fleet crate's library reads the
+release check (`fleet::github::check`) with `CodeHost::latest_release` and
+`release` as the operator, or as a stranger when `gh` has no sign-in, and
+opens its pull request (`fleet::github::open_pull_request`) with
+`CodeHostWrites::open_change` as the operator. No command calls either yet,
+so `industry-fleet` shows none of the fleet's rows below. What changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
@@ -1373,10 +1375,10 @@ when `gh` has no sign-in, and its pull request is
 | A visibility read that fails in passing | exit code | Operators. `industry concierge create` stops with exit 1 when GitHub is out of reach, its budget is spent or it failed, where a spent budget (403) and a server's error (5xx) were refused as a setting (78). Not public, not found, a refusal and an answer that does not read stay 78 |
 | The concierge's label | behaviour | Operators. The label is read first and made only when it is missing. One already there gets its colour (`ededed`) and its text put back, where GitHub's 422 was taken as there and the label left as it was. It is made with an agent's token over that one repository, where the token had every permission of the installation over every repository |
 | The words of a failed concierge check or label | log line | Operators. They say the ports' outcome in our words (`ask GitHub about example-org/web: the site could not be reached`, `the label concierge on example-org/web: this actor may not do this`), where they said GitHub's status |
-| The words of the fleet's failed release read | log line | Operators. `reading the latest release failed: the site could not be reached`, and `GitHub has no latest release` for none, where the reason was GitHub's status or the transport's words |
-| The fleet's refused pull request | log line | Operators. The reason is the ports' outcome (`this actor may not do this`), where it was GitHub's status and the start of its message (`GitHub answered 422: Validation Failed`) |
-| The fleet's pull request whose answer was lost | behaviour | Operators. It is asked once, and one that may have been opened is settled by a read with the operator's own credential (22b's operator arm). The advice to look for one on the branch before trying again is said when it may have been opened (a lost answer, a failure after it went out, an answer that does not read), and no longer when GitHub could not be reached, since then nothing went out |
-| A branch or base that is no branch name | behaviour | Operators. `industry-fleet` refuses a branch or a base git would not take before `gh` or GitHub is asked, where GitHub refused it |
+| The words of the fleet's failed release read | log line | The fleet crate's library (`fleet::github::check`, not wired into `industry-fleet` yet). `reading the latest release failed: the site could not be reached`, and `GitHub has no latest release` for none, where the reason was GitHub's status or the transport's words |
+| The fleet's refused pull request | log line | The fleet crate's library (`fleet::github::open_pull_request`, not wired into `industry-fleet` yet). The reason is the ports' outcome (`this actor may not do this`), where it was GitHub's status and the start of its message (`GitHub answered 422: Validation Failed`) |
+| The fleet's pull request whose answer was lost | behaviour | The fleet crate's library (`fleet::github::open_pull_request`, not wired into `industry-fleet` yet). It is asked once, and one that may have been opened is settled by a read with the operator's own credential (22b's operator arm). The advice to look for one on the branch before trying again is said when it may have been opened (a lost answer, a failure after it went out, an answer that does not read), and no longer when GitHub could not be reached, since then nothing went out |
+| A branch or base that is no branch name | behaviour | The fleet crate's library (`fleet::github::open_pull_request`, not wired into `industry-fleet` yet). It refuses a branch or a base git would not take before `gh` or GitHub is asked, where GitHub refused it |
 
 No public name of the surface changes. `provision::github::app`,
 `blocking` and `get_anonymous`, `fleet::github::blocking` and
