@@ -112,6 +112,12 @@ impl Handles {
     pub fn identity(&self, by: &Actor) -> Got<Box<dyn Identity + Send>> {
         self.site.identity(by, self.caller)
     }
+
+    /// A blueprints handle for `by`: an item's body with its author and
+    /// last editor, which `industry om` reads (I4 slice 21).
+    pub fn blueprints(&self, by: &Actor) -> Got<Box<dyn Blueprints + Send>> {
+        self.site.blueprints(by, self.caller)
+    }
 }
 
 /// `ports::blocking` for a consumer: runs `pass` on tokio's blocking pool

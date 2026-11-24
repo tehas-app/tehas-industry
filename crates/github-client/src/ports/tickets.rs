@@ -16,11 +16,12 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use serde::Deserialize;
 use tehas_ports::{
-    ALL_MAX, AccountId, At, Blocker, BlockerState, Bound, ChangeNo, ChangeToken, CloseReason,
-    ClosedTicket, Closer, Comment, CommentId, CommitId, Cursor, Depth, Edit, Filed, Filter, Got,
-    Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkId, MarkerKey, MarkerKind, Outcome,
-    Part, Refusal, Target, TargetId, TargetName, Ticket, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketState, Tickets, Took, WebLink, Whole, Window, WithCloser, Within,
+    ALL_MAX, Account, AccountId, AccountKind, At, Blocker, BlockerState, BlueprintNo, Bound,
+    ChangeNo, ChangeToken, CloseReason, ClosedTicket, Closer, Comment, CommentId, CommitId, Cursor,
+    Depth, Edit, Filed, Filter, Got, Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkId,
+    Marker, MarkerKey, MarkerKind, Outcome, Part, Refusal, Target, TargetId, TargetName, Ticket,
+    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketState, Tickets, Took, WebLink, Whole,
+    Window, WithCloser, Within,
 };
 
 use super::issue_reads::{
@@ -33,6 +34,10 @@ use crate::encoded;
 
 /// The most items one question of several asks.
 const SEVERAL_MAX: usize = 50;
+
+/// The most issues carrying a mark `find_marked` reads, each whole: past
+/// it the read is `Unread(Cut)`, so a look for a marker has a bounded cost.
+pub(crate) const FIND_MARKED_MAX: u32 = 200;
 
 /// The most pages a list or a history reads before it says it cannot be
 /// read whole.
@@ -1323,14 +1328,22 @@ impl Items {
     }
 
     /// `Tickets::find_marked` (I4 slice 21): the issues carrying `mark`,
-    /// open, closed or both as `open` asks, listed whole (`list_of`), and
-    /// each read whole as its blueprint, its body and every comment, since
-    /// ticket and blueprint are one item on GitHub. A ticket is kept when a
-    /// marker of `kind` and `key` stands in either. One question for the
-    /// list, a page a hundred, then one a ticket and a page of its
-    /// comments: a caller asks it only to settle a write that may have
-    /// been made. Any read that fails is the answer: a ticket not read is
-    /// never left out.
+    /// open, closed or both as `open` asks, listed whole to
+    /// `FIND_MARKED_MAX`, then each read whole as its blueprint, its body
+    /// and every comment, since ticket and blueprint are one item on
+    /// GitHub. A ticket is kept when a marker of `kind` and `key` stands in
+    /// its body or a comment that is ours: written by the factory's own
+    /// account (`AccountKind::Ours`, the App's bot by its type and numeric
+    /// id) and, if edited, last edited by it. A marker anyone else wrote,
+    /// or edited in, is never ours. One question for the list, a page a
+    /// hundred, then one a ticket and a page of its comments: a caller asks
+    /// it only to settle a write that may have been made.
+    ///
+    /// Any read that fails is the answer: a ticket not read is never left
+    /// out. More issues than `FIND_MARKED_MAX` carrying the mark is
+    /// `Unread(Cut)` with none read; so is one past `ALL_MAX` comments
+    /// whose body holds no marker of ours, since its comments cannot be
+    /// read whole.
     #[expect(
         clippy::field_reassign_with_default,
         reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
@@ -1345,17 +1358,41 @@ impl Items {
         let mut filter = Filter::default();
         filter.open = open;
         filter.carrying = vec![mark.clone()];
-        let listed = self.settled(|me| me.list_of(&filter, ALL_MAX))?;
-        let holds = |markers: &[tehas_ports::Marker]| {
-            markers
-                .iter()
-                .any(|m| m.kind() == *kind && m.key().as_ref() == Some(key))
+        let bound = Bound::new(FIND_MARKED_MAX).ok_or(MALFORMED)?;
+        let listed = self.settled(|me| me.list_of(&filter, bound))?;
+        let ours = |a: Option<&Account>| a.is_some_and(|a| a.kind == AccountKind::Ours);
+        let holds = |author: Option<&Account>, editor: Option<&Account>, markers: &[Marker]| {
+            ours(author)
+                && (editor.is_none() || ours(editor))
+                && markers
+                    .iter()
+                    .any(|m| m.kind() == *kind && m.key().as_ref() == Some(key))
         };
         let mut found = Vec::new();
         for digest in listed.into_items() {
-            let no = tehas_ports::BlueprintNo::new(number(&digest.key)?).ok_or(MALFORMED)?;
-            let read = self.settled(|me| me.blueprint_of(no, Depth::All))?;
-            if holds(&read.markers) || read.comments.items.iter().any(|c| holds(&c.markers)) {
+            let no = BlueprintNo::new(number(&digest.key)?).ok_or(MALFORMED)?;
+            let body_holds = |b: &tehas_ports::Blueprint| {
+                holds(b.author.as_ref(), b.editor.as_ref(), &b.markers)
+            };
+            let read = match self.settled(|me| me.blueprint_of(no, Depth::All)) {
+                Ok(read) => read,
+                // Past `ALL_MAX` comments: its body may still vouch for it.
+                Err(o) if o == CUT => {
+                    let body = self.settled(|me| me.blueprint_of(no, Depth::Cut { notes: 0 }))?;
+                    if body_holds(&body) {
+                        found.push(digest.key);
+                        continue;
+                    }
+                    return Err(CUT);
+                }
+                Err(o) => return Err(o),
+            };
+            let in_comment = read
+                .comments
+                .items
+                .iter()
+                .any(|c| holds(c.author.as_ref(), c.editor.as_ref(), &c.markers));
+            if body_holds(&read) || in_comment {
                 found.push(digest.key);
             }
         }

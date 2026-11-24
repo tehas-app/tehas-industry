@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use industry::om::{self, Entry, OnPorts, Report, State};
 use sha2::{Digest, Sha256};
-use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World, Wrote};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketSpec, TicketsOp, World, Wrote};
 use tehas_ports::{Body, Mark, MarkName, MarkSpec, NewTicket, Site, TicketKey, Write};
 
 const FP: &str = "55e9e1dd33558317";
@@ -108,11 +108,12 @@ async fn a_draft_is_filed_with_its_labels_made_and_its_marker_beside_the_text() 
     assert_eq!(st.issues.get(FP).copied(), Some(r.opened[0].1));
 }
 
-/// An issue industry 1.0 filed: the adapter reads its `tehas-om` comment
-/// as om's marker (slice 5b), so a pending write finds it and files
-/// nothing.
+/// An issue om filed, read through the ports: its marker, in a body of
+/// ours, finds it, closed too, and nothing is filed. That 1.0's literal
+/// text reads as this marker is the adapter's test
+/// (`ports::tests::find_marked`, over 1.0's body).
 #[tokio::test(flavor = "current_thread")]
-async fn an_old_fingerprint_is_found_not_filed_again() {
+async fn a_filed_fingerprint_is_found_not_filed_again() {
     let w = shop().ticket(7, |t| {
         t.title("shop: TimeoutError in charge")
             .mark(label("om"))
@@ -127,14 +128,19 @@ async fn an_old_fingerprint_is_found_not_filed_again() {
     assert!(st.pending.is_empty());
 }
 
-/// The fingerprint's raw text, beside the marker: an issue carrying om's
-/// label whose marker no longer reads is found by a search, not filed
-/// again.
+/// The draft's own marker, escaped by the neutral pass, as 1.0's bodies
+/// hold it.
+fn escaped() -> String {
+    format!("Filed by tehas-om.\n\n&lt;!-- tehas-om fingerprint={FP} -->\n")
+}
+
+/// The fingerprint's raw text, beside the marker: an issue of ours carrying
+/// om's label whose marker no longer reads is found by its escaped line.
 #[tokio::test(flavor = "current_thread")]
 async fn the_fingerprints_text_finds_an_issue_whose_marker_does_not_read() {
     let w = shop().ticket(9, |t| {
         t.title("shop: TimeoutError")
-            .text(&format!("Filed by tehas-om.\n\nfingerprint {FP}"))
+            .text(&escaped())
             .mark(label("om"))
     });
     let mut st = pending();
@@ -144,15 +150,59 @@ async fn the_fingerprints_text_finds_an_issue_whose_marker_does_not_read() {
     assert_eq!(st.issues.get(FP), Some(&9));
 }
 
-/// A search hit that does not carry om's label quotes the fingerprint; it
-/// is not the issue om filed.
+/// How a test's issue is made.
+type Shape = fn(TicketSpec) -> TicketSpec;
+
+/// A search hit that is not om's filing: no om label, a person's issue, or
+/// the bare fingerprint without om's word. Each is filed anew.
 #[tokio::test(flavor = "current_thread")]
-async fn a_quote_of_the_fingerprint_elsewhere_is_not_the_filing() {
-    let w = shop().ticket(9, |t| t.title("a person's note").text(FP));
+async fn a_hit_that_is_not_oms_own_text_is_not_the_filing() {
+    let cases: [(&str, Shape); 3] = [
+        ("no label", |t| t.title("a note").text(&escaped())),
+        ("a person's", |t| {
+            t.title("a copy")
+                .author("stranger")
+                .text(&escaped())
+                .mark(label("om"))
+        }),
+        ("bare hex", |t| t.title("a note").text(FP).mark(label("om"))),
+    ];
+    for (why, spec) in cases {
+        let w = shop().ticket(9, spec);
+        let mut st = pending();
+        pass(&[entry("a.json", draft("file", "p3"))], &mut st, site(&w)).await;
+        assert_eq!(filed(&w).len(), 1, "{why}");
+        assert_ne!(st.issues.get(FP), Some(&9), "{why}");
+    }
+}
+
+/// `find_marked` past its bound: the om issues made since the write began
+/// are read for the marker in their text, so one big issue cannot stop
+/// every look.
+#[tokio::test(flavor = "current_thread")]
+async fn past_find_marked_s_bound_the_issues_made_since_are_read() {
+    let w = shop().ticket(7, |t| {
+        t.title("filed")
+            .mark(label("om"))
+            .marker(om::marker(FP).unwrap())
+    });
+    let cut = || -> Arc<dyn Site> {
+        Arc::new(Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::FindMarked), Fault::Cut))
+    };
+    // The world's clock, 1_000_000, as the write's start.
+    let mut st = State::default();
+    st.pending
+        .insert(FP.to_owned(), "1970-01-12T13:46:40+00:00".to_owned());
+    let r = pass(&[entry("a.json", draft("file", "p3"))], &mut st, cut()).await;
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert!(filed(&w).is_empty());
+    assert_eq!(st.issues.get(FP), Some(&7));
+
+    // With no start to narrow by, the cut is the answer: nothing is filed.
     let mut st = pending();
-    pass(&[entry("a.json", draft("file", "p3"))], &mut st, site(&w)).await;
-    assert_eq!(filed(&w).len(), 1);
-    assert_ne!(st.issues.get(FP), Some(&9));
+    let r = pass(&[entry("a.json", draft("file", "p3"))], &mut st, cut()).await;
+    assert_eq!(r.problems.len(), 1);
+    assert!(filed(&w).is_empty());
 }
 
 /// A look for the marker that fails files nothing: the write stays
@@ -192,8 +242,8 @@ async fn a_lost_filing_is_found_on_the_next_pass() {
     assert!(st.issues.contains_key(FP) && st.pending.is_empty());
 }
 
-/// An elevation of a filed fingerprint: its label made, a note with the
-/// marker beside it, and the label put on.
+/// An elevation of a filed fingerprint: its label made and put on, then
+/// the note with the marker beside it, the one write not to repeat, last.
 #[tokio::test(flavor = "current_thread")]
 async fn an_elevation_notes_the_issue_and_labels_it() {
     let w = shop().ticket(7, |t| t.title("filed").mark(label("om")));
@@ -209,7 +259,7 @@ async fn an_elevation_notes_the_issue_and_labels_it() {
     assert_eq!(r.raised, vec![(FP.to_owned(), 7)]);
     let wrote = writes(&w);
     assert!(
-        matches!(&wrote[..], [Write::EnsureMark(_), Write::TicketNote { ticket, markers, .. }, Write::Mark { mark, .. }]
+        matches!(&wrote[..], [Write::EnsureMark(_), Write::Mark { mark, .. }, Write::TicketNote { ticket, markers, .. }]
             if *ticket == key(7) && *markers == vec![om::marker(FP).unwrap()] && *mark == label("om:p2")),
         "{wrote:?}"
     );
@@ -251,4 +301,23 @@ fn a_text_that_still_holds_a_marker_is_refused() {
         body: "```\n<!-- tehas:stopped -->\n```\n".into(),
     };
     assert!(om::text(&d, REPO).is_err());
+}
+
+/// A refused draft is said once: that version of the file is recorded, so
+/// a later pass neither files it nor says it again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_draft_is_said_once() {
+    let text = serde_json::json!({"om": 1, "draft": {
+        "action": "file", "fingerprint": FP, "priority": "p3",
+        "title": "shop: a title", "body": "```\n<!-- tehas:stopped -->\n```\n",
+    }})
+    .to_string();
+    let e = entry("a.json", text);
+    let w = shop();
+    let mut st = State::default();
+    let r = pass(std::slice::from_ref(&e), &mut st, site(&w)).await;
+    assert_eq!(r.problems.len(), 1);
+    let r = pass(&[e], &mut st, site(&w)).await;
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert!(filed(&w).is_empty());
 }

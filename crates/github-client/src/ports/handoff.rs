@@ -69,6 +69,7 @@ mod tests {
         );
         assert_eq!(handoff(&marked("5 cap=none")).unwrap().cap, None);
         assert_eq!(handoff(&marked("05 cap=x")).unwrap().issue, None);
+        assert_eq!(handoff(&marked("+5 cap=x")).unwrap().issue, None);
         assert_eq!(
             handoff(&marked("5")),
             Some(Handoff {

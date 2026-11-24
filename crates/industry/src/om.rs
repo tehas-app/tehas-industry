@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tehas_ports::{
-    Actor, Body, Got, Mark, MarkName, MarkSpec, Marker, MarkerKey, NewTicket, Outcome, Priority,
-    Scope, Site, TicketKey, Within,
+    AccountKind, Actor, Blueprint, BlueprintNo, Body, Depth, Filter, Got, Mark, MarkName, MarkSpec,
+    Marker, MarkerKey, NewTicket, Outcome, Priority, Scope, Site, TicketKey, Unread, Within,
 };
 
 /// The labels a field report carries, besides its priority's.
@@ -233,8 +233,9 @@ pub fn step(entry_digest: &str, entry_name: &str, d: &Draft, s: &State) -> Step 
 #[allow(async_fn_in_trait)]
 pub trait Tracker {
     /// The issue labelled [`LABEL`] that holds `fingerprint`'s marker, if
-    /// any, open or closed.
-    async fn find(&self, fingerprint: &str) -> Result<Option<u64>, String>;
+    /// any, open or closed. `since` is when the write it settles began, in
+    /// seconds, when the state says.
+    async fn find(&self, fingerprint: &str, since: Option<i64>) -> Result<Option<u64>, String>;
     /// Files an issue of `title` and `body`, `fingerprint`'s marker beside
     /// it, with `labels`.
     async fn open(
@@ -285,7 +286,12 @@ pub async fn intake<T: Tracker>(
         // A write begun on an earlier pass may have reached GitHub.
         if state.pending.contains_key(&d.fingerprint) && !state.issues.contains_key(&d.fingerprint)
         {
-            match tracker.find(&d.fingerprint).await {
+            let since = state
+                .pending
+                .get(&d.fingerprint)
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .map(|at| at.timestamp());
+            match tracker.find(&d.fingerprint, since).await {
                 Ok(Some(n)) => {
                     state.issues.insert(d.fingerprint.clone(), n);
                     if d.kind == Kind::File {
@@ -315,7 +321,14 @@ pub async fn intake<T: Tracker>(
         let (title, body) = match text(&d, repo) {
             Ok(t) => t,
             Err(why) => {
+                // Said once: this version of the file is never filed, so a
+                // later pass does not say it again.
                 r.problems.push(format!("{}: skipped: {why}", e.name));
+                state.files.insert(e.name.clone(), e.digest.clone());
+                if let Err(why) = save_state(state) {
+                    r.problems.push(why);
+                    return r;
+                }
                 continue;
             }
         };
@@ -360,6 +373,60 @@ pub async fn intake<T: Tracker>(
 /// How many hits of the fingerprint's text a search looks at: one issue
 /// is filed for a fingerprint, so a few are plenty.
 const SEARCH_FIRST: NonZeroU32 = NonZeroU32::new(10).expect("ten is not zero");
+
+/// How far before a write's start an issue it made may say it was made:
+/// GitHub's clock and this host's need not agree.
+const SKEW: i64 = 3600;
+
+/// How many of the newest updated om issues the look past `find_marked`'s
+/// bound reads.
+const RECENT_FIRST: NonZeroU32 = NonZeroU32::new(100).expect("a hundred is not zero");
+
+/// A body read whole, with no comment: the text a search hit is held to.
+const WHOLE_TEXT: Depth = Depth::Last {
+    notes: NonZeroU32::MIN,
+};
+
+/// Whether `bp`'s body is ours alone: written by the factory's own account
+/// and, if edited, last edited by it.
+fn ours_alone(bp: &Blueprint) -> bool {
+    let ours = |a: Option<&tehas_ports::Account>| a.is_some_and(|a| a.kind == AccountKind::Ours);
+    ours(bp.author.as_ref()) && (bp.editor.is_none() || ours(bp.editor.as_ref()))
+}
+
+/// The issues carrying `om` made at or after `since` whose body `keep`
+/// takes, read from the newest updated: an issue made since then was
+/// updated since then, so the read stops at the first updated before it.
+/// A page whose every issue was updated since, with more beyond it, is
+/// `Unread(Cut)`: one made since may be past it.
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
+)]
+fn made_since(
+    t: &mut dyn tehas_ports::Tickets,
+    b: &mut dyn tehas_ports::Blueprints,
+    om: &Mark,
+    since: i64,
+    keep: impl Fn(&Blueprint) -> bool,
+) -> Got<Vec<u64>> {
+    let mut filter = Filter::default();
+    filter.carrying = vec![om.clone()];
+    let recent = t.recent(&filter, RECENT_FIRST)?;
+    if recent.more && recent.items.iter().all(|d| d.updated.secs() >= since) {
+        return Err(Outcome::Unread(Unread::Cut));
+    }
+    let mut found = Vec::new();
+    for d in recent.items.iter().filter(|d| d.created.secs() >= since) {
+        let Some(no) = number_of(&d.key).and_then(BlueprintNo::new) else {
+            continue;
+        };
+        if keep(&b.blueprint(no, Depth::Cut { notes: 0 })?) {
+            found.push(no.get());
+        }
+    }
+    Ok(found)
+}
 
 /// Who om acts as: the App's agent, as the millwright's batch run does.
 fn by() -> Actor {
@@ -423,30 +490,56 @@ impl OnPorts {
 }
 
 impl Tracker for OnPorts {
-    /// The issues carrying [`LABEL`] that hold the fingerprint's marker,
-    /// read by the adapter (`find_marked`), open or closed, and, when it
-    /// finds none, a search of the fingerprint's text among issues carrying
-    /// [`LABEL`]: the raw text beside the marker, so an issue whose marker
-    /// no longer reads is not filed again. The lowest number is the one
-    /// filed first. Any failure is an error, and nothing is filed.
-    async fn find(&self, fingerprint: &str) -> Result<Option<u64>, String> {
+    /// The issue om filed for the fingerprint, open or closed. The App's
+    /// bot account is read first (`Identity::me`), since only what it wrote
+    /// is ours. Then the issues carrying [`LABEL`] whose text or a comment
+    /// of ours holds the fingerprint's marker (`find_marked`). If that read
+    /// is past its bound, the issues carrying [`LABEL`] made since the
+    /// write began (an hour before `since`, for the clocks) are read for
+    /// the marker in their text, which is where a filing holds it, so one
+    /// big issue cannot stop every look. When neither finds one, a search
+    /// of the fingerprint's text stands beside them: a hit carrying
+    /// [`LABEL`], written by us and not edited by anyone else, whose text
+    /// holds `tehas-om fingerprint=<fp>` as visible text (the draft's own
+    /// marker, escaped by the neutral pass, as 1.0's bodies hold it). The
+    /// lowest number is the one filed first. Any failure is an error, and
+    /// nothing is filed.
+    async fn find(&self, fingerprint: &str, since: Option<i64>) -> Result<Option<u64>, String> {
         let om = mark_of(LABEL)?;
         let marker = marker(fingerprint)?;
         let key = marker.key().ok_or("om's marker has no key")?;
         let kind = marker.kind();
         let words = fingerprint.to_owned();
+        let seen = format!(
+            "{} {}={fingerprint}",
+            "tehas-om",
+            queue::ticket::OM_FINGERPRINT
+        );
         self.pass("the search for its marker", move |h| {
+            h.identity(&by())?.me()?;
             let mut t = h.tickets(&by())?;
-            let marked = t.find_marked(&om, &kind, &key, None)?;
-            let mut found: Vec<u64> = marked.items().iter().filter_map(number_of).collect();
+            let mut b = h.blueprints(&by())?;
+            let mut found = match t.find_marked(&om, &kind, &key, None) {
+                Ok(marked) => marked.items().iter().filter_map(number_of).collect(),
+                Err(o) if o == Outcome::Unread(Unread::Cut) => match since {
+                    Some(since) => made_since(&mut *t, &mut *b, &om, since - SKEW, |bp| {
+                        ours_alone(bp) && bp.markers.contains(&marker)
+                    })?,
+                    None => return Err(o),
+                },
+                Err(o) => return Err(o),
+            };
             if found.is_empty() {
                 let hits = t.search(&words, Within::Everything, None, SEARCH_FIRST)?;
-                found = hits
-                    .items
-                    .iter()
-                    .filter(|d| d.marks.contains(&om))
-                    .filter_map(|d| number_of(&d.key))
-                    .collect();
+                for d in hits.items.iter().filter(|d| d.marks.contains(&om)) {
+                    let Some(no) = number_of(&d.key).and_then(BlueprintNo::new) else {
+                        continue;
+                    };
+                    let bp = b.blueprint(no, WHOLE_TEXT)?;
+                    if ours_alone(&bp) && bp.body.contains(&seen) {
+                        found.push(no.get());
+                    }
+                }
             }
             Ok(found.into_iter().min())
         })
@@ -489,8 +582,9 @@ impl Tracker for OnPorts {
         number_of(&posted.id).ok_or_else(|| "GitHub's answer has no issue number".to_owned())
     }
 
-    /// Makes each label exist, comments on the issue, the marker beside
-    /// the comment, and puts the labels on.
+    /// Makes each label exist, puts the labels on, then comments on the
+    /// issue, the marker beside the comment: the one write a second try
+    /// would repeat goes last.
     async fn raise(
         &self,
         issue: u64,
@@ -510,11 +604,11 @@ impl Tracker for OnPorts {
             for m in &marks {
                 w.ensure_mark(&spec_of(m)?)?;
             }
-            w.note(&key, &comment, &markers)?;
+            // The note last: a mark put twice is done, a note is not.
             for m in &marks {
                 w.mark(&key, m)?;
             }
-            Ok(())
+            w.note(&key, &comment, &markers).map(|_| ())
         })
         .await
     }
@@ -647,7 +741,11 @@ mod tests {
     }
 
     impl Tracker for Record {
-        async fn find(&self, _fingerprint: &str) -> Result<Option<u64>, String> {
+        async fn find(
+            &self,
+            _fingerprint: &str,
+            _since: Option<i64>,
+        ) -> Result<Option<u64>, String> {
             Ok(self.found)
         }
         async fn open(
