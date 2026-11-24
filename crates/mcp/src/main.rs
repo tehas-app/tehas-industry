@@ -880,9 +880,11 @@ fn decision_sql(projects: usize, folded: usize) -> String {
     format!(
         "SELECT c.project, c.number, c.id, c.created_at, c.body,
            lower(replace(c.author, '[bot]', '')),
-           t.pull, t.state, t.state_reason, t.merged, t.labels, c.decision
+           t.pull, t.state, t.state_reason, t.merged, t.labels, c.decision, c.author_kind
          FROM comments c JOIN tickets t ON t.project = c.project AND t.number = c.number
-         WHERE c.project IN ({projects}) AND lower(replace(c.author, '[bot]', '')) IN ({folds})
+         WHERE c.project IN ({projects})
+           AND (c.author_kind = 'ours'
+             OR (c.author_kind = 'legacy' AND lower(replace(c.author, '[bot]', '')) IN ({folds})))
            AND c.decision IS NOT NULL
            AND (?1 IS NULL OR c.number = ?1)
          ORDER BY c.created_at DESC, c.id DESC LIMIT ?{limit}",
@@ -1045,6 +1047,17 @@ impl Store {
         Ok(Store { db })
     }
 
+    /// Whether millwright's last sync of `project` left more of its history
+    /// to read (the index's `more` cursor).
+    fn catching_up(&self, project: &str) -> Result<bool, String> {
+        let rows = self.db.prepare_and_map(
+            "SELECT since FROM cursors WHERE project = ?1 AND what = 'more'",
+            Arguments::new().text(project),
+            |r| r.get::<_, String>(0),
+        )?;
+        Ok(rows.iter().any(|s| s == "1"))
+    }
+
     /// Whether the index holds the ticket `issue` of `project`.
     fn holds(&self, project: &str, issue: u64) -> Result<bool, String> {
         let issue = stored(issue, "number", format_args!("ticket {project}#{issue}"))?;
@@ -1070,26 +1083,34 @@ impl Store {
         issue: u64,
         after: &str,
         bot: &str,
+        me: &str,
     ) -> Result<Vec<String>, String> {
         let fold = queue::login::login_fold(bot);
+        // The factory's bot is millwright's App, `ours`, or an App of its
+        // own: a bot account of its login, since the settings name no id.
+        // A comment a 1.x index brought over is told by its login.
+        let bot_is_me = i64::from(queue::login::same_login(bot, me));
         let issue = stored(issue, "number", format_args!("ticket {project}#{issue}"))?;
         let rows = self.db.prepare_and_map(
             "SELECT p.park_sig, lower(replace(p.author, '[bot]', '')) FROM comments p
                JOIN tickets pt ON pt.project = p.project AND pt.number = p.number
              WHERE p.project = ?1 AND p.number = ?2 AND p.created_at > ?3
-               AND lower(replace(p.author, '[bot]', '')) = ?4
+               AND ((?5 = 1 AND p.author_kind = 'ours')
+                 OR (?5 = 0 AND p.author_kind = 'bot'
+                     AND lower(replace(p.author, '[bot]', '')) = ?4)
+                 OR (p.author_kind = 'legacy' AND lower(replace(p.author, '[bot]', '')) = ?4))
                AND pt.pull = 0 AND p.park_sig IS NOT NULL
              ORDER BY p.created_at ASC, p.id ASC",
             Arguments::new()
                 .text(project)
                 .with(&issue)
                 .text(after)
-                .text(&fold),
+                .text(&fold)
+                .with(&bot_is_me),
             |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
         )?;
         Ok(rows
             .into_iter()
-            .filter(|(_, folded)| queue::login::same_login(folded, bot))
             // A row whose column holds no sig is not a park the record can
             // answer for, whatever it was written as.
             .filter_map(|(sig, _)| sig.filter(|s| records::is_sig(s)))
@@ -1176,6 +1197,7 @@ impl records::Records for Store {
                     r.get::<_, bool>(9)?,
                     r.get::<_, String>(10)?,
                     r.get::<_, String>(11)?,
+                    r.get::<_, String>(12)?,
                 ))
             },
         )?;
@@ -1193,10 +1215,12 @@ impl records::Records for Store {
             merged,
             labels,
             action,
+            kind,
         ) in rows
         {
-            // The statement matched the fold; the record needs the account.
-            if !queue::login::same_login(&folded, me) {
+            // Millwright's own are the App's account, `ours`; a comment a
+            // 1.x index brought over is told by its login, for one release.
+            if kind != "ours" && !queue::login::same_login(&folded, me) {
                 continue;
             }
             let row = format!("decision {comment} of {project}#{issue}");
@@ -1215,7 +1239,7 @@ impl records::Records for Store {
             // The park that ended the decision, and the sig it carries, come
             // from one read of the same rows: the bot's own parks of this
             // ticket written after the decision.
-            let parks = self.parks_of_bot(&project, issue, &at, bot)?;
+            let parks = self.parks_of_bot(&project, issue, &at, bot, me)?;
             let then = records::then(!parks.is_empty(), || {
                 queue::ticket::resolution(pull, &state, reason.as_deref(), merged, &labels)
             });
@@ -1407,6 +1431,15 @@ fn records_verb(command: &Command) -> Result<(), String> {
         }
         _ => return Err("not a millwright verb".into()),
     };
+    // A factory whose history millwright is still reading answers in part:
+    // said, never silent.
+    for name in &asked {
+        if store.catching_up(name)? {
+            eprintln!(
+                "industry-mcp: {name}: millwright's tickets index is still reading this factory's history; these records may be partial"
+            );
+        }
+    }
     match command {
         Command::Decisions { issue, kinds, .. } => {
             // One read per factory, so each decision's `then` is weighed

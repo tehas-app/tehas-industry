@@ -20,7 +20,7 @@ use crate::comment;
 use crate::facts::{self, ESCALATED, Factory, Facts, Read};
 use crate::marker::Action;
 use crate::site::{self, BATCH, Said};
-use crate::tickets::{Index, Ticket, TicketComment};
+use crate::tickets::{BLUEPRINTS, CHANGES, Index, MORE, TICKETS, Ticket, TicketComment};
 
 /// The most issues the model reads in one run, per factory.
 pub const READ_MAX: usize = 10;
@@ -53,11 +53,6 @@ pub fn object(text: &str) -> Option<&str> {
 /// delta says `more`, and the next pass reads on from its cursor: a lost
 /// index is read again over passes, never in one.
 pub const DELTA_MAX: NonZeroU32 = NonZeroU32::new(500).unwrap();
-
-/// The index's cursors, one per delta.
-const TICKETS: &str = "tickets";
-const BLUEPRINTS: &str = "blueprints";
-const CHANGES: &str = "changes";
 
 /// What one sync wrote, and whether a delta holds more for the next pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -159,6 +154,9 @@ pub async fn sync(
     synced.tickets += rows.len();
     synced.comments += notes.len();
     synced.more |= delta.more;
+    // Said to the index's readers, so a record read meanwhile is known to
+    // be partial.
+    index.set_cursor(project, MORE, if synced.more { "1" } else { "0" })?;
     Ok(synced)
 }
 
@@ -238,7 +236,7 @@ fn input(
         x.number,
         sig,
         &text,
-        &f.bot,
+        &f.machine(),
         PRECEDENT_PER_ISSUE,
     )?;
     let all = facts::comments(item);
@@ -367,6 +365,31 @@ pub async fn run(
     })
     .await
     .map_err(|o| site::failed("who millwright is", &o))?;
+    // A factory with an App of its own: its bot account, read by its login
+    // once a run, so its parks are told by id. One that is not a bot is no
+    // factory's: the run stops rather than read its comments as anyone's.
+    let mut resolved = f.clone();
+    if !f.bot_is_me() {
+        let login = Login::new(queue::login::login_fold(&f.bot));
+        let account = site::pass(site, said, move |h| {
+            let mut who = match h.identity(&BATCH) {
+                Ok(w) => w,
+                Err(o) => return (Err(o), Vec::new()),
+            };
+            let got = who.account_by_login(&login);
+            (got, who.take_reports())
+        })
+        .await
+        .map_err(|o| site::failed(&format!("the factory's bot {}", f.bot), &o))?;
+        if account.kind != tehas_ports::AccountKind::Bot || account.id.is_none() {
+            return Err(format!(
+                "the factory's bot {} is not a bot account with an id",
+                f.bot
+            ));
+        }
+        resolved.bot_id = account.id;
+    }
+    let f = &resolved;
     let parked = site::pass(site, said, |h| {
         let mut t = match h.tickets(&BATCH) {
             Ok(t) => t,
@@ -408,7 +431,7 @@ pub async fn run(
             .iter()
             .map(|(i, x)| input(site, f, i, x, index))
             .collect::<Result<Vec<_>, _>>()?;
-        let past = index.past(&f.project, &f.me, &f.bot, PAST_MAX)?;
+        let past = index.past(&f.project, &f.machine(), PAST_MAX)?;
         let given = json!({"project": f.project, "issues": issues, "decisions": past});
         let ask = format!(
             "{}\n\n## The input\n\n```json\n{}\n```\n",
@@ -443,25 +466,10 @@ pub async fn run(
     }
     decided.truncate(check::APPLY_MAX);
 
-    if decided
-        .iter()
-        .any(|d| matches!(d.action, Action::Person | Action::Ask))
-    {
-        // Before any comment: a comment without its mark reads as not
-        // waiting, and the next run would ask again (tehas-industry#1129).
-        // The mark is tehas's, so the site makes it as tehas's table has
-        // it, with every other of tehas's marks.
-        site::pass(site, said, |h| {
-            let mut w = match h.ticket_writes(&BATCH) {
-                Ok(w) => w,
-                Err(o) => return (Err(o), Vec::new()),
-            };
-            let got = w.prepare().map_err(|u| u.why);
-            (got, w.take_reports())
-        })
-        .await
-        .map_err(|o| site::failed(&format!("the marks of {}", f.repo), &o))?;
-    }
+    // The escalation's mark goes on by `mark` alone: one of tehas's marks
+    // that does not read as the table has it never blocks an escalation or
+    // a question. GitHub makes a missing label as it is asked for, with no
+    // colour; the factory's labels are set up where it is made or adopted.
     for d in decided {
         let Some((_, before)) = read.iter().find(|(_, x)| x.number == d.issue) else {
             continue;

@@ -107,7 +107,12 @@ fn index(dir: &Path) -> Connection {
          CREATE TABLE IF NOT EXISTS comments (
            project TEXT NOT NULL, number INTEGER NOT NULL, id TEXT NOT NULL,
            author TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-           body TEXT NOT NULL, park_sig TEXT, decision TEXT, PRIMARY KEY (project, id));
+           body TEXT NOT NULL, park_sig TEXT, decision TEXT,
+           author_kind TEXT NOT NULL DEFAULT 'unknown', author_id TEXT,
+           PRIMARY KEY (project, id));
+         CREATE TABLE IF NOT EXISTS cursors (
+           project TEXT NOT NULL, what TEXT NOT NULL, since TEXT NOT NULL,
+           PRIMARY KEY (project, what));
          PRAGMA user_version = 2;",
     )
     .unwrap();
@@ -138,7 +143,7 @@ fn ticket(
 fn comment(db: &Connection, at: Comment) {
     db.execute(
         "INSERT INTO comments (project, number, id, author, created_at, updated_at,
-           body, park_sig, decision) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8)",
+           body, park_sig, decision, author_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9)",
         rusqlite::params![
             at.project,
             at.number as i64,
@@ -147,10 +152,24 @@ fn comment(db: &Connection, at: Comment) {
             at.at,
             at.body,
             at.park_sig,
-            at.decision
+            at.decision,
+            kind_of(at.author)
         ],
     )
     .unwrap();
+}
+
+/// The kind the site gives an author of these tests, as millwright's
+/// sync keeps it: millwright's App is ours whatever its spelling, another
+/// App a bot, anyone else a person.
+fn kind_of(author: &str) -> &'static str {
+    if queue::login::same_login(author, MILLWRIGHT) {
+        "ours"
+    } else if author.ends_with("[bot]") || author.ends_with("-bot") {
+        "bot"
+    } else {
+        "person"
+    }
 }
 
 /// One comment as a test puts it into the index.
@@ -1024,4 +1043,47 @@ fn millwright_verbs_need_the_apps_login_from_the_environment() {
         String::from_utf8_lossy(&out.stderr).contains("MW_MILLWRIGHT_LOGIN"),
         "{out:?}"
     );
+}
+
+/// A factory whose history millwright is still reading answers in part,
+/// and says so on stderr; never a silent partial answer.
+#[test]
+fn a_factory_still_being_read_says_its_records_may_be_partial() {
+    let out = records("catching-up", &["millwright-inbox"], |db| {
+        rows(db);
+        db.execute(
+            "INSERT INTO cursors (project, what, since) VALUES ('acme-web', 'more', '1')",
+            [],
+        )
+        .unwrap();
+    });
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let said = String::from_utf8(out.stderr.clone()).unwrap();
+    assert!(
+        said.contains("acme-web: millwright's tickets index is still reading"),
+        "{said}"
+    );
+    let quiet = records("caught-up", &["millwright-inbox"], rows);
+    assert!(String::from_utf8(quiet.stderr).unwrap().is_empty());
+}
+
+/// A comment a 1.x index brought over is told by its login for one
+/// release: millwright's is a decision, another's of the same words not.
+#[test]
+fn a_decision_brought_over_from_a_one_x_index_is_told_by_its_login() {
+    let out = ok(&records("legacy", &["millwright-decisions"], |db| {
+        rows(db);
+        db.execute("UPDATE comments SET author_kind = 'legacy'", [])
+            .unwrap();
+    }));
+    assert!(!out.is_empty());
+    let alone = ok(&records("legacy-other", &["millwright-decisions"], |db| {
+        rows(db);
+        db.execute(
+            "UPDATE comments SET author_kind = 'legacy', author = 'mallory'",
+            [],
+        )
+        .unwrap();
+    }));
+    assert!(alone.is_empty(), "{alone:?}");
 }

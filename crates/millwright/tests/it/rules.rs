@@ -22,6 +22,7 @@ fn factory() -> Factory {
         me: "acme-millwright".into(),
         allowed: vec!["alice".into(), "carol".into()],
         control: 1,
+        bot_id: Some(tehas_ports::AccountId::new("id-acme-bot")),
     }
 }
 
@@ -1110,4 +1111,44 @@ fn ready_by_the_app_counts() {
         panic!("decided")
     };
     assert_eq!(y.starts, 0);
+}
+
+/// The factory's own App is told by its account's id, never by login: a
+/// person whose login spells the bot's parks nothing, and neither does
+/// millwright's App where the factory posts as an App of its own.
+#[test]
+fn a_park_counts_only_from_the_factory_s_bot_by_its_id() {
+    let f = factory();
+    // A User with the bot's login.
+    let mut by_user = item::item(&parked(), &f);
+    let c = &mut by_user.blueprints[0].comments.items[0];
+    if let Some(a) = c.author.as_mut() {
+        a.kind = tehas_ports::AccountKind::Person;
+        a.id = Some(tehas_ports::AccountId::new("id-someone"));
+    }
+    match facts::read(&by_user, &f, &BTreeSet::new()) {
+        Read::Decide(x) => assert!(x.parks.is_empty(), "{:?}", x.parks),
+        Read::Skip(s) => panic!("skipped: {s:?}"),
+    }
+    // Ours carrying a park while the bot is another App.
+    let mut by_us = item::item(&parked(), &f);
+    let c = &mut by_us.blueprints[0].comments.items[0];
+    if let Some(a) = c.author.as_mut() {
+        a.kind = tehas_ports::AccountKind::Ours;
+    }
+    match facts::read(&by_us, &f, &BTreeSet::new()) {
+        Read::Decide(x) => assert!(x.parks.is_empty(), "{:?}", x.parks),
+        Read::Skip(s) => panic!("skipped: {s:?}"),
+    }
+    // The bot, by its id: its park.
+    assert_eq!(decide(&parked()).parks.len(), 1);
+    // With no id read, nothing is the bot's.
+    let none = Factory {
+        bot_id: None,
+        ..factory()
+    };
+    match facts::read(&item::item(&parked(), &none), &none, &BTreeSet::new()) {
+        Read::Decide(x) => assert!(x.parks.is_empty()),
+        Read::Skip(s) => panic!("skipped: {s:?}"),
+    }
 }

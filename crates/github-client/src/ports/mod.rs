@@ -117,6 +117,7 @@ pub(crate) use wire::Fault;
 // consumers' callers, and the site of a program that acts as the App.
 pub use bridge::{Handles, blocking_on as blocking, off_runtime};
 pub use callers::{ENGINEER, FILE_ISSUE, LOOP, MILLWRIGHT};
+pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use ledger::WAIT as LEDGER_WAIT;
 pub use site::{Program, app_site, operator_site};
 

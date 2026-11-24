@@ -67,6 +67,7 @@ fn factory() -> Factory {
         // dave can write to the repository but is not on the list.
         allowed: vec!["alice".into(), "carol".into()],
         control: 1,
+        bot_id: None,
     }
 }
 
@@ -281,9 +282,9 @@ async fn a_park_without_a_marker_is_asked_about_without_the_model() {
     let report = report.unwrap();
     assert!(model.asked.borrow().is_empty());
     let writes = writes(&w);
-    // tehas's marks first, so the escalation's is there before the comment.
-    assert_eq!(writes[0], Write::Prepare);
-    let (on, text, markers) = note_of(&writes[1]).expect("a note");
+    // The comment, then the escalation's mark alone: no other mark is set
+    // up on the way.
+    let (on, text, markers) = note_of(&writes[0]).expect("a note");
     assert_eq!(*on, key(8));
     assert_eq!(marker::decision(markers, 8), Some(Action::Ask));
     assert_eq!(
@@ -292,8 +293,9 @@ async fn a_park_without_a_marker_is_asked_about_without_the_model() {
         "the script's question is marked"
     );
     assert!(text.contains(facts::NO_PARK_QUESTION));
+    assert_eq!(writes.len(), 2, "{writes:?}");
     assert_eq!(
-        writes[2],
+        writes[1],
         Write::Mark {
             ticket: key(8),
             mark: facts::LEFT_TO_PERSON
@@ -399,7 +401,7 @@ async fn an_escalation_is_a_mark_and_starts_nothing() {
     run(&s, &model, &index, &host).await.0.unwrap();
     assert!(host.asked.borrow().is_empty());
     assert_eq!(
-        writes(&w)[2],
+        writes(&w)[1],
         Write::Mark {
             ticket: key(8),
             mark: facts::LEFT_TO_PERSON
@@ -528,17 +530,25 @@ async fn a_writer_not_on_the_allowlist_does_not_answer() {
     assert!(report.line("acme-web").ends_with(" waiting=1"));
 }
 
+/// One of tehas's labels that cannot be set up never blocks a question or
+/// an escalation: the run makes none, and marks the issue alone (the
+/// industry lead's ruling on #1708).
 #[tokio::test(flavor = "current_thread")]
-async fn marks_that_cannot_be_made_fail_the_run_before_any_comment() {
+async fn a_label_that_cannot_be_prepared_does_not_block_an_escalation() {
     let w = parked(world(), 8, false);
     let index = synced(&site(&w)).await;
     let s = faulty(&w, Op::Tickets(TicketsOp::Prepare), Fault::Forbidden);
     let model = canned("not called");
     let (got, said) = run(&s, &model, &index, &NoHostStart).await;
-    let e = got.unwrap_err();
-    assert!(e.starts_with("the marks of acme/web: "), "{e}");
-    assert!(writes(&w).is_empty(), "{:?}", writes(&w));
-    assert_eq!(said.len(), 1, "{said:?}");
+    got.expect("the run");
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(
+        writes(&w).last(),
+        Some(&Write::Mark {
+            ticket: key(8),
+            mark: facts::LEFT_TO_PERSON
+        })
+    );
 }
 
 /// The hand-back the question's comment promises: a writer on the list

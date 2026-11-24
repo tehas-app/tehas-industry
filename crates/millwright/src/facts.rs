@@ -10,11 +10,11 @@
 
 use std::collections::BTreeSet;
 
-use queue::login::{login_fold, same_login};
+use queue::login::same_login;
 use serde::Serialize;
 use tehas_ports::{
-    Account, AccountKind, Act, At, Comment, Happened, Mark, Marker, State, TicketEvent, TicketKey,
-    TicketState, WorkItem,
+    Account, AccountId, AccountKind, Act, At, Comment, Happened, Mark, Marker, State, TicketEvent,
+    TicketKey, TicketState, WorkItem,
 };
 
 use crate::comment;
@@ -57,6 +57,10 @@ pub struct Factory {
     /// `TEHAS_ALLOWED_LABELERS`.
     pub allowed: Vec<String>,
     pub control: u64,
+    /// The site's id of the factory's own App's bot account, where the
+    /// factory has one (`bot` is not `me`): read by its login once a run
+    /// (`run::run`), so its parks are told by id. None reads none as its.
+    pub bot_id: Option<AccountId>,
 }
 
 /// How many cycles millwright starts on an issue after a person approved
@@ -255,13 +259,31 @@ impl Factory {
         who.is_some_and(|a| a.kind == AccountKind::Ours)
     }
 
+    /// Whether the factory posts as millwright's App, or as one of its own.
+    pub fn bot_is_me(&self) -> bool {
+        same_login(&self.bot, &self.me)
+    }
+
     /// `who` is the factory's bot: millwright's App, or the factory's own
-    /// App, a Bot of its login.
+    /// App by its bot account's id (`bot_id`), never by login.
     pub fn is_bot(&self, who: Option<&Account>) -> bool {
-        if same_login(&self.bot, &self.me) {
+        if self.bot_is_me() {
             return self.is_me(who);
         }
-        who.is_some_and(|a| a.kind == AccountKind::Bot && a.login.as_str() == login_fold(&self.bot))
+        let Some(id) = &self.bot_id else {
+            return false;
+        };
+        who.is_some_and(|a| a.kind == AccountKind::Bot && a.id.as_ref() == Some(id))
+    }
+
+    /// Who the index matches as millwright's and the factory's bot.
+    pub fn machine(&self) -> crate::tickets::Machine {
+        crate::tickets::Machine {
+            me: self.me.clone(),
+            bot: self.bot.clone(),
+            bot_is_me: self.bot_is_me(),
+            bot_id: self.bot_id.as_ref().map(|i| i.as_str().to_owned()),
+        }
     }
 
     /// `who` is the factory's bot or millwright.

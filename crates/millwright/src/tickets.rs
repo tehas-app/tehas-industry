@@ -3,10 +3,15 @@
 //! search. It holds nothing the site does not, so a lost index is rebuilt.
 //!
 //! Schema 2 (I4 slice 14): a comment is keyed by the site's opaque id
-//! within its project, its text is kept without our markers, and the park
-//! sig and the decision are read from the markers the adapter gave. An
-//! index of schema 1 is emptied when it is opened, and its cursors with
-//! it: the three deltas read it again from the start, over passes.
+//! within its project, its text is kept without our markers, the park sig
+//! and the decision are read from the markers the adapter gave, and its
+//! author's kind and id are kept beside the login, so whose a comment is
+//! is told by kind and id, never by login. An index of schema 1 is brought
+//! over in place when it is opened: each comment's id as text, its stored
+//! text read again through the adapter's reader of markers, its author of
+//! kind `legacy` (told by login, for one release), and the deltas' cursors
+//! started from 1.x's times, everything of those seconds read again. A
+//! 1.x binary does not read schema 2: going back is deleting the index.
 
 use std::fmt::Display;
 use std::path::Path;
@@ -15,19 +20,30 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use tehas_ports::{ChangeDigest, ChangeState, CloseReason, Comment, TicketChange, TicketState};
 
+use github_client::ports::{DeltaOf, resume_cursor};
+use tehas_ports::{AccountKind, At};
+
 use crate::facts::{self, iso};
 use crate::marker;
 
 /// The index's schema: 2 since comments are keyed by the site's id.
 const VERSION: i64 = 2;
 
-/// What schema 1 held, dropped whole when an index of it is opened.
-const OLD: &str = "
-DROP TABLE IF EXISTS search;
-DROP TABLE IF EXISTS cursors;
-DROP TABLE IF EXISTS comments;
-DROP TABLE IF EXISTS tickets;
-";
+/// The kind of a comment's author an index of schema 1 brought over: its
+/// login alone is known, and decides for one release.
+const LEGACY: &str = "legacy";
+
+/// The cursor that says a project's deltas held more when last read: the
+/// index is still reading its history.
+pub const MORE: &str = "more";
+
+/// The cursors of the three deltas, as the sync names them.
+pub const TICKETS: &str = "tickets";
+pub const BLUEPRINTS: &str = "blueprints";
+pub const CHANGES: &str = "changes";
+
+/// Schema 1's cursor of its comments list.
+const OLD_COMMENTS: &str = "comments";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tickets (
@@ -55,6 +71,8 @@ CREATE TABLE IF NOT EXISTS comments (
   body TEXT NOT NULL,
   park_sig TEXT,
   decision TEXT,
+  author_kind TEXT NOT NULL DEFAULT 'unknown',
+  author_id TEXT,
   PRIMARY KEY (project, id)
 );
 CREATE INDEX IF NOT EXISTS comments_ticket ON comments (project, number, created_at);
@@ -103,6 +121,22 @@ pub struct TicketComment {
     pub park_sig: Option<String>,
     /// The word of millwright's decision it carries, if any.
     pub decision: Option<String>,
+    /// What kind of account wrote it: `ours`, `bot`, `person`, `unknown`.
+    pub author_kind: String,
+    /// The site's id of that account, where it gave one.
+    pub author_id: Option<String>,
+}
+
+/// Who the index takes as millwright and as the factory's bot: millwright
+/// is the App the site acts as (`ours`); the bot is that App too, or the
+/// factory's own App by its account's id. The logins decide only for the
+/// comments a schema 1 index brought over.
+#[derive(Clone, Debug)]
+pub struct Machine {
+    pub me: String,
+    pub bot: String,
+    pub bot_is_me: bool,
+    pub bot_id: Option<String>,
 }
 
 impl Ticket {
@@ -178,8 +212,31 @@ impl TicketComment {
             body: c.body.clone(),
             park_sig: marker::park_sig(&c.markers, number),
             decision: marker::decision(&c.markers, number).map(|a| a.word().to_owned()),
+            author_kind: kind_word(c.author.as_ref().map(|a| a.kind)).to_owned(),
+            author_id: c
+                .author
+                .as_ref()
+                .and_then(|a| a.id.as_ref())
+                .map(|i| i.as_str().to_owned()),
         }
     }
+}
+
+/// The word the index keeps for an author's kind.
+fn kind_word(kind: Option<AccountKind>) -> &'static str {
+    match kind {
+        Some(AccountKind::Ours) => "ours",
+        Some(AccountKind::Bot) => "bot",
+        Some(AccountKind::Person) => "person",
+        Some(AccountKind::Unknown) | None => "unknown",
+    }
+}
+
+/// The time 1.x's cursor held, `YYYY-MM-DDTHH:MM:SSZ`.
+fn time_of(text: &str) -> Option<At> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|t| At::new(t.timestamp()))
 }
 
 /// A comment of a precedent, as the model reads it.
@@ -270,13 +327,120 @@ impl Index {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(sqlerr)?;
-        if version < VERSION {
-            db.execute_batch(OLD).map_err(sqlerr)?;
+        let old = version < VERSION && has_comments(&db)?;
+        if old {
+            db.execute_batch("ALTER TABLE comments RENAME TO comments_v1")
+                .map_err(sqlerr)?;
         }
         db.execute_batch(SCHEMA).map_err(sqlerr)?;
-        db.execute_batch(&format!("PRAGMA user_version = {VERSION}"))
+        let mut index = Index { db };
+        if old {
+            index.bring_over()?;
+        }
+        index
+            .db
+            .execute_batch(&format!("PRAGMA user_version = {VERSION}"))
             .map_err(sqlerr)?;
-        Ok(Index { db })
+        Ok(index)
+    }
+
+    /// Schema 1's comments, read again into schema 2, and the deltas'
+    /// cursors started from schema 1's times; then the old table goes.
+    fn bring_over(&mut self) -> Result<(), String> {
+        let rows: Vec<(String, i64, i64, String, String, String, String)> = {
+            let mut stmt = self
+                .db
+                .prepare(
+                    "SELECT project, number, id, author, created_at, updated_at, body
+                     FROM comments_v1",
+                )
+                .map_err(sqlerr)?;
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })
+            .map_err(sqlerr)?
+            .collect::<Result<_, _>>()
+            .map_err(sqlerr)?
+        };
+        let mut by_project: std::collections::BTreeMap<String, Vec<TicketComment>> =
+            std::collections::BTreeMap::new();
+        for (project, number, id, author, created_at, updated_at, body) in rows {
+            let row = format!("comment {id} of {project}#{number}");
+            let number = unsigned(number, "number", &row)?;
+            let (markers, text) = github_client::legacy::markers(&body, number);
+            by_project.entry(project).or_default().push(TicketComment {
+                number,
+                id: id.to_string(),
+                author,
+                created_at,
+                updated_at,
+                body: text,
+                park_sig: marker::park_sig(&markers, number),
+                decision: marker::decision(&markers, number).map(|a| a.word().to_owned()),
+                author_kind: LEGACY.to_owned(),
+                author_id: None,
+            });
+        }
+        for (project, comments) in &by_project {
+            self.put_comments(project, comments)?;
+        }
+        // 1.x's two cursors were times: each delta starts from them, and
+        // reads everything of those seconds again.
+        let olds: Vec<(String, String, String)> = {
+            let mut stmt = self
+                .db
+                .prepare("SELECT project, what, since FROM cursors")
+                .map_err(sqlerr)?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map_err(sqlerr)?
+                .collect::<Result<_, _>>()
+                .map_err(sqlerr)?
+        };
+        let mut projects: std::collections::BTreeMap<String, (Option<At>, Option<At>)> =
+            std::collections::BTreeMap::new();
+        for (project, what, since) in olds {
+            let at = time_of(&since);
+            let p = projects.entry(project).or_default();
+            match what.as_str() {
+                TICKETS => p.0 = at,
+                OLD_COMMENTS => p.1 = at,
+                _ => {}
+            }
+        }
+        for project in by_project.keys() {
+            projects.entry(project.clone()).or_default();
+        }
+        for (project, (items, comments)) in &projects {
+            for (what, of, c) in [
+                (TICKETS, DeltaOf::Tickets, None),
+                (BLUEPRINTS, DeltaOf::Blueprints, *comments),
+                (CHANGES, DeltaOf::Changes, *comments),
+            ] {
+                let cursor = resume_cursor(of, *items, c);
+                self.set_cursor(project, what, cursor.as_str())?;
+            }
+            self.set_cursor(project, MORE, "1")?;
+        }
+        self.db
+            .execute("DELETE FROM cursors WHERE what = ?1", params![OLD_COMMENTS])
+            .map_err(sqlerr)?;
+        self.db
+            .execute_batch("DROP TABLE comments_v1")
+            .map_err(sqlerr)
+    }
+
+    /// Whether the last sync of `project` left more of its history to
+    /// read: what the index holds of it may be partial.
+    pub fn catching_up(&self, project: &str) -> Result<bool, String> {
+        Ok(self.cursor(project, MORE)?.as_deref() == Some("1"))
     }
 
     pub fn memory() -> Index {
@@ -356,24 +520,30 @@ impl Index {
         let tx = self.db.transaction().map_err(sqlerr)?;
         for c in comments {
             // Who wrote it is checked when the index is read, against the
-            // bot and millwright of that day, by the fold of the login.
+            // bot and millwright of that day, by its kind and id.
             let row = format!("comment {} of {project}#{}", c.id, c.number);
             let number = stored(c.number, "number", &row)?;
             tx.execute(
                 "INSERT INTO comments (project, number, id, author, created_at, updated_at, body,
-                   park_sig, decision)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                   park_sig, decision, author_kind, author_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (project, id) DO UPDATE SET
                    number = excluded.number, author = excluded.author,
                    created_at = excluded.created_at, updated_at = excluded.updated_at,
-                   body = excluded.body, park_sig = excluded.park_sig, decision = excluded.decision",
+                   body = excluded.body, park_sig = excluded.park_sig, decision = excluded.decision,
+                   author_kind = excluded.author_kind, author_id = excluded.author_id",
                 params![
                     project,
                     number,
                     c.id,
                     queue::login::login_fold(&c.author),
-                    c.created_at, c.updated_at, c.body, c.park_sig,
-                    c.decision
+                    c.created_at,
+                    c.updated_at,
+                    c.body,
+                    c.park_sig,
+                    c.decision,
+                    c.author_kind,
+                    c.author_id
                 ],
             )
             .map_err(sqlerr)?;
@@ -469,15 +639,15 @@ impl Index {
     }
 
     /// Past tickets of `project` that may guide a decision on `issue`: those
-    /// with a park of the same `sig` by `bot`, then those whose words match
-    /// `text`, newest first, at most `limit`.
+    /// with a park of the same `sig` by the factory's bot, then those whose
+    /// words match `text`, newest first, at most `limit`.
     pub fn precedent(
         &self,
         project: &str,
         issue: u64,
         sig: Option<&str>,
         text: &str,
-        bot: &str,
+        who: &Machine,
         limit: usize,
     ) -> Result<Vec<Found>, String> {
         let name = format!("ticket {project}#{issue}");
@@ -490,7 +660,10 @@ impl Index {
                 .prepare(
                     "SELECT c.number FROM comments c JOIN tickets t
                        ON t.project = c.project AND t.number = c.number
-                     WHERE c.project = ?1 AND c.park_sig = ?2 AND lower(c.author) = ?3 AND c.number != ?4
+                     WHERE c.project = ?1 AND c.park_sig = ?2 AND c.number != ?4
+                       AND ((?6 = 1 AND c.author_kind = 'ours')
+                         OR (?6 = 0 AND c.author_kind = 'bot' AND c.author_id = ?7)
+                         OR (c.author_kind = 'legacy' AND lower(c.author) = ?3))
                      GROUP BY c.number ORDER BY max(t.updated_at) DESC LIMIT ?5",
                 )
                 .map_err(sqlerr)?;
@@ -499,9 +672,11 @@ impl Index {
                     params![
                         project,
                         sig,
-                        queue::login::login_fold(bot),
+                        queue::login::login_fold(&who.bot),
                         issue,
-                        i64::try_from(limit).unwrap_or(i64::MAX)
+                        i64::try_from(limit).unwrap_or(i64::MAX),
+                        who.bot_is_me,
+                        who.bot_id
                     ],
                     |r| r.get::<_, i64>(0),
                 )
@@ -543,23 +718,23 @@ impl Index {
     }
 
     /// Millwright's past decisions in `project` that started a cycle, newest
-    /// first, with what came after: a park by `bot`, or how the ticket ended.
-    pub fn past(
-        &self,
-        project: &str,
-        me: &str,
-        bot: &str,
-        limit: usize,
-    ) -> Result<Vec<Past>, String> {
+    /// first, with what came after: a park by the factory's bot, or how the
+    /// ticket ended.
+    pub fn past(&self, project: &str, who: &Machine, limit: usize) -> Result<Vec<Past>, String> {
         let mut stmt = self
             .db
             .prepare(
                 "SELECT c.number, c.id, c.decision, c.created_at,
                    (SELECT count(*) FROM comments p WHERE p.project = c.project AND p.number = c.number
-                      AND lower(p.author) = ?3 AND p.park_sig IS NOT NULL AND p.created_at > c.created_at),
+                      AND ((?5 = 1 AND p.author_kind = 'ours')
+                        OR (?5 = 0 AND p.author_kind = 'bot' AND p.author_id = ?6)
+                        OR (p.author_kind = 'legacy' AND lower(p.author) = ?3))
+                      AND p.park_sig IS NOT NULL AND p.created_at > c.created_at),
                    t.pull, t.state, t.state_reason, t.merged, t.labels
                  FROM comments c JOIN tickets t ON t.project = c.project AND t.number = c.number
-                 WHERE c.project = ?1 AND lower(c.author) = ?2 AND c.decision IN ('retry', 'change')
+                 WHERE c.project = ?1
+                   AND (c.author_kind = 'ours' OR (c.author_kind = 'legacy' AND lower(c.author) = ?2))
+                   AND c.decision IN ('retry', 'change')
                  ORDER BY c.created_at DESC LIMIT ?4",
             )
             .map_err(sqlerr)?;
@@ -567,9 +742,11 @@ impl Index {
             .query_map(
                 params![
                     project,
-                    queue::login::login_fold(me),
-                    queue::login::login_fold(bot),
-                    i64::try_from(limit).unwrap_or(i64::MAX)
+                    queue::login::login_fold(&who.me),
+                    queue::login::login_fold(&who.bot),
+                    i64::try_from(limit).unwrap_or(i64::MAX),
+                    who.bot_is_me,
+                    who.bot_id
                 ],
                 |r| {
                     let parked: i64 = r.get(4)?;
@@ -607,4 +784,16 @@ impl Index {
             })
             .collect()
     }
+}
+
+/// Whether `db` holds schema 1's comments table, keyed by GitHub's number.
+fn has_comments(db: &Connection) -> Result<bool, String> {
+    let n: i64 = db
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('comments') WHERE name = 'id' AND type = 'INTEGER'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sqlerr)?;
+    Ok(n > 0)
 }
