@@ -1,0 +1,178 @@
+//! The writes tell slice 9's read cache (`BoardCache`) of each write, as
+//! `Client` tells its own today: before the request and again once the
+//! answer is back, so no answer read before a write, or while it was out,
+//! is served after it. A write refused before it is sent tells nothing.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use tehas_ports::{
+    Act, Actor, Mark, MarkerKind, OpenWork, Outcome, Passing, PortName, Refusal, Scope, Sent,
+    TicketKey, TicketWrites,
+};
+use testing::fake_github::{self, Gate};
+
+use super::super::board_cache::{BoardCache, EPICS_REUSE, key_of};
+use super::super::issue_reads::{Items, of_item};
+use super::super::replay::{Exchange, Step};
+use super::super::site::GitHub;
+use super::super::ticket_writes::LABELS_FIELDS;
+use super::super::words::{mark_name, marker_row_of};
+use super::board::{bound, cache, queue_ask};
+use super::issues::*;
+use super::{C, REPO, REPO_PATH};
+
+fn key(n: u64) -> TicketKey {
+    TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
+}
+
+fn approve() -> Mark {
+    Mark::Act(Act::Approve)
+}
+
+/// The key of the queue's read of `REPO`, as a reader keeps it.
+fn queue_key() -> (String, String, String) {
+    key_of(REPO, "a-reader", &queue_ask(), bound(100))
+}
+
+/// The queue's read of `REPO` kept now, under the repository's current
+/// generation.
+fn keep_one(c: &BoardCache) {
+    let at = c.stamp();
+    let generation = c.generation(REPO);
+    c.keep(queue_key(), at, generation, OpenWork::default());
+    assert!(c.kept(&queue_key(), EPICS_REUSE).is_some(), "kept");
+}
+
+fn writer(site: &GitHub, c: &Arc<BoardCache>, deadline: Instant) -> Items {
+    let h = site
+        .port(
+            &Actor::Ours(Scope::Full),
+            C,
+            PortName::Tickets,
+            true,
+            deadline,
+        )
+        .expect("a write handle");
+    Items::new(h).with_cache(Arc::clone(c))
+}
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(20)
+}
+
+#[test]
+fn a_mark_makes_the_kept_answer_of_its_repository_unserved() {
+    let label = mark_name(&approve());
+    let (site, player) = played(vec![
+        step(
+            body(&of_item("", LABELS_FIELDS), &vars(Some(7), None)),
+            ok(one(Issue::new(7).json())),
+        ),
+        Step::Asked(Exchange {
+            method: "POST".to_owned(),
+            path: format!("{REPO_PATH}/issues/7/labels"),
+            body: Some(json!({ "labels": [label.clone()] }).to_string()),
+            tag: None,
+            answer: status(200, &json!([{ "name": label }]).to_string()),
+        }),
+    ]);
+    let (c, _clock) = cache();
+    keep_one(&c);
+    writer(&site, &c, soon())
+        .mark(&key(7), &approve())
+        .expect("the mark");
+    all_played(&player);
+    assert!(c.kept(&queue_key(), EPICS_REUSE).is_none());
+}
+
+#[test]
+fn a_write_refused_or_done_with_nothing_sent_leaves_the_kept_answer_served() {
+    let label = mark_name(&approve());
+    let carrying = {
+        let mut i = Issue::new(7);
+        i.labels = vec![("LA_1".to_owned(), label)];
+        i
+    };
+    let (site, player) = played(vec![step(
+        body(&of_item("", LABELS_FIELDS), &vars(Some(7), None)),
+        ok(one(carrying.json())),
+    )]);
+    let (c, _clock) = cache();
+    keep_one(&c);
+    let mut h = writer(&site, &c, soon());
+    // A text holding a marker is refused before any request.
+    let marker = marker_row_of(&MarkerKind::HoldCleared).unwrap().open;
+    assert_eq!(
+        h.note(&key(7), marker, &[]).map(|_| ()),
+        Err(Outcome::Refused(Refusal::Invalid))
+    );
+    // A mark already on is done with nothing sent.
+    h.mark(&key(7), &approve()).expect("done");
+    all_played(&player);
+    assert!(c.kept(&queue_key(), EPICS_REUSE).is_some());
+}
+
+/// The read before the write answered, the send step itself is past the
+/// handle's deadline: nothing goes out, and the cache is told all the
+/// same, as `Client` tells it before its own checks.
+#[test]
+fn a_write_the_deadline_stops_in_the_send_step_still_unserves_the_kept_answer() {
+    let (site, player) = played(vec![]);
+    let (c, _clock) = cache();
+    keep_one(&c);
+    let mut h = writer(&site, &c, Instant::now());
+    let body = json!({ "labels": ["x"] });
+    let got = h.send_write(
+        crate::Method::POST,
+        format!("{REPO_PATH}/issues/7/labels"),
+        Some(&body),
+    );
+    all_played(&player);
+    assert_eq!(
+        got.map(|_| ()),
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::No
+        })
+    );
+    assert!(c.kept(&queue_key(), EPICS_REUSE).is_none());
+}
+
+/// A read that began while a write was out, held at the fake's gate, may
+/// have seen the repository before the write: it is not kept. One begun
+/// after the answer came back is.
+#[tokio::test]
+async fn a_read_begun_while_a_write_was_out_is_not_kept() {
+    let gate = Gate::shut();
+    let script = fake_github::Script {
+        write_gate: Some(gate.clone()),
+        ..fake_github::Script::default()
+    };
+    let r = super::rig_on(script, |_| {});
+    let (c, _clock) = cache();
+    let site = Arc::clone(&r.site);
+    let writes = Arc::clone(&c);
+    let write = tokio::task::spawn_blocking(move || {
+        let _pass = super::super::wire::InPass::enter();
+        let mut h = writer(&site, &writes, soon());
+        let body = json!({ "body": "x" });
+        h.send_write(
+            crate::Method::POST,
+            format!("{REPO_PATH}/issues/7/comments"),
+            Some(&body),
+        )
+        .map(|_| ())
+    });
+    gate.holding().await;
+    // The read begins while the write is out.
+    let at = c.stamp();
+    let generation = c.generation(REPO);
+    gate.open();
+    let _ = write.await.expect("the write's task");
+    c.keep(queue_key(), at, generation, OpenWork::default());
+    assert!(c.kept(&queue_key(), EPICS_REUSE).is_none());
+    // A read begun after the answer is kept and served.
+    keep_one(&c);
+}

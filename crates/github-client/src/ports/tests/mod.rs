@@ -27,7 +27,9 @@ mod keyring;
 mod laws_code_host;
 mod laws_identity;
 mod laws_items;
+mod laws_writes;
 mod marker_text;
+mod marker_write;
 mod ours;
 mod outcome;
 mod p3;
@@ -40,6 +42,8 @@ mod samples;
 mod site;
 mod tickets;
 mod until;
+mod writes;
+mod writes_cache;
 
 /// github-client's own test key, not a copy of anything of tehas's.
 const PEM: &str = include_str!(concat!(
@@ -105,7 +109,12 @@ fn keyring() -> (Arc<Keyring>, Arc<AtomicUsize>) {
 /// A live site on a fake GitHub, built on the test's runtime, with the
 /// App's key; `change` sets anything else.
 fn rig(change: impl FnOnce(&mut Options)) -> Rig {
-    let fake = Arc::new(fake_github::start(fake_github::Script::default()));
+    rig_on(fake_github::Script::default(), change)
+}
+
+/// `rig`, on a fake that answers by `script`.
+fn rig_on(script: fake_github::Script, change: impl FnOnce(&mut Options)) -> Rig {
+    let fake = Arc::new(fake_github::start(script));
     let (keyring, told) = keyring();
     let tokens = Arc::new(Tokens::new());
     let mut options = Options::new("industry-test", REPO, Arc::clone(&keyring));

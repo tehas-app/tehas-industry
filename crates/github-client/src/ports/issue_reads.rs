@@ -18,6 +18,7 @@
 //!   markers included, the same on every read.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -27,6 +28,7 @@ use tehas_ports::{
     Revision, Unread, WebLink,
 };
 
+use super::board_cache::BoardCache;
 use super::identity::account_of;
 use super::marker_text;
 use super::pools::{Asked, GRAPHQL};
@@ -54,6 +56,10 @@ pub(crate) const ACCOUNT: &str =
 /// the meter; the ports' outcomes it meets are counted once each.
 pub(crate) struct Items {
     pub(crate) h: Handle,
+    /// Slice 9's read cache, which every write tells before and after it
+    /// sends (`ticket_writes`). None until the site's write routes hand
+    /// it over; a test sets it.
+    pub(crate) cache: Option<Arc<BoardCache>>,
 }
 
 impl Reports for Items {
@@ -294,7 +300,13 @@ impl Typed {
 
 impl Items {
     pub(crate) fn new(h: Handle) -> Items {
-        Items { h }
+        Items { h, cache: None }
+    }
+
+    /// The same handle telling `cache` of each write it sends.
+    pub(crate) fn with_cache(mut self, cache: Arc<BoardCache>) -> Items {
+        self.cache = Some(cache);
+        self
     }
 
     /// The project's `owner/name`.

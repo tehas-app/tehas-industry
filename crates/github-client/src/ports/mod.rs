@@ -43,6 +43,7 @@
     )
 )]
 
+mod blueprint_writes;
 mod blueprints;
 // The board and the cache of its reads (slice 9).
 mod board;
@@ -56,10 +57,14 @@ mod keyring;
 // The reader of markers; legacy's 1.0 project markers read through it
 // (slice 5b).
 pub(crate) mod marker_text;
+// The writer of markers, the reader's inverse, and the writes of the
+// tickets and blueprints ports (slice 8).
+mod marker_write;
 mod outcome;
 mod pools;
 mod replay;
 mod site;
+mod ticket_writes;
 mod tickets;
 mod tokens;
 mod wire;
