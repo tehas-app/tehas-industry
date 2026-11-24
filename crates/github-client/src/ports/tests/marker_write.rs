@@ -5,15 +5,19 @@
 //! where 1.0's writer is out of this crate's reach, its expected bytes are
 //! copied with the file and line they come from, the word from the table.
 
+use std::num::NonZeroU64;
+
 use tehas_ports::{
-    BlueprintNo, FinishMarker, FinishResult, MarkName, Marker, MarkerKey, MarkerKind,
-    MillwrightAction, MillwrightMarker,
+    BlueprintNo, FinishMarker, FinishResult, LastAttemptMarker, MarkName, Marker, MarkerEdit,
+    MarkerKey, MarkerKind, MillwrightAction, MillwrightMarker, Outcome, Ref, Refusal, Sha256,
+    TicketKey,
 };
 
 use super::super::marker_text::{ASKED, ASKED_FIELD, HOLD, OM, OM_FINGERPRINT, OM_WORD, read};
-use super::super::marker_write::{Place, foreign_text, laid_out, place, render, write};
+use super::super::marker_write::{Place, edit, foreign_text, laid_out, place, render, write};
 use super::super::words::{marker_row_of, marker_text};
 use super::marker_text::every_kind;
+use super::markers_oracle::{Class, oracle};
 
 fn no(n: u64) -> BlueprintNo {
     BlueprintNo::new(n).unwrap()
@@ -309,4 +313,253 @@ fn a_restraint_after_any_text_reads_live_or_is_refused() {
         "{refused:?}"
     );
     assert!(refused.iter().any(|(_, t)| t.contains("unclosed fence")));
+}
+
+/// Texts that end with something open, which may swallow what follows:
+/// tehas's `OPEN_ENDINGS` (console/github/tests/markers_restraint.rs at
+/// da5c55804), the same texts in the same order, so both repositories hold
+/// their writers to one case set.
+const OPEN_ENDINGS: &[&str] = &[
+    "Said:\n```\nperson text",
+    "~~~\nx",
+    "<div>\nx",
+    "<pre>\nx",
+    "<script>\nx",
+    "<!-- open",
+    "- item",
+    "1. item\n   more",
+    "> quoted",
+    "> quoted\nlazy",
+    "| a | b |\n|---|---|\n| 1 | 2 |",
+    "p\na | b\n-|-",
+    "a ` b",
+    "    indented",
+];
+
+/// That comrak, the oracle of where GitHub shows a marker, holds every
+/// occurrence of `m`'s word in `body` as hidden HTML: the reader's own
+/// read back is not the only judge of a posted restraint.
+fn hidden(m: &Marker, body: &str) {
+    let words = render(m).unwrap();
+    let word = words.split(' ').nth(1).unwrap();
+    let classes = oracle(body, word);
+    assert!(
+        !classes.is_empty() && classes.iter().all(|c| *c == Class::Live),
+        "{m:?} posted as {classes:?}: {body:?}"
+    );
+}
+
+/// Whether each write and each in-place edit of `m` after each open
+/// ending is posted: a body posted with `m` dead panics. A dead read of a
+/// restraint makes the factory do more, so the writer reads the whole
+/// composed body back and refuses it unless every marker it wrote reads.
+fn outcomes(m: &Marker) -> Vec<(&'static str, bool, bool)> {
+    let mut out = Vec::new();
+    for text in OPEN_ENDINGS {
+        let written = write(text, std::slice::from_ref(m), Some(no(7)));
+        if let Ok(body) = &written {
+            assert!(
+                read(body, Some(no(7))).markers.contains(m),
+                "{m:?} written dead after {text:?}: {body:?}"
+            );
+            hidden(m, body);
+        }
+        let asked = MarkerEdit {
+            set: vec![m.clone()],
+            ..Default::default()
+        };
+        let edited = edit(text, None, &asked, Some(no(7)));
+        if let Ok(Some(body)) = &edited {
+            assert!(
+                read(body, Some(no(7))).markers.contains(m),
+                "{m:?} edited in dead after {text:?}: {body:?}"
+            );
+            hidden(m, body);
+        }
+        out.push((*text, written.is_ok(), matches!(edited, Ok(Some(_)))));
+    }
+    out
+}
+
+#[test]
+fn a_restraint_is_posted_live_or_refused_whatever_the_text_leaves_open() {
+    for m in restraints() {
+        for (text, written, edited) in outcomes(&m) {
+            eprintln!("{m:?}\t{text:?}\twrite {written}\tedit {edited}");
+        }
+    }
+}
+
+#[test]
+fn a_restraint_after_an_unclosed_fence_is_refused() {
+    // A marker after the text would be code to the text's end; one on the
+    // first line stands before the text and reads. (In an open <pre> block
+    // a marker is hidden HTML, and reads.)
+    for m in restraints() {
+        let leads = place(&m) == Place::Lead;
+        for (text, written, edited) in outcomes(&m) {
+            if text.starts_with("Said:\n```") || text.starts_with("~~~") {
+                assert_eq!(written, leads, "{m:?} after {text:?}");
+                assert_eq!(edited, leads, "{m:?} after {text:?}");
+            }
+        }
+    }
+}
+
+fn unsupported() -> Outcome {
+    Outcome::Refused(Refusal::Unsupported)
+}
+
+/// A text to replace found once, but across a comment the reader holds as
+/// a marker (unknown here), is refused: replacing it there would rewrite
+/// the marker's bytes. The same edit with the marker on its own line away
+/// from the text is made.
+#[test]
+fn a_text_replaced_across_a_markers_bytes_is_refused() {
+    // A comment of ours with a word no row has, from the rows' wrapper.
+    let w = super::super::marker_text::wrap().unwrap();
+    let unknown = |words: &str| format!("{}{}zzz {words}{}", w.open, w.ours, w.close);
+    let across = format!("a\n{}\nb", unknown("a\nb "));
+    let back = read(&across, None);
+    assert_eq!(
+        (back.text.as_str(), back.markers),
+        ("a\nb", vec![Marker::Unknown])
+    );
+    assert_eq!(
+        edit(&across, Some("a\n b"), &MarkerEdit::default(), None),
+        Err(unsupported())
+    );
+    let away = format!("a\nb\n\n{}", unknown("c "));
+    assert_eq!(
+        edit(&away, Some("a\n b"), &MarkerEdit::default(), None),
+        Ok(Some(format!("a\n b\n\n{}", unknown("c "))))
+    );
+}
+
+/// The same across a marker that reads: a last attempt's note holds the
+/// text the reader leaves around the block.
+#[test]
+fn a_text_replaced_across_a_readable_markers_bytes_is_refused() {
+    let mut last = LastAttemptMarker::new(Sha256::new("b".repeat(64)).unwrap());
+    last.note = "a\nb".to_owned();
+    let m = Marker::LastAttempt(last);
+    let body = format!("a\n{}\nb", render(&m).unwrap());
+    let back = read(&body, Some(no(7)));
+    assert_eq!((back.text.as_str(), back.markers), ("a\nb", vec![m]));
+    assert_eq!(
+        edit(&body, Some("a\n b"), &MarkerEdit::default(), Some(no(7))),
+        Err(unsupported())
+    );
+}
+
+/// Beside a marker that does not read, a set and a drop change only their
+/// own markers, in place, and the unreadable one stays byte for byte.
+#[test]
+fn a_set_and_a_drop_beside_an_unreadable_marker_are_made_in_place() {
+    let bad = marker_row_of(&MarkerKind::Question).unwrap().open;
+    let cleared = render(&Marker::HoldCleared).unwrap();
+    let blocked = Marker::Blocked {
+        by: vec![Ref::Here(TicketKey::Number(NonZeroU64::new(3).unwrap()))],
+    };
+    let by = render(&blocked).unwrap();
+    let was = format!("Words.\n\n{bad}\n{cleared}");
+    let both = MarkerEdit {
+        set: vec![blocked.clone()],
+        drop: vec![(MarkerKind::HoldCleared, None)],
+    };
+    assert_eq!(
+        edit(&was, None, &both, Some(no(7))),
+        Ok(Some(format!("Words.\n\n{bad}\n{by}")))
+    );
+    let set = MarkerEdit {
+        set: vec![blocked],
+        ..Default::default()
+    };
+    assert_eq!(
+        edit(&was, Some("New."), &set, Some(no(7))),
+        Ok(Some(format!("New.\n\n{bad}\n{cleared}\n{by}")))
+    );
+}
+
+/// A marker taken out of a CRLF body takes its own line end with it and
+/// leaves every other CR where it was.
+#[test]
+fn a_drop_from_a_crlf_body_keeps_its_line_ends() {
+    let cleared = render(&Marker::HoldCleared).unwrap();
+    let drop = MarkerEdit {
+        drop: vec![(MarkerKind::HoldCleared, None)],
+        ..Default::default()
+    };
+    let dropped = |body: String| edit(&body, None, &drop, Some(no(7)));
+    assert_eq!(
+        dropped(format!("Words.\r\n\r\n{cleared}\r\nMore.\r\n")),
+        Ok(Some("Words.\r\n\r\nMore.\r\n".to_owned()))
+    );
+    assert_eq!(
+        dropped(format!("Words.\r\n\r\n{cleared}")),
+        Ok(Some("Words.\r\n".to_owned()))
+    );
+    assert_eq!(
+        dropped(format!("Words. {cleared} more\r\nnext")),
+        Ok(Some("Words. more\r\nnext".to_owned()))
+    );
+}
+
+/// Tehas's Decided 116 (tehas#3114), one rule in both repositories: a
+/// wrapper with no close runs to its line's end, and a text replaced over
+/// it is refused. A bare marker's words are text, so the cut is no
+/// wrapper's; the edit's other rules still hold: a new text that keeps
+/// the words is ours (`foreign_text`, `Invalid`), and one that drops them
+/// loses a marker the body held (read back, `Unsupported`).
+#[test]
+fn an_unclosed_wrapper_counts_and_a_bare_markers_words_do_not() {
+    let w = super::super::marker_text::wrap().unwrap();
+    let open = format!("a {}{}zzz b\nc", w.open, w.ours);
+    assert_eq!(read(&open, None).markers, [Marker::Unknown]);
+    assert_eq!(
+        edit(&open, Some("other"), &MarkerEdit::default(), None),
+        Err(unsupported())
+    );
+    let row = marker_row_of(&MarkerKind::Question).unwrap();
+    let words = render(&super::marker_text::question(7)).unwrap();
+    let bare = words
+        .strip_prefix(&row.open[..row.open.find(row.word).unwrap()])
+        .and_then(|b| b.strip_suffix(w.close))
+        .unwrap();
+    let was = format!("Please {bare}");
+    let before = read(&was, Some(no(7)));
+    assert!(matches!(before.markers.as_slice(), [Marker::Bare { .. }]));
+    let none = MarkerEdit::default();
+    let now = format!("Now please {bare}");
+    assert_eq!(
+        edit(&was, Some(&now), &none, Some(no(7))),
+        Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid))
+    );
+    assert_eq!(
+        edit(&was, Some("Now."), &none, Some(no(7))),
+        Err(unsupported())
+    );
+}
+
+/// Decided 116's second case: another item's wrapper in this item's body is
+/// text, as a marker reads only for its own item and restrains nothing
+/// here; a text replaced over it is made. A new text that holds one is
+/// still refused by `foreign_text` (`Invalid`), as every text a caller
+/// gives that holds our wrapper is: the rule is the cut's, not the text's.
+#[test]
+fn a_text_replaced_over_another_items_wrapper_is_made() {
+    let eight = render(&super::marker_text::question(8)).unwrap();
+    let was = format!("See {eight} there.");
+    let before = read(&was, Some(no(7)));
+    assert!(before.markers.is_empty(), "{before:?}");
+    let none = MarkerEdit::default();
+    assert_eq!(
+        edit(&was, Some("Now here."), &none, Some(no(7))),
+        Ok(Some("Now here.".to_owned()))
+    );
+    let kept = format!("Now see {eight} here.");
+    assert_eq!(
+        edit(&was, Some(&kept), &none, Some(no(7))),
+        Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid))
+    );
 }

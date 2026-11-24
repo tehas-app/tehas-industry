@@ -1297,6 +1297,26 @@ No public name of the surface changes. `file_issue::Tracker`,
 are in `retired.names`. No `factory-api` item changes, so the end-to-end
 tests are not affected.
 
+### A question of a kind industry does not know reads by its text
+
+tehas may add a kind of question in 2.x (a plugin's answers, under an
+`answer:<kind>` grant). Industry 2.0 keeps reading the whole question, by
+its own reader rule ("Rules for readers and writers"): `factory-api` reads a
+kind it does not know as `factory::QuestionKind::Unknown`, from
+`tehas question --json` and `tehas answer --json` alike, and a choice word
+it does not know in an answer as the crate-private `ChoiceWord::Unknown`.
+Both enums are `#[non_exhaustive]`. What that changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory::QuestionKind` gains `Unknown` and is `#[non_exhaustive]`: a kind tehas adds reads as it, and the gate writes it back as `unknown` | public enum (`variant factory::QuestionKind::Unknown`) | Programs built on `factory-api` that match on the kind must have an arm for other kinds. The end-to-end tests use `factory::{AnswerAsk, AnswerOutcome, Choice, Output}`, not `QuestionKind`, and `Choice` does not change |
+| A question of a kind industry does not know | behaviour | People on the ticket page and in Obeya. Before, `tehas question` with a kind other than `park` or `plan` did not read, and the page said the question could not be read. Now it reads with no choice: every item it lists, in version 1's shape or any other, is passed over, never pressed (a known kind still refuses an item out of that shape, and `choices` stays a required list). The comment it names is marked as the question in the logbook and drawn by its text, the block the labels show offers no button, and its note, and any proposed answer, says `ticket_chat::UNKNOWN_KIND`, before whether the person may answer. The assistant is told the same reason. The answer press asks `tehas question` again before it sends anything, and refuses with 409 and the same words while a question of an unknown kind waits, however it was pressed: a page drawn earlier, Obeya's words, a direct press or a proposal. A question that does not read then leaves the press to `tehas answer`. Its other fields keep their checks |
+| An answer of a kind, or with a choice word, industry does not know | behaviour | None today. `tehas answer --json` with such a kind or word reads, an option number with the word or without, and is never the answer asked for. A word industry does not know is another answer (`tehas answer: it recorded another answer than ...`), as a plugin's answer is. The answer asked, by the person, recorded to a question of a kind industry does not know, is an error of its own: `tehas answer: it recorded #<n> <choice> to a question of a kind industry does not know` |
+| The gate's `factory question` for such a question | gate line | The workshop. The gate writes the kind as `unknown`. A workshop and a gate ship together (`industry upgrade` updates both sides), so there is no mix in a supported install; were an older workshop to read it, `unknown` would not read there and it would say `QUESTION_UNREAD`, offering nothing, which is safe |
+
+No name leaves the surface. `variant factory::QuestionKind::Unknown` is
+added to it.
+
 ### tehas's repository is `tehas-app/tehas-factory`
 
 The owner renamed tehas's repository. It was

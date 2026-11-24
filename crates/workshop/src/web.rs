@@ -3515,6 +3515,10 @@ impl App {
                 "The factory cannot be reached for an answer.",
             ));
         };
+        // The question that waits now, not the one the page was drawn
+        // with: a kind industry does not know takes no answer from here.
+        let asked = self.floor_question(f, n, FLOOR_WAIT).await;
+        ticket_chat::answer_asked(&asked).map_err(|why| refuse(StatusCode::CONFLICT, why))?;
         match floor.answer(f, ask).await {
             Ok(AnswerOutcome::Recorded { .. }) => {}
             Ok(AnswerOutcome::NotAllowed) => {

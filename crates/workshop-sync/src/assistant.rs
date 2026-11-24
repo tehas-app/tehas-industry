@@ -629,6 +629,10 @@ fn ticket_context(view: &Value) -> Value {
         "waits": view["waits"]["text"],
         "question": view["question"]["answers"],
         "stop": view["stop"]["answers"],
+        // Why the question's or stop's answers may not be pressed now, as
+        // the page says it: a kind industry does not know among them.
+        "question_why_not": view["question"]["why"],
+        "stop_why_not": view["stop"]["why"],
         "presses": presses,
         "decisions": decisions,
         "logbook": entries(&logbook, ENTRIES_MAX),

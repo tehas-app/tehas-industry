@@ -130,13 +130,17 @@ pub(crate) struct RestRelease {
     body: Option<String>,
     html_url: String,
     #[serde(default)]
-    assets: Vec<Asset>,
+    pub(crate) assets: Vec<Asset>,
 }
 
+/// A release file as GitHub's REST answers it: its id, which a download
+/// asks by.
 #[derive(Deserialize)]
-struct Asset {
-    name: String,
-    size: u64,
+pub(crate) struct Asset {
+    #[serde(default)]
+    pub(crate) id: Option<u64>,
+    pub(crate) name: String,
+    pub(crate) size: u64,
 }
 
 fn malformed() -> Outcome {
@@ -192,6 +196,16 @@ pub(crate) fn release_of(r: RestRelease) -> Result<Release, Outcome> {
 impl Handle {
     /// One GraphQL question a page of a hundred.
     pub(super) fn recent_tags_of(&mut self, first: NonZeroU32) -> Result<Took<Tag>, Outcome> {
+        self.newest_tags(first, false)
+    }
+
+    /// `recent_tags_of`, or with `whole` the whole list: past `first` by
+    /// the first page's total is `Unread(Cut)` at once, nothing more read.
+    pub(super) fn newest_tags(
+        &mut self,
+        first: NonZeroU32,
+        whole: bool,
+    ) -> Result<Took<Tag>, Outcome> {
         let want = first.get();
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
         let (query, mut ask) = tags_ask(&owner, &name, want);
@@ -207,6 +221,9 @@ impl Handle {
                 .ok_or_else(malformed)?;
             if *total.get_or_insert(refs.total) != refs.total {
                 return Err(Outcome::Unread(Unread::Inconsistent));
+            }
+            if whole && refs.total > u64::from(want) {
+                return Err(Outcome::Unread(Unread::Cut));
             }
             let empty = refs.nodes.is_empty();
             for node in refs.nodes {
@@ -274,6 +291,14 @@ impl Handle {
     /// release alone. None when no release is of it. Past
     /// `RELEASE_PAGES_MAX` pages, `Unread(Cut)`, never a guess.
     pub(crate) fn release_of_tag(&mut self, tag: &TagName) -> Result<Option<Release>, Outcome> {
+        self.rest_release_of_tag(tag)?.map(release_of).transpose()
+    }
+
+    /// `release_of_tag` as GitHub answers it, its files' ids kept.
+    pub(crate) fn rest_release_of_tag(
+        &mut self,
+        tag: &TagName,
+    ) -> Result<Option<RestRelease>, Outcome> {
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
         let mut ids = BTreeSet::new();
         for page in 1..=RELEASE_PAGES_MAX {
@@ -285,7 +310,7 @@ impl Handle {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
                 if r.tag_name == tag.as_str() {
-                    return release_of(r).map(Some);
+                    return Ok(Some(r));
                 }
             }
             if short {
