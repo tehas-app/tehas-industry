@@ -201,8 +201,9 @@ struct Server {
     child: Child,
     /// Each line the service writes to stderr, as it comes.
     lines: Receiver<String>,
-    /// All of stderr read so far.
-    text: String,
+    /// Every stderr line read so far, each with whether a wait has
+    /// already taken it.
+    seen: Vec<(String, bool)>,
 }
 
 impl Server {
@@ -234,7 +235,7 @@ impl Server {
             let mut server = Server {
                 child,
                 lines,
-                text: String::new(),
+                seen: Vec::new(),
             };
             if server.saw("listening", START) {
                 return (server, port);
@@ -247,17 +248,27 @@ impl Server {
         panic!("the service did not start: {last}");
     }
 
-    /// Reads stderr until a line holds `what`, for at most `bound`. False
-    /// when the service stopped or the bound went first.
+    /// True once a line holds `what`, for at most `bound`. Each line is
+    /// kept as it is read, so a line that came while an earlier wait read
+    /// on is still found here; each line ends one wait only. False when
+    /// the service stopped or the bound went first.
     fn saw(&mut self, what: &str, bound: Duration) -> bool {
+        if let Some(line) = self
+            .seen
+            .iter_mut()
+            .find(|(line, taken)| !*taken && line.contains(what))
+        {
+            line.1 = true;
+            return true;
+        }
         let end = Instant::now() + bound;
         loop {
             let left = end.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(left) {
                 Ok(line) => {
-                    self.text.push_str(&line);
-                    self.text.push('\n');
-                    if line.contains(what) {
+                    let found = line.contains(what);
+                    self.seen.push((line, found));
+                    if found {
                         return true;
                     }
                 }
@@ -266,13 +277,21 @@ impl Server {
         }
     }
 
+    /// All of stderr read so far, one line each.
+    fn text(&self) -> String {
+        self.seen
+            .iter()
+            .map(|(line, _)| format!("{line}\n"))
+            .collect()
+    }
+
     /// Waits for the service to say `what`: the readiness signal of a step
     /// that happens inside it, in place of asking until it seems done.
     fn wait_for(&mut self, what: &str) {
         assert!(
             self.saw(what, SAY),
             "the service never said {what:?}: {}",
-            self.text
+            self.text()
         );
     }
 
@@ -282,10 +301,11 @@ impl Server {
         let _ = self.child.wait();
         // The pipe closes with the process, which ends the reader.
         while let Ok(line) = self.lines.recv() {
-            self.text.push_str(&line);
-            self.text.push('\n');
+            self.seen.push((line, false));
         }
-        std::mem::take(&mut self.text)
+        let text = self.text();
+        self.seen.clear();
+        text
     }
 }
 
