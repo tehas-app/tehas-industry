@@ -1087,3 +1087,90 @@ fn a_decision_brought_over_from_a_one_x_index_is_told_by_its_login() {
     }));
     assert!(alone.is_empty(), "{alone:?}");
 }
+
+/// A factory with an App of its own: its parks are a Bot account's of the
+/// id millwright's run read for it, never of its login. A Bot of the right
+/// login and another id is not its bot, and with no id known no park is.
+#[test]
+fn the_factorys_own_app_is_known_by_its_bot_id_never_its_login() {
+    let run = |name: &str, park_id: &str, known: Option<&str>| {
+        let dir = settings_dir_as(name, "acme-own[bot]");
+        std::fs::write(
+            dir.join("factories/acme-web/factory.toml"),
+            "tag = \"v0.5.0\"\npool = \"main\"\nsize = \"small\"\n\n[github]\napp_id = 9\nslug = \"acme-own\"\n",
+        )
+        .unwrap();
+        let db = index(&dir);
+        ticket(
+            &db,
+            "acme-web",
+            3,
+            "Export the report",
+            "closed",
+            "[]",
+            "2026-10-03T00:00:00Z",
+        );
+        ticket(
+            &db,
+            "acme-web",
+            7,
+            "Add the button",
+            "open",
+            "[]",
+            "2026-10-07T00:00:00Z",
+        );
+        comment(
+            &db,
+            decided_by(
+                "acme-web",
+                7,
+                70,
+                "2026-10-07T00:00:00Z",
+                "retry",
+                "Flaky, as #3 shows.",
+            ),
+        );
+        let mut park = park_by(
+            "acme-web",
+            7,
+            71,
+            "acme-own",
+            "2026-10-07T02:00:00Z",
+            Some(SIG),
+        );
+        park.author = "acme-own[bot]";
+        comment(&db, park);
+        db.execute(
+            "UPDATE comments SET author_kind = 'bot', author_id = ?1 WHERE id = '71'",
+            [park_id],
+        )
+        .unwrap();
+        if let Some(id) = known {
+            db.execute(
+                "INSERT INTO cursors (project, what, since) VALUES ('acme-web', 'bot-id', ?1)",
+                [id],
+            )
+            .unwrap();
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+            .args(["millwright-decisions"])
+            .env_remove("MW_MCP_URL")
+            .env_remove("MW_MCP_KEY_FILE")
+            .env("MW_SETTINGS_DIR", &dir)
+            .env("MW_MILLWRIGHT_LOGIN", MILLWRIGHT)
+            .env_remove("MW_TICKETS_DB")
+            .output()
+            .unwrap();
+        ok(&out)
+    };
+    let found = run("ownapp", "id-own", Some("id-own"));
+    assert_eq!(found[0]["then"], "parked again");
+    assert_eq!(found[0]["sig"], SIG);
+    // The right login, another id: not the factory's bot.
+    let spoof = run("ownapp-spoof", "id-other", Some("id-own"));
+    assert_ne!(spoof[0]["then"], "parked again");
+    assert!(spoof[0].get("sig").is_none());
+    // No id known: no park is the bot's.
+    let unknown = run("ownapp-unknown", "id-own", None);
+    assert!(unknown[0].get("sig").is_none());
+}

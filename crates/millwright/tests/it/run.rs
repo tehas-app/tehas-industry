@@ -650,6 +650,8 @@ async fn the_factory_s_own_app_is_known_by_its_login_and_kind() {
         .unwrap();
     let asked = model.asked.borrow();
     assert!(asked[0].contains(SIG), "the park is the bot's");
+    // The bot's id, read by its login, is kept for the index's readers.
+    assert!(index.cursor("acme-web", "bot-id").unwrap().is_some());
 }
 
 /// The index is read again over passes: each delta reads on from its

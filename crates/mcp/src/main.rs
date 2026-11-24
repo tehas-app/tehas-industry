@@ -1087,17 +1087,19 @@ impl Store {
     ) -> Result<Vec<String>, String> {
         let fold = queue::login::login_fold(bot);
         // The factory's bot is millwright's App, `ours`, or an App of its
-        // own: a bot account of its login, since the settings name no id.
-        // A comment a 1.x index brought over is told by its login.
+        // own: a Bot account of the id millwright's last run read for it by
+        // its login (the index's `bot-id`), never its login. With no id
+        // known, no comment is that bot's. A comment a 1.x index brought
+        // over is told by its login, for one release.
         let bot_is_me = i64::from(queue::login::same_login(bot, me));
+        let bot_id = self.bot_id(project)?;
         let issue = stored(issue, "number", format_args!("ticket {project}#{issue}"))?;
         let rows = self.db.prepare_and_map(
-            "SELECT p.park_sig, lower(replace(p.author, '[bot]', '')) FROM comments p
+            "SELECT p.park_sig FROM comments p
                JOIN tickets pt ON pt.project = p.project AND pt.number = p.number
              WHERE p.project = ?1 AND p.number = ?2 AND p.created_at > ?3
                AND ((?5 = 1 AND p.author_kind = 'ours')
-                 OR (?5 = 0 AND p.author_kind = 'bot'
-                     AND lower(replace(p.author, '[bot]', '')) = ?4)
+                 OR (?5 = 0 AND p.author_kind = 'bot' AND p.author_id = ?6)
                  OR (p.author_kind = 'legacy' AND lower(replace(p.author, '[bot]', '')) = ?4))
                AND pt.pull = 0 AND p.park_sig IS NOT NULL
              ORDER BY p.created_at ASC, p.id ASC",
@@ -1106,15 +1108,27 @@ impl Store {
                 .with(&issue)
                 .text(after)
                 .text(&fold)
-                .with(&bot_is_me),
-            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+                .with(&bot_is_me)
+                .with(&bot_id),
+            |r| r.get::<_, Option<String>>(0),
         )?;
         Ok(rows
             .into_iter()
             // A row whose column holds no sig is not a park the record can
             // answer for, whatever it was written as.
-            .filter_map(|(sig, _)| sig.filter(|s| records::is_sig(s)))
+            .filter_map(|sig| sig.filter(|s| records::is_sig(s)))
             .collect())
+    }
+
+    /// The id of the factory's own App's bot account, as millwright's last
+    /// run read it; None where none was read.
+    fn bot_id(&self, project: &str) -> Result<Option<String>, String> {
+        let rows = self.db.prepare_and_map(
+            "SELECT since FROM cursors WHERE project = ?1 AND what = 'bot-id'",
+            Arguments::new().text(project),
+            |r| r.get::<_, String>(0),
+        )?;
+        Ok(rows.into_iter().next())
     }
 
     /// The comments of `project`s `issue`, oldest first, at most

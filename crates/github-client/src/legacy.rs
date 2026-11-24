@@ -53,7 +53,9 @@ pub fn is_open(state: &Value) -> Option<bool> {
 /// it), in the order they stand, and the text without them, by the
 /// adapter's reader of markers: what the ports' `Comment.markers` and
 /// `Comment.body` hold. For a caller that still reads the raw text; a
-/// marker of another item is none of this one's.
+/// marker of another item is none of this one's. I4 slice 23 makes it
+/// private or removes it, once Obeya reads `WorkItem` (slices 17 and 18)
+/// and no schema 1 index is left to bring over.
 pub fn markers(text: &str, item: u64) -> (Vec<Marker>, String) {
     let read = marker_text::read(text, tehas_ports::BlueprintNo::new(item));
     (read.markers, read.text)

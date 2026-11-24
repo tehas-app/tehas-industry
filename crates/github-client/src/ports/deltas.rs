@@ -91,7 +91,9 @@ pub(crate) struct Place {
 
 /// The cursor of a delta that has read nothing past `items` and
 /// `comments`: each list from that second, everything of that second
-/// again. What a store that kept 1.x's times starts the deltas at.
+/// again. What a store that kept 1.x's times starts the deltas at. I4
+/// slice 23 makes it private or removes it, once no 1.x index is left to
+/// bring over.
 pub fn resume_cursor(of: Of, items: Option<At>, comments: Option<At>) -> Cursor {
     let mark = |t: Option<At>| {
         t.map(|t| Mark {

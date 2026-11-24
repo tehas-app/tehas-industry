@@ -389,6 +389,11 @@ pub async fn run(
         }
         resolved.bot_id = account.id;
     }
+    // For the index's readers, which read no GitHub: the bot by its id.
+    index.set_bot_id(
+        &f.project,
+        resolved.bot_id.as_ref().map(tehas_ports::AccountId::as_str),
+    )?;
     let f = &resolved;
     let parked = site::pass(site, said, |h| {
         let mut t = match h.tickets(&BATCH) {

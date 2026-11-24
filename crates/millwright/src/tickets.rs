@@ -37,6 +37,11 @@ const LEGACY: &str = "legacy";
 /// index is still reading its history.
 pub const MORE: &str = "more";
 
+/// The row that holds the site's id of the factory's own App's bot account,
+/// as the last run read it by login: what the index's readers tell that
+/// bot's comments by. None for a factory that posts as millwright's App.
+pub const BOT_ID: &str = "bot-id";
+
 /// The cursors of the three deltas, as the sync names them.
 pub const TICKETS: &str = "tickets";
 pub const BLUEPRINTS: &str = "blueprints";
@@ -435,6 +440,23 @@ impl Index {
         self.db
             .execute_batch("DROP TABLE comments_v1")
             .map_err(sqlerr)
+    }
+
+    /// Keeps the factory's own App's bot account id the run read, or
+    /// none where the factory posts as millwright's App, so the index's
+    /// readers tell that bot by id and Bot kind alone.
+    pub fn set_bot_id(&self, project: &str, id: Option<&str>) -> Result<(), String> {
+        match id {
+            Some(id) => self.set_cursor(project, BOT_ID, id),
+            None => self
+                .db
+                .execute(
+                    "DELETE FROM cursors WHERE project = ?1 AND what = ?2",
+                    params![project, BOT_ID],
+                )
+                .map(|_| ())
+                .map_err(sqlerr),
+        }
     }
 
     /// Whether the last sync of `project` left more of its history to
