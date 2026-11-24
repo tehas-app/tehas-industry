@@ -587,7 +587,10 @@ impl Handle {
             Err(fault) => {
                 // A request that went out, or may have, may have spent
                 // budget: it is counted, at the least it could cost.
-                if matches!(fault, Fault::Lost | Fault::Late | Fault::BrokeOff) {
+                if matches!(
+                    fault,
+                    Fault::Lost | Fault::Late | Fault::BrokeOff | Fault::TooLarge
+                ) {
                     self.shared.count(self.caller, self.port, pools, 1);
                 }
                 return Err(outcome::of_fault(fault));

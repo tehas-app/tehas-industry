@@ -8,11 +8,14 @@
 //! for bodies gives each digest its body and what it says it closes: a body
 //! and a comment are read without our markers by slice 5's reader (I4,
 //! slice 4b). Slice 10 adds `compare`, `resolve_tag` and `release`, the
-//! reads its writes stand on (`refs`, `recent`). Every other read answers
+//! reads its writes stand on (`refs`, `recent`). Slice 22a adds the reads
+//! of releases 1.x made (`whole`, `download`): `tags`, `releases`,
+//! `latest_release`, `download` and `archive`. Every other read answers
 //! `Refused(Unsupported)` before any request, as slice 2 answers a read not
 //! built yet. GitHub's GraphQL answers no anonymous question, so an
-//! anonymous handle reads `facts`, `file`, `checks`, `compare`,
-//! `resolve_tag` and `release` alone.
+//! anonymous handle reads `facts`, `file`, `checks`, `compare`, `tags`
+//! (from REST), `resolve_tag`, `releases`, `latest_release`, `release`,
+//! `download` and `archive` alone.
 //!
 //! Reached through `Site::code_host` and a pass's `code_host`, both by
 //! `GitHub::code_host_until`, and beside the writes through
@@ -22,8 +25,10 @@
 mod change;
 pub(crate) mod changes;
 mod checks;
+pub(crate) mod download;
 pub(crate) mod recent;
 pub(crate) mod refs;
+pub(crate) mod whole;
 
 #[cfg(test)]
 pub(crate) use {
@@ -170,6 +175,13 @@ fn decoded(content: &str, size: u64) -> Result<Vec<u8>, Outcome> {
         return Err(Outcome::Unread(Unread::Malformed));
     }
     Ok(bytes)
+}
+
+/// A download's bytes into the caller's writer; one that will not take
+/// them holds what is not whole.
+fn written(bytes: &[u8], into: &mut dyn std::io::Write) -> Result<(), Outcome> {
+    into.write_all(bytes)
+        .map_err(|_| Outcome::Unread(Unread::Malformed))
 }
 
 /// Where GitHub says a renamed or moved repository is now: a 301 whose
@@ -382,8 +394,11 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    fn tags(&mut self, _bound: Bound) -> Got<Whole<Tag>> {
-        self.not_yet()
+    /// The newest-first GraphQL question of `recent_tags`, one past the
+    /// bound; for an anonymous handle, REST pages of a hundred (`whole`).
+    fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>> {
+        let answer = self.within().and_then(|()| self.tags_of(bound));
+        self.answered(answer)
     }
 
     /// One GraphQL question a page of a hundred, newest first by the date
@@ -402,8 +417,11 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    fn releases(&mut self, _bound: Bound) -> Got<Whole<Release>> {
-        self.not_yet()
+    /// REST pages of a hundred, one past the bound read, drafts among
+    /// them (`whole`).
+    fn releases(&mut self, bound: Bound) -> Got<Whole<Release>> {
+        let answer = self.within().and_then(|()| self.releases_of(bound));
+        self.answered(answer)
     }
 
     /// One REST call a page of a hundred, newest made first (`recent`).
@@ -412,8 +430,11 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
+    /// One REST call; two when GitHub has no latest release, the second
+    /// telling no release (`None`) from no project (`NotFound`).
     fn latest_release(&mut self) -> Got<Option<Release>> {
-        self.not_yet()
+        let answer = self.within().and_then(|()| self.latest_release_of());
+        self.answered(answer)
     }
 
     /// The list of releases, a REST call a page of a hundred, drafts
@@ -425,18 +446,32 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
+    /// The release read as `release` reads it, then the file and its
+    /// redirect to storage (`download`). Past `limit` is
+    /// `Unread(TooLarge)`, and nothing is written; a writer that will not
+    /// take the bytes is `Unread(Malformed)`.
     fn download(
         &mut self,
-        _tag: &TagName,
-        _file: &FileName,
-        _limit: u64,
-        _into: &mut dyn std::io::Write,
+        tag: &TagName,
+        file: &FileName,
+        limit: u64,
+        into: &mut dyn std::io::Write,
     ) -> Did {
-        self.not_yet()
+        let answer = self
+            .within()
+            .and_then(|()| self.download_of(tag, file, limit))
+            .and_then(|bytes| written(&bytes, into));
+        self.answered(answer)
     }
 
-    fn archive(&mut self, _at: &CommitId, _limit: u64, _into: &mut dyn std::io::Write) -> Did {
-        self.not_yet()
+    /// The tarball and its redirect to storage (`download`), as
+    /// `download` holds a file.
+    fn archive(&mut self, at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        let answer = self
+            .within()
+            .and_then(|()| self.archive_of(at, limit))
+            .and_then(|bytes| written(&bytes, into));
+        self.answered(answer)
     }
 
     fn changed(&mut self, _since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {

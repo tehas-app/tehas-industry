@@ -69,6 +69,7 @@ pub(super) fn rest(method: &str, path: String, body: Option<String>, answer: Hea
         path,
         body,
         tag: None,
+        bearer: None,
         answer,
     })
 }

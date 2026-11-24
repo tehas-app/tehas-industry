@@ -61,6 +61,7 @@ fn ensure_mark_is_idempotent_by_its_inputs() {
         path: format!("{REPO_PATH}/labels"),
         body: Some(r#"{"name":"area-docs","color":"0e8a16","description":"Docs work"}"#.to_owned()),
         tag: None,
+        bearer: None,
         answer: status(201, "{}"),
     });
     let (site, player) = played(vec![

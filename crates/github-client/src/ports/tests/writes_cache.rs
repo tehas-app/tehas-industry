@@ -79,6 +79,7 @@ fn a_mark_makes_the_kept_answer_of_its_repository_unserved() {
             path: format!("{REPO_PATH}/issues/7/labels"),
             body: Some(json!({ "labels": [label.clone()] }).to_string()),
             tag: None,
+            bearer: None,
             answer: status(200, &json!([{ "name": label }]).to_string()),
         }),
     ]);
@@ -354,6 +355,7 @@ fn mark_steps() -> Vec<Step> {
             path: format!("{REPO_PATH}/issues/7/labels"),
             body: Some(json!({ "labels": [label.clone()] }).to_string()),
             tag: None,
+            bearer: None,
             answer: status(200, &json!([{ "name": label }]).to_string()),
         }),
     ]

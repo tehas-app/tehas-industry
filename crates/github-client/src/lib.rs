@@ -63,6 +63,8 @@ pub fn usage(owner: &str, budget: limit::Budget) -> BTreeMap<String, meter::Use>
 pub const API: &str = "https://api.github.com";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const ANSWER_MAX: usize = 16 << 20;
+/// The longest one download through the ports may take, as long as 1.x's.
+const DOWNLOAD_TIME: Duration = Duration::from_secs(15 * 60);
 /// A kept installation token is minted again this long before it expires.
 const RENEW_BEFORE: u64 = 5 * 60;
 /// How many pages of a REST list are read before giving up: 10 pages of 100
@@ -248,6 +250,46 @@ impl Http {
             })
         };
         tokio::time::timeout(within.min(TIMEOUT), answer)
+            .await
+            .map_err(|_| ports::Fault::Late)?
+    }
+
+    /// [`Http::exchange_within`] for a download: a body of at most `most`
+    /// bytes, read as it comes. Past `most` it stops with the rest unread:
+    /// `TooLarge`. Within `within`, at most 15 minutes, since a release
+    /// file takes longer than an API answer.
+    pub(crate) async fn exchange_up_to(
+        &self,
+        req: Request<Full<Bytes>>,
+        within: Duration,
+        most: u64,
+    ) -> Result<Answer, ports::Fault> {
+        let answer = async {
+            let resp = self.http.request(req).await.map_err(|e| {
+                if e.is_connect() {
+                    ports::Fault::NotSent
+                } else {
+                    ports::Fault::Lost
+                }
+            })?;
+            let (parts, mut body) = resp.into_parts();
+            let mut bytes = Vec::new();
+            while let Some(frame) = body.frame().await {
+                let frame = frame.map_err(|_| ports::Fault::BrokeOff)?;
+                if let Ok(data) = frame.into_data() {
+                    if (bytes.len() + data.len()) as u64 > most {
+                        return Err(ports::Fault::TooLarge);
+                    }
+                    bytes.extend_from_slice(&data);
+                }
+            }
+            Ok(Answer {
+                status: parts.status.as_u16(),
+                headers: parts.headers,
+                body: Bytes::from(bytes),
+            })
+        };
+        tokio::time::timeout(within.min(DOWNLOAD_TIME), answer)
             .await
             .map_err(|_| ports::Fault::Late)?
     }

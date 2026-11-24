@@ -130,13 +130,17 @@ pub(crate) struct RestRelease {
     body: Option<String>,
     html_url: String,
     #[serde(default)]
-    assets: Vec<Asset>,
+    pub(crate) assets: Vec<Asset>,
 }
 
+/// A release file as GitHub's REST answers it: its id, which a download
+/// asks by.
 #[derive(Deserialize)]
-struct Asset {
-    name: String,
-    size: u64,
+pub(crate) struct Asset {
+    #[serde(default)]
+    pub(crate) id: Option<u64>,
+    pub(crate) name: String,
+    pub(crate) size: u64,
 }
 
 fn malformed() -> Outcome {
@@ -274,6 +278,14 @@ impl Handle {
     /// release alone. None when no release is of it. Past
     /// `RELEASE_PAGES_MAX` pages, `Unread(Cut)`, never a guess.
     pub(crate) fn release_of_tag(&mut self, tag: &TagName) -> Result<Option<Release>, Outcome> {
+        self.rest_release_of_tag(tag)?.map(release_of).transpose()
+    }
+
+    /// `release_of_tag` as GitHub answers it, its files' ids kept.
+    pub(crate) fn rest_release_of_tag(
+        &mut self,
+        tag: &TagName,
+    ) -> Result<Option<RestRelease>, Outcome> {
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
         let mut ids = BTreeSet::new();
         for page in 1..=RELEASE_PAGES_MAX {
@@ -285,7 +297,7 @@ impl Handle {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
                 if r.tag_name == tag.as_str() {
-                    return release_of(r).map(Some);
+                    return Ok(Some(r));
                 }
             }
             if short {

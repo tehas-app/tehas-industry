@@ -252,6 +252,7 @@ fn playing(steps: Vec<Heard>) -> (Arc<GitHub>, Arc<Player>) {
                     path: READ.to_owned(),
                     body: None,
                     tag: None,
+                    bearer: None,
                     answer,
                 })
             })
