@@ -38,14 +38,19 @@
 //! it is given: the caller chooses which failures count. The file holds
 //! budgets, health states and failed calls, never a token.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs;
+#[cfg(test)]
+use std::fs::File;
+use std::io::ErrorKind;
+#[cfg(test)]
+use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicU64;
+use std::time::Duration;
 
+use files::{Held, Lock};
 use serde::{Deserialize, Serialize};
 use tehas_ports::{
     At, Budget, Failure, HealthState, Holder, HostId, Ledger, LedgerDown, Outcome, Pool, Refusal,
@@ -66,8 +71,9 @@ const STEP: Duration = Duration::from_millis(10);
 /// line: 100 holds both with room, a count past it reads as 100, and the
 /// file stays a few kilobytes however many calls fail in an outage.
 pub(crate) const FAILURES_MAX: usize = 100;
-/// How many staged names one write tries, as settings' `write_atomic` does.
-const TRIES: u64 = 8;
+/// How many staged names one write tries: the shared write's.
+#[cfg(test)]
+const TRIES: u64 = files::TRIES as u64;
 
 /// The time, from the caller: the laws and the tests give their own.
 pub(crate) type Clock = Arc<dyn Fn() -> At + Send + Sync>;
@@ -154,19 +160,6 @@ fn known_outcome(o: &Outcome) -> bool {
         Outcome::Refused(r) => !matches!(r, Refusal::Unknown),
         Outcome::Unread(u) => !matches!(u, Unread::Unknown),
         _ => true,
-    }
-}
-
-/// A held `flock`, let go when this drops. It is unlocked before the file
-/// closes, so a child forked in that moment with a copy of the file does
-/// not keep it held; a process that dies lets go as the kernel closes its
-/// files. This and `replace` move to the shared crate with settings'
-/// `lock_as` and `write_atomic`, after slice 2.
-struct Held(File);
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
     }
 }
 
@@ -285,27 +278,15 @@ impl FileLedger {
                 return Err(LedgerDown);
             }
         }
-        let path = self.lock_file(host);
-        if matches!(found(&path)?, Found::Dir | Found::Other) {
-            return Err(LedgerDown);
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
+        // The shared lock, as the ledger takes it: made 0600, a link or a
+        // folder at its path refused, a held lock waited for up to the
+        // bound. Every way it is not taken is `LedgerDown`.
+        Lock::new()
             .mode(0o600)
-            .open(&path)
-            .map_err(|_| LedgerDown)?;
-        let started = Instant::now();
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(Held(file)),
-                Err(TryLockError::WouldBlock) if started.elapsed() < self.wait => {
-                    std::thread::sleep(STEP);
-                }
-                Err(_) => return Err(LedgerDown),
-            }
-        }
+            .refuse_links()
+            .wait(self.wait, STEP)
+            .take(&self.lock_file(host))
+            .map_err(|_| LedgerDown)
     }
 }
 
@@ -350,52 +331,13 @@ fn stem(host: &HostId) -> String {
 static STAGED: AtomicU64 = AtomicU64::new(0);
 
 /// Replace `path` with `bytes`, so a reader sees the old file or the new
-/// one, never half of either: staged beside it under a hidden name of this
-/// process and this call, made new so a name that is there is never
-/// truncated, followed or removed, synced, then renamed over it. A name
-/// that is taken (a leftover of a process that died before its rename) is
-/// passed over for the next, up to `TRIES`. A write that fails removes only
-/// the staged file it made, and leaves `path` as it was.
+/// one, never half of either: the shared atomic write, the file 0600, its
+/// staged names numbered from `count`. A name that is taken (a leftover of a
+/// process that died before its rename) is passed over and never removed,
+/// up to the shared write's tries; a write that fails removes only the
+/// staged file it made, and leaves `path` as it was.
 fn replace(path: &Path, bytes: &[u8], count: &AtomicU64) -> std::io::Result<()> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::from(ErrorKind::InvalidInput))?;
-    let mut last = None;
-    for _ in 0..TRIES {
-        let mut staged = std::ffi::OsString::from(".");
-        staged.push(name);
-        staged.push(format!(
-            ".tmp.{}.{}",
-            std::process::id(),
-            count.fetch_add(1, Ordering::Relaxed)
-        ));
-        let tmp = path.with_file_name(staged);
-        let mut file = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-        {
-            Ok(f) => f,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                last = Some(e);
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        let written = file
-            .write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .and_then(|()| {
-                drop(file);
-                fs::rename(&tmp, path)
-            });
-        if written.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        return written;
-    }
-    Err(last.unwrap_or_else(|| std::io::Error::from(ErrorKind::AlreadyExists)))
+    files::write_atomic_counted(path, bytes, 0o600, count)
 }
 
 impl Ledger for FileLedger {

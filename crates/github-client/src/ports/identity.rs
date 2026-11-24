@@ -1,0 +1,381 @@
+//! The identity handle on GitHub, with the factory's tokens: kept in the
+//! site's `TokenStore`, or minted with the App's key and kept there. A
+//! given token is answered as it was handed in, never minted. A keyless
+//! site mints nothing. Each mint spends the App's own budget, under
+//! `Holder::Ours(app id)`, not an installation's.
+//!
+//! One token covers the project its handle is for (`Covers::Site`), or a
+//! set of projects one installation covers (`Covers::Projects`, the
+//! installation being the grant). A set with a project of another owner is
+//! `Forbidden` before any request; one with a repository the installation
+//! does not cover GitHub refuses with a 422 ("not installed on all
+//! repositories"), which is `Forbidden` too, with nothing kept.
+//!
+//! GitHub spells an App's account two ways, `name[bot]` in REST and `name`
+//! in GraphQL; `login` folds both to one `Login`, once, here.
+
+use serde::Deserialize;
+use tehas_ports::{
+    Account, AccountId, AccountKind, At, Covers, GrantId, Identity, Kept, Login, Outcome,
+    ProjectName, Realm, Refusal, Scope, Secret, SignInCode, SignInState, Standing, Token,
+    TokenStore, WebLink,
+};
+
+use super::outcome;
+use super::pools::Asked;
+use super::site::{Cred, Handle, Shared};
+use super::wire::Ask;
+use crate::{Method, encoded, split_repo};
+
+/// A kept token is good for a handle with at least this many seconds left
+/// (the port's ten minutes).
+pub(crate) const TOKEN_LEFT: u32 = 600;
+/// How long a mint waits, at most, for another process minting the same
+/// token.
+const LOCK_WAIT: u32 = 20;
+
+/// One account's name in every spelling GitHub has for it, and whether it
+/// is an App's: `name[bot]` and `name` are one account, case aside.
+pub(crate) fn login(spelling: &str) -> (Login, bool) {
+    let lower = spelling.trim().to_ascii_lowercase();
+    match lower.strip_suffix("[bot]") {
+        Some(name) => (Login::new(name), true),
+        None => (Login::new(lower), false),
+    }
+}
+
+/// The permissions a token of `scope` is minted with, None for every
+/// permission of the installation. A scope this copy does not know is no
+/// grant: `Err`.
+fn permissions(scope: Scope) -> Result<Option<&'static [(&'static str, &'static str)]>, Outcome> {
+    Ok(match scope {
+        Scope::Full => None,
+        Scope::Cycle | Scope::CycleMerge => Some(&[
+            ("contents", "write"),
+            ("issues", "write"),
+            ("pull_requests", "write"),
+            ("metadata", "read"),
+        ]),
+        Scope::Session => Some(&[
+            ("contents", "write"),
+            ("pull_requests", "write"),
+            ("issues", "read"),
+            ("metadata", "read"),
+        ]),
+        Scope::Read => Some(&[
+            ("contents", "read"),
+            ("issues", "read"),
+            ("pull_requests", "read"),
+            ("metadata", "read"),
+        ]),
+        Scope::Files => Some(&[("contents", "read")]),
+        Scope::Agent => Some(&[
+            ("issues", "write"),
+            ("pull_requests", "write"),
+            ("contents", "read"),
+            ("metadata", "read"),
+        ]),
+        _ => return Err(Outcome::Forbidden),
+    })
+}
+
+/// Whether a token of scope `own` may answer for `asked`: a full token for
+/// any scope this copy knows, any other for itself alone.
+fn covers(own: Scope, asked: Scope) -> bool {
+    if permissions(asked).is_err() {
+        return false;
+    }
+    own == Scope::Full || own == asked
+}
+
+/// The body of a mint over the repositories `names`.
+fn mint_body(names: &[String], scope: Scope) -> Result<String, Outcome> {
+    let mut body = serde_json::json!({ "repositories": names });
+    if let Some(p) = permissions(scope)? {
+        let map: serde_json::Map<String, serde_json::Value> = p
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), serde_json::Value::from(*v)))
+            .collect();
+        body["permissions"] = serde_json::Value::Object(map);
+    }
+    Ok(body.to_string())
+}
+
+#[derive(Deserialize)]
+struct User {
+    login: String,
+    #[serde(default)]
+    id: Option<u64>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+}
+
+impl Handle {
+    /// The installation of the App on this project's owner: kept as the
+    /// site's `Grant`, or looked up as the App and kept.
+    fn installation(&mut self) -> Result<u64, Outcome> {
+        let shared = std::sync::Arc::clone(&self.shared);
+        if let Some(n) = shared
+            .tokens
+            .fact(&shared.site, Kept::Grant)
+            .and_then(|f| f.parse().ok())
+        {
+            return Ok(n);
+        }
+        let Some(app) = &shared.app else {
+            return Err(Outcome::SignedOut);
+        };
+        let mut ask = Ask::new(
+            Method::GET,
+            format!("/repos/{}/{}/installation", shared.owner, shared.name),
+        );
+        ask.token = Some(Shared::jwt(app)?);
+        let answer = self.exchange(Asked::App, ask, &Shared::app_holder(app))?;
+        outcome::of(&answer, Asked::App, net::now())?;
+        let n = crate::app::installation_answer(&answer.body)
+            .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))?;
+        // A fact not kept costs one look-up next time, never a wrong answer.
+        let _kept = shared
+            .tokens
+            .keep_fact(&shared.site, Kept::Grant, &n.to_string());
+        Ok(n)
+    }
+
+    /// A kept token of `covers` and `scope`, or one minted over `names`
+    /// and kept. Nothing is kept of a mint GitHub refused.
+    fn token_of(
+        &mut self,
+        covers: &Covers,
+        scope: Scope,
+        names: &[String],
+    ) -> Result<Token, Outcome> {
+        let shared = std::sync::Arc::clone(&self.shared);
+        let tokens: &dyn TokenStore = shared.tokens.as_ref();
+        if let Some(t) = tokens.kept(covers, scope, TOKEN_LEFT) {
+            return Ok(t);
+        }
+        let Some(app) = &shared.app else {
+            return Err(Outcome::SignedOut);
+        };
+        let body = mint_body(names, scope)?;
+        // A pass waits on another's mint no longer than it has left, so a
+        // slow mint elsewhere never holds it past its deadline.
+        let left = self
+            .deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .as_secs();
+        let wait = LOCK_WAIT.min(u32::try_from(left).unwrap_or(u32::MAX));
+        let Some(_minting) = tokens.lock(covers, scope, wait) else {
+            return Err(Outcome::Unavailable {
+                why: tehas_ports::Passing::Timeout,
+                sent: tehas_ports::Sent::No,
+            });
+        };
+        // Another process may have minted it while this one waited.
+        if let Some(t) = tokens.kept(covers, scope, TOKEN_LEFT) {
+            return Ok(t);
+        }
+        let installation = self.installation()?;
+        let mut ask = Ask::new(Method::POST, crate::app::access_tokens_path(installation));
+        ask.body = Some(body);
+        ask.token = Some(Shared::jwt(app)?);
+        let answer = self.exchange(Asked::App, ask, &Shared::app_holder(app))?;
+        if answer.status == 422 {
+            return Err(Outcome::Forbidden);
+        }
+        if let Err(o) = outcome::of(&answer, Asked::App, net::now()) {
+            if o == Outcome::NotFound {
+                // The installation is gone: look it up again next time.
+                let _dropped = tokens.forget(&Covers::Site(shared.site.clone()), None);
+            }
+            return Err(o);
+        }
+        let minted = crate::app::installation_token(&answer.body)
+            .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))?;
+        let until = minted
+            .expires()
+            .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))?;
+        let token = Token::new(
+            Secret::new(minted.value),
+            At::new(i64::try_from(until).unwrap_or(i64::MAX)),
+        );
+        // A token that cannot be kept is given once, kept nowhere.
+        let _kept = tokens.keep(covers, scope, &token);
+        Ok(token)
+    }
+
+    fn of_actor(&mut self, scope: Scope) -> Result<Token, Outcome> {
+        match self.cred.clone() {
+            Cred::Given(key, token, own) => {
+                if token.until.secs() <= net::now() {
+                    self.shared.signed_out(&key);
+                    Err(Outcome::SignedOut)
+                } else if covers(own, scope) {
+                    Ok(token)
+                } else {
+                    Err(Outcome::Forbidden)
+                }
+            }
+            Cred::Ours(own) if covers(own, scope) => {
+                let covers = Covers::Site(self.shared.site.clone());
+                let names = [self.shared.name.clone()];
+                self.token_of(&covers, scope, &names)
+            }
+            _ => Err(Outcome::Forbidden),
+        }
+    }
+
+    fn over_set(&mut self, scope: Scope, projects: &[ProjectName]) -> Result<Token, Outcome> {
+        let Cred::Ours(own) = self.cred.clone() else {
+            return Err(Outcome::Forbidden);
+        };
+        let shared = std::sync::Arc::clone(&self.shared);
+        let mine = format!("{}/{}", shared.owner, shared.name);
+        if !covers(own, scope) || !projects.iter().any(|p| p.as_str() == mine) {
+            return Err(Outcome::Forbidden);
+        }
+        // One installation is one owner's: a project of another owner is
+        // outside the grant before any request.
+        let mut names = Vec::new();
+        for p in projects {
+            match split_repo(p.as_str()) {
+                Ok((owner, name)) if owner == shared.owner => names.push(name.to_owned()),
+                _ => return Err(Outcome::Forbidden),
+            }
+        }
+        names.sort();
+        names.dedup();
+        let installation = self.installation()?;
+        let covers = Covers::projects(GrantId::new(installation.to_string()), projects.to_vec())
+            .map_err(|_| Outcome::Forbidden)?;
+        self.token_of(&covers, scope, &names)
+    }
+
+    fn me_of_actor(&mut self) -> Result<Account, Outcome> {
+        let shared = std::sync::Arc::clone(&self.shared);
+        match self.cred.clone() {
+            Cred::Ours(_) | Cred::Given(..) => {
+                let kept = shared.tokens.fact(&shared.site, Kept::Me);
+                let spelling = match (kept, &shared.app) {
+                    (Some(login), _) => login,
+                    (None, Some(app)) => {
+                        let mut ask = Ask::new(Method::GET, "/app");
+                        ask.token = Some(Shared::jwt(app)?);
+                        let answer = self.exchange(Asked::App, ask, &Shared::app_holder(app))?;
+                        outcome::of(&answer, Asked::App, net::now())?;
+                        let login = crate::app::login_answer(&answer.body)
+                            .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))?;
+                        let _kept = shared.tokens.keep_fact(&shared.site, Kept::Me, &login);
+                        login
+                    }
+                    (None, None) => return Err(Outcome::Refused(Refusal::Unsupported)),
+                };
+                Ok(Account::new(
+                    Realm::CodeHost,
+                    login(&spelling).0,
+                    AccountKind::Ours,
+                ))
+            }
+            Cred::Person(key, secret) => {
+                let mut ask = Ask::new(Method::GET, "/user");
+                ask.token = Some(secret);
+                let holder = self.person_holder(&key);
+                let answer = self.exchange(Asked::Read, ask, &holder)?;
+                if let Err(o) = outcome::of(&answer, Asked::Read, net::now()) {
+                    if o == Outcome::SignedOut {
+                        shared.signed_out(&key);
+                    }
+                    return Err(o);
+                }
+                let user: User = serde_json::from_slice(&answer.body)
+                    .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))?;
+                let (name, bot) = login(&user.login);
+                let kind = match (bot, user.kind.as_deref()) {
+                    (true, _) | (_, Some("Bot")) => AccountKind::Bot,
+                    (_, Some("User")) => AccountKind::Person,
+                    _ => AccountKind::Unknown,
+                };
+                let mut account = Account::new(Realm::CodeHost, name, kind);
+                account.id = user.id.map(|n| AccountId::new(n.to_string()));
+                Ok(account)
+            }
+            Cred::Deploy(_) | Cred::Anonymous => Err(Outcome::Refused(Refusal::Unsupported)),
+        }
+    }
+
+    /// A read a later slice brings: past the deadline a timeout, as any
+    /// call, else `Refused(Unsupported)`, which fails closed.
+    fn not_yet<T>(&mut self) -> Result<T, Outcome> {
+        let answer = self
+            .within()
+            .and(Err(Outcome::Refused(Refusal::Unsupported)));
+        self.answered(answer)
+    }
+
+    fn answered<T>(&mut self, answer: Result<T, Outcome>) -> Result<T, Outcome> {
+        if let Err(o) = &answer {
+            self.report(o);
+        }
+        answer
+    }
+}
+
+impl Identity for Handle {
+    fn me(&mut self) -> tehas_ports::Got<Account> {
+        let answer = self.within().and_then(|()| self.me_of_actor());
+        self.answered(answer)
+    }
+
+    // The reads below come with the code host's slice of I4; until then
+    // they fail closed.
+    fn standing(&mut self, _who: &AccountId) -> tehas_ports::Got<Standing> {
+        self.not_yet()
+    }
+
+    fn account(&mut self, _who: &AccountId) -> tehas_ports::Got<Account> {
+        self.not_yet()
+    }
+
+    fn account_by_login(&mut self, _login: &Login) -> tehas_ports::Got<Account> {
+        self.not_yet()
+    }
+
+    fn is_organisation(&mut self, _name: &Login) -> tehas_ports::Got<bool> {
+        self.not_yet()
+    }
+
+    fn assignable(&mut self, _who: &AccountId) -> tehas_ports::Got<bool> {
+        self.not_yet()
+    }
+
+    fn token(&mut self, scope: Scope) -> tehas_ports::Got<Token> {
+        let answer = self.within().and_then(|()| self.of_actor(scope));
+        self.answered(answer)
+    }
+
+    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> tehas_ports::Got<Token> {
+        let answer = self.within().and_then(|()| self.over_set(scope, projects));
+        self.answered(answer)
+    }
+
+    /// GitHub's authorize page for the site's OAuth client, carrying
+    /// `state`; with no client, GitHub's sign-in page.
+    fn sign_in_link(&self, state: &SignInState) -> WebLink {
+        let link = match &self.shared.sign_in_client {
+            Some(client) => format!(
+                "https://github.com/login/oauth/authorize?client_id={}&state={}",
+                encoded(client),
+                encoded(state.as_str())
+            ),
+            None => "https://github.com/login".to_owned(),
+        };
+        WebLink::new(link)
+            .or_else(|_| WebLink::new("https://github.com/login"))
+            .expect("GitHub's sign-in page is a link")
+    }
+
+    // The workshop's sign-in moves onto the ports in its own slice (20a).
+    fn signed_in(&mut self, _code: &SignInCode) -> tehas_ports::Got<(Account, Secret)> {
+        self.not_yet()
+    }
+}

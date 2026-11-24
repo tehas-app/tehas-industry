@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 decision = { path = "../decision" }
+files = { path = "../files" }
 net = { path = "../net" }
 queue = { path = "../queue" }
 ring.workspace = true
