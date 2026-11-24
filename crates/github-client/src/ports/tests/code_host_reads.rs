@@ -1273,3 +1273,26 @@ fn a_cite_names_an_item_as_github_links_it() {
         assert_eq!(h.cite(&what), want, "{what:?}");
     }
 }
+
+/// Adapter policy beside the ports' law, until tehas rules: two workflows
+/// of one App, each with a job named `test`, are two check suites, and
+/// neither hides the other. A rerun in one suite still folds to its newest.
+#[test]
+fn a_failed_job_of_one_name_in_another_workflow_fails_the_checks() {
+    let runs = r#"{"total_count":3,"check_runs":[
+        {"id":21,"name":"test","status":"completed","conclusion":"failure","app":{"id":15368},"check_suite":{"id":501}},
+        {"id":22,"name":"test","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":502}},
+        {"id":23,"name":"test","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":502}}
+    ]}"#;
+    let (p, got) = checks_of(runs, sample!("statuses_none.json"));
+    p.all_asked();
+    let checks = got.expect("the checks");
+    assert_eq!(
+        named(&checks),
+        [
+            ("test", CheckStatus::Done(Conclusion::Failed)),
+            ("test", CheckStatus::Done(Conclusion::Passed)),
+        ]
+    );
+    assert_eq!(checks.overall, Overall::Fail);
+}

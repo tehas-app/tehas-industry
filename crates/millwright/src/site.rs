@@ -104,7 +104,9 @@ pub fn say(who: &str, said: &Said) {
 }
 
 /// A factory's account, by the login its settings give: an App's bot
-/// account (`<slug>[bot]`) or a person's, with its id. Its pull requests
+/// account (`<slug>[bot]`) or a person's, with its id. The login is asked
+/// as given, never folded to its bare slug first: an App's slug may also
+/// be an organisation's or a person's login, which is no bot. Its pull requests
 /// are told by that id and kind, never by the login (the strict rule of
 /// slice 14). An account of another kind, or one with no id, is none: the
 /// verb stops rather than read anyone's pull requests as the factory's.
@@ -118,17 +120,15 @@ pub fn factory_account(h: &Handles, login: &str) -> (Got<Account>, Vec<Report>) 
     } else {
         AccountKind::Person
     };
-    let got = who
-        .account_by_login(&Login::new(queue::login::login_fold(login)))
-        .and_then(|a| {
-            if a.id.is_some()
-                && (a.kind == wanted || (wanted == AccountKind::Bot && a.kind == AccountKind::Ours))
-            {
-                Ok(a)
-            } else {
-                Err(Outcome::NotFound)
-            }
-        });
+    let got = who.account_by_login(&Login::new(login)).and_then(|a| {
+        if a.id.is_some()
+            && (a.kind == wanted || (wanted == AccountKind::Bot && a.kind == AccountKind::Ours))
+        {
+            Ok(a)
+        } else {
+            Err(Outcome::NotFound)
+        }
+    });
     (got, who.take_reports())
 }
 

@@ -570,3 +570,16 @@ fn a_bad_call_exits_64() {
         assert_eq!(o.status.code(), Some(64), "{args:?}: {o:?}");
     }
 }
+
+/// More open pull requests than a read takes, by others: the factory's own
+/// are read by their author alone, so a busy project still reads.
+#[tokio::test(flavor = "current_thread")]
+async fn others_open_pull_requests_past_the_bound_do_not_cut_the_factorys() {
+    let mut w = pull(world(), 1, 11, "WIP: a", &[], &[]);
+    for n in 2..=(u64::from(pulls::PULLS_MAX) + 2) {
+        w = w.change(n, &format!("feature/issue-{}-x", n + 1000), |c| {
+            c.title("a person's").author("alice")
+        });
+    }
+    assert_eq!(titles(&site(&w)).await, ["titled #1 a"]);
+}

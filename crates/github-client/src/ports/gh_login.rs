@@ -84,15 +84,43 @@ impl GhLogin {
 /// token never travels in clear to another host.
 pub fn api_root(api: &str) -> Result<String, String> {
     let api = api.trim().trim_end_matches('/');
-    let local = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"]
-        .iter()
-        .any(|p| api.starts_with(p));
-    if (api.starts_with("https://") && api.len() > "https://".len()) || local {
-        Ok(api.to_owned())
-    } else {
+    let refused = || {
         Err(format!(
             "the API root {api:?}: not https:// or http:// to this machine"
         ))
+    };
+    let (secure, rest) = match (api.strip_prefix("https://"), api.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        (None, None) => return refused(),
+    };
+    // The host is read from the authority alone: no user part, which would
+    // make `http://localhost:@elsewhere` another host, and nothing a URL
+    // ends its authority with before the path.
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() || authority.contains(['@', '?', '#', '\\', ' ']) {
+        return refused();
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((h, "")) => (h, None),
+            Some((h, rest)) => match rest.strip_prefix(':') {
+                Some(p) => (h, Some(p)),
+                None => return refused(),
+            },
+            None => return refused(),
+        },
+        None => match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        },
+    };
+    let local = matches!(host, "127.0.0.1" | "localhost" | "::1")
+        && port.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    if (secure && !host.is_empty()) || local {
+        Ok(api.to_owned())
+    } else {
+        refused()
     }
 }
 

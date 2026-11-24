@@ -46,6 +46,14 @@ struct Run {
     conclusion: Option<String>,
     #[serde(default)]
     app: Option<App>,
+    #[serde(default)]
+    check_suite: Option<Suite>,
+}
+
+/// The check suite a run belongs to: one workflow's run of a commit.
+#[derive(Deserialize)]
+struct Suite {
+    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -141,7 +149,8 @@ impl Handle {
         Ok(answer)
     }
 
-    /// The commit's check runs, whole, the newest of each App and name.
+    /// The commit's check runs, whole, the newest of each App, name and
+    /// check suite.
     fn runs_of(
         &mut self,
         owner: &str,
@@ -176,10 +185,21 @@ impl Handle {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
         }
+        // Adapter policy beside the ports' law (the newest run of each App
+        // and name), until tehas rules on it: the fold is also kept apart
+        // by check suite, so it holds more runs than the law asks, never
+        // fewer. Two workflows of one App may each have a job of one name
+        // (`test`); `filter=latest` gives both, and folding them by name
+        // would let a passing one hide a failing one, which 1.x never did.
         let mut newest: Vec<Run> = Vec::new();
         for run in runs {
             let app = run.app.as_ref().map(|a| a.id);
-            let same = |r: &&mut Run| r.name == run.name && r.app.as_ref().map(|a| a.id) == app;
+            let suite = run.check_suite.as_ref().map(|c| c.id);
+            let same = |r: &&mut Run| {
+                r.name == run.name
+                    && r.app.as_ref().map(|a| a.id) == app
+                    && r.check_suite.as_ref().map(|c| c.id) == suite
+            };
             match newest.iter_mut().find(same) {
                 Some(kept) if kept.id < run.id => *kept = run,
                 Some(_) => {}

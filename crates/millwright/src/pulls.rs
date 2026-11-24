@@ -81,22 +81,29 @@ fn linked(p: &ChangeItem) -> Result<(u64, &TicketDigest), String> {
 }
 
 /// The factory's open pull requests from a cycle's branch, as the
-/// operator reads them: the factory's account by `login`, then every open
-/// pull request with the issues it closes, kept where its author is that
-/// account. A factory login that names no account of its kind with an id
-/// fails the read, as do more than [`PULLS_MAX`] open pull requests.
+/// operator reads them: the factory's account by `login`, then the open
+/// pull requests that account opened, with the issues each closes, each
+/// held to that account again. A factory login that names no account of
+/// its kind with an id fails the read, as do more than [`PULLS_MAX`] open
+/// pull requests of the factory's.
 pub async fn factorys(site: &Arc<dyn Site>, said: &Said, login: &str) -> Result<Factorys, String> {
     let factory = login.to_owned();
     let account = site::pass(site, said, move |h| site::factory_account(h, &factory))
         .await
         .map_err(|o| site::failed(&format!("the factory's login {login}"), &o))?;
-    let read = site::pass(site, said, |h| {
+    let author = account.id.clone();
+    let read = site::pass(site, said, move |h| {
         let mut board = match h.board(&OPERATOR) {
             Ok(b) => b,
             Err(o) => return (Err(o), Vec::new()),
         };
+        // The factory's own alone, so a busy project's pull requests by
+        // anyone else never push the read past its bound.
         let ask = ChangeAsk {
-            filter: ChangeFilter::default(),
+            filter: ChangeFilter {
+                author: author.map(tehas_ports::Author::Account),
+                ..ChangeFilter::default()
+            },
             files: None,
             closing: true,
             siblings: None,

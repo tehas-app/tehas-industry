@@ -231,3 +231,25 @@ fn one_changes_activity_failing_fails_the_read() {
         Err(Outcome::Unread(Unread::Inconsistent))
     );
 }
+
+#[test]
+fn a_change_gone_before_its_activity_is_read_is_left_out() {
+    let pulls = page(
+        2,
+        None,
+        &[pr(1, "OPEN", &[], "null"), pr(2, "OPEN", &[], "null")],
+        None,
+    );
+    let gone = r#"{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["repository","pullRequest"],"message":"Could not resolve to a PullRequest with the number of 1."}]}"#;
+    let p = played(vec![
+        changes_q(&ChangeFilter::default(), None).step(ok(&pulls)),
+        activity_q(1, 50).step(ok(gone)),
+        activity_q(2, 50).step(ok(&timeline(2, 0, &[]))),
+    ]);
+    let got = work(&p)
+        .open_changes(&activity_ask(Window::Last(n(50))), bound(100))
+        .unwrap();
+    p.all_asked();
+    let left: Vec<u64> = got.items().iter().map(|i| i.change.no.get()).collect();
+    assert_eq!(left, [2]);
+}

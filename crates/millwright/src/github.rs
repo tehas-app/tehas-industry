@@ -17,9 +17,9 @@ use crate::mem::subject::{Read, Subject, Subjects};
 /// The user agent GitHub requires.
 const AGENT: &str = "industry-millwright";
 
-/// The setting that points the program at another API root: a test's fake
-/// GitHub. Only `https://` or plain HTTP to this machine is taken.
-pub const API_SETTING: &str = "MW_GITHUB_API";
+/// The setting that points the program at another API root, the verbs'
+/// one (`crate::API_SETTING`).
+pub use crate::site::API_SETTING;
 
 /// How long `gh auth token` may take to answer.
 pub const GH_BOUND: Duration = Duration::from_secs(30);
@@ -85,21 +85,12 @@ pub(crate) fn escape(s: &str) -> String {
     out
 }
 
-/// `api` as an API root: `https://`, or plain HTTP to this machine for a
-/// test's fake. Anything else is refused, so a token never travels in clear
+/// `api` as an API root, by the adapter's one rule (`ports::api_root`):
+/// `https://`, or plain HTTP to this machine for a test's fake, with no
+/// user part. Anything else is refused, so a token never travels in clear
 /// to another host.
 pub fn api_root(api: &str) -> Result<String, String> {
-    let api = api.trim().trim_end_matches('/');
-    let local = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"]
-        .iter()
-        .any(|p| api.starts_with(p));
-    if (api.starts_with("https://") && api.len() > "https://".len()) || local {
-        Ok(api.to_owned())
-    } else {
-        Err(format!(
-            "{API_SETTING} {api:?}: not https:// or http:// to this machine"
-        ))
-    }
+    github_client::ports::api_root(api).map_err(|why| format!("{API_SETTING}: {why}"))
 }
 
 /// GitHub's message in an answer, when it gave one.

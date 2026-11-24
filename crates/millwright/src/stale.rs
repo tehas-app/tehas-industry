@@ -424,9 +424,15 @@ pub async fn read(
         let mut found = Vec::new();
         let mut got = Ok(());
         for l in &logins {
-            match who.account_by_login(&tehas_ports::Login::new(queue::login::login_fold(l))) {
+            // As given, never folded: `<slug>[bot]` names the App's bot.
+            match who.account_by_login(&tehas_ports::Login::new(l.as_str())) {
                 Ok(a) => found.push(a),
-                Err(tehas_ports::Outcome::NotFound) => {}
+                // Said, never skipped silently: its touches all count.
+                Err(tehas_ports::Outcome::NotFound) => {
+                    eprintln!(
+                        "industry-millwright: --ignore {l}: GitHub has no such account; its touches count"
+                    );
+                }
                 Err(o) => {
                     got = Err(o);
                     break;

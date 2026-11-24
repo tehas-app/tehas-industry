@@ -1592,7 +1592,13 @@ impl Work {
                 _ => Vec::new(),
             };
             let activity = match ask.activity {
-                Some(window) => Some(self.items.h.activity_of(change.no, window)?),
+                // A change closed and gone between the list and its
+                // activity's read is no open change: left out, as the
+                // list would leave it out read a moment later.
+                Some(window) => match self.items.h.activity_of(change.no, window) {
+                    Err(Outcome::NotFound) => continue,
+                    got => Some(got?),
+                },
                 None => None,
             };
             let mut item = ChangeItem::new(change);

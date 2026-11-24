@@ -166,3 +166,25 @@ async fn the_token_is_asked_once_for_every_site_and_sent_as_a_bearer() {
         );
     }
 }
+
+#[test]
+fn a_root_with_a_user_part_or_another_host_is_refused() {
+    for root in [
+        "http://localhost:@evil.example",
+        "http://localhost:80@evil.example/",
+        "http://127.0.0.1.evil.example:80",
+        "http://localhost",
+        "http://[::1]",
+        "https://user@ghe.example",
+        "http://evil.example:80/127.0.0.1:",
+    ] {
+        assert!(api_root(root).is_err(), "{root} taken");
+    }
+    for root in [
+        "http://localhost:8080",
+        "http://127.0.0.1:9/",
+        "https://api.github.com",
+    ] {
+        assert!(api_root(root).is_ok(), "{root} refused");
+    }
+}
