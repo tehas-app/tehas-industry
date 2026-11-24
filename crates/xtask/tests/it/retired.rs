@@ -252,6 +252,21 @@ fn b() { get(\"/old/route\") }
 }
 
 #[test]
+fn the_old_comment_edits_fires_and_the_ports_trait_method_does_not() {
+    let list = parse(&std::fs::read_to_string(root().join("retired.names")).unwrap()).unwrap();
+    let old = "    pub async fn comment_edits(&self, repo: &str) -> Result<(), String> {";
+    let called = "    let edits = gh.comment_edits(&repo, &ids).await?;";
+    let port =
+        "    fn comment_edits(&mut self, _id: &CommentId, _bound: Bound) -> Got<Whole<Edit>> {";
+    assert!(list.iter().any(|r| r.pattern.matches(old)), "1.0's method");
+    assert!(list.iter().any(|r| r.pattern.matches(called)), "1.0's call");
+    assert!(
+        !list.iter().any(|r| r.pattern.matches(port)),
+        "the port's method"
+    );
+}
+
+#[test]
 fn a_hit_names_its_file_line_and_issue() {
     let list = parse("\\bold_name\\b\t#1\n").unwrap();
     assert_eq!(
