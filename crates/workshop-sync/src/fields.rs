@@ -91,11 +91,10 @@ fn added_by_app(item: &WorkItem, blocker: u64, login: &str) -> bool {
         .history
         .items
         .iter()
-        .filter(|e| match &e.what {
+        .rfind(|e| match &e.what {
             Happened::BlockerAdded(Ref::Here(on)) => item_number(on) == Some(blocker),
             _ => false,
         })
-        .next_back()
         .is_some_and(|e| e.by.as_ref().is_some_and(|by| is_app(by, login)))
 }
 

@@ -2,12 +2,10 @@ use mcp::FactoryTool;
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use queue::ticket::Ticket;
 use queue::{Order, Pin, State, Unnamed};
 use serde_json::{Value, json};
-use workshop_sync::achievements;
 use workshop_sync::github::{self, Gh};
 
 use crate::support::{self, item, items};
@@ -1421,7 +1419,7 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
             }
         }
     }
-    let (q, world) = support::queue_of(&support::issues_of_pages(&pages));
+    let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));
     let mcp_fake = fake_mcp::start(
         fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
     );
@@ -2097,7 +2095,7 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
             issue(61, "Unread part", &[], "", json!([])),
         ],
     }}}});
-    let (q, world) = support::queue_of(&support::issues_of_pages(&vec![page]));
+    let (q, world) = support::queue_of(&support::issues_of_pages(&[page]));
     let mcp_fake = fake_mcp::start(
         fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
     );
@@ -2262,7 +2260,7 @@ async fn stall_sync(
     stalls: &queue::stall::Stalls,
 ) -> github::SyncReport {
     let orders = FakeOrders::default();
-    let (q, world) = support::queue_of(&support::issues_of_pages(&pages));
+    let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));
     let status = json!({
         "status": "pass", "stale": false, "repo": REPO, "paused": false,
         "queue": {"inLine": 1, "building": 0}, "cycles": [],
@@ -2490,7 +2488,7 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
         epics: vec![],
         loose: vec![2],
     };
-    let (q, world) = support::queue_of(&support::issues_of_pages(&pages));
+    let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
