@@ -1332,10 +1332,10 @@ impl Items {
     /// `FIND_MARKED_MAX`, then each read whole as its blueprint, its body
     /// and every comment, since ticket and blueprint are one item on
     /// GitHub. A ticket is kept when a marker of `kind` and `key` stands in
-    /// its body or a comment that is ours: written by the factory's own
-    /// account (`AccountKind::Ours`, the App's bot by its type and numeric
-    /// id) and, if edited, last edited by it. A marker anyone else wrote,
-    /// or edited in, is never ours. One question for the list, a page a
+    /// its body or a comment that is ours (`vouched`): written by the
+    /// factory's own account and unedited, or last edited by it or by an
+    /// account of Triage standing or higher. A marker anyone else wrote,
+    /// or that anyone else last edited, is never ours. One question for the list, a page a
     /// hundred, then one a ticket and a page of its comments: a caller asks
     /// it only to settle a write that may have been made.
     ///
@@ -1360,26 +1360,22 @@ impl Items {
         filter.carrying = vec![mark.clone()];
         let bound = Bound::new(FIND_MARKED_MAX).ok_or(MALFORMED)?;
         let listed = self.settled(|me| me.list_of(&filter, bound))?;
-        let ours = |a: Option<&Account>| a.is_some_and(|a| a.kind == AccountKind::Ours);
-        let holds = |author: Option<&Account>, editor: Option<&Account>, markers: &[Marker]| {
-            ours(author)
-                && (editor.is_none() || ours(editor))
-                && markers
-                    .iter()
-                    .any(|m| m.kind() == *kind && m.key().as_ref() == Some(key))
+        let holds = |markers: &[Marker]| {
+            markers
+                .iter()
+                .any(|m| m.kind() == *kind && m.key().as_ref() == Some(key))
         };
         let mut found = Vec::new();
         for digest in listed.into_items() {
             let no = BlueprintNo::new(number(&digest.key)?).ok_or(MALFORMED)?;
-            let body_holds = |b: &tehas_ports::Blueprint| {
-                holds(b.author.as_ref(), b.editor.as_ref(), &b.markers)
-            };
             let read = match self.settled(|me| me.blueprint_of(no, Depth::All)) {
                 Ok(read) => read,
                 // Past `ALL_MAX` comments: its body may still vouch for it.
                 Err(o) if o == CUT => {
                     let body = self.settled(|me| me.blueprint_of(no, Depth::Cut { notes: 0 }))?;
-                    if body_holds(&body) {
+                    if holds(&body.markers)
+                        && self.vouched(body.author.as_ref(), body.editor.as_ref())?
+                    {
                         found.push(digest.key);
                         continue;
                     }
@@ -1387,16 +1383,48 @@ impl Items {
                 }
                 Err(o) => return Err(o),
             };
-            let in_comment = read
-                .comments
-                .items
-                .iter()
-                .any(|c| holds(c.author.as_ref(), c.editor.as_ref(), &c.markers));
-            if body_holds(&read) || in_comment {
+            let mut is_marked =
+                holds(&read.markers) && self.vouched(read.author.as_ref(), read.editor.as_ref())?;
+            for c in read.comments.items.iter().filter(|c| holds(&c.markers)) {
+                if is_marked {
+                    break;
+                }
+                is_marked = self.vouched(c.author.as_ref(), c.editor.as_ref())?;
+            }
+            if is_marked {
                 found.push(digest.key);
             }
         }
         Ok(Whole::new(found))
+    }
+
+    /// Whether a text by `author`, last edited by `editor`, is ours to
+    /// trust (the lead's ruling on I4 slice 21): written by the factory's
+    /// own account (`AccountKind::Ours`, the App's bot by its type and
+    /// numeric id) and unedited, or last edited by that account or by one
+    /// whose standing on the project (`Identity::standing`, the one rule of
+    /// who may act) is Triage or higher. Anyone else's edit, or an editor
+    /// with no id, makes it not ours; so does one GitHub names no
+    /// permission of. Any other standing that cannot be read is the answer.
+    fn vouched(&mut self, author: Option<&Account>, editor: Option<&Account>) -> Got<bool> {
+        let ours = |a: &Account| a.kind == AccountKind::Ours;
+        if !author.is_some_and(ours) {
+            return Ok(false);
+        }
+        match editor {
+            None => Ok(true),
+            Some(e) if ours(e) => Ok(true),
+            Some(e) => match &e.id {
+                None => Ok(false),
+                // An account GitHub names no permission of on the project
+                // has none.
+                Some(id) => match tehas_ports::Identity::standing(&mut self.h, id) {
+                    Ok(standing) => Ok(standing >= tehas_ports::Standing::Triage),
+                    Err(Outcome::NotFound) => Ok(false),
+                    Err(o) => Err(o),
+                },
+            },
+        }
     }
 
     /// One issue's parts or blockers, by its own question.

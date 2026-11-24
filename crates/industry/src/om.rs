@@ -24,8 +24,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tehas_ports::{
-    AccountKind, Actor, Blueprint, BlueprintNo, Body, Depth, Filter, Got, Mark, MarkName, MarkSpec,
-    Marker, MarkerKey, NewTicket, Outcome, Priority, Scope, Site, TicketKey, Unread, Within,
+    AccountKind, Actor, Blueprint, BlueprintNo, Body, Depth, Filter, Got, Identity, Mark, MarkName,
+    MarkSpec, Marker, MarkerKey, NewTicket, Outcome, Priority, Scope, Site, Standing, TicketKey,
+    Unread, Within,
 };
 
 /// The labels a field report carries, besides its priority's.
@@ -387,11 +388,29 @@ const WHOLE_TEXT: Depth = Depth::Last {
     notes: NonZeroU32::MIN,
 };
 
-/// Whether `bp`'s body is ours alone: written by the factory's own account
-/// and, if edited, last edited by it.
-fn ours_alone(bp: &Blueprint) -> bool {
-    let ours = |a: Option<&tehas_ports::Account>| a.is_some_and(|a| a.kind == AccountKind::Ours);
-    ours(bp.author.as_ref()) && (bp.editor.is_none() || ours(bp.editor.as_ref()))
+/// Whether `bp`'s body is ours to trust, by the rule `find_marked` keeps
+/// (the lead's ruling on I4 slice 21): written by the factory's own account
+/// and unedited, or last edited by it or by an account whose standing on
+/// the project is Triage or higher. Anyone else's edit, or one GitHub
+/// names no standing of, makes it not ours; any other failure to read a
+/// standing is the answer.
+fn vouched(bp: &Blueprint, who: &mut dyn Identity) -> Got<bool> {
+    let ours = |a: &tehas_ports::Account| a.kind == AccountKind::Ours;
+    if !bp.author.as_ref().is_some_and(ours) {
+        return Ok(false);
+    }
+    match &bp.editor {
+        None => Ok(true),
+        Some(e) if ours(e) => Ok(true),
+        Some(e) => match &e.id {
+            None => Ok(false),
+            Some(id) => match who.standing(id) {
+                Ok(standing) => Ok(standing >= Standing::Triage),
+                Err(Outcome::NotFound) => Ok(false),
+                Err(o) => Err(o),
+            },
+        },
+    }
 }
 
 /// The issues carrying `om` made at or after `since` whose body `keep`
@@ -408,7 +427,7 @@ fn made_since(
     b: &mut dyn tehas_ports::Blueprints,
     om: &Mark,
     since: i64,
-    keep: impl Fn(&Blueprint) -> bool,
+    mut keep: impl FnMut(&Blueprint) -> Got<bool>,
 ) -> Got<Vec<u64>> {
     let mut filter = Filter::default();
     filter.carrying = vec![om.clone()];
@@ -421,7 +440,7 @@ fn made_since(
         let Some(no) = number_of(&d.key).and_then(BlueprintNo::new) else {
             continue;
         };
-        if keep(&b.blueprint(no, Depth::Cut { notes: 0 })?) {
+        if keep(&b.blueprint(no, Depth::Cut { notes: 0 })?)? {
             found.push(no.get());
         }
     }
@@ -493,13 +512,15 @@ impl Tracker for OnPorts {
     /// The issue om filed for the fingerprint, open or closed. The App's
     /// bot account is read first (`Identity::me`), since only what it wrote
     /// is ours. Then the issues carrying [`LABEL`] whose text or a comment
-    /// of ours holds the fingerprint's marker (`find_marked`). If that read
+    /// of ours holds the fingerprint's marker (`find_marked`): written by
+    /// the bot and unedited, or last edited by it or by an account of
+    /// Triage standing or higher ([`vouched`] here). If that read
     /// is past its bound, the issues carrying [`LABEL`] made since the
     /// write began (an hour before `since`, for the clocks) are read for
     /// the marker in their text, which is where a filing holds it, so one
     /// big issue cannot stop every look. When neither finds one, a search
     /// of the fingerprint's text stands beside them: a hit carrying
-    /// [`LABEL`], written by us and not edited by anyone else, whose text
+    /// [`LABEL`], ours by the same rule, whose text
     /// holds `tehas-om fingerprint=<fp>` as visible text (the draft's own
     /// marker, escaped by the neutral pass, as 1.0's bodies hold it). The
     /// lowest number is the one filed first. Any failure is an error, and
@@ -516,14 +537,15 @@ impl Tracker for OnPorts {
             queue::ticket::OM_FINGERPRINT
         );
         self.pass("the search for its marker", move |h| {
-            h.identity(&by())?.me()?;
+            let mut who = h.identity(&by())?;
+            who.me()?;
             let mut t = h.tickets(&by())?;
             let mut b = h.blueprints(&by())?;
             let mut found = match t.find_marked(&om, &kind, &key, None) {
                 Ok(marked) => marked.items().iter().filter_map(number_of).collect(),
                 Err(o) if o == Outcome::Unread(Unread::Cut) => match since {
                     Some(since) => made_since(&mut *t, &mut *b, &om, since - SKEW, |bp| {
-                        ours_alone(bp) && bp.markers.contains(&marker)
+                        Ok(bp.markers.contains(&marker) && vouched(bp, &mut *who)?)
                     })?,
                     None => return Err(o),
                 },
@@ -536,7 +558,7 @@ impl Tracker for OnPorts {
                         continue;
                     };
                     let bp = b.blueprint(no, WHOLE_TEXT)?;
-                    if ours_alone(&bp) && bp.body.contains(&seen) {
+                    if bp.body.contains(&seen) && vouched(&bp, &mut *who)? {
                         found.push(no.get());
                     }
                 }

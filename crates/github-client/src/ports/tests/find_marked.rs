@@ -10,9 +10,10 @@ use std::num::NonZeroU64;
 use tehas_ports::{Filter, Mark, MarkName, Marker, MarkerKey, Outcome, TicketKey, Tickets, Unread};
 
 use super::super::blueprints::{Take, blueprint_question};
-use super::super::replay::Step;
+use super::super::replay::{Exchange, Heard, Step};
 use super::super::site::GitHub;
 use super::super::tickets::{FIND_MARKED_MAX, list_question, narrow};
+use super::REPO_PATH;
 use super::issues::*;
 
 /// An om issue's body as industry 1.0 filed it, its marker last.
@@ -161,18 +162,97 @@ fn a_marker_of_ours_in_the_text_or_a_comment_finds_its_issue_and_only_those() {
 }
 
 #[test]
-fn a_marker_in_a_strangers_body_or_one_a_person_edited_in_is_not_ours() {
+fn a_marker_in_a_strangers_body_or_another_bots_is_not_ours() {
     let mut strangers = labelled(3, FILED, &[]);
     strangers.author = user("stranger", 31);
-    let mut edited = labelled(4, FILED, &[]);
-    edited.editor = Some((T1.to_owned(), Some(user("someone", 7))));
     let mut by_a_bot = labelled(5, FILED, &[]);
     by_a_bot.author = bot("acme-industry", 901);
-    let all = [strangers, edited, by_a_bot];
+    let all = [strangers, by_a_bot];
     let mut steps = vec![list_step(&all)];
     steps.extend(all.iter().map(blueprint_step));
     let (site, player) = site(steps);
     assert_eq!(find(&site, None), Ok(vec![]));
+    all_played(&player);
+}
+
+/// A REST read and GitHub's answer.
+fn get(path: String, answer: Heard) -> Step {
+    Step::Asked(Exchange {
+        method: "GET".to_owned(),
+        path,
+        body: None,
+        tag: None,
+        bearer: None,
+        answer,
+    })
+}
+
+/// The reads of `login`'s standing (id `id`): the account, then its
+/// permission on the project, `role` and `word` as GitHub gives them.
+fn standing_steps(login: &str, id: u64, role: &str, word: &str) -> [Step; 2] {
+    [
+        get(
+            format!("/user/{id}"),
+            ok(format!(r#"{{"login":"{login}","id":{id},"type":"User"}}"#)),
+        ),
+        get(
+            format!("{REPO_PATH}/collaborators/{login}/permission"),
+            ok(format!(
+                r#"{{"permission":"{word}","role_name":"{role}","user":{{"login":"{login}","id":{id},"type":"User"}}}}"#
+            )),
+        ),
+    ]
+}
+
+/// The lead's ruling: an issue whose body our bot wrote, its marker still
+/// standing, is ours when its last editor stands at Triage or higher, and
+/// not ours after anyone else's edit, even one that keeps the marker.
+#[test]
+fn an_edit_keeps_it_ours_only_by_an_account_of_triage_or_higher() {
+    let edited_by = |n: u64, login: &str, id: u64| {
+        let mut i = labelled(n, FILED, &[]);
+        i.editor = Some((T1.to_owned(), Some(user(login, id))));
+        i
+    };
+    let triager = edited_by(3, "triager", 7);
+    let reader = edited_by(4, "reader", 8);
+    let stranger = edited_by(5, "stranger", 31);
+    let maintainer_comment = labelled(
+        6,
+        "Filed by hand.",
+        &[{
+            let mut n = note_by(61, 6, &format!("Raised.\n\n{}", line_of(PRINT)), ours());
+            n.edited = Some((T1.to_owned(), Some(user("maintainer", 9))));
+            n
+        }],
+    );
+    let mut steps = vec![list_step(&[
+        triager.clone(),
+        reader.clone(),
+        stranger.clone(),
+        maintainer_comment.clone(),
+    ])];
+    steps.push(blueprint_step(&triager));
+    steps.extend(standing_steps("triager", 7, "triage", "read"));
+    steps.push(blueprint_step(&reader));
+    steps.extend(standing_steps("reader", 8, "read", "read"));
+    steps.push(blueprint_step(&stranger));
+    steps.push(get(
+        "/user/31".to_owned(),
+        ok(r#"{"login":"stranger","id":31,"type":"User"}"#.to_owned()),
+    ));
+    steps.push(get(
+        format!("{REPO_PATH}/collaborators/stranger/permission"),
+        status(404, "{}"),
+    ));
+    steps.push(get(
+        "/user/31".to_owned(),
+        ok(r#"{"login":"stranger","id":31,"type":"User"}"#.to_owned()),
+    ));
+    steps.push(blueprint_step(&maintainer_comment));
+    steps.extend(standing_steps("maintainer", 9, "maintain", "write"));
+    let (site, player) = site(steps);
+    assert_eq!(find(&site, None), Ok(vec![key(3), key(6)]));
     all_played(&player);
 }
 

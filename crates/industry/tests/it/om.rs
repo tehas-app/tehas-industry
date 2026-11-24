@@ -321,3 +321,41 @@ async fn a_refused_draft_is_said_once() {
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert!(filed(&w).is_empty());
 }
+
+/// The lead's ruling: an om issue our bot wrote, its marker standing, is
+/// ours after an edit only when the last editor stands at Triage or
+/// higher. Read through om's own look (past `find_marked`'s bound, and the
+/// search beside it), so the rule is om's as well as the adapter's.
+#[tokio::test(flavor = "current_thread")]
+async fn an_edit_keeps_the_filing_ours_only_by_triage_or_higher() {
+    use tehas_ports::{AccountKind, Standing};
+    for (login, standing, ours) in [
+        ("triager", Some(Standing::Triage), true),
+        ("maintainer", Some(Standing::Maintain), true),
+        ("reader", Some(Standing::Read), false),
+        ("stranger", None, false),
+    ] {
+        let mut w = shop();
+        if let Some(standing) = standing {
+            w = w.with_account(login, AccountKind::Person, standing);
+        }
+        let w = w.ticket(7, |t| {
+            t.title("filed")
+                .text(&escaped())
+                .mark(label("om"))
+                .marker(om::marker(FP).unwrap())
+        });
+        // The edit keeps the marker and the text.
+        w.edit_elsewhere(&key(7), &escaped(), login);
+        let cut: Arc<dyn Site> = Arc::new(
+            Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::FindMarked), Fault::Cut),
+        );
+        let mut st = State::default();
+        st.pending
+            .insert(FP.to_owned(), "1970-01-12T13:46:40+00:00".to_owned());
+        let r = pass(&[entry("a.json", draft("file", "p3"))], &mut st, cut).await;
+        assert!(r.problems.is_empty(), "{login}: {:?}", r.problems);
+        assert_eq!(st.issues.get(FP) == Some(&7), ours, "{login}");
+        assert_eq!(filed(&w).len(), usize::from(!ours), "{login}");
+    }
+}
