@@ -3,9 +3,13 @@
 //! may write, the read before a write, and one write sent once.
 //!
 //! Built: `apply` and its parts, `note` (a comment with its markers, by
-//! `marker_write`), `mark`, `unmark`, `close`, `reopen` and `ensure_mark`.
-//! Every other write answers `Refused(Unsupported)` after the actor's
-//! check, as slice 2 answers what is not built yet, with no request.
+//! `marker_write`), `mark`, `unmark`, `close`, `reopen`, `ensure_mark` and
+//! `prepare` here; `file` and `edit` in `edit_writes`; `set_kind`, the
+//! links (`wait_on`, `stop_waiting`, `add_part`, `remove_part`) and the
+//! targets (`new_target`, `edit_target`) in `link_writes` (slice 8b).
+//! `set_priority`, `assign` and `set_target` answer `Refused(Unsupported)`
+//! after the actor's check, as slice 2 answers what is not built yet, with
+//! no request.
 //!
 //! Every write holds to these rules:
 //! - Who: the factory's account in a scope that writes tickets (`Full`,
@@ -23,8 +27,8 @@
 //!   pull request's number is `NotFound` and a mark already on or off is
 //!   done, with nothing sent. A failure of that read is its outcome with nothing
 //!   sent: a passing one says `Sent::No`.
-//! - The write is one REST request, its body a typed struct sent as JSON
-//!   in the request's body,
+//! - The write is one request, a REST write or a GraphQL mutation, its
+//!   body a typed struct sent as JSON in the request's body,
 //!   never in its path or query; a label's name in a path is encoded. It
 //!   is sent once and nothing sends it again: a time limit or a server's
 //!   error after it went out is `Unavailable { sent: Maybe }`, which stays
@@ -35,10 +39,12 @@
 //!   sent: No }`, the read before a write and the write alike.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
 use tehas_ports::{
-    Applied, At, BlueprintNo, CloseReason, CommentId, Did, Got, Item, Kind, Mark, MarkSpec, Marker,
-    MarkerEdit, NewTicket, Outcome, Posted, Priority, Refusal, Revision, Scope, Sent, Step,
-    StepPart, TargetEdit, TargetId, TicketKey, TicketWrites, Unprepared, WebLink,
+    Applied, At, BlueprintNo, CloseReason, CommentId, Did, Got, Item, Kind, Mark, MarkName,
+    MarkSpec, Marker, MarkerEdit, NewTicket, Outcome, Posted, Priority, Refusal, Revision, Scope,
+    Sent, Step, StepPart, TargetEdit, TargetId, TicketKey, TicketWrites, Unprepared, WebLink,
 };
 
 use super::issue_reads::{
@@ -58,7 +64,9 @@ pub(crate) enum Grant {
     /// One a cycle may make with text alone: a note, a ticket filed or
     /// edited, a blueprint opened, commented on or edited.
     Text,
-    /// One of the factory's: a mark, a close, a link, a target, a type.
+    /// One of the factory's: a mark, a close, a link, a target, a type,
+    /// the labels made, and a comment's edit, which tehas-ports' fake lets
+    /// no cycle make.
     Factory,
 }
 
@@ -78,8 +86,8 @@ pub(crate) const LABEL: &str = "query($owner: String!, $name: String!, $label: S
 const NO_LABEL: &str = "Label does not exist";
 
 #[derive(Deserialize)]
-struct Name {
-    name: String,
+pub(crate) struct Name {
+    pub(crate) name: String,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +107,15 @@ struct LabelOf {
 
 #[derive(Deserialize)]
 struct LabelNode {
+    color: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+/// GitHub's answer to a label made or changed: the label as it is now.
+#[derive(Deserialize)]
+struct LabelMade {
+    name: String,
     color: String,
     #[serde(default)]
     description: Option<String>,
@@ -166,20 +183,20 @@ pub(crate) fn unsent(o: Outcome) -> Outcome {
     }
 }
 
-fn invalid() -> Outcome {
+pub(crate) fn invalid() -> Outcome {
     Outcome::Refused(Refusal::Invalid)
 }
 
 /// `text` ends with `tail`, ASCII case folded: GitHub names a project in
 /// any case.
-fn ends_with_folded(text: &str, tail: &str) -> bool {
+pub(crate) fn ends_with_folded(text: &str, tail: &str) -> bool {
     text.len() >= tail.len()
         && text.is_char_boundary(text.len() - tail.len())
         && text[text.len() - tail.len()..].eq_ignore_ascii_case(tail)
 }
 
 /// A mark's label; `Refused(Invalid)` for a mark no label is.
-fn label_of(mark: &Mark) -> Got<String> {
+pub(crate) fn label_of(mark: &Mark) -> Got<String> {
     let label = words::mark_name(mark);
     if label.is_empty() {
         return Err(invalid());
@@ -206,7 +223,33 @@ fn labels_after(answer: &Answer) -> Got<Vec<String>> {
 /// close or a reopen from an account that may not make it and leaves the
 /// issue as it was. tehas-ports' fake answers such a write `Forbidden`
 /// (`below_write_may`), and so does this adapter, for every actor.
-const NOT_APPLIED: Outcome = Outcome::Forbidden;
+pub(crate) const NOT_APPLIED: Outcome = Outcome::Forbidden;
+
+/// The question `prepare` asks first: each of tehas's labels on the
+/// project, the `i`th under the alias `l<i>` and its name in the variable
+/// `$l<i>`, so no name is written into the question's text.
+pub(crate) fn labels_question(count: usize) -> String {
+    let decls: String = (0..count).map(|i| format!(", $l{i}: String!")).collect();
+    let each: Vec<String> = (0..count)
+        .map(|i| format!("l{i}: label(name: $l{i}) {{ name color description }}"))
+        .collect();
+    format!(
+        "query($owner: String!, $name: String!{decls}) {{ repository(owner: $owner, name: $name) {{ {} }} }}",
+        each.join(" ")
+    )
+}
+
+/// Whether a failure is the whole site's, not one label's: after it,
+/// `prepare` tries no other label.
+fn site_wide(o: &Outcome) -> bool {
+    matches!(
+        o,
+        Outcome::SignedOut
+            | Outcome::Forbidden
+            | Outcome::Spent { .. }
+            | Outcome::Unavailable { .. }
+    )
+}
 
 impl Items {
     /// Whether this handle's actor may make a write of `grant`; `bare`: it
@@ -262,7 +305,7 @@ impl Items {
     }
 
     /// The REST path of this project's labels.
-    fn labels_path(&self) -> String {
+    pub(crate) fn labels_path(&self) -> String {
         format!(
             "/repos/{}/{}/labels",
             self.h.shared.owner, self.h.shared.name
@@ -271,7 +314,11 @@ impl Items {
 
     /// The read before a write: `fields` of issue `n`, which must be this
     /// project's issue. Its failure is its outcome with nothing sent.
-    fn before<T: serde::de::DeserializeOwned>(&mut self, n: u64, fields: &str) -> Got<T> {
+    pub(crate) fn before<T: serde::de::DeserializeOwned>(
+        &mut self,
+        n: u64,
+        fields: &str,
+    ) -> Got<T> {
         let read = |me: &mut Items| {
             let vars = project_vars(me, Some(n));
             let item: ByNumber = me.query(&of_item("", fields), &vars)?;
@@ -308,9 +355,10 @@ impl Items {
             .collect())
     }
 
-    /// One REST write as the handle's actor, its body `body` as JSON, sent
-    /// once: GitHub's answer unread, for a caller that reads its status
-    /// first. None sends no body.
+    /// One write as the handle's actor, its body `body` as JSON, sent
+    /// once: a REST write, or a GraphQL mutation when `path` is GitHub's
+    /// GraphQL endpoint. GitHub's answer unread, for a caller that reads
+    /// its status first. None sends no body.
     ///
     /// Every write here goes out through this one, so slice 9's read cache
     /// is told of each as `Client` tells its cache today
@@ -329,6 +377,7 @@ impl Items {
         path: String,
         body: Option<&B>,
     ) -> Got<Answer> {
+        let asked = Asked::of(&method, &path, true);
         let mut ask = Ask::new(method, path);
         ask.body = body
             .map(serde_json::to_string)
@@ -338,22 +387,23 @@ impl Items {
         if let Some(cache) = &self.cache {
             cache.wrote(&project);
         }
-        let answer = self.h.send_as_actor(Asked::Write, ask);
+        let answer = self.h.send_as_actor(asked, ask);
         if let Some(cache) = &self.cache {
             cache.wrote(&project);
         }
         answer
     }
 
-    /// A REST write's answer when it is done, else its outcome.
-    fn judged_write<B: Serialize>(
+    /// A write's answer when it is done, else its outcome.
+    pub(crate) fn judged_write<B: Serialize>(
         &mut self,
         method: Method,
         path: String,
         body: Option<&B>,
     ) -> Got<Answer> {
+        let asked = Asked::of(&method, &path, true);
         let answer = self.send_write(method, path, body)?;
-        self.h.judged(&answer, Asked::Write)?;
+        self.h.judged(&answer, asked)?;
         Ok(answer)
     }
 
@@ -528,7 +578,97 @@ impl Items {
         self.judged_write(Method::PATCH, path, Some(&change))?;
         Ok(())
     }
+
+    /// Every one of tehas's labels made, or its colour and text put back
+    /// as tehas's table gives them, in the table's order: one question for
+    /// all of them first, then one request for each label not as the
+    /// table says. A label already as it says is done with nothing sent.
+    ///
+    /// As tehas-ports' doc says, a label that cannot be made stops none of
+    /// the others, and the first that failed is the answer. A failure of
+    /// the whole site (signed out, forbidden, a spent budget, the site out
+    /// of reach or past the deadline) stops it there: the others would
+    /// fail alike, or are not to be sent. A failure of the question is
+    /// the answer with no label named.
+    fn prepare_labels(&mut self) -> Result<(), Unprepared> {
+        let table: Vec<(&'static str, &'static str)> = words::label_colours().collect();
+        let read = |me: &mut Items| {
+            let mut vars: Vec<(String, Var)> = project_vars(me, None)
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect();
+            for (i, (name, _)) in table.iter().enumerate() {
+                vars.push((format!("l{i}"), Var::Text((*name).to_owned())));
+            }
+            let mut found: HashMap<String, Option<LabelNode>> =
+                me.query(&labels_question(table.len()), &vars)?;
+            (0..table.len())
+                .map(|i| found.remove(&format!("l{i}")).ok_or(MALFORMED))
+                .collect::<Got<Vec<Option<LabelNode>>>>()
+        };
+        let found = read(self).map_err(|o| Unprepared::from(unsent(o)))?;
+        let mut first: Option<Unprepared> = None;
+        for ((name, colour), have) in table.into_iter().zip(found) {
+            let about = words::label_about(name).unwrap_or_default();
+            let Err(why) = self.label_as_table(name, colour, about, have) else {
+                continue;
+            };
+            let stop = site_wide(&why);
+            if first.is_none() {
+                let mut failed = Unprepared::from(why);
+                failed.mark = MarkName::new(name).ok();
+                first = Some(failed);
+            }
+            if stop {
+                break;
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    /// One of tehas's labels as the table gives it: made when `have` is
+    /// none, else changed in what differs, else done with nothing sent.
+    /// The 2xx must give the label as asked, else the write was not
+    /// applied.
+    fn label_as_table(
+        &mut self,
+        name: &str,
+        colour: &str,
+        about: &str,
+        have: Option<LabelNode>,
+    ) -> Did {
+        let (method, path, body) = match have {
+            None => (
+                Method::POST,
+                self.labels_path(),
+                LabelBody {
+                    name: Some(name),
+                    color: Some(colour),
+                    description: Some(about),
+                },
+            ),
+            Some(have) => {
+                let change = LabelBody {
+                    name: None,
+                    color: Some(colour).filter(|c| !c.eq_ignore_ascii_case(&have.color)),
+                    description: Some(about).filter(|a| Some(*a) != have.description.as_deref()),
+                };
+                if change.color.is_none() && change.description.is_none() {
+                    return Ok(());
+                }
+                let path = format!("{}/{}", self.labels_path(), encoded(name));
+                (Method::PATCH, path, change)
+            }
+        };
+        let answer = self.judged_write(method, path, Some(&body))?;
+        let made: LabelMade = serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
+        let held = made.name == name
+            && made.color.eq_ignore_ascii_case(colour)
+            && made.description.as_deref().unwrap_or_default() == about;
+        if held { Ok(()) } else { Err(NOT_APPLIED) }
+    }
 }
+
 
 /// A 2xx to a state set must name the state asked; else the write was not
 /// applied (`NOT_APPLIED`).
@@ -592,11 +732,18 @@ impl TicketWrites for Items {
         (applied, posted)
     }
 
-    /// Not built: it makes every label of tehas's table with its colour
-    /// and text, which slice 1's words do not give the adapter yet.
+    /// Every one of tehas's labels made or put back as its table gives
+    /// it: `prepare_labels`. The failure the pass reports is the answer's.
     fn prepare(&mut self) -> Result<(), Unprepared> {
-        self.not_built(Grant::Factory, true)
-            .map_err(Unprepared::from)
+        let mut failed: Option<Unprepared> = None;
+        self.writing(Grant::Factory, true, |me| {
+            me.prepare_labels().map_err(|u| {
+                let why = u.why.clone();
+                failed = Some(u);
+                why
+            })
+        })
+        .map_err(|o| failed.take().unwrap_or_else(|| Unprepared::from(o)))
     }
 
     fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {
@@ -628,9 +775,10 @@ impl TicketWrites for Items {
         })
     }
 
-    /// Not built. A ticket filed with anything beside its title and text
-    /// is the factory's to file, as tehas-ports' fake holds it: a cycle's
-    /// scope is `Forbidden` before the answer that it is not built.
+    /// One `POST` of the issue, its text and markers as `marker_write`
+    /// writes them: `file_ticket`. A ticket filed with anything beside its
+    /// title and text is the factory's to file, as tehas-ports' fake holds
+    /// it: a cycle's scope is `Forbidden` before any request.
     fn file(&mut self, new: &NewTicket) -> Got<Posted<TicketKey>> {
         let bare = new.markers.is_empty()
             && new.marks.is_empty()
@@ -638,60 +786,62 @@ impl TicketWrites for Items {
             && new.priority == Priority::Normal
             && new.target.is_none()
             && new.parent.is_none();
-        self.writing(Grant::Text, bare, |_| {
-            Err(Outcome::Refused(Refusal::Unsupported))
-        })
+        self.writing(Grant::Text, bare, |me| me.file_ticket(new))
     }
 
+    /// The issue's title and text, if still at `since`: `edit_issue`.
     fn edit(
         &mut self,
-        _key: &TicketKey,
-        _title: Option<&str>,
-        _text: Option<&str>,
+        key: &TicketKey,
+        title: Option<&str>,
+        text: Option<&str>,
         markers: &MarkerEdit,
-        _since: &Revision,
+        since: &Revision,
     ) -> Got<WebLink> {
-        self.not_built(Grant::Text, *markers == MarkerEdit::default())
+        self.writing(Grant::Text, *markers == MarkerEdit::default(), |me| {
+            let n = number(key)?;
+            me.edit_issue(n, key.same_item(), title, text, markers, since)
+        })
     }
 
     fn reopen(&mut self, key: &TicketKey) -> Did {
         self.writing(Grant::Factory, true, |me| me.reopen_issue(key))
     }
 
-    fn set_kind(&mut self, _key: &TicketKey, _kind: Option<&Kind>) -> Did {
-        self.not_built(Grant::Factory, true)
+    fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
+        self.writing(Grant::Factory, true, |me| me.kind_set(key, kind))
     }
 
     fn set_priority(&mut self, _key: &TicketKey, _p: Priority) -> Did {
         self.not_built(Grant::Factory, true)
     }
 
-    fn wait_on(&mut self, _key: &TicketKey, _on: &Item) -> Did {
-        self.not_built(Grant::Factory, true)
+    fn wait_on(&mut self, key: &TicketKey, on: &Item) -> Did {
+        self.writing(Grant::Factory, true, |me| me.waits_on(key, on))
     }
 
-    fn stop_waiting(&mut self, _key: &TicketKey, _on: &Item) -> Did {
-        self.not_built(Grant::Factory, true)
+    fn stop_waiting(&mut self, key: &TicketKey, on: &Item) -> Did {
+        self.writing(Grant::Factory, true, |me| me.stops_waiting(key, on))
     }
 
     fn assign(&mut self, _key: &TicketKey, _who: &tehas_ports::AccountId) -> Did {
         self.not_built(Grant::Factory, true)
     }
 
-    fn add_part(&mut self, _parent: &TicketKey, _child: &TicketKey) -> Did {
-        self.not_built(Grant::Factory, true)
+    fn add_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
+        self.writing(Grant::Factory, true, |me| me.part_added(parent, child))
     }
 
-    fn remove_part(&mut self, _parent: &TicketKey, _child: &TicketKey) -> Did {
-        self.not_built(Grant::Factory, true)
+    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
+        self.writing(Grant::Factory, true, |me| me.part_removed(parent, child))
     }
 
-    fn new_target(&mut self, _title: &str, _due: Option<At>) -> Got<TargetId> {
-        self.not_built(Grant::Factory, true)
+    fn new_target(&mut self, title: &str, due: Option<At>) -> Got<TargetId> {
+        self.writing(Grant::Factory, true, |me| me.target_made(title, due))
     }
 
-    fn edit_target(&mut self, _id: &TargetId, _edit: &TargetEdit) -> Did {
-        self.not_built(Grant::Factory, true)
+    fn edit_target(&mut self, id: &TargetId, edit: &TargetEdit) -> Did {
+        self.writing(Grant::Factory, true, |me| me.target_changed(id, edit))
     }
 
     fn set_target(&mut self, _key: &TicketKey, _target: Option<&TargetId>) -> Did {

@@ -44,6 +44,8 @@
 )]
 
 mod blueprint_writes;
+mod edit_writes;
+mod link_writes;
 mod blueprints;
 // The board and the cache of its reads (slice 9).
 mod board;

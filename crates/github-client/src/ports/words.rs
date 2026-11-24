@@ -1,8 +1,8 @@
 //! The adapter's words: the label each of tehas's marks is on GitHub, and
 //! how each of tehas's markers is written. Both come from tehas's vendored
 //! tables, compiled in: the labels from `host/labels.tsv`'s first column
-//! (the label) and fourth (the port's word for it), the markers from
-//! `host/markers.tsv`. No word is written here, so a label or a marker
+//! (the label), second (its colour), third (its text) and fourth (the
+//! port's word for it), the markers from `host/markers.tsv`. No word is written here, so a label or a marker
 //! tehas adds, renames or drops reaches the adapter with the next pull.
 //!
 //! Each port word and marker kind is read by tehas-ports' own Deserialize,
@@ -43,8 +43,17 @@ pub(crate) struct MarkerRow {
     pub(crate) close: Option<&'static str>,
 }
 
+/// One row of the labels' table: the label, its colour and its text, and
+/// the mark it is.
+struct LabelRow {
+    name: &'static str,
+    colour: &'static str,
+    about: &'static str,
+    mark: Mark,
+}
+
 struct Words {
-    labels: Vec<(&'static str, Mark)>,
+    labels: Vec<LabelRow>,
     markers: Vec<MarkerRow>,
 }
 
@@ -63,12 +72,18 @@ fn rows(table: &'static str) -> impl Iterator<Item = &'static str> {
         .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
 }
 
-fn label_row(line: &'static str) -> Option<(&'static str, Mark)> {
+fn label_row(line: &'static str) -> Option<LabelRow> {
     let cols: Vec<&str> = line.split('\t').collect();
-    let [name, _colour, _about, word] = cols[..] else {
+    let [name, colour, about, word] = cols[..] else {
         return None;
     };
-    Some((name, port_word(word)?)).filter(|(name, _)| !name.is_empty())
+    let mark = port_word(word)?;
+    (!name.is_empty()).then_some(LabelRow {
+        name,
+        colour,
+        about,
+        mark,
+    })
 }
 
 /// A mark from the port's word in the labels' table, `Act::Approve` or
@@ -119,8 +134,8 @@ pub(crate) fn mark_name(mark: &Mark) -> String {
         _ => words()
             .labels
             .iter()
-            .find(|(_, m)| m == mark)
-            .map(|(name, _)| (*name).to_owned())
+            .find(|row| row.mark == *mark)
+            .map(|row| row.name.to_owned())
             .unwrap_or_default(),
     }
 }
@@ -128,8 +143,8 @@ pub(crate) fn mark_name(mark: &Mark) -> String {
 /// The mark a label is: tehas's word, else a project's own mark by its
 /// name. None for a name no mark can have.
 pub(crate) fn mark_of(label: &str) -> Option<Mark> {
-    match words().labels.iter().find(|(name, _)| *name == label) {
-        Some((_, mark)) => Some(mark.clone()),
+    match words().labels.iter().find(|row| row.name == label) {
+        Some(row) => Some(row.mark.clone()),
         None => tehas_ports::MarkName::new(label).ok().map(Mark::Project),
     }
 }
@@ -149,6 +164,22 @@ pub(crate) fn cite_mark(mark: &Mark) -> String {
         ""
     };
     format!("{fence}{pad}{name}{pad}{fence}")
+}
+
+/// Every one of tehas's labels with its colour, as the table gives them,
+/// in its order: what `TicketWrites::prepare` makes on a project.
+pub(crate) fn label_colours() -> impl Iterator<Item = (&'static str, &'static str)> {
+    words().labels.iter().map(|row| (row.name, row.colour))
+}
+
+/// The text of one of tehas's labels, as the table gives it. None for a
+/// name that is not one of them.
+pub(crate) fn label_about(label: &str) -> Option<&'static str> {
+    words()
+        .labels
+        .iter()
+        .find(|row| row.name == label)
+        .map(|row| row.about)
 }
 
 /// Every row of the markers' table, in its order.
@@ -540,7 +571,7 @@ mod tests {
 
     #[test]
     fn a_label_reads_back_as_its_mark() {
-        for (name, mark) in &words().labels {
+        for LabelRow { name, mark, .. } in &words().labels {
             assert_eq!(mark_of(name).as_ref(), Some(mark), "{name}");
             assert_eq!(&mark_name(mark), name);
         }
@@ -550,6 +581,26 @@ mod tests {
         assert_eq!(mark_name(&Mark::Unknown), "");
         assert_eq!(mark_name(&Mark::Act(Act::Unknown)), "");
         assert_eq!(cite_mark(&Mark::Unknown), "");
+    }
+
+    /// Every label of the table comes with the colour and the text its
+    /// row gives: six hex digits, and a text GitHub keeps (at most 100
+    /// characters).
+    #[test]
+    fn every_label_has_its_rows_colour_and_text() {
+        let all: Vec<(&str, &str)> = label_colours().collect();
+        assert_eq!(all.len(), rows(LABELS).count());
+        for line in rows(LABELS) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert!(all.contains(&(cols[0], cols[1])), "{line}");
+            assert_eq!(label_about(cols[0]), Some(cols[2]), "{line}");
+        }
+        for (name, colour) in all {
+            assert!(tehas_ports::Colour::new(colour).is_ok(), "{name}");
+            let about = label_about(name).unwrap();
+            assert!(!about.is_empty() && about.chars().count() <= 100, "{name}");
+        }
+        assert_eq!(label_about("area: docs"), None);
     }
 
     #[test]
@@ -733,7 +784,7 @@ mod tests {
 
     #[test]
     fn the_tables_types_read_back_through_serde() {
-        for (name, mark) in &words().labels {
+        for LabelRow { name, mark, .. } in &words().labels {
             round!(mark, Mark);
             round!(&Mark::Project(MarkName::new(*name).unwrap()), Mark);
         }
