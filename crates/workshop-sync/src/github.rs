@@ -16,14 +16,15 @@ use factory_api::mcp::StatusAnswer;
 use github_client::app::{App, Scope, epoch_of};
 use github_client::{Bytes, Client, Method, parse};
 pub use github_client::{agent_scope, split_repo};
-use queue::blocked::{Held, Marker, held_by, last_marker, links};
+use queue::blocked::{Held, Says, held_by, last_marker, links};
 use queue::pull::{self, Mark};
-use queue::ticket::{self, Hold};
+use queue::ticket::{self, Hold, Said};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use serde_json::{Value, json};
 
 use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
+use crate::typed;
 
 use queue::ticket::label::{self, BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
 
@@ -224,7 +225,8 @@ pub fn parts(epic: &Value) -> Vec<u64> {
     }
     // A marker that does not read gives no parts, as none does: the list is
     // never cut to what reads.
-    if let Marker::On(mark) = last_marker(epic, |_| true) {
+    let texts = typed::comment_markers(epic);
+    if let Says::On(mark) = last_marker(texts.iter().map(Vec::as_slice)) {
         return unique(mark);
     }
     unique(list_items(epic["body"].as_str().unwrap_or("")))
@@ -367,6 +369,7 @@ pub fn state_live(
 ) -> State {
     let number = issue["number"].as_u64().unwrap_or(0);
     let labels = labels_of(issue);
+    let marks = typed::marks(&labels);
     let in_review = nodes(&issue["closedByPullRequestsReferences"])
         .next()
         .is_some();
@@ -381,7 +384,7 @@ pub fn state_live(
     // Before the pull request and the cross-project hold, which the ticket
     // page does not read (`ticket::phase_of`): a plugin's phase may be the
     // one that reviews the pull request.
-    if let Some(p) = ticket::phase_of(&labels) {
+    if let Some(p) = ticket::phase_of(&marks) {
         return State::Phase(p.to_owned());
     }
     if in_review {
@@ -396,18 +399,18 @@ pub fn state_live(
     // Industry's cross-project hold, which moved here with the factory's
     // improvement loop: such a finding is held as one in review is, never
     // marked to start.
-    if ticket::industry::held(|l| labels.contains(l)) {
+    if ticket::industry::held(|m| marks.contains(m)) {
         return State::Held;
     }
     // As the dispatcher reads it, links before the label: a link to an open
     // issue holds whatever the labels (`links_ok`). A link the queue cannot
     // name still holds.
-    let (mut on, link_unnamed) = links(issue, repo).split();
+    let (mut on, link_unnamed) = links(&typed::linked(issue), repo).split();
     // The label holds, and only a marker tehas counts says on what. Without
     // one, tehas holds the issue all the same.
     let mut marker_says = None;
     if labels.contains(BLOCKED) {
-        match held_by(issue, markers) {
+        match held_by(&typed::notes(issue), &typed::body_markers(issue), markers) {
             Held::Unnamed(why) => marker_says = Some(State::Unnamed(why)),
             // tehas holds it, and it waits on a person to mend the marker,
             // not on other issues.
@@ -427,7 +430,7 @@ pub fn state_live(
     if let Some(held) = marker_says {
         return held;
     }
-    if label::starts(|l| labels.contains(l)) {
+    if label::starts(|m| marks.contains(m)) {
         State::CanStart
     } else {
         State::NeedsApproval
@@ -690,11 +693,21 @@ pub fn label_events(issue: &Value) -> Vec<LabelEvent> {
 /// author edited holds nothing, as a blocked marker edited by another
 /// account does not.
 pub fn hold_of(issue: &Value, events: &[LabelEvent]) -> Option<(Hold, i64)> {
-    let comments: Vec<(u64, &str, &str)> = nodes(&issue["comments"])
+    let read: Vec<(u64, &str, Vec<_>, String)> = nodes(&issue["comments"])
         .filter(|c| c["editor"].is_null() || c["editor"]["login"] == c["author"]["login"])
         .filter_map(|c| {
             let at = u64::try_from(created(c)?).ok()?;
-            Some((at, c["author"]["login"].as_str()?, c["body"].as_str()?))
+            let (markers, body) = typed::hold_text(c["body"].as_str()?);
+            Some((at, c["author"]["login"].as_str()?, markers, body))
+        })
+        .collect();
+    let comments: Vec<Said<'_>> = read
+        .iter()
+        .map(|(at, author, markers, body)| Said {
+            at: *at,
+            author,
+            markers,
+            body,
         })
         .collect();
     let ready_at = events
@@ -706,8 +719,8 @@ pub fn hold_of(issue: &Value, events: &[LabelEvent]) -> Option<(Hold, i64)> {
     let hold = ticket::hold_live(&comments, ready_at)?;
     let posted = comments
         .iter()
-        .filter(|(_, author, body)| *author == hold.by && ticket::is_hold_comment(body))
-        .map(|(at, _, _)| *at)
+        .filter(|c| c.author == hold.by && ticket::is_hold(c.markers))
+        .map(|c| c.at)
         .max()
         .and_then(|t| i64::try_from(t).ok())?;
     Some((hold, posted))
@@ -1418,6 +1431,7 @@ impl Gh {
         token: &str,
     ) -> Result<String, String> {
         split_repo(repo)?;
+        let comment_text = typed::comment(step).ok_or("a marker of the press cannot be written")?;
         let url = format!("{}/repos/{repo}/issues/{n}/comments", self.client.api());
         let (status, body) = self
             .client
@@ -1425,7 +1439,7 @@ impl Gh {
                 Method::POST,
                 &url,
                 token,
-                Some(json!({"body": step.comment})),
+                Some(json!({"body": comment_text})),
             )
             .await?;
         if status != 201 {
@@ -1640,7 +1654,10 @@ fn member_of(n: &Value) -> Result<crate::milestones::InRelease, String> {
         title,
         open,
         completed: !open && n["stateReason"].as_str() == Some("COMPLETED"),
-        held: ticket::industry::held(|l| labels.contains(l)),
+        held: {
+            let marks = typed::marks(&labels);
+            ticket::industry::held(|m| marks.contains(m))
+        },
         open_pull: nodes(&n["closedByPullRequestsReferences"]).find_map(|p| p["number"].as_u64()),
     })
 }
@@ -2454,9 +2471,10 @@ pub fn order_issues(picked: &Picked) -> Vec<u64> {
 /// meet.
 fn reserved_starts(issues: &[Value], reserved: &BTreeSet<u64>) -> bool {
     issues.iter().any(|i| {
-        i["number"]
-            .as_u64()
-            .is_some_and(|n| reserved.contains(&n) && label::starts(|l| labels_of(i).contains(l)))
+        i["number"].as_u64().is_some_and(|n| {
+            let marks = typed::marks(&labels_of(i));
+            reserved.contains(&n) && label::starts(|m| marks.contains(m))
+        })
     })
 }
 

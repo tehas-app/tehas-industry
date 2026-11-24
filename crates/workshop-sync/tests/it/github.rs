@@ -1555,6 +1555,58 @@ fn a_hold_comment_edited_by_someone_else_holds_nothing() {
     assert_eq!(github::hold_of(&issue, &github::label_events(&issue)), None);
 }
 
+/// The legacy read of slice 6: a hold comment as a 1.0.x install wrote it
+/// reads as the project marker `industry:hold` and still holds, with its
+/// reason and what it waited on, and one a person wrote that does not read
+/// holds too, saying so.
+#[test]
+fn a_one_zero_hold_comment_still_holds() {
+    let issue = |body: &str| {
+        json!({"comments": {"nodes": [{"createdAt": "2026-11-05T11:00:00Z",
+            "author": {"login": "acme-owner"}, "body": body}]}})
+    };
+    let written = [
+        (
+            "<!-- industry:hold by=acme-owner -->\nHeld by acme-owner: later\n\nAdd `tehas:ready` again to release it.",
+            vec![],
+        ),
+        (
+            "<!-- industry:hold by=acme-owner waited_on=3,4 -->\nHeld by acme-owner: later It waited on #3 and #4.\n\nAdd `tehas:ready` again to release it.",
+            vec![3, 4],
+        ),
+        (
+            "<!-- industry:hold by=acme-owner waited_on=3,4 -->\r\nHeld by acme-owner: later It waited on #3 and #4.\r\n\r\nAdd `tehas:ready` again to release it.",
+            vec![3, 4],
+        ),
+    ];
+    for (body, waited_on) in written {
+        let (hold, _) = github::hold_of(&issue(body), &[]).unwrap_or_else(|| panic!("{body}"));
+        assert_eq!(hold.by, "acme-owner");
+        assert_eq!(hold.reason, "later");
+        assert_eq!(hold.waited_on, waited_on);
+    }
+    for body in [
+        "> <!-- industry:hold by=acme-owner -->\n> Held by acme-owner: later",
+        "\n<!-- industry:hold by=acme-owner -->\nHeld by acme-owner: later",
+        "<!-- industry:hold by=acme-owner",
+        "<!-- industry:hold by=acme-owner extra=1 -->\nHeld by acme-owner: later",
+        "<!-- industry:hold by=someone -->\nHeld by someone: later",
+    ] {
+        let (hold, _) = github::hold_of(&issue(body), &[]).unwrap_or_else(|| panic!("{body}"));
+        assert_eq!(hold.by, "acme-owner", "{body}");
+        assert!(
+            hold.reason
+                .starts_with("a hold comment that does not read ("),
+            "{body}: {}",
+            hold.reason
+        );
+    }
+    assert_eq!(
+        github::hold_of(&issue("Held by acme-owner: later"), &[]),
+        None
+    );
+}
+
 #[test]
 fn ticket_reads_give_each_open_issue_its_state() {
     let issues: Vec<Value> = ticket_pages()[0]["data"]["repository"]["issues"]["nodes"]
@@ -3428,9 +3480,9 @@ fn the_queue_and_the_ticket_agree_on_a_plugins_phase() {
         if pull {
             issue["closedByPullRequestsReferences"] = json!({"nodes": [{"number": 9}]});
         }
-        let held: BTreeSet<&str> = labels.iter().copied().collect();
+        let marks = github_client::legacy::marks(labels.iter().copied());
         assert_eq!(
-            queue::ticket::read(&held, &[], false, None),
+            queue::ticket::read(&marks, &[], false, None),
             page,
             "{labels:?} {pull}"
         );

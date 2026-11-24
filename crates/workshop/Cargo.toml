@@ -32,6 +32,7 @@ queue = { path = "../queue" }
 serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
+tehas-ports.workspace = true
 tokio.workspace = true
 site = { path = "../site" }
 zip.workspace = true

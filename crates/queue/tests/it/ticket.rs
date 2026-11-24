@@ -1,12 +1,24 @@
-use std::collections::BTreeSet;
-
 use queue::ticket::{
-    Action, HOLD_MARKER, Hold, REASON_MAX, Ticket, act, hold_comment, hold_live, is_hold_comment,
-    locked, read, resolution, says, words,
+    Action, HOLD, Hold, REASON_MAX, Said, Ticket, act, hold_live, is_hold, locked, read,
+    resolution, says, words,
 };
+use tehas_ports::{Act, Mark, MarkName, Marker, MarkerKind, State};
 
-fn labels<'a>(l: &[&'a str]) -> BTreeSet<&'a str> {
-    l.iter().copied().collect()
+// The marks the rules read, built as the adapter reads them from labels.
+const READY: Mark = Mark::Act(Act::Approve);
+const BLOCKED: Mark = Mark::Act(Act::Block);
+const PLAN: Mark = Mark::Act(Act::Plan);
+const RUNNING: Mark = Mark::State(State::Running);
+const PLANNING: Mark = Mark::State(State::Planning);
+const REFRESHING: Mark = Mark::State(State::Refreshing);
+const QUESTION: Mark = Mark::State(State::Question);
+const NEEDS_PERSON: Mark = Mark::State(State::NeedsPerson);
+const AWAITING_MERGE: Mark = Mark::State(State::AwaitingMerge);
+const SHIPPED: Mark = Mark::State(State::Shipped);
+
+/// A project's own mark, by its name.
+fn own(name: &str) -> Mark {
+    Mark::Project(MarkName::new(name).unwrap())
 }
 
 fn hold(waited_on: &[u64]) -> Hold {
@@ -21,75 +33,37 @@ fn hold(waited_on: &[u64]) -> Hold {
 
 #[test]
 fn read_follows_the_labels_as_the_queue_does() {
+    assert_eq!(read(&[RUNNING, READY], &[], false, None), Ticket::Running);
+    assert_eq!(read(&[PLANNING], &[], false, None), Ticket::Planning);
+    assert_eq!(read(&[REFRESHING], &[], false, None), Ticket::Refreshing);
+    assert_eq!(read(&[READY], &[], false, None), Ticket::Queued);
+    assert_eq!(read(&[], &[], false, None), Ticket::NotReady);
     assert_eq!(
-        read(&labels(&["tehas:running", "tehas:ready"]), &[], false, None),
-        Ticket::Running
-    );
-    assert_eq!(
-        read(&labels(&["tehas:planning"]), &[], false, None),
-        Ticket::Planning
-    );
-    assert_eq!(
-        read(&labels(&["tehas:refreshing"]), &[], false, None),
-        Ticket::Refreshing
-    );
-    assert_eq!(
-        read(&labels(&["tehas:ready"]), &[], false, None),
-        Ticket::Queued
-    );
-    assert_eq!(read(&labels(&[]), &[], false, None), Ticket::NotReady);
-    assert_eq!(
-        read(
-            &labels(&["tehas:ready", "tehas:blocked"]),
-            &[7],
-            false,
-            None
-        ),
+        read(&[READY, BLOCKED], &[7], false, None),
         Ticket::Waits(vec![7])
     );
-    assert_eq!(
-        read(&labels(&["tehas:question"]), &[], false, None),
-        Ticket::Question
-    );
-    assert_eq!(
-        read(&labels(&["needs-human-attention"]), &[], false, None),
-        Ticket::NeedsPerson
-    );
-    assert_eq!(
-        read(&labels(&["tehas:awaiting-merge"]), &[], false, None),
-        Ticket::InReview
-    );
-    assert_eq!(
-        read(&labels(&["tehas:shipped"]), &[], false, None),
-        Ticket::Done
-    );
+    assert_eq!(read(&[QUESTION], &[], false, None), Ticket::Question);
+    assert_eq!(read(&[NEEDS_PERSON], &[], false, None), Ticket::NeedsPerson);
+    assert_eq!(read(&[AWAITING_MERGE], &[], false, None), Ticket::InReview);
+    assert_eq!(read(&[SHIPPED], &[], false, None), Ticket::Done);
 }
 
 #[test]
 fn a_lone_blocked_ticket_whose_blockers_closed_is_queued() {
     // tehas starts it once its blockers close, as if it carried tehas:ready.
-    assert_eq!(
-        read(&labels(&["tehas:blocked"]), &[], false, None),
-        Ticket::Queued
-    );
-    assert_eq!(
-        read(&labels(&["tehas:blocked", "tehas:plan"]), &[], false, None),
-        Ticket::NotReady
-    );
+    assert_eq!(read(&[BLOCKED], &[], false, None), Ticket::Queued);
+    assert_eq!(read(&[BLOCKED, PLAN], &[], false, None), Ticket::NotReady);
 }
 
 #[test]
 fn a_ticket_held_on_an_unnamed_blocker_is_blocked() {
     // A link to another repository, or a marker or link list that does not
     // read: the factory holds it, ready or not.
-    for l in [&["tehas:ready"][..], &[], &["tehas:blocked"]] {
-        assert_eq!(read(&labels(l), &[], true, None), Ticket::Blocked);
+    for l in [&[READY][..], &[], &[BLOCKED]] {
+        assert_eq!(read(l, &[], true, None), Ticket::Blocked);
     }
     // What can be named comes first.
-    assert_eq!(
-        read(&labels(&["tehas:ready"]), &[7], true, None),
-        Ticket::Waits(vec![7])
-    );
+    assert_eq!(read(&[READY], &[7], true, None), Ticket::Waits(vec![7]));
     for a in [Action::Start, Action::Retry, Action::Plan, Action::Refine] {
         assert_eq!(
             act(&Ticket::Blocked, &a, "janit").unwrap_err(),
@@ -110,27 +84,18 @@ fn a_ticket_held_on_an_unnamed_blocker_is_blocked() {
 #[test]
 fn a_hold_counts_only_while_ready_is_off() {
     let h = hold(&[]);
-    assert_eq!(
-        read(&labels(&[]), &[], false, Some(&h)),
-        Ticket::Held(h.clone())
-    );
+    assert_eq!(read(&[], &[], false, Some(&h)), Ticket::Held(h.clone()));
     // Someone put tehas:ready back: tehas starts it whatever the comment says.
-    assert_eq!(
-        read(&labels(&["tehas:ready"]), &[], false, Some(&h)),
-        Ticket::Queued
-    );
+    assert_eq!(read(&[READY], &[], false, Some(&h)), Ticket::Queued);
     // Work that runs is never shown held.
-    assert_eq!(
-        read(&labels(&["tehas:running"]), &[], false, Some(&h)),
-        Ticket::Running
-    );
+    assert_eq!(read(&[RUNNING], &[], false, Some(&h)), Ticket::Running);
 }
 
 #[test]
 fn a_persons_label_is_never_undone() {
     // A person took tehas:ready off on GitHub: the state follows it, and no
     // state read from labels alone puts the label back.
-    let now = read(&labels(&[]), &[], false, None);
+    let now = read(&[], &[], false, None);
     assert_eq!(now, Ticket::NotReady);
     let start = act(&now, &Action::Start, "janit").unwrap();
     assert_eq!(start.add, vec!["tehas:ready"], "only a press puts it back");
@@ -265,6 +230,37 @@ fn a_waiting_ticket_keeps_its_logbook_open() {
 
 // --- holds ----------------------------------------------------------------
 
+/// A comment as the adapter reads it, for [`hold_live`].
+fn said<'a>(at: u64, author: &'a str, markers: &'a [Marker], body: &'a str) -> Said<'a> {
+    Said {
+        at,
+        author,
+        markers,
+        body,
+    }
+}
+
+/// A hold comment as `act` writes it: its markers and its text.
+fn written(by: &str, reason: &str, waited_on: &[u64]) -> (Vec<Marker>, String) {
+    let (text, marker) = queue::ticket::hold(by, reason, waited_on);
+    (vec![marker], text)
+}
+
+fn hold_name() -> MarkName {
+    MarkName::new(HOLD).unwrap()
+}
+
+fn project(fields: &[(&str, &str)]) -> Marker {
+    Marker::Project {
+        name: hold_name(),
+        key: None,
+        fields: fields
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+    }
+}
+
 #[test]
 fn holding_takes_ready_off_and_says_why() {
     let s = act(
@@ -276,10 +272,11 @@ fn holding_takes_ready_off_and_says_why() {
     )
     .unwrap();
     assert_eq!(s.remove, vec!["tehas:ready"]);
-    assert!(s.comment.starts_with(HOLD_MARKER));
+    assert_eq!(s.markers, [project(&[("by", "janit")])]);
+    assert!(is_hold(&s.markers));
     assert!(
         s.comment
-            .contains("Held by janit: waits for the spec (#423)")
+            .starts_with("Held by janit: waits for the spec (#423)")
     );
     assert!(s.comment.contains("Add `tehas:ready` again to release it."));
 }
@@ -295,7 +292,11 @@ fn holding_a_blocked_ticket_removes_blocked_and_keeps_its_blockers() {
     )
     .unwrap();
     assert_eq!(s.remove, vec!["tehas:ready", "tehas:blocked"]);
-    let h = hold_live(&[(10, "janit", &s.comment)], None).unwrap();
+    assert_eq!(
+        s.markers,
+        [project(&[("by", "janit"), ("waited_on", "423,424")])]
+    );
+    let h = hold_live(&[said(10, "janit", &s.markers, &s.comment)], None).unwrap();
     assert_eq!(h.waited_on, vec![423, 424]);
     assert_eq!(h.reason, "later");
 }
@@ -304,6 +305,7 @@ fn holding_a_blocked_ticket_removes_blocked_and_keeps_its_blockers() {
 fn release_puts_ready_and_blocked_back() {
     let s = act(&Ticket::Held(hold(&[423])), &Action::Release, "janit").unwrap();
     assert_eq!(s.add, vec!["tehas:ready", "tehas:blocked"]);
+    assert!(s.markers.is_empty());
     let s = act(&Ticket::Held(hold(&[])), &Action::Release, "janit").unwrap();
     assert_eq!(s.add, vec!["tehas:ready"]);
     assert!(act(&Ticket::Queued, &Action::Release, "janit").is_err());
@@ -339,97 +341,110 @@ fn a_hold_takes_one_short_line() {
 
 #[test]
 fn a_hold_is_live_until_ready_comes_after_it() {
-    let c = hold_comment("janit", "later", &[]);
-    assert!(hold_live(&[(10, "janit", &c)], None).is_some());
-    assert!(hold_live(&[(10, "janit", &c)], Some(9)).is_some());
-    assert!(hold_live(&[(10, "janit", &c)], Some(11)).is_none());
+    let (m, c) = written("janit", "later", &[]);
+    assert!(hold_live(&[said(10, "janit", &m, &c)], None).is_some());
+    assert!(hold_live(&[said(10, "janit", &m, &c)], Some(9)).is_some());
+    assert!(hold_live(&[said(10, "janit", &m, &c)], Some(11)).is_none());
 }
 
 #[test]
 fn the_latest_hold_is_the_one_that_counts() {
-    let a = hold_comment("janit", "first", &[]);
-    let b = hold_comment("alice", "second", &[5]);
-    let h = hold_live(&[(20, "alice", &b), (10, "janit", &a)], Some(15)).unwrap();
+    let (am, a) = written("janit", "first", &[]);
+    let (bm, b) = written("alice", "second", &[5]);
+    let h = hold_live(
+        &[said(20, "alice", &bm, &b), said(10, "janit", &am, &a)],
+        Some(15),
+    )
+    .unwrap();
     assert_eq!(h.reason, "second");
     assert_eq!(h.by, "alice");
+    assert_eq!(h.waited_on, [5]);
 }
 
 #[test]
 fn a_hold_comment_naming_another_account_holds_as_its_authors() {
-    let c = hold_comment("janit", "later", &[]);
-    let h = hold_live(&[(10, "mallory", &c)], None).expect("held");
+    let (m, c) = written("janit", "later", &[]);
+    let h = hold_live(&[said(10, "mallory", &m, &c)], None).expect("held");
     assert_eq!(h.by, "mallory");
     assert!(
         h.reason.contains("it names janit, but mallory wrote it"),
         "{}",
         h.reason
     );
-    assert!(hold_live(&[(10, "mallory", &c)], Some(11)).is_none());
+    assert!(hold_live(&[said(10, "mallory", &m, &c)], Some(11)).is_none());
 }
 
-/// One polarity (#1269): every comment that begins with the marker holds,
-/// whether its rest reads or not, and one that does not read says so.
+/// One polarity (#1269): every comment with the hold marker holds, whether
+/// its marker and its text read or not, and one that does not read says so.
+/// The ports' law `markers::an_unreadable_marker_is_kept`, as the queue
+/// takes it: an unreadable hold marker holds.
 #[test]
 fn every_hold_comment_holds_whether_or_not_it_reads() {
-    let canonical = hold_comment("janit", "later", &[]);
-    let h = hold_live(&[(1, "janit", &canonical)], None).unwrap();
+    let (m, c) = written("janit", "later", &[]);
+    let h = hold_live(&[said(1, "janit", &m, &c)], None).unwrap();
     assert_eq!((h.by.as_str(), h.reason.as_str()), ("janit", "later"));
-    for (body, why) in [
+    let unreadable = Marker::Unreadable {
+        kind: MarkerKind::Project(hold_name()),
+    };
+    let by = project(&[("by", "janit")]);
+    for (marker, body, why) in [
+        (unreadable, "Held by janit: later", "marker line"),
+        (by.clone(), "", "second line"),
+        (by.clone(), "Held by janit:", "second line"),
+        (by.clone(), "Held by alice: later", "second line"),
+        (project(&[]), "Held by janit: later", "nobody"),
+        (project(&[("by", "")]), "Held by : later", "nobody"),
         (
-            "\n<!-- industry:hold by=janit -->\nHeld by janit: later",
-            "first line",
-        ),
-        (
-            "> <!-- industry:hold by=janit -->\n> Held by janit: later",
-            "first line",
-        ),
-        ("<!-- industry:hold by=janit -->", "second line"),
-        (
-            "<!-- industry:hold by=janit -->\nHeld by janit:",
-            "second line",
-        ),
-        ("<!-- industry:hold -->\nHeld by janit: later", "nobody"),
-        ("<!-- industry:hold by=janit", "`-->`"),
-        (
-            "<!-- industry:hold by=janit waited_on=x -->\nHeld by janit: later",
+            project(&[("by", "janit"), ("waited_on", "x")]),
+            "Held by janit: later",
             "numbers",
         ),
         (
-            "<!-- industry:hold by=janit extra=1 -->\nHeld by janit: later",
+            project(&[("by", "janit"), ("extra", "1")]),
+            "Held by janit: later",
             "other than",
         ),
-        (
-            "<!-- industry:hold by=janit -->\nHeld by alice: later",
-            "second line",
-        ),
     ] {
-        let h = hold_live(&[(1, "janit", body)], None).unwrap_or_else(|| panic!("{body:?}"));
-        assert_eq!(h.by, "janit", "{body:?}");
+        let m = [marker];
+        let h = hold_live(&[said(1, "janit", &m, body)], None)
+            .unwrap_or_else(|| panic!("{m:?} {body:?}"));
+        assert_eq!(h.by, "janit", "{m:?}");
         assert!(
             h.reason.starts_with("a hold comment that does not read ("),
-            "{body:?}: {}",
+            "{m:?}: {}",
             h.reason
         );
-        assert!(h.reason.contains(why), "{body:?}: {}", h.reason);
+        assert!(h.reason.contains(why), "{m:?}: {}", h.reason);
         assert!(h.waited_on.is_empty());
         // Released as any hold is.
         assert!(
-            hold_live(&[(1, "janit", body)], Some(2)).is_none(),
-            "{body:?}"
+            hold_live(&[said(1, "janit", &m, body)], Some(2)).is_none(),
+            "{m:?}"
         );
     }
 }
 
 #[test]
-fn a_comment_without_the_marker_first_is_no_hold() {
-    for body in [
-        "Held by janit: later",
-        "",
-        "We talked about `<!-- industry:hold by=janit -->` here.",
-        "first\n<!-- industry:hold by=janit -->\nHeld by janit: later",
+fn a_comment_without_the_hold_marker_is_no_hold() {
+    let other = Marker::Project {
+        name: MarkName::new("industry:other").unwrap(),
+        key: None,
+        fields: vec![("by".into(), "janit".into())],
+    };
+    let unreadable_other = Marker::Unreadable {
+        kind: MarkerKind::Blocked,
+    };
+    for markers in [
+        vec![],
+        vec![other],
+        vec![unreadable_other],
+        vec![Marker::Unknown],
     ] {
-        assert!(!is_hold_comment(body), "{body:?}");
-        assert!(hold_live(&[(1, "janit", body)], None).is_none(), "{body:?}");
+        assert!(!is_hold(&markers), "{markers:?}");
+        assert!(
+            hold_live(&[said(1, "janit", &markers, "Held by janit: later")], None).is_none(),
+            "{markers:?}"
+        );
     }
 }
 
@@ -437,18 +452,24 @@ fn a_comment_without_the_marker_first_is_no_hold() {
 /// good one replaces it, and it replaces an earlier good one.
 #[test]
 fn a_hold_that_does_not_read_is_ordered_by_its_time() {
-    let good = hold_comment("alice", "later", &[]);
-    let bad = "<!-- industry:hold by=janit -->";
+    let (gm, good) = written("alice", "later", &[]);
+    let bad = [project(&[("by", "janit")])];
     assert_eq!(
-        hold_live(&[(1, "janit", bad), (2, "alice", &good)], None)
-            .unwrap()
-            .by,
+        hold_live(
+            &[said(1, "janit", &bad, ""), said(2, "alice", &gm, &good)],
+            None
+        )
+        .unwrap()
+        .by,
         "alice"
     );
     assert_eq!(
-        hold_live(&[(2, "janit", bad), (1, "alice", &good)], None)
-            .unwrap()
-            .by,
+        hold_live(
+            &[said(2, "janit", &bad, ""), said(1, "alice", &gm, &good)],
+            None
+        )
+        .unwrap()
+        .by,
         "janit"
     );
 }
@@ -606,23 +627,20 @@ fn only_the_hold_comment_names_ready() {
 fn a_label_s_source_is_the_app_the_factory_or_a_person() {
     use queue::ticket::{Source, source_of};
     let app = "acme-workshop[bot]";
+    assert_eq!(source_of(&READY, Some("acme-workshop"), app), Source::App);
     assert_eq!(
-        source_of("tehas:ready", Some("acme-workshop"), app),
+        source_of(&READY, Some("acme-workshop[bot]"), app),
         Source::App
     );
     assert_eq!(
-        source_of("tehas:ready", Some("acme-workshop[bot]"), app),
-        Source::App
-    );
-    assert_eq!(
-        source_of("tehas:running", Some("acme-factory"), app),
+        source_of(&RUNNING, Some("acme-factory"), app),
         Source::Factory
     );
     assert_eq!(
-        source_of("tehas:ready", Some("acme-owner"), app),
+        source_of(&READY, Some("acme-owner"), app),
         Source::Person("acme-owner".into())
     );
-    assert_eq!(source_of("tehas:ready", None, app), Source::Factory);
+    assert_eq!(source_of(&READY, None, app), Source::Factory);
 }
 
 #[test]
@@ -910,20 +928,24 @@ fn a_close_reads_as_the_page_sends_it() {
 #[test]
 fn a_plugins_phase_is_kept_and_said_by_its_labels_name() {
     let phase = "tehas:p-audit-review";
-    for l in [&[phase][..], &[phase, "tehas:ready"], &[phase, "bug"]] {
+    for l in [
+        &[own(phase)][..],
+        &[own(phase), READY],
+        &[own(phase), own("bug")],
+    ] {
         assert_eq!(
-            read(&labels(l), &[], false, None),
+            read(l, &[], false, None),
             Ticket::Phase(phase.into()),
             "{l:?}"
         );
     }
     // What the factory runs, or a person is needed for, says more.
     assert_eq!(
-        read(&labels(&[phase, "tehas:running"]), &[], false, None),
+        read(&[own(phase), RUNNING], &[], false, None),
         Ticket::Running
     );
     assert_eq!(
-        read(&labels(&[phase, "needs-human-attention"]), &[], false, None),
+        read(&[own(phase), NEEDS_PERSON], &[], false, None),
         Ticket::NeedsPerson
     );
     let now = Ticket::Phase(phase.into());
@@ -957,15 +979,15 @@ fn a_ticket_in_a_plugins_phase_is_not_started_held_or_planned() {
 fn a_label_that_says_more_wins_over_a_plugins_phase() {
     let phase = "tehas:p-audit-review";
     assert_eq!(
-        read(&labels(&[phase, "tehas:awaiting-merge"]), &[], false, None),
+        read(&[own(phase), AWAITING_MERGE], &[], false, None),
         Ticket::InReview
     );
     assert_eq!(
-        read(&labels(&[phase, "tehas:question"]), &[], false, None),
+        read(&[own(phase), QUESTION], &[], false, None),
         Ticket::Question
     );
     assert_eq!(
-        read(&labels(&[phase]), &[], false, Some(&hold(&[]))),
+        read(&[own(phase)], &[], false, Some(&hold(&[]))),
         Ticket::Held(hold(&[]))
     );
 }
@@ -976,15 +998,15 @@ fn a_label_that_says_more_wins_over_a_plugins_phase() {
 fn an_app_s_label_change_is_never_a_person_s() {
     use queue::ticket::{Source, source_of};
     let app = "acme-workshop";
-    for label in ["tehas:ready", "tehas:plan", "bug"] {
+    for label in [READY, PLAN, own("bug")] {
         assert_eq!(
-            source_of(label, Some("acme-bot[bot]"), app),
+            source_of(&label, Some("acme-bot[bot]"), app),
             Source::Factory,
-            "{label}"
+            "{label:?}"
         );
     }
     assert_eq!(
-        source_of("tehas:ready", Some("alice"), app),
+        source_of(&READY, Some("alice"), app),
         Source::Person("alice".into())
     );
 }

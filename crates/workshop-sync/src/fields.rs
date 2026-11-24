@@ -157,11 +157,13 @@ pub fn now(issue: &Value, repo: &str, login: &str) -> Fields {
 /// reads them, each with whether its blocker is open and whether the App
 /// added it.
 fn links(issue: &Value, repo: &str, login: &str) -> Vec<fields::Link> {
-    let open: BTreeSet<u64> = nodes(&issue["blockedBy"])
-        .filter(|b| b["state"].as_str() == Some("OPEN"))
-        .filter_map(|b| b["number"].as_u64())
+    let read = crate::typed::links(issue);
+    let open: BTreeSet<u64> = read
+        .iter()
+        .filter(|l| l.open == Some(true))
+        .filter_map(|l| l.number)
         .collect();
-    queue::blocked::link_numbers(issue, repo)
+    queue::blocked::link_numbers(&read, repo)
         .into_iter()
         .map(|number| fields::Link {
             number,
@@ -182,7 +184,14 @@ pub fn named(issues: &[Value]) -> Value {
         .filter_map(|i| {
             let n = i["number"].as_u64()?;
             let partial = nodes(&i["comments"]).count() >= github::COMMENTS_READ;
-            let named = (!partial).then(|| queue::blocked::named(i)).flatten();
+            let named = (!partial)
+                .then(|| {
+                    let comments = crate::typed::comment_markers(i);
+                    let body = crate::typed::body_markers(i);
+                    let texts = comments.iter().map(Vec::as_slice);
+                    queue::blocked::named(texts.chain(std::iter::once(body.as_slice())))
+                })
+                .flatten();
             Some((n.to_string(), json!(named)))
         })
         .collect();
@@ -281,7 +290,7 @@ pub fn plan(
     let mut g = queue::graph::Graph::default();
     for i in issues.iter().filter(|i| only(i)) {
         if let Some(n) = i["number"].as_u64() {
-            for b in queue::blocked::link_numbers(i, repo) {
+            for b in queue::blocked::link_numbers(&crate::typed::links(i), repo) {
                 g.add(n, b);
             }
         }
@@ -328,7 +337,7 @@ pub fn seen(issue: &Value, blocker: &Value, repo: &str) -> String {
             i["number"],
             i["updatedAt"],
             i["title"].as_str().unwrap_or(""),
-            queue::blocked::link_numbers(i, repo),
+            queue::blocked::link_numbers(&crate::typed::links(i), repo),
         )
     };
     format!("{}\n{}", one(issue), one(blocker))
