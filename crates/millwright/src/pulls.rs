@@ -2,61 +2,47 @@
 //! tehas-industry#1004, which industry writes on every factory it hosts. The
 //! rule is in [`queue::pull`]: a pull request carries its linked issue's state
 //! label, and an old `WIP: ` / `HALT: ` title prefix comes off. Only what the
-//! factory's bot opened from a cycle's branch is read: a person's pull request
-//! is never touched.
+//! factory's account opened from a cycle's branch is read, told by its
+//! account's id and kind, never by its login: a person's pull request is
+//! never touched.
+//!
+//! The reads and writes go through tehas's ports as the operator (I4 slice
+//! 16): the open changes with the issues each closes
+//! (`Board::open_changes`), a stuck one's issue (`Board::work_item`) and
+//! its head's checks (`CodeHost::checks`), and the writes `mark_change`,
+//! `unmark_change` and `edit_change` of the title alone.
 
-use std::collections::BTreeSet;
+use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use chrono::DateTime;
 use queue::pull::{self, Mark};
-use serde_json::Value;
+use tehas_ports::{
+    Account, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, CheckStatus, Conclusion, Depth,
+    Got, Happened, HappenedKind, MarkerEdit, Overall, Site, State, TicketDigest, Window,
+};
+
+use crate::site::{self, OPERATOR, Said};
 
 /// The label whose newest event is when a cycle stopped.
 pub use queue::ticket::label::NEEDS_PERSON as STOP_LABEL;
 
+/// The mark of [`STOP_LABEL`].
+pub const STOP: tehas_ports::Mark = tehas_ports::Mark::State(State::NeedsPerson);
+
 const MARKER: &str = "<!-- pi-rukas:handoff issue=";
 const PROSE: &str = "stopped on the cap `";
 
-/// An open pull request as GitHub gives it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pull {
-    pub number: u64,
-    pub title: String,
-    pub draft: bool,
-    /// The head branch.
-    pub head: String,
-    /// The head commit, whose checks [`Checks`] reads.
-    pub head_sha: String,
-    /// The author as REST names it: `<slug>[bot]` for an app.
-    pub author: String,
-    pub labels: Vec<String>,
-    /// The issues it closes.
-    pub issues: Vec<Linked>,
-}
+/// The most open pull requests a read takes: past it the read fails,
+/// never a short list.
+pub const PULLS_MAX: u32 = 100;
 
-/// An issue a pull request closes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Linked {
-    pub number: u64,
-    pub labels: Vec<String>,
-    /// When [`STOP_LABEL`] last went on it.
-    pub stopped: Option<String>,
-    /// Its last comments, oldest first.
-    pub notes: Vec<Note>,
-}
+/// The comments of a stuck pull request's issue its cap is read from:
+/// the last things said on an issue that stopped.
+pub const NOTES: u32 = 30;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Note {
-    pub author: String,
-    pub body: String,
-}
-
-pub trait Titles {
-    fn pulls(&self, repo: &str) -> Result<Vec<Pull>, String>;
-    fn set_title(&self, repo: &str, number: u64, title: &str) -> Result<(), String>;
-    fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String>;
-    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String>;
-}
+/// The events of a stuck pull request's issue its stop time is read from.
+pub const STOPS: u32 = 100;
 
 /// Whether what `tehas api --json` printed is of `repo`. An answer that does
 /// not read, or that is of another repository, is an error, and the caller
@@ -74,77 +60,161 @@ pub fn is_login(login: &str) -> bool {
     queue::login::is_login(queue::login::login_slug(login))
 }
 
-impl Pull {
-    /// The factory's own: from a cycle's branch, by its login.
-    fn is_factorys(&self, login: &str) -> bool {
-        pull::issue_of(&self.head).is_some() && self.author.eq_ignore_ascii_case(login)
-    }
+/// The factory's open pull requests, read once for a verb, with the
+/// factory's account they were told by.
+pub struct Factorys {
+    /// The factory's account, by the login its settings give.
+    pub account: Account,
+    /// Its pull requests from a cycle's branch, with the issues each closes.
+    pub pulls: Vec<ChangeItem>,
+}
 
-    /// The issue its branch names, among those it closes. When it is not
-    /// there the state cannot be read.
-    fn linked(&self) -> Result<&Linked, String> {
-        let number = pull::issue_of(&self.head).unwrap_or(0);
-        self.issues
-            .iter()
-            .find(|i| i.number == number)
-            .ok_or_else(|| format!("it does not close issue #{number}"))
-    }
+/// The issue a pull request's branch names, among those it closes, with
+/// its digest. When it is not there the state cannot be read.
+fn linked(p: &ChangeItem) -> Result<(u64, &TicketDigest), String> {
+    let number = pull::issue_of(p.change.head.as_str()).unwrap_or(0);
+    p.closing
+        .iter()
+        .find(|(b, _)| b.no.get() == number)
+        .and_then(|(_, t)| t.as_ref())
+        .map(|t| (number, t))
+        .ok_or_else(|| format!("it does not close issue #{number}"))
+}
 
-    fn mark(&self, issue: &Linked) -> Mark {
-        let on_issue: BTreeSet<&str> = issue.labels.iter().map(String::as_str).collect();
-        let on_pull: BTreeSet<&str> = self.labels.iter().map(String::as_str).collect();
-        pull::mark(&on_issue, &on_pull)
-    }
-
-    fn wanted(&self, issue: &Linked) -> Option<&'static str> {
-        let on_issue: BTreeSet<&str> = issue.labels.iter().map(String::as_str).collect();
-        let on_pull: BTreeSet<&str> = self.labels.iter().map(String::as_str).collect();
-        pull::wanted(&on_issue, &on_pull)
-    }
+/// The factory's open pull requests from a cycle's branch, as the
+/// operator reads them: the factory's account by `login`, then every open
+/// pull request with the issues it closes, kept where its author is that
+/// account. A factory login that names no account of its kind with an id
+/// fails the read, as do more than [`PULLS_MAX`] open pull requests.
+pub async fn factorys(site: &Arc<dyn Site>, said: &Said, login: &str) -> Result<Factorys, String> {
+    let factory = login.to_owned();
+    let account = site::pass(site, said, move |h| site::factory_account(h, &factory))
+        .await
+        .map_err(|o| site::failed(&format!("the factory's login {login}"), &o))?;
+    let read = site::pass(site, said, |h| {
+        let mut board = match h.board(&OPERATOR) {
+            Ok(b) => b,
+            Err(o) => return (Err(o), Vec::new()),
+        };
+        let ask = ChangeAsk {
+            filter: ChangeFilter::default(),
+            files: None,
+            closing: true,
+            siblings: None,
+            activity: None,
+        };
+        let got = board.open_changes(
+            &ask,
+            Bound::from(NonZeroU32::new(PULLS_MAX).unwrap_or(NonZeroU32::MIN)),
+        );
+        (got, board.take_reports())
+    })
+    .await
+    .map_err(|o| site::failed("the open pull requests", &o))?;
+    let pulls = read
+        .into_items()
+        .into_iter()
+        .filter(|p| {
+            pull::issue_of(p.change.head.as_str()).is_some()
+                && site::same_account(p.change.author.as_ref(), &account)
+        })
+        .collect();
+    Ok(Factorys { account, pulls })
 }
 
 /// Brings each of the factory's pull requests to the rule: its state label
 /// on, the other state labels off, an old title prefix off. One line for each
-/// write; a failed read or write is a line, and the rest go on.
-pub fn keep(host: &impl Titles, repo: &str, login: &str) -> Result<Vec<String>, String> {
+/// write; a failed write is a line, and the rest go on.
+pub async fn keep(site: &Arc<dyn Site>, said: &Said, f: &Factorys) -> Vec<String> {
+    let mut plan: Vec<(
+        tehas_ports::ChangeNo,
+        Vec<(tehas_ports::Mark, bool)>,
+        Option<String>,
+    )> = Vec::new();
     let mut lines = Vec::new();
-    for p in host.pulls(repo)?.iter().filter(|p| p.is_factorys(login)) {
-        let issue = match p.linked() {
+    for p in &f.pulls {
+        let no = p.change.no.get();
+        let (_, issue) = match linked(p) {
             Ok(i) => i,
             Err(why) => {
-                lines.push(format!("left #{} {why}", p.number));
+                lines.push((no, format!("left #{no} {why}")));
                 continue;
             }
         };
-        let want = p.wanted(issue);
-        let has = |l: &str| p.labels.iter().any(|x| x == l);
-        for label in pull::STATE_LABELS {
-            if Some(label) == want && !has(label) {
-                lines.push(match host.add_label(repo, p.number, label) {
-                    Ok(()) => format!("labelled #{} {label}", p.number),
-                    Err(why) => format!("failed #{} {why}", p.number),
-                });
-            } else if Some(label) != want && has(label) {
-                lines.push(match host.remove_label(repo, p.number, label) {
-                    Ok(()) => format!("unlabelled #{} {label}", p.number),
-                    Err(why) => format!("failed #{} {why}", p.number),
-                });
+        let want = pull::wanted_of(&issue.marks, &p.change.marks);
+        let has = |m: &tehas_ports::Mark| p.change.marks.contains(m);
+        let marks = pull::STATE_MARKS
+            .iter()
+            .filter_map(|m| {
+                let on = Some(m) == want.as_ref();
+                (on != has(m)).then(|| (m.clone(), on))
+            })
+            .collect();
+        let bare = pull::bare(&p.change.title);
+        let title = if bare == p.change.title {
+            None
+        } else if bare.is_empty() {
+            lines.push((no, format!("left #{no} its title is only a prefix")));
+            None
+        } else {
+            Some(bare.to_owned())
+        };
+        plan.push((p.change.no, marks, title));
+    }
+    let wrote = site::pass(site, said, move |h| {
+        let mut out = Vec::new();
+        let mut w = match h.code_host_writes(&OPERATOR) {
+            Ok(w) => w,
+            Err(o) => return (Err(o), Vec::new()),
+        };
+        for (change, marks, title) in plan {
+            let no = change.get();
+            for (m, on) in marks {
+                let label = label_of(&m);
+                let did = if on {
+                    w.mark_change(change, &m)
+                } else {
+                    w.unmark_change(change, &m)
+                };
+                out.push((
+                    no,
+                    match (did, on) {
+                        (Ok(()), true) => format!("labelled #{no} {label}"),
+                        (Ok(()), false) => format!("unlabelled #{no} {label}"),
+                        (Err(o), _) => format!("failed #{no} {}", o.line()),
+                    },
+                ));
+            }
+            if let Some(title) = title {
+                let did = w.edit_change(change, Some(&title), None, &MarkerEdit::default());
+                out.push((
+                    no,
+                    match did {
+                        Ok(_) => format!("titled #{no} {title}"),
+                        Err(o) => format!("failed #{no} {}", o.line()),
+                    },
+                ));
             }
         }
-        let bare = pull::bare(&p.title);
-        if bare == p.title {
-            continue;
-        }
-        if bare.is_empty() {
-            lines.push(format!("left #{} its title is only a prefix", p.number));
-        } else {
-            lines.push(match host.set_title(repo, p.number, bare) {
-                Ok(()) => format!("titled #{} {bare}", p.number),
-                Err(why) => format!("failed #{} {why}", p.number),
-            });
-        }
+        (Ok(out), w.take_reports())
+    })
+    .await;
+    match wrote {
+        Ok(w) => lines.extend(w),
+        Err(o) => lines.push((0, format!("failed #- {}", o.line()))),
     }
-    Ok(lines)
+    // In the order of the pull requests read, each one's lines together.
+    let order: Vec<u64> = f.pulls.iter().map(|p| p.change.no.get()).collect();
+    lines.sort_by_key(|(no, _)| order.iter().position(|o| o == no).unwrap_or(usize::MAX));
+    lines.into_iter().map(|(_, l)| l).collect()
+}
+
+/// A state mark as its label: one of [`pull::STATE_LABELS`].
+fn label_of(m: &tehas_ports::Mark) -> &'static str {
+    pull::STATE_MARKS
+        .iter()
+        .position(|s| s == m)
+        .map_or("-", |i| pull::STATE_LABELS[i])
 }
 
 /// The cap in one of the factory's comments on `issue`: pi-rukas's handoff
@@ -202,90 +272,125 @@ impl Checks {
     }
 }
 
-/// The checks of a head from REST's two answers: its check runs
-/// (`commits/<sha>/check-runs`) and its combined status (`commits/<sha>/status`).
-/// A failure seen is a failure even in a list that was cut short; anything else
-/// in one is unreadable, as is an answer without the fields it should have.
-pub fn checks_of(runs: &Value, status: &Value) -> Checks {
-    let (Some(list), Some(total)) = (runs["check_runs"].as_array(), runs["total_count"].as_u64())
-    else {
+/// What the ports' answer of a head's checks says (`CodeHost::checks`:
+/// its check runs and its status contexts). A failure is a failure,
+/// whatever else is read; a check that ended in a word the ports do not
+/// fold (`Conclusion::Unknown`), and an answer that did not read, is
+/// [`Checks::Unreadable`], never a pass; a cancelled one fails, as 1.x
+/// read every end but a success, a neutral one and a skip.
+pub fn checks_of(got: &Got<tehas_ports::Checks>) -> Checks {
+    let Ok(c) = got else {
         return Checks::Unreadable;
     };
-    let (Some(state), Some(statuses)) = (status["state"].as_str(), status["total_count"].as_u64())
-    else {
+    let ended = |r: &tehas_ports::Check, w: Conclusion| r.status == CheckStatus::Done(w);
+    if c.overall == Overall::Fail || c.runs.iter().any(|r| ended(r, Conclusion::Cancelled)) {
+        return Checks::Failing;
+    }
+    if c.runs.iter().any(|r| match r.status {
+        CheckStatus::Done(Conclusion::Unknown) => true,
+        _ => false,
+    }) {
         return Checks::Unreadable;
-    };
-    let mut seen = Vec::new();
-    for run in list {
-        seen.push(match (run["status"].as_str(), run["conclusion"].as_str()) {
-            (Some("completed"), Some("success" | "neutral" | "skipped")) => Checks::Ok,
-            (Some("completed"), Some(_)) => Checks::Failing,
-            (Some(_), _) => Checks::Pending,
-            (None, _) => Checks::Unreadable,
-        });
     }
-    // With no status at all GitHub says `pending`: that is no status, not one
-    // that waits.
-    if statuses > 0 {
-        seen.push(match state {
-            "success" => Checks::Ok,
-            "failure" | "error" => Checks::Failing,
-            "pending" => Checks::Pending,
-            _ => Checks::Unreadable,
-        });
-    }
-    if seen.contains(&Checks::Failing) {
-        Checks::Failing
-    } else if total != list.len() as u64 || seen.contains(&Checks::Unreadable) {
-        Checks::Unreadable
-    } else if seen.contains(&Checks::Pending) {
-        Checks::Pending
-    } else if seen.is_empty() {
-        Checks::None
-    } else {
-        Checks::Ok
+    match c.overall {
+        Overall::Pass => Checks::Ok,
+        Overall::Pending => Checks::Pending,
+        Overall::None => Checks::None,
+        Overall::Fail => Checks::Failing,
+        Overall::Unknown => Checks::Unreadable,
     }
 }
 
 /// The factory's pull requests stopped by the rule, one line each, and one
-/// for each whose state cannot be read. The cap and the time are what GitHub
-/// says, or `-`. `checks` is asked only for a stuck one.
-pub fn stuck(
-    pulls: &[Pull],
-    login: &str,
-    now: i64,
-    checks: impl Fn(&Pull) -> Checks,
-) -> Vec<String> {
+/// for each whose state cannot be read. The cap and the time are what the
+/// issue says, or `-`. For a stuck one alone its issue is read (its last
+/// [`NOTES`] comments and its newest [`STOPS`] mark events) and its head's
+/// checks; an issue that does not read leaves the cap and the time `-`.
+pub async fn stuck(site: &Arc<dyn Site>, said: &Said, f: &Factorys, now: i64) -> Vec<String> {
     let mut lines = Vec::new();
-    for p in pulls.iter().filter(|p| p.is_factorys(login)) {
-        let issue = match p.linked() {
+    for p in &f.pulls {
+        let no = p.change.no.get();
+        let (number, issue) = match linked(p) {
             Ok(i) => i,
             Err(why) => {
-                lines.push(format!("left #{} {why}", p.number));
+                lines.push(format!("left #{no} {why}"));
                 continue;
             }
         };
-        if p.mark(issue) != Mark::Halt {
+        if pull::mark_of(&issue.marks, &p.change.marks) != Mark::Halt {
             continue;
         }
-        let cap = issue
-            .notes
-            .iter()
-            .rev()
-            .filter(|n| n.author.eq_ignore_ascii_case(login))
-            .find_map(|n| cap_of(&n.body, issue.number));
-        let since = issue.stopped.as_deref();
+        let key = issue.key.clone();
+        let head = p.change.head_commit.clone();
+        let read = site::pass(site, said, move |h| {
+            let mut reports = Vec::new();
+            let item = h.board(&OPERATOR).and_then(|mut b| {
+                let got = b.work_item(&key, &stop_ask());
+                reports.extend(b.take_reports());
+                got
+            });
+            let checks = h.code_host(&OPERATOR).and_then(|mut c| {
+                let got = c.checks(&head, None);
+                reports.extend(c.take_reports());
+                got
+            });
+            (Ok((item, checks)), reports)
+        })
+        .await;
+        let (item, checks) = match read {
+            Ok(r) => r,
+            Err(o) => (Err(o.clone()), Err(o)),
+        };
+        let (cap, since) = match &item {
+            Ok(item) => {
+                let cap = item
+                    .ticket_comments()
+                    .items
+                    .iter()
+                    .rev()
+                    .filter(|c| site::same_account(c.author.as_ref(), &f.account))
+                    .find_map(|c| cap_of(&c.body, number));
+                let since = item
+                    .ticket
+                    .history
+                    .items
+                    .iter()
+                    .filter(|e| e.what == Happened::Marked(STOP))
+                    .filter_map(|e| e.at)
+                    .next_back()
+                    .map(|at| iso(at.secs()));
+                (cap, since)
+            }
+            Err(_) => (None, None),
+        };
+        let since = since.as_deref();
         lines.push(format!(
-            "stuck #{} issue={} cap={} draft={} checks={} since={} for={} {}",
-            p.number,
-            issue.number,
+            "stuck #{no} issue={number} cap={} draft={} checks={} since={} for={} {}",
             cap.as_deref().unwrap_or("-"),
-            if p.draft { "yes" } else { "no" },
-            checks(p).word(),
+            if p.change.draft { "yes" } else { "no" },
+            checks_of(&checks).word(),
             since.unwrap_or("-"),
             since.and_then(|s| ago(s, now)).as_deref().unwrap_or("-"),
-            p.title,
+            p.change.title,
         ));
     }
     lines
+}
+
+/// How a stuck pull request's issue is read: its last [`NOTES`] comments
+/// whole, and its newest [`STOPS`] mark events, so a busy history of
+/// other kinds never pushes the stop out.
+fn stop_ask() -> BoardAsk {
+    let notes = NonZeroU32::new(NOTES).unwrap_or(NonZeroU32::MIN);
+    let stops = NonZeroU32::new(STOPS).unwrap_or(NonZeroU32::MIN);
+    let mut ask = BoardAsk::new(Depth::Last { notes });
+    ask.history_by_kind = vec![(HappenedKind::Marked, Window::Last(stops))];
+    ask
+}
+
+/// A time as GitHub and tehas write it: to the second, in UTC.
+pub fn iso(secs: i64) -> String {
+    DateTime::from_timestamp(secs, 0)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default()
 }

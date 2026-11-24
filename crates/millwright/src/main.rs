@@ -29,7 +29,7 @@ use millwright::hold;
 use millwright::mem;
 use millwright::overlap;
 use millwright::pseudonym;
-use millwright::pulls::{self, Titles};
+use millwright::pulls;
 use millwright::release;
 use millwright::reserved;
 use millwright::stale;
@@ -468,51 +468,11 @@ fn file_issue_verb(args: &[String]) -> ExitCode {
     let code = rt.block_on(file_issue::run(
         &verb,
         &settings,
-        &Operator::default(),
+        &millwright::Operator::default(),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
     ));
     ExitCode::from(code)
-}
-
-/// `file-issue`'s places: each repository's site as the operator's own
-/// `gh` login, asked of `gh` once, when a verb first reaches GitHub, and
-/// on the API root `MW_GITHUB_API` names when it is set. One site per
-/// repository for the verb's life.
-#[derive(Default)]
-struct Operator {
-    credential: std::sync::OnceLock<Result<(tehas_ports::Secret, String), String>>,
-    sites:
-        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<dyn tehas_ports::Site>>>,
-}
-
-impl file_issue::Places for Operator {
-    fn site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
-        let mut sites = self.sites.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(site) = sites.get(repo) {
-            return Ok(std::sync::Arc::clone(site));
-        }
-        let (token, api) = self
-            .credential
-            .get_or_init(|| {
-                Gh::ambient()
-                    .operator()
-                    .map(|(t, api)| (tehas_ports::Secret::new(t.trim()), api))
-            })
-            .clone()?;
-        let site =
-            github_client::ports::operator_site("industry-millwright", repo, token, Some(&api))?;
-        sites.insert(repo.to_owned(), std::sync::Arc::clone(&site));
-        Ok(site)
-    }
-
-    fn actor(&self) -> tehas_ports::Actor {
-        tehas_ports::Actor::Operator
-    }
-
-    fn caller(&self) -> tehas_ports::Caller {
-        github_client::ports::FILE_ISSUE
-    }
 }
 
 /// A malformed setting stops a verb before it reads anything (rule 2).
@@ -539,16 +499,39 @@ fn stuck_verb(f: &Factory) -> ExitCode {
     if let Err(code) = login_ok(f) {
         return code;
     }
-    let gh = Gh::ambient();
-    let found = match gh.pulls(&f.repo) {
-        Ok(p) => p,
-        Err(why) => return not_read(&f.repo, "stuck", &why),
+    on_operator(&f.repo, "stuck", |site, said| async move {
+        let found = pulls::factorys(&site, &said, &f.login).await?;
+        Ok(pulls::stuck(&site, &said, &found, now()).await)
+    })
+}
+
+/// One verb's passes over the operator's site of `repo`, on a runtime of
+/// its own: its lines printed, or why it read nothing and exit 2. What its
+/// handles met is said once on stderr either way.
+fn on_operator<F, Fut>(repo: &str, verb: &str, run: F) -> ExitCode
+where
+    F: FnOnce(std::sync::Arc<dyn tehas_ports::Site>, std::rc::Rc<millwright::Said>) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<String>, String>>,
+{
+    let rt = match millwright::site_runtime() {
+        Ok(rt) => rt,
+        Err(why) => return not_read(repo, verb, &why),
     };
-    let now = now();
-    for line in pulls::stuck(&found, &f.login, now, |p| gh.checks(&f.repo, &p.head_sha)) {
-        println!("{line}");
+    let said = std::rc::Rc::new(millwright::Said::default());
+    let done = rt.block_on(async {
+        let site = millwright::Operator::default().site(repo)?;
+        run(site, std::rc::Rc::clone(&said)).await
+    });
+    millwright::say_once(repo, &said);
+    match done {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(why) => not_read(repo, verb, &why),
     }
-    ExitCode::SUCCESS
 }
 
 /// The memory script, run as `mw-mem act <n> <kind> <note>`. What it prints
@@ -733,15 +716,10 @@ fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {
         eprintln!("industry-millwright: no title written: {why}");
         return ExitCode::from(3);
     }
-    match pulls::keep(&Gh::ambient(), &f.repo, &f.login) {
-        Ok(lines) => {
-            for line in lines {
-                println!("{line}");
-            }
-            ExitCode::SUCCESS
-        }
-        Err(why) => not_read(&f.repo, "titles", &why),
-    }
+    on_operator(&f.repo, "titles", |site, said| async move {
+        let found = pulls::factorys(&site, &said, &f.login).await?;
+        Ok(pulls::keep(&site, &said, &found).await)
+    })
 }
 
 /// The hold `held` prints, for `reserved`.

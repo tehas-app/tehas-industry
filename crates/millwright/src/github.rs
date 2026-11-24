@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use crate::bounded::{self, Kill};
 use crate::mem::subject::{Read, Subject, Subjects};
 use crate::overlap::{Line, Pull, Running};
-use crate::pulls::{self, Linked, Note, Titles};
 
 /// The user agent GitHub requires.
 const AGENT: &str = "industry-millwright";
@@ -145,25 +144,6 @@ pub fn line_query() -> String {
       closingIssuesReferences(first: 50) {{ nodes {{ number }} }} }} }} }} }}",
         running = label::RUNNING,
         ready = label::READY,
-    )
-}
-
-/// The query [`Titles::pulls`] sends: the open pull requests, each with the
-/// issues it closes. Thirty comments reach a handoff, the last things said on
-/// an issue that stopped.
-pub fn pulls_query() -> String {
-    format!(
-        "query($owner: String!, $name: String!) {{
-  repository(owner: $owner, name: $name) {{
-    pullRequests(states: OPEN, first: {LINE_MAX}) {{ totalCount nodes {{
-      number title isDraft headRefName headRefOid author {{ __typename login }}
-      labels(first: 50) {{ nodes {{ name }} }}
-      closingIssuesReferences(first: 5) {{ nodes {{ number
-        labels(first: 50) {{ nodes {{ name }} }}
-        timelineItems(itemTypes: [LABELED_EVENT], last: 100) {{ nodes {{
-          ... on LabeledEvent {{ createdAt label {{ name }} }} }} }}
-        comments(last: 30) {{ nodes {{ author {{ __typename login }} body }} }}
-      }} }} }} }} }} }}"
     )
 }
 
@@ -472,21 +452,6 @@ fn s(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_owned()
 }
 
-fn opt(v: &Value, key: &str) -> Option<String> {
-    v[key].as_str().map(str::to_owned)
-}
-
-/// A login as GraphQL gives it. REST names an app `<slug>[bot]` and GraphQL
-/// `<slug>`; one form lets a factory's bot be known by both answers.
-fn author_of(v: &Value) -> String {
-    let login = s(v, "login");
-    if v["__typename"].as_str() == Some("Bot") {
-        format!("{login}[bot]")
-    } else {
-        login
-    }
-}
-
 fn names_of(v: &Value) -> Vec<String> {
     list(&v["labels"])
         .iter()
@@ -498,26 +463,6 @@ fn list(v: &Value) -> &[Value] {
     v["nodes"].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn linked_of(i: &Value) -> Option<Linked> {
-    Some(Linked {
-        number: i["number"].as_u64()?,
-        labels: names_of(i),
-        // GitHub lists the events oldest first: this is the newest stop.
-        stopped: list(&i["timelineItems"])
-            .iter()
-            .filter(|e| e["label"]["name"].as_str() == Some(pulls::STOP_LABEL))
-            .filter_map(|e| opt(e, "createdAt"))
-            .next_back(),
-        notes: list(&i["comments"])
-            .iter()
-            .map(|c| Note {
-                author: author_of(&c["author"]),
-                body: s(c, "body"),
-            })
-            .collect(),
-    })
-}
-
 impl Gh {
     /// GitHub's answer to [`crate::stale::query`] for `repo`.
     pub fn stale_answer(&self, repo: &str) -> Result<Value, String> {
@@ -527,96 +472,6 @@ impl Gh {
     /// GitHub's answer to [`crate::approvals::query`] for `numbers` of `repo`.
     pub fn approvals_answer(&self, repo: &str, numbers: &[u64]) -> Result<Value, String> {
         self.on_repo(repo, &crate::approvals::query(numbers), json!({}))
-    }
-}
-
-impl Gh {
-    /// The checks of `sha` through REST, which a token with read access to
-    /// checks and statuses can answer where the GraphQL rollup may not. Any
-    /// read that fails is [`pulls::Checks::Unreadable`].
-    pub fn checks(&self, repo: &str, sha: &str) -> pulls::Checks {
-        if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return pulls::Checks::Unreadable;
-        }
-        let runs = self.json(&format!(
-            "repos/{repo}/commits/{sha}/check-runs?per_page=100"
-        ));
-        let status = self.json(&format!("repos/{repo}/commits/{sha}/status"));
-        match (runs, status) {
-            (Ok(r), Ok(s)) => pulls::checks_of(&r, &s),
-            _ => pulls::Checks::Unreadable,
-        }
-    }
-}
-
-impl Titles for Gh {
-    fn pulls(&self, repo: &str) -> Result<Vec<pulls::Pull>, String> {
-        let v = self.on_repo(repo, &pulls_query(), json!({}))?;
-        let found = &v["data"]["repository"]["pullRequests"];
-        match found["totalCount"].as_u64() {
-            Some(n) if n <= LINE_MAX => {}
-            Some(n) => {
-                return Err(format!(
-                    "{repo}: {n} open pull requests, more than {LINE_MAX}"
-                ));
-            }
-            None => {
-                return Err(format!(
-                    "{repo}: GitHub did not list the open pull requests"
-                ));
-            }
-        }
-        Ok(list(found)
-            .iter()
-            .filter_map(|p| {
-                Some(pulls::Pull {
-                    number: p["number"].as_u64()?,
-                    title: opt(p, "title")?,
-                    draft: p["isDraft"].as_bool() == Some(true),
-                    head: s(p, "headRefName"),
-                    head_sha: s(p, "headRefOid"),
-                    author: author_of(&p["author"]),
-                    labels: names_of(p),
-                    issues: list(&p["closingIssuesReferences"])
-                        .iter()
-                        .filter_map(linked_of)
-                        .collect(),
-                })
-            })
-            .collect())
-    }
-
-    /// REST, not GraphQL, which a bot's token may not answer for a title
-    /// (tehas#120).
-    fn set_title(&self, repo: &str, number: u64, title: &str) -> Result<(), String> {
-        self.write(
-            Method::PATCH,
-            &format!("repos/{repo}/pulls/{number}"),
-            &json!({ "title": title }),
-        )
-        .map(|_| ())
-    }
-
-    fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
-        self.write(
-            Method::POST,
-            &format!("repos/{repo}/issues/{number}/labels"),
-            &json!({ "labels": [label] }),
-        )
-        .map(|_| ())
-    }
-
-    /// A label that is not there is gone already: GitHub's 404.
-    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
-        match self.write(
-            Method::DELETE,
-            &format!("repos/{repo}/issues/{number}/labels/{}", escape(label)),
-            &json!({}),
-        ) {
-            Ok(_) => Ok(()),
-            Err(why) if why.starts_with("GitHub answered 404 ") => Ok(()),
-            Err(why) => Err(why),
-        }
     }
 }
 
