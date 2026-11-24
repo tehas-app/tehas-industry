@@ -1600,11 +1600,12 @@ The App's tokens (`provision::github::mint`) come from the identity port
 (`Identity::token`, `token_over`), and the App's setup (the manifest's
 code traded for the App, its installations, its login, its installation
 on an owner, an owner's kind) is github-client's App setup
-(`github_client::app`), not a port. The operator may open a change on the
-code host (`CodeHostWrites::open_change`), their standing on GitHub
-deciding as a person's does; with slice 16's title and marks of a change,
-every other code host write stays refused to them, a merge, a tag and a
-release above all. What going through the
+(`github_client::app`), not a port. The operator may write a change's
+title and marks on the code host (slice 16's), their standing on GitHub
+deciding as a person's does; every other code host write stays refused to
+them, a new change, a merge, a tag and a release above all (the fleet's
+pull request, which 22b opened as the operator, went at slice 23's
+preparation). What going through the
 ports changes:
 
 | Changed | Kind | Readers |
