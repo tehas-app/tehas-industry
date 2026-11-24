@@ -252,15 +252,41 @@ pub(crate) fn github_time(at: At) -> Got<String> {
     ))
 }
 
+/// A milestone's due date as it is sent: noon UTC of the day asked.
+/// GitHub keeps a due date as a day, read in a time zone of its own, and
+/// noon keeps that day the same in every zone of a day's width.
+fn due_text(at: At) -> Got<String> {
+    let day = at.secs().div_euclid(86_400);
+    github_time(At::new(day * 86_400 + 43_200))
+}
+
+/// The day since the epoch of a GitHub time; None for one that does not
+/// read.
+fn day_of(text: &str) -> Option<i64> {
+    crate::app::epoch_of(text)
+        .and_then(|s| i64::try_from(s).ok())
+        .map(|s| s.div_euclid(86_400))
+}
+
 /// Whether a milestone's due date GitHub answers is the one asked. GitHub
-/// keeps a due date as a day and answers it at a time of its own, so the
-/// day alone is compared; none asked is none answered.
+/// answers the day it keeps at a time of its own, which may fall on the
+/// day before or after in UTC, so a day within one of the one asked
+/// holds; none asked is none answered.
 fn same_day(answered: Option<&str>, asked: Option<&str>) -> bool {
     match (answered, asked) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.get(..10).is_some_and(|day| Some(day) == b.get(..10)),
+        (Some(a), Some(b)) => match (day_of(a), day_of(b)) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1,
+            _ => false,
+        },
         _ => false,
     }
+}
+
+/// Whether a text GitHub answers is the one sent, but for the white space
+/// around it, which GitHub may tidy.
+pub(crate) fn same_text(answered: &str, sent: &str) -> bool {
+    answered.trim() == sent.trim()
 }
 
 /// A mutation's payload; a payload GitHub left null with no error is a
@@ -323,11 +349,12 @@ impl Items {
         if set.number != n {
             return Err(INCONSISTENT);
         }
-        if set.kind.as_ref().map(|t| t.name.as_str()) == name {
-            Ok(())
-        } else {
-            Err(NOT_APPLIED)
-        }
+        let held = match (set.kind.as_ref(), name) {
+            (None, None) => true,
+            (Some(t), Some(n)) => t.name.trim().eq_ignore_ascii_case(n.trim()),
+            _ => false,
+        };
+        if held { Ok(()) } else { Err(NOT_APPLIED) }
     }
 
     /// `key` waits on `on`. A change is `Refused(Unsupported)`: GitHub's
@@ -525,14 +552,19 @@ impl Items {
         )
     }
 
-    /// A milestone made, open, with its title and due date: one `POST`,
-    /// whose answer must hold both. Its number is the target's id. An
-    /// empty title is `Refused(Invalid)` with no request.
+    /// A milestone made, open, with its title and due date: one `POST`.
+    /// Its number is the target's id. Once GitHub answers a number, the
+    /// milestone stands and its id is the answer, whatever else the answer
+    /// holds: a caller told otherwise might make it again. What the
+    /// answer does not show as asked is told as a report (`Forbidden`)
+    /// for the operator. A 2xx with no number that reads is
+    /// `Unread(Malformed)`. An empty title is `Refused(Invalid)` with no
+    /// request.
     pub(crate) fn target_made(&mut self, title: &str, due: Option<At>) -> Got<TargetId> {
         if title.trim().is_empty() {
             return Err(invalid());
         }
-        let due_on = due.map(github_time).transpose()?;
+        let due_on = due.map(due_text).transpose()?;
         let body = TargetBody {
             title: Some(title),
             state: None,
@@ -540,14 +572,16 @@ impl Items {
         };
         let path = self.milestones_path();
         let answer = self.judged_write(Method::POST, path, Some(&body))?;
-        let made: Milestone = serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
-        let held = made.title == title
-            && made.state == "open"
-            && same_day(made.due_on.as_deref(), due_on.as_deref());
+        let key: Num = serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
+        let held = serde_json::from_slice::<Milestone>(&answer.body).is_ok_and(|made| {
+            same_text(&made.title, title)
+                && made.state == "open"
+                && same_day(made.due_on.as_deref(), due_on.as_deref())
+        });
         if !held {
-            return Err(NOT_APPLIED);
+            self.h.report(&NOT_APPLIED);
         }
-        Ok(TargetId::new(made.number.to_string()))
+        Ok(TargetId::new(key.number.to_string()))
     }
 
     /// A milestone changed as `edit` says: one `PATCH` of that alone,
@@ -563,7 +597,7 @@ impl Items {
         match edit {
             TargetEdit::Retitle(title) if title.trim().is_empty() => return Err(invalid()),
             TargetEdit::Retitle(title) => body.title = Some(title),
-            TargetEdit::Due(due) => body.due_on = Some(due.map(github_time).transpose()?),
+            TargetEdit::Due(due) => body.due_on = Some(due.map(due_text).transpose()?),
             TargetEdit::Close => body.state = Some("closed"),
             TargetEdit::Reopen => body.state = Some("open"),
         }
@@ -573,7 +607,7 @@ impl Items {
         if now.number != n {
             return Err(INCONSISTENT);
         }
-        let held = body.title.is_none_or(|t| now.title == t)
+        let held = body.title.is_none_or(|t| same_text(&now.title, t))
             && body.state.is_none_or(|s| now.state == s)
             && body
                 .due_on

@@ -33,7 +33,7 @@ use tehas_ports::{
 };
 
 use super::issue_reads::{INCONSISTENT, Items, MALFORMED, revision};
-use super::link_writes::{kind_name, target_number};
+use super::link_writes::{kind_name, same_text, target_number};
 use super::marker_text::read;
 use super::marker_write::{self, restrains};
 use super::ticket_writes::{NOT_APPLIED, Name, ends_with_folded, invalid, label_of, unsent};
@@ -84,11 +84,9 @@ struct Numbered {
     number: u64,
 }
 
-/// GitHub's answer to an issue filed.
+/// What GitHub's answer to an issue filed shows of what was asked.
 #[derive(Deserialize)]
 struct Filed {
-    number: u64,
-    html_url: String,
     title: String,
     #[serde(default)]
     labels: Vec<Name>,
@@ -162,8 +160,28 @@ fn rewritten(
             None => markers.push(set.clone()),
         }
     }
-    let text = text.unwrap_or(&was.text);
+    let text = beside(text.unwrap_or(&was.text), &markers);
     marker_write::write(text, &markers, item).map(Some)
+}
+
+/// A text beside `markers` as the reader keeps it, without the blank lines
+/// at its start and the white space at its end (`marker_write::kept`):
+/// the reader takes those off, so the writer is given what reads back. A
+/// text with no marker is kept as it is.
+fn beside<'t>(text: &'t str, markers: &[Marker]) -> &'t str {
+    if markers.is_empty() {
+        text
+    } else {
+        marker_write::kept(text)
+    }
+}
+
+/// The number and link of an issue GitHub answers it filed: all a filing
+/// needs to stand.
+#[derive(Deserialize)]
+struct FiledKey {
+    number: u64,
+    html_url: String,
 }
 
 impl Items {
@@ -211,8 +229,16 @@ impl Items {
     /// and a parent `Refused(Unsupported)`, since GitHub files an issue
     /// with neither and this adapter writes no priority, and a part linked
     /// by a second write would leave a filed ticket without its parent
-    /// when that write fails. The 2xx must hold the title, every label,
-    /// the milestone and the type asked.
+    /// when that write fails.
+    ///
+    /// Once GitHub answers the new issue's number and its link is this
+    /// project's, the ticket stands and its key is the answer, whatever
+    /// else the answer holds: a caller told otherwise might file it again.
+    /// The marks, the target and the type are asked, not promised: GitHub
+    /// drops them from a person below write. What the answer does not show
+    /// as asked is told as a report (`Forbidden`) for the operator; a
+    /// caller that needs them reads the ticket back or ensures them. A 2xx
+    /// with no number that reads is `Unread`.
     pub(crate) fn file_ticket(&mut self, new: &NewTicket) -> Got<Posted<TicketKey>> {
         let Body::Text(text) = &new.text else {
             return Err(invalid());
@@ -230,7 +256,7 @@ impl Items {
             .collect::<Got<Vec<String>>>()?;
         let kind = new.kind.as_ref().map(kind_name).transpose()?;
         let milestone = new.target.as_ref().map(target_number).transpose()?;
-        let body = marker_write::write(text, &new.markers, None)?;
+        let body = marker_write::write(beside(text, &new.markers), &new.markers, None)?;
         let filed = IssueBody {
             title: &new.title,
             body: &body,
@@ -243,23 +269,28 @@ impl Items {
             self.h.shared.owner, self.h.shared.name
         );
         let answer = self.judged_write(Method::POST, path, Some(&filed))?;
-        let made: Filed = serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
-        let link = self.issue_link(&made.html_url, made.number)?;
-        let held = made.title == new.title
-            && filed
-                .labels
-                .iter()
-                .all(|l| made.labels.iter().any(|m| m.name == *l))
-            && filed
-                .milestone
-                .is_none_or(|n| made.milestone.as_ref().is_some_and(|m| m.number == n))
-            && filed
-                .kind
-                .is_none_or(|k| made.kind.as_ref().is_some_and(|m| m.name == k));
+        let key: FiledKey = serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
+        let link = self.issue_link(&key.html_url, key.number)?;
+        let ticket = ticket_key(key.number)?;
+        let held = serde_json::from_slice::<Filed>(&answer.body).is_ok_and(|made| {
+            same_text(&made.title, &new.title)
+                && filed
+                    .labels
+                    .iter()
+                    .all(|l| made.labels.iter().any(|m| m.name == *l))
+                && filed
+                    .milestone
+                    .is_none_or(|n| made.milestone.as_ref().is_some_and(|m| m.number == n))
+                && filed.kind.is_none_or(|k| {
+                    made.kind
+                        .as_ref()
+                        .is_some_and(|m| m.name.trim().eq_ignore_ascii_case(k.trim()))
+                })
+        });
         if !held {
-            return Err(NOT_APPLIED);
+            self.h.report(&NOT_APPLIED);
         }
-        Ok(Posted::new(ticket_key(made.number)?, link))
+        Ok(Posted::new(ticket, link))
     }
 
     /// Issue `n`'s title and text, if still at `since`: the title, body
@@ -300,7 +331,7 @@ impl Items {
         if now.number != n {
             return Err(INCONSISTENT);
         }
-        let held = change.title.is_none_or(|t| now.title == t)
+        let held = change.title.is_none_or(|t| same_text(&now.title, t))
             && change
                 .body
                 .is_none_or(|b| now.body.as_deref().unwrap_or_default() == b);

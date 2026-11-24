@@ -629,7 +629,9 @@ impl Items {
     /// One of tehas's labels as the table gives it: made when `have` is
     /// none, else changed in what differs, else done with nothing sent.
     /// The 2xx must give the label as asked, else the write was not
-    /// applied.
+    /// applied. Its name is compared ignoring ASCII case: GitHub finds a
+    /// label by its name in any case, and a change keeps the case the
+    /// project's label has.
     fn label_as_table(
         &mut self,
         name: &str,
@@ -662,7 +664,7 @@ impl Items {
         };
         let answer = self.judged_write(method, path, Some(&body))?;
         let made: LabelMade = serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
-        let held = made.name == name
+        let held = made.name.eq_ignore_ascii_case(name)
             && made.color.eq_ignore_ascii_case(colour)
             && made.description.as_deref().unwrap_or_default() == about;
         if held { Ok(()) } else { Err(NOT_APPLIED) }

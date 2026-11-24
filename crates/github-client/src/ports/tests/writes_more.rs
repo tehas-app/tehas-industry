@@ -702,31 +702,67 @@ pub(super) fn milestone(n: u64, title: &str, state: &str, due: Option<&str>) -> 
     )
 }
 
-#[test]
-fn new_target_posts_a_milestone_with_its_due_date_and_answers_its_number() {
-    let due = at("2027-01-01T00:00:00Z");
-    let (site, player) = played(vec![rest(
-        "POST",
-        format!("{REPO_PATH}/milestones"),
-        Some(json!({ "title": "v2.1", "due_on": "2027-01-01T00:00:00Z" }).to_string()),
-        milestone(4, "v2.1", "open", Some("2027-01-01T08:00:00Z")),
-    )]);
-    let id = writer(&site).new_target("v2.1", Some(due)).expect("made");
-    all_played(&player);
-    assert_eq!(id, TargetId::new("4"));
+/// The reports a handle holds: one of `Forbidden` on the tickets port,
+/// counted once, and nothing else.
+fn told_once_not_applied(h: &mut Items) {
+    use tehas_ports::Reports as _;
+    let reports = h.take_reports();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].port, tehas_ports::PortName::Tickets);
+    assert_eq!(reports[0].outcome, Outcome::Forbidden);
+    assert_eq!(reports[0].calls, 1);
 }
 
 #[test]
-fn new_target_with_an_empty_title_is_refused_and_one_answered_otherwise_not_applied() {
+fn new_target_sends_noon_of_the_day_asked_and_takes_a_day_github_shifts() {
+    let due = at("2027-01-01T17:45:00Z");
     let (site, player) = played(vec![rest(
         "POST",
         format!("{REPO_PATH}/milestones"),
-        Some(json!({ "title": "v2.1" }).to_string()),
-        milestone(4, "v2.1", "open", Some("2027-01-01T08:00:00Z")),
+        Some(json!({ "title": "v2.1", "due_on": "2027-01-01T12:00:00Z" }).to_string()),
+        milestone(4, " v2.1 ", "open", Some("2027-01-02T07:00:00Z")),
     )]);
     let mut h = writer(&site);
+    let id = h.new_target("v2.1", Some(due)).expect("made");
+    all_played(&player);
+    assert_eq!(id, TargetId::new("4"));
+    use tehas_ports::Reports as _;
+    assert!(h.take_reports().is_empty(), "held as asked");
+}
+
+#[test]
+fn new_target_made_stands_whatever_else_github_answers() {
+    let path = format!("{REPO_PATH}/milestones");
+    let asked = Some(json!({ "title": "v2.1" }).to_string());
+    let (site, player) = played(vec![
+        rest(
+            "POST",
+            path.clone(),
+            asked.clone(),
+            milestone(4, "v2.1", "open", Some("2027-03-01T08:00:00Z")),
+        ),
+        rest(
+            "POST",
+            path.clone(),
+            asked.clone(),
+            status(201, r#"{"number":5,"title":7}"#),
+        ),
+        rest("POST", path, asked, status(201, r#"{"title":"v2.1"}"#)),
+    ]);
+    let mut h = writer(&site);
     assert_eq!(h.new_target(" ", None), Err(invalid()));
-    assert_eq!(h.new_target("v2.1", None), Err(Outcome::Forbidden));
+    {
+        use tehas_ports::Reports as _;
+        let _refused = h.take_reports();
+    }
+    assert_eq!(h.new_target("v2.1", None), Ok(TargetId::new("4")));
+    told_once_not_applied(&mut h);
+    assert_eq!(h.new_target("v2.1", None), Ok(TargetId::new("5")));
+    told_once_not_applied(&mut h);
+    assert_eq!(
+        h.new_target("v2.1", None),
+        Err(Outcome::Unread(Unread::Malformed))
+    );
     all_played(&player);
 }
 
@@ -886,8 +922,11 @@ fn file_refuses_what_it_cannot_write_before_any_request() {
     all_played(&player);
 }
 
+/// GitHub files an issue from a person below write and drops what only a
+/// writer may set, its labels among them. The ticket stands: its key is
+/// the answer, and the dropped labels are told once as a report.
 #[test]
-fn a_filing_github_keeps_without_its_labels_is_not_applied() {
+fn a_filing_github_keeps_without_its_labels_answers_its_key_and_one_report() {
     let label = mark_name(&approve());
     let (site, player) = played(vec![rest(
         "POST",
@@ -897,10 +936,65 @@ fn a_filing_github_keeps_without_its_labels_is_not_applied() {
     )]);
     let mut new = new_ticket();
     new.marks = vec![approve()];
+    let mut h = writer(&site);
+    let posted = h.file(&new).expect("filed");
+    all_played(&player);
+    assert_eq!(posted.id, key(12));
+    told_once_not_applied(&mut h);
+}
+
+#[test]
+fn a_filing_answered_with_its_number_stands_and_one_with_none_is_unread() {
+    let path = format!("{REPO_PATH}/issues");
+    let asked = Some(json!({ "title": "A report", "body": "What broke." }).to_string());
+    let (site, player) =
+        played(vec![
+        rest(
+            "POST",
+            path.clone(),
+            asked.clone(),
+            status(
+                201,
+                &json!({ "number": 12, "html_url": format!("{WEB}/issues/12"), "labels": "odd" })
+                    .to_string(),
+            ),
+        ),
+        rest(
+            "POST",
+            path.clone(),
+            asked.clone(),
+            status(201, &json!({ "html_url": format!("{WEB}/issues/13") }).to_string()),
+        ),
+        rest("POST", path, asked, status(201, "{not json")),
+    ]);
+    let mut h = writer(&site);
+    assert_eq!(h.file(&new_ticket()).expect("filed").id, key(12));
+    told_once_not_applied(&mut h);
     assert_eq!(
-        writer(&site).file(&new).map(|_| ()),
-        Err(Outcome::Forbidden)
+        h.file(&new_ticket()).map(|_| ()),
+        Err(Outcome::Unread(Unread::Malformed))
     );
+    assert_eq!(
+        h.file(&new_ticket()).map(|_| ()),
+        Err(Outcome::Unread(Unread::Malformed))
+    );
+    all_played(&player);
+}
+
+#[test]
+fn a_text_beside_markers_is_written_as_the_reader_keeps_it() {
+    let hold = Marker::HoldCleared;
+    let text = marker_write::write("What broke.", std::slice::from_ref(&hold), None).unwrap();
+    let (site, player) = played(vec![rest(
+        "POST",
+        format!("{REPO_PATH}/issues"),
+        Some(json!({ "title": "A report", "body": text }).to_string()),
+        filed(12, &[], None, None),
+    )]);
+    let mut new = new_ticket();
+    new.text = Body::Text("\n\nWhat broke.\n  \n".to_owned());
+    new.markers = vec![hold];
+    writer(&site).file(&new).expect("filed");
     all_played(&player);
 }
 
@@ -994,12 +1088,29 @@ fn a_title_edit_sends_no_body_and_an_edit_that_changes_nothing_sends_nothing() {
     assert_eq!(writes(&site), 1);
 }
 
+fn link(remove: bool) -> Marker {
+    Marker::Link {
+        blueprint: no(7),
+        remove,
+    }
+}
+
 #[test]
-fn an_edit_sets_a_marker_and_drops_a_link_but_never_a_restraint() {
+fn an_edit_drops_a_link_but_never_a_restraint() {
     let hold = Marker::HoldCleared;
-    let was = marker_write::write("Words.", std::slice::from_ref(&hold), Some(no(7))).unwrap();
+    let was = marker_write::write("Words.", &[link(false), hold.clone()], Some(no(7))).unwrap();
+    let now = marker_write::write("Words.", std::slice::from_ref(&hold), Some(no(7))).unwrap();
     let since = revision(&["T", &was]);
-    let (site, player) = played(vec![held_step(7, "T", &was), held_step(7, "T", &was)]);
+    let (site, player) = played(vec![
+        held_step(7, "T", &was),
+        held_step(7, "T", &was),
+        rest(
+            "PATCH",
+            issue_path(7),
+            Some(json!({ "body": now }).to_string()),
+            edited(7, "T", &now),
+        ),
+    ]);
     let mut h = writer(&site);
     let drop_hold = MarkerEdit {
         set: Vec::new(),
@@ -1009,14 +1120,99 @@ fn an_edit_sets_a_marker_and_drops_a_link_but_never_a_restraint() {
         TicketWrites::edit(&mut h, &key(7), None, None, &drop_hold, &since),
         Err(invalid())
     );
-    // Setting the marker the text holds already changes nothing.
+    let drop_link = MarkerEdit {
+        set: Vec::new(),
+        drop: vec![(MarkerKind::Link, None)],
+    };
+    TicketWrites::edit(&mut h, &key(7), None, None, &drop_link, &since).expect("dropped");
+    all_played(&player);
+    let left = super::super::marker_text::read(&now, Some(no(7))).markers;
+    assert_eq!(left, vec![hold]);
+    assert_eq!(writes(&site), 1);
+}
+
+#[test]
+fn an_edit_sets_a_marker_in_its_place_and_one_already_there_changes_nothing() {
+    let hold = Marker::HoldCleared;
+    let was = marker_write::write("Words.", &[link(false), hold.clone()], Some(no(7))).unwrap();
+    let now = marker_write::write("Words.", &[link(true), hold.clone()], Some(no(7))).unwrap();
+    let since = revision(&["T", &was]);
+    let (site, player) = played(vec![
+        held_step(7, "T", &was),
+        rest(
+            "PATCH",
+            issue_path(7),
+            Some(json!({ "body": now }).to_string()),
+            edited(7, "T", &now),
+        ),
+        held_step(7, "T", &was),
+    ]);
+    let mut h = writer(&site);
+    let set_link = MarkerEdit {
+        set: vec![link(true)],
+        drop: Vec::new(),
+    };
+    TicketWrites::edit(&mut h, &key(7), None, None, &set_link, &since).expect("set");
+    assert_eq!(
+        super::super::marker_text::read(&now, Some(no(7))).markers,
+        vec![link(true), hold.clone()],
+        "replaced where it stood"
+    );
     let set_hold = MarkerEdit {
         set: vec![hold],
         drop: Vec::new(),
     };
     TicketWrites::edit(&mut h, &key(7), None, None, &set_hold, &since).expect("as it was");
     all_played(&player);
-    assert_eq!(writes(&site), 0);
+    assert_eq!(writes(&site), 1);
+}
+
+#[test]
+fn an_edits_text_beside_markers_is_written_as_the_reader_keeps_it() {
+    let hold = Marker::HoldCleared;
+    let was = marker_write::write("Old.", std::slice::from_ref(&hold), Some(no(7))).unwrap();
+    let now = marker_write::write("New.", std::slice::from_ref(&hold), Some(no(7))).unwrap();
+    let c_was = marker_write::write("Old.", std::slice::from_ref(&hold), Some(no(4))).unwrap();
+    let c_now = marker_write::write("New.", std::slice::from_ref(&hold), Some(no(4))).unwrap();
+    let (site, player) = played(vec![
+        held_step(7, " T ", &was),
+        rest(
+            "PATCH",
+            issue_path(7),
+            Some(json!({ "title": "T", "body": now }).to_string()),
+            edited(7, " T", &now),
+        ),
+        rest(
+            "GET",
+            comment_path(55),
+            None,
+            comment(55, "issues/4", &c_was),
+        ),
+        rest(
+            "PATCH",
+            comment_path(55),
+            Some(json!({ "body": c_now }).to_string()),
+            comment(55, "issues/4", &c_now),
+        ),
+    ]);
+    let mut h = writer(&site);
+    TicketWrites::edit(
+        &mut h,
+        &key(7),
+        Some("T"),
+        Some("\n\nNew.\n\n"),
+        &MarkerEdit::default(),
+        &revision(&[" T ", &was]),
+    )
+    .expect("edited, its title tidied by GitHub");
+    h.edit_comment(
+        &CommentId::new("55"),
+        "New.\n",
+        &MarkerEdit::default(),
+        &revision(&[&c_was]),
+    )
+    .expect("edited");
+    all_played(&player);
 }
 
 #[test]
@@ -1211,4 +1407,97 @@ fn every_failure_of_an_edits_read_sends_no_write() {
         assert!(want(&o), "{what}: {o:?}");
         assert_eq!(writes(&site), 0);
     }
+}
+
+// After the first read.
+
+/// GitHub finds a label by its name in any case, and a change keeps the
+/// case the project's label has. Such a label is put back, and the labels
+/// after it are prepared too.
+#[test]
+fn prepare_puts_back_a_label_of_another_case_and_goes_on() {
+    let t = table();
+    let (first, colour) = t[0];
+    let shouted = first.to_ascii_uppercase();
+    assert_ne!(shouted, first);
+    let (site, player) = played(vec![
+        labels_step(labels_found(|i, name, colour| match i {
+            0 => Some(("ededed".to_owned(), label_about(name).unwrap().to_owned())),
+            1 => None,
+            _ => as_table(i, name, colour),
+        })),
+        rest(
+            "PATCH",
+            format!("{REPO_PATH}/labels/{}", crate::encoded(first)),
+            Some(json!({ "color": colour }).to_string()),
+            status(
+                200,
+                &json!({ "name": shouted, "color": colour, "description": label_about(first).unwrap() })
+                    .to_string(),
+            ),
+        ),
+        make_step(t[1].0, label_made(t[1].0)),
+    ]);
+    writer(&site).prepare().expect("prepared");
+    all_played(&player);
+    assert_eq!(writes(&site), 2);
+}
+
+#[test]
+fn set_kind_answered_in_another_case_or_with_white_space_is_applied() {
+    let (site, player) = played(vec![
+        kind_step(7, None),
+        rest(
+            "PATCH",
+            issue_path(7),
+            Some(json!({ "type": "Bug" }).to_string()),
+            kind_set(7, Some(" bug ")),
+        ),
+    ]);
+    writer(&site)
+        .set_kind(&key(7), Some(&Kind::Bug))
+        .expect("set");
+    all_played(&player);
+}
+
+/// 3 waits on 5, 5 on 6, and 6 on 7: 7 waiting on 3 closes a loop three
+/// removes away. The walk reads one step at a time, and nothing more.
+#[test]
+fn wait_on_walks_a_long_chain_one_question_a_step_and_finds_the_loop() {
+    let blockers = |n: u64, on: &[u64]| {
+        step(
+            body(&of_items(1, BLOCKERS_FIELDS), &numbers(&[n])),
+            ok(data(format!(
+                r#"{{"k0":{}}}"#,
+                node(n, &format!(r#""blockedBy":{}"#, links(on)))
+            ))),
+        )
+    };
+    let (site, player) = played(vec![
+        waits_step((7, &[]), (3, &[5])),
+        blockers(5, &[6]),
+        blockers(6, &[7]),
+    ]);
+    let got = writer(&site).wait_on(&key(7), &Item::Ticket(key(3)));
+    all_played(&player);
+    assert_eq!(got, Err(cycle()));
+    assert_eq!(writes(&site), 0);
+    assert_eq!(player.left(), 0);
+}
+
+#[test]
+fn edit_target_takes_a_due_day_github_shifts() {
+    let (site, player) = played(vec![rest(
+        "PATCH",
+        format!("{REPO_PATH}/milestones/4"),
+        Some(json!({ "due_on": "2027-03-01T12:00:00Z" }).to_string()),
+        milestone(4, "v2", "open", Some("2027-02-28T23:00:00Z")),
+    )]);
+    writer(&site)
+        .edit_target(
+            &TargetId::new("4"),
+            &TargetEdit::Due(Some(at("2027-03-01T00:30:00Z"))),
+        )
+        .expect("due");
+    all_played(&player);
 }
