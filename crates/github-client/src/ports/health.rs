@@ -457,6 +457,15 @@ mod tests {
         fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
             self.inner.several(keys)
         }
+        fn several_with_closers(
+            &mut self,
+            keys: &[TicketKey],
+        ) -> Vec<(TicketKey, Got<WithCloser>)> {
+            self.inner.several_with_closers(keys)
+        }
+        fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
+            self.inner.marks(bound)
+        }
         fn history(
             &mut self,
             key: &TicketKey,
@@ -582,11 +591,18 @@ mod tests {
         let site = FakeSite::new(&wired.world);
         let now = wired.world.now();
         let mut h = wired.gated(site.tickets(&reader(), C).unwrap(), Some(now));
-        ok(laws::health::past_the_deadline_raises_no_unavailable(
-            &mut h,
-            &wired.world.key(1),
-            wired.wiring(&|| wired.requests()),
-        ));
+        // P2 moved the deadline onto `Site::until`, so its law
+        // (`past_the_deadline_raises_no_unavailable`) runs against the
+        // adapter's Site in slice 2. Here the watch's own deadline: a pass
+        // past it answers a timeout that was never sent, and sends nothing.
+        let past = h.ticket(&wired.world.key(1), Depth::Cut { notes: 1 }, None);
+        assert!(
+            matches!(
+                past,
+                Err(Outcome::Unavailable { why: Passing::Timeout, sent: Sent::No, .. })
+            ),
+            "{past:?}"
+        );
         assert_eq!(wired.requests(), 0);
     }
 
