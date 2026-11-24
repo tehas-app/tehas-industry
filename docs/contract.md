@@ -531,11 +531,14 @@ usage text names some of them where it describes a command.
   is no longer refused: `industry upgrade` drops it from `instance.env`.
   The upgrade unsets the per-role apps' secrets and
   `INDUSTRY_MILLWRIGHT_TOKEN`, and no setting may name one of them for a
-  live key. Still warned of in 1.0, and refused in 1.1: `GH_CYCLE_TOKEN`
-  and `[disk] pause_*`. 2.0 reads the app's ID from `[github] app_id`
+  live key. Still warned of in 1.0, and refused in 1.1: `GH_CYCLE_TOKEN`.
+  2.0 reads the app's ID from `[github] app_id`
   alone, and from 2.0 on `industry upgrade` moves 1.0's
-  `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0"). `[workshop] host_label` is taken only as `"-host"`, with
-  a note, so a tree 0.37.x still reads can be upgraded from.
+  `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0"). `[disk] pause_*`
+  and `[workshop] host_label` as `"-host"`, which 1.0 loaded with a note,
+  are unknown keys in 2.0: `industry upgrade`'s rewrite takes them out of
+  a 1.0.x tree, and `industry settings check` judges a tree as the rewrite
+  leaves it, so a 1.0.x tree still passes.
 - One factory's bad files refuse that factory, not the industry: the loop
   and the gate go on for the others, and every other command refuses them
   all (#1308). `industry status` does not exit 0 for a sweep that read
