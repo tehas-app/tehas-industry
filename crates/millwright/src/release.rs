@@ -6,12 +6,20 @@
 //! lists what was taken out, `- #N: reason`. `take` and `drop` edit only
 //! those two sections and log the change in the memory, so the target moves
 //! only that way. The body rules are pure functions here; [`run`] reads and
-//! writes GitHub through a [`Tracker`].
+//! writes GitHub through a [`Tracker`], tehas's ports over the repository's
+//! site (I4 slice 15). Each edit is held to the revision it was composed
+//! from: one that lost to another's edit is composed again from a new read
+//! and tried once more, then refused.
+
+mod tracker;
 
 use std::io::Write;
 
-use queue::ticket::label;
-use serde_json::Value;
+use tehas_ports::{Act, At, Mark, State};
+
+pub use tracker::{
+    Closer, Edited, Failed, MERGED_MAX, Merged, Part, Published, Stands, TAGS_DATED, Text, Tracker,
+};
 
 pub const USAGE: &str = "Usage: MW_FACTORY=<name> release <verb> [args]
   show <tracker> [--since <tag>]
@@ -41,24 +49,14 @@ The release's kind comes from the tracker's title: \"v1.2.3\" with a patch";
 /// says the bound, so a report can name it.
 pub const STUCK_AFTER_MINUTES: u64 = 60;
 
-/// A tag and its release, as GitHub has them.
+/// A tag and its release, as the code host has them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagFacts {
     pub name: String,
-    /// When the tag was made, in seconds since the epoch: the tagger's date
-    /// of an annotated tag, or its commit's date of a lightweight one.
-    pub tagged_at: i64,
-    /// Whether `tagged_at` is the commit's date, which may be far older
-    /// than the tag.
-    pub lightweight: bool,
+    /// When the code host says the tag was made (GitHub: the date of the
+    /// commit it names). Read only while there is no published release.
+    pub made: Option<At>,
     pub release: Option<Published>,
-}
-
-/// The release of a tag.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Published {
-    /// When it was published, as GitHub wrote it; none for a draft.
-    pub at: Option<String>,
 }
 
 /// What a pass reads of a tag.
@@ -83,6 +81,14 @@ impl TagState {
     }
 }
 
+/// A time as the lines print it, `2026-11-05T10:20:56Z`.
+pub fn stamp(at: At) -> String {
+    chrono::DateTime::from_timestamp(at.secs(), 0).map_or_else(
+        || at.secs().to_string(),
+        |d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+    )
+}
+
 /// The line for a tag read at `now` (seconds since the epoch), and its
 /// state. A failed read is its own state, never a pending or a stuck one.
 pub fn tag_reading(
@@ -95,18 +101,25 @@ pub fn tag_reading(
         Err(why) => return (TagState::NotRead, format!("not-read {why}")),
     };
     if let Some(Published { at: Some(at) }) = &t.release {
-        return (TagState::Published, format!("published {} at {at}", t.name));
+        return (
+            TagState::Published,
+            format!("published {} at {}", t.name, stamp(*at)),
+        );
     }
-    let minutes = u64::try_from(now.saturating_sub(t.tagged_at) / 60).unwrap_or(0);
+    let Some(made) = t.made else {
+        return (
+            TagState::NotRead,
+            format!(
+                "not-read {}: the code host gives no time it was made",
+                t.name
+            ),
+        );
+    };
+    let minutes = u64::try_from(now.saturating_sub(made.secs()) / 60).unwrap_or(0);
     let draft = if t.release.is_some() {
         ", a draft is there"
     } else {
         ""
-    };
-    let since = if t.lightweight {
-        "its commit is"
-    } else {
-        "tagged"
     };
     let state = if minutes >= stuck_after_minutes {
         TagState::Stuck
@@ -121,7 +134,7 @@ pub fn tag_reading(
     (
         state,
         format!(
-            "{word} {}: {since} {minutes} min old, no release yet{draft} (stuck after {stuck_after_minutes} min)",
+            "{word} {}: {minutes} min old, no release yet{draft} (stuck after {stuck_after_minutes} min)",
             t.name
         ),
     )
@@ -424,77 +437,69 @@ fn cut(s: &str) -> String {
     s.chars().take(60).collect()
 }
 
-fn text<'a>(v: &'a Value, key: &str) -> &'a str {
-    v[key].as_str().unwrap_or("")
-}
-
-fn nodes(v: &Value) -> &[Value] {
-    v["nodes"].as_array().map_or(&[], Vec::as_slice)
-}
-
-/// One part's state, one line: `<n> <state> <title>`, from GitHub's
-/// `issueOrPullRequest`, null when there is none.
-pub fn state_line(n: u64, node: &Value) -> String {
-    if node.is_null() {
-        return format!("{n} missing -");
-    }
-    let title = cut(text(node, "title"));
-    if text(node, "__typename") == "PullRequest" {
-        let st = match text(node, "state") {
-            "MERGED" => "done",
-            "CLOSED" => "closed-unmerged",
-            _ if node["isDraft"].as_bool() == Some(true) => "draft-pr",
-            _ => "in-review",
-        };
-        return format!("{n} {st} {title}");
-    }
-    let labels: Vec<&str> = nodes(&node["labels"])
-        .iter()
-        .filter_map(|l| l["name"].as_str())
-        .collect();
-    let has = |l: &str| labels.contains(&l);
-    let subs = nodes(&node["subIssues"]);
-    let closing = nodes(&node["closedByPullRequestsReferences"]);
-    let st = if text(node, "state") == "CLOSED" {
-        "done".to_owned()
-    } else if let Some(pr) = closing.first() {
-        let draft = if pr["isDraft"].as_bool() == Some(true) {
-            "(draft)"
-        } else {
-            ""
-        };
-        format!("in-review:#{}{draft}", pr["number"].as_u64().unwrap_or(0))
-    } else if !subs.is_empty() {
-        let open = subs.iter().filter(|s| text(s, "state") == "OPEN").count();
-        format!("epic:{open}-of-{}-open", subs.len())
-    } else if has(label::RUNNING) {
-        "running".to_owned()
-    } else if has(label::NEEDS_PERSON) {
-        "stopped".to_owned()
-    } else if has(label::BLOCKED) {
-        "blocked".to_owned()
-    } else if has(label::READY) {
-        "queued".to_owned()
-    } else {
-        "not-labelled".to_owned()
+/// One part's state, one line: `<n> <state> <title>`.
+pub fn state_line(n: u64, part: &Part) -> String {
+    let (title, st) = match part {
+        Part::Missing => return format!("{n} missing -"),
+        Part::Pull {
+            title,
+            stands,
+            draft,
+        } => {
+            let st = match (stands, draft) {
+                (Stands::Merged, _) => "done",
+                (Stands::Closed, _) => "closed-unmerged",
+                (Stands::Open, true) => "draft-pr",
+                (Stands::Open, false) => "in-review",
+            };
+            (title, st.to_owned())
+        }
+        Part::Issue {
+            title,
+            open,
+            closer,
+            subs,
+            marks,
+        } => {
+            let has = |m: Mark| marks.contains(&m);
+            let st = if !open {
+                "done".to_owned()
+            } else if let Some(c) = closer {
+                let draft = if c.draft { "(draft)" } else { "" };
+                format!("in-review:#{}{draft}", c.number)
+            } else if !subs.is_empty() {
+                let open = subs.iter().filter(|(_, open)| *open).count();
+                format!("epic:{open}-of-{}-open", subs.len())
+            } else if has(Mark::State(State::Running)) {
+                "running".to_owned()
+            } else if has(Mark::State(State::NeedsPerson)) {
+                "stopped".to_owned()
+            } else if has(Mark::Act(Act::Block)) {
+                "blocked".to_owned()
+            } else if has(Mark::Act(Act::Approve)) {
+                "queued".to_owned()
+            } else {
+                "not-labelled".to_owned()
+            };
+            (title, st)
+        }
     };
-    format!("{n} {st} {title}")
+    format!("{n} {st} {}", cut(title))
 }
 
 /// An issue's sub-issues, the parts an epic covers.
-pub fn sub_issues(node: &Value) -> Vec<u64> {
-    nodes(&node["subIssues"])
-        .iter()
-        .filter_map(|s| s["number"].as_u64())
-        .collect()
+pub fn sub_issues(part: &Part) -> Vec<u64> {
+    match part {
+        Part::Issue { subs, .. } => subs.iter().map(|(n, _)| *n).collect(),
+        Part::Missing | Part::Pull { .. } => Vec::new(),
+    }
 }
 
-/// A pull request merged since the last release.
-#[derive(Clone, Debug)]
-pub struct Merged {
-    pub number: u64,
-    pub closes: Vec<u64>,
-    pub title: String,
+fn title_of(part: &Part) -> Option<&str> {
+    match part {
+        Part::Issue { title, .. } | Part::Pull { title, .. } => Some(title),
+        Part::Missing => None,
+    }
 }
 
 /// The pull requests that ship though no part covers them or the issues
@@ -524,25 +529,6 @@ pub fn untracked(merged: &[Merged], covered: &[u64]) -> Vec<String> {
             )
         })
         .collect()
-}
-
-/// GitHub, as the tracker reads and writes it, all in one repository.
-pub trait Tracker {
-    fn body(&self, n: u64) -> Result<String, String>;
-    fn title(&self, n: u64) -> Result<String, String>;
-    fn set_body(&self, n: u64, body: &str) -> Result<(), String>;
-    fn set_title(&self, n: u64, title: &str) -> Result<(), String>;
-    /// The issue or pull request: type, state, draft, title, labels, the
-    /// pull requests that close it and its sub-issues. Null when there is
-    /// none of that number.
-    fn node(&self, n: u64) -> Result<Value, String>;
-    /// The newest release that is not a draft or a prerelease.
-    fn latest_release(&self) -> Result<Option<String>, String>;
-    fn published_at(&self, tag: &str) -> Result<String, String>;
-    fn merged_since(&self, at: &str) -> Result<Vec<Merged>, String>;
-    /// The tag, or the newest tag when none is named, and its release. A
-    /// tag that is not there is an error.
-    fn tag(&self, tag: Option<&str>) -> Result<TagFacts, String>;
 }
 
 /// The memory, where `take`, `drop` and `shipped` log what they did. A log
@@ -592,16 +578,67 @@ macro_rules! read {
     ($io:expr, $e:expr) => {
         match $e {
             Ok(v) => v,
-            Err(why) => return failed($io, &why),
+            Err(f) => return failed($io, &Failed::line(&f)),
         }
     };
 }
 
+/// What an edit of the tracker is to write, decided from one read of it.
+enum Plan {
+    /// The new title, text or both.
+    Write {
+        title: Option<String>,
+        body: Option<String>,
+    },
+    /// Nothing to write; the verb ends with this exit.
+    Stop(Exit),
+}
+
+/// How an edit of the tracker ended.
+enum Rewrote {
+    /// Written.
+    Done,
+    /// The plan wrote nothing; its exit.
+    Stopped(Exit),
+}
+
+/// Reads tracker `n`, plans the edit from what it read, and writes it held
+/// to that read's revision. An edit that lost to another's is planned again
+/// from a new read and tried once more; a second loss is refused, with
+/// nothing written.
+fn rewrite(
+    gh: &Tracker,
+    n: u64,
+    io: &mut Io,
+    mut plan: impl FnMut(&Text, &mut Io) -> Plan,
+) -> Result<Rewrote, Exit> {
+    for _ in 0..2 {
+        let text = match gh.text(n) {
+            Ok(t) => t,
+            Err(f) => return Err(failed(io, &f.line())),
+        };
+        let (title, body) = match plan(&text, io) {
+            Plan::Write { title, body } => (title, body),
+            Plan::Stop(exit) => return Ok(Rewrote::Stopped(exit)),
+        };
+        match gh.edit(n, title, body, text.revision.clone()) {
+            Ok(Edited::Done) => return Ok(Rewrote::Done),
+            Ok(Edited::Changed) => continue,
+            Err(f) => return Err(failed(io, &f.line())),
+        }
+    }
+    Err(failed(
+        io,
+        &format!("#{n} changed while it was edited, twice: nothing written; run the verb again"),
+    ))
+}
+
 /// The verb in `args`, as `release <verb> <tracker> [args]` takes it. Exit:
 /// 0 done (show: can be tagged); 1 show: parts still open, or a GitHub call
-/// failed; 64 bad usage or a refused take. `tag` has its own: 0 published or
-/// pending, 1 stuck, 2 not read.
-pub fn run(args: &[String], gh: &dyn Tracker, mem: &dyn Memory, io: &mut Io) -> Exit {
+/// failed, or the tracker changed under two edits; 64 bad usage or a
+/// refused take. `tag` has its own: 0 published or pending, 1 stuck, 2 not
+/// read.
+pub fn run(args: &[String], gh: &Tracker, mem: &dyn Memory, io: &mut Io) -> Exit {
     let Some(verb) = args.first().filter(|v| !v.is_empty()) else {
         return usage(io);
     };
@@ -617,13 +654,7 @@ pub fn run(args: &[String], gh: &dyn Tracker, mem: &dyn Memory, io: &mut Io) -> 
         "show" => show(tracker, rest, gh, io),
         "take" => take(tracker, rest, gh, mem, io),
         "drop" => drop_part(tracker, rest, gh, mem, io),
-        "tick" => match tick(tracker, gh) {
-            Ok(line) => {
-                let _ = writeln!(io.out, "{line}");
-                0
-            }
-            Err(why) => failed(io, &why),
-        },
+        "tick" => tick(tracker, gh, io),
         "shipped" => shipped(tracker, rest, gh, mem, io),
         _ => usage(io),
     }
@@ -631,7 +662,7 @@ pub fn run(args: &[String], gh: &dyn Tracker, mem: &dyn Memory, io: &mut Io) -> 
 
 /// `tag [<tag>] [--stuck-after <minutes>]`. A bound that is not a whole
 /// number of minutes above 0 stops the verb before it reads anything.
-fn tag(rest: &[String], gh: &dyn Tracker, io: &mut Io) -> Exit {
+fn tag(rest: &[String], gh: &Tracker, io: &mut Io) -> Exit {
     let mut name = None;
     let mut bound = STUCK_AFTER_MINUTES;
     let mut i = 0;
@@ -655,13 +686,39 @@ fn tag(rest: &[String], gh: &dyn Tracker, io: &mut Io) -> Exit {
             _ => return usage(io),
         }
     }
-    let read = gh.tag(name);
+    let read = tag_facts(gh, name).map_err(|f| match f.outcome {
+        tehas_ports::Outcome::NotFound => format!("{}: no such tag", f.what),
+        _ => f.line(),
+    });
     let (state, line) = tag_reading(&read, io.now, bound);
     let _ = writeln!(io.out, "tag       {line}");
     state.exit()
 }
 
-fn show(tracker: u64, rest: &[String], gh: &dyn Tracker, io: &mut Io) -> Exit {
+/// The tag, or the newest when none is named, then its release, in that
+/// order: a release published between the two reads is read as published.
+/// Its age is read only when no release is published.
+fn tag_facts(gh: &Tracker, name: Option<&str>) -> Result<TagFacts, Failed> {
+    let (tag, made) = match name {
+        Some(n) => (gh.resolve(n)?, None),
+        None => {
+            let t = gh.last_tag()?;
+            (t.name, t.at)
+        }
+    };
+    let release = gh.release_of(&tag)?;
+    let made = match (&release, made) {
+        (Some(Published { at: Some(_) }), m) | (_, m @ Some(_)) => m,
+        _ => Some(gh.made(&tag)?),
+    };
+    Ok(TagFacts {
+        name: tag.as_str().to_owned(),
+        made,
+        release,
+    })
+}
+
+fn show(tracker: u64, rest: &[String], gh: &Tracker, io: &mut Io) -> Exit {
     let mut since = None;
     if rest.first().map(String::as_str) == Some("--since") {
         match rest.get(1).filter(|s| !s.is_empty()) {
@@ -669,42 +726,51 @@ fn show(tracker: u64, rest: &[String], gh: &dyn Tracker, io: &mut Io) -> Exit {
             None => return usage(io),
         }
     }
-    let body = read!(io, gh.body(tracker));
-    let title = read!(io, gh.title(tracker));
+    let text = read!(io, gh.text(tracker));
     let _ = writeln!(
         io.out,
-        "release   #{tracker} {title} ({})",
-        kind_of(&title).word()
+        "release   #{tracker} {} ({})",
+        text.title,
+        kind_of(&text.title).word()
     );
-    let parts = parts_of(&body);
+    let parts = parts_of(&text.body);
     let mut open = 0;
     let mut covered = Vec::new();
-    for &n in &parts {
-        let node = read!(io, gh.node(n));
-        let line = state_line(n, &node);
+    for (n, part) in read!(io, gh.parts(&parts)) {
+        let line = state_line(n, &part);
         let _ = writeln!(io.out, "part      {line}");
         if !line.starts_with(&format!("{n} done ")) {
             open += 1;
         }
         covered.push(n);
-        covered.extend(sub_issues(&node));
+        covered.extend(sub_issues(&part));
     }
-    for n in moved_of(&body) {
+    for n in moved_of(&text.body) {
         let _ = writeln!(io.out, "moved-out #{n}");
     }
     // What ships though no part names it: merged since the last release.
     let since = match since {
-        Some(s) => Some(s),
+        Some(s) => Some((s.clone(), read!(io, gh.published(&s)))),
         None => read!(io, gh.latest_release()),
     };
     match since {
-        Some(since) => {
-            let at = read!(io, gh.published_at(&since));
-            let merged = read!(io, gh.merged_since(&at));
+        Some((since, at)) => {
+            let merged = match gh.merged_since(at) {
+                Ok(m) => m,
+                Err(f) if f.outcome == tehas_ports::Outcome::Unread(tehas_ports::Unread::Cut) => {
+                    return failed(
+                        io,
+                        &format!(
+                            "more than {MERGED_MAX} pull requests merged since {since}: what ships untracked is not read; name a later tag with --since"
+                        ),
+                    );
+                }
+                Err(f) => return failed(io, &f.line()),
+            };
             for line in untracked(&merged, &covered) {
                 let _ = writeln!(io.out, "{line}");
             }
-            let _ = writeln!(io.out, "since     {since} ({at})");
+            let _ = writeln!(io.out, "since     {since} ({})", stamp(at));
         }
         None => {
             let _ = writeln!(io.out, "since     no earlier release");
@@ -723,7 +789,7 @@ fn show(tracker: u64, rest: &[String], gh: &dyn Tracker, io: &mut Io) -> Exit {
     }
 }
 
-fn take(tracker: u64, rest: &[String], gh: &dyn Tracker, mem: &dyn Memory, io: &mut Io) -> Exit {
+fn take(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: &mut Io) -> Exit {
     let n = match num(rest.first()) {
         Ok(n) => n,
         Err(why) => return refuse(io, &why),
@@ -732,7 +798,7 @@ fn take(tracker: u64, rest: &[String], gh: &dyn Tracker, mem: &dyn Memory, io: &
         return usage(io);
     };
     let epic = rest.get(2).map(String::as_str) == Some("--epic");
-    let title = read!(io, gh.title(tracker));
+    let title = read!(io, gh.text(tracker)).title;
     let kind = kind_of(&title);
     if kind.owners() {
         return refuse(
@@ -743,7 +809,16 @@ fn take(tracker: u64, rest: &[String], gh: &dyn Tracker, mem: &dyn Memory, io: &
             ),
         );
     }
-    let subs = sub_issues(&read!(io, gh.node(n))).len();
+    let part = read!(io, gh.parts(&[n]))
+        .pop()
+        .map_or(Part::Missing, |(_, p)| p);
+    let Some(t) = title_of(&part).map(str::to_owned) else {
+        return failed(
+            io,
+            &format!("#{n}: no issue or pull request of that number"),
+        );
+    };
+    let subs = sub_issues(&part).len();
     if subs > 0 && !epic {
         return refuse(
             io,
@@ -756,25 +831,26 @@ fn take(tracker: u64, rest: &[String], gh: &dyn Tracker, mem: &dyn Memory, io: &
             &format!("#{n} is an epic and #{tracker} a patch: a patch takes single tickets"),
         );
     }
-    let body = read!(io, gh.body(tracker));
-    if parts_of(&body).contains(&n) {
-        let _ = writeln!(io.out, "#{n} is already a part");
-        return 0;
+    let wrote = rewrite(gh, tracker, io, |text, io| {
+        if parts_of(&text.body).contains(&n) {
+            let _ = writeln!(io.out, "#{n} is already a part");
+            return Plan::Stop(0);
+        }
+        Plan::Write {
+            title: None,
+            body: Some(take_body(&text.body, n, &t)),
+        }
+    });
+    match wrote {
+        Ok(Rewrote::Done) => {}
+        Ok(Rewrote::Stopped(exit)) | Err(exit) => return exit,
     }
-    let t = read!(io, gh.title(n));
-    read!(io, gh.set_body(tracker, &take_body(&body, n, &t)));
     mem.act(n, "release-take", &format!("#{tracker}: {reason}"));
     let _ = writeln!(io.out, "took #{n} into #{tracker}");
     0
 }
 
-fn drop_part(
-    tracker: u64,
-    rest: &[String],
-    gh: &dyn Tracker,
-    mem: &dyn Memory,
-    io: &mut Io,
-) -> Exit {
+fn drop_part(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: &mut Io) -> Exit {
     let n = match num(rest.first()) {
         Ok(n) => n,
         Err(why) => return refuse(io, &why),
@@ -782,65 +858,111 @@ fn drop_part(
     let Some(reason) = rest.get(1).filter(|r| !r.is_empty()) else {
         return usage(io);
     };
-    let title = read!(io, gh.title(tracker));
-    if kind_of(&title).owners() {
-        return refuse(
-            io,
-            &format!("#{tracker} is not a patch or minor release: the owner decides what is in it"),
-        );
-    }
-    let body = read!(io, gh.body(tracker));
-    if !parts_of(&body).contains(&n) {
-        return refuse(io, &format!("#{n} is not a part of #{tracker}"));
-    }
     let note = format!("- #{n}: {reason} ({})", io.today);
-    read!(io, gh.set_body(tracker, &drop_body(&body, n, &note)));
+    let wrote = rewrite(gh, tracker, io, |text, io| {
+        if kind_of(&text.title).owners() {
+            return Plan::Stop(refuse(
+                io,
+                &format!(
+                    "#{tracker} is not a patch or minor release: the owner decides what is in it"
+                ),
+            ));
+        }
+        if !parts_of(&text.body).contains(&n) {
+            return Plan::Stop(refuse(io, &format!("#{n} is not a part of #{tracker}")));
+        }
+        Plan::Write {
+            title: None,
+            body: Some(drop_body(&text.body, n, &note)),
+        }
+    });
+    match wrote {
+        Ok(Rewrote::Done) => {}
+        Ok(Rewrote::Stopped(exit)) | Err(exit) => return exit,
+    }
     mem.act(n, "release-drop", &format!("#{tracker}: {reason}"));
     let _ = writeln!(io.out, "moved #{n} out of #{tracker}");
     0
 }
 
-/// Checks the box of every part that is done; the line to print.
-fn tick(tracker: u64, gh: &dyn Tracker) -> Result<String, String> {
-    let body = gh.body(tracker)?;
-    let mut done = Vec::new();
-    for n in parts_of(&body) {
-        if state_line(n, &gh.node(n)?).starts_with(&format!("{n} done ")) {
-            done.push(n);
-        }
-    }
-    let ticked = tick_body(&body, &done);
-    if ticked
-        == join(
-            &lines(&body)
-                .iter()
-                .map(|l| (*l).to_owned())
-                .collect::<Vec<_>>(),
-        )
-    {
-        return Ok("nothing to tick".to_owned());
-    }
-    gh.set_body(tracker, &ticked)?;
-    let list: Vec<String> = done.iter().map(u64::to_string).collect();
-    Ok(format!("ticked: {}", list.join(" ")))
+/// The parts of `body` that are done, as one read of them says.
+fn done_parts(gh: &Tracker, body: &str) -> Result<Vec<u64>, Failed> {
+    Ok(gh
+        .parts(&parts_of(body))?
+        .into_iter()
+        .filter(|(n, p)| state_line(*n, p).starts_with(&format!("{n} done ")))
+        .map(|(n, _)| n)
+        .collect())
 }
 
-fn shipped(tracker: u64, rest: &[String], gh: &dyn Tracker, mem: &dyn Memory, io: &mut Io) -> Exit {
+/// The body as `lines` and `join` give it back, unchanged.
+fn same(body: &str) -> String {
+    join(
+        &lines(body)
+            .iter()
+            .map(|l| (*l).to_owned())
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Checks the box of every part that is done.
+fn tick(tracker: u64, gh: &Tracker, io: &mut Io) -> Exit {
+    let mut ticked = Vec::new();
+    let wrote = rewrite(gh, tracker, io, |text, io| {
+        let done = match done_parts(gh, &text.body) {
+            Ok(d) => d,
+            Err(f) => return Plan::Stop(failed(io, &f.line())),
+        };
+        let body = tick_body(&text.body, &done);
+        if body == same(&text.body) {
+            let _ = writeln!(io.out, "nothing to tick");
+            return Plan::Stop(0);
+        }
+        ticked = done;
+        Plan::Write {
+            title: None,
+            body: Some(body),
+        }
+    });
+    match wrote {
+        Ok(Rewrote::Done) => {}
+        Ok(Rewrote::Stopped(exit)) | Err(exit) => return exit,
+    }
+    let list: Vec<String> = ticked.iter().map(u64::to_string).collect();
+    let _ = writeln!(io.out, "ticked: {}", list.join(" "));
+    0
+}
+
+/// Ticks the parts that are done, moves them under `## Shipped in <tag>`
+/// and renames the tracker to the next version, in one edit.
+fn shipped(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: &mut Io) -> Exit {
     let (Some(tag), Some(next)) = (rest.first(), rest.get(1)) else {
         return usage(io);
     };
     if !is_version(tag) || !is_version(next) {
         return usage(io);
     }
-    let title = read!(io, gh.title(tracker));
-    if kind_of(&title).owners() {
-        return refuse(io, &format!("#{tracker} is not a patch or minor release"));
+    let wrote = rewrite(gh, tracker, io, |text, io| {
+        if kind_of(&text.title).owners() {
+            return Plan::Stop(refuse(
+                io,
+                &format!("#{tracker} is not a patch or minor release"),
+            ));
+        }
+        let done = match done_parts(gh, &text.body) {
+            Ok(d) => d,
+            Err(f) => return Plan::Stop(failed(io, &f.line())),
+        };
+        let old = version_in(&text.title).unwrap_or_default();
+        Plan::Write {
+            title: Some(text.title.replacen(old, next, 1)),
+            body: Some(shipped_body(&tick_body(&text.body, &done), tag)),
+        }
+    });
+    match wrote {
+        Ok(Rewrote::Done) => {}
+        Ok(Rewrote::Stopped(exit)) | Err(exit) => return exit,
     }
-    read!(io, tick(tracker, gh));
-    let body = read!(io, gh.body(tracker));
-    read!(io, gh.set_body(tracker, &shipped_body(&body, tag)));
-    let old = version_in(&title).unwrap_or_default();
-    read!(io, gh.set_title(tracker, &title.replacen(old, next, 1)));
     mem.act(
         tracker,
         "release-shipped",

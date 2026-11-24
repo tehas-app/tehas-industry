@@ -1210,7 +1210,6 @@ fn every_read_not_built_yet_is_unsupported_with_no_request() {
             .map(|_| ()),
         h.tags(ALL_MAX).map(|_| ()),
         h.releases(ALL_MAX).map(|_| ()),
-        h.latest_release().map(|_| ()),
         h.download(&tag, &file, 10, &mut sink),
         h.archive(&commit(HEAD), 10, &mut sink),
         h.changed(None).map(|_| ()),

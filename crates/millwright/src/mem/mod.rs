@@ -591,11 +591,12 @@ fn table(header: &[&str], rows: &[Vec<String>], show: bool) -> String {
 
 /// Runs one verb: `args` are what follows `mem`, and `github` what `ask`
 /// reads an ask's issue and pull request through. Returns what it prints on
-/// standard output.
+/// standard output; a warning of a verb that goes on goes to `err`.
 pub fn run(
     args: &[String],
     settings: &Settings,
     github: &dyn subject::Subjects,
+    err: &mut dyn std::io::Write,
 ) -> Result<String, Stop> {
     let Some((verb, rest)) = args.split_first() else {
         return Err(Stop::usage());
@@ -636,7 +637,7 @@ pub fn run(
         }
         _ => None,
     };
-    let out = run_verb(&db, settings, github, verb)?;
+    let out = run_verb(&db, settings, github, verb, err)?;
     match strays {
         Some(read) => strays::checked(&db, settings, &read, out),
         None => Ok(out),
@@ -658,6 +659,7 @@ fn run_verb(
     settings: &Settings,
     github: &dyn subject::Subjects,
     verb: Verb,
+    err: &mut dyn std::io::Write,
 ) -> Result<String, Stop> {
     match verb {
         Verb::Init => Ok(String::new()),
@@ -665,7 +667,7 @@ fn run_verb(
         Verb::Lesson(l) => lesson::run(db, settings, l),
         Verb::Recall(r) => recall::run(db, settings, &r),
         Verb::Export(min) => recall::export(db, settings, min),
-        Verb::Ask(a) => ask::run(db, settings, github, a),
+        Verb::Ask(a) => ask::run(db, settings, github, a, err),
         Verb::Hold(h) => hold::run(db, settings, h),
         Verb::Triage(t) => triage::run(db, settings, t),
         Verb::Audit(a) => audit::run(db, settings, a),

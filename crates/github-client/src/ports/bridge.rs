@@ -108,9 +108,20 @@ impl Handles {
         self.site.ticket_writes(by, self.caller)
     }
 
+    /// A blueprints handle for `by`.
+    pub fn blueprints(&self, by: &Actor) -> Got<Box<dyn Blueprints + Send>> {
+        self.site.blueprints(by, self.caller)
+    }
+
     /// An identity handle for `by`.
     pub fn identity(&self, by: &Actor) -> Got<Box<dyn Identity + Send>> {
         self.site.identity(by, self.caller)
+    }
+
+    /// A blueprint writes handle for `by`: the release tracker's edit
+    /// (slice 15).
+    pub fn blueprint_writes(&self, by: &Actor) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.site.blueprint_writes(by, self.caller)
     }
 }
 

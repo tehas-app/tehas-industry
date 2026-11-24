@@ -1,5 +1,6 @@
 //! `CodeHost::recent_tags` and `recent_releases` on GitHub (ports P3): a
-//! page of the newest, with `more` exact.
+//! page of the newest, with `more` exact. Slice 15 adds `latest_release`
+//! on the same list of releases.
 //!
 //! Tags come from GraphQL, newest first by the date of the commit each
 //! names, the order GitHub keeps for them; that date is the tag's `at`, so
@@ -286,6 +287,38 @@ impl Handle {
                 }
                 if r.tag_name == tag.as_str() {
                     return release_of(r).map(Some);
+                }
+            }
+            if short {
+                return Ok(None);
+            }
+        }
+        Err(Outcome::Unread(Unread::Cut))
+    }
+
+    /// The newest release made that is published and no prerelease, from
+    /// the list of releases read a page of a hundred at a time, newest
+    /// made first: GitHub's own latest release, with no read by GitHub's
+    /// `latest`, whose 404 cannot tell no release from no project. A draft
+    /// and a prerelease are passed over. None when no release is one. Past
+    /// `RELEASE_PAGES_MAX` pages, `Unread(Cut)`, never a guess.
+    pub(crate) fn latest_release_of(&mut self) -> Result<Option<Release>, Outcome> {
+        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
+        let mut ids = BTreeSet::new();
+        for page in 1..=RELEASE_PAGES_MAX {
+            let read: Vec<RestRelease> =
+                self.rest_read(releases_path(&owner, &name, PAGE, page))?;
+            let short = (read.len() as u32) < PAGE;
+            for r in read {
+                if !ids.insert(r.id) {
+                    return Err(Outcome::Unread(Unread::Inconsistent));
+                }
+                if !r.draft && !r.prerelease {
+                    let release = release_of(r)?;
+                    if release.published.is_none() {
+                        return Err(malformed());
+                    }
+                    return Ok(Some(release));
                 }
             }
             if short {

@@ -1014,3 +1014,18 @@ reviews::PAGE_MAX	I4 slice 13
 file_issue::Tracker	I4 slice 12
 file_issue::is_private	I4 slice 12
 \bTracks\b	I4 slice 12
+
+# I4 slice 15: the millwright's release tracker and an ask's subjects read
+# and write through tehas's ports, so the tracker's GitHub trait over Gh,
+# its queries and the subjects' query and its answer's parse go.
+\bTrackerGh\b	I4 slice 15
+impl Subjects for Gh	I4 slice 15
+\bsubjects_query\b	I4 slice 15
+\bSUBJECTS_PER_QUERY\b	I4 slice 15
+\bsubjects_of\b	I4 slice 15
+\bsubject_of\b	I4 slice 15
+\bPART_QUERY\b	I4 slice 15
+\bnewest_tag_query\b	I4 slice 15
+\bTAG_TARGET\b	I4 slice 15
+\bSEARCH_QUERY\b	I4 slice 15
+\btag_query\b	I4 slice 15

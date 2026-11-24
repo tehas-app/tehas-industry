@@ -8,9 +8,10 @@
 //! for bodies gives each digest its body and what it says it closes: a body
 //! and a comment are read without our markers by slice 5's reader (I4,
 //! slice 4b). Slice 10 adds `compare`, `resolve_tag` and `release`, the
-//! reads its writes stand on (`refs`, `recent`). Every other read answers
-//! `Refused(Unsupported)` before any request, as slice 2 answers a read not
-//! built yet. GitHub's GraphQL answers no anonymous question, so an
+//! reads its writes stand on (`refs`, `recent`); slice 15 adds
+//! `latest_release`, the millwright's release tracker's (`recent`). Every
+//! other read answers `Refused(Unsupported)` before any request, as slice 2
+//! answers a read not built yet. GitHub's GraphQL answers no anonymous question, so an
 //! anonymous handle reads `facts`, `file`, `checks`, `compare`,
 //! `resolve_tag` and `release` alone.
 //!
@@ -412,8 +413,12 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
+    /// The list of releases, a REST call a page of a hundred, newest made
+    /// first, until the first that is published and no prerelease
+    /// (`recent`), as GitHub's own latest release is.
     fn latest_release(&mut self) -> Got<Option<Release>> {
-        self.not_yet()
+        let answer = self.within().and_then(|()| self.latest_release_of());
+        self.answered(answer)
     }
 
     /// The list of releases, a REST call a page of a hundred, drafts

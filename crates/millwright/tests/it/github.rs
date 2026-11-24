@@ -6,8 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use millwright::github::{Gh, GitHub, TrackerGh, api_root};
-use millwright::release::Tracker as _;
+use millwright::github::{Gh, GitHub, api_root};
 use testing::fake_http::Answer;
 use testing::{TestDir, write_exe};
 
@@ -332,40 +331,6 @@ fn a_label_that_is_not_on_the_issue_is_gone_already() {
     let e =
         GitHub::remove_label(&gh, "acme/acme-web", 404, "tehas:millwright-escalated").unwrap_err();
     assert!(e.starts_with("GitHub answered 500 "), "{e}");
-}
-
-#[test]
-fn the_tracker_reads_releases_through_rest_and_merges_through_search() {
-    let fake = testing::fake_http::start_with(|a| match a.line().as_str() {
-        "GET /repos/acme/acme-web/releases?per_page=20" => Answer::new(
-            200,
-            r#"[{"tag_name":"v2.0.0-rc.1","prerelease":true},{"tag_name":"v1.9.0","draft":true},{"tag_name":"v1.8.0"}]"#,
-        ),
-        "GET /repos/acme/acme-web/releases/tags/v1.8.0" => {
-            Answer::new(200, r#"{"published_at":"2026-11-01T00:00:00Z"}"#)
-        }
-        "GET /repos/acme/acme-web/issues/5" => Answer::new(200, r#"{"title":"t","body":null}"#),
-        _ => Answer::new(
-            200,
-            r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[{"number":4,"title":"p","closingIssuesReferences":{"nodes":[{"number":2}]}}]}}}"#,
-        ),
-    });
-    let t = TrackerGh::new(
-        Gh::new(TOKEN.to_owned()).with_api(&fake.url),
-        "acme/acme-web",
-    );
-    assert_eq!(t.latest_release().unwrap().as_deref(), Some("v1.8.0"));
-    assert_eq!(t.published_at("v1.8.0").unwrap(), "2026-11-01T00:00:00Z");
-    assert_eq!(t.body(5).unwrap(), "", "no body is an empty one");
-    let merged = t.merged_since("2026-11-01T00:00:00Z").unwrap();
-    assert_eq!(merged.len(), 1);
-    assert_eq!((merged[0].number, merged[0].closes.clone()), (4, vec![2]));
-    let search = &fake.seen()[3];
-    let body: serde_json::Value = serde_json::from_str(&search.body).unwrap();
-    assert_eq!(
-        body["variables"]["q"],
-        "repo:acme/acme-web is:pr is:merged merged:>=2026-11-01T00:00:00Z"
-    );
 }
 
 #[test]

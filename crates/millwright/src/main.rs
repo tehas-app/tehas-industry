@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use millwright::approvals;
 use millwright::factory;
 use millwright::file_issue;
-use millwright::github::{Gh, GitHub, TrackerGh};
+use millwright::github::{Gh, GitHub};
 use millwright::hold;
 use millwright::mem;
 use millwright::overlap;
@@ -415,8 +415,12 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
 /// memory is opened (rule 2); then the verb, whose arguments are all checked
 /// before it writes.
 fn mem_verb(args: &[String]) -> ExitCode {
+    let operator = Operator::default();
+    let subjects = mem::subject::SiteSubjects::new(tehas_ports::Actor::Operator, move |repo| {
+        operator.site_of(repo)
+    });
     let done = mem::Settings::read(|k| std::env::var(k).ok())
-        .and_then(|s| mem::run(args, &s, &Gh::ambient()));
+        .and_then(|s| mem::run(args, &s, &subjects, &mut std::io::stderr()));
     match done {
         Ok(out) => {
             print!("{out}");
@@ -484,8 +488,9 @@ struct Operator {
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<dyn tehas_ports::Site>>>,
 }
 
-impl file_issue::Places for Operator {
-    fn site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+impl Operator {
+    /// The site of `repo`, made once.
+    fn site_of(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
         let mut sites = self.sites.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(site) = sites.get(repo) {
             return Ok(std::sync::Arc::clone(site));
@@ -502,6 +507,12 @@ impl file_issue::Places for Operator {
             github_client::ports::operator_site("industry-millwright", repo, token, Some(&api))?;
         sites.insert(repo.to_owned(), std::sync::Arc::clone(&site));
         Ok(site)
+    }
+}
+
+impl file_issue::Places for Operator {
+    fn site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        self.site_of(repo)
     }
 
     fn actor(&self) -> tehas_ports::Actor {
@@ -575,8 +586,15 @@ impl release::Memory for MwMem {
     }
 }
 
+/// The release tracker reads and writes as the operator's own `gh` login,
+/// on the repository's site (I4 slice 15), made when the verb first reaches
+/// GitHub.
 fn release_verb(r: &Release) -> ExitCode {
-    let gh = TrackerGh::new(Gh::ambient(), &r.repo);
+    let operator = Operator::default();
+    let repo = r.repo.clone();
+    let gh = release::Tracker::new(tehas_ports::Actor::Operator, move || {
+        operator.site_of(&repo)
+    });
     let now = now();
     let today = chrono::DateTime::from_timestamp(now, 0)
         .map(|d| d.format("%Y-%m-%d").to_string())

@@ -8,12 +8,12 @@ use tehas_ports::Caller;
 /// The engineer's pass: merged changes, scores and findings.
 pub const ENGINEER: Caller = Caller::new("engineer.pass");
 /// The millwright's pass over a factory's queue and stopped runs.
-pub(crate) const MILLWRIGHT: Caller = Caller::new("millwright.pass");
+pub const MILLWRIGHT: Caller = Caller::new("millwright.pass");
 /// The millwright's `file-issue`: a finding searched for, filed or
 /// commented on in the backlog, and a component's visibility.
 pub const FILE_ISSUE: Caller = Caller::new("millwright.file-issue");
 /// The millwright's release of a factory's product.
-pub(crate) const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
+pub const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
 /// The workshop's sync of a factory's queue.
 pub(crate) const WORKSHOP_SYNC: Caller = Caller::new("workshop.sync");
 /// A workshop page a person opened.
