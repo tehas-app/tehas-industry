@@ -39,6 +39,9 @@
 )]
 
 mod blueprints;
+// The board and the cache of its reads (slice 9).
+mod board;
+mod board_cache;
 mod bridge;
 mod callers;
 mod code_host;

@@ -46,7 +46,7 @@ pub(crate) enum Take {
 }
 
 impl Take {
-    fn of(depth: Depth) -> Take {
+    pub(crate) fn of(depth: Depth) -> Take {
         match depth {
             Depth::Cut { notes } => Take::Last {
                 n: u32::from(notes),
@@ -63,7 +63,7 @@ impl Take {
     }
 
     /// The arguments of the first page.
-    fn first_page(self) -> String {
+    pub(crate) fn first_page(self) -> String {
         match self {
             Take::Last { n, .. } => format!("last: {}", n.clamp(1, PAGE as u32)),
             Take::All { .. } => "first: 100".to_owned(),
@@ -72,7 +72,7 @@ impl Take {
 }
 
 /// A page of comments, the issue's count and its update time beside it.
-fn comments_page(args: &str) -> String {
+pub(crate) fn comments_page(args: &str) -> String {
     format!(
         "updatedAt comments({args}) {{ totalCount pageInfo {{ hasNextPage endCursor hasPreviousPage startCursor }} nodes {{ {} }} }}",
         comment_fields()
@@ -136,23 +136,23 @@ struct OnIssue {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct BlueprintNode {
-    title: String,
-    body: String,
-    state: String,
-    url: String,
-    created_at: String,
-    last_edited_at: Option<String>,
-    author_association: Option<String>,
-    author: Option<Who>,
-    editor: Option<Who>,
+pub(crate) struct BlueprintNode {
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) state: String,
+    pub(crate) url: String,
+    pub(crate) created_at: String,
+    pub(crate) last_edited_at: Option<String>,
+    pub(crate) author_association: Option<String>,
+    pub(crate) author: Option<Who>,
+    pub(crate) editor: Option<Who>,
     #[serde(flatten)]
-    comments: CommentsNode,
+    pub(crate) comments: CommentsNode,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CommentsNode {
+pub(crate) struct CommentsNode {
     updated_at: String,
     comments: Page<CommentNode>,
 }
@@ -179,7 +179,7 @@ struct BodyNode {
 /// An edit whose editor GitHub no longer gives, a deleted account, is
 /// GitHub's own name for one, `ghost`, of no kind the site says, as
 /// tehas reads it: never unedited, and never the factory's.
-fn edited(
+pub(crate) fn edited(
     when: Option<&str>,
     who: Option<&Who>,
     bot: Option<u64>,
@@ -283,7 +283,7 @@ impl Items {
 
     /// The comments `take` takes of blueprint `no`, from `first`, the
     /// first page with the issue's update time, and the pages after it.
-    fn comments_of(
+    pub(crate) fn comments_of(
         &mut self,
         no: BlueprintNo,
         take: Take,

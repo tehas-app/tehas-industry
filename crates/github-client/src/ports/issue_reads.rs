@@ -138,7 +138,7 @@ pub(crate) struct Typed {
     #[serde(rename = "__typename")]
     pub(crate) kind: String,
     #[serde(flatten)]
-    rest: serde_json::Map<String, serde_json::Value>,
+    pub(crate) rest: serde_json::Map<String, serde_json::Value>,
 }
 
 /// What every issue answer names first: whose and which it is.
@@ -350,7 +350,11 @@ impl Items {
     /// `send_as_actor`, which picks its credential and the holder it
     /// spends, and GitHub's answer whole. GitHub's GraphQL takes no
     /// anonymous reader: nothing is sent for one.
-    fn send<S: AsRef<str>>(&mut self, doc: &str, vars: &[(S, Var)]) -> Got<crate::Answer> {
+    pub(crate) fn send<S: AsRef<str>>(
+        &mut self,
+        doc: &str,
+        vars: &[(S, Var)],
+    ) -> Got<crate::Answer> {
         if matches!(self.h.cred, Cred::Anonymous) {
             return Err(Outcome::Refused(Refusal::Unsupported));
         }
