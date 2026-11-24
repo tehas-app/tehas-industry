@@ -89,16 +89,16 @@ pub const USAGE: &str = queue::fill!(
                                           so the workshop offers them as buttons.
                                           --pr names the pull request it is
                                           about. The issue and the pull request
-                                          are read on GitHub first: a CLOSED
+                                          are read on GitHub first: a closed
                                           issue, or one not read, is refused
-                                          (1); a MERGED pull request is said
+                                          (1); a merged pull request is said
   ask open [--all|--limit <n>]            this factory's unanswered asks whose
                                           work is not done, one a line: id,
                                           time, issue, question and options,
                                           separated by a tab. Each ask's issue
                                           and pull request are read on GitHub:
-                                          one whose issue is CLOSED or whose
-                                          pull request is MERGED is not shown
+                                          one whose issue is closed or whose
+                                          pull request is merged is not shown
                                           but named on a line in brackets, and
                                           so is one not read, which exits 1.
                                           The newest 20, text cut, and a last

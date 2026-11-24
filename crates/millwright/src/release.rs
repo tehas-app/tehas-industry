@@ -18,7 +18,8 @@ use std::io::Write;
 use tehas_ports::{Act, At, Mark, State};
 
 pub use tracker::{
-    Closer, Edited, Failed, MERGED_MAX, Merged, Part, Published, Stands, TAGS_DATED, Text, Tracker,
+    Closer, Edited, Failed, MERGED_COUNTED, MERGED_MAX, Merged, Part, Published, Stands,
+    TAGS_DATED, Text, Tracker,
 };
 
 pub const USAGE: &str = "Usage: MW_FACTORY=<name> release <verb> [args]
@@ -53,8 +54,9 @@ pub const STUCK_AFTER_MINUTES: u64 = 60;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagFacts {
     pub name: String,
-    /// When the code host says the tag was made (GitHub: the date of the
-    /// commit it names). Read only while there is no published release.
+    /// When the tag was made: an annotated tag's tagger date; none for a
+    /// lightweight tag, which is never read as stuck. Read only while there
+    /// is no published release.
     pub made: Option<At>,
     pub release: Option<Published>,
 }
@@ -110,7 +112,7 @@ pub fn tag_reading(
         return (
             TagState::NotRead,
             format!(
-                "not-read {}: the code host gives no time it was made",
+                "not-read {}: no time of its own (a lightweight tag), so its age is not known",
                 t.name
             ),
         );
@@ -592,6 +594,10 @@ enum Plan {
     },
     /// Nothing to write; the verb ends with this exit.
     Stop(Exit),
+    /// What the edit would write is there already, as a run whose answer
+    /// was lost may have left it: nothing to write, and the verb ends as
+    /// done, its memory logged.
+    Already,
 }
 
 /// How an edit of the tracker ended.
@@ -600,6 +606,21 @@ enum Rewrote {
     Done,
     /// The plan wrote nothing; its exit.
     Stopped(Exit),
+    /// What the edit would write was there already.
+    Already,
+}
+
+/// Whether a failed edit may have been written all the same: its request
+/// went out and no answer that reads came back.
+fn may_have_landed(o: &tehas_ports::Outcome) -> bool {
+    use tehas_ports::{Outcome, Sent};
+    matches!(
+        o,
+        Outcome::Unavailable {
+            sent: Sent::Maybe,
+            ..
+        } | Outcome::Unread(_)
+    )
 }
 
 /// Reads tracker `n`, plans the edit from what it read, and writes it held
@@ -620,10 +641,20 @@ fn rewrite(
         let (title, body) = match plan(&text, io) {
             Plan::Write { title, body } => (title, body),
             Plan::Stop(exit) => return Ok(Rewrote::Stopped(exit)),
+            Plan::Already => return Ok(Rewrote::Already),
         };
         match gh.edit(n, title, body, text.revision.clone()) {
             Ok(Edited::Done) => return Ok(Rewrote::Done),
             Ok(Edited::Changed) => continue,
+            Err(f) if may_have_landed(&f.outcome) => {
+                return Err(failed(
+                    io,
+                    &format!(
+                        "{}: it may have been written; run the verb again, which finds what was written",
+                        f.line()
+                    ),
+                ));
+            }
             Err(f) => return Err(failed(io, &f.line())),
         }
     }
@@ -703,19 +734,83 @@ fn tag_facts(gh: &Tracker, name: Option<&str>) -> Result<TagFacts, Failed> {
         Some(n) => (gh.resolve(n)?, None),
         None => {
             let t = gh.last_tag()?;
-            (t.name, t.at)
+            (t.name, Some(t.at))
         }
     };
     let release = gh.release_of(&tag)?;
     let made = match (&release, made) {
-        (Some(Published { at: Some(_) }), m) | (_, m @ Some(_)) => m,
-        _ => Some(gh.made(&tag)?),
+        (Some(Published { at: Some(_) }), m) => m.flatten(),
+        (_, Some(m)) => m,
+        (_, None) => gh.made(&tag)?,
     };
     Ok(TagFacts {
         name: tag.as_str().to_owned(),
         made,
         release,
     })
+}
+
+/// When `--since <tag>` starts: its release's publication, or, with none
+/// published, when the tag itself was made. A lightweight tag with no
+/// published release has no time to start from.
+fn since_of(gh: &Tracker, name: &str) -> Result<At, String> {
+    let tag = gh.resolve(name).map_err(|f| f.line())?;
+    if let Some(Published { at: Some(at) }) = gh.release_of(&tag).map_err(|f| f.line())? {
+        return Ok(at);
+    }
+    gh.made(&tag).map_err(|f| f.line())?.ok_or_else(|| {
+        format!(
+            "since {name}: a lightweight tag with no published release has no time to start from"
+        )
+    })
+}
+
+/// What `show` read of the pull requests merged since: the list, or why
+/// it was not read whole, a line that never stops the verb.
+enum MergedRead {
+    Read(Vec<Merged>),
+    NotRead(String),
+}
+
+/// The pull requests merged since `at`, at most [`MERGED_MAX`]. Past it,
+/// a second read up to [`MERGED_COUNTED`] tells how many merged from more
+/// changed than one read takes. A list that moved while it was read is read
+/// once more. Any other failure is the verb's.
+fn merged_read(gh: &Tracker, at: At, since: &str) -> Result<MergedRead, Failed> {
+    use tehas_ports::{Outcome, Unread};
+    let cut = Outcome::Unread(Unread::Cut);
+    let moved = Outcome::Unread(Unread::Inconsistent);
+    for again in [false, true] {
+        match gh.merged_since(at, MERGED_MAX) {
+            Ok(m) => return Ok(MergedRead::Read(m)),
+            Err(f) if f.outcome == moved && !again => {}
+            Err(f) if f.outcome == moved => {
+                return Ok(MergedRead::NotRead(format!(
+                    "the pull requests merged since {since} moved while they were read, twice"
+                )));
+            }
+            Err(f) if f.outcome == cut => {
+                let why = match gh.merged_since(at, MERGED_COUNTED) {
+                    Ok(m) => format!(
+                        "more than {MERGED_MAX} merged since {since} ({} in all)",
+                        m.len()
+                    ),
+                    Err(f) if f.outcome == cut => format!(
+                        "more pull requests changed since {since} than one read of the code host takes"
+                    ),
+                    Err(f) => format!(
+                        "more than {MERGED_MAX} merged since {since}; counting them: {}",
+                        f.line()
+                    ),
+                };
+                return Ok(MergedRead::NotRead(why));
+            }
+            Err(f) => return Err(f),
+        }
+    }
+    Ok(MergedRead::NotRead(format!(
+        "the pull requests merged since {since} were not read"
+    )))
 }
 
 fn show(tracker: u64, rest: &[String], gh: &Tracker, io: &mut Io) -> Exit {
@@ -749,26 +844,25 @@ fn show(tracker: u64, rest: &[String], gh: &Tracker, io: &mut Io) -> Exit {
         let _ = writeln!(io.out, "moved-out #{n}");
     }
     // What ships though no part names it: merged since the last release.
+    // A list not read whole is said and never stops the verdict below.
     let since = match since {
-        Some(s) => Some((s.clone(), read!(io, gh.published(&s)))),
+        Some(s) => match since_of(gh, &s) {
+            Ok(at) => Some((s, at)),
+            Err(why) => return failed(io, &why),
+        },
         None => read!(io, gh.latest_release()),
     };
     match since {
         Some((since, at)) => {
-            let merged = match gh.merged_since(at) {
-                Ok(m) => m,
-                Err(f) if f.outcome == tehas_ports::Outcome::Unread(tehas_ports::Unread::Cut) => {
-                    return failed(
-                        io,
-                        &format!(
-                            "more than {MERGED_MAX} pull requests merged since {since}: what ships untracked is not read; name a later tag with --since"
-                        ),
-                    );
+            match read!(io, merged_read(gh, at, &since)) {
+                MergedRead::Read(merged) => {
+                    for line in untracked(&merged, &covered) {
+                        let _ = writeln!(io.out, "{line}");
+                    }
                 }
-                Err(f) => return failed(io, &f.line()),
-            };
-            for line in untracked(&merged, &covered) {
-                let _ = writeln!(io.out, "{line}");
+                MergedRead::NotRead(why) => {
+                    let _ = writeln!(io.out, "untracked not-read: {why}");
+                }
             }
             let _ = writeln!(io.out, "since     {since} ({})", stamp(at));
         }
@@ -798,17 +892,6 @@ fn take(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: &mut 
         return usage(io);
     };
     let epic = rest.get(2).map(String::as_str) == Some("--epic");
-    let title = read!(io, gh.text(tracker)).title;
-    let kind = kind_of(&title);
-    if kind.owners() {
-        return refuse(
-            io,
-            &format!(
-                "#{tracker} is a {} release: the owner decides what is in it",
-                kind.word()
-            ),
-        );
-    }
     let part = read!(io, gh.parts(&[n]))
         .pop()
         .map_or(Part::Missing, |(_, p)| p);
@@ -819,22 +902,33 @@ fn take(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: &mut 
         );
     };
     let subs = sub_issues(&part).len();
-    if subs > 0 && !epic {
-        return refuse(
-            io,
-            &format!("#{n} is an epic ({subs} parts): take it with --epic, into a minor only"),
-        );
-    }
-    if subs > 0 && kind == Kind::Patch {
-        return refuse(
-            io,
-            &format!("#{n} is an epic and #{tracker} a patch: a patch takes single tickets"),
-        );
-    }
+    // The tracker's kind is read on the same read the edit is held to.
     let wrote = rewrite(gh, tracker, io, |text, io| {
+        let kind = kind_of(&text.title);
+        if kind.owners() {
+            return Plan::Stop(refuse(
+                io,
+                &format!(
+                    "#{tracker} is a {} release: the owner decides what is in it",
+                    kind.word()
+                ),
+            ));
+        }
+        if subs > 0 && !epic {
+            return Plan::Stop(refuse(
+                io,
+                &format!("#{n} is an epic ({subs} parts): take it with --epic, into a minor only"),
+            ));
+        }
+        if subs > 0 && kind == Kind::Patch {
+            return Plan::Stop(refuse(
+                io,
+                &format!("#{n} is an epic and #{tracker} a patch: a patch takes single tickets"),
+            ));
+        }
         if parts_of(&text.body).contains(&n) {
             let _ = writeln!(io.out, "#{n} is already a part");
-            return Plan::Stop(0);
+            return Plan::Already;
         }
         Plan::Write {
             title: None,
@@ -842,11 +936,13 @@ fn take(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: &mut 
         }
     });
     match wrote {
-        Ok(Rewrote::Done) => {}
+        Ok(Rewrote::Done) => {
+            let _ = writeln!(io.out, "took #{n} into #{tracker}");
+        }
+        Ok(Rewrote::Already) => {}
         Ok(Rewrote::Stopped(exit)) | Err(exit) => return exit,
     }
     mem.act(n, "release-take", &format!("#{tracker}: {reason}"));
-    let _ = writeln!(io.out, "took #{n} into #{tracker}");
     0
 }
 
@@ -869,6 +965,10 @@ fn drop_part(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: 
             ));
         }
         if !parts_of(&text.body).contains(&n) {
+            if moved_of(&text.body).contains(&n) {
+                let _ = writeln!(io.out, "#{n} is already moved out of #{tracker}");
+                return Plan::Already;
+            }
             return Plan::Stop(refuse(io, &format!("#{n} is not a part of #{tracker}")));
         }
         Plan::Write {
@@ -877,11 +977,13 @@ fn drop_part(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: 
         }
     });
     match wrote {
-        Ok(Rewrote::Done) => {}
+        Ok(Rewrote::Done) => {
+            let _ = writeln!(io.out, "moved #{n} out of #{tracker}");
+        }
+        Ok(Rewrote::Already) => {}
         Ok(Rewrote::Stopped(exit)) | Err(exit) => return exit,
     }
     mem.act(n, "release-drop", &format!("#{tracker}: {reason}"));
-    let _ = writeln!(io.out, "moved #{n} out of #{tracker}");
     0
 }
 
@@ -925,7 +1027,7 @@ fn tick(tracker: u64, gh: &Tracker, io: &mut Io) -> Exit {
         }
     });
     match wrote {
-        Ok(Rewrote::Done) => {}
+        Ok(Rewrote::Done | Rewrote::Already) => {}
         Ok(Rewrote::Stopped(exit)) | Err(exit) => return exit,
     }
     let list: Vec<String> = ticked.iter().map(u64::to_string).collect();
@@ -960,7 +1062,7 @@ fn shipped(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: &m
         }
     });
     match wrote {
-        Ok(Rewrote::Done) => {}
+        Ok(Rewrote::Done | Rewrote::Already) => {}
         Ok(Rewrote::Stopped(exit)) | Err(exit) => return exit,
     }
     mem.act(

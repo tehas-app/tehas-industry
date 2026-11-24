@@ -213,13 +213,15 @@ fn the_latest_release_passes_over_a_draft_and_a_prerelease() {
     let o = run(&w, &Mem::default(), &["show", "100"]);
     assert!(o.out.contains("since     v1.2.0 ("), "{}", o.out);
     let o = run(&w, &Mem::default(), &["show", "100", "--since", "v1.2.9"]);
-    assert_eq!(o.code, 1);
     assert!(
-        o.err
-            .contains("the release of v1.2.9: the answer does not read"),
-        "a draft has no time it was published: {}",
-        o.err
+        o.out
+            .contains(&format!("since     v1.2.9 ({})", stamp(w.now()))),
+        "a tag whose release is a draft starts when the tag was made: {}",
+        o.out
     );
+    let o = run(&w, &Mem::default(), &["show", "100", "--since", "v9.9.9"]);
+    assert_eq!(o.code, 1);
+    assert!(o.err.contains("the tag v9.9.9: not found"), "{}", o.err);
 }
 
 #[test]
@@ -357,7 +359,13 @@ fn take_drop_and_tick_edit_only_parts_and_moved_out() {
     );
     assert!(!body(&w, 100).contains("the second"));
     let o = run(&w, &mem, &["drop", "100", "23", "twice"]);
-    assert_eq!(o.code, 64, "a part dropped is no longer one");
+    assert_eq!(
+        (o.code, o.out.as_str()),
+        (0, "#23 is already moved out of #100\n"),
+        "a drop found done, as a lost answer leaves it, is done"
+    );
+    let o = run(&w, &mem, &["drop", "100", "77", "never one"]);
+    assert_eq!(o.code, 64, "a number that was never a part");
 
     let o = run(
         &w,
@@ -378,7 +386,9 @@ fn take_drop_and_tick_edit_only_parts_and_moved_out() {
         mem.log(),
         [
             "act 25 release-take #100: an urgent fix",
+            "act 25 release-take #100: again",
             "act 23 release-drop #100: needs a schema change",
+            "act 23 release-drop #100: twice",
             "act 23 release-take #100: the schema change was dropped",
         ]
     );
@@ -584,7 +594,12 @@ fn an_edit_that_lost_twice_is_refused_with_nothing_written() {
         edit: edited_elsewhere(&w),
     });
     let mem = Mem::default();
-    let o = run_on(racing, &mem, w.now(), &["tick", "100"]);
+    let o = run_on(racing.clone(), &mem, w.now(), &["tick", "100"]);
+    assert_eq!(
+        *racing.made.lock().unwrap(),
+        2,
+        "two writes tried, the first and its one retry"
+    );
     assert_eq!(o.code, 1, "{}", o.out);
     assert_eq!(
         o.err,
@@ -601,17 +616,76 @@ fn more_than_200_merged_pull_requests_are_said_not_cut() {
         w = merged(w, n, "another", &[]);
     }
     let o = run(&w, &Mem::default(), &["show", "100"]);
-    assert_eq!(o.code, 1);
-    assert_eq!(
-        o.err,
-        "millwright: more than 200 pull requests merged since v1.2.0: what ships untracked is not read; name a later tag with --since\n"
-    );
+    assert_eq!(o.code, 1, "the parts' verdict: one is open: {}", o.err);
+    assert_eq!(o.err, "");
     assert!(
-        !o.out.contains("untracked"),
-        "no list cut at the bound: {}",
+        o.out.contains(
+            "untracked not-read: more than 200 merged since v1.2.0 (203 in all)\nsince     v1.2.0 ("
+        ),
+        "{}",
         o.out
     );
-    assert!(o.out.contains("part      23 running t23"), "{}", o.out);
+    assert!(!o.out.contains("untracked #"), "no list cut at the bound");
+    assert!(o.out.ends_with("tag       not yet: 1 of 2 parts open\n"));
+    let w = w.ticket(23, |t| t.closed(CloseReason::Done));
+    let o = run(&w, &Mem::default(), &["show", "100"]);
+    assert_eq!(o.code, 0, "the verdict stands without the list: {}", o.out);
+}
+
+/// The merged pull requests that moved while they were read are read once
+/// more; moved twice, the list is said not read and the verdict stands.
+#[test]
+fn merged_pull_requests_that_moved_while_read_are_read_once_more() {
+    let w = patch();
+    // The parts' read asks `changes` once (the open issues' closers).
+    let moving = |times: u32| -> Arc<dyn Site> {
+        Arc::new(
+            Faulty::new(FakeSite::new(&w))
+                .on(Op::CodeHost(CodeHostOp::Changes), Fault::Inconsistent)
+                .after(1)
+                .times(times),
+        )
+    };
+    let o = run_on(moving(1), &Mem::default(), w.now(), &["show", "100"]);
+    assert!(
+        o.out.contains("untracked #32 (closes -) chore b"),
+        "{}",
+        o.out
+    );
+    let o = run_on(moving(2), &Mem::default(), w.now(), &["show", "100"]);
+    assert_eq!(o.code, 1, "{}", o.err);
+    assert!(
+        o.out.contains(
+            "untracked not-read: the pull requests merged since v1.2.0 moved while they were read, twice"
+        ),
+        "{}",
+        o.out
+    );
+    assert!(o.out.ends_with("tag       not yet: 1 of 2 parts open\n"));
+}
+
+/// An edit whose answer was lost may have been written: said so, nothing
+/// logged; the run again finds it done and logs it.
+#[test]
+fn an_edit_that_may_have_landed_is_said_and_found_done_on_the_next_run() {
+    let w = patch();
+    let lost: Arc<dyn Site> = Arc::new(Faulty::new(FakeSite::new(&w)).on(
+        Op::Blueprints(tehas_ports::fake::BlueprintsOp::Edit),
+        Fault::TimeoutMaybe { applied: true },
+    ));
+    let mem = Mem::default();
+    let o = run_on(lost, &mem, w.now(), &["take", "100", "25", "urgent"]);
+    assert_eq!(o.code, 1);
+    assert!(
+        o.err
+            .contains("it may have been written; run the verb again"),
+        "{}",
+        o.err
+    );
+    assert!(mem.log().is_empty());
+    let o = run(&w, &mem, &["take", "100", "25", "urgent"]);
+    assert_eq!((o.code, o.out.as_str()), (0, "#25 is already a part\n"));
+    assert_eq!(mem.log(), ["act 25 release-take #100: urgent"]);
 }
 
 #[test]

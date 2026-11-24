@@ -1,8 +1,8 @@
 //! [`Subjects`] through tehas's ports (I4 slice 15): one pass of
 //! `github_client::ports::blocking` over the repository's site, as the
 //! site's actor, counted under `MILLWRIGHT`. `what_are` says what each
-//! number is; the issues are read by `several`, with the closer, and the
-//! pull requests by `changes`, which gives each its `updated`. Each number
+//! number is; the issues are read by `several` and the pull requests by
+//! `changes`, which gives each its `updated`. Each number
 //! keeps its own answer: one that failed fails alone, and a read that
 //! failed whole fails every number it was to answer.
 
@@ -121,18 +121,18 @@ fn read(h: &Handles, by: &Actor, numbers: &[u64], site: &dyn Site) -> Read {
         }
     }
     let keys: Vec<TicketKey> = issues.iter().map(|(_, k)| k.clone()).collect();
-    for (key, digest) in tickets.several_with_closers(&keys) {
+    for (key, digest) in tickets.several(&keys) {
         let Some((n, _)) = issues.iter().find(|(_, k)| *k == key) else {
             continue;
         };
         got.push((
             *n,
             digest
-                .map(|w| Subject {
+                .map(|d| Subject {
                     pull: false,
-                    is: issue_is(&w.digest.state),
-                    updated: w.digest.updated,
-                    marks: named(&w.digest.marks),
+                    is: issue_is(&d.state),
+                    updated: d.updated,
+                    marks: named(&d.marks),
                 })
                 .map_err(|o| o.line().to_owned()),
         ));

@@ -5,7 +5,7 @@
 use std::num::NonZeroU32;
 
 use tehas_ports::{
-    AccountId, Actor, BlueprintNo, ChangeNo, Cite, ItemName, Login, Mark, Outcome, Pool,
+    AccountId, Actor, At, BlueprintNo, ChangeNo, Cite, ItemName, Login, Mark, Outcome, Pool,
     ProjectName, Ref, Refusal, Relation, Standing, TicketKey, Unread, laws,
 };
 
@@ -28,12 +28,13 @@ fn tags_q(want: u32, after: Option<(&str, u32)>) -> Q {
     Q::ask(query, &ask)
 }
 
-/// A tag as GraphQL names it: lightweight on a commit, or annotated.
+/// A tag as GraphQL names it: lightweight on a commit, or annotated, its
+/// tagger dating it `date`. A lightweight tag carries no date.
 fn tag(name: &str, commit: &str, date: &str, annotated: bool) -> String {
-    let c = format!(r#"{{"__typename":"Commit","oid":"{commit}","committedDate":"{date}"}}"#);
+    let c = format!(r#"{{"__typename":"Commit","oid":"{commit}"}}"#);
     let target = if annotated {
         format!(
-            r#"{{"__typename":"Tag","oid":"9999999999999999999999999999999999999999","target":{c}}}"#
+            r#"{{"__typename":"Tag","oid":"9999999999999999999999999999999999999999","tagger":{{"date":"{date}"}},"target":{c}}}"#
         )
     } else {
         c
@@ -79,7 +80,15 @@ fn the_newest_tags_come_in_one_question_with_more_exact() {
         C2,
         "an annotated tag is peeled"
     );
-    assert!(took.items[0].at > took.items[1].at);
+    assert_eq!(
+        took.items[0].at,
+        Some(At::new(1_795_341_600)),
+        "an annotated tag is made when its tagger dated it"
+    );
+    assert_eq!(
+        took.items[1].at, None,
+        "a lightweight tag has no time of its own, never its commit's"
+    );
     p.all_asked();
     assert_eq!(p.calls(Pool::Priced), 1);
     let all = played(vec![tags_q(5, None).step(ok(&tags_page(
@@ -93,6 +102,35 @@ fn the_newest_tags_come_in_one_question_with_more_exact() {
         .expect("the tags");
     assert!(!took.more);
     assert_eq!(took.items.len(), 2);
+}
+
+/// An annotated tag made just now on an old commit is made now: the
+/// answer asks no commit date, and a tag object with no tagger date does
+/// not read.
+#[test]
+fn a_tags_time_is_its_taggers_never_its_commits() {
+    let made_now = tag("v3.0", C1, "2026-11-24T10:00:00Z", true);
+    let p = played(vec![tags_q(1, None).step(ok(&tags_page(
+        1,
+        None,
+        &[made_now],
+    )))]);
+    let took = p.code_host(&ours()).recent_tags(first(1)).expect("the tag");
+    assert_eq!(took.items[0].at, Some(At::new(1_795_514_400)));
+    assert!(
+        !tags_ask("acme", "web", 1).0.contains("committedDate"),
+        "no commit's date is asked"
+    );
+    let undated = r#"{"name":"v3.0","target":{"__typename":"Tag","oid":"9999999999999999999999999999999999999999","tagger":{"date":null},"target":{"__typename":"Commit","oid":"1111111111111111111111111111111111111111"}}}"#;
+    let p = played(vec![tags_q(1, None).step(ok(&tags_page(
+        1,
+        None,
+        &[undated.to_owned()],
+    )))]);
+    assert_eq!(
+        p.code_host(&ours()).recent_tags(first(1)).map(|_| ()),
+        Err(Outcome::Unread(Unread::Malformed))
+    );
 }
 
 #[test]

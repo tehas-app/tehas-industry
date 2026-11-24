@@ -2,9 +2,13 @@
 //! page of the newest, with `more` exact. Slice 15 adds `latest_release`
 //! on the same list of releases.
 //!
-//! Tags come from GraphQL, newest first by the date of the commit each
-//! names, the order GitHub keeps for them; that date is the tag's `at`, so
-//! a page is newest first by its own times. Releases come from REST, which
+//! Tags come from GraphQL, in the order GitHub keeps for them: newest
+//! first by the date of the commit each names. A tag's `at` is when the tag
+//! was made (tehas Decided 128): an annotated tag's tagger date, read from
+//! the tag object, and None for a lightweight tag, which records no time of
+//! its own. The commit's date is never a tag's `at`, so a page is newest
+//! first by GitHub's order, not by `at` where a tag was made long after its
+//! commit (slice 15). Releases come from REST, which
 //! lists them newest made first, drafts among them. A read of several
 //! pages holds together or is `Unread(Inconsistent)`: every tags page says
 //! the same total, and no tag or release is read twice.
@@ -23,7 +27,7 @@ use super::super::site::Handle;
 /// The most a page of GitHub's asks for.
 const PAGE: u32 = 100;
 
-const TAGS: &str = "query($owner: String!, $name: String!, $first: Int!, $after: String) { repository(owner: $owner, name: $name) { refs(refPrefix: \"refs/tags/\", first: $first, after: $after, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) { totalCount pageInfo { hasNextPage endCursor } nodes { name target { __typename oid ... on Commit { committedDate } ... on Tag { target { __typename oid ... on Commit { committedDate } } } } } } } }";
+const TAGS: &str = "query($owner: String!, $name: String!, $first: Int!, $after: String) { repository(owner: $owner, name: $name) { refs(refPrefix: \"refs/tags/\", first: $first, after: $after, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) { totalCount pageInfo { hasNextPage endCursor } nodes { name target { __typename oid ... on Tag { tagger { date } target { __typename oid } } } } } } }";
 
 /// The variables of one page of the tags question.
 #[derive(Serialize)]
@@ -110,10 +114,17 @@ struct Object {
     #[serde(rename = "__typename")]
     kind: String,
     oid: String,
-    #[serde(rename = "committedDate", default)]
-    committed: Option<String>,
+    /// An annotated tag's tagger: who made it, and when.
+    #[serde(default)]
+    tagger: Option<Tagger>,
     #[serde(default)]
     target: Option<Box<Object>>,
+}
+
+#[derive(Deserialize)]
+struct Tagger {
+    #[serde(default)]
+    date: Option<String>,
 }
 
 /// A release as GitHub's REST answers it.
@@ -152,19 +163,27 @@ fn at(text: &str) -> Result<At, Outcome> {
 }
 
 /// A tag in the port's words: the commit it names, an annotated tag
-/// peeled once. A tag of anything but a commit is no answer to read.
+/// peeled once, made when its tagger dated it; a lightweight tag has no
+/// time of its own. A tag of anything but a commit is no answer to read.
 fn tag_of(node: RefNode) -> Result<Tag, Outcome> {
     let name = TagName::new(node.name).map_err(|_| malformed())?;
-    let (commit, annotated) = match node.target.kind.as_str() {
-        "Commit" => (node.target, false),
-        "Tag" => match node.target.target {
-            Some(inner) if inner.kind == "Commit" => (*inner, true),
-            _ => return Err(malformed()),
-        },
+    let (commit, made, annotated) = match node.target.kind.as_str() {
+        "Commit" => (node.target.oid, None, false),
+        "Tag" => {
+            let made = node
+                .target
+                .tagger
+                .and_then(|t| t.date)
+                .ok_or_else(malformed)?;
+            match node.target.target {
+                Some(inner) if inner.kind == "Commit" => (inner.oid, Some(made), true),
+                _ => return Err(malformed()),
+            }
+        }
         _ => return Err(malformed()),
     };
-    let mut tag = Tag::new(name, CommitId::new(commit.oid).map_err(|_| malformed())?);
-    tag.at = commit.committed.as_deref().map(at).transpose()?;
+    let mut tag = Tag::new(name, CommitId::new(commit).map_err(|_| malformed())?);
+    tag.at = made.as_deref().map(at).transpose()?;
     tag.annotated = annotated;
     Ok(tag)
 }

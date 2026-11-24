@@ -1402,7 +1402,7 @@ fn the_subjects_keep_each_numbers_own_answer() {
     let faulty = |op: Op| -> Arc<dyn Site> {
         Arc::new(Faulty::new(FakeSite::new(&w)).on(op, Fault::Timeout))
     };
-    let partial = read(faulty(Op::Tickets(TicketsOp::SeveralWithClosers)));
+    let partial = read(faulty(Op::Tickets(TicketsOp::Several)));
     assert_eq!(partial[0], (1, Err("timed out before sending".to_owned())));
     assert!(
         matches!(&partial[1], (2, Ok(s)) if s.is == Is::Merged),

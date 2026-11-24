@@ -16,9 +16,13 @@ use tehas_ports::{
     TagName, TicketKey, TicketState, Unread,
 };
 
-/// The most pull requests `merged_since` reads. Past it the read is
-/// `Unread(Cut)`, which `show` says, never a list cut short.
+/// The most pull requests `show` reads merged since the last release. Past
+/// it the read is `Unread(Cut)`, which `show` says, never a list cut short.
 pub const MERGED_MAX: u32 = 200;
+
+/// The most a second read past [`MERGED_MAX`] takes, to tell how many
+/// merged from more changed than one read of the code host takes.
+pub const MERGED_COUNTED: u32 = 1000;
 
 /// The most open pull requests read for the ones that close the parts.
 const CLOSERS_MAX: u32 = 1000;
@@ -304,20 +308,20 @@ impl Tracker {
         })
     }
 
-    /// The pull requests merged at or after `at`, at most [`MERGED_MAX`]:
-    /// more is `Unread(Cut)`.
+    /// The pull requests merged at or after `at`, at most `most`: more is
+    /// `Unread(Cut)`.
     #[expect(
         clippy::field_reassign_with_default,
         reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
     )]
-    pub fn merged_since(&self, at: At) -> Result<Vec<Merged>, Failed> {
+    pub fn merged_since(&self, at: At, most: u32) -> Result<Vec<Merged>, Failed> {
         self.pass("the pull requests merged since", move |h, by| {
             let mut filter = ChangeFilter::default();
             filter.states = ChangeStates::Merged;
             filter.merged_since = Some(at);
             let found = h
                 .code_host(by)
-                .and_then(|mut c| c.changes(&filter, bound(MERGED_MAX)))
+                .and_then(|mut c| c.changes(&filter, bound(most)))
                 .map_err(Failed::of("the pull requests merged since"))?;
             Ok(found
                 .into_items()
@@ -331,7 +335,7 @@ impl Tracker {
         })
     }
 
-    /// The newest tag, with when the code host says it was made. A
+    /// The newest tag, with when it was made (None for a lightweight tag). A
     /// repository with no tag fails, `NotFound`.
     pub fn last_tag(&self) -> Result<Tag, Failed> {
         self.pass("the newest tag", |h, by| {
@@ -377,10 +381,10 @@ impl Tracker {
         })
     }
 
-    /// When the code host says `tag` was made, from the newest
-    /// [`TAGS_DATED`] tags. A tag older than those, or one the host gives
-    /// no time for, fails `Unread(Cut)`: its age is not known.
-    pub fn made(&self, tag: &TagName) -> Result<At, Failed> {
+    /// When `tag` was made, as the newest [`TAGS_DATED`] tags give it:
+    /// None for a tag with no time of its own (a lightweight tag). A tag
+    /// older than those fails `Unread(Cut)`: its age is not known.
+    pub fn made(&self, tag: &TagName) -> Result<Option<At>, Failed> {
         let what = format!("when {} was made", tag.as_str());
         let tag = tag.clone();
         self.pass(&what.clone(), move |h, by| {
@@ -394,7 +398,7 @@ impl Tracker {
                 .items
                 .into_iter()
                 .find(|t| t.name == tag)
-                .and_then(|t| t.at)
+                .map(|t| t.at)
                 .ok_or(Failed {
                     what,
                     outcome: Outcome::Unread(Unread::Cut),
