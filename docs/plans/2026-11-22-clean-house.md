@@ -95,7 +95,7 @@ findings merged into one row. "Public" means named in
 | `RETIRED_SECRETS` (INDUSTRY_GITHUB_APP_INSTALLATION, INDUSTRY_WORKSHOP_APP_KEY/CLIENT_ID/CLIENT_SECRET, INDUSTRY_CONCIERGE_APP_KEY, INDUSTRY_OAUTH_CLIENT_SECRET) and `INDUSTRY_MILLWRIGHT_TOKEN` | settings/src/lib.rs:1640-1665, 1709-1737, 1794-1801, 6088, 6117; xtask surface/mod.rs:72 | no | refused_names, foreman_secret, other_key_of FIXED, NOT_PUBLIC | Delete both, and fix the stale doc at lib.rs:1640. Keep the GH_TOKEN refusal, which is policy and not compat. Add them to retired.names. Done (#1598): 1.0 refused them in the shared layer at upgrade and in a factory's tokens at create, but `industry secrets set` took one and 1.0's upgrade read no factory's layer, so a 1.0.x host may still hold one. `settings::unused_secrets` lists all seven, and `industry upgrade` unsets them from every layer after the gates. `settings::is_unused_secret` refuses `[mcp] key_env` or a pool's `token_env` naming any name the upgrade unsets, so no live key is configured under one. Only the code names go in retired.names: the unset and the wizard's scrub still name the secrets. |
 | `OBSOLETE_INSTANCE` (TEHAS_GITHUB_APP_INSTALLATION, TEHAS_BOT_LOGIN, TEHAS_MILLWRIGHT_LOGIN), refused at load and stripped in with_app_id | settings/src/lib.rs:4743-4748, 5155-5161; provision create.rs:1059-1075 | no | factory load, with_app_id | Delete the constant and the filter term. Keep the TEHAS_GITHUB_APP_ID and MILLWRIGHT_APP filters. tehas 2.0's settings-rules check still refuses these names. Add them to retired.names. Done (#1598): 1.0's load refused the three in every factory's instance.env (settings lib.rs:4709 at v1.0.0), so no 1.0.x tree holds one. |
 | `TEHAS_FIXER_*` rename refusal | settings/src/lib.rs:5352-5358 | no | decides_in_env | Delete the loop. Add `TEHAS_FIXER_` to retired.names. Done (#1598): 1.0 refused these only in a factory millwright decides for, so another factory's instance.env may still hold one. The rewrite of a factory's instance.env (`settings::rewrite_instance_env`, from #1597) drops any `TEHAS_FIXER_<rest>` line too, with a cleaned fixture. |
-| `[workshop] host_label` accepted as "-host" with a note | settings/src/lib.rs:2769-2774, 4024-4049; xtask surface/mod.rs:73 | no | load_each (note only) | 1.0 accepts this key. `industry upgrade` removes it from industry.toml and reports that. Then delete the field and the block. retired.names already has the patterns (#1401). |
+| `[workshop] host_label` accepted as "-host" with a note | settings/src/lib.rs:2769-2774, 4024-4049; xtask surface/mod.rs:73 | no | load_each (note only) | 1.0 accepts this key. `industry upgrade` removes it from industry.toml and reports that. Then delete the field and the block. retired.names already has the patterns (#1401). Done (v2/i12-annex-12): the field, the note and the refusal went, so 2.0 refuses the key as unknown; #1581's rewrite takes a `"-host"` out first, and `settings check` judges the rewritten copy. |
 | `GH_CYCLE_TOKEN` (CYCLE_TOKEN): warned of, and filtered out of a factory's tokens | settings/src/lib.rs:1705-1707, 1746-1774; provision create.rs:2126-2160, 2501-2505; lifecycle.rs:913 | no | settings::obsolete, create::factory_tokens | See "Kept, and why". The warning goes. `industry upgrade` unsets the secret and reports it. The filter (or a refusal by name) stays until that runs, so the token is never pushed (hard rule 5). |
 | Stray old-press emitter in the terminal | workshop terminal.rs:174 | no | terminal chat | Goes with the terminal chat experiment (see Toggles). Done (#1671): `terminal::pick` was read only by the terminal routes, so it went whole with terminal.rs, by the owner's decision of 2026-11-22. |
 
@@ -176,7 +176,7 @@ findings merged into one row. "Public" means named in
 | MCP server: mcp::server, `[mcp]` settings, INDUSTRY_GATEWAY_KEY_MCP_CALLER | mcp server.rs, lib.rs:12; settings lib.rs:677, 1622, 5743; xtask surface/mod.rs:75; docs/mcp.md | no (building) | tests only | Decided by the owner, 2026-11-23: it was planned, not abandoned, and it goes. Keep mcp::records and the industry-mcp client. Done (#1605), by the owner's decision of 2026-11-23 to drop it: `mcp::server` and its tests, `api/mcp/`, `[mcp]` (`McpOptions`, `Settings::mcp`, the `mcp` feature word), `mcp_caller_key_env`, `other_key_of`, `is_mcp_key_env`, `MCP_KEY_MIN`, and `industry_loop::status::schedule` with `Schedule` and `SchedulePool`, which only the server read. 1.0 accepted `[mcp]`, so `industry upgrade` drops the table (`rewrite_industry`) and unsets `INDUSTRY_GATEWAY_KEY_MCP_CALLER` from every layer (`unused_secrets`). A factory named `mcp-caller` is refused, since the upgrade would unset its gateway key. The industry-mcp command, `mcp::Client` with its named reads and `mcp::records` stay. |
 | MW_MEM_SCRIPT test lever | millwright tests/it/mem.rs:6-66 | no | mem tests | Delete script() and its branches. Done (#1586). |
 | Small test-only helpers: set_releases, READING, SYNC_AFTER, is_client_id, age_of, CARDS_DAYS, issue_days, copy_to, names::caddyfile | workshop store.rs:545, achievements_kept.rs:31, 295; wizard tools.rs:32; patrol lib.rs:130; settings lib.rs:6825; industry usage_db.rs:464, host/names.rs:298; engineer store.rs:686 | no | tests | Delete. Point the host_names tests at caddyfile_of. Check that the patrol and wizard rules live elsewhere. Done (#1586): the wizard's last call keeps its rule in `last_schemas`, the patrol skill syncs on every patrol, and the panel's own `read_at` holds the older-of-two rule, now tested at the panel. |
-| xtask `Why::Old` entries and the variant | xtask surface/mod.rs:49-74 | no | cargo xtask surface, surface.rs | Remove each entry in its key's PR. Remove the variant last. |
+| xtask `Why::Old` entries and the variant | xtask surface/mod.rs:49-74 | no | cargo xtask surface, surface.rs | Remove each entry in its key's PR. Remove the variant last. Done (v2/i12-annex-12): the last two entries, `[disk] pause_*` and `[workshop] host_label`, went with their keys, and the variant with them. |
 
 ## Stale docs (not covered above)
 
@@ -390,6 +390,15 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     (`Rewrite::move_app_id`, from seven cleaned 1.0.x fixtures: only the
     secret, only the setting, both equal, both different, and the three
     refusals), and `unused_secrets` unsets it from every layer.
+    Done (v2/i12-annex-12) for `[disk] pause_*` and `[workshop] host_label`: settings
+    no longer parses them (`DiskFile`'s three pause fields and its notes,
+    `WorkshopFile::old_host_label` and its note and refusal), so 2.0
+    refuses each as an unknown key. #1581's rewrite takes them out of a
+    1.0.x tree and `settings check` judges the rewritten copy, so a 1.0.x
+    tree still passes, as a test with both keys shows. The keys stay off
+    retired.names, since the rewrite names them; the loader's names for
+    them are on it. `GH_CYCLE_TOKEN`'s warning is left for its own pull
+    request.
 13. **`[concierge.limits] filed_per_day` and the concierge filing
     remnants.** 2.0 contract: a public setting goes. Adds its rewrite and
     fixture to pull request 1's (dropped: the concierge files no issues).
@@ -425,7 +434,8 @@ contract" marks one that also adds to the "Changed in 2.0" section of
     status lines (skills-evolve first); the plans that target v1.1.0;
     solid-ui; "names as of" headers; the README's "Building" section; the
     serde default comments.
-20. **xtask `Why::Old`,** once no entry is left.
+20. **xtask `Why::Old`,** once no entry is left. Done (v2/i12-annex-12), with item 12's
+    last two keys.
 21. **The box parser and the old `held.clear` text,** at the pull that
     brings tehas#2843 (T12.2, T12.3). The answer path itself is done
     (#1580): industry answers only through `tehas answer` and reads
