@@ -77,11 +77,13 @@ impl Action {
     /// would count fewer starts. `answer` and `finish` are tehas's, never
     /// millwright's.
     pub fn of(a: MillwrightAction) -> Option<Action> {
+        // The port's words, apart from this enum's own.
+        use MillwrightAction as Port;
         match a {
-            MillwrightAction::Retry | MillwrightAction::Change => Some(Action::Retry),
-            MillwrightAction::Person => Some(Action::Person),
-            MillwrightAction::Ask => Some(Action::Ask),
-            MillwrightAction::Answer | MillwrightAction::Finish => None,
+            Port::Retry | Port::Change => Some(Action::Retry),
+            Port::Person => Some(Action::Person),
+            Port::Ask => Some(Action::Ask),
+            Port::Answer | Port::Finish => None,
         }
     }
 }

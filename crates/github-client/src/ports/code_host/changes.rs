@@ -788,16 +788,25 @@ impl Handle {
         since: Option<At>,
     ) -> Result<Vec<ChangeDigest>, Outcome> {
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
-        let filter = ChangeFilter {
-            states: ChangeStates::All,
-            updated_since: since,
-            ..ChangeFilter::default()
-        };
+        let filter = delta_filter(since);
         let (query, ask) = changes_ask(&owner, &name, &filter)?;
         let bound = Bound::new(DELTA_PAGES * PAGE as u32).ok_or_else(malformed)?;
         let (_, taken) = self.pulls_paged::<Node>(&filter, bound, &query, ask, DELTA_PAGES)?;
         Ok(taken.into_iter().map(|(d, ())| d).collect())
     }
+}
+
+/// The changes of every state updated at or after `since`: the delta's
+/// filter.
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
+)]
+fn delta_filter(since: Option<At>) -> ChangeFilter {
+    let mut filter = ChangeFilter::default();
+    filter.states = ChangeStates::All;
+    filter.updated_since = since;
+    filter
 }
 
 /// The most pages the code host's delta reads: ten thousand pull requests,

@@ -167,6 +167,12 @@ const TICKET: &str = "crates/queue/src/ticket.rs";
 const LEGACY: &str = "crates/github-client/src/legacy.rs";
 const MILESTONE: &str = "crates/queue/src/milestone.rs";
 const MARKER: &str = "crates/millwright/src/marker.rs";
+/// The adapter's reader of markers, which names the field of the
+/// millwright's question in the form 1.0 wrote it.
+const MARKER_TEXT: &str = "crates/github-client/src/ports/marker_text.rs";
+/// tehas's table of markers, vendored: the millwright's decision is its
+/// row, which the adapter writes (I4 slice 14).
+const MARKERS_TSV: &str = "vendor/tehas/host/markers.tsv";
 const RELEASE: &str = "crates/millwright/src/release.rs";
 const FLEET_UNLOCK: &str = "crates/fleet/src/unlock.rs";
 
@@ -262,6 +268,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         LEGACY,
         MILESTONE,
         MARKER,
+        MARKER_TEXT,
         RELEASE,
         FLEET_UNLOCK,
         settings::SOURCE,
@@ -293,7 +300,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
     }
     bridge(&code, &mut all)?;
     gateway(&code, &mut all)?;
-    github(&code, &mut all)?;
+    github(&code, root, &mut all)?;
     milestones(&code, &mut all)?;
     for w in code
         .str_list(factory_api::MODULES[0].0, "NEEDED")?
@@ -965,7 +972,7 @@ fn status_number(name: &str) -> Option<u16> {
 
 /// What industry writes on GitHub and posts elsewhere: its labels, its
 /// markers, how it knows a release's tracking issue, and the analytics copy.
-fn github(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
+fn github(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), String> {
     for l in code.str_list(TICKET, "industry::ALL")? {
         all.insert(format!("label {l}"));
     }
@@ -997,18 +1004,28 @@ fn github(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
         code.str_const(LEGACY, "BY")?,
     );
     all.insert(format!("marker {blocked}"));
-    for f in code.formats(MARKER, "line")? {
-        all.insert(format!(
-            "marker {}",
-            fill(&f, &BTreeMap::new(), &[("issue", "<n>"), ("", "<action>")])?
-        ));
-    }
-    for f in code.formats(MARKER, "asked_line")? {
-        all.insert(format!(
-            "marker {}",
-            fill(&f, &BTreeMap::new(), &[("key", "<key>")])?
-        ));
-    }
+    // The millwright's decision, as tehas's table writes it, and its
+    // question's mark in the form 1.0 wrote it, under the same word.
+    let table = std::fs::read_to_string(root.join(MARKERS_TSV))
+        .map_err(|e| format!("{MARKERS_TSV}: {e}"))?;
+    let row = table
+        .lines()
+        .find_map(|l| l.strip_prefix("Millwright\t"))
+        .and_then(|rest| rest.split('\t').next())
+        .ok_or_else(|| format!("{MARKERS_TSV}: no Millwright row"))?;
+    all.insert(format!(
+        "marker {}",
+        row.replace("{issue}", "<n>")
+            .replace("{action}", "<action>")
+    ));
+    let word = row
+        .strip_prefix(open.as_str())
+        .and_then(|rest| rest.split(' ').next())
+        .ok_or_else(|| format!("{MARKERS_TSV}: the Millwright row is not wrapped as {open:?}"))?;
+    all.insert(format!(
+        "marker {open}{word} {}=<key>{close}",
+        code.str_const(MARKER_TEXT, "ASKED_FIELD")?
+    ));
     for w in literals(code.function(MARKER, "word")?.block) {
         all.insert(format!("marker-action {w}"));
     }

@@ -254,7 +254,7 @@ pub fn said_text(body: &str) -> String {
 }
 
 /// Whether `s` is a park `sig`: 64 lower-case hex characters, the only form
-/// millwright's own park reader (`millwright::marker::park`) takes. A `sig` is
+/// tehas's park marker carries (`ParkMarker`'s `Sha256`). A `sig` is
 /// printed only when it is one, so a record never says parked beside a sig no
 /// park could have written.
 pub fn is_sig(s: &str) -> bool {

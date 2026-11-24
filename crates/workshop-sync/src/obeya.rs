@@ -22,7 +22,7 @@ use queue::{Order, Pin, State, View};
 use serde::Serialize;
 use serde_json::{Value, json};
 use settings::secrets::same;
-use tehas_ports::{Marker, MarkerKind, MillwrightAction};
+use tehas_ports::{Marker, MarkerKind, MillwrightAction, MillwrightAction as Port};
 
 use crate::github;
 use crate::milestones;
@@ -276,7 +276,7 @@ pub fn millwright_acts(issue: &Value, n: u64) -> Vec<Value> {
                 Marked::Said(MillwrightAction::Retry) => {
                     "The millwright asked the factory to try again.".to_owned()
                 }
-                Marked::Said(MillwrightAction::Change) => {
+                Marked::Said(Port::Change) => {
                     "The millwright asked the factory to try again, working differently.".to_owned()
                 }
                 Marked::Said(MillwrightAction::Person) => {

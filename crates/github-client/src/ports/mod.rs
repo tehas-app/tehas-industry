@@ -39,6 +39,9 @@
 //! Slice 10: `code_host_writes`, the code host's writes on slice 4's
 //! handle, telling the same cache of each write; `Site::code_host_writes`
 //! and a pass's reach it.
+//! Slice 14: `deltas`, the tickets', blueprints' and changes' deltas from
+//! a cursor of the adapter's own, for the millwright's index; `Handles`
+//! gives a consumer the board, identity, blueprints and ticket writes.
 //! Slice 13, the loop: `Program`, the ledger, notices and tokens one
 //! program's sites share, each site keeping GitHub's health in that
 //! ledger; `off_runtime`, the bridge for a consumer that holds its sites

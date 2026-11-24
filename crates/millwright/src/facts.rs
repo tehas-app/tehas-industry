@@ -172,7 +172,7 @@ pub const NO_PARK_REFINE_QUESTION: &str = queue::fill!(
 );
 
 /// The key of either question above, in the comment's
-/// [`marker::asked_line`]: millwright knows it asked by that line.
+/// [`marker::asked_marker`]: millwright knows it asked by that mark.
 pub const NO_PARK_KEY: &str = "no-park";
 
 /// The refining question's words before the asked line existed. A comment
