@@ -306,7 +306,9 @@ impl Issues for Fake {
             }
             labels.extend(step.add.iter().map(|l| (*l).to_owned()));
             i["labels"]["nodes"] = labels.iter().map(|l| json!({"name": l})).collect();
-            let mut c = comment(login_of(token), &step.comment);
+            // The comment as Gh::write_step posts it, its markers written in.
+            let text = github_client::legacy::write(&step.comment, &step.markers).unwrap();
+            let mut c = comment(login_of(token), &text);
             c["createdAt"] = json!(stamp());
             c["url"] = json!(url);
             i["comments"]["nodes"].as_array_mut().unwrap().push(c);
@@ -813,7 +815,7 @@ fn without_answers(chat: &str) -> String {
 #[tokio::test]
 async fn the_first_and_the_full_view_agree_on_state() {
     let s = server().await;
-    let hold = queue::ticket::hold_comment("janit", "not now", &[]);
+    let hold = hold_comment("janit", "not now", &[]);
     s.fake
         .put(issue(399, &["tehas:ready"], vec![comment("janit", &hold)]));
     let ask = "Which one, the first or the second?";
@@ -1741,7 +1743,7 @@ async fn the_page_has_its_progress_line_from_the_factory() {
 #[tokio::test]
 async fn the_page_names_no_label() {
     let s = server().await;
-    let hold = queue::ticket::hold_comment("janit", "waits for #423", &[]);
+    let hold = hold_comment("janit", "waits for #423", &[]);
     s.fake.put(issue(398, &[], vec![comment("janit", &hold)]));
     s.fake.put(issue(
         399,
@@ -1862,7 +1864,7 @@ async fn an_issue_number_out_of_range_is_400_and_unknown_is_404() {
 #[tokio::test]
 async fn a_labels_factory_shows_the_page_without_actions() {
     let s = server().await;
-    let hold = queue::ticket::hold_comment("janit", "not now", &[]);
+    let hold = hold_comment("janit", "not now", &[]);
     s.fake.put(issue(398, &[], vec![comment("janit", &hold)]));
     let v = s.view(&s.janit, LABELS, 398).await;
     assert_eq!(v["managed"], false);
@@ -3842,4 +3844,11 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
         &p,
         &[row(1000, Source::Person("mate".into()))]
     ));
+}
+
+/// A hold comment as the workshop posts it: queue's hold, written in by
+/// the adapter's words, as a 1.0.x install wrote it too.
+fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
+    let (text, marker) = queue::ticket::hold(by, reason, waited_on);
+    github_client::legacy::write(&text, &[marker]).unwrap()
 }

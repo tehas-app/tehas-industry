@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+tehas-ports.workspace = true
 
 [lints]
 workspace = true

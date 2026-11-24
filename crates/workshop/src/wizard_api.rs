@@ -11,12 +11,14 @@
 //! read from the issue's labels, its comments and its timeline each time it
 //! matters. No token is put in a URL, a log line or a reply.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 
+use github_client::legacy;
 use hyper::Method;
 use queue::ticket::{self, Ticket, label};
 use serde_json::{Value, json};
+use tehas_ports::MarkName;
 
 use workshop_auth::{Person, Served};
 use workshop_sync::github::{Gh, split_repo};
@@ -418,7 +420,7 @@ async fn seen(env: &Env<'_>, person: &Person, repo: &str, n: u64) -> Result<Seen
                 if name == label::READY {
                     ready_at = Some(at);
                 }
-                if label::CYCLE.contains(&name) {
+                if label::CYCLE.contains(&legacy::mark_of(name)) {
                     cycle_started = true;
                 }
             }
@@ -429,20 +431,38 @@ async fn seen(env: &Env<'_>, person: &Person, repo: &str, n: u64) -> Result<Seen
             _ => {}
         }
     }
-    let labels: BTreeSet<&str> = issue["labels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|l| l["name"].as_str())
-        .collect();
-    let refs: Vec<(u64, &str, &str)> = comments
+    // The labels as marks and each comment's hold marker, through the
+    // adapter's words until the wizard reads through the ports (I4, slice
+    // 20b).
+    let marks = legacy::marks(
+        issue["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l["name"].as_str()),
+    );
+    let hold_name =
+        MarkName::new(ticket::HOLD).map_err(|_| fail(500, "the hold marker has no name"))?;
+    let read: Vec<(u64, &str, Vec<_>, String)> = comments
         .iter()
-        .map(|(at, by, body)| (*at, by.as_str(), body.as_str()))
+        .map(|(at, by, body)| {
+            let (markers, text) = legacy::read(body, &[&hold_name]);
+            (*at, by.as_str(), markers, text)
+        })
+        .collect();
+    let refs: Vec<ticket::Said<'_>> = read
+        .iter()
+        .map(|(at, author, markers, body)| ticket::Said {
+            at: *at,
+            author,
+            markers,
+            body,
+        })
         .collect();
     let hold = ticket::hold_live(&refs, ready_at);
-    let now = ticket::read(&labels, &[], false, hold.as_ref());
+    let now = ticket::read(&marks, &[], false, hold.as_ref());
     // A cycle label on the issue now counts, whatever the timeline held.
-    let cycle_started = cycle_started || label::CYCLE.iter().any(|l| labels.contains(l));
+    let cycle_started = cycle_started || label::CYCLE.iter().any(|l| marks.contains(l));
     Ok(Seen {
         open: issue["state"].as_str() == Some("open"),
         author: issue["user"]["login"].as_str().unwrap_or("").to_owned(),
@@ -479,11 +499,11 @@ pub fn walk_back(issue: &Value, now: &Ticket, login: &str, triage: bool) -> (boo
                 }
                 _ => false,
             });
-    let labels = workshop_sync::github::labels_of(issue);
-    let cycle_started = label::CYCLE.iter().any(|l| labels.contains(l))
+    let marks = legacy::marks(workshop_sync::github::labels_of(issue));
+    let cycle_started = label::CYCLE.iter().any(|l| marks.contains(l))
         || workshop_sync::github::label_events(issue)
             .iter()
-            .any(|e| e.added && label::CYCLE.contains(&e.label.as_str()));
+            .any(|e| e.added && label::CYCLE.contains(&legacy::mark_of(&e.label)));
     (
         ticket::may_withdraw(now, has_pr, cycle_started),
         ticket::may_change(now),

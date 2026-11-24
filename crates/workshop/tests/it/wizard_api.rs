@@ -621,7 +621,7 @@ async fn a_held_ticket_may_be_withdrawn() {
     let r = rig().await;
     r.gh.tracker(|g| {
         g.timeline = vec![json!({"event": "commented", "user": {"login": "janit"},
-            "body": queue::ticket::hold_comment("janit", "later", &[])})];
+            "body": hold_comment("janit", "later", &[])})];
     });
     let (s, _) = r.withdraw().await;
     assert_eq!(s, 200);
@@ -1046,4 +1046,11 @@ async fn an_older_issue_with_the_same_title_is_not_the_lost_press() {
     assert_eq!(r.file("d").await.0, 502);
     let (s, v) = r.file("d").await;
     assert_eq!(s, 409, "{v}");
+}
+
+/// A hold comment as the workshop posts it: queue's hold, written in by
+/// the adapter's words, as a 1.0.x install wrote it too.
+fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
+    let (text, marker) = queue::ticket::hold(by, reason, waited_on);
+    github_client::legacy::write(&text, &[marker]).unwrap()
 }

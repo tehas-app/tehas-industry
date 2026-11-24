@@ -1,75 +1,110 @@
-//! The label names are tehas's: `queue::ticket::label` names each once, as
-//! the vendored `labels.tsv` lists them, and nothing else in the crates'
-//! sources spells one out. Industry's own labels, `queue::ticket::industry`,
-//! are held apart from that list and spelled out nowhere else either.
+//! The label names are tehas's: `queue::ticket::label` names each once,
+//! and nothing else in the crates' sources spells one out. Industry's own
+//! labels, `queue::ticket::industry`, are spelled out nowhere else either.
+//! The rules read marks; the adapter's tests hold each label here to the
+//! vendored table's word for its mark (github-client's `tests/it/legacy.rs`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use queue::ticket::industry;
-use queue::ticket::label::{self, ALL};
+use queue::ticket::label;
+use tehas_ports::{Act, Mark, MarkName, State, laws};
+
+/// Every label const of `queue::ticket::label`.
+const ALL: [&str; 20] = [
+    label::READY,
+    label::RUNNING,
+    label::AWAITING_MERGE,
+    label::SHIPPED,
+    label::PAUSE,
+    label::NEEDS_PERSON,
+    label::QUESTION,
+    label::PLAN,
+    label::REFINE,
+    label::PLANNING,
+    label::REPLACED,
+    label::REFINED,
+    label::ESCALATED,
+    label::LEAN,
+    label::CLASSIC,
+    label::BLOCKED,
+    label::REFRESHING,
+    label::EPIC,
+    label::FINISH,
+    label::IMPROVEMENT,
+];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The names in the first column of the vendored `labels.tsv`, in order.
-fn tsv() -> Vec<String> {
-    let path = root().join("vendor/tehas/host/labels.tsv");
-    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.split('\t').next().unwrap_or("").to_owned())
-        .collect()
-}
-
 #[test]
-fn every_label_is_the_vendored_list_in_its_order() {
-    let named: Vec<&str> = ALL.to_vec();
-    assert_eq!(named, tsv(), "label::ALL differs from labels.tsv");
-}
-
-#[test]
-fn industry_labels_are_apart_from_the_vendored_list() {
-    let tsv = tsv();
-    for l in industry::ALL {
-        assert!(!ALL.contains(&l), "{l} is in label::ALL");
-        assert!(!tsv.iter().any(|t| t == l), "{l} is in labels.tsv");
-    }
-}
-
-#[test]
-fn the_cross_project_hold_needs_both_labels() {
-    let held = |ls: &[&str]| industry::held(|l| ls.contains(&l));
-    assert!(held(&[industry::IMPROVEMENT, industry::CROSS_PROJECT]));
-    assert!(held(&[
-        label::READY,
-        industry::IMPROVEMENT,
-        industry::CROSS_PROJECT
-    ]));
-    assert!(!held(&[industry::IMPROVEMENT, label::READY]));
-    assert!(!held(&[industry::CROSS_PROJECT, label::READY]));
+fn the_cross_project_hold_needs_both_marks() {
+    let proposal = Mark::State(State::Proposal);
+    let cross = industry::mark(industry::CROSS_PROJECT);
+    let ready = Mark::Act(Act::Approve);
+    let held = |ms: &[Mark]| industry::held(|m| ms.contains(m));
+    assert!(held(&[proposal.clone(), cross.clone()]));
+    assert!(held(&[ready.clone(), proposal.clone(), cross.clone()]));
+    assert!(!held(&[proposal, ready.clone()]));
+    assert!(!held(&[cross, ready]));
     assert!(!held(&[]));
 }
 
 #[test]
-fn derived_lists_name_only_known_labels() {
-    for l in label::FLOWS.iter().chain(&label::CYCLE) {
-        assert!(ALL.contains(l), "{l} is not in label::ALL");
+fn industry_labels_are_project_marks() {
+    for l in industry::ALL
+        .iter()
+        .chain(&[
+            industry::CONCIERGE,
+            industry::OM,
+            industry::FROM_MILLWRIGHT,
+            industry::UNTRIAGED,
+            industry::SECURITY,
+        ])
+        .copied()
+        .chain([
+            industry::om("p1").as_str(),
+            industry::component("web").as_str(),
+            industry::severity("high").as_str(),
+        ])
+    {
+        assert_eq!(
+            industry::mark(l),
+            Mark::Project(MarkName::new(l).unwrap()),
+            "{l}"
+        );
+    }
+    assert_eq!(industry::mark(""), Mark::Unknown);
+}
+
+#[test]
+fn derived_lists_name_only_factory_marks() {
+    let marks = laws::marks::factory_marks();
+    for m in label::FLOWS
+        .iter()
+        .chain(&label::CYCLE)
+        .chain(&queue::ticket::FACTORY_MARKS)
+    {
+        assert!(marks.contains(m), "{m:?} is not a factory mark");
     }
 }
 
 #[test]
 fn a_lone_blocked_starts_and_one_in_a_flow_does_not() {
-    let starts = |ls: &[&str]| label::starts(|l| ls.contains(&l));
-    assert!(starts(&[label::READY]));
-    assert!(starts(&[label::BLOCKED]));
-    assert!(starts(&[label::READY, label::BLOCKED, label::PLAN]));
+    let starts = |ms: &[Mark]| label::starts(|m| ms.contains(m));
+    let ready = Mark::Act(Act::Approve);
+    let blocked = Mark::Act(Act::Block);
+    let plan = Mark::Act(Act::Plan);
+    assert!(starts(std::slice::from_ref(&ready)));
+    assert!(starts(std::slice::from_ref(&blocked)));
+    assert!(starts(&[ready, blocked.clone(), plan.clone()]));
     for f in label::FLOWS {
-        assert!(!starts(&[label::BLOCKED, f]), "{f}");
+        assert!(!starts(&[blocked.clone(), f.clone()]), "{f:?}");
     }
     assert!(!starts(&[]));
-    assert!(!starts(&[label::PLAN]));
+    assert!(!starts(&[plan]));
 }
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {

@@ -22,6 +22,7 @@ tehas-ports.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+queue = { path = "../queue" }
 testing = { path = "../testing", features = ["fakes"] }
 tokio.workspace = true
 

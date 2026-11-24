@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 use millwright::facts::{self, Comment, Event, EventKind, Factory, Issue, Read, Skip};
 use millwright::hold;
 use millwright::marker::Action;
-use queue::ticket::hold_comment;
 
 fn factory() -> Factory {
     Factory {
@@ -237,4 +236,11 @@ fn a_comment_that_only_mentions_the_marker_is_not_a_hold() {
         ],
     );
     assert_eq!(hold::live(&i).unwrap(), None);
+}
+
+/// A hold comment as the workshop posts it: queue's hold, written in by
+/// the adapter's words, as a 1.0.x install wrote it too.
+fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
+    let (text, marker) = queue::ticket::hold(by, reason, waited_on);
+    github_client::legacy::write(&text, &[marker]).unwrap()
 }

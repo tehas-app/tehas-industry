@@ -9,7 +9,6 @@ use crate::github_reach;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use queue::ticket::hold_comment;
 use rusqlite::Connection;
 use serde_json::json;
 use testing::fake_http::{Answer, Fake};
@@ -593,4 +592,11 @@ fn a_sweep_through_the_adapter_says_why_it_read_nothing() {
     assert_eq!(code, 0, "{read}");
     assert_eq!(read.split(';').next().unwrap(), "w1 ok | free 1, queued 2");
     assert_eq!(swept(&dir, "w1"), "1");
+}
+
+/// A hold comment as the workshop posts it: queue's hold, written in by
+/// the adapter's words, as a 1.0.x install wrote it too.
+fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
+    let (text, marker) = queue::ticket::hold(by, reason, waited_on);
+    github_client::legacy::write(&text, &[marker]).unwrap()
 }

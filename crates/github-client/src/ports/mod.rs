@@ -41,7 +41,8 @@ mod replay;
 mod site;
 mod tokens;
 mod wire;
-mod words;
+// `legacy` reads labels and the blocked marker's word through it (slice 6).
+pub(crate) mod words;
 // No caller until a consumer is wired to the ledger, its health and its
 // notices (I4, slice 13).
 mod health;
