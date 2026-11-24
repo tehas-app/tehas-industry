@@ -10,7 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// How many staging names one write tries before it gives up. A name is
 /// taken only by a leftover of a process that died before its rename, or by
 /// a file another hand put there.
-const TRIES: u32 = 8;
+pub const TRIES: u32 = 8;
+
+/// The count that makes each staged name of [`write_atomic`] new in this
+/// process.
+static STAGED: AtomicU64 = AtomicU64::new(0);
 
 /// Replace `path` with `contents`, so a reader sees the old file or the new
 /// one and never half of either.
@@ -24,7 +28,21 @@ const TRIES: u32 = 8;
 ///
 /// A write that fails removes its staging file and leaves `path` as it was.
 pub fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
-    let (mut file, tmp) = stage(path, mode)?;
+    write_atomic_counted(path, contents, mode, &STAGED)
+}
+
+/// [`write_atomic`], its staged names numbered from `count` in place of the
+/// one count of this process. A caller that keeps a count of its own can
+/// name the staged files a write will try; the names stay
+/// `.<name>.tmp.<pid>.<n>`, so two counts of one process may meet on a name,
+/// which is then passed over as any taken name is.
+pub fn write_atomic_counted(
+    path: &Path,
+    contents: &[u8],
+    mode: u32,
+    count: &AtomicU64,
+) -> io::Result<()> {
+    let (mut file, tmp) = stage(path, mode, count)?;
     let written = file
         .write_all(contents)
         .and_then(|()| file.sync_all())
@@ -38,8 +56,7 @@ pub fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
     written
 }
 
-fn stage(path: &Path, mode: u32) -> io::Result<(fs::File, PathBuf)> {
-    static N: AtomicU64 = AtomicU64::new(0);
+fn stage(path: &Path, mode: u32, count: &AtomicU64) -> io::Result<(fs::File, PathBuf)> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
@@ -50,7 +67,7 @@ fn stage(path: &Path, mode: u32) -> io::Result<(fs::File, PathBuf)> {
         staged.push(format!(
             ".tmp.{}.{}",
             std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
+            count.fetch_add(1, Ordering::Relaxed)
         ));
         let tmp = path.with_file_name(staged);
         match OpenOptions::new()
@@ -65,4 +82,49 @@ fn stage(path: &Path, mode: u32) -> io::Result<(fs::File, PathBuf)> {
         }
     }
     Err(last.expect("at least one try"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A staged name of this process, numbered `n`.
+    fn staged(file: &Path, n: u64) -> PathBuf {
+        let name = file.file_name().unwrap().to_str().unwrap();
+        file.with_file_name(format!(".{name}.tmp.{}.{n}", std::process::id()))
+    }
+
+    #[test]
+    fn a_counted_write_names_its_staged_files_from_its_count() {
+        let dir = testing::TestDir::new("files-counted");
+        let file = dir.join("f.json");
+        fs::write(staged(&file, 5), "leftover").unwrap();
+        let count = AtomicU64::new(5);
+        write_atomic_counted(&file, b"new", 0o600, &count).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // Name 5 was taken, so it was passed over and kept; 6 was renamed.
+        assert_eq!(fs::read_to_string(staged(&file, 5)).unwrap(), "leftover");
+        assert!(!staged(&file, 6).exists());
+        assert_eq!(count.load(Ordering::Relaxed), 7);
+    }
+
+    #[test]
+    fn a_counted_write_with_every_name_taken_fails_and_removes_nothing() {
+        let dir = testing::TestDir::new("files-counted-full");
+        let file = dir.join("f.json");
+        for n in 0..u64::from(TRIES) {
+            fs::write(staged(&file, n), "leftover").unwrap();
+        }
+        let e = write_atomic_counted(&file, b"new", 0o600, &AtomicU64::new(0)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert!(!file.exists());
+        for n in 0..u64::from(TRIES) {
+            assert_eq!(fs::read_to_string(staged(&file, n)).unwrap(), "leftover");
+        }
+    }
 }

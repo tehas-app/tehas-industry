@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
+files = { path = "../files" }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
