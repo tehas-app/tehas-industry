@@ -177,7 +177,10 @@ pub async fn bot_id(
     caller: tehas_ports::Caller,
 ) -> tehas_ports::Got<u64> {
     use tehas_ports::{AccountKind, Actor, Outcome, Scope, Unread};
-    let me = blocking(site, caller, |h| h.identity(&Actor::Ours(Scope::Read))?.me()).await?;
+    let me = blocking(site, caller, |h| {
+        h.identity(&Actor::Ours(Scope::Read))?.me()
+    })
+    .await?;
     let id = me
         .id
         .as_ref()

@@ -305,9 +305,7 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) 
                     && queue::budget::may_write(fields_at, now)
                 {
                     fields_at = Some(now);
-                    match fields::keep(&f.queue, &work, &f.repo, &view, &mut refused, now)
-                        .await
-                    {
+                    match fields::keep(&f.queue, &work, &f.repo, &view, &mut refused, now).await {
                         Ok(report) => {
                             // A link GitHub refused for good, or one that
                             // would close a cycle, is said once, not on

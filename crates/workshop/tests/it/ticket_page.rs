@@ -4246,3 +4246,96 @@ async fn a_reply_to_a_question_of_an_unknown_kind_is_one_note_and_no_answer() {
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert!(writes[0].1.comment.contains("Draw it round."), "{writes:?}");
 }
+
+/// The sync, in process, on the real App (the lead's ruling (b) on #1736):
+/// a queue site over tehas's World holding the page's tickets, one
+/// `watch::queue_pass` with the start order going to a gate that is a
+/// script, then the App's own routes. Three things are read back: a synced
+/// view on `GET /api/<f>/queue`, the order reaching the gate, and a
+/// ticket's first view drawn from the sync's `WorkItem` while the page's
+/// own read of GitHub is held. The subprocess's end-to-end test
+/// (`serve::serves_a_factory_end_to_end`) keeps what only a process shows.
+#[tokio::test]
+async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_view() {
+    use mcp::FactoryTool;
+    use testing::fake_mcp;
+    let s = server().await;
+    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool(
+        FactoryTool::Status.name(),
+        json!({"status": "pass", "stale": false, "repo": "acme/acme-web", "paused": false,
+               "queue": {"inLine": 5, "building": 0}, "cycles": []}),
+    ));
+    let log = s._dir.path().join("gate.log");
+    let script = format!(
+        "echo \"$*\" >>'{log}'\ncase \"$*\" in\n*'factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\"]}}' ;;\n*'factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
+        log = log.display(),
+    );
+    let gate = workshop_sync::watch::Gate {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script, "sh".into()],
+    };
+    let watched = workshop_sync::watch::Watched {
+        name: MANAGED.into(),
+        repo: "acme/acme-web".into(),
+        project: MANAGED.into(),
+        lanes: 2,
+        reserved: Default::default(),
+        markers: ["janit".to_owned()].into(),
+        tickets: settings::Tickets::Managed,
+        milestones: settings::Milestones::Industry,
+        login: "tehas-app[bot]".into(),
+        mcp: Arc::new(mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap()),
+        queue: workshop_sync::github::QueueSite {
+            site: Arc::new(tehas_ports::fake::FakeSite::new(s.fake.world())),
+            kept: None,
+        },
+        ordering: workshop_sync::watch::Ordering::new(Arc::new(workshop_sync::watch::GateOrders {
+            gate,
+            project: MANAGED.into(),
+        })),
+        index: 0,
+        of: 1,
+    };
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        workshop_sync::watch::queue_pass(&*s.app, &s.store, &watched),
+    )
+    .await
+    .expect("the queue pass ends")
+    .unwrap();
+
+    // A synced view.
+    let (status, body) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/queue"),
+            Some(&s.janit),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let q: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(q["view"]["loose"]["398"]["title"], "Issue 398", "{q}");
+    assert!(q["paused"].is_null(), "{q}");
+    assert!(q["next"].as_array().is_some_and(|n| !n.is_empty()), "{q}");
+
+    // The order reached the gate.
+    let asked = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        asked.contains(&format!("factory order {MANAGED} --issues ")) && asked.contains("--only"),
+        "{asked}"
+    );
+
+    // A ticket's first view, from the sync's WorkItem: no page has read
+    // #398, and the page's read of GitHub is held.
+    s.fake.hold(true);
+    let mut stream = s.stream(&s.janit, 398).await;
+    let parts = tokio::time::timeout(Duration::from_secs(20), stream.view()).await;
+    s.fake.hold(false);
+    let parts = parts.expect("a first view, from the sync's WorkItem");
+    let head = &parts["head"];
+    assert!(
+        head.contains("data-partial") && head.contains("Issue 398</h1>"),
+        "{head}"
+    );
+}

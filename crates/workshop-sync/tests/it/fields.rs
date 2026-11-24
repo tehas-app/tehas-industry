@@ -629,12 +629,7 @@ fn a_cycle_closing_add_is_refused_and_kept_to_be_said() {
     // #2 is linked as blocked by #3; #3 waits on #2 as the queue reads it.
     let mut two = typed(2);
     two["blockedBy"] = json!({"totalCount": 1, "nodes": [link(3, "OPEN", REPO)]});
-    let plan = fields::plan(
-        &items(&[two, typed(3)]),
-        REPO,
-        &view(),
-        &Org::default(),
-    );
+    let plan = fields::plan(&items(&[two, typed(3)]), REPO, &view(), &Org::default());
     let w = plan
         .iter()
         .find(|w| w.issue == 3)

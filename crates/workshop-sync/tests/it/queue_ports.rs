@@ -159,14 +159,8 @@ async fn a_history_whose_deciding_event_is_past_the_window_keeps_the_kept_state(
     assert!(report.unread.is_empty(), "{:?}", report.unread);
     let read = report.tickets.iter().find(|r| r.issue == 7).unwrap();
     assert!(read.cut);
-    let unknown = tickets::record(
-        &store,
-        "acme",
-        &report.tickets,
-        &BTreeSet::new(),
-        2_000,
-    )
-    .unwrap();
+    let unknown =
+        tickets::record(&store, "acme", &report.tickets, &BTreeSet::new(), 2_000).unwrap();
     assert_eq!(unknown, [7]);
     let (state, rows) = store.ticket("acme", 7).unwrap().unwrap();
     assert_eq!(state, Ticket::Queued, "the kept state stands");

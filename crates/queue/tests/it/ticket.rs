@@ -1034,7 +1034,10 @@ fn an_app_s_label_change_is_never_a_person_s() {
     }
     assert_eq!(source_of(&RUNNING, Some(&bot)), Source::Factory);
     assert_eq!(
-        source_of(&READY, Some(&account("alice", tehas_ports::AccountKind::Person))),
+        source_of(
+            &READY,
+            Some(&account("alice", tehas_ports::AccountKind::Person))
+        ),
         Source::Person("alice".into())
     );
 }
