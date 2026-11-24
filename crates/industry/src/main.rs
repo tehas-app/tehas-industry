@@ -2323,7 +2323,7 @@ fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
 /// The reader of the factories' pull requests, as the App, from industry's
 /// shared secrets in `secrets`, and `settings`. Each factory's site is the
 /// adapter's GitHub site of its repository, built on `program`: the host
-/// programs' ledger under industry's state folder, the program's notices
+/// programs' ledger in industry's shared state root, the program's notices
 /// and its one store of the factory's tokens. The settings hold no id of
 /// the App's bot account, and the read decides by the author's login, so
 /// none is given.
@@ -2345,8 +2345,24 @@ fn reviews_reader(
             tokens: program.tokens(),
             caller: github_client::ports::LOOP,
             bridge: Arc::new(|pass| Box::pin(github_client::ports::off_runtime(pass))),
+            overrun: github_client::ports::LEDGER_WAIT,
         },
     ))
+}
+
+/// industry's shared state root on the host, the trust domain of its host
+/// programs, which holds their one GitHub ledger (`<root>/ledger/`): the
+/// folder `--state` is a part of. Each program's state is a part of it,
+/// `provision::layout::Layout::state(part)`, which the units name as
+/// `StateDirectory=industry/state/<part>`: on a host the loop's is
+/// `/var/lib/industry/state/loop`, so the ledger is
+/// `/var/lib/industry/state/ledger/`, beside the millwright's part. A
+/// `--state` with no parent is its own root.
+fn state_root(state: &Path) -> &Path {
+    state
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(state)
 }
 
 async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool) -> ExitCode {
@@ -2408,9 +2424,9 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     let mut reader: Result<industry_loop::reviews::Reader, String> =
         Err("no secrets: the loop was started without --secrets".to_owned());
     // What every GitHub site of this program shares: the host programs'
-    // ledger under industry's state folder, its notices, and the factory's
-    // tokens, kept across readers.
-    let program = Arc::new(github_client::ports::Program::new(state));
+    // ledger in industry's shared state root, its notices, and the
+    // factory's tokens, kept across readers.
+    let program = Arc::new(github_client::ports::Program::new(state_root(state)));
 
     // The settings of the last turn that set limits, for the factories a
     // later turn refuses, and the refusals said, so each is said once.

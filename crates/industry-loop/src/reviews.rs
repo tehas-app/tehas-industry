@@ -29,9 +29,13 @@
 //! not be read is no count, never a count of what was seen; a pull request
 //! past [`FILES_MAX`] files is read as one that may change anything; a merge
 //! state the site has not worked out is neither a conflict nor mergeable.
-//! A credential the site refuses (`SignedOut`, `Forbidden`) is forgotten
-//! once through the program's `TokenStore`, and that factory's read stops
-//! there: no other credential is tried.
+//! A credential the site no longer takes (`SignedOut`, a 401) is forgotten
+//! once through the program's `TokenStore`, as 1.x forgot the App's token
+//! on a 401 (a missing installation is the adapter's to forget). A refusal
+//! (`Forbidden`, a 403: a missing permission, a SAML or IP block, one
+//! repository out of reach) says nothing of the token, which is kept, or
+//! every pass would mint anew. Either stops that factory's read there: no
+//! other credential is tried.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -58,10 +62,10 @@ pub const STALE_AFTER: Seconds = 3 * EVERY;
 /// let them expire. It is the deadline of every handle the turn makes
 /// (`Site::until`): past it a call answers a timeout with no request.
 pub const WITHIN: Duration = Duration::from_secs(10);
-/// How much longer than [`WITHIN`] a turn waits on a pass whose handles
-/// should all have stopped, before it reads that pass as timed out: a
-/// pass that overruns its deadline never holds the limits back.
-const OVERRUN: Duration = Duration::from_secs(5);
+/// The shortest deadline a turn gives its handles: the deadline is in
+/// whole seconds (`Site::until`), so a shorter `within` is rounded up to
+/// it, never down to a deadline already past.
+const WITHIN_MIN: Duration = Duration::from_secs(1);
 /// The most open pull requests one read takes. Past it nothing is counted:
 /// a half-read answer would hide a pull request awaiting review.
 pub const PULLS_MAX: u32 = 100;
@@ -202,8 +206,17 @@ pub fn count(pulls: &[Open]) -> Result<u32, String> {
 
 /// One open change of the read as the refresh scheduler and [`count`] read
 /// it, with `login`'s marked the bot's. `cut` says its files were past
-/// [`FILES_MAX`]: it may change anything.
-pub fn open_of(item: &ChangeItem, login: &str, cut: bool) -> Open {
+/// [`FILES_MAX`]: it may change anything. The rules read the marks; a
+/// record keeps each by its label name as `site` spells it (GitHub's: the
+/// words table's), so what 1.x stored reads as the same marks.
+pub fn open_of(item: &ChangeItem, login: &str, site: &dyn Site, cut: bool) -> Open {
+    let names = |marks: &[Mark]| -> BTreeSet<String> {
+        marks
+            .iter()
+            .map(|m| site.mark_name(m))
+            .filter(|n| !n.is_empty())
+            .collect()
+    };
     let c = &item.change;
     let files: Vec<String> = item
         .files
@@ -227,12 +240,14 @@ pub fn open_of(item: &ChangeItem, login: &str, cut: bool) -> Open {
         draft: c.draft,
         merge_state: c.merge_state,
         marks: c.marks.clone(),
+        labels: names(&c.marks),
         closes: item
             .closing
             .iter()
             .map(|(blueprint, ticket)| Closing {
                 number: blueprint.no.get(),
                 marks: ticket.as_ref().map(|t| t.marks.clone()).unwrap_or_default(),
+                labels: ticket.as_ref().map(|t| names(&t.marks)).unwrap_or_default(),
                 paths: queue::paths::paths(&blueprint.body),
             })
             .collect(),
@@ -276,12 +291,19 @@ pub type Bridge = Arc<dyn Fn(Box<dyn FnOnce() + Send>) -> BoxFuture<'static, boo
 pub type SiteOf = dyn Fn(&str) -> Result<(Arc<dyn Site>, Covers), String> + Send + Sync;
 
 /// What the program gives the [`Reader`]: its sites, its token store, the
-/// caller its reads are metered under, and its bridge.
+/// caller its reads are metered under, its bridge, and its ledger's lock
+/// wait.
 pub struct Wiring {
     pub site_of: Box<SiteOf>,
     pub tokens: Arc<dyn TokenStore>,
     pub caller: Caller,
     pub bridge: Bridge,
+    /// How much longer than the handles' deadline a turn waits on a pass
+    /// before it reads it as timed out: the program's ledger lock wait
+    /// (github-client's `ports::LEDGER_WAIT`), the one wait a handle may
+    /// spend past its deadline, keeping GitHub's health after an answer.
+    /// A pass that overruns it never holds the limits back.
+    pub overrun: Duration,
 }
 
 /// A factory's site, made once and kept for the program's life.
@@ -318,6 +340,13 @@ impl Reader {
         self
     }
 
+    /// The handles' deadline from the turn's start: `within` in whole
+    /// seconds, rounded up, and never under [`WITHIN_MIN`].
+    fn deadline(&self) -> Duration {
+        let whole = self.within.as_secs() + u64::from(self.within.subsec_nanos() > 0);
+        Duration::from_secs(whole).max(WITHIN_MIN)
+    }
+
     /// The site of `repo`, made the first time it is asked.
     fn made(&mut self, repo: &str) -> Result<Made, String> {
         let site_of = &self.wiring.site_of;
@@ -347,7 +376,7 @@ impl Reader {
         if names.is_empty() {
             return;
         }
-        let secs = i64::try_from(self.within.as_secs()).unwrap_or(i64::MAX);
+        let secs = i64::try_from(self.deadline().as_secs()).unwrap_or(i64::MAX);
         let until = At::new(now.saturating_add(secs));
         let none = BTreeSet::new();
         let mut asks = Vec::with_capacity(names.len());
@@ -373,11 +402,11 @@ impl Reader {
         }
     }
 
-    /// Forgets the factory's kept tokens when `outcome` says the site
-    /// refused its credential, so the next read mints anew. Once per read,
-    /// whatever it was refused on.
-    fn forget_if_refused(&self, outcome: &Outcome, covers: &Covers) {
-        if matches!(outcome, Outcome::SignedOut | Outcome::Forbidden) {
+    /// Forgets the factory's kept tokens when `outcome` says the site no
+    /// longer takes its credential, so the next read mints anew. A
+    /// `Forbidden` keeps them: a refusal says nothing of the token.
+    fn forget_if_signed_out(&self, outcome: &Outcome, covers: &Covers) {
+        if *outcome == Outcome::SignedOut {
             // A token not dropped is refused again at the next read, and
             // forgotten then.
             let _dropped = self.wiring.tokens.forget(covers, None);
@@ -385,8 +414,8 @@ impl Reader {
     }
 
     /// Runs `pass` through the program's bridge, waiting at most the turn's
-    /// deadline and [`OVERRUN`]. A pass that did not end is a timeout that
-    /// may have sent.
+    /// deadline and the ledger's lock wait. A pass that did not end is a
+    /// timeout that may have sent.
     async fn run<T: Send + 'static>(
         &self,
         pass: impl FnOnce() -> Got<T> + Send + 'static,
@@ -401,7 +430,7 @@ impl Reader {
             why: Passing::Timeout,
             sent: tehas_ports::Sent::Maybe,
         };
-        match tokio::time::timeout(self.within + OVERRUN, ran).await {
+        match tokio::time::timeout(self.deadline() + self.wiring.overrun, ran).await {
             Ok(true) => out
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -433,8 +462,8 @@ impl Reader {
                 Ok(login)
             }
             Err(o) => {
-                self.forget_if_refused(&o, &made.covers);
-                Err(format!("who the App is: {}", said(&o, self.within)))
+                self.forget_if_signed_out(&o, &made.covers);
+                Err(format!("who the App is: {}", said(&o, self.deadline())))
             }
         }
     }
@@ -465,22 +494,30 @@ impl Reader {
                     .await;
                 let passed = match passed {
                     Ok(p) => p,
-                    Err(o) => return Err(said(&o, this.within)),
+                    Err(o) => return Err(said(&o, this.deadline())),
                 };
-                let refused = passed
+                // Once per read, whatever it was signed out on.
+                let signed_out = passed
                     .changes
                     .as_ref()
                     .err()
                     .into_iter()
                     .chain(passed.bodies.iter().filter_map(|(_, b)| b.as_ref().err()))
-                    .find(|o| matches!(o, Outcome::SignedOut | Outcome::Forbidden));
-                if let Some(o) = refused {
-                    this.forget_if_refused(o, &made.covers);
+                    .find(|o| **o == Outcome::SignedOut);
+                if let Some(o) = signed_out {
+                    this.forget_if_signed_out(o, &made.covers);
                 }
-                let (items, cut) = passed.changes.map_err(|o| said(&o, this.within))?;
+                let (items, cut) = passed.changes.map_err(|o| said(&o, this.deadline()))?;
                 let pulls: Vec<Open> = items
                     .iter()
-                    .map(|i| open_of(i, &login, cut.contains(&i.change.no.get())))
+                    .map(|i| {
+                        open_of(
+                            i,
+                            &login,
+                            made.site.as_ref(),
+                            cut.contains(&i.change.no.get()),
+                        )
+                    })
                     .collect();
                 let counted = count(&pulls)?;
                 let bodies = passed
@@ -582,9 +619,9 @@ fn bodies_of(site: &dyn Site, caller: Caller, wanted: &BTreeSet<u64>) -> Vec<(u6
 /// Why a read gave no answer, for the log and `industry status`.
 fn said(o: &Outcome, within: Duration) -> String {
     match o {
-        Outcome::Unread(Unread::Cut) => {
-            format!("more than the {PULLS_MAX} open pull requests one read takes")
-        }
+        Outcome::Unread(Unread::Cut) => format!(
+            "a list, or a part of one change, past its bound: more than {PULLS_MAX} open pull requests, or one with more labels or closing issues than one read takes"
+        ),
         Outcome::Unread(Unread::Inconsistent) => {
             "the open pull requests changed while they were read".to_owned()
         }
@@ -601,7 +638,7 @@ fn said(o: &Outcome, within: Duration) -> String {
             "the code host no longer takes the factory's credential; it is forgotten".to_owned()
         }
         Outcome::Forbidden => {
-            "the code host refused the factory's credential; it is forgotten".to_owned()
+            "the code host refused the read; the factory's credential is kept".to_owned()
         }
         Outcome::NotFound => "the code host has no such repository".to_owned(),
         Outcome::Refused(_) | Outcome::Conflict(_) => "the code host refused the read".to_owned(),

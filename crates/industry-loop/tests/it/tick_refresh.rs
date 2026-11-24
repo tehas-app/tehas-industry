@@ -14,6 +14,8 @@ use industry_loop::tick::{Memory, Saved, land_refreshes, send_refreshes, tick, w
 use serde_json::{Value, json};
 use tehas_ports::{Mark, Mergeable, NotMergeable, State};
 
+use crate::refresh::named;
+
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 const T: i64 = 1_800_000_000;
 const HEAD: &str = "abc1234def";
@@ -180,7 +182,7 @@ fn settings() -> settings::Settings {
 
 /// The bot's conflicting pull request `n`, closing issue `n`, at `head`.
 fn pull(n: u64, head: &str) -> Open {
-    Open {
+    named(Open {
         number: n,
         head_sha: head.to_owned(),
         branch: format!("feature/issue-{n}"),
@@ -189,15 +191,17 @@ fn pull(n: u64, head: &str) -> Open {
         draft: false,
         merge_state: Mergeable::No(NotMergeable::Conflict),
         marks: Vec::new(),
+        labels: Default::default(),
         closes: vec![Closing {
             number: n,
             marks: vec![Mark::State(State::AwaitingMerge)],
+            labels: Default::default(),
             paths: Vec::new(),
         }],
         closes_read: true,
         files: Vec::new(),
         all_files: true,
-    }
+    })
 }
 
 /// One turn at `now`, with a read of `pulls` made at the same time, as the
@@ -417,6 +421,7 @@ async fn a_decline_is_asked_again_when_its_reason_may_have_cleared() {
     // The next read sees it run, and asks nothing.
     let mut running = pull(1, HEAD);
     running.closes[0].marks.push(Mark::State(State::Running));
+    running = named(running);
     turn(&fake, &mut m, T + 120, vec![running]).await;
     assert!(fake.refreshes().is_empty());
 

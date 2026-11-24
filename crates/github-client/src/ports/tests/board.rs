@@ -24,6 +24,7 @@ use super::super::board::{
 use super::super::board_cache::{BoardCache, Clock};
 use super::super::issue_reads::{Items, Var, several_vars};
 use super::super::marker_text::HOLD;
+use super::super::replay::{Exchange, Step};
 use super::super::tickets::{TARGETS, history_question, narrow};
 use super::super::wire::Fault;
 use super::super::words::{mark_name, marker_row_of};
@@ -1489,4 +1490,59 @@ fn the_count_and_the_nested_fallback_cost_what_they_add() {
         (1452, 15),
         "the nested fallback, 10 closers an issue"
     );
+}
+
+/// What the loop's read costs today (I4 slice 13 measures it, the Board's
+/// own pull request changes it): 30 open changes, each closing an issue of
+/// the project, asked with their files and what they close, are one list
+/// question, then for each change a REST read of its files and a question
+/// of what it closes, one after another: 61 requests on one deadline.
+/// The loop's GraphQL read before slice 13 took 2 (pages of 25).
+#[test]
+fn the_loops_open_changes_of_thirty_cost_sixty_one_requests() {
+    let empty = r#""closingIssuesReferences":{"totalCount":0,"nodes":[]}"#;
+    let nodes: Vec<String> = (1..=30u64)
+        .map(|n| {
+            let closes = format!(
+                r#""closingIssuesReferences":{{"totalCount":1,"nodes":[{{"number":{},"repository":{{"databaseId":4242,"nameWithOwner":"acme/web"}}}}]}}"#,
+                n + 100
+            );
+            let node = pr(n + 3, "OPEN", &[], "null");
+            assert!(node.contains(empty), "the fixture's node closes nothing");
+            node.replacen(empty, &closes, 1)
+        })
+        .collect();
+    let pulls = page(30, None, &nodes, None);
+    let mut steps = vec![changes_q(&ChangeFilter::default(), None).step(ok(&pulls))];
+    for n in 1..=30u64 {
+        steps.push(Step::Asked(Exchange {
+            method: "GET".to_owned(),
+            path: super::super::board::files_path(
+                "acme",
+                "web",
+                tehas_ports::ChangeNo::new(n + 3).unwrap(),
+                1,
+            ),
+            body: None,
+            tag: None,
+            answer: ok("[]"),
+        }));
+        let issue = Issue::new(n + 100).json();
+        steps.push(closing_q(&[n + 100]).step(ok(&format!(
+            r#"{{"data":{{"repository":{{"k0":{issue}}}}}}}"#
+        ))));
+    }
+    assert_eq!(steps.len(), 61);
+    let p = played(steps);
+    let ask = tehas_ports::ChangeAsk {
+        filter: ChangeFilter::default(),
+        files: Some(bound(100)),
+        closing: true,
+        siblings: None,
+        activity: None,
+    };
+    let got = work(&p).open_changes(&ask, bound(100)).unwrap();
+    p.all_asked();
+    assert_eq!(got.items().len(), 30);
+    assert!(got.items().iter().all(|i| i.closing.len() == 1));
 }

@@ -14,9 +14,35 @@ const HEAD: &str = "abc1234def5678";
 /// from 100.
 const NOW: i64 = 200;
 
+/// Each mark's label name as 1.x stored it in a record: what the GitHub
+/// site's words table spells, for the marks these tests use.
+fn label(m: &Mark) -> String {
+    match m {
+        Mark::State(State::AwaitingMerge) => "tehas:awaiting-merge",
+        Mark::State(State::NeedsPerson) => "needs-human-attention",
+        Mark::State(State::Running) => "tehas:running",
+        Mark::State(State::Refreshing) => "tehas:refreshing",
+        Mark::State(State::Escalated) => "tehas:millwright-escalated",
+        Mark::State(State::Question) => "tehas:question",
+        Mark::Act(Act::Plan) => "tehas:plan",
+        other => panic!("no label in these tests for {other:?}"),
+    }
+    .to_owned()
+}
+
+/// `p` with its labels and its issues' labels named from their marks, as
+/// the read names them.
+pub(crate) fn named(mut p: Open) -> Open {
+    p.labels = p.marks.iter().map(label).collect();
+    for c in &mut p.closes {
+        c.labels = c.marks.iter().map(label).collect();
+    }
+    p
+}
+
 /// The bot's conflicting pull request `n`, closing issue `n`.
 fn pull(n: u64) -> Open {
-    Open {
+    named(Open {
         number: n,
         head_sha: HEAD.to_owned(),
         branch: format!("feature/issue-{n}"),
@@ -25,15 +51,17 @@ fn pull(n: u64) -> Open {
         draft: false,
         merge_state: Mergeable::No(NotMergeable::Conflict),
         marks: vec![Mark::State(State::AwaitingMerge)],
+        labels: Default::default(),
         closes: vec![Closing {
             number: n,
             marks: vec![Mark::State(State::AwaitingMerge)],
+            labels: Default::default(),
             paths: Vec::new(),
         }],
         closes_read: true,
         files: Vec::new(),
         all_files: true,
-    }
+    })
 }
 
 fn asked_at(pulls: &[Open], records: &Records, now: i64) -> Vec<u64> {
@@ -141,6 +169,7 @@ fn only_the_bot_s_own_pull_request_of_one_issue_is_asked_for() {
                 p.closes.push(Closing {
                     number: 2,
                     marks: Vec::new(),
+                    labels: Default::default(),
                     paths: Vec::new(),
                 });
             }),
@@ -303,6 +332,7 @@ fn a_decline_for_a_reason_that_clears_is_asked_again_at_the_same_head() {
 
     let mut running = pull(1);
     running.closes[0].marks.push(Mark::State(State::Running));
+    running = named(running);
     let d = decide(
         std::slice::from_ref(&running),
         &records,
@@ -318,6 +348,7 @@ fn a_decline_for_a_reason_that_clears_is_asked_again_at_the_same_head() {
     // other labels does not hold either.
     let mut handed = pull(1);
     handed.closes[0].marks = vec![Mark::State(State::NeedsPerson)];
+    handed = named(handed);
     assert_eq!(asked_at(&[handed], &records, NOW + 1), [1]);
 }
 
@@ -423,6 +454,7 @@ fn since_is_the_first_ask_at_the_head() {
 
     let mut handed = pull(1);
     handed.closes[0].marks = vec![Mark::State(State::NeedsPerson)];
+    handed = named(handed);
     let d = decide(
         std::slice::from_ref(&handed),
         &records,
@@ -490,6 +522,7 @@ fn a_label_change_starts_the_failed_count_again() {
 
     let mut handed = pull(1);
     handed.closes[0].marks = vec![Mark::State(State::NeedsPerson)];
+    handed = named(handed);
     let d = decide(
         std::slice::from_ref(&handed),
         &records,
@@ -600,6 +633,7 @@ fn bodies_and_the_other_pull_requests_files_count() {
         closes: vec![Closing {
             number: 8,
             marks: Vec::new(),
+            labels: Default::default(),
             paths: Vec::new(),
         }],
         ..changing(2, &["web/x.js"])
@@ -679,4 +713,34 @@ fn a_held_refresh_is_asked_once_the_issue_is_done() {
         NOW + RECHECK,
     );
     assert_eq!(d.asks.iter().map(|a| a.pr).collect::<Vec<_>>(), [1]);
+}
+
+/// A record 1.x wrote keeps the label names it saw, sorted: read back, it
+/// is seen for the same marks, so no pull request is asked for again after
+/// the upgrade, and what a record keeps is the same text whatever order
+/// the marks came in.
+#[test]
+fn a_record_1x_wrote_reads_as_seen_for_the_same_marks() {
+    // The shape of a record in the loop's saved state before the ports.
+    let old: Record = serde_json::from_str(
+        r##"{"head_sha":"abc1234def5678","seen":["pr tehas:awaiting-merge","#1 tehas:awaiting-merge"],"at":100,"since":100,"outcome":"asked"}"##,
+    )
+    .unwrap();
+    let records = Records::from([(1, old)]);
+    assert!(
+        asked(&[pull(1)], &records).is_empty(),
+        "seen: not asked again"
+    );
+    let mut shuffled = pull(1);
+    shuffled.closes[0].marks = vec![
+        Mark::State(State::NeedsPerson),
+        Mark::State(State::AwaitingMerge),
+    ];
+    let mut sorted = shuffled.clone();
+    sorted.closes[0].marks.reverse();
+    assert_eq!(named(shuffled).seen(), named(sorted).seen());
+    assert_eq!(
+        named(pull(1)).seen(),
+        ["pr tehas:awaiting-merge", "#1 tehas:awaiting-merge"]
+    );
 }

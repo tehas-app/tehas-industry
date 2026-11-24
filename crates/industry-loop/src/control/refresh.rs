@@ -18,7 +18,7 @@
 //! paths meet it is asked or running. Both read paths by the queue's one
 //! rule, [`queue::paths`], which `industry-millwright overlap` reads by too.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use decision::Seconds;
 use factory_api::RefreshAsk;
@@ -50,6 +50,10 @@ pub const HOLD_WARN_AFTER: Seconds = 3_600;
 pub struct Closing {
     pub number: u64,
     pub marks: Vec<Mark>,
+    /// Its marks by their label names, as the site spells them: what a
+    /// record's [`Open::seen`] keeps, so a record 1.x wrote reads as the
+    /// same marks. Only `seen` reads it; the rules read `marks`.
+    pub labels: BTreeSet<String>,
     /// The paths its body names ([`queue::paths::paths`]).
     pub paths: Vec<String>,
 }
@@ -73,6 +77,9 @@ pub struct Open {
     /// mergeable, and is read again at the next read.
     pub merge_state: Mergeable,
     pub marks: Vec<Mark>,
+    /// Its marks by their label names, as the site spells them, for
+    /// [`Open::seen`] alone.
+    pub labels: BTreeSet<String>,
     pub closes: Vec<Closing>,
     /// The marks of every issue in `closes` were read. One whose marks were
     /// not is in `closes` with none: the pull request is never asked for,
@@ -97,27 +104,19 @@ impl Open {
     }
 
     /// What a decision about it reads besides the head: whether it is a
-    /// draft, its marks and its issues' marks, in an order of their own so
-    /// the same marks read in another order are the same. A change asks
+    /// draft, its labels and its issues' labels, each by its label name in
+    /// sorted order, as 1.x wrote it into a record, so a record written
+    /// before the ports reads as seen for the same marks. A change asks
     /// again.
     pub fn seen(&self) -> Vec<String> {
-        let mut own: Vec<String> = self.marks.iter().map(|m| format!("pr {m:?}")).collect();
-        own.sort();
-        own.dedup();
+        let mut out: Vec<String> = self.labels.iter().map(|l| format!("pr {l}")).collect();
         if self.draft {
-            own.push("pr draft".to_owned());
+            out.push("pr draft".to_owned());
         }
         for c in &self.closes {
-            let mut theirs: Vec<String> = c
-                .marks
-                .iter()
-                .map(|m| format!("#{} {m:?}", c.number))
-                .collect();
-            theirs.sort();
-            theirs.dedup();
-            own.extend(theirs);
+            out.extend(c.labels.iter().map(|l| format!("#{} {l}", c.number)));
         }
-        own
+        out
     }
 }
 

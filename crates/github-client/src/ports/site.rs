@@ -174,7 +174,8 @@ pub fn app_site(
 /// notice), and the factory's tokens, kept in memory for the program's
 /// life. A program makes one and builds each project's site on it, so an
 /// outage or a spent pool one site meets holds the others, and is said
-/// once.
+/// once. Public because a program's wiring (main.rs) builds its sites on
+/// it; the ledger, the notices and the store behind it stay private.
 pub struct Program {
     health: Health,
     tokens: Arc<dyn TokenStore>,

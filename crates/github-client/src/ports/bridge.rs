@@ -137,7 +137,9 @@ where
 
 /// Runs `pass` on tokio's blocking pool as a pass, for a consumer that
 /// holds its sites through tehas-ports alone and so cannot name `Handles`
-/// (industry-loop, slice 13): its closure makes its handles from the sites
+/// (industry-loop, slice 13). Public because only this crate can mark a
+/// thread as running a pass, which the wire's guard against a handle on a
+/// runtime thread reads: its closure makes its handles from the sites
 /// it holds, and they may send from here. False when the runtime dropped
 /// the pass before it ended: what it sent, if anything, is unknown. A
 /// panic in the closure goes on in the caller.

@@ -23,6 +23,8 @@ use tehas_ports::{
 /// The login the fake World's factory account has.
 const FACTORY: &str = "factory";
 const CALLER: Caller = Caller::new("industry-loop.poll");
+/// The ledger's lock wait a test's backstop stands for.
+const OVERRUN: Duration = Duration::from_secs(5);
 
 fn awaiting() -> Vec<Mark> {
     vec![Mark::State(State::AwaitingMerge)]
@@ -40,11 +42,13 @@ fn open(n: u64, branch: &str, ours: bool, own: Vec<Mark>, issue: Option<(u64, Ve
         draft: false,
         merge_state: Mergeable::Unknown,
         marks: own,
+        labels: Default::default(),
         closes: issue
             .into_iter()
             .map(|(number, marks)| Closing {
                 number,
                 marks,
+                labels: Default::default(),
                 paths: Vec::new(),
             })
             .collect(),
@@ -228,6 +232,7 @@ fn reader(site: Arc<dyn Site>, tokens: Arc<MemoryTokens>) -> (Reader, Arc<Atomic
         tokens,
         caller: CALLER,
         bridge: bridge(),
+        overrun: OVERRUN,
     });
     (r, made)
 }
@@ -407,7 +412,7 @@ async fn more_than_one_read_takes_is_no_count_and_no_list() {
     read_once(&mut r, &s, &mut reads, world.now().secs(), &[]).await;
     let read = &reads["web"];
     let e = read.count.clone().unwrap_err();
-    assert!(e.contains("more than the 100"), "{e}");
+    assert!(e.contains("more than 100 open pull requests"), "{e}");
     assert!(read.pulls.is_empty());
 }
 
@@ -455,31 +460,56 @@ async fn the_bodies_of_busy_issues_are_read_for_their_paths() {
     );
 }
 
-/// A credential the code host refuses is forgotten once, and the read stops
-/// there: no body is read, and no other credential is tried.
+/// A credential the code host no longer takes (`SignedOut`) is forgotten
+/// once; a refusal (`Forbidden`) keeps it. Either stops the read there: the
+/// busy issue's body, which the site would give, is not read.
 #[tokio::test]
-async fn a_refused_credential_is_forgotten_once_and_stops_the_read() {
-    for fault in [Fault::SignedOut, Fault::Forbidden] {
+async fn a_refused_read_stops_and_only_a_sign_out_forgets() {
+    for (fault, forgets) in [(Fault::SignedOut, true), (Fault::Forbidden, false)] {
         let world = World::new().blueprint(4, |b| b.body("Edit `src/q.rs`."));
-        let faulty = Faulty::new(FakeSite::new(&world))
-            .on(Op::Board(BoardOp::OpenChanges), fault)
-            .on(Op::Blueprints(BlueprintsOp::Several), Fault::Timeout);
+        let faulty = Faulty::new(FakeSite::new(&world)).on(Op::Board(BoardOp::OpenChanges), fault);
         let tokens = tokens(&world);
         let (mut r, _) = reader(Arc::new(faulty), Arc::clone(&tokens));
         let s = settings_with(Some(3));
         let mut reads = BTreeMap::new();
         read_once(&mut r, &s, &mut reads, world.now().secs(), &[4]).await;
         let read = &reads["web"];
-        assert!(
-            read.count.clone().unwrap_err().contains("forgotten"),
-            "{read:?}"
-        );
-        assert!(read.pulls.is_empty() && read.bodies.is_empty());
-        assert_eq!(
-            forgot(&tokens),
-            [Asked::Forget(covers(), None)],
-            "{fault:?}"
-        );
+        assert!(read.count.is_err(), "{read:?}");
+        assert!(read.pulls.is_empty(), "{fault:?}");
+        assert!(read.bodies.is_empty(), "{fault:?}: the body was not read");
+        let want = match forgets {
+            true => vec![Asked::Forget(covers(), None)],
+            false => Vec::new(),
+        };
+        assert_eq!(forgot(&tokens), want, "{fault:?}");
+    }
+}
+
+/// A refusal on the bodies' read: a sign-out forgets once and a refusal
+/// keeps the credential; the count from the open changes stands either way.
+#[tokio::test]
+async fn a_refused_body_read_keeps_the_count() {
+    for (fault, forgets) in [(Fault::SignedOut, true), (Fault::Forbidden, false)] {
+        let world = World::new()
+            .ticket(1, |t| t.mark(Mark::State(State::AwaitingMerge)))
+            .change(11, "feature/issue-1", |c| c.closes(1))
+            .blueprint(4, |b| b.body("Edit `src/q.rs`."));
+        let faulty =
+            Faulty::new(FakeSite::new(&world)).on(Op::Blueprints(BlueprintsOp::Several), fault);
+        let tokens = tokens(&world);
+        let (mut r, _) = reader(Arc::new(faulty), Arc::clone(&tokens));
+        let s = settings_with(Some(3));
+        let mut reads = BTreeMap::new();
+        read_once(&mut r, &s, &mut reads, world.now().secs(), &[4]).await;
+        let read = &reads["web"];
+        assert_eq!(read.count, Ok(1), "{fault:?}: {read:?}");
+        assert_eq!(read.pulls.len(), 1);
+        assert!(read.bodies.is_empty());
+        let want = match forgets {
+            true => vec![Asked::Forget(covers(), None)],
+            false => Vec::new(),
+        };
+        assert_eq!(forgot(&tokens), want, "{fault:?}");
     }
 }
 
@@ -544,14 +574,31 @@ async fn a_failed_read_keeps_the_credential_and_waits_the_same_interval() {
 #[tokio::test]
 async fn a_read_past_its_deadline_sends_nothing() {
     let world = World::new().change(11, "feature/issue-1", |c| c);
-    let (r, _) = reader(Arc::new(FakeSite::new(&world)), tokens(&world));
-    let mut r = r.with_within(Duration::ZERO);
+    let past = FakeSite::new(&world).until(At::new(world.now().secs() - 1));
+    let (mut r, _) = reader(past, tokens(&world));
     let s = settings_with(Some(3));
     let mut reads = BTreeMap::new();
     read_once(&mut r, &s, &mut reads, world.now().secs(), &[]).await;
     let e = reads["web"].count.clone().unwrap_err();
     assert!(e.contains("did not answer within"), "{e}");
     assert_eq!(world.sent(), 0);
+}
+
+/// A `within` under a second is a deadline of one second, never one
+/// already past: the read goes out.
+#[tokio::test]
+async fn a_deadline_under_a_second_is_one_second() {
+    let world = World::new()
+        .ticket(1, |t| t.mark(Mark::State(State::AwaitingMerge)))
+        .change(11, "feature/issue-1", |c| c.closes(1));
+    for within in [Duration::ZERO, Duration::from_millis(200)] {
+        let (r, _) = reader(Arc::new(FakeSite::new(&world)), tokens(&world));
+        let mut r = r.with_within(within);
+        let s = settings_with(Some(3));
+        let mut reads = BTreeMap::new();
+        read_once(&mut r, &s, &mut reads, world.now().secs(), &[]).await;
+        assert_eq!(reads["web"].count, Ok(1), "{within:?}");
+    }
 }
 
 #[test]
@@ -614,7 +661,21 @@ fn a_change_reads_into_what_the_scheduler_sees() {
     let mut fork = change(9, "feature/issue-4");
     fork.change.from_fork = true;
     fork.change.draft = true;
-    let got = open_of(&fork, FACTORY, false);
+    fork.change.marks = vec![
+        Mark::State(State::Refreshing),
+        Mark::State(State::AwaitingMerge),
+    ];
+    let site = FakeSite::new(&World::new());
+    let got = open_of(&fork, FACTORY, &site, false);
+    // Each mark kept by its name as the site spells it, sorted.
+    let mut names: Vec<String> = fork
+        .change
+        .marks
+        .iter()
+        .map(|m| site.mark_name(m))
+        .collect();
+    names.sort();
+    assert_eq!(got.labels.iter().cloned().collect::<Vec<_>>(), names);
     assert!(got.cross_repo);
     assert!(got.draft);
     assert!(!got.by_bot, "no author named: not the bot's");
@@ -668,6 +729,7 @@ async fn a_pass_the_bridge_drops_is_no_answer() {
         tokens: tokens(&world),
         caller: CALLER,
         bridge: dropped,
+        overrun: OVERRUN,
     });
     let s = settings_with(Some(3));
     let mut reads = BTreeMap::new();
