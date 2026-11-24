@@ -66,6 +66,22 @@ pub(crate) fn place(marker: &Marker) -> Place {
     }
 }
 
+/// Whether a marker of `kind` restrains the factory: one missed makes it
+/// do more. An edit never drops one (`edit_writes`). The kinds are those
+/// the read-back test holds live (`tests::marker_write`): a question, a
+/// hold and its clearing, a park, a finish, a last attempt, the
+/// millwright's and its question, a declined choice and industry's hold.
+/// Only the links (`TicketOf`, `Link`) and om's fingerprint restrain
+/// nothing; a kind this copy does not know is held to restrain, failing
+/// closed.
+pub(crate) fn restrains(kind: &MarkerKind) -> bool {
+    match kind {
+        MarkerKind::TicketOf | MarkerKind::Link => false,
+        MarkerKind::Project(name) => name.as_str() != OM,
+        _ => true,
+    }
+}
+
 fn is_om(marker: &Marker) -> bool {
     matches!(marker.kind(), MarkerKind::Project(name) if name.as_str() == OM)
 }

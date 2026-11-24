@@ -63,7 +63,7 @@ pub(super) fn played_as(steps: Vec<Step>, scopes: &[Scope]) -> (Arc<GitHub>, Arc
 }
 
 /// One REST request and its answer.
-fn rest(method: &str, path: String, body: Option<String>, answer: Heard) -> Step {
+pub(super) fn rest(method: &str, path: String, body: Option<String>, answer: Heard) -> Step {
     Step::Asked(Exchange {
         method: method.to_owned(),
         path,
@@ -142,18 +142,18 @@ fn comment_body(text: &str) -> Option<String> {
 }
 
 /// The write handle of both ports, as `by`, with a pass of twenty seconds.
-fn writer_as(site: &GitHub, by: &Actor) -> Result<Items, Outcome> {
+pub(super) fn writer_as(site: &GitHub, by: &Actor) -> Result<Items, Outcome> {
     let deadline = Instant::now() + Duration::from_secs(20);
     site.port(by, C, PortName::Tickets, true, deadline)
         .map(Items::new)
 }
 
-fn writer(site: &GitHub) -> Items {
+pub(super) fn writer(site: &GitHub) -> Items {
     writer_as(site, &Actor::Ours(Scope::Full)).expect("a write handle")
 }
 
 /// How many requests the site counted on the writes' pool.
-fn writes(site: &GitHub) -> u32 {
+pub(super) fn writes(site: &GitHub) -> u32 {
     site.meter()
         .iter()
         .filter(|r| r.pool == Pool::Writes)
@@ -652,11 +652,11 @@ const SECONDARY: &str = r#"{"message":"You have exceeded a secondary rate limit.
 
 /// A failing answer: its name, the answer, and whether an outcome is the
 /// one it names.
-type Failure = (&'static str, Heard, fn(&Outcome) -> bool);
+pub(super) type Failure = (&'static str, Heard, fn(&Outcome) -> bool);
 
 /// What a failing answer of the read before a write answers: never a write
 /// that may have gone out.
-fn read_failures() -> Vec<Failure> {
+pub(super) fn read_failures() -> Vec<Failure> {
     vec![
         ("401", status(401, "{}"), |o| *o == Outcome::SignedOut),
         ("403", status(403, "{}"), |o| *o == Outcome::Forbidden),
@@ -722,7 +722,7 @@ fn read_failures() -> Vec<Failure> {
 }
 
 /// The read's request with another answer.
-fn answered(s: Step, answer: Heard) -> Step {
+pub(super) fn answered(s: Step, answer: Heard) -> Step {
     match s {
         Step::Asked(mut ex) => {
             ex.answer = answer;
@@ -747,7 +747,7 @@ fn every_failure_of_the_read_before_a_write_is_named_and_sends_no_write() {
 }
 
 /// What a failing answer of the write answers.
-fn write_failures(reads_answer: bool) -> Vec<Failure> {
+pub(super) fn write_failures(reads_answer: bool) -> Vec<Failure> {
     let mut out: Vec<Failure> = vec![
         ("401", status(401, "{}"), |o| *o == Outcome::SignedOut),
         (
@@ -991,6 +991,16 @@ fn a_cycle_writes_a_note_with_text_alone_and_nothing_of_the_factorys() {
                     comment_body("Hello."),
                     made(3, 7),
                 ),
+                rest(
+                    "POST",
+                    format!("{REPO_PATH}/issues"),
+                    Some(json!({ "title": "t", "body": "x" }).to_string()),
+                    status(
+                        201,
+                        &json!({ "number": 12, "html_url": format!("{WEB}/issues/12"), "title": "t", "labels": [] })
+                            .to_string(),
+                    ),
+                ),
             ],
             &[scope],
         );
@@ -1021,10 +1031,8 @@ fn a_cycle_writes_a_note_with_text_alone_and_nothing_of_the_factorys() {
         };
         assert_eq!(h.file(&marked).map(|_| ()), forbidden);
         marked.marks.clear();
-        assert_eq!(
-            h.file(&marked).map(|_| ()),
-            Err(Outcome::Refused(Refusal::Unsupported))
-        );
+        let filed = h.file(&marked).expect("a filing with text alone");
+        assert_eq!(filed.id, key(12));
         all_played(&player);
     }
 }
@@ -1218,30 +1226,12 @@ fn what_is_not_built_is_unsupported_with_no_request() {
     let (site, player) = played(vec![]);
     let mut h = writer(&site);
     let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
-    let since = tehas_ports::Revision::new("r");
-    let edit = tehas_ports::MarkerEdit::default();
-    assert_eq!(h.prepare().map_err(|u| u.why), unsupported);
-    assert_eq!(
-        TicketWrites::edit(&mut h, &key(7), None, Some("x"), &edit, &since).map(|_| ()),
-        unsupported
-    );
-    assert_eq!(h.set_kind(&key(7), None), unsupported);
     assert_eq!(h.set_priority(&key(7), Priority::Normal), unsupported);
-    let on = tehas_ports::Item::Ticket(key(3));
-    assert_eq!(h.wait_on(&key(7), &on), unsupported);
-    assert_eq!(h.stop_waiting(&key(7), &on), unsupported);
     assert_eq!(
         h.assign(&key(7), &tehas_ports::AccountId::new("1")),
         unsupported
     );
-    assert_eq!(h.add_part(&key(7), &key(8)), unsupported);
-    assert_eq!(h.remove_part(&key(7), &key(8)), unsupported);
-    assert_eq!(h.new_target("v2", None).map(|_| ()), unsupported);
     let target = tehas_ports::TargetId::new("3");
-    assert_eq!(
-        h.edit_target(&target, &tehas_ports::TargetEdit::Close),
-        unsupported
-    );
     assert_eq!(h.set_target(&key(7), Some(&target)), unsupported);
     let new = tehas_ports::NewBlueprint {
         title: "t".to_owned(),
@@ -1249,15 +1239,6 @@ fn what_is_not_built_is_unsupported_with_no_request() {
         markers: Vec::new(),
     };
     assert_eq!(h.open(&new).map(|_| ()), unsupported);
-    assert_eq!(
-        BlueprintWrites::edit(&mut h, no(7), None, Some("x"), &edit, &since).map(|_| ()),
-        unsupported
-    );
-    assert_eq!(
-        h.edit_comment(&CommentId::new("1"), "x", &edit, &since)
-            .map(|_| ()),
-        unsupported
-    );
     all_played(&player);
 }
 
@@ -1604,7 +1585,7 @@ fn a_2xx_to_a_label_or_state_write_that_does_not_read_is_malformed() {
 }
 
 #[test]
-fn a_cycles_unbuilt_write_with_markers_is_forbidden_before_unsupported() {
+fn a_cycles_write_with_markers_or_of_the_factorys_is_forbidden_with_no_request() {
     let (site, player) = played_as(vec![], &[Scope::Cycle]);
     let mut h = writer_as(&site, &Actor::Ours(Scope::Cycle)).unwrap();
     let since = tehas_ports::Revision::new("r");
@@ -1616,10 +1597,6 @@ fn a_cycles_unbuilt_write_with_markers_is_forbidden_before_unsupported() {
     assert_eq!(
         TicketWrites::edit(&mut h, &key(7), None, Some("x"), &marked, &since).map(|_| ()),
         forbidden
-    );
-    assert_eq!(
-        TicketWrites::edit(&mut h, &key(7), None, Some("x"), &bare, &since).map(|_| ()),
-        unsupported
     );
     assert_eq!(
         BlueprintWrites::edit(&mut h, no(7), None, Some("x"), &marked, &since).map(|_| ()),
@@ -1637,6 +1614,27 @@ fn a_cycles_unbuilt_write_with_markers_is_forbidden_before_unsupported() {
     assert_eq!(
         h.edit_comment(&CommentId::new("1"), "x", &marked, &since)
             .map(|_| ()),
+        forbidden
+    );
+    assert_eq!(
+        h.edit_comment(&CommentId::new("1"), "x", &bare, &since)
+            .map(|_| ()),
+        forbidden
+    );
+    // Nor are the factory's own writes of slice 8b.
+    assert_eq!(h.prepare().map_err(|u| u.why), forbidden);
+    assert_eq!(h.set_kind(&key(7), None), forbidden);
+    let on = tehas_ports::Item::Ticket(key(3));
+    assert_eq!(h.wait_on(&key(7), &on), forbidden);
+    assert_eq!(h.stop_waiting(&key(7), &on), forbidden);
+    assert_eq!(h.add_part(&key(7), &key(8)), forbidden);
+    assert_eq!(h.remove_part(&key(7), &key(8)), forbidden);
+    assert_eq!(h.new_target("v2", None).map(|_| ()), forbidden);
+    assert_eq!(
+        h.edit_target(
+            &tehas_ports::TargetId::new("3"),
+            &tehas_ports::TargetEdit::Close
+        ),
         forbidden
     );
     all_played(&player);

@@ -45,6 +45,7 @@ mod tickets;
 mod until;
 mod writes;
 mod writes_cache;
+mod writes_more;
 
 /// github-client's own test key, not a copy of anything of tehas's.
 const PEM: &str = include_str!(concat!(

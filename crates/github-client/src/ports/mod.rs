@@ -31,7 +31,9 @@
 //! and the engineer reads through `app_site`, the adapter's own site.
 //! Slice 9: `board`, the joined reads (`Board`) on slices 4 and 5's
 //! handle and mappings, and `board_cache`, what it keeps between reads.
-//! No route reaches it yet: the wiring gives `Site::board` its handle.
+//! The routes: `Site::board` and a pass's `board` reach `Work` on the
+//! site's one cache (`Shared::board_cache`), and the ticket and blueprint
+//! writes (slice 8) reach `Items` telling that cache of each write.
 //!
 //! Slice 7, the engineer first: `blocking` and `Handles` for a consumer.
 //! Slice 4b answers `change` and a filter of bodies, so the engineer reads
@@ -46,6 +48,8 @@
 
 mod blueprint_writes;
 mod blueprints;
+mod edit_writes;
+mod link_writes;
 // The board and the cache of its reads (slice 9).
 mod board;
 mod board_cache;
