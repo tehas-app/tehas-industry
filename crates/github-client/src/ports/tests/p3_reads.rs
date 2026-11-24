@@ -1,0 +1,303 @@
+//! Slice 4's reads that ports P3 brought: the newest tags and releases, a
+//! cite's link, a change author's relation, and P3's identity laws.
+
+use std::num::NonZeroU32;
+
+use tehas_ports::{
+    AccountId, Actor, BlueprintNo, ChangeNo, Cite, ItemName, Login, Mark, Outcome, Pool,
+    ProjectName, Ref, Refusal, Relation, Standing, TicketKey, Unread, laws,
+};
+
+use super::super::code_host::{relation, releases_path, tags_ask};
+use super::reads::{Q, Read, answer, every_failure, ok, ours, played, sample};
+use super::REPO_PATH;
+
+const C1: &str = "1111111111111111111111111111111111111111";
+const C2: &str = "2222222222222222222222222222222222222222";
+
+fn first(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).unwrap()
+}
+
+fn tags_q(want: u32, after: Option<(&str, u32)>) -> Q {
+    let (query, mut ask) = tags_ask("acme", "web", want);
+    if let Some((c, left)) = after {
+        ask.next(c, left);
+    }
+    Q::ask(query, &ask)
+}
+
+/// A tag as GraphQL names it: lightweight on a commit, or annotated.
+fn tag(name: &str, commit: &str, date: &str, annotated: bool) -> String {
+    let c = format!(r#"{{"__typename":"Commit","oid":"{commit}","committedDate":"{date}"}}"#);
+    let target = if annotated {
+        format!(r#"{{"__typename":"Tag","oid":"9999999999999999999999999999999999999999","target":{c}}}"#)
+    } else {
+        c
+    };
+    format!(r#"{{"name":"{name}","target":{target}}}"#)
+}
+
+fn tags_page(total: u64, next: Option<&str>, nodes: &[String]) -> String {
+    let info = match next {
+        Some(c) => format!(r#"{{"hasNextPage":true,"endCursor":"{c}"}}"#),
+        None => r#"{"hasNextPage":false,"endCursor":null}"#.to_owned(),
+    };
+    format!(
+        r#"{{"data":{{"repository":{{"refs":{{"totalCount":{total},"pageInfo":{info},"nodes":[{}]}}}}}}}}"#,
+        nodes.join(",")
+    )
+}
+
+fn two_tags() -> Vec<String> {
+    vec![
+        tag("v2.0", C2, "2026-11-22T10:00:00Z", true),
+        tag("v1.0", C1, "2026-11-01T10:00:00Z", false),
+    ]
+}
+
+#[test]
+fn the_newest_tags_come_in_one_question_with_more_exact() {
+    let p = played(vec![tags_q(2, None).step(ok(&tags_page(3, Some("t2"), &two_tags())))]);
+    let took = p.code_host(&ours()).recent_tags(first(2)).expect("the tags");
+    assert!(took.more);
+    let names: Vec<&str> = took.items.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["v2.0", "v1.0"]);
+    assert!(took.items[0].annotated && !took.items[1].annotated);
+    assert_eq!(took.items[0].commit.as_str(), C2, "an annotated tag is peeled");
+    assert!(took.items[0].at > took.items[1].at);
+    p.all_asked();
+    assert_eq!(p.calls(Pool::Priced), 1);
+    let all = played(vec![tags_q(5, None).step(ok(&tags_page(2, None, &two_tags())))]);
+    let took = all.code_host(&ours()).recent_tags(first(5)).expect("the tags");
+    assert!(!took.more);
+    assert_eq!(took.items.len(), 2);
+}
+
+#[test]
+fn tags_over_two_pages_hold_together_or_are_inconsistent() {
+    let many: Vec<String> = (0..100)
+        .map(|n| tag(&format!("v0.{n}"), C1, "2026-10-01T10:00:00Z", false))
+        .collect();
+    let last = [tag("v9.9", C2, "2026-09-01T10:00:00Z", false)];
+    let p = played(vec![
+        tags_q(101, None).step(ok(&tags_page(101, Some("t100"), &many))),
+        tags_q(101, Some(("t100", 1))).step(ok(&tags_page(101, None, &last))),
+    ]);
+    let took = p.code_host(&ours()).recent_tags(first(101)).expect("the tags");
+    assert_eq!((took.items.len(), took.more), (101, false));
+    p.all_asked();
+    for second in [
+        tags_page(102, None, &last),
+        tags_page(101, None, &many[..1]),
+        tags_page(101, None, &[]),
+    ] {
+        let p = played(vec![
+            tags_q(101, None).step(ok(&tags_page(101, Some("t100"), &many))),
+            tags_q(101, Some(("t100", 1))).step(ok(&second)),
+        ]);
+        assert_eq!(
+            p.code_host(&ours()).recent_tags(first(101)).map(|_| ()),
+            Err(Outcome::Unread(Unread::Inconsistent))
+        );
+    }
+}
+
+#[test]
+fn the_newest_releases_read_one_past_what_is_asked() {
+    let one = |id: u64, tag: &str, draft: bool| {
+        let published = if draft { "null" } else { r#""2026-11-20T10:00:00Z""# };
+        format!(
+            r#"{{"id":{id},"tag_name":"{tag}","name":"Release {tag}","draft":{draft},"prerelease":false,"created_at":"2026-11-20T09:00:00Z","published_at":{published},"body":"What changed.","html_url":"https://github.com/acme/web/releases/tag/{tag}","assets":[{{"name":"web-{tag}.tar.gz","size":1234}}]}}"#
+        )
+    };
+    let body = format!("[{},{},{}]", one(3, "v3.0", true), one(2, "v2.0", false), one(1, "v1.0", false));
+    let p = played(vec![Q::Get(releases_path("acme", "web", 3, 1)).step(ok(&body))]);
+    let took = p
+        .code_host(&Actor::Anonymous)
+        .recent_releases(first(2))
+        .expect("the releases");
+    assert!(took.more);
+    let tags: Vec<&str> = took.items.iter().map(|r| r.tag.as_str()).collect();
+    assert_eq!(tags, ["v3.0", "v2.0"], "a draft among them, newest made first");
+    let draft = &took.items[0];
+    assert!(draft.draft && draft.published.is_none());
+    assert_eq!(draft.notes, "What changed.");
+    assert_eq!(draft.files[0].size, 1234);
+    p.all_asked();
+    assert_eq!(p.calls(Pool::Calls), 1);
+    let short = played(vec![Q::Get(releases_path("acme", "web", 3, 1)).step(ok("[]"))]);
+    let took = short.code_host(&ours()).recent_releases(first(2)).expect("none");
+    assert!(took.items.is_empty() && !took.more);
+    let twice = format!("[{},{}]", one(2, "v2.0", false), one(2, "v2.0", false));
+    let p = played(vec![Q::Get(releases_path("acme", "web", 3, 1)).step(ok(&twice))]);
+    assert_eq!(
+        p.code_host(&ours()).recent_releases(first(2)).map(|_| ()),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+}
+
+#[test]
+fn the_newest_tags_and_releases_fail_as_their_named_outcomes() {
+    let reads = [
+        Read {
+            name: "recent_tags",
+            steps: vec![(tags_q(2, None), ok(&tags_page(2, None, &two_tags())))],
+            run: |p| p.code_host(&ours()).recent_tags(first(2)).map(|_| ()),
+            unlike: Vec::new(),
+        },
+        Read {
+            name: "recent_releases",
+            steps: vec![(Q::Get(releases_path("acme", "web", 3, 1)), ok("[]"))],
+            run: |p| p.code_host(&ours()).recent_releases(first(2)).map(|_| ()),
+            unlike: Vec::new(),
+        },
+    ];
+    for read in &reads {
+        every_failure(read);
+    }
+    let p = played(Vec::new());
+    assert_eq!(
+        p.code_host(&Actor::Anonymous).recent_tags(first(1)).map(|_| ()),
+        Err(Outcome::Refused(Refusal::Unsupported))
+    );
+    p.all_asked();
+}
+
+#[test]
+fn a_link_is_where_github_shows_an_item_of_this_project() {
+    let p = played(Vec::new());
+    let h = p.code_host(&ours());
+    let here = |c: Cite| h.link(&c).map(|l| l.as_str().to_owned());
+    assert_eq!(
+        here(Cite::Change(Ref::Here(ChangeNo::new(3).unwrap()))).as_deref(),
+        Some("https://github.com/acme/web/pull/3")
+    );
+    assert_eq!(
+        here(Cite::Blueprint(Ref::Here(BlueprintNo::new(7).unwrap()))).as_deref(),
+        Some("https://github.com/acme/web/issues/7")
+    );
+    assert_eq!(
+        here(Cite::Ticket(Ref::Here(TicketKey::Number(
+            std::num::NonZeroU64::new(7).unwrap()
+        ))))
+        .as_deref(),
+        Some("https://github.com/acme/web/issues/7")
+    );
+    assert_eq!(
+        here(Cite::Account(Login::new("octo-person"))).as_deref(),
+        Some("https://github.com/octo-person")
+    );
+    for none in [
+        Cite::Mark(Mark::Epic),
+        Cite::Marker(tehas_ports::Marker::HoldCleared),
+        Cite::Change(Ref::Elsewhere {
+            project: ProjectName::new("acme/tools"),
+            item: ItemName::new("4"),
+        }),
+    ] {
+        assert_eq!(h.link(&none), None, "{none:?}");
+    }
+}
+
+#[test]
+fn a_change_authors_relation_is_githubs_association() {
+    for (word, want) in [
+        ("OWNER", Relation::Owner),
+        ("MEMBER", Relation::Member),
+        ("COLLABORATOR", Relation::Collaborator),
+        ("CONTRIBUTOR", Relation::Outside),
+        ("FIRST_TIME_CONTRIBUTOR", Relation::Outside),
+        ("FIRST_TIMER", Relation::Outside),
+        ("MANNEQUIN", Relation::Outside),
+        ("NONE", Relation::Outside),
+        ("SPONSOR", Relation::Unknown),
+        ("owner", Relation::Unknown),
+    ] {
+        assert_eq!(relation(word), want, "{word}");
+    }
+}
+
+fn law(l: laws::Law) {
+    if let Err(b) = l {
+        panic!("{}: {}", b.law, b.what);
+    }
+}
+
+#[test]
+fn an_accounts_spellings_fold_to_one_login() {
+    let p = played(vec![
+        Q::Get("/users/helper%5Bbot%5D".to_owned()).step(ok(sample!("user_bot.json"))),
+        Q::Get("/users/helper".to_owned()).step(answer(404, r#"{"message":"Not Found"}"#)),
+        Q::Get("/users/helper%5Bbot%5D".to_owned()).step(ok(sample!("user_bot.json"))),
+        Q::Get("/users/helper%5Bbot%5D".to_owned()).step(ok(sample!("user_bot.json"))),
+    ]);
+    let mut h = p.identity(&ours());
+    law(laws::identity::an_accounts_spellings_fold_to_one_login(
+        &mut *h,
+        &[
+            Login::new("helper[bot]"),
+            Login::new("helper"),
+            Login::new("Helper[BOT]"),
+        ],
+    ));
+    p.all_asked();
+}
+
+#[test]
+fn a_failure_is_never_standing_none() {
+    let failures = [
+        answer(502, ""),
+        answer(401, r#"{"message":"Bad credentials"}"#),
+        answer(404, r#"{"message":"Not Found"}"#),
+    ];
+    for failure in failures {
+        // On the account read, and on the permission read.
+        let on_account = played(vec![Q::Get("/user/101".to_owned()).step(failure.clone())]);
+        law(laws::identity::a_failure_is_never_standing_none(
+            &mut *on_account.identity(&ours()),
+            &AccountId::new("101"),
+        ));
+        let on_permission = played(vec![
+            Q::Get("/user/101".to_owned()).step(ok(sample!("user_person.json"))),
+            Q::Get(format!("{REPO_PATH}/collaborators/Octo-Person/permission"))
+                .step(failure.clone()),
+            Q::Get("/user/101".to_owned()).step(ok(sample!("user_person.json"))),
+        ]);
+        law(laws::identity::a_failure_is_never_standing_none(
+            &mut *on_permission.identity(&ours()),
+            &AccountId::new("101"),
+        ));
+    }
+}
+
+#[test]
+fn standings_are_ranked() {
+    let roles = [
+        ("admin", Standing::Admin),
+        ("maintain", Standing::Maintain),
+        ("write", Standing::Write),
+        ("triage", Standing::Triage),
+        ("read", Standing::Read),
+        ("none", Standing::None),
+    ];
+    let mut steps = Vec::new();
+    for (role, _) in roles {
+        steps.push(Q::Get("/user/101".to_owned()).step(ok(sample!("user_person.json"))));
+        steps.push(
+            Q::Get(format!("{REPO_PATH}/collaborators/Octo-Person/permission")).step(ok(&format!(
+                r#"{{"permission":"read","role_name":"{role}","user":{{"login":"Octo-Person","id":101}}}}"#
+            ))),
+        );
+    }
+    let p = played(steps);
+    let ranked: Vec<(AccountId, Standing)> = roles
+        .iter()
+        .map(|(_, s)| (AccountId::new("101"), *s))
+        .collect();
+    law(laws::identity::standings_are_ranked(
+        &mut *p.identity(&ours()),
+        &ranked,
+    ));
+    p.all_asked();
+}
