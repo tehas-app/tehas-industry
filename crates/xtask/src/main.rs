@@ -34,7 +34,7 @@
 //! value, or names a path inside the checkout or one that is not empty.
 //! `cargo xtask store-dumps` writes the dumps of what industry v1.0.0 left
 //! on disk, which 2.0's tests open, from that tag's code
-//! ([`xtask::store_dumps`]); `cargo xtask store-dumps check` fails when one
+//! ([`xtask::make_dumps`]); `cargo xtask store-dumps check` fails when one
 //! is not the one it would write.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
@@ -336,10 +336,10 @@ fn surface(check: bool) -> Result<(), String> {
 /// The light check: format, clippy, and the tests of what changed since the
 /// point where this branch left `base`, committed or not.
 fn store_dumps(check: bool) -> Result<(), String> {
-    use xtask::store_dumps::{make, work_dir};
+    use xtask::{dumps_dir, make_dumps};
     let root = root();
     let mut stale = Vec::new();
-    for (fixture, want) in make(&root, &work_dir(&root))? {
+    for (fixture, want) in make_dumps(&root, &dumps_dir(&root))? {
         let path = root.join(fixture);
         let have = std::fs::read_to_string(&path).unwrap_or_default();
         if have == want {

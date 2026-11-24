@@ -35,7 +35,7 @@ use std::process::Command;
 
 mod config_check;
 pub mod quick;
-pub mod store_dumps;
+mod store_dumps;
 pub mod surface;
 pub mod types;
 pub mod web;
@@ -43,6 +43,7 @@ pub mod web;
 pub use config_check::{Checked, config_check};
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
+pub use store_dumps::{DUMPS, Dump, PROGRAMS, Program, dumps_dir, fixture_text, make_dumps};
 
 // Where the factory's releases and source are: the settings' default, so
 // the name is written once.

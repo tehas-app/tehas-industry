@@ -155,7 +155,7 @@ pub fn fixture_text(header: &str, dump: &str, user_version: i64) -> String {
 /// Every dump's fixture path and the text it should hold, made in `work`:
 /// the export goes in `work/<TAG>`, the build in `work/target`, which is
 /// kept for the next run, and the files in `work/out`.
-pub fn make(root: &Path, work: &Path) -> Result<Vec<(&'static str, String)>, String> {
+pub fn make_dumps(root: &Path, work: &Path) -> Result<Vec<(&'static str, String)>, String> {
     let export = work.join(TAG);
     let out = work.join("out");
     for dir in [&export, &out] {
@@ -218,8 +218,8 @@ pub fn make(root: &Path, work: &Path) -> Result<Vec<(&'static str, String)>, Str
     Ok(texts)
 }
 
-/// Where `make` works: under the build's target folder.
-pub fn work_dir(root: &Path) -> PathBuf {
+/// Where `make_dumps` works: under the build's target folder.
+pub fn dumps_dir(root: &Path) -> PathBuf {
     std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("target"))

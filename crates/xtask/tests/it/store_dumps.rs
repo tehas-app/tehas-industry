@@ -2,8 +2,7 @@
 //! them builds the tag's code, so the gate does not run it; these hold the
 //! committed fixtures to what it writes around sqlite3's dump.
 
-use xtask::root;
-use xtask::store_dumps::{DUMPS, PROGRAMS, fixture_text};
+use xtask::{DUMPS, PROGRAMS, fixture_text, root};
 
 #[test]
 fn every_fixture_starts_as_store_dumps_writes_it() {
