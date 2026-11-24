@@ -387,3 +387,28 @@ fn attachments_are_read_from_the_body_by_githubs_rule() {
     assert_eq!(all[0].name.as_deref(), Some("run.log"));
     assert_eq!(all[1].name, None);
 }
+
+/// tehas's law of the plural edit reads (Decided 119). The adapter
+/// answers each singular `Refused(Unsupported)` with no request, so the
+/// provided plurals give that for every item, in the order asked.
+#[test]
+fn law_several_edits_are_each_ones() {
+    let (site, player) = played(Vec::new());
+    let nos = [no(7), no(8), no(7)];
+    let ids = [CommentId::new("IC_1"), CommentId::new("IC_2")];
+    let law = tehas_ports::laws::blueprints::several_edits_are_each_ones(
+        &mut items(&site),
+        &nos,
+        &ids,
+        Bound::new(1).unwrap(),
+    );
+    assert_eq!(law, Ok(()));
+    let mut h = items(&site);
+    let unsupported = Outcome::Refused(tehas_ports::Refusal::Unsupported);
+    let got = h.body_edits_of(&nos, Bound::new(1).unwrap());
+    assert!(
+        got.iter()
+            .all(|(_, g)| g.as_ref().err() == Some(&unsupported))
+    );
+    all_played(&player);
+}
