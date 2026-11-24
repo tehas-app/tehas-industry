@@ -563,3 +563,42 @@ fn a_text_replaced_over_another_items_wrapper_is_made() {
         Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid))
     );
 }
+
+/// tehas's own cases of Decided 116 (tehas#3114's
+/// `an_edit_whose_text_cut_overlaps_a_marker_is_refused`), the same
+/// bodies: where a marker splits the text, the text found once in the body
+/// may stand inside the marker, and the cut is refused.
+#[test]
+fn tehas_bodies_whose_text_cut_overlaps_a_marker_are_refused() {
+    let none = MarkerEdit::default();
+    let unknown = "a\n<!-- tehas:zzz a\nb -->\nb";
+    assert_eq!(read(unknown, Some(no(7))).text, "a\nb");
+    assert_eq!(read(unknown, Some(no(7))).markers, [Marker::Unknown]);
+    assert_eq!(
+        edit(unknown, Some("a\n b"), &none, Some(no(7))),
+        Err(unsupported())
+    );
+
+    let apart = "a\nb\n\n<!-- tehas:zzz c\nd -->";
+    assert_eq!(read(apart, Some(no(7))).markers, [Marker::Unknown]);
+    assert_eq!(
+        edit(apart, Some("a\n b"), &none, Some(no(7))),
+        Ok(Some("a\n b\n\n<!-- tehas:zzz c\nd -->".to_owned()))
+    );
+
+    let sig = "a".repeat(64);
+    let block = format!(
+        "a\n<!-- tehas:last-attempt base={sig} -->\nxa\nby\n<!-- /tehas:last-attempt -->\nb"
+    );
+    let mut last = LastAttemptMarker::new(Sha256::new(sig).unwrap());
+    last.note = "xa\nby".to_owned();
+    assert_eq!(read(&block, Some(no(7))).text, "a\nb");
+    assert_eq!(
+        read(&block, Some(no(7))).markers,
+        [Marker::LastAttempt(last)]
+    );
+    assert_eq!(
+        edit(&block, Some("a\n b"), &none, Some(no(7))),
+        Err(unsupported())
+    );
+}
