@@ -7,19 +7,23 @@
 //! `change` reads one pull request whole (`change`), and a filter that asks
 //! for bodies gives each digest its body and what it says it closes: a body
 //! and a comment are read without our markers by slice 5's reader (I4,
-//! slice 4b). Every other read answers `Refused(Unsupported)` before any
-//! request, as slice 2 answers a read not built yet. GitHub's GraphQL
-//! answers no anonymous question, so an anonymous handle reads `facts`,
-//! `file` and `checks` alone.
+//! slice 4b). Slice 10 adds `compare`, `resolve_tag` and `release`, the
+//! reads its writes stand on (`refs`, `recent`). Every other read answers
+//! `Refused(Unsupported)` before any request, as slice 2 answers a read not
+//! built yet. GitHub's GraphQL answers no anonymous question, so an
+//! anonymous handle reads `facts`, `file`, `checks`, `compare`,
+//! `resolve_tag` and `release` alone.
 //!
 //! Reached through `Site::code_host` and a pass's `code_host`, both by
-//! `GitHub::code_host_until`, so a handle holds the deadline of the site's
+//! `GitHub::code_host_until`, and beside the writes through
+//! `code_host_writes_until`, so a handle holds the deadline of the site's
 //! call or of the pass.
 
 mod change;
 pub(crate) mod changes;
 mod checks;
-mod recent;
+pub(crate) mod recent;
+pub(crate) mod refs;
 
 #[cfg(test)]
 pub(crate) use {
@@ -41,13 +45,13 @@ use serde::{Deserialize, Serialize};
 use tehas_ports::{
     Access, Bound, Branch, Change, ChangeDelta, ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo,
     ChangeToken, ChangedFile, Checks, Cite, Cites, CodeHost, CommitId, Compared, Cursor, Did,
-    Facts, FileName, Got, Outcome, ProjectName, Ref, Release, Remote, RepoPath, Rev, Tag, TagName,
-    TicketKey, Took, Unread, WebLink, Whole, Window,
+    Facts, FileName, Got, Outcome, ProjectName, Ref, Release, Remote, RepoPath, Rev, Scope, Tag,
+    TagName, TicketKey, Took, Unread, WebLink, Whole, Window,
 };
 
 use super::identity::read;
 use super::pools::Asked;
-use super::site::Handle;
+use super::site::{Cred, Handle};
 use super::wire::{Ask, Wire};
 use super::words;
 use crate::{Answer, Method, encoded};
@@ -184,7 +188,7 @@ fn moved_to(answer: &Answer, api: &str) -> Option<String> {
 
 impl Handle {
     /// The API root this site's requests go to, as a `Location` names it.
-    fn api_root(&self) -> String {
+    pub(crate) fn api_root(&self) -> String {
         match &self.shared.wire {
             Wire::Live(live) | Wire::Record(live, _) => live.api.clone(),
             Wire::Play(_) => crate::API.to_owned(),
@@ -219,7 +223,7 @@ impl Handle {
         Ok(facts)
     }
 
-    fn branch_of(&mut self, name: &Branch) -> Result<Option<CommitId>, Outcome> {
+    pub(crate) fn branch_of(&mut self, name: &Branch) -> Result<Option<CommitId>, Outcome> {
         let (owner, repo) = (self.shared.owner.clone(), self.shared.name.clone());
         let (query, ask) = branch_question(&owner, &repo, name);
         let data: BranchData = self.graphql_read(query, &ask)?;
@@ -339,8 +343,10 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    fn compare(&mut self, _base: &CommitId, _head: &CommitId) -> Got<Compared> {
-        self.not_yet()
+    /// One REST compare (`refs`).
+    fn compare(&mut self, base: &CommitId, head: &CommitId) -> Got<Compared> {
+        let answer = self.within().and_then(|()| self.compare_of(base, head));
+        self.answered(answer)
     }
 
     /// The contents read: one REST call, two for a file past a megabyte.
@@ -387,8 +393,13 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    fn resolve_tag(&mut self, _name: &TagName) -> Got<CommitId> {
-        self.not_yet()
+    /// The tag's REST ref read, and its object's for an annotated tag
+    /// (`refs`). No such tag is `NotFound`.
+    fn resolve_tag(&mut self, name: &TagName) -> Got<CommitId> {
+        let answer = self
+            .within()
+            .and_then(|()| self.tag_commit(name)?.ok_or(Outcome::NotFound));
+        self.answered(answer)
     }
 
     fn releases(&mut self, _bound: Bound) -> Got<Whole<Release>> {
@@ -405,8 +416,13 @@ impl CodeHost for Handle {
         self.not_yet()
     }
 
-    fn release(&mut self, _tag: &TagName) -> Got<Release> {
-        self.not_yet()
+    /// The list of releases, a REST call a page of a hundred, drafts
+    /// among them (`recent`). No release of the tag is `NotFound`.
+    fn release(&mut self, tag: &TagName) -> Got<Release> {
+        let answer = self
+            .within()
+            .and_then(|()| self.release_of_tag(tag)?.ok_or(Outcome::NotFound));
+        self.answered(answer)
     }
 
     fn download(
@@ -431,7 +447,23 @@ impl CodeHost for Handle {
         self.not_yet()
     }
 
-    fn remote(&mut self, _access: Access) -> Got<Remote> {
+    /// A push by an actor that may not push is `Forbidden` before any
+    /// request, as tehas-ports' fake answers it: an agent's, a reader's
+    /// and a files token, and an anonymous one. The remote itself is not
+    /// built yet: `Refused(Unsupported)`.
+    fn remote(&mut self, access: Access) -> Got<Remote> {
+        let may_push = match &self.cred {
+            Cred::Ours(s) | Cred::Given(_, _, s) => matches!(
+                s,
+                Scope::Full | Scope::Cycle | Scope::CycleMerge | Scope::Session
+            ),
+            Cred::Person(..) | Cred::Deploy(_) => true,
+            Cred::Anonymous => false,
+        };
+        if access == Access::Push && !may_push {
+            let refused = self.within().and(Err(Outcome::Forbidden));
+            return self.answered(refused);
+        }
         self.not_yet()
     }
 }
