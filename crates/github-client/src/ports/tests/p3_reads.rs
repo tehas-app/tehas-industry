@@ -19,7 +19,7 @@ fn first(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap()
 }
 
-fn tags_q(want: u32, after: Option<(&str, u32)>) -> Q {
+pub(super) fn tags_q(want: u32, after: Option<(&str, u32)>) -> Q {
     let (query, mut ask) = tags_ask("acme", "web", want);
     if let Some((c, left)) = after {
         ask.next(c, left);
@@ -28,7 +28,7 @@ fn tags_q(want: u32, after: Option<(&str, u32)>) -> Q {
 }
 
 /// A tag as GraphQL names it: lightweight on a commit, or annotated.
-fn tag(name: &str, commit: &str, date: &str, annotated: bool) -> String {
+pub(super) fn tag(name: &str, commit: &str, date: &str, annotated: bool) -> String {
     let c = format!(r#"{{"__typename":"Commit","oid":"{commit}","committedDate":"{date}"}}"#);
     let target = if annotated {
         format!(
@@ -40,7 +40,7 @@ fn tag(name: &str, commit: &str, date: &str, annotated: bool) -> String {
     format!(r#"{{"name":"{name}","target":{target}}}"#)
 }
 
-fn tags_page(total: u64, next: Option<&str>, nodes: &[String]) -> String {
+pub(super) fn tags_page(total: u64, next: Option<&str>, nodes: &[String]) -> String {
     let info = match next {
         Some(c) => format!(r#"{{"hasNextPage":true,"endCursor":"{c}"}}"#),
         None => r#"{"hasNextPage":false,"endCursor":null}"#.to_owned(),

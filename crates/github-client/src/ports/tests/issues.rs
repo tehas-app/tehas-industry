@@ -33,6 +33,7 @@ pub(super) fn step(body: String, answer: Heard) -> Step {
         path: GRAPHQL.to_owned(),
         body: Some(body),
         tag: None,
+        bearer: None,
         answer,
     })
 }

@@ -8,6 +8,12 @@
 //! runtime it was made on (#1673). Called on a runtime thread, it would
 //! block that thread or panic as a nested runtime; a debug assertion says
 //! so first.
+//!
+//! A download (a release file, a tarball) follows GitHub's redirect to its
+//! storage, the one kind of request here that does (`hop`). The credential
+//! goes only to the origin the download started at, the site's own: a hop
+//! to another host goes with none, and an `https` download is never led to
+//! `http`. At most `REDIRECTS_MAX` hops.
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -41,6 +47,8 @@ pub(crate) enum Fault {
     BrokeOff,
     /// A played-back request the recording does not hold next.
     Unrecorded,
+    /// A download's answer ran past its limit: the rest was not read.
+    TooLarge,
 }
 
 /// One request, before it goes out. The token is never recorded.
@@ -60,6 +68,14 @@ pub(crate) struct Ask {
     pub(crate) token: Option<Secret>,
     /// The `If-None-Match` of a read asked again.
     pub(crate) tag: Option<String>,
+    /// The media type asked for, when not GitHub's JSON: a release file's
+    /// bytes.
+    pub(crate) accept: Option<&'static str>,
+    /// The most bytes of a download's file, a 2xx answer's body, that are
+    /// read; past it the answer is `Fault::TooLarge`. A redirect's or a
+    /// refusal's body, and an API answer's (None), are held to the
+    /// client's own bound.
+    pub(crate) limit: Option<u64>,
 }
 
 impl Ask {
@@ -71,6 +87,8 @@ impl Ask {
             raw: None,
             token: None,
             tag: None,
+            accept: None,
+            limit: None,
         }
     }
 }
@@ -134,7 +152,7 @@ impl Wire {
         if within.is_zero() {
             return Err(Fault::Past);
         }
-        match self {
+        let answer = match self {
             Wire::Live(live) => live.send(ask, within),
             Wire::Record(live, recorder) => {
                 let answer = live.send(ask, within);
@@ -142,7 +160,17 @@ impl Wire {
                 answer
             }
             Wire::Play(player) => player.answer(ask),
+        }?;
+        // A live answer stopped at the limit already; a played one is held
+        // to it here, by the same rule.
+        let Some(most) = ask.limit else {
+            return Ok(answer);
+        };
+        let status = hyper::StatusCode::from_u16(answer.status).map_err(|_| Fault::BrokeOff)?;
+        if answer.body.len() as u64 > crate::body_most(status, most) {
+            return Err(Fault::TooLarge);
         }
+        Ok(answer)
     }
 
     /// A hook the fixture runs, such as a push: run live, run and marked in
@@ -165,28 +193,87 @@ impl Wire {
 }
 
 /// The URL `path` names for a site at API root `api`: a path under the
-/// root, or a whole URL under the root's upload host (`upload_root`), as a
-/// release file's upload names. Any other whole URL is `Unbuilt`, nothing
-/// sent, so the credential goes to the site's own hosts alone.
+/// root, a whole URL under the root's upload host (`upload_root`), as a
+/// release file's upload names, or a whole URL on the root's own origin,
+/// as a download's hop can lead. Any other whole URL is `Unbuilt`, so the
+/// credential goes to the site's own hosts alone; a download's hop to
+/// another host goes out with none (`Live::send`).
 pub(crate) fn whole_url(api: &str, path: &str) -> Result<String, Fault> {
     if path.starts_with('/') {
         return Ok(format!("{api}{path}"));
     }
     let uploads = format!("{}/", upload_root(api));
-    if path.starts_with(&uploads) {
+    let home = origin(api);
+    if path.starts_with(&uploads) || (home.is_some() && origin(path) == home) {
         Ok(path.to_owned())
     } else {
         Err(Fault::Unbuilt)
     }
 }
 
+/// The most redirects a download follows. GitHub gives one.
+pub(crate) const REDIRECTS_MAX: usize = 5;
+
+/// The scheme and authority of a whole `http` or `https` URL: the part a
+/// credential is for. The port is part of it.
+pub(crate) fn origin(url: &str) -> Option<(String, String)> {
+    let uri: hyper::Uri = url.parse().ok()?;
+    let scheme = uri.scheme_str()?;
+    if scheme != "https" && scheme != "http" {
+        return None;
+    }
+    Some((
+        scheme.to_owned(),
+        uri.authority()?.as_str().to_ascii_lowercase(),
+    ))
+}
+
+/// Where a download's redirect leads, and whether the credential goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Hop {
+    /// The whole URL to ask next.
+    pub(crate) url: String,
+    /// It is on the origin the download started at: the credential goes.
+    pub(crate) credential: bool,
+}
+
+/// The hop a download at `from` takes when told `location`, `start` being
+/// the URL it started at. A path is on `from`'s origin. None for a hop not
+/// followed: from `https` to anything but `https`, to a scheme that is
+/// not `http` or `https`, to a protocol-relative `//` or a bad address.
+pub(crate) fn hop(start: &str, from: &str, location: &str) -> Option<Hop> {
+    let (scheme, authority) = origin(from)?;
+    let url = if location.starts_with('/') && !location.starts_with("//") {
+        format!("{scheme}://{authority}{location}")
+    } else {
+        location.to_owned()
+    };
+    let to = origin(&url)?;
+    if scheme == "https" && to.0 != "https" {
+        return None;
+    }
+    Some(Hop {
+        credential: origin(start).is_some_and(|home| home == to),
+        url,
+    })
+}
+
 impl Live {
     fn send(&self, ask: &Ask, within: std::time::Duration) -> Result<Answer, Fault> {
-        let url = whole_url(&self.api, &ask.path)?;
-        let mut req = self
-            .http
-            .request(ask.method.clone(), &url, "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28");
+        let (url, ours) = match whole_url(&self.api, &ask.path) {
+            Ok(url) => (url, true),
+            // A download's hop to another host, as `hop` allows: no
+            // credential goes there.
+            Err(_) if ask.token.is_none() && origin(&ask.path).is_some() => {
+                (ask.path.clone(), false)
+            }
+            Err(f) => return Err(f),
+        };
+        let accept = ask.accept.unwrap_or("application/vnd.github+json");
+        let mut req = self.http.request(ask.method.clone(), &url, accept);
+        if ours {
+            req = req.header("x-github-api-version", "2022-11-28");
+        }
         if let Some(token) = &ask.token {
             let mut auth = header::HeaderValue::from_str(&format!("Bearer {}", token.expose()))
                 .map_err(|_| Fault::BadToken)?;
@@ -207,6 +294,11 @@ impl Live {
                 None => Bytes::from(ask.body.clone().unwrap_or_default()),
             }))
             .map_err(|_| Fault::Unbuilt)?;
-        self.rt.block_on(self.http.exchange_within(req, within))
+        match ask.limit {
+            Some(most) => self
+                .rt
+                .block_on(self.http.exchange_up_to(req, within, most)),
+            None => self.rt.block_on(self.http.exchange_within(req, within)),
+        }
     }
 }

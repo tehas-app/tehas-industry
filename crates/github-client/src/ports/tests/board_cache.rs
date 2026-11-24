@@ -298,6 +298,7 @@ fn files_step(tag: Option<&str>, heard: Heard) -> Step {
         path: files_path("acme", "web", tehas_ports::ChangeNo::new(1).unwrap(), 1),
         body: None,
         tag: tag.map(str::to_owned),
+        bearer: None,
         answer: heard,
     })
 }
@@ -649,6 +650,7 @@ fn files_page_step(page: u32, body: &str) -> Step {
         path: files_path("acme", "web", tehas_ports::ChangeNo::new(1).unwrap(), page),
         body: None,
         tag: None,
+        bearer: None,
         answer: tagged(200, body, None),
     })
 }
