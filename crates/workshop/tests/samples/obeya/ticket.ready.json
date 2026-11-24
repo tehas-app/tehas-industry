@@ -67,7 +67,7 @@
     "logbook": [
       {
         "id": "opened",
-        "at": 1793781600,
+        "at": 1000000,
         "who": "janit",
         "kind": "opened",
         "text": "Shaped with the ticket wizard.\n\nWhat issue 433 asks for.",
@@ -76,6 +76,7 @@
         "html": "<p>Shaped with the ticket wizard.</p><p>What issue 433 asks for.</p>"
       }
     ],
+    "changes_unread": false,
     "pending": null,
     "progress": {
       "stages": [
@@ -137,6 +138,13 @@
             {
               "kind": "what",
               "text": "Waiting for a person to merge"
+            },
+            {
+              "kind": "link",
+              "pre": "",
+              "text": "#512",
+              "href": "https://fake.test/fake/project/c/512",
+              "post": " is ready for review"
             }
           ]
         ],

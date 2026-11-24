@@ -773,3 +773,111 @@ fn an_unset_says_the_kept_copy_still_holds_the_removed_names() {
         )
     );
 }
+
+/// `write`, which the GitHub App setup and `industry init` call after they
+/// read and change a layer, keeps the previous layer first as `set` does
+/// (#1462).
+#[test]
+fn a_direct_write_keeps_the_previous_layer_first() {
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "A=1\n".to_owned();
+    let mut said = Vec::new();
+    industry_host::creds::write(&r, &host(), "industry.env", "A=2\n", &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    let argv = r.argv.borrow();
+    let cp = argv
+        .iter()
+        .position(|a| {
+            *a == format!("cp -p -- /nonexistent-host/etc/credstore.encrypted/industry.env {KEPT}")
+        })
+        .unwrap_or_else(|| panic!("{argv:?}"));
+    let encrypt = argv
+        .iter()
+        .position(|a| a.starts_with("systemd-creds encrypt"))
+        .unwrap();
+    assert!(cp < encrypt, "{argv:?}");
+    assert_eq!(*r.stored.borrow(), "A=2\n");
+    // Where the copy is and how to put it back reach the caller's output.
+    assert!(
+        said.contains(&format!("the previous industry.env is kept at {KEPT}")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().any(
+            |m| m.starts_with("to read it: systemd-creds decrypt --name=industry.env")
+                && m.contains(&format!("mv {KEPT} "))
+        ),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_direct_write_of_a_new_layer_keeps_nothing() {
+    let r = Fake {
+        probe: Some(Some(1)),
+        ..Fake::default()
+    };
+    industry_host::creds::write(&r, &host(), "industry.env", "A=1\n", &mut |_| {}).unwrap();
+    assert!(
+        !r.argv.borrow().iter().any(|a| a.starts_with("cp ")),
+        "{:?}",
+        r.argv.borrow()
+    );
+    assert_eq!(*r.stored.borrow(), "A=1\n");
+}
+
+#[test]
+fn a_direct_write_stops_when_the_copy_or_the_probe_fails() {
+    let r = Fake {
+        cp: 1,
+        ..Fake::default()
+    };
+    *r.stored.borrow_mut() = "A=1\n".to_owned();
+    let e =
+        industry_host::creds::write(&r, &host(), "industry.env", "A=2\n", &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains("cannot keep the previous industry.env") && e.contains("No space left"),
+        "{e}"
+    );
+    assert!(
+        !r.argv.borrow().iter().any(|a| a.contains("encrypt ")),
+        "{:?}",
+        r.argv.borrow()
+    );
+    for probe in [None, Some(2)] {
+        let r = Fake {
+            probe: Some(probe),
+            ..Fake::default()
+        };
+        *r.stored.borrow_mut() = "A=1\n".to_owned();
+        let e = industry_host::creds::write(&r, &host(), "industry.env", "A=2\n", &mut |_| {})
+            .unwrap_err();
+        assert!(e.contains("cannot tell whether"), "{probe:?}: {e}");
+        assert!(
+            !r.argv
+                .borrow()
+                .iter()
+                .any(|a| a.starts_with("cp ") || a.contains("encrypt ")),
+            "{probe:?}: {:?}",
+            r.argv.borrow()
+        );
+        assert_eq!(*r.stored.borrow(), "A=1\n");
+    }
+}
+
+#[test]
+fn a_direct_write_that_fails_after_the_copy_names_it() {
+    let r = Fake {
+        encrypt: 1,
+        ..Fake::default()
+    };
+    *r.stored.borrow_mut() = "A=1\n".to_owned();
+    let e =
+        industry_host::creds::write(&r, &host(), "industry.env", "A=2\n", &mut |_| {}).unwrap_err();
+    assert!(
+        e.starts_with("cannot encrypt industry.env") && e.ends_with(KEPT),
+        "{e}"
+    );
+}

@@ -1,0 +1,8 @@
+{
+  "total_count": 3,
+  "check_runs": [
+    { "id": 9, "name": "build", "status": "completed", "conclusion": "success", "app": { "id": 2, "slug": "new-ci" }, "check_suite": { "id": 100 } },
+    { "id": 10, "name": "build", "status": "completed", "conclusion": "failure", "app": { "id": 2, "slug": "new-ci" }, "check_suite": { "id": 100 } },
+    { "id": 12, "name": "build", "status": "completed", "conclusion": "success", "app": { "id": 2, "slug": "new-ci" }, "check_suite": { "id": 200 } }
+  ]
+}

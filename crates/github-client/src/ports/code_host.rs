@@ -10,7 +10,8 @@
 //! slice 4b). Slice 10 adds `compare`, `resolve_tag` and `release`, the
 //! reads its writes stand on (`refs`, `recent`). Slice 22a adds the reads
 //! of releases 1.x made (`whole`, `download`): `tags`, `releases`,
-//! `latest_release`, `download` and `archive`. Every other read answers
+//! `latest_release`, `download` and `archive`. Slice 16 adds a change's
+//! newest events (`activity`). Every other read answers
 //! `Refused(Unsupported)` before any request, as slice 2 answers a read not
 //! built yet. GitHub's GraphQL answers no anonymous question, so an
 //! anonymous handle reads `facts`, `file`, `checks`, `compare`, `tags`
@@ -23,6 +24,7 @@
 //! `code_host_writes_until`, so a handle holds the deadline of the site's
 //! call or of the pass.
 
+mod activity;
 mod change;
 pub(crate) mod changes;
 mod checks;
@@ -33,6 +35,7 @@ pub(crate) mod whole;
 
 #[cfg(test)]
 pub(crate) use {
+    activity::{activity_query, activity_vars, dated},
     change::{
         List, change_query, change_vars, notes_query, notes_vars, page_query, page_vars, verdict,
     },
@@ -385,8 +388,10 @@ impl CodeHost for Handle {
         self.not_yet()
     }
 
-    fn activity(&mut self, _no: ChangeNo, _window: Window) -> Got<Took<ChangeEvent>> {
-        self.not_yet()
+    /// One GraphQL question of the newest events (`activity`).
+    fn activity(&mut self, no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>> {
+        let answer = self.within().and_then(|()| self.activity_of(no, window));
+        self.answered(answer)
     }
 
     /// One REST call a page of a hundred check runs (`checks`).

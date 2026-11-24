@@ -1,74 +1,52 @@
 //! Skills from other repositories, fetched and checked on the machine that
-//! installs them: GitHub is a fake that serves a small tarball, and tar is
-//! the real one, so what is listed is what a real unpack leaves.
+//! installs them: the code host is tehas's fake site over a `World` (I4
+//! slice 22b), and tar is the real one, unpacking the fixture's tarball in
+//! place of the fake's archive, so what is listed is what a real unpack
+//! leaves.
 
 use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use industry_host::skill_repos::{
     Fetched, clashes, fetch, install_steps, installed, pending, resolve, skills_dir, skills_in,
 };
 use provision::backend::Output;
 use provision::create::Runner;
+use provision::github::{App, Reach};
 use settings::{InstalledSkillRepo, SkillRepo};
-use testing::fake_http::{self, Answer};
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{Actor, Scope, Site};
 
+/// A commit, as the pure tests name one.
 const COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
-const TAG_OBJECT: &str = "aaaabbbbccccddddeeeeffff0000111122223333";
-const TOKEN: &str = "ghp_skills_secret";
 
-/// A fake GitHub API, and the storage its tarball redirects to, as
-/// GitHub's does; every program runs for real.
+/// A key made for these tests alone.
+const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
+
+/// The code host, `acme/skills` with the tag `v1.0.0` on one commit; every
+/// program runs for real, tar on the fixture's tarball.
 struct GitHub {
-    api: fake_http::Fake,
-    storage: fake_http::Fake,
-    /// Whether this machine may read the repository.
-    readable: Arc<AtomicBool>,
+    world: World,
+    commit: String,
     calls: RefCell<Vec<String>>,
 }
 
 impl GitHub {
-    fn new(tarball: Vec<u8>) -> GitHub {
-        let storage = fake_http::start_with(move |s| {
-            if s.path == "/tarball" {
-                Answer::bytes(200, tarball.clone())
-            } else {
-                Answer::new(404, "")
-            }
-        });
-        let readable = Arc::new(AtomicBool::new(true));
-        let may = readable.clone();
-        let to = format!("{}/tarball", storage.url);
-        let api = fake_http::start_with(move |s| {
-            if !may.load(Ordering::SeqCst) {
-                return Answer::new(404, r#"{"message":"Not Found"}"#);
-            }
-            match s.path.as_str() {
-                "/repos/acme/skills/git/ref/tags/v1.0.0" => Answer::new(
-                    200,
-                    format!(
-                        "{{\"ref\":\"refs/tags/v1.0.0\",\"object\":{{\"type\":\"tag\",\"sha\":\"{TAG_OBJECT}\"}}}}"
-                    ),
-                ),
-                p if p == format!("/repos/acme/skills/git/tags/{TAG_OBJECT}") => Answer::new(
-                    200,
-                    format!(
-                        "{{\"tag\":\"v1.0.0\",\"object\":{{\"type\":\"commit\",\"sha\":\"{COMMIT}\"}}}}"
-                    ),
-                ),
-                p if p == format!("/repos/acme/skills/tarball/{COMMIT}") => {
-                    Answer::new(302, "").with_header("location", &to)
-                }
-                _ => Answer::new(404, r#"{"message":"Not Found"}"#),
-            }
-        });
+    /// The repository, private or public to a stranger, tagged or not.
+    fn new(private: bool, tagged: bool) -> GitHub {
+        let mut world = World::new().named("acme/skills");
+        if private {
+            world = world.private();
+        }
+        let commit = world.push("main", "skills", "someone");
+        if tagged {
+            world = world.tag("v1.0.0", &commit);
+        }
         GitHub {
-            api,
-            storage,
-            readable,
+            world,
+            commit: commit.as_str().to_owned(),
             calls: RefCell::default(),
         }
     }
@@ -77,7 +55,13 @@ impl GitHub {
         self.calls
             .borrow_mut()
             .push(format!("{program} {}", args.join(" ")));
-        let out = std::process::Command::new(program).args(args).output()?;
+        let mut args = args.to_vec();
+        // The fake's archive stands for GitHub's tarball: tar unpacks the
+        // fixture in its place.
+        if program == "tar" && args.first().is_some_and(|a| a == "-xzf") {
+            args[1] = fixture().display().to_string();
+        }
+        let out = std::process::Command::new(program).args(&args).output()?;
         Ok(Output {
             status: out.status.code(),
             stdout: out.stdout,
@@ -104,8 +88,9 @@ impl Runner for GitHub {
         self.call(program, args)
     }
 
-    fn github_api(&self) -> String {
-        self.api.url.clone()
+    fn code_host_site(&self, repo: &str, _reach: Reach) -> Result<Arc<dyn Site>, String> {
+        assert_eq!(repo, "acme/skills");
+        Ok(Arc::new(FakeSite::new(&self.world)))
     }
 }
 
@@ -113,9 +98,8 @@ fn scratch() -> testing::TestDir {
     testing::TestDir::new("industry-skill-repos")
 }
 
-fn fixture() -> Vec<u8> {
-    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/skills-repo.tar.gz"))
-        .unwrap()
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/skills-repo.tar.gz")
 }
 
 fn acme(path: Option<&str>) -> SkillRepo {
@@ -126,36 +110,35 @@ fn acme(path: Option<&str>) -> SkillRepo {
     }
 }
 
-fn token() -> Option<&'static str> {
-    Some(TOKEN)
-}
-
-/// The token each repository is read with: one, whichever it is.
-fn token_for(_: &str) -> Result<String, String> {
-    Ok(TOKEN.to_owned())
+/// Who the host reads as: industry's App.
+fn app() -> Reach {
+    Reach::App(App {
+        id: 5452597,
+        pem: KEY.to_owned(),
+    })
 }
 
 #[test]
-fn a_tag_resolves_through_its_annotated_tag_to_the_commit() {
-    let gh = GitHub::new(Vec::new());
-    assert_eq!(resolve(&gh, &acme(None), token()).unwrap(), COMMIT);
+fn a_tag_resolves_to_its_commit() {
+    let gh = GitHub::new(true, true);
+    assert_eq!(resolve(&gh, &acme(None), &app()).unwrap(), gh.commit);
 }
 
 #[test]
 fn a_full_commit_is_its_own_commit_and_asks_github_nothing() {
-    let gh = GitHub::new(Vec::new());
+    let gh = GitHub::new(true, true);
     let mut r = acme(None);
-    r.git_ref = COMMIT.to_owned();
-    assert_eq!(resolve(&gh, &r, token()).unwrap(), COMMIT);
-    assert!(gh.api.seen().is_empty());
+    r.git_ref = gh.commit.clone();
+    assert_eq!(resolve(&gh, &r, &app()).unwrap(), gh.commit);
+    assert_eq!(gh.world.sent(), 0);
 }
 
 #[test]
 fn a_ref_that_is_no_tag_is_refused_naming_the_repository() {
-    let gh = GitHub::new(Vec::new());
+    let gh = GitHub::new(true, true);
     let mut r = acme(None);
     r.git_ref = "release-branch".to_owned();
-    let e = resolve(&gh, &r, token()).unwrap_err();
+    let e = resolve(&gh, &r, &app()).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
     assert!(e.contains("\"release-branch\""), "{e}");
 }
@@ -163,14 +146,14 @@ fn a_ref_that_is_no_tag_is_refused_naming_the_repository() {
 #[test]
 fn the_fixture_unpacks_to_its_skills_and_leaves_the_rest() {
     let work = scratch();
-    let gh = GitHub::new(fixture());
-    let got = fetch(&gh, &[acme(Some("skills"))], &work, &token_for, &mut |_| {}).unwrap();
+    let gh = GitHub::new(true, true);
+    let got = fetch(&gh, &[acme(Some("skills"))], &work, &app(), &mut |_| {}).unwrap();
     assert_eq!(
         got,
         vec![Fetched {
             installed: InstalledSkillRepo {
                 repo: "acme/skills".to_owned(),
-                commit: COMMIT.to_owned(),
+                commit: gh.commit.clone(),
                 git_ref: "v1.0.0".to_owned(),
                 skills: vec!["deploy".to_owned(), "review".to_owned()],
             },
@@ -180,59 +163,44 @@ fn the_fixture_unpacks_to_its_skills_and_leaves_the_rest() {
     assert!(work.join("0/skills/review/scripts/check.sh").is_file());
 }
 
+/// A private repository is read as the App, with a token that reads code
+/// over it alone; a public one with no credential. No token is in a
+/// command line.
 #[test]
-fn the_token_goes_to_the_api_alone_and_never_in_a_command_line() {
+fn a_private_repository_is_read_with_a_token_and_a_public_one_with_none() {
     let work = scratch();
-    let gh = GitHub::new(fixture());
-    fetch(&gh, &[acme(Some("skills"))], &work, &token_for, &mut |_| {}).unwrap();
-    assert!(gh.calls.borrow().iter().all(|c| !c.contains(TOKEN)));
-    let asked = gh.api.seen();
+    let gh = GitHub::new(true, true);
+    fetch(&gh, &[acme(Some("skills"))], &work, &app(), &mut |_| {}).unwrap();
+    let files = Actor::Ours(Scope::Files);
+    assert_eq!(gh.world.sent_by(&files), 2, "the tag and the tarball");
+    assert!(gh.calls.borrow().iter().all(|c| !c.starts_with("gh ")));
+
+    let work = scratch();
+    let gh = GitHub::new(false, true);
+    fetch(&gh, &[acme(Some("skills"))], &work, &app(), &mut |_| {}).unwrap();
+    assert_eq!(gh.world.sent_by(&files), 0);
     assert_eq!(
-        asked.iter().map(fake_http::Seen::line).collect::<Vec<_>>(),
-        [
-            "GET /repos/acme/skills/git/ref/tags/v1.0.0".to_owned(),
-            format!("GET /repos/acme/skills/git/tags/{TAG_OBJECT}"),
-            format!("GET /repos/acme/skills/tarball/{COMMIT}"),
-        ]
-    );
-    for s in &asked {
-        assert_eq!(
-            s.header("authorization"),
-            Some(format!("Bearer {TOKEN}").as_str()),
-            "{}",
-            s.line()
-        );
-    }
-    let stored = gh.storage.seen();
-    assert_eq!(stored.len(), 1);
-    assert_eq!(
-        stored[0].header("authorization"),
-        None,
-        "the storage gets no token"
+        gh.world.sent_by(&Actor::Anonymous),
+        4,
+        "each read's facts, the tag and the tarball"
     );
 }
 
 #[test]
-fn a_repository_this_machine_cannot_read_names_it_and_no_token() {
+fn a_repository_this_machine_cannot_read_names_it() {
     let work = scratch();
-    let gh = GitHub::new(fixture());
-    gh.readable.store(false, Ordering::SeqCst);
-    let e = fetch(&gh, &[acme(Some("skills"))], &work, &token_for, &mut |_| {}).unwrap_err();
+    let gh = GitHub::new(true, false);
+    let e = fetch(&gh, &[acme(Some("skills"))], &work, &app(), &mut |_| {}).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
     assert!(e.contains("closed repository"), "{e}");
-    assert!(!e.contains(TOKEN), "{e}");
-    assert!(
-        !e.contains("Not Found"),
-        "what GitHub answered stays out: {e}"
-    );
 }
 
 #[test]
 fn a_path_with_no_skill_is_refused() {
     let work = scratch();
-    let gh = GitHub::new(fixture());
+    let gh = GitHub::new(true, true);
     // The repository's root holds skills/, not a skill.
-    let e = fetch(&gh, &[acme(None)], &work, &token_for, &mut |_| {}).unwrap_err();
+    let e = fetch(&gh, &[acme(None)], &work, &app(), &mut |_| {}).unwrap_err();
     assert!(e.contains("skills acme/skills at"), "{e}");
     assert!(e.contains("no skill"), "{e}");
 }

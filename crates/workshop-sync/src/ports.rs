@@ -1,5 +1,5 @@
 //! The stand-ins for what the workshop reaches outside itself: GitHub as the
-//! milestones, the ticket pages and the assistant's tools reach it, and the
+//! milestones reach it, the assistant's tools' reads, and the
 //! factory's start order and its own reads through the gate. Each is a
 //! trait, so tests can stand in, and each is implemented beside its adapter
 //! (`Gh`, the gate). This is the one place I4 swaps for tehas's ports (plan
@@ -15,8 +15,7 @@ use std::sync::Arc;
 use factory_api::OrderShow;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, QuestionOutcome};
 use queue::milestone::Closed;
-use queue::ticket::Step;
-use serde_json::Value;
+use tehas_ports::WorkItem;
 use workshop_auth as auth;
 
 use crate::github::Gh;
@@ -145,22 +144,6 @@ pub trait Forge: Sync {
     ) -> impl Future<Output = Result<(), String>> + Send;
 }
 
-/// GitHub as the ticket page reaches it. A trait, so tests can stand in.
-pub trait Issues: Send + Sync {
-    /// Issue `n` of `repo`, in the shape of `github::ISSUE_QUERY`, as the
-    /// App reads it; None when there is no such issue.
-    fn issue<'a>(&'a self, repo: &'a str, n: u64) -> Fut<'a, Option<Value>>;
-    /// Writes `step` to issue `n` as the person whose `token` it is, and
-    /// returns the address of the comment it posted.
-    fn write<'a>(
-        &'a self,
-        repo: &'a str,
-        n: u64,
-        step: &'a Step,
-        token: &'a str,
-    ) -> Fut<'a, String>;
-}
-
 /// The factory's start order, as the workshop reaches it (the gate's
 /// `factory order <p>`). A trait, so tests can stand in. The gate adds
 /// `--only` and its own reason to every order it sends.
@@ -221,10 +204,13 @@ pub trait Floor: Send + Sync {
 }
 
 /// All the tools can reach. Reads only: there is nothing here to write with.
+/// A ticket comes through the board (`tehas_ports::Board::work_item`, I4
+/// slice 17); the factory's status and the gateway's tokens have no port,
+/// so this stays for them.
 pub trait Reads: Send + Sync {
-    /// Ticket `n` of the page's project, in the shape of
-    /// `github::ISSUE_QUERY`; None when there is no such ticket.
-    fn ticket(&self, n: u64) -> Fut<'_, Option<Value>>;
+    /// Ticket `n` of the page's project, as the board reads it; None when
+    /// there is no such ticket.
+    fn ticket(&self, n: u64) -> Fut<'_, Option<WorkItem>>;
     /// The factory's status, as its MCP server gives it.
     fn status(&self) -> Fut<'_, factory_api::mcp::StatusAnswer>;
     /// The tokens the gateway counted for ticket `n`, input and output, when

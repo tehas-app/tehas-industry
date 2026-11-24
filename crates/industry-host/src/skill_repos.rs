@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use settings::{InstalledSkillRepo, SKILL_REPOS_FILE, SkillRepo};
 
 use provision::create::{Runner, Step, run_steps};
-
-/// How many annotated tags deep a tag may point before its commit.
-const TAG_DEPTH: usize = 4;
+use provision::github::Reach;
 
 /// A repository fetched and checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,50 +52,19 @@ fn unreadable(repo: &SkillRepo) -> String {
     )
 }
 
-/// The object a ref or tag object of GitHub's git API points at.
-fn object(json: &[u8]) -> Option<(String, String)> {
-    let v: serde_json::Value = serde_json::from_slice(json).ok()?;
-    let o = v.get("object")?;
-    Some((
-        o.get("type")?.as_str()?.to_owned(),
-        o.get("sha")?.as_str()?.to_owned(),
-    ))
-}
-
-/// The commit `repo`'s ref names, read with `token`. A full commit is
-/// itself; any other ref must be a tag of the repository, so a branch never
-/// installs.
-pub fn resolve<R: Runner>(r: &R, repo: &SkillRepo, token: Option<&str>) -> Result<String, String> {
+/// The commit `repo`'s ref names, read as `reach` by the reader's rule
+/// (`provision::github`). A full commit is itself; any other ref must be a
+/// tag of the repository, an annotated one followed to its commit, so a
+/// branch never installs.
+pub fn resolve<R: Runner>(r: &R, repo: &SkillRepo, reach: &Reach) -> Result<String, String> {
     if repo.pinned_by_commit() {
         return Ok(repo.git_ref.clone());
     }
-    let ask = |path: String| -> Result<Vec<u8>, String> {
-        let (status, body) = provision::github::repo_get(r, &repo.repo, &path, token)
-            .map_err(|e| format!("skills {}: {e}", repo.repo))?;
-        if status == 200 {
-            Ok(body.to_vec())
-        } else {
-            Err(unreadable(repo))
-        }
-    };
-    // A tag may hold `/`, which stays a path separator here.
-    let tag: Vec<String> = repo
-        .git_ref
-        .split('/')
-        .map(github_client::encoded)
-        .collect();
-    let mut found = ask(format!("/git/ref/tags/{}", tag.join("/")))?;
-    for _ in 0..TAG_DEPTH {
-        let Some((kind, sha)) = object(&found) else {
-            break;
-        };
-        match kind.as_str() {
-            "commit" if settings::is_commit(&sha) => return Ok(sha),
-            "tag" if settings::is_commit(&sha) => {
-                found = ask(format!("/git/tags/{sha}"))?;
-            }
-            _ => break,
-        }
+    let found = provision::github::resolve_tag(r, &repo.repo, &repo.git_ref, reach)
+        .map_err(|e| format!("skills {}: {e}", repo.repo))?
+        .ok_or_else(|| unreadable(repo))?;
+    if settings::is_commit(&found) {
+        return Ok(found);
     }
     Err(format!(
         "skills {}: tag {:?} does not name a commit",
@@ -106,26 +73,24 @@ pub fn resolve<R: Runner>(r: &R, repo: &SkillRepo, token: Option<&str>) -> Resul
 }
 
 /// Each repository fetched into a directory of its own under `work`, at the
-/// commit its ref names, and its skills listed. `token_for` gives the token
-/// to read a repository (`owner/name`) with, which goes in a request's header
-/// alone.
+/// commit its ref names, and its skills listed. Each is read as `reach`, by
+/// the reader's rule: with no credential when it is public, else a token
+/// over that one repository alone, which goes in a request's header alone.
 pub fn fetch<R: Runner>(
     r: &R,
     repos: &[SkillRepo],
     work: &Path,
-    token_for: &dyn Fn(&str) -> Result<String, String>,
+    reach: &Reach,
     say: &mut impl FnMut(&str),
 ) -> Result<Vec<Fetched>, String> {
     let mut out = Vec::new();
     for (i, repo) in repos.iter().enumerate() {
-        let token = token_for(&repo.repo)?;
-        let token = Some(token.as_str());
-        let commit = resolve(r, repo, token)?;
+        let commit = resolve(r, repo, reach)?;
         say(&format!("fetch the skills of {} at {commit}", repo.repo));
         let tarball = work.join(format!("{i}.tar.gz"));
         let unpacked = work.join(i.to_string());
         std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
-        provision::github::tarball(r, &repo.repo, &commit, &tarball, token)
+        provision::github::tarball(r, &repo.repo, &commit, &tarball, reach)
             .map_err(|e| format!("skills {}: {e}", repo.repo))?;
         run_steps(
             r,

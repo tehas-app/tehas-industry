@@ -8,7 +8,8 @@
 //! that asks `gh` again when git wants it, so the token is never in an
 //! argument, an environment value, a log or a file.
 //!
-//! Opening the pull request is the caller's next step, not this one.
+//! No pull request is opened for the branch here: a rollout's pull request
+//! is a 2.1 feature on tehas's ports.
 
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};

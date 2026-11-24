@@ -23,7 +23,6 @@ pub mod comment;
 pub mod factory;
 pub mod facts;
 pub mod file_issue;
-pub mod github;
 pub mod hold;
 pub mod marker;
 pub mod mem;
@@ -39,4 +38,7 @@ pub mod stale;
 pub mod sweep;
 pub mod tickets;
 
-pub use site::{BATCH, OPERATOR, Said, read_hold};
+pub use site::{
+    API_SETTING, BATCH, OPERATOR, Operator, Said, read_hold, runtime as site_runtime,
+    say as say_once,
+};

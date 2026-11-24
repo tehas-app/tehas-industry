@@ -421,14 +421,20 @@ fn signed(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<(), String> {
     provision::layout::release::verify_obeya(key, &data, &signature, tag, &tarball)
 }
 
-/// What Obeya's releases are read with: none when its repository is public,
-/// else a read-only token of industry's app, as for industry's own.
-fn release_token<R: Runner>(r: &R, o: &Obeya, tokens: &str) -> Result<Option<String>, String> {
+/// Who Obeya's releases are read as: a stranger when its repository is
+/// public, so no App is needed, else industry's App, by the reader's rule
+/// (a token that reads code over that one repository alone), as for
+/// industry's own.
+fn release_reach<R: Runner>(
+    r: &R,
+    o: &Obeya,
+    tokens: &str,
+) -> Result<provision::github::Reach, String> {
     if provision::github::is_public(r, provision::layout::release::OBEYA_REPO) {
-        return Ok(None);
+        return Ok(provision::github::Reach::Anonymous);
     }
     let app = github_client::app::App::from(o.app_id()?, &settings::app_key(tokens)?)?;
-    provision::github::release_token(r, &app, provision::layout::release::OBEYA_REPO)
+    Ok(provision::github::Reach::App(app))
 }
 
 /// The program of the pinned release, unpacked into a directory of its own
@@ -453,7 +459,7 @@ fn program<R: Runner>(
             std::fs::remove_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
         }
         make_private(&dir).map_err(failed)?;
-        let token = release_token(r, o, tokens).map_err(failed)?;
+        let reach = release_reach(r, o, tokens).map_err(failed)?;
         say(&format!("download Obeya {} for {arch}", rel.tag));
         provision::github::download_release(
             r,
@@ -461,7 +467,7 @@ fn program<R: Runner>(
             &rel.tag,
             &provision::layout::release::obeya_files(&rel.tag, arch),
             &dir,
-            token.as_deref(),
+            &reach,
         )
         .map_err(failed)?;
         signed(&dir, key, &rel.tag, arch).map_err(failed)?;

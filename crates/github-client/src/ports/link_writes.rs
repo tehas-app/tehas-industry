@@ -456,8 +456,8 @@ impl Items {
 
     /// `child` made a part of `parent`. Both read in one question; a child
     /// of `parent` already is done; a child of another parent is
-    /// `Refused(Exists)`, since GitHub gives an issue one parent and this
-    /// write moves none; `parent` among `child`'s parts at any remove is
+    /// `Refused(Invalid)`, since GitHub gives an issue one parent and this
+    /// write moves none (tehas#3202's law); `parent` among `child`'s parts at any remove is
     /// `Refused(Cycle)`; then one mutation, whose answer must name
     /// `parent` as the child's parent.
     pub(crate) fn part_added(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
@@ -470,7 +470,7 @@ impl Items {
         let (pn, cn) = (pn?, cn?);
         match cn.parent.as_ref() {
             Some(l) if self.here(l) == Some(p) => return Ok(()),
-            Some(_) => return Err(refused(Refusal::Exists)),
+            Some(_) => return Err(refused(Refusal::Invalid)),
             None => {}
         }
         self.no_loop_of_parts(c, pn.parent)?;

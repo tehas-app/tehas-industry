@@ -16,8 +16,9 @@ pub const FILE_ISSUE: Caller = Caller::new("millwright.file-issue");
 pub const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
 /// The workshop's sync of a factory's queue.
 pub(crate) const WORKSHOP_SYNC: Caller = Caller::new("workshop.sync");
-/// A workshop page a person opened.
-pub(crate) const WORKSHOP_PAGE: Caller = Caller::new("workshop.page");
+/// A workshop page a person opened, and what they pressed on it. Public
+/// because the workshop's ticket pages name it (slice 17).
+pub const WORKSHOP_PAGE: Caller = Caller::new("workshop.page");
 /// A person's sign-in to the workshop.
 pub(crate) const WORKSHOP_SIGN_IN: Caller = Caller::new("workshop.sign-in");
 /// The ticket wizard, as its given token.
@@ -32,10 +33,10 @@ pub const LOOP: Caller = Caller::new("industry-loop.poll");
 /// raised on the issue it was filed as. Public because `industry om` names
 /// its passes with it (I4 slice 21).
 pub const OM: Caller = Caller::new("industry.om");
-/// A host command: a factory's creation, adoption or settings pull.
-pub(crate) const HOST: Caller = Caller::new("industry-host.command");
-/// The fleet's report over the hosts.
-pub(crate) const FLEET: Caller = Caller::new("fleet.report");
+/// A host command: a factory's creation, adoption or settings pull, an
+/// upgrade's release read, a laptop's bootstrap. Public because the host's
+/// commands name it (slice 22b).
+pub const HOST: Caller = Caller::new("industry-host.command");
 
 /// Every caller name, for the test that keeps them apart.
 pub(crate) const ALL: &[Caller] = &[
@@ -51,5 +52,4 @@ pub(crate) const ALL: &[Caller] = &[
     LOOP,
     OM,
     HOST,
-    FLEET,
 ];

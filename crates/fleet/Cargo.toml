@@ -13,8 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 factory-api = { path = "../factory-api" }
-github-client = { path = "../github-client" }
-# The host's layout and the names of industry's releases.
+# The host's layout.
 provision = { path = "../provision" }
 queue = { path = "../queue" }
 ring.workspace = true
