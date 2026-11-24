@@ -253,3 +253,81 @@ fn a_change_gone_before_its_activity_is_read_is_left_out() {
     let left: Vec<u64> = got.items().iter().map(|i| i.change.no.get()).collect();
     assert_eq!(left, [2]);
 }
+
+fn undated(kind: &str) -> String {
+    format!(r#"{{"__typename":"{kind}"}}"#)
+}
+
+fn comment_at(at: &str) -> String {
+    format!(r#"{{"__typename":"IssueComment","createdAt":"{at}","author":null}}"#)
+}
+
+fn read_of(nodes: &[String]) -> Result<Vec<(ChangeHappened, i64)>, Outcome> {
+    let total = nodes.len() as u64;
+    let p = played(vec![activity_q(7, 50).step(ok(&timeline(7, total, nodes)))]);
+    p.code_host(&ours())
+        .activity(no(7), Window::Last(n(50)))
+        .map(|t| t.items.into_iter().map(|e| (e.what, e.at.secs())).collect())
+}
+
+#[test]
+fn an_undated_item_between_two_dated_ones_takes_the_next_ones_time() {
+    let got = read_of(&[
+        comment_at("2026-11-20T10:00:00Z"),
+        undated("PullRequestReviewThread"),
+        comment_at("2026-11-20T12:00:00Z"),
+    ])
+    .unwrap();
+    let (first, next) = (got[0].1, got[2].1);
+    assert_eq!(got.len(), 3, "every kind is given");
+    assert_eq!(got[1], (ChangeHappened::Unknown, next));
+    assert!(first < next);
+}
+
+#[test]
+fn an_undated_item_at_the_end_takes_the_previous_ones_time() {
+    let got = read_of(&[
+        comment_at("2026-11-20T10:00:00Z"),
+        undated("PullRequestRevisionMarker"),
+    ])
+    .unwrap();
+    assert_eq!(got[1], (ChangeHappened::Unknown, got[0].1));
+}
+
+#[test]
+fn a_read_with_no_dated_item_is_malformed() {
+    assert_eq!(
+        read_of(&[undated("PullRequestReviewThread"), undated("SomeNewEvent")]).map(|_| ()),
+        Err(Outcome::Unread(Unread::Malformed))
+    );
+    assert_eq!(read_of(&[]).map(|v| v.len()), Ok(0), "no items is no fault");
+}
+
+#[test]
+fn a_pending_review_and_a_mark_event_with_no_label_are_left_out() {
+    let got = read_of(&[
+        r#"{"__typename":"PullRequestReview","state":"PENDING","createdAt":"2026-11-20T09:00:00Z","author":null}"#.to_owned(),
+        r#"{"__typename":"LabeledEvent","createdAt":"2026-11-20T09:30:00Z","actor":null,"label":null}"#.to_owned(),
+        comment_at("2026-11-20T10:00:00Z"),
+    ])
+    .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, ChangeHappened::Commented);
+}
+
+#[test]
+fn dated_fills_from_the_next_then_the_previous() {
+    use super::super::code_host::dated;
+    use tehas_ports::At;
+    let t = |s| Some(At::new(s));
+    assert_eq!(
+        dated(&[None, t(5), None, None, t(9), None]).unwrap(),
+        [5, 5, 9, 9, 9, 9].map(At::new)
+    );
+}
+
+#[test]
+fn every_kind_is_asked_with_no_filter_on_the_timeline() {
+    let q = activity_query();
+    assert!(!q.contains("itemTypes"), "{q}");
+}
