@@ -42,11 +42,22 @@ fn old_tree() -> testing::TestDir {
     dir
 }
 
+/// `old_tree` without its `[disk]` keys, which 2.0 refuses as unknown, so
+/// a test of another key sees the loader refuse that one.
+fn without_pause_keys(dir: &Path) {
+    let industry = dir.join("industry.toml");
+    let text = read(&industry).replace("\n[disk]\npause_above = 92\npause_undo = 87\n", "");
+    std::fs::write(industry, text).unwrap();
+}
+
+/// 1.0 loaded `[disk] pause_*` with a note. 2.0 refuses the keys as
+/// unknown, so the tree loads only once the rewrite has taken them out, and
+/// then nothing of them is said.
 #[test]
 fn a_rewritten_tree_loads_and_says_nothing_of_the_old_keys() {
     let dir = old_tree();
-    let before = settings::load(&dir).unwrap();
-    assert!(before.notes.iter().any(|n| n.contains("pause_above")));
+    let refused = settings::load(&dir).unwrap_err().0.join("\n");
+    assert!(refused.contains("pause_above"), "{refused}");
     let industry = dir.join("industry.toml");
     std::fs::set_permissions(&industry, std::fs::Permissions::from_mode(0o640)).unwrap();
 
@@ -220,8 +231,8 @@ fn a_secret_under_an_old_workshop_name_is_unset() {
 }
 
 /// 1.0 refused a `TEHAS_FIXER_` setting only in a factory millwright decides
-/// for, so another factory's instance.env may hold one: the tree loads
-/// before and after, and the rewrite takes it out with the file's mode kept.
+/// for, so another factory's instance.env may hold one: the tree loads once
+/// rewritten, and the rewrite takes it out with the file's mode kept.
 #[test]
 fn an_old_millwright_name_in_a_factory_is_dropped() {
     let dir = old_tree();
@@ -229,7 +240,6 @@ fn an_old_millwright_name_in_a_factory_is_dropped() {
     let text = format!("{}TEHAS_FIXER_LOGIN=acme-millwright\n", read(&env));
     std::fs::write(&env, &text).unwrap();
     std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(settings::load(&dir).is_ok());
 
     let rewrite = settings::rewrite(&dir).unwrap();
     assert_eq!(
@@ -300,6 +310,7 @@ fn the_mcp_caller_key_is_unset() {
 #[test]
 fn a_tree_with_the_mcp_table_loads_once_rewritten() {
     let dir = old_tree();
+    without_pause_keys(&dir);
     let industry = dir.join("industry.toml");
     let text = format!(
         "{}\n[mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_GATEWAY_KEY_MCP_CALLER\"\nfactories = [\"acme-web\"]\n",
@@ -347,6 +358,7 @@ fn the_deploy_token_is_unset() {
 #[test]
 fn a_tree_with_apps_loads_once_rewritten() {
     let dir = old_tree();
+    without_pause_keys(&dir);
     let industry = dir.join("industry.toml");
     // billing and audit each name a layer 1.0 could read; acme-web is a
     // factory's name and industry one of industry's own, which 1.0 refused
