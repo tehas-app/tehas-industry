@@ -40,7 +40,7 @@ type Rules = Vec<(String, Vec<Answer>)>;
 /// with several answers gives them in turn, the last for every call after.
 /// GitHub's API is a fake whose requests are answered by the same rules,
 /// each seen as the line `GITHUB <METHOD> https://api.github.com<path>`
-/// with its authorization header as what it got: a status of 0 is a 200
+/// with its authorization header and its body as what it got: a status of 0 is a 200
 /// (201 for a mint), any other the HTTP status its stderr names.
 struct Fake {
     rules: Arc<Mutex<Rules>>,
@@ -58,8 +58,9 @@ impl Default for Fake {
         let github = fake_http::start_with(move |seen| {
             let line = format!("GITHUB {} https://api.github.com{}", seen.method, seen.path);
             let stdin = format!(
-                "Authorization: {}\n",
-                seen.header("authorization").unwrap_or_default()
+                "Authorization: {}\n{}",
+                seen.header("authorization").unwrap_or_default(),
+                seen.body
             );
             let (status, stdout, stderr) = answer(&r, &u, &c, line, stdin);
             let code = match status {
@@ -491,6 +492,15 @@ fn check_lists_missing_repos_with_link() {
     assert!(!report.ok());
     assert!(!lines.contains("ghs_secret_token"), "never the token");
     assert_eq!(r.count("access_tokens"), 1, "one mint");
+    // The check's token reads code alone, over the one repository.
+    let (_, mint) = r
+        .calls()
+        .into_iter()
+        .find(|(_, body)| body.contains(r#""permissions""#))
+        .expect("the mint");
+    assert!(mint.contains(r#""contents":"read""#), "{mint}");
+    assert!(!mint.contains("write"), "{mint}");
+    assert!(mint.contains(r#""repositories":["acme-web"]"#), "{mint}");
 }
 
 #[test]

@@ -511,7 +511,7 @@ fn check_app<R: Runner>(
         }
     }
     match reached {
-        Some(repo) => match github::mint(r, app, &repo, None) {
+        Some(repo) => match github::mint_read(r, app, &repo) {
             Ok(_) => report.lines.push("a token of the app: made".to_owned()),
             Err(e) => report.bad(e),
         },

@@ -1706,8 +1706,15 @@ pub fn create<R: Runner>(
             .map(|(_, n)| n)
             .unwrap_or_default();
         let scope = github_client::app::Scope::read(&[name.to_owned()]);
-        let token =
-            provision::github::mint(r, &app, settings_repo, Some(&scope)).map_err(Stop::Failed)?;
+        // The workshop's setup is a host command's.
+        let token = provision::github::mint(
+            r,
+            &app,
+            settings_repo,
+            Some(&scope),
+            github_client::ports::HOST,
+        )
+        .map_err(Stop::Failed)?;
         run_steps(r, &clone_steps(&c, &token), say).map_err(Stop::Failed)?;
     }
     let public = asked(

@@ -8,14 +8,19 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
+use github_client::ports::HOST;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::{
-    App, Reach, Scope, ambient_token, get_anonymous, is_public, mint, mint_read,
+    App, Reach, Scope, ambient_token, download_release, get_anonymous, is_public, mint, mint_read,
+    release_files_if_any,
 };
 use serde_json::json;
 use tehas_ports::fake::{Asked, FakeSite, MemoryTokens, World};
-use tehas_ports::{Covers, ProjectName, Scope as PortScope, Site, SiteId};
+use tehas_ports::{
+    Actor, Body, Caller, Covers, NewRelease, ProjectName, Scope as PortScope, Site, SiteId, TagName,
+};
+use testing::TestDir;
 use testing::fake_http::{self, Fake};
 
 /// A key made for these tests alone.
@@ -101,7 +106,7 @@ fn a_release_is_read_with_a_token_that_reads_code_of_that_repository_alone() {
 #[test]
 fn an_unscoped_token_covers_its_repository_alone() {
     let h = host(World::new().named("acme/w"));
-    mint(&h, &app(), "acme/w", None).unwrap();
+    mint(&h, &app(), "acme/w", None, HOST).unwrap();
     assert_eq!(
         kept(&h),
         [(Covers::Site(SiteId::new("acme/w")), PortScope::Full)]
@@ -116,7 +121,7 @@ fn an_agents_token_covers_the_repositories_its_scope_names() {
             .grant(&["acme/w", "acme/w-backlog"]),
     );
     let scope = Scope::agents(&["w".to_owned(), "w-backlog".to_owned()]);
-    mint(&h, &app(), "acme/w", Some(&scope)).unwrap();
+    mint(&h, &app(), "acme/w", Some(&scope), HOST).unwrap();
     let kept = kept(&h);
     let [(Covers::Projects { projects, .. }, PortScope::Agent)] = kept.as_slice() else {
         panic!("{kept:?}")
@@ -134,7 +139,7 @@ fn an_agents_token_covers_the_repositories_its_scope_names() {
 fn a_set_past_the_grant_is_refused_and_nothing_kept() {
     let h = host(World::new().named("acme/w").grant(&["acme/w"]));
     let scope = Scope::agents(&["w".to_owned(), "w-backlog".to_owned()]);
-    let e = mint(&h, &app(), "acme/w", Some(&scope)).unwrap_err();
+    let e = mint(&h, &app(), "acme/w", Some(&scope), HOST).unwrap_err();
     assert!(e.contains("acme/w") && e.contains("may not do this"), "{e}");
     assert!(kept(&h).is_empty());
 }
@@ -146,7 +151,7 @@ fn permissions_industry_does_not_mint_are_refused_before_any_request() {
     scope
         .permissions
         .insert("administration".to_owned(), "write".to_owned());
-    let e = mint(&h, &app(), "acme/w", Some(&scope)).unwrap_err();
+    let e = mint(&h, &app(), "acme/w", Some(&scope), HOST).unwrap_err();
     assert!(e.contains("industry does not mint"), "{e}");
     assert!(h.reaches.lock().unwrap().is_empty());
     assert_eq!(h.world.sent(), 0);
@@ -159,6 +164,72 @@ fn a_malformed_name_is_never_public_and_never_minted_for() {
     let l = Laptop::new("http://127.0.0.1:9", None);
     assert!(!is_public(&l, "not-a-repo"));
     assert!(mint_read(&l, &app(), "not-a-repo").is_err());
+}
+
+/// A draft is no release: its files are not listed and nothing of it is
+/// downloaded, as 1.x's read by the tag never gave a draft.
+#[test]
+fn a_draft_release_is_no_release() {
+    let world = World::new().named("acme/w");
+    let at = world.head("main").expect("main");
+    let world = world.tag("v1.0.0", &at);
+    let new = NewRelease {
+        tag: TagName::new("v1.0.0").unwrap(),
+        title: "v1.0.0".to_owned(),
+        notes: Body::Text(String::new()),
+        draft: true,
+        prerelease: false,
+    };
+    FakeSite::new(&world)
+        .code_host_writes(&Actor::Ours(PortScope::Full), Caller::new("test"))
+        .unwrap()
+        .new_release(&new)
+        .unwrap();
+    let h = host(world);
+    let reach = Reach::Anonymous;
+    assert_eq!(
+        release_files_if_any(&h, "acme/w", "v1.0.0", &reach),
+        Ok(None)
+    );
+    let dir = TestDir::new("provision-draft");
+    let e = download_release(&h, "acme/w", "v1.0.0", &[], &dir, &reach).unwrap_err();
+    assert!(e.contains("not found"), "{e}");
+}
+
+/// A file this machine cannot write is said as its own error, never as
+/// GitHub's answer, and no file is left under the release file's name.
+#[test]
+fn a_disk_that_will_not_take_a_file_is_said_as_itself() {
+    let world = World::new()
+        .named("acme/w")
+        .release("v1.0.0", &[("tehas.tar.gz", b"the tarball")]);
+    let h = host(world);
+    let dir = TestDir::new("provision-disk");
+    // The part file's name is taken by a folder, so it cannot be made.
+    std::fs::create_dir(dir.join("tehas.tar.gz.part")).unwrap();
+    let names = ["tehas.tar.gz".to_owned()];
+    let e = download_release(&h, "acme/w", "v1.0.0", &names, &dir, &Reach::Anonymous).unwrap_err();
+    assert!(e.contains("tehas.tar.gz.part: "), "{e}");
+    assert!(!e.contains("does not read"), "{e}");
+    assert!(!dir.join("tehas.tar.gz").exists());
+}
+
+/// A release file is written whole under its own name, with no part file
+/// left beside it.
+#[test]
+fn a_release_file_lands_whole_under_its_name() {
+    let world = World::new()
+        .named("acme/w")
+        .release("v1.0.0", &[("tehas.tar.gz", b"the tarball")]);
+    let h = host(world);
+    let dir = TestDir::new("provision-whole");
+    let names = ["tehas.tar.gz".to_owned()];
+    download_release(&h, "acme/w", "v1.0.0", &names, &dir, &Reach::Anonymous).unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("tehas.tar.gz")).unwrap(),
+        b"the tarball"
+    );
+    assert!(!dir.join("tehas.tar.gz.part").exists());
 }
 
 #[test]

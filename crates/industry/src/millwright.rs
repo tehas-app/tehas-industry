@@ -75,7 +75,14 @@ pub fn act_as<R: Runner>(r: &R, b: &settings::Millwright, app: &App) -> Result<A
         .collect();
     names.sort();
     names.dedup();
-    let token = github::mint(r, app, anchor, Some(&Scope::agents(&names))).map_err(Stop::Failed)?;
+    let token = github::mint(
+        r,
+        app,
+        anchor,
+        Some(&Scope::agents(&names)),
+        github_client::ports::MILLWRIGHT,
+    )
+    .map_err(Stop::Failed)?;
     Ok(Acts { me, token })
 }
 

@@ -8,14 +8,16 @@ use std::sync::Arc;
 
 use serde_json::json;
 use tehas_ports::{
-    Actor, Body, CodeHostWrites, Mark, MarkName, MarkerEdit, MergeHow, NewChange, NewRelease,
-    Outcome, Refusal, Secret, Status, StatusState, TagName,
+    Actor, Body, ChangeFilter, ChangeStates, CodeHostWrites, Mark, MarkName, MarkerEdit, MergeHow,
+    NewChange, NewRelease, Outcome, Passing, Refusal, Secret, Sent, Status, StatusState, TagName,
 };
 
 use super::super::replay::{Exchange, Heard, Player, Recording, Step};
 use super::super::site::{GitHub, Options};
+use super::code_host_reads::{changes_q, page, pr, who};
 use super::host_writes::{branch, commit, no, opened, sha, soon};
 use super::issues::{all_played, status};
+use super::reads::ok;
 use super::{C, REPO, REPO_PATH, keyring};
 
 /// A site of the operator's tool that plays `steps`: no App key, so
@@ -97,6 +99,55 @@ fn githubs_answer_to_the_operator_decides() {
         assert_eq!(writes(&site).open_change(&new_change()), Err(outcome));
         all_played(&player);
     }
+}
+
+/// The open pull requests on the change's head, read with the operator's
+/// own credential, answered with `nodes`.
+fn opened_read_step(nodes: &[String]) -> Step {
+    let filter = ChangeFilter {
+        states: ChangeStates::Open,
+        head: Some(branch("industry-fleet/move")),
+        ..Default::default()
+    };
+    let Step::Asked(mut asked) =
+        changes_q(&filter, None).step(ok(&page(nodes.len() as u64, None, nodes, None)))
+    else {
+        unreachable!("a question is one step")
+    };
+    asked.bearer = Some(true);
+    Step::Asked(asked)
+}
+
+/// The pull request the operator's POST opened, as the read finds it.
+fn the_opened_change() -> String {
+    pr(12, "OPEN", &[], &who("User", "the-operator", 101))
+        .replace(r#""title":"Change 12""#, r#""title":"Move the factories""#)
+        .replace(
+            r#""headRefName":"feature-12""#,
+            r#""headRefName":"industry-fleet/move""#,
+        )
+}
+
+/// A pull request the operator's POST may have opened is settled by a read
+/// with their own credential: found, it is opened; not found, the outcome
+/// stays. Either way the POST is sent once.
+#[test]
+fn an_operators_change_that_may_have_opened_is_settled_by_a_read() {
+    let lost = Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    };
+    let (site, player) = operator_site(vec![
+        open_step(status(502, "")),
+        opened_read_step(&[the_opened_change()]),
+    ]);
+    let posted = writes(&site).open_change(&new_change()).expect("opened");
+    assert_eq!(posted.id, no(12));
+    all_played(&player);
+
+    let (site, player) = operator_site(vec![open_step(status(502, "")), opened_read_step(&[])]);
+    assert_eq!(writes(&site).open_change(&new_change()), Err(lost));
+    all_played(&player);
 }
 
 /// A merge, a tag and a release are never the operator's here, nor any
