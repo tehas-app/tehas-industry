@@ -27,7 +27,8 @@
 use tehas_ports::{BlueprintNo, Got, MarkName, Marker, MarkerEdit, MarkerKind, Outcome, Refusal};
 
 use super::marker_text::{
-    ASKED, ASKED_FIELD, HOLD, OM, OM_FINGERPRINT, OM_WORD, Wrap, located, names, placed, read, wrap,
+    ASKED, ASKED_FIELD, HOLD, OM, OM_FINGERPRINT, OM_WORD, Placed, Wrap, located, names, placed,
+    read, wrap,
 };
 use super::words;
 
@@ -389,8 +390,10 @@ fn once(body: &str, what: &str) -> Option<usize> {
 /// gives it, and a result that holds more comment openings of ours outside
 /// its typed markers than the body did. `Refused(Unsupported)`: a text to
 /// replace that does not stand in the body in one piece or whose bytes
-/// overlap the bytes any marker's words cover (`marker_text::placed`:
-/// read or not, the whole comment of one), a marker to
+/// overlap a wrapper of this item (`marker_text::placed`: read, unknown or
+/// unreadable, closed or not, one with no close to its line's end; a bare
+/// marker's words and another item's wrapper are text and do not count,
+/// tehas's Decided 116), a marker to
 /// change whose words stay in the text, a second marker that would have to
 /// be the first line, or a result that does not read back as asked.
 pub(crate) fn edit(
@@ -440,14 +443,16 @@ pub(crate) fn edit(
         Some(t) => {
             let s = once(body, &before.text).ok_or_else(unsupported)?;
             let e = s + before.text.len();
-            // The text found once may still lie across a marker's bytes, as
+            // The text found once may still lie across a wrapper's bytes, as
             // in a comment the reader holds as a marker: replacing it there
-            // would change the marker.
+            // would change the marker (tehas's Decided 116, tehas#3114). A
+            // bare marker's words are text, and may be replaced; another
+            // item's wrapper is no marker here, and is not placed.
             let over = |(a, b): (usize, usize)| a < e && s < b;
-            if placed
-                .iter()
-                .any(|p| p.span.is_some_and(over) || over(p.covers))
-            {
+            let wrapper = |(m, p): (&Marker, &Placed)| {
+                !matches!(m, Marker::Bare { .. }) && (p.span.is_some_and(over) || over(p.covers))
+            };
+            if before.markers.iter().zip(&placed).any(wrapper) {
                 return Err(unsupported());
             }
             cuts.push((s, e, t.to_owned()));

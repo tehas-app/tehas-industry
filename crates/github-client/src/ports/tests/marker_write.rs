@@ -504,3 +504,62 @@ fn a_drop_from_a_crlf_body_keeps_its_line_ends() {
         Ok(Some("Words. more\r\nnext".to_owned()))
     );
 }
+
+/// Tehas's Decided 116 (tehas#3114), one rule in both repositories: a
+/// wrapper with no close runs to its line's end, and a text replaced over
+/// it is refused. A bare marker's words are text, so the cut is no
+/// wrapper's; the edit's other rules still hold: a new text that keeps
+/// the words is ours (`foreign_text`, `Invalid`), and one that drops them
+/// loses a marker the body held (read back, `Unsupported`).
+#[test]
+fn an_unclosed_wrapper_counts_and_a_bare_markers_words_do_not() {
+    let w = super::super::marker_text::wrap().unwrap();
+    let open = format!("a {}{}zzz b\nc", w.open, w.ours);
+    assert_eq!(read(&open, None).markers, [Marker::Unknown]);
+    assert_eq!(
+        edit(&open, Some("other"), &MarkerEdit::default(), None),
+        Err(unsupported())
+    );
+    let row = marker_row_of(&MarkerKind::Question).unwrap();
+    let words = render(&super::marker_text::question(7)).unwrap();
+    let bare = words
+        .strip_prefix(&row.open[..row.open.find(row.word).unwrap()])
+        .and_then(|b| b.strip_suffix(w.close))
+        .unwrap();
+    let was = format!("Please {bare}");
+    let before = read(&was, Some(no(7)));
+    assert!(matches!(before.markers.as_slice(), [Marker::Bare { .. }]));
+    let none = MarkerEdit::default();
+    let now = format!("Now please {bare}");
+    assert_eq!(
+        edit(&was, Some(&now), &none, Some(no(7))),
+        Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid))
+    );
+    assert_eq!(
+        edit(&was, Some("Now."), &none, Some(no(7))),
+        Err(unsupported())
+    );
+}
+
+/// Decided 116's second case: another item's wrapper in this item's body is
+/// text, as a marker reads only for its own item and restrains nothing
+/// here; a text replaced over it is made. A new text that holds one is
+/// still refused by `foreign_text` (`Invalid`), as every text a caller
+/// gives that holds our wrapper is: the rule is the cut's, not the text's.
+#[test]
+fn a_text_replaced_over_another_items_wrapper_is_made() {
+    let eight = render(&super::marker_text::question(8)).unwrap();
+    let was = format!("See {eight} there.");
+    let before = read(&was, Some(no(7)));
+    assert!(before.markers.is_empty(), "{before:?}");
+    let none = MarkerEdit::default();
+    assert_eq!(
+        edit(&was, Some("Now here."), &none, Some(no(7))),
+        Ok(Some("Now here.".to_owned()))
+    );
+    let kept = format!("Now see {eight} here.");
+    assert_eq!(
+        edit(&was, Some(&kept), &none, Some(no(7))),
+        Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid))
+    );
+}
