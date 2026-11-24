@@ -112,3 +112,33 @@ async fn a_keyless_site_answers_from_the_store() {
     );
     assert_eq!(r.requests(), 0);
 }
+
+/// What `sign_in_link` answers with no OAuth client, with one, and with
+/// one too long for a link. It builds the link from the site's options
+/// and asks GitHub nothing.
+#[tokio::test]
+async fn a_sign_in_link_needs_a_client_and_carries_the_state() {
+    use tehas_ports::{Outcome, Refusal, SignInState};
+    let link = |client: Option<String>| async move {
+        let r = rig(|o| o.sign_in_client = client);
+        let link = blocking(&r.site, C, |h| {
+            h.identity(&Actor::Ours(Scope::Full))?
+                .sign_in_link(&SignInState::new("s 1"))
+        })
+        .await;
+        assert_eq!(r.requests(), 0);
+        link.map(|l| l.as_str().to_owned())
+    };
+    assert_eq!(
+        link(None).await,
+        Err(Outcome::Refused(Refusal::Unsupported))
+    );
+    assert_eq!(
+        link(Some("Iv1.abc".into())).await,
+        Ok("https://github.com/login/oauth/authorize?client_id=Iv1.abc&state=s%201".into())
+    );
+    assert_eq!(
+        link(Some("a".repeat(tehas_ports::WEB_LINK_MAX))).await,
+        Err(Outcome::Refused(Refusal::Invalid))
+    );
+}
