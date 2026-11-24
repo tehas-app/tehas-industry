@@ -1197,25 +1197,30 @@ The engineer reads the changes merged since its cursor, each queued
 cycle's pull request and the backlog's open findings through tehas's
 ports (`CodeHost::changes`, `CodeHost::change`, `Tickets::list`), as the
 App's agent, one `ports::blocking` per read over a site the program gives
-it. Until the adapter's code host and tickets handles land, that site is
-`github_client::ports::Interim`, the engineer's old REST reads behind the
-same ports: its reads of pull requests are the requests it sent before,
-and the backlog's count lists the open issues with the label where it
-searched before. What reading through the ports changes:
+it: the adapter's GitHub site (`github_client::ports::app_site`), one per
+project, whose reads are GraphQL questions. Until I4 slice 4b that site
+was `github_client::ports::Interim`, the engineer's old REST reads behind
+the same ports. What reading through the ports changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| More than 1000 changes merged since a factory's cursor | behaviour | Operators. Before, a list past 20 pages of closed pull requests failed the read on every pass. Now the read is cut: the cursor moves to now, those changes are not scored, and the pass says `<factory>: more than 1000 merged since the cursor: it moves to now, and those are not scored`. Until the adapter's handles land, the interim also cuts a list past 20 pages of closed pull requests, with the same line, however few of them merged |
+| More than 1000 changes merged since a factory's cursor | behaviour | Operators. Before, a list past 20 pages of closed pull requests failed the read on every pass. Now the read is cut: the cursor moves to now, those changes are not scored, and the pass says `<factory>: more than 1000 merged since the cursor: it moves to now, and those are not scored`. The adapter asks GitHub for merged pull requests alone, newest updated first, and stops at the first updated before the cursor, so only merged ones count toward the 1000 |
 | A pull request past 300 files or review comments | behaviour | The scoring models. Before, its first 100 files and 100 review comments were read. Now one of up to 300 is read whole; past that its digest alone is (title, body, how many files), and the record says so in a `pr.cut` part, so a big one is scored on every pass, never cut on each |
 | A code host that is spent or does not answer in time | behaviour | Operators. Its factory's other queued cycles wait for the next pass, with one line; what a pass's reads met is said once at its end, `industry-engineer: the code host: <outcome> (<n> calls this pass)` |
-| The words of a failed read | log line | Operators. `GitHub: <GitHub's text>` is `the code host: <outcome>` in our words; until the adapter's handles land, the interim says GitHub's text on its own line, `industry-engineer: GitHub: <text>` |
+| The words of a failed read | log line | Operators. `GitHub: <GitHub's text>` is `the code host: <outcome>` in our words, with no line of GitHub's text |
+| A pull request's review notes | behaviour | The scoring models. Before, the notes were the review comments on files, in the order GitHub made them, each author's login as REST spells it. Now they are each review's notes in the order of the reviews: a review's own text, when it has one, as a note on the whole change, then its notes on files. A login is folded as every account is: lower case, an App's without `[bot]` |
+| A pull request past 300 reviews or conversation comments | behaviour | The scoring models. The bound of 300 holds the reviews, the conversation comments and the review notes on files too, so one past it on any of them is scored on its digest, as one past 300 files is. Before, neither was read |
+| GitHub's tokens and budgets | behaviour | Operators. Each project's site mints its own agent token, narrowed to that project alone, and keeps it in memory: a factory with a backlog mints two where one token over both was minted before. The reads spend GitHub's GraphQL budget, not its REST one, and a spent budget is held per project |
 | A full backlog | behaviour | Operators. The open findings are its open tickets carrying tehas's improvement mark, listed to 10, not a search; more than 10 holds the pass as 10 did, saying `holds more than 10 open tehas:improvement, past the most at once`. They are counted before the filing route's token is minted |
+| A merged pull request without a merge commit or merge time | behaviour | Operators. Before, a merged pull request the list gave without a field the engineer read was left out. Now the digest needs its merge commit and merge time, both of which GitHub may leave null, and one without either fails the factory's merged read on every pass, `<factory>: the code host: the answer does not read`, and the cursor holds, so nothing merged after it is lost. It reads again once GitHub answers the pull request whole |
 | A merged change whose author is not named | behaviour | Before, a pull request with no author was left out of the read. Now it is read, and is not the factory's where its account is known; where it is not, its branch decides, as for any other |
 
 No public name of the surface changes. The engineer's `decide::Pull`,
 `record::Pr`, `record::PrFile`, `record::Comment`, `finder::Github` and
-`scoring::PullApi` go; they are in `retired.names`. No `factory-api` item
-changes, so the end-to-end tests are not affected.
+`scoring::PullApi` go; they are in `retired.names`. At I4 slice 4b,
+github-client's `ports::Interim`, `Client::merged_pulls` and
+`MERGED_PAGES_MAX` go too, and are in `retired.names`. No `factory-api`
+item changes, so the end-to-end tests are not affected.
 
 ### Decided, and not made yet
 

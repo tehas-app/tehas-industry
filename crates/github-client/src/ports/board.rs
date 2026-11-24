@@ -59,7 +59,7 @@ use tehas_ports::{
 
 use super::blueprints::{BlueprintNode, Take, comments_page, edited};
 use super::board_cache::{self, BoardCache, Served};
-use super::code_host::changes::{Node as PullNode, changes_query, read_node};
+use super::code_host::changes::{Node as PullNode, changes_query, read_whole};
 use super::issue_reads::{
     self, ACCOUNT, ByNumber, CUT, INCONSISTENT, Items, MALFORMED, Page, Typed, Var, account, alias,
     at, of_item, of_items, project_vars, revision,
@@ -152,7 +152,7 @@ fn history_window(ask: &BoardAsk) -> Option<Window> {
 /// asks them, so a pull request nested here reads by slice 4's mapping:
 /// the selection of its nodes, taken from that question's text.
 pub(crate) fn pull_fields() -> String {
-    let q = changes_query(false, false);
+    let q = changes_query(false, false, false);
     let Some(start) = q.find("nodes { number title") else {
         return String::new();
     };
@@ -826,12 +826,13 @@ impl Items {
             return Err(MALFORMED);
         }
         let bot = self.h.shared.bot();
+        let project = format!("{}/{}", self.h.shared.owner, self.h.shared.name);
         let mut out = Vec::new();
         for (node, repo) in nodes.into_iter().zip(repos) {
             if repo.repository.database_id != here.repository.database_id {
                 continue;
             }
-            let read = read_node(node, here.repository.database_id, bot)?;
+            let read = read_whole(node, here.repository.database_id, &project, bot)?;
             if of_states(states, &read.digest) {
                 out.push(read.digest);
             }

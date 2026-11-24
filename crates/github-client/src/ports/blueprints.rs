@@ -178,6 +178,8 @@ struct BodyNode {
 /// The last editor and the time of a text's last edit, both or neither.
 /// An edit whose editor GitHub no longer gives, a deleted account, is
 /// GitHub's own name for one, `ghost`, of no kind the site says, as
+/// tehas reads it: never unedited, and never the factory's. A change's
+/// comment is read by the same rule.
 /// tehas reads it: never unedited, and never the factory's.
 pub(crate) fn edited(
     when: Option<&str>,

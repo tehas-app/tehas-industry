@@ -105,6 +105,32 @@ impl Options {
     }
 }
 
+/// The adapter's GitHub site of `repo` (`owner/name`) for a program that
+/// acts as the App alone, as the engineer does: the App's key mints the
+/// factory's tokens, kept in memory for the program's life; no person
+/// signs in. `api` is GitHub's API root, or a stand-in's in tests. `bot` is
+/// the user id of the App's bot account when the program's settings hold
+/// it; without it no account is `Ours` until `Identity::me` has read it.
+/// Built on the program's runtime, which drives its requests.
+pub fn app_site(
+    agent: &'static str,
+    repo: &str,
+    app: App,
+    api: Option<&str>,
+    bot: Option<u64>,
+) -> Result<Arc<dyn Site>, String> {
+    // No person signs in to the App's site: nothing is told of a sign-out.
+    let keyring = Arc::new(Keyring::new(|_: &PersonKey, _: Option<&str>| {}));
+    let mut options = Options::new(agent, repo, keyring);
+    options.app = Some(app);
+    if let Some(api) = api {
+        options.api = api.to_owned();
+    }
+    options.bot = bot;
+    let site: Arc<dyn Site> = GitHub::new(options)?;
+    Ok(site)
+}
+
 /// Calls and points by caller, port and pool.
 type Meter = HashMap<(Caller, PortName, Pool), (u32, u32)>;
 
