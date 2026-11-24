@@ -504,6 +504,9 @@ struct FileNode {
     deletions: u32,
 }
 
+/// The blueprints a change closes, each with its ticket's digest.
+type Closed = Vec<(Blueprint, Option<TicketDigest>)>;
+
 /// One file of a change as the list's page gives it.
 #[derive(Deserialize)]
 struct ListedFile {
@@ -1405,7 +1408,7 @@ impl Work {
         &mut self,
         here: &[BlueprintNo],
         page: Option<Page<Typed>>,
-    ) -> Got<Option<Vec<(Blueprint, Option<TicketDigest>)>>> {
+    ) -> Got<Option<Closed>> {
         let Some(page) = page else {
             return Ok(None);
         };

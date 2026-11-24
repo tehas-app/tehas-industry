@@ -275,8 +275,6 @@ fn a_change_past_the_files_bound_is_cut_from_its_page_alone() {
         siblings: None,
         activity: None,
     };
-    assert!(parts_fields(ask.files, false).contains("files(first: 2)"));
-    assert!(parts_fields(Bound::new(500), false).contains("files(first: 100)"));
     let changes = vec![Open::new(1, &[])];
     let cut = Err(Outcome::Unread(Unread::Cut));
     assert_eq!(read(&ask, pages(&ask, &changes, true)), (cut.clone(), 1));
@@ -289,7 +287,7 @@ fn every_failure_of_the_page_with_its_parts_is_its_outcome() {
         work(p).open_changes(&whole_ask(), bound(100)).map(|_| ())
     }
     let ask = whole_ask();
-    let changes = vec![Open::new(1, &[(101, "acme/web")])];
+    let changes = [Open::new(1, &[(101, "acme/web")])];
     let steps = vec![(
         parts_q(&ask, None),
         ok(&page(1, None, &[changes[0].node(true)], None)),

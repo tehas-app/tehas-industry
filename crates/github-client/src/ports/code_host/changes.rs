@@ -220,6 +220,9 @@ pub(crate) trait Paged: serde::de::DeserializeOwned {
     fn split(self) -> (Node, Self::Parts);
 }
 
+/// The pull requests a page read took, each with its parts.
+pub(crate) type Taken<P> = Vec<(ChangeDigest, P)>;
+
 impl Paged for Node {
     type Parts = ();
     fn split(self) -> (Node, ()) {
@@ -678,7 +681,7 @@ impl Handle {
         bound: Bound,
         page: usize,
         parts: &str,
-    ) -> Result<Option<Vec<(ChangeDigest, N::Parts)>>, Outcome> {
+    ) -> Result<Option<Taken<N::Parts>>, Outcome> {
         if !filter.numbers.is_empty() && !matches!(filter.author, Some(Author::Me)) {
             return Ok(None);
         }
@@ -698,7 +701,7 @@ impl Handle {
         query: &str,
         mut ask: ChangesAsk,
         pages_max: u32,
-    ) -> Result<Vec<(ChangeDigest, N::Parts)>, Outcome> {
+    ) -> Result<Taken<N::Parts>, Outcome> {
         let project = format!("{}/{}", self.shared.owner, self.shared.name);
         let mut taken = Vec::new();
         let mut numbers = BTreeSet::new();
