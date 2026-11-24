@@ -236,7 +236,7 @@ or the wrong one.
 | patrol git, remanufacture `read::Product` (no traits) | reading a clone | git | real git | the supplier's |
 | fleet `run::Runner` | ssh, git, gh on the laptop; also the GitHub API root | `System` twice (run.rs, main.rs) | testing::fake_host | the supplier's |
 | `testing::fake_host::Host` | a fake command host | itself | it is the fake | the supplier's: prefix-matched argv |
-| settings (no trait) | the settings repository: settings reads and writes `industry.toml` and `factory.toml` alone (I5) | std::fs inline, 30 sites: lib.rs 17, edit.rs 12, atomic.rs 1. The writer in edit.rs does not go through settings::atomic yet, a follow-up | real temp dirs | ours |
+| settings (no trait) | the settings repository: settings reads and writes `industry.toml` and `factory.toml` alone (I5) | std::fs inline, 29 sites: lib.rs 17, edit.rs 12 (the atomic write, 1 more, is the files crate's since I4 slice 3D, re-exported as `settings::write_atomic`). The writer in edit.rs does not go through `write_atomic` yet, a follow-up | real temp dirs | ours |
 
 Not reached through any port: the gh credential (three crates) and the
 service config.json files (written untyped, read typed). The factory as
@@ -389,6 +389,9 @@ edge checks of a new crate come in the pull request that creates it.
 - factory-api: none. No item added in I7 (D1)
 - wire: factory-api, queue
 - net (new; web-kit's connector, the safe hosts, `now`): none
+- files (new at I4 slice 3D; settings' `lock_as`, `Held`, `Locked` and
+  `write_atomic`, the one flock and atomic write that settings, which
+  re-exports them, and github-client's file ledger share): none
 - site (new; web-kit's replies, gzip, modules and theme, the workshop's
   markdown): none
 - testing (dev only): none

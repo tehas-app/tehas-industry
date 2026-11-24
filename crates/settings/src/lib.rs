@@ -381,11 +381,9 @@
 //! `TEHAS_REPO` is the one setting every load requires, since industry
 //! builds its own GitHub API paths from it.
 
-mod atomic;
 pub mod bridge;
 pub mod edit;
 pub mod envfile;
-mod lock;
 mod rewrite;
 pub mod secrets;
 pub mod view;
@@ -393,8 +391,8 @@ pub mod view;
 #[cfg(test)]
 mod tests;
 
-pub use atomic::write_atomic;
-pub use lock::{Held, Locked, lock_as};
+pub use files::write_atomic;
+pub use files::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
 pub use rewrite::{Change, Rewrite, is_instance, rewrite, rewritten_copy, unused_secrets};
 use secrets::is_industry_env;
