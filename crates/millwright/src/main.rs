@@ -3,9 +3,9 @@
 //! operator, the login `gh` has (`millwright::OPERATOR`, on
 //! `millwright::Operator`'s sites): `gh auth token` gives the token, asked
 //! once, and `MW_GITHUB_API` may point them at a test's stand-in. `held`
-//! moved in I4 slice 14, `file-issue` in 12, `overlap`, `stuck`, `titles`,
-//! `stale` and `approvals` in 16; `release` and `mem`'s subjects still read
-//! through millwright's own transport until slice 15.
+//! moved in I4 slice 14, `file-issue` in 12, `release` and `mem`'s
+//! subjects in 15, `overlap`, `stuck`, `titles`, `stale` and `approvals`
+//! in 16.
 //! `overlap` reads an issue's line.
 //! `stuck` and `titles` read a factory's pull requests, and `titles` writes
 //! their titles. `stale` reads the stopped
@@ -27,7 +27,6 @@ use std::process::ExitCode;
 use millwright::approvals;
 use millwright::factory;
 use millwright::file_issue;
-use millwright::github::{Gh, TrackerGh};
 use millwright::hold;
 use millwright::mem;
 use millwright::overlap;
@@ -422,8 +421,12 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
 /// memory is opened (rule 2); then the verb, whose arguments are all checked
 /// before it writes.
 fn mem_verb(args: &[String]) -> ExitCode {
+    let operator = millwright::Operator::default();
+    let subjects = mem::subject::SiteSubjects::new(tehas_ports::Actor::Operator, move |repo| {
+        operator.site(repo)
+    });
     let done = mem::Settings::read(|k| std::env::var(k).ok())
-        .and_then(|s| mem::run(args, &s, &Gh::ambient()));
+        .and_then(|s| mem::run(args, &s, &subjects, &mut std::io::stderr()));
     match done {
         Ok(out) => {
             print!("{out}");
@@ -565,8 +568,15 @@ impl release::Memory for MwMem {
     }
 }
 
+/// The release tracker reads and writes as the operator's own `gh` login,
+/// on the repository's site (I4 slice 15), made when the verb first reaches
+/// GitHub.
 fn release_verb(r: &Release) -> ExitCode {
-    let gh = TrackerGh::new(Gh::ambient(), &r.repo);
+    let operator = millwright::Operator::default();
+    let repo = r.repo.clone();
+    let gh = release::Tracker::new(tehas_ports::Actor::Operator, move || {
+        operator.site(&repo)
+    });
     let now = now();
     let today = chrono::DateTime::from_timestamp(now, 0)
         .map(|d| d.format("%Y-%m-%d").to_string())

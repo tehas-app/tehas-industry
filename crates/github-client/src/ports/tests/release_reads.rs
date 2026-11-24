@@ -375,6 +375,11 @@ fn no_such_tag_file_or_commit_is_not_found() {
     p.all_asked();
 }
 
+/// The adapter answers GitHub's own latest marker (`releases/latest`): the
+/// newest made that is published and no prerelease. tehas's World takes
+/// the newest by its time of publication; the two differ only for a
+/// release published after a newer one was made (the lead's ruling on
+/// #1713).
 #[test]
 fn the_latest_release_is_none_when_the_project_has_none() {
     let not_found = status(404, r#"{"message":"Not Found"}"#);

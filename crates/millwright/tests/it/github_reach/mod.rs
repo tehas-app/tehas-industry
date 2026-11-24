@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use testing::TestDir;
-use testing::fake_http::{Answer, Fake};
+use testing::fake_http::Answer;
 
 pub const TOKEN: &str = "gho_not_a_real_token_for_tests";
 
@@ -33,71 +33,11 @@ pub fn graphql(answer: Option<&Value>) -> Answer {
     }
 }
 
-/// The GraphQL requests, each as its variables and its query.
-pub fn queries(fake: &Fake) -> Vec<(Value, String)> {
-    fake.seen()
-        .iter()
-        .filter(|a| a.path == "/graphql")
-        .map(|a| {
-            let v: Value = serde_json::from_str(&a.body).unwrap_or_default();
-            (
-                v["variables"].clone(),
-                v["query"].as_str().unwrap_or_default().to_owned(),
-            )
-        })
-        .collect()
-}
-
 /// A scratch directory with the `gh` in it.
 pub fn dir(name: &str) -> TestDir {
     let d = TestDir::new(name);
     gh_on_path(&d);
     d
-}
-
-/// The numbers a query of `mem ask` reads, from its `n<number>:` fields, or
-/// `None` when `query` is not that query.
-pub fn subject_numbers(query: &str) -> Option<Vec<u64>> {
-    // The adapter's question of one item names its number as a variable.
-    if !query.contains("issueOrPullRequest") || query.contains("$number") {
-        return None;
-    }
-    Some(
-        query
-            .split_whitespace()
-            .filter_map(|w| w.strip_prefix('n')?.strip_suffix(':')?.parse().ok())
-            .collect(),
-    )
-}
-
-/// An issue or a pull request as that query reads it.
-pub fn subject(kind: &str, state: &str, updated: &str, labels: &[&str]) -> Value {
-    let labels: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
-    json!({"__typename": kind, "state": state, "updatedAt": updated, "labels": {"nodes": labels}})
-}
-
-/// GitHub's answer to that query, with `of` saying what each number is:
-/// `None` is no such issue, which GitHub answers with the field null and an
-/// error naming it.
-pub fn subjects(numbers: &[u64], of: impl Fn(u64) -> Option<Value>) -> Answer {
-    let mut fields = serde_json::Map::new();
-    let mut errors = Vec::new();
-    for n in numbers {
-        let node = of(*n).unwrap_or(Value::Null);
-        if node.is_null() {
-            errors.push(json!({
-                "type": "NOT_FOUND",
-                "path": ["repository", format!("n{n}")],
-                "message": format!("Could not resolve to an issue or pull request with the number of {n}."),
-            }));
-        }
-        fields.insert(format!("n{n}"), node);
-    }
-    let mut v = json!({"data": {"repository": fields}});
-    if !errors.is_empty() {
-        v["errors"] = Value::Array(errors);
-    }
-    Answer::new(200, v.to_string())
 }
 
 /// The adapter's question of one issue (`Board::work_item`) answered for

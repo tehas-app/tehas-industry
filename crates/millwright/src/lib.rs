@@ -23,7 +23,6 @@ pub mod comment;
 pub mod factory;
 pub mod facts;
 pub mod file_issue;
-pub mod github;
 pub mod hold;
 pub mod marker;
 pub mod mem;

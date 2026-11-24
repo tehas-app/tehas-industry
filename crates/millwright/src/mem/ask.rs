@@ -146,7 +146,13 @@ fn repo(s: &Settings) -> Result<&str, Stop> {
     })
 }
 
-pub fn run(db: &Connection, s: &Settings, gh: &dyn Subjects, ask: Ask) -> Result<String, Stop> {
+pub fn run(
+    db: &Connection,
+    s: &Settings,
+    gh: &dyn Subjects,
+    ask: Ask,
+    err: &mut dyn std::io::Write,
+) -> Result<String, Stop> {
     match ask {
         Ask::Add {
             issue,
@@ -180,7 +186,7 @@ pub fn run(db: &Connection, s: &Settings, gh: &dyn Subjects, ask: Ask) -> Result
             )
             .map_err(Stop::sql)?;
             if let Some(why) = warn {
-                eprintln!("millwright: ask add: {why}");
+                let _ = writeln!(err, "millwright: ask add: {why}");
             }
             Ok(format!("{}\n", db.last_insert_rowid()))
         }

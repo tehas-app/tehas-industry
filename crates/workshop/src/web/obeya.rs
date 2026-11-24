@@ -239,7 +239,7 @@ impl App {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err(Box::new(error(StatusCode::FORBIDDEN, NOT_A_READER))),
             Err(r) => {
-                if r.status == 401 {
+                if r.signed_out {
                     auth.end_login(&person.login);
                 }
                 Err(Box::new(json_answer(
@@ -1133,10 +1133,10 @@ impl App {
         let writers = self
             .writers(
                 &setup.repo,
-                &rules::ask_candidates(&issue, n, &setup.machine),
+                &rules::item_ask_candidates(&issue, n, &setup.machine),
             )
             .await;
-        let open = rules::open_ask(&issue, n, &setup.machine, &writers);
+        let open = rules::item_open_ask(&issue, n, &setup.machine, &writers);
         let answers = match open {
             Some(_) => self.would_answer(&setup.repo, &person.login).await,
             None => false,
@@ -1147,7 +1147,7 @@ impl App {
         }
         v["millwright"] = json!({
             "ask": ask,
-            "acts": rules::millwright_acts(&issue, n),
+            "acts": rules::item_millwright_acts(&issue, n),
         });
         v["preview"] = self.preview_for(f, n, &issue).await;
         if let Some(actions) = v["actions"].as_array_mut()
@@ -1163,7 +1163,13 @@ impl App {
 
     /// The close press of ticket `n`'s view, greyed out with the rule's
     /// sentence when it may not be closed now, and the reasons it offers.
-    fn close_press(&self, f: &str, n: u64, issue: &Value, now_is: &queue::ticket::Ticket) -> Value {
+    fn close_press(
+        &self,
+        f: &str,
+        n: u64,
+        issue: &WorkItem,
+        now_is: &queue::ticket::Ticket,
+    ) -> Value {
         let why = match self.closing_of(f, n, issue, true) {
             None => Some(UNREAD_QUEUE.to_owned()),
             // Any reason the rule takes without another ticket: the page
@@ -1186,14 +1192,14 @@ impl App {
     /// The preview of ticket `n`'s pull request: the open ones GitHub links,
     /// else the one its history names, as the progress line finds it. Both
     /// reads were just made for the view, so they come from what is kept.
-    async fn preview_for(&self, f: &str, n: u64, issue: &Value) -> Value {
+    async fn preview_for(&self, f: &str, n: u64, issue: &WorkItem) -> Value {
         let (status, history) = tokio::join!(self.floor_status(f), self.floor_history(f, n));
-        let mut pulls = rules::open_pulls(issue);
+        let mut pulls = rules::item_open_pulls(issue);
         if pulls.is_empty() {
             pulls.extend(history.iter().flatten().rev().find_map(|c| {
                 c.pr.as_deref()
                     .and_then(workshop_sync::progress::pr_of_url)
-                    .map(|p| p.number)
+                    .map(|p| p.number())
             }));
         }
         rules::preview_of(super::previews_of(status.as_ref()).as_deref(), &pulls)
@@ -1240,7 +1246,7 @@ impl App {
             },
         };
         match self.read_issue(t, setup, n, Age::Recent).await {
-            Ok(Some(issue)) if issue["state"].as_str() != Some("CLOSED") => {}
+            Ok(Some(issue)) if ticket_chat::is_open(&issue) => {}
             Ok(_) => return error(StatusCode::NOT_FOUND, NO_OPEN_TICKET),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
         }
@@ -1422,10 +1428,10 @@ impl App {
                 let writers = self
                     .writers(
                         &setup.repo,
-                        &rules::ask_candidates(&issue, number, &setup.machine),
+                        &rules::item_ask_candidates(&issue, number, &setup.machine),
                     )
                     .await;
-                let counts = match rules::open_ask(&issue, number, &setup.machine, &writers) {
+                let counts = match rules::item_open_ask(&issue, number, &setup.machine, &writers) {
                     Some(_) => self.would_answer(&setup.repo, &person.login).await,
                     None => false,
                 };
@@ -1434,7 +1440,12 @@ impl App {
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
         };
-        let guard = |issue: &Value| match rules::open_ask(issue, number, &setup.machine, &writers) {
+        let guard = |issue: &WorkItem| match rules::item_open_ask(
+            issue,
+            number,
+            &setup.machine,
+            &writers,
+        ) {
             Some(ask) if counts && !answers => Err(Box::new(json_answer(
                 StatusCode::CONFLICT,
                 &json!({ "error": ASK_WAITS, "ask": ask }),
@@ -1548,7 +1559,7 @@ impl App {
         };
         let r = wizard_api::append(&env, &setup.factory, number, &point, person).await;
         if r.status != 200 {
-            if r.status == 401 {
+            if r.signed_out {
                 auth.end_login(&person.login);
             }
             return json_answer(
@@ -1792,7 +1803,7 @@ impl App {
             });
             let mut r = wizard_api::file(&env, &one, person).await;
             if r.status != 200 {
-                if r.status == 401 {
+                if r.signed_out {
                     auth.end_login(&person.login);
                 }
                 // Only the wizard's wait is reworded: it gives a time.

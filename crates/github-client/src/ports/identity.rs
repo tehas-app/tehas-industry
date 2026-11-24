@@ -390,12 +390,12 @@ impl Handle {
             Cred::Ours(_) | Cred::Given(..) => self.me_of_app(),
             Cred::Person(key, secret) => {
                 let mut ask = Ask::new(Method::GET, "/user");
-                ask.token = Some(secret);
+                ask.token = Some(secret.clone());
                 let holder = self.person_holder(&key);
                 let answer = self.exchange(Asked::Read, ask, &holder)?;
                 if let Err(o) = outcome::of(&answer, Asked::Read, net::now()) {
                     if o == Outcome::SignedOut {
-                        shared.signed_out(&key);
+                        shared.keyring.refused(&key, secret.expose());
                     }
                     return Err(o);
                 }

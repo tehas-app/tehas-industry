@@ -11,7 +11,6 @@ mod factory;
 mod factory_board;
 mod factory_read;
 mod file_issue;
-mod github;
 mod hold;
 mod industry;
 mod item;

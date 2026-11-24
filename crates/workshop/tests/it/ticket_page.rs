@@ -13,7 +13,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
-use queue::ticket::{Source, Step};
+use queue::ticket::Source;
 use queue::{Epic, Item, Pin, State, View};
 use serde_json::{Value, json};
 use testing::TestDir;
@@ -31,8 +31,10 @@ use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::assistant::{self, Answer, Ask, Call, Runs};
 use workshop_sync::github::Gh;
+use workshop_sync::ports::Floor;
 use workshop_sync::ports::GitHubSignIn;
-use workshop_sync::ports::{Floor, Issues};
+
+use crate::ports_fake;
 use workshop_sync::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
 
@@ -69,7 +71,6 @@ fn stamp() -> String {
 fn comment(who: &str, body: &str) -> Value {
     json!({
         "createdAt": "2026-11-04T09:00:00Z",
-        "url": "https://github.com/acme/acme-web/issues/1#issuecomment-1",
         "author": {"login": who},
         "editor": null,
         "body": body,
@@ -92,17 +93,13 @@ fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
     })
 }
 
-/// GitHub, as the ticket page reaches it: the issues it has, and every
-/// write made, with the token it was made with. It counts the reads of each
-/// issue, and while `held` is set a read waits until it is cleared.
-#[derive(Default)]
+/// GitHub, as the ticket page reaches it: tehas's fake World behind a
+/// site that counts each ticket's reads, and while `held` is set holds a
+/// read until it is cleared. `issues` keeps each issue as the test wrote
+/// it, the 1.x read's shape, for the sync's copy of the queue.
 struct Fake {
+    site: ports_fake::Counted,
     issues: Mutex<BTreeMap<u64, Value>>,
-    writes: Mutex<Vec<(u64, Step, String)>>,
-    /// How long each issue read takes.
-    slow: Mutex<Duration>,
-    reads: Mutex<BTreeMap<u64, u32>>,
-    held: tokio::sync::watch::Sender<bool>,
     /// The plugin skills the factory's floor answers; none read: an error.
     skills: Mutex<Option<factory_api::PluginSkills>>,
     /// Every answer asked of the factory's `tehas answer`.
@@ -114,41 +111,140 @@ struct Fake {
     asks: Mutex<Option<&'static str>>,
 }
 
+/// One press as GitHub got it: the note and its markers, the labels taken
+/// off and put on, and the close, from the World's writes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Pressed {
+    comment: String,
+    markers: Vec<tehas_ports::Marker>,
+    remove: Vec<String>,
+    add: Vec<String>,
+    close: Option<tehas_ports::CloseReason>,
+}
+
 /// tehas's samples of `tehas question --json`: a planning question and a
 /// stop.
 const QUESTION_PLAN: &str = include_str!("../../../../vendor/tehas/api/question.plan.json");
 const QUESTION_PARK: &str = include_str!("../../../../vendor/tehas/api/question.sample.json");
 
+impl Default for Fake {
+    fn default() -> Self {
+        let world = tehas_ports::fake::World::new();
+        // GitHub's clock is ours, as a press's time is read against it.
+        world.set_now(tehas_ports::At::new(seconds()));
+        // The people signed in: janit may set marks, the teammate too, and
+        // a reader may only comment. `ghost` is signed in to the workshop,
+        // and GitHub no longer takes their token: the World holds no key.
+        for (login, standing) in [
+            ("janit", tehas_ports::Standing::Write),
+            ("teammate", tehas_ports::Standing::Write),
+            ("reader", tehas_ports::Standing::Read),
+        ] {
+            let world =
+                world
+                    .clone()
+                    .with_account(login, tehas_ports::AccountKind::Person, standing);
+            world.person(workshop::web::person_key(login).as_str(), login);
+        }
+        Fake {
+            site: ports_fake::Counted::new(&world),
+            issues: Mutex::default(),
+            skills: Mutex::default(),
+            answers: Mutex::default(),
+            questions: Mutex::default(),
+            asks: Mutex::default(),
+        }
+    }
+}
+
 impl Fake {
+    fn world(&self) -> &tehas_ports::fake::World {
+        self.site.world()
+    }
+
     fn reads(&self, n: u64) -> u32 {
-        self.reads.lock().unwrap().get(&n).copied().unwrap_or(0)
+        self.site.reads(n)
     }
 
     /// Waits until issue `n` was read `count` times.
     async fn read_times(&self, n: u64, count: u32) {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while self.reads(n) < count {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("#{n} read {} times, not {count}", self.reads(n)));
+        self.site.read_times(n, count).await;
     }
 
+    /// While set, a read waits until it is cleared.
+    fn hold(&self, held: bool) {
+        self.site.hold(held);
+    }
+
+    /// Issue `v` as GitHub holds it now: its comments and labels are those
+    /// of `v` alone.
     fn put(&self, v: Value) {
         let n = v["number"].as_u64().unwrap();
+        let named = ports_fake::replace(self.world(), &v);
+        self.site.name(&named);
         self.issues.lock().unwrap().insert(n, v);
     }
 
-    fn writes(&self) -> Vec<(u64, Step, String)> {
-        self.writes.lock().unwrap().clone()
+    /// Each press a person made, in order: the ticket, what it wrote, and
+    /// the token of the person who pressed.
+    fn writes(&self) -> Vec<(u64, Pressed, String)> {
+        use tehas_ports::{AccountKind, TicketKey, Write};
+        let mut out: Vec<(u64, Pressed, String)> = Vec::new();
+        for w in self.world().wrote() {
+            if w.by.kind == AccountKind::Ours {
+                continue;
+            }
+            let token = format!("tok-{}", w.by.login.as_str().replace("teammate", "mate"));
+            let n = |k: &TicketKey| match k {
+                TicketKey::Number(n) => n.get(),
+                _ => 0,
+            };
+            let label = github_client::legacy::label_of;
+            match w.what {
+                Write::TicketNote {
+                    ticket,
+                    body,
+                    markers,
+                } => out.push((
+                    n(&ticket),
+                    Pressed {
+                        comment: match body {
+                            tehas_ports::Body::Text(t) => t,
+                            _ => String::new(),
+                        },
+                        markers,
+                        ..Pressed::default()
+                    },
+                    token,
+                )),
+                Write::Mark { ticket, mark } => {
+                    last(&mut out, n(&ticket), token).add.push(label(&mark))
+                }
+                Write::Unmark { ticket, mark } => {
+                    last(&mut out, n(&ticket), token).remove.push(label(&mark));
+                }
+                Write::Close { ticket, reason } => {
+                    last(&mut out, n(&ticket), token).close = Some(reason)
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     fn set_labels(&self, n: u64, labels: &[&str]) {
-        let mut issues = self.issues.lock().unwrap();
-        let i = issues.get_mut(&n).unwrap();
-        i["labels"]["nodes"] = labels.iter().map(|l| json!({"name": l})).collect();
+        let labels: Vec<String> = labels.iter().map(|l| (*l).to_owned()).collect();
+        ports_fake::set_labels(self.world(), n, &labels);
     }
+}
+
+/// The press `n`'s write belongs to: the last one, or a new one when the
+/// last is of another ticket or person.
+fn last(out: &mut Vec<(u64, Pressed, String)>, n: u64, token: String) -> &mut Pressed {
+    if !out.last().is_some_and(|(m, _, t)| *m == n && *t == token) {
+        out.push((n, Pressed::default(), token));
+    }
+    &mut out.last_mut().unwrap().1
 }
 
 /// The factory as the gate reads it for the progress line: a cycle on #400
@@ -264,63 +360,6 @@ impl Floor for Floors {
     }
 }
 
-fn login_of(token: &str) -> &str {
-    match token {
-        "tok-janit" => "janit",
-        "tok-mate" => "teammate",
-        _ => "someone",
-    }
-}
-
-impl Issues for Fake {
-    fn issue<'a>(&'a self, _repo: &'a str, n: u64) -> Fut<'a, Option<Value>> {
-        *self.reads.lock().unwrap().entry(n).or_default() += 1;
-        let slow = *self.slow.lock().unwrap();
-        let mut held = self.held.subscribe();
-        Box::pin(async move {
-            tokio::time::sleep(slow).await;
-            let _ = held.wait_for(|h| !*h).await;
-            Ok(self.issues.lock().unwrap().get(&n).cloned())
-        })
-    }
-
-    fn write<'a>(
-        &'a self,
-        _repo: &'a str,
-        n: u64,
-        step: &'a Step,
-        token: &'a str,
-    ) -> Fut<'a, String> {
-        let mut issues = self.issues.lock().unwrap();
-        let count = self.writes.lock().unwrap().len();
-        let url = format!("https://github.com/acme/acme-web/issues/{n}#issuecomment-{count}");
-        if let Some(i) = issues.get_mut(&n) {
-            let mut labels: BTreeSet<String> = i["labels"]["nodes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|l| l["name"].as_str().unwrap().to_owned())
-                .collect();
-            for l in &step.remove {
-                labels.remove(*l);
-            }
-            labels.extend(step.add.iter().map(|l| (*l).to_owned()));
-            i["labels"]["nodes"] = labels.iter().map(|l| json!({"name": l})).collect();
-            // The comment as Gh::write_step posts it, its markers written in.
-            let text = github_client::legacy::write(&step.comment, &step.markers).unwrap();
-            let mut c = comment(login_of(token), &text);
-            c["createdAt"] = json!(stamp());
-            c["url"] = json!(url);
-            i["comments"]["nodes"].as_array_mut().unwrap().push(c);
-        }
-        self.writes
-            .lock()
-            .unwrap()
-            .push((n, step.clone(), token.to_owned()));
-        Box::pin(async move { Ok(url) })
-    }
-}
-
 fn item(issue: u64, state: State) -> Item {
     Item {
         issue,
@@ -365,6 +404,10 @@ struct Server {
     fake: Arc<Fake>,
     janit: String,
     mate: String,
+    /// Signed in, and may only comment on GitHub.
+    reader: String,
+    /// Signed in, with a token GitHub no longer takes.
+    ghost: String,
 }
 
 async fn server() -> Server {
@@ -435,6 +478,12 @@ async fn server_read(
     let mate = auth
         .open_session(Person::new("teammate".into(), "tok-mate".into()), at)
         .unwrap();
+    let reader = auth
+        .open_session(Person::new("reader".into(), "tok-reader".into()), at)
+        .unwrap();
+    let ghost = auth
+        .open_session(Person::new("ghost".into(), "tok-ghost".into()), at)
+        .unwrap();
     app.sign_in_with(auth, gh);
     let fake = Arc::new(Fake::default());
     for n in [398, 399, 423, 424, 425] {
@@ -462,7 +511,11 @@ async fn server_read(
                 machine: Default::default(),
             },
         ],
-        fake.clone(),
+        BTreeMap::from([
+            (MANAGED.to_owned(), fake.site.site()),
+            (LABELS.to_owned(), fake.site.site()),
+        ]),
+        None,
     );
     if let Some((ask, runs)) = assistant {
         app.keep_assistant(ask, [(MANAGED.to_owned(), runs)].into());
@@ -483,6 +536,8 @@ async fn server_read(
         fake,
         janit,
         mate,
+        reader,
+        ghost,
     }
 }
 
@@ -647,6 +702,98 @@ impl Stream {
     }
 }
 
+/// A press GitHub stopped after its note (the reader may comment, not
+/// take a label off): the note is in the logbook, so the chat keeps the
+/// press as cut short, logged at the note; nothing waits as pending, and
+/// the answer says what stopped it.
+#[tokio::test]
+async fn a_press_cut_after_its_note_is_kept_as_cut_and_waits_for_nothing() {
+    let s = server().await;
+    let (status, why) = s
+        .act(
+            &s.reader,
+            MANAGED,
+            398,
+            json!({"kind": "hold", "reason": "not yet"}),
+        )
+        .await;
+    assert_eq!(status, 502, "{why}");
+    let error = why["error"].as_str().unwrap_or("");
+    let says = workshop::web::says(&tehas_ports::Outcome::Forbidden);
+    assert!(error.contains(&says), "{why}");
+    assert!(error.contains("Press it again"), "{why}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].1.remove.is_empty(), "{writes:?}");
+    let rows = s.store.chat(MANAGED, 398, "reader").unwrap();
+    let press = rows.iter().find(|r| r.kind == ChatKind::Press).unwrap();
+    assert!(press.text.ends_with("(cut short)"), "{}", press.text);
+    assert!(press.logged.as_deref().is_some_and(|l| !l.is_empty()));
+    assert_eq!(s.store.pending(MANAGED, 398).unwrap(), None);
+}
+
+/// A token GitHub no longer takes ends the person's sessions once: the
+/// press answers 401, the session is gone, and the next press reaches no
+/// site at all.
+#[tokio::test]
+async fn a_signed_out_press_ends_the_sessions_once() {
+    let s = server().await;
+    let ghost = tehas_ports::Actor::Person(workshop::web::person_key("ghost"));
+    let row = s.say(&s.ghost, 398, "Noted.").await["chat"][0]["id"].clone();
+    let (status, why) = s
+        .act(&s.ghost, MANAGED, 398, json!({"kind": "log", "row": row}))
+        .await;
+    assert_eq!(status, 401, "{why}");
+    assert_eq!(why["error"], "sign in first");
+    let sent = s.fake.world().sent_by(&ghost);
+    let (status, _) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/398"),
+            Some(&s.ghost),
+            None,
+        )
+        .await;
+    assert_eq!(status, 401, "the session ended");
+    let (status, _) = s
+        .act(&s.ghost, MANAGED, 398, json!({"kind": "log", "row": row}))
+        .await;
+    assert_eq!(status, 401);
+    assert_eq!(s.fake.world().sent_by(&ghost), sent, "nothing sent again");
+    assert!(s.fake.writes().is_empty());
+}
+
+/// A number the site holds no ticket for is no ticket: the view is 404,
+/// and a change's number is no ticket a duplicate may name.
+#[tokio::test]
+async fn not_found_means_no_ticket() {
+    let s = server().await;
+    let (status, _) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/9999"),
+            Some(&s.janit),
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
+    s.fake
+        .world()
+        .clone()
+        .change(500, "work-500", |c| c.state(tehas_ports::ChangeState::Open));
+    let (status, why) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "close", "reason": "duplicate", "of": 500}),
+        )
+        .await;
+    assert_eq!(status, 409, "{why}");
+    assert_eq!(why["error"], "There is no ticket #500 here.", "{why}");
+    assert!(s.fake.writes().is_empty());
+}
+
 #[tokio::test]
 async fn a_cold_open_reads_the_issue_once() {
     let s = server().await;
@@ -658,13 +805,13 @@ async fn a_cold_open_reads_the_issue_once() {
 #[tokio::test]
 async fn two_streams_opened_together_read_the_issue_once() {
     let s = server().await;
-    s.fake.held.send_replace(true);
+    s.fake.hold(true);
     let mut first = s.stream(&s.janit, 398).await;
     let mut second = s.stream(&s.mate, 398).await;
     s.fake.read_times(398, 1).await;
     // Room for the second stream to reach the read the first holds.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    s.fake.held.send_replace(false);
+    s.fake.hold(false);
     assert!(first.part("head").await.contains("#398</a>"));
     assert!(second.part("head").await.contains("#398</a>"));
     assert_eq!(s.fake.reads(398), 1);
@@ -765,14 +912,16 @@ fn synced_as_github(s: &Server, numbers: &[u64]) {
 #[tokio::test]
 async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
     let s = server().await;
-    s.say(&s.janit, 398, "Kept in the workshop").await;
     s.fake.put(issue(
         398,
         &["tehas:ready"],
         vec![comment("teammate", "A comment from GitHub.")],
     ));
     synced_as_github(&s, &[398]);
-    s.fake.held.send_replace(true);
+    // The first view paints from the ticket as a page last read it (the
+    // sync's copy is no board read until slice 18): this say reads it.
+    s.say(&s.janit, 398, "Kept in the workshop").await;
+    s.fake.hold(true);
     let mut stream = s.stream(&s.janit, 398).await;
     let parts = stream.view().await;
     let head = &parts["head"];
@@ -828,6 +977,9 @@ async fn the_first_and_the_full_view_agree_on_state() {
     synced_as_github(&s, &numbers);
     let mut states = BTreeSet::new();
     for n in numbers {
+        // A page read first: the first view paints from what a page last
+        // read, not from the sync's copy (no board read until slice 18).
+        s.view(&s.janit, MANAGED, n).await;
         let mut stream = s.stream(&s.janit, n).await;
         let first_parts = stream.view().await;
         let full_parts = stream.view().await;
@@ -927,10 +1079,12 @@ async fn add_to_logbook_posts_one_comment_as_the_person() {
     assert!(step.add.is_empty() && step.remove.is_empty());
     let row = &after["chat"][0];
     assert_eq!(row["id"], id);
-    assert!(row["logged"].as_str().unwrap().contains("/issues/398#"));
+    assert!(row["logged"].as_str().unwrap().contains("/n/comment-"));
     // The answer brings the page's parts too, which the page puts in place.
     let chat = after["parts"]["chat"].as_str().unwrap();
-    assert!(chat.contains(">In the logbook as janit</a>"), "{chat}");
+    // The World's link to the note is not GitHub's, so the page links no
+    // way out to it; the words are there.
+    assert!(chat.contains("In the logbook as janit"), "{chat}");
     for part in ticket_parts::PARTS {
         assert!(after["parts"][part].is_string(), "{part}");
     }
@@ -1011,7 +1165,7 @@ async fn an_answer_goes_to_the_logbook_as_the_person_left_it_in_the_dialog() {
         .unwrap()
         .clone();
     assert!(
-        row["logged"].as_str().unwrap().contains("/issues/398#"),
+        row["logged"].as_str().unwrap().contains("/n/comment-"),
         "{row}"
     );
     // Once posted it is not posted again, edited or not.
@@ -1987,11 +2141,16 @@ async fn a_kept_issue_is_served_at_once_and_its_stream_gets_the_newer_read() {
             rest.split("</span>").next().unwrap().to_owned(),
         )
     };
-    assert_eq!(says(&stream.part("head").await).1, ready.as_str().unwrap());
+    // The first view, from the page's read just kept, then the full one.
+    let mut head = stream.part("head").await;
+    if head.contains("data-partial") {
+        head = stream.part("head").await;
+    }
+    assert_eq!(says(&head).1, ready.as_str().unwrap());
     // GitHub moves on and answers slowly; the kept read is now old.
     const SLOW: Duration = Duration::from_secs(2);
     s.fake.set_labels(398, &["tehas:ready", "tehas:planning"]);
-    *s.fake.slow.lock().unwrap() = SLOW;
+    s.fake.site.set_slow(SLOW);
     s.app.issues_fresh_for(0);
     let start = tokio::time::Instant::now();
     let kept = s.view(&s.janit, MANAGED, 398).await;
@@ -2540,21 +2699,29 @@ async fn a_clipped_logbook_entry_says_so_and_reads_whole() {
 #[test]
 fn a_very_long_entry_is_cut_and_says_where_the_rest_is() {
     let long = "x".repeat(25_000);
-    let issue = issue(398, &[], vec![long_comment("teammate", 5, &long)]);
-    let e = assistant::entry_whole(&issue, "5").unwrap();
+    let world = tehas_ports::fake::World::new();
+    let site = ports_fake::Counted::new(&world);
+    site.name(&ports_fake::put(
+        &world,
+        &issue(398, &[], vec![long_comment("teammate", 5, &long)]),
+    ));
+    let issue = ports_fake::item(&site, 398);
+    let c = &issue.ticket_comments().items[0];
+    let id = c.id.as_str().to_owned();
+    let e = assistant::entry_whole(&issue, &id).unwrap();
     assert_eq!(e["clipped"], json!({"shown": 20_000, "of": 25_000}));
     let text = e["text"].as_str().unwrap();
     assert!(
-        text.ends_with(
-            "[clipped: 20000 of 25000 characters shown; the rest is at \
-             https://github.com/acme/acme-web/issues/398#issuecomment-5]"
-        ),
+        text.ends_with(&format!(
+            "[clipped: 20000 of 25000 characters shown; the rest is at {}]",
+            c.link.as_str()
+        )),
         "{}",
         &text[text.len() - 200..]
     );
     let opened = assistant::entry_whole(&issue, "opened").unwrap();
     assert_eq!(opened["text"], "What issue 398 asks for.");
-    assert!(assistant::entry_whole(&issue, "6").is_none());
+    assert!(assistant::entry_whole(&issue, "no-such-entry").is_none());
 }
 
 #[tokio::test]
@@ -3942,4 +4109,137 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
     github_client::legacy::write(&text, &[marker]).unwrap()
+}
+
+/// The marks ticket `n` carries now, as the board reads them.
+fn marks_of(s: &Server, n: u64) -> Vec<tehas_ports::Mark> {
+    ports_fake::item(&s.fake.site, n).ticket.digest.marks
+}
+
+/// The reader may set marks from now on, as a sign-in with more standing.
+fn reader_may_write(s: &Server) {
+    s.fake.world().clone().with_account(
+        "reader",
+        tehas_ports::AccountKind::Person,
+        tehas_ports::Standing::Write,
+    );
+}
+
+/// A hold cut after its note is finished by the next hold press, settled
+/// by a read: the note is there, so only the label left is taken off. No
+/// second note is posted, and the cut is gone.
+#[tokio::test]
+async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
+    let s = server().await;
+    let hold = json!({"kind": "hold", "reason": "not yet"});
+    let (status, why) = s.act(&s.reader, MANAGED, 398, hold.clone()).await;
+    assert_eq!(status, 502, "{why}");
+    assert!(s.store.cut(MANAGED, 398, "reader").unwrap().is_some());
+    reader_may_write(&s);
+    let (status, why) = s.act(&s.reader, MANAGED, 398, hold).await;
+    assert_eq!(status, 200, "{why}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "one note: {writes:?}");
+    assert_eq!(writes[0].1.remove, vec!["tehas:ready".to_owned()]);
+    let ready = github_client::legacy::mark_of("tehas:ready");
+    assert!(!marks_of(&s, 398).contains(&ready));
+    assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
+}
+
+/// A close cut after its note is finished the same way: no second note,
+/// and the ticket closes.
+#[tokio::test]
+async fn a_close_cut_after_its_note_is_finished_by_the_next_close() {
+    let s = server().await;
+    let close = json!({"kind": "close", "reason": "completed"});
+    let (status, why) = s.act(&s.reader, MANAGED, 398, close.clone()).await;
+    assert_eq!(status, 502, "{why}");
+    reader_may_write(&s);
+    let (status, why) = s.act(&s.reader, MANAGED, 398, close).await;
+    assert_eq!(status, 200, "{why}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "one note: {writes:?}");
+    assert!(writes[0].1.close.is_some(), "{writes:?}");
+    assert!(!ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398)));
+}
+
+/// A press GitHub did not say had posted its note is settled by a read: a
+/// note of the person's with the same text and markers since the press is
+/// the press's, and is not posted again; none found, the press is posted
+/// again whole, once.
+#[tokio::test]
+async fn a_press_whose_note_may_have_posted_is_settled_by_a_read() {
+    for landed in [true, false] {
+        let s = server().await;
+        let hold = json!({"kind": "hold", "reason": "not yet"});
+        let (status, _) = s.act(&s.reader, MANAGED, 398, hold.clone()).await;
+        assert_eq!(status, 502);
+        // As GitHub's answer to the note had been lost: no id is known.
+        let mut cut = s.store.cut(MANAGED, 398, "reader").unwrap().unwrap();
+        let posted = cut.posted.take().unwrap();
+        s.store.set_cut(MANAGED, 398, "reader", &cut).unwrap();
+        if !landed {
+            s.fake
+                .world()
+                .delete_comment(&tehas_ports::CommentId::new(posted));
+        }
+        reader_may_write(&s);
+        let (status, why) = s.act(&s.reader, MANAGED, 398, hold).await;
+        assert_eq!(status, 200, "{landed}: {why}");
+        let notes = s.fake.writes().len();
+        assert_eq!(notes, if landed { 1 } else { 2 }, "{landed}");
+        let ready = github_client::legacy::mark_of("tehas:ready");
+        assert!(!marks_of(&s, 398).contains(&ready), "{landed}");
+    }
+}
+
+/// A ticket closed by more open pull requests than the page reads (a
+/// fork's can add them) is still drawn and pressed: no pull request is
+/// shown, and the view says so.
+#[tokio::test]
+async fn too_many_open_pull_requests_leave_the_ticket_drawn_and_pressable() {
+    let s = server().await;
+    let mut many = issue(398, &["tehas:ready"], Vec::new());
+    many["closedByPullRequestsReferences"] = json!({"nodes": (500..506)
+        .map(|n| json!({"number": n, "state": "OPEN", "mergedAt": null}))
+        .collect::<Vec<_>>()});
+    s.fake.put(many);
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(v["changes_unread"], true, "{v}");
+    let (status, why) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "hold", "reason": "wait"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{why}");
+}
+
+/// A person's reply is a note on the ticket, never an answer: while a
+/// question of a kind industry does not know waits, a reply posts one note
+/// and sends nothing to the factory's `tehas answer`.
+#[tokio::test]
+async fn a_reply_to_a_question_of_an_unknown_kind_is_one_note_and_no_answer() {
+    let s = server().await;
+    *s.fake.asks.lock().unwrap() = Some(question_made_up());
+    s.fake.put(issue(
+        398,
+        &["tehas:question"],
+        vec![comment("tehas-app[bot]", "How was this cycle?")],
+    ));
+    let (status, why) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "reply", "text": "Draw it round."}),
+        )
+        .await;
+    assert_eq!(status, 200, "{why}");
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].1.comment.contains("Draw it round."), "{writes:?}");
 }
