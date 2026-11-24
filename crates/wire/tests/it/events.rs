@@ -219,3 +219,38 @@ fn what_industry_raises_fits_tehas_s_event_schemas() {
     assert!(raised >= 8, "{raised}");
     let _ = Event::Unknown;
 }
+
+/// The check `event-names` in architecture.toml holds every name tehas
+/// lists, so no event industry raises, today's four or one it raises later,
+/// can be written as a string outside tehas-ports unseen. A name tehas adds
+/// to `api/events.txt` fails here until the pattern takes it.
+#[test]
+fn the_event_names_check_holds_every_name_tehas_lists() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let rules: toml::Table =
+        toml::from_str(&std::fs::read_to_string(format!("{root}/architecture.toml")).unwrap())
+            .unwrap();
+    let check = rules["check"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"].as_str() == Some("event-names"))
+        .expect("architecture.toml has the check event-names");
+    let pattern = regex::Regex::new(check["pattern"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        check["max"].as_integer(),
+        Some(0),
+        "no file may write a name"
+    );
+
+    let listed = std::fs::read_to_string(format!("{root}/vendor/tehas/api/events.txt")).unwrap();
+    let listed: Vec<&str> = listed.lines().filter(|l| !l.is_empty()).collect();
+    let known: Vec<&str> = Name::ALL.iter().map(|n| n.as_str()).collect();
+    assert_eq!(listed, known, "tehas-ports' names are tehas's list");
+    for name in listed {
+        assert!(
+            pattern.is_match(&format!("\"{name}\"")),
+            "event-names does not hold \"{name}\""
+        );
+    }
+}
