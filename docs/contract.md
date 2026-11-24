@@ -51,8 +51,11 @@ so the names are written down and a test holds them.
   `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
   /obeya/f/<factory>/skills` ("What is building"). `GET /wizard/skills`,
   which only industry's own wizard reads, is building.
-- A public name is one line of `api/surface-1.0.txt`. A name that is not
+- A public name is one line of `api/surface-2.0.txt`. A name that is not
   there is internal or building, and may change in any release.
+  `api/surface-1.0.txt`, the 1.x list, is in git's history from before I9.
+- Plugin surfaces stay unpromised: `api/surface-2.0.txt` names no plugin's
+  setting, command, grant, label, event, skill, page or schema.
 - A building feature's settings, commands, routes and fields are outside the
   contract until the release that ships it. Then its names join the list.
 - Until v1.0.0-rc.1, the freeze, a public name may still go or change: the
@@ -67,7 +70,7 @@ so the names are written down and a test holds them.
 
 ## How the list is kept
 
-`api/surface-1.0.txt` holds one name per line, its kind first, sorted. It is
+`api/surface-2.0.txt` holds one name per line, its kind first, sorted. It is
 written by `cargo xtask surface` from the code, never by hand
 (`crates/xtask/src/surface/`). `cargo xtask surface check` says whether it
 is current.
@@ -197,7 +200,7 @@ the ticket page's `a_chat_item_of_an_unknown_kind_is_drawn_by_its_text`
 and the wizard's model test of a line of an unknown kind hold it.
 
 **The four sentences**, `workshop_sync::obeya::says`, each listed as
-`obeya-sentence` in `api/surface-1.0.txt`. Obeya compares them as they are,
+`obeya-sentence` in `api/surface-2.0.txt`. Obeya compares them as they are,
 so a change of a character is a change of the contract:
 
 | Sentence | Status | Where |
@@ -482,8 +485,8 @@ generator's `NOT_PUBLIC` as building.
   on a field tehas adds as tehas printed it.
 - The wizard's plugin skills route, `GET /wizard/skills`: only industry's
   own wizard reads it (`crates/wizard/src/workshop.rs`), so it is building
-  in 2.x. It is still a line of `api/surface-1.0.txt` and leaves the list
-  when `api/surface-2.0.txt` is written, at step I9.
+  in 2.x and not a line of `api/surface-2.0.txt` (the generator's
+  `NOT_PUBLIC`, "Changed in 2.0").
 - Plugin event delivery: **specified, not delivered**
   (`docs/specs/2026-11-24-plugin-delivery.md`, plan I11). How an event
   reaches a plugin (tehas's envelope as JSON, held to tehas's
@@ -492,7 +495,7 @@ generator's `NOT_PUBLIC` as building.
   a person reviews, checked again on every install, enable and pin move.
   Plugins are off in 2.0.0 and the owner has promised no plugin surface
   yet, so industry 2.0 promises none of it: no command, setting, field,
-  schema or grant word, and `api/surface-1.0.txt` names none. Industry
+  schema or grant word, and `api/surface-2.0.txt` names none. Industry
   delivers no event to a plugin, and its own events reach none.
 
 ## Exit statuses
@@ -1130,6 +1133,7 @@ wrappers of it leave the list and stay building, as tehas's do.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `PluginSkills` (with `chat`, `skills`, `from_exit`, `none`, `shaping`), `Skill` and its fields, `ChatHost` and its words, `plugin_skills_args`, `Factory::plugin_skills` | `factory-api` items, now building | The gate's `factory plugin-skills` and the wizard and Obeya skill routes, which keep working. The end-to-end tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, so they are not affected |
+| `GET /wizard/skills` | route, now building | Industry's own wizard (`crates/wizard/src/workshop.rs`), which ships with it and keeps working. Obeya reads `GET /obeya/f/<factory>/skills`, which stays public |
 
 ### The concierge is in the bridge's menu, not a panel
 

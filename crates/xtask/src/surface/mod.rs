@@ -1,5 +1,5 @@
-//! `cargo xtask surface` writes `api/surface-1.0.txt`: every public name of
-//! industry 1.x, one per line with its kind first, sorted. It reads them
+//! `cargo xtask surface` writes `api/surface-2.0.txt`: every public name of
+//! industry 2.x, one per line with its kind first, sorted. It reads them
 //! from the code: the two usage texts, the settings crate's file structs,
 //! the routes of the servers' handlers, the consts that name labels,
 //! markers, secrets and feature words, the milestone name lists and the
@@ -26,14 +26,14 @@ pub mod usage;
 use code::{Code, VisitNode, fill, literals, matched_literals};
 
 /// The surface list, from the repository's root.
-pub const FILE: &str = "api/surface-1.0.txt";
+pub const FILE: &str = "api/surface-2.0.txt";
 
 /// The sentences tehas-obeya matches, each a string const.
 const OBEYA_SAYS: &str = "crates/workshop-sync/src/obeya/says.rs";
 
 /// What the file says first, before its names.
 const HEADER: &str = "\
-# The public surface of industry 1.x: one name per line, its kind first.
+# The public surface of industry 2.x: one name per line, its kind first.
 # Written by `cargo xtask surface` from the code; do not edit it by hand.
 # docs/contract.md says what each kind means, what is internal and what is
 # building. crates/xtask/tests/it/surface.rs fails when a name here is gone
@@ -56,7 +56,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 16] = [
+pub const NOT_PUBLIC: [(&str, Why); 17] = [
     // Old keys the settings still parse, to ignore them with a note or a
     // warning.
     ("setting industry.toml [disk] pause_*", Why::Old),
@@ -85,6 +85,10 @@ pub const NOT_PUBLIC: [(&str, Why); 16] = [
         "factory-api method factory::Factory::plugin_skills",
         Why::Building,
     ),
+    // Only industry's own wizard reads the wizard's plugin skills route
+    // (crates/wizard/src/workshop.rs), so it is building with the skills it
+    // serves. Obeya's skills route stays public (docs/contract.md).
+    ("route GET /wizard/skills", Why::Building),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the

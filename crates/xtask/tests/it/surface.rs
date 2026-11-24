@@ -1,5 +1,5 @@
-//! The API stability test: `api/surface-1.0.txt` lists every public name of
-//! industry 1.x, and this fails when one of them is gone from the code. It
+//! The API stability test: `api/surface-2.0.txt` lists every public name of
+//! industry 2.x, and this fails when one of them is gone from the code. It
 //! also fails when the file is not what `cargo xtask surface` writes, when
 //! a name on it is also in `retired.names`, and when an entry of the
 //! generator's `NOT_PUBLIC` matches nothing.
