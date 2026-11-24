@@ -1,0 +1,14 @@
+[package]
+name = "files"
+version = "0.1.0"
+description = "The one way this workspace locks a file and replaces one whole: the flock and the atomic write settings and the GitHub ledger share"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+testing = { path = "../testing" }
+
+[lints]
+workspace = true
