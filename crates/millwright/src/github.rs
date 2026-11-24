@@ -13,7 +13,6 @@ use queue::ticket::label;
 use serde_json::{Value, json};
 
 use crate::bounded::{self, Kill};
-use crate::file_issue;
 use crate::mem::subject::{Read, Subject, Subjects};
 use crate::overlap::{Line, Pull, Running};
 use crate::pulls::{self, Linked, Note, Titles};
@@ -21,9 +20,9 @@ use crate::pulls::{self, Linked, Note, Titles};
 /// The user agent GitHub requires.
 const AGENT: &str = "industry-millwright";
 
-/// The setting that points the program at another API root, and how a
-/// root is taken: the adapter's, which the ported verbs read through.
-pub use github_client::ports::{API_SETTING, api_root};
+/// The setting that points the program at another API root: a test's fake
+/// GitHub. Only `https://` or plain HTTP to this machine is taken.
+pub const API_SETTING: &str = "MW_GITHUB_API";
 
 /// How long `gh auth token` may take to answer.
 pub const GH_BOUND: Duration = Duration::from_secs(30);
@@ -87,6 +86,23 @@ pub(crate) fn escape(s: &str) -> String {
         }
     }
     out
+}
+
+/// `api` as an API root: `https://`, or plain HTTP to this machine for a
+/// test's fake. Anything else is refused, so a token never travels in clear
+/// to another host.
+pub fn api_root(api: &str) -> Result<String, String> {
+    let api = api.trim().trim_end_matches('/');
+    let local = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"]
+        .iter()
+        .any(|p| api.starts_with(p));
+    if (api.starts_with("https://") && api.len() > "https://".len()) || local {
+        Ok(api.to_owned())
+    } else {
+        Err(format!(
+            "{API_SETTING} {api:?}: not https:// or http:// to this machine"
+        ))
+    }
 }
 
 /// The URL of the next page, from a `Link` header.
@@ -207,6 +223,15 @@ impl Gh {
 
     fn api(&self) -> Result<&str, String> {
         self.api.as_deref().map_err(Clone::clone)
+    }
+
+    /// The operator's credential and the API root, for the ports'
+    /// `Actor::Operator` (`file-issue`): the token, asking `gh` for it the
+    /// first time when none was given, and the root, as this value sends
+    /// its own requests.
+    pub fn operator(&self) -> Result<(String, String), String> {
+        let api = self.api()?.to_owned();
+        Ok((self.token()?, api))
     }
 
     /// The token, asking `gh` for it the first time when none was given.
@@ -634,8 +659,8 @@ const PART_QUERY: &str = "query($owner: String!, $name: String!, $n: Int!) {
         closedByPullRequestsReferences(first: 3, includeClosedPrs: false) { nodes { number isDraft } }
         subIssues(first: 50) { nodes { number state } } } } } }";
 
-/// The search [`TrackerGh::merged_since`] and the issue list of
-/// [`file_issue::Tracker`] send: issues or pull requests that match `$q`.
+/// The search [`TrackerGh::merged_since`] sends: issues or pull requests
+/// that match `$q`.
 const SEARCH_QUERY: &str = "query($q: String!, $first: Int!, $after: String) {
   search(query: $q, type: ISSUE, first: $first, after: $after) {
     pageInfo { hasNextPage endCursor }
@@ -856,96 +881,6 @@ impl crate::release::Tracker for TrackerGh {
             })
             .collect()
     }
-}
-
-impl file_issue::Tracker for Gh {
-    fn issues(
-        &self,
-        repo: &str,
-        state: &str,
-        search: &str,
-        limit: u32,
-    ) -> Result<Vec<file_issue::Found>, String> {
-        let state = match state {
-            "open" => " is:open",
-            "closed" => " is:closed",
-            _ => "",
-        };
-        let q = format!("repo:{repo} is:issue{state} {search}");
-        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-        self.search(&q, limit)?
-            .iter()
-            .map(|i| {
-                Ok(file_issue::Found {
-                    number: i["number"]
-                        .as_u64()
-                        .ok_or_else(|| format!("{repo}: an issue without a number"))?,
-                    state: s(i, "state"),
-                    title: s(i, "title"),
-                })
-            })
-            .collect()
-    }
-
-    /// Made, or its color set when it is there already.
-    fn label(&self, repo: &str, name: &str, color: &str) -> Result<(), String> {
-        let made = self.write(
-            Method::POST,
-            &format!("repos/{repo}/labels"),
-            &json!({ "name": name, "color": color }),
-        );
-        match made {
-            Ok(_) => Ok(()),
-            Err(_) => self
-                .write(
-                    Method::PATCH,
-                    &format!("repos/{repo}/labels/{}", escape(name)),
-                    &json!({ "color": color }),
-                )
-                .map(|_| ()),
-        }
-    }
-
-    /// The new issue's address, on a line of its own.
-    fn create(
-        &self,
-        repo: &str,
-        title: &str,
-        body: &str,
-        labels: &[String],
-    ) -> Result<String, String> {
-        let v = self.write(
-            Method::POST,
-            &format!("repos/{repo}/issues"),
-            &json!({ "title": title, "body": body, "labels": labels }),
-        )?;
-        address(&v, repo)
-    }
-
-    /// The comment's address, on a line of its own.
-    fn comment(&self, repo: &str, issue: u64, body_file: &Path) -> Result<String, String> {
-        let body = std::fs::read_to_string(body_file)
-            .map_err(|e| format!("{}: {e}", body_file.display()))?;
-        let v = self.write(
-            Method::POST,
-            &format!("repos/{repo}/issues/{issue}/comments"),
-            &json!({ "body": body }),
-        )?;
-        address(&v, repo)
-    }
-
-    fn repository(&self, repo: &str) -> Result<String, String> {
-        let got = self.rest(Method::GET, &format!("repos/{repo}"), None)?;
-        String::from_utf8(got.body.to_vec()).map_err(|_| format!("{repo}: not UTF-8"))
-    }
-}
-
-/// The `html_url` of what GitHub made, with a newline, as `gh` printed it.
-fn address(v: &Value, repo: &str) -> Result<String, String> {
-    v["html_url"]
-        .as_str()
-        .map(|u| format!("{u}\n"))
-        .ok_or_else(|| format!("{repo}: GitHub gave no address"))
 }
 
 /// How many issues and pull requests one query of [`Subjects`] asks about.

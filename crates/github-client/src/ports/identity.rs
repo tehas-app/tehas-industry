@@ -407,21 +407,10 @@ impl Handle {
                     shared.bot(),
                 ))
             }
-            // The operator is a person to GitHub: `/user` with their token.
-            Cred::Operator(secret) => {
-                let mut ask = Ask::new(Method::GET, "/user");
-                ask.token = Some(secret);
-                let answer = self.exchange(Asked::Read, ask, &ask::operator_holder())?;
-                outcome::of(&answer, Asked::Read, net::now())?;
-                let user: User = read(&answer.body)?;
-                Ok(account_of(
-                    &user.login,
-                    user.kind.as_deref(),
-                    user.id,
-                    shared.bot(),
-                ))
+            // The operator's account is not asked by any tool yet.
+            Cred::Operator(_) | Cred::Deploy(_) | Cred::Anonymous => {
+                Err(Outcome::Refused(Refusal::Unsupported))
             }
-            Cred::Deploy(_) | Cred::Anonymous => Err(Outcome::Refused(Refusal::Unsupported)),
         }
     }
 

@@ -9,7 +9,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use millwright::file_issue::Tracker as _;
 use millwright::github::{Gh, TrackerGh, api_root};
 use millwright::pulls::Titles as _;
 use millwright::release::Tracker as _;
@@ -85,7 +84,7 @@ fn a_gh_that_never_gives_the_token_ends_at_the_bound_and_is_killed() {
     let dir = TestDir::new("millwright-github-hang");
     let gh = hanging(&dir);
     let start = Instant::now();
-    let err = gh.repository("acme/acme-web").unwrap_err();
+    let err = gh.operator().unwrap_err();
     assert!(start.elapsed() < WITHIN, "{:?}", start.elapsed());
     assert_eq!(err, "gh auth: no answer in 1s");
     assert!(!alive(pid_of(&dir)), "the fake gh still runs");
@@ -103,7 +102,7 @@ fn a_failed_gh_keeps_its_exit_status_and_the_cause_line() {
     );
     let err = Gh::ambient()
         .with_program(gh, ANSWERS)
-        .repository("acme/acme-web")
+        .operator()
         .unwrap_err();
     assert_eq!(
         err,
@@ -115,16 +114,10 @@ fn a_failed_gh_keeps_its_exit_status_and_the_cause_line() {
 #[test]
 fn the_ambient_token_is_asked_once_and_sent_as_a_bearer() {
     let dir = TestDir::new("millwright-github-bearer");
-    let fake = testing::fake_http::start_with(|_| Answer::new(200, r#"{"name":"acme-web"}"#));
-    let gh = logged_in(&dir).with_api(&fake.url);
-    assert_eq!(
-        gh.repository("acme/acme-web").unwrap(),
-        r#"{"name":"acme-web"}"#
-    );
-    assert_eq!(
-        gh.repository("acme/acme-web").unwrap(),
-        r#"{"name":"acme-web"}"#
-    );
+    let fake = testing::fake_http::start_with(|_| Answer::new(200, "[]"));
+    let t = TrackerGh::new(logged_in(&dir).with_api(&fake.url), "acme/acme-web");
+    assert_eq!(t.latest_release().unwrap(), None);
+    assert_eq!(t.latest_release().unwrap(), None);
     assert_eq!(
         std::fs::read_to_string(dir.join("gh.log")).unwrap(),
         "auth token\n",
@@ -132,7 +125,10 @@ fn the_ambient_token_is_asked_once_and_sent_as_a_bearer() {
     );
     let asked = fake.seen();
     assert_eq!(asked.len(), 2);
-    assert_eq!(asked[0].line(), "GET /repos/acme/acme-web");
+    assert_eq!(
+        asked[0].line(),
+        "GET /repos/acme/acme-web/releases?per_page=20"
+    );
     assert_eq!(
         asked[0].header("authorization"),
         Some(format!("Bearer {TOKEN}").as_str())
@@ -148,10 +144,13 @@ fn a_refused_request_names_the_status_the_path_and_githubs_message() {
             r#"{"message":"API rate limit exceeded for installation ID 1."}"#,
         )
     });
-    let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    let e = gh.repository("acme/acme-web").unwrap_err();
+    let t = TrackerGh::new(
+        Gh::new(TOKEN.to_owned()).with_api(&fake.url),
+        "acme/acme-web",
+    );
+    let e = t.latest_release().unwrap_err();
     assert!(
-        e.starts_with("GitHub answered 403 to GET /repos/acme/acme-web: "),
+        e.contains("GitHub answered 403 to GET /repos/acme/acme-web/releases?per_page=20: "),
         "{e}"
     );
     assert!(
@@ -163,10 +162,14 @@ fn a_refused_request_names_the_status_the_path_and_githubs_message() {
 
 #[test]
 fn nothing_listening_is_an_error_naming_the_request() {
-    let gh = Gh::new(TOKEN.to_owned()).with_api("http://127.0.0.1:9");
-    assert_eq!(
-        gh.repository("acme/acme-web").unwrap_err(),
-        "GET /repos/acme/acme-web: GitHub could not be reached"
+    let t = TrackerGh::new(
+        Gh::new(TOKEN.to_owned()).with_api("http://127.0.0.1:9"),
+        "acme/acme-web",
+    );
+    assert!(
+        t.latest_release()
+            .unwrap_err()
+            .contains("GET /repos/acme/acme-web/releases?per_page=20: GitHub could not be reached")
     );
 }
 
@@ -240,30 +243,14 @@ fn graphql_sends_the_variables_and_an_error_answer_is_an_error() {
 
 #[test]
 fn writes_go_to_the_rest_endpoints() {
-    let fake = testing::fake_http::start_with(|a| match a.line().as_str() {
-        "POST /repos/acme/acme-web/labels" => Answer::new(422, r#"{"message":"already_exists"}"#),
-        "POST /repos/acme/acme-web/issues" => Answer::new(
-            201,
-            r#"{"html_url":"https://github.com/acme/acme-web/issues/9"}"#,
-        ),
-        _ => Answer::new(200, "{}"),
-    });
+    let fake = testing::fake_http::start_with(|_| Answer::new(200, "{}"));
     let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
     gh.set_title("acme/acme-web", 7, "a title").unwrap();
     gh.add_label("acme/acme-web", 7, "tehas:ready").unwrap();
-    gh.label("acme/acme-web", "area: x", "1d76db").unwrap();
-    assert_eq!(
-        gh.create("acme/acme-web", "t", "b", &["area: x".to_owned()])
-            .unwrap(),
-        "https://github.com/acme/acme-web/issues/9\n"
-    );
     assert_eq!(
         fake.lines(),
         "PATCH /repos/acme/acme-web/pulls/7\n\
-         POST /repos/acme/acme-web/issues/7/labels\n\
-         POST /repos/acme/acme-web/labels\n\
-         PATCH /repos/acme/acme-web/labels/area%3A%20x\n\
-         POST /repos/acme/acme-web/issues\n"
+         POST /repos/acme/acme-web/issues/7/labels\n"
     );
     let asked = fake.seen();
     assert_eq!(asked[0].body, r#"{"title":"a title"}"#);
@@ -333,9 +320,5 @@ fn an_api_root_is_https_or_this_machine() {
     assert!(api_root("http://127.0.0.1.example.com").is_err());
     assert!(api_root("https://").is_err());
     let gh = Gh::new(TOKEN.to_owned()).with_api("http://api.github.com");
-    assert!(
-        gh.repository("acme/acme-web")
-            .unwrap_err()
-            .contains("not https://")
-    );
+    assert!(gh.operator().unwrap_err().contains("not https://"));
 }

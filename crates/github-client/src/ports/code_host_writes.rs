@@ -435,8 +435,10 @@ impl Handle {
             Cred::Ours(s) | Cred::Given(_, _, s) => scope_may(*s, op),
             // A person's own standing on GitHub decides; a write GitHub
             // accepts and does not apply is `Forbidden` from its answer.
-            Cred::Person(..) | Cred::Operator(_) => true,
-            Cred::Deploy(_) | Cred::Anonymous => false,
+            Cred::Person(..) => true,
+            // No operator's tool writes to the code host yet: refused, the
+            // stricter reading, until one does.
+            Cred::Operator(_) | Cred::Deploy(_) | Cred::Anonymous => false,
         };
         if ok { Ok(()) } else { Err(Outcome::Forbidden) }
     }

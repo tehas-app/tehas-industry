@@ -1222,6 +1222,81 @@ github-client's `ports::Interim`, `Client::merged_pulls` and
 `MERGED_PAGES_MAX` go too, and are in `retired.names`. No `factory-api`
 item changes, so the end-to-end tests are not affected.
 
+### The loop reads the pull requests awaiting review through tehas's ports
+
+The loop reads each factory's open pull requests, for its `wip` count and
+the refreshes industry schedules, through tehas's ports
+(`Board::open_changes` with each change's files and the issues it closes,
+`Blueprints::several` for the bodies of busy issues, `Identity::me` for
+the App's login), as the factory's own account narrowed to reads, one
+pass a factory over the adapter's GitHub site of its repository. main.rs
+builds those sites on one `github_client::ports::Program`: the host
+programs' one ledger in industry's shared state root (the parent of the
+loop's `--state`; on a host `/var/lib/industry/state/ledger/`, beside the
+loop's and the millwright's parts), one line on stderr per health notice,
+and one store of the factory's tokens. What reading through the ports
+changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The words of a failed read | log line, `industry status` | Operators. A factory's reason for no count is in our words, `the code host did not answer within 10s`, `a list, or a part of one change, past its bound: ...`, `the code host's budget is spent until <time>`, never GitHub's text |
+| A credential GitHub refuses | behaviour | Operators. As in 1.x, a 401 (`SignedOut`) forgets the factory's kept tokens and facts (`TokenStore::forget`), once a read, and a missing installation is the adapter's to forget. A 403 (`Forbidden`: a missing permission, a SAML or IP block, one repository out of reach) keeps the token, which it says nothing of. Either stops that factory's read: no body is read and no other credential is tried. The plan's row 13 said `Forbidden` forgets too; the lead ruled it does not |
+| The turn's time limit | behaviour | Operators. Before, the turn waited at most 10 s on all reads. Now 10 s from the turn's start is every handle's deadline, in whole seconds rounded up and at least one: past it a call answers a timeout with no request. A pass that overruns it by more than the ledger's lock wait (5 s) is read as timed out |
+| A spent budget or an outage | behaviour, stderr | Operators. The loop's GitHub sites keep GitHub's health in the host programs' ledger, so a pool one program meets spent holds the loop's calls in it with no request, and a change is said once, on stderr |
+| A merge state GitHub has not worked out but calls dirty | behaviour | Operators. Before, only `mergeable: CONFLICTING` asked a refresh. The adapter reads `mergeStateStatus: DIRTY` with `mergeable: UNKNOWN` as a conflict too (the ports' "a conflict wins"), so the loop now asks a refresh for such a pull request |
+| The issues a pull request closes | behaviour | Operators. Before, the first five, of any repository, matched by number, so one closing an issue here and another project's issue closed two and was never asked for. Now every one of the factory's repository is read and another project's issue is left out, so such a pull request is asked for on its issue here. One whose marks could not be read keeps the pull request from being asked for, and counts it as awaiting review |
+| What a refresh record saw | state file | None. A record keeps each label by its name, as 1.x did, so a record 1.x wrote reads as seen for the same labels and no pull request is asked for again after the upgrade. Only a label whose name no mark can hold (not a mark name: past 50 characters, or another character) is left out of what a read sees; a record holding one is asked for once more |
+| The requests a read sends | behaviour | None in the common case. Before, one GraphQL question a page of 25 open pull requests (2 for 30), and one for the busy bodies. Now the Board's list in pages of 25 with each pull request's files and the issues it closes in the page: 2 for 30 open pull requests, each closing an issue (pinned by github-client's `the_loops_open_changes_of_thirty_cost_two_requests`), and one for the bodies. A part a page holds less of is read apart for that pull request alone, and a pull request past the files' bound has the list read again without files and each one's files apart, one after another on the turn's deadline. A factory whose read passes the deadline has no count, and with a `wip` starts nothing until a read answers |
+
+No public name of the surface changes. `refresh::Pull`,
+`Mergeable::from_github`, `reviews::query`, `query_after`, `next_page`,
+`joined`, `bodies_query`, `bodies`, `pulls`, `refused` and `PAGE_MAX` go;
+they are in `retired.names`. No `factory-api` item changes, so the
+end-to-end tests are not affected.
+
+### file-issue and the cycle findings file through tehas's ports
+
+The millwright's `file-issue` and the engineer's cycle findings search,
+file and comment through tehas's ports (I4 slice 12): `Tickets::search`,
+`TicketWrites::ensure_mark`, `file` and `note`, and `CodeHost::facts` for
+a component's visibility, one site per repository. `file-issue` acts as
+the operator's own `gh` login (`Actor::Operator`, on
+`github_client::ports::operator_site`), as it did; the engineer as the
+App's agent. The operator is never ours: `AccountKind::Ours` is the App's
+bot account alone, by its type (`Bot`) and its numeric id, and nothing the
+operator's credential makes or reads is. What going through the ports
+changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A search's hits | behaviour | The millwright's agent and the engineer. Before, GitHub's search decided a hit, in titles, texts and comments, and the words were GitHub's query syntax. Now a hit holds every word, ASCII case folded, in its title and text (`search`) or its title (the same-title check before a filing); a comment is not searched, and a word that spells a qualifier (`repo:x`, `-x`, `OR`) is a word, so no words reach past the repository |
+| The state word of `file-issue search` | output | The millwright's agent. `open` or `closed`, where it was GitHub's `OPEN` or `CLOSED` |
+| A filing whose answer was lost | behaviour | Operators and the engineer. Before, a time limit or a failure after the issue was sent was an error, and filing again could make a second issue. Now a filing whose answer did not come (`Unavailable` with the request maybe sent, or an answer that did not read), the filing's own or the pass's around it, is settled by reading the backlog's newest open issues (`file_issue::SETTLE_FIRST` of them): one is the filing only when its title is the title (as the adapter compares titles, `ports::same_title`), it was made at or after the attempt began, and its author is ours (the App's bot by type and numeric id, the same account `Identity::me` answers). Found, its link is printed and it says the answer was lost. Otherwise it says it may have been filed and to search before filing again, exit 1. That includes every filing by the operator, which is never ours and so is never told from another person's issue. It is never sent again. A comment whose answer was lost says it may have been posted, exit 1, and is not posted again |
+| The component's label | behaviour | Operators. Before, it was made, and on any failure its colour set. Now it is read first, then made or its colour put back only when it differs; a label already right sends nothing. The other labels are asked for on the filing, as before, and not read back: they are asked, not promised (Decided 118), and a filing GitHub made is the filing whatever labels it dropped |
+| A component whose label can be no mark's name | setting | Operators. An `MW_COMPONENTS` name whose `component:<name>` is past 50 characters, or holds a character other than letters, digits, `-`, `_`, `:`, `.`, `/` and space, is left out, said on stderr (`MW_COMPONENTS leaves out <names>: ...`) and by `industry-engineer check`; a finding about it is not a component's. Before, it was taken: GitHub refuses a label past 50 characters, and took the other characters |
+| A text holding one of the factory's markers | behaviour | Operators and the engineer. A finding (its title or its filed text) or a comment whose text holds a marker of tehas or industry, in any form (`ports::holds_marker`, the adapter's own check), is refused before any request: no search, no label, no write. `file-issue` exits 65 (`file_issue::MARKER`, the code of a body that holds a token) and says the body holds a marker; the engineer's pass says it among its failures. The adapter writes markers alone |
+| The words of a failure | log line | Operators. GitHub's own text is our words: `<repository>: the search: <outcome>`, `the filing: <outcome>`, `the label <name>: <outcome>`, and the visibility notice names why the facts did not read |
+| The engineer's searches of the components | behaviour | Operators. Each component's repository is searched on its own site, which mints an agent token over that repository alone, where one token over the owner's repositories searched them all; the searches spend GitHub's GraphQL budget. A failed filing says `file: <why>` or `comment on #<n>: <why>`, where it said `file-issue exited <n>: <why>` |
+| A component's repository the App cannot read | behaviour | Operators. Never silent: `industry-engineer check` reads each component's repository once and names one the App cannot read (`factory <f> component <c> (<repo>) cannot be read by the App (<why>): its findings are not searched there`). A pass whose search meets one (no site, `NotFound` or `Forbidden`) holds every proposal of the pass, whatever its component: none is filed or commented on, the pass says so once (`<f>: findings held: not searched this pass, every proposal held, this pass will be asked again: component <c> (<repo>): <why>`), each proposal is said as `not searched: <title>: held`, the pass fails, and the cursor stays, so those cycles are read and put to the model again once the repository answers. See the departure below |
+| A component left out of `MW_COMPONENTS` | behaviour | Operators. A component whose name is left out (the row on a label that can be no mark's name) is no component at all: its repository is not searched by `file-issue search` or by the engineer, where 1.x searched it. A finding already filed there is not seen, so a duplicate may be filed in the backlog |
+
+**Departure from 1.x: the engineer's reach into the components' repositories
+(the lead's ruling on #1704).** In 1.x the cycle findings searched every
+component's repository with the backlog's one token, and GitHub's search let
+that token read a public repository the App is not installed on, such as an
+upstream project. In 2.0 each component's repository is searched on a site of
+its own, with an agent token minted over that repository alone (least
+privilege), so a repository the App is not installed on, or not granted, is
+not searched at all. This is kept on purpose, not a gap to close: install the
+App on the component's repository, or leave the component out of
+`MW_COMPONENTS`, to have its findings filed again. Until one of those is done,
+every pass of that factory holds its findings, as the row above says.
+
+No public name of the surface changes. `file_issue::Tracker`,
+`file_issue::is_private` and the engineer's `findings::Tracks` go; they
+are in `retired.names`. No `factory-api` item changes, so the end-to-end
+tests are not affected.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

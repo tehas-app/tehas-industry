@@ -23,14 +23,14 @@ pub const BATCH: Actor = Actor::Ours(Scope::Agent);
 /// Who the skill's verbs read as: the login `gh` has on the machine.
 pub const OPERATOR: Actor = Actor::Operator;
 
-use github_client::ports::API_SETTING;
-
-/// The skill's site of `repo`: the operator's `gh` login, against
-/// [`API_SETTING`]'s root when it is set. A root that setting names and
-/// the adapter does not take stops the verb before anything is read.
+/// The skill's site of `repo`: the operator's `gh` login, asked of `gh`
+/// once, on the API root `MW_GITHUB_API` names when it is set, as
+/// `file-issue`'s (slice 12). A root the setting names and the verbs do not
+/// take, or no login, stops the verb before anything is read.
 fn operator(repo: &str) -> Result<Arc<dyn Site>, String> {
-    let api = std::env::var(API_SETTING).ok();
-    ports::operator_site("industry-millwright", repo, api.as_deref(), None)
+    let (token, api) = crate::github::Gh::ambient().operator()?;
+    let token = tehas_ports::Secret::new(token.trim());
+    ports::operator_site("industry-millwright", repo, token, Some(&api))
 }
 
 /// What a pass's handles met, each kind of outcome once with its calls.

@@ -327,6 +327,33 @@ fn thirty_open_changes_cost_at_most_four_requests_and_answer_as_read_apart() {
     assert_eq!(last.siblings.len(), 1, "29 closes #129 too");
 }
 
+/// What a review round of industry's loop costs on the board (I4 slice
+/// 13): its ask, files to 100 and what each closes with no siblings, over
+/// 30 open changes each closing an issue of the project, is the list's two
+/// pages of 25 with their parts. The loop's GraphQL read before slice 13
+/// took 2 too; read apart, it would be 62.
+#[test]
+fn the_loops_open_changes_of_thirty_cost_two_requests() {
+    let ask = ChangeAsk {
+        filter: ChangeFilter::default(),
+        files: Bound::new(100),
+        closing: true,
+        siblings: None,
+        activity: None,
+    };
+    let changes = thirty();
+    let (got, cost) = read(&ask, listing(&ask, &changes, true));
+    let (_, apart_cost) = read(&ask, apart(&ask, &changes));
+    let got = got.expect("the changes");
+    assert_eq!(cost, 2, "two pages of 25, with their parts");
+    assert_eq!(apart_cost, 62, "two pages, then 30 files and 30 closers");
+    assert_eq!(got.len(), 30);
+    assert!(
+        got.iter()
+            .all(|i| !i.closing.is_empty() && i.files.is_some())
+    );
+}
+
 #[test]
 fn a_change_its_page_holds_less_of_has_that_part_read_apart_alone() {
     let ask = whole_ask();

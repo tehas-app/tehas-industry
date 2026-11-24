@@ -7,11 +7,11 @@ use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use millwright::Said;
 use millwright::check::{Decision, Precedent};
 use millwright::facts::{self, Factory};
 use millwright::marker::{self, Action};
 use millwright::run;
-use millwright::Said;
 use millwright::tickets::Index;
 use model_client::{Prompt, Reply};
 use serde_json::Value;

@@ -460,8 +460,9 @@ impl CodeHost for Handle {
                 s,
                 Scope::Full | Scope::Cycle | Scope::CycleMerge | Scope::Session
             ),
-            Cred::Person(..) | Cred::Operator(_) | Cred::Deploy(_) => true,
-            Cred::Anonymous => false,
+            Cred::Person(..) | Cred::Deploy(_) => true,
+            // No operator's tool pushes yet: refused, the stricter reading.
+            Cred::Operator(_) | Cred::Anonymous => false,
         };
         if access == Access::Push && !may_push {
             let refused = self.within().and(Err(Outcome::Forbidden));
