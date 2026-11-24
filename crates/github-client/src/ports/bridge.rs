@@ -37,11 +37,8 @@ impl Pass {
         self.site.identity_until(by, self.caller, self.deadline)
     }
 
-    // Slice 5 routes `tickets` and `blueprints` through the site's
-    // `tickets_until` and `blueprints_until`, as `identity` and
-    // `code_host` are routed here.
     pub(crate) fn tickets(&self, by: &Actor) -> Got<Box<dyn Tickets + Send>> {
-        self.not_yet(by, PortName::Tickets, false)
+        self.site.tickets_until(by, self.caller, self.deadline)
     }
 
     pub(crate) fn ticket_writes(&self, by: &Actor) -> Got<Box<dyn TicketWrites + Send>> {
@@ -49,7 +46,7 @@ impl Pass {
     }
 
     pub(crate) fn blueprints(&self, by: &Actor) -> Got<Box<dyn Blueprints + Send>> {
-        self.not_yet(by, PortName::Blueprints, false)
+        self.site.blueprints_until(by, self.caller, self.deadline)
     }
 
     pub(crate) fn blueprint_writes(&self, by: &Actor) -> Got<Box<dyn BlueprintWrites + Send>> {
@@ -111,8 +108,8 @@ impl Handles {
 
 /// `ports::blocking` for a consumer: runs `pass` on tokio's blocking pool
 /// with the `Handles` of `site` for `caller`, as `blocking` runs a pass of
-/// GitHub. The site is the caller's: the adapter's, a fake, or, until
-/// slices 4 and 5 land, the engineer's `Interim`.
+/// GitHub. The site is the caller's: the adapter's, a fake, or, until the
+/// adapter reads a change whole, the engineer's `Interim`.
 pub async fn blocking_on<T, F>(site: &Arc<dyn Site>, caller: Caller, pass: F) -> Got<T>
 where
     T: Send + 'static,
@@ -139,8 +136,8 @@ where
 
 /// Runs `pass` on tokio's blocking pool with a `Pass` of `site` for
 /// `caller`, its deadline the site's pass length from now, or the view's
-/// `until` when `site` is a view (`GitHub::until_at`) and that comes first. The site is
-/// shared; the pass and its handles are the closure's alone. A panic in the
+/// `until` when `site` is a view (`GitHub::until_at`) and that comes
+/// first. The site is shared; the pass and its handles are the closure's alone. A panic in the
 /// closure goes on in the caller. A pass the runtime dropped before it
 /// ended may have sent its requests: `Unavailable { Timeout, sent: Maybe }`.
 pub(crate) async fn blocking<T, F>(site: &Arc<GitHub>, caller: Caller, pass: F) -> Got<T>

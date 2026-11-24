@@ -86,11 +86,7 @@ fn the_rule_of_who_may_act_folds_every_role_github_sends() {
         // A custom role is never above Read.
         (Some("release-manager"), Some("admin"), Ok(Standing::Read)),
         (Some("release-manager"), Some("write"), Ok(Standing::Read)),
-        (
-            Some("release-manager"),
-            Some("maintain"),
-            Ok(Standing::Read),
-        ),
+        (Some("release-manager"), Some("maintain"), malformed.clone()),
         (Some("release-manager"), Some("read"), Ok(Standing::Read)),
         (Some("release-manager"), Some("none"), Ok(Standing::None)),
         (Some("release-manager"), None, malformed.clone()),
@@ -112,6 +108,69 @@ fn the_rule_of_who_may_act_folds_every_role_github_sends() {
     ];
     for (role, word, want) in table {
         assert_eq!(&standing_of(*role, *word), want, "{role:?} {word:?}");
+    }
+}
+
+/// tehas-45's final rule of who may act, the same in both repositories:
+/// only `admin`, `write`, `read` and `none` are legacy words. Every row of
+/// its table, for every base role and for a custom and an empty role.
+#[test]
+fn the_final_standing_rule_holds_every_row() {
+    let malformed = Err(Outcome::Unread(Unread::Malformed));
+    let base = [
+        ("admin", Standing::Admin),
+        ("maintain", Standing::Maintain),
+        ("write", Standing::Write),
+        ("triage", Standing::Triage),
+        ("read", Standing::Read),
+        ("none", Standing::None),
+    ];
+    let cap = [
+        ("admin", Standing::Admin),
+        ("write", Standing::Maintain),
+        ("read", Standing::Triage),
+        ("none", Standing::None),
+    ];
+    let not_words = ["maintain", "triage", "owner", "", "Write"];
+    for (role, level) in base {
+        // A base role with no word, or a null one: the role.
+        assert_eq!(standing_of(Some(role), None), Ok(level), "{role} none");
+        // A word among the four: the lower of the role and the word's cap.
+        for (word, most) in cap {
+            assert_eq!(
+                standing_of(Some(role), Some(word)),
+                Ok(level.min(most)),
+                "{role} {word}"
+            );
+        }
+        // Any other word, maintain and triage included: no answer.
+        for word in not_words {
+            assert_eq!(
+                standing_of(Some(role), Some(word)),
+                malformed,
+                "{role} {word:?}"
+            );
+        }
+    }
+    for role in ["release-manager", ""] {
+        // A custom or empty role: Read for a word that shows access.
+        for word in ["admin", "write", "read"] {
+            assert_eq!(
+                standing_of(Some(role), Some(word)),
+                Ok(Standing::Read),
+                "{role:?} {word}"
+            );
+        }
+        assert_eq!(standing_of(Some(role), Some("none")), Ok(Standing::None));
+        // No word, or any other word, maintain and triage included.
+        assert_eq!(standing_of(Some(role), None), malformed, "{role:?}");
+        for word in not_words {
+            assert_eq!(
+                standing_of(Some(role), Some(word)),
+                malformed,
+                "{role:?} {word:?}"
+            );
+        }
     }
 }
 

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use tehas_ports::fake::NoticeLog;
 use tehas_ports::laws::{self, health::Wiring};
 use tehas_ports::{
-    Actor, At, Covers, HostId, Outcome, Passing, PersonKey, Realm, Refusal, Scope, Secret, Sent,
-    Site, SiteId, TicketKey, Token, TokenStore,
+    Actor, At, BlueprintNo, Covers, Depth, HostId, Outcome, Passing, PersonKey, Realm, Scope,
+    Secret, Sent, Site, SiteId, TicketKey, Token, TokenStore,
 };
 use testing::TestDir;
 
@@ -237,14 +237,52 @@ async fn the_code_host_is_reached_from_the_site_and_a_pass_under_their_deadline(
     p.all_asked();
 }
 
-/// Health's law of the deadline against GitHub's view. The law asks a
-/// ticket, and this slice answers no ticket read yet: the tickets handle
-/// is `Refused(Unsupported)` until slice 5, so the law stops there, before
-/// any request. Slice 5 turns this into `Ok(())`. The claims the law makes
-/// of the deadline are held over the identity handle above until then.
+/// The tickets and blueprints handles, reached from the site and from a
+/// pass, stop at their deadline with no request.
+#[tokio::test]
+async fn tickets_and_blueprints_are_reached_from_the_site_and_a_pass_under_their_deadline() {
+    let r = rig(|_| {});
+    let key = TicketKey::Number(std::num::NonZeroU64::MIN);
+    let no = BlueprintNo::new(1).expect("a number");
+    let view = r.site.until(from_now(0));
+    let (k, at) = (key.clone(), Depth::Cut { notes: 0 });
+    let from_site = blocking(&r.site, C, move |_| {
+        let by = Actor::Ours(Scope::Full);
+        Ok([
+            view.tickets(&by, C)?.ticket(&k, at, None).map(|_| ()),
+            view.blueprints(&by, C)?.blueprint(no, at).map(|_| ()),
+        ])
+    })
+    .await
+    .expect("both handles");
+    let past = r.site.until_at(from_now(0));
+    let from_pass = blocking(&past, C, move |h| {
+        let by = Actor::Anonymous;
+        Ok([
+            h.tickets(&by)?.ticket(&key, at, None).map(|_| ()),
+            h.blueprints(&by)?.blueprint(no, at).map(|_| ()),
+        ])
+    })
+    .await
+    .expect("both handles");
+    for answer in from_site.into_iter().chain(from_pass) {
+        assert_eq!(answer, Err(timeout()));
+    }
+    assert_eq!(r.requests(), 0);
+    assert!(r.site.meter().is_empty());
+}
+
+/// Health's law of the deadline against GitHub's view: a ticket read past
+/// the deadline sends nothing and raises no outage, and one made before
+/// the view reads the fake's ticket.
 #[tokio::test]
 async fn health_past_the_deadline_raises_no_unavailable() {
     let r = rig(|_| {});
+    let ticket = super::issues::one(super::issues::Issue::new(1).json());
+    r.fake.with(|mut s| {
+        s.pages = vec![serde_json::from_str(&ticket).expect("a ticket answer")];
+        s
+    });
     let dir = TestDir::new("gh-until-law");
     let ledger = Arc::new(FileLedger::new(
         dir.path(),
@@ -271,19 +309,6 @@ async fn health_past_the_deadline_raises_no_unavailable() {
     })
     .await
     .expect("the pass");
-    // Slice 5 builds the ticket reads; this becomes Ok when Site::tickets
-    // and Site::blueprints hand out the slice 5 handle: the lead's wiring PR.
-    let broken = law.expect_err("no ticket read until slice 5");
-    assert_eq!(
-        broken.law,
-        "health::past_the_deadline_raises_no_unavailable"
-    );
-    assert_eq!(
-        broken.what,
-        format!(
-            "a handle of the site: {}",
-            Outcome::Refused(Refusal::Unsupported).line()
-        )
-    );
-    assert_eq!(r.requests(), 0);
+    assert_eq!(law, Ok(()));
+    assert!(r.requests() > 0, "the handle made before the view read");
 }

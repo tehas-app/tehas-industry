@@ -112,12 +112,13 @@ async fn a_pass_makes_the_ports_not_routed_yet_fail_closed() {
     let r = rig(|_| {});
     let answers = blocking(&r.site, C, |h| {
         let ours = Actor::Ours(Scope::Full);
+        // The read handles are reached; the writes and the board are not.
+        assert!(h.tickets(&ours).is_ok());
+        assert!(h.blueprints(&ours).is_ok());
         Ok((
             h.caller(),
             [
-                h.tickets(&ours).err(),
                 h.ticket_writes(&ours).err(),
-                h.blueprints(&ours).err(),
                 h.blueprint_writes(&ours).err(),
                 h.code_host_writes(&ours).err(),
                 h.board(&ours).err(),
