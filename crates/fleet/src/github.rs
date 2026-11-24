@@ -1,13 +1,21 @@
-//! GitHub as the operator's laptop asks it: through `github-client`, the one
-//! HTTPS client industry's programs reach GitHub with, with the token `gh`
-//! is signed in with here. The token travels only in a request's header,
-//! never in an argument, an environment value, a log or a file (AGENTS.md
-//! rule 5).
+//! GitHub as the operator's laptop asks it: through github-client's ports
+//! (I4 slice 22c), one site per repository, each made by the runner
+//! (`Runner::code_host_site`), so a test gives tehas's fake `World` in its
+//! place. The site acts as the operator, with the token `gh` is signed in
+//! with here, or as a stranger when it has none. The token travels only in
+//! a request's header, never in an argument, an environment value, a log or
+//! a file (AGENTS.md rule 5).
 //!
 //! What a rollout asks of GitHub is named through this module too: whether
 //! the planned release may roll out (`check`), the push of the moved tags
 //! to the settings repository (`push_moved`) and the pull request for that
 //! branch (`open_pull_request`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use github_client::ports::{self, Handles, Reach};
+use tehas_ports::{Got, Secret, Site};
 
 use crate::run::Runner;
 
@@ -46,9 +54,37 @@ pub fn ambient_token<R: Runner>(r: &R) -> Option<String> {
     is_token(&token).then_some(token)
 }
 
-/// `work` run to its end from this program, which is not async.
-pub fn blocking<T: Send>(
-    work: impl Future<Output = Result<T, String>> + Send,
-) -> Result<T, String> {
-    github_client::blocking(work).unwrap_or_else(|| Err("GitHub could not be asked".to_owned()))
+/// Who the laptop reads as: the operator, with the token `gh` is signed
+/// in with here, or a stranger when it has none.
+pub fn ambient<R: Runner>(r: &R) -> Reach {
+    match ambient_token(r) {
+        Some(t) => Reach::Operator(Secret::new(t)),
+        None => Reach::Anonymous,
+    }
+}
+
+/// How long one pass of the laptop's may take: two release reads, or the
+/// one pull request.
+pub const PASS: Duration = Duration::from_secs(60);
+
+/// The site of `repo` acting as `reach`, on the API root the runner names:
+/// what `Runner::code_host_site` gives unless a test gives its own.
+pub fn site<R: Runner + ?Sized>(r: &R, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
+    ports::command_site(AGENT, repo, reach, Some(&r.github_api()), PASS)
+}
+
+/// One pass of the laptop over `repo`'s site as `reach`, `run` given its
+/// handles, counted under the fleet's caller. Err: no runtime or no site
+/// could be made, why; then nothing was sent.
+pub(crate) fn pass<R, T>(
+    r: &R,
+    repo: &str,
+    reach: Reach,
+    run: impl FnOnce(&Handles) -> Got<T> + Send + 'static,
+) -> Result<Got<T>, String>
+where
+    R: Runner,
+    T: Send + 'static,
+{
+    ports::on_own_runtime(|| r.code_host_site(repo, reach), ports::FLEET, run)
 }

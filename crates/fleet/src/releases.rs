@@ -1,14 +1,15 @@
 //! The two questions about a planned release that only GitHub can answer:
 //! is the tag the latest release, or a pre-release newer than it, and does
-//! its release carry the files the host would install. Both are reads of GitHub's API through
-//! `github-client`. Nothing is downloaded: a check that fetched the tarball
-//! would become the thing it reports on.
+//! its release carry the files the host would install. Both are reads of
+//! the code host port (`CodeHost::latest_release` and `release`), as the
+//! operator or, with no sign-in, as a stranger. Nothing is downloaded: a
+//! check that fetched the tarball would become the thing it reports on.
 //!
 //! The names of a release and its files are `provision::layout::release`'s.
 
-use github_client::Http;
-use github_client::releases::Releases;
+use github_client::ports::Reach;
 use provision::layout::release::{REPO, arch, files};
+use tehas_ports::{Actor, Outcome, TagName};
 
 use crate::github;
 use crate::run::Runner;
@@ -63,43 +64,61 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-/// Industry's releases at the API root `api`, read with `token`.
-fn releases<'a>(http: &'a Http, api: &'a str, token: Option<&'a str>) -> Releases<'a> {
-    Releases {
-        http,
-        api,
-        repo: REPO,
-        token,
+/// Who reads for `reach`: the operator, or a stranger.
+fn reader(reach: &Reach) -> Actor {
+    match reach {
+        Reach::Operator(_) => Actor::Operator,
+        _ => Actor::Anonymous,
+    }
+}
+
+/// A read that failed: `what`, and why in our words.
+fn failed(what: &str, why: &str) -> Refusal {
+    Refusal::Read {
+        what: what.to_owned(),
+        why: why.to_owned(),
     }
 }
 
 /// The tag of GitHub's latest release and the names on `tag`'s release,
-/// each read once through `github-client` with `token`. None for the names
-/// when there is no release at `tag`.
+/// each read in a pass of its own as `reach`. None for the names when
+/// there is no published release at `tag`: a draft is none, as 1.x's read
+/// by the tag never gave one.
 fn read(
-    api: &str,
-    token: Option<&str>,
+    r: &impl Runner,
+    reach: &Reach,
     tag: &str,
 ) -> Result<(String, Option<Vec<String>>), Refusal> {
-    let latest = github::blocking(async {
-        let http = Http::new(github::AGENT);
-        releases(&http, api, token).latest().await
+    let what = "the latest release";
+    let by = reader(reach);
+    let latest = github::pass(r, REPO, reach.clone(), move |h| {
+        h.code_host(&by)?.latest_release()
     })
-    .map_err(|why| Refusal::Read {
-        what: "the latest release".to_owned(),
-        why,
-    })?;
+    .map_err(|why| failed(what, &why))?
+    .map_err(|o| failed(what, o.line()))?
+    .ok_or_else(|| failed(what, "GitHub has no latest release"))?;
+    let latest = latest.tag.as_str().to_owned();
     if !queue::milestone::is_tag(&latest) {
         return Err(Refusal::BadLatest(latest));
     }
-    let names = github::blocking(async {
-        let http = Http::new(github::AGENT);
-        releases(&http, api, token).files_if_any(tag).await
+    let what = format!("the release {tag}");
+    let name = TagName::new(tag).map_err(|_| Refusal::BadTag(tag.to_owned()))?;
+    let by = reader(reach);
+    let names = github::pass(r, REPO, reach.clone(), move |h| {
+        match h.code_host(&by)?.release(&name) {
+            Ok(release) if !release.draft => Ok(Some(
+                release
+                    .files
+                    .iter()
+                    .map(|f| f.name.as_str().to_owned())
+                    .collect(),
+            )),
+            Ok(_) | Err(Outcome::NotFound) => Ok(None),
+            Err(o) => Err(o),
+        }
     })
-    .map_err(|why| Refusal::Read {
-        what: format!("the release {tag}"),
-        why,
-    })?;
+    .map_err(|why| failed(&what, &why))?
+    .map_err(|o| failed(&what, o.line()))?;
     Ok((latest, names))
 }
 
@@ -123,9 +142,9 @@ pub fn may_roll_out(planned: &str, latest: &str) -> bool {
 /// Checks `tag` for the host whose `uname -m` is `uname_m`: the tag is
 /// GitHub's latest release, or a pre-release newer than it
 /// ([`may_roll_out`]), and the release carries the tarball, its hash and
-/// its signature. Exactly two reads of GitHub's API, with the token
-/// `gh` is signed in with here or as a stranger when it has none; the tag
-/// and the architecture are refused before either is made.
+/// its signature. Exactly two reads of the code host, as the operator with
+/// the token `gh` is signed in with here or as a stranger when it has
+/// none; the tag and the architecture are refused before either is made.
 pub fn check<R: Runner>(r: &R, tag: &str, uname_m: &str) -> Result<Checked, Refusal> {
     if !queue::milestone::is_tag(tag) {
         return Err(Refusal::BadTag(tag.to_owned()));
@@ -133,8 +152,7 @@ pub fn check<R: Runner>(r: &R, tag: &str, uname_m: &str) -> Result<Checked, Refu
     let arch = arch(uname_m).map_err(|_| Refusal::NoArch(uname_m.to_owned()))?;
     let wanted = files(tag, arch);
 
-    let token = github::ambient_token(r);
-    let (latest, names) = read(&r.github_api(), token.as_deref(), tag)?;
+    let (latest, names) = read(r, &github::ambient(r), tag)?;
     // No release at the tag: nothing is on it, so its first file is the one
     // missing.
     let names = names.unwrap_or_default();

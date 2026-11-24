@@ -45,6 +45,9 @@ pub mod meter;
 pub mod ports;
 pub mod releases;
 pub mod repo;
+// The App's setup (slice 22b): adapter setup, not a port, named through
+// `app`.
+mod setup;
 
 /// What this process's requests on installations cost: one count for every
 /// client of the process, so a summary says what the process spent.

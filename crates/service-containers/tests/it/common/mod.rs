@@ -1,5 +1,5 @@
-//! The fake host, `testing::fake_host` on provision's `Runner` with
-//! `testing::fake_github_app` as its GitHub, as provision's tests/it/common
+//! The fake host, `testing::fake_host` on provision's `Runner`, whose
+//! GitHub is an address nothing listens on, as provision's tests/it/common
 //! has it. `Runner` is provision's trait, which testing cannot name.
 
 #![allow(dead_code)]
@@ -10,12 +10,14 @@ use std::time::Duration;
 
 use provision::backend::Output;
 use provision::create::Runner;
-pub use testing::fake_github_app::{GitHub, MINTED};
 use testing::fake_host::{self, Reply};
 
-/// The fake host, with a fake GitHub its runner asks.
+/// The start of every token tehas's fake `World` mints for the App.
+pub const MINTED: &str = "minted-";
+
+/// The fake host.
 #[derive(Default)]
-pub struct Host(fake_host::Host, pub GitHub);
+pub struct Host(fake_host::Host);
 
 impl Deref for Host {
     type Target = fake_host::Host;
@@ -73,6 +75,6 @@ impl Runner for Host {
     }
 
     fn github_api(&self) -> String {
-        self.1.url()
+        "http://127.0.0.1:9".to_owned()
     }
 }

@@ -14,8 +14,11 @@
 //!   edited or commented on; `CycleMerge` those and the merge of a change
 //!   the factory's account opened, by tehas's one rule of `Ours` (the
 //!   account GitHub types `Bot` whose id is the bot account's). A person's
-//!   own standing on GitHub decides for them. Any other is `Forbidden`
-//!   before any request.
+//!   own standing on GitHub decides for them. The operator's (slice 22b)
+//!   opens a change and makes no other write, as the fleet's laptop tool
+//!   needs: their standing on GitHub decides that one, as a person's does,
+//!   and a merge, a tag or a release is never theirs here. Any other is
+//!   `Forbidden` before any request.
 //! - Refusals come before any request: a summed text, a way to merge or a
 //!   takeover this copy does not know, a mark no label is, a file whose
 //!   bytes do not match its sum (`Refused(Invalid)`).
@@ -436,12 +439,16 @@ impl Handle {
             // A person's own standing on GitHub decides; a write GitHub
             // accepts and does not apply is `Forbidden` from its answer.
             Cred::Person(..) => true,
-            // The operator's tool writes a change's title (`edit_change`
-            // refuses a body or a marker from it) and marks alone (the
-            // millwright's `titles`, slice 16), its own standing on GitHub
-            // deciding; anything else stays refused, the stricter reading,
-            // until a tool needs it.
-            Cred::Operator(_) => matches!(op, Op::EditChange | Op::MarkChange | Op::UnmarkChange),
+            // The operator's tool opens a change (the fleet's pull request,
+            // slice 22b) and writes a change's title (`edit_change` refuses
+            // a body or a marker from it) and marks (the millwright's
+            // `titles`, slice 16), its own standing on GitHub deciding;
+            // anything else stays refused, the stricter reading, until a
+            // tool needs it.
+            Cred::Operator(_) => matches!(
+                op,
+                Op::OpenChange | Op::EditChange | Op::MarkChange | Op::UnmarkChange
+            ),
             Cred::Deploy(_) | Cred::Anonymous => false,
         };
         if ok { Ok(()) } else { Err(Outcome::Forbidden) }
