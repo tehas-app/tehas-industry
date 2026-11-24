@@ -13,6 +13,10 @@ use tokio::sync::mpsc;
 
 use crate::usage::Usage;
 
+/// One line of the records file. The fields with `serde(default)` are
+/// absent in lines an older gateway wrote. Rotated files keep such lines,
+/// and the usage totals are rebuilt from them, so those fields stay
+/// optional.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     /// When the answer's headers arrived, or the failure, for a request with

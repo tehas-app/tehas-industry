@@ -1,6 +1,7 @@
 # Night guard: a patrol for vulnerabilities in our dependencies
 
-Date: 2026-11-08. Status: draft for the owner. Nothing here is built. The
+Date: 2026-11-08. Status: built, as `crates/patrol` and `industry-patrol`
+(plan `docs/plans/2026-11-08-night-guard.md`). The
 owner's answers of 2026-11-08 on issue #675 are written in as decided;
 the questions the draft left open were decided the same day, under
 "Decided on 2026-11-08".

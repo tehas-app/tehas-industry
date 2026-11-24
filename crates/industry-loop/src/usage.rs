@@ -626,11 +626,11 @@ const LIVE_MAX_AGE_SECONDS: i64 = 30;
 struct LiveFile {
     at: DateTime<Utc>,
     in_flight: Vec<LiveRow>,
-    /// An older gateway writes none.
+    /// Default: the file an older gateway left, until the new one writes
+    /// after an upgrade, has none.
     #[serde(default)]
     seconds: Option<FileSeconds>,
-    /// How the gateway's records writer is doing. An older gateway writes
-    /// none.
+    /// How the gateway's records writer is doing. Default, as `seconds`.
     #[serde(default)]
     records: Option<FileRecords>,
 }

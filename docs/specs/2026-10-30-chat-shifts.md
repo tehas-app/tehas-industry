@@ -1,5 +1,7 @@
 # Chat shifts
 
+> **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
+
 The chat's agent works in shifts. At the end of a shift it writes a handover
 and a fresh agent takes over. The improve review retires stale lessons, so
 what survives a shift stays bounded too. The owner should notice neither.

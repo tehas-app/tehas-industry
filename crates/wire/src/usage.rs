@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-// The fields marked `#[serde(default)]` are ones an older gate leaves out:
-// the workshop reads such an answer as it did before they existed.
+// The fields marked `#[serde(default)]` are ones an older gate leaves out.
+// Right after an upgrade the workshop can still read such an answer, and it
+// reads it as it did before they existed.
 
 /// The `person` of a row that is a factory's own, or millwright's, or the
 /// concierge's.

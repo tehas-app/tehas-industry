@@ -93,7 +93,8 @@ pub struct Record {
     /// None when no shift is up.
     pub shift: Option<Shift>,
     /// The guard's holds on the pass's day; none when they were not counted.
-    /// Records from before the count have none.
+    /// Records from before the count have none, and kept records are read
+    /// again, so it stays optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holds: Option<Holds>,
 }

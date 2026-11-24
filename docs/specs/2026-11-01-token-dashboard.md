@@ -1,6 +1,8 @@
 # Token use on the landing page
 
-2026-11-01. Status: design, not built.
+> **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
+
+2026-11-01. Status: built (#242, epic #240), and shipped in industry 0.6.0.
 
 ## Why
 
