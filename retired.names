@@ -1028,4 +1028,3 @@ ports::Issues	I4 slice 17
 \bISSUE_QUERY\b	I4 slice 17
 \bwrite_step\b	I4 slice 17
 \bprogress::Pr\b	I4 slice 17
-\bGh::issue\b	I4 slice 17

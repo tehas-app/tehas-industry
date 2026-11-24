@@ -1365,7 +1365,8 @@ the site; whether the number a duplicate names is a ticket is
 | The millwright's ask and acts on Obeya's ticket answer | behaviour | Obeya. They are read from the markers the adapter reads out of each comment: the millwright's first marker for the ticket, wherever it stands in the comment, where 1.x took an ask only from a marker on the comment's first line. A millwright's marker that does not read is an act said as a comment, never an ask |
 
 No public name of the surface changes. `ports::Issues`, `ISSUE_QUERY`,
-`Gh::issue`, `Gh::write_step` and `progress::Pr` go; they are in
+`Gh::issue`, `Gh::write_step` and `progress::Pr` go. All
+but `Gh::issue`, a name the millwright's own client still has, are in
 `retired.names`. No `factory-api` item changes, so the end-to-end tests
 are not affected.
 
