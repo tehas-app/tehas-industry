@@ -1215,22 +1215,54 @@ fn an_edits_text_beside_markers_is_written_as_the_reader_keeps_it() {
     all_played(&player);
 }
 
+/// A text holding a marker that does not read is edited in place: the
+/// text replaced, the marker byte for byte where it stood (the ports' law
+/// `markers::an_unreadable_marker_is_kept`; it was `Refused(Unsupported)`
+/// until the in-place edit).
 #[test]
-fn an_edit_of_a_text_holding_an_unreadable_marker_is_refused_with_nothing_sent() {
+fn an_edit_of_a_text_holding_an_unreadable_marker_keeps_it_where_it_stands() {
     let row = marker_row_of(&MarkerKind::Question).unwrap();
-    let was = format!("Words.\n\n{}", row.open);
+    let was = format!("Words.\r\n\r\n{}", row.open);
+    let now = format!("Other words.\r\n\r\n{}", row.open);
     let since = revision(&["T", &was]);
-    let (site, player) = played(vec![held_step(7, "T", &was)]);
-    let got = TicketWrites::edit(
+    let (site, player) = played(vec![
+        held_step(7, "T", &was),
+        rest(
+            "PATCH",
+            issue_path(7),
+            Some(json!({ "body": now }).to_string()),
+            edited(7, "T", &now),
+        ),
+    ]);
+    TicketWrites::edit(
         &mut writer(&site),
         &key(7),
         None,
         Some("Other words."),
         &MarkerEdit::default(),
         &since,
-    );
+    )
+    .expect("edited in place");
     all_played(&player);
-    assert_eq!(got, Err(unsupported()));
+}
+
+/// Dropping a restraint stays `Refused(Invalid)` with nothing sent, also
+/// where the text holds a marker that does not read.
+#[test]
+fn a_restraints_drop_beside_an_unreadable_marker_is_refused_with_nothing_sent() {
+    let row = marker_row_of(&MarkerKind::Question).unwrap();
+    let hold = marker_write::render(&Marker::HoldCleared).unwrap();
+    let was = format!("Words.\n\n{}\n{hold}", row.open);
+    let since = revision(&["T", &was]);
+    let (site, player) = played(vec![held_step(7, "T", &was)]);
+    let drop = MarkerEdit {
+        drop: vec![(MarkerKind::HoldCleared, None)],
+        ..Default::default()
+    };
+    let got = TicketWrites::edit(&mut writer(&site), &key(7), None, None, &drop, &since);
+    all_played(&player);
+    assert_eq!(got, Err(invalid()));
+    assert_eq!(writes(&site), 0);
 }
 
 #[test]
