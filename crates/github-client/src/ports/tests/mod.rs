@@ -18,6 +18,7 @@ use crate::App;
 mod blueprints;
 mod board;
 mod board_cache;
+mod board_changes;
 mod bridge;
 mod change_reads;
 mod code_host_reads;
