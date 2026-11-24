@@ -599,7 +599,11 @@ mod tests {
         assert!(
             matches!(
                 past,
-                Err(Outcome::Unavailable { why: Passing::Timeout, sent: Sent::No, .. })
+                Err(Outcome::Unavailable {
+                    why: Passing::Timeout,
+                    sent: Sent::No,
+                    ..
+                })
             ),
             "{past:?}"
         );
