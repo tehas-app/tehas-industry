@@ -308,18 +308,21 @@ impl Items {
             .collect())
     }
 
-    // Every write here goes out through `send_write`. Slice 9's read cache
-    // (`BoardCache`, #1695) is told of each, as `Client` tells its cache
-    // today (github-client/src/lib.rs, the REST write and the mutation):
-    // `BoardCache::wrote(project)` before the request, after the read
-    // before the write and every refusal, and again once the answer is
-    // back, on every outcome, the close's fallback PATCH and the comment's
-    // POST included. It is built in this slice's next pass, once #1695 is
-    // on the base.
-
     /// One REST write as the handle's actor, its body `body` as JSON, sent
     /// once: GitHub's answer unread, for a caller that reads its status
     /// first. None sends no body.
+    ///
+    /// Every write here goes out through this one, so slice 9's read cache
+    /// is told of each as `Client` tells its cache today
+    /// (github-client/src/lib.rs, the REST write and the mutation):
+    /// `BoardCache::wrote(project)` here, after the read before the write
+    /// and every refusal (a refused write invalidates nothing) and before
+    /// the send step's own deadline and hold checks (a write held or past
+    /// its deadline still invalidates); and again once `send_as_actor` has
+    /// returned, whatever it returned, so a read that began while the
+    /// write was out is not kept either. The close's fallback PATCH and
+    /// the comment's POST come through here too. Invalidating once too
+    /// often costs a read again, the safe direction.
     pub(crate) fn send_write<B: Serialize>(
         &mut self,
         method: Method,
@@ -331,7 +334,15 @@ impl Items {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| invalid())?;
-        self.h.send_as_actor(Asked::Write, ask)
+        let project = self.project();
+        if let Some(cache) = &self.cache {
+            cache.wrote(&project);
+        }
+        let answer = self.h.send_as_actor(Asked::Write, ask);
+        if let Some(cache) = &self.cache {
+            cache.wrote(&project);
+        }
+        answer
     }
 
     /// A REST write's answer when it is done, else its outcome.
