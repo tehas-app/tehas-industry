@@ -1,0 +1,47 @@
+//! The names the meter counts industry's callers under, one per consumer
+//! and what it asks for: `program.what`. A consumer names its calls with
+//! one of these as it moves onto the ports (plan I4), so a meter row says
+//! who spent a budget without reading a call's path.
+
+use tehas_ports::Caller;
+
+/// The engineer's pass: merged changes, scores and findings.
+pub(crate) const ENGINEER: Caller = Caller::new("engineer.pass");
+/// The millwright's pass over a factory's queue and stopped runs.
+pub(crate) const MILLWRIGHT: Caller = Caller::new("millwright.pass");
+/// The millwright's release of a factory's product.
+pub(crate) const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
+/// The workshop's sync of a factory's queue.
+pub(crate) const WORKSHOP_SYNC: Caller = Caller::new("workshop.sync");
+/// A workshop page a person opened.
+pub(crate) const WORKSHOP_PAGE: Caller = Caller::new("workshop.page");
+/// A person's sign-in to the workshop.
+pub(crate) const WORKSHOP_SIGN_IN: Caller = Caller::new("workshop.sign-in");
+/// The ticket wizard, as its given token.
+pub(crate) const WIZARD: Caller = Caller::new("wizard.ticket");
+/// The concierge's gate and its tools' reads, anonymous.
+pub(crate) const CONCIERGE: Caller = Caller::new("concierge.gate");
+/// industry-loop's poll of the factories' queues and reviews.
+pub(crate) const LOOP: Caller = Caller::new("industry-loop.poll");
+/// industry's om findings.
+pub(crate) const OM: Caller = Caller::new("industry.om");
+/// A host command: a factory's creation, adoption or settings pull.
+pub(crate) const HOST: Caller = Caller::new("industry-host.command");
+/// The fleet's report over the hosts.
+pub(crate) const FLEET: Caller = Caller::new("fleet.report");
+
+/// Every caller name, for the test that keeps them apart.
+pub(crate) const ALL: &[Caller] = &[
+    ENGINEER,
+    MILLWRIGHT,
+    MILLWRIGHT_RELEASE,
+    WORKSHOP_SYNC,
+    WORKSHOP_PAGE,
+    WORKSHOP_SIGN_IN,
+    WIZARD,
+    CONCIERGE,
+    LOOP,
+    OM,
+    HOST,
+    FLEET,
+];

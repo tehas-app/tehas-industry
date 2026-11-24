@@ -211,17 +211,36 @@ impl Http {
     /// Sends `req` and reads the answer whole: at most 16 MiB within 20
     /// seconds.
     pub async fn exchange(&self, req: Request<Full<Bytes>>) -> Result<Answer, Failure> {
+        self.exchange_within(req, TIMEOUT)
+            .await
+            .map_err(|f| match f {
+                ports::Fault::BrokeOff => Failure::BrokeOff,
+                ports::Fault::Late => Failure::Late,
+                _ => Failure::Unreached,
+            })
+    }
+
+    /// [`Http::exchange`] within `within`, at most 20 seconds, telling a
+    /// request that never went out (no connection) from one that may have
+    /// reached GitHub: the ports' adapter answers the two apart.
+    pub(crate) async fn exchange_within(
+        &self,
+        req: Request<Full<Bytes>>,
+        within: Duration,
+    ) -> Result<Answer, ports::Fault> {
         let answer = async {
-            let resp = self
-                .http
-                .request(req)
-                .await
-                .map_err(|_| Failure::Unreached)?;
+            let resp = self.http.request(req).await.map_err(|e| {
+                if e.is_connect() {
+                    ports::Fault::NotSent
+                } else {
+                    ports::Fault::Lost
+                }
+            })?;
             let (parts, body) = resp.into_parts();
             let body = Limited::new(body, ANSWER_MAX)
                 .collect()
                 .await
-                .map_err(|_| Failure::BrokeOff)?
+                .map_err(|_| ports::Fault::BrokeOff)?
                 .to_bytes();
             Ok(Answer {
                 status: parts.status.as_u16(),
@@ -229,9 +248,9 @@ impl Http {
                 body,
             })
         };
-        tokio::time::timeout(TIMEOUT, answer)
+        tokio::time::timeout(within.min(TIMEOUT), answer)
             .await
-            .map_err(|_| Failure::Late)?
+            .map_err(|_| ports::Fault::Late)?
     }
 }
 

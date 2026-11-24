@@ -76,7 +76,7 @@ fn until(headers: &HeaderMap, now: i64) -> i64 {
 
 /// Whether `body`'s bytes hold `word`, ASCII case aside. A cheap look before
 /// an answer is read as JSON: most answers never name a rate limit.
-fn mentions(body: &[u8], word: &str) -> bool {
+pub(crate) fn mentions(body: &[u8], word: &str) -> bool {
     let word = word.as_bytes();
     body.windows(word.len())
         .any(|w| w.eq_ignore_ascii_case(word))

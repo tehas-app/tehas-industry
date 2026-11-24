@@ -1,14 +1,53 @@
-//! Industry's GitHub adapter of tehas's ports, grown here in place of the
-//! raw calls (plan, I4). Private: what it answers is tehas-ports' types.
+//! tehas's ports, answered for GitHub: industry's GitHub adapter, grown here
+//! in place of the raw calls (plan I4, the bridge decision of #1673).
+//! Private until a consumer moves onto it: what it answers is tehas-ports'
+//! types, never a status, a header or GitHub's own words.
+//!
+//! The foundation (I4, slice 2):
+//! - `site`: `GitHub`, the `Site` of one project, its meter and the
+//!   `Setup` it is wired into, alone or as the code host of a split.
+//! - `bridge`: `blocking`, the one way an async caller reaches a handle,
+//!   and `Pass`, which makes a pass's handles.
+//! - `wire`: one request out, live, recorded or played back, bounded by
+//!   the pass's deadline.
+//! - `outcome`: GitHub's answers as `Outcome`.
+//! - `pools`: which budgets a request draws on.
+//! - `tokens`: `Tokens`, a `TokenStore` in memory.
+//! - `keyring`: `Keyring`, people's credentials and given tokens.
+//! - `identity`: the identity handle, with the factory's tokens.
+//! - `replay`: the recorder and the player of the adapter's tests.
+//! - `callers`: the names the meter counts callers under.
+//! - `words`: the label of each of tehas's marks and how each marker is
+//!   written (slice 1).
+//!
+//! Slice 3: `ledger`, the file `Ledger` of one trust domain; `notices`, its
+//! one-line notices; `health`, the watch over both.
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no production caller yet: the consumers move onto the ports later in I4"
+    )
+)]
 
-// No caller until the adapter's `Site` (I4, slice 2) names marks with it.
-#[cfg_attr(not(test), expect(dead_code))]
+mod bridge;
+mod callers;
+mod identity;
+mod keyring;
+mod outcome;
+mod pools;
+mod replay;
+mod site;
+mod tokens;
+mod wire;
 mod words;
 // No caller until a consumer is wired to the ledger, its health and its
 // notices (I4, slice 13).
-#[cfg_attr(not(test), expect(dead_code))]
 mod health;
-#[cfg_attr(not(test), expect(dead_code))]
 mod ledger;
-#[cfg_attr(not(test), expect(dead_code))]
 mod notices;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) use wire::Fault;
