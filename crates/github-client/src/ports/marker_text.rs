@@ -17,9 +17,24 @@
 //! field names a blueprint other than the item read. It is not answered,
 //! read or unreadable, and its words stay in the text.
 //!
-//! What is no marker: one on a quoted line (its first character that is no
-//! white space is `>`), inside fenced code, or inside a code span of one
-//! line. A cited marker is no marker: `cite` writes one as code.
+//! What is no marker, as GitHub renders it as text (tehas's reader at
+//! 87ad93355, `dead` and its helpers copied as they are, so the two read
+//! alike): one on a quoted line (its first character that is no white
+//! space is `>`), or on a line that lazily continues a quote's paragraph
+//! (a line right after a quoted line, no blank line between, that starts
+//! no block of its own: not a `<!--`, a fence, a heading, a thematic break
+//! or a list item); one inside a fenced code block, or an indented code
+//! block (a line indented 4 columns or more, a tab to the next 4, after a
+//! blank line, the text's start, a fence's close, a heading, a thematic
+//! break or a line that is one HTML comment, and outside a list, with the
+//! lines indented as much or blank after it); and one inside a code span
+//! of one line. A cited marker is no marker: `cite` writes one as code.
+//!
+//! What stays live: a line indented 4 or more right after a paragraph's
+//! line continues that paragraph, as CommonMark has it, so its marker
+//! reads. Inside a list, an indented line is the item's text: a list's
+//! continuation line is indented too. A code span across line ends, which
+//! CommonMark allows, is read as no span: a known departure.
 
 use std::num::NonZeroU64;
 
@@ -227,94 +242,26 @@ fn lines(body: &str) -> Vec<Line> {
     out
 }
 
-/// What the line before was, as far as what a line may continue.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Before {
-    /// The text's start, or a blank line.
-    Blank,
-    /// A paragraph's line.
-    Paragraph,
-    /// A quote's paragraph line, or its lazy continuation.
-    Quote,
-    /// A list item's line, or a line that continues one.
-    List,
-    /// An indented code block's line.
-    Code,
-}
-
-/// How far a line is indented, a tab counted as four spaces, and its text
-/// after the indent.
-fn indent(raw: &str) -> (usize, &str) {
-    let mut width = 0;
-    for (i, c) in raw.char_indices() {
-        match c {
-            ' ' => width += 1,
-            '\t' => width += 4 - width % 4,
-            _ => return (width, &raw[i..]),
-        }
-    }
-    (width, "")
-}
-
-/// Whether `text`, a line's text after an indent of 0 to 3, is a list
-/// item's first line: `-`, `*` or `+`, or digits and `.` or `)`, then a
-/// space, a tab or the line's end.
-fn list_item(text: &str) -> bool {
-    let after = match text.as_bytes().first() {
-        Some(b'-' | b'*' | b'+') => &text[1..],
-        Some(b) if b.is_ascii_digit() => {
-            let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-            match text.as_bytes()[digits..].first() {
-                Some(b'.' | b')') if digits <= 9 => &text[digits + 1..],
-                _ => return false,
-            }
-        }
-        _ => return false,
-    };
-    after.is_empty() || after.starts_with([' ', '\t'])
-}
-
-/// Whether `text`, after an indent of 0 to 3, starts a block that ends a
-/// paragraph rather than continuing it: a quote, a heading, a list item,
-/// an HTML block (a marker's own line among them), a fence or a break.
-fn starts_block(text: &str) -> bool {
-    let rule = |c: char| {
-        let t: String = text.chars().filter(|x| !x.is_whitespace()).collect();
-        t.len() >= 3 && t.chars().all(|x| x == c)
-    };
-    text.starts_with(['>', '#', '<'])
-        || list_item(text)
-        || opens(text).is_some()
-        || rule('-')
-        || rule('*')
-        || rule('_')
-}
-
-/// The parts of the text that hold no marker, as GitHub's CommonMark
-/// renders them: a fenced code block with its fences; a quote's lines, and
-/// a line that lazily continues a quote's paragraph (one right after it,
-/// with no blank line between, that starts no block of its own); an
-/// indented code block, a line indented four spaces or more (a tab is four)
-/// after a blank line, outside a list; and the code spans of a line. A line
-/// indented four or more right after a paragraph's line continues the
-/// paragraph, as CommonMark reads it, and is text.
-///
-/// A code span that crosses a line end, which CommonMark allows, is a known
-/// departure, as in tehas's reader: it is read as no span. A factory marker
-/// stands alone on its line, so none reaches one.
+/// The parts of the text that hold no marker, as the module's doc says:
+/// quoted lines and their lazy continuations, fenced and indented code with
+/// their fences, and the code spans of a line.
 fn dead(body: &str, lines: &[Line]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut fence: Option<(u8, usize)> = None;
-    let mut before = Before::Blank;
-    // Inside a list: a blank line between its items, or before an indented
-    // line of one, keeps it.
-    let mut in_list = false;
+    // The line before ends a block, so an indented line starts code.
+    let mut after_block = true;
+    let mut prev_blank = true;
+    let mut quote_para = false;
+    let mut code = false;
+    let mut list = false;
     for l in lines {
         let raw = &body[l.start..l.end];
-        let (width, rest) = indent(raw);
-        // A fence's line, and a block's, is indented 0 to 3 spaces; more
-        // is code or a continued line.
-        let text = (width <= 3).then_some(rest);
+        let blank = raw.trim().is_empty();
+        // A fence's line is indented 0 to 3 spaces; more is code inside
+        // or a line of text.
+        let indent = raw.len() - raw.trim_start_matches(' ').len();
+        let text = (indent <= 3).then(|| &raw[indent..]);
+        let deep = columns(raw) >= 4;
         if let Some((c, n)) = fence {
             out.push((l.start, l.next));
             let closes = text.is_some_and(|t| {
@@ -323,80 +270,113 @@ fn dead(body: &str, lines: &[Line]) -> Vec<(usize, usize)> {
             });
             if closes {
                 fence = None;
-                before = Before::Blank;
             }
+            (after_block, prev_blank, quote_para) = (closes, false, false);
             continue;
         }
-        if rest.trim().is_empty() {
-            before = Before::Blank;
+        if code && (blank || deep) {
+            out.push((l.start, l.next));
+            prev_blank = blank;
             continue;
         }
-        let Some(text) = text else {
-            // Indented four or more.
-            before = match before {
-                Before::Blank if in_list => {
-                    spans(raw, l.start, &mut out);
-                    Before::List
-                }
-                Before::Blank | Before::Code => {
-                    out.push((l.start, l.next));
-                    Before::Code
-                }
-                Before::Quote => {
-                    out.push((l.start, l.next));
-                    Before::Quote
-                }
-                Before::List => {
-                    spans(raw, l.start, &mut out);
-                    Before::List
-                }
-                Before::Paragraph => {
-                    spans(raw, l.start, &mut out);
-                    Before::Paragraph
-                }
-            };
+        code = false;
+        if blank {
+            (after_block, prev_blank, quote_para) = (true, true, false);
             continue;
-        };
-        // A line at the margin ends a list unless it is an item of one, or
-        // lazily continues an item's paragraph.
-        if !list_item(text) && !(before == Before::List && !starts_block(text)) {
-            in_list = false;
         }
-        if let Some(open) = opens(text) {
+        if list && prev_blank && !deep && columns(raw) < 2 && !item(raw.trim_start()) {
+            list = false;
+        }
+        if item(raw.trim_start()) && !deep {
+            list = true;
+        }
+        let opened = text.and_then(opens);
+        if deep && after_block && !list {
+            out.push((l.start, l.next));
+            code = true;
+        } else if let Some(open) = opened {
             out.push((l.start, l.next));
             fence = Some(open);
-            continue;
-        }
-        if let Some(quoted) = text.strip_prefix('>') {
+        } else if raw.trim_start().starts_with('>') {
             out.push((l.start, l.next));
-            let inner = quoted.trim();
-            before = if inner.is_empty() {
-                Before::Blank
-            } else {
-                Before::Quote
-            };
-            continue;
-        }
-        if before == Before::Quote && !starts_block(text) {
+            quote_para = !raw.trim_start()[1..].trim().is_empty();
+        } else if quote_para && !starts_block(raw) {
             out.push((l.start, l.next));
-            continue;
-        }
-        spans(raw, l.start, &mut out);
-        before = if list_item(text) || (before == Before::List && !starts_block(text)) {
-            in_list = true;
-            Before::List
         } else {
-            Before::Paragraph
-        };
+            quote_para = false;
+            spans(raw, l.start, &mut out);
+        }
+        let t = raw.trim();
+        after_block = heading(t) || rule(t) || (t.starts_with("<!--") && t.ends_with("-->"));
+        prev_blank = false;
     }
     out
 }
 
+/// The columns a line is indented by: a space one, a tab to the next 4.
+fn columns(raw: &str) -> usize {
+    let mut n = 0;
+    for b in raw.bytes() {
+        match b {
+            b' ' => n += 1,
+            b'\t' => n += 4 - n % 4,
+            _ => break,
+        }
+    }
+    n
+}
+
+/// Whether a line, indented 0 to 3, starts a block that ends a quote's
+/// lazy paragraph: a `<!--`, a fence, a heading, a thematic break or a
+/// list item.
+fn starts_block(raw: &str) -> bool {
+    if columns(raw) >= 4 {
+        return false;
+    }
+    let t = raw.trim_start();
+    t.starts_with("<!--") || opens(t).is_some() || heading(t) || rule(t) || item(t)
+}
+
+/// An ATX heading: 1 to 6 `#`, then a space or the line's end.
+fn heading(t: &str) -> bool {
+    let n = t.bytes().take_while(|b| *b == b'#').count();
+    (1..=6).contains(&n) && t[n..].chars().next().is_none_or(|c| c == ' ' || c == '\t')
+}
+
+/// A thematic break: three or more of one of `-`, `*` and `_`, spaces
+/// between.
+fn rule(t: &str) -> bool {
+    let marks: Vec<u8> = t.bytes().filter(|b| *b != b' ' && *b != b'\t').collect();
+    marks.len() >= 3
+        && matches!(marks[0], b'-' | b'*' | b'_')
+        && marks.iter().all(|b| *b == marks[0])
+}
+
+/// A list item's first line: `-`, `*` or `+`, or 1 to 9 digits and `.` or
+/// `)`, then a space or the line's end.
+fn item(t: &str) -> bool {
+    let after = match t.as_bytes().first() {
+        Some(b'-' | b'*' | b'+') => &t[1..],
+        _ => {
+            let n = t.bytes().take_while(u8::is_ascii_digit).count();
+            if !(1..=9).contains(&n) {
+                return false;
+            }
+            match t.as_bytes().get(n) {
+                Some(b'.' | b')') => &t[n + 1..],
+                _ => return false,
+            }
+        }
+    };
+    after.is_empty() || after.starts_with(' ') || after.starts_with('\t')
+}
+
 /// The fence a line opens, as CommonMark and GitHub read it: three or more
-/// backticks or tildes, after an indent of 0 to 3 spaces, and a backtick
-/// fence's words after it hold no backtick. It closes at a line of the
-/// same character, at least as many, indented 0 to 3 spaces, with nothing
-/// but spaces and tabs after them (tehas's reader, #3035).
+/// backticks or tildes, indented 0 to 3 spaces, and a backtick fence's
+/// words after it hold no backtick. It closes at a line of the same
+/// character, at least as many, indented 0 to 3 spaces, with nothing but
+/// spaces and tabs after them. A fence inside a list item's indent is read
+/// by these rules alone, not by the item's.
 fn opens(text: &str) -> Option<(u8, usize)> {
     let c = *text
         .as_bytes()
@@ -407,7 +387,10 @@ fn opens(text: &str) -> Option<(u8, usize)> {
 }
 
 /// The code spans of one line: a run of backticks to the next run of the
-/// same length, a backtick after an odd run of backslashes opening none.
+/// same length, a backslash-escaped backtick opening none. A code span
+/// that crosses a line end, which CommonMark allows, is a known departure:
+/// it is read as no span. A factory marker stands alone on its line, so
+/// neither reaches one.
 fn spans(line: &str, at: usize, out: &mut Vec<(usize, usize)>) {
     let bytes = line.as_bytes();
     let run = |from: usize| bytes[from..].iter().take_while(|b| **b == b'`').count();
@@ -417,6 +400,8 @@ fn spans(line: &str, at: usize, out: &mut Vec<(usize, usize)>) {
             i += 1;
             continue;
         }
+        // A backtick after an odd run of backslashes is a literal one, and
+        // opens nothing.
         let slashes = bytes[..i].iter().rev().take_while(|b| **b == b'\\').count();
         if slashes % 2 == 1 {
             i += 1;

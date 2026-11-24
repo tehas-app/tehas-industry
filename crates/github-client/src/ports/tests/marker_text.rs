@@ -246,49 +246,89 @@ fn a_backtick_fence_with_a_backtick_in_its_words_opens_none() {
     live_in(&format!("``` a`b\n{m}"));
 }
 
+// The cases of tehas's console/github/tests/markers_dead.rs at
+// 87ad93355, the same bodies and answers: where a marker is text, as
+// GitHub renders it.
+
 #[test]
-fn a_line_lazily_continuing_a_quote_is_text() {
+fn a_marker_on_a_line_that_lazily_continues_a_quote_is_text() {
     let m = text_of(&finish());
     dead_in(&format!("> quoted\nlazy {m}"));
+    // The lazy paragraph runs on to its next line too.
+    dead_in(&format!("> quoted\nlazy\nmore {m}"));
 }
 
 #[test]
-fn a_blank_line_ends_the_quote() {
+fn a_blank_line_ends_the_quote_and_the_marker_after_it_reads() {
     let m = text_of(&finish());
     live_in(&format!("> quoted\n\n{m}"));
 }
 
 #[test]
-fn a_marker_on_its_own_line_after_a_quote_starts_its_own_block() {
+fn a_marker_line_right_after_a_quote_starts_a_block_of_its_own_and_reads() {
+    // A `<!--` at a line's start opens an HTML block, which ends the
+    // quote's paragraph rather than continuing it.
     let m = text_of(&finish());
     live_in(&format!("> quoted\n{m}"));
 }
 
 #[test]
-fn an_indented_code_block_is_text() {
+fn a_marker_in_an_indented_code_block_after_a_blank_line_is_text() {
     let m = text_of(&finish());
     dead_in(&format!("para\n\n    {m}"));
     dead_in(&format!("para\n\n\t{m}"));
+    // At the text's start, and on the block's later lines.
+    dead_in(&format!("    {m}"));
+    dead_in(&format!("para\n\n    code\n\n    {m}"));
 }
 
 #[test]
-fn a_line_indented_after_a_paragraph_line_continues_the_paragraph() {
+fn a_line_indented_under_a_paragraph_continues_it_and_its_marker_reads() {
+    // CommonMark: an indented code block cannot interrupt a paragraph.
     let m = text_of(&finish());
     live_in(&format!("para\n    {m}"));
 }
 
 #[test]
-fn an_indented_line_continuing_a_list_item_is_not_code() {
+fn an_indented_line_in_a_list_item_is_the_item_s_text_as_before() {
     let m = text_of(&finish());
     live_in(&format!("- item\n\n    {m}"));
+    // A paragraph that ends the list makes the next indented line code.
+    dead_in(&format!("- item\n\npara\n\n    {m}"));
 }
 
-/// A known departure, as in tehas's reader: a code span that crosses a
-/// line end is read as no span, so a marker inside one reads.
+/// A known departure: a code span that crosses a line end is read as no
+/// span, so a marker inside one reads.
 #[test]
-fn a_code_span_across_two_lines_is_a_known_departure() {
+fn a_code_span_across_line_ends_is_a_known_departure_and_reads_as_no_span() {
     let m = text_of(&finish());
     live_in(&format!("a `x\nb {m} `"));
+}
+
+#[test]
+fn a_text_ending_in_a_quote_reads_back_with_its_markers_after_it() {
+    let q = Marker::Question {
+        kind: QuestionKind::Park,
+        blueprint: no(7),
+        turn: NonZeroU32::new(1).unwrap(),
+    };
+    let body = format!(
+        "Said:\n> quoted\n\n{}\n{}",
+        text_of(&Marker::HoldCleared),
+        text_of(&q)
+    );
+    assert_eq!(
+        read(&body, Some(no(7))).markers,
+        vec![Marker::HoldCleared, q]
+    );
+}
+
+#[test]
+fn a_first_line_marker_before_an_indented_text_reads_back() {
+    let body = format!("{}\n    indented first line\nmore", text_of(&finish()));
+    let back = read(&body, Some(no(7)));
+    assert_eq!(back.markers, vec![finish()]);
+    assert_eq!(back.text, "    indented first line\nmore");
 }
 
 #[test]
