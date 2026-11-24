@@ -1345,6 +1345,25 @@ No public name of the surface changes. `file_issue::Tracker`,
 are in `retired.names`. No `factory-api` item changes, so the end-to-end
 tests are not affected.
 
+### The batch millwright reads the App's login through tehas's ports
+
+`industry millwright` reads the App's login, the account the factories
+without an App of their own post as, through the adapter's
+`Identity::me`, as the batch run's agent on the first factory's site (I4
+slice 21's millwright glue). Before, it was the App's setup through the
+host's runner (`provision::github::login`, `Runner::app_login`, since slice
+22c), which reads `GET /app`.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The App's login | behaviour | Operators. Read as the App's bot account: `GET /app` with the App's key, then the bot account `<slug>[bot]` by its login, which the adapter checks is a bot of the id it knows, so a later read of the run tells the App's own comments by id. A failure stops the run before any factory, as before, in our words: `the App's account: <outcome>` |
+| A factory with an App of its own | none | As slice 14 left it: the run acts as industry's App on every factory's site, its agent token minted over that repository alone, and reads the factory's own App's bot account by its login (`Identity::account_by_login`), so its comments are told by id. The factory's own App's key is in its own layer, so the run never acts as that App, and no token over several repositories (`token_over`) is minted |
+
+No public name of the surface changes. `millwright::act_as` takes the
+first factory's site in place of a runner and the App; it is not in the
+surface. `provision::github::login` stays for provision's own callers. No `factory-api` item changes, so the end-to-end tests are not
+affected.
+
 ### om's field reports file through tehas's ports
 
 `industry om intake` reads, files and raises field reports through
