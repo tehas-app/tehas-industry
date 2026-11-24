@@ -27,6 +27,9 @@ tehas's `refactor/coding-standard-v2`:
   (`plugins-v2-five-decisions-2026-11-24.md`).
 
 Where these differ, the stricter reading is taken and listed under "Open".
+The hook and grant shapes here follow tehas's plugin specification for 2.1
+once it exists. The values on this page (an `after` hook's 60 to 600
+seconds, a `before` hook's 30 to 300) are 1.x's, as tehas#3166 left them.
 Industry's events themselves are in `docs/specs/2026-11-23-industry-events.md`.
 
 ## The words
@@ -203,8 +206,9 @@ Neither is a 2.0 change.
 
 ## Open
 
-- **The gate's answer under the operator.** tehas's spec writes the answer
-  to `/out/_tehas/answer.json`; plugin spec v2 has no `/out` file for a
-  hook yet. The shape (`gate-answer.schema.json`) holds either way; where
-  the runner reads it is tehas's.
+- **The gate's answer under the operator.** tehas's events spec no longer
+  names a place for the answer: tehas#3166 dropped
+  `/out/_tehas/answer.json`, and 2.1's plugin specification will say where
+  a listener writes it. The shape (`gate-answer.schema.json`) holds either
+  way; where the runner reads it is tehas's.
 - **Industry's events to plugins.** Not specified. A surface request first.
