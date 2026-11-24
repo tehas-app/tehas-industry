@@ -41,6 +41,7 @@ queue = { path = "../queue" }
 remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
 github-client = { path = "../github-client" }
+tehas-ports.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]

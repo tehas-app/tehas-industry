@@ -224,7 +224,7 @@ fn a_comment_of_someone_who_cannot_write_answers_nothing() {
 fn the_factorys_and_the_millwrights_own_comments_answer_nothing() {
     // Machine comments about another ticket: no answer, and nothing that
     // moves this ticket's ask on.
-    let park = "<!-- tehas:park issue=9 step=build kind=stop provider=0 sig=x -->\nStopped.";
+    let park = "<!-- tehas:park issue=9 step=build kind=stop provider=0 sig=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -->\nStopped.";
     let retry = "<!-- tehas:millwright issue=9 action=retry -->\nAgain.";
     let i = parked(
         431,
@@ -244,7 +244,7 @@ fn an_ask_the_millwright_has_moved_past_waits_on_nobody() {
     // The millwright reads an answer only to its last decision since the
     // last park (facts.rs): a later decision, or a park of the factory
     // after the ask, leaves the ask with no one to answer it.
-    let park = "<!-- tehas:park issue=431 step=build kind=stop provider=0 sig=x -->\nStopped.";
+    let park = "<!-- tehas:park issue=431 step=build kind=stop provider=0 sig=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -->\nStopped.";
     let retry = "<!-- tehas:millwright issue=431 action=retry -->\nAgain.";
     for later in [park, retry] {
         let i = parked(
@@ -279,7 +279,7 @@ fn a_marker_counts_only_from_the_account_that_writes_it() {
         millwright: "acme-industry[bot]".into(),
         factory: "acme-factory".into(),
     };
-    let park = "<!-- tehas:park issue=431 step=build kind=stop provider=0 sig=x -->\nStopped.";
+    let park = "<!-- tehas:park issue=431 step=build kind=stop provider=0 sig=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -->\nStopped.";
     let mine = said_by("acme-industry", &ask(431));
     // A person who pastes the ask's marker asks nothing.
     let pasted = parked(431, vec![said_by("janit", &ask(431))]);
@@ -466,7 +466,9 @@ fn no_act_of_the_millwright_goes_untold() {
             comment("<!-- tehas:millwright issue=431 action=answer -->\nYes."),
             comment("<!-- tehas:millwright issue=431 action=split -->\nx"),
             comment("A note first.\n<!-- tehas:millwright issue=431 action=retry -->"),
-            comment("Quoted.\n<!-- tehas:millwright issue=431 action=ask -->"),
+            // A marker on a later line reads as one: the adapter's reader
+            // of markers takes no line to be the decision's (slice 14).
+            comment("Asked.\n<!-- tehas:millwright issue=431 action=ask -->"),
         ],
     );
     let what: Vec<String> = obeya::millwright_acts(&i, 431)
@@ -480,7 +482,7 @@ fn no_act_of_the_millwright_goes_untold() {
             "The millwright answered the factory's question.",
             "The millwright commented on this.",
             "The millwright asked the factory to try again.",
-            "The millwright commented on this.",
+            "The millwright asks a question.",
         ]
     );
 }
