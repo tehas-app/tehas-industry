@@ -1,7 +1,8 @@
 //! `cargo xtask config-check --settings <path>`: proves on real settings
 //! that a 1.0.x configuration loads in 2.0 once `industry upgrade` has
-//! rewritten it (plan `docs/plans/2026-11-22-clean-house.md`, "The config
-//! check").
+//! rewritten it, apart from the one exception in `docs/upgrade-2.0.md`
+//! (tehas's old repository name as `release_repo`) (plan
+//! `docs/plans/2026-11-22-clean-house.md`, "The config check").
 //!
 //! Each instance directory under the path (`settings::is_instance`) is
 //! copied whole to a scratch folder and rewritten there with

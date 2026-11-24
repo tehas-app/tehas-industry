@@ -681,7 +681,7 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     let err = take_commit(&at, &source_of(&top, &missing), &key).unwrap_err();
     assert_eq!(
         err,
-        format!("tehas-app/tehas at commit {at} has no host/labels.tsv")
+        format!("tehas-app/tehas-factory at commit {at} has no host/labels.tsv")
     );
     let mut fontless = source.clone();
     fontless.remove("host/fun/IBMPlexSans-400.woff2");

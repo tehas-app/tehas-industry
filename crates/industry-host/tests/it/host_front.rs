@@ -3,8 +3,9 @@
 
 use std::path::Path;
 
-use industry_host::front::{self, Pin, REPO};
+use industry_host::front::{self, Pin};
 use provision::layout::Layout;
+use settings::RELEASE_REPO_DEFAULT as REPO;
 use sha2::{Digest, Sha256};
 
 use crate::common::Host;

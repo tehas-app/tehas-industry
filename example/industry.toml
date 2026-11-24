@@ -12,7 +12,7 @@ app_id = 123456
 kind = "incus"
 user = "tehas"
 # Factories are installed from tehas's signed releases, from the repository
-# release_repo names (tehas-app/tehas unless set): the release's installer,
+# release_repo names (tehas-app/tehas-factory unless set): the release's installer,
 # then `tehas setup`, and `tehas update --to` for an upgrade. A factory made
 # from a checkout of tehas instead, for developing tehas, names the checkout
 # as `platform` in place of release_repo (deploy/README.md).

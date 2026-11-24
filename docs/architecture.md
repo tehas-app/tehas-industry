@@ -96,7 +96,7 @@ or the wrong one.
 | Industry release asset names and repo | provision/src/layout/release.rs (host/release.rs before I7 step 10, industry/src/layout/release.rs before step 12) | scripts/pack-release.sh, deploy/install; fleet/src/releases.rs asks provision since I7 step 12, and its copy (lines 18-38, pinned by a test) went |
 | Service container recipe (boot, filter, sandbox, digest) | none | service-containers wizard.rs, obeya.rs and concierge.rs (industry's before I7 step 13) are near copies (396 differing lines of about 1600), digest four times |
 | Unit ExecStart flags of every binary | deploy/**/*.service | the binaries' own parsers; no test ties them |
-| tehas-app repository names | none | `repo-names` 6: provision/src/layout/release.rs 2 (host/release.rs before I7 step 10; fleet/src/releases.rs's copy went at step 12), industry-host/src/front.rs, settings lib.rs:2334, workshop/src/report.rs, xtask/src/lib.rs |
+| tehas-app repository names | none | `repo-names` 5: provision/src/layout/release.rs 2 (host/release.rs before I7 step 10; fleet/src/releases.rs's copy went at step 12), settings lib.rs 2 (tehas's repository and its old name, which the settings refuse; industry-host/src/front.rs's and xtask/src/lib.rs's copies went in I10), workshop/src/report.rs |
 
 ### Settings and secrets
 
@@ -539,7 +539,7 @@ items stay internal.
 | The host bridge answer | Typed in place of `json!` (I8); its fields and limits stay | the factories' dashboards (tehas), tehas-obeya (its fragment) |
 | The gateway's wire | The records and live.json readers typed (I8); the route, key and header stay | tehas-om (the route and its keys), every model caller |
 | The analytics post, `[warehouse]` | A name change to yokoten would be a 2.0 change; the spec retires "warehouse" while the frozen surface keeps it (surface-1.0.txt:1067,1105,1110,1221) | tehas-yokoten |
-| `tehas-app/tehas` as the release repository, `RELEASE_REPO_DEFAULT` | I10, the rename to tehas-factory | hosts' settings, tehas-e2e, the schemas' ids |
+| `tehas-app/tehas-factory` as the release repository, `RELEASE_REPO_DEFAULT` (it was `tehas-app/tehas`) | Done in I10: the new default, and `settings check` refuses the old name with 78. The host's front and xtask read the same constant. Industry's own schema ids name tehas-industry and do not change | hosts' settings, the end-to-end tests' own copy of the name |
 | Labels industry writes | The contract names acts, not labels (the adapters); `concierge` and the backlog labels (`component:`, `severity:`, `from:millwright`, `untriaged`) are unclassified today; `om` labels are building | tehas, the skills, people reading GitHub |
 | `industry status --json` | Expected to stay; `wire::status::View` embeds factory-api's `Versions` and queue's line `Record`, so a domain refactor can change it without a schema change. Worth a guard | Obeya, dashboards, the skills, the gate's `status --json` |
 | The commands and exit statuses | Exit literals named (I7); no change of meaning expected | the skills (`skills/millwright/scripts`), operators |
