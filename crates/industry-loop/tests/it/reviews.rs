@@ -16,8 +16,9 @@ use tehas_ports::fake::{
     Asked, BlueprintsOp, BoardOp, FakeSite, Fault, Faulty, IdentityOp, MemoryTokens, Op, World,
 };
 use tehas_ports::{
-    Actor, At, Body, Branch, Caller, ChangeDigest, ChangeItem, ChangeNo, ChangeState, CommitId,
-    Covers, Mark, Mergeable, NewChange, NotMergeable, Pool, Scope, Site, SiteId, State, WebLink,
+    Actor, At, Body, Branch, Caller, ChangeDigest, ChangeItem, ChangeNo, ChangeState, CloseReason,
+    CommitId, Covers, Mark, Mergeable, NewChange, NotMergeable, Pool, Scope, Site, SiteId, State,
+    WebLink,
 };
 
 /// The login the fake World's factory account has.
@@ -47,6 +48,7 @@ fn open(n: u64, branch: &str, ours: bool, own: Vec<Mark>, issue: Option<(u64, Ve
             .into_iter()
             .map(|(number, marks)| Closing {
                 number,
+                open: true,
                 marks,
                 labels: Default::default(),
                 paths: Vec::new(),
@@ -414,6 +416,46 @@ async fn more_than_one_read_takes_is_no_count_and_no_list() {
     let e = read.count.clone().unwrap_err();
     assert!(e.contains("more than 100 open pull requests"), "{e}");
     assert!(read.pulls.is_empty());
+}
+
+/// #1486: the read carries whether each issue a pull request closes is
+/// open, so a conflicting pull request whose issue has closed is never
+/// asked a refresh.
+#[tokio::test]
+async fn a_closed_issue_is_read_as_closed_and_its_pull_request_not_asked() {
+    let world = World::new()
+        .ticket(1, |t| {
+            t.mark(Mark::State(State::AwaitingMerge))
+                .closed(CloseReason::Done)
+        })
+        .change(11, "feature/issue-1", |c| c.closes(1));
+    let (mut r, _) = reader(Arc::new(FakeSite::new(&world)), tokens(&world));
+    let s = settings_with(Some(3));
+    let mut reads = BTreeMap::new();
+    read_once(&mut r, &s, &mut reads, world.now().secs(), &[]).await;
+    let read = &reads["web"];
+    let [p] = read.pulls.as_slice() else {
+        panic!("one pull request: {read:?}");
+    };
+    assert_eq!(p.closes.len(), 1, "{p:?}");
+    assert!(!p.closes[0].open, "{p:?}");
+    let conflict = Open {
+        merge_state: Mergeable::No(NotMergeable::Conflict),
+        ..p.clone()
+    };
+    let mut open = conflict.clone();
+    open.closes[0].open = true;
+    let line = Line {
+        busy: Vec::new(),
+        ordered: true,
+    };
+    let now = world.now().secs();
+    assert!(
+        decide(&[conflict], &BTreeMap::new(), &line, now)
+            .asks
+            .is_empty()
+    );
+    assert_eq!(decide(&[open], &BTreeMap::new(), &line, now).asks.len(), 1);
 }
 
 /// A pull request past the files one read takes may change anything; the

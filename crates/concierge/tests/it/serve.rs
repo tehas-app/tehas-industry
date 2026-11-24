@@ -13,6 +13,7 @@ use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use concierge::store::{self, Kind, Secret, Store};
@@ -189,9 +190,20 @@ fn stats_with_no_store_exits_78() {
     assert!(!d.path().join("state").join("concierge.db").exists());
 }
 
+/// How long the service has to say it listens. Starting under load is slow.
+const START: Duration = Duration::from_secs(60);
+/// How long the service has to say what a test waits for once it listens.
+/// A line that comes ends the wait at once, so this is only ever waited out
+/// by a service that went wrong.
+const SAY: Duration = Duration::from_secs(20);
+
 struct Server {
     child: Child,
-    said: Option<std::thread::JoinHandle<String>>,
+    /// Each line the service writes to stderr, as it comes.
+    lines: Receiver<String>,
+    /// Every stderr line read so far, each with whether a wait has
+    /// already taken it.
+    seen: Vec<(String, bool)>,
 }
 
 impl Server {
@@ -212,28 +224,23 @@ impl Server {
                 .spawn()
                 .unwrap();
             let stderr = child.stderr.take().unwrap();
-            let (tx, rx) = std::sync::mpsc::channel();
-            let said = std::thread::spawn(move || {
-                let mut text = String::new();
+            let (tx, lines) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    if line.contains("listening") {
-                        let _ = tx.send(true);
+                    if tx.send(line).is_err() {
+                        return;
                     }
-                    text.push_str(&line);
-                    text.push('\n');
                 }
-                let _ = tx.send(false);
-                text
             });
             let mut server = Server {
                 child,
-                said: Some(said),
+                lines,
+                seen: Vec::new(),
             };
-            match rx.recv_timeout(Duration::from_secs(60)) {
-                Ok(true) => return (server, port),
-                Ok(false) => last = server.said(),
-                Err(_) => panic!("the service never said it listens"),
+            if server.saw("listening", START) {
+                return (server, port);
             }
+            last = server.said();
             if !last.contains("listen:") {
                 break;
             }
@@ -241,14 +248,64 @@ impl Server {
         panic!("the service did not start: {last}");
     }
 
+    /// True once a line holds `what`, for at most `bound`. Each line is
+    /// kept as it is read, so a line that came while an earlier wait read
+    /// on is still found here; each line ends one wait only. False when
+    /// the service stopped or the bound went first.
+    fn saw(&mut self, what: &str, bound: Duration) -> bool {
+        if let Some(line) = self
+            .seen
+            .iter_mut()
+            .find(|(line, taken)| !*taken && line.contains(what))
+        {
+            line.1 = true;
+            return true;
+        }
+        let end = Instant::now() + bound;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    let found = line.contains(what);
+                    self.seen.push((line, found));
+                    if found {
+                        return true;
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// All of stderr read so far, one line each.
+    fn text(&self) -> String {
+        self.seen
+            .iter()
+            .map(|(line, _)| format!("{line}\n"))
+            .collect()
+    }
+
+    /// Waits for the service to say `what`: the readiness signal of a step
+    /// that happens inside it, in place of asking until it seems done.
+    fn wait_for(&mut self, what: &str) {
+        assert!(
+            self.saw(what, SAY),
+            "the service never said {what:?}: {}",
+            self.text()
+        );
+    }
+
     /// Stops the service and returns all it wrote to stderr.
     fn said(&mut self) -> String {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        self.said
-            .take()
-            .map(|t| t.join().unwrap())
-            .unwrap_or_default()
+        // The pipe closes with the process, which ends the reader.
+        while let Ok(line) = self.lines.recv() {
+            self.seen.push((line, false));
+        }
+        let text = self.text();
+        self.seen.clear();
+        text
     }
 }
 
@@ -275,17 +332,6 @@ fn ask(port: u16, head: &str, body: &str) -> Option<(u16, String)> {
     Some((status, body.to_owned()))
 }
 
-fn until<T>(what: &str, mut got: impl FnMut() -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < end {
-        if let Some(v) = got() {
-            return v;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("{what}");
-}
-
 fn answers(config: &Path, wait: &str) -> Output {
     run(&[
         "answers".to_owned(),
@@ -302,8 +348,10 @@ fn answers_is_0_once_the_service_answers() {
     let (_server, _) = Server::start(
         d.path(),
         |port| config(port, "http://127.0.0.1:1", "http://127.0.0.1:1/mcp"),
-        &[],
+        &["--github-api".to_owned(), "http://127.0.0.1:1".to_owned()],
     );
+    // It said it listens, so the first question is answered: the wait is
+    // only a bound.
     let out = answers(&d.path().join("config.json"), "20");
     assert_eq!(out.status.code(), Some(0), "{out:?}");
 }
@@ -379,16 +427,17 @@ fn a_start_ends_a_turn_the_last_stop_cut() {
     secret(d.path(), GATEWAY_FILE, "a-gateway-key", 0o600);
     secret(d.path(), MCP_FILE, fake_mcp::KEY, 0o600);
     let github_api = ["--github-api".to_owned(), github.url.clone()];
-    let (_server, port) = Server::start(
+    let (mut server, port) = Server::start(
         d.path(),
         |port| config(port, &gateway.url, &mcp.url),
         &github_api,
     );
+    // Every factory starts closed, and the first round of the gate opens it.
+    server.wait_for(&format!("{F} gate open"));
 
     let lines = format!("GET /f/{F}/lines HTTP/1.1\r\nAuthorization: Bearer {secret_text}");
-    let (_, answer) = until("the gate never opened", || {
-        ask(port, &lines, "").filter(|(s, _)| *s == 200)
-    });
+    let (status, answer) = ask(port, &lines, "").unwrap();
+    assert_eq!(status, 200, "{answer}");
     let v: Value = serde_json::from_str(&answer).unwrap();
     assert_eq!(v["lines"][1]["kind"], "note", "chat {id}: {v}");
     assert_eq!(v["thinking"], false);
@@ -425,18 +474,20 @@ fn a_message_goes_through_the_program() {
         &github_api,
     );
 
-    until("the service never answered", || {
-        ask(port, "GET /health HTTP/1.1", "").filter(|(s, _)| *s == 200)
-    });
+    let (status, _) = ask(port, "GET /health HTTP/1.1", "").unwrap();
+    assert_eq!(status, 200);
+    // Every factory starts closed, and the first round of the gate opens it.
+    server.wait_for(&format!("{F} gate open"));
     let marker = "a-marker-from-the-visitor";
     let body = json!({"text": marker}).to_string();
     let message = format!(
         "POST /f/{F}/messages HTTP/1.1\r\nContent-Type: application/json\r\nx-visitor: 203.0.113.7"
     );
-    // Every factory starts closed, and the first round of the gate opens it.
-    let (_, opened) = until("the gate never opened", || {
-        ask(port, &message, &body).filter(|(s, _)| *s == 202)
-    });
+    let (status, opened) = ask(port, &message, &body).unwrap();
+    assert_eq!(status, 202, "{opened}");
+    // The reply is stored before the turn says so, so the read that follows
+    // has it at once and the log has the line when the service is stopped.
+    server.wait_for(&format!("{F} replied"));
     let secret_text = serde_json::from_str::<Value>(&opened).unwrap()["secret"]
         .as_str()
         .unwrap()
