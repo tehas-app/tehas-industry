@@ -612,16 +612,25 @@ impl AnswerAsk {
         // Only a person's answer by `tehas answer` is the one asked for: an
         // answer a plugin gave, or one of a kind industry does not know, is
         // never taken as this person's.
-        let same = answer.issue == self.issue
+        let same_but_kind = answer.issue == self.issue
             && r.how == How::Answer
-            && answer.question.kind == self.choice.asks()
             && r.choice == self.choice.recorded()
             && r.by.eq_ignore_ascii_case(&self.by)
             && match self.choice {
                 Choice::Option(k) => r.option == Some(k),
                 _ => true,
             };
-        if !same {
+        // The answer asked, recorded to a question industry cannot tell is
+        // the one it answered: said apart, so it is not taken for another
+        // person's answer.
+        if same_but_kind && answer.question.kind == QuestionKind::Unknown {
+            return Err(format!(
+                "tehas answer: it recorded #{} {} to a question of a kind industry does not know",
+                self.issue,
+                self.choice.word().unwrap_or_else(|| "--text".to_owned())
+            ));
+        }
+        if !(same_but_kind && answer.question.kind == self.choice.asks()) {
             return Err(format!(
                 "tehas answer: it recorded another answer than #{} {}",
                 self.issue,
@@ -690,14 +699,20 @@ pub(crate) struct AnswerQuestion {
     pub(crate) kind: QuestionKind,
 }
 
-/// The kind of question that waits on an issue.
+/// The kind of question that waits on an issue. A kind tehas adds reads as
+/// [`QuestionKind::Unknown`], not as an error (docs/contract.md, "Rules for
+/// readers and writers"): its question still reads, and offers no choice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum QuestionKind {
     /// A stopped ticket's.
     Park,
     /// A planning session's.
     Plan,
+    /// A kind industry does not know. It is written back as `unknown`.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What tehas recorded.
@@ -714,9 +729,11 @@ pub(crate) struct AnswerRecord {
     pub(crate) at: DateTime<Utc>,
 }
 
-/// A choice as tehas records it, with no option number.
+/// A choice as tehas records it, with no option number. A word industry
+/// does not know reads as `Unknown`, which is no choice industry asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub(crate) enum ChoiceWord {
     Retry,
     RetryText,
@@ -725,6 +742,8 @@ pub(crate) enum ChoiceWord {
     Update,
     End,
     Text,
+    #[serde(other)]
+    Unknown,
 }
 
 /// How the answer was given: `answer`, a person's by `tehas answer`, or a
@@ -748,14 +767,20 @@ impl Answered {
     pub(crate) fn parse(json: &str) -> Result<Self, crate::Error> {
         let a: Answered = serde_json::from_str(json)?;
         let r = &a.answer;
-        let numbered = matches!(r.choice, ChoiceWord::Option | ChoiceWord::Update);
+        // Whether a word industry does not know takes an option number is
+        // not known, so it may come with one or without.
+        let numbered = match r.choice {
+            ChoiceWord::Option | ChoiceWord::Update => Some(true),
+            ChoiceWord::Unknown => None,
+            _ => Some(false),
+        };
         let problem = if a.issue == 0 {
             Some("issue 0")
         } else if a.question.id == 0 {
             Some("question id 0")
         } else if r.by.is_empty() || r.by.len() > LOGIN_MAX {
             Some("by is no account name")
-        } else if numbered != r.option.is_some() {
+        } else if numbered.is_some_and(|n| n != r.option.is_some()) {
             Some("an option number where none belongs, or none where one does")
         } else if r.option.is_some_and(|k| !(1..=OPTION_MAX).contains(&k)) {
             Some("an option out of range")
@@ -818,7 +843,17 @@ struct QuestionWire {
     comment: Option<u64>,
     #[serde(rename = "askedAt")]
     asked_at: DateTime<Utc>,
-    choices: Vec<Offered>,
+    choices: Vec<Item>,
+}
+
+/// One item of a question's choices as JSON gives it: a choice in version
+/// 1's shape, or anything else, which a question of a kind industry does
+/// not know may list and is passed over unread.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Item {
+    V1(OfferedWire),
+    Other(serde::de::IgnoredAny),
 }
 
 impl TryFrom<QuestionWire> for Question {
@@ -832,21 +867,33 @@ impl TryFrom<QuestionWire> for Question {
 impl Question {
     /// The question `w` holds, when it is one tehas would give: an issue
     /// and an id from 1, and choices of its own kind, each offered once.
-    /// The one check of a question, whichever way it is read.
+    /// A question of a kind industry does not know reads with no choice:
+    /// every item it lists, of any shape, is passed over, never pressed. The one check of a
+    /// question, whichever way it is read.
     fn checked(w: QuestionWire) -> Result<Question, String> {
+        let choices = match w.kind {
+            QuestionKind::Unknown => Vec::new(),
+            _ => w
+                .choices
+                .into_iter()
+                .map(|item| match item {
+                    Item::V1(o) => Offered::try_from(o),
+                    Item::Other(_) => Err("a choice that is no label and word".to_owned()),
+                })
+                .collect::<Result<Vec<Offered>, String>>()?,
+        };
         let problem = if w.issue == 0 {
             Some("issue 0")
         } else if w.id == 0 {
             Some("question id 0")
         } else if w.comment == Some(0) {
             Some("comment id 0")
-        } else if w.choices.iter().any(|c| c.choice.asks() != w.kind) {
+        } else if choices.iter().any(|c| c.choice.asks() != w.kind) {
             Some("a choice of another kind of question")
-        } else if w
-            .choices
+        } else if choices
             .iter()
             .enumerate()
-            .any(|(i, c)| w.choices[..i].iter().any(|o| o.choice == c.choice))
+            .any(|(i, c)| choices[..i].iter().any(|o| o.choice == c.choice))
         {
             Some("a choice offered twice")
         } else {
@@ -860,7 +907,7 @@ impl Question {
                 kind: w.kind,
                 comment: w.comment,
                 asked_at: w.asked_at,
-                choices: w.choices,
+                choices,
             }),
         }
     }
@@ -890,6 +937,7 @@ impl Question {
 
     /// Exactly the choices it offers, in the order it lists them. An answer
     /// in words, which a planning question always takes, is not among them.
+    /// None for a question of [`QuestionKind::Unknown`].
     pub fn choices(&self) -> &[Offered] {
         &self.choices
     }
@@ -971,7 +1019,7 @@ struct PrintedQuestion {
     comment: Option<u64>,
     #[serde(rename = "askedAt")]
     asked_at: DateTime<Utc>,
-    choices: Vec<Offered>,
+    choices: Vec<Item>,
 }
 
 impl QuestionOutcome {

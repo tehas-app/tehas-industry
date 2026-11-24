@@ -10,17 +10,21 @@ use serde_json::json;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::laws;
 use tehas_ports::{
-    Act, Actor, Body, Colour, Filter, Mark, MarkName, MarkSpec, NewTicket, NoBlobs, PortName,
-    Priority, Scope, Site as _, TicketKey, Write, Writer,
+    Act, Actor, BlueprintNo, Body, Colour, Filter, Mark, MarkName, MarkSpec, Marker, MarkerKind,
+    NewTicket, NoBlobs, PortName, Priority, Scope, Site as _, TicketKey, Write, Writer,
 };
 
+use super::super::blueprints::{Take, blueprint_question};
 use super::super::issue_reads::{Items, Var, of_item};
+use super::super::marker_write;
 use super::super::replay::{Exchange, Heard, Step};
 use super::super::site::GitHub;
 use super::super::ticket_writes::{LABEL, LABELS_FIELDS};
 use super::super::tickets::{list_question, narrow, ticket_question};
-use super::super::words::mark_name;
+use super::super::words::{mark_name, marker_row_of};
 use super::issues::*;
+use super::writes::rest;
+use super::writes_more::{edited, held_step};
 use super::{C, REPO_PATH};
 
 fn key(n: u64) -> TicketKey {
@@ -175,5 +179,46 @@ fn a_cycle_marks_and_closes_no_ticket() {
         );
         assert_eq!(law, Ok(()));
     }
+    all_played(&player);
+}
+
+/// The blueprint read a marker law makes of issue `n`, answered with a
+/// body of `text`.
+fn blueprint_step(n: u64, text: &str) -> Step {
+    let mut i = Issue::new(n);
+    i.body = text.to_owned();
+    step(
+        body(
+            &blueprint_question(Take::Last { n: 0, cut: true }),
+            &vars(Some(n), None),
+        ),
+        ok(one(i.json())),
+    )
+}
+
+/// The edit the law makes keeps the unreadable question and the hold's
+/// clearing byte for byte where they stand, the text replaced in place
+/// around them: the read, the edit's own read at the revision, one PATCH
+/// of exactly that body, and the read after.
+#[test]
+fn an_unreadable_marker_is_kept() {
+    let bad = marker_row_of(&MarkerKind::Question).unwrap().open;
+    let hold = marker_write::render(&Marker::HoldCleared).unwrap();
+    let was = format!("Words.\r\n\r\n{bad}\r\n{hold}");
+    let now = format!("Words.\n\nEdited.\r\n\r\n{bad}\r\n{hold}");
+    let (site, player) = played(vec![
+        blueprint_step(7, &was),
+        held_step(7, "Ticket 7", &was),
+        rest(
+            "PATCH",
+            format!("{REPO_PATH}/issues/7"),
+            Some(json!({ "body": now }).to_string()),
+            edited(7, "Ticket 7", &now),
+        ),
+        blueprint_step(7, &now),
+    ]);
+    let mut h = handle(&site, Scope::Full);
+    let law = laws::markers::an_unreadable_marker_is_kept(&mut h, BlueprintNo::new(7).unwrap());
+    assert_eq!(law, Ok(()));
     all_played(&player);
 }

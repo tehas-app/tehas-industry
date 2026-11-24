@@ -90,6 +90,21 @@ impl Verdict {
     pub fn passed(&self) -> bool {
         self.title.starts_with("PASS")
     }
+
+    /// The report's failed checks (`FAIL  <name>: <why>`), repeated at the
+    /// end of a failing page's panic: the gate keeps only the last lines of
+    /// a test's output, and a long report would push them out.
+    pub fn failed(&self) -> String {
+        let failed: Vec<&str> = self
+            .report
+            .lines()
+            .filter(|l| l.starts_with("FAIL"))
+            .collect();
+        if failed.is_empty() {
+            return "no check said FAIL".to_owned();
+        }
+        format!("failed:\n{}", failed.join("\n"))
+    }
 }
 
 /// The page at `page` (relative to the workspace root, with any query) in a
@@ -102,9 +117,10 @@ pub fn run_page(page: &str, width: u32, height: u32) -> Option<Verdict> {
     let verdict = open_page(page, width, height)?;
     assert!(
         verdict.passed(),
-        "{page} at {width}x{height}: {}\n{}",
+        "{page} at {width}x{height}: {}\n{}\n{}",
         verdict.title,
-        verdict.report
+        verdict.report,
+        verdict.failed()
     );
     Some(verdict)
 }
