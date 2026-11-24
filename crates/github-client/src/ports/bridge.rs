@@ -99,7 +99,7 @@ impl Handles {
     }
 
     /// A code host writes handle for `by` (slice 16, the millwright's
-    /// `titles`).
+    /// `titles`; slice 22c, the fleet's pull request).
     pub fn code_host_writes(&self, by: &Actor) -> Got<Box<dyn CodeHostWrites + Send>> {
         self.site.code_host_writes(by, self.caller)
     }
@@ -133,11 +133,6 @@ impl Handles {
     /// (slice 15).
     pub fn blueprint_writes(&self, by: &Actor) -> Got<Box<dyn BlueprintWrites + Send>> {
         self.site.blueprint_writes(by, self.caller)
-    }
-
-    /// A code host writes handle for `by`.
-    pub fn code_host_writes(&self, by: &Actor) -> Got<Box<dyn CodeHostWrites + Send>> {
-        self.site.code_host_writes(by, self.caller)
     }
 }
 
