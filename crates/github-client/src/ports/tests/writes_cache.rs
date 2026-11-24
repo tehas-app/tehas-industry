@@ -332,6 +332,8 @@ mod more {
         all_played(&player);
         assert!(c.kept(&queue_key(), EPICS_REUSE).is_none());
     }
+}
+
 /// The queue's read as the board asks it, answered with two open tickets.
 fn open_step() -> Step {
     let ask = queue_ask();
