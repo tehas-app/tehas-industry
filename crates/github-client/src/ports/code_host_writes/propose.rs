@@ -488,7 +488,9 @@ impl Handle {
                 .keyring
                 .login(key)
                 .is_some_and(|mine| login(&mine).0 == login(&a.login).0),
-            Cred::Deploy(_) | Cred::Anonymous => false,
+            // The operator's login is not read, and the operator is never
+            // ours: no commit is told as theirs.
+            Cred::Operator(_) | Cred::Deploy(_) | Cred::Anonymous => false,
         }
     }
 
