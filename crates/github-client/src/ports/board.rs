@@ -38,11 +38,30 @@
 //! nested.
 //!
 //! `open_changes` is answered for a filter `CodeHost::changes` answers,
-//! with each change's files (REST, asked again with their ETag), the
-//! blueprints it closes with their tickets, and the open changes that
-//! close the same blueprints. An ask of each change's activity is
-//! `Refused(Unsupported)` before any request: the code host's events are
-//! not read yet (slice 4 answers `activity` the same way).
+//! with each change's files, the blueprints it closes with their tickets,
+//! and the open changes that close the same blueprints. Files and closing
+//! blueprints asked are read inside the list's own pages, as 1.x's reviews
+//! read did: pages of `PARTS_PAGE`, each change with its first files (one
+//! past the ask's bound, at most `FILES_IN_LIST`) and its first
+//! `CLOSING_IN_LIST` closing issues, their marks with them. A change whose page holds less than the whole of
+//! a part (more files or closing issues than it gives) has that part read
+//! apart, for that change alone: its files by REST (asked again with their
+//! ETag), its blueprints by one question of several. A filter of numbers,
+//! which is not read in pages, reads every change's parts apart. Files
+//! from the page are not kept with an ETag: they come with the head they
+//! belong to, and a GraphQL page has no ETag to ask again with. The
+//! closing issues are asked twice on purpose: the digest's own count of
+//! a hundred, by number, names what a change closes for every caller and
+//! for siblings; the page's five carry what a blueprint is read with, and
+//! are taken only where they are the digest's, told by the repository's
+//! id. Pages with the parts that fail as a passing outage, an answer that
+//! does not read (GitHub's resource limits, a part null with its error)
+//! or a list that moved are read again light, as slice 9 read them: the
+//! answer is never kept, as no `open_changes` answer is. The pages stop at
+//! the same thousand changes as the light list's, forty of 25. An ask of
+//! each change's activity is `Refused(Unsupported)` before any request: the
+//! code host's events are not read yet (slice 4 answers `activity` the
+//! same way).
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -59,7 +78,7 @@ use tehas_ports::{
 
 use super::blueprints::{BlueprintNode, Take, comments_page, edited};
 use super::board_cache::{self, BoardCache, Served};
-use super::code_host::changes::{Node as PullNode, changes_query, read_whole};
+use super::code_host::changes::{Node as PullNode, Paged, changes_query, read_whole};
 use super::issue_reads::{
     self, ACCOUNT, ByNumber, CUT, INCONSISTENT, Items, MALFORMED, Page, Typed, Var, account, alias,
     at, of_item, of_items, project_vars, revision,
@@ -97,6 +116,22 @@ pub(crate) const OPEN_PULLS: u32 = 1000;
 
 /// The files one REST page of a change gives.
 pub(crate) const FILES_PAGE: u32 = 100;
+
+/// The open changes one page of `open_changes` asks when it asks their
+/// files or closing blueprints with them, as 1.x's reviews read: GitHub
+/// prices the closing issues' labels by the page's size, so a page of 25
+/// costs 4 points where one of 100 would cost 14.
+pub(crate) const PARTS_PAGE: usize = 25;
+
+/// The most files of each change the list's page asks: the most one
+/// GitHub connection gives. It asks one past the ask's bound where that
+/// is fewer, so a change past the bound is cut from the page alone; a
+/// change with more files than the page holds has them read by REST.
+pub(crate) const FILES_IN_LIST: u32 = 100;
+
+/// The closing issues of each change the list's page asks, as 1.x's five.
+/// A change that closes more has its blueprints read apart.
+pub(crate) const CLOSING_IN_LIST: usize = 5;
 
 /// The queue's history, workshop-sync's last hundred label events, asked
 /// per kind so a burst of unmarks cuts no mark out (P3's per-kind windows).
@@ -295,15 +330,39 @@ pub(crate) fn item_question(ask: &BoardAsk, closers: Closers) -> String {
 /// The question `open_changes` asks of the blueprints a change closes,
 /// each with its ticket's digest, by number.
 pub(crate) fn closing_question(count: usize) -> String {
+    of_items(count, &closing_fields())
+}
+
+/// What is asked of a blueprint a change closes: its ticket's digest, its
+/// edit and its last comment's page, read as `Depth::Cut { notes: 0 }`.
+fn closing_fields() -> String {
     let take = Take::of(Depth::Cut { notes: 0 });
-    of_items(
-        count,
-        &format!(
-            "{} lastEditedAt authorAssociation editor {{ {ACCOUNT} }} {}",
-            digest_fields(),
-            comments_page(&take.first_page())
-        ),
+    format!(
+        "{} lastEditedAt authorAssociation editor {{ {ACCOUNT} }} {}",
+        digest_fields(),
+        comments_page(&take.first_page())
     )
+}
+
+/// What the list's page of `open_changes` asks of each change beside its
+/// digest: its first files when `files` bounds them (one past the bound,
+/// at most `FILES_IN_LIST`), its first closing issues with what
+/// `closing_question` asks of each when `closing`.
+pub(crate) fn parts_fields(files: Option<Bound>, closing: bool) -> String {
+    let mut parts = Vec::new();
+    if let Some(each) = files {
+        let first = each.get().saturating_add(1).min(FILES_IN_LIST);
+        parts.push(format!(
+            "files(first: {first}) {{ totalCount nodes {{ path additions deletions }} }}"
+        ));
+    }
+    if closing {
+        parts.push(format!(
+            "closing: closingIssuesReferences(first: {CLOSING_IN_LIST}) {{ totalCount nodes {{ __typename number repository {{ databaseId nameWithOwner }} {} }} }}",
+            closing_fields()
+        ));
+    }
+    parts.join(" ")
 }
 
 /// The REST path of page `page` of a change's files.
@@ -454,6 +513,93 @@ struct FileNode {
     filename: String,
     additions: u32,
     deletions: u32,
+}
+
+/// The blueprints a change closes, each with its ticket's digest.
+type Closed = Vec<(Blueprint, Option<TicketDigest>)>;
+
+/// A closing issue of the list's page: its number and its repository's id.
+#[derive(Deserialize)]
+struct ClosingHead {
+    number: u64,
+    repository: HereNode,
+}
+
+/// One file of a change as the list's page gives it.
+#[derive(Deserialize)]
+struct ListedFile {
+    path: String,
+    additions: u32,
+    deletions: u32,
+}
+
+/// A change of the list's page of `open_changes`: slice 4's pull request
+/// and the parts asked beside it.
+#[derive(Deserialize)]
+struct InList {
+    #[serde(flatten)]
+    node: PullNode,
+    #[serde(default)]
+    files: Option<Page<ListedFile>>,
+    #[serde(default)]
+    closing: Option<Page<Typed>>,
+}
+
+/// The parts of one change from the list's page, None where not asked.
+struct Parts {
+    files: Option<Page<ListedFile>>,
+    closing: Option<Page<Typed>>,
+}
+
+impl Paged for InList {
+    type Parts = Parts;
+    fn split(self) -> (PullNode, Parts) {
+        (
+            self.node,
+            Parts {
+                files: self.files,
+                closing: self.closing,
+            },
+        )
+    }
+}
+
+/// Whether a failure of the pages with the parts is one the light list
+/// may answer: a passing outage, an answer that does not read, or a list
+/// that moved. A refusal of the credential, a spent pool or a cut answers
+/// the light list alike, so it is the answer.
+fn light_again(o: &Outcome) -> bool {
+    matches!(o, Outcome::Unavailable { .. }) || *o == MALFORMED || *o == INCONSISTENT
+}
+
+/// A change's files from the list's page: whole when the page holds every
+/// one; `Unread(Cut)` when it holds or counts more than `each`, as the
+/// read apart answers; None when it holds less than the whole (a count
+/// past what it holds, a node missing, no count), so they are read apart.
+fn files_in_list(page: Option<Page<ListedFile>>, each: Bound) -> Got<Option<Whole<ChangedFile>>> {
+    let Some(page) = page else {
+        return Ok(None);
+    };
+    let mut files = Vec::with_capacity(page.nodes.len());
+    let mut missing = false;
+    for f in page.nodes {
+        let Some(f) = f else {
+            missing = true;
+            continue;
+        };
+        let mut file = ChangedFile::new(RepoPath::new(f.path).map_err(|_| MALFORMED)?);
+        file.added = f.additions;
+        file.deleted = f.deletions;
+        files.push(file);
+    }
+    if files.len() > each.get() as usize || page.total_count > Some(u64::from(each.get())) {
+        return Err(CUT);
+    }
+    let held = u64::try_from(files.len()).unwrap_or(u64::MAX);
+    if missing || page.total_count != Some(held) {
+        return Ok(None);
+    }
+    Ok(Some(Whole::new(files)))
 }
 
 /// The changes in the board's order, as much as `window` takes: open first
@@ -1249,33 +1395,131 @@ impl Work {
                 Err(Outcome::NotFound) => continue,
                 Err(o) => return Err(o),
             };
-            let node = match self
-                .items
-                .issue::<serde::de::IgnoredAny>(Some(node.clone_typed()), no.get())
-            {
-                Ok(_) => node,
-                Err(Outcome::NotFound) => continue,
-                Err(o) => return Err(o),
-            };
-            let digest_node: super::tickets::DigestNode = from_node(&node)?;
-            let blueprint_node: BlueprintNode = from_node(&node)?;
-            let digest = self.items.digest(&digest_node)?;
-            let blueprint =
-                self.items
-                    .blueprint_from(*no, Depth::Cut { notes: 0 }, blueprint_node)?;
-            out.push((blueprint, Some(digest)));
+            if let Some(one) = self.closing_one(*no, node)? {
+                out.push(one);
+            }
         }
         Ok(out)
     }
 
+    /// Blueprint `no` with its ticket's digest, from its issue's node,
+    /// None when the node is no issue of this project's.
+    fn closing_one(
+        &mut self,
+        no: BlueprintNo,
+        node: Typed,
+    ) -> Got<Option<(Blueprint, Option<TicketDigest>)>> {
+        match self
+            .items
+            .issue::<serde::de::IgnoredAny>(Some(node.clone_typed()), no.get())
+        {
+            Ok(_) => {}
+            Err(Outcome::NotFound) => return Ok(None),
+            Err(o) => return Err(o),
+        }
+        let digest_node: super::tickets::DigestNode = from_node(&node)?;
+        let blueprint_node: BlueprintNode = from_node(&node)?;
+        let digest = self.items.digest(&digest_node)?;
+        let blueprint = self
+            .items
+            .blueprint_from(no, Depth::Cut { notes: 0 }, blueprint_node)?;
+        Ok(Some((blueprint, Some(digest))))
+    }
+
+    /// The blueprints `here` a change closes, from the closing issues of
+    /// its node in the list's page, each read as `closing_of` reads it.
+    /// None when the page holds less than every closing issue (a count
+    /// past what it holds, a node missing, no count), or when this
+    /// project's issues among them are not `here`: then they are read
+    /// apart. An issue of another repository than `repo` (by its id, as
+    /// `nested_closers` tells them) is left out, as `here` leaves it.
+    fn closing_in_list(
+        &mut self,
+        here: &[BlueprintNo],
+        repo: u64,
+        page: Option<Page<Typed>>,
+    ) -> Got<Option<Closed>> {
+        let Some(page) = page else {
+            return Ok(None);
+        };
+        let held = u64::try_from(page.nodes.len()).unwrap_or(u64::MAX);
+        if page.total_count != Some(held) {
+            return Ok(None);
+        }
+        let mut mine: Vec<(u64, Typed)> = Vec::new();
+        for node in page.nodes {
+            let Some(node) = node else {
+                return Ok(None);
+            };
+            let Ok(head) = from_node::<ClosingHead>(&node) else {
+                return Ok(None);
+            };
+            if head.repository.database_id == repo {
+                mine.push((head.number, node));
+            }
+        }
+        let mut numbers: Vec<u64> = mine.iter().map(|(n, _)| *n).collect();
+        let mut asked: Vec<u64> = here.iter().map(|n| n.get()).collect();
+        numbers.sort_unstable();
+        asked.sort_unstable();
+        if numbers != asked {
+            return Ok(None);
+        }
+        let mut out = Vec::new();
+        for no in here {
+            let Some(at) = mine.iter().position(|(n, _)| *n == no.get()) else {
+                return Ok(None);
+            };
+            let (_, node) = mine.swap_remove(at);
+            if let Some(one) = self.closing_one(*no, node)? {
+                out.push(one);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// The changes `ask` names with what it asks of each: the files and
+    /// closing blueprints in the list's pages, a change whose page holds
+    /// less (or a filter of numbers) read apart. Pages with the parts that
+    /// fail as a passing outage, an answer that does not read (GitHub's
+    /// resource limits, a part null with its error) or a list that moved
+    /// are read again as slice 9 read them: the list alone, every part
+    /// apart.
     fn open_changes_of(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
         if ask.activity.is_some() {
             return Err(Outcome::Refused(Refusal::Unsupported));
         }
-        let changes = self
-            .items
-            .settled(|me| me.h.changes_of(&ask.filter, bound))?
-            .into_items();
+        let in_list = match ask.files.is_some() || ask.closing {
+            true => {
+                let parts = parts_fields(ask.files, ask.closing);
+                let got = self.items.settled(|me| {
+                    me.h.changes_with::<InList>(&ask.filter, bound, PARTS_PAGE, &parts)
+                });
+                match got {
+                    Err(o) if light_again(&o) => {
+                        self.items.h.within()?;
+                        None
+                    }
+                    got => got?,
+                }
+            }
+            false => None,
+        };
+        let (changes, parts, repo): (Vec<ChangeDigest>, Vec<Option<Parts>>, u64) = match in_list {
+            Some(read) => {
+                let (changes, parts) = read.taken.into_iter().map(|(c, p)| (c, Some(p))).unzip();
+                (changes, parts, read.repo)
+            }
+            None => {
+                let changes = self
+                    .items
+                    .settled(|me| me.h.changes_of(&ask.filter, bound))?
+                    .into_items();
+                let parts = changes.iter().map(|_| None).collect();
+                // No page holds a part, so no closer is told by its id.
+                (changes, parts, 0)
+            }
+        };
         let open: Option<Vec<ChangeDigest>> = match ask.siblings {
             None => None,
             Some(_) if ask.filter == ChangeFilter::default() => Some(changes.clone()),
@@ -1289,7 +1533,11 @@ impl Work {
             }
         };
         let mut items = Vec::with_capacity(changes.len());
-        for change in changes {
+        for (change, parts) in changes.into_iter().zip(parts) {
+            let (files_page, closing_page) = match parts {
+                Some(p) => (p.files, p.closing),
+                None => (None, None),
+            };
             let here: Vec<BlueprintNo> = change
                 .closes
                 .iter()
@@ -1299,11 +1547,17 @@ impl Work {
                 })
                 .collect();
             let files = match ask.files {
-                Some(each) => Some(self.files_of(change.no, &change.head_commit, each)?),
+                Some(each) => Some(match files_in_list(files_page, each)? {
+                    Some(files) => files,
+                    None => self.files_of(change.no, &change.head_commit, each)?,
+                }),
                 None => None,
             };
             let closing = match ask.closing {
-                true => self.closing_of(&here)?,
+                true => match self.closing_in_list(&here, repo, closing_page)? {
+                    Some(closing) => closing,
+                    None => self.closing_of(&here)?,
+                },
                 false => Vec::new(),
             };
             let siblings = match (ask.siblings, &open) {

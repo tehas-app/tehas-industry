@@ -12,16 +12,17 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use tehas_ports::{
-    ALL_MAX, Act, Actor, At, Board, BoardAsk, Bound, ChangeFilter, ChangeStates, Depth, Filter,
-    HappenedKind, Mark, MarkName, Marker, MarkerKind, Outcome, Passing, PortName, Sent, TargetId,
-    TicketKey, Tickets, Unread, Window, laws,
+    ALL_MAX, Act, Actor, At, Board, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeStates, Depth,
+    Filter, HappenedKind, Mark, MarkName, Marker, MarkerKind, Outcome, Passing, PortName, Sent,
+    TargetId, TicketKey, Tickets, Unread, Window, laws,
 };
 
 use super::super::board::{
-    CLOSERS_IN_LIST, Closers, OPEN_PAGE, Which, Work, closing_question, item_fields, item_question,
-    list_question, pull_fields, stamp,
+    CLOSERS_IN_LIST, Closers, OPEN_PAGE, PARTS_PAGE, Which, Work, closing_question, item_fields,
+    item_question, list_question, parts_fields, pull_fields, stamp,
 };
 use super::super::board_cache::{BoardCache, Clock};
+use super::super::code_host::changes::pulls_ask;
 use super::super::issue_reads::{Items, Var, several_vars};
 use super::super::marker_text::HOLD;
 use super::super::tickets::{TARGETS, history_question, narrow};
@@ -1048,7 +1049,20 @@ fn target_work_names_the_target_as_targets_does() {
 
 // ----- open_changes -----
 
-fn closing_q(numbers: &[u64]) -> Q {
+/// The question of a page of `open_changes` for `ask` after `after`: the
+/// list's page with the files and closing issues `ask` names in it.
+pub(super) fn parts_q(ask: &ChangeAsk, after: Option<&str>) -> Q {
+    let parts = parts_fields(ask.files, ask.closing);
+    let (query, mut vars) =
+        pulls_ask("acme", "web", &ask.filter, PARTS_PAGE, &parts).expect("a question");
+    if let Some(c) = after {
+        vars.after(c);
+    }
+    Q::ask(&query, &vars)
+}
+
+/// The closing blueprints `numbers` read apart, by one question of several.
+pub(super) fn closing_q(numbers: &[u64]) -> Q {
     Q::Ask(super::super::issue_reads::body(
         &closing_question(numbers.len()),
         &several_vars("acme", "web", numbers),
@@ -1060,10 +1074,6 @@ fn open_changes_give_what_each_closes_by_one_question_of_several() {
     let pulls = page(1, None, &[pr(1, "OPEN", &[], "null")], None);
     let seven = Issue::new(7).json();
     let closing = format!(r#"{{"data":{{"repository":{{"k0":{seven}}}}}}}"#);
-    let p = played(vec![
-        changes_q(&ChangeFilter::default(), None).step(ok(&pulls)),
-        closing_q(&[7]).step(ok(&closing)),
-    ]);
     let ask = tehas_ports::ChangeAsk {
         filter: ChangeFilter::default(),
         files: None,
@@ -1071,6 +1081,11 @@ fn open_changes_give_what_each_closes_by_one_question_of_several() {
         siblings: Some(bound(5)),
         activity: None,
     };
+    // A page that gives no closing issues has them read apart.
+    let p = played(vec![
+        parts_q(&ask, None).step(ok(&pulls)),
+        closing_q(&[7]).step(ok(&closing)),
+    ]);
     let got = work(&p).open_changes(&ask, bound(100)).unwrap();
     p.all_asked();
     let item = &got.items()[0];
@@ -1092,7 +1107,7 @@ fn a_closed_blueprint_not_found_is_left_out_and_any_other_error_fails() {
     };
     let run = |closing: &str| {
         let p = played(vec![
-            changes_q(&ChangeFilter::default(), None).step(ok(&pulls)),
+            parts_q(&ask, None).step(ok(&pulls)),
             closing_q(&[7]).step(ok(closing)),
         ]);
         work(&p)
@@ -1139,15 +1154,17 @@ fn an_ask_of_activity_is_refused_before_any_request() {
 
 #[test]
 fn every_failure_of_open_changes_is_its_outcome() {
-    fn run(p: &Played) -> Result<(), Outcome> {
-        let ask = tehas_ports::ChangeAsk {
+    fn ask() -> ChangeAsk {
+        ChangeAsk {
             filter: ChangeFilter::default(),
             files: None,
             closing: true,
             siblings: None,
             activity: None,
-        };
-        work(p).open_changes(&ask, bound(100)).map(|_| ())
+        }
+    }
+    fn run(p: &Played) -> Result<(), Outcome> {
+        work(p).open_changes(&ask(), bound(100)).map(|_| ())
     }
     let pulls = page(1, None, &[pr(1, "OPEN", &[], "null")], None);
     let closing = format!(
@@ -1157,11 +1174,13 @@ fn every_failure_of_open_changes_is_its_outcome() {
     every_failure(&Read {
         name: "open_changes with what each closes",
         steps: vec![
-            (changes_q(&ChangeFilter::default(), None), ok(&pulls)),
+            (parts_q(&ask(), None), ok(&pulls)),
             (closing_q(&[7]), ok(&closing)),
         ],
         run,
-        unlike: Vec::new(),
+        // A passing failure of the page, or one that does not read, is
+        // read again light (board_changes shows it).
+        unlike: vec![(0, "502"), (0, "late"), (0, "malformed")],
     });
 }
 
