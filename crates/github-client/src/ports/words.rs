@@ -221,6 +221,9 @@ mod tests {
         fn mark_name(&self, mark: &Mark) -> String {
             mark_name(mark)
         }
+        fn marker_text(&self, marker: &Marker) -> String {
+            self.0.marker_text(marker)
+        }
         fn until(&self, until: At) -> Arc<dyn Site> {
             Arc::new(Named(self.0.until(until)))
         }
@@ -241,6 +244,9 @@ mod tests {
                 Cite::Mark(m) => cite_mark(m),
                 other => self.0.cite(other),
             }
+        }
+        fn link(&self, what: &Cite) -> Option<WebLink> {
+            self.0.link(what)
         }
     }
 
@@ -278,6 +284,9 @@ mod tests {
         }
         fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>> {
             self.0.attachments(no)
+        }
+        fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+            self.0.attachments_in(text)
         }
         fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
             self.0.fetch(a, limit, into)
