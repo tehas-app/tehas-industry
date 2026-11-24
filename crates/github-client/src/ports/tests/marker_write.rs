@@ -229,3 +229,84 @@ fn a_hold_naming_tickets_reads_back_its_fields_in_order() {
     let body = write("Held by alice: later", std::slice::from_ref(&m), None).unwrap();
     assert_eq!(read(&body, None).markers, [m]);
 }
+
+/// The markers that restrain the factory: a missed one makes it do more.
+fn restraints() -> Vec<Marker> {
+    let mut out: Vec<Marker> = every_kind()
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                m.kind(),
+                MarkerKind::Question
+                    | MarkerKind::Blocked
+                    | MarkerKind::Declined
+                    | MarkerKind::Park
+                    | MarkerKind::Finish
+                    | MarkerKind::LastAttempt
+                    | MarkerKind::HoldCleared
+            )
+        })
+        .collect();
+    out.push(millwright(MillwrightAction::Ask));
+    out.push(millwright(MillwrightAction::Person));
+    out.push(hold(&[("by", "alice")]));
+    out.push(asked("no-park"));
+    out
+}
+
+/// Texts whose end could swallow what follows them, as a renderer or a
+/// reader reads them.
+fn swallowing_ends() -> Vec<&'static str> {
+    vec![
+        "Before.\n```\nunclosed fence",
+        "Before.\n~~~\nunclosed tilde fence",
+        "Before.\n<div>\nan open block",
+        "Before.\n<pre>\nan open pre block",
+        "Before.\n- a list item",
+        "Before.\n> a quote line",
+        "| a | table |\n| --- | --- |\n| a | row |",
+        "A paragraph with a single ` backtick run",
+        "Before.\n    indented code",
+    ]
+}
+
+/// Every restraint written after any text either reads back live, typed,
+/// in the whole composed body, or is refused: a body whose restraint is
+/// dead is never made. The refused pairs are the ones the whole-body read
+/// back catches.
+#[test]
+fn a_restraint_after_any_text_reads_live_or_is_refused() {
+    let mut refused = Vec::new();
+    for m in restraints() {
+        for text in swallowing_ends() {
+            match write(text, std::slice::from_ref(&m), Some(no(7))) {
+                Ok(body) => {
+                    let back = read(&body, Some(no(7)));
+                    assert!(back.markers.contains(&m), "{m:?} dead in {body:?}");
+                    assert_eq!(back.text, text, "{body:?}");
+                }
+                Err(o) => {
+                    assert_eq!(
+                        o,
+                        tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid),
+                        "{m:?} after {text:?}"
+                    );
+                    refused.push((place(&m), text));
+                }
+            }
+        }
+    }
+    // Only a marker after the text can be swallowed: one on the first
+    // line never is, and an unclosed fence always swallows what follows.
+    assert!(
+        refused.iter().all(|(p, _)| *p != Place::Lead),
+        "{refused:?}"
+    );
+    // Today's reader: only a fence the text leaves open swallows the
+    // marker after it, for every kind placed after the text.
+    assert!(
+        refused.iter().all(|(_, t)| t.contains("fence")),
+        "{refused:?}"
+    );
+    assert!(refused.iter().any(|(_, t)| t.contains("unclosed fence")));
+}
