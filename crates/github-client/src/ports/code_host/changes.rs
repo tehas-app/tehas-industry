@@ -59,14 +59,34 @@ pub(crate) fn node_fields(bodies: bool) -> String {
 /// when `me`, newest updated first when `newest`, else oldest made first,
 /// and each body when `bodies`.
 pub(crate) fn changes_query(me: bool, newest: bool, bodies: bool) -> String {
+    pulls_query(me, newest, bodies, PAGE, "")
+}
+
+/// The pull requests one page of `changes_query` asks.
+pub(crate) const PAGE: usize = 100;
+
+/// `changes_query` with `page` pull requests a page, and `parts` asked of
+/// each beside its digest's fields.
+pub(crate) fn pulls_query(
+    me: bool,
+    newest: bool,
+    bodies: bool,
+    page: usize,
+    parts: &str,
+) -> String {
     let viewer = if me { "viewer { databaseId } " } else { "" };
+    let parts = if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" {parts}")
+    };
     let order = if newest {
         "{field: UPDATED_AT, direction: DESC}"
     } else {
         "{field: CREATED_AT, direction: ASC}"
     };
     format!(
-        "query($owner: String!, $name: String!, $states: [PullRequestState!], $head: String, $labels: [String!], $after: String) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {order}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {} }} }} }} }}",
+        "query($owner: String!, $name: String!, $states: [PullRequestState!], $head: String, $labels: [String!], $after: String) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: {page}, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {order}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {}{parts} }} }} }} }}",
         node_fields(bodies)
     )
 }
@@ -89,6 +109,18 @@ pub(crate) fn changes_ask(
     owner: &str,
     name: &str,
     filter: &ChangeFilter,
+) -> Result<(String, ChangesAsk), Outcome> {
+    pulls_ask(owner, name, filter, PAGE, "")
+}
+
+/// `changes_ask` with `page` pull requests a page and `parts` asked of
+/// each, as `pulls_query` asks them.
+pub(crate) fn pulls_ask(
+    owner: &str,
+    name: &str,
+    filter: &ChangeFilter,
+    page: usize,
+    parts: &str,
 ) -> Result<(String, ChangesAsk), Outcome> {
     let mut labels = Vec::new();
     for mark in &filter.carrying {
@@ -113,10 +145,12 @@ pub(crate) fn changes_ask(
         after: None,
     };
     Ok((
-        changes_query(
+        pulls_query(
             matches!(filter.author, Some(Author::Me)),
             since(filter).is_some(),
             filter.bodies,
+            page,
+            parts,
         ),
         ask,
     ))
@@ -158,10 +192,10 @@ pub(crate) fn mergeable(mergeable: &str, status: &str) -> Mergeable {
 }
 
 #[derive(Deserialize)]
-struct Data {
+struct Data<N> {
     #[serde(default)]
     viewer: Option<Viewer>,
-    repository: Option<Repo>,
+    repository: Option<Repo<N>>,
 }
 
 #[derive(Deserialize)]
@@ -171,11 +205,36 @@ struct Viewer {
 }
 
 #[derive(Deserialize)]
-struct Repo {
+struct Repo<N> {
     #[serde(rename = "databaseId")]
     id: u64,
     #[serde(rename = "pullRequests")]
-    pulls: Connection<Node>,
+    pulls: Connection<N>,
+}
+
+/// A node of a page of pull requests: slice 4's pull request, and what
+/// else the question asked of it.
+pub(crate) trait Paged: serde::de::DeserializeOwned {
+    /// What the node holds beside the pull request.
+    type Parts;
+    fn split(self) -> (Node, Self::Parts);
+}
+
+/// The pull requests a page read took, each with its parts.
+pub(crate) type Taken<P> = Vec<(ChangeDigest, P)>;
+
+/// What `changes_with` read: the repository's id its pages gave, and the
+/// pull requests it took.
+pub(crate) struct Listed<P> {
+    pub(crate) repo: u64,
+    pub(crate) taken: Taken<P>,
+}
+
+impl Paged for Node {
+    type Parts = ();
+    fn split(self) -> (Node, ()) {
+        (self, ())
+    }
 }
 
 #[derive(Deserialize)]
@@ -613,14 +672,53 @@ impl Handle {
         if !filter.numbers.is_empty() && !matches!(filter.author, Some(Author::Me)) {
             return self.by_numbers(filter, bound, &project);
         }
-        let (query, mut ask) = changes_ask(&owner, &name, filter)?;
+        let (query, ask) = changes_ask(&owner, &name, filter)?;
+        let (_, taken) = self.pulls_paged::<Node>(filter, bound, &query, ask, PAGES_MAX)?;
+        Ok(Whole::new(taken.into_iter().map(|(d, ())| d).collect()))
+    }
+
+    /// `changes_of` with `parts` asked of each pull request in the same
+    /// question, `page` a page, each pull request with its parts as `N`
+    /// reads them. The pages stop at the same thousand pull requests as
+    /// `changes_of`'s. None for a filter of numbers, which `changes_of`
+    /// asks by number and not in pages.
+    pub(crate) fn changes_with<N: Paged>(
+        &mut self,
+        filter: &ChangeFilter,
+        bound: Bound,
+        page: usize,
+        parts: &str,
+    ) -> Result<Option<Listed<N::Parts>>, Outcome> {
+        if !filter.numbers.is_empty() && !matches!(filter.author, Some(Author::Me)) {
+            return Ok(None);
+        }
+        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
+        let (query, ask) = pulls_ask(&owner, &name, filter, page, parts)?;
+        let pages = u32::try_from((PAGES_MAX as usize * PAGE).div_ceil(page.max(1)))
+            .map_err(|_| malformed())?;
+        self.pulls_paged::<N>(filter, bound, &query, ask, pages)
+            .map(|(repo, taken)| Some(Listed { repo, taken }))
+    }
+
+    /// The pages of `query`, as `changes_of` reads them, at most
+    /// `pages_max`, and the repository's id they give.
+    fn pulls_paged<N: Paged>(
+        &mut self,
+        filter: &ChangeFilter,
+        bound: Bound,
+        query: &str,
+        mut ask: ChangesAsk,
+        pages_max: u32,
+    ) -> Result<(u64, Taken<N::Parts>), Outcome> {
+        let project = format!("{}/{}", self.shared.owner, self.shared.name);
         let mut taken = Vec::new();
         let mut numbers = BTreeSet::new();
         let mut cursors = BTreeSet::new();
         let mut total = None;
+        let mut repo_id = None;
         let since = since(filter);
         for pages in 1.. {
-            let data: Data = self.graphql_read(&query, &ask)?;
+            let data: Data<N> = self.graphql_read(query, &ask)?;
             let me = match (&filter.author, data.viewer) {
                 (Some(Author::Me), Some(v)) => {
                     Some(AccountId::new(v.id.ok_or_else(malformed)?.to_string()))
@@ -629,6 +727,9 @@ impl Handle {
                 _ => None,
             };
             let repo = data.repository.ok_or_else(malformed)?;
+            if *repo_id.get_or_insert(repo.id) != repo.id {
+                return Err(Outcome::Unread(Unread::Inconsistent));
+            }
             let list = repo.pulls;
             if *total.get_or_insert(list.total) != list.total {
                 return Err(Outcome::Unread(Unread::Inconsistent));
@@ -639,6 +740,7 @@ impl Handle {
             }
             let mut older = false;
             for node in list.nodes {
+                let (node, parts) = node.split();
                 if !numbers.insert(node.number) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
@@ -648,7 +750,7 @@ impl Handle {
                     break;
                 }
                 if takes(filter, me.as_ref(), &read) {
-                    taken.push(read.digest);
+                    taken.push((read.digest, parts));
                     if taken.len() > bound.get() as usize {
                         return Err(Outcome::Unread(Unread::Cut));
                     }
@@ -664,14 +766,14 @@ impl Handle {
                 (true, Some(c)) if !cursors.insert(c.clone()) => {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
-                (true, Some(_)) if pages >= PAGES_MAX => {
+                (true, Some(_)) if pages >= pages_max => {
                     return Err(Outcome::Unread(Unread::Cut));
                 }
                 (true, Some(c)) => ask.after(&c),
             }
         }
-        taken.sort_by_key(|d| d.no);
-        Ok(Whole::new(taken))
+        taken.sort_by_key(|(d, _)| d.no);
+        Ok((repo_id.unwrap_or_default(), taken))
     }
 }
 
