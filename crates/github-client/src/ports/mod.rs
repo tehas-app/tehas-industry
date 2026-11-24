@@ -2,9 +2,10 @@
 //! in place of the raw calls (plan I4, the bridge decision of #1673).
 //! What it answers is tehas-ports' types, never a status, a header or
 //! GitHub's own words. A consumer outside the crate names only `blocking`
-//! (over any `Site`), the `Handles` a pass makes, its caller's name,
-//! `app_site`, the site of a program that acts as the App alone, and
-//! `operator_site`, the site of an operator's tool; the rest stays
+//! (over any `Site`) or `off_runtime`, the `Handles` a pass makes, its
+//! caller's name, `app_site`, the site of a program that acts as the App
+//! alone, `operator_site`, the site of an operator's tool, and `Program`,
+//! what a program's sites share; the rest stays
 //! private.
 //!
 //! The foundation (I4, slice 2):
@@ -38,6 +39,10 @@
 //! Slice 10: `code_host_writes`, the code host's writes on slice 4's
 //! handle, telling the same cache of each write; `Site::code_host_writes`
 //! and a pass's reach it.
+//! Slice 13, the loop: `Program`, the ledger, notices and tokens one
+//! program's sites share, each site keeping GitHub's health in that
+//! ledger; `off_runtime`, the bridge for a consumer that holds its sites
+//! through tehas-ports alone; and `LOOP`, its caller.
 //!
 //! Slice 7, the engineer first: `blocking` and `Handles` for a consumer.
 //! Slice 4b answers `change` and a filter of bodies, so the engineer reads
@@ -90,8 +95,8 @@ mod tokens;
 mod wire;
 // `legacy` reads labels and the blocked marker's word through it (slice 6).
 pub(crate) mod words;
-// No caller until a consumer is wired to the ledger, its health and its
-// notices (I4, slice 13).
+// The ledger, its health and its notices, wired into every site a
+// `Program` builds (slice 13).
 mod health;
 mod ledger;
 mod notices;
@@ -104,9 +109,10 @@ pub(crate) use wire::Fault;
 // What a consumer outside this crate names (I4 slice 7, the engineer
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
-pub use bridge::{Handles, blocking_on as blocking};
-pub use callers::{ENGINEER, FILE_ISSUE};
-pub use site::{app_site, operator_site};
+pub use bridge::{Handles, blocking_on as blocking, off_runtime};
+pub use callers::{ENGINEER, FILE_ISSUE, LOOP};
+pub use ledger::WAIT as LEDGER_WAIT;
+pub use site::{Program, app_site, operator_site};
 
 /// Whether `text` may not go into a ticket's text or a note as it stands:
 /// it holds a marker of tehas's or industry's, in any form, which the

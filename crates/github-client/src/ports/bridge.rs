@@ -141,6 +141,27 @@ where
     }
 }
 
+/// Runs `pass` on tokio's blocking pool as a pass, for a consumer that
+/// holds its sites through tehas-ports alone and so cannot name `Handles`
+/// (industry-loop, slice 13). Public because only this crate can mark a
+/// thread as running a pass, which the wire's guard against a handle on a
+/// runtime thread reads: its closure makes its handles from the sites
+/// it holds, and they may send from here. False when the runtime dropped
+/// the pass before it ended: what it sent, if anything, is unknown. A
+/// panic in the closure goes on in the caller.
+pub async fn off_runtime(pass: Box<dyn FnOnce() + Send>) -> bool {
+    let ran = tokio::task::spawn_blocking(move || {
+        let _in = InPass::enter();
+        pass();
+    })
+    .await;
+    match ran {
+        Ok(()) => true,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => false,
+    }
+}
+
 /// Runs `pass` on tokio's blocking pool with a `Pass` of `site` for
 /// `caller`, its deadline the site's pass length from now, or the view's
 /// `until` when `site` is a view (`GitHub::until_at`) and that comes first. The site is

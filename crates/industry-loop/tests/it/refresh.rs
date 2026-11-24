@@ -1,13 +1,12 @@
 //! Which pull requests industry asks a factory to refresh, and what the
 //! answers make of the records.
 
-use std::collections::BTreeSet;
-
 use factory_api::RefreshAsk;
 use industry_loop::control::refresh::{
-    Answer, Ask, Busy, By, Closing, Held, Line, Mergeable, Outcome, Pull, RECHECK, RETRIES,
-    RETRY_AFTER, Record, Records, decide, hold, settle,
+    Answer, Ask, Busy, By, Closing, Held, Line, Open, Outcome, RECHECK, RETRIES, RETRY_AFTER,
+    Record, Records, decide, hold, settle,
 };
+use tehas_ports::{Act, Mark, Mergeable, NotMergeable, State};
 
 const HEAD: &str = "abc1234def5678";
 
@@ -15,31 +14,57 @@ const HEAD: &str = "abc1234def5678";
 /// from 100.
 const NOW: i64 = 200;
 
-fn labels(l: &[&str]) -> BTreeSet<String> {
-    l.iter().map(|n| (*n).to_owned()).collect()
+/// Each mark's label name as 1.x stored it in a record: what the GitHub
+/// site's words table spells, for the marks these tests use.
+fn label(m: &Mark) -> String {
+    match m {
+        Mark::State(State::AwaitingMerge) => "tehas:awaiting-merge",
+        Mark::State(State::NeedsPerson) => "needs-human-attention",
+        Mark::State(State::Running) => "tehas:running",
+        Mark::State(State::Refreshing) => "tehas:refreshing",
+        Mark::State(State::Escalated) => "tehas:millwright-escalated",
+        Mark::State(State::Question) => "tehas:question",
+        Mark::Act(Act::Plan) => "tehas:plan",
+        other => panic!("no label in these tests for {other:?}"),
+    }
+    .to_owned()
+}
+
+/// `p` with its labels and its issues' labels named from their marks, as
+/// the read names them.
+pub(crate) fn named(mut p: Open) -> Open {
+    p.labels = p.marks.iter().map(label).collect();
+    for c in &mut p.closes {
+        c.labels = c.marks.iter().map(label).collect();
+    }
+    p
 }
 
 /// The bot's conflicting pull request `n`, closing issue `n`.
-fn pull(n: u64) -> Pull {
-    Pull {
+fn pull(n: u64) -> Open {
+    named(Open {
         number: n,
         head_sha: HEAD.to_owned(),
+        branch: format!("feature/issue-{n}"),
         by_bot: true,
         cross_repo: false,
         draft: false,
-        mergeable: Mergeable::Conflicting,
-        labels: labels(&["tehas:awaiting-merge"]),
+        merge_state: Mergeable::No(NotMergeable::Conflict),
+        marks: vec![Mark::State(State::AwaitingMerge)],
+        labels: Default::default(),
         closes: vec![Closing {
             number: n,
-            labels: labels(&["tehas:awaiting-merge"]),
+            marks: vec![Mark::State(State::AwaitingMerge)],
+            labels: Default::default(),
             paths: Vec::new(),
         }],
+        closes_read: true,
         files: Vec::new(),
         all_files: true,
-    }
+    })
 }
 
-fn asked_at(pulls: &[Pull], records: &Records, now: i64) -> Vec<u64> {
+fn asked_at(pulls: &[Open], records: &Records, now: i64) -> Vec<u64> {
     decide(pulls, records, &Line::default(), now)
         .asks
         .iter()
@@ -47,7 +72,7 @@ fn asked_at(pulls: &[Pull], records: &Records, now: i64) -> Vec<u64> {
         .collect()
 }
 
-fn asked(pulls: &[Pull], records: &Records) -> Vec<u64> {
+fn asked(pulls: &[Open], records: &Records) -> Vec<u64> {
     asked_at(pulls, records, NOW)
 }
 
@@ -64,38 +89,67 @@ fn record(n: u64, head: &str, outcome: Outcome) -> Record {
 
 #[test]
 fn only_a_conflicting_pull_request_is_asked_for() {
-    for (mergeable, asks) in [
-        (Mergeable::Conflicting, true),
-        (Mergeable::Mergeable, false),
+    // A conflict wins over every other reason, so only `No(Conflict)` asks.
+    // `Unknown`, while the code host works it out, is neither a conflict
+    // nor mergeable: it is read again at the next read, never asked.
+    for (merge_state, asks) in [
+        (Mergeable::No(NotMergeable::Conflict), true),
+        (Mergeable::Yes, false),
         (Mergeable::Unknown, false),
+        (Mergeable::No(NotMergeable::Behind), false),
+        (Mergeable::No(NotMergeable::Draft), false),
+        (Mergeable::No(NotMergeable::Blocked), false),
+        (Mergeable::No(NotMergeable::Unknown), false),
     ] {
-        let p = Pull {
-            mergeable,
+        let p = Open {
+            merge_state,
             ..pull(1)
         };
         assert_eq!(
             !asked(&[p], &Records::new()).is_empty(),
             asks,
-            "{mergeable:?}"
+            "{merge_state:?}"
         );
     }
-    assert_eq!(
-        Mergeable::from_github("CONFLICTING"),
-        Mergeable::Conflicting
-    );
-    assert_eq!(Mergeable::from_github("MERGEABLE"), Mergeable::Mergeable);
-    assert_eq!(Mergeable::from_github("UNKNOWN"), Mergeable::Unknown);
-    assert_eq!(Mergeable::from_github(""), Mergeable::Unknown);
+}
+
+/// A pull request one of whose issues was read without its labels is
+/// never asked for: what the issue carries is unseen, so it may be running,
+/// escalated or planned.
+#[test]
+fn a_pull_request_whose_issue_s_labels_were_not_read_is_not_asked_for() {
+    let p = Open {
+        closes_read: false,
+        ..pull(1)
+    };
+    assert!(asked(&[p], &Records::new()).is_empty());
+}
+
+/// A draft or a fork's conflicting pull request: the fork's is never asked
+/// for (industry asks only for a branch in the repository), the draft's is,
+/// and the factory checks the rest; a draft is part of what was seen.
+#[test]
+fn a_draft_is_asked_for_and_a_fork_is_not() {
+    let draft = Open {
+        draft: true,
+        ..pull(1)
+    };
+    let fork = Open {
+        cross_repo: true,
+        ..pull(2)
+    };
+    assert!(draft.seen().contains(&"pr draft".to_owned()));
+    assert_eq!(asked(&[draft, fork], &Records::new()), [1]);
 }
 
 /// Each case is the bot's conflicting pull request with one thing changed.
 #[test]
 fn only_the_bot_s_own_pull_request_of_one_issue_is_asked_for() {
-    let other = |mut p: Pull, f: fn(&mut Pull)| {
+    let other = |mut p: Open, f: fn(&mut Open)| {
         f(&mut p);
         p
     };
-    let cases: Vec<(&str, Pull, bool)> = vec![
+    let cases: Vec<(&str, Open, bool)> = vec![
         ("the bot's own", pull(1), true),
         ("a person's", other(pull(1), |p| p.by_bot = false), false),
         (
@@ -114,7 +168,8 @@ fn only_the_bot_s_own_pull_request_of_one_issue_is_asked_for() {
             other(pull(1), |p| {
                 p.closes.push(Closing {
                     number: 2,
-                    labels: BTreeSet::new(),
+                    marks: Vec::new(),
+                    labels: Default::default(),
                     paths: Vec::new(),
                 });
             }),
@@ -124,37 +179,35 @@ fn only_the_bot_s_own_pull_request_of_one_issue_is_asked_for() {
             "a finish/issue-1 draft after a stop: tehas checks it",
             other(pull(1), |p| {
                 p.draft = true;
-                p.closes[0].labels = labels(&["needs-human-attention"]);
+                p.closes[0].marks = vec![Mark::State(State::NeedsPerson)];
             }),
             true,
         ),
         (
             "a refresh works on it",
             other(pull(1), |p| {
-                p.labels.insert("tehas:refreshing".to_owned());
+                p.marks.push(Mark::State(State::Refreshing));
             }),
             false,
         ),
         (
             "its issue runs",
             other(pull(1), |p| {
-                p.closes[0].labels.insert("tehas:running".to_owned());
+                p.closes[0].marks.push(Mark::State(State::Running));
             }),
             false,
         ),
         (
             "its issue is escalated",
             other(pull(1), |p| {
-                p.closes[0]
-                    .labels
-                    .insert("tehas:millwright-escalated".to_owned());
+                p.closes[0].marks.push(Mark::State(State::Escalated));
             }),
             false,
         ),
         (
             "its issue is planned: tehas would drop it",
             other(pull(1), |p| {
-                p.closes[0].labels.insert("tehas:plan".to_owned());
+                p.closes[0].marks.push(Mark::Act(Act::Plan));
             }),
             false,
         ),
@@ -165,13 +218,16 @@ fn only_the_bot_s_own_pull_request_of_one_issue_is_asked_for() {
         ),
         (
             "its issue awaits no merge",
-            other(pull(1), |p| p.closes[0].labels.clear()),
+            other(pull(1), |p| p.closes[0].marks.clear()),
             false,
         ),
         (
             "handed off: tehas checks the rest",
             other(pull(1), |p| {
-                p.closes[0].labels = labels(&["needs-human-attention", "tehas:question"]);
+                p.closes[0].marks = vec![
+                    Mark::State(State::NeedsPerson),
+                    Mark::State(State::Question),
+                ];
             }),
             true,
         ),
@@ -212,7 +268,7 @@ fn each_head_is_asked_for_once_within_recheck() {
     assert_eq!(asked_at(&[pull(1)], &records, 100 + RECHECK), [1]);
 
     // A new head clears the old record and asks again.
-    let moved = Pull {
+    let moved = Open {
         head_sha: "fff0000".to_owned(),
         ..pull(1)
     };
@@ -275,7 +331,8 @@ fn a_decline_for_a_reason_that_clears_is_asked_again_at_the_same_head() {
     );
 
     let mut running = pull(1);
-    running.closes[0].labels.insert("tehas:running".to_owned());
+    running.closes[0].marks.push(Mark::State(State::Running));
+    running = named(running);
     let d = decide(
         std::slice::from_ref(&running),
         &records,
@@ -290,7 +347,8 @@ fn a_decline_for_a_reason_that_clears_is_asked_again_at_the_same_head() {
     // A label changed with no read in between that saw it: the record of
     // other labels does not hold either.
     let mut handed = pull(1);
-    handed.closes[0].labels = labels(&["needs-human-attention"]);
+    handed.closes[0].marks = vec![Mark::State(State::NeedsPerson)];
+    handed = named(handed);
     assert_eq!(asked_at(&[handed], &records, NOW + 1), [1]);
 }
 
@@ -395,7 +453,8 @@ fn since_is_the_first_ask_at_the_head() {
     assert_eq!(records[&1].since(), NOW);
 
     let mut handed = pull(1);
-    handed.closes[0].labels = labels(&["needs-human-attention"]);
+    handed.closes[0].marks = vec![Mark::State(State::NeedsPerson)];
+    handed = named(handed);
     let d = decide(
         std::slice::from_ref(&handed),
         &records,
@@ -409,7 +468,7 @@ fn since_is_the_first_ask_at_the_head() {
     );
     assert_eq!(records[&1].since(), NOW);
 
-    let moved = Pull {
+    let moved = Open {
         head_sha: "fff0000".to_owned(),
         ..handed
     };
@@ -462,7 +521,8 @@ fn a_label_change_starts_the_failed_count_again() {
     let since = records[&1].since();
 
     let mut handed = pull(1);
-    handed.closes[0].labels = labels(&["needs-human-attention"]);
+    handed.closes[0].marks = vec![Mark::State(State::NeedsPerson)];
+    handed = named(handed);
     let d = decide(
         std::slice::from_ref(&handed),
         &records,
@@ -504,8 +564,8 @@ fn a_record_survives_a_restart() {
 }
 
 /// [`pull`] `n`, changing `files`.
-fn changing(n: u64, files: &[&str]) -> Pull {
-    Pull {
+fn changing(n: u64, files: &[&str]) -> Open {
+    Open {
         files: files.iter().map(|f| (*f).to_owned()).collect(),
         ..pull(n)
     }
@@ -569,10 +629,11 @@ fn bodies_and_the_other_pull_requests_files_count() {
         Some(By::Meets { issue: 7, .. })
     ));
 
-    let theirs = Pull {
+    let theirs = Open {
         closes: vec![Closing {
             number: 8,
-            labels: BTreeSet::new(),
+            marks: Vec::new(),
+            labels: Default::default(),
             paths: Vec::new(),
         }],
         ..changing(2, &["web/x.js"])
@@ -622,7 +683,7 @@ fn what_is_not_read_holds_and_no_paths_never_does() {
             ordered: true
         })
     );
-    let many = Pull {
+    let many = Open {
         all_files: false,
         ..changing(1, &[])
     };
@@ -652,4 +713,34 @@ fn a_held_refresh_is_asked_once_the_issue_is_done() {
         NOW + RECHECK,
     );
     assert_eq!(d.asks.iter().map(|a| a.pr).collect::<Vec<_>>(), [1]);
+}
+
+/// A record 1.x wrote keeps the label names it saw, sorted: read back, it
+/// is seen for the same marks, so no pull request is asked for again after
+/// the upgrade, and what a record keeps is the same text whatever order
+/// the marks came in.
+#[test]
+fn a_record_1x_wrote_reads_as_seen_for_the_same_marks() {
+    // The shape of a record in the loop's saved state before the ports.
+    let old: Record = serde_json::from_str(
+        r##"{"head_sha":"abc1234def5678","seen":["pr tehas:awaiting-merge","#1 tehas:awaiting-merge"],"at":100,"since":100,"outcome":"asked"}"##,
+    )
+    .unwrap();
+    let records = Records::from([(1, old)]);
+    assert!(
+        asked(&[pull(1)], &records).is_empty(),
+        "seen: not asked again"
+    );
+    let mut shuffled = pull(1);
+    shuffled.closes[0].marks = vec![
+        Mark::State(State::NeedsPerson),
+        Mark::State(State::AwaitingMerge),
+    ];
+    let mut sorted = shuffled.clone();
+    sorted.closes[0].marks.reverse();
+    assert_eq!(named(shuffled).seen(), named(sorted).seen());
+    assert_eq!(
+        named(pull(1)).seen(),
+        ["pr tehas:awaiting-merge", "#1 tehas:awaiting-merge"]
+    );
 }
