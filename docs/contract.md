@@ -46,10 +46,11 @@ so the names are written down and a test holds them.
   promises nothing of tehas's plugins: no plugin's setting, command, grant,
   label, event, skill or page is on the list, and what industry already
   reads of them is building ("What is building"). A later 2.x release may
-  promise them, as an addition. Two names that touch plugins are public
-  already, each under its own rule: the plugin skills' routes, `GET
-  /wizard/skills` and `GET /obeya/f/<factory>/skills` ("What is building"),
-  and a ticket's `phase` in Obeya's answers ("Obeya's answers").
+  promise them, as an addition. Two names that touch plugins are public,
+  because Obeya reads them today, each under its own rule: a ticket's
+  `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
+  /obeya/f/<factory>/skills` ("What is building"). `GET /wizard/skills`,
+  which only industry's own wizard reads, is building.
 - A public name is one line of `api/surface-1.0.txt`. A name that is not
   there is internal or building, and may change in any release.
 - A building feature's settings, commands, routes and fields are outside the
@@ -121,7 +122,7 @@ stops the generator with its path rather than dropping names.
 | Surface | In 2.x | On the list |
 | --- | --- | --- |
 | The `industry` commands and their flags | Public. The two usage texts are the list | `command`, `flag` |
-| `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. `industry <words>` itself works as before: 2.0 kept it, and its commands are on the list. A file of that name that is not a link is left, and `init` says so. `/usr/local/bin/tehas` is the front of the tehas release `vendor/tehas-front.pin` names, put in place by `init` and every upgrade on an x86_64 host, so the host has a `tehas` to type. A `tehas` that is not industry's link is left, and `init` says so | No: industry-host's `machine::PART_PROGRAM` and `front`, and their tests |
+| `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. `industry <words>` is as in 2.0, and within 2.x only added to, like every listed name: the words on the list are promised, and words not on it are not. A file of that name that is not a link is left, and `init` says so. `/usr/local/bin/tehas` is the front of the tehas release `vendor/tehas-front.pin` names, put in place by `init` and every upgrade on an x86_64 host, so the host has a `tehas` to type. A `tehas` that is not industry's link is left, and `init` says so | No: industry-host's `machine::PART_PROGRAM` and `front`, and their tests |
 | Exit statuses | Public: the meanings below | `exit`, for the whole program |
 | `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 2`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
@@ -473,12 +474,16 @@ generator's `NOT_PUBLIC` as building.
   `plugin_skills_args` and `Factory::plugin_skills`, over tehas's
   `tehas plugin skills --json`. tehas 2.0 keeps that command outside its
   frozen surface and 2.1 reshapes it, so these stay building until tehas
-  ships plugins. The routes that serve them, `GET /wizard/skills` and
-  `GET /obeya/f/<factory>/skills`, stay public (Obeya reads them), under
-  one rule for all of 2.x: their answers only gain optional fields (tehas
-  2.1's tools, `entry`), a name or its meaning never changes, and a reader
-  ignores a field it does not know. Industry passes on a field tehas adds
-  as tehas printed it.
+  ships plugins. The route Obeya reads them through, `GET
+  /obeya/f/<factory>/skills` (tehas-obeya's `crates/obeya/src/industry/http.rs`),
+  stays public, under one rule for all of 2.x: its answers only gain
+  optional fields (tehas 2.1's tools, `entry`), a name or its meaning never
+  changes, and a reader ignores a field it does not know. Industry passes
+  on a field tehas adds as tehas printed it.
+- The wizard's plugin skills route, `GET /wizard/skills`: only industry's
+  own wizard reads it (`crates/wizard/src/workshop.rs`), so it is building
+  in 2.x. It is still a line of `api/surface-1.0.txt` and leaves the list
+  when `api/surface-2.0.txt` is written, at step I9.
 
 ## Exit statuses
 
