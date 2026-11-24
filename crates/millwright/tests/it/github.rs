@@ -6,7 +6,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use millwright::file_issue::Tracker as _;
 use millwright::github::{Gh, GitHub, TrackerGh, api_root};
 use millwright::release::Tracker as _;
 use testing::fake_http::Answer;
@@ -216,30 +215,14 @@ fn graphql_sends_the_variables_and_an_error_answer_is_an_error() {
 
 #[test]
 fn writes_go_to_the_rest_endpoints() {
-    let fake = testing::fake_http::start_with(|a| match a.line().as_str() {
-        "POST /repos/acme/acme-web/labels" => Answer::new(422, r#"{"message":"already_exists"}"#),
-        "POST /repos/acme/acme-web/issues" => Answer::new(
-            201,
-            r#"{"html_url":"https://github.com/acme/acme-web/issues/9"}"#,
-        ),
-        _ => Answer::new(200, "{}"),
-    });
+    let fake = testing::fake_http::start_with(|_| Answer::new(200, "{}"));
     let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
     GitHub::comment(&gh, "acme/acme-web", 7, "a body").unwrap();
     gh.add_label("acme/acme-web", 7, "tehas:ready").unwrap();
-    gh.label("acme/acme-web", "area: x", "1d76db").unwrap();
-    assert_eq!(
-        gh.create("acme/acme-web", "t", "b", &["area: x".to_owned()])
-            .unwrap(),
-        "https://github.com/acme/acme-web/issues/9\n"
-    );
     assert_eq!(
         fake.lines(),
         "POST /repos/acme/acme-web/issues/7/comments\n\
-         POST /repos/acme/acme-web/issues/7/labels\n\
-         POST /repos/acme/acme-web/labels\n\
-         PATCH /repos/acme/acme-web/labels/area%3A%20x\n\
-         POST /repos/acme/acme-web/issues\n"
+         POST /repos/acme/acme-web/issues/7/labels\n"
     );
     let asked = fake.seen();
     assert_eq!(asked[0].body, r#"{"body":"a body"}"#);

@@ -6,17 +6,19 @@
 //! engineer's model, which proposes findings. Those not already tracked are
 //! filed in the millwright's backlog through its one filing route,
 //! [`millwright::file_issue`], labelled `tehas:improvement` and never
-//! `tehas:ready`.
+//! `tehas:ready`, as [`crate::ACTOR`] on the backlog's site.
 //!
 //! The name is "cycle findings", not "improve": that word belongs to the
 //! millwright's review of its own skill (`MW_IMPROVE_HOURS`).
 //!
 //! [`decide`] is pure, with its own tests (AGENTS.md rule 4). [`pass`] reads
-//! and writes through traits, so its tests use fakes. How many findings the
-//! backlog holds open is read through tehas's ports (`Tickets::list` of the
-//! open tickets carrying tehas's improvement mark, as [`crate::ACTOR`]);
-//! the search and the filing stay on the millwright's route until it moves
-//! onto the ports (I4, slice 12).
+//! the factory through a trait and GitHub through tehas's ports, so its
+//! tests use fakes and tehas's fake site. How many findings the backlog
+//! holds open is `Tickets::list` of the open tickets carrying tehas's
+//! improvement mark; the search (`Tickets::search` of the backlog and of
+//! each component's repository, each on its own site), the filing
+//! (`ensure_mark` and `file`) and the comment (`note`) are the millwright's
+//! route, all as [`crate::ACTOR`] (I4, slice 12).
 //!
 //! Every tehas industry manages (from `factory_api::LOWEST`) has no
 //! improvement loop of its own (tehas#1927), so a pass runs on every factory
@@ -24,16 +26,15 @@
 
 use std::future::Future;
 use std::num::NonZeroU32;
-use std::path::Path;
 use std::sync::Arc;
 
 use chrono::DateTime;
 use factory_api::mcp::Session;
-use millwright::file_issue::{self, Tracker, Verb};
+use millwright::file_issue::{self, Finding, Places};
 use model_client::Prompt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tehas_ports::{Bound, Filter, Mark, Outcome, Site, State, Unread};
+use tehas_ports::{Actor, Bound, Caller, Filter, Mark, Outcome, Report, Site, State, Unread};
 
 use crate::decide::utc_day;
 use crate::record::{self, cut};
@@ -348,14 +349,6 @@ pub trait FactoryReads: CycleApi {
     fn stopped_since(&self, since: i64) -> impl Future<Output = Result<Vec<Stopped>, String>>;
 }
 
-/// Where the filing route's GitHub comes from. A pass asks for it only once
-/// it has cycles to put to the model, so a held pass mints no token, and it
-/// is async so a token is minted on the caller's own runtime.
-pub trait Tracks {
-    type Tracker: Tracker;
-    fn tracker(&self) -> impl Future<Output = Result<&Self::Tracker, String>>;
-}
-
 /// Where one factory's findings go: the millwright's backlog and the
 /// components, as its `millwright.env` names them.
 pub struct Target<'a, A> {
@@ -367,9 +360,45 @@ pub struct Target<'a, A> {
     /// read: then no pass runs, and this says why.
     pub filing: Result<file_issue::Settings, String>,
     /// The site of the backlog's project, where the open findings are
-    /// counted; None when there is nowhere to file.
+    /// counted, searched and filed; None when there is nowhere to file.
     pub backlog: Option<Arc<dyn Site>>,
+    /// The site of each component's repository, by its `owner/name`, where
+    /// a finding is searched for before it is filed.
+    pub components: Vec<(String, Arc<dyn Site>)>,
     pub api: &'a A,
+}
+
+/// The filing route's places: the backlog's site and each component's, as
+/// [`crate::ACTOR`], what each handle met kept in the pass's [`Said`].
+struct Filing<'a> {
+    backlog: (&'a str, &'a Arc<dyn Site>),
+    components: &'a [(String, Arc<dyn Site>)],
+    said: &'a Said,
+}
+
+impl Places for Filing<'_> {
+    fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
+        if repo == self.backlog.0 {
+            return Ok(Arc::clone(self.backlog.1));
+        }
+        self.components
+            .iter()
+            .find(|(r, _)| r == repo)
+            .map(|(_, site)| Arc::clone(site))
+            .ok_or_else(|| format!("{repo}: no site"))
+    }
+
+    fn actor(&self) -> Actor {
+        crate::ACTOR
+    }
+
+    fn caller(&self) -> Caller {
+        github_client::ports::ENGINEER
+    }
+
+    fn said(&self, reports: Vec<Report>) {
+        self.said.add(reports);
+    }
 }
 
 /// What one factory's pass did, as the store keeps it.
@@ -397,7 +426,6 @@ pub struct Done {
 pub async fn pass<A: FactoryReads>(
     store: &mut Store,
     target: &Target<'_, A>,
-    tracks: &impl Tracks,
     model: &impl Prompt,
     limit: u64,
     now: i64,
@@ -461,7 +489,11 @@ pub async fn pass<A: FactoryReads>(
             return Ok(d);
         }
     };
-    let gh = tracks.tracker().await.map_err(|e| format!("{name}: {e}"))?;
+    let gh = Filing {
+        backlog: (&filing.backlog, backlog),
+        components: &target.components,
+        said,
+    };
     let mut reads = Vec::new();
     for s in stopped {
         let log = match target.api.session(&s.id).await {
@@ -498,7 +530,7 @@ pub async fn pass<A: FactoryReads>(
     };
     let mut hits = Vec::new();
     for p in &proposals {
-        hits.push(match search(gh, filing, &p.search, &p.title) {
+        hits.push(match search(&gh, filing, &p.search, &p.title).await {
             Ok(h) => Some(h),
             Err(e) => {
                 done.failed.push(format!("search: {e}"));
@@ -512,7 +544,6 @@ pub async fn pass<A: FactoryReads>(
         .filter_map(|(_, r)| r.clone())
         .filter(|r| !r.eq_ignore_ascii_case(target.repo))
         .collect();
-    let scratch = std::env::temp_dir();
     let cap = CAP.min(OPEN_MAX - open);
     for action in decide(&proposals, &hits, &filing.backlog, &components, &stack, cap) {
         match action {
@@ -523,12 +554,9 @@ pub async fn pass<A: FactoryReads>(
                     "Seen again by the cycle findings of {name}:\n\n{}",
                     cut(&p.body, BODY_MAX)
                 );
-                match write(gh, filing, &scratch, &body, |b| Verb::Comment {
-                    issue,
-                    body: b,
-                }) {
-                    Ok(()) => done.commented += 1,
-                    Err(e) => done.failed.push(e),
+                match file_issue::comment(filing, &gh, issue, &body).await {
+                    Ok(_) => done.commented += 1,
+                    Err(stop) => done.failed.push(format!("comment on #{issue}: {}", stop.why)),
                 }
             }
             Action::File {
@@ -540,17 +568,17 @@ pub async fn pass<A: FactoryReads>(
                 if cross_project {
                     marks.push(queue::ticket::industry::CROSS_PROJECT);
                 }
-                let verb = |b| Verb::New {
+                let finding = Finding {
                     component: p.component.clone(),
                     severity: p.severity.clone(),
                     title: cut(&p.title, TITLE_MAX),
-                    body: b,
+                    text: cut(&p.body, BODY_MAX),
                     security: false,
-                    marks: marks.clone(),
+                    marks,
                 };
-                match write(gh, filing, &scratch, &cut(&p.body, BODY_MAX), verb) {
-                    Ok(()) => done.filed += 1,
-                    Err(e) => done.failed.push(e),
+                match file_issue::file(filing, &gh, &finding).await {
+                    Ok(_) => done.filed += 1,
+                    Err(stop) => done.failed.push(format!("file: {}", stop.why)),
                 }
             }
         }
@@ -578,9 +606,9 @@ async fn open_findings(backlog: &Arc<dyn Site>, said: &Said) -> tehas_ports::Got
 }
 
 /// The issues the backlog and the components hold for `words`, through the
-/// filing route's own search.
-fn search(
-    gh: &impl Tracker,
+/// filing route's own search: every hit, or the first failure.
+async fn search(
+    gh: &Filing<'_>,
     filing: &file_issue::Settings,
     words: &str,
     title: &str,
@@ -589,64 +617,17 @@ fn search(
         "" => title.trim(),
         w => w,
     };
-    let repos = std::iter::once(filing.backlog.as_str())
-        .chain(filing.components.iter().filter_map(|(_, r)| r.as_deref()));
-    let mut out = Vec::new();
-    for repo in repos {
-        for f in gh.issues(repo, "all", words, 10)? {
-            out.push(Hit {
-                repo: repo.to_owned(),
-                number: f.number,
-                open: f.state.eq_ignore_ascii_case("open"),
-                title: f.title,
-            });
-        }
+    let (found, failed) = file_issue::search(filing, gh, words).await;
+    if let Some(stop) = failed {
+        return Err(stop.why);
     }
-    Ok(out)
-}
-
-/// Runs one writing verb of the filing route with `body` in a file of its
-/// own, which is removed after.
-fn write(
-    gh: &impl Tracker,
-    filing: &file_issue::Settings,
-    dir: &Path,
-    body: &str,
-    verb: impl FnOnce(std::path::PathBuf) -> Verb,
-) -> Result<(), String> {
-    let file = tempfile_in(dir)?;
-    std::fs::write(&file, body).map_err(|e| format!("{}: {e}", file.display()))?;
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = file_issue::run(&verb(file.clone()), filing, gh, &mut out, &mut err);
-    let _ = std::fs::remove_file(&file);
-    match code {
-        0 => Ok(()),
-        c => Err(format!(
-            "file-issue exited {c}: {}",
-            String::from_utf8_lossy(&err).trim()
-        )),
-    }
-}
-
-/// A new file name in `dir`, made mode 600 so no one else reads a finding
-/// before it is filed.
-fn tempfile_in(dir: &Path) -> Result<std::path::PathBuf, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    for n in 0..100u32 {
-        let p = dir.join(format!(
-            "industry-engineer-finding-{}-{n}.md",
-            std::process::id()
-        ));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&p)
-        {
-            Ok(_) => return Ok(p),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("{}: {e}", p.display())),
-        }
-    }
-    Err(format!("{}: no free name for a finding", dir.display()))
+    Ok(found
+        .into_iter()
+        .map(|f| Hit {
+            repo: f.repo,
+            number: f.number,
+            open: f.open,
+            title: f.title,
+        })
+        .collect())
 }

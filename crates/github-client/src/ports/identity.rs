@@ -407,7 +407,10 @@ impl Handle {
                     shared.bot(),
                 ))
             }
-            Cred::Deploy(_) | Cred::Anonymous => Err(Outcome::Refused(Refusal::Unsupported)),
+            // The operator's account is not asked by any tool yet.
+            Cred::Operator(_) | Cred::Deploy(_) | Cred::Anonymous => {
+                Err(Outcome::Refused(Refusal::Unsupported))
+            }
         }
     }
 

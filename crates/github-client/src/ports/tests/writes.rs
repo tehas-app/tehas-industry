@@ -73,7 +73,7 @@ pub(super) fn rest(method: &str, path: String, body: Option<String>, answer: Hea
     })
 }
 
-fn issue_path(n: u64) -> String {
+pub(super) fn issue_path(n: u64) -> String {
     format!("{REPO_PATH}/issues/{n}")
 }
 

@@ -1,15 +1,24 @@
-//! `file-issue`: the cases `skills/millwright/scripts/test.sh` held, run
-//! against the script (which loads the settings and hands over to the binary)
-//! and against `industry-millwright file-issue` itself, with a fake GitHub
-//! of the test's own that logs what it is asked.
+//! `file-issue`: the cases `skills/millwright/scripts/test.sh` held. What
+//! each verb reads and writes runs on tehas's fake site, one `World` per
+//! repository, as the operator (I4 slice 12). The script (which loads the
+//! settings and hands over to the binary) and `industry-millwright
+//! file-issue` itself are run for what stops before GitHub, against a
+//! server of the test's own that logs every request and fails it.
 
 use crate::github_reach;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Arc, Mutex};
 
-use millwright::file_issue::{self, Settings, Verb};
-use serde_json::{Value, json};
+use millwright::file_issue::{self, Places, Settings, Verb};
+use tehas_ports::fake::{Fault, FakeSite, Faulty, Op, TicketsOp, World};
+use tehas_ports::fake::{CodeHostOp, Wrote};
+use tehas_ports::{
+    Actor, Body, Caller, CloseReason, Colour, Mark, MarkName, MarkSpec, Site, State, TicketKey,
+    Write,
+};
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake, Seen};
 
@@ -19,18 +28,10 @@ fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts/file-issue")
 }
 
-/// A fake GitHub that logs each request on a line of `gh.log` in `d`
-/// (`METHOD path`, then the body of a write, or `search` and its query),
-/// answers a search from `open`, keeps the body of a new issue in
-/// `body.out`, answers `GET /repos/...` from `repo.json` and fails every
-/// request while `fail` is there.
-fn github(d: &Path, a: &Seen) -> Answer {
-    let body: Value = serde_json::from_str(&a.body).unwrap_or_default();
-    let line = match body["variables"]["q"].as_str() {
-        Some(q) => format!("search {q}"),
-        None if a.method == "GET" => a.line(),
-        None => format!("{} {}", a.line(), a.body),
-    };
+/// A server that logs each request on a line of `gh.log` in `d` (its
+/// method and where it went) and fails every one, as a GitHub that is
+/// down: what stops before GitHub leaves the log empty.
+fn logged(d: &Path, a: &Seen) -> Answer {
     {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
@@ -38,51 +39,9 @@ fn github(d: &Path, a: &Seen) -> Answer {
             .append(true)
             .open(d.join("gh.log"))
             .unwrap();
-        writeln!(f, "{line}").unwrap();
+        writeln!(f, "{} {}", a.method, a.path).unwrap();
     }
-    if d.join("fail").exists() {
-        return Answer::new(502, r#"{"message":"bad gateway"}"#);
-    }
-    if a.path == "/graphql" {
-        let open: Value = std::fs::read_to_string(d.join("open"))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_else(|| json!([]));
-        return Answer::new(
-            200,
-            json!({"data": {"search": {"pageInfo": {"hasNextPage": false}, "nodes": open}}})
-                .to_string(),
-        );
-    }
-    match (a.method.as_str(), a.path.as_str()) {
-        ("POST", p) if p.ends_with("/labels") => Answer::new(201, "{}"),
-        ("POST", "/repos/o/backlog/issues") => {
-            std::fs::write(
-                d.join("body.out"),
-                body["body"].as_str().unwrap_or_default(),
-            )
-            .unwrap();
-            Answer::new(
-                201,
-                r#"{"html_url":"https://example.test/o/backlog/issues/1"}"#,
-            )
-        }
-        ("POST", p) if p.ends_with("/comments") => {
-            let n = p.split('/').nth(5).unwrap_or_default();
-            Answer::new(
-                201,
-                json!({"html_url": format!("https://example.test/o/backlog/issues/{n}#issuecomment-1")})
-                    .to_string(),
-            )
-        }
-        ("GET", p) if p.starts_with("/repos/") => {
-            match std::fs::read_to_string(d.join("repo.json")) {
-                Ok(t) => Answer::new(200, t),
-                Err(_) => Answer::new(404, r#"{"message":"Not Found"}"#),
-            }
-        }
-        _ => Answer::new(404, r#"{"message":"Not Found"}"#),
-    }
+    Answer::new(502, r#"{"message":"bad gateway"}"#)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,7 +64,7 @@ impl Rig {
         let dir = TestDir::new("millwright-file-issue");
         github_reach::gh_on_path(&dir.join("stub"));
         let stub = dir.join("stub");
-        let fake = testing::fake_http::start_with(move |a| github(&stub, a));
+        let fake = testing::fake_http::start_with(move |a| logged(&stub, a));
         std::fs::write(dir.join("body.md"), "a finding\n").unwrap();
         let settings = vec![
             ("MW_INDUSTRY", "i1".to_owned()),
@@ -186,12 +145,12 @@ impl Rig {
         std::fs::read_to_string(self.dir.join("stub/gh.log")).unwrap_or_default()
     }
 
-    fn clear_log(&self) {
-        let _ = std::fs::remove_file(self.dir.join("stub/gh.log"));
-    }
-
-    fn put(&self, name: &str, text: &str) {
-        std::fs::write(self.dir.join("stub").join(name), text).unwrap();
+    /// A `gh` on the PATH whose `auth token` fails, as one logged out.
+    fn gh_logged_out(&self) {
+        testing::write_exe(
+            &self.dir.join("stub/gh"),
+            "#!/bin/sh\necho 'not logged in to any hosts' >&2\nexit 1\n",
+        );
     }
 }
 
@@ -303,141 +262,6 @@ fn a_body_with_a_token_is_neither_filed_nor_posted() {
     }
 }
 
-#[test]
-fn an_open_issue_with_the_same_title_exits_3() {
-    for way in WAYS {
-        let r = Rig::new(way);
-        let body = r.path("body.md");
-        r.put(
-            "open",
-            r#"[{"number": 7, "title": "t"}, {"number": 8, "title": "t and more"}]"#,
-        );
-        assert_eq!(
-            r.code(&["new", "comp-a", "high", "t", &body]).0,
-            3,
-            "{way:?}"
-        );
-        assert!(
-            r.log()
-                .contains("search repo:o/backlog is:issue is:open t in:title"),
-            "{}",
-            r.log()
-        );
-        assert!(
-            !r.log().contains("POST /repos/o/backlog/issues "),
-            "{way:?}"
-        );
-        // Only the same title counts: a search hit on a longer one does not.
-        r.put("open", r#"[{"number": 8, "title": "t and more"}]"#);
-        assert_eq!(
-            r.code(&["new", "comp-a", "high", "t", &body]).0,
-            0,
-            "{way:?}"
-        );
-    }
-}
-
-#[test]
-fn new_files_in_the_backlog_with_its_labels() {
-    for way in WAYS {
-        let r = Rig::new(way);
-        let body = r.path("body.md");
-        let (code, out) = r.code(&["new", "comp-b", "critical", "t2", &body]);
-        assert_eq!(code, 0, "{way:?}");
-        assert_eq!(out, "https://example.test/o/backlog/issues/1\n", "{way:?}");
-        let log = r.log();
-        assert!(
-            log.contains(
-                r#"POST /repos/o/backlog/labels {"name":"component:comp-b","color":"1d76db"}"#
-            ),
-            "{log}"
-        );
-        let create: Vec<Value> = log
-            .lines()
-            .filter_map(|l| l.strip_prefix("POST /repos/o/backlog/issues "))
-            .map(|b| serde_json::from_str(b).unwrap())
-            .collect();
-        assert_eq!(create.len(), 1, "{way:?}: {log}");
-        assert_eq!(create[0]["title"], "t2");
-        assert_eq!(
-            create[0]["labels"],
-            json!([
-                "component:comp-b",
-                "severity:critical",
-                "from:millwright",
-                "untriaged"
-            ]),
-            "{way:?}"
-        );
-        let filed = std::fs::read_to_string(r.dir.join("stub/body.out")).unwrap();
-        assert_eq!(
-            filed,
-            "a finding\n\n\n---\nFiled by the millwright of f1 (i1). Component: comp-b. Untriaged.\n"
-        );
-        r.clear_log();
-        assert_eq!(
-            r.code(&["new", "comp-a", "high", "t3", &body, "security"])
-                .0,
-            0
-        );
-        assert!(
-            r.log()
-                .lines()
-                .any(|l| l.starts_with("POST /repos/o/backlog/issues ")
-                    && l.contains(r#""untriaged","security"]"#)),
-            "{way:?}: {}",
-            r.log()
-        );
-        // A cycle finding gets exactly industry's labels, and says who filed it.
-        r.clear_log();
-        assert_eq!(
-            r.code(&["new", "comp-a", "low", "t4", &body, "improvement"])
-                .0,
-            0
-        );
-        let create: Vec<Value> = r
-            .log()
-            .lines()
-            .filter_map(|l| l.strip_prefix("POST /repos/o/backlog/issues "))
-            .map(|b| serde_json::from_str(b).unwrap())
-            .collect();
-        assert_eq!(
-            create[0]["labels"],
-            json!([
-                "component:comp-a",
-                "severity:low",
-                "from:millwright",
-                "untriaged",
-                "tehas:improvement"
-            ]),
-            "{way:?}"
-        );
-        let filed = std::fs::read_to_string(r.dir.join("stub/body.out")).unwrap();
-        assert!(
-            filed.contains("Filed by the cycle findings of f1"),
-            "{filed}"
-        );
-    }
-}
-
-#[test]
-fn comment_posts_one_comment_to_the_backlog() {
-    for way in WAYS {
-        let r = Rig::new(way);
-        let body = r.path("body.md");
-        let (code, out) = r.code(&["comment", "42", &body]);
-        assert_eq!(code, 0, "{way:?}");
-        assert_eq!(
-            out,
-            "https://example.test/o/backlog/issues/42#issuecomment-1\n"
-        );
-        assert_eq!(
-            r.log(),
-            "POST /repos/o/backlog/issues/42/comments {\"body\":\"a finding\\n\"}\n"
-        );
-    }
-}
-
 /// An audit's agent files nothing (#1159): `new` and `comment` refuse with
 /// 77 and reach no GitHub, and the read verbs still answer.
 #[test]
@@ -460,101 +284,6 @@ fn an_audit_s_agent_files_nothing() {
         assert_eq!(r.log(), "", "{way:?}: nothing reached GitHub");
         let (code, _) = r.code(&["visibility", "comp-a"]);
         assert_ne!(code, 77, "{way:?}: a read is not refused");
-    }
-}
-
-#[test]
-fn search_reads_the_backlog_and_each_component_with_a_repository() {
-    for way in WAYS {
-        let r = Rig::new(way);
-        r.put(
-            "open",
-            r#"[{"number": 5, "state": "CLOSED", "title": "an old one"}]"#,
-        );
-        let (code, out) = r.code(&["search", "some", "words"]);
-        assert_eq!(code, 0, "{way:?}");
-        assert_eq!(
-            out,
-            "o/backlog#5 CLOSED an old one\no/a#5 CLOSED an old one\n"
-        );
-        let log = r.log();
-        let mut repos: Vec<&str> = log
-            .lines()
-            .map(|l| l.split_whitespace().nth(1).unwrap())
-            .collect();
-        repos.sort_unstable();
-        assert_eq!(repos, ["repo:o/a", "repo:o/backlog"], "{way:?}");
-        assert!(log.contains(" is:issue some words\n"), "{log}");
-        assert_eq!(
-            github_reach::queries(&r.fake)[0].0["first"],
-            10,
-            "the limit is 10"
-        );
-    }
-}
-
-#[test]
-fn a_gh_that_fails_exits_1() {
-    for way in WAYS {
-        let r = Rig::new(way);
-        let body = r.path("body.md");
-        r.put("fail", "");
-        for args in [
-            vec!["search", "x"],
-            vec!["new", "comp-a", "high", "t", body.as_str()],
-            vec!["comment", "42", body.as_str()],
-        ] {
-            let out = r.run(&args);
-            assert_eq!(out.status.code(), Some(1), "{way:?} {args:?}");
-            assert!(String::from_utf8_lossy(&out.stderr).contains("bad gateway"));
-        }
-    }
-}
-
-#[test]
-fn only_a_plain_true_reads_private() {
-    for way in WAYS {
-        let r = Rig::new(way);
-        r.put("repo.json", r#"{"private": true}"#);
-        assert_eq!(r.code(&["visibility", "comp-a"]), (0, "private\n".into()));
-        assert!(
-            r.log().lines().any(|l| l == "GET /repos/o/a"),
-            "{}",
-            r.log()
-        );
-        r.put("repo.json", r#"{"private": false}"#);
-        let out = r.run(&["visibility", "comp-a"]);
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "public\n");
-        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{way:?}");
-        for answer in [r#"{"private": "true"}"#, r#"{"private": null}"#, "{}"] {
-            r.put("repo.json", answer);
-            assert_eq!(
-                r.code(&["visibility", "comp-a"]),
-                (0, "public\n".into()),
-                "{answer}"
-            );
-        }
-        for unread in [Some("not json"), None] {
-            match unread {
-                Some(a) => r.put("repo.json", a),
-                None => std::fs::remove_file(r.dir.join("stub/repo.json")).unwrap(),
-            }
-            let out = r.run(&["visibility", "comp-a"]);
-            assert_eq!(out.status.code(), Some(0));
-            assert_eq!(String::from_utf8_lossy(&out.stdout), "public\n");
-            assert!(
-                String::from_utf8_lossy(&out.stderr)
-                    .contains("cannot read the visibility of o/a; counting it as public"),
-                "{way:?} {unread:?}"
-            );
-        }
-        r.clear_log();
-        assert_eq!(r.code(&["visibility", "comp-b"]), (0, "public\n".into()));
-        assert_eq!(
-            r.log(),
-            "",
-            "{way:?}: a component with no repository asked GitHub"
-        );
     }
 }
 
@@ -700,4 +429,487 @@ fn parse_takes_the_scripts_shapes() {
     }
     assert_eq!(file_issue::parse(&a(&["search", ""])), None);
     assert_eq!(file_issue::parse(&a(&["visibility", "a", "b"])), None);
+}
+
+#[test]
+fn a_gh_that_is_logged_out_or_a_github_that_fails_exits_1() {
+    for way in WAYS {
+        let r = Rig::new(way);
+        let body = r.path("body.md");
+        let verbs = [
+            vec!["search", "x"],
+            vec!["new", "comp-a", "high", "t", body.as_str()],
+            vec!["comment", "42", body.as_str()],
+        ];
+        // GitHub fails each request: nothing is filed, and it says why.
+        for args in &verbs {
+            let out = r.run(args);
+            assert_eq!(out.status.code(), Some(1), "{way:?} {args:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("the site failed"),
+                "{way:?} {args:?}: {out:?}"
+            );
+        }
+        assert!(!r.log().is_empty(), "{way:?}: GitHub was not asked");
+        // No credential: nothing is asked of GitHub.
+        let _ = std::fs::remove_file(r.dir.join("stub/gh.log"));
+        r.gh_logged_out();
+        for args in &verbs {
+            let out = r.run(args);
+            assert_eq!(out.status.code(), Some(1), "{way:?} {args:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("not logged in"),
+                "{way:?} {args:?}: {out:?}"
+            );
+        }
+        assert_eq!(r.log(), "", "{way:?}: GitHub was asked with no credential");
+    }
+}
+
+#[test]
+fn a_component_whose_label_is_too_long_is_left_out_and_said() {
+    let long = "c".repeat(41);
+    for way in WAYS {
+        let mut r = Rig::new(way);
+        r.set("MW_COMPONENTS", &format!("comp-a=o/a comp-b=- {long}=o/l"));
+        let out = r.run(&["visibility", "comp-b"]);
+        assert_eq!(out.status.code(), Some(0), "{way:?}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "public\n");
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains(&format!("MW_COMPONENTS leaves out {long}: ")),
+            "{way:?}: {out:?}"
+        );
+        let body = r.path("body.md");
+        assert_eq!(r.code(&["new", &long, "high", "t", &body]).0, 64, "{way:?}");
+        assert_eq!(r.log(), "", "{way:?}: GitHub was asked");
+    }
+}
+
+// --- the verbs on tehas's fake site ---
+
+const BACKLOG: &str = "o/backlog";
+
+/// The places of the tests: one site per repository, as the operator,
+/// and every repository a verb asked for.
+struct Sites {
+    sites: HashMap<String, Arc<dyn Site>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Sites {
+    fn of(sites: Vec<(&str, Arc<dyn Site>)>) -> Sites {
+        Sites {
+            sites: sites
+                .into_iter()
+                .map(|(r, s)| (r.to_owned(), s))
+                .collect(),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Places for Sites {
+    fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
+        self.asked.lock().unwrap().push(repo.to_owned());
+        self.sites
+            .get(repo)
+            .cloned()
+            .ok_or_else(|| format!("{repo}: no site"))
+    }
+
+    fn actor(&self) -> Actor {
+        Actor::Operator
+    }
+
+    fn caller(&self) -> Caller {
+        Caller::new("test")
+    }
+}
+
+fn site(w: &World) -> Arc<dyn Site> {
+    Arc::new(FakeSite::new(w))
+}
+
+fn faulty(w: &World, op: Op, fault: Fault) -> Arc<dyn Site> {
+    Arc::new(Faulty::new(FakeSite::new(w)).on(op, fault))
+}
+
+fn settings() -> Settings {
+    Settings::read(env(&[
+        ("MW_REPO", "o/r"),
+        ("MW_FACTORY", "f1"),
+        ("MW_INDUSTRY", "i1"),
+        ("MW_BACKLOG", BACKLOG),
+        ("MW_COMPONENTS", "comp-a=o/a comp-b=-"),
+    ]))
+    .unwrap()
+}
+
+/// The backlog's world.
+fn backlog() -> World {
+    World::new().named(BACKLOG)
+}
+
+/// Runs `args` as the verb on `at`: its exit code, what it printed and
+/// what it said.
+async fn run(at: &Sites, dir: &TestDir, args: &[&str]) -> (u8, String, String) {
+    let body = dir.path().join("body.md");
+    std::fs::write(&body, "a finding\n").unwrap();
+    let args: Vec<String> = args
+        .iter()
+        .map(|a| match *a {
+            "BODY" => body.display().to_string(),
+            a => a.to_owned(),
+        })
+        .collect();
+    let verb = file_issue::parse(&args).expect("a verb");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = file_issue::run(&verb, &settings(), at, &mut out, &mut err).await;
+    (
+        code,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+fn project(label: &str) -> Mark {
+    Mark::Project(MarkName::new(label).unwrap())
+}
+
+/// The writes `w` holds, each as its port's own value.
+fn writes(w: &World) -> Vec<Write> {
+    w.wrote().into_iter().map(|Wrote { what, .. }| what).collect()
+}
+
+fn filed(w: &World) -> Vec<tehas_ports::NewTicket> {
+    writes(w)
+        .into_iter()
+        .filter_map(|x| match x {
+            Write::FileTicket(new) => Some(new),
+            _ => None,
+        })
+        .collect()
+}
+
+fn component_spec(name: &str) -> MarkSpec {
+    MarkSpec {
+        name: MarkName::new(format!("component:{name}")).unwrap(),
+        colour: Some(Colour::new("1d76db").unwrap()),
+        about: None,
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn new_files_in_the_backlog_with_its_labels_after_its_component_s_colour() {
+    let dir = TestDir::new("millwright-file-issue-new");
+    let w = backlog();
+    let at = Sites::of(vec![(BACKLOG, site(&w))]);
+    let (code, out, err) = run(&at, &dir, &["new", "comp-b", "critical", "t2", "BODY"]).await;
+    assert_eq!(code, 0, "{err}");
+    let made = filed(&w);
+    assert_eq!(made.len(), 1);
+    assert_eq!(out, "https://fake.test/o/backlog/t/1\n", "{err}");
+    // The component's label is made, or put back in its colour, first.
+    assert_eq!(
+        writes(&w)[0],
+        Write::EnsureMark(component_spec("comp-b")),
+        "{:?}",
+        writes(&w)
+    );
+    assert_eq!(made[0].title, "t2");
+    assert_eq!(
+        made[0].text,
+        Body::Text(
+            "a finding\n\n\n---\nFiled by the millwright of f1 (i1). Component: comp-b. Untriaged.\n"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        made[0].marks,
+        vec![
+            project("component:comp-b"),
+            project("severity:critical"),
+            project("from:millwright"),
+            project("untriaged"),
+        ]
+    );
+    assert!(made[0].markers.is_empty() && made[0].kind.is_none() && made[0].parent.is_none());
+
+    // security after untriaged; a cycle finding with tehas's improvement
+    // mark and industry's own, and says who filed it.
+    let (code, _, err) = run(
+        &at,
+        &dir,
+        &["new", "comp-a", "high", "t3", "BODY", "security"],
+    )
+    .await;
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(
+        &at,
+        &dir,
+        &["new", "comp-a", "low", "t4", "BODY", "improvement", "cross-project"],
+    )
+    .await;
+    assert_eq!(code, 0, "{err}");
+    let made = filed(&w);
+    assert_eq!(made[1].marks[3..], [project("untriaged"), project("security")]);
+    assert_eq!(
+        made[2].marks[3..],
+        [
+            project("untriaged"),
+            Mark::State(State::Proposal),
+            project("cross-project"),
+        ]
+    );
+    let Body::Text(text) = &made[2].text else {
+        panic!("a summed text")
+    };
+    assert!(text.contains("Filed by the cycle findings of f1"), "{text}");
+    // Each filing put its component's colour back before it filed: a
+    // label recoloured on the site is recoloured again.
+    let ensured: Vec<Write> = writes(&w)
+        .into_iter()
+        .filter(|x| matches!(x, Write::EnsureMark(_)))
+        .collect();
+    assert_eq!(
+        ensured,
+        [
+            Write::EnsureMark(component_spec("comp-b")),
+            Write::EnsureMark(component_spec("comp-a")),
+            Write::EnsureMark(component_spec("comp-a")),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_label_that_cannot_be_made_files_nothing() {
+    let dir = TestDir::new("millwright-file-issue-label");
+    let w = backlog();
+    let at = Sites::of(vec![(
+        BACKLOG,
+        faulty(&w, Op::Tickets(TicketsOp::EnsureMark), Fault::Forbidden),
+    )]);
+    let (code, out, err) = run(&at, &dir, &["new", "comp-a", "high", "t", "BODY"]).await;
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("o/backlog: the label component:comp-a: "), "{err}");
+    assert!(filed(&w).is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_open_issue_with_the_same_title_exits_3() {
+    let dir = TestDir::new("millwright-file-issue-dedupe");
+    let w = backlog()
+        .ticket(7, |t| t.title("t"))
+        .ticket(8, |t| t.title("t and more"))
+        .ticket(9, |t| t.title("t").closed(CloseReason::Done));
+    let at = Sites::of(vec![(BACKLOG, site(&w))]);
+    let (code, out, err) = run(&at, &dir, &["new", "comp-a", "high", "t", "BODY"]).await;
+    // Only the open one of the same title counts: not a longer title, not
+    // a closed one.
+    assert_eq!((code, out.as_str()), (3, ""));
+    assert_eq!(err, "millwright: already open in o/backlog: #7\n");
+    assert!(writes(&w).is_empty(), "{:?}", writes(&w));
+    // A title found only in a text is no title.
+    let w = backlog()
+        .ticket(8, |t| t.title("t and more"))
+        .ticket(9, |t| t.title("other").text("t"))
+        .ticket(10, |t| t.title("t").closed(CloseReason::NotPlanned));
+    let at = Sites::of(vec![(BACKLOG, site(&w))]);
+    let (code, _, err) = run(&at, &dir, &["new", "comp-a", "high", "t", "BODY"]).await;
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(filed(&w).len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_search_that_fails_files_nothing() {
+    let dir = TestDir::new("millwright-file-issue-search-fails");
+    let w = backlog();
+    let spent = Fault::Spent {
+        pool: tehas_ports::Pool::Search,
+        until: tehas_ports::At::new(2_000_000_000),
+    };
+    let at = Sites::of(vec![(
+        BACKLOG,
+        faulty(&w, Op::Tickets(TicketsOp::Search), spent),
+    )]);
+    let (code, _, err) = run(&at, &dir, &["new", "comp-a", "high", "t", "BODY"]).await;
+    assert_eq!(code, 1);
+    assert!(err.contains("o/backlog: the search: "), "{err}");
+    assert!(writes(&w).is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_filing_whose_answer_was_lost_is_found_never_sent_again() {
+    let dir = TestDir::new("millwright-file-issue-lost");
+    // Made before the time ran out: found among the newest, and said.
+    let w = backlog().ticket(3, |t| t.title("older"));
+    let lost = Fault::TimeoutMaybe { applied: true };
+    let at = Sites::of(vec![(
+        BACKLOG,
+        faulty(&w, Op::Tickets(TicketsOp::File), lost),
+    )]);
+    let (code, out, err) = run(&at, &dir, &["new", "comp-a", "high", "t", "BODY"]).await;
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "https://fake.test/o/backlog/t/4\n");
+    assert!(err.contains("the issue was found filed"), "{err}");
+    assert_eq!(filed(&w).len(), 1);
+    // Not made: not found, and not sent again.
+    let w = backlog();
+    let lost = Fault::TimeoutMaybe { applied: false };
+    let at = Sites::of(vec![(
+        BACKLOG,
+        faulty(&w, Op::Tickets(TicketsOp::File), lost),
+    )]);
+    let (code, out, err) = run(&at, &dir, &["new", "comp-a", "high", "t", "BODY"]).await;
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(
+        err.contains("it may have been filed") && err.contains("search the backlog before filing again"),
+        "{err}"
+    );
+    assert!(filed(&w).is_empty());
+    // A filing the site refused is no lost answer: nothing is read.
+    let w = backlog();
+    let at = Sites::of(vec![(
+        BACKLOG,
+        faulty(&w, Op::Tickets(TicketsOp::File), Fault::Forbidden),
+    )]);
+    let (code, _, err) = run(&at, &dir, &["new", "comp-a", "high", "t", "BODY"]).await;
+    assert_eq!(code, 1);
+    assert!(err.contains("o/backlog: the filing: "), "{err}");
+    assert!(!err.contains("may have been"), "{err}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn comment_writes_one_note_on_the_backlog_issue() {
+    let dir = TestDir::new("millwright-file-issue-comment");
+    let w = backlog().ticket(42, |t| t.title("a finding"));
+    let at = Sites::of(vec![(BACKLOG, site(&w))]);
+    let (code, out, err) = run(&at, &dir, &["comment", "42", "BODY"]).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("https://fake.test/"), "{out}");
+    assert_eq!(
+        writes(&w),
+        [Write::TicketNote {
+            ticket: TicketKey::Number(std::num::NonZeroU64::new(42).unwrap()),
+            body: Body::Text("a finding\n".to_owned()),
+            markers: Vec::new(),
+        }]
+    );
+    assert_eq!(*at.asked.lock().unwrap(), [BACKLOG]);
+    // A comment whose answer was lost is not posted again.
+    let w = backlog().ticket(42, |t| t.title("a finding"));
+    let lost = Fault::TimeoutMaybe { applied: true };
+    let at = Sites::of(vec![(
+        BACKLOG,
+        faulty(&w, Op::Tickets(TicketsOp::Note), lost),
+    )]);
+    let (code, _, err) = run(&at, &dir, &["comment", "42", "BODY"]).await;
+    assert_eq!(code, 1);
+    assert!(err.contains("it may have been posted"), "{err}");
+    assert_eq!(writes(&w).len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn search_reads_the_backlog_and_each_component_with_a_repository() {
+    let dir = TestDir::new("millwright-file-issue-search");
+    let b = backlog()
+        .ticket(5, |t| t.title("an old one").closed(CloseReason::Done))
+        .ticket(6, |t| t.title("unrelated"));
+    let a = World::new()
+        .named("o/a")
+        .ticket(2, |t| t.title("Docker").text("an old one, in the text"));
+    let at = Sites::of(vec![(BACKLOG, site(&b)), ("o/a", site(&a))]);
+    let (code, out, err) = run(&at, &dir, &["search", "old", "one"]).await;
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "o/backlog#5 closed an old one\no/a#2 open Docker\n");
+    assert_eq!(*at.asked.lock().unwrap(), [BACKLOG, "o/a"]);
+    // A component's repository that fails stops the search there, after
+    // what was found.
+    let at = Sites::of(vec![
+        (BACKLOG, site(&b)),
+        (
+            "o/a",
+            faulty(&a, Op::Tickets(TicketsOp::Search), Fault::Timeout),
+        ),
+    ]);
+    let (code, out, err) = run(&at, &dir, &["search", "old", "one"]).await;
+    assert_eq!(code, 1);
+    assert_eq!(out, "o/backlog#5 closed an old one\n");
+    assert!(err.contains("o/a: the search: timed out"), "{err}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_private_repository_reads_private() {
+    let dir = TestDir::new("millwright-file-issue-visibility");
+    let private = World::new().named("o/a").private();
+    let at = Sites::of(vec![("o/a", site(&private))]);
+    assert_eq!(
+        run(&at, &dir, &["visibility", "comp-a"]).await,
+        (0, "private\n".to_owned(), String::new())
+    );
+    let public = World::new().named("o/a");
+    let at = Sites::of(vec![("o/a", site(&public))]);
+    assert_eq!(
+        run(&at, &dir, &["visibility", "comp-a"]).await,
+        (0, "public\n".to_owned(), String::new())
+    );
+    // Facts that cannot be read count as public, and it says so.
+    for fault in [Fault::Timeout, Fault::Malformed, Fault::Forbidden] {
+        let at = Sites::of(vec![(
+            "o/a",
+            faulty(&private, Op::CodeHost(CodeHostOp::Facts), fault),
+        )]);
+        let (code, out, err) = run(&at, &dir, &["visibility", "comp-a"]).await;
+        assert_eq!((code, out.as_str()), (0, "public\n"), "{fault:?}");
+        assert!(
+            err.contains("cannot read the visibility of o/a (") && err.contains("counting it as public"),
+            "{fault:?}: {err}"
+        );
+    }
+    // A component with no repository asks no site.
+    let at = Sites::of(vec![]);
+    assert_eq!(
+        run(&at, &dir, &["visibility", "comp-b"]).await,
+        (0, "public\n".to_owned(), String::new())
+    );
+    assert!(at.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_component_s_label_is_a_mark_s_name_or_left_out() {
+    let forty = "c".repeat(40);
+    let too_long = "c".repeat(41);
+    let list = format!("a=o/a {forty}=o/f {too_long}=o/l b!=o/b {too_long}=-");
+    let s = Settings::read(env(&[
+        ("MW_REPO", "o/r"),
+        ("MW_FACTORY", "f1"),
+        ("MW_INDUSTRY", "i1"),
+        ("MW_BACKLOG", BACKLOG),
+        ("MW_COMPONENTS", &list),
+    ]))
+    .unwrap();
+    assert_eq!(
+        s.components,
+        [
+            ("a".to_owned(), Some("o/a".to_owned())),
+            (forty.clone(), Some("o/f".to_owned())),
+        ]
+    );
+    assert_eq!(s.left_out, [too_long.clone(), "b!".to_owned()]);
+    assert!(
+        s.left_out_notice()
+            .unwrap()
+            .starts_with(&format!("MW_COMPONENTS leaves out {too_long} b!: "))
+    );
+    assert_eq!(settings().left_out_notice(), None);
+    // Every one left out is no component at all.
+    let only = Settings::read(env(&[
+        ("MW_REPO", "o/r"),
+        ("MW_FACTORY", "f1"),
+        ("MW_INDUSTRY", "i1"),
+        ("MW_BACKLOG", BACKLOG),
+        ("MW_COMPONENTS", &format!("{too_long}=o/l")),
+    ]));
+    assert_eq!(only, Err("MW_COMPONENTS names no component".to_owned()));
 }

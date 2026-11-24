@@ -182,6 +182,7 @@ pub(crate) fn who(cred: &Cred, login: Option<&str>) -> String {
     match cred {
         Cred::Ours(scope) => format!("ours {scope:?}"),
         Cred::Person(key, _) => format!("person {key:?} {login}"),
+        Cred::Operator(_) => "operator".to_owned(),
         Cred::Given(key, _, scope) => format!("given {key:?} {login} {scope:?}"),
         Cred::Deploy(_) => "deploy".to_owned(),
         Cred::Anonymous => "anonymous".to_owned(),

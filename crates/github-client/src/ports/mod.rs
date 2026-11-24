@@ -2,9 +2,10 @@
 //! in place of the raw calls (plan I4, the bridge decision of #1673).
 //! What it answers is tehas-ports' types, never a status, a header or
 //! GitHub's own words. A consumer outside the crate names only `blocking`
-//! (over any `Site`), the `Handles` a pass makes, its caller's name and
-//! `app_site`, the site of a program that acts as the App alone; the rest
-//! stays private.
+//! (over any `Site`), the `Handles` a pass makes, its caller's name,
+//! `app_site`, the site of a program that acts as the App alone, and
+//! `operator_site`, the site of an operator's tool; the rest stays
+//! private.
 //!
 //! The foundation (I4, slice 2):
 //! - `site`: `GitHub`, the `Site` of one project, its meter and the
@@ -38,6 +39,10 @@
 //! Slice 7, the engineer first: `blocking` and `Handles` for a consumer.
 //! Slice 4b answers `change` and a filter of bodies, so the engineer reads
 //! through the adapter's site and its interim reads went.
+//! Slice 12: `search`, `Tickets::search`; `Actor::Operator` on a site
+//! built by `operator_site`, the millwright's `file-issue`; and the
+//! ticket writes reached from `Handles`, which the millwright's
+//! `file-issue` and the engineer's findings file through.
 #![cfg_attr(
     not(test),
     expect(
@@ -68,6 +73,8 @@ mod marker_write;
 mod outcome;
 mod pools;
 mod replay;
+// `Tickets::search` (slice 12).
+mod search;
 mod site;
 mod ticket_writes;
 mod tickets;
@@ -90,5 +97,5 @@ pub(crate) use wire::Fault;
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
 pub use bridge::{Handles, blocking_on as blocking};
-pub use callers::ENGINEER;
-pub use site::app_site;
+pub use callers::{ENGINEER, FILE_ISSUE};
+pub use site::{app_site, operator_site};
