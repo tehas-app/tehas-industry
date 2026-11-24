@@ -89,11 +89,11 @@ struct Data {
 #[derive(Deserialize)]
 struct Repo {
     #[serde(rename = "pullRequest")]
-    pull: Option<Pull>,
+    pull: Option<Timelined>,
 }
 
 #[derive(Deserialize)]
-struct Pull {
+struct Timelined {
     number: u64,
     #[serde(rename = "timelineItems")]
     timeline: Timeline,
