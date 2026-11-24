@@ -40,6 +40,7 @@
 
 mod bridge;
 mod callers;
+mod code_host;
 mod identity;
 mod keyring;
 mod outcome;
