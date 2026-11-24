@@ -47,6 +47,7 @@ use tehas_ports::{
     Sent, Step, StepPart, TargetEdit, TargetId, TicketKey, TicketWrites, Unprepared, WebLink,
 };
 
+use super::board_cache::around;
 use super::issue_reads::{
     self, ByNumber, INCONSISTENT, Items, MALFORMED, Page, Var, of_item, project_vars,
 };
@@ -363,7 +364,9 @@ impl Items {
     /// Every write here goes out through this one, so slice 9's read cache
     /// is told of each as `Client` tells its cache today
     /// (github-client/src/lib.rs, the REST write and the mutation):
-    /// `BoardCache::wrote(project)` here, after the read before the write
+    /// `BoardCache::wrote(project)` here, by `board_cache::around`, the
+    /// helper the code host's writes send through too, after the read
+    /// before the write
     /// and every refusal (a refused write invalidates nothing) and before
     /// the send step's own deadline and hold checks (a write held or past
     /// its deadline still invalidates); and again once `send_as_actor` has
@@ -384,14 +387,10 @@ impl Items {
             .transpose()
             .map_err(|_| invalid())?;
         let project = self.project();
-        if let Some(cache) = &self.cache {
-            cache.wrote(&project);
-        }
-        let answer = self.h.send_as_actor(asked, ask);
-        if let Some(cache) = &self.cache {
-            cache.wrote(&project);
-        }
-        answer
+        let h = &mut self.h;
+        around(self.cache.as_deref(), &project, || {
+            h.send_as_actor(asked, ask)
+        })
     }
 
     /// A write's answer when it is done, else its outcome.

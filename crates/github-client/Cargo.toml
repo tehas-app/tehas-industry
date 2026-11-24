@@ -20,6 +20,8 @@ queue = { path = "../queue" }
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The sums of the files a proposal and an upload send (slice 10).
+sha2.workspace = true
 tehas-ports.workspace = true
 tokio.workspace = true
 
