@@ -153,6 +153,35 @@ fn check_says_what_it_would_read() {
 }
 
 #[test]
+fn check_says_a_component_the_app_is_not_installed_on() {
+    // The App has no installation on `nobody`'s repositories on GitHub's
+    // stand-in: findings about that component are not searched there,
+    // and check says so before any pass.
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = Setup::new("http://127.0.0.1:9/mcp");
+    let env = s.dir.join("settings/factories/acme-web/millwright.env");
+    let t = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(
+        &env,
+        format!("{t}MW_BACKLOG=acme/backlog\nMW_COMPONENTS=\"lone=nobody/lone none=-\"\n"),
+    )
+    .unwrap();
+    let o = s.run("check", Some(&gh.url));
+    assert!(o.status.success(), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("factory acme-web findings to acme/backlog"),
+        "{out}"
+    );
+    assert!(
+        out.contains("factory acme-web component lone (nobody/lone) cannot be read by the App (")
+            && out.contains("): its findings are not searched there"),
+        "{out}"
+    );
+    assert!(!out.contains("component none"), "{out}");
+}
+
+#[test]
 fn no_engineer_section_stops_it() {
     let s = Setup::new("http://127.0.0.1:9/mcp");
     let toml = s.dir.join("settings/industry.toml");

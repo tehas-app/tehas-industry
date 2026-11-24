@@ -1240,13 +1240,15 @@ impl Work {
     }
 
     /// Who reads, for the cache's key: None for a person or a given token
-    /// whose login the keyring does not hold, whose answers are never kept
-    /// or served from what is kept.
+    /// whose login the keyring does not hold, and for the operator, whose
+    /// answers are never kept or served from what is kept.
     fn who(&self) -> Option<String> {
         let login = match &self.items.h.cred {
             Cred::Person(key, _) | Cred::Given(key, _, _) => {
                 Some(self.items.h.shared.keyring.login(key)?)
             }
+            // The operator's login is not known here: never kept.
+            Cred::Operator(_) => return None,
             _ => None,
         };
         Some(board_cache::who(&self.items.h.cred, login.as_deref()))

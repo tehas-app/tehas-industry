@@ -450,14 +450,67 @@ fn file_issue_verb(args: &[String]) -> ExitCode {
         eprintln!("{why}");
         return ExitCode::from(file_issue::IN_AUDIT);
     }
-    let code = file_issue::run(
+    if let Some(notice) = settings.left_out_notice() {
+        eprintln!("millwright: {notice}");
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("millwright: {e}");
+            return ExitCode::from(file_issue::GH_FAILED);
+        }
+    };
+    let code = rt.block_on(file_issue::run(
         &verb,
         &settings,
-        &Gh::ambient(),
+        &Operator::default(),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
-    );
+    ));
     ExitCode::from(code)
+}
+
+/// `file-issue`'s places: each repository's site as the operator's own
+/// `gh` login, asked of `gh` once, when a verb first reaches GitHub, and
+/// on the API root `MW_GITHUB_API` names when it is set. One site per
+/// repository for the verb's life.
+#[derive(Default)]
+struct Operator {
+    credential: std::sync::OnceLock<Result<(tehas_ports::Secret, String), String>>,
+    sites:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<dyn tehas_ports::Site>>>,
+}
+
+impl file_issue::Places for Operator {
+    fn site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        let mut sites = self.sites.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(site) = sites.get(repo) {
+            return Ok(std::sync::Arc::clone(site));
+        }
+        let (token, api) = self
+            .credential
+            .get_or_init(|| {
+                Gh::ambient()
+                    .operator()
+                    .map(|(t, api)| (tehas_ports::Secret::new(t.trim()), api))
+            })
+            .clone()?;
+        let site =
+            github_client::ports::operator_site("industry-millwright", repo, token, Some(&api))?;
+        sites.insert(repo.to_owned(), std::sync::Arc::clone(&site));
+        Ok(site)
+    }
+
+    fn actor(&self) -> tehas_ports::Actor {
+        tehas_ports::Actor::Operator
+    }
+
+    fn caller(&self) -> tehas_ports::Caller {
+        github_client::ports::FILE_ISSUE
+    }
 }
 
 /// A malformed setting stops a verb before it reads anything (rule 2).

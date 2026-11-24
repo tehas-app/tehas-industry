@@ -43,6 +43,7 @@ mod reads;
 mod recorded;
 mod replay;
 mod samples;
+mod search;
 mod site;
 mod tickets;
 mod until;

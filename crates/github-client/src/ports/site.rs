@@ -111,6 +111,10 @@ pub(crate) struct Options {
     /// The user id of the App's bot account, `<slug>[bot]`, as the program
     /// was given it. None: `Identity::me` reads it from GitHub.
     pub(crate) bot: Option<u64>,
+    /// The operator's own credential, as their command-line tool for
+    /// GitHub is signed in, for `Actor::Operator`. None: that actor is
+    /// `Refused(Unsupported)`.
+    pub(crate) operator: Option<Secret>,
     /// The ledger and the notices of the program's trust domain, with the
     /// clock the ledger reads. None: the site keeps its holds alone.
     pub(crate) health: Option<Health>,
@@ -140,6 +144,7 @@ impl Options {
             play: None,
             sign_in_client: None,
             bot: None,
+            operator: None,
             health: None,
         }
     }
@@ -167,6 +172,29 @@ pub fn app_site(
         options.api = api.to_owned();
     }
     options.bot = bot;
+    let site: Arc<dyn Site> = GitHub::new(options)?;
+    Ok(site)
+}
+
+/// The adapter's GitHub site of `repo` (`owner/name`) for an operator's
+/// tool, as the millwright's `file-issue` is: it acts as
+/// `Actor::Operator` alone, with `token`, the operator's own credential
+/// as their command-line tool for GitHub holds it. No App key, so no
+/// token of the factory's is minted, and no person signs in. `api` is
+/// GitHub's API root, or a stand-in's in tests. Built on the program's
+/// runtime, which drives its requests.
+pub fn operator_site(
+    agent: &'static str,
+    repo: &str,
+    token: Secret,
+    api: Option<&str>,
+) -> Result<Arc<dyn Site>, String> {
+    let keyring = Arc::new(Keyring::new(|_: &PersonKey, _: Option<&str>| {}));
+    let mut options = Options::new(agent, repo, keyring);
+    options.operator = Some(token);
+    if let Some(api) = api {
+        options.api = api.to_owned();
+    }
     let site: Arc<dyn Site> = GitHub::new(options)?;
     Ok(site)
 }
@@ -274,6 +302,8 @@ pub(crate) struct Shared {
     pub(crate) board_cache: Arc<BoardCache>,
     /// The user id of the App's bot account: given, or read by `me`.
     bot: Mutex<Option<u64>>,
+    /// The operator's credential, for `Actor::Operator`.
+    operator: Option<Secret>,
     meter: Mutex<Meter>,
     holds: Mutex<HashMap<(Holder, Pool), i64>>,
     /// GitHub's health in the program's ledger, when the site is wired to
@@ -340,6 +370,7 @@ impl GitHub {
             sign_in_client: options.sign_in_client,
             board_cache: Arc::new(BoardCache::new(Arc::new(Steady::new()))),
             bot: Mutex::new(options.bot),
+            operator: options.operator,
             meter: Mutex::default(),
             holds: Mutex::default(),
             watch,
@@ -548,6 +579,11 @@ pub(crate) enum Cred {
     Ours(Scope),
     /// A signed-in person, by their session's key.
     Person(PersonKey, Secret),
+    /// The operator's own credential on this machine (`Actor::Operator`):
+    /// their standing on GitHub decides what it may do, as a person's.
+    /// The operator is never ours: an account they made is a person's,
+    /// never `AccountKind::Ours`, which is the App's bot by its id alone.
+    Operator(Secret),
     /// A token handed in, used as given, for its own scope alone.
     Given(PersonKey, Token, Scope),
     /// A project's deploy credential: files and git alone.
@@ -599,9 +635,13 @@ impl Shared {
                 Some(_) if write || port == PortName::Identity => Err(Outcome::Forbidden),
                 Some(c) => Ok(Cred::Deploy(c)),
             },
-            // The operator's credential is their command-line tool's, which
-            // this adapter does not hold.
-            Actor::Operator => Err(Outcome::Refused(Refusal::Unsupported)),
+            // The operator's credential is their command-line tool's: a site
+            // built for an operator's tool holds it, any other does not.
+            Actor::Operator => self
+                .operator
+                .clone()
+                .map(Cred::Operator)
+                .ok_or(Outcome::Refused(Refusal::Unsupported)),
             Actor::Anonymous if write => Err(Outcome::Forbidden),
             Actor::Anonymous => Ok(Cred::Anonymous),
         }
@@ -638,6 +678,13 @@ impl Shared {
         pools
             .iter()
             .find_map(|p| holds.get(&(holder.clone(), *p)).map(|u| (*p, *u)))
+    }
+
+    /// Each holder held on a pool now, for a test of whose budget a
+    /// request spent.
+    #[cfg(test)]
+    pub(crate) fn holders(&self) -> Vec<(Holder, Pool)> {
+        lock(&self.holds).keys().cloned().collect()
     }
 
     fn hold(&self, holder: &Holder, pool: Pool, until: i64) {

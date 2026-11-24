@@ -102,6 +102,16 @@ impl Handles {
     pub fn tickets(&self, by: &Actor) -> Got<Box<dyn Tickets + Send>> {
         self.site.tickets(by, self.caller)
     }
+
+    /// A ticket writes handle for `by`.
+    pub fn ticket_writes(&self, by: &Actor) -> Got<Box<dyn TicketWrites + Send>> {
+        self.site.ticket_writes(by, self.caller)
+    }
+
+    /// An identity handle for `by`.
+    pub fn identity(&self, by: &Actor) -> Got<Box<dyn Identity + Send>> {
+        self.site.identity(by, self.caller)
+    }
 }
 
 /// `ports::blocking` for a consumer: runs `pass` on tokio's blocking pool
