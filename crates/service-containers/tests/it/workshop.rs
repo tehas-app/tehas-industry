@@ -10,12 +10,17 @@ use std::path::{Path, PathBuf};
 
 use crate::common;
 
+use std::sync::Arc;
+
 use base64::Engine;
 use provision::backend::Output;
 use provision::create::Runner;
+use provision::github::Reach;
 use provision::layout::Layout;
 use service_containers::toolchain;
 use service_containers::workshop::{self, Stop};
+use tehas_ports::fake::{FakeSite, World as CodeWorld};
+use tehas_ports::{Actor, Scope, Site};
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
@@ -127,8 +132,23 @@ struct Fake {
     /// Commands that cannot be started when asked, by the start of their
     /// command line.
     unstarted: RefCell<Vec<String>>,
-    /// The GitHub the token for the clone is minted at.
-    github: common::GitHub,
+    /// The settings repository on tehas's fake site, private, where the
+    /// token for the clone is minted (I4 slice 22c).
+    code: Code,
+    /// Who each site was made to act as.
+    reaches: RefCell<Vec<&'static str>>,
+}
+
+/// The settings repository the example names.
+const SETTINGS_REPO: &str = "example-org/industry-settings";
+
+/// The settings repository's world, private to a stranger.
+struct Code(CodeWorld);
+
+impl Default for Code {
+    fn default() -> Code {
+        Code(CodeWorld::new().named(SETTINGS_REPO).private())
+    }
 }
 
 impl Fake {
@@ -206,7 +226,18 @@ fn line(program: &str, args: &[String]) -> String {
 
 impl Runner for Fake {
     fn github_api(&self) -> String {
-        self.github.url()
+        // Nothing listens there: no test reaches GitHub.
+        "http://127.0.0.1:9".to_owned()
+    }
+
+    fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
+        assert_eq!(repo, SETTINGS_REPO);
+        self.reaches.borrow_mut().push(match reach {
+            Reach::App(_) => "app",
+            Reach::Operator(_) => "operator",
+            Reach::Anonymous => "anonymous",
+        });
+        Ok(Arc::new(FakeSite::new(&self.code.0)))
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -620,8 +651,9 @@ fn second_run_changes_nothing() {
     );
     let ran = again.ran();
     assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
-    assert!(
-        again.github.seen().is_empty(),
+    assert_eq!(
+        again.code.0.sent(),
+        0,
         "no token is minted when the clone is there"
     );
 }
@@ -2489,20 +2521,11 @@ fn the_first_clone_reads_the_settings_with_its_own_gh_and_leaves_pis_alone() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
-    // The token is minted for the settings repository, to read its code only.
-    let mint = f
-        .github
-        .seen()
-        .into_iter()
-        .find(|s| s.method == "POST" && s.path.ends_with("/access_tokens"))
-        .expect("a token is minted for the clone");
-    let body: serde_json::Value = serde_json::from_str(&mint.body).unwrap();
-    assert_eq!(
-        body,
-        serde_json::json!({"permissions": {"contents": "read"}, "repositories": ["industry-settings"]}),
-        "{}",
-        mint.body
-    );
+    // The token is minted as the App for the settings repository alone,
+    // to read its code only.
+    assert_eq!(*f.reaches.borrow(), ["app"]);
+    assert_eq!(f.code.0.sent(), 1, "one mint for the clone");
+    assert_eq!(f.code.0.sent_by(&Actor::Ours(Scope::Files)), 1);
     // It goes to the pull's gh directory, which the clone runs with.
     let hosts = f
         .input_of("/var/lib/industry-workshop/pull-gh/hosts.yml")

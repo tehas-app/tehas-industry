@@ -1121,3 +1121,24 @@ crate::typed	I4 slice 18
 # `Gh`, went with its last verbs.
 millwright::github	I4 slice 16
 Gh::ambient	I4 slice 16
+# I4 slice 22b: the host's and provision's release, tag and tarball reads go
+# through github-client's code host port by the reader's rule, the App's
+# tokens through its identity port, and the App's setup is github-client's
+# App setup, so provision's token for a release, its raw requests as the App
+# and as a stranger, its raw repository read and the upgrade's release token
+# go.
+\brelease_token\b	I4 slice 22b
+\bget_as_app\b	I4 slice 22b
+\bpost_anonymous\b	I4 slice 22b
+\brepo_get\b	I4 slice 22b
+\bgithub_token\b	I4 slice 22b
+
+# I4 slice 22c: the concierge's setup reads a repository's facts as a
+# stranger and makes its label through tehas's ports, and the fleet reads
+# its releases and opens its pull request through them, so provision's 1.x
+# App client, its bridge and its raw anonymous read go, with the fleet's
+# bridge and the concierge's parse of GitHub's repository answer.
+\bget_anonymous\b	I4 slice 22c
+github::app(	I4 slice 22c
+github::blocking(	I4 slice 22c
+concierge::public(	I4 slice 22c
