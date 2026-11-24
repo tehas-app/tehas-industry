@@ -1254,6 +1254,49 @@ No public name of the surface changes. `refresh::Pull`,
 they are in `retired.names`. No `factory-api` item changes, so the
 end-to-end tests are not affected.
 
+### file-issue and the cycle findings file through tehas's ports
+
+The millwright's `file-issue` and the engineer's cycle findings search,
+file and comment through tehas's ports (I4 slice 12): `Tickets::search`,
+`TicketWrites::ensure_mark`, `file` and `note`, and `CodeHost::facts` for
+a component's visibility, one site per repository. `file-issue` acts as
+the operator's own `gh` login (`Actor::Operator`, on
+`github_client::ports::operator_site`), as it did; the engineer as the
+App's agent. The operator is never ours: `AccountKind::Ours` is the App's
+bot account alone, by its type (`Bot`) and its numeric id, and nothing the
+operator's credential makes or reads is. What going through the ports
+changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A search's hits | behaviour | The millwright's agent and the engineer. Before, GitHub's search decided a hit, in titles, texts and comments, and the words were GitHub's query syntax. Now a hit holds every word, ASCII case folded, in its title and text (`search`) or its title (the same-title check before a filing); a comment is not searched, and a word that spells a qualifier (`repo:x`, `-x`, `OR`) is a word, so no words reach past the repository |
+| The state word of `file-issue search` | output | The millwright's agent. `open` or `closed`, where it was GitHub's `OPEN` or `CLOSED` |
+| A filing whose answer was lost | behaviour | Operators and the engineer. Before, a time limit or a failure after the issue was sent was an error, and filing again could make a second issue. Now a filing whose answer did not come (`Unavailable` with the request maybe sent, or an answer that did not read), the filing's own or the pass's around it, is settled by reading the backlog's newest open issues (`file_issue::SETTLE_FIRST` of them): one is the filing only when its title is the title (as the adapter compares titles, `ports::same_title`), it was made at or after the attempt began, and its author is ours (the App's bot by type and numeric id, the same account `Identity::me` answers). Found, its link is printed and it says the answer was lost. Otherwise it says it may have been filed and to search before filing again, exit 1. That includes every filing by the operator, which is never ours and so is never told from another person's issue. It is never sent again. A comment whose answer was lost says it may have been posted, exit 1, and is not posted again |
+| The component's label | behaviour | Operators. Before, it was made, and on any failure its colour set. Now it is read first, then made or its colour put back only when it differs; a label already right sends nothing. The other labels are asked for on the filing, as before, and not read back: they are asked, not promised (Decided 118), and a filing GitHub made is the filing whatever labels it dropped |
+| A component whose label can be no mark's name | setting | Operators. An `MW_COMPONENTS` name whose `component:<name>` is past 50 characters, or holds a character other than letters, digits, `-`, `_`, `:`, `.`, `/` and space, is left out, said on stderr (`MW_COMPONENTS leaves out <names>: ...`) and by `industry-engineer check`; a finding about it is not a component's. Before, it was taken: GitHub refuses a label past 50 characters, and took the other characters |
+| A text holding one of the factory's markers | behaviour | Operators and the engineer. A finding (its title or its filed text) or a comment whose text holds a marker of tehas or industry, in any form (`ports::holds_marker`, the adapter's own check), is refused before any request: no search, no label, no write. `file-issue` exits 65 (`file_issue::MARKER`, the code of a body that holds a token) and says the body holds a marker; the engineer's pass says it among its failures. The adapter writes markers alone |
+| The words of a failure | log line | Operators. GitHub's own text is our words: `<repository>: the search: <outcome>`, `the filing: <outcome>`, `the label <name>: <outcome>`, and the visibility notice names why the facts did not read |
+| The engineer's searches of the components | behaviour | Operators. Each component's repository is searched on its own site, which mints an agent token over that repository alone, where one token over the owner's repositories searched them all; the searches spend GitHub's GraphQL budget. A failed filing says `file: <why>` or `comment on #<n>: <why>`, where it said `file-issue exited <n>: <why>` |
+| A component's repository the App cannot read | behaviour | Operators. Never silent: `industry-engineer check` reads each component's repository once and names one the App cannot read (`factory <f> component <c> (<repo>) cannot be read by the App (<why>): its findings are not searched there`). A pass whose search meets one (no site, `NotFound` or `Forbidden`) holds every proposal of the pass, whatever its component: none is filed or commented on, the pass says so once (`<f>: findings held: not searched this pass, every proposal held, this pass will be asked again: component <c> (<repo>): <why>`), each proposal is said as `not searched: <title>: held`, the pass fails, and the cursor stays, so those cycles are read and put to the model again once the repository answers. See the departure below |
+| A component left out of `MW_COMPONENTS` | behaviour | Operators. A component whose name is left out (the row on a label that can be no mark's name) is no component at all: its repository is not searched by `file-issue search` or by the engineer, where 1.x searched it. A finding already filed there is not seen, so a duplicate may be filed in the backlog |
+
+**Departure from 1.x: the engineer's reach into the components' repositories
+(the lead's ruling on #1704).** In 1.x the cycle findings searched every
+component's repository with the backlog's one token, and GitHub's search let
+that token read a public repository the App is not installed on, such as an
+upstream project. In 2.0 each component's repository is searched on a site of
+its own, with an agent token minted over that repository alone (least
+privilege), so a repository the App is not installed on, or not granted, is
+not searched at all. This is kept on purpose, not a gap to close: install the
+App on the component's repository, or leave the component out of
+`MW_COMPONENTS`, to have its findings filed again. Until one of those is done,
+every pass of that factory holds its findings, as the row above says.
+
+No public name of the surface changes. `file_issue::Tracker`,
+`file_issue::is_private` and the engineer's `findings::Tracks` go; they
+are in `retired.names`. No `factory-api` item changes, so the end-to-end
+tests are not affected.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

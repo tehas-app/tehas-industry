@@ -4,7 +4,8 @@
 //! GitHub's own words. A consumer outside the crate names only `blocking`
 //! (over any `Site`) or `off_runtime`, the `Handles` a pass makes, its
 //! caller's name, `app_site`, the site of a program that acts as the App
-//! alone, and `Program`, what a program's sites share; the rest stays
+//! alone, `operator_site`, the site of an operator's tool, and `Program`,
+//! what a program's sites share; the rest stays
 //! private.
 //!
 //! The foundation (I4, slice 2):
@@ -46,6 +47,13 @@
 //! Slice 7, the engineer first: `blocking` and `Handles` for a consumer.
 //! Slice 4b answers `change` and a filter of bodies, so the engineer reads
 //! through the adapter's site and its interim reads went.
+//! Slice 12: `search`, `Tickets::search`; `Actor::Operator` on a site
+//! built by `operator_site`, the millwright's `file-issue`; and the
+//! ticket writes and identity reached from `Handles`, which the
+//! millwright's `file-issue` and the engineer's findings file through,
+//! with `holds_marker` and `same_title` for their checks. The operator is
+//! never ours: `AccountKind::Ours` is the App's bot account, by its type
+//! and numeric id, and nothing the operator's credential reads or makes.
 #![cfg_attr(
     not(test),
     expect(
@@ -78,6 +86,8 @@ mod marker_write;
 mod outcome;
 mod pools;
 mod replay;
+// `Tickets::search` (slice 12).
+mod search;
 mod site;
 mod ticket_writes;
 mod tickets;
@@ -100,6 +110,20 @@ pub(crate) use wire::Fault;
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
 pub use bridge::{Handles, blocking_on as blocking, off_runtime};
-pub use callers::{ENGINEER, LOOP};
+pub use callers::{ENGINEER, FILE_ISSUE, LOOP};
 pub use ledger::WAIT as LEDGER_WAIT;
-pub use site::{Program, app_site};
+pub use site::{Program, app_site, operator_site};
+
+/// Whether `text` may not go into a ticket's text or a note as it stands:
+/// it holds a marker of tehas's or industry's, in any form, which the
+/// adapter writes alone (`marker_write::foreign_text`). A consumer asks
+/// it before any request, so such a text is refused with nothing sent.
+pub fn holds_marker(text: &str) -> bool {
+    marker_write::foreign_text(text)
+}
+
+/// Whether a title GitHub answered is the title sent, as the adapter's
+/// writes compare them (`link_writes::same_text`).
+pub fn same_title(answered: &str, sent: &str) -> bool {
+    link_writes::same_text(answered, sent)
+}

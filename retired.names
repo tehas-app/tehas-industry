@@ -1007,3 +1007,10 @@ reviews::refused	I4 slice 13
 reviews::PAGE_MAX	I4 slice 13
 \bbodies_query\b	I4 slice 13
 \bquery_after\b	I4 slice 13
+
+# I4 slice 12: the millwright's file-issue and the engineer's cycle findings
+# file through tehas's ports, so file-issue's GitHub trait, its parse of a
+# repository's privacy and the engineer's source of that trait go.
+file_issue::Tracker	I4 slice 12
+file_issue::is_private	I4 slice 12
+\bTracks\b	I4 slice 12

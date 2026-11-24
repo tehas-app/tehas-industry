@@ -1471,14 +1471,16 @@ impl Tickets for Items {
         self.not_yet()
     }
 
+    /// GitHub's search, its hits held to the words (`search::search_of`).
+    /// Pages that move under it are read again once.
     fn search(
         &mut self,
-        _words: &str,
-        _within: Within,
-        _open: Option<bool>,
-        _first: NonZeroU32,
+        words: &str,
+        within: Within,
+        open: Option<bool>,
+        first: NonZeroU32,
     ) -> Got<Took<TicketDigest>> {
-        self.not_yet()
+        self.answer(|me| me.settled(|me| me.search_of(words, within, open, first)))
     }
 
     fn filed_by(&mut self, _by: &AccountId, _since: At, _bound: Bound) -> Got<Whole<Filed>> {
