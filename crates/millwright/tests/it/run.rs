@@ -530,11 +530,65 @@ async fn a_writer_not_on_the_allowlist_does_not_answer() {
     assert!(report.line("acme-web").ends_with(" waiting=1"));
 }
 
-/// One of tehas's labels that cannot be set up never blocks a question or
-/// an escalation: the run makes none, and marks the issue alone (the
-/// industry lead's ruling on #1708).
+/// The escalation's label that cannot be set up never blocks a question or
+/// an escalation (the industry lead's ruling on #1708): the run sets up
+/// that one label first (`prepare_one`, Decided 127), and on any refusal
+/// marks the issue all the same, with the refusal said on stderr.
 #[tokio::test(flavor = "current_thread")]
 async fn a_label_that_cannot_be_prepared_does_not_block_an_escalation() {
+    for fault in [
+        Fault::Forbidden,
+        Fault::Timeout,
+        Fault::Refused(tehas_ports::Refusal::Unsupported),
+    ] {
+        let w = parked(world(), 8, false);
+        let index = synced(&site(&w)).await;
+        let s = faulty(&w, Op::Tickets(TicketsOp::PrepareOne), fault);
+        let model = canned("not called");
+        let (got, _) = run(&s, &model, &index, &NoHostStart).await;
+        got.expect("the run");
+        assert_eq!(
+            writes(&w).last(),
+            Some(&Write::Mark {
+                ticket: key(8),
+                mark: facts::LEFT_TO_PERSON
+            })
+        );
+    }
+}
+
+/// The escalation's label is set up before the mark goes on: with the
+/// mark refused, the world still holds the label, prepared, as the adapter
+/// makes a missing label with tehas's colour and text (github-client's
+/// prepare_one tests).
+#[tokio::test(flavor = "current_thread")]
+async fn the_escalations_label_is_prepared_before_the_mark() {
+    let w = parked(world(), 8, false);
+    let index = synced(&site(&w)).await;
+    assert!(!marks_held(&site(&w)).await.contains(&facts::LEFT_TO_PERSON));
+    let s = faulty(&w, Op::Tickets(TicketsOp::Mark), Fault::Forbidden);
+    let model = canned("not called");
+    let (got, _) = run(&s, &model, &index, &NoHostStart).await;
+    assert!(got.is_err(), "the mark was refused");
+    let marks = marks_held(&site(&w)).await;
+    assert!(marks.contains(&facts::LEFT_TO_PERSON), "{marks:?}");
+}
+
+/// The marks the site holds, prepared or in use.
+async fn marks_held(s: &Arc<dyn Site>) -> Vec<Mark> {
+    let got = github_client::ports::blocking(s, github_client::ports::MILLWRIGHT, |h| {
+        let mut t = h.tickets(&millwright::BATCH)?;
+        t.marks(tehas_ports::ALL_MAX)
+    })
+    .await
+    .unwrap();
+    got.into_items().into_iter().map(|m| m.mark).collect()
+}
+
+/// The factory-wide setup failing (`prepare`) does not come into the
+/// escalation either.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_setup_of_every_label_does_not_block_an_escalation() {
     let w = parked(world(), 8, false);
     let index = synced(&site(&w)).await;
     let s = faulty(&w, Op::Tickets(TicketsOp::Prepare), Fault::Forbidden);
