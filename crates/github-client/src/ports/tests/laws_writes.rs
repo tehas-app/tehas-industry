@@ -10,8 +10,9 @@ use serde_json::json;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::laws;
 use tehas_ports::{
-    Act, Actor, BlueprintNo, Body, Colour, Filter, Mark, MarkName, MarkSpec, Marker, MarkerKind,
-    NewTicket, NoBlobs, PortName, Priority, Scope, Site as _, TicketKey, Write, Writer,
+    AccountId, Act, Actor, BlueprintNo, Body, CloseReason, Colour, Filter, Mark, MarkName,
+    MarkSpec, Marker, MarkerKind, NewTicket, NoBlobs, Outcome, PortName, Priority, Refusal, Scope,
+    Site as _, TicketKey, TicketWrites, Write, Writer,
 };
 
 use super::super::blueprints::{Take, blueprint_question};
@@ -20,11 +21,11 @@ use super::super::marker_write;
 use super::super::replay::{Exchange, Heard, Step};
 use super::super::site::GitHub;
 use super::super::ticket_writes::{LABEL, LABELS_FIELDS};
-use super::super::tickets::{list_question, narrow, ticket_question};
+use super::super::tickets::{list_question, narrow, parts_fields, ticket_question};
 use super::super::words::{mark_name, marker_row_of};
 use super::issues::*;
-use super::writes::rest;
-use super::writes_more::{edited, held_step};
+use super::writes::{closed, rest, state_step};
+use super::writes_more::{edited, held_step, parts_step};
 use super::{C, REPO_PATH};
 
 fn key(n: u64) -> TicketKey {
@@ -220,5 +221,62 @@ fn an_unreadable_marker_is_kept() {
     let mut h = handle(&site, Scope::Full);
     let law = laws::markers::an_unreadable_marker_is_kept(&mut h, BlueprintNo::new(7).unwrap());
     assert_eq!(law, Ok(()));
+    all_played(&player);
+}
+
+/// Closing a closed ticket is done: the close reads the state and sends nothing.
+#[test]
+fn tickets_closing_a_closed_ticket_is_done() {
+    let ticket = body(&ticket_question(None), &vars(Some(7), None));
+    let seven = closed(7);
+    let (site, player) = played(vec![
+        step(ticket.clone(), seven.clone()),
+        state_step(7, seven.clone()),
+        step(ticket, seven),
+    ]);
+    let mut h = handle(&site, Scope::Full);
+    let law = laws::tickets::closing_a_closed_ticket_is_done(&mut h, &key(7), &CloseReason::Done);
+    assert_eq!(law, Ok(()));
+    all_played(&player);
+}
+
+/// The parts read of issue `n`, answered with `parts`, all open.
+fn parts_read(n: u64, parts: &[u64]) -> Step {
+    let mut i = Issue::new(n);
+    i.parts = parts.iter().map(|p| (*p, "OPEN")).collect();
+    step(
+        body(&of_item("", &parts_fields()), &vars(Some(n), None)),
+        ok(one(i.json())),
+    )
+}
+
+/// A part of 7 is refused as a part of 9, and asked of 7 again is done,
+/// with no write sent either time.
+#[test]
+fn tickets_a_part_of_another_parent_is_refused() {
+    let (site, player) = played(vec![
+        parts_read(7, &[8]),
+        parts_step((9, None), (8, Some(7))),
+        parts_step((7, None), (8, Some(7))),
+        parts_read(7, &[8]),
+        parts_read(9, &[]),
+    ]);
+    let mut h = handle(&site, Scope::Full);
+    let law = laws::tickets::a_part_of_another_parent_is_refused(&mut h, &key(7), &key(9), &key(8));
+    assert_eq!(law, Ok(()));
+    all_played(&player);
+}
+
+/// The adapter does not build `assign` yet, so it answers `Unsupported`
+/// with nothing sent. The law `an_account_that_cannot_be_assigned_is_refused`
+/// runs here once `assign` is built.
+#[test]
+fn assign_is_not_built() {
+    let (site, player) = played(Vec::new());
+    let mut h = handle(&site, Scope::Full);
+    assert_eq!(
+        h.assign(&key(7), &AccountId::new("101")),
+        Err(Outcome::Refused(Refusal::Unsupported))
+    );
     all_played(&player);
 }
