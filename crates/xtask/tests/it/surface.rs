@@ -30,8 +30,9 @@ fn no_public_name_is_gone() {
         .collect();
     assert!(
         gone.is_empty(),
-        "public names gone from the code, a breaking change after rc.1:\n{}\n\
-         Before rc.1 a name may go: run cargo xtask surface and add it to retired.names",
+        "public names gone from the code, a breaking change in 2.x:\n{}\n\
+         A listed name is removed only in the next major release: then run \
+         cargo xtask surface and add it to retired.names",
         gone.join("\n")
     );
 }
