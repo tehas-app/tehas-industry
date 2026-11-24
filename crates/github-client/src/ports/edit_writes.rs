@@ -13,13 +13,16 @@
 //! another's edit is overwritten: the window tehas-ports' doc of
 //! `edit_comment` names.
 //!
-//! The new text is composed whole by `marker_write::write`, the markers
-//! the text held changed as the `MarkerEdit` says, and read back whole
-//! before anything is sent. So:
-//! - a text that holds a marker that does not read (unreadable, bare, of
-//!   a kind this copy does not know) is `Refused(Unsupported)` with
-//!   nothing sent: composing it anew could not keep that marker where it
-//!   stands, and an edit never loses one;
+//! The new text is read back whole before anything is sent. A text whose
+//! markers all read is composed whole by `marker_write::write`, the
+//! markers it held changed as the `MarkerEdit` says. A text that holds a
+//! marker that does not read (unreadable, bare, of a kind this copy does
+//! not know) is changed in place instead (`marker_write::edit`): only the
+//! markers set or dropped and the text replaced change, and every marker
+//! that does not read stays byte for byte where it stands, as the ports'
+//! law `markers::an_unreadable_marker_is_kept` asks. So:
+//! - an edit never loses a marker, read or not: one it cannot keep where
+//!   it stands is `Refused(Unsupported)` with nothing sent;
 //! - a `drop` of a marker that restrains the factory
 //!   (`marker_write::restrains`) that the text holds is `Refused(Invalid)`:
 //!   an edit never drops a restraint;
@@ -118,8 +121,10 @@ struct CommentHeld {
 /// The text GitHub is to keep for an edit of `held`, the text it keeps
 /// now: `text` (or the text `held` has without its markers, when none is
 /// given) with the markers `held` holds changed as `edit` says, composed
-/// and read back by `marker_write::write`. None when neither the text nor
-/// a marker changes: the body is left as it is.
+/// and read back by `marker_write::write`; or, where `held` holds a marker
+/// that does not read, changed in place and read back by
+/// `marker_write::edit`. None when neither the text nor a marker changes:
+/// the body is left as it is.
 fn rewritten(
     held: &str,
     text: Option<&str>,
@@ -130,9 +135,6 @@ fn rewritten(
         return Ok(None);
     }
     let was = read(held, item);
-    if was.markers.iter().any(|m| !m.writable()) {
-        return Err(Outcome::Refused(Refusal::Unsupported));
-    }
     let dropped = |m: &Marker| {
         edit.drop
             .iter()
@@ -159,6 +161,10 @@ fn rewritten(
             Some(at) => markers[at] = set.clone(),
             None => markers.push(set.clone()),
         }
+    }
+    if was.markers.iter().any(|m| !m.writable()) {
+        let text = text.map(|t| beside(t, &markers));
+        return marker_write::edit(held, text, edit, item);
     }
     let text = beside(text.unwrap_or(&was.text), &markers);
     marker_write::write(text, &markers, item).map(Some)

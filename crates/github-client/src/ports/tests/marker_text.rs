@@ -247,7 +247,7 @@ fn a_backtick_fence_with_a_backtick_in_its_words_opens_none() {
 }
 
 // The cases of tehas's console/github/tests/markers_dead.rs at
-// 87ad93355, the same bodies and answers: where a marker is text, as
+// da5c55804, the same bodies and answers: where a marker is text, as
 // GitHub renders it.
 
 #[test]
@@ -297,12 +297,14 @@ fn an_indented_line_in_a_list_item_is_the_item_s_text_as_before() {
     dead_in(&format!("- item\n\npara\n\n    {m}"));
 }
 
-/// A known departure: a code span that crosses a line end is read as no
-/// span, so a marker inside one reads.
+/// A code span may cross the line ends of its paragraph, as CommonMark
+/// has it, and holds its marker as code; a blank line ends the paragraph,
+/// and no span crosses it.
 #[test]
-fn a_code_span_across_line_ends_is_a_known_departure_and_reads_as_no_span() {
+fn a_code_span_across_line_ends_holds_its_marker_as_code() {
     let m = text_of(&finish());
-    live_in(&format!("a `x\nb {m} `"));
+    dead_in(&format!("a `x\nb {m} `"));
+    live_in(&format!("a `x\n\nb {m} `"));
 }
 
 #[test]
@@ -329,6 +331,145 @@ fn a_first_line_marker_before_an_indented_text_reads_back() {
     let back = read(&body, Some(no(7)));
     assert_eq!(back.markers, vec![finish()]);
     assert_eq!(back.text, "    indented first line\nmore");
+}
+
+#[test]
+fn a_table_whose_head_is_a_paragraph_s_last_line_makes_an_indented_line_after_it_code() {
+    // GFM: a delimiter row makes the paragraph's last line a table's head,
+    // the lines before it stay a paragraph, and an indented line after the
+    // table is code.
+    let m = text_of(&finish());
+    dead_in(&format!("p\na | b\n-|-\n    {m}"));
+    dead_in(&format!("p\nx\n:-\n    {m}"));
+    dead_in(&format!("p\n<\n:-\n    {m}"));
+    dead_in(&format!("p\nq\n| a | b |\n|---|---|\n    {m}"));
+    // Cells that do not match make no table: the line continues the
+    // paragraph, and so does the indented one.
+    live_in(&format!("p\na | b\n-|-|-\n    {m}"));
+}
+
+#[test]
+fn an_escaped_opener_is_words_and_no_marker() {
+    let m = text_of(&finish());
+    dead_in(&format!("\\{m}"));
+    dead_in(&format!("x \\\\\\{m}"));
+    // An escaped backslash escapes nothing after it.
+    live_in(&format!("x \\\\{m}"));
+    // In an HTML block the text is raw: no escape.
+    live_in(&format!("<div>\n\\{m}"));
+}
+
+#[test]
+fn a_marker_in_a_link_s_destination_or_title_is_words_and_no_marker() {
+    let m = text_of(&finish());
+    dead_in(&format!("[a]({m})"));
+    dead_in(&format!("![i]({m})"));
+    dead_in(&format!("[a](/u \"{m}\")"));
+    dead_in(&format!("[a](/u ({m}))"));
+    dead_in(&format!("[a]: /u \"{m}\""));
+    // No link closes there: the marker is inline HTML and reads.
+    live_in(&format!("[a]({m} title)"));
+    live_in(&format!("[{m}](/u)"));
+}
+
+#[test]
+fn past_the_nesting_cap_the_rest_of_the_line_and_its_containers_are_dead() {
+    // marker_text.rs MAX_NESTING: 100 containers open at once.
+    let m = text_of(&finish());
+    assert_eq!(
+        read(&format!("{}{m}", "- ".repeat(100)), Some(no(7))).markers,
+        [finish()]
+    );
+    assert!(
+        read(&format!("{}{m}", "- ".repeat(101)), Some(no(7)))
+            .markers
+            .is_empty()
+    );
+    let deep = "- ".repeat(101);
+    let inside = format!("{deep}x\n\n{}{m}", " ".repeat(202));
+    assert!(read(&inside, Some(no(7))).markers.is_empty());
+    // A line that closes them reads again.
+    assert_eq!(
+        read(&format!("{deep}x\n\n{m}"), Some(no(7))).markers,
+        [finish()]
+    );
+}
+
+/// The fastest of five reads of `body`.
+fn timed(body: &str) -> std::time::Duration {
+    (0..5)
+        .map(|_| {
+            let began = std::time::Instant::now();
+            let _ = read(body, Some(no(7)));
+            began.elapsed()
+        })
+        .min()
+        .unwrap()
+}
+
+/// tehas's console/github/tests/markers_big.rs: a body as long as GitHub
+/// takes, of shapes that would cost a quadratic reader dear, stays quick.
+#[test]
+fn a_body_of_64_kib_of_backticks_quotes_and_items_reads_quickly() {
+    let m = text_of(&finish());
+    let cleared = text_of(&Marker::HoldCleared) + "\n";
+    let pieces = [
+        "` ",
+        "`` x ",
+        "\\\\` ",
+        "> q\nlazy ",
+        "- i\n  ",
+        cleared.as_str(),
+        ">",
+        "<!-- ",
+        "<div>\n",
+        "```\nx\n",
+        "| x | y |\n",
+        "x\r",
+        "\t",
+        "\\",
+        "[",
+        "](",
+        "- x\n",
+        "> - x\n",
+    ];
+    let mut bodies: Vec<String> = pieces.iter().map(|p| p.repeat(65536 / p.len())).collect();
+    bodies.push(format!(
+        "| a | b |\n|---|---|\n{}",
+        "| x | y |\n".repeat(6000)
+    ));
+    bodies.push(format!("<script>\n{}{m}", "x\n".repeat(32000)));
+    bodies.push((0..120).map(|k| " ".repeat(k * 2) + "- x\n").collect());
+    bodies.push((0..120).map(|k| "> ".repeat(k) + "- x\n").collect());
+    bodies.push(format!("{}x{}", "- ".repeat(16000), "\n".repeat(32000)));
+    bodies.push(format!("{}x{}", "- ".repeat(16000), "\nx".repeat(16000)));
+    for body in bodies {
+        let took = timed(&body);
+        assert!(
+            took.as_secs() < 5,
+            "{:?}: {took:?}",
+            &body[..body.len().min(40)]
+        );
+    }
+}
+
+/// Containers nested on one line, each opened past the last: the reader
+/// keeps its work per line bounded, so twice the body takes about twice
+/// the time, not four times.
+#[test]
+fn nested_list_markers_on_one_line_read_in_linear_time() {
+    let m = text_of(&finish());
+    for piece in ["- ", "> - "] {
+        let body = |kib: usize| format!("{}{m}", piece.repeat(kib * 1024 / piece.len()));
+        let quarter = timed(&body(16));
+        let (half, whole) = (timed(&body(32)), timed(&body(64)));
+        eprintln!("{piece:?}: 16 KiB {quarter:?}, 32 KiB {half:?}, 64 KiB {whole:?}");
+        assert!(whole.as_secs() < 2, "{piece:?} at 64 KiB: {whole:?}");
+        assert!(
+            whole <= half * 5 / 2 + std::time::Duration::from_millis(5),
+            "{piece:?}: 32 KiB {half:?}, 64 KiB {whole:?}"
+        );
+    }
 }
 
 #[test]

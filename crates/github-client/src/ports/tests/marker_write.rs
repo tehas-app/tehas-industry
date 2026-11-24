@@ -6,12 +6,12 @@
 //! copied with the file and line they come from, the word from the table.
 
 use tehas_ports::{
-    BlueprintNo, FinishMarker, FinishResult, MarkName, Marker, MarkerKey, MarkerKind,
+    BlueprintNo, FinishMarker, FinishResult, MarkName, Marker, MarkerEdit, MarkerKey, MarkerKind,
     MillwrightAction, MillwrightMarker,
 };
 
 use super::super::marker_text::{ASKED, ASKED_FIELD, HOLD, OM, OM_FINGERPRINT, OM_WORD, read};
-use super::super::marker_write::{Place, foreign_text, laid_out, place, render, write};
+use super::super::marker_write::{Place, edit, foreign_text, laid_out, place, render, write};
 use super::super::words::{marker_row_of, marker_text};
 use super::marker_text::every_kind;
 
@@ -309,4 +309,80 @@ fn a_restraint_after_any_text_reads_live_or_is_refused() {
         "{refused:?}"
     );
     assert!(refused.iter().any(|(_, t)| t.contains("unclosed fence")));
+}
+
+/// Texts that end with something open, which may swallow what follows:
+/// tehas's `OPEN_ENDINGS` (console/github/tests/markers_restraint.rs at
+/// da5c55804), the same texts in the same order, so both repositories hold
+/// their writers to one case set.
+const OPEN_ENDINGS: &[&str] = &[
+    "Said:\n```\nperson text",
+    "~~~\nx",
+    "<div>\nx",
+    "<pre>\nx",
+    "<script>\nx",
+    "<!-- open",
+    "- item",
+    "1. item\n   more",
+    "> quoted",
+    "> quoted\nlazy",
+    "| a | b |\n|---|---|\n| 1 | 2 |",
+    "p\na | b\n-|-",
+    "a ` b",
+    "    indented",
+];
+
+/// Whether each write and each in-place edit of `m` after each open
+/// ending is posted: a body posted with `m` dead panics. A dead read of a
+/// restraint makes the factory do more, so the writer reads the whole
+/// composed body back and refuses it unless every marker it wrote reads.
+fn outcomes(m: &Marker) -> Vec<(&'static str, bool, bool)> {
+    let mut out = Vec::new();
+    for text in OPEN_ENDINGS {
+        let written = write(text, std::slice::from_ref(m), Some(no(7)));
+        if let Ok(body) = &written {
+            assert!(
+                read(body, Some(no(7))).markers.contains(m),
+                "{m:?} written dead after {text:?}: {body:?}"
+            );
+        }
+        let asked = MarkerEdit {
+            set: vec![m.clone()],
+            ..Default::default()
+        };
+        let edited = edit(text, None, &asked, Some(no(7)));
+        if let Ok(Some(body)) = &edited {
+            assert!(
+                read(body, Some(no(7))).markers.contains(m),
+                "{m:?} edited in dead after {text:?}: {body:?}"
+            );
+        }
+        out.push((*text, written.is_ok(), matches!(edited, Ok(Some(_)))));
+    }
+    out
+}
+
+#[test]
+fn a_restraint_is_posted_live_or_refused_whatever_the_text_leaves_open() {
+    for m in restraints() {
+        for (text, written, edited) in outcomes(&m) {
+            eprintln!("{m:?}\t{text:?}\twrite {written}\tedit {edited}");
+        }
+    }
+}
+
+#[test]
+fn a_restraint_after_an_unclosed_fence_is_refused() {
+    // A marker after the text would be code to the text's end; one on the
+    // first line stands before the text and reads. (In an open <pre> block
+    // a marker is hidden HTML, and reads.)
+    for m in restraints() {
+        let leads = place(&m) == Place::Lead;
+        for (text, written, edited) in outcomes(&m) {
+            if text.starts_with("Said:\n```") || text.starts_with("~~~") {
+                assert_eq!(written, leads, "{m:?} after {text:?}");
+                assert_eq!(edited, leads, "{m:?} after {text:?}");
+            }
+        }
+    }
 }

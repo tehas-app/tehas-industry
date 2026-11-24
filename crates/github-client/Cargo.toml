@@ -24,6 +24,10 @@ tehas-ports.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+# The oracle of the marker reader's tests (src/ports/tests/markers_oracle.rs):
+# a CommonMark and GFM parser, as tehas's reader is held to. A
+# dev-dependency of this crate alone; no code outside its tests uses it.
+comrak = { version = "=0.28.0", default-features = false }
 testing = { path = "../testing", features = ["fakes"] }
 tokio.workspace = true
 
