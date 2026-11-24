@@ -841,7 +841,7 @@ async fn rig_kept(
     if read {
         app.milestones_read(FACTORY, Ok(if release { offered() } else { milestones() }));
         app.synced(FACTORY, view(), vec![431]).await.unwrap();
-        app.board().open_read(FACTORY, issues());
+        app.board().open_read(FACTORY, crate::ports_fake::open_items(issues()));
     }
     let id = auth
         .session_for(Person::new("janit".into(), TOKEN.into()), now())
@@ -3772,7 +3772,7 @@ async fn the_samples_are_what_the_routes_answer() {
     let mut open = issues();
     open.insert(436, issue(436, &["tehas:p-audit-review"], vec![]));
     r.app.synced(FACTORY, phased, vec![431]).await.unwrap();
-    r.app.board().open_read(FACTORY, open);
+    r.app.board().open_read(FACTORY, crate::ports_fake::open_items(open));
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/436", None).await;
     assert_eq!(body["state"]["phase"], "tehas:p-audit-review", "{body}");

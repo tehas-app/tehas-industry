@@ -359,9 +359,21 @@ pub fn put(world: &World, v: &Value) -> Vec<(CommentId, String)> {
             (Some("CLOSED"), None) => ChangeState::Closed { at: world.now() },
             _ => ChangeState::Open,
         };
-        world
-            .clone()
-            .change(no, &format!("work-{no}"), |c| c.closes(n).state(state));
+        let size = (p["additions"].as_u64(), p["deletions"].as_u64());
+        let head = p["headRefName"]
+            .as_str()
+            .map_or_else(|| format!("work-{no}"), str::to_owned);
+        world.clone().change(no, &head, |c| {
+            let c = c.closes(n).state(state);
+            match size {
+                (None, None) => c,
+                (a, d) => c.file(
+                    "changed.rs",
+                    u32::try_from(a.unwrap_or(0)).unwrap_or(u32::MAX),
+                    u32::try_from(d.unwrap_or(0)).unwrap_or(u32::MAX),
+                ),
+            }
+        });
     }
     let open = v["state"].as_str().is_none_or(|s| s == "OPEN");
     let labels: Vec<String> = v["labels"]["nodes"]
@@ -391,6 +403,16 @@ pub fn put(world: &World, v: &Value) -> Vec<(CommentId, String)> {
         })
         .collect();
     let milestone = v["milestone"]["title"].as_str().map(|t| format!("m-{t}"));
+    let parts: Vec<u64> = v["subIssues"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["number"].as_u64())
+        .collect();
+    let reason = match v["stateReason"].as_str() {
+        Some("NOT_PLANNED") => CloseReason::NotPlanned,
+        _ => CloseReason::Done,
+    };
     world.clone().ticket(n, |t| {
         let mut t = t
             .title(v["title"].as_str().unwrap_or(""))
@@ -407,8 +429,11 @@ pub fn put(world: &World, v: &Value) -> Vec<(CommentId, String)> {
         for (what, by, when) in events {
             t = t.event(what, by.as_deref(), when);
         }
+        for p in &parts {
+            t = t.part(world.key(*p));
+        }
         if !open {
-            t = t.closed(CloseReason::Done);
+            t = t.closed(reason);
         }
         t
     });
@@ -511,4 +536,111 @@ pub fn item(site: &Counted, n: u64) -> WorkItem {
     board
         .work_item(&world.key(n), &workshop::web::page_ask())
         .unwrap()
+}
+
+/// `issues`, as the 1.x queue read gave them, as the sync reads them
+/// through the board (I4 slice 18): filed into one World by [`put`], each
+/// read with the sync's ask.
+pub fn queue_items(issues: &[Value]) -> Vec<WorkItem> {
+    use tehas_ports::Site;
+    let world = World::new();
+    put_parts(&world, issues);
+    for v in issues {
+        put(&world, v);
+    }
+    let site = FakeSite::new(&world);
+    let mut board = site
+        .board(
+            &workshop_sync::github::QUEUE_ACTOR,
+            github_client::ports::WORKSHOP_SYNC,
+        )
+        .unwrap();
+    issues
+        .iter()
+        .map(|v| {
+            let n = v["number"].as_u64().unwrap();
+            let mut item = board
+                .work_item(&world.key(n), &workshop_sync::github::queue_ask())
+                .unwrap_or_else(|o| panic!("#{n}: {o:?}"));
+            numbered(&mut item, &BTreeMap::new());
+            item
+        })
+        .collect()
+}
+
+/// The open tickets by number, as the sync keeps them for the pages
+/// (`Board::open_read`), from their 1.x reads.
+pub fn open_items(issues: BTreeMap<u64, Value>) -> BTreeMap<u64, WorkItem> {
+    let values: Vec<Value> = issues.into_values().collect();
+    queue_items(&values)
+        .into_iter()
+        .map(|i| (crate::ports_fake::number_of(&i), i))
+        .collect()
+}
+
+/// The number of a ticket the board read.
+pub fn number_of(item: &WorkItem) -> u64 {
+    match item.ticket.digest.key {
+        TicketKey::Number(n) => n.get(),
+        _ => 0,
+    }
+}
+
+/// `issues`, as the 1.x closed-issues read gave them, as the achievements
+/// read takes them through the board (I4 slice 18): each filed into one
+/// World at its `closedAt`, so it closes then, and read with
+/// `achievements::closed_ask`.
+pub fn closed_items(issues: &[Value]) -> Vec<WorkItem> {
+    use tehas_ports::Site;
+    let world = World::new();
+    put_parts(&world, issues);
+    let then = world.now();
+    for v in issues {
+        if let Some(when) = at(&v["closedAt"]) {
+            world.set_now(when);
+        }
+        put(&world, v);
+    }
+    world.set_now(then);
+    let site = FakeSite::new(&world);
+    let mut board = site
+        .board(
+            &workshop_sync::github::QUEUE_ACTOR,
+            github_client::ports::WORKSHOP_ACHIEVEMENTS,
+        )
+        .unwrap();
+    issues
+        .iter()
+        .map(|v| {
+            let n = v["number"].as_u64().unwrap();
+            board
+                .work_item(&world.key(n), &workshop_sync::achievements::closed_ask())
+                .unwrap_or_else(|o| panic!("#{n}: {o:?}"))
+        })
+        .collect()
+}
+
+/// `issues` by factory, read as [`closed_items`] reads them.
+pub fn closed_by(
+    issues: &std::collections::BTreeMap<String, Vec<Value>>,
+) -> std::collections::BTreeMap<String, Vec<WorkItem>> {
+    issues
+        .iter()
+        .map(|(f, v)| (f.clone(), closed_items(v)))
+        .collect()
+}
+
+/// Files a bare open ticket for each part `issues` name that they do not
+/// hold themselves, so a part reads with its state.
+fn put_parts(world: &World, issues: &[Value]) {
+    let held: Vec<u64> = issues.iter().filter_map(|v| v["number"].as_u64()).collect();
+    for v in issues {
+        for p in v["subIssues"]["nodes"].as_array().into_iter().flatten() {
+            if let Some(n) = p["number"].as_u64()
+                && !held.contains(&n)
+            {
+                world.clone().ticket(n, |t| t.title("part"));
+            }
+        }
+    }
 }

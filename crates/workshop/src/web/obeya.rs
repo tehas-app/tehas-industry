@@ -371,7 +371,7 @@ impl App {
         let logins: BTreeSet<String> = s
             .open
             .iter()
-            .flat_map(|(n, issue)| rules::ask_candidates(issue, *n, &machine))
+            .flat_map(|(n, issue)| rules::item_ask_candidates(issue, *n, &machine))
             .collect();
         let (writers, unknown) = self.kept_writers(&repo, &logins);
         let tickets: Vec<Value> = match &s.view {

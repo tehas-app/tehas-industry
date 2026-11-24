@@ -11,9 +11,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use factory_api::{Cycle, CycleKind};
-use serde_json::Value;
+use std::num::NonZeroU32;
 
-use crate::github;
+use github_client::ports::{self, WORKSHOP_ACHIEVEMENTS};
+use tehas_ports::{
+    At, BoardAsk, ChangeStates, CloseReason, Depth, Outcome, TicketState, Window as PortWindow,
+    WorkItem,
+};
+
+use crate::github::{self, QUEUE_ACTOR, QueueSite};
 
 #[path = "achievements_kept.rs"]
 mod kept;
@@ -277,7 +283,7 @@ struct Read<'a> {
     closed: BTreeMap<u64, i64>,
     /// Every issue the read holds, so an epic's parts can be named before
     /// the window cuts them.
-    known: BTreeMap<u64, &'a Value>,
+    known: BTreeMap<u64, &'a WorkItem>,
     /// The epics and their parts. Sub-issues or the `epic` label, as
     /// [`github::is_epic`] decides, which is the rule the queue uses too.
     epics: BTreeMap<u64, Vec<u64>>,
@@ -303,8 +309,8 @@ struct Read<'a> {
 impl<'a> Read<'a> {
     /// The one pass over `nodes` and `history` that gathers what the cards
     /// and the head of one factory need.
-    fn of(nodes: &'a [Value], history: Option<&'a Lines>, window: Window) -> Read<'a> {
-        let known: BTreeMap<u64, &Value> = nodes
+    fn of(nodes: &'a [WorkItem], history: Option<&'a Lines>, window: Window) -> Read<'a> {
+        let known: BTreeMap<u64, &WorkItem> = nodes
             .iter()
             .filter_map(|node| number(node).map(|n| (n, node)))
             .collect();
@@ -429,7 +435,7 @@ impl<'a> Runs<'a> {
 /// the head's counts are the whole window's, and a caller that reads every 10
 /// minutes can build once and draw from the same `Cards`.
 pub fn cards(
-    issues: &BTreeMap<String, Vec<Value>>,
+    issues: &BTreeMap<String, Vec<WorkItem>>,
     lines: &BTreeMap<String, History>,
     tokens: &BTreeMap<String, IssueTokens>,
     now: i64,
@@ -487,7 +493,7 @@ pub fn cards(
 /// One card: the issue's own numbers, and, for an epic, its parts' too.
 fn build(
     number: u64,
-    issue: &Value,
+    issue: &WorkItem,
     factory: &str,
     closed_at: i64,
     history: Option<&Lines>,
@@ -521,8 +527,8 @@ fn build(
     Card {
         factory: factory.to_owned(),
         issue: number,
-        title: issue["title"].as_str().unwrap_or("").to_owned(),
-        description: description(issue["body"].as_str().unwrap_or("")),
+        title: issue.ticket.digest.title.clone(),
+        description: description(&issue.ticket.text),
         closed_at,
         epic,
         parts_done,
@@ -676,15 +682,11 @@ impl Window {
     /// issue reopened since GitHub says `state` OPEN again, so it is out by
     /// the first test. Each gate reads its key and fails closed: a node that
     /// does not say it is a closed completed issue is not one.
-    fn closed(&self, issue: &Value) -> Option<i64> {
-        let reads = |key: &str, want: &str| issue[key].as_str() == Some(want);
-        if !reads("__typename", "Issue")
-            || !reads("state", "CLOSED")
-            || !reads("stateReason", "COMPLETED")
-        {
+    fn closed(&self, issue: &WorkItem) -> Option<i64> {
+        if issue.ticket.digest.state != TicketState::Closed(CloseReason::Done) {
             return None;
         }
-        let at = time(issue["closedAt"].as_str()?)?;
+        let at = issue.ticket.closed?.secs();
         (at >= self.since && at <= self.now).then_some(at)
     }
 
@@ -698,7 +700,7 @@ impl Window {
 
 /// Whether the read names `n` as an epic. An epic that names another epic is
 /// not its parent: only a ticket is a part.
-fn named_epic(known: &BTreeMap<u64, &Value>, n: u64) -> bool {
+fn named_epic(known: &BTreeMap<u64, &WorkItem>, n: u64) -> bool {
     known.get(&n).is_some_and(|i| is_epic(i))
 }
 
@@ -706,12 +708,12 @@ fn named_epic(known: &BTreeMap<u64, &Value>, n: u64) -> bool {
 /// `view` uses — sub-issues, the `epic` label, or a marked title that
 /// industry labels — so the same ticket cannot
 /// read as an epic to the queue and as two unrelated tickets to the panel.
-fn is_epic(issue: &Value) -> bool {
+fn is_epic(issue: &WorkItem) -> bool {
     github::is_epic(issue)
 }
 
-fn number(issue: &Value) -> Option<u64> {
-    issue["number"].as_u64()
+fn number(issue: &WorkItem) -> Option<u64> {
+    github::number_of(&issue.ticket.digest.key)
 }
 
 /// Whether a line is a cycle.
@@ -784,31 +786,64 @@ fn seconds_of(run: &Cycle) -> i64 {
 }
 
 /// The changed lines of the issue's pull requests that were merged.
-fn changed_lines(issue: &Value) -> u64 {
-    issue["closedByPullRequestsReferences"]["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|pr| {
-            // Only a pull request the read says was merged, with the moment
-            // it was merged: a closed PR reaches the read, and a response may
-            // leave the null keys out altogether.
-            pr["merged"].as_bool() == Some(true)
-                && pr["mergedAt"].as_str().is_some_and(|t| !t.is_empty())
-        })
-        // A side of a diff is a count or it is nothing: a value that does not
-        // read as a number counts nothing toward the card, rather than
-        // zeroing a real diff silently beside one that reads. Each side is
-        // clamped before it is added, so a number that is not a diff cannot
-        // wrap the card's lines into 18 billion of them.
-        .map(|pr| {
-            let part = |key: &str| pr[key].as_u64().unwrap_or(0).min(MAX_CHANGED_LINES / 2);
-            part("additions")
-                .saturating_add(part("deletions"))
-                .min(MAX_CHANGED_LINES)
+fn changed_lines(issue: &WorkItem) -> u64 {
+    issue
+        .changes
+        .items
+        .iter()
+        .filter(|c| matches!(c.state, tehas_ports::ChangeState::Merged { .. }))
+        // Each side is clamped before it is added, so a number that is not
+        // a diff cannot wrap the card's lines into 18 billion of them. A
+        // change whose size the read does not give counts nothing.
+        .map(|c| {
+            c.size.map_or(0, |size| {
+                let part = |n: u32| u64::from(n).min(MAX_CHANGED_LINES / 2);
+                part(size.added)
+                    .saturating_add(part(size.deleted))
+                    .min(MAX_CHANGED_LINES)
+            })
         })
         .sum::<u64>()
         .min(MAX_CHANGED_LINES)
+}
+
+/// How many of the merged changes that closed a ticket the achievements
+/// read takes, as 1.x's two.
+const MERGED_READ: NonZeroU32 = NonZeroU32::new(2).unwrap();
+
+/// What the achievements read asks of each closed ticket: its digest, text
+/// and parts, no notes, and its newest merged changes with their sizes.
+pub fn closed_ask() -> BoardAsk {
+    let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+    ask.changes = Some((ChangeStates::Merged, PortWindow::Last(MERGED_READ)));
+    ask
+}
+
+/// The tickets of `q`'s project closed since `since` (seconds since the
+/// epoch), as the board reads them (`Board::closed_work`, at most
+/// `ALL_MAX`), as the factory's account: the achievements read, once a
+/// factory every `ACHIEVEMENTS_EVERY`. A ticket that did not read fails the
+/// read, as a page of 1.x's did: the panel keeps its last good read rather
+/// than draw a week with a card missing.
+pub async fn closed_read(q: &QueueSite, since: i64) -> Result<Vec<WorkItem>, String> {
+    let got = ports::blocking(&q.site, WORKSHOP_ACHIEVEMENTS, move |h| {
+        h.board(&QUEUE_ACTOR)?
+            .closed_work(&closed_ask(), At::new(since), tehas_ports::ALL_MAX)
+    })
+    .await
+    .map_err(|o| github::outcome_says("the closed tickets' read", &o))?;
+    let mut out = Vec::new();
+    for (key, item) in got.into_items() {
+        match item {
+            Ok(i) => out.push(i),
+            Err(Outcome::NotFound) => {}
+            Err(o) => {
+                let n = github::number_of(&key).unwrap_or(0);
+                return Err(github::outcome_says(&format!("the closed ticket #{n}'s read"), &o));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `body` as a card's description: the first paragraph of prose, with

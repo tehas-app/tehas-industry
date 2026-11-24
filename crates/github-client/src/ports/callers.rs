@@ -14,8 +14,13 @@ pub const MILLWRIGHT: Caller = Caller::new("millwright.pass");
 pub const FILE_ISSUE: Caller = Caller::new("millwright.file-issue");
 /// The millwright's release of a factory's product.
 pub const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
-/// The workshop's sync of a factory's queue.
-pub(crate) const WORKSHOP_SYNC: Caller = Caller::new("workshop.sync");
+/// The workshop's sync of a factory's queue and the pass over its tickets'
+/// fields. Public because the workshop's sync names its passes with it
+/// (I4 slice 18).
+pub const WORKSHOP_SYNC: Caller = Caller::new("workshop.sync");
+/// The workshop's read of a factory's closed tickets for the achievements
+/// panel (I4 slice 18).
+pub const WORKSHOP_ACHIEVEMENTS: Caller = Caller::new("workshop.achievements");
 /// A workshop page a person opened, and what they pressed on it. Public
 /// because the workshop's ticket pages name it (slice 17).
 pub const WORKSHOP_PAGE: Caller = Caller::new("workshop.page");
@@ -45,6 +50,7 @@ pub(crate) const ALL: &[Caller] = &[
     FILE_ISSUE,
     MILLWRIGHT_RELEASE,
     WORKSHOP_SYNC,
+    WORKSHOP_ACHIEVEMENTS,
     WORKSHOP_PAGE,
     WORKSHOP_SIGN_IN,
     WIZARD,

@@ -1,33 +1,24 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use queue::fields::Refused;
 use queue::{Epic, Item, State, Unnamed, View};
 use serde_json::{Value, json};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
+use tehas_ports::{Item as PortItem, Kind, Refusal, Site, TicketKey, WorkItem, Write};
 use workshop_sync::fields::{self, Org};
-use workshop_sync::github::Gh;
+use workshop_sync::github::{self, QueueSite};
 
-use testing::fake_github;
+use crate::support;
 
-const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const REPO: &str = "acme/acme-web";
 /// The App's login, as GraphQL names it.
 const APP: &str = "acme-app";
 
-/// The options query's `data`: three issue types and, when `priority`, a
-/// Priority field of the kind industry once wrote to.
-fn options_data(priority: bool) -> Value {
-    let mut fields = vec![json!({"__typename": "IssueFieldDate"})];
-    if priority {
-        fields.push(
-            json!({"__typename": "IssueFieldSingleSelect", "id": "F_pri", "name": "Priority",
-            "options": [{"id": "O_u", "name": "Urgent"}, {"id": "O_h", "name": "High"},
-                        {"id": "O_m", "name": "Medium"}, {"id": "O_l", "name": "Low"}]}),
-        );
-    }
-    json!({"repository": {
-        "issueTypes": {"nodes": [{"id": "T_task", "name": "Task"}, {"id": "T_bug", "name": "Bug"},
-                                 {"id": "T_feat", "name": "Feature"}]},
-        "owner": {"issueFields": {"nodes": fields}}}})
+/// The organisation's kinds: Task, Bug and Feature, as the options query
+/// gave them.
+fn kinds() -> Vec<Kind> {
+    vec![Kind::Task, Kind::Bug, Kind::Feature]
 }
 
 fn actor(kind: &str) -> Value {
@@ -37,10 +28,19 @@ fn actor(kind: &str) -> Value {
     }
 }
 
-/// A node of the fields query.
+/// An open issue as the 1.x queue read gave it, with no links.
 fn node(n: u64, title: &str) -> Value {
-    json!({"__typename": "Issue", "id": format!("I_{n}"), "number": n, "title": title,
+    json!({"__typename": "Issue", "number": n, "title": title, "state": "OPEN",
         "issueType": null, "blockedBy": {"totalCount": 0, "nodes": []}, "timelineItems": {"nodes": []}})
+}
+
+/// `issues`, 1.x reads, as the sync reads them through the board.
+fn items(issues: &[Value]) -> Vec<WorkItem> {
+    support::items(issues)
+}
+
+fn one(issue: &Value) -> WorkItem {
+    support::item(issue)
 }
 
 fn item(n: u64, state: State) -> Item {
@@ -77,15 +77,14 @@ fn view() -> View {
 
 #[test]
 fn the_org_s_types_are_read() {
-    let org = fields::org(&options_data(true));
+    let org = fields::org(&kinds());
     assert_eq!(org.options.types, ["Bug", "Feature", "Task"]);
-    assert_eq!(org.types["Bug"], "T_bug");
+    assert_eq!(org.types["Bug"], Kind::Bug);
 }
 
 #[test]
 fn a_personal_repo_has_no_types() {
-    let personal = fields::org(&json!({"repository": {"issueTypes": {"nodes": []}, "owner": {}}}));
-    assert_eq!(personal, Org::default());
+    assert_eq!(fields::org(&[]), Org::default());
 }
 
 // --- now ---
@@ -95,16 +94,16 @@ fn a_type_a_person_set_is_theirs_and_the_app_s_is_not() {
     let mut i = node(5, "fix: x");
     i["issueType"] = json!({"name": "Task"});
     i["timelineItems"] = json!({"nodes": [
-        {"__typename": "IssueTypeAddedEvent", "actor": actor("bot")},
-        {"__typename": "IssueTypeChangedEvent", "actor": actor("person")}]});
-    let f = fields::now(&i, REPO, APP);
+        {"__typename": "IssueTypeAddedEvent", "actor": actor("bot"), "createdAt": "2026-11-19T08:00:00Z"},
+        {"__typename": "IssueTypeChangedEvent", "actor": actor("person"), "createdAt": "2026-11-19T08:01:00Z"}]});
+    let f = fields::now(&one(&i), REPO, APP);
     assert_eq!(f.issue_type.as_deref(), Some("Task"));
     assert!(f.type_by_person);
 
     i["timelineItems"] = json!({"nodes": [
-        {"__typename": "IssueTypeAddedEvent", "actor": actor("person")},
-        {"__typename": "IssueTypeChangedEvent", "actor": actor("bot")}]});
-    assert!(!fields::now(&i, REPO, APP).type_by_person);
+        {"__typename": "IssueTypeAddedEvent", "actor": actor("person"), "createdAt": "2026-11-19T08:00:00Z"},
+        {"__typename": "IssueTypeChangedEvent", "actor": actor("bot"), "createdAt": "2026-11-19T08:01:00Z"}]});
+    assert!(!fields::now(&one(&i), REPO, APP).type_by_person);
 }
 
 #[test]
@@ -112,11 +111,11 @@ fn a_value_with_no_event_seen_counts_as_a_person_s() {
     let mut i = node(5, "fix: x");
     i["issueType"] = json!({"name": "Task"});
     assert!(
-        fields::now(&i, REPO, APP).type_by_person,
+        fields::now(&one(&i), REPO, APP).type_by_person,
         "kept, not overwritten"
     );
     assert!(
-        !fields::now(&node(5, "fix: x"), REPO, APP).type_by_person,
+        !fields::now(&one(&node(5, "fix: x")), REPO, APP).type_by_person,
         "nothing set is the App's to set"
     );
 }
@@ -132,7 +131,7 @@ fn the_blocked_by_links_are_read() {
     let mut i = node(5, "x");
     i["blockedBy"] = json!({"totalCount": 3, "nodes": [
         link(9, "OPEN", REPO), link(2, "CLOSED", REPO), link(4, "OPEN", "acme/api")]});
-    let numbers: Vec<u64> = fields::now(&i, REPO, APP)
+    let numbers: Vec<u64> = fields::now(&one(&i), REPO, APP)
         .blocked_by
         .iter()
         .map(|l| l.number)
@@ -146,23 +145,24 @@ fn a_link_already_there_is_not_written_again_even_to_a_closed_issue() {
     v.loose.insert(8, item(8, State::Waits(vec![2, 5])));
     let mut i = node(8, "x");
     i["blockedBy"] = json!({"totalCount": 1, "nodes": [link(2, "CLOSED", REPO)]});
-    let issues = vec![node(2, "x"), node(5, "x"), i];
-    let plan = fields::plan(&issues, REPO, &v, &Org::default(), APP, &Value::Null);
+    let issues = items(&[node(2, "x"), node(5, "x"), i]);
+    let plan = fields::plan(&issues, REPO, &v, &Org::default(), APP);
     let w = plan.iter().find(|w| w.issue == 8).expect("a write for #8");
     assert_eq!(w.changes.add_blocked_by, [5]);
 }
 
 #[test]
 fn a_person_who_clears_the_app_s_type_is_not_overruled() {
-    let org = fields::org(&options_data(true));
+    let org = fields::org(&kinds());
     let mut i = node(5, "fix: header");
     i["timelineItems"] = json!({"nodes": [
-        {"__typename": "IssueTypeAddedEvent", "actor": actor("bot")},
-        {"__typename": "IssueTypeRemovedEvent", "actor": actor("person")}]});
+        {"__typename": "IssueTypeAddedEvent", "actor": actor("bot"), "createdAt": "2026-11-19T08:00:00Z"},
+        {"__typename": "IssueTypeRemovedEvent", "actor": actor("person"), "createdAt": "2026-11-19T08:01:00Z"}]});
+    let i = one(&i);
     let f = fields::now(&i, REPO, APP);
     assert_eq!(f.issue_type, None);
     assert!(f.type_by_person, "{f:?}");
-    let plan = fields::plan(&[i], REPO, &view(), &org, APP, &Value::Null);
+    let plan = fields::plan(&[i], REPO, &view(), &org, APP);
     assert!(
         plan.is_empty(),
         "the App wrote back a person's removal: {plan:?}"
@@ -193,11 +193,12 @@ fn an_epic_waits_on_nothing() {
 fn a_hold_on_no_named_blocker_writes_what_an_empty_wait_writes() {
     // A marker that does not read changes no field: it stands as a wait on
     // nothing named does.
-    let org = fields::org(&options_data(true));
+    let org = fields::org(&kinds());
+    let seven = items(&[node(7, "feat: held")]);
     let plan_of = |state: State| {
         let mut v = view();
         v.loose.insert(7, item(7, state));
-        fields::plan(&[node(7, "feat: held")], REPO, &v, &org, APP, &Value::Null)
+        fields::plan(&seven, REPO, &v, &org, APP)
     };
     let unreadable = plan_of(State::Unreadable);
     assert_eq!(unreadable, plan_of(State::Waits(vec![])));
@@ -220,20 +221,20 @@ fn a_hold_on_no_named_blocker_writes_what_an_empty_wait_writes() {
 
 #[test]
 fn the_plan_types_and_links_what_the_queue_knows() {
-    let org = fields::org(&options_data(true));
+    let org = fields::org(&kinds());
     let mut part = node(3, "feat: payment step");
     part["blockedBy"] = json!({"totalCount": 1, "nodes": [link(2, "OPEN", REPO)]});
     let mut by_hand = node(6, "fix: footer");
     by_hand["issueType"] = json!({"name": "Feature"});
-    let issues = vec![
+    let issues = items(&[
         node(1, "Checkout"),
         node(2, "feat: cart"),
         part,
         node(5, "fix: header"),
         by_hand,
         node(99, "not in the queue"),
-    ];
-    let plan = fields::plan(&issues, REPO, &view(), &org, APP, &Value::Null);
+    ]);
+    let plan = fields::plan(&issues, REPO, &view(), &org, APP);
     let got: BTreeMap<u64, _> = plan.iter().map(|w| (w.issue, w)).collect();
     assert!(!got.contains_key(&99), "{plan:?}");
     assert!(!got.contains_key(&6), "a person's type stands");
@@ -243,101 +244,116 @@ fn the_plan_types_and_links_what_the_queue_knows() {
     assert_eq!(got[&3].changes.issue_type.as_deref(), Some("Feature"));
     assert_eq!(got[&3].changes.add_blocked_by, Vec::<u64>::new());
     assert_eq!(got[&5].changes.issue_type.as_deref(), Some("Bug"));
-    assert_eq!(got[&5].id, "I_5");
 }
 
 #[test]
-fn a_link_names_the_blocking_issue_s_id() {
+fn a_link_names_the_blocking_ticket() {
     let org = Org::default();
-    let issues = vec![node(2, "x"), node(3, "x")];
-    let plan = fields::plan(&issues, REPO, &view(), &org, APP, &Value::Null);
+    let issues = items(&[node(2, "x"), node(3, "x")]);
+    let plan = fields::plan(&issues, REPO, &view(), &org, APP);
     assert_eq!(plan.len(), 1, "{plan:?}");
     assert_eq!(plan[0].issue, 3);
     assert_eq!(plan[0].changes.add_blocked_by, [2]);
-    assert_eq!(plan[0].blocking, ["I_2"]);
 }
 
 #[test]
 fn a_blocker_this_read_did_not_see_is_not_linked() {
     let plan = fields::plan(
-        &[node(3, "x")],
+        &items(&[node(3, "x")]),
         REPO,
         &view(),
         &Org::default(),
         APP,
-        &Value::Null,
     );
     assert!(plan.is_empty(), "{plan:?}");
 }
 
-// --- keep, against the fake ---
-
-fn page(nodes: Vec<Value>) -> Value {
-    json!({"data": {"repository": {"issues": {
-        "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": nodes}}}})
-}
-
-fn gh(fake: &fake_github::Fake) -> Gh {
-    Gh::new(github_client::app::App {
-        id: 12345,
-        pem: PEM.to_owned(),
-    })
-    .with_api(&fake.url)
-}
+// --- keep, on tehas's fake World ---
 
 const NOW: i64 = 1_800_000_000;
 
-async fn keep(fake: &fake_github::Fake) -> Result<fields::Report, String> {
-    fields::keep(&gh(fake), REPO, &view(), APP, &mut Refused::default(), NOW).await
+/// A World holding `issues` and the organisation's kinds, the sync's read
+/// of it, and a site over it that answers as `faulty` says.
+struct Pass {
+    world: World,
+    faulty: Arc<Faulty<FakeSite>>,
+}
+
+impl Pass {
+    fn new(issues: &[Value], faulty: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>) -> Pass {
+        let (_, world) = support::queue_of(issues);
+        for k in kinds() {
+            world.clone().kind(k);
+        }
+        let faulty = Arc::new(faulty(Faulty::new(FakeSite::new(&world))));
+        Pass { world, faulty }
+    }
+
+    /// The fields pass over the sync's read now, the read taken through a
+    /// site of its own so `faulty` counts the pass's calls alone.
+    async fn keep(&self, refused: &mut Refused, now: i64) -> Result<fields::Report, String> {
+        let read = QueueSite {
+            site: Arc::new(FakeSite::new(&self.world)),
+            kept: None,
+        };
+        let work = github::open_work(&read, 0).await.unwrap();
+        let site: Arc<dyn Site> = self.faulty.clone();
+        let q = QueueSite { site, kept: None };
+        fields::keep(&q, &work, REPO, &view(), APP, refused, now).await
+    }
+
+    /// The fields writes the World holds, in order.
+    fn writes(&self) -> Vec<String> {
+        let n = |k: &TicketKey| github::number_of(k).unwrap_or(0);
+        let on = |i: &PortItem| match i {
+            PortItem::Ticket(k) => n(k),
+            PortItem::Change(c) => c.get(),
+        };
+        self.world
+            .wrote()
+            .into_iter()
+            .filter_map(|w| match w.what {
+                Write::SetKind { ticket, kind } => Some(format!(
+                    "kind #{} {}",
+                    n(&ticket),
+                    kind.as_ref().and_then(fields::kind_name).unwrap_or_default()
+                )),
+                Write::WaitOn { ticket, on: o } => Some(format!("wait #{} on #{}", n(&ticket), on(&o))),
+                Write::StopWaiting { ticket, on: o } => {
+                    Some(format!("stop #{} on #{}", n(&ticket), on(&o)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[tokio::test]
 async fn keep_writes_the_changes_as_the_app() {
-    let fake = fake_github::start(fake_github::Script {
-        options: options_data(true),
-        fields: vec![page(vec![node(2, "feat: cart"), node(3, "chore: y")])],
-        ..Default::default()
-    });
-    let r = keep(&fake).await.unwrap();
+    let p = Pass::new(&[node(2, "feat: cart"), node(3, "chore: y")], |f| f);
+    let r = p.keep(&mut Refused::default(), NOW).await.unwrap();
     assert_eq!(r.written, [2, 3]);
     assert_eq!(
-        fake.mutations(),
-        vec![
-            (
-                "updateIssueIssueType".to_owned(),
-                json!({"issue": "I_2", "type": "T_feat"})
-            ),
-            (
-                "updateIssueIssueType".to_owned(),
-                json!({"issue": "I_3", "type": "T_task"})
-            ),
-            (
-                "addBlockedBy".to_owned(),
-                json!({"issue": "I_3", "blocking": "I_2"})
-            ),
-        ]
+        p.writes(),
+        ["kind #2 Feature", "kind #3 Task", "wait #3 on #2"]
     );
 }
 
-/// The start order is the one signal of order the factory gets (#822): an
-/// organisation with a Priority field gets no write to it.
+/// The start order is the one signal of order the factory gets (#822): the
+/// pass writes a ticket's kind and links, never its priority.
 #[tokio::test]
-async fn keep_writes_no_priority_even_where_the_field_exists() {
+async fn keep_writes_no_priority() {
     let mut i = node(5, "fix: x");
     i["issueType"] = json!({"name": "Bug"});
-    let fake = fake_github::start(fake_github::Script {
-        options: options_data(true),
-        fields: vec![page(vec![i, node(6, "fix: y")])],
-        ..Default::default()
-    });
-    let r = keep(&fake).await.unwrap();
+    let p = Pass::new(&[i, node(6, "fix: y")], |f| f);
+    let r = p.keep(&mut Refused::default(), NOW).await.unwrap();
     assert_eq!(r.written, [6]);
-    assert_eq!(
-        fake.mutations(),
-        vec![(
-            "updateIssueIssueType".to_owned(),
-            json!({"issue": "I_6", "type": "T_bug"})
-        )]
+    assert_eq!(p.writes(), ["kind #6 Bug"]);
+    assert!(
+        !p.world
+            .wrote()
+            .iter()
+            .any(|w| matches!(w.what, Write::SetPriority { .. }))
     );
 }
 
@@ -345,58 +361,35 @@ async fn keep_writes_no_priority_even_where_the_field_exists() {
 async fn a_ticket_in_step_writes_nothing() {
     let mut i = node(5, "fix: x");
     i["issueType"] = json!({"name": "Bug"});
-    let fake = fake_github::start(fake_github::Script {
-        options: options_data(true),
-        fields: vec![page(vec![i])],
-        ..Default::default()
-    });
-    let r = keep(&fake).await.unwrap();
+    let p = Pass::new(&[i], |f| f);
+    let r = p.keep(&mut Refused::default(), NOW).await.unwrap();
     assert!(r.written.is_empty(), "{r:?}");
-    assert!(fake.mutations().is_empty());
+    assert!(p.writes().is_empty());
 }
 
 #[tokio::test]
 async fn a_refused_write_is_an_error() {
-    let fake = fake_github::start(fake_github::Script {
-        options: options_data(true),
-        fields: vec![page(vec![node(5, "fix: x")])],
-        refuse_mutation: Some("updateIssueIssueType".into()),
-        ..Default::default()
+    let p = Pass::new(&[node(5, "fix: x")], |f| {
+        f.on(Op::Tickets(TicketsOp::SetKind), Fault::Forbidden)
     });
-    let err = keep(&fake).await.unwrap_err();
-    assert!(err.contains("type of #5"), "{err}");
-    assert!(err.contains("not allowed"), "{err}");
-    assert!(!err.contains(fake_github::TOKEN), "{err}");
-}
-
-#[tokio::test]
-async fn a_repo_that_is_not_owner_name_asks_nothing() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let mut refused = Refused::default();
-    assert!(
-        fields::keep(&gh(&fake), "acme", &view(), APP, &mut refused, NOW)
-            .await
-            .is_err()
-    );
-    assert!(fake.requests().is_empty(), "{:?}", fake.requests());
+    let err = p.keep(&mut Refused::default(), NOW).await.unwrap_err();
+    assert!(err.contains("the fields of #5"), "{err}");
+    assert!(err.contains("does not allow"), "{err}");
 }
 
 #[test]
 fn a_write_costs_a_request_for_its_type_and_one_for_each_link() {
     let org = Org {
-        types: BTreeMap::from([("Bug".to_owned(), "T_1".to_owned())]),
+        types: BTreeMap::from([("Bug".to_owned(), Kind::Bug)]),
         ..Org::default()
     };
     let w = |t: Option<&str>, links: usize| fields::Write {
         issue: 1,
-        id: "I_1".to_owned(),
         changes: queue::fields::Changes {
             issue_type: t.map(str::to_owned),
             add_blocked_by: (0..links as u64).collect(),
             ..Default::default()
         },
-        blocking: (0..links).map(|i| format!("I_{i}")).collect(),
-        unblocking: Vec::new(),
     };
     assert_eq!(fields::cost(&w(Some("Bug"), 2), &org), 3);
     // A type the organisation lacks is not written, so it costs nothing.
@@ -406,16 +399,6 @@ fn a_write_costs_a_request_for_its_type_and_one_for_each_link() {
 
 // --- a link GitHub refuses for good ---
 
-/// #3 waits on #2, and GitHub refuses the link: it would make a cycle.
-fn cycle() -> fake_github::Fake {
-    fake_github::start(fake_github::Script {
-        options: options_data(false),
-        fields: vec![page(vec![typed(2), typed(3)])],
-        invalid_mutation: Some("addBlockedBy".into()),
-        ..Default::default()
-    })
-}
-
 /// A node already of the type its title gives, so only links are written.
 fn typed(n: u64) -> Value {
     let mut i = node(n, "chore: x");
@@ -424,95 +407,91 @@ fn typed(n: u64) -> Value {
     i
 }
 
-fn links(fake: &fake_github::Fake) -> usize {
-    fake.mutations()
-        .iter()
-        .filter(|(f, _)| f == "addBlockedBy")
-        .count()
+/// #3 waits on #2, and GitHub refuses the link: it would make a cycle.
+fn cycle() -> Pass {
+    Pass::new(&[typed(2), typed(3)], |f| {
+        f.on(
+            Op::Tickets(TicketsOp::WaitOn),
+            Fault::Refused(Refusal::Cycle),
+        )
+    })
+}
+
+/// The calls the pass sent since `before`, less its read of the kinds:
+/// the links it tried.
+fn tried(p: &Pass, before: u32) -> u32 {
+    p.faulty.requests() - before - 1
 }
 
 #[tokio::test]
 async fn a_refused_link_is_said_once_and_not_tried_again() {
-    let fake = cycle();
+    let p = cycle();
     let mut refused = Refused::default();
-    let r = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW)
+    let r = p
+        .keep(&mut refused, NOW)
         .await
         .expect("a refusal for good does not fail the pass");
-    assert_eq!(links(&fake), 1);
+    assert_eq!(tried(&p, 0), 1);
     assert!(r.written.is_empty(), "{r:?}");
     assert_eq!(r.refused.len(), 1, "{r:?}");
     assert!(r.refused[0].contains("#3"), "{r:?}");
-    assert!(r.refused[0].contains("would create a cycle"), "{r:?}");
-    assert!(!r.refused[0].contains(fake_github::TOKEN));
+    // The ports' refusal, in our words: GitHub's own are never read.
+    assert!(r.refused[0].contains("refused the link of #3 to #2"), "{r:?}");
     for later in [120, 3600, 12 * 3600] {
-        let r = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW + later)
-            .await
-            .unwrap();
+        let before = p.faulty.requests();
+        let r = p.keep(&mut refused, NOW + later).await.unwrap();
         assert!(r.refused.is_empty(), "said again: {r:?}");
+        assert_eq!(tried(&p, before), 0, "tried again");
     }
-    assert_eq!(links(&fake), 1, "tried again: {:?}", fake.mutations());
     // After the hold it is tried once more.
     let after = NOW + queue::fields::REFUSED_HOLD_SECS;
-    let r = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, after)
-        .await
-        .unwrap();
-    assert_eq!(links(&fake), 2);
+    let before = p.faulty.requests();
+    let r = p.keep(&mut refused, after).await.unwrap();
+    assert_eq!(tried(&p, before), 1);
     assert_eq!(r.refused.len(), 1, "a refusal after the hold is news");
 }
 
 #[tokio::test]
 async fn a_refused_link_is_tried_again_once_either_issue_changes() {
-    let fake = cycle();
+    let p = cycle();
     let mut refused = Refused::default();
-    fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW)
-        .await
-        .unwrap();
-    // The blocker's links change: the cycle may be gone.
-    let mut blocker = typed(2);
-    blocker["blockedBy"] = json!({"totalCount": 1, "nodes": [link(9, "OPEN", REPO)]});
-    fake.with(|s| fake_github::Script {
-        fields: vec![page(vec![blocker, typed(3)])],
-        ..s
-    });
-    fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW + 120)
-        .await
-        .unwrap();
-    assert_eq!(links(&fake), 2);
+    p.keep(&mut refused, NOW).await.unwrap();
+    // The blocker's text changes, and with it when it last changed.
+    p.world.advance(60);
+    p.world
+        .edit_elsewhere(&p.world.key(2), "Waits on #9 now.", "acme-owner");
+    let before = p.faulty.requests();
+    p.keep(&mut refused, NOW + 120).await.unwrap();
+    assert_eq!(tried(&p, before), 1);
     // The issue's text changes.
-    let mut issue = typed(3);
-    issue["updatedAt"] = json!("2026-11-19T09:00:00Z");
-    fake.with(|s| fake_github::Script {
-        fields: vec![page(vec![typed(2), issue])],
-        ..s
-    });
-    fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW + 240)
-        .await
-        .unwrap();
-    assert_eq!(links(&fake), 3);
+    p.world.advance(60);
+    p.world
+        .edit_elsewhere(&p.world.key(3), "Another text.", "acme-owner");
+    let before = p.faulty.requests();
+    p.keep(&mut refused, NOW + 240).await.unwrap();
+    assert_eq!(tried(&p, before), 1);
 }
 
 #[tokio::test]
 async fn a_failure_that_is_not_a_refusal_is_tried_again() {
-    let fake = fake_github::start(fake_github::Script {
-        options: options_data(false),
-        fields: vec![page(vec![typed(2), typed(3)])],
-        refuse_mutation: Some("addBlockedBy".into()),
-        ..Default::default()
+    let p = Pass::new(&[typed(2), typed(3)], |f| {
+        f.on(
+            Op::Tickets(TicketsOp::WaitOn),
+            Fault::Server { applied: false },
+        )
     });
     let mut refused = Refused::default();
     for at in [NOW, NOW + 120] {
-        let err = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, at)
-            .await
-            .unwrap_err();
-        assert!(err.contains("blocked by link of #3"), "{err}");
+        let err = p.keep(&mut refused, at).await.unwrap_err();
+        assert!(err.contains("the fields of #3"), "{err}");
     }
     assert!(refused.is_empty(), "{refused:?}");
 }
 
 #[test]
 fn a_held_link_costs_no_write_and_a_write_left_empty_goes() {
-    let issues = vec![typed(2), typed(3)];
-    let plan = fields::plan(&issues, REPO, &view(), &Org::default(), APP, &Value::Null);
+    let issues = items(&[typed(2), typed(3)]);
+    let plan = fields::plan(&issues, REPO, &view(), &Org::default(), APP);
     assert_eq!(plan.len(), 1, "{plan:?}");
     let mut refused = Refused::default();
     let seen = fields::seen(&issues[1], &issues[0], REPO);
@@ -530,9 +509,9 @@ fn a_held_link_leaves_the_type_and_the_other_links() {
     v.loose.insert(8, item(8, State::Waits(vec![2, 5])));
     let mut eight = node(8, "fix: y");
     eight["updatedAt"] = json!("2026-11-19T08:00:00Z");
-    let issues = vec![typed(2), typed(5), eight];
-    let org = fields::org(&options_data(false));
-    let plan = fields::plan(&issues, REPO, &v, &org, APP, &Value::Null);
+    let issues = items(&[typed(2), typed(5), eight]);
+    let org = fields::org(&[Kind::Task, Kind::Bug, Kind::Feature]);
+    let plan = fields::plan(&issues, REPO, &v, &org, APP);
     let mut refused = Refused::default();
     refused.refused(8, 2, fields::seen(&issues[2], &issues[0], REPO), NOW);
     let held = fields::held_back(plan, &issues, REPO, &refused, NOW);
@@ -542,69 +521,6 @@ fn a_held_link_leaves_the_type_and_the_other_links() {
         .expect("#8 still written");
     assert_eq!(w.changes.issue_type.as_deref(), Some("Bug"));
     assert_eq!(w.changes.add_blocked_by, [5]);
-    assert_eq!(w.blocking, ["I_5"]);
-}
-
-fn field_node(n: u64, updated: &str, kind: Option<&str>, blockers: &[u64]) -> Value {
-    json!({
-        "number": n,
-        "id": format!("I_{n}"),
-        "title": format!("Issue {n}"),
-        "updatedAt": updated,
-        "issueType": kind.map(|k| json!({"name": k})),
-        "blockedBy": {"totalCount": blockers.len(), "nodes": blockers.iter()
-            .map(|b| json!({"number": b, "state": "OPEN", "repository": {"nameWithOwner": "acme/acme-web"}}))
-            .collect::<Vec<_>>()},
-        "timelineItems": {"nodes": []},
-    })
-}
-
-#[test]
-fn a_fields_read_holds_while_the_queue_s_later_read_shows_the_same_issues() {
-    let t = "2027-01-15T08:00:00Z";
-    let kept = json!([
-        field_node(1, t, Some("Task"), &[]),
-        field_node(2, t, None, &[1])
-    ]);
-    let synced = fields::digest(&[
-        field_node(1, t, Some("Task"), &[]),
-        field_node(2, t, None, &[1]),
-    ]);
-    assert!(fields::still(&kept, &synced, true));
-    // The queue's read must be the later one.
-    assert!(!fields::still(&kept, &synced, false));
-    // A person changed an issue: its update time moved.
-    let moved = fields::digest(&[
-        field_node(1, "2027-01-15T08:01:00Z", Some("Task"), &[]),
-        field_node(2, t, None, &[1]),
-    ]);
-    assert!(!fields::still(&kept, &moved, true));
-    // A type or a link that differs, whatever the time says.
-    let typed = fields::digest(&[
-        field_node(1, t, Some("Bug"), &[]),
-        field_node(2, t, None, &[1]),
-    ]);
-    assert!(!fields::still(&kept, &typed, true));
-    let linked = fields::digest(&[
-        field_node(1, t, Some("Task"), &[]),
-        field_node(2, t, None, &[]),
-    ]);
-    assert!(!fields::still(&kept, &linked, true));
-    // An issue opened or closed since.
-    let more = fields::digest(&[
-        field_node(1, t, Some("Task"), &[]),
-        field_node(2, t, None, &[1]),
-        field_node(3, t, None, &[]),
-    ]);
-    assert!(!fields::still(&kept, &more, true));
-    let fewer = fields::digest(&[field_node(1, t, Some("Task"), &[])]);
-    assert!(!fields::still(&kept, &fewer, true));
-    // Without update times nothing vouches for the read.
-    let mut bare = field_node(1, t, None, &[]);
-    bare["updatedAt"] = Value::Null;
-    let kept = json!([bare.clone()]);
-    assert!(!fields::still(&kept, &fields::digest(&[bare]), true));
-    assert!(!fields::still(&json!({}), &json!({}), true));
 }
 
 // --- only real dependencies are links ---
@@ -618,42 +534,31 @@ fn parallel() -> View {
 
 #[test]
 fn no_chain_link_is_written_between_an_epic_s_parts() {
-    let issues = vec![typed(1), typed(2), typed(3)];
-    let plan = fields::plan(
-        &issues,
-        REPO,
-        &parallel(),
-        &Org::default(),
-        APP,
-        &Value::Null,
-    );
+    let issues = items(&[typed(1), typed(2), typed(3)]);
+    let plan = fields::plan(&issues, REPO, &parallel(), &Org::default(), APP);
     assert!(
         plan.iter().all(|w| w.changes.add_blocked_by.is_empty()),
         "{plan:?}"
     );
 }
 
-/// #3 linked as blocked by #2, the link added by `actor` (none: no event).
-fn linked_by(actor: Option<Value>) -> Value {
+/// #3 linked as blocked by #2, the link added by `actor` (none: no event),
+/// and `body` its text, whose blocked markers name what it waits on.
+fn linked_by(actor: Option<Value>, body: &str) -> Value {
     let mut i = typed(3);
+    i["body"] = json!(body);
     i["blockedBy"] = json!({"totalCount": 1, "nodes": [link(2, "OPEN", REPO)]});
     if let Some(a) = actor {
         i["linkEvents"] = json!({"nodes": [
-            {"__typename": "BlockedByAddedEvent", "actor": a,
+            {"__typename": "BlockedByAddedEvent", "actor": a, "createdAt": "2026-11-19T07:00:00Z",
              "blockingIssue": {"number": 2, "repository": {"nameWithOwner": REPO}}}]});
     }
     i
 }
 
-fn retracted(issue: Value, login: &str, named: &Value) -> Vec<u64> {
-    let plan = fields::plan(
-        &[typed(2), issue],
-        REPO,
-        &view(),
-        &Org::default(),
-        login,
-        named,
-    );
+/// What the plan retracts of `issue`'s links, as `login` reads its own.
+fn retracted(issue: Value, login: &str) -> Vec<u64> {
+    let plan = fields::plan(&items(&[typed(2), issue]), REPO, &view(), &Org::default(), login);
     plan.iter()
         .flat_map(|w| w.changes.remove_blocked_by.clone())
         .collect()
@@ -661,55 +566,57 @@ fn retracted(issue: Value, login: &str, named: &Value) -> Vec<u64> {
 
 #[test]
 fn an_app_link_no_marker_names_is_retracted() {
-    let named = json!({"3": []});
     let plan = fields::plan(
-        &[typed(2), linked_by(Some(actor("bot")))],
+        &items(&[typed(2), linked_by(Some(actor("bot")), "")]),
         REPO,
         &view(),
         &Org::default(),
         APP,
-        &named,
     );
     assert_eq!(plan.len(), 1, "{plan:?}");
     assert_eq!(plan[0].changes.remove_blocked_by, [2]);
-    assert_eq!(plan[0].unblocking, ["I_2"]);
     assert!(plan[0].changes.add_blocked_by.is_empty(), "not added back");
     // The App's login as REST gives it is the same account.
-    let rest = "acme-app[bot]";
-    assert_eq!(retracted(linked_by(Some(actor("bot"))), rest, &named), [2]);
+    assert_eq!(
+        retracted(linked_by(Some(actor("bot")), ""), "acme-app[bot]"),
+        [2]
+    );
 }
 
 #[test]
 fn only_app_links_are_ever_removed() {
-    let named = json!({"3": []});
     // A person's link, a link whose author the read did not see, and one
     // another bot added all stand.
     let other_bot = json!({"__typename": "Bot", "login": "renovate"});
     for issue in [
-        linked_by(Some(actor("person"))),
-        linked_by(None),
-        linked_by(Some(other_bot)),
+        linked_by(Some(actor("person")), ""),
+        linked_by(None, ""),
+        linked_by(Some(other_bot), ""),
     ] {
-        assert!(retracted(issue.clone(), APP, &named).is_empty(), "{issue}");
+        assert!(retracted(issue.clone(), APP).is_empty(), "{issue}");
     }
     // A person who removed the App's link and added it again owns it.
-    let mut again = linked_by(Some(actor("bot")));
+    let mut again = linked_by(Some(actor("bot")), "");
     again["linkEvents"]["nodes"].as_array_mut().unwrap().push(
-        json!({"__typename": "BlockedByAddedEvent", "actor": actor("person"),
+        json!({"__typename": "BlockedByAddedEvent", "actor": actor("person"), "createdAt": "2026-11-19T07:30:00Z",
             "blockingIssue": {"number": 2, "repository": {"nameWithOwner": REPO}}}),
     );
-    assert!(retracted(again, APP, &named).is_empty());
+    assert!(retracted(again, APP).is_empty());
 }
 
 #[test]
 fn an_app_link_stands_while_anything_names_it_or_nothing_is_known() {
-    let app = || linked_by(Some(actor("bot")));
+    let app = |body: &str| linked_by(Some(actor("bot")), body);
     // A marker still names it.
-    assert!(retracted(app(), APP, &json!({"3": [2]})).is_empty());
-    // Its markers do not read, or the queue's read said nothing of it.
-    assert!(retracted(app(), APP, &json!({"3": null})).is_empty());
-    assert!(retracted(app(), APP, &json!({})).is_empty());
-    assert!(retracted(app(), APP, &Value::Null).is_empty());
+    assert!(retracted(app("tehas:blocked by=2"), APP).is_empty());
+    // Its markers do not read.
+    assert!(retracted(app("<!-- tehas:blocked by=0 -->"), APP).is_empty());
+    // The read did not see all its comments: an older one may name it.
+    let mut full = app("");
+    full["comments"] = json!({"nodes": (0..workshop_sync::github::COMMENTS_READ)
+        .map(|_| json!({"body": "A run.", "author": {"login": "acme-owner"}}))
+        .collect::<Vec<_>>()});
+    assert!(retracted(full, APP).is_empty());
 }
 
 #[test]
@@ -718,12 +625,11 @@ fn a_cycle_closing_add_is_refused_and_kept_to_be_said() {
     let mut two = typed(2);
     two["blockedBy"] = json!({"totalCount": 1, "nodes": [link(3, "OPEN", REPO)]});
     let plan = fields::plan(
-        &[two, typed(3)],
+        &items(&[two, typed(3)]),
         REPO,
         &view(),
         &Org::default(),
         APP,
-        &Value::Null,
     );
     let w = plan
         .iter()
@@ -739,93 +645,49 @@ fn a_cycle_closing_add_is_refused_and_kept_to_be_said() {
 async fn a_cycle_closing_add_is_never_sent_and_said_once() {
     let mut two = typed(2);
     two["blockedBy"] = json!({"totalCount": 1, "nodes": [link(3, "OPEN", REPO)]});
-    let fake = fake_github::start(fake_github::Script {
-        options: options_data(false),
-        fields: vec![page(vec![two, typed(3)])],
-        ..Default::default()
-    });
+    let p = Pass::new(&[two, typed(3)], |f| f);
     let mut refused = Refused::default();
-    let r = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW)
-        .await
-        .unwrap();
+    let r = p.keep(&mut refused, NOW).await.unwrap();
     assert_eq!(r.refused.len(), 1, "{r:?}");
     assert!(r.refused[0].contains("cycle"), "{r:?}");
-    let r = fields::keep(&gh(&fake), REPO, &view(), APP, &mut refused, NOW + 120)
-        .await
-        .unwrap();
+    let r = p.keep(&mut refused, NOW + 120).await.unwrap();
     assert!(r.refused.is_empty(), "said again: {r:?}");
-    assert!(fake.mutations().is_empty(), "{:?}", fake.mutations());
+    assert!(p.writes().is_empty(), "{:?}", p.writes());
 }
 
-/// A page of the queue's read: `nodes` as its issues.
-fn issues_page(nodes: Vec<Value>) -> Value {
-    json!({"data": {"repository": {"issues": {
-        "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": nodes}}}})
-}
-
+/// The fields pass reads what the markers name from the sync's own answer
+/// (I4 slice 18): 1.x read them from a queue read kept beside its own, and
+/// retracted nothing until a sync had read the queue.
 #[tokio::test]
-async fn keep_retracts_the_app_s_link_after_a_sync_says_no_marker_names_it() {
-    let queue_node = |n: u64, comments: Vec<Value>| {
-        json!({"__typename": "Issue", "id": format!("I_{n}"), "number": n, "title": "chore: x",
-            "state": "OPEN", "body": "", "labels": {"nodes": []},
-            "comments": {"nodes": comments}})
-    };
-    let fake = fake_github::start(fake_github::Script {
-        options: options_data(false),
-        pages: vec![issues_page(vec![
-            queue_node(2, vec![]),
-            queue_node(3, vec![json!({"body": "Waits on nothing now."})]),
-        ])],
-        fields: vec![page(vec![typed(2), linked_by(Some(actor("bot")))])],
-        ..Default::default()
-    });
-    let gh = gh(&fake);
-    // Without the queue's read, nothing says what the markers name.
-    let mut refused = Refused::default();
-    fields::keep(&gh, REPO, &view(), APP, &mut refused, NOW)
-        .await
-        .unwrap();
-    assert!(fake.mutations().is_empty(), "{:?}", fake.mutations());
-    gh.issues(REPO).await.expect("the queue's read");
-    let r = fields::keep(&gh, REPO, &view(), APP, &mut refused, NOW + 120)
-        .await
-        .unwrap();
+async fn keep_retracts_the_app_s_link_no_marker_names() {
+    let mut three = linked_by(Some(actor("bot")), "");
+    three["comments"] = json!({"nodes": [
+        {"body": "Waits on nothing now.", "author": {"login": "acme-owner"}}]});
+    let p = Pass::new(&[typed(2), three], |f| f);
+    let r = p.keep(&mut Refused::default(), NOW).await.unwrap();
     assert_eq!(r.written, [3]);
-    assert_eq!(
-        fake.mutations(),
-        vec![(
-            "removeBlockedBy".to_owned(),
-            json!({"issue": "I_3", "blocking": "I_2"})
-        )]
-    );
+    assert_eq!(p.writes(), ["stop #3 on #2"]);
 }
 
 #[test]
-fn what_the_markers_name_is_kept_by_number() {
-    let i = |n: u64, body: &str| json!({"number": n, "body": body, "comments": {"nodes": []}});
-    let named = fields::named(&[
-        i(3, "tehas:blocked by=2"),
-        i(4, "<!-- tehas:blocked by=0 -->"),
-        i(5, ""),
-    ]);
-    assert_eq!(named, json!({"3": [2], "4": null, "5": []}));
-    assert_eq!(fields::named_of(&named, 3), Some(vec![2]));
-    assert_eq!(fields::named_of(&named, 4), None);
-    assert_eq!(fields::named_of(&named, 6), None);
+fn what_the_markers_name_is_read_from_each_ticket() {
+    let i = |n: u64, body: &str| one(&json!({"number": n, "body": body, "comments": {"nodes": []}}));
+    assert_eq!(fields::named(&i(3, "tehas:blocked by=2")), Some(vec![2]));
+    assert_eq!(fields::named(&i(4, "<!-- tehas:blocked by=0 -->")), None);
+    assert_eq!(fields::named(&i(5, "")), Some(vec![]));
 }
 
 #[test]
 fn an_issue_whose_comments_the_read_did_not_all_see_names_nothing_known() {
     let comments: Vec<Value> = (0..workshop_sync::github::COMMENTS_READ)
-        .map(|_| json!({"body": "A run."}))
+        .map(|_| json!({"body": "A run.", "author": {"login": "acme-owner"}}))
         .collect();
-    let named = fields::named(&[json!({"number": 3, "body": "", "comments": {"nodes": comments}})]);
-    assert_eq!(named, json!({"3": null}));
+    let i = one(&json!({"number": 3, "body": "", "comments": {"nodes": comments}}));
+    assert_eq!(fields::named(&i), None);
 }
 
 #[test]
 fn a_person_whose_login_is_the_app_s_slug_keeps_their_link() {
-    let named = json!({"3": []});
     let namesake = json!({"__typename": "User", "login": "acme-app"});
-    assert!(retracted(linked_by(Some(namesake)), APP, &named).is_empty());
+    assert!(retracted(linked_by(Some(namesake), ""), APP).is_empty());
 }

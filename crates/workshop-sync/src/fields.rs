@@ -1,8 +1,11 @@
 //! GitHub's own fields on a managed factory's tickets, read and written as
-//! the App (spec `docs/specs/2026-11-05-ticket-state.md`, "GitHub's own
-//! fields"): the issue type and "blocked by" links. What each ticket should
-//! carry is `queue::fields`, which is pure; this module reads GitHub into its
-//! inputs and writes its changes.
+//! the factory's account through tehas's ports (spec
+//! `docs/specs/2026-11-05-ticket-state.md`, "GitHub's own fields"; I4 slice
+//! 18): the ticket's kind and its "blocked by" links. What each ticket
+//! should carry is `queue::fields`, which is pure; this module reads the
+//! sync's answer (`Board::open_work`, with each ticket's newest kind and
+//! link events) into its inputs and writes its changes with `set_kind`,
+//! `wait_on` and `stop_waiting`.
 //!
 //! Only a real dependency becomes a link (spec, "Relationships"): what a
 //! blocked marker names. An epic's order only ranks. A link the App wrote
@@ -17,82 +20,43 @@
 //! one.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::num::NonZeroU64;
 
+use github_client::ports::{self, WORKSHOP_SYNC};
 use queue::fields::{self, Changes, Fields, Options, Place, Refused};
 use queue::{State, View};
-use serde_json::{Value, json};
+use tehas_ports::{
+    AccountKind, Happened, Item, Kind, OpenWork, Outcome, Ref, Refusal, TicketKey, WorkItem,
+};
 
-use crate::github::{self, Gh};
+use crate::github::{self, QUEUE_ACTOR, QueueSite};
 
-/// The organisation's issue types. A repository of a person's account has
-/// none.
-const OPTIONS_QUERY: &str = "query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) {
-    issueTypes(first: 25) { nodes { id name } } } }";
-
-/// The open issues with their fields, and the last 20 type events with who
-/// made them, which says whether a person set or cleared the type, and the
-/// "blocked by" links in the shape the queue's read asks for them, so
-/// `queue::blocked` reads both, with the last 25 events that added a link
-/// and who added each. 50 issues a page, as the queue's read.
-const FIELDS_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
-      pageInfo { hasNextPage endCursor }
-      nodes { __typename id number title updatedAt
-        issueType { name }
-        blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }
-        timelineItems(last: 20, itemTypes: [ISSUE_TYPE_ADDED_EVENT, ISSUE_TYPE_CHANGED_EVENT, ISSUE_TYPE_REMOVED_EVENT]) {
-          nodes { __typename
-            ... on IssueTypeAddedEvent { actor { __typename login } }
-            ... on IssueTypeChangedEvent { actor { __typename login } }
-            ... on IssueTypeRemovedEvent { actor { __typename login } } } }
-        linkEvents: timelineItems(last: 25, itemTypes: [BLOCKED_BY_ADDED_EVENT]) {
-          nodes { __typename
-            ... on BlockedByAddedEvent { actor { __typename login }
-              blockingIssue { number repository { nameWithOwner } } } } }
-      } } } }";
-const FIELDS_PAGES_MAX: usize = 40;
-/// The name the fields read is kept and counted under.
-const FIELDS_NAME: &str = "issue fields query";
-/// How long the organisation's issue types are kept: nothing industry writes
-/// changes them, and a type a person adds is used within this.
-const OPTIONS_MAX_AGE: Duration = Duration::from_secs(600);
-/// How long the fields read is kept at most. Within it, it is taken only
-/// while the queue's read, made after it, shows every open issue as it was
-/// ([`still`]), and nothing was written to the repository since.
-const FIELDS_MAX_AGE: Duration = Duration::from_secs(600);
-/// How old the queue's read may be to vouch for the fields read: the floor
-/// between syncs and a minute more. The pass runs just after a sync.
-const SYNC_MAX_AGE: Duration = Duration::from_secs(180);
-
-const TYPE_MUTATION: &str = "mutation($issue: ID!, $type: ID!) {
-  updateIssueIssueType(input: {issueId: $issue, issueTypeId: $type}) { issue { number } } }";
-const BLOCKED_BY_MUTATION: &str = "mutation($issue: ID!, $blocking: ID!) {
-  addBlockedBy(input: {issueId: $issue, blockingIssueId: $blocking}) { issue { number } } }";
-const UNBLOCKED_BY_MUTATION: &str = "mutation($issue: ID!, $blocking: ID!) {
-  removeBlockedBy(input: {issueId: $issue, blockingIssueId: $blocking}) { issue { number } } }";
-/// The part of the queue's read that says what each issue's markers name
-/// ([`named`]).
-pub const NAMED_PART: &str = "named";
-
-/// What the organisation has, with the ids a write names.
+/// What the organisation has: the kinds a ticket may be given.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Org {
     pub options: Options,
-    /// Issue type ids by name.
-    pub types: BTreeMap<String, String>,
+    /// Each kind by its name.
+    pub types: BTreeMap<String, Kind>,
 }
 
-fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
-    v["nodes"].as_array().into_iter().flatten()
+/// A kind's name as the site gives it; None for one this copy does not
+/// know.
+pub fn kind_name(k: &Kind) -> Option<String> {
+    Some(match k {
+        Kind::Feature => "Feature".to_owned(),
+        Kind::Bug => "Bug".to_owned(),
+        Kind::Task => "Task".to_owned(),
+        Kind::Epic => "Epic".to_owned(),
+        Kind::Other(name) => name.as_str().to_owned(),
+        _ => return None,
+    })
 }
 
-/// The organisation's types from the options query's `data`.
-pub fn org(data: &Value) -> Org {
-    let types: BTreeMap<String, String> = nodes(&data["repository"]["issueTypes"])
-        .filter_map(|t| Some((t["name"].as_str()?.to_owned(), t["id"].as_str()?.to_owned())))
+/// The organisation's kinds, as `Tickets::kinds` lists them.
+pub fn org(kinds: &[Kind]) -> Org {
+    let types: BTreeMap<String, Kind> = kinds
+        .iter()
+        .filter_map(|k| Some((kind_name(k)?, k.clone())))
         .collect();
     Org {
         options: Options {
@@ -102,62 +66,73 @@ pub fn org(data: &Value) -> Org {
     }
 }
 
-/// Whether the newest of `events` was made by a person: an actor that is not
-/// a bot. A person who cleared a value made it theirs too: it stays clear. A value set with no event this read can see is counted as a
-/// person's, so it is kept rather than overwritten (AGENTS.md rule 2).
-fn by_person<'a>(events: impl Iterator<Item = &'a Value>, set: bool) -> bool {
-    match events.last() {
-        Some(e) => e["actor"]["__typename"].as_str() != Some("Bot"),
-        None => set,
+/// Whether an event's actor is a person: an account that is neither the
+/// factory's own nor another program's. An actor the read does not name
+/// counts as a person, so what they set is kept (AGENTS.md rule 2).
+fn by_person(by: Option<&tehas_ports::Account>) -> bool {
+    by.is_none_or(|a| !matches!(a.kind, AccountKind::Ours | AccountKind::Bot))
+}
+
+/// Whether `by` is the App: the factory's own account, or a program's
+/// account under the App's `login` (the site may not know the App's id).
+fn is_app(by: &tehas_ports::Account, login: &str) -> bool {
+    match by.kind {
+        AccountKind::Ours => true,
+        AccountKind::Bot => {
+            !login.is_empty() && queue::login::same_login(by.login.as_str(), login)
+        }
+        _ => false,
     }
 }
 
-/// Whether the newest event of `issue` (a node of the fields query) that
-/// added a link to `blocker` of `repo` was made by `login`, the App. None
-/// seen is not the App's: the link is a person's (AGENTS.md rule 2).
-fn added_by_app(issue: &Value, repo: &str, blocker: u64, login: &str) -> bool {
-    nodes(&issue["linkEvents"])
-        .filter(|e| e["__typename"].as_str() == Some("BlockedByAddedEvent"))
-        .filter(|e| {
-            let b = &e["blockingIssue"];
-            b["number"].as_u64() == Some(blocker)
-                && b["repository"]["nameWithOwner"]
-                    .as_str()
-                    .is_some_and(|r| r.eq_ignore_ascii_case(repo))
+/// Whether the newest event of `item` that added a link to `blocker` was
+/// made by the App (`login`). None seen is not the App's: the link is a
+/// person's (AGENTS.md rule 2).
+fn added_by_app(item: &WorkItem, blocker: u64, login: &str) -> bool {
+    item.ticket
+        .history
+        .items
+        .iter()
+        .filter(|e| match &e.what {
+            Happened::BlockerAdded(Ref::Here(on)) => item_number(on) == Some(blocker),
+            _ => false,
         })
-        .last()
-        .is_some_and(|e| {
-            // A person's login can be the App's slug: only a bot is the App.
-            e["actor"]["__typename"].as_str() == Some("Bot")
-                && e["actor"]["login"]
-                    .as_str()
-                    .is_some_and(|by| !login.is_empty() && queue::login::same_login(by, login))
-        })
+        .next_back()
+        .is_some_and(|e| e.by.as_ref().is_some_and(|by| is_app(by, login)))
 }
 
-/// An issue's fields as GitHub has them, from a node of the fields query of
+fn item_number(on: &Item) -> Option<u64> {
+    match on {
+        Item::Ticket(key) => github::number_of(key),
+        Item::Change(no) => Some(no.get()),
+    }
+}
+
+/// A ticket's fields as GitHub has them now, from the sync's read of
 /// `repo`. `login` is the App's: a link it added is its own.
-pub fn now(issue: &Value, repo: &str, login: &str) -> Fields {
-    let events = || nodes(&issue["timelineItems"]);
-    let issue_type = issue["issueType"]["name"].as_str().map(str::to_owned);
-    let type_events = events().filter(|e| {
-        matches!(
-            e["__typename"].as_str(),
-            Some("IssueTypeAddedEvent" | "IssueTypeChangedEvent" | "IssueTypeRemovedEvent")
-        )
-    });
+pub fn now(item: &WorkItem, repo: &str, login: &str) -> Fields {
+    let issue_type = item.ticket.digest.kind.as_ref().and_then(kind_name);
+    let newest_kind = item
+        .ticket
+        .history
+        .items
+        .iter()
+        .rfind(|e| matches!(e.what, Happened::Kind(_)));
     Fields {
-        type_by_person: by_person(type_events, issue_type.is_some()),
+        type_by_person: match newest_kind {
+            Some(e) => by_person(e.by.as_ref()),
+            None => issue_type.is_some(),
+        },
         issue_type,
-        blocked_by: links(issue, repo, login),
+        blocked_by: links(item, repo, login),
     }
 }
 
-/// The links of `issue` to issues of `repo`, as `queue::blocked::link_numbers`
-/// reads them, each with whether its blocker is open and whether the App
-/// added it.
-fn links(issue: &Value, repo: &str, login: &str) -> Vec<fields::Link> {
-    let read = crate::typed::links(issue);
+/// The links of `item` to tickets of `repo`, as
+/// `queue::blocked::link_numbers` reads them, each with whether its blocker
+/// is open and whether the App added it.
+fn links(item: &WorkItem, repo: &str, login: &str) -> Vec<fields::Link> {
+    let read = github::links_of(item, repo);
     let open: BTreeSet<u64> = read
         .iter()
         .filter(|l| l.open == Some(true))
@@ -168,51 +143,29 @@ fn links(issue: &Value, repo: &str, login: &str) -> Vec<fields::Link> {
         .map(|number| fields::Link {
             number,
             open: open.contains(&number),
-            by_app: added_by_app(issue, repo, number, login),
+            by_app: added_by_app(item, number, login),
         })
         .collect()
 }
 
-/// What the blocked markers of each of `issues` (nodes of the queue's read,
-/// with their comments and body) name, by number: a list, or null when one
-/// of its markers does not read (`queue::blocked::named`), or when the read
-/// gave a full window of its comments, since an older one it did not see may
-/// name a blocker. The sync keeps it beside its read for the fields pass.
-pub fn named(issues: &[Value]) -> Value {
-    let by: serde_json::Map<String, Value> = issues
-        .iter()
-        .filter_map(|i| {
-            let n = i["number"].as_u64()?;
-            let partial = nodes(&i["comments"]).count() >= github::COMMENTS_READ;
-            let named = (!partial)
-                .then(|| {
-                    let comments = crate::typed::comment_markers(i);
-                    let body = crate::typed::body_markers(i);
-                    let texts = comments.iter().map(Vec::as_slice);
-                    queue::blocked::named(texts.chain(std::iter::once(body.as_slice())))
-                })
-                .flatten();
-            Some((n.to_string(), json!(named)))
-        })
-        .collect();
-    Value::Object(by)
-}
-
-/// What [`named`] says of `n`. None when it says nothing of it or its
-/// markers do not read: then none of its links is retracted.
-pub fn named_of(named: &Value, n: u64) -> Option<Vec<u64>> {
-    named[n.to_string()]
-        .as_array()?
-        .iter()
-        .map(Value::as_u64)
-        .collect()
+/// What the blocked markers of `item` name: a list, or None when one of
+/// its markers does not read (`queue::blocked::named`), or when the read
+/// gave a full window of its notes, since an older one it did not see may
+/// name a blocker.
+pub fn named(item: &WorkItem) -> Option<Vec<u64>> {
+    let notes = item.ticket_comments();
+    if notes.more || notes.items.len() >= github::COMMENTS_READ {
+        return None;
+    }
+    let texts = notes.items.iter().map(|c| c.markers.as_slice());
+    queue::blocked::named(texts.chain(std::iter::once(item.ticket.markers.as_slice())))
 }
 
 /// Where `n` stands for its fields: what the queue's `view` says of it, and
-/// what its markers name (`named`, see [`named_of`]). It waits only on what
-/// the queue reads as holding it: the issues its blocked marker names and
-/// those it is linked to. The parts of an epic before it are not among
-/// them: an epic's order only ranks.
+/// what its markers name ([`named`]). It waits only on what the queue reads
+/// as holding it: the tickets its blocked marker names and those it is
+/// linked to. The parts of an epic before it are not among them: an epic's
+/// order only ranks.
 pub fn place(n: u64, view: &View, named: Option<Vec<u64>>) -> Place {
     if view.epics.contains_key(&n) {
         return Place {
@@ -232,112 +185,77 @@ pub fn place(n: u64, view: &View, named: Option<Vec<u64>>) -> Place {
     }
 }
 
-/// One issue's changes, with the ids the writes name.
+/// One ticket's changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Write {
     pub issue: u64,
-    pub id: String,
     pub changes: Changes,
-    /// The node ids of the issues it is to be blocked by, in the order of
-    /// `changes.add_blocked_by`; an issue this read did not see is left out.
-    pub blocking: Vec<String>,
-    /// The node ids of the issues whose link is retracted, in the order of
-    /// `changes.remove_blocked_by`.
-    pub unblocking: Vec<String>,
 }
 
-/// What to write to the open `issues` (nodes of the fields query of `repo`)
-/// so each carries the fields the queue gives it. `named` is what the
-/// queue's read says each issue's markers name ([`named`]); null says
-/// nothing, and nothing is retracted. A write whose only change is a link
-/// refused for a cycle is kept, so the caller can say it. Pure: the reads
-/// are the caller's.
-pub fn plan(
-    issues: &[Value],
-    repo: &str,
-    view: &View,
-    org: &Org,
-    login: &str,
-    named: &Value,
-) -> Vec<Write> {
-    let ids: BTreeMap<u64, &str> = issues
+fn numbered(items: &[WorkItem]) -> BTreeMap<u64, &WorkItem> {
+    items
         .iter()
-        .filter_map(|i| Some((i["number"].as_u64()?, i["id"].as_str()?)))
-        .collect();
-    let only = |i: &Value| i["__typename"].as_str().is_none_or(|t| t == "Issue");
-    // Each ticket the queue knows, with where it stands and what it has. An
-    // issue the queue has no place for is not the factory's to type or link.
-    let known: Vec<(u64, &str, &Value, Place, Fields)> = issues
+        .filter_map(|i| Some((github::number_of(&i.ticket.digest.key)?, i)))
+        .collect()
+}
+
+/// What to write to the open `items` (the sync's read of `repo`) so each
+/// carries the fields the queue gives it. A link to a ticket the read did
+/// not see is not written. A write whose only change is a link refused for
+/// a cycle is kept, so the caller can say it. Pure: the reads are the
+/// caller's.
+pub fn plan(items: &[WorkItem], repo: &str, view: &View, org: &Org, login: &str) -> Vec<Write> {
+    let seen = numbered(items);
+    // Each ticket the queue knows, with where it stands and what it has. A
+    // ticket the queue has no place for is not the factory's to type or link.
+    let known: Vec<(u64, &WorkItem, Place, Fields)> = seen
         .iter()
-        .filter(|i| only(i))
-        .filter_map(|i| {
-            let n = i["number"].as_u64()?;
-            let id = i["id"].as_str()?;
+        .filter_map(|(&n, i)| {
             if view.state(n).is_none() && !view.epics.contains_key(&n) {
                 return None;
             }
-            Some((
-                n,
-                id,
-                i,
-                place(n, view, named_of(named, n)),
-                now(i, repo, login),
-            ))
+            Some((n, *i, place(n, view, named(i)), now(i, repo, login)))
         })
         .collect();
     // The links as they will stand once the App's own are retracted, so an
     // add is checked against the graph it joins.
     let mut g = queue::graph::Graph::default();
-    for i in issues.iter().filter(|i| only(i)) {
-        if let Some(n) = i["number"].as_u64() {
-            for b in queue::blocked::link_numbers(&crate::typed::links(i), repo) {
-                g.add(n, b);
-            }
+    for (&n, i) in &seen {
+        for b in queue::blocked::link_numbers(&github::links_of(i, repo), repo) {
+            g.add(n, b);
         }
     }
-    for (n, _, _, place, now) in &known {
+    for (n, _, place, now) in &known {
         for b in fields::retract(place, now) {
             g.remove(*n, b);
         }
     }
     known
         .into_iter()
-        .filter_map(|(n, id, i, place, now)| {
-            let mut changes = fields::fields(
-                n,
-                i["title"].as_str().unwrap_or(""),
-                &place,
-                &now,
-                &org.options,
-                &mut g,
-            );
-            changes.add_blocked_by.retain(|b| ids.contains_key(b));
-            changes.remove_blocked_by.retain(|b| ids.contains_key(b));
-            let id_of = |bs: &[u64]| bs.iter().map(|b| ids[b].to_owned()).collect();
-            let blocking = id_of(&changes.add_blocked_by);
-            let unblocking = id_of(&changes.remove_blocked_by);
-            (!changes.is_empty() || !changes.cycles.is_empty()).then(|| Write {
+        .filter_map(|(n, i, place, now)| {
+            let mut changes =
+                fields::fields(n, &i.ticket.digest.title, &place, &now, &org.options, &mut g);
+            changes.add_blocked_by.retain(|b| seen.contains_key(b));
+            changes.remove_blocked_by.retain(|b| seen.contains_key(b));
+            (!changes.is_empty() || !changes.cycles.is_empty()).then_some(Write {
                 issue: n,
-                id: id.to_owned(),
                 changes,
-                blocking,
-                unblocking,
             })
         })
         .collect()
 }
 
-/// What [`Refused`] holds of the link of `issue` to `blocker` (nodes of the
-/// fields query of `repo`): their titles, when each last changed and the
-/// links each has. A refused link is tried again once any of it changes.
-pub fn seen(issue: &Value, blocker: &Value, repo: &str) -> String {
-    let one = |i: &Value| {
+/// What [`Refused`] holds of the link of `issue` to `blocker` (the sync's
+/// read of `repo`): their titles, when each last changed and the links each
+/// has. A refused link is tried again once any of it changes.
+pub fn seen(issue: &WorkItem, blocker: &WorkItem, repo: &str) -> String {
+    let one = |i: &WorkItem| {
         format!(
             "{} {} {:?} {:?}",
-            i["number"],
-            i["updatedAt"],
-            i["title"].as_str().unwrap_or(""),
-            queue::blocked::link_numbers(&crate::typed::links(i), repo),
+            github::number_of(&i.ticket.digest.key).unwrap_or(0),
+            i.ticket.digest.updated.secs(),
+            i.ticket.digest.title,
+            queue::blocked::link_numbers(&github::links_of(i, repo), repo),
         )
     };
     format!("{}\n{}", one(issue), one(blocker))
@@ -345,91 +263,32 @@ pub fn seen(issue: &Value, blocker: &Value, repo: &str) -> String {
 
 /// `plan` without the links `refused` holds at `now`, and without a write
 /// left with nothing to do, so a refused link costs no write of the budget
-/// again. `issues` are the nodes the plan was made from. Pure.
+/// again. `items` are what the plan was made from. Pure.
 pub fn held_back(
     plan: Vec<Write>,
-    issues: &[Value],
+    items: &[WorkItem],
     repo: &str,
     refused: &Refused,
     now: i64,
 ) -> Vec<Write> {
-    let by_number = numbered(issues);
+    let by_number = numbered(items);
     plan.into_iter()
         .filter_map(|mut w| {
-            let keep: Vec<bool> = w
-                .changes
-                .add_blocked_by
-                .iter()
-                .map(|b| {
-                    let (Some(i), Some(bl)) = (by_number.get(&w.issue), by_number.get(b)) else {
-                        return true;
-                    };
-                    !refused.holds(w.issue, *b, &seen(i, bl, repo), now)
-                })
-                .collect();
-            let mut k = keep.iter();
-            w.changes
-                .add_blocked_by
-                .retain(|_| *k.next().unwrap_or(&true));
-            let mut k = keep.iter();
-            w.blocking.retain(|_| *k.next().unwrap_or(&true));
+            w.changes.add_blocked_by.retain(|b| {
+                let (Some(i), Some(bl)) = (by_number.get(&w.issue), by_number.get(b)) else {
+                    return true;
+                };
+                !refused.holds(w.issue, *b, &seen(i, bl, repo), now)
+            });
             (!w.changes.is_empty()).then_some(w)
         })
         .collect()
 }
 
-fn numbered(issues: &[Value]) -> BTreeMap<u64, &Value> {
-    issues
-        .iter()
-        .filter_map(|i| Some((i["number"].as_u64()?, i)))
-        .collect()
-}
-
-/// What of each open issue says whether a fields read still holds: its
-/// title, update time, type and "blocked by" links, by number, as both the
-/// queue's read and the fields read ask for them. A person's change to a
-/// type or a link moves the issue's update time, and the type and links are
-/// compared too. Pure.
-pub fn digest(issues: &[Value]) -> Value {
-    let by: serde_json::Map<String, Value> = issues
-        .iter()
-        .filter_map(|i| {
-            let n = i["number"].as_u64()?;
-            Some((
-                n.to_string(),
-                json!({
-                    "title": i["title"],
-                    "updatedAt": i["updatedAt"],
-                    "issueType": i["issueType"]["name"],
-                    "blockedBy": i["blockedBy"],
-                }),
-            ))
-        })
-        .collect();
-    Value::Object(by)
-}
-
-/// Whether the fields read `kept` (its nodes) still holds, given the
-/// [`digest`] of the queue's read `synced` and whether the fields read began
-/// no later than the queue's (`older`): the same open issues, each with the
-/// same title, update time, type and links. An issue without an update time
-/// vouches for nothing. Pure.
-pub fn still(kept: &Value, synced: &Value, older: bool) -> bool {
-    let Some(nodes) = kept.as_array() else {
-        return false;
-    };
-    older
-        && nodes.iter().all(|i| i["updatedAt"].is_string())
-        && synced
-            .as_object()
-            .is_some_and(|s| s.values().all(|i| i["updatedAt"].is_string()))
-        && digest(nodes) == *synced
-}
-
 /// What one pass of the fields did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// The issues something was written to.
+    /// The tickets something was written to.
     pub written: Vec<u64>,
     /// A line for each link GitHub refused that was not held as refused
     /// already, and for each link not written because it would close a
@@ -450,79 +309,42 @@ pub fn cycle_line(cycle: &[u64]) -> String {
     }
 }
 
-/// Reads the organisation's issue types and the open issues' fields of `repo`,
-/// and writes what `plan` says as the App. `view` is what the queue's sync
-/// just saw. A failed write stops the pass; what was written stays, and the
-/// next pass sees it. A link GitHub refuses for good is kept in `refused`,
-/// one factory's, and not tried again while neither issue changes; the pass
-/// goes on past it. A link that would close a cycle is not written, and is
-/// said once while the cycle stands. What each issue's markers name comes
-/// from the queue's read that `view` was made from; without it, no link is
-/// retracted. `now` is seconds since the epoch.
+/// The writes [`write`] makes for `w`.
+pub fn cost(w: &Write, org: &Org) -> usize {
+    let typed = w
+        .changes
+        .issue_type
+        .as_ref()
+        .is_some_and(|t| org.types.contains_key(t));
+    usize::from(typed) + w.changes.add_blocked_by.len() + w.changes.remove_blocked_by.len()
+}
+
+/// Reads the organisation's kinds, and writes what `plan` says of `work`,
+/// the sync's answer, as the factory's account. `view` is what the queue's
+/// sync just saw of it. A failed write stops the pass; what was written
+/// stays, and the next pass sees it. A link GitHub refuses for good is kept
+/// in `refused`, one factory's, and not tried again while neither ticket
+/// changes; the pass goes on past it. A link that would close a cycle is
+/// not written, and is said once while the cycle stands. `now` is seconds
+/// since the epoch.
 pub async fn keep(
-    gh: &Gh,
+    q: &QueueSite,
+    work: &OpenWork,
     repo: &str,
     view: &View,
     login: &str,
     refused: &mut Refused,
     now: i64,
 ) -> Result<Report, String> {
-    let (owner, name) = github::split_repo(repo)?;
-    let data = gh
-        .graphql_kept(
-            repo,
-            json!({"query": OPTIONS_QUERY, "variables": {"owner": owner, "name": name}}),
-            "issue options query",
-            OPTIONS_MAX_AGE,
-        )
-        .await?;
-    let org = org(&data);
-    let kept = gh.kept(repo, FIELDS_NAME, "", FIELDS_MAX_AGE);
-    let synced = gh.kept(repo, github::ISSUES_NAME, "fields", SYNC_MAX_AGE);
-    let read = match (kept, synced) {
-        (Some(k), Some(s)) if still(&k.value, &s.value, k.at <= s.at) => {
-            gh.served(repo, FIELDS_NAME);
-            k.value
-        }
-        _ => {
-            let generation = gh.generation(repo);
-            let at = Instant::now();
-            let token = gh.token_for(repo, None).await?;
-            let nodes = gh
-                .connection(
-                    &token,
-                    |after| {
-                        json!({
-                            "query": FIELDS_QUERY,
-                            "variables": {"owner": owner, "name": name, "after": after},
-                        })
-                    },
-                    FIELDS_NAME,
-                    FIELDS_PAGES_MAX,
-                    false,
-                )
-                .await?;
-            let v = Value::Array(nodes);
-            gh.keep(repo, FIELDS_NAME, "", generation, at, v.clone());
-            std::sync::Arc::new(v)
-        }
-    };
-    let issues: &[Value] = read.as_array().map_or(&[], Vec::as_slice);
+    let kinds = ports::blocking(&q.site, WORKSHOP_SYNC, |h| {
+        Ok(h.tickets(&QUEUE_ACTOR)?.kinds()?.into_items())
+    })
+    .await
+    .map_err(|o| github::outcome_says("the ticket kinds' read", &o))?;
+    let org = org(&kinds);
+    let (items, _) = github::split_work(work);
     let mut report = Report::default();
-    // A few at a time: the App's rate limit is shared by every factory, and
-    // a project newly managed would type and link all its tickets at once.
-    // The next pass reads the fields again and writes more.
-    let named = gh
-        .kept(repo, github::ISSUES_NAME, NAMED_PART, SYNC_MAX_AGE)
-        .map(|k| k.value);
-    let planned = plan(
-        issues,
-        repo,
-        view,
-        &org,
-        login,
-        named.as_deref().unwrap_or(&Value::Null),
-    );
+    let planned = plan(&items, repo, view, &org, login);
     let cycles: Vec<Vec<u64>> = planned
         .iter()
         .flat_map(|w| w.changes.cycles.iter().cloned())
@@ -538,108 +360,128 @@ pub async fn keep(
         },
         now,
     );
+    // A few at a time: the App's rate limit is shared by every factory, and
+    // a project newly managed would type and link all its tickets at once.
+    // The next pass reads the fields again and writes more.
     let writes = queue::budget::first(
-        held_back(planned, issues, repo, refused, now),
+        held_back(planned, &items, repo, refused, now),
         |w| cost(w, &org),
         queue::budget::WRITES_PER_PASS,
     );
-    let by_number = numbered(issues);
-    for w in writes {
-        let seen_of = |b: u64| match (by_number.get(&w.issue), by_number.get(&b)) {
-            (Some(i), Some(bl)) => seen(i, bl, repo),
-            _ => String::new(),
-        };
-        if write(
-            gh,
-            repo,
-            &org,
-            &w,
-            refused,
-            now,
-            &seen_of,
-            &mut report.refused,
-        )
-        .await?
-        {
-            report.written.push(w.issue);
+    let by_number = numbered(&items);
+    let seen_of: BTreeMap<(u64, u64), String> = writes
+        .iter()
+        .flat_map(|w| w.changes.add_blocked_by.iter().map(move |b| (w.issue, *b)))
+        .filter_map(|(i, b)| Some(((i, b), seen(by_number.get(&i)?, by_number.get(&b)?, repo))))
+        .collect();
+    let types = org.types.clone();
+    let done = ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
+        let mut out = Vec::new();
+        let mut w = h.ticket_writes(&QUEUE_ACTOR)?;
+        for write in writes {
+            let wrote = apply(&mut *w, &types, &write);
+            let stop = wrote.failed.is_some();
+            out.push((write, wrote));
+            if stop {
+                break;
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|o| github::outcome_says("the ticket fields' writes", &o))?;
+    for (w, wrote) in done {
+        let n = w.issue;
+        for b in wrote.refused_links {
+            let s = seen_of.get(&(n, b)).cloned().unwrap_or_default();
+            if refused.refused(n, b, s, now) {
+                report.refused.push(format!(
+                    "GitHub refused the link of #{n} to #{b}; not tried again until #{n} or #{b} changes"
+                ));
+            }
+        }
+        for b in wrote.kept_links {
+            report.refused.push(format!(
+                "GitHub refused retracting the link of #{n} to #{b}; the link of #{n} to #{b} stays"
+            ));
+        }
+        if wrote.any {
+            report.written.push(n);
+        }
+        if let Some(o) = wrote.failed {
+            return Err(github::outcome_says(&format!("the fields of #{n}"), &o));
         }
     }
     Ok(report)
 }
 
-/// The requests [`write`] makes for `w`.
-pub fn cost(w: &Write, org: &Org) -> usize {
-    let typed = w
-        .changes
-        .issue_type
-        .as_ref()
-        .is_some_and(|t| org.types.contains_key(t));
-    usize::from(typed) + w.blocking.len() + w.unblocking.len()
+/// What [`apply`] did of one write.
+#[derive(Default)]
+struct Wrote {
+    any: bool,
+    /// The links GitHub refused for good.
+    refused_links: Vec<u64>,
+    /// The links GitHub refused to retract for good.
+    kept_links: Vec<u64>,
+    /// What stopped the write, which stops the pass.
+    failed: Option<Outcome>,
 }
 
-/// Writes `w`; true when anything of it was written. A link GitHub refuses
-/// for good goes into `refused`, with a line in `said` when that is news.
-#[allow(clippy::too_many_arguments)]
-async fn write(
-    gh: &Gh,
-    repo: &str,
-    org: &Org,
+/// Whether `o` refuses the write for good, so trying again changes
+/// nothing: a refusal, or a conflict with what is there.
+fn for_good(o: &Outcome) -> bool {
+    matches!(o, Outcome::Refused(_) | Outcome::Conflict(_) | Outcome::NotFound)
+}
+
+fn ticket(n: u64) -> Option<TicketKey> {
+    NonZeroU64::new(n).map(TicketKey::Number)
+}
+
+/// Writes `w` with `writes`: its kind, the links to add and those to take
+/// back. A refusal of a link for good is noted and the rest goes on;
+/// anything else stops it.
+fn apply(
+    writes: &mut dyn tehas_ports::TicketWrites,
+    types: &BTreeMap<String, Kind>,
     w: &Write,
-    refused: &mut Refused,
-    now: i64,
-    seen_of: &impl Fn(u64) -> String,
-    said: &mut Vec<String>,
-) -> Result<bool, String> {
-    let n = w.issue;
-    let mut wrote = false;
+) -> Wrote {
+    let mut out = Wrote::default();
+    let Some(key) = ticket(w.issue) else {
+        return out;
+    };
     if let Some(t) = &w.changes.issue_type
-        && let Some(type_id) = org.types.get(t)
+        && let Some(kind) = types.get(t)
     {
-        gh.graphql(
-            repo,
-            json!({"query": TYPE_MUTATION, "variables": {"issue": w.id, "type": type_id}}),
-            &format!("type of #{n}"),
-        )
-        .await?;
-        wrote = true;
-    }
-    for (blocking, b) in w.blocking.iter().zip(&w.changes.add_blocked_by) {
-        let done = gh
-            .mutation(
-                repo,
-                json!({"query": BLOCKED_BY_MUTATION,
-                       "variables": {"issue": w.id, "blocking": blocking}}),
-                &format!("blocked by link of #{n}"),
-            )
-            .await;
-        match done {
-            Ok(_) => wrote = true,
-            Err(github_client::WriteFailure::Refused(why)) => {
-                if refused.refused(n, *b, seen_of(*b), now) {
-                    said.push(format!("{why}; not tried again until #{n} or #{b} changes"));
-                }
+        match writes.set_kind(&key, Some(kind)) {
+            Ok(()) => out.any = true,
+            Err(o) => {
+                out.failed = Some(o);
+                return out;
             }
-            Err(github_client::WriteFailure::Failed(why)) => return Err(why),
         }
     }
-    for (blocking, b) in w.unblocking.iter().zip(&w.changes.remove_blocked_by) {
-        let done = gh
-            .mutation(
-                repo,
-                json!({"query": UNBLOCKED_BY_MUTATION,
-                       "variables": {"issue": w.id, "blocking": blocking}}),
-                &format!("retracting the blocked by link of #{n} to #{b}"),
-            )
-            .await;
-        match done {
-            Ok(_) => wrote = true,
-            // Refused for good, such as a link already gone: said, and the
-            // next read shows what is there.
-            Err(github_client::WriteFailure::Refused(why)) => {
-                said.push(format!("{why}; the link of #{n} to #{b} stays"));
+    for b in &w.changes.add_blocked_by {
+        let Some(on) = ticket(*b) else { continue };
+        match writes.wait_on(&key, &Item::Ticket(on)) {
+            Ok(()) => out.any = true,
+            Err(Outcome::Refused(Refusal::Cycle)) => out.refused_links.push(*b),
+            Err(o) if for_good(&o) => out.refused_links.push(*b),
+            Err(o) => {
+                out.failed = Some(o);
+                return out;
             }
-            Err(github_client::WriteFailure::Failed(why)) => return Err(why),
         }
     }
-    Ok(wrote)
+    for b in &w.changes.remove_blocked_by {
+        let Some(on) = ticket(*b) else { continue };
+        match writes.stop_waiting(&key, &Item::Ticket(on)) {
+            Ok(()) => out.any = true,
+            Err(o) if for_good(&o) => out.kept_links.push(*b),
+            Err(o) => {
+                out.failed = Some(o);
+                return out;
+            }
+        }
+    }
+    out
 }

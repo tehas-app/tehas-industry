@@ -73,6 +73,8 @@ pub struct Watched {
     /// The workshop's App login, `<slug>[bot]`: a label it set is the queue's.
     pub login: String,
     pub mcp: Arc<mcp::Client>,
+    /// The site its tickets are read and written through (tehas's ports).
+    pub queue: github::QueueSite,
     /// How the queue hands the factory its start order.
     pub ordering: Ordering,
     /// Where this factory sits in the workshop's list, and how many are read: the
@@ -250,7 +252,7 @@ pub async fn watch(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, sink:
 /// order is what tehas reads. While GitHub's rate limit holds the App's
 /// requests, the log says so when the hold starts and when it ends, not on
 /// every sync.
-pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Watched>) {
+pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) {
     let (Some(wanted), Some(events)) = (
         app.board().sync_wanted(&f.name),
         app.board().events_seen(&f.name),
@@ -260,16 +262,19 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, gh: Arc<Gh>, f: A
     let mut queue = Notice::default();
     let mut issue_fields = Notice::default();
     let mut held_said = BTreeMap::new();
+    let mut unsure_said = BTreeMap::new();
     let mut decisions_said: Option<String> = None;
     let mut fields_at: Option<i64> = None;
     let mut refused = queue::fields::Refused::default();
     loop {
         let began = net::now();
-        match queue_pass(&*app, &store, &gh, &f).await {
+        match queue_pass(&*app, &store, &f).await {
             Ok(Pass {
                 view,
                 held,
                 decisions_unread,
+                unsure,
+                work,
             }) => {
                 if let Some(said) = queue.worked() {
                     eprintln!("industry-workshop: {}: queue: {said}", f.name);
@@ -288,6 +293,9 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, gh: Arc<Gh>, f: A
                 for line in held_lines(&f.name, &mut held_said, &held) {
                     eprintln!("industry-workshop: {line}");
                 }
+                for line in unsure_lines(&f.name, &mut unsure_said, &unsure) {
+                    eprintln!("industry-workshop: {line}");
+                }
                 // The sync runs on every event and move; the fields are
                 // written at most once a window, so the App's shared rate
                 // limit is spent at the pace `queue::budget` sets. A try that
@@ -297,7 +305,9 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, gh: Arc<Gh>, f: A
                     && queue::budget::may_write(fields_at, now)
                 {
                     fields_at = Some(now);
-                    match fields::keep(&gh, &f.repo, &view, &f.login, &mut refused, now).await {
+                    match fields::keep(&f.queue, &work, &f.repo, &view, &f.login, &mut refused, now)
+                        .await
+                    {
                         Ok(report) => {
                             // A link GitHub refused for good, or one that
                             // would close a cycle, is said once, not on
@@ -404,12 +414,7 @@ pub async fn keep_milestones(
 /// ([`refreshes_asked`]). A store that cannot keep the
 /// tickets is logged and does not pause the queue: the order was already
 /// sent, and the next sync records what this one missed.
-pub async fn queue_pass(
-    app: &dyn Hub,
-    store: &Store,
-    gh: &Gh,
-    f: &Watched,
-) -> Result<Pass, String> {
+pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pass, String> {
     let order = store.order(&f.name)?;
     let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
     // A factory without `start-order` is older than industry manages
@@ -436,17 +441,21 @@ pub async fn queue_pass(
         milestones: f.milestones,
         stalls: &stalls,
     };
-    let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
+    let r = github::sync(&f.queue, &f.mcp, &f.repo, &order, &rules).await?;
     app.board().stalls_read(&f.name, r.stalls.clone());
     for why in r.unlabelled.iter().chain(&r.files_unread) {
         eprintln!("industry-workshop: {}: {why}", f.name);
     }
+    let mut unknown = Vec::new();
     if let Some(login) = managed {
         let at = net::now();
-        if let Err(e) = tickets::record(store, &f.name, &r.tickets, login, at) {
-            eprintln!("industry-workshop: {}: tickets: {e}", f.name);
+        let unread: BTreeSet<u64> = r.unread.keys().copied().collect();
+        match tickets::record(store, &f.name, &r.tickets, &unread, login, at) {
+            Ok(u) => unknown = u,
+            Err(e) => eprintln!("industry-workshop: {}: tickets: {e}", f.name),
         }
     }
+    let unsure = tickets::unsure(&r.unread, &unknown);
     let kept = r.view.clone();
     let held = held_says(&r.held, &r.skipped);
     app.board().open_read(&f.name, r.open);
@@ -457,6 +466,8 @@ pub async fn queue_pass(
         view: kept,
         held,
         decisions_unread: r.decisions_unread,
+        unsure,
+        work: r.work,
     })
 }
 
@@ -468,6 +479,11 @@ pub struct Pass {
     pub held: BTreeMap<u64, String>,
     /// Why the factory's decisions were not read, when they were not.
     pub decisions_unread: Option<String>,
+    /// The open tickets the sync could not read whole, with why
+    /// (`tickets::unsure`).
+    pub unsure: BTreeMap<u64, String>,
+    /// The sync's answer, which the fields pass reads too.
+    pub work: Arc<tehas_ports::OpenWork>,
 }
 
 /// Why each issue a sync left out of the start order is out, in a clause
@@ -519,6 +535,23 @@ pub fn held_lines(
         .map(|(n, why)| format!("{factory}: #{n} held out of the start order: {why}"))
         .collect();
     *said = now;
+    lines
+}
+
+/// The lines to log for the tickets a sync could not read whole
+/// ([`Pass::unsure`]) that `said` has not said yet, each once while its
+/// reason stands; `said` becomes `unsure`.
+pub fn unsure_lines(
+    factory: &str,
+    said: &mut BTreeMap<u64, String>,
+    unsure: &BTreeMap<u64, String>,
+) -> Vec<String> {
+    let lines = unsure
+        .iter()
+        .filter(|(n, why)| said.get(n) != Some(why))
+        .map(|(n, why)| format!("{factory}: queue: #{n}: {why}"))
+        .collect();
+    *said = unsure.clone();
     lines
 }
 
@@ -869,7 +902,6 @@ async fn live_once(app: &dyn Hub, gate: &Gate) -> Result<Option<i32>, String> {
 /// `factory history <p>` without one, so the history is not asked for at all.
 pub async fn keep_achievements(
     app: Arc<impl Hub>,
-    gh: Arc<Gh>,
     history: Option<Gate>,
     f: Arc<Watched>,
     scrub: Scrub,
@@ -886,7 +918,7 @@ pub async fn keep_achievements(
     let mut notice = Notice::default();
     loop {
         every.tick().await;
-        achievements_pass(&*app, &gh, history.as_ref(), &f, &scrub, &mut notice).await;
+        achievements_pass(&*app, history.as_ref(), &f, &scrub, &mut notice).await;
     }
 }
 
@@ -908,7 +940,6 @@ pub async fn keep_achievements(
 /// and one when it ends, across passes.
 pub async fn achievements_pass(
     app: &dyn Hub,
-    gh: &Gh,
     history: Option<&Gate>,
     f: &Watched,
     scrub: &Scrub,
@@ -918,7 +949,7 @@ pub async fn achievements_pass(
     // the achievements module's, not this reader's.
     let at = net::now();
     let since = achievements::since(at);
-    let closed = gh.closed_issues(&f.repo, since);
+    let closed = achievements::closed_read(&f.queue, since);
     let history = async {
         match history {
             Some(gate) => Some(

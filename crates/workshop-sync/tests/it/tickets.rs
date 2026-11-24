@@ -146,3 +146,28 @@ fn a_hold_reads_from_its_comment_on() {
     assert_eq!(rows[1].after, "Held: waits for the design review");
     assert_eq!(rows[1].source, Source::Person("acme-owner".into()));
 }
+
+/// A read whose label history may be cut says nothing of what happened
+/// since the last sync's newest event when its oldest event read is after
+/// it, or when nothing was kept (the lead's ruling 3 of I4 slice 18).
+#[test]
+fn a_cut_history_is_unknown_only_past_what_was_kept() {
+    let mut read = Read::new(
+        2,
+        labels(&["tehas:ready"]),
+        vec![
+            event(100, "tehas:ready", true, "acme-owner"),
+            event(200, "tehas:ready", false, "acme-owner"),
+        ],
+        Vec::new(),
+        false,
+        None,
+    );
+    assert!(!read.unknown_since(None), "a whole history is known");
+    assert!(!read.unknown_since(Some(50)));
+    read.cut = true;
+    assert!(read.unknown_since(None), "nothing kept to start from");
+    assert!(read.unknown_since(Some(50)), "events between 50 and 100 may be missing");
+    assert!(!read.unknown_since(Some(100)), "the window reaches what was kept");
+    assert!(!read.unknown_since(Some(150)));
+}

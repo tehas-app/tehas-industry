@@ -6,8 +6,9 @@
 //! Everything here is pure but [`record`], which writes what the pure parts
 //! give to the store. The labels stay GitHub's: nothing here writes one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use github_client::legacy;
 use queue::ticket::{self, Hold, Source, Ticket};
 
 use crate::store::{HistoryRow, Store};
@@ -41,6 +42,10 @@ pub struct Read {
     pub hold: Option<(Hold, i64)>,
     /// The state all of that gives, by `queue::ticket::read`.
     pub ticket: Ticket,
+    /// Its label history may be cut: a window of the read is full
+    /// (`github::history_cut`), so an event older than what was read may
+    /// be missing.
+    pub cut: bool,
 }
 
 impl Read {
@@ -62,7 +67,18 @@ impl Read {
             unnamed,
             hold,
             ticket,
+            cut: false,
         }
+    }
+
+    /// Whether what was read cannot say how the ticket came to its state
+    /// since `seen`, the newest event kept: its history is cut and its
+    /// oldest event read is after `seen`, or nothing was kept yet. A fact
+    /// older than the window reads unknown (the lead's ruling 3 of slice
+    /// 18): the ticket keeps its kept state, with no row.
+    pub fn unknown_since(&self, seen: Option<i64>) -> bool {
+        let oldest = self.events.iter().map(|e| e.at).min();
+        self.cut && seen.is_none_or(|s| oldest.is_none_or(|o| o > s))
     }
 
     /// The hold as it stood at `at`: none before its comment. A hold is a
@@ -81,7 +97,7 @@ const HOLD_SLACK: i64 = 60;
 
 fn state(labels: &BTreeSet<String>, waits: &[u64], unnamed: bool, hold: Option<&Hold>) -> Ticket {
     let labels: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
-    ticket::read(&crate::typed::marks(&labels), waits, unnamed, hold)
+    ticket::read(&legacy::marks(labels), waits, unnamed, hold)
 }
 
 /// The history rows a sync adds for `read`, given the state kept for it
@@ -136,7 +152,7 @@ pub fn history(
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let source = crate::typed::source_of(&e.label, e.actor.as_deref(), app);
+            let source = ticket::source_of(&legacy::mark_of(&e.label), e.actor.as_deref(), app);
             let by = match &source {
                 Source::Person(p) => Some(p.as_str()),
                 _ => None,
@@ -200,22 +216,34 @@ pub fn closed(was: &Ticket, at: i64) -> HistoryRow {
 /// Keeps what a sync of `factory` read: each open ticket's state, hold and
 /// new history rows, and a kept ticket that is no longer open as done. A
 /// press pending on a ticket that moved is acted on, and no longer pending.
+/// `unread` are open tickets whose read failed: they keep what was kept,
+/// and are never read as closed. A ticket whose history is cut past what
+/// was kept ([`Read::unknown_since`]) keeps its kept state too, with no
+/// row; its number is in the answer, so the caller says it once.
 pub fn record(
     store: &Store,
     factory: &str,
     reads: &[Read],
+    unread: &BTreeSet<u64>,
     app: &str,
     now: i64,
-) -> Result<(), String> {
+) -> Result<Vec<u64>, String> {
     let kept = store.tickets(factory)?;
-    let open: BTreeSet<u64> = reads.iter().map(|r| r.issue).collect();
+    let open: BTreeSet<u64> = reads.iter().map(|r| r.issue).chain(unread.iter().copied()).collect();
+    let mut unknown = Vec::new();
     for r in reads {
         let (was, seen) = match kept.get(&r.issue) {
             Some((t, s)) => (Some(t), *s),
             None => (None, None),
         };
-        let rows = history(r, was, seen, app, now);
         let newest = r.events.iter().map(|e| e.at).max();
+        if r.unknown_since(seen) {
+            unknown.push(r.issue);
+            let keep = was.unwrap_or(&r.ticket);
+            store.set_ticket(factory, r.issue, keep, newest.max(seen), &[], now)?;
+            continue;
+        }
+        let rows = history(r, was, seen, app, now);
         let seen = newest.max(seen);
         store.set_ticket(factory, r.issue, &r.ticket, seen, &rows, now)?;
         // A press waits until the ticket moves under someone else's hand.
@@ -232,5 +260,19 @@ pub fn record(
             store.clear_pending(factory, *n)?;
         }
     }
-    Ok(())
+    Ok(unknown)
+}
+
+/// The tickets a sync could not read whole, by number, with what the log
+/// says of each: those whose read failed (`unread`, with why) and those
+/// whose history is cut past what was kept (`unknown`).
+pub fn unsure(unread: &BTreeMap<u64, String>, unknown: &[u64]) -> BTreeMap<u64, String> {
+    let mut out = unread.clone();
+    for n in unknown {
+        out.entry(*n).or_insert_with(|| {
+            "its label history is longer than the read takes, so its state is kept as it was"
+                .to_owned()
+        });
+    }
+    out
 }

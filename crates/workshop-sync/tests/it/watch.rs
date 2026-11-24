@@ -13,11 +13,13 @@ use workshop_sessions::pacer::Input;
 use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::Sink;
 use workshop_sync::achievements;
-use workshop_sync::github::Gh;
+use tehas_ports::fake::{BoardOp, Fault, FakeSite, Faulty, Op, World};
+use tehas_ports::{Pool, Site};
+use workshop_sync::github::{self, Gh, QueueSite};
 use workshop_sync::store::Store;
 use workshop_sync::watch::{self, Gate, Hub as _, NO_WATCH, Watched};
 
-use crate::support::Hubbed;
+use crate::support::{self, Hubbed};
 
 use testing::fake_github;
 use testing::fake_mcp;
@@ -98,34 +100,63 @@ struct Setup {
     app: Arc<Hubbed>,
     session: Arc<Double>,
     watched: Arc<Watched>,
-    gh: Arc<Gh>,
     _fake: fake_mcp::Fake,
-    github: Option<fake_github::Fake>,
+    /// The World the factory's tickets are read from through its queue site.
+    world: World,
 }
 
-impl Setup {
-    /// The fake GitHub API's answers, for a test that changes them between
-    /// two passes of the read.
-    fn answer_closed(&self, pages: Vec<Value>) {
-        self.github
-            .as_ref()
-            .expect("a test that asks GitHub")
-            .set(fake_github::Script {
-                closed: pages,
-                ..Default::default()
-            });
+/// The number of a ticket the board read.
+fn number(item: &tehas_ports::WorkItem) -> u64 {
+    github::number_of(&item.ticket.digest.key).unwrap()
+}
+
+/// A ticket as the board reads it, with only its number: what a pass kept.
+fn kept_item(n: u64) -> tehas_ports::WorkItem {
+    support::item(&json!({"number": n, "title": "kept", "state": "CLOSED"}))
+}
+
+/// A World of the closed issues of 1.x closed-issues `pages`, each closed at
+/// its `closedAt`, as the board's `closed_work` reads them.
+fn closed_world(pages: &[Value]) -> World {
+    let world = World::new();
+    let then = world.now();
+    for v in support::issues_of_pages(pages) {
+        if let Some(at) = support::at_of(&v["closedAt"]) {
+            world.set_now(at);
+        }
+        support::put(&world, &v);
     }
+    world.set_now(then);
+    world
+}
+
+/// The queue site of `world`, its closed tickets' read answering `fault`
+/// once `after` reads went through.
+fn site_of(world: &World, fault: Option<(Fault, u32)>) -> QueueSite {
+    let site: Arc<dyn Site> = match fault {
+        None => Arc::new(FakeSite::new(world)),
+        Some((f, after)) => Arc::new(
+            Faulty::new(FakeSite::new(world))
+                .on(Op::Board(BoardOp::ClosedWork), f)
+                .after(after),
+        ),
+    };
+    QueueSite { site, kept: None }
 }
 
 /// A closed-issue read that fails keeps the issues of the pass before, and
 /// says the read failed and when, rather than showing nothing.
 #[tokio::test]
 async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
-    let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
+    // GitHub answers the first read and fails the second.
+    let s = setup_on(
+        fake_mcp::Script::default(),
+        closed_world(&closed_pages_this_week()),
+        Some((Fault::Unreachable, 1)),
+    );
     let gate = gate_running(r#"echo '{"api":1,"lines":[]}'"#);
     watch::achievements_pass(
         &*s.app,
-        &s.gh,
         Some(&gate),
         &s.watched,
         &Scrub::default(),
@@ -136,11 +167,8 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
     assert_eq!(kept.closed.as_ref().unwrap().issues().len(), 4);
     assert_eq!(kept.closed.as_ref().unwrap().failure(), None);
 
-    // GitHub answers a second query with nothing: the read fails.
-    s.answer_closed(vec![]);
     watch::achievements_pass(
         &*s.app,
-        &s.gh,
         Some(&gate),
         &s.watched,
         &Scrub::default(),
@@ -155,7 +183,7 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
         "the issues of the pass before are kept"
     );
     let (why, at) = closed.failure().cloned().unwrap();
-    assert!(why.contains("no such page"), "{why}");
+    assert!(why.contains("could not be reached"), "{why}");
     assert!(at >= kept.history_at.unwrap().max(0), "{at}");
     // The history of the same pass still reads: the panel keeps its hours.
     assert_eq!(kept.history.as_ref().unwrap().failure(), None);
@@ -169,7 +197,6 @@ async fn a_pass_with_the_history_off_reads_the_closed_issues_alone() {
     let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
     watch::achievements_pass(
         &*s.app,
-        &s.gh,
         None,
         &s.watched,
         &Scrub::default(),
@@ -187,9 +214,19 @@ fn setup(script: fake_mcp::Script) -> Setup {
     setup_with(script, None)
 }
 
-/// The same, with the fake GitHub API answering `closed` for the closed
-/// issues query.
+/// The same, with the board answering `closed`, 1.x closed-issues pages,
+/// for the closed tickets' read; with none, that read fails as GitHub
+/// unreachable.
 fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
+    match closed {
+        Some(pages) => setup_on(script, closed_world(&pages), None),
+        None => setup_on(script, World::new(), Some((Fault::Unreachable, 0))),
+    }
+}
+
+/// The same, over `world`, with the closed tickets' read answering `fault`
+/// once its reads let through went.
+fn setup_on(script: fake_mcp::Script, world: World, fault: Option<(Fault, u32)>) -> Setup {
     let d = dir();
     let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
@@ -197,23 +234,6 @@ fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
     let sink: Arc<dyn Sink> = session.clone();
     let app = Hubbed::new(store.clone(), notify, vec![(FACTORY.to_string(), sink)]);
     let fake = fake_mcp::start(script);
-    let github = closed.map(|pages| {
-        fake_github::start(fake_github::Script {
-            closed: pages,
-            ..Default::default()
-        })
-    });
-    let gh = Arc::new(match &github {
-        Some(f) => Gh::new(github_client::app::App {
-            id: 1,
-            pem: FAKE_PEM.to_owned(),
-        })
-        .with_api(&f.url),
-        None => Gh::new(github_client::app::App {
-            id: 1,
-            pem: FAKE_PEM.to_owned(),
-        }),
-    });
     let watched = Arc::new(Watched {
         name: FACTORY.into(),
         repo: "acme/acme-web".into(),
@@ -225,6 +245,7 @@ fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
         milestones: settings::Milestones::Industry,
         login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
+        queue: site_of(&world, fault),
         ordering: ordering(START_ORDER.to_vec()).0,
         // One factory of one: the achievements spread is not what these tests
         // read, and the pass itself is called directly.
@@ -237,9 +258,8 @@ fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
         app,
         session,
         watched,
-        gh,
         _fake: fake,
-        github,
+        world,
     }
 }
 
@@ -463,7 +483,6 @@ async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
     let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
     let task = tokio::spawn(watch::keep_achievements(
         s.app.clone(),
-        s.gh.clone(),
         Some(gate_running(&format!("cat {}", fixture.display()))),
         s.watched.clone(),
         Scrub::default(),
@@ -490,7 +509,8 @@ async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
     assert!(kept.closed_at.is_some() && kept.history_at.is_some());
     // The closed issues are those of the window, with what a card reads, and
     // the lines are those the gate printed.
-    assert_eq!(kept.closed.as_ref().unwrap().issues()[0]["number"], 20);
+    let numbers: Vec<u64> = kept.closed.as_ref().unwrap().issues().iter().map(number).collect();
+    assert!(numbers.contains(&20), "{numbers:?}");
     assert_eq!(
         kept.closed.as_ref().unwrap().since(),
         Some(achievements::since(kept.closed_at.unwrap()))
@@ -513,7 +533,6 @@ async fn a_failed_history_read_keeps_the_last_lines() {
     );
     let task = tokio::spawn(watch::keep_achievements(
         s.app.clone(),
-        s.gh.clone(),
         Some(gate_running("exit 77")),
         s.watched.clone(),
         Scrub::default(),
@@ -548,7 +567,6 @@ async fn a_failed_read_records_its_reason_scrubbed() {
     // reason of the read, not what the gate printed.
     let task = tokio::spawn(watch::keep_achievements(
         s.app.clone(),
-        s.gh.clone(),
         Some(gate_running(&format!(
             "echo 'the gate said {secret}'; exit 77"
         ))),
@@ -582,15 +600,14 @@ async fn a_failed_read_records_its_reason_scrubbed() {
 /// and the history of the same pass is untouched.
 #[tokio::test]
 async fn a_failed_closed_issue_read_keeps_the_last_issues() {
-    let s = setup_with(fake_mcp::Script::default(), Some(vec![]));
+    let s = setup(fake_mcp::Script::default());
     s.app.board().closed_read(
         FACTORY,
-        achievements::Closed::read(vec![json!({"number": 9})], 50),
+        achievements::Closed::read(vec![kept_item(9)], 50),
         100,
     );
     let task = tokio::spawn(watch::keep_achievements(
         s.app.clone(),
-        s.gh.clone(),
         Some(gate_running(r#"echo '{"api":1,"lines":[]}'"#)),
         s.watched.clone(),
         Scrub::default(),
@@ -606,9 +623,13 @@ async fn a_failed_closed_issue_read_keeps_the_last_issues() {
     let kept = s.app.board().achievements_view(FACTORY).unwrap();
     let closed = kept.closed.as_ref().unwrap();
     assert_eq!(closed.issues().len(), 1, "the last issues are kept");
-    assert_eq!(closed.issues()[0]["number"], 9);
+    assert_eq!(number(&closed.issues()[0]), 9);
     assert_eq!(closed.since(), Some(50));
-    assert!(closed.failure().unwrap().0.contains("closed issues query"));
+    assert!(
+        closed.failure().unwrap().0.contains("the closed tickets' read"),
+        "{:?}",
+        closed.failure()
+    );
     // The other read of the same pass went through.
     assert_eq!(kept.history.as_ref().unwrap().failure(), None);
 }
@@ -621,7 +642,7 @@ async fn closed_read_kept_after_a_pass(s: &Setup, github_ran: bool) -> achieveme
     let kept = s.app.board().achievements_view(FACTORY).unwrap();
     let closed = kept.closed.clone().unwrap();
     if github_ran {
-        assert!(closed.failure().unwrap().0.contains("installation token"));
+        assert!(closed.failure().unwrap().0.contains("could not be reached"));
     }
     closed
 }
@@ -634,7 +655,7 @@ async fn a_history_answer_with_no_lines_at_all_is_a_failed_read() {
     let s = setup(fake_mcp::Script::default());
     s.app.board().closed_read(
         FACTORY,
-        achievements::Closed::read(vec![json!({"number": 1})], 0),
+        achievements::Closed::read(vec![kept_item(1)], 0),
         1000,
     );
     let err = pass_of(&s, r#"{"api":1}"#).await.unwrap_err();
@@ -665,7 +686,7 @@ async fn a_good_answer_of_one_pass_stays_when_the_next_fails() {
     let s = setup(fake_mcp::Script::default());
     s.app.board().closed_read(
         FACTORY,
-        achievements::Closed::read(vec![json!({"number": 1})], 0),
+        achievements::Closed::read(vec![kept_item(1)], 0),
         1000,
     );
     pass_of(&s, r#"{"api":1,"lines":[{"kind":"work","issue":3}]}"#)
@@ -711,6 +732,17 @@ fn setup_queue_of(
     db: Option<PathBuf>,
     features: Vec<&'static str>,
 ) -> (Setup, Arc<Mutex<Vec<Vec<u64>>>>) {
+    setup_queue_faulty(tickets, db, features, None)
+}
+
+/// [`setup_queue_of`] whose reads of the open tickets answer `fault` for
+/// the first `times` of them.
+fn setup_queue_faulty(
+    tickets: Tickets,
+    db: Option<PathBuf>,
+    features: Vec<&'static str>,
+    fault: Option<(Fault, u32)>,
+) -> (Setup, Arc<Mutex<Vec<Vec<u64>>>>) {
     let d = dir();
     let path = db.unwrap_or_else(|| d.path().join("chat.db"));
     let store = Arc::new(Store::open(&path).unwrap());
@@ -722,17 +754,20 @@ fn setup_queue_of(
         FactoryTool::Status.name(),
         json!({"status": "pass", "repo": "acme/acme-web", "cycles": [{"issue": 6, "running": true}]}),
     ));
-    let github = fake_github::start(fake_github::Script {
-        pages: serde_json::from_str(include_str!("../fixtures/ticket-pages.json")).unwrap(),
-        ..Default::default()
-    });
-    let gh = Arc::new(
-        Gh::new(github_client::app::App {
-            id: 1,
-            pem: FAKE_PEM.to_owned(),
-        })
-        .with_api(&github.url),
-    );
+    let pages: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/ticket-pages.json")).unwrap();
+    let (queue, world) = support::queue_of(&support::issues_of_pages(&pages));
+    let queue = match fault {
+        None => queue,
+        Some((f, times)) => QueueSite {
+            site: Arc::new(
+                Faulty::new(FakeSite::new(&world))
+                    .on(Op::Board(BoardOp::OpenWork), f)
+                    .times(times),
+            ),
+            kept: None,
+        },
+    };
     let (ordering, asked) = ordering(features);
     let watched = Arc::new(Watched {
         name: FACTORY.into(),
@@ -745,6 +780,7 @@ fn setup_queue_of(
         milestones: settings::Milestones::Industry,
         login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
+        queue,
         ordering,
         index: 0,
         of: 1,
@@ -755,15 +791,14 @@ fn setup_queue_of(
         app,
         session,
         watched,
-        gh,
         _fake: fake,
-        github: Some(github),
+        world,
     };
     (setup, asked)
 }
 
 async fn queue_pass(s: &Setup) {
-    watch::queue_pass(&*s.app, &s.store, &s.gh, &s.watched)
+    watch::queue_pass(&*s.app, &s.store, &s.watched)
         .await
         .unwrap();
 }
@@ -809,7 +844,7 @@ async fn a_queue_pass_sends_the_start_order_and_writes_no_label() {
     let asked = asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert!(asked[0].contains(&2), "{asked:?}");
-    let writes = s.github.as_ref().unwrap().writes();
+    let writes = s.world.wrote();
     assert!(writes.is_empty(), "{writes:?}");
 }
 
@@ -818,13 +853,13 @@ async fn a_queue_pass_sends_the_start_order_and_writes_no_label() {
 #[tokio::test]
 async fn a_factory_without_start_order_is_not_synced() {
     let (s, asked) = setup_queue_of(Tickets::Managed, None, vec!["status", "limit"]);
-    let err = watch::queue_pass(&*s.app, &s.store, &s.gh, &s.watched)
+    let err = watch::queue_pass(&*s.app, &s.store, &s.watched)
         .await
         .unwrap_err();
     assert!(err.contains("start-order"), "{err}");
     assert!(err.contains(factory_api::LOWEST), "{err}");
     assert!(asked.lock().unwrap().is_empty());
-    assert!(s.github.as_ref().unwrap().writes().is_empty());
+    assert!(s.world.wrote().is_empty());
     assert!(s.store.tickets(FACTORY).unwrap().is_empty());
 }
 
@@ -1109,95 +1144,70 @@ async fn keep_token_refreshes_the_scoped_token() {
 
 // --- GitHub's rate limit ---
 
-/// Once GitHub says the App's GraphQL budget is spent, the queue's sync asks
-/// GitHub nothing more until the reset it gave, the log hears of it once when
-/// it starts and once when it ends, and after the reset the sync reads again.
+/// A spent budget fails the sync in words a loop's notice reads as a hold,
+/// so the log hears of it once when it starts and once when it ends, and
+/// after the reset the sync reads again. Holding the requests themselves
+/// until the reset is the adapter's (github-client's health and ledger
+/// tests); over tehas's fake site each pass asks, and the fault answers.
 #[tokio::test]
-async fn a_spent_budget_holds_the_sync_until_the_reset_and_is_said_once() {
+async fn a_spent_budget_fails_the_sync_in_words_said_once() {
     use github_client::limit::{self, Notice};
-    let s = setup_queue(Tickets::Labels, None);
-    let github = s.github.as_ref().unwrap();
-    let asked = || {
-        github
-            .requests()
-            .iter()
-            .filter(|r| *r == "POST /graphql")
-            .count()
-    };
     let reset = net::now() + 2;
-    github.with(|script| fake_github::Script {
-        limited: Some(fake_github::Limited {
-            graphql: true,
-            reset,
-        }),
-        ..script
-    });
+    let (s, _) = setup_queue_faulty(
+        Tickets::Labels,
+        None,
+        START_ORDER.to_vec(),
+        Some((
+            Fault::Spent {
+                pool: Pool::Priced,
+                until: tehas_ports::At::new(reset),
+            },
+            4,
+        )),
+    );
     let mut notice = Notice::default();
     let mut lines = Vec::new();
     for _ in 0..4 {
-        let why = watch::queue_pass(&*s.app, &s.store, &s.gh, &s.watched)
+        let why = watch::queue_pass(&*s.app, &s.store, &s.watched)
             .await
             .unwrap_err();
         assert!(limit::is_spent(&why), "{why}");
         lines.extend(notice.failed(&why));
     }
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("the issues query: "), "{lines:?}");
-    assert_eq!(asked(), 1, "one query, then none");
-
-    github.with(|script| fake_github::Script {
-        limited: None,
-        ..script
-    });
-    while net::now() <= reset {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert!(lines[0].contains("the open tickets' read: "), "{lines:?}");
     queue_pass(&s).await;
-    assert_eq!(asked(), 2, "the sync reads again");
     assert_eq!(notice.worked(), Some(limit::RENEWED));
     assert_eq!(notice.worked(), None);
 }
 
-/// The milestones' read of the epics takes them from the queue's read of the
-/// same repository just before, and asks GitHub again once the App has
-/// written anything since.
+/// The milestones read the epics through the factory's queue site: the
+/// background pass and a person's press both get the epics of the open
+/// tickets, with their parts. Taking a recent read of the sync's in place
+/// of a read of their own is the GitHub site's `KeptReads` (github-client's
+/// board cache tests); tehas's fake site keeps nothing, so each reads.
 #[tokio::test]
-async fn the_epics_come_from_the_sync_s_read_until_a_write() {
-    let s = setup_queue(Tickets::Labels, None);
-    let github = s.github.as_ref().unwrap();
-    let repo = "acme/acme-web";
-    let all = s.gh.issues(repo).await.unwrap();
-    assert_eq!(github.graphql().len(), 1);
-    let epics = s.gh.open_epics(repo).await.unwrap();
-    assert_eq!(github.graphql().len(), 1, "no second read");
-    let expected: Vec<Value> = all
-        .into_iter()
-        .filter(workshop_sync::github::is_epic)
-        .collect();
-    assert_eq!(epics, expected);
-
-    s.gh.add_label(repo, 2, "epic").await.unwrap();
-    s.gh.open_epics(repo).await.unwrap();
-    assert_eq!(github.graphql().len(), 2, "a write drops the kept read");
-    s.gh.open_epics(repo).await.unwrap();
-    assert_eq!(github.graphql().len(), 2);
-}
-
-/// The milestones' background pass takes the epics from the sync's recent
-/// read, and a person's press reads them from GitHub again: an edit made in
-/// GitHub's own pages does not show in what this App counts as its writes.
-#[tokio::test]
-async fn a_press_reads_the_epics_fresh_after_a_recent_sync() {
+async fn the_milestones_read_the_epics_through_the_queue_site() {
     use workshop_sync::ports::Forge;
-    let s = setup_queue(Tickets::Labels, None);
-    let github = s.github.as_ref().unwrap();
+    let (s, _) = setup_queue_of(Tickets::Labels, None, START_ORDER.to_vec());
     let repo = "acme/acme-web";
-    s.gh.issues(repo).await.unwrap();
-    assert_eq!(github.graphql().len(), 1);
-    s.gh.recent_epics(repo).await.unwrap();
-    assert_eq!(github.graphql().len(), 1, "the pass takes the sync's read");
-    s.gh.epics(repo).await.unwrap();
-    assert_eq!(github.graphql().len(), 2, "the press reads again");
+    let gh = Gh::new(github_client::app::App {
+        id: 1,
+        pem: FAKE_PEM.to_owned(),
+    })
+    .with_queues([(repo.to_owned(), s.watched.queue.clone())].into());
+    let fresh = gh.epics(repo).await.unwrap();
+    let recent = gh.recent_epics(repo).await.unwrap();
+    assert_eq!(fresh, recent);
+    let (items, _) = github::split_work(&github::open_work(&s.watched.queue, 0).await.unwrap());
+    let expected: Vec<u64> = items
+        .iter()
+        .filter(|i| github::is_epic(i))
+        .map(number)
+        .collect();
+    assert_eq!(fresh.iter().map(|e| e.number).collect::<Vec<_>>(), expected);
+    // A repository with no queue site has no epics to read.
+    assert!(gh.epics("acme/elsewhere").await.is_err());
 }
 
 /// #824: the refreshes the loop asked for and the factory took, as its last

@@ -1,167 +1,238 @@
-//! GitHub as the chat reads and writes it, as the chat's own App: its
-//! installation token, the factory's open issues shaped into the queue's
+//! GitHub as the chat reads and writes it. The factory's open tickets are
+//! read through tehas's ports (I4 slice 18): `Board::open_work` as the
+//! factory's account, each ticket a `WorkItem`, shaped here into the queue's
 //! view, and the queue rule's ranking handed to the factory by `tehas order
-//! set` (`Orders`). No label of order is written or read here. No token is
-//! put in a URL, a log line or an error.
+//! set` (`Orders`). No label of order is written or read here. `Gh` stays
+//! the App's own client for the milestones (`Forge`), the wizard's token
+//! and the sign-in until slices 19 and 20. No token is put in a URL, a log
+//! line or an error.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
+use std::num::NonZeroU32;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
 use github_client::app::{App, Scope, epoch_of};
+use github_client::legacy;
+use github_client::ports::{self, KeptReads, WORKSHOP_SYNC};
 use github_client::{Bytes, Client, Method, parse};
 pub use github_client::{agent_scope, split_repo};
-use queue::blocked::{Held, Says, held_by, last_marker, links};
-use queue::pull::{self, Mark};
+use queue::blocked::{Held, Link, Linked, Note, Says, held_by, last_marker, links};
+use queue::pull::{self, Mark as PullMark};
 use queue::ticket::{self, Hold, Said};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use serde_json::{Value, json};
+use tehas_ports::{
+    Account, AccountKind, Actor, BlockerState, BoardAsk, Bound, ChangeAsk,
+    ChangeFilter, ChangeNo, ChangeStates, Depth, Happened, HappenedKind, Item as PortItem, Mark,
+    OpenWork, Outcome, Ref, Site, TicketKey, TicketState, Unread, Window, WorkItem,
+};
 
 use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
-use crate::typed;
 
-use queue::ticket::label::{self, BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
+use queue::ticket::label::{BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
 
 const AGENT: &str = "tehas-industry-workshop";
-/// The dispatcher reads the newest marker among an issue's last 100
-/// comments, so the same 100 are read here, with when each was made for the
-/// hold comments. The last 100 label events say who set each label and when.
-/// The first 50 "blocked by" links, each with its state and repository, are
-/// what the dispatcher's `links_ok` holds on; an issue with more reads as
-/// cut short, and is held. With them, 50 issues a page asks for about 30,000
-/// nodes, well under GitHub's limit of 500,000.
-/// The issue's address and author and each comment's address are what
-/// Obeya's rows take from this read. The labels of the pull requests that close
-/// each issue are read apart ([`PULL_LABELS_QUERY`]) and put on them, so the
-/// issues read the same as when they came in this read. Each issue's update
-/// time and type cost nothing more, and tell the fields pass whether its own
-/// last read still holds (`fields::still`).
-const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
-      pageInfo { hasNextPage endCursor }
-      nodes { __typename number title state url body createdAt updatedAt author { login }
-        issueType { name }
-        milestone { number title state dueOn }
-        labels(first: 50) { nodes { name } }
-        subIssues(first: 50) { nodes { number } }
-        blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }
-        comments(last: 100) { nodes { createdAt url author { login } editor { login } body } }
-        timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename
-          ... on LabeledEvent { createdAt actor { login } label { name } }
-          ... on UnlabeledEvent { createdAt actor { login } label { name } } } }
-        closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { id number headRefName } }
-      } } } }";
 
-/// The labels of the repository's open pull requests, by id, for the pull
-/// requests that close an issue of [`ISSUES_QUERY`]. Asked apart: under
-/// each of 50 issues, five pull requests' 50 labels were half of what a page
-/// of the issues cost, and one page of these costs a point.
-const PULL_LABELS_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(first: 100, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
-      pageInfo { hasNextPage endCursor }
-      nodes { id labels(first: 50) { nodes { name } } }
-    } } }";
-
-/// The labels of pull requests by id, for one that closes an issue and was
-/// not among the open ones read: one from another repository, or one that
-/// closed between the two reads.
-const NODE_LABELS_QUERY: &str = "query($ids: [ID!]!) {
-  nodes(ids: $ids) { ... on PullRequest { id labels(first: 50) { nodes { name } } } } }";
-/// How many pages of open pull requests the labels read takes. Past it the
-/// issues are read with the labels nested.
-const PULLS_PAGES_MAX: usize = 10;
-/// The most ids GitHub takes in one `nodes(ids:)`.
-pub const NODE_IDS_MAX: usize = 100;
-
-/// [`ISSUES_QUERY`] with each closing pull request's labels nested in it, as
-/// it once was: read when the labels cannot be read apart.
-pub fn nested_issues_query() -> String {
-    ISSUES_QUERY.replace(
-        "{ id number headRefName }",
-        "{ id number headRefName labels(first: 50) { nodes { name } } }",
-    )
-}
-
-/// The `nodes` of an answer to [`NODE_LABELS_QUERY`], errors or not: GitHub
-/// answers an id it cannot resolve with a null node and an error beside the
-/// rest. None when the answer has no list of nodes.
-pub fn answered_nodes(body: &[u8]) -> Option<Vec<Value>> {
-    let v: Value = serde_json::from_slice(body).ok()?;
-    v["data"]["nodes"].as_array().cloned()
-}
-
-/// The achievements read: the issues closed since `$since`, with what a card
-/// needs and the merged pull requests that closed each. One query a factory,
-/// paged, as `issues` is. GitHub can neither order issues by their close nor
-/// filter on it: this asks for the closed issues updated since `$since`, the
-/// newest update first. A close is an update, so every close in the window is
-/// in the answer, and [`Github::closed_issues`] drops the issues updated in it
-/// but closed before it. 25 issues a page is the node budget of this read:
-/// 25 issues with 50 labels, 50 sub-issues and 2 pull requests apiece is
-/// around 2600 nodes, where the queue's read asks 50 of a selection that
-/// carries none of those three. A page is also capped by `ANSWER_MAX`, and a
-/// repository whose bodies fill it is a failed read, not a partial one.
-const CLOSED_QUERY: &str = "query($owner: String!, $name: String!, $since: DateTime!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    issues(first: 25, after: $after, states: CLOSED, orderBy: {field: UPDATED_AT, direction: DESC}, filterBy: {since: $since}) {
-      pageInfo { hasNextPage endCursor }
-      nodes { __typename number title state body closedAt stateReason
-        labels(first: 50) { nodes { name } }
-        subIssues(first: 50) { nodes { number } }
-        closedByPullRequestsReferences(first: 2, includeClosedPrs: true) { nodes { number mergedAt additions deletions } }
-      } } } }";
-
-/// How many pages the closed issues query may be answered before the read
-/// gives up. `hasNextPage` and `endCursor` come from the answer, so without a
-/// ceiling an answer that repeats - a proxy replaying one page, a GitHub edge
-/// holding a stale payload, a caller's own bug - keeps this loop asking, and
-/// the task that runs it asks forever. 40 pages of 25 is 1000 closes, past
-/// any eight-day window a factory has.
-const CLOSED_PAGES_MAX: usize = 40;
-/// The same ceiling on the queue's read, whose pages are smaller (50 issues,
-/// none of them closed and none with a body this writes back): the window of
-/// an open queue has no natural end, so only this side's count bounds it.
-const ISSUES_PAGES_MAX: usize = 40;
-/// How old the queue's last read of a repository's open issues may be for
-/// the milestones' background pass to take the epics from it rather than ask
-/// GitHub again (a person's press always reads them fresh): the floor
-/// between syncs and a minute more, so a repository's open issues are read
-/// once in it, not once for each. Any write this App makes to the
-/// repository drops what was kept, so a pass never reads a state older than
-/// its own writes.
-const EPICS_REUSE: std::time::Duration = std::time::Duration::from_secs(180);
-/// The name the queue's read of the open issues is kept and counted under.
-pub const ISSUES_NAME: &str = "issues query";
-/// How many of an issue's newest comments [`ISSUES_QUERY`] reads. An issue
-/// with this many may have older ones the read did not see.
+/// How many of a ticket's newest notes the queue reads: the dispatcher
+/// reads the newest marker among an issue's last 100 comments, so the same
+/// 100 are read here, with when each was made for the hold comments. A
+/// ticket with this many may have older ones the read did not see.
 pub const COMMENTS_READ: usize = 100;
+const NOTES: NonZeroU32 = NonZeroU32::new(100).unwrap();
 
-/// One page of a connection, as the answer gave it: its nodes, whether it
-/// says there is another, and the cursor of that page.
-struct Page {
-    nodes: Vec<Value>,
-    more: bool,
-    cursor: Option<String>,
+/// The open changes that close a ticket the queue reads, as 1.x's five.
+/// More open ones than this make that ticket `Unread(Cut)` alone.
+const CLOSERS: NonZeroU32 = NonZeroU32::new(5).unwrap();
+
+/// How many label events of each kind the queue reads (the lead's ruling 3
+/// of slice 18): the newest 100 marks put on and the newest 100 taken off,
+/// each in a window of its own, so a burst of one cuts none of the other.
+/// A window that holds this many may be cut: a fact older than it reads
+/// unknown for that ticket (see [`history_cut`]).
+pub const QUEUE_HISTORY: [(HappenedKind, Window); 2] = [
+    (HappenedKind::Marked, Window::Last(NOTES)),
+    (HappenedKind::Unmarked, Window::Last(NOTES)),
+];
+
+/// What the fields pass reads of each ticket's history, in the same answer
+/// as the queue (`fields::keep`): the newest 20 changes of its type, whose
+/// actor says whether a person set it, and the newest 25 links added, whose
+/// actor says whether the App added them. As the 1.x fields read asked.
+pub const FIELDS_HISTORY: [(HappenedKind, Window); 2] = [
+    (
+        HappenedKind::Kind,
+        Window::Last(NonZeroU32::new(20).unwrap()),
+    ),
+    (
+        HappenedKind::BlockerAdded,
+        Window::Last(NonZeroU32::new(25).unwrap()),
+    ),
+];
+
+/// The most open tickets one sync reads: 40 pages of 50, as 1.x's queue
+/// read. Past it the read fails, never a short queue.
+pub const OPEN_MAX: u32 = 2000;
+
+/// How old a kept read of the open tickets may be for a sync, or the
+/// milestones' pass, to take it rather than ask GitHub again (the lead's
+/// ruling 6 of slice 18): the floor between syncs and a minute more. Every
+/// write through a site of the program drops what was kept of the project.
+pub const OPEN_REUSE: i64 = 180;
+
+/// Who the queue reads and writes as: the factory's account, whole, as the
+/// 1.x queue's installation token.
+pub const QUEUE_ACTOR: Actor = Actor::Ours(tehas_ports::Scope::Full);
+
+/// What a sync asks of the board: each open ticket's newest notes, its
+/// label events per [`QUEUE_HISTORY`] and the fields pass's
+/// [`FIELDS_HISTORY`], and the open changes that close it.
+pub fn queue_ask() -> BoardAsk {
+    let mut ask = BoardAsk::new(Depth::Last { notes: NOTES });
+    ask.history_by_kind = QUEUE_HISTORY.iter().chain(&FIELDS_HISTORY).copied().collect();
+    ask.changes = Some((ChangeStates::Open, Window::Last(CLOSERS)));
+    ask
 }
 
-/// The nodes of a GraphQL connection, none when it is missing.
-fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
-    v["nodes"].as_array().into_iter().flatten()
+/// The bound of the open tickets' read.
+pub fn open_bound() -> Bound {
+    Bound::new(OPEN_MAX).unwrap_or(tehas_ports::ALL_MAX)
 }
 
-/// The labels of an issue or pull request node, by name.
-pub fn labels_of(issue: &Value) -> BTreeSet<&str> {
-    nodes(&issue["labels"])
-        .filter_map(|l| l["name"].as_str())
+/// A factory's queue on tehas's ports: the site its tickets are read
+/// through and, on GitHub, its kept reads of them.
+#[derive(Clone)]
+pub struct QueueSite {
+    pub site: Arc<dyn Site>,
+    pub kept: Option<KeptReads>,
+}
+
+impl fmt::Debug for QueueSite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("QueueSite(..)")
+    }
+}
+
+/// The open work of `q`'s project as the queue asks it: kept while younger
+/// than `max_age` seconds when the site keeps reads, else read now. One pass
+/// of `ports::blocking` under `WORKSHOP_SYNC`.
+pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<Arc<OpenWork>, Outcome> {
+    let kept = q.kept.clone();
+    ports::blocking(&q.site, WORKSHOP_SYNC, move |h| match kept {
+        Some(k) => Ok(k
+            .open_work(&QUEUE_ACTOR, h.caller(), &queue_ask(), open_bound(), max_age)?
+            .0),
+        None => Ok(Arc::new(
+            h.board(&QUEUE_ACTOR)?
+                .open_work(&queue_ask(), open_bound())?,
+        )),
+    })
+    .await
+}
+
+/// A failed read in a plain clause for the log and the tab: never GitHub's
+/// words. A spent budget reads as `github_client::limit`'s, so a loop's
+/// `Notice` says the hold once.
+pub fn outcome_says(what: &str, o: &Outcome) -> String {
+    match o {
+        Outcome::Spent { until, .. } => {
+            format!("{what}: {}", github_client::limit::spent(until.secs()))
+        }
+        Outcome::Unavailable { .. } => format!("{what}: GitHub could not be reached"),
+        Outcome::SignedOut => format!("{what}: GitHub no longer takes the App's token"),
+        Outcome::Forbidden => format!("{what}: GitHub does not allow it"),
+        Outcome::NotFound => format!("{what}: GitHub has no such project"),
+        Outcome::Unread(Unread::Cut) => format!("{what}: more than the read takes"),
+        Outcome::Unread(_) => format!("{what}: GitHub's answer could not be read"),
+        Outcome::Conflict(_) => format!("{what}: it changed meanwhile"),
+        Outcome::Refused(_) => format!("{what}: GitHub refused it"),
+    }
+}
+
+/// The number of a ticket of this project; None for another tracker's.
+pub fn number_of(key: &TicketKey) -> Option<u64> {
+    match key {
+        TicketKey::Number(n) => Some(n.get()),
+        _ => None,
+    }
+}
+
+fn number(item: &WorkItem) -> Option<u64> {
+    number_of(&item.ticket.digest.key)
+}
+
+fn is_open(item: &WorkItem) -> bool {
+    item.ticket.digest.state == TicketState::Open
+}
+
+/// The labels of a set of marks, by name, as the adapter's words spell
+/// them; a mark with no word is left out.
+fn labels_of_marks(marks: &[Mark]) -> BTreeSet<String> {
+    marks
+        .iter()
+        .map(legacy::label_of)
+        .filter(|l| !l.is_empty())
         .collect()
+}
+
+/// The labels of a ticket, by name.
+pub fn labels_of(item: &WorkItem) -> BTreeSet<String> {
+    labels_of_marks(&item.ticket.digest.marks)
+}
+
+fn carries(item: &WorkItem, label: &str) -> bool {
+    item.ticket.digest.marks.contains(&legacy::mark_of(label))
+}
+
+/// An account's login as the 1.x read named it for a label event: an App's
+/// (the factory's own, or another program's) with its `[bot]`, so it is
+/// never read as a person (`queue::ticket::source_of`).
+fn actor_login(a: &Account) -> String {
+    let login = a.login.as_str();
+    match a.kind {
+        AccountKind::Ours | AccountKind::Bot if !login.ends_with("[bot]") => {
+            queue::login::bot_login(login)
+        }
+        _ => login.to_owned(),
+    }
+}
+
+/// How many events of `kind` a ticket's history holds.
+fn events_of(item: &WorkItem, kind: HappenedKind) -> usize {
+    item.ticket
+        .history
+        .items
+        .iter()
+        .filter(|e| e.what.kind() == kind)
+        .count()
+}
+
+/// Whether the window of `kind` of [`QUEUE_HISTORY`] may be cut for this
+/// ticket: the history says it held more, and that kind's window is full.
+/// A window of another kind that held more cuts none of these.
+fn window_full(item: &WorkItem, kind: HappenedKind) -> bool {
+    let size = QUEUE_HISTORY
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or(0, |(_, w)| match w {
+            Window::Last(n) => usize::try_from(n.get()).unwrap_or(usize::MAX),
+            Window::Whole(b) => usize::try_from(b.get()).unwrap_or(usize::MAX),
+        });
+    item.ticket.history.more && events_of(item, kind) >= size
+}
+
+/// Whether a ticket's label history may be cut: either window of
+/// [`QUEUE_HISTORY`] is full (the lead's ruling 3 of slice 18). Then a fact
+/// older than the window reads unknown for that ticket.
+pub fn history_cut(item: &WorkItem) -> bool {
+    window_full(item, HappenedKind::Marked) || window_full(item, HappenedKind::Unmarked)
 }
 
 /// The `#N` of a body's list items, in order.
@@ -189,99 +260,69 @@ fn unique(numbers: Vec<u64>) -> Vec<u64> {
     numbers.into_iter().filter(|n| seen.insert(*n)).collect()
 }
 
+/// The numbers of a ticket's sub-tickets of this project, in order.
+fn sub_tickets(item: &WorkItem) -> Vec<u64> {
+    item.ticket
+        .parts
+        .iter()
+        .filter_map(|p| match &p.key {
+            Ref::Here(key) => number_of(key),
+            Ref::Elsewhere { .. } => None,
+        })
+        .collect()
+}
+
 /// An epic's parts in order, by the rule the adapter's `chain` uses: its
 /// sub-issues, else the numbers of its last blocked marker, else the `#N`
-/// of its body's list items. As in `chain`, a marker by any account gives
+/// of its text's list items. As in `chain`, a marker by any account gives
 /// the parts: this is the epic's shape, not a hold.
-pub fn parts(epic: &Value) -> Vec<u64> {
-    let sub: Vec<u64> = nodes(&epic["subIssues"])
-        .filter_map(|n| n["number"].as_u64())
-        .collect();
+pub fn parts(epic: &WorkItem) -> Vec<u64> {
+    let sub = sub_tickets(epic);
     if !sub.is_empty() {
         return unique(sub);
     }
     // A marker that does not read gives no parts, as none does: the list is
     // never cut to what reads.
-    let texts = typed::comment_markers(epic);
-    if let Says::On(mark) = last_marker(texts.iter().map(Vec::as_slice)) {
+    let texts = epic.ticket_comments().items.iter().map(|c| c.markers.as_slice());
+    if let Says::On(mark) = last_marker(texts) {
         return unique(mark);
     }
-    unique(list_items(epic["body"].as_str().unwrap_or("")))
+    unique(list_items(&epic.ticket.text))
 }
 
-/// The ids of the pull requests that close one of `issues`, as the queue's
-/// read names them.
-pub fn closing_pulls(issues: &[Value]) -> BTreeSet<String> {
-    issues
-        .iter()
-        .flat_map(|i| nodes(&i["closedByPullRequestsReferences"]))
-        .filter_map(|p| p["id"].as_str().map(str::to_owned))
-        .collect()
-}
-
-/// The `labels` of each pull request node among `pulls`, by its id. A node
-/// GitHub gave as null, or without an id, is left out.
-pub fn labels_by_id(pulls: &[Value]) -> BTreeMap<String, Value> {
-    pulls
-        .iter()
-        .filter_map(|p| {
-            let id = p["id"].as_str()?;
-            Some((id.to_owned(), p["labels"].clone()))
-        })
-        .collect()
-}
-
-/// Puts on each pull request that closes one of `issues` its labels from
-/// `labels`, by id. One whose labels were not read has none, as a pull
-/// request without labels: it is in review all the same, and not stuck.
-pub fn put_pull_labels(issues: &mut [Value], labels: &BTreeMap<String, Value>) {
-    for i in issues {
-        let Some(pulls) = i
-            .pointer_mut("/closedByPullRequestsReferences/nodes")
-            .and_then(Value::as_array_mut)
-        else {
-            continue;
-        };
-        for p in pulls {
-            let found = p["id"]
-                .as_str()
-                .and_then(|id| labels.get(id))
-                .filter(|l| l.is_object())
-                .cloned()
-                .unwrap_or_else(|| json!({"nodes": []}));
-            if let Some(o) = p.as_object_mut() {
-                o.insert("labels".to_owned(), found);
-            }
-        }
-    }
-}
-
-/// The pull request of the issue's own cycle, when it is stuck by the title
-/// rule. The labels decide, not the title, which lags until the next pass or
+/// The change of the ticket's own cycle, when it is stuck by the title
+/// rule. The marks decide, not the title, which lags until the next pass or
 /// poll has written it.
-fn stuck_pull(issue: &Value) -> Option<u64> {
-    let number = issue["number"].as_u64()?;
-    let labels = labels_of(issue);
-    nodes(&issue["closedByPullRequestsReferences"])
-        .filter(|p| pull::issue_of(p["headRefName"].as_str().unwrap_or("")) == Some(number))
-        .find(|p| pull::mark(&labels, &labels_of(p)) == Mark::Halt)
-        .and_then(|p| p["number"].as_u64())
+fn stuck_pull(item: &WorkItem) -> Option<u64> {
+    let n = number(item)?;
+    let labels = labels_of(item);
+    let issue: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
+    item.changes
+        .items
+        .iter()
+        .filter(|c| pull::issue_of(c.head.as_str()) == Some(n))
+        .find(|c| {
+            let theirs = labels_of_marks(&c.marks);
+            let pull: BTreeSet<&str> = theirs.iter().map(String::as_str).collect();
+            pull::mark(&issue, &pull) == PullMark::Halt
+        })
+        .map(|c| c.no.get())
 }
 
-/// Where one open issue stands for the queue. `repo` is the factory's
+/// Where one open ticket stands for the queue. `repo` is the factory's
 /// `owner/name`, which a link's blocker is named in; `reserved` is
-/// `MW_RESERVED`; `open` the open issues, which a marker's blocker must be
+/// `MW_RESERVED`; `open` the open tickets, which a marker's blocker must be
 /// among to hold; `markers` the accounts whose blocked marker tehas counts
 /// (its allowed labellers and the millwright). `tehas:running` alone says
 /// it runs: see [`state_live`] for the reading against the factory's cycles.
 pub fn state(
-    issue: &Value,
+    item: &WorkItem,
     repo: &str,
     reserved: &BTreeSet<u64>,
     open: &BTreeSet<u64>,
     markers: &BTreeSet<String>,
 ) -> State {
-    state_live(issue, repo, reserved, open, markers, None)
+    state_live(item, repo, reserved, open, markers, None)
 }
 
 /// The cycles a `factory_status` answer names, and when the health file
@@ -312,14 +353,15 @@ impl Live {
         })
     }
 
-    /// Whether `tehas:running` on `issue` belongs to a cycle: one the status
+    /// Whether `tehas:running` on `item` belongs to a cycle: one the status
     /// names, or one that started too lately for the status to name it. A
-    /// label whose adding is not among the events read counts as a cycle's.
-    fn runs(&self, issue: &Value, number: u64) -> bool {
+    /// mark whose putting on is not among the events read counts as a
+    /// cycle's.
+    fn runs(&self, item: &WorkItem, number: u64) -> bool {
         if self.issues.contains(&number) {
             return true;
         }
-        let added = label_events(issue)
+        let added = label_events(item)
             .into_iter()
             .filter(|e| e.added && e.label == RUNNING)
             .map(|e| e.at)
@@ -328,29 +370,79 @@ impl Live {
     }
 }
 
-/// [`state`], with `live` the factory's cycles now ([`Live::of`]). An
-/// issue labelled `tehas:running` that no cycle names, and that was
-/// labelled before the status was written, is read by its other labels, so
-/// a label a finished cycle left behind does not keep a startable issue out
-/// of the line (#1094). A cycle that started after the status was written
-/// is in no list yet (tehas `host/docs/mcp-server.md`), so a label put on
-/// since keeps the issue running. With `live` none the label decides, as
-/// the status could not say.
+/// A ticket's "blocked by" links as the queue reads them: whole, since the
+/// board answers a ticket whose blockers it cannot give whole as
+/// `Unread(Cut)`. A link to another project is named by that project, and
+/// no number of it is read: it holds, and is never one of `repo`'s.
+fn linked(item: &WorkItem, repo: &str) -> Linked {
+    Linked {
+        links: item
+            .ticket
+            .blockers
+            .iter()
+            .map(|b| {
+                let open = Some(b.state == BlockerState::Open);
+                match &b.on {
+                    Ref::Here(on) => Link {
+                        number: match on {
+                            PortItem::Ticket(key) => number_of(key),
+                            PortItem::Change(no) => Some(no.get()),
+                        },
+                        open,
+                        repo: Some(repo.to_owned()),
+                    },
+                    Ref::Elsewhere { project, .. } => Link {
+                        number: Some(0),
+                        open,
+                        repo: Some(format!("elsewhere:{}", project.as_str())),
+                    },
+                }
+            })
+            .collect(),
+        whole: true,
+    }
+}
+
+/// The links of a ticket as the field writer reads them (`fields`).
+pub fn links_of(item: &WorkItem, repo: &str) -> Vec<Link> {
+    linked(item, repo).links
+}
+
+/// Each note of a ticket as a hold reads it: its author, its editor and
+/// its markers.
+fn notes(item: &WorkItem) -> Vec<Note> {
+    item.ticket_comments()
+        .items
+        .iter()
+        .map(|c| Note {
+            author: c.author.as_ref().map(|a| a.login.as_str().to_owned()),
+            edited: c.editor.is_some(),
+            editor: c.editor.as_ref().map(|a| a.login.as_str().to_owned()),
+            markers: c.markers.clone(),
+        })
+        .collect()
+}
+
+/// [`state`], with `live` the factory's cycles now ([`Live::of`]). A
+/// ticket marked `tehas:running` that no cycle names, and that was marked
+/// before the status was written, is read by its other marks, so a mark a
+/// finished cycle left behind does not keep a startable ticket out of the
+/// line (#1094). A cycle that started after the status was written is in
+/// no list yet (tehas `host/docs/mcp-server.md`), so a mark put on since
+/// keeps the ticket running. With `live` none the mark decides, as the
+/// status could not say.
 pub fn state_live(
-    issue: &Value,
+    item: &WorkItem,
     repo: &str,
     reserved: &BTreeSet<u64>,
     open: &BTreeSet<u64>,
     markers: &BTreeSet<String>,
     live: Option<&Live>,
 ) -> State {
-    let number = issue["number"].as_u64().unwrap_or(0);
-    let labels = labels_of(issue);
-    let marks = typed::marks(&labels);
-    let in_review = nodes(&issue["closedByPullRequestsReferences"])
-        .next()
-        .is_some();
-    if let Some(pull) = stuck_pull(issue) {
+    let number = number(item).unwrap_or(0);
+    let marks = &item.ticket.digest.marks;
+    let in_review = !item.changes.items.is_empty();
+    if let Some(pull) = stuck_pull(item) {
         return State::Stuck(pull);
     }
     // A reservation is a person's choice and says more than the pull
@@ -361,16 +453,16 @@ pub fn state_live(
     // Before the pull request and the cross-project hold, which the ticket
     // page does not read (`ticket::phase_of`): a plugin's phase may be the
     // one that reviews the pull request.
-    if let Some(p) = ticket::phase_of(&marks) {
+    if let Some(p) = ticket::phase_of(marks) {
         return State::Phase(p.to_owned());
     }
     if in_review {
         return State::InReview;
     }
-    if labels.contains(RUNNING) && live.is_none_or(|l| l.runs(issue, number)) {
+    if carries(item, RUNNING) && live.is_none_or(|l| l.runs(item, number)) {
         return State::Running;
     }
-    if labels.contains(PLANNING) {
+    if carries(item, PLANNING) {
         return State::Planning;
     }
     // Industry's cross-project hold, which moved here with the factory's
@@ -379,15 +471,15 @@ pub fn state_live(
     if ticket::industry::held(|m| marks.contains(m)) {
         return State::Held;
     }
-    // As the dispatcher reads it, links before the label: a link to an open
-    // issue holds whatever the labels (`links_ok`). A link the queue cannot
+    // As the dispatcher reads it, links before the mark: a link to an open
+    // issue holds whatever the marks (`links_ok`). A link the queue cannot
     // name still holds.
-    let (mut on, link_unnamed) = links(&typed::linked(issue), repo).split();
-    // The label holds, and only a marker tehas counts says on what. Without
-    // one, tehas holds the issue all the same.
+    let (mut on, link_unnamed) = links(&linked(item, repo), repo).split();
+    // The mark holds, and only a marker tehas counts says on what. Without
+    // one, tehas holds the ticket all the same.
     let mut marker_says = None;
-    if labels.contains(BLOCKED) {
-        match held_by(&typed::notes(issue), &typed::body_markers(issue), markers) {
+    if carries(item, BLOCKED) {
+        match held_by(&notes(item), &item.ticket.markers, markers) {
             Held::Unnamed(why) => marker_says = Some(State::Unnamed(why)),
             // tehas holds it, and it waits on a person to mend the marker,
             // not on other issues.
@@ -407,94 +499,92 @@ pub fn state_live(
     if let Some(held) = marker_says {
         return held;
     }
-    if label::starts(|m| marks.contains(m)) {
+    if ticket::label::starts(|m| marks.contains(m)) {
         State::CanStart
     } else {
         State::NeedsApproval
     }
 }
 
-fn title(issue: &Value) -> String {
-    issue["title"].as_str().unwrap_or("").to_owned()
+fn title(item: &WorkItem) -> String {
+    item.ticket.digest.title.clone()
 }
 
-/// Whether a node has sub-issues in the read: one shape of an epic, the one
-/// the chain reads its parts from. `is_epic` asks it beside the label.
-pub fn has_sub_issues(issue: &Value) -> bool {
-    nodes(&issue["subIssues"]).next().is_some()
+/// Whether a ticket has sub-tickets in the read: one shape of an epic, the
+/// one the chain reads its parts from. `is_epic` asks it beside the mark.
+pub fn has_sub_issues(item: &WorkItem) -> bool {
+    !item.ticket.parts.is_empty()
 }
 
-/// How many label events the issues query reads of each issue: a timeline
-/// with this many may be cut, so an older event can be missing from it.
-const TIMELINE_LAST: usize = 100;
-
-/// What the read of `issue` says of its `epic` label, for
-/// [`queue::epic::to_label`]. A read without a timeline is not whole.
-pub fn epic_read(issue: &Value) -> queue::epic::Read<'_> {
-    let timeline = issue["timelineItems"]["nodes"].as_array();
-    let events = timeline.map_or(0, |t| {
-        t.iter()
-            .filter(|e| e["label"]["name"].as_str() == Some(EPIC))
-            .count()
-    });
+/// What the read of `item` says of its `epic` mark, for
+/// [`queue::epic::to_label`]. A history either of whose windows may be cut
+/// is not whole.
+pub fn epic_read(item: &WorkItem) -> queue::epic::Read<'_> {
+    let epic = legacy::mark_of(EPIC);
+    let events = item
+        .ticket
+        .history
+        .items
+        .iter()
+        .filter(|e| matches!(&e.what, Happened::Marked(m) | Happened::Unmarked(m) if *m == epic))
+        .count();
     queue::epic::Read {
-        title: issue["title"].as_str().unwrap_or(""),
-        labelled: labels_of(issue).contains(EPIC),
+        title: &item.ticket.digest.title,
+        labelled: carries(item, EPIC),
         events,
-        whole: timeline.is_some_and(|t| t.len() < TIMELINE_LAST),
+        whole: !history_cut(item),
     }
 }
 
-/// Whether industry writes `epic` on this open issue now.
-pub fn epic_to_label(issue: &Value) -> bool {
-    let is_issue = issue["__typename"].as_str().is_none_or(|t| t == "Issue");
-    let is_open = issue["state"].as_str().is_none_or(|s| s == "OPEN");
-    is_issue && is_open && queue::epic::to_label(&epic_read(issue))
+/// Whether industry marks this open ticket `epic` now.
+pub fn epic_to_label(item: &WorkItem) -> bool {
+    is_open(item) && queue::epic::to_label(&epic_read(item))
 }
 
-/// Whether an issue is an epic: sub-issues, the label `epic`, or a title
-/// that industry labels `epic` on this sync. The one rule behind the chain:
+/// Whether a ticket is an epic: sub-tickets, the mark `epic`, or a title
+/// that industry marks `epic` on this sync. The one rule behind the chain:
 /// the queue's `view` and the achievements panel both ask it, so the same
-/// ticket cannot read as an epic to one and as two loose items to the other.
-/// An issue being labelled is an epic already, so none of its parts starts
-/// on its own in the sync that writes the label.
-pub fn is_epic(issue: &Value) -> bool {
-    has_sub_issues(issue) || labels_of(issue).contains(EPIC) || epic_to_label(issue)
+/// ticket cannot read as an epic to one and as two loose items to the
+/// other. A ticket being marked is an epic already, so none of its parts
+/// starts on its own in the sync that writes the mark.
+pub fn is_epic(item: &WorkItem) -> bool {
+    has_sub_issues(item) || carries(item, EPIC) || epic_to_label(item)
 }
 
-/// The queue's view of a factory's open issues. An epic is an open issue
-/// with sub-issues or the label `epic`; a part of an open epic is in that
-/// epic (the lowest numbered, when two name it); every other open issue is
-/// loose. Pull requests are left out. Each state is read by [`state`].
+/// The queue's view of a factory's open tickets. An epic is an open ticket
+/// with sub-tickets or the mark `epic`; a part of an open epic is in that
+/// epic (the lowest numbered, when two name it); every other open ticket is
+/// loose. Each state is read by [`state`].
 pub fn view(
-    issues: &[Value],
+    items: &[WorkItem],
     repo: &str,
     reserved: &BTreeSet<u64>,
     markers: &BTreeSet<String>,
 ) -> View {
-    view_live(issues, repo, reserved, markers, None)
+    view_live(items, repo, reserved, markers, None, &BTreeSet::new())
 }
 
-/// [`view`], each state read by [`state_live`] against `live`.
+/// [`view`], each state read by [`state_live`] against `live`. `unread`
+/// are open tickets whose read failed: none of them is in the view, and a
+/// marker that names one still holds, as on an open ticket.
 pub fn view_live(
-    issues: &[Value],
+    items: &[WorkItem],
     repo: &str,
     reserved: &BTreeSet<u64>,
     markers: &BTreeSet<String>,
     live: Option<&Live>,
+    unread: &BTreeSet<u64>,
 ) -> View {
-    let mut by_number: BTreeMap<u64, &Value> = BTreeMap::new();
-    for i in issues {
-        let is_issue = i["__typename"].as_str().is_none_or(|t| t == "Issue");
-        let is_open = i["state"].as_str().is_none_or(|s| s == "OPEN");
-        if let Some(n) = i["number"].as_u64()
-            && is_issue
-            && is_open
+    let mut by_number: BTreeMap<u64, &WorkItem> = BTreeMap::new();
+    for i in items {
+        if let Some(n) = number(i)
+            && is_open(i)
         {
             by_number.insert(n, i);
         }
     }
-    let open: BTreeSet<u64> = by_number.keys().copied().collect();
+    let placed_open: BTreeSet<u64> = by_number.keys().copied().collect();
+    let open: BTreeSet<u64> = placed_open.union(unread).copied().collect();
     let epic_numbers: BTreeSet<u64> = by_number
         .iter()
         .filter(|(_, i)| is_epic(i))
@@ -511,7 +601,7 @@ pub fn view_live(
     for &e in &epic_numbers {
         let parts = parts(by_number[&e])
             .into_iter()
-            .filter(|p| open.contains(p) && !epic_numbers.contains(p) && placed.insert(*p))
+            .filter(|p| placed_open.contains(p) && !epic_numbers.contains(p) && placed.insert(*p))
             .map(item)
             .collect();
         epics.insert(
@@ -523,7 +613,7 @@ pub fn view_live(
             },
         );
     }
-    let loose = open
+    let loose = placed_open
         .iter()
         .filter(|n| !epic_numbers.contains(n) && !placed.contains(n))
         .map(|&n| (n, item(n)))
@@ -540,9 +630,9 @@ pub fn view_live(
     let refreshing = by_number
         .iter()
         .filter_map(|(&n, i)| {
-            let pr = nodes(&i["closedByPullRequestsReferences"])
-                .find(|p| labels_of(p).contains(REFRESHING))?;
-            Some((n, pr["number"].as_u64()?))
+            let refreshing = legacy::mark_of(REFRESHING);
+            let pr = i.changes.items.iter().find(|c| c.marks.contains(&refreshing))?;
+            Some((n, pr.no.get()))
         })
         .collect();
     View {
@@ -554,17 +644,20 @@ pub fn view_live(
     }
 }
 
-/// Puts on `view` each issue whose open pull request is among `asked`, the
-/// pull requests industry asked a refresh of and the factory took
+/// Puts on `view` each ticket whose open change is among `asked`, the pull
+/// requests industry asked a refresh of and the factory took
 /// (`wire::refreshes::Ask::pending`), so the overlap hold counts it as
 /// running (#824).
-pub fn refreshes_asked(view: &mut View, issues: &[Value], asked: &BTreeSet<u64>) {
-    for i in issues {
-        let Some(n) = i["number"].as_u64() else {
+pub fn refreshes_asked(view: &mut View, items: &[WorkItem], asked: &BTreeSet<u64>) {
+    for i in items {
+        let Some(n) = number(i) else {
             continue;
         };
-        if let Some(pr) = nodes(&i["closedByPullRequestsReferences"])
-            .filter_map(|p| p["number"].as_u64())
+        if let Some(pr) = i
+            .changes
+            .items
+            .iter()
+            .map(|c| c.no.get())
             .find(|pr| asked.contains(pr))
         {
             view.refreshing.entry(n).or_insert(pr);
@@ -572,42 +665,52 @@ pub fn refreshes_asked(view: &mut View, issues: &[Value], asked: &BTreeSet<u64>)
     }
 }
 
-/// Whether a cycle works on the issue now, as its labels and its open pull
-/// requests' say ([`Mark::Wip`]): for the overlap hold, which `state` alone
-/// misses on an issue in review.
-fn cycle_works(issue: &Value) -> bool {
-    let labels = labels_of(issue);
-    labels.contains(RUNNING)
-        || nodes(&issue["closedByPullRequestsReferences"])
-            .any(|p| pull::mark(&labels, &labels_of(p)) == Mark::Wip)
+/// Whether a cycle works on the ticket now, as its marks and its open
+/// changes' say ([`PullMark::Wip`]): for the overlap hold, which `state`
+/// alone misses on a ticket in review.
+fn cycle_works(item: &WorkItem) -> bool {
+    let labels = labels_of(item);
+    let issue: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
+    carries(item, RUNNING)
+        || item.changes.items.iter().any(|c| {
+            let theirs = labels_of_marks(&c.marks);
+            let pull: BTreeSet<&str> = theirs.iter().map(String::as_str).collect();
+            pull::mark(&issue, &pull) == PullMark::Wip
+        })
 }
 
-/// The version of the open industry milestone an issue is in. Any other
+/// The open target a ticket is in: its title, due time and the milestone
+/// number the adapter reads out of its id. A closed one, or one whose
+/// openness the read does not say, counts as none.
+fn open_target(item: &WorkItem) -> Option<&tehas_ports::TargetName> {
+    item.ticket
+        .digest
+        .target
+        .as_ref()
+        .filter(|t| t.open == Some(true))
+}
+
+/// The version of the open industry milestone a ticket is in. Any other
 /// milestone, and a closed one, counts as none, so a project's own
 /// milestones never move its queue.
-fn release(issue: &Value) -> Option<queue::milestone::Version> {
-    let m = &issue["milestone"];
-    if m["state"].as_str() != Some("OPEN") {
-        return None;
-    }
-    queue::milestone::parse_title(m["title"].as_str()?).map(|(v, _)| v)
+fn release(item: &WorkItem) -> Option<queue::milestone::Version> {
+    queue::milestone::parse_title(&open_target(item)?.title).map(|(v, _)| v)
 }
 
-/// Each open issue's release as the queue ranks it, by who keeps the
+/// Each open ticket's release as the queue ranks it, by who keeps the
 /// factory's milestones: none for a factory without releases; the version
 /// of an open industry milestone when industry keeps them ([`view`] reads
 /// it so); and the rank of an open milestone a person keeps by hand
 /// (`queue::milestone::hand_rank`).
 pub fn releases(
-    issues: &[Value],
+    items: &[WorkItem],
     mode: settings::Milestones,
 ) -> BTreeMap<u64, queue::milestone::Version> {
-    issues
+    items
         .iter()
-        .filter(|i| i["__typename"].as_str().is_none_or(|t| t == "Issue"))
-        .filter(|i| i["state"].as_str().is_none_or(|s| s == "OPEN"))
+        .filter(|i| is_open(i))
         .filter_map(|i| {
-            let n = i["number"].as_u64()?;
+            let n = number(i)?;
             let v = match mode {
                 settings::Milestones::None => None,
                 settings::Milestones::Industry => release(i),
@@ -618,83 +721,87 @@ pub fn releases(
         .collect()
 }
 
-/// The rank of the open milestone an issue is in, when a person keeps the
-/// milestones by hand. A closed one counts as none.
-fn hand_release(issue: &Value) -> Option<queue::milestone::Version> {
-    let m = &issue["milestone"];
-    if m["state"].as_str() != Some("OPEN") {
-        return None;
-    }
-    let due = m["dueOn"]
-        .as_str()
-        .and_then(epoch_of)
-        .and_then(|t| i64::try_from(t).ok());
+/// The rank of the open milestone a ticket is in, when a person keeps the
+/// milestones by hand. A closed one counts as none. Its number, the rank's
+/// last tie-break, is the adapter's reading of the target's id.
+fn hand_release(item: &WorkItem) -> Option<queue::milestone::Version> {
+    let t = open_target(item)?;
     Some(queue::milestone::hand_rank(
-        m["title"].as_str()?,
-        due,
-        m["number"].as_u64()?,
+        &t.title,
+        t.due.map(|d| d.secs()),
+        ports::milestone_of(&t.id)?,
     ))
 }
 
-/// A GitHub time of a node's `createdAt`, in seconds since the epoch.
-pub fn created(v: &Value) -> Option<i64> {
-    v["createdAt"]
-        .as_str()
-        .and_then(epoch_of)
-        .and_then(|t| i64::try_from(t).ok())
+/// A ticket's creation, in seconds since the epoch.
+pub fn created(item: &WorkItem) -> i64 {
+    item.ticket.digest.created.secs()
 }
 
-/// An issue's label events, as its timeline gives them. An event that does
-/// not read (no time, no label) is left out.
-pub fn label_events(issue: &Value) -> Vec<LabelEvent> {
-    nodes(&issue["timelineItems"])
+/// A ticket's label events, as its history gives them: each mark put on or
+/// taken off with a time, by its label. An event with no time, or of a mark
+/// with no label, is left out.
+pub fn label_events(item: &WorkItem) -> Vec<LabelEvent> {
+    item.ticket
+        .history
+        .items
+        .iter()
         .filter_map(|e| {
-            let added = match e["__typename"].as_str()? {
-                "LabeledEvent" => true,
-                "UnlabeledEvent" => false,
+            let (mark, added) = match &e.what {
+                Happened::Marked(m) => (m, true),
+                Happened::Unmarked(m) => (m, false),
                 _ => return None,
             };
+            let label = legacy::label_of(mark);
+            if label.is_empty() {
+                return None;
+            }
             Some(LabelEvent {
-                at: created(e)?,
-                label: e["label"]["name"].as_str()?.to_owned(),
+                at: e.at?.secs(),
+                label,
                 added,
-                actor: e["actor"]["login"].as_str().map(str::to_owned),
+                actor: e.by.as_ref().map(actor_login),
             })
         })
         .collect()
 }
 
-/// An issue's live hold and when its comment was posted: its hold comments,
-/// as `queue::ticket::hold_live` reads them, against the newest
-/// `tehas:ready` added in `events`. A hold comment someone other than its
-/// author edited holds nothing, as a blocked marker edited by another
+/// A ticket's live hold and when its comment was posted: its hold
+/// comments, as `queue::ticket::hold_live` reads them, against the newest
+/// `tehas:ready` put on in its history. A hold comment someone other than
+/// its author edited holds nothing, as a blocked marker edited by another
 /// account does not.
-pub fn hold_of(issue: &Value, events: &[LabelEvent]) -> Option<(Hold, i64)> {
-    let read: Vec<(u64, &str, Vec<_>, String)> = nodes(&issue["comments"])
-        .filter(|c| c["editor"].is_null() || c["editor"]["login"] == c["author"]["login"])
-        .filter_map(|c| {
-            let at = u64::try_from(created(c)?).ok()?;
-            let (markers, body) = typed::hold_text(c["body"].as_str()?);
-            Some((at, c["author"]["login"].as_str()?, markers, body))
-        })
-        .collect();
-    let comments: Vec<Said<'_>> = read
+pub fn hold_of(item: &WorkItem) -> Option<(Hold, i64)> {
+    fn login(a: Option<&Account>) -> Option<&str> {
+        a.map(|a| a.login.as_str())
+    }
+    let said: Vec<Said<'_>> = item
+        .ticket_comments()
+        .items
         .iter()
-        .map(|(at, author, markers, body)| Said {
-            at: *at,
-            author,
-            markers,
-            body,
+        .filter(|c| {
+            c.editor.is_none()
+                || login(c.editor.as_ref())
+                    .zip(login(c.author.as_ref()))
+                    .is_some_and(|(e, a)| queue::login::same_login(e, a))
+        })
+        .filter_map(|c| {
+            Some(Said {
+                at: u64::try_from(c.created.secs()).ok()?,
+                author: login(c.author.as_ref())?,
+                markers: &c.markers,
+                body: &c.body,
+            })
         })
         .collect();
-    let ready_at = events
+    let ready_at = label_events(item)
         .iter()
         .filter(|e| e.added && e.label == READY)
         .map(|e| e.at)
         .max()
         .and_then(|t| u64::try_from(t).ok());
-    let hold = ticket::hold_live(&comments, ready_at)?;
-    let posted = comments
+    let hold = ticket::hold_live(&said, ready_at)?;
+    let posted = said
         .iter()
         .filter(|c| c.author == hold.by && ticket::is_hold(c.markers))
         .map(|c| c.at)
@@ -703,25 +810,26 @@ pub fn hold_of(issue: &Value, events: &[LabelEvent]) -> Option<(Hold, i64)> {
     Some((hold, posted))
 }
 
-/// What a sync reads of each open issue for a managed factory's ticket
+/// What a sync reads of each open ticket for a managed factory's ticket
 /// state: its labels, label events, live hold, and what it waits on as
-/// `view` says.
-pub fn ticket_reads(issues: &[Value], view: &View) -> Vec<Read> {
-    issues
+/// `view` says; and whether its label history may be cut
+/// ([`history_cut`]), when a fact older than the window reads unknown.
+pub fn ticket_reads(items: &[WorkItem], view: &View) -> Vec<Read> {
+    items
         .iter()
-        .filter(|i| i["__typename"].as_str().is_none_or(|t| t == "Issue"))
-        .filter(|i| i["state"].as_str().is_none_or(|s| s == "OPEN"))
+        .filter(|i| is_open(i))
         .filter_map(|i| {
-            let n = i["number"].as_u64()?;
+            let n = number(i)?;
             let events = label_events(i);
-            let hold = hold_of(i, &events);
+            let hold = hold_of(i);
             let waits = match view.state(n) {
                 Some(State::Waits(on)) => on.clone(),
                 _ => Vec::new(),
             };
             let unnamed = crate::ticket_chat::unnamed_of(view, n);
-            let labels = labels_of(i).into_iter().map(str::to_owned).collect();
-            Some(Read::new(n, labels, events, waits, unnamed, hold))
+            let mut read = Read::new(n, labels_of(i), events, waits, unnamed, hold);
+            read.cut = history_cut(i);
+            Some(read)
         })
         .collect()
 }
@@ -738,11 +846,22 @@ pub fn repo_of_remote(url: &str) -> Option<String> {
     split_repo(path).ok().map(|_| path.to_owned())
 }
 
+/// One page of a connection, as the answer gave it: its nodes, whether it
+/// says there is another, and the cursor of that page.
+struct Page {
+    nodes: Vec<Value>,
+    more: bool,
+    cursor: Option<String>,
+}
+
+/// The nodes of a GraphQL connection, none when it is missing.
+fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
+    v["nodes"].as_array().into_iter().flatten()
+}
+
 /// A GitHub time, `YYYY-MM-DDTHH:MM:SSZ`, of seconds since the epoch: the
-/// form `since` takes, and the form [`epoch_of`] reads back. The two are
-/// each other's inverse, so a change to the shape is made in both. None for a
-/// second no UTC date names - a negative window, or a clock past the last
-/// year chrono can stamp.
+/// form `since` takes, and the form [`epoch_of`] reads back. None for a
+/// second no UTC date names.
 fn github_stamp(seconds: i64) -> Option<String> {
     chrono::DateTime::from_timestamp(seconds, 0).map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
@@ -760,9 +879,13 @@ pub fn wizard_permissions() -> BTreeMap<String, String> {
     .collect()
 }
 
-/// GitHub as the one App of the industry.
+/// GitHub as the one App of the industry, for what is not on tehas's ports
+/// yet: the milestones, the wizard's token and the sign-in. The epics the
+/// milestones read come from the board, through each factory's
+/// [`QueueSite`].
 pub struct Gh {
     client: Client,
+    queues: BTreeMap<String, QueueSite>,
 }
 
 // The client leaves out the key and the token, so a log line of a Gh holds
@@ -779,61 +902,24 @@ impl Gh {
     }
 
     fn of(client: Client) -> Gh {
-        Gh { client }
+        Gh {
+            client,
+            queues: BTreeMap::new(),
+        }
     }
 
-    /// What the client keeps of `name` and `part` on `repo`, younger than
-    /// `max_age` and read since this App last wrote to the repository.
-    pub(crate) fn kept(
-        &self,
-        repo: &str,
-        name: &str,
-        part: &str,
-        max_age: std::time::Duration,
-    ) -> Option<github_client::cache::Kept> {
-        self.client.kept(repo, name, part, max_age)
-    }
-
-    /// Keeps `value`, read of `name` and `part` on `repo` from `at` under
-    /// `generation`.
-    pub(crate) fn keep(
-        &self,
-        repo: &str,
-        name: &str,
-        part: &str,
-        generation: u64,
-        at: std::time::Instant,
-        value: Value,
-    ) {
-        self.client.keep(repo, name, part, generation, at, value);
-    }
-
-    /// Counts a kept read of `name` this App used.
-    pub(crate) fn served(&self, repo: &str, name: &str) {
-        self.client.served(repo, name);
-    }
-
-    /// `repo`'s generation, which each write this App makes to it moves on.
-    pub(crate) fn generation(&self, repo: &str) -> u64 {
-        self.client.generation(repo)
-    }
-
-    /// One GraphQL query, served from what is kept while younger than
-    /// `max_age` and nothing was written to `repo` since.
-    pub(crate) async fn graphql_kept(
-        &self,
-        repo: &str,
-        query: Value,
-        name: &str,
-        max_age: std::time::Duration,
-    ) -> Result<std::sync::Arc<Value>, String> {
-        self.client.graphql_kept(repo, query, name, max_age).await
+    /// The same App with each factory's queue site, by its repository
+    /// (`owner/name`), which the milestones read the epics through.
+    pub fn with_queues(mut self, queues: BTreeMap<String, QueueSite>) -> Gh {
+        self.queues = queues;
+        self
     }
 
     /// The same App for a host LLM agent over `repos` (`owner/name`): its own
     /// reads and writes use the tokens of [`agent_scope`], never a wider one.
     pub fn as_agent(self, repos: &[String]) -> Gh {
-        Gh::of(self.client.as_agent(repos))
+        let queues = self.queues;
+        Gh::of(self.client.as_agent(repos)).with_queues(queues)
     }
 
     /// The token of this `Gh`'s own work on `repo`: narrowed when it is an
@@ -844,7 +930,27 @@ impl Gh {
 
     /// The same App against another API root, such as a test's fake.
     pub fn with_api(self, api: &str) -> Gh {
-        Gh::of(self.client.with_api(api))
+        let queues = self.queues;
+        Gh::of(self.client.with_api(api)).with_queues(queues)
+    }
+
+    /// The epics among `repo`'s open tickets, from a read of the open work
+    /// at most `max_age` seconds old (0: read now).
+    async fn epics_read(
+        &self,
+        repo: &str,
+        max_age: i64,
+    ) -> Result<Vec<crate::milestones::Epic>, String> {
+        let q = self
+            .queues
+            .iter()
+            .find(|(r, _)| r.eq_ignore_ascii_case(repo))
+            .map(|(_, q)| q)
+            .ok_or_else(|| format!("{repo} has no queue site to read its epics through"))?;
+        let work = open_work(q, max_age)
+            .await
+            .map_err(|o| outcome_says("the epics' read", &o))?;
+        epics_of(&work)
     }
 
     /// A token of the App's installation on `repo`'s owner (`owner/name`),
@@ -1100,278 +1206,6 @@ impl Gh {
         unreachable!("the page bound returns")
     }
 
-    /// One GraphQL request, its `data` as GitHub answered it: a read that is
-    /// not one answer, or a mutation, which has no connection to page. `name`
-    /// names it in a reason, which never holds the request.
-    pub(crate) async fn graphql(
-        &self,
-        repo: &str,
-        query: Value,
-        name: &str,
-    ) -> Result<Value, String> {
-        self.client.graphql(repo, query, name).await
-    }
-
-    /// One GraphQL mutation, as [`Gh::graphql`], with a refusal for good
-    /// told apart from a failure worth trying again.
-    pub(crate) async fn mutation(
-        &self,
-        repo: &str,
-        query: Value,
-        name: &str,
-    ) -> Result<Value, github_client::WriteFailure> {
-        self.client.mutation(repo, query, name).await
-    }
-
-    /// The repository's open issues, every page: number, title, state,
-    /// body, labels, sub-issues, the last 100 comments with their authors,
-    /// and the open pull requests that close each.
-    pub async fn issues(&self, repo: &str) -> Result<Vec<Value>, String> {
-        let (owner, name) = split_repo(repo)?;
-        let token = self.act_token(repo).await?;
-        let at = std::time::Instant::now();
-        let generation = self.client.generation(repo);
-        let issues = self
-            .connection(
-                &token,
-                |after| {
-                    json!({
-                        "query": ISSUES_QUERY,
-                        "variables": {"owner": owner, "name": name, "after": after},
-                    })
-                },
-                ISSUES_NAME,
-                ISSUES_PAGES_MAX,
-                false,
-            )
-            .await?;
-        let issues = self.with_pull_labels(repo, &token, issues).await?;
-        // What the other readers take from this read: the milestones' epics,
-        // what the fields pass checks its own last read against, and what
-        // each issue's markers name, which the fields read does not ask for.
-        let epics = issues.iter().filter(|i| is_epic(i)).cloned().collect();
-        self.client.keep(
-            repo,
-            ISSUES_NAME,
-            "epics",
-            generation,
-            at,
-            Value::Array(epics),
-        );
-        self.client.keep(
-            repo,
-            ISSUES_NAME,
-            "fields",
-            generation,
-            at,
-            crate::fields::digest(&issues),
-        );
-        self.client.keep(
-            repo,
-            ISSUES_NAME,
-            crate::fields::NAMED_PART,
-            generation,
-            at,
-            crate::fields::named(&issues),
-        );
-        Ok(issues)
-    }
-
-    /// `issues` with the labels of each pull request that closes one put on
-    /// it, as [`ISSUES_QUERY`] once asked for them: the open pull requests'
-    /// labels in one read, and any it did not give by their ids. Nothing is
-    /// read when no pull request closes an issue. When that read cannot give
-    /// every label (too many open pull requests, a request that fails, an id
-    /// GitHub does not resolve), the issues are read again with the labels
-    /// nested ([`nested_issues_query`]), as before: the sync is no worse off
-    /// for the cheaper read.
-    async fn with_pull_labels(
-        &self,
-        repo: &str,
-        token: &str,
-        mut issues: Vec<Value>,
-    ) -> Result<Vec<Value>, String> {
-        let wanted = closing_pulls(&issues);
-        if wanted.is_empty() {
-            return Ok(issues);
-        }
-        match self.pull_labels(repo, token, &wanted).await {
-            Ok(labels) => {
-                put_pull_labels(&mut issues, &labels);
-                Ok(issues)
-            }
-            Err(why) => {
-                eprintln!(
-                    "industry-workshop: {repo}: the closing pull requests' labels are read nested this time: {why}"
-                );
-                let (owner, name) = split_repo(repo)?;
-                let query = nested_issues_query();
-                self.connection(
-                    token,
-                    |after| {
-                        json!({
-                            "query": query,
-                            "variables": {"owner": owner, "name": name, "after": after},
-                        })
-                    },
-                    "nested issues query",
-                    ISSUES_PAGES_MAX,
-                    false,
-                )
-                .await
-            }
-        }
-    }
-
-    /// The labels of every pull request in `wanted`, by id, or why not all
-    /// could be read.
-    async fn pull_labels(
-        &self,
-        repo: &str,
-        token: &str,
-        wanted: &BTreeSet<String>,
-    ) -> Result<BTreeMap<String, Value>, String> {
-        let (owner, name) = split_repo(repo)?;
-        let open = self
-            .connection_of(
-                "pullRequests",
-                token,
-                |after| {
-                    json!({
-                        "query": PULL_LABELS_QUERY,
-                        "variables": {"owner": owner, "name": name, "after": after},
-                    })
-                },
-                "pull request labels query",
-                PULLS_PAGES_MAX,
-                false,
-            )
-            .await?;
-        let mut labels = labels_by_id(&open);
-        let missing: Vec<String> = wanted
-            .iter()
-            .filter(|id| !labels.contains_key(*id))
-            .cloned()
-            .collect();
-        let url = format!("{}/graphql", self.client.api());
-        for ids in missing.chunks(NODE_IDS_MAX) {
-            let query = json!({"query": NODE_LABELS_QUERY, "variables": {"ids": ids}});
-            let (status, body) = self
-                .client
-                .ask_named(
-                    "closing pull request labels query",
-                    Method::POST,
-                    &url,
-                    token,
-                    Some(query),
-                )
-                .await?;
-            if status != 200 {
-                return Err(format!(
-                    "GitHub answered {status} to the closing pull request labels query"
-                ));
-            }
-            let found = answered_nodes(&body)
-                .ok_or("GitHub's answer to the closing pull request labels query has no nodes")?;
-            labels.extend(labels_by_id(&found));
-        }
-        let unread = wanted.iter().filter(|id| !labels.contains_key(*id)).count();
-        if unread > 0 {
-            return Err(format!(
-                "{unread} closing pull requests' labels could not be read"
-            ));
-        }
-        Ok(labels)
-    }
-
-    /// The files each of `prs` changes, by pull request, for the start
-    /// hold (#824): only those whose every changed file was read, up to
-    /// [`FILES_MAX`]. A pull request left out may change anything.
-    pub async fn pull_files(
-        &self,
-        repo: &str,
-        prs: &BTreeSet<u64>,
-    ) -> Result<BTreeMap<u64, Vec<String>>, String> {
-        let Some(q) = files_query(repo, prs)? else {
-            return Ok(BTreeMap::new());
-        };
-        let data = self
-            .graphql(repo, q, "read of refreshed pull requests' files")
-            .await?;
-        Ok(pull_files(&data))
-    }
-
-    /// The epics among `repo`'s open issues: those of the last
-    /// [`Gh::issues`] when it is younger than [`EPICS_REUSE`] and this App
-    /// has written nothing to the repository since it began, else a read of
-    /// their own.
-    pub async fn open_epics(&self, repo: &str) -> Result<Vec<Value>, String> {
-        if let Some(k) = self.client.kept(repo, ISSUES_NAME, "epics", EPICS_REUSE) {
-            self.client.served(repo, ISSUES_NAME);
-            return Ok(k.value.as_array().cloned().unwrap_or_default());
-        }
-        let issues = self.issues(repo).await?;
-        Ok(issues.into_iter().filter(is_epic).collect())
-    }
-
-    /// The repository's issues closed since `since` (seconds since the
-    /// epoch), every page: number, title, state, body, `closedAt`,
-    /// `stateReason`, labels, sub-issues, and the merged pull requests that
-    /// closed each with their additions and deletions. The achievements
-    /// read, once a factory every `ACHIEVEMENTS_EVERY`. `since` is a signed
-    /// second because that is the domain the window is worked out in; a second
-    /// no UTC date names - a clock far past the epoch - is a failed read, not
-    /// the widest query GitHub offers.
-    pub async fn closed_issues(&self, repo: &str, since: i64) -> Result<Vec<Value>, String> {
-        let (owner, name) = split_repo(repo)?;
-        // Checked before the token is minted: a window no date names asks
-        // nothing of GitHub at all.
-        let start = since;
-        let since = github_stamp(since).ok_or("the window's start is not a GitHub time")?;
-        let token = self.act_token(repo).await?;
-        let updated = self
-            .connection(
-                &token,
-                |after| {
-                    json!({
-                        "query": CLOSED_QUERY,
-                        "variables": {"owner": owner, "name": name, "since": since, "after": after},
-                    })
-                },
-                "closed issues query",
-                CLOSED_PAGES_MAX,
-                true,
-            )
-            .await?;
-        // The query reads updates, not closes: keep the issues closed in the
-        // window. One with no close time it can read is dropped too, as one
-        // closed before the window is.
-        Ok(updated
-            .into_iter()
-            .filter(|i| {
-                i["closedAt"]
-                    .as_str()
-                    .and_then(epoch_of)
-                    .and_then(|t| i64::try_from(t).ok())
-                    .is_some_and(|t| t >= start)
-            })
-            .collect())
-    }
-
-    /// Puts `label` on issue `n` of `repo`, as the App.
-    pub async fn add_label(&self, repo: &str, n: u64, label: &str) -> Result<(), String> {
-        split_repo(repo)?;
-        let token = self.act_token(repo).await?;
-        let url = format!("{}/repos/{repo}/issues/{n}/labels", self.client.api());
-        let (status, _) = self
-            .client
-            .ask(Method::POST, &url, &token, Some(json!({"labels": [label]})))
-            .await?;
-        match status {
-            200 | 201 => Ok(()),
-            s => Err(format!("GitHub answered {s} to {label} on #{n}")),
-        }
-    }
 }
 
 /// `s` as one part of a URL path: anything but a letter, a digit or `-._~/`
@@ -1500,7 +1334,7 @@ fn member_of(n: &Value) -> Result<crate::milestones::InRelease, String> {
         open,
         completed: !open && n["stateReason"].as_str() == Some("COMPLETED"),
         held: {
-            let marks = typed::marks(&labels);
+            let marks = legacy::marks(labels.iter().copied());
             ticket::industry::held(|m| marks.contains(m))
         },
         open_pull: nodes(&n["closedByPullRequestsReferences"]).find_map(|p| p["number"].as_u64()),
@@ -1558,12 +1392,11 @@ impl crate::ports::Forge for Gh {
     }
 
     async fn epics(&self, repo: &str) -> Result<Vec<crate::milestones::Epic>, String> {
-        let issues = self.issues(repo).await?;
-        Ok(epics_of(issues.into_iter().filter(is_epic)))
+        self.epics_read(repo, 0).await
     }
 
     async fn recent_epics(&self, repo: &str) -> Result<Vec<crate::milestones::Epic>, String> {
-        Ok(epics_of(self.open_epics(repo).await?.into_iter()))
+        self.epics_read(repo, OPEN_REUSE).await
     }
 
     async fn closed(
@@ -2082,9 +1915,14 @@ pub struct SyncReport {
     pub running: u32,
     /// Each open issue's creation, in seconds since the epoch.
     pub created: BTreeMap<u64, i64>,
-    /// Each open issue as read, by number: a ticket page paints first from
-    /// it, before it reads the issue again.
-    pub open: BTreeMap<u64, Value>,
+    /// Each open ticket as read, by number: a ticket page paints first from
+    /// it, before it reads the ticket again.
+    pub open: BTreeMap<u64, WorkItem>,
+    /// Each open ticket whose read failed, with why: it is in no view, and
+    /// keeps its kept state (never read as closed).
+    pub unread: BTreeMap<u64, String>,
+    /// The answer the sync read, which the fields pass reads too.
+    pub work: Arc<OpenWork>,
 }
 
 /// What the queue of one factory is kept by.
@@ -2111,20 +1949,6 @@ pub struct Rules<'a> {
     /// What the last sync learnt of the issues the factory keeps refusing
     /// (`queue::stall`).
     pub stalls: &'a queue::stall::Stalls,
-}
-
-/// The epics among `issues`, as the milestones read them.
-fn epics_of(issues: impl Iterator<Item = Value>) -> Vec<crate::milestones::Epic> {
-    issues
-        .filter_map(|i| {
-            Some(crate::milestones::Epic {
-                number: i["number"].as_u64()?,
-                title: title(&i),
-                milestone: i["milestone"]["number"].as_u64(),
-                parts: parts(&i),
-            })
-        })
-        .collect()
 }
 
 /// How many cycles the factory says are running, from `factory_status`.
@@ -2209,91 +2033,6 @@ pub fn overlap_says(o: &Overlap) -> String {
     )
 }
 
-/// The paths each open issue's body names, for the overlap hold.
-pub fn issue_paths(issues: &[Value]) -> BTreeMap<u64, Vec<String>> {
-    issues
-        .iter()
-        .filter_map(|i| {
-            let n = i["number"].as_u64()?;
-            let named = queue::paths::paths(i["body"].as_str().unwrap_or(""));
-            (!named.is_empty()).then_some((n, named))
-        })
-        .collect()
-}
-
-/// The most changed files of one pull request the start hold reads. Past
-/// it the pull request may change anything, as the refresh hold reads it
-/// (`industry_loop::reviews::FILES_MAX`).
-pub const FILES_MAX: u64 = 100;
-
-/// The query of the changed files of `prs`, one field each, or None when
-/// there are none to read.
-pub fn files_query(repo: &str, prs: &BTreeSet<u64>) -> Result<Option<Value>, String> {
-    let (owner, name) = split_repo(repo)?;
-    if prs.is_empty() {
-        return Ok(None);
-    }
-    let fields: String = prs
-        .iter()
-        .map(|n| {
-            format!(
-                "    p{n}: pullRequest(number: {n}) {{ number files(first: {FILES_MAX}) {{ totalCount nodes {{ path }} }} }}\n"
-            )
-        })
-        .collect();
-    let text = format!(
-        "query($owner: String!, $name: String!) {{\n  repository(owner: $owner, name: $name) {{\n{fields}  }}\n}}"
-    );
-    Ok(Some(
-        json!({"query": text, "variables": {"owner": owner, "name": name}}),
-    ))
-}
-
-/// The files of each pull request in GitHub's `data` for [`files_query`]
-/// whose every changed file it gave. One with more, or with no count, is
-/// left out: it may change anything.
-pub fn pull_files(data: &Value) -> BTreeMap<u64, Vec<String>> {
-    data["repository"]
-        .as_object()
-        .into_iter()
-        .flat_map(|m| m.values())
-        .filter_map(|p| {
-            let n = p["number"].as_u64()?;
-            let files: Vec<String> = nodes(&p["files"])
-                .filter_map(|f| f["path"].as_str().map(str::to_owned))
-                .collect();
-            let total = p["files"]["totalCount"].as_u64()?;
-            (total <= FILES_MAX && u64::try_from(files.len()).is_ok_and(|l| l == total))
-                .then_some((n, files))
-        })
-        .collect()
-}
-
-/// Adds to `paths` the files of the pull request a refresh is asked for or
-/// runs on ([`View::refreshing`]) as paths of its issue, so the start hold
-/// meets what the refresh changes and not only what the issue's body names,
-/// as the refresh hold and `industry-millwright overlap` read it (#824).
-/// `files` are those read ([`pull_files`]): a pull request whose files were
-/// not all read may change anything, so its issue counts every path an
-/// issue names, and each issue that names one waits.
-pub fn refresh_paths(
-    paths: &mut BTreeMap<u64, Vec<String>>,
-    view: &View,
-    files: &BTreeMap<u64, Vec<String>>,
-) {
-    let every: Vec<String> = paths.values().flatten().cloned().collect();
-    for (&issue, pr) in &view.refreshing {
-        let more = files.get(pr).unwrap_or(&every);
-        if more.is_empty() {
-            continue;
-        }
-        let p = paths.entry(issue).or_default();
-        p.extend(more.iter().cloned());
-        p.sort();
-        p.dedup();
-    }
-}
-
 /// The reason the gate gives every order it sends, so a person reading
 /// `tehas order` on the factory knows whose it is.
 pub const ORDER_REASON: &str = "industry queue";
@@ -2308,19 +2047,6 @@ pub fn order_issues(picked: &Picked) -> Vec<u64> {
         .take(factory_api::ORDER_MAX)
         .copied()
         .collect()
-}
-
-/// Whether a number industry reserves is one tehas would start: it carries a
-/// label tehas reads as ready, which is all tehas reads about it. `state`
-/// answers Held before it looks at labels, so this is where the two facts
-/// meet.
-fn reserved_starts(issues: &[Value], reserved: &BTreeSet<u64>) -> bool {
-    issues.iter().any(|i| {
-        i["number"].as_u64().is_some_and(|n| {
-            let marks = typed::marks(&labels_of(i));
-            reserved.contains(&n) && label::starts(|m| marks.contains(m))
-        })
-    })
 }
 
 /// Whether the queue has nothing to say about this factory's line. Issues held
@@ -2383,14 +2109,219 @@ async fn send_order(
     Ok(shown)
 }
 
-/// Hands what the queue rule ranks for `order` to the factory, and puts
-/// `epic` on each open issue whose title marks it an epic (`queue::epic`).
+/// The epics among the open work, as the milestones read them. A ticket
+/// that did not read fails the read: the milestones never place a release
+/// on epics they could not all see.
+fn epics_of(work: &OpenWork) -> Result<Vec<crate::milestones::Epic>, String> {
+    let mut out = Vec::new();
+    for (key, got) in work.items.items() {
+        let item = match got {
+            Ok(item) => item,
+            Err(Outcome::NotFound) => continue,
+            Err(o) => {
+                let n = number_of(key).map_or_else(String::new, |n| format!(" #{n}"));
+                return Err(outcome_says(&format!("the epics' read of{n}"), o));
+            }
+        };
+        let Some(number) = number(item) else {
+            continue;
+        };
+        if !is_open(item) || !is_epic(item) {
+            continue;
+        }
+        out.push(crate::milestones::Epic {
+            number,
+            title: title(item),
+            milestone: item
+                .ticket
+                .digest
+                .target
+                .as_ref()
+                .and_then(|t| ports::milestone_of(&t.id)),
+            parts: parts(item),
+        });
+    }
+    Ok(out)
+}
+
+/// The open tickets of an answer that read, and the numbers of those whose
+/// read failed, each with why: one failing fails alone (the board's rule).
+pub fn split_work(work: &OpenWork) -> (Vec<WorkItem>, BTreeMap<u64, Outcome>) {
+    let mut read = Vec::new();
+    let mut unread = BTreeMap::new();
+    for (key, got) in work.items.items() {
+        match got {
+            Ok(item) => read.push(item.clone()),
+            // Gone between the list and its read: not open.
+            Err(Outcome::NotFound) => {}
+            Err(o) => {
+                if let Some(n) = number_of(key) {
+                    unread.insert(n, o.clone());
+                }
+            }
+        }
+    }
+    (read, unread)
+}
+
+/// The paths each open ticket's text names, for the overlap hold.
+pub fn issue_paths(items: &[WorkItem]) -> BTreeMap<u64, Vec<String>> {
+    items
+        .iter()
+        .filter_map(|i| {
+            let n = number(i)?;
+            let named = queue::paths::paths(&i.ticket.text);
+            (!named.is_empty()).then_some((n, named))
+        })
+        .collect()
+}
+
+/// The most changed files of one pull request the start hold reads. Past
+/// it the pull request may change anything, as the refresh hold reads it
+/// (`industry_loop::reviews::FILES_MAX`).
+pub const FILES_MAX: u32 = 100;
+
+/// The files each of `prs` changes, by change, for the start hold (#824;
+/// the lead's ruling 5 of slice 18): only the changes a held ticket's
+/// refresh is asked for or runs on, nothing read when there are none. The
+/// board's `open_changes` gives each change's files up to [`FILES_MAX`]; a
+/// change past it cuts that answer, and then each change's files are read
+/// apart, so only the one past it is left out: it may change anything.
+pub async fn pull_files(
+    q: &QueueSite,
+    prs: &BTreeSet<u64>,
+) -> Result<BTreeMap<u64, Vec<String>>, Outcome> {
+    let numbers: Vec<ChangeNo> = prs.iter().filter_map(|n| ChangeNo::new(*n)).collect();
+    if numbers.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let bound = Bound::new(FILES_MAX).unwrap_or(tehas_ports::ALL_MAX);
+    ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
+        let paths = |files: Vec<tehas_ports::ChangedFile>| -> Vec<String> {
+            files.into_iter().map(|f| f.path.as_str().to_owned()).collect()
+        };
+        let ask = ChangeAsk {
+            filter: ChangeFilter {
+                states: ChangeStates::All,
+                numbers: numbers.clone(),
+                ..ChangeFilter::default()
+            },
+            files: Some(bound),
+            closing: false,
+            siblings: None,
+            activity: None,
+        };
+        let listed = Bound::new(u32::try_from(numbers.len()).unwrap_or(u32::MAX))
+            .unwrap_or(tehas_ports::ALL_MAX);
+        match h.board(&QUEUE_ACTOR)?.open_changes(&ask, listed) {
+            Ok(items) => Ok(items
+                .into_items()
+                .into_iter()
+                .filter_map(|c| Some((c.change.no.get(), paths(c.files?.into_items()))))
+                .collect()),
+            Err(Outcome::Unread(Unread::Cut)) => {
+                let mut code = h.code_host(&QUEUE_ACTOR)?;
+                let mut out = BTreeMap::new();
+                for no in numbers {
+                    match code.changed_files(no, bound) {
+                        Ok(files) => {
+                            out.insert(no.get(), paths(files.into_items()));
+                        }
+                        Err(Outcome::Unread(Unread::Cut) | Outcome::NotFound) => {}
+                        Err(o) => return Err(o),
+                    }
+                }
+                Ok(out)
+            }
+            Err(o) => Err(o),
+        }
+    })
+    .await
+}
+
+/// Adds to `paths` the files of the pull request a refresh is asked for or
+/// runs on ([`View::refreshing`]) as paths of its issue, so the start hold
+/// meets what the refresh changes and not only what the issue's body names,
+/// as the refresh hold and `industry-millwright overlap` read it (#824).
+/// `files` are those read ([`pull_files`]): a pull request whose files were
+/// not all read may change anything, so its issue counts every path an
+/// issue names, and each issue that names one waits.
+pub fn refresh_paths(
+    paths: &mut BTreeMap<u64, Vec<String>>,
+    view: &View,
+    files: &BTreeMap<u64, Vec<String>>,
+) {
+    let every: Vec<String> = paths.values().flatten().cloned().collect();
+    for (&issue, pr) in &view.refreshing {
+        let more = files.get(pr).unwrap_or(&every);
+        if more.is_empty() {
+            continue;
+        }
+        let p = paths.entry(issue).or_default();
+        p.extend(more.iter().cloned());
+        p.sort();
+        p.dedup();
+    }
+}
+
+/// Whether a number industry reserves is one tehas would start: it carries a
+/// mark tehas reads as ready, which is all tehas reads about it. `state`
+/// answers Held before it looks at marks, so this is where the two facts
+/// meet.
+fn reserved_starts(items: &[WorkItem], reserved: &BTreeSet<u64>) -> bool {
+    items.iter().any(|i| {
+        number(i).is_some_and(|n| {
+            let marks = &i.ticket.digest.marks;
+            reserved.contains(&n) && ticket::label::starts(|m| marks.contains(m))
+        })
+    })
+}
+
+/// Marks `epic` on each of `numbers`, as the factory's account: the mark
+/// alone, never a `prepare` of the project's marks (the lead's ruling 4 of
+/// slice 18; marks are prepared when a factory is made, adopted or
+/// checked). Each answer by number; a spent budget stops the rest, which
+/// the next sync marks.
+async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Outcome>)> {
+    if numbers.is_empty() {
+        return Vec::new();
+    }
+    let all = numbers.clone();
+    let got = ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
+        let mut w = h.ticket_writes(&QUEUE_ACTOR)?;
+        let epic = legacy::mark_of(EPIC);
+        let mut out = Vec::new();
+        for n in numbers {
+            let Some(key) = crate::ticket_chat::key(n) else {
+                continue;
+            };
+            let did = w.mark(&key, &epic);
+            let spent = matches!(did, Err(Outcome::Spent { .. }));
+            out.push((n, did.map(|_| ())));
+            if spent {
+                break;
+            }
+        }
+        Ok(out)
+    })
+    .await;
+    match got {
+        Ok(out) => out,
+        Err(o) => all.into_iter().take(1).map(|n| (n, Err(o.clone()))).collect(),
+    }
+}
+
+/// Hands what the queue rule ranks for `order` to the factory, and marks
+/// `epic` on each open ticket whose title marks it an epic (`queue::epic`).
 /// `factory_status` is read first: when it cannot be read, nothing changes.
-/// The factory gets the whole ranking by `tehas order set --only`, so an
-/// issue the rule holds back does not start. No label of order is written
-/// or read.
+/// The open tickets are read through the board as the factory's account,
+/// taking a read kept at most [`OPEN_REUSE`] seconds; a ticket that did not
+/// read is left out of the view alone, never read as closed, and a marker
+/// naming it still holds. The factory gets the whole ranking by `tehas
+/// order set --only`, so an issue the rule holds back does not start. No
+/// mark of order is written or read.
 pub async fn sync(
-    gh: &Gh,
+    q: &QueueSite,
     mcp: &mcp::Client,
     repo: &str,
     order: &Order,
@@ -2406,43 +2337,48 @@ pub async fn sync(
         Ok(d) => (Some(d), None),
         Err(why) => (None, Some(why)),
     };
-    let issues = gh.issues(repo).await?;
-    let mut view = view_live(&issues, repo, rules.reserved, rules.markers, live.as_ref());
-    view.releases = releases(&issues, rules.milestones);
-    refreshes_asked(&mut view, &issues, rules.refreshes);
-    // The label is for people: `view` already reads these issues as epics.
+    let work = open_work(q, OPEN_REUSE)
+        .await
+        .map_err(|o| outcome_says("the open tickets' read", &o))?;
+    let (items, unread) = split_work(&work);
+    let unread_numbers: BTreeSet<u64> = unread.keys().copied().collect();
+    let mut view = view_live(
+        &items,
+        repo,
+        rules.reserved,
+        rules.markers,
+        live.as_ref(),
+        &unread_numbers,
+    );
+    view.releases = releases(&items, rules.milestones);
+    refreshes_asked(&mut view, &items, rules.refreshes);
+    // The mark is for people: `view` already reads these tickets as epics.
     // A write that fails is retried on the next sync and keeps nothing else
     // from being put in step.
-    let mut labelled = Vec::new();
-    let mut unlabelled = Vec::new();
-    for n in issues
+    let to_mark: Vec<u64> = items
         .iter()
         .filter(|i| epic_to_label(i))
-        .filter_map(|i| i["number"].as_u64())
-    {
-        match gh.add_label(repo, n, EPIC).await {
+        .filter_map(number)
+        .collect();
+    let mut labelled = Vec::new();
+    let mut unlabelled = Vec::new();
+    for (n, did) in mark_epics(q, to_mark).await {
+        match did {
             Ok(()) => labelled.push(n),
-            Err(why) => {
-                // A spent rate limit refuses the rest too: say it once, and
-                // the next sync labels them.
-                let spent = github_client::limit::is_spent(&why);
-                unlabelled.push(format!("#{n} could not be labelled {EPIC}: {why}"));
-                if spent {
-                    break;
-                }
-            }
+            Err(o) => unlabelled.push(outcome_says(&format!("#{n} could not be marked {EPIC}"), &o)),
         }
     }
     // An issue the stored order has not met yet still gets a place in it.
     let order = queue::reconcile(order, &view);
-    let mut paths = issue_paths(&issues);
+    let mut paths = issue_paths(&items);
     let refreshed: BTreeSet<u64> = view.refreshing.values().copied().collect();
-    let (files, files_unread) = match gh.pull_files(repo, &refreshed).await {
+    let (files, files_unread) = match pull_files(q, &refreshed).await {
         Ok(f) => (f, None),
-        Err(e) => (
+        Err(o) => (
             BTreeMap::new(),
-            Some(format!(
-                "the files of the pull requests being refreshed could not be read, so each counts as changing every path an issue names: {e}"
+            Some(outcome_says(
+                "the files of the pull requests being refreshed could not be read, so each counts as changing every path an issue names",
+                &o,
             )),
         ),
     };
@@ -2452,9 +2388,9 @@ pub async fn sync(
         decided,
         first: picked.ranked.first().copied(),
         free: running < rules.lanes,
-        updated: issues
+        updated: items
             .iter()
-            .filter_map(|i| Some((i["number"].as_u64()?, i["updatedAt"].as_str()?.to_owned())))
+            .filter_map(|i| Some((number(i)?, i.ticket.digest.updated.secs().to_string())))
             .collect(),
     });
     if stalls.stalled() != rules.stalls.stalled() {
@@ -2463,21 +2399,25 @@ pub async fn sync(
     let shown = send_order(
         rules.orders,
         &picked,
-        reserved_starts(&issues, rules.reserved),
+        reserved_starts(&items, rules.reserved),
     )
     .await?;
     let next = picked.first(rules.lanes, running);
     let tickets = match rules.managed {
-        Some(_) => ticket_reads(&issues, &view),
+        Some(_) => ticket_reads(&items, &view),
         None => Vec::new(),
     };
-    let created = issues
+    let created = items
         .iter()
-        .filter_map(|i| Some((i["number"].as_u64()?, created(i)?)))
+        .filter_map(|i| Some((number(i)?, created(i))))
         .collect();
-    let open = issues
+    let unread = unread
         .into_iter()
-        .filter_map(|i| Some((i["number"].as_u64()?, i)))
+        .map(|(n, o)| (n, outcome_says(&format!("#{n} could not be read"), &o)))
+        .collect();
+    let open = items
+        .into_iter()
+        .filter_map(|i| Some((number(&i)?, i)))
         .collect();
     Ok(SyncReport {
         view,
@@ -2495,6 +2435,8 @@ pub async fn sync(
         running,
         created,
         open,
+        unread,
+        work,
     })
 }
 
@@ -2520,37 +2462,3 @@ pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
     settings::write_atomic(&dir.join("hosts.yml"), hosts.as_bytes(), 0o600)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// What the fields pass takes as a full window of comments is what the
-    /// queue's read asks for.
-    #[test]
-    fn the_comment_window_is_the_one_the_read_asks_for() {
-        let asked = format!("comments(last: {COMMENTS_READ})");
-        assert!(ISSUES_QUERY.contains(&asked), "{asked}");
-    }
-
-    /// The window's start as `since` takes it, and the reading back of
-    /// GitHub's own times: the two must be the same shape, and each is the
-    /// inverse of the other. The strings themselves are fixed once by
-    /// `epoch_of` above, so this test only asks that writing reads back and
-    /// that a second no date names is refused.
-    #[test]
-    fn github_times_are_written_as_they_are_read() {
-        for t in [0i64, 1_793_277_005, 1_793_683_200] {
-            assert_eq!(
-                epoch_of(&github_stamp(t).unwrap()),
-                Some(u64::try_from(t).unwrap()),
-                "{t}"
-            );
-        }
-        // A clock past the last year chrono can name a date of this shape. A
-        // window before the epoch is not refused here - it stamps a date, as
-        // any second does - and is not what the reader is ever given: the pass
-        // takes the clock as a `u64` of seconds since the epoch, so its window
-        // is a signed second no earlier than the epoch minus the window.
-        assert_eq!(github_stamp(i64::MAX), None);
-    }
-}

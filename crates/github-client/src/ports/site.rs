@@ -67,7 +67,7 @@ use tehas_ports::{
 };
 use tokio::runtime::Handle as Runtime;
 
-use super::board::Work;
+use super::board::{KeptReads, Work};
 use super::board_cache::{BoardCache, Steady};
 use super::health::{self, Watch};
 use super::issue_reads::Items;
@@ -118,6 +118,9 @@ pub(crate) struct Options {
     /// The ledger and the notices of the program's trust domain, with the
     /// clock the ledger reads. None: the site keeps its holds alone.
     pub(crate) health: Option<Health>,
+    /// The board cache the site shares with the program's other sites.
+    /// None: one of its own.
+    pub(crate) board_cache: Option<Arc<BoardCache>>,
 }
 
 /// What a site keeps GitHub's health through: its trust domain's ledger,
@@ -146,6 +149,7 @@ impl Options {
             bot: None,
             operator: None,
             health: None,
+            board_cache: None,
         }
     }
 }
@@ -292,6 +296,10 @@ impl std::fmt::Debug for People {
 pub struct Program {
     health: Health,
     tokens: Arc<dyn TokenStore>,
+    /// The board cache every site of the program shares, so a write
+    /// through one (a person's press) drops what another (the sync) kept
+    /// of the same project: its keys hold the project and the reader.
+    board_cache: Arc<BoardCache>,
 }
 
 impl Program {
@@ -306,6 +314,7 @@ impl Program {
                 clock,
             },
             tokens: Arc::new(Tokens::new()),
+            board_cache: Arc::new(BoardCache::new(Arc::new(Steady::new()))),
         }
     }
 
@@ -335,12 +344,72 @@ impl Program {
             options.api = api.to_owned();
         }
         options.bot = bot;
-        options.tokens = Arc::clone(&self.tokens);
-        options.health = Some(self.health.clone());
-        let site = GitHub::new(options)?;
+        let site = self.site_of(options)?;
         let covers = Covers::Site(site.shared.site.clone());
         let site: Arc<dyn Site> = site;
         Ok((site, covers))
+    }
+
+    /// The site of `repo` for the workshop's sync, as `app_site` builds
+    /// it, and its `KeptReads`, the reuse of a recent read of the open
+    /// work (I4 slice 18).
+    pub fn queue_site(
+        &self,
+        agent: &'static str,
+        repo: &str,
+        app: App,
+        api: Option<&str>,
+        bot: Option<u64>,
+    ) -> Result<(Arc<dyn Site>, KeptReads), String> {
+        let keyring = Arc::new(Keyring::new(|_: &PersonKey, _: Option<&str>| {}));
+        let mut options = Options::new(agent, repo, keyring);
+        options.app = Some(app);
+        if let Some(api) = api {
+            options.api = api.to_owned();
+        }
+        options.bot = bot;
+        let site = self.site_of(options)?;
+        let kept = KeptReads::new(Arc::clone(&site));
+        let site: Arc<dyn Site> = site;
+        Ok((site, kept))
+    }
+
+    /// The site of `repo` for a program that acts as the App and as the
+    /// people signed in to it, as `person_site` builds it, wired to the
+    /// program's ledger, notices, tokens and board cache (I4 slice 18).
+    pub fn person_site(
+        &self,
+        agent: &'static str,
+        repo: &str,
+        app: App,
+        api: Option<&str>,
+        bot: Option<u64>,
+        people: &People,
+    ) -> Result<Arc<dyn Site>, String> {
+        let mut options = Options::new(agent, repo, Arc::clone(&people.keyring));
+        options.app = Some(app);
+        if let Some(api) = api {
+            options.api = api.to_owned();
+        }
+        options.bot = bot;
+        let site: Arc<dyn Site> = self.site_of(options)?;
+        Ok(site)
+    }
+
+    /// The site of `options` on what the program's sites share.
+    fn site_of(&self, mut options: Options) -> Result<Arc<GitHub>, String> {
+        options.tokens = Arc::clone(&self.tokens);
+        options.health = Some(self.health.clone());
+        options.board_cache = Some(Arc::clone(&self.board_cache));
+        GitHub::new(options)
+    }
+}
+
+#[cfg(test)]
+impl Program {
+    /// The board cache the program's sites share.
+    pub(crate) fn board_cache(&self) -> &Arc<BoardCache> {
+        &self.board_cache
     }
 }
 
@@ -451,7 +520,9 @@ impl GitHub {
             wire,
             pass: options.pass,
             sign_in_client: options.sign_in_client,
-            board_cache: Arc::new(BoardCache::new(Arc::new(Steady::new()))),
+            board_cache: options
+                .board_cache
+                .unwrap_or_else(|| Arc::new(BoardCache::new(Arc::new(Steady::new())))),
             bot: Mutex::new(options.bot),
             operator: options.operator,
             meter: Mutex::default(),

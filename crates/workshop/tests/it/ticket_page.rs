@@ -906,7 +906,9 @@ fn synced_as_github(s: &Server, numbers: &[u64]) {
         .iter()
         .map(|&n| (n, s.fake.issues.lock().unwrap()[&n].clone()))
         .collect();
-    s.app.board().open_read(MANAGED, open);
+    s.app
+        .board()
+        .open_read(MANAGED, crate::ports_fake::open_items(open));
 }
 
 #[tokio::test]
@@ -918,8 +920,9 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
         vec![comment("teammate", "A comment from GitHub.")],
     ));
     synced_as_github(&s, &[398]);
-    // The first view paints from the ticket as a page last read it (the
-    // sync's copy is no board read until slice 18): this say reads it.
+    // The first view paints from the ticket as a page last read it, else
+    // as the sync read it (the board's WorkItem since slice 18): this say
+    // reads it.
     s.say(&s.janit, 398, "Kept in the workshop").await;
     s.fake.hold(true);
     let mut stream = s.stream(&s.janit, 398).await;

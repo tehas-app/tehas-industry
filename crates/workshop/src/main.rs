@@ -761,7 +761,35 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let gh = Arc::new(r.gh);
+    // One program: the ticket pages' sites and the sync's share its ledger
+    // under the state folder, its notices, its tokens and its board cache,
+    // so one outage or spent pool holds both and is said once.
+    let program = github_client::ports::Program::new(&s.state);
+    let mut queues = BTreeMap::new();
+    for f in &r.factories {
+        match program.queue_site(
+            TICKETS_AGENT,
+            &f.c.repo,
+            r.app.clone(),
+            r.github_api.as_deref(),
+            None,
+        ) {
+            Ok((site, kept)) => {
+                queues.insert(
+                    f.c.repo.clone(),
+                    workshop_sync::github::QueueSite {
+                        site,
+                        kept: Some(kept),
+                    },
+                );
+            }
+            Err(e) => {
+                eprintln!("industry-workshop: {}: the queue's site: {e}", f.c.name);
+                return ExitCode::from(78);
+            }
+        }
+    }
+    let gh = Arc::new(r.gh.with_queues(queues.clone()));
     // The workshop acts as the App, whose login is what GitHub says it is.
     let login = match gh.login().await {
         Ok(l) => l,
@@ -893,6 +921,7 @@ async fn serve(s: Serve) -> ExitCode {
                 milestones,
                 login: login.clone(),
                 mcp,
+                queue: queues[&c.repo].clone(),
                 ordering,
                 index,
                 of,
@@ -938,7 +967,7 @@ async fn serve(s: Serve) -> ExitCode {
     let people = github_client::ports::People::new();
     let mut ticket_sites = BTreeMap::new();
     for (w, _) in &watched {
-        match github_client::ports::person_site(
+        match program.person_site(
             TICKETS_AGENT,
             &w.repo,
             r.app.clone(),
@@ -1031,12 +1060,10 @@ async fn serve(s: Serve) -> ExitCode {
         tokio::spawn(watch::keep_queue(
             Arc::clone(&app),
             Arc::clone(&store),
-            Arc::clone(&gh),
             Arc::clone(&w),
         ));
         tokio::spawn(watch::keep_achievements(
             Arc::clone(&app),
-            Arc::clone(&gh),
             history.clone(),
             w,
             r.scrub.clone(),

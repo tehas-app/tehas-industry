@@ -1684,7 +1684,10 @@ Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 ## Log
 
 Append a line per event: the fork, each step's pull requests, each port
-of main, each grade.
+of main, each grade. A pull request may write its line as a file of its
+own instead, `docs/plans/log.d/<pr>.md` or `docs/plans/log.d/<branch>.md`
+(the branch's name with `-` for `/`), one table row, so two pull requests
+never meet on this table; the rows there are read with it, by date.
 
 | Date | What | Commit or PR |
 | --- | --- | --- |

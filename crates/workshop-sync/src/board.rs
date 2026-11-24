@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use queue::View;
-use serde_json::Value;
 use tokio::sync::{Notify, broadcast};
 use wire::status::View as Status;
 use wire::usage::{Answer, LIVE_SECONDS, LiveLine};
@@ -117,7 +116,7 @@ impl Board {
 
     /// The open issues the last sync of `factory` read, by number, for the
     /// first view of a ticket page.
-    pub fn open_read(&self, factory: &str, open: BTreeMap<u64, Value>) {
+    pub fn open_read(&self, factory: &str, open: BTreeMap<u64, tehas_ports::WorkItem>) {
         if let Some(tab) = self.tabs.get(factory) {
             lock(&tab.synced).open = open;
         }
@@ -348,7 +347,7 @@ pub struct Synced {
     pub running: u32,
     /// Each open issue as the last sync read it: a ticket page's first view
     /// is built from it with no call to GitHub.
-    pub open: BTreeMap<u64, Value>,
+    pub open: BTreeMap<u64, tehas_ports::WorkItem>,
     /// When the sync under way began its read, and when the one that gave
     /// `view` began: what the milestones pass changed after it is not in
     /// `view`.

@@ -67,6 +67,13 @@
 //! from `Handles`; and a person's or given credential GitHub refuses on
 //! any port is dropped at once (`Handle::exchange`), so the next handle
 //! for it answers `SignedOut` with no request.
+//!
+//! Slice 18, the workshop's queue: `Program::person_site` and
+//! `Program::queue_site`, so a workshop's ticket pages and its sync share
+//! one ledger, one set of notices and one board cache; `KeptReads`, the
+//! sync's reuse of a kept read of the open work; the callers
+//! `WORKSHOP_SYNC` and `WORKSHOP_ACHIEVEMENTS`; and `milestone_of`, the
+//! adapter's reading of a 1.0 milestone number as a target.
 #![cfg_attr(
     not(test),
     expect(
@@ -128,7 +135,11 @@ pub(crate) use wire::Fault;
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
 pub use bridge::{Handles, blocking_on as blocking, off_runtime};
-pub use callers::{ENGINEER, FILE_ISSUE, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_PAGE};
+pub use board::KeptReads;
+pub use callers::{
+    ENGINEER, FILE_ISSUE, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
+    WORKSHOP_PAGE, WORKSHOP_SYNC,
+};
 pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
@@ -140,6 +151,19 @@ pub use site::{People, Program, app_site, operator_site, person_site};
 /// it before any request, so such a text is refused with nothing sent.
 pub fn holds_marker(text: &str) -> bool {
     marker_write::foreign_text(text)
+}
+
+/// The number of the milestone a target names on GitHub, where a target is
+/// a milestone and its id that number (`link_writes`): for a 1.0 store,
+/// and the milestones' pass, which still keep milestones by number, so the
+/// consumer never parses a target's id itself. None for an id that is no
+/// such number.
+pub fn milestone_of(target: &tehas_ports::TargetId) -> Option<u64> {
+    let text = target.as_str();
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) || text.starts_with('0') {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// Whether a title GitHub answered is the title sent, as the adapter's
