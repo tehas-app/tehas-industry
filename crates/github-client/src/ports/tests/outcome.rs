@@ -309,6 +309,8 @@ fn a_request_with_no_whole_answer_says_whether_it_went_out() {
                 sent: Sent::No,
             },
         ),
+        (Fault::BadToken, Outcome::SignedOut),
+        (Fault::Unbuilt, Outcome::Refused(Refusal::Invalid)),
         (
             Fault::Lost,
             Outcome::Unavailable {
@@ -415,6 +417,8 @@ fn each_kind_of_request_draws_on_its_pools() {
             &[Pool::Calls],
         ),
     ];
+    // GitHub's GraphQL endpoint, pinned once: the rows above build on it.
+    assert_eq!(GRAPHQL, "/graphql");
     for (method, path, mutation, kind, pools) in table {
         let asked = Asked::of(&method, &path, mutation);
         assert_eq!(asked, kind, "{method} {path}");

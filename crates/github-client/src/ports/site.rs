@@ -22,7 +22,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{
     AccountId, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
@@ -221,15 +221,26 @@ impl GitHub {
     /// The deadline of a handle or a pass made now: the site's pass length
     /// from now, or this view's `until` when that comes first. `until` is
     /// a time of the site's clock, in seconds; one at or before now is a
-    /// deadline already past.
+    /// deadline already past. The time left is read below the second, so
+    /// a handle never runs past `until`, and held to the pass length
+    /// before it is added, so a far `until` cannot overflow.
     pub(crate) fn deadline(&self) -> Instant {
         let now = Instant::now();
-        let pass = now + self.shared.pass;
         let Some(until) = self.until else {
-            return pass;
+            return now + self.shared.pass;
         };
-        let left = u64::try_from(until.secs().saturating_sub(net::now())).unwrap_or(0);
-        pass.min(now + Duration::from_secs(left))
+        let left = match u64::try_from(until.secs()) {
+            // Before the clock's epoch: long past.
+            Err(_) => Duration::ZERO,
+            Ok(secs) => match UNIX_EPOCH.checked_add(Duration::from_secs(secs)) {
+                // Past any time the clock can hold: the pass ends first.
+                None => self.shared.pass,
+                Some(at) => at
+                    .duration_since(SystemTime::now())
+                    .unwrap_or(Duration::ZERO),
+            },
+        };
+        now + left.min(self.shared.pass)
     }
 
     /// An identity handle bound to `deadline`.
@@ -390,6 +401,8 @@ impl Handle {
     /// the caller to read with `outcome::of`; a spent budget it names is
     /// held from here on.
     pub(crate) fn exchange(&mut self, asked: Asked, ask: Ask, holder: &Holder) -> Got<Answer> {
+        // The deadline answers before a hold: a call past it is a timeout.
+        self.within()?;
         let now = net::now();
         let pools = asked.pools();
         if let Some((pool, until)) = self.shared.held(holder, pools, now) {

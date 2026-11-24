@@ -3,6 +3,7 @@
 //! token too; and health's law of that deadline, run against the view.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tehas_ports::fake::NoticeLog;
 use tehas_ports::laws::{self, health::Wiring};
@@ -101,6 +102,25 @@ async fn a_view_before_its_deadline_answers_and_shares_the_meter() {
         !r.site.meter().is_empty(),
         "the view counts in the site's meter"
     );
+}
+
+#[tokio::test]
+async fn a_views_deadline_never_falls_after_until() {
+    let r = rig(|_| {});
+    let until = from_now(1);
+    // `until` is a whole second of the clock, so it is at most a second
+    // from now: the deadline, read below the second, is no later.
+    let latest = Instant::now() + Duration::from_secs(1);
+    assert!(r.site.until_at(until).deadline() <= latest);
+}
+
+#[tokio::test]
+async fn a_far_until_answers_as_the_site_itself() {
+    let r = rig(|_| {});
+    let far = r.site.until_at(At::new(i64::MAX));
+    assert!(far.deadline() <= r.site.deadline());
+    let answer = token_of_view(&r.site, far, Actor::Ours(Scope::Full)).await;
+    assert_eq!(answer, Ok(()));
 }
 
 #[tokio::test]

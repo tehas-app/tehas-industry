@@ -170,3 +170,19 @@ async fn a_handle_called_on_a_runtime_thread_fails_the_debug_assertion() {
         .expect("a handle");
     let _ = h.token(Scope::Full);
 }
+
+/// A person's token read with a trailing newline cannot be a header: the
+/// request is never built, and that is no outage of GitHub's to wait out.
+#[tokio::test]
+async fn a_credential_no_header_can_hold_is_signed_out_not_an_outage() {
+    let r = rig(|_| {});
+    r.keyring
+        .person(PersonKey::new("s1"), "someone", Secret::new("ghu_x\n"));
+    let me = blocking(&r.site, C, |h| {
+        h.identity(&Actor::Person(PersonKey::new("s1")))?.me()
+    })
+    .await;
+    assert_eq!(me.map(|_| ()), Err(Outcome::SignedOut));
+    assert_eq!(r.requests(), 0);
+    assert!(r.site.meter().is_empty(), "nothing went out to count");
+}

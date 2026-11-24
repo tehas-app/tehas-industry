@@ -26,6 +26,12 @@ pub(crate) enum Fault {
     Past,
     /// No connection was made (refused, or no address): nothing was sent.
     NotSent,
+    /// The credential cannot be written in a header, as one that ends in
+    /// a newline: nothing was sent.
+    BadToken,
+    /// The request could not be built here, as a path that is no URI:
+    /// nothing was sent.
+    Unbuilt,
     /// The connection failed after the request may have gone out.
     Lost,
     /// No whole answer in time, after it went out.
@@ -159,7 +165,7 @@ impl Live {
             .header("x-github-api-version", "2022-11-28");
         if let Some(token) = &ask.token {
             let mut auth = header::HeaderValue::from_str(&format!("Bearer {}", token.expose()))
-                .map_err(|_| Fault::NotSent)?;
+                .map_err(|_| Fault::BadToken)?;
             auth.set_sensitive(true);
             req = req.header(header::AUTHORIZATION, auth);
         }
@@ -171,7 +177,7 @@ impl Live {
         }
         let req: Request<Full<Bytes>> = req
             .body(Full::new(Bytes::from(ask.body.clone().unwrap_or_default())))
-            .map_err(|_| Fault::NotSent)?;
+            .map_err(|_| Fault::Unbuilt)?;
         self.rt.block_on(self.http.exchange_within(req, within))
     }
 }

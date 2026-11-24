@@ -63,6 +63,9 @@ pub(crate) fn of_fault(fault: Fault) -> Outcome {
             why: Passing::Unreachable,
             sent: Sent::No,
         },
+        // A fault of this side, not of GitHub: never an outage to wait out.
+        Fault::BadToken => Outcome::SignedOut,
+        Fault::Unbuilt => Outcome::Refused(Refusal::Invalid),
         Fault::Lost => Outcome::Unavailable {
             why: Passing::Unreachable,
             sent: Sent::Maybe,
