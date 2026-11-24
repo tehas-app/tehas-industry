@@ -1,12 +1,12 @@
 //! A factory's pull requests awaiting review, which count against its `wip`
-//! beside its running cycles (tehas-industry#820). The loop reads them from
-//! GitHub as the industry's App, outside the decision, which stays pure
-//! (AGENTS.md rule 4): [`count`] decides from GitHub's answer with no
-//! network, clock or files, and [`Reader`] asks.
+//! beside its running cycles (tehas-industry#820). The loop reads them
+//! through tehas's ports as the factory's own account, outside the
+//! decision, which stays pure (AGENTS.md rule 4): [`count`] decides from
+//! the read with no network, clock or files, and [`Reader`] asks.
 //!
-//! A pull request awaits review when a person has to act on it: the labels
-//! of the pull request and of the issue its branch names say so, as the
-//! factory's own title marks do (`queue::pull`).
+//! A pull request awaits review when a person has to act on it: the marks
+//! of the pull request and of the issue its branch names say so, as
+//! `queue::pull` reads them for the factory's own state labels.
 //!
 //! A count is read every [`EVERY`], but the factory's running cycles are
 //! read every turn. A cycle that ends between two reads leaves `running`
@@ -20,20 +20,32 @@
 //! (`control::refresh`, tehas-industry#821): industry schedules every managed
 //! factory's refreshes, so each is read whether or not it sets a `wip`.
 //! For the overlap hold (tehas-industry#824) it reads each pull request's
-//! changed files and its issues' bodies, and, for a factory whose
-//! refreshes industry schedules, the bodies of the issues that run or the
-//! start order lets start ([`bodies_query`]).
+//! changed files and the bodies of the issues it closes, and, for a factory
+//! whose refreshes industry schedules, the bodies of the issues that run or
+//! the start order lets start.
+//!
+//! What the port cannot answer whole is never read as less: a list past
+//! [`PULLS_MAX`], an answer that changed while it was read or one that could
+//! not be read is no count, never a count of what was seen; a pull request
+//! past [`FILES_MAX`] files is read as one that may change anything; a merge
+//! state the site has not worked out is neither a conflict nor mergeable.
+//! A credential the site refuses (`SignedOut`, `Forbidden`) is forgotten
+//! once through the program's `TokenStore`, and that factory's read stops
+//! there: no other credential is tried.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::control::refresh::{Closing, Mergeable, Pull};
+use crate::control::refresh::{Closing, Open};
 use decision::Seconds;
-use github_client::Client;
-use queue::pull::{self, Mark};
-use queue::ticket::label::{AWAITING_MERGE, REFRESHING, RUNNING};
-use serde_json::{Value, json};
+use futures_util::future::BoxFuture;
+use queue::pull;
 use settings::Settings;
+use tehas_ports::{
+    Actor, At, BlueprintNo, Bound, Caller, ChangeAsk, ChangeFilter, ChangeItem, Covers, Depth, Got,
+    Mark, Outcome, Passing, Scope, Site, State, TokenStore, Unread,
+};
 
 /// How often a factory's pull requests are read again. A read costs GitHub
 /// points, and the count moves only when a person or a cycle acts.
@@ -41,18 +53,24 @@ pub const EVERY: Seconds = 120;
 /// A count older than this is no count: with a `wip` set, the factory then
 /// starts nothing new until a read answers again.
 pub const STALE_AFTER: Seconds = 3 * EVERY;
-/// The longest one turn waits on GitHub for the reads, well under the
-/// loop's period: the limits go out after it, and a GitHub that does not
-/// answer must not let them expire.
+/// The longest one turn's reads take, well under the loop's period: the
+/// limits go out after it, and a code host that does not answer must not
+/// let them expire. It is the deadline of every handle the turn makes
+/// (`Site::until`): past it a call answers a timeout with no request.
 pub const WITHIN: Duration = Duration::from_secs(10);
+/// How much longer than [`WITHIN`] a turn waits on a pass whose handles
+/// should all have stopped, before it reads that pass as timed out: a
+/// pass that overruns its deadline never holds the limits back.
+const OVERRUN: Duration = Duration::from_secs(5);
 /// The most open pull requests one read takes. Past it nothing is counted:
 /// a half-read answer would hide a pull request awaiting review.
-pub const PULLS_MAX: u64 = 100;
-/// The open pull requests one page of the read asks for. Each one asks for
-/// the labels of the five issues it closes, which GitHub prices by the
-/// page's size whatever the page holds: a page of 25 costs a quarter of one
-/// of 100, and a factory seldom has more open.
-pub const PAGE_MAX: u64 = 25;
+pub const PULLS_MAX: u32 = 100;
+/// The most changed files of one pull request a read takes. Past it the
+/// pull request may change anything ([`Open::all_files`]).
+pub const FILES_MAX: u32 = 100;
+
+/// Who the loop reads as: the factory's own account, narrowed to reads.
+const AS: Actor = Actor::Ours(Scope::Read);
 
 /// One read of a factory's pull requests awaiting review.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +84,7 @@ pub struct Read {
     pub ran: BTreeSet<u64>,
     /// The open pull requests the read saw, for the refresh scheduler. None
     /// when the count is none.
-    pub pulls: Vec<Pull>,
+    pub pulls: Vec<Open>,
     /// The paths the body of each issue that ran or that the start order
     /// let start names, when the read was made: the refresh scheduler's
     /// overlap hold reads them. An issue not here was not read.
@@ -118,256 +136,111 @@ pub fn unread_why(read: Option<&Read>, now: Seconds) -> String {
     }
 }
 
-/// The most changed files of one pull request a read takes. Past it the
-/// pull request may change anything ([`Pull::all_files`]).
-pub const FILES_MAX: u64 = 100;
-
-/// The query [`count`] reads: the repository's open pull requests, the first
-/// page, with their labels and those of the issues they close, their
-/// changed files and those issues' bodies.
-pub fn query(repo: &str) -> Result<Value, String> {
-    query_after(repo, None)
-}
-
-/// The page of [`query`] after the cursor `after`, the first page with none.
-/// Oldest first, so a pull request opened while the pages are read comes
-/// last.
-pub fn query_after(repo: &str, after: Option<&str>) -> Result<Value, String> {
-    let (owner, name) = github_client::split_repo(repo)?;
-    let text = format!(
-        "query($owner: String!, $name: String!, $after: String) {{
-  repository(owner: $owner, name: $name) {{
-    pullRequests(states: OPEN, first: {PAGE_MAX}, after: $after, orderBy: {{field: CREATED_AT, direction: ASC}}) {{
-      totalCount
-      pageInfo {{ hasNextPage endCursor }}
-      nodes {{
-        number headRefName headRefOid mergeable isCrossRepository isDraft
-        author {{ login }}
-        labels(first: 30) {{ nodes {{ name }} }}
-        files(first: {FILES_MAX}) {{ totalCount nodes {{ path }} }}
-        closingIssuesReferences(first: 5) {{ nodes {{ number body labels(first: 30) {{ nodes {{ name }} }} }} }}
-      }}
-    }}
-  }}
-}}"
-    );
-    Ok(json!({"query": text, "variables": {"owner": owner, "name": name, "after": after}}))
-}
-
-/// The cursor of the page after `page`, GitHub's `data` for [`query_after`],
-/// when there is one to read: GitHub says there is, the pages read so far
-/// (`read`, this one with them) are fewer than its `totalCount`, and that is
-/// within [`PULLS_MAX`]. Past it, [`count`] says why there is no count.
-pub fn next_page(page: &Value, read: usize) -> Option<String> {
-    let list = &page["repository"]["pullRequests"];
-    let total = list["totalCount"].as_u64()?;
-    let more = list["pageInfo"]["hasNextPage"].as_bool() == Some(true);
-    let read = u64::try_from(read).ok()?;
-    if !more || read >= total || total > PULLS_MAX {
-        return None;
-    }
-    list["pageInfo"]["endCursor"].as_str().map(str::to_owned)
-}
-
-/// The pages of one read as one answer: the first page's `totalCount` with
-/// every page's pull requests, so [`count`] and [`pulls`] read it as they
-/// read one page. Each later page's count is kept beside it, so a list that
-/// changed between pages reads as no count.
-pub fn joined(pages: Vec<Value>) -> Value {
-    let mut pages = pages.into_iter();
-    let Some(mut first) = pages.next() else {
-        return json!({"repository": null});
-    };
-    let total = first["repository"]["pullRequests"]["totalCount"].clone();
-    for p in pages {
-        let list = &p["repository"]["pullRequests"];
-        if list["totalCount"] != total {
-            first["repository"]["pullRequests"]["changed"] = json!(true);
-        }
-        let more = list["nodes"].as_array().cloned().unwrap_or_default();
-        if let Some(nodes) = first["repository"]["pullRequests"]["nodes"].as_array_mut() {
-            nodes.extend(more);
-        }
-    }
-    first
-}
-
-/// The query of the bodies of `issues`, one field each, or None when there
-/// are none to read. Separate from [`query`], so an issue that cannot be
-/// read never costs a factory its count.
-pub fn bodies_query(repo: &str, issues: &BTreeSet<u64>) -> Result<Option<Value>, String> {
-    let (owner, name) = github_client::split_repo(repo)?;
-    if issues.is_empty() {
-        return Ok(None);
-    }
-    let fields: String = issues
-        .iter()
-        .map(|n| format!("    i{n}: issue(number: {n}) {{ number body }}\n"))
-        .collect();
-    let text = format!(
-        "query($owner: String!, $name: String!) {{
-  repository(owner: $owner, name: $name) {{
-{fields}  }}
-}}"
-    );
-    Ok(Some(
-        json!({"query": text, "variables": {"owner": owner, "name": name}}),
-    ))
-}
-
-/// The paths each issue's body names, from GitHub's `data` for
-/// [`bodies_query`]. An issue GitHub gave no body for is left out.
-pub fn bodies(data: &Value) -> BTreeMap<u64, Vec<String>> {
-    data["repository"]
-        .as_object()
-        .into_iter()
-        .flat_map(|m| m.values())
-        .filter_map(|i| {
-            let n = i["number"].as_u64()?;
-            let body = i["body"].as_str()?;
-            Some((n, queue::paths::paths(body)))
-        })
-        .collect()
-}
-
-fn nodes(v: &Value) -> &[Value] {
-    v["nodes"].as_array().map_or(&[], Vec::as_slice)
-}
-
-fn names(v: &Value) -> impl Iterator<Item = &str> {
-    nodes(&v["labels"])
-        .iter()
-        .filter_map(|l| l["name"].as_str())
-}
-
-/// Whether a failed read's `why` says GitHub refused the App's kept
-/// installation or token (a 401, or no installation or token given). The
-/// [`Reader`] then forgets them for that owner, to look up and mint again
-/// at the next read; any other failure keeps them.
-pub fn refused(why: &str) -> bool {
-    why.contains("answered 401") || why.contains("did not give the App's installation")
-}
-
-/// Whether a person has to act on a pull request with `labels` (its own and
+/// Whether a person has to act on a pull request with `marks` (its own and
 /// its issue's): a stopped cycle that needs someone, or work done whose
 /// review and merge wait on a person. One a cycle or a refresh works on is
-/// in progress already, and counts as a running cycle.
-pub fn awaits_review(labels: &BTreeSet<&str>) -> bool {
-    if pull::mark(labels, labels) == Mark::Halt {
-        return true;
-    }
-    !labels.contains(RUNNING) && !labels.contains(REFRESHING) && labels.contains(AWAITING_MERGE)
+/// in progress already, and counts as a running cycle (`queue::pull::mark`'s
+/// rule, on marks).
+pub fn awaits_review(marks: &[&Mark]) -> bool {
+    let has = |st: State| marks.contains(&&Mark::State(st));
+    !in_progress(marks) && (has(State::NeedsPerson) || has(State::AwaitingMerge))
 }
 
-/// How many of `login`'s pull requests from a cycle's branch await review,
-/// from GitHub's `data` for [`query`], its pages [`joined`]. A list longer
-/// than [`PULLS_MAX`], or pages that do not add up to GitHub's count, is an
-/// error, not a count of what the pages happened to hold.
-pub fn count(data: &Value, login: &str) -> Result<u32, String> {
-    let list = &data["repository"]["pullRequests"];
-    if list.is_null() {
-        return Err("GitHub did not answer for the repository".to_owned());
-    }
-    let total = list["totalCount"]
-        .as_u64()
-        .ok_or("GitHub gave no count of open pull requests")?;
-    if total > PULLS_MAX {
+/// A cycle or a refresh works on it.
+fn in_progress(marks: &[&Mark]) -> bool {
+    marks.contains(&&Mark::State(State::Running))
+        || marks.contains(&&Mark::State(State::Refreshing))
+}
+
+/// How many of the factory's own pull requests from a cycle's branch await
+/// review, among `pulls`, the whole list one read gave ([`open_of`]). A
+/// list that holds one pull request twice is an error, not a count.
+pub fn count(pulls: &[Open]) -> Result<u32, String> {
+    let numbers: BTreeSet<u64> = pulls.iter().map(|p| p.number).collect();
+    if numbers.len() != pulls.len() {
         return Err(format!(
-            "{total} open pull requests, more than the {PULLS_MAX} one read takes"
-        ));
-    }
-    // Pages that do not add up to the count were read while the list
-    // changed: one may be missing, and a missing one may await review.
-    let numbers: BTreeSet<u64> = nodes(list)
-        .iter()
-        .filter_map(|p| p["number"].as_u64())
-        .collect();
-    if list["changed"] == json!(true)
-        || u64::try_from(numbers.len()).ok() != Some(total)
-        || nodes(list).len() != numbers.len()
-    {
-        return Err(format!(
-            "the open pull requests changed while they were read ({} read of {total})",
-            numbers.len()
+            "the open pull requests changed while they were read ({} read of {})",
+            numbers.len(),
+            pulls.len()
         ));
     }
     let mut n = 0u32;
-    for p in nodes(list) {
-        let Some(issue) = pull::issue_of(p["headRefName"].as_str().unwrap_or_default()) else {
+    for p in pulls {
+        let Some(issue) = pull::issue_of(&p.branch) else {
             continue;
         };
-        if !queue::login::same_login(p["author"]["login"].as_str().unwrap_or_default(), login) {
+        if !p.by_bot {
             continue;
         }
-        let mut labels: BTreeSet<&str> = names(p).collect();
-        // The issue's labels only where the branch names it, so they never
-        // mix with another issue's.
-        match nodes(&p["closingIssuesReferences"])
+        let mut marks: Vec<&Mark> = p.marks.iter().collect();
+        // The issue's marks only where the branch names it, so they never
+        // mix with another issue's, and only where they were read.
+        match p
+            .closes
             .iter()
-            .find(|i| i["number"].as_u64() == Some(issue))
+            .find(|c| c.number == issue)
+            .filter(|_| p.closes_read)
         {
-            Some(i) => labels.extend(names(i)),
-            // Not linked, or past the references read: the marks tehas
-            // puts on the issue (halted, awaiting) are unseen. Unless its
-            // own labels show a cycle or a refresh on it, it counts as
-            // awaiting review, never as nothing.
+            Some(c) => marks.extend(c.marks.iter()),
+            // Not linked, or its marks unread: the marks tehas puts on the
+            // issue (halted, awaiting) are unseen. Unless its own marks
+            // show a cycle or a refresh on it, it counts as awaiting
+            // review, never as nothing.
             None => {
-                if !labels.contains(RUNNING) && !labels.contains(REFRESHING) {
+                if !in_progress(&marks) {
                     n = n.saturating_add(1);
                 }
                 continue;
             }
         }
-        if awaits_review(&labels) {
+        if awaits_review(&marks) {
             n = n.saturating_add(1);
         }
     }
     Ok(n)
 }
 
-/// The open pull requests in GitHub's `data` for [`query`], each as the
-/// refresh scheduler reads it, with `login`'s marked the bot's. Read only
-/// where [`count`] read the same answer, so a list past one page is never
-/// half read here.
-pub fn pulls(data: &Value, login: &str) -> Vec<Pull> {
-    let set = |v: &Value| names(v).map(str::to_owned).collect::<BTreeSet<String>>();
-    nodes(&data["repository"]["pullRequests"])
-        .iter()
-        .filter_map(|p| {
-            Some(Pull {
-                number: p["number"].as_u64()?,
-                head_sha: p["headRefOid"].as_str().unwrap_or_default().to_owned(),
-                by_bot: queue::login::same_login(
-                    p["author"]["login"].as_str().unwrap_or_default(),
-                    login,
-                ),
-                // Unsaid is read as a fork: industry asks only for a branch
-                // it knows is in the repository.
-                cross_repo: p["isCrossRepository"].as_bool().unwrap_or(true),
-                draft: p["isDraft"].as_bool().unwrap_or_default(),
-                mergeable: Mergeable::from_github(p["mergeable"].as_str().unwrap_or_default()),
-                labels: set(p),
-                closes: nodes(&p["closingIssuesReferences"])
-                    .iter()
-                    .filter_map(|i| {
-                        Some(Closing {
-                            number: i["number"].as_u64()?,
-                            labels: set(i),
-                            paths: queue::paths::paths(i["body"].as_str().unwrap_or_default()),
-                        })
-                    })
-                    .collect(),
-                files: nodes(&p["files"])
-                    .iter()
-                    .filter_map(|f| f["path"].as_str().map(str::to_owned))
-                    .collect(),
-                // Unsaid is read as more than was read.
-                all_files: p["files"]["totalCount"].as_u64().is_some_and(|t| {
-                    t <= FILES_MAX && u64::try_from(nodes(&p["files"]).len()).is_ok_and(|n| n == t)
-                }),
-            })
+/// One open change of the read as the refresh scheduler and [`count`] read
+/// it, with `login`'s marked the bot's. `cut` says its files were past
+/// [`FILES_MAX`]: it may change anything.
+pub fn open_of(item: &ChangeItem, login: &str, cut: bool) -> Open {
+    let c = &item.change;
+    let files: Vec<String> = item
+        .files
+        .as_ref()
+        .map(|w| {
+            w.items()
+                .iter()
+                .map(|f| f.path.as_str().to_owned())
+                .collect()
         })
-        .collect()
+        .unwrap_or_default();
+    Open {
+        number: c.no.get(),
+        branch: c.head.as_str().to_owned(),
+        head_sha: c.head_commit.as_str().to_owned(),
+        by_bot: c
+            .author
+            .as_ref()
+            .is_some_and(|a| queue::login::same_login(a.login.as_str(), login)),
+        cross_repo: c.from_fork,
+        draft: c.draft,
+        merge_state: c.merge_state,
+        marks: c.marks.clone(),
+        closes: item
+            .closing
+            .iter()
+            .map(|(blueprint, ticket)| Closing {
+                number: blueprint.no.get(),
+                marks: ticket.as_ref().map(|t| t.marks.clone()).unwrap_or_default(),
+                paths: queue::paths::paths(&blueprint.body),
+            })
+            .collect(),
+        closes_read: item.closing.iter().all(|(_, ticket)| ticket.is_some()),
+        // Files not asked for, or past the bound, may be more than were read.
+        all_files: !cut && item.files.is_some(),
+        files,
+    }
 }
 
 /// The factories whose pull requests are due a read at `now`: those that
@@ -393,38 +266,74 @@ pub fn due<'a>(
         .collect()
 }
 
-/// The industry's App, asking GitHub for the factories' pull requests. A
-/// factory acts as the App, so its pull requests are the App's login's,
-/// unless it has an app of its own ([`Settings::bot_of`]).
+/// How the program runs a pass of synchronous handles off the runtime's
+/// threads, as its adapter wants it run (github-client's `off_runtime`).
+/// True when the pass ran to its end.
+pub type Bridge = Arc<dyn Fn(Box<dyn FnOnce() + Send>) -> BoxFuture<'static, bool> + Send + Sync>;
+
+/// The site of a factory's repository (`owner/name`) and what the factory's
+/// tokens are kept under in the program's store, or why there is none.
+pub type SiteOf = dyn Fn(&str) -> Result<(Arc<dyn Site>, Covers), String> + Send + Sync;
+
+/// What the program gives the [`Reader`]: its sites, its token store, the
+/// caller its reads are metered under, and its bridge.
+pub struct Wiring {
+    pub site_of: Box<SiteOf>,
+    pub tokens: Arc<dyn TokenStore>,
+    pub caller: Caller,
+    pub bridge: Bridge,
+}
+
+/// A factory's site, made once and kept for the program's life.
+#[derive(Clone)]
+struct Made {
+    site: Arc<dyn Site>,
+    covers: Covers,
+}
+
+/// The factory's own account, asking the code host for the factories' pull
+/// requests. A factory acts as the App, so its pull requests are the App's
+/// login's, unless it has an app of its own ([`Settings::bot_of`]).
 pub struct Reader {
-    client: Client,
+    wiring: Wiring,
+    made: BTreeMap<String, Result<Made, String>>,
     login: Option<String>,
     within: Duration,
 }
 
 impl Reader {
-    pub fn new(client: Client) -> Reader {
+    pub fn new(wiring: Wiring) -> Reader {
         Reader {
-            client,
+            wiring,
+            made: BTreeMap::new(),
             login: None,
             within: WITHIN,
         }
     }
 
-    /// The same, waiting at most `within` on GitHub each turn, as a test's.
+    /// The same, its handles' deadline `within` from the turn's start, as a
+    /// test's.
     pub fn with_within(mut self, within: Duration) -> Reader {
         self.within = within;
         self
     }
 
-    /// Read every factory that is due at `now` into `reads`, waiting at most
-    /// [`WITHIN`] on GitHub. `running` holds each factory's issues seen
-    /// running on the last turn, which a new read starts from
+    /// The site of `repo`, made the first time it is asked.
+    fn made(&mut self, repo: &str) -> Result<Made, String> {
+        let site_of = &self.wiring.site_of;
+        self.made
+            .entry(repo.to_owned())
+            .or_insert_with(|| site_of(repo).map(|(site, covers)| Made { site, covers }))
+            .clone()
+    }
+
+    /// Read every factory that is due at `now` into `reads`, its handles
+    /// stopping [`WITHIN`] after `now`. `running` holds each factory's
+    /// issues seen running on the last turn, which a new read starts from
     /// ([`Read::ran`]); `refresh` the factories whose refreshes industry
     /// schedules ([`due`]), and `busy` the issues of each whose bodies the
-    /// overlap hold reads ([`Read::bodies`]). The client, with what it keeps,
-    /// outlives a failed read; only a refused installation or token is
-    /// forgotten.
+    /// overlap hold reads ([`Read::bodies`]). The sites, with what they
+    /// keep, outlive a failed read; only a refused credential is forgotten.
     pub async fn read(
         &mut self,
         settings: &Settings,
@@ -438,32 +347,20 @@ impl Reader {
         if names.is_empty() {
             return;
         }
-        let within = self.within;
+        let secs = i64::try_from(self.within.as_secs()).unwrap_or(i64::MAX);
+        let until = At::new(now.saturating_add(secs));
         let none = BTreeSet::new();
-        let wanted: Vec<&BTreeSet<u64>> = names
-            .iter()
-            .map(|n| {
-                if refresh.contains(*n) {
-                    busy.get(*n).unwrap_or(&none)
-                } else {
-                    &none
-                }
-            })
-            .collect();
-        let answers = match tokio::time::timeout(within, self.ask(settings, &names, &wanted)).await
-        {
-            Ok(a) => a,
-            Err(_) => {
-                let why = format!("GitHub did not answer within {within:?}");
-                names.iter().map(|_| Err(why.clone())).collect()
-            }
-        };
+        let mut asks = Vec::with_capacity(names.len());
+        for n in &names {
+            let wanted = match refresh.contains(*n) {
+                true => busy.get(*n).unwrap_or(&none).clone(),
+                false => BTreeSet::new(),
+            };
+            let made = self.made(&settings.factories[*n].repo);
+            asks.push((*n, made, wanted));
+        }
+        let answers = self.ask(settings, asks, until).await;
         for (n, answer) in names.into_iter().zip(answers) {
-            if let Err(e) = &answer
-                && refused(e)
-            {
-                self.client.forget(&settings.factories[n].repo);
-            }
             let (count, pulls, bodies) = match answer {
                 Ok((count, pulls, bodies)) => (Ok(count), pulls, bodies),
                 Err(e) => (Err(e), Vec::new(), BTreeMap::new()),
@@ -476,76 +373,240 @@ impl Reader {
         }
     }
 
-    /// The count and the open pull requests of each of `names`, in order,
-    /// and the paths of the bodies of its `wanted` issues, or why there are
+    /// Forgets the factory's kept tokens when `outcome` says the site
+    /// refused its credential, so the next read mints anew. Once per read,
+    /// whatever it was refused on.
+    fn forget_if_refused(&self, outcome: &Outcome, covers: &Covers) {
+        if matches!(outcome, Outcome::SignedOut | Outcome::Forbidden) {
+            // A token not dropped is refused again at the next read, and
+            // forgotten then.
+            let _dropped = self.wiring.tokens.forget(covers, None);
+        }
+    }
+
+    /// Runs `pass` through the program's bridge, waiting at most the turn's
+    /// deadline and [`OVERRUN`]. A pass that did not end is a timeout that
+    /// may have sent.
+    async fn run<T: Send + 'static>(
+        &self,
+        pass: impl FnOnce() -> Got<T> + Send + 'static,
+    ) -> Got<T> {
+        let out: Arc<Mutex<Option<Got<T>>>> = Arc::new(Mutex::new(None));
+        let put = Arc::clone(&out);
+        let ran = (self.wiring.bridge)(Box::new(move || {
+            let got = pass();
+            *put.lock().unwrap_or_else(|e| e.into_inner()) = Some(got);
+        }));
+        let maybe = Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: tehas_ports::Sent::Maybe,
+        };
+        match tokio::time::timeout(self.within + OVERRUN, ran).await {
+            Ok(true) => out
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .unwrap_or(Err(maybe)),
+            Ok(false) | Err(_) => Err(maybe),
+        }
+    }
+
+    /// Who the factory's own account is, read once through the first of
+    /// `asks` whose site could be made, and kept.
+    async fn login(&mut self, asks: &[Ask<'_>], until: At) -> Result<String, String> {
+        if let Some(l) = &self.login {
+            return Ok(l.clone());
+        }
+        let Some(made) = asks.iter().find_map(|(_, m, _)| m.as_ref().ok()).cloned() else {
+            return Err(asks
+                .iter()
+                .find_map(|(_, m, _)| m.as_ref().err())
+                .cloned()
+                .unwrap_or_default());
+        };
+        let site = made.site.until(until);
+        let caller = self.wiring.caller;
+        match self.run(move || site.identity(&AS, caller)?.me()).await {
+            Ok(me) => {
+                let login = me.login.as_str().to_owned();
+                self.login = Some(login.clone());
+                Ok(login)
+            }
+            Err(o) => {
+                self.forget_if_refused(&o, &made.covers);
+                Err(format!("who the App is: {}", said(&o, self.within)))
+            }
+        }
+    }
+
+    /// The count and the open pull requests of each of `asks`, in order,
+    /// and the paths of the bodies of its wanted issues, or why there are
     /// none. Bodies that could not be read are none: the overlap hold then
     /// holds what they might meet.
     async fn ask(
         &mut self,
         settings: &Settings,
-        names: &[&str],
-        wanted: &[&BTreeSet<u64>],
+        asks: Vec<Ask<'_>>,
+        until: At,
     ) -> Vec<Result<Answered, String>> {
-        if self.login.is_none() {
-            match self.client.login().await {
-                Ok(l) => self.login = Some(l),
-                Err(e) => {
-                    let why = format!("who the App is: {e}");
-                    return names.iter().map(|_| Err(why.clone())).collect();
-                }
-            }
-        }
-        let login = self.login.clone().unwrap_or_default();
-        let client = &self.client;
-        futures_util::future::join_all(names.iter().zip(wanted).map(|(n, wanted)| {
-            let repo = settings.factories[*n].repo.clone();
+        let login = match self.login(&asks, until).await {
+            Ok(l) => l,
+            Err(why) => return asks.iter().map(|_| Err(why.clone())).collect(),
+        };
+        let caller = self.wiring.caller;
+        let this = &*self;
+        futures_util::future::join_all(asks.into_iter().map(|(n, made, wanted)| {
             let login = settings.bot_of(n, &login);
             async move {
-                let mut pages = Vec::new();
-                let mut after: Option<String> = None;
-                loop {
-                    let q = query_after(&repo, after.as_deref())?;
-                    let page = client
-                        .graphql(&repo, q, "read of pull requests awaiting review")
-                        .await?;
-                    let read = pages.len() + 1;
-                    let next = nodes(&page["repository"]["pullRequests"]).len();
-                    let so_far = pages
-                        .iter()
-                        .map(|p: &Value| nodes(&p["repository"]["pullRequests"]).len())
-                        .sum::<usize>()
-                        + next;
-                    after = next_page(&page, so_far);
-                    pages.push(page);
-                    // The bound is this side's own: an answer that repeats
-                    // its cursor never keeps the read going.
-                    if after.is_none()
-                        || read * usize::try_from(PAGE_MAX).unwrap_or(1)
-                            >= usize::try_from(PULLS_MAX).unwrap_or(0)
-                    {
-                        break;
-                    }
-                }
-                let data = joined(pages);
-                let counted = count(&data, &login)?;
-                let read = match bodies_query(&repo, wanted)? {
-                    Some(q) => client
-                        .graphql(&repo, q, "read of issue bodies")
-                        .await
-                        .map(|d| bodies(&d))
-                        .unwrap_or_default(),
-                    None => BTreeMap::new(),
+                let made = made?;
+                let site = made.site.until(until);
+                let passed = this
+                    .run(move || Ok(factory_pass(site.as_ref(), caller, &wanted)))
+                    .await;
+                let passed = match passed {
+                    Ok(p) => p,
+                    Err(o) => return Err(said(&o, this.within)),
                 };
-                Ok((counted, pulls(&data, &login), read))
+                let refused = passed
+                    .changes
+                    .as_ref()
+                    .err()
+                    .into_iter()
+                    .chain(passed.bodies.iter().filter_map(|(_, b)| b.as_ref().err()))
+                    .find(|o| matches!(o, Outcome::SignedOut | Outcome::Forbidden));
+                if let Some(o) = refused {
+                    this.forget_if_refused(o, &made.covers);
+                }
+                let (items, cut) = passed.changes.map_err(|o| said(&o, this.within))?;
+                let pulls: Vec<Open> = items
+                    .iter()
+                    .map(|i| open_of(i, &login, cut.contains(&i.change.no.get())))
+                    .collect();
+                let counted = count(&pulls)?;
+                let bodies = passed
+                    .bodies
+                    .into_iter()
+                    .filter_map(|(n, b)| Some((n, queue::paths::paths(&b.ok()?))))
+                    .collect();
+                Ok((counted, pulls, bodies))
             }
         }))
         .await
     }
 }
 
+/// One due factory: its name, its site or why there is none, and the
+/// issues whose bodies the overlap hold reads.
+type Ask<'a> = (&'a str, Result<Made, String>, BTreeSet<u64>);
+
 /// What one factory's read answered: the count, the pull requests and the
 /// bodies' paths.
-type Answered = (u32, Vec<Pull>, BTreeMap<u64, Vec<String>>);
+type Answered = (u32, Vec<Open>, BTreeMap<u64, Vec<String>>);
+
+/// What one factory's pass read: its open changes with the numbers of
+/// those whose files were past [`FILES_MAX`], and each wanted issue's body.
+struct Passed {
+    changes: Got<(Vec<ChangeItem>, BTreeSet<u64>)>,
+    bodies: Vec<(u64, Got<String>)>,
+}
+
+/// One factory's pass, on handles of `site` bound to the turn's deadline:
+/// the open changes with their files and what each closes
+/// (`Board::open_changes`), then the bodies of `wanted` (`Blueprints::
+/// several`), apart, so an issue that cannot be read never costs the
+/// factory its count. A refused credential stops the pass.
+fn factory_pass(site: &dyn Site, caller: Caller, wanted: &BTreeSet<u64>) -> Passed {
+    let changes = open_changes(site, caller);
+    let stop = matches!(&changes, Err(Outcome::SignedOut | Outcome::Forbidden));
+    let bodies = match (stop, wanted.is_empty()) {
+        (false, false) => bodies_of(site, caller, wanted),
+        _ => Vec::new(),
+    };
+    Passed { changes, bodies }
+}
+
+/// Every open change, whole up to [`PULLS_MAX`], each with its files whole
+/// up to [`FILES_MAX`] and the issues it closes. The port fails the whole
+/// read for one change past its files' bound, so then the list is read
+/// again without files and each change's files apart: one past the bound
+/// is read as cut, alone. Past [`PULLS_MAX`] the read is `Unread(Cut)`.
+fn open_changes(site: &dyn Site, caller: Caller) -> Got<(Vec<ChangeItem>, BTreeSet<u64>)> {
+    let bound = |n: u32| Bound::new(n).ok_or(Outcome::Unread(Unread::Malformed));
+    let (pulls, files) = (bound(PULLS_MAX)?, bound(FILES_MAX)?);
+    let mut ask = ChangeAsk {
+        filter: ChangeFilter::default(),
+        files: Some(files),
+        closing: true,
+        siblings: None,
+        activity: None,
+    };
+    let mut board = site.board(&AS, caller)?;
+    match board.open_changes(&ask, pulls) {
+        Ok(whole) => return Ok((whole.into_items(), BTreeSet::new())),
+        Err(Outcome::Unread(Unread::Cut)) => {}
+        Err(o) => return Err(o),
+    }
+    ask.files = None;
+    let mut items = board.open_changes(&ask, pulls)?.into_items();
+    let mut code_host = site.code_host(&AS, caller)?;
+    let mut cut = BTreeSet::new();
+    for item in &mut items {
+        match code_host.changed_files(item.change.no, files) {
+            Ok(whole) => item.files = Some(whole),
+            Err(Outcome::Unread(Unread::Cut)) => {
+                cut.insert(item.change.no.get());
+            }
+            Err(o) => return Err(o),
+        }
+    }
+    Ok((items, cut))
+}
+
+/// The body of each of `wanted`, each with its own answer.
+fn bodies_of(site: &dyn Site, caller: Caller, wanted: &BTreeSet<u64>) -> Vec<(u64, Got<String>)> {
+    let nos: Vec<BlueprintNo> = wanted
+        .iter()
+        .filter_map(|n| std::num::NonZeroU64::new(*n).map(BlueprintNo::from))
+        .collect();
+    let mut blueprints = match site.blueprints(&AS, caller) {
+        Ok(b) => b,
+        Err(o) => return wanted.iter().map(|n| (*n, Err(o.clone()))).collect(),
+    };
+    blueprints
+        .several(&nos, Depth::Cut { notes: 0 })
+        .into_iter()
+        .map(|(no, got)| (no.get(), got.map(|b| b.body)))
+        .collect()
+}
+
+/// Why a read gave no answer, for the log and `industry status`.
+fn said(o: &Outcome, within: Duration) -> String {
+    match o {
+        Outcome::Unread(Unread::Cut) => {
+            format!("more than the {PULLS_MAX} open pull requests one read takes")
+        }
+        Outcome::Unread(Unread::Inconsistent) => {
+            "the open pull requests changed while they were read".to_owned()
+        }
+        Outcome::Unread(_) => "the code host's answer could not be read".to_owned(),
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            ..
+        } => format!("the code host did not answer within {within:?}"),
+        Outcome::Unavailable { .. } => "the code host could not be reached".to_owned(),
+        Outcome::Spent { until, .. } => {
+            format!("the code host's budget is spent until {}", until.secs())
+        }
+        Outcome::SignedOut => {
+            "the code host no longer takes the factory's credential; it is forgotten".to_owned()
+        }
+        Outcome::Forbidden => {
+            "the code host refused the factory's credential; it is forgotten".to_owned()
+        }
+        Outcome::NotFound => "the code host has no such repository".to_owned(),
+        Outcome::Refused(_) | Outcome::Conflict(_) => "the code host refused the read".to_owned(),
+    }
+}
 
 /// Mark every factory with a `wip` or in `refresh` unread at `now`, because
 /// no [`Reader`] could be made: `why` says what was missing. A factory

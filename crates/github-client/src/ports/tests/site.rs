@@ -4,10 +4,10 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::{FakeSite, MemoryLedger, NoticeLog, World};
 use tehas_ports::{
-    Actor, At, Holder, HolderId, Outcome, PersonKey, Pool, PortName, Realm, Refusal, SameItem,
-    Scope, Secret, Setup, Site, Token,
+    Actor, At, Health, HealthState, Holder, HolderId, Outcome, PersonKey, Pool, PortName, Realm,
+    Refusal, SameItem, Scope, Secret, Setup, Site, Token, Whose,
 };
 use testing::fake_github;
 
@@ -239,6 +239,11 @@ async fn a_key_signed_in_again_is_told_of_its_next_sign_out_again() {
 
 /// A site that plays `steps`, each an answer to a `GET` of `READ`.
 fn playing(steps: Vec<Heard>) -> (Arc<GitHub>, Arc<Player>) {
+    playing_with(steps, None)
+}
+
+/// `playing`, wired to `health` when given, as a `Program` wires a site.
+fn playing_with(steps: Vec<Heard>, health: Option<site::Health>) -> (Arc<GitHub>, Arc<Player>) {
     let player = Arc::new(Player::new(Recording {
         fixture: String::new(),
         steps: steps
@@ -257,7 +262,75 @@ fn playing(steps: Vec<Heard>) -> (Arc<GitHub>, Arc<Player>) {
     let (keyring, _) = keyring();
     let mut options = Options::new("industry-test", REPO, keyring);
     options.play = Some(Arc::clone(&player));
+    options.health = health;
     (GitHub::new(options).expect("a playing site"), player)
+}
+
+/// A ledger in memory, a sink the test reads, and the system's clock, as
+/// two programs on one trust domain's ledger share them.
+fn shared_health() -> (site::Health, Arc<MemoryLedger>, Arc<NoticeLog>) {
+    let ledger = Arc::new(MemoryLedger::new());
+    let sink = Arc::new(NoticeLog::new());
+    let health = site::Health {
+        ledger: Arc::clone(&ledger) as _,
+        notices: Arc::clone(&sink) as _,
+        clock: Arc::new(|| At::new(net::now())),
+    };
+    (health, ledger, sink)
+}
+
+/// A pool one site meets spent is kept in the ledger: another site on the
+/// same ledger, another program's, holds its holder's calls in that pool
+/// with no request, and the change is said once.
+#[test]
+fn a_spent_pool_in_the_ledger_holds_every_site_on_it() {
+    let (health, ledger, sink) = shared_health();
+    let (first, player) = playing_with(
+        vec![Heard::Answer {
+            status: 429,
+            headers: vec![("retry-after".to_owned(), "600".to_owned())],
+            body: String::new(),
+        }],
+        Some(health.clone()),
+    );
+    let holder = Holder::Ours(HolderId::new("installation:77"));
+    let (got, _) = read(&first, &holder);
+    let Err(Outcome::Spent { pool, until }) = got else {
+        panic!("a 429 is spent: {got:?}");
+    };
+    assert!(player.misses().is_empty(), "{:?}", player.misses());
+    let (second, nothing) = playing_with(Vec::new(), Some(health));
+    let (held, _) = read(&second, &holder);
+    assert_eq!(held, Err(Outcome::Spent { pool, until }));
+    assert!(nothing.misses().is_empty(), "the held read was not sent");
+    assert!(
+        ledger.states().iter().any(
+            |(_, whose, state)| *whose == Whose::Pool(holder.clone(), pool)
+                && matches!(state, HealthState::Spent { .. })
+        ),
+        "{:?}",
+        ledger.states()
+    );
+    assert_eq!(sink.count_like(&Health::Spent { pool, until }), 1);
+}
+
+/// A request that never left this side (past its deadline here) is not
+/// GitHub's answer: nothing of it reaches the ledger.
+#[test]
+fn a_request_that_never_left_is_not_given_to_the_ledger() {
+    let (health, ledger, sink) = shared_health();
+    let (site, _) = playing_with(vec![Heard::Fault(Fault::Past)], Some(health));
+    let holder = Holder::Ours(HolderId::new("installation:77"));
+    let (got, _) = read(&site, &holder);
+    assert_eq!(
+        got,
+        Err(Outcome::Unavailable {
+            why: tehas_ports::Passing::Timeout,
+            sent: tehas_ports::Sent::No,
+        })
+    );
+    assert!(ledger.states().is_empty(), "{:?}", ledger.states());
+    assert!(sink.all().is_empty());
 }
 
 fn read(site: &GitHub, holder: &Holder) -> (tehas_ports::Got<()>, tehas_ports::Got<()>) {

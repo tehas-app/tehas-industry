@@ -1222,6 +1222,34 @@ github-client's `ports::Interim`, `Client::merged_pulls` and
 `MERGED_PAGES_MAX` go too, and are in `retired.names`. No `factory-api`
 item changes, so the end-to-end tests are not affected.
 
+### The loop reads the pull requests awaiting review through tehas's ports
+
+The loop reads each factory's open pull requests, for its `wip` count and
+the refreshes industry schedules, through tehas's ports
+(`Board::open_changes` with each change's files and the issues it closes,
+`Blueprints::several` for the bodies of busy issues, `Identity::me` for
+the App's login), as the factory's own account narrowed to reads, one
+pass a factory over the adapter's GitHub site of its repository. main.rs
+builds those sites on one `github_client::ports::Program`: the host
+programs' ledger under the loop's state folder (`<state>/ledger/`), one
+line on stderr per health notice, and one store of the factory's tokens.
+What reading through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The words of a failed read | log line, `industry status` | Operators. A factory's reason for no count is in our words, `the code host did not answer within 10s`, `more than the 100 open pull requests one read takes`, `the code host's budget is spent until <time>`, never GitHub's text |
+| A credential GitHub refuses | behaviour | Operators. Before, a 401 or a missing installation forgot the App's kept installation and token for that owner. Now `SignedOut` or `Forbidden` forgets the factory's kept tokens and facts (`TokenStore::forget`) once, and that factory's read stops: no body is read and no other credential is tried. A missing installation is the adapter's to forget, as before |
+| The turn's time limit | behaviour | Operators. Before, the turn waited at most 10 s on all reads. Now 10 s from the turn's start is every handle's deadline, in whole seconds: past it a call answers a timeout with no request. A pass that overruns it by 5 s more is read as timed out |
+| A spent budget or an outage | behaviour, stderr | Operators. The loop's GitHub sites keep GitHub's health in the host programs' ledger, so a pool one program meets spent holds the loop's calls in it with no request, and a change is said once, on stderr, as `industry: ...` notices are |
+| The issues a pull request closes | behaviour | Operators. Before, the first five, of any repository, matched by number. Now every one of the factory's repository; another project's issue is left out. One whose marks could not be read keeps the pull request from being asked for, and counts it as awaiting review |
+| What a refresh record saw | state file | Operators. A record's `seen` names the port's marks, not GitHub's label words, so at the upgrade each pull request with a record is asked for once more, at once, then as before |
+
+No public name of the surface changes. `refresh::Pull`,
+`Mergeable::from_github`, `reviews::query`, `query_after`, `next_page`,
+`joined`, `bodies_query`, `bodies`, `pulls`, `refused` and `PAGE_MAX` go;
+they are in `retired.names`. No `factory-api` item changes, so the
+end-to-end tests are not affected.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

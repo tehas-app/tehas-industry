@@ -198,3 +198,37 @@ async fn a_credential_no_header_can_hold_is_signed_out_not_an_outage() {
     assert_eq!(r.requests(), 0);
     assert!(r.site.meter().is_empty(), "nothing went out to count");
 }
+
+/// `off_runtime` runs a consumer's pass off the runtime's threads, so a
+/// handle of a live site may send from it: the pass reaches GitHub (a
+/// stand-in) and mints the factory's token through a `Program`'s site, and
+/// the token is kept in the program's store under the covers it gave.
+#[tokio::test(flavor = "current_thread")]
+async fn a_consumer_s_pass_off_the_runtime_sends_through_a_programs_site() {
+    let fake = Arc::new(fake_github::start(fake_github::Script::default()));
+    let state = testing::TestDir::new("gh-program");
+    let program = super::super::site::Program::new(state.path());
+    let (site, covers) = program
+        .app_site("industry-test", REPO, super::app(), Some(&fake.url), None)
+        .expect("a site of the stand-in");
+    assert_eq!(
+        covers,
+        tehas_ports::Covers::Site(tehas_ports::SiteId::new(REPO))
+    );
+    let got = Arc::new(std::sync::Mutex::new(None));
+    let put = Arc::clone(&got);
+    let ran = super::super::bridge::off_runtime(Box::new(move || {
+        let token = site
+            .identity(&Actor::Ours(Scope::Read), callers::LOOP)
+            .and_then(|mut i| i.token(Scope::Read));
+        *put.lock().unwrap() = Some(token);
+    }))
+    .await;
+    assert!(ran);
+    let token = got.lock().unwrap().take().expect("the pass ran");
+    assert_eq!(token.expect("a token").secret.expose(), fake_github::TOKEN);
+    let kept = program.tokens().kept(&covers, Scope::Read, 0);
+    assert!(kept.is_some(), "kept in the program's store");
+    assert!(program.tokens().forget(&covers, None));
+    assert!(program.tokens().kept(&covers, Scope::Read, 0).is_none());
+}

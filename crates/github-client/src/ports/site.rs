@@ -37,7 +37,18 @@
 //! Each request is counted in the meter by caller, port and pool. Once
 //! GitHub says a holder's pool is spent, the site holds that holder's
 //! requests in the pool until the reset, answering `Spent` with no request,
-//! as `Client` holds them today; slice 3's `Ledger` takes this over.
+//! as `Client` holds them today.
+//!
+//! A site wired with its trust domain's `Ledger` and `Notices`
+//! (`Options::health`, slice 13) keeps GitHub's health there too, through
+//! slice 3's `Watch`: a call first asks it, so a pool the ledger holds
+//! spent (by this process or another) answers `Spent` with no request, and
+//! every request that went out, or tried to, is given back with its answer,
+//! so an outage or a spent pool is said once across the programs that share
+//! the ledger. The holds above stay beside it until slice 23.
+//!
+//! `Program` is what one program's sites share: the ledger, the notices
+//! and the factory's tokens; `Program::app_site` builds a site on them.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -47,16 +58,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{
     AccountId, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
-    DeployCredential, Got, Holder, HolderId, Identity, Keyring as _, Links, Mark, Marker, MeterRow,
-    Outcome, Passing, PersonKey, Pool, PortName, Realm, Refusal, Report, Reports, Scope, Secret,
-    Sent, Setup, Site, SiteId, Split, TicketWrites, Tickets, Token, TokenStore,
+    Covers, DeployCredential, Got, Holder, HolderId, HostId, Identity, Keyring as _, Ledger, Links,
+    Mark, Marker, MeterRow, Notices, Outcome, Passing, PersonKey, Pool, PortName, Realm, Refusal,
+    Report, Reports, Scope, Secret, Sent, Setup, Site, SiteId, Split, TicketWrites, Tickets, Token,
+    TokenStore,
 };
 use tokio::runtime::Handle as Runtime;
 
 use super::board::Work;
 use super::board_cache::{BoardCache, Steady};
+use super::health::{self, Watch};
 use super::issue_reads::Items;
 use super::keyring::Keyring;
+use super::ledger::FileLedger;
+use super::notices::StderrNotices;
 use super::outcome;
 use super::pools::Asked;
 use super::replay::{Player, Recorder};
@@ -94,6 +109,18 @@ pub(crate) struct Options {
     /// The user id of the App's bot account, `<slug>[bot]`, as the program
     /// was given it. None: `Identity::me` reads it from GitHub.
     pub(crate) bot: Option<u64>,
+    /// The ledger and the notices of the program's trust domain, with the
+    /// clock the ledger reads. None: the site keeps its holds alone.
+    pub(crate) health: Option<Health>,
+}
+
+/// What a site keeps GitHub's health through: its trust domain's ledger,
+/// the program's notices, and the clock both read.
+#[derive(Clone)]
+pub(crate) struct Health {
+    pub(crate) ledger: Arc<dyn Ledger>,
+    pub(crate) notices: Arc<dyn Notices>,
+    pub(crate) clock: health::Clock,
 }
 
 impl Options {
@@ -111,6 +138,7 @@ impl Options {
             play: None,
             sign_in_client: None,
             bot: None,
+            health: None,
         }
     }
 }
@@ -139,6 +167,78 @@ pub fn app_site(
     options.bot = bot;
     let site: Arc<dyn Site> = GitHub::new(options)?;
     Ok(site)
+}
+
+/// What every GitHub site of one program shares: the `Ledger` of its trust
+/// domain's state folder, the program's `Notices` (one line on stderr per
+/// notice), and the factory's tokens, kept in memory for the program's
+/// life. A program makes one and builds each project's site on it, so an
+/// outage or a spent pool one site meets holds the others, and is said
+/// once.
+pub struct Program {
+    health: Health,
+    tokens: Arc<dyn TokenStore>,
+}
+
+impl Program {
+    /// The program whose ledger is under `state`, its trust domain's state
+    /// folder (`<state>/ledger/`), read by the system's clock.
+    pub fn new(state: &std::path::Path) -> Program {
+        let clock: health::Clock = Arc::new(|| At::new(net::now()));
+        Program {
+            health: Health {
+                ledger: Arc::new(FileLedger::new(state, Arc::clone(&clock))),
+                notices: Arc::new(StderrNotices::program()),
+                clock,
+            },
+            tokens: Arc::new(Tokens::new()),
+        }
+    }
+
+    /// The store of the factory's tokens every site of the program keeps
+    /// them in: a consumer that meets a refused credential tells it with
+    /// `TokenStore::forget`, under the covers `app_site` gave.
+    pub fn tokens(&self) -> Arc<dyn TokenStore> {
+        Arc::clone(&self.tokens)
+    }
+
+    /// The site of `repo` (`owner/name`) for a program that acts as the
+    /// App, as `app_site` builds it, wired to the program's ledger, notices
+    /// and tokens; and what its factory's tokens are kept under in
+    /// `tokens`.
+    pub fn app_site(
+        &self,
+        agent: &'static str,
+        repo: &str,
+        app: App,
+        api: Option<&str>,
+        bot: Option<u64>,
+    ) -> Result<(Arc<dyn Site>, Covers), String> {
+        let keyring = Arc::new(Keyring::new(|_: &PersonKey, _: Option<&str>| {}));
+        let mut options = Options::new(agent, repo, keyring);
+        options.app = Some(app);
+        if let Some(api) = api {
+            options.api = api.to_owned();
+        }
+        options.bot = bot;
+        options.tokens = Arc::clone(&self.tokens);
+        options.health = Some(self.health.clone());
+        let site = GitHub::new(options)?;
+        let covers = Covers::Site(site.shared.site.clone());
+        let site: Arc<dyn Site> = site;
+        Ok((site, covers))
+    }
+}
+
+/// The host a site's health is kept under: GitHub's own for its API, else
+/// the API root's host, so a test's stand-in never shares GitHub's state.
+fn host_of(api: &str) -> HostId {
+    let rest = api.split_once("://").map_or(api, |(_, rest)| rest);
+    let host = rest.split('/').next().unwrap_or(rest);
+    match host {
+        "api.github.com" => HostId::new("github.com"),
+        other => HostId::new(other),
+    }
 }
 
 /// Calls and points by caller, port and pool.
@@ -173,6 +273,9 @@ pub(crate) struct Shared {
     bot: Mutex<Option<u64>>,
     meter: Mutex<Meter>,
     holds: Mutex<HashMap<(Holder, Pool), i64>>,
+    /// GitHub's health in the program's ledger, when the site is wired to
+    /// one.
+    watch: Option<Watch>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -206,10 +309,25 @@ impl GitHub {
                 }
             }
         };
+        let site = SiteId::new(format!("{owner}/{name}"));
+        let host = match &wire {
+            Wire::Live(live) | Wire::Record(live, _) => host_of(&live.api),
+            Wire::Play(_) => host_of(&options.api),
+        };
+        let watch = options.health.map(|h| {
+            Watch::new(
+                host,
+                Realm::CodeHost,
+                site.clone(),
+                h.ledger,
+                h.notices,
+                h.clock,
+            )
+        });
         let shared = Arc::new(Shared {
             owner: owner.to_owned(),
             name: name.to_owned(),
-            site: SiteId::new(format!("{owner}/{name}")),
+            site,
             realms: options.realms,
             app: options.app,
             tokens: options.tokens,
@@ -221,6 +339,7 @@ impl GitHub {
             bot: Mutex::new(options.bot),
             meter: Mutex::default(),
             holds: Mutex::default(),
+            watch,
         });
         Ok(Arc::new(GitHub {
             shared,
@@ -561,10 +680,14 @@ pub(crate) struct Handle {
 
 impl Handle {
     /// Sends `ask` as `holder`, unless the holder is held on one of the
-    /// pools `asked` draws on, or the pass's deadline has passed: both
-    /// answer with no request. Every answer GitHub gave comes back, for
-    /// the caller to read with `outcome::of`; a spent budget it names is
-    /// held from here on.
+    /// pools `asked` draws on, by this site or by the program's ledger, or
+    /// the pass's deadline has passed: each answers with no request. Every
+    /// answer GitHub gave comes back, for the caller to read with
+    /// `outcome::of`; a spent budget it names is held from here on. A
+    /// request that went out, or tried to reach GitHub, is given to the
+    /// ledger's watch with GitHub's answer; one that never left (past the
+    /// deadline, a credential no header can carry, a request this side
+    /// could not build) is not.
     pub(crate) fn exchange(&mut self, asked: Asked, ask: Ask, holder: &Holder) -> Got<Answer> {
         // The deadline answers before a hold: a call past it is a timeout.
         self.within()?;
@@ -576,6 +699,10 @@ impl Handle {
                 until: tehas_ports::At::new(until),
             });
         }
+        let attempt = match &self.shared.watch {
+            Some(watch) => Some(watch.before(holder, pools, None)?),
+            None => None,
+        };
         let answer = match self.shared.wire.send(&ask, self.deadline) {
             Ok(answer) => answer,
             Err(fault) => {
@@ -584,11 +711,30 @@ impl Handle {
                 if matches!(fault, Fault::Lost | Fault::Late | Fault::BrokeOff) {
                     self.shared.count(self.caller, self.port, pools, 1);
                 }
-                return Err(outcome::of_fault(fault));
+                let failed = outcome::of_fault(fault);
+                if let (Some(watch), Some(attempt)) = (&self.shared.watch, attempt) {
+                    // A refused connection tried to reach GitHub: it is
+                    // seen. A fault of this side, or a replay's miss, is not.
+                    match fault {
+                        Fault::NotSent | Fault::Lost | Fault::Late | Fault::BrokeOff => {
+                            watch.went_out(attempt, &Err(failed.clone()));
+                        }
+                        Fault::Past | Fault::BadToken | Fault::Unbuilt | Fault::Unrecorded => {
+                            attempt.unsent();
+                        }
+                    }
+                }
+                return Err(failed);
             }
         };
         let points = u32::from(answer.status != 304);
         self.shared.count(self.caller, self.port, pools, points);
+        if let (Some(watch), Some(attempt)) = (&self.shared.watch, attempt) {
+            // A ledger that cannot be written is said by the watch; the
+            // answer stands.
+            let _kept = watch.budget_seen(holder, pools[0], &answer.headers);
+            watch.went_out(attempt, &outcome::of(&answer, asked, now));
+        }
         // Whatever answer says its budget is spent is held, a 429 that
         // names no reset too, so the holder's next call sends nothing.
         if let Err(Outcome::Spent { pool, until }) = outcome::of(&answer, asked, now) {

@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use factory_api::factory::{Backend, Output};
-use industry_loop::control::refresh::{Closing, Mergeable, Outcome, Pull};
+use industry_loop::control::refresh::{Closing, Open, Outcome};
 use industry_loop::reviews::Read;
 use industry_loop::tick::{Memory, Saved, land_refreshes, send_refreshes, tick, wait_refreshes};
 use serde_json::{Value, json};
+use tehas_ports::{Mark, Mergeable, NotMergeable, State};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 const T: i64 = 1_800_000_000;
@@ -178,20 +179,22 @@ fn settings() -> settings::Settings {
 }
 
 /// The bot's conflicting pull request `n`, closing issue `n`, at `head`.
-fn pull(n: u64, head: &str) -> Pull {
-    Pull {
+fn pull(n: u64, head: &str) -> Open {
+    Open {
         number: n,
         head_sha: head.to_owned(),
+        branch: format!("feature/issue-{n}"),
         by_bot: true,
         cross_repo: false,
         draft: false,
-        mergeable: Mergeable::Conflicting,
-        labels: BTreeSet::new(),
+        merge_state: Mergeable::No(NotMergeable::Conflict),
+        marks: Vec::new(),
         closes: vec![Closing {
             number: n,
-            labels: ["tehas:awaiting-merge".to_owned()].into(),
+            marks: vec![Mark::State(State::AwaitingMerge)],
             paths: Vec::new(),
         }],
+        closes_read: true,
         files: Vec::new(),
         all_files: true,
     }
@@ -199,7 +202,7 @@ fn pull(n: u64, head: &str) -> Pull {
 
 /// One turn at `now`, with a read of `pulls` made at the same time, as the
 /// loop runs it with `--once`: the asks are sent and their answers kept.
-async fn turn(fake: &Fake, m: &mut Memory, now: i64, pulls: Vec<Pull>) -> Vec<String> {
+async fn turn(fake: &Fake, m: &mut Memory, now: i64, pulls: Vec<Open>) -> Vec<String> {
     read(m, now, pulls);
     let s = settings();
     let mut log = tick(fake, &s, None, m, now).await;
@@ -209,7 +212,7 @@ async fn turn(fake: &Fake, m: &mut Memory, now: i64, pulls: Vec<Pull>) -> Vec<St
     log
 }
 
-fn read(m: &mut Memory, now: i64, pulls: Vec<Pull>) {
+fn read(m: &mut Memory, now: i64, pulls: Vec<Open>) {
     let mut read = Read::new(now, Ok(0));
     read.pulls = pulls;
     m.reviews.insert("web".to_owned(), read);
@@ -413,7 +416,7 @@ async fn a_decline_is_asked_again_when_its_reason_may_have_cleared() {
 
     // The next read sees it run, and asks nothing.
     let mut running = pull(1, HEAD);
-    running.closes[0].labels.insert("tehas:running".to_owned());
+    running.closes[0].marks.push(Mark::State(State::Running));
     turn(&fake, &mut m, T + 120, vec![running]).await;
     assert!(fake.refreshes().is_empty());
 
@@ -648,7 +651,7 @@ async fn a_refresh_meeting_running_or_ordered_work_is_held_and_said() {
         Some(json!({"state": "ok", "issues": [7], "only": true, "reason": "industry queue"}));
     *fake.running.lock().unwrap() = vec![8];
     let mut m = Memory::default();
-    let p = Pull {
+    let p = Open {
         files: vec!["src/q.rs".to_owned()],
         ..pull(1, HEAD)
     };
@@ -717,7 +720,7 @@ async fn a_refresh_meeting_running_or_ordered_work_is_held_and_said() {
 async fn no_start_order_holds_a_refresh_with_paths() {
     let fake = Fake::new(V029);
     let mut m = Memory::default();
-    let p = Pull {
+    let p = Open {
         files: vec!["src/q.rs".to_owned()],
         ..pull(1, HEAD)
     };
@@ -751,7 +754,7 @@ async fn a_start_order_in_an_unknown_state_holds_a_refresh_with_paths() {
     *fake.order.lock().unwrap() =
         Some(json!({"state": "frozen", "issues": [7], "only": true, "reason": "industry queue"}));
     let mut m = Memory::default();
-    let p = Pull {
+    let p = Open {
         files: vec!["src/q.rs".to_owned()],
         ..pull(1, HEAD)
     };

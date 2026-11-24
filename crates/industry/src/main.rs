@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
@@ -2319,18 +2320,32 @@ fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
     })
 }
 
-/// The App that reads the factories' pull requests, from industry's shared
-/// secrets in `secrets`, and `settings`.
+/// The reader of the factories' pull requests, as the App, from industry's
+/// shared secrets in `secrets`, and `settings`. Each factory's site is the
+/// adapter's GitHub site of its repository, built on `program`: the host
+/// programs' ledger under industry's state folder, the program's notices
+/// and its one store of the factory's tokens. The settings hold no id of
+/// the App's bot account, and the read decides by the author's login, so
+/// none is given.
 fn reviews_reader(
     settings: &Settings,
     secrets: &Path,
     repo: &Path,
+    program: &Arc<github_client::ports::Program>,
 ) -> Result<industry_loop::reviews::Reader, String> {
     let shared = provision::create::shared_tokens(secrets, repo)?;
     let id = settings::app_id(settings)?;
     let app = github_client::App::from(id, &settings::app_key(&shared)?)?;
+    let sites = Arc::clone(program);
     Ok(industry_loop::reviews::Reader::new(
-        github_client::Client::new(provision::github::AGENT, app),
+        industry_loop::reviews::Wiring {
+            site_of: Box::new(move |repo: &str| {
+                sites.app_site(provision::github::AGENT, repo, app.clone(), None, None)
+            }),
+            tokens: program.tokens(),
+            caller: github_client::ports::LOOP,
+            bridge: Arc::new(|pass| Box::pin(github_client::ports::off_runtime(pass))),
+        },
     ))
 }
 
@@ -2392,6 +2407,10 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     // again each turn from the same files, with no network.
     let mut reader: Result<industry_loop::reviews::Reader, String> =
         Err("no secrets: the loop was started without --secrets".to_owned());
+    // What every GitHub site of this program shares: the host programs'
+    // ledger under industry's state folder, its notices, and the factory's
+    // tokens, kept across readers.
+    let program = Arc::new(github_client::ports::Program::new(state));
 
     // The settings of the last turn that set limits, for the factories a
     // later turn refuses, and the refusals said, so each is said once.
@@ -2451,13 +2470,14 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             && (current.factories.values().any(|f| f.wip.is_some())
                 || !memory.managed_names().is_empty())
         {
-            reader = reviews_reader(&current, dir, repo);
+            reader = reviews_reader(&current, dir, repo, &program);
         }
         let refresh = memory.managed_names();
         let busy = memory.busy_issues();
         match &mut reader {
-            // At most `reviews::WITHIN`, so a GitHub that does not answer
-            // never holds the limits back long enough for them to expire.
+            // Its handles stop `reviews::WITHIN` after `t`, so a GitHub
+            // that does not answer never holds the limits back long enough
+            // for them to expire.
             Ok(r) => {
                 r.read(
                     &current,
