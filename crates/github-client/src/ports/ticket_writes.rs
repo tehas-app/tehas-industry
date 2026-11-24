@@ -239,15 +239,15 @@ impl Items {
         &mut self,
         method: Method,
         path: String,
-        body: Option<Value>,
+        body: Option<String>,
     ) -> Got<Answer> {
         let mut ask = Ask::new(method, path);
-        ask.body = body.map(|b| b.to_string());
+        ask.body = body;
         self.h.send_as_actor(Asked::Write, ask)
     }
 
     /// One REST write, sent once: done, or its outcome.
-    pub(crate) fn write(&mut self, method: Method, path: String, body: Option<Value>) -> Did {
+    pub(crate) fn write(&mut self, method: Method, path: String, body: Option<String>) -> Did {
         let answer = self.send_write(method, path, body)?;
         self.h.judged(&answer, Asked::Write)
     }
@@ -269,7 +269,11 @@ impl Items {
         }
         self.there(n)?;
         let path = format!("{}/comments", self.issue_path(n));
-        let answer = self.send_write(Method::POST, path, Some(json!({ "body": body })))?;
+        let answer = self.send_write(
+            Method::POST,
+            path,
+            Some(json!({ "body": body }).to_string()),
+        )?;
         self.h.judged(&answer, Asked::Write)?;
         self.posted(&answer, n)
     }
@@ -300,10 +304,10 @@ impl Items {
         }
         let path = self.issue_path(n);
         let body = |w: &str| json!({ "state": "closed", "state_reason": w });
-        let answer = self.send_write(Method::PATCH, path.clone(), Some(body(word)))?;
+        let answer = self.send_write(Method::PATCH, path.clone(), Some(body(word).to_string()))?;
         let judged = self.h.judged(&answer, Asked::Write);
         if answer.status == 422 && duplicate && matches!(judged, Err(Outcome::Refused(_))) {
-            return self.write(Method::PATCH, path, Some(body("not_planned")));
+            return self.write(Method::PATCH, path, Some(body("not_planned").to_string()));
         }
         judged
     }
@@ -315,7 +319,11 @@ impl Items {
             return Ok(());
         }
         let path = format!("{}/labels", self.issue_path(n));
-        self.write(Method::POST, path, Some(json!({ "labels": [label] })))
+        self.write(
+            Method::POST,
+            path,
+            Some(json!({ "labels": [label] }).to_string()),
+        )
     }
 
     /// GitHub's 404 to taking a label off is done: the issue no longer has
@@ -342,7 +350,11 @@ impl Items {
             return Ok(());
         }
         let path = self.issue_path(n);
-        self.write(Method::PATCH, path, Some(json!({ "state": "open" })))
+        self.write(
+            Method::PATCH,
+            path,
+            Some(json!({ "state": "open" }).to_string()),
+        )
     }
 
     /// A project's own label made, or its colour and text put back where
@@ -375,7 +387,7 @@ impl Items {
                 made.insert("description".to_owned(), json!(about));
             }
             let path = self.labels_path();
-            return self.write(Method::POST, path, Some(Value::Object(made)));
+            return self.write(Method::POST, path, Some(Value::Object(made).to_string()));
         };
         let mut change = serde_json::Map::new();
         if let Some(c) = colour.filter(|c| !c.eq_ignore_ascii_case(&have.color)) {
@@ -392,7 +404,7 @@ impl Items {
             return Ok(());
         }
         let path = format!("{}/{}", self.labels_path(), encoded(name));
-        self.write(Method::PATCH, path, Some(Value::Object(change)))
+        self.write(Method::PATCH, path, Some(Value::Object(change).to_string()))
     }
 }
 
