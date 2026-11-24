@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use serde_json::json;
 use tehas_ports::{
-    Actor, Body, ChangeFilter, ChangeStates, CodeHostWrites, MarkerEdit, MergeHow,
-    NewChange, NewRelease, Outcome, Passing, Refusal, Secret, Sent, Status, StatusState, TagName,
+    Actor, Body, ChangeFilter, ChangeStates, CodeHostWrites, MarkerEdit, MergeHow, NewChange,
+    NewRelease, Outcome, Passing, Refusal, Secret, Sent, Status, StatusState, TagName,
 };
 
 use super::super::replay::{Exchange, Heard, Player, Recording, Step};
