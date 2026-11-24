@@ -1,7 +1,8 @@
 -- The wizard's store as industry v1.0.0 leaves one it made: a draft with a
 -- person's line, a wizard's line with an offer, and a ticket version a
--- plugin skill shaped. Made by running the v1.0.0 tag's code, then sqlite3's
--- .dump.
+-- plugin skill shaped. The draft's token, which v1.0.0 draws at random, is
+-- set to the one the tests pin.
+-- Written by `cargo xtask store-dumps`: v1.0.0's code, then sqlite3's .dump.
 PRAGMA foreign_keys=OFF;
 BEGIN TRANSACTION;
 CREATE TABLE drafts (

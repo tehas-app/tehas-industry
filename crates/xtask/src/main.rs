@@ -32,6 +32,10 @@
 //! each loaded factory's pushed form into `<out>/<factory>/`
 //! ([`xtask::config_check`]); it exits 78 when `--render` has no
 //! value, or names a path inside the checkout or one that is not empty.
+//! `cargo xtask store-dumps` writes the dumps of what industry v1.0.0 left
+//! on disk, which 2.0's tests open, from that tag's code
+//! ([`xtask::store_dumps`]); `cargo xtask store-dumps check` fails when one
+//! is not the one it would write.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
@@ -54,6 +58,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask web [check]
        cargo xtask surface [check]
        cargo xtask config-check --settings <path> [--render <out>]
+       cargo xtask store-dumps [check]
        cargo xtask quick [base]";
 
 fn main() -> ExitCode {
@@ -78,6 +83,8 @@ fn main() -> ExitCode {
         ["web", "check"] => web(true),
         ["surface"] => surface(false),
         ["surface", "check"] => surface(true),
+        ["store-dumps"] => store_dumps(false),
+        ["store-dumps", "check"] => store_dumps(true),
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
         _ => {
@@ -328,6 +335,32 @@ fn surface(check: bool) -> Result<(), String> {
 
 /// The light check: format, clippy, and the tests of what changed since the
 /// point where this branch left `base`, committed or not.
+fn store_dumps(check: bool) -> Result<(), String> {
+    use xtask::store_dumps::{make, work_dir};
+    let root = root();
+    let mut stale = Vec::new();
+    for (fixture, want) in make(&root, &work_dir(&root))? {
+        let path = root.join(fixture);
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        if have == want {
+            println!("{fixture} is current");
+        } else if check {
+            stale.push(fixture);
+        } else {
+            std::fs::write(&path, want).map_err(|e| format!("{}: {e}", path.display()))?;
+            println!("wrote {fixture}");
+        }
+    }
+    if stale.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "not what v1.0.0 leaves (run cargo xtask store-dumps): {}",
+            stale.join(", ")
+        ))
+    }
+}
+
 fn quick(base: &str) -> Result<(), String> {
     use std::process::Command;
     use xtask::quick::{BUILD, Tests, executables, package_name, package_of, tests_for};

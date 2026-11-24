@@ -1,7 +1,7 @@
 -- The millwright's memory as industry v1.0.0 leaves the oldest one, with a
 -- row in each table, after its `industry-millwright mem init` brought it up
--- to date. Made by running the v1.0.0 tag's code on that memory, then
--- sqlite3's .dump. The added columns sit last, where ALTER TABLE put them.
+-- to date. The added columns sit last, where ALTER TABLE put them.
+-- Written by `cargo xtask store-dumps`: v1.0.0's code, then sqlite3's .dump.
 PRAGMA foreign_keys=OFF;
 BEGIN TRANSACTION;
 CREATE TABLE cases (id INTEGER PRIMARY KEY, at TEXT NOT NULL, industry TEXT NOT NULL,

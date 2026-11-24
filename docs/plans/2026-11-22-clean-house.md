@@ -361,7 +361,12 @@ contract" marks one that also adds to the "Changed in 2.0" section of
    mem.db with its probe, then the wizard and workshop stores. Kept (the
    owner, 2026-11-23): every step stays. One pull request adds dumps of
    what v1.0.0 leaves and tests that 2.0 opens them; see the Old
-   migrations rows.
+   migrations rows. Done (#1658), and `cargo xtask store-dumps` writes
+   the dumps from the v1.0.0 tag's code (#1720): its programs in
+   `crates/xtask/store-dumps/` run as examples in an export of the tag,
+   with the random tokens and the times set, so `store-dumps check` makes
+   the same bytes again. The gate does not build the tag; it holds each
+   fixture's header to what the command writes.
 9. **The disk guard's thaw and Earlier, factory-api's Freeze, thaw_args
    and FREEZE.** 2.0 contract: the public factory-api items, and
    `hold.frozen` and `hold.freezes` (kept empty, or `api` bumped). Check

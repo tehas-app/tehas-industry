@@ -6,6 +6,7 @@ mod config_check;
 mod quick;
 mod renamed;
 mod retired;
+mod store_dumps;
 mod surface;
 mod types;
 mod vendored;

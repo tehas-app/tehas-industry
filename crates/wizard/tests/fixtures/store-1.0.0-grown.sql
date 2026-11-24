@@ -1,8 +1,8 @@
 -- The wizard's store as industry v1.0.0 leaves the oldest one (drafts with
 -- no token and no shaped_with, lines with no choices and no issue, ticket
 -- versions with no shaped columns) after its Store::open added the columns
--- and gave the draft its token. Made by running the v1.0.0 tag's code on
--- that store, then sqlite3's .dump.
+-- and gave the draft its token, set then to the one the tests pin.
+-- Written by `cargo xtask store-dumps`: v1.0.0's code, then sqlite3's .dump.
 PRAGMA foreign_keys=OFF;
 BEGIN TRANSACTION;
 CREATE TABLE drafts (

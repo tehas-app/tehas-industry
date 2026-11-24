@@ -1,7 +1,7 @@
 -- usage.db as industry v1.0.0 leaves a file it made: its Store::open, then one
--- record read with catch_up. Made by running the v1.0.0 tag's code, then
--- sqlite3's .dump, with the user_version added. The emptied tables
+-- record read with catch_up, with the user_version added. The emptied tables
 -- totals_1 to totals_3 are what its road through the versions left behind.
+-- Written by `cargo xtask store-dumps`: v1.0.0's code, then sqlite3's .dump.
 PRAGMA foreign_keys=OFF;
 BEGIN TRANSACTION;
 CREATE TABLE IF NOT EXISTS "totals_1" (

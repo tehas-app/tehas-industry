@@ -1,6 +1,7 @@
 -- The millwright's memory as industry v1.0.0 leaves one it made: a lesson
--- and a case added with its `industry-millwright mem`. Made by running the
--- v1.0.0 tag's code, then sqlite3's .dump.
+-- and a case added with its `industry-millwright mem`. The rows' times, which
+-- v1.0.0 stamps as it writes them, are set to one.
+-- Written by `cargo xtask store-dumps`: v1.0.0's code, then sqlite3's .dump.
 PRAGMA foreign_keys=OFF;
 BEGIN TRANSACTION;
 CREATE TABLE cases (

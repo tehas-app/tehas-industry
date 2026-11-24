@@ -1,6 +1,6 @@
 -- usage.db as industry v1.0.0 leaves a file of version 1 that an older
--- release made: its Store::open moved it up to 4. Made by running the v1.0.0
--- tag's code on that file, then sqlite3's .dump, with the user_version added.
+-- release made: its Store::open moved it up to 4. With the user_version added.
+-- Written by `cargo xtask store-dumps`: v1.0.0's code, then sqlite3's .dump.
 PRAGMA foreign_keys=OFF;
 BEGIN TRANSACTION;
 CREATE TABLE IF NOT EXISTS "totals_1" (

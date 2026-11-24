@@ -1,7 +1,7 @@
 -- The workshop's store as industry v1.0.0 leaves one it made: a chat line, a
 -- person's chat about a ticket with a shaped answer, and a ticket's state
--- with its history. Made by running the v1.0.0 tag's code, then sqlite3's
--- .dump.
+-- with its history.
+-- Written by `cargo xtask store-dumps`: v1.0.0's code, then sqlite3's .dump.
 PRAGMA foreign_keys=OFF;
 BEGIN TRANSACTION;
 CREATE TABLE lines (

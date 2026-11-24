@@ -35,6 +35,7 @@ use std::process::Command;
 
 mod config_check;
 pub mod quick;
+pub mod store_dumps;
 pub mod surface;
 pub mod types;
 pub mod web;

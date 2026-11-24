@@ -1,7 +1,7 @@
 -- The workshop's store as industry v1.0.0 leaves one whose ticket_chat was
 -- made before answers said whether plugin skills shaped them: its
--- Store::open added the column. Made by running the v1.0.0 tag's code on
--- that store, then sqlite3's .dump.
+-- Store::open added the column.
+-- Written by `cargo xtask store-dumps`: v1.0.0's code, then sqlite3's .dump.
 PRAGMA foreign_keys=OFF;
 BEGIN TRANSACTION;
 CREATE TABLE ticket_chat (
