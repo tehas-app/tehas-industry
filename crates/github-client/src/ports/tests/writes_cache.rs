@@ -2,6 +2,9 @@
 //! `Client` tells its own today: before the request and again once the
 //! answer is back, so no answer read before a write, or while it was out,
 //! is served after it. A write refused before it is sent tells nothing.
+//! The site's routes hand every write handle the site's one cache, so a
+//! write through the site unserves what the site's board kept, and a write
+//! through another site does not.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,15 +16,16 @@ use tehas_ports::{
 };
 use testing::fake_github::{self, Gate};
 
-use super::super::board_cache::{BoardCache, EPICS_REUSE, key_of};
+use super::super::board::Closers;
+use super::super::board_cache::{BoardCache, EPICS_REUSE, Served, key_of};
 use super::super::issue_reads::{Items, of_item};
 use super::super::replay::{Exchange, Step};
 use super::super::site::GitHub;
 use super::super::ticket_writes::LABELS_FIELDS;
 use super::super::words::{mark_name, marker_row_of};
-use super::board::{bound, cache, queue_ask};
+use super::board::{bound, cache, list_q, open_which, queue_ask, seven_and_eight, whole_page};
 use super::issues::*;
-use super::{C, REPO, REPO_PATH};
+use super::{C, REPO, REPO_PATH, reads};
 
 fn key(n: u64) -> TicketKey {
     TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
@@ -175,4 +179,81 @@ async fn a_read_begun_while_a_write_was_out_is_not_kept() {
     assert!(c.kept(&queue_key(), EPICS_REUSE).is_none());
     // A read begun after the answer is kept and served.
     keep_one(&c);
+}
+
+/// The queue's read as the board asks it, answered with two open tickets.
+fn open_step() -> Step {
+    let ask = queue_ask();
+    list_q(&open_which(&ask.filter), &ask, Closers::None, false, None)
+        .step(reads::ok(&whole_page(&seven_and_eight())))
+}
+
+/// The read before a mark of `Approve` on issue 7, and the mark.
+fn mark_steps() -> Vec<Step> {
+    let label = mark_name(&approve());
+    vec![
+        step(
+            body(&of_item("", LABELS_FIELDS), &vars(Some(7), None)),
+            ok(one(Issue::new(7).json())),
+        ),
+        Step::Asked(Exchange {
+            method: "POST".to_owned(),
+            path: format!("{REPO_PATH}/issues/7/labels"),
+            body: Some(json!({ "labels": [label.clone()] }).to_string()),
+            tag: None,
+            answer: status(200, &json!([{ "name": label }]).to_string()),
+        }),
+    ]
+}
+
+/// The queue's read through the site's board route, kept while it is
+/// younger than `EPICS_REUSE`: whether it was kept.
+fn kept_read(site: &GitHub) -> bool {
+    let served = site
+        .work_until(&Actor::Ours(Scope::Full), C, soon())
+        .expect("a board handle")
+        .open_work_kept(&queue_ask(), bound(100), EPICS_REUSE)
+        .expect("the queue's read");
+    matches!(served, Served::Kept { .. })
+}
+
+/// The site's board keeps the queue's read; a mark through the same
+/// site's write route unserves it, so the next kept read is a new request.
+#[test]
+fn a_write_through_the_site_unserves_what_its_board_kept() {
+    let mut steps = vec![open_step()];
+    steps.extend(mark_steps());
+    steps.push(open_step());
+    let (site, player) = played(steps);
+    assert!(!kept_read(&site), "the first read asks GitHub");
+    assert!(kept_read(&site), "the second is served as kept");
+    tehas_ports::Site::ticket_writes(site.as_ref(), &Actor::Ours(Scope::Full), C)
+        .expect("a write handle")
+        .mark(&key(7), &approve())
+        .expect("the mark");
+    assert!(!kept_read(&site), "after the write, GitHub is asked again");
+    all_played(&player);
+}
+
+/// Each site has a cache of its own: a write through another site of the
+/// same project leaves what this site kept served.
+#[test]
+fn a_write_through_another_site_does_not_share_the_cache() {
+    let (site, player) = played(vec![open_step()]);
+    let (other, other_player) = played(mark_steps());
+    assert!(!kept_read(&site), "the first read asks GitHub");
+    tehas_ports::Site::ticket_writes(other.as_ref(), &Actor::Ours(Scope::Full), C)
+        .expect("a write handle")
+        .mark(&key(7), &approve())
+        .expect("the mark");
+    assert!(
+        kept_read(&site),
+        "the other site's write tells this one nothing"
+    );
+    all_played(&player);
+    all_played(&other_player);
+    assert!(!Arc::ptr_eq(
+        &site.shared().board_cache,
+        &other.shared().board_cache
+    ));
 }
