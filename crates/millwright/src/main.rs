@@ -480,9 +480,8 @@ fn file_issue_verb(args: &[String]) -> ExitCode {
 #[derive(Default)]
 struct Operator {
     credential: std::sync::OnceLock<Result<(tehas_ports::Secret, String), String>>,
-    sites: std::sync::Mutex<
-        std::collections::HashMap<String, std::sync::Arc<dyn tehas_ports::Site>>,
-    >,
+    sites:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<dyn tehas_ports::Site>>>,
 }
 
 impl file_issue::Places for Operator {
@@ -499,12 +498,8 @@ impl file_issue::Places for Operator {
                     .map(|(t, api)| (tehas_ports::Secret::new(t.trim()), api))
             })
             .clone()?;
-        let site = github_client::ports::operator_site(
-            "industry-millwright",
-            repo,
-            token,
-            Some(&api),
-        )?;
+        let site =
+            github_client::ports::operator_site("industry-millwright", repo, token, Some(&api))?;
         sites.insert(repo.to_owned(), std::sync::Arc::clone(&site));
         Ok(site)
     }

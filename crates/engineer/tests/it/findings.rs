@@ -353,7 +353,10 @@ fn with_backlog(api: &FakeFactory, site: Arc<dyn Site>) -> Target<'_, FakeFactor
 
 /// The writes `w` holds.
 fn writes(w: &World) -> Vec<Write> {
-    w.wrote().into_iter().map(|Wrote { what, .. }| what).collect()
+    w.wrote()
+        .into_iter()
+        .map(|Wrote { what, .. }| what)
+        .collect()
 }
 
 fn project(label: &str) -> Mark {
@@ -493,7 +496,10 @@ async fn a_search_that_fails_files_nothing_and_says_it_once() {
         .await
         .unwrap();
     assert_eq!((d.filed, d.dropped), (0, 1), "{d:?}");
-    assert!(d.failed[0].starts_with("search: acme/backlog: the search: "), "{d:?}");
+    assert!(
+        d.failed[0].starts_with("search: acme/backlog: the search: "),
+        "{d:?}"
+    );
     assert!(writes(&w).is_empty());
     assert_eq!(said.take().len(), 1);
     // The cycles were read: the cursor moves.
@@ -548,16 +554,9 @@ async fn a_factory_that_does_not_answer_keeps_its_cursor() {
         ..FakeFactory::with(vec![])
     };
     let m = model(json!([]));
-    let e = findings::pass(
-        &mut s,
-        &target(&f),
-        &m,
-        1_000_000,
-        NOW,
-        &Said::default(),
-    )
-    .await
-    .unwrap_err();
+    let e = findings::pass(&mut s, &target(&f), &m, 1_000_000, NOW, &Said::default())
+        .await
+        .unwrap_err();
     assert!(e.contains("connection refused"), "{e}");
     assert_eq!(s.findings_cursor("tehas").unwrap(), None);
     // The first read reaches back a day.
@@ -671,16 +670,9 @@ async fn a_spent_or_slow_backlog_fails_the_pass_with_one_report() {
         let m = model(json!([]));
         let site = sites::faulty(&backlog_world(0), Op::Tickets(TicketsOp::List), fault);
         let said = Said::default();
-        let e = findings::pass(
-            &mut s,
-            &with_backlog(&f, site),
-            &m,
-            1_000_000,
-            NOW,
-            &said,
-        )
-        .await
-        .unwrap_err();
+        let e = findings::pass(&mut s, &with_backlog(&f, site), &m, 1_000_000, NOW, &said)
+            .await
+            .unwrap_err();
         assert!(e.contains("acme/backlog: the open findings: "), "{e}");
         assert_eq!(said.take().len(), 1);
         assert_eq!(*m.asked.borrow(), 0);
@@ -697,16 +689,9 @@ async fn an_answer_off_the_shape_twice_moves_the_cursor_and_says_so() {
         answer: json!({"nope": 1}),
         asked: RefCell::new(0),
     };
-    let d = findings::pass(
-        &mut s,
-        &target(&f),
-        &m,
-        1_000_000,
-        NOW,
-        &Said::default(),
-    )
-    .await
-    .unwrap();
+    let d = findings::pass(&mut s, &target(&f), &m, 1_000_000, NOW, &Said::default())
+        .await
+        .unwrap();
     assert_eq!(*m.asked.borrow(), 2);
     assert!(d.failed[0].contains("off the shape"), "{d:?}");
     // Both answers are paid for, and the same cycles are not asked again.

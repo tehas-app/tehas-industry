@@ -13,8 +13,8 @@ use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
 use millwright::file_issue::{self, Places, Settings, Verb};
-use tehas_ports::fake::{Fault, FakeSite, Faulty, Op, TicketsOp, World};
 use tehas_ports::fake::{CodeHostOp, Wrote};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
     Actor, Body, Caller, CloseReason, Colour, Mark, MarkName, MarkSpec, Site, State, TicketKey,
     Write,
@@ -500,10 +500,7 @@ struct Sites {
 impl Sites {
     fn of(sites: Vec<(&str, Arc<dyn Site>)>) -> Sites {
         Sites {
-            sites: sites
-                .into_iter()
-                .map(|(r, s)| (r.to_owned(), s))
-                .collect(),
+            sites: sites.into_iter().map(|(r, s)| (r.to_owned(), s)).collect(),
             asked: Mutex::new(Vec::new()),
         }
     }
@@ -579,7 +576,10 @@ fn project(label: &str) -> Mark {
 
 /// The writes `w` holds, each as its port's own value.
 fn writes(w: &World) -> Vec<Write> {
-    w.wrote().into_iter().map(|Wrote { what, .. }| what).collect()
+    w.wrote()
+        .into_iter()
+        .map(|Wrote { what, .. }| what)
+        .collect()
 }
 
 fn filed(w: &World) -> Vec<tehas_ports::NewTicket> {
@@ -648,12 +648,23 @@ async fn new_files_in_the_backlog_with_its_labels_after_its_component_s_colour()
     let (code, _, err) = run(
         &at,
         &dir,
-        &["new", "comp-a", "low", "t4", "BODY", "improvement", "cross-project"],
+        &[
+            "new",
+            "comp-a",
+            "low",
+            "t4",
+            "BODY",
+            "improvement",
+            "cross-project",
+        ],
     )
     .await;
     assert_eq!(code, 0, "{err}");
     let made = filed(&w);
-    assert_eq!(made[1].marks[3..], [project("untriaged"), project("security")]);
+    assert_eq!(
+        made[1].marks[3..],
+        [project("untriaged"), project("security")]
+    );
     assert_eq!(
         made[2].marks[3..],
         [
@@ -692,7 +703,10 @@ async fn a_label_that_cannot_be_made_files_nothing() {
     )]);
     let (code, out, err) = run(&at, &dir, &["new", "comp-a", "high", "t", "BODY"]).await;
     assert_eq!((code, out.as_str()), (1, ""), "{err}");
-    assert!(err.contains("o/backlog: the label component:comp-a: "), "{err}");
+    assert!(
+        err.contains("o/backlog: the label component:comp-a: "),
+        "{err}"
+    );
     assert!(filed(&w).is_empty());
 }
 
@@ -764,7 +778,8 @@ async fn a_filing_whose_answer_was_lost_is_found_never_sent_again() {
     let (code, out, err) = run(&at, &dir, &["new", "comp-a", "high", "t", "BODY"]).await;
     assert_eq!((code, out.as_str()), (1, ""));
     assert!(
-        err.contains("it may have been filed") && err.contains("search the backlog before filing again"),
+        err.contains("it may have been filed")
+            && err.contains("search the backlog before filing again"),
         "{err}"
     );
     assert!(filed(&w).is_empty());
@@ -863,7 +878,8 @@ async fn only_a_private_repository_reads_private() {
         let (code, out, err) = run(&at, &dir, &["visibility", "comp-a"]).await;
         assert_eq!((code, out.as_str()), (0, "public\n"), "{fault:?}");
         assert!(
-            err.contains("cannot read the visibility of o/a (") && err.contains("counting it as public"),
+            err.contains("cannot read the visibility of o/a (")
+                && err.contains("counting it as public"),
             "{fault:?}: {err}"
         );
     }

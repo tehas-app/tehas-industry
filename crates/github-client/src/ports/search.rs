@@ -49,7 +49,12 @@ pub(crate) fn words_of(words: &str) -> String {
 
 /// The query GitHub's search is sent for `words` (as `words_of` gives
 /// them) in `project` (`owner/name`): `None` when there is no word.
-pub(crate) fn query(project: &str, words: &str, within: Within, open: Option<bool>) -> Option<String> {
+pub(crate) fn query(
+    project: &str,
+    words: &str,
+    within: Within,
+    open: Option<bool>,
+) -> Option<String> {
     let mut q = format!("repo:{project} is:issue");
     q.push_str(match within {
         Within::Titles => " in:title",
@@ -109,7 +114,7 @@ struct Found {
 #[derive(Deserialize)]
 #[serde(tag = "__typename")]
 enum Hit {
-    Issue(IssueHit),
+    Issue(Box<IssueHit>),
     #[serde(other)]
     Other,
 }
@@ -164,7 +169,11 @@ impl Items {
                 let Hit::Issue(hit) = hit else {
                     continue;
                 };
-                if !hit.repository.name_with_owner.eq_ignore_ascii_case(&project) {
+                if !hit
+                    .repository
+                    .name_with_owner
+                    .eq_ignore_ascii_case(&project)
+                {
                     return Err(INCONSISTENT);
                 }
                 if seen.contains(&hit.digest.number) {

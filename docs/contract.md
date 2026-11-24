@@ -1222,6 +1222,32 @@ github-client's `ports::Interim`, `Client::merged_pulls` and
 `MERGED_PAGES_MAX` go too, and are in `retired.names`. No `factory-api`
 item changes, so the end-to-end tests are not affected.
 
+### file-issue and the cycle findings file through tehas's ports
+
+The millwright's `file-issue` and the engineer's cycle findings search,
+file and comment through tehas's ports (I4 slice 12): `Tickets::search`,
+`TicketWrites::ensure_mark`, `file` and `note`, and `CodeHost::facts` for
+a component's visibility, one site per repository. `file-issue` acts as
+the operator's own `gh` login (`Actor::Operator`, on
+`github_client::ports::operator_site`), as it did; the engineer as the
+App's agent. What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A search's hits | behaviour | The millwright's agent and the engineer. Before, GitHub's search decided a hit, in titles, texts and comments, and the words were GitHub's query syntax. Now a hit holds every word, ASCII case folded, in its title and text (`search`) or its title (the same-title check before a filing); a comment is not searched, and a word that spells a qualifier (`repo:x`, `-x`, `OR`) is a word, so no words reach past the repository |
+| The state word of `file-issue search` | output | The millwright's agent. `open` or `closed`, where it was GitHub's `OPEN` or `CLOSED` |
+| A filing whose answer was lost | behaviour | Operators. Before, a time limit or a failure after the issue was sent was an error, and filing again could make a second issue. Now it is settled by reading the backlog's 20 newest open issues for its title: found, it is the filing, its link is printed and it says the answer was lost; not found, it says it may have been filed and to search before filing again, exit 1. It is never sent again. A comment whose answer was lost says it may have been posted, exit 1, and is not posted again |
+| The component's label | behaviour | Operators. Before, it was made, and on any failure its colour set. Now it is read first, then made or its colour put back only when it differs; a label already right sends nothing. The other labels are asked for on the filing, as before, and not read back |
+| A component whose label can be no mark's name | setting | Operators. An `MW_COMPONENTS` name whose `component:<name>` is past 50 characters, or holds a character other than letters, digits, `-`, `_`, `:`, `.`, `/` and space, is left out, said on stderr (`MW_COMPONENTS leaves out <names>: ...`) and by `industry-engineer check`; a finding about it is not a component's. Before, it was taken: GitHub refuses a label past 50 characters, and took the other characters |
+| A text holding one of the factory's markers | behaviour | Operators. A finding or a comment whose text holds a marker of tehas or industry, in any form, is refused, not filed: the adapter writes markers alone |
+| The words of a failure | log line | Operators. GitHub's own text is our words: `<repository>: the search: <outcome>`, `the filing: <outcome>`, `the label <name>: <outcome>`, and the visibility notice names why the facts did not read |
+| The engineer's searches of the components | behaviour | Operators. Each component's repository is searched on its own site, which mints an agent token over that repository alone, where one token over the owner's repositories searched them all; the searches spend GitHub's GraphQL budget. A failed filing says `file: <why>` or `comment on #<n>: <why>`, where it said `file-issue exited <n>: <why>` |
+
+No public name of the surface changes. `file_issue::Tracker`,
+`file_issue::is_private` and the engineer's `findings::Tracks` go; they
+are in `retired.names`. No `factory-api` item changes, so the end-to-end
+tests are not affected.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

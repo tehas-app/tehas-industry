@@ -27,7 +27,10 @@ fn ask(q: &str, first: u64, cursor: Option<&str>) -> String {
         &[
             ("q", Var::Text(q.to_owned())),
             ("first", Var::Int(first)),
-            ("cursor", cursor.map_or(Var::Null, |c| Var::Text(c.to_owned()))),
+            (
+                "cursor",
+                cursor.map_or(Var::Null, |c| Var::Text(c.to_owned())),
+            ),
         ],
     )
 }
@@ -144,10 +147,7 @@ fn past_the_pages_read_there_may_be_more() {
         i.number = 10 + page as u64;
         let next = format!("c{page}");
         let after = format!("c{}", page - 1);
-        steps.push(step(
-            ask(q, 100, Some(&after)),
-            ok(hits(&[i], Some(&next))),
-        ));
+        steps.push(step(ask(q, 100, Some(&after)), ok(hits(&[i], Some(&next)))));
     }
     let (site, player) = played(steps);
     let took = items(&site)
@@ -172,9 +172,18 @@ fn a_hit_of_another_project_or_a_hit_twice_fails_the_read() {
     assert_eq!(got.unwrap_err(), Outcome::Unread(Unread::Inconsistent));
     let twice = titled(4, "x", "");
     let (site, player) = played(vec![
-        step(ask(q, 3, None), ok(hits(&[twice.clone()], Some("c1")))),
-        step(ask(q, 100, Some("c1")), ok(hits(&[twice.clone()], None))),
-        step(ask(q, 3, None), ok(hits(&[twice.clone()], Some("c1")))),
+        step(
+            ask(q, 3, None),
+            ok(hits(std::slice::from_ref(&twice), Some("c1"))),
+        ),
+        step(
+            ask(q, 100, Some("c1")),
+            ok(hits(std::slice::from_ref(&twice), None)),
+        ),
+        step(
+            ask(q, 3, None),
+            ok(hits(std::slice::from_ref(&twice), Some("c1"))),
+        ),
         step(ask(q, 100, Some("c1")), ok(hits(&[twice], None))),
     ]);
     let got = items(&site).search("x", Within::Everything, None, n(2));
@@ -209,10 +218,7 @@ fn githubs_error_or_an_odd_answer_fails_the_read() {
     let (site, player) = played(vec![step(ask(q, 3, None), status(502, "{}"))]);
     let got = items(&site).search("x", Within::Titles, None, n(2));
     all_played(&player);
-    assert!(
-        matches!(got, Err(Outcome::Unavailable { .. })),
-        "{got:?}"
-    );
+    assert!(matches!(got, Err(Outcome::Unavailable { .. })), "{got:?}");
     let (site, player) = played(vec![step(ask(q, 3, None), ok(r#"{"data":{}}"#.to_owned()))]);
     let got = items(&site).search("x", Within::Titles, None, n(2));
     all_played(&player);
@@ -282,7 +288,11 @@ fn the_search_laws_hold() {
             ok(answer()),
         ),
         step(
-            ask(r#"repo:acme/web is:issue in:title,body "label:bug""#, 11, None),
+            ask(
+                r#"repo:acme/web is:issue in:title,body "label:bug""#,
+                11,
+                None,
+            ),
             ok(answer()),
         ),
     ]);

@@ -45,10 +45,9 @@ impl Handle {
             Cred::Ours(own) => Ok((Some(self.of_actor(own)?.secret), ours)),
             Cred::Given(_, _, own) => Ok((Some(self.of_actor(own)?.secret), ours)),
             Cred::Person(key, secret) => Ok((Some(secret), self.person_holder(&key))),
-            Cred::Operator(secret) => Ok((
-                Some(secret),
-                Holder::Person(AccountId::new("operator")),
-            )),
+            Cred::Operator(secret) => {
+                Ok((Some(secret), Holder::Person(AccountId::new("operator"))))
+            }
             Cred::Anonymous => Ok((None, Holder::Anonymous(HolderId::new("anonymous")))),
             Cred::Deploy(_) => Err(Outcome::Refused(Refusal::Unsupported)),
         }

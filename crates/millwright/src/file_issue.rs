@@ -446,7 +446,9 @@ pub async fn search_repo(
                 open: d.state == TicketState::Open,
                 title: d.title,
             }),
-            _ => Err(Stop::gh(format!("{repo}: the search: an issue with no number"))),
+            _ => Err(Stop::gh(format!(
+                "{repo}: the search: an issue with no number"
+            ))),
         })
         .collect()
 }
@@ -455,11 +457,7 @@ pub async fn search_repo(
 /// in the backlog, then in each component's repository, the first
 /// [`SEARCH_FIRST`] of each: what is found up to a repository that fails,
 /// and why it failed.
-pub async fn search(
-    s: &Settings,
-    at: &impl Places,
-    words: &str,
-) -> (Vec<Found>, Option<Stop>) {
+pub async fn search(s: &Settings, at: &impl Places, words: &str) -> (Vec<Found>, Option<Stop>) {
     let mut out = Vec::new();
     for repo in s.searched() {
         match search_repo(at, &repo, words, Within::Everything, None, SEARCH_FIRST).await {
@@ -562,6 +560,10 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, 
 
 /// A filing whose answer `lost` was lost, settled by the backlog's newest
 /// open issues: one of `title` is the filing.
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
+)]
 async fn settle(
     at: &impl Places,
     site: &Arc<dyn Site>,
@@ -632,7 +634,10 @@ pub async fn comment(
             "{backlog}#{issue}: the comment: {}; it may have been posted: read the issue before posting again",
             o.line()
         ))),
-        Err(o) => Err(Stop::gh(format!("{backlog}#{issue}: the comment: {}", o.line()))),
+        Err(o) => Err(Stop::gh(format!(
+            "{backlog}#{issue}: the comment: {}",
+            o.line()
+        ))),
     }
 }
 
@@ -782,7 +787,9 @@ pub async fn run(
                     Ok(false) => {}
                     Err(why) => say(
                         err,
-                        &format!("cannot read the visibility of {r} ({why}); counting it as public"),
+                        &format!(
+                            "cannot read the visibility of {r} ({why}); counting it as public"
+                        ),
                     ),
                 }
             }

@@ -556,7 +556,9 @@ pub async fn pass<A: FactoryReads>(
                 );
                 match file_issue::comment(filing, &gh, issue, &body).await {
                     Ok(_) => done.commented += 1,
-                    Err(stop) => done.failed.push(format!("comment on #{issue}: {}", stop.why)),
+                    Err(stop) => done
+                        .failed
+                        .push(format!("comment on #{issue}: {}", stop.why)),
                 }
             }
             Action::File {
