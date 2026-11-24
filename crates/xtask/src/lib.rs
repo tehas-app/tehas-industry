@@ -43,8 +43,9 @@ pub use config_check::{Checked, config_check};
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
 
-/// Where the factory's releases and source are.
-pub const REPO: &str = "tehas-app/tehas";
+// Where the factory's releases and source are: the settings' default, so
+// the name is written once.
+use settings::RELEASE_REPO_DEFAULT as REPO;
 
 /// The vendored folder, from the repository's root.
 pub const VENDOR: &str = "vendor/tehas";

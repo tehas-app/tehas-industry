@@ -257,8 +257,8 @@ fn an_answer_off_the_schema_does_not_read() {
         ("/api", serde_json::json!(2)),
         ("/issue", serde_json::json!(0)),
         ("/question/id", serde_json::json!(0)),
-        ("/question/kind", serde_json::json!("stop")),
-        ("/answer/choice", serde_json::json!("tick")),
+        ("/question/kind", serde_json::json!(1)),
+        ("/answer/choice", serde_json::json!(null)),
         ("/answer/option", serde_json::json!(21)),
         ("/answer/option", serde_json::json!(null)),
         ("/answer/by", serde_json::json!("")),
@@ -274,6 +274,61 @@ fn an_answer_off_the_schema_does_not_read() {
     let mut v: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
     v["answer"]["option"] = serde_json::json!(1);
     assert!(Answered::parse(&v.to_string()).is_err());
+}
+
+/// An answer to a question of a kind industry does not know, with a
+/// choice word it does not know, reads (docs/contract.md, "Rules for
+/// readers and writers"): the kind as `QuestionKind::Unknown`, the word as
+/// `ChoiceWord::Unknown`, with an option number or without one. It is never
+/// the answer industry asked for; the answer asked, recorded to a question
+/// of an unknown kind, is said apart. An option out of range still does not
+/// read.
+#[test]
+fn an_answer_of_a_kind_industry_does_not_know_reads() {
+    let made_up = |option: serde_json::Value| {
+        let mut v: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+        v["question"]["kind"] = serde_json::json!("survey");
+        v["answer"]["choice"] = serde_json::json!("rate");
+        v["answer"]["option"] = option;
+        v.to_string()
+    };
+    let a = Answered::parse(&made_up(serde_json::json!(null))).unwrap();
+    assert_eq!(a.question.kind, QuestionKind::Unknown);
+    assert_eq!(a.answer.choice, ChoiceWord::Unknown);
+    assert_eq!(a.answer.option, None);
+    let numbered = Answered::parse(&made_up(serde_json::json!(3))).unwrap();
+    assert_eq!(numbered.answer.option, Some(3));
+    assert!(Answered::parse(&made_up(serde_json::json!(21))).is_err());
+    assert!(Answered::parse(&made_up(serde_json::json!(0))).is_err());
+    // The known kind with an unknown word, and the reverse, read too.
+    let word = SAMPLE.replace(r#""choice": "retry""#, r#""choice": "rate""#);
+    assert_eq!(
+        Answered::parse(&word).unwrap().answer.choice,
+        ChoiceWord::Unknown
+    );
+    let kind = SAMPLE.replace(r#""kind": "park""#, r#""kind": "survey""#);
+    assert_eq!(
+        Answered::parse(&kind).unwrap().question.kind,
+        QuestionKind::Unknown
+    );
+    let out = |stdout: String| Output {
+        status: Some(0),
+        stdout: stdout.into_bytes(),
+        stderr: String::new(),
+    };
+    for printed in [made_up(serde_json::json!(null)), word] {
+        let e = ask(12, Choice::Retry).outcome(&out(printed)).unwrap_err();
+        assert!(e.contains("recorded another answer"), "{e}");
+    }
+    // The answer asked, recorded to a question of a kind industry does not
+    // know: said apart, never taken as recorded, nor as another answer.
+    assert_eq!(
+        ask(12, Choice::Retry).outcome(&out(kind)),
+        Err(
+            "tehas answer: it recorded #12 retry to a question of a kind industry does not know"
+                .to_owned()
+        )
+    );
 }
 
 /// Each exit tehas names is an outcome; any other, and an answer of

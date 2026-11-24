@@ -217,10 +217,28 @@ fn factories_come_from_signed_releases_unless_a_checkout_is_named() {
     assert_eq!(
         source(&repo.load().unwrap()),
         Source::Release {
-            repo: "tehas-app/tehas".to_owned()
+            repo: "tehas-app/tehas-factory".to_owned()
         },
         "the default: tehas's own releases"
     );
+    assert_eq!(settings::RELEASE_REPO_DEFAULT, "tehas-app/tehas-factory");
+    backend("release_repo = \"tehas-app/tehas-factory\"\n");
+    assert!(repo.load().is_ok(), "the new name, written out");
+    // The old name is refused, in any case, and the problem names the new
+    // one: GitHub's redirect ends once the name is used again.
+    // The old name is the new one without its suffix, so no test writes it.
+    let renamed = settings::RELEASE_REPO_DEFAULT
+        .strip_suffix("-factory")
+        .expect("the new name");
+    for old in [renamed.to_owned(), renamed.to_uppercase()] {
+        backend(&format!("release_repo = {old:?}\n"));
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: backend release_repo {old:?} is tehas's old name; it is \"tehas-app/tehas-factory\" now"
+            ),
+        );
+    }
     backend("release_repo = \"acme/tehas-fork\"\n");
     assert_eq!(
         source(&repo.load().unwrap()),
@@ -240,6 +258,81 @@ fn factories_come_from_signed_releases_unless_a_checkout_is_named() {
     );
     backend("platform = \"/srv/tehas\"\nrelease_repo = \"acme/tehas\"\n");
     refused(&repo, "both platform and release_repo");
+}
+
+/// Every other setting that names tehas's old repository still loads, as
+/// 1.0.x's did, with a note that names the new one: a factory whose own
+/// project is tehas, a concierge factory, a patrol target, a skills
+/// repository and a checkout to clone. Case does not matter to GitHub, so
+/// it does not here.
+#[test]
+fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
+    // The old name is the new one without its suffix, so no test writes it.
+    let old = settings::RELEASE_REPO_DEFAULT
+        .strip_suffix("-factory")
+        .expect("the new name");
+    let upper = old.to_uppercase();
+    let repo = concierge_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let text = text
+        .replace(
+            "git@github.com:janit/tehas.git",
+            &format!("git@github.com:{old}.git"),
+        )
+        .replace("repo = \"acme/site\"", &format!("repo = {upper:?}"));
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}\n[patrol]\ntargets = [{old:?}]\n\n[[skills]]\nrepo = {old:?}\nref = \"v1.0.0\"\n"
+        ),
+    );
+    repo.factory("tehas-tehas");
+    repo.write(
+        "factories/tehas-tehas/instance.env",
+        &ENV.replace("acme/web", &upper),
+    );
+    let notes = repo.load().unwrap().notes;
+    let new = settings::RELEASE_REPO_DEFAULT;
+    let note = |at: &str, value: &str| {
+        format!(
+            "{at} {value:?} names tehas's old repository; it is {new:?} now, and GitHub \
+             redirects the old name only until it is used again"
+        )
+    };
+    let platform = format!("git@github.com:{old}.git");
+    for want in [
+        note("industry.toml: backend platform", &platform),
+        note("factories/tehas-tehas/instance.env: TEHAS_REPO", &upper),
+        note("industry.toml: concierge factory acme-site repo", &upper),
+        note("industry.toml: patrol target", old),
+        note("industry.toml: skills repo", old),
+    ] {
+        assert!(notes.contains(&want), "{want:?} not in {notes:#?}");
+    }
+    assert_eq!(notes.len(), 5, "{notes:#?}");
+
+    // The new name, and a name that only starts with the old one, say
+    // nothing.
+    let repo = Repo::new();
+    repo.factory("tehas-tehas");
+    for name in [new.to_owned(), format!("{old}-industry")] {
+        repo.write(
+            "factories/tehas-tehas/instance.env",
+            &ENV.replace("acme/web", &name),
+        );
+        assert!(repo.load().unwrap().notes.is_empty(), "{name}");
+    }
+    for platform in [
+        format!("https://github.com/{new}.git"),
+        format!("https://github.com/{old}-industry"),
+        "/srv/tehas".to_owned(),
+    ] {
+        repo.write(
+            "industry.toml",
+            &INDUSTRY.replace("git@github.com:janit/tehas.git", &platform),
+        );
+        assert!(repo.load().unwrap().notes.is_empty(), "{platform}");
+    }
 }
 
 #[test]

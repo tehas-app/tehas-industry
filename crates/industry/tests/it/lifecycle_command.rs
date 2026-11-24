@@ -22,7 +22,7 @@ impl Checkout {
         let dir = repo.join("factories/a");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&secrets).unwrap();
-        let from = format!("release_repo = {:?}", "tehas-app/tehas");
+        let from = format!("release_repo = {:?}", "tehas-app/tehas-factory");
         std::fs::write(
             repo.join("industry.toml"),
             format!(

@@ -138,3 +138,26 @@ fn ci_names_the_browser_it_installs() {
         );
     }
 }
+
+/// A failing page's panic ends with its failed checks, so the gate's tail
+/// of a test's output names them however long the report is.
+#[test]
+fn a_verdict_names_its_failed_checks_last() {
+    let mut lines: Vec<String> = (0..60).map(|i| format!("ok    check_{i}")).collect();
+    lines.insert(3, "FAIL  the_first: it broke".to_owned());
+    lines.push("FAIL  the_last: so did this".to_owned());
+    lines.push("2 failed at 390px".to_owned());
+    let v = testing::browser::Verdict {
+        title: "FAIL".to_owned(),
+        report: lines.join("\n"),
+    };
+    assert_eq!(
+        v.failed(),
+        "failed:\nFAIL  the_first: it broke\nFAIL  the_last: so did this"
+    );
+    let none = testing::browser::Verdict {
+        title: "FAIL".to_owned(),
+        report: "ok    one\n1 failed at 390px".to_owned(),
+    };
+    assert_eq!(none.failed(), "no check said FAIL");
+}

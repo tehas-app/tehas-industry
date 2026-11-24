@@ -257,6 +257,7 @@ fn playing_with(steps: Vec<Heard>, health: Option<site::Health>) -> (Arc<GitHub>
                     path: READ.to_owned(),
                     body: None,
                     tag: None,
+                    bearer: None,
                     answer,
                 })
             })

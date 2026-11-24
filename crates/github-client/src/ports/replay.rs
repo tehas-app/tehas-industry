@@ -86,6 +86,11 @@ pub(crate) struct Exchange {
     pub(crate) body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) tag: Option<String>,
+    /// Whether a credential went with it, never the credential. A step
+    /// that does not say matches either: recordings made before it was
+    /// kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) bearer: Option<bool>,
     pub(crate) answer: Heard,
 }
 
@@ -154,18 +159,22 @@ impl Recorder {
         let mut kept = lock(&self.inner);
         let secrets = kept.secrets.clone();
         let heard = match answer {
-            Ok(a) => Heard::Answer {
-                status: a.status,
-                headers: kept_headers(&a.headers, &secrets),
-                body: scrub(&String::from_utf8_lossy(&a.body), &secrets),
+            Ok(a) => match kept_body(ask, &a.body, &secrets) {
+                Some(body) => Heard::Answer {
+                    status: a.status,
+                    headers: kept_headers(&a.headers, &secrets),
+                    body,
+                },
+                None => Heard::Fault(Fault::Unrecorded),
             },
             Err(f) => Heard::Fault(*f),
         };
         kept.steps.push(Step::Asked(Exchange {
             method: ask.method.to_string(),
-            path: scrub(&ask.path, &secrets),
+            path: kept_path(ask, &secrets),
             body: ask.body.as_deref().map(|b| scrub(b, &secrets)),
             tag: ask.tag.clone(),
+            bearer: Some(ask.token.is_some()),
             answer: heard,
         }));
     }
@@ -211,12 +220,17 @@ impl Player {
     pub(crate) fn answer(&self, ask: &Ask) -> Result<Answer, Fault> {
         let mut playing = lock(&self.inner);
         let method = ask.method.to_string();
-        let path = scrub(&ask.path, &[]);
+        let path = kept_path(ask, &[]);
         let body = ask.body.as_deref().map(|b| scrub(b, &[]));
+        let bearer = ask.token.is_some();
         let next = playing.steps.front().cloned();
         let matched = match &next {
             Some(Step::Asked(ex)) => {
-                ex.method == method && ex.path == path && ex.body == body && ex.tag == ask.tag
+                ex.method == method
+                    && ex.path == path
+                    && ex.body == body
+                    && ex.tag == ask.tag
+                    && ex.bearer.is_none_or(|b| b == bearer)
             }
             _ => false,
         };
@@ -278,6 +292,31 @@ impl Player {
     /// How many steps were not played.
     pub(crate) fn left(&self) -> usize {
         lock(&self.inner).steps.len()
+    }
+}
+
+/// An answer's body as a recording keeps it, scrubbed, or None when the
+/// recording could not give back the bytes heard: a body that is not
+/// UTF-8, or a download's that scrubbing would change. Such a step is kept
+/// as `Fault::Unrecorded`, so playing it is `Unread(Inconsistent)`, never
+/// other bytes than the live answer's.
+fn kept_body(ask: &Ask, body: &[u8], secrets: &[String]) -> Option<String> {
+    let text = std::str::from_utf8(body).ok()?;
+    let kept = scrub(text, secrets);
+    if ask.limit.is_some() && kept != text {
+        return None;
+    }
+    Some(kept)
+}
+
+/// A request's path as a recording keeps it. A whole URL asked with no
+/// credential is a download's hop to storage, whose query is signed: it
+/// is kept as a redirect's target is, its query cut.
+fn kept_path(ask: &Ask, secrets: &[String]) -> String {
+    if ask.token.is_none() && !ask.path.starts_with('/') {
+        location(&ask.path, secrets)
+    } else {
+        scrub(&ask.path, secrets)
     }
 }
 

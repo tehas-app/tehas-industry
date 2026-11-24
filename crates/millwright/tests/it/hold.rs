@@ -13,7 +13,7 @@ use super::item::{self, Comment, Event, EventKind, Issue};
 fn factory() -> Factory {
     Factory {
         project: "tehas".into(),
-        repo: "tehas-app/tehas".into(),
+        repo: "tehas-app/tehas-factory".into(),
         bot: "tehas-bot".into(),
         me: "tehas-millwright".into(),
         allowed: vec!["alice".into()],

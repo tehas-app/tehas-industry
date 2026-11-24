@@ -75,6 +75,9 @@ pub(crate) fn of_fault(fault: Fault) -> Outcome {
             sent: Sent::Maybe,
         },
         Fault::BrokeOff => Outcome::Unread(Unread::Malformed),
+        // A download past the size its caller allows: nothing of it is
+        // given.
+        Fault::TooLarge => Outcome::Unread(Unread::TooLarge),
         Fault::Unrecorded => Outcome::Unread(Unread::Inconsistent),
     }
 }

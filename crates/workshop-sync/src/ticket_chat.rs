@@ -49,6 +49,11 @@ pub const NOT_A_CHOICE: &str = "That is not one of the question's choices.";
 /// What the view says of a question the labels show and the factory no
 /// longer asks: it is answered, and the labels catch up at its next look.
 pub const ANSWERED: &str = "The question is answered already.";
+/// What the view says of a question of a kind industry does not know
+/// (tehas may add one in 2.x): its text is in the logbook, and industry
+/// offers no answer to it.
+pub const UNKNOWN_KIND: &str = "The factory asks a kind of question this workshop does not know, \
+     so it offers no answer here. The question is in the logbook.";
 /// What the view says when the factory's question could not be read, so no
 /// choice is offered.
 pub const QUESTION_UNREAD: &str =
@@ -386,6 +391,23 @@ pub fn answer_press(
             let choice = Choice::from_word(word).ok_or(NOT_A_CHOICE)?;
             AnswerAsk::new(n, choice, &body.by).ok_or(NOT_A_PRESS)
         }
+    }
+}
+
+/// Whether an answer may go to the question `asked` says waits, or why
+/// not: one of a kind industry does not know takes no answer from here,
+/// however it was pressed (a page drawn before the kind changed, Obeya's
+/// words, a direct press or a proposal). A question that was not read, or
+/// none, leaves it to `tehas answer`, which refuses an answer no question
+/// takes. Pure: the route asks the factory first.
+pub fn answer_asked(asked: &Asked) -> Result<(), &'static str> {
+    match asked {
+        Asked::Read(QuestionOutcome::Waits { question })
+            if question.kind() == QuestionKind::Unknown =>
+        {
+            Err(UNKNOWN_KIND)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -785,7 +807,9 @@ pub struct Answers {
 }
 
 /// The [`Answers`] of the question of `kind`. A question of another kind,
-/// or none, offers nothing.
+/// or none, offers nothing. One of a kind industry does not know offers
+/// nothing either, whatever the labels show, and says so: it is drawn by
+/// its text alone, in the logbook.
 fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
     let offered: Vec<Offered> = match p.asked {
         Asked::Read(QuestionOutcome::Waits { question }) if question.kind() == kind => {
@@ -798,9 +822,11 @@ fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
         Asked::Unread => QUESTION_UNREAD,
         Asked::Read(_) => ANSWERED,
     };
+    // An unknown kind is said before who may answer: no one may, here.
     let why = answer_route(p.has_answer)
         .err()
         .map(AnswerRefused::says)
+        .or(answer_asked(p.asked).err())
         .or((!p.allowed).then_some(NOT_ALLOWED))
         .or(offered.is_empty().then_some(unoffered));
     Answers {

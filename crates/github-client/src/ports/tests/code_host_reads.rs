@@ -1201,18 +1201,10 @@ fn every_read_not_built_yet_is_unsupported_with_no_request() {
     let p = played(Vec::new());
     let mut h = p.code_host(&ours());
     let no = ChangeNo::new(1).unwrap();
-    let tag = TagName::new("v1.0").unwrap();
-    let file = tehas_ports::FileName::new("a.tar.gz").unwrap();
-    let mut sink = Vec::new();
     let answers = [
         h.changed_files(no, ALL_MAX).map(|_| ()),
         h.activity(no, tehas_ports::Window::Whole(ALL_MAX))
             .map(|_| ()),
-        h.tags(ALL_MAX).map(|_| ()),
-        h.releases(ALL_MAX).map(|_| ()),
-        h.latest_release().map(|_| ()),
-        h.download(&tag, &file, 10, &mut sink),
-        h.archive(&commit(HEAD), 10, &mut sink),
         h.changed(None).map(|_| ()),
         h.remote(tehas_ports::Access::Fetch).map(|_| ()),
     ];
@@ -1228,6 +1220,9 @@ fn past_the_deadline_every_code_host_read_times_out_with_no_request() {
     let p = played(Vec::new());
     let view = p.site.until_at(At::new(net::now() - 1));
     let mut h = code_host_of(&view, &ours(), view.deadline());
+    let tag = TagName::new("v1.0").unwrap();
+    let file = tehas_ports::FileName::new("a.tar.gz").unwrap();
+    let mut sink = Vec::new();
     let timeout = Err(Outcome::Unavailable {
         why: tehas_ports::Passing::Timeout,
         sent: tehas_ports::Sent::No,
@@ -1239,10 +1234,16 @@ fn past_the_deadline_every_code_host_read_times_out_with_no_request() {
         h.changes(&every(), ALL_MAX).map(|_| ()),
         h.change(ChangeNo::new(1).unwrap(), ALL_MAX).map(|_| ()),
         h.checks(&commit(HEAD), None).map(|_| ()),
+        h.tags(ALL_MAX).map(|_| ()),
+        h.releases(ALL_MAX).map(|_| ()),
+        h.latest_release().map(|_| ()),
+        h.download(&tag, &file, 10, &mut sink),
+        h.archive(&commit(HEAD), 10, &mut sink),
     ];
     for a in answers {
         assert_eq!(a, timeout);
     }
+    assert!(sink.is_empty());
     p.all_asked();
 }
 

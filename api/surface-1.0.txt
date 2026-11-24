@@ -565,6 +565,7 @@ factory-api variant factory::OrderAsk::Set
 factory-api variant factory::OrderAsk::Show
 factory-api variant factory::QuestionKind::Park
 factory-api variant factory::QuestionKind::Plan
+factory-api variant factory::QuestionKind::Unknown
 factory-api variant factory::QuestionOutcome::NothingWaits
 factory-api variant factory::QuestionOutcome::Waits
 factory-api variant mcp::DecisionKind::Drop
