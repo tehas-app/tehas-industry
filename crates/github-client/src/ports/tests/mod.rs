@@ -16,6 +16,8 @@ use super::tokens::Tokens;
 use crate::App;
 
 mod blueprints;
+mod board;
+mod board_cache;
 mod bridge;
 mod code_host_reads;
 mod first_read;

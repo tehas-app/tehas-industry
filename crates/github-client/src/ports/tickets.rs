@@ -39,7 +39,7 @@ const SEVERAL_MAX: usize = 50;
 const PAGES_MAX: usize = 100;
 
 /// The fields of an issue every digest is read from.
-fn digest_fields() -> String {
+pub(crate) fn digest_fields() -> String {
     format!(
         "title body state stateReason url createdAt updatedAt closedAt author {{ {ACCOUNT} }} issueType {{ name }} milestone {{ number title state dueOn }} parent {{ number repository {{ nameWithOwner }} }} labels(first: 100) {{ totalCount nodes {{ id name }} }}"
     )
@@ -328,19 +328,19 @@ struct Parent {
 /// An issue's fields, as every digest reads them.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct DigestNode {
-    number: u64,
+pub(crate) struct DigestNode {
+    pub(crate) number: u64,
     title: String,
-    body: String,
+    pub(crate) body: String,
     state: String,
     state_reason: Option<String>,
     url: String,
-    created_at: String,
+    pub(crate) created_at: String,
     updated_at: String,
-    closed_at: Option<String>,
+    pub(crate) closed_at: Option<String>,
     author: Option<Who>,
     issue_type: Option<Name>,
-    milestone: Option<Milestone>,
+    pub(crate) milestone: Option<Milestone>,
     parent: Option<Parent>,
     labels: Page<Label>,
 }
@@ -349,16 +349,16 @@ struct DigestNode {
 /// first page of its history.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TicketNode {
+pub(crate) struct TicketNode {
     #[serde(flatten)]
-    digest: DigestNode,
-    assignees: Page<Who>,
-    closes: Page<EventNode>,
-    blocked_by: Page<Named>,
-    sub_issues: Page<Named>,
-    mentions: Page<Mention>,
+    pub(crate) digest: DigestNode,
+    pub(crate) assignees: Page<Who>,
+    pub(crate) closes: Page<EventNode>,
+    pub(crate) blocked_by: Page<Named>,
+    pub(crate) sub_issues: Page<Named>,
+    pub(crate) mentions: Page<Mention>,
     #[serde(default)]
-    events: Option<Page<EventNode>>,
+    pub(crate) events: Option<Page<EventNode>>,
 }
 
 #[derive(Deserialize)]
@@ -370,11 +370,11 @@ struct WithClosesNode {
 }
 
 #[derive(Deserialize)]
-struct HistoryNode {
+pub(crate) struct HistoryNode {
     #[serde(default)]
-    milestone: Option<Milestone>,
+    pub(crate) milestone: Option<Milestone>,
     #[serde(default)]
-    events: Option<Page<EventNode>>,
+    pub(crate) events: Option<Page<EventNode>>,
 }
 
 #[derive(Deserialize)]
@@ -392,7 +392,7 @@ struct MentionsNode {
 }
 
 #[derive(Deserialize)]
-struct Mention {
+pub(crate) struct Mention {
     #[serde(default)]
     source: Option<Typed>,
 }
@@ -423,7 +423,7 @@ struct Closing {
 /// One event of a timeline, of any kind a history reads.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct EventNode {
+pub(crate) struct EventNode {
     #[serde(rename = "__typename")]
     kind: String,
     #[serde(default)]
@@ -497,7 +497,7 @@ pub(crate) fn number(key: &TicketKey) -> Got<u64> {
     }
 }
 
-fn ticket_key(n: u64) -> Got<TicketKey> {
+pub(crate) fn ticket_key(n: u64) -> Got<TicketKey> {
     NonZeroU64::new(n).map(TicketKey::Number).ok_or(MALFORMED)
 }
 
@@ -513,7 +513,7 @@ fn reason(word: Option<&str>) -> Got<CloseReason> {
     }
 }
 
-fn open_of(state: &str) -> Got<bool> {
+pub(crate) fn open_of(state: &str) -> Got<bool> {
     match state {
         "OPEN" => Ok(true),
         "CLOSED" => Ok(false),
@@ -523,7 +523,7 @@ fn open_of(state: &str) -> Got<bool> {
 
 /// Oldest first; of two events in one second an addition before a removal,
 /// and of two of one kind the order of the site's answer.
-fn order(events: &mut [TicketEvent]) {
+pub(crate) fn order(events: &mut [TicketEvent]) {
     let removal = |e: &TicketEvent| {
         matches!(
             e.what,
@@ -535,7 +535,7 @@ fn order(events: &mut [TicketEvent]) {
 
 impl Items {
     /// The one reading of an issue's fields.
-    fn digest(&self, d: &DigestNode) -> Got<TicketDigest> {
+    pub(crate) fn digest(&self, d: &DigestNode) -> Got<TicketDigest> {
         let state = match open_of(&d.state)? {
             true => TicketState::Open,
             false => TicketState::Closed(reason(d.state_reason.as_deref())?),
@@ -624,7 +624,7 @@ impl Items {
     /// The one reading of a timeline's event, for every history and close.
     /// An event GitHub leaves what it names out of, as a label or an
     /// account that is gone, is `Happened::Unknown`.
-    fn event(&self, e: &EventNode, milestone: Option<&Milestone>) -> Got<TicketEvent> {
+    pub(crate) fn event(&self, e: &EventNode, milestone: Option<&Milestone>) -> Got<TicketEvent> {
         let mut mark_id = None;
         let what = match e.kind.as_str() {
             "LabeledEvent" | "UnlabeledEvent" => match &e.label {
@@ -693,14 +693,14 @@ impl Items {
         Ok(event)
     }
 
-    fn part(&self, n: &Named) -> Got<Part> {
+    pub(crate) fn part(&self, n: &Named) -> Got<Part> {
         Ok(Part::new(
             self.named(&n.repository, n.number, ticket_key)?,
             open_of(&n.state)?,
         ))
     }
 
-    fn blocker(&self, n: &Named) -> Got<Blocker> {
+    pub(crate) fn blocker(&self, n: &Named) -> Got<Blocker> {
         let state = match open_of(&n.state)? {
             true => BlockerState::Open,
             false => BlockerState::Closed,
@@ -716,7 +716,7 @@ impl Items {
     /// the bound; the last n, newest page first, until one more than n of
     /// the kinds asked are found or the history begins. Then cut to the
     /// window, by kind.
-    fn history_of(
+    pub(crate) fn history_of(
         &mut self,
         number: u64,
         only: Option<&[HappenedKind]>,
@@ -874,7 +874,7 @@ impl Items {
     /// The changes that name issue `n`, each once, from its first page of
     /// cross-references and the pages after it. Past `ALL_MAX` events,
     /// `Unread(Cut)`, never a short list.
-    fn mentions_of(
+    pub(crate) fn mentions_of(
         &mut self,
         n: u64,
         first: Page<Mention>,
@@ -979,7 +979,7 @@ impl Items {
 }
 
 /// Whether `digest` is one `filter` takes.
-fn takes(filter: &Filter, digest: &TicketDigest) -> bool {
+pub(crate) fn takes(filter: &Filter, digest: &TicketDigest) -> bool {
     filter
         .open
         .is_none_or(|o| o == (digest.state == TicketState::Open))
