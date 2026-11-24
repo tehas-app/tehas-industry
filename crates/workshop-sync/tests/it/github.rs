@@ -1945,6 +1945,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
         let q = github::QueueSite {
             site: Arc::new(faulty),
             kept: None,
+            me: workshop_sync::github::Me::known(),
         };
         let mcp_fake = fake_mcp::start(
             fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),

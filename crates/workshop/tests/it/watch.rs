@@ -157,6 +157,7 @@ pub(crate) async fn pass_on(app: &App, store: &Store, features: Vec<&'static str
     let queue = workshop_sync::github::QueueSite {
         site: Arc::new(tehas_ports::fake::FakeSite::new(&world)),
         kept: None,
+        me: workshop_sync::github::Me::known(),
     };
     let (ordering, _) = ordering(features);
     let watched = Watched {

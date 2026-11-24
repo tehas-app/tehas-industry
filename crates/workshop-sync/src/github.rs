@@ -29,9 +29,9 @@ use queue::ticket::{self, Hold, Said};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use serde_json::{Value, json};
 use tehas_ports::{
-    Account, Actor, BlockerState, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeNo,
-    ChangeStates, Depth, Happened, HappenedKind, Item as PortItem, Mark, OpenWork, Outcome, Ref,
-    Site, TicketKey, TicketState, Unread, Window, WorkItem,
+    Account, Actor, BlockerState, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeNo, ChangeStates,
+    Depth, Happened, HappenedKind, Item as PortItem, Mark, OpenWork, Outcome, Ref, Site, TicketKey,
+    TicketState, Unread, Window, WorkItem,
 };
 
 use crate::ports::Orders;
@@ -111,11 +111,87 @@ pub fn open_bound() -> Bound {
 }
 
 /// A factory's queue on tehas's ports: the site its tickets are read
-/// through and, on GitHub, its kept reads of them.
+/// through, on GitHub its kept reads of them, and whether the site knows
+/// the App's bot account (`me`).
 #[derive(Clone)]
 pub struct QueueSite {
     pub site: Arc<dyn Site>,
     pub kept: Option<KeptReads>,
+    pub me: Me,
+}
+
+impl QueueSite {
+    /// The queue of `site`, which knows the App's bot account already (it
+    /// was given its id, or tells the factory's account its own way).
+    pub fn new(site: Arc<dyn Site>, kept: Option<KeptReads>) -> QueueSite {
+        QueueSite {
+            site,
+            kept,
+            me: Me::known(),
+        }
+    }
+}
+
+/// Whether a queue's site knows the App's bot account by its id, so an
+/// account is the factory's own (`AccountKind::Ours`) by its type and id.
+/// One the workshop could not read at its start is asked again at the start
+/// of each sync until it reads ([`ask_me`]); until then no account is the
+/// App's, which fails closed.
+#[derive(Clone, Debug)]
+pub struct Me(Arc<std::sync::Mutex<bool>>);
+
+impl Me {
+    /// The site knows it.
+    pub fn known() -> Me {
+        Me(Arc::new(std::sync::Mutex::new(true)))
+    }
+
+    /// The site does not know it yet, and the failure was said.
+    pub fn unread() -> Me {
+        Me(Arc::new(std::sync::Mutex::new(false)))
+    }
+
+    /// Whether the site knows it.
+    pub fn is_known(&self) -> bool {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set_known(&self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    }
+}
+
+/// At the start of a sync: asks `q`'s site for the App's bot account with
+/// `Identity::me` under `WORKSHOP_SYNC` while it does not know it, so the
+/// site learns its id. Nothing is asked once it is known. A read that fails
+/// again is quiet (the first failure was said at the start); the line to
+/// say once when it reads is the answer.
+pub async fn ask_me(q: &QueueSite) -> Option<String> {
+    if q.me.is_known() {
+        return None;
+    }
+    let me = ports::blocking(&q.site, WORKSHOP_SYNC, |h| {
+        h.identity(&Actor::Ours(tehas_ports::Scope::Read))?.me()
+    })
+    .await;
+    // The site learns the id from this read; an answer that is not the
+    // factory's own account is no read of it.
+    match me {
+        Ok(a) if a.kind == tehas_ports::AccountKind::Ours => {
+            q.me.set_known();
+            Some(
+                "the App's bot account was read: its own account counts as the App's again"
+                    .to_owned(),
+            )
+        }
+        _ => None,
+    }
 }
 
 impl fmt::Debug for QueueSite {

@@ -481,7 +481,7 @@ pub fn queue_of(
     }
     let site: std::sync::Arc<dyn tehas_ports::Site> =
         std::sync::Arc::new(tehas_ports::fake::FakeSite::new(&world));
-    (workshop_sync::github::QueueSite { site, kept: None }, world)
+    (workshop_sync::github::QueueSite::new(site, None), world)
 }
 
 /// The nodes of a 1.x closed-issues read, as the achievements read gives

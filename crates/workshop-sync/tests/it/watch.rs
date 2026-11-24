@@ -141,7 +141,7 @@ fn site_of(world: &World, fault: Option<(Fault, u32)>) -> QueueSite {
                 .after(after),
         ),
     };
-    QueueSite { site, kept: None }
+    QueueSite::new(site, None)
 }
 
 /// A closed-issue read that fails keeps the issues of the pass before, and
@@ -777,6 +777,7 @@ fn setup_queue_faulty(
                     .times(times),
             ),
             kept: None,
+            me: workshop_sync::github::Me::known(),
         },
     };
     let (ordering, asked) = ordering(features);

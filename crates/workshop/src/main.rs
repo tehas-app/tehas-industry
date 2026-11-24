@@ -392,7 +392,7 @@ async fn bot_id(
     let (site, _) = program.queue_site(TICKETS_AGENT, &repo, app.clone(), api, None)?;
     github_client::ports::bot_id(&site, github_client::ports::WORKSHOP_SYNC)
         .await
-        .map_err(|o| format!("{o:?}"))
+        .map_err(|o| workshop_sync::github::outcome_says("its read", &o))
 }
 
 /// Everything serve needs, read and checked before anything starts.
@@ -782,14 +782,16 @@ async fn serve(s: Serve) -> ExitCode {
     let program = github_client::ports::Program::new(&s.state);
     // The App's bot account by its numeric id, read once and given to
     // every site, so the factory's own account is told by GitHub's type
-    // and that id, never by a login. Not read, no account is ours: no link
-    // the App wrote is retracted until a restart reads it.
+    // and that id, never by a login. Not read, no account is ours (fail
+    // closed): each queue's site asks again at the start of each sync
+    // until it reads (`github::ask_me`); the ticket pages' sites keep none
+    // until a restart.
     let home = r.factories.first().map(|f| f.c.repo.clone());
     let bot = match bot_id(&program, home, &r.app, r.github_api.as_deref()).await {
         Ok(id) => Some(id),
         Err(e) => {
             eprintln!(
-                "industry-workshop: the App's bot account could not be read, so no account counts as the App's: {e}"
+                "industry-workshop: the App's bot account could not be read, so no account counts as the App's until a sync reads it: {e}"
             );
             None
         }
@@ -809,6 +811,13 @@ async fn serve(s: Serve) -> ExitCode {
                     workshop_sync::github::QueueSite {
                         site,
                         kept: Some(kept),
+                        // Not read at the start: each sync asks again
+                        // until it reads, quietly, and says it once read.
+                        me: if bot.is_some() {
+                            workshop_sync::github::Me::known()
+                        } else {
+                            workshop_sync::github::Me::unread()
+                        },
                     },
                 );
             }

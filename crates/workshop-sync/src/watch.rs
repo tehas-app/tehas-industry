@@ -445,6 +445,9 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
         milestones: f.milestones,
         stalls: &stalls,
     };
+    if let Some(said) = github::ask_me(&f.queue).await {
+        eprintln!("industry-workshop: {}: {said}", f.name);
+    }
     let r = github::sync(&f.queue, &f.mcp, &f.repo, &order, &rules).await?;
     app.board().stalls_read(&f.name, r.stalls.clone());
     for why in r.unlabelled.iter().chain(&r.files_unread) {
