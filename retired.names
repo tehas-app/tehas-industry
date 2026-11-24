@@ -991,3 +991,26 @@ blocked::Marker	#1685
 \bInterim\b	#1697
 \bmerged_pulls\b	#1697
 \bMERGED_PAGES_MAX\b	#1697
+
+# I4 slice 13: the loop reads the pull requests awaiting review through
+# tehas's ports. Its GraphQL documents and their readers go, and the
+# refresh scheduler's Pull and its reading of GitHub's mergeable words
+# give way to refresh::Open with the port's Mergeable and marks.
+refresh::Pull	I4 slice 13
+Mergeable::from_github	I4 slice 13
+reviews::query	I4 slice 13
+reviews::next_page	I4 slice 13
+reviews::joined	I4 slice 13
+reviews::bodies	I4 slice 13
+reviews::pulls	I4 slice 13
+reviews::refused	I4 slice 13
+reviews::PAGE_MAX	I4 slice 13
+\bbodies_query\b	I4 slice 13
+\bquery_after\b	I4 slice 13
+
+# I4 slice 12: the millwright's file-issue and the engineer's cycle findings
+# file through tehas's ports, so file-issue's GitHub trait, its parse of a
+# repository's privacy and the engineer's source of that trait go.
+file_issue::Tracker	I4 slice 12
+file_issue::is_private	I4 slice 12
+\bTracks\b	I4 slice 12

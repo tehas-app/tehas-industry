@@ -61,8 +61,11 @@ use tehas_ports::{
 pub(crate) const DIR: &str = "ledger";
 /// The version of a host file's shape.
 const VERSION: u32 = 1;
-/// How long a write waits for another process's write to finish.
-const WAIT: Duration = Duration::from_secs(5);
+/// How long a write waits for another process's write to finish. Public
+/// (as `ports::LEDGER_WAIT`) so a consumer's backstop over a pass is tied
+/// to it: a handle may spend this past its deadline keeping GitHub's
+/// health after an answer, and never more.
+pub const WAIT: Duration = Duration::from_secs(5);
 /// The pause between two tries of the lock.
 const STEP: Duration = Duration::from_millis(10);
 /// How many failed calls a host file keeps, the newest. The health check

@@ -19,9 +19,9 @@ use super::super::board_cache::{
 };
 use super::super::replay::{Exchange, Heard, Step};
 use super::board::{
-    bound, cache, key, list_q, open_which, queue_ask, seven_and_eight, whole_page, work_as,
+    bound, cache, key, list_q, open_which, parts_q, queue_ask, seven_and_eight, whole_page, work_as,
 };
-use super::code_host_reads::{changes_q, page, pr};
+use super::code_host_reads::{page, pr};
 use super::reads::{PERSON, Played, answer, ok, ours, played};
 
 /// The person the tests sign in.
@@ -313,13 +313,15 @@ fn tagged(status: u16, body: &str, etag: Option<&str>) -> Heard {
     }
 }
 
+/// The list's page of `files_ask`, which gives no files, so they are
+/// read by REST as a change the page holds less of.
 fn pulls_step() -> Step {
-    changes_q(&ChangeFilter::default(), None).step(ok(&page(
-        1,
-        None,
-        &[pr(1, "OPEN", &[], "null")],
-        None,
-    )))
+    pulls_step_of(&files_ask())
+}
+
+/// `pulls_step` for `ask`.
+fn pulls_step_of(ask: &ChangeAsk) -> Step {
+    parts_q(ask, None).step(ok(&page(1, None, &[pr(1, "OPEN", &[], "null")], None)))
 }
 
 fn files_ask() -> ChangeAsk {
@@ -676,7 +678,7 @@ fn files_over_two_pages_read_the_head_again_and_a_moved_head_is_inconsistent() {
     ask.files = Bound::new(200);
     let run = |oid: &str| {
         let p = played(vec![
-            pulls_step(),
+            pulls_step_of(&ask),
             files_page_step(1, &hundred_files()),
             files_page_step(2, FILES),
             head_step(oid),

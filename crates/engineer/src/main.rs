@@ -26,12 +26,13 @@ use settings::view::engineer::Engineer;
 use tehas_ports::{PortName, Site};
 
 const USAGE: &str = queue::fill!(
-    "usage: industry-engineer check --settings DIR [--secrets DIR]
+    "usage: industry-engineer check --settings DIR [--secrets DIR] [--github-api URL]
        industry-engineer once  --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
        industry-engineer run   --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
 
   check  load [engineer] and what it needs of each factory, and the
-         secrets; print what it would read
+         secrets; print what it would read, and each component's
+         repository the App cannot read, whose findings are not searched
   once   one pass: per factory, the pull requests merged since its
          cursor, matched to the cycles that opened them, into the store;
          then the queued cycles, each scored against the rubrics of its
@@ -98,10 +99,6 @@ fn args() -> Result<Args, String> {
     })
 }
 
-/// The App's agent client, and the API root when a test stands in: what
-/// the filing route mints its token with.
-struct AppGithub(Arc<github_client::Client>, Option<String>);
-
 /// The site of `repo` the engineer reads through: the adapter's GitHub
 /// site, as the App, its tokens minted with the App's key and narrowed to
 /// an agent's over `repo` alone. The settings hold no id of the App's bot
@@ -116,6 +113,66 @@ fn site(app: &(u64, String), api: Option<&str>, repo: &str) -> Result<Arc<dyn Si
         api,
         None,
     )
+}
+
+/// Each component's repository of a factory's cycle findings that the
+/// App cannot read, one line each: its findings are not searched there.
+/// One read of its newest issue on the site a pass would search it on.
+fn components_unread(a: &Args, r: &Ready) -> Vec<String> {
+    let Some(app) = r.app.clone() else {
+        return Vec::new();
+    };
+    let wanted: Vec<(String, String, String)> = r
+        .setups
+        .iter()
+        .filter_map(|(s, _)| s.filing.as_ref().ok().map(|f| (s, f)))
+        .flat_map(|(s, f)| {
+            f.components.iter().filter_map(move |(name, repo)| {
+                repo.clone()
+                    .map(|repo| (s.target.name.clone(), name.clone(), repo))
+            })
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => return vec![format!("components not checked: {e}")],
+    };
+    let api = a.github_api.as_deref();
+    rt.block_on(async {
+        let mut out = Vec::new();
+        for (factory, name, repo) in wanted {
+            let why = match site(&app, api, &repo) {
+                Err(e) => Some(e),
+                Ok(site) => {
+                    let read = github_client::ports::blocking(
+                        &site,
+                        github_client::ports::ENGINEER,
+                        |h| {
+                            let mut t = h.tickets(&engineer::ACTOR)?;
+                            t.recent(
+                                &tehas_ports::Filter::default(),
+                                std::num::NonZeroU32::MIN,
+                            )
+                        },
+                    )
+                    .await;
+                    read.err().map(|o| o.line().to_owned())
+                }
+            };
+            if let Some(why) = why {
+                out.push(format!(
+                    "factory {factory} component {name} ({repo}) cannot be read by the App ({why}): its findings are not searched there"
+                ));
+            }
+        }
+        out
+    })
 }
 
 /// What a pass's reads met, said once each.
@@ -204,41 +261,6 @@ impl CycleApi for Mcp {
             .map_err(|e| said(FactoryTool::Log, e))?;
         tail.text
             .ok_or(format!("{LOG} {id} {word}: the answer has no text"))
-    }
-}
-
-/// The filing route's GitHub, as the App's token on the backlog, minted on
-/// the engineer's own runtime only once a pass has cycles to put to the
-/// model.
-struct Backlog<'a> {
-    gh: &'a AppGithub,
-    backlog: Option<String>,
-    got: std::cell::OnceCell<Result<millwright::github::Gh, String>>,
-}
-
-impl findings::Tracks for Backlog<'_> {
-    type Tracker = millwright::github::Gh;
-
-    async fn tracker(&self) -> Result<&millwright::github::Gh, String> {
-        if self.got.get().is_none() {
-            let made = match self.backlog.as_deref() {
-                None => Err("no backlog".to_owned()),
-                Some(backlog) => self.gh.0.act_token(backlog).await.map(|token| {
-                    let t = millwright::github::Gh::new(token);
-                    match &self.gh.1 {
-                        Some(api) => t.with_api(api),
-                        None => t,
-                    }
-                }),
-            };
-            // A pass is one task, so nothing else set it while this waited.
-            let _ = self.got.set(made);
-        }
-        match self.got.get() {
-            Some(Ok(gh)) => Ok(gh),
-            Some(Err(e)) => Err(e.clone()),
-            None => Err("no token".to_owned()),
-        }
     }
 }
 
@@ -380,17 +402,18 @@ struct Pair {
 struct Sites {
     factories: Vec<Arc<dyn Site>>,
     backlogs: Vec<Option<Arc<dyn Site>>>,
+    /// Each factory's components' sites, by repository: where its cycle
+    /// findings are searched for beside the backlog.
+    components: Vec<Vec<(String, Arc<dyn Site>)>>,
 }
 
 /// One pass over every factory, then the scoring of what is queued. A
 /// factory that fails is said and the others go on; the pass fails when any
 /// did, or a model did not answer. What the sites met is said once, at the
 /// end.
-#[allow(clippy::too_many_arguments)]
 async fn pass(
     store: &mut Store,
     r: &Ready,
-    gh: &AppGithub,
     sites: &Sites,
     targets: &[Target],
     clients: &[Mcp],
@@ -478,19 +501,21 @@ async fn pass(
             ok = false;
         }
     }
-    for (((target, (setup, _)), api), backlog) in targets
+    for ((((target, (setup, _)), api), backlog), components) in targets
         .iter()
         .zip(&r.setups)
         .zip(clients)
         .zip(&sites.backlogs)
+        .zip(&sites.components)
     {
         let to = Findings {
             target,
             setup,
             api,
             backlog: backlog.clone(),
+            components: components.clone(),
         };
-        if !findings_pass(store, r, gh, &to, &models.scorer, &said).await {
+        if !findings_pass(store, r, &to, &models.scorer, &said).await {
             ok = false;
         }
     }
@@ -504,6 +529,7 @@ struct Findings<'a> {
     setup: &'a Setup,
     api: &'a Mcp,
     backlog: Option<Arc<dyn Site>>,
+    components: Vec<(String, Arc<dyn Site>)>,
 }
 
 /// One factory's cycle findings: what it did, or why it held, is said and
@@ -511,7 +537,6 @@ struct Findings<'a> {
 async fn findings_pass(
     store: &mut Store,
     r: &Ready,
-    gh: &AppGithub,
     to: &Findings<'_>,
     model: &Gateway,
     said: &Said,
@@ -520,22 +545,17 @@ async fn findings_pass(
         target, setup, api, ..
     } = *to;
     let reads = Reads { mcp: api };
-    let tracker = Backlog {
-        gh,
-        backlog: setup.filing.as_ref().map(|f| f.backlog.clone()).ok(),
-        got: std::cell::OnceCell::new(),
-    };
     let t = findings::Target {
         name: &target.name,
         repo: &target.repo,
         filing: setup.filing.clone(),
         backlog: to.backlog.clone(),
+        components: to.components.clone(),
         api: &reads,
     };
     match findings::pass(
         store,
         &t,
-        &tracker,
         model,
         r.engineer.limits.tokens_per_day,
         now(),
@@ -610,7 +630,6 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
             ..s.target.clone()
         })
         .collect();
-    let gh = AppGithub(Arc::new(gh), a.github_api.clone());
     let app = (id, pem);
     let api = a.github_api.as_deref();
     let sites = Sites {
@@ -624,6 +643,19 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
             .map(|(s, _)| match &s.filing {
                 Ok(f) => site(&app, api, &f.backlog).map(Some),
                 Err(_) => Ok(None),
+            })
+            .collect::<Result<_, String>>()?,
+        components: r
+            .setups
+            .iter()
+            .map(|(s, _)| match &s.filing {
+                Ok(f) => f
+                    .components
+                    .iter()
+                    .filter_map(|(_, repo)| repo.clone())
+                    .map(|repo| site(&app, api, &repo).map(|site| (repo, site)))
+                    .collect::<Result<Vec<_>, String>>(),
+                Err(_) => Ok(Vec::new()),
             })
             .collect::<Result<_, String>>()?,
     };
@@ -643,7 +675,7 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
         checker: score::gateway(url, &e.pool, key.clone(), &e.check_model),
     };
     loop {
-        let ok = pass(&mut store, r, &gh, &sites, &targets, &clients, &models).await;
+        let ok = pass(&mut store, r, &sites, &targets, &clients, &models).await;
         if a.verb == "once" {
             for (state, n) in store.counts()? {
                 println!("{state}: {n}");
@@ -699,9 +731,17 @@ fn main() -> ExitCode {
                 names.join(", ")
             );
             match &s.filing {
-                Ok(f) => println!("factory {} findings to {}", s.target.name, f.backlog),
+                Ok(f) => {
+                    println!("factory {} findings to {}", s.target.name, f.backlog);
+                    if let Some(notice) = f.left_out_notice() {
+                        println!("factory {} {notice}", s.target.name);
+                    }
+                }
                 Err(e) => println!("factory {} no cycle findings: {e}", s.target.name),
             }
+        }
+        for line in components_unread(&a, &r) {
+            println!("{line}");
         }
         return ExitCode::SUCCESS;
     }

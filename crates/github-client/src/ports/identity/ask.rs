@@ -9,7 +9,7 @@
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tehas_ports::{Covers, Holder, HolderId, Outcome, Refusal, Secret, Unread};
+use tehas_ports::{AccountId, Covers, Holder, HolderId, Outcome, Refusal, Secret, Unread};
 
 use super::super::outcome;
 use super::super::pools::{Asked, GRAPHQL};
@@ -45,6 +45,9 @@ impl Handle {
             Cred::Ours(own) => Ok((Some(self.of_actor(own)?.secret), ours)),
             Cred::Given(_, _, own) => Ok((Some(self.of_actor(own)?.secret), ours)),
             Cred::Person(key, secret) => Ok((Some(secret), self.person_holder(&key))),
+            Cred::Operator(secret) => {
+                Ok((Some(secret), Holder::Person(AccountId::new("operator"))))
+            }
             Cred::Anonymous => Ok((None, Holder::Anonymous(HolderId::new("anonymous")))),
             Cred::Deploy(_) => Err(Outcome::Refused(Refusal::Unsupported)),
         }
@@ -71,7 +74,8 @@ impl Handle {
                     // A token not dropped is refused again next time.
                     let _dropped = self.shared.tokens.forget(&covers, Some(own));
                 }
-                Cred::Deploy(_) | Cred::Anonymous => {}
+                // The operator signs their command-line tool in again.
+                Cred::Operator(_) | Cred::Deploy(_) | Cred::Anonymous => {}
             }
         }
         judged
