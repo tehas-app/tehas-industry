@@ -228,8 +228,9 @@ async fn a_ticket_that_does_not_read_is_never_closed() {
     assert_eq!(state, Ticket::Queued, "not closed");
 }
 
-/// Ruling 4: the `epic` mark goes on with `mark` alone. A project whose
-/// marks cannot be prepared still gets it: the sync never prepares.
+/// Ruling 4: the `epic` mark goes on with that one mark made sure of
+/// (`prepare_one`, Decided 127), never the project's whole set. A mark that
+/// cannot be made sure of still goes on, and the whole set is never asked.
 #[tokio::test]
 async fn a_mark_that_cannot_be_prepared_still_goes_on() {
     let world = World::new();
@@ -237,10 +238,17 @@ async fn a_mark_that_cannot_be_prepared_still_goes_on() {
         .clone()
         .ticket(40, |t| t.title("Epic: search").text("- #41"));
     world.clone().ticket(41, |t| t.title("Index").mark(ready()));
-    let faulty = Arc::new(Faulty::new(FakeSite::new(&world)).on(
-        Op::Tickets(TicketsOp::Prepare),
-        Fault::Refused(Refusal::Invalid),
-    ));
+    let faulty = Arc::new(
+        Faulty::new(FakeSite::new(&world))
+            .on(
+                Op::Tickets(TicketsOp::PrepareOne),
+                Fault::Refused(Refusal::Invalid),
+            )
+            .on(
+                Op::Tickets(TicketsOp::Prepare),
+                Fault::Refused(Refusal::Invalid),
+            ),
+    );
     let site: Arc<dyn Site> = faulty.clone();
     let report = sync_over(site, &BTreeSet::new()).await.unwrap();
     assert_eq!(report.labelled, [40], "{:?}", report.unlabelled);

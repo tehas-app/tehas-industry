@@ -416,6 +416,17 @@ pub mod tickets {
         Ok(())
     }
 
+    /// `kinds` never holds `Kind::Unknown`: a type this copy cannot name
+    /// is left out (Decided 120). The fixture's site has a type of a name
+    /// no kind can be.
+    pub fn kinds_hold_no_unknown(h: &mut dyn Tickets) -> Law {
+        const LAW: &str = "tickets::kinds_hold_no_unknown";
+        let kinds = got(LAW, "the kinds", h.kinds())?.into_items();
+        hold(!kinds.contains(&crate::Kind::Unknown), LAW, || {
+            format!("kinds gave {kinds:?}")
+        })
+    }
+
     /// `several_with_closers` answers each ticket's digest as `several`
     /// does, with the closer its `Ticket.closer` gives, None while it is
     /// open. The fixture holds `keys`, closed and open.
@@ -724,6 +735,22 @@ pub mod code_host {
         })?;
         hold(one.overall == crate::Overall::Fail, LAW, || {
             format!("overall of {name} is {:?} for {:?}", one.overall, one.runs)
+        })
+    }
+
+    /// One App's runs of one name in two suites (for example, two workflows
+    /// with a job of one name) are both held, as two Apps' are, so a
+    /// failure in one is not hidden by a newer pass in the other (Decided
+    /// 129). The fixture's commit `at` holds such runs of `name`: the newest
+    /// of one suite failed, and a newer run of the other passed.
+    pub fn two_suites_runs_of_one_name_are_both_held(
+        h: &mut dyn crate::CodeHost,
+        at: &CommitId,
+        name: &str,
+    ) -> Law {
+        two_apps_runs_of_one_name_are_both_held(h, at, name).map_err(|mut b| {
+            b.law = "code_host::two_suites_runs_of_one_name_are_both_held".into();
+            b
         })
     }
 
@@ -1224,7 +1251,25 @@ pub mod lists {
 /// Laws of the joined reads.
 pub mod board {
     use super::{got, hold, Law};
-    use crate::{Board, BoardAsk, Bound, Outcome, TicketKey, Tickets};
+    use crate::{Blocker, Board, BoardAsk, Bound, Got, Outcome, TicketKey, Tickets};
+    use std::num::NonZeroU64;
+
+    /// `as_blockers` answers each number in the order asked, a repeated
+    /// one each time, as the fixture says: what it names with its state,
+    /// or the number's own outcome. The fixture's `want` holds an open
+    /// and a closed ticket, an open, a merged and a closed change, and a
+    /// number that names nothing (Decided 122).
+    pub fn as_blockers_name_each_number(
+        b: &mut dyn Board,
+        want: &[(NonZeroU64, Got<Blocker>)],
+    ) -> Law {
+        const LAW: &str = "board::as_blockers_name_each_number";
+        let numbers: Vec<NonZeroU64> = want.iter().map(|(n, _)| *n).collect();
+        let got = b.as_blockers(&numbers);
+        hold(got == want, LAW, || {
+            format!("as_blockers gave {got:?}, not {want:?}")
+        })
+    }
 
     /// One ticket past a bound is `Unread` for that item, and the rest are
     /// answered. The fixture's open tickets include `big`, past the ask's
@@ -1360,8 +1405,8 @@ pub mod history {
 pub mod blueprints {
     use super::{got, hold, Law};
     use crate::{
-        BlueprintNo, BlueprintWrites, Blueprints, ChangeNo, CodeHost, Depth, Lost, MarkerEdit,
-        Outcome, Relation,
+        BlueprintNo, BlueprintWrites, Blueprints, Bound, ChangeNo, CodeHost, CommentId, Depth,
+        Lost, MarkerEdit, Outcome, Relation,
     };
 
     /// `attachments_in` over a blueprint's text gives the ids
@@ -1448,6 +1493,34 @@ pub mod blueprints {
             .collect();
         hold(several == [(change, Err(Outcome::NotFound))], LAW, || {
             format!("several of a change's number answered {several:?}")
+        })
+    }
+
+    /// `body_edits_of` and `comment_edits_of` give, in the order asked,
+    /// what `body_edits` and `comment_edits` give for each at `bound`, so a
+    /// number or an id the site does not know fails alone and the bound
+    /// holds for each item, not for the read. The fixture's `nos` and `ids`
+    /// hold edited, unknown and repeated ones; run it at a bound some item
+    /// passes too.
+    pub fn several_edits_are_each_ones(
+        h: &mut dyn Blueprints,
+        nos: &[BlueprintNo],
+        ids: &[CommentId],
+        bound: Bound,
+    ) -> Law {
+        const LAW: &str = "blueprints::several_edits_are_each_ones";
+        let each: Vec<_> = nos.iter().map(|&n| (n, h.body_edits(n, bound))).collect();
+        let several = h.body_edits_of(nos, bound);
+        hold(several == each, LAW, || {
+            format!("body_edits_of gave {several:?}, one by one {each:?}")
+        })?;
+        let each: Vec<_> = ids
+            .iter()
+            .map(|id| (id.clone(), h.comment_edits(id, bound)))
+            .collect();
+        let several = h.comment_edits_of(ids, bound);
+        hold(several == each, LAW, || {
+            format!("comment_edits_of gave {several:?}, one by one {each:?}")
         })
     }
 
@@ -1569,7 +1642,33 @@ pub mod cites {
 /// Laws of naming a mark: on a terminal, in a log and in a body.
 pub mod marks {
     use super::{got, hold, Law};
-    use crate::{Act, BlueprintNo, BlueprintWrites, Choice, Cite, Mark, Site, State};
+    use crate::{
+        Act, BlueprintNo, BlueprintWrites, Choice, Cite, Mark, MarkName, Outcome, Refusal, Site,
+        State, TicketWrites,
+    };
+
+    /// `prepare_one` makes the one factory mark held: `marks` then names
+    /// it, whatever the others; a second call is done too; a project's own
+    /// mark is `Refused(Invalid)` (Decided 127). The fixture's site holds
+    /// none of the factory's marks yet.
+    pub fn prepare_one_makes_the_mark_held(h: &mut dyn TicketWrites, mark: &Mark) -> Law {
+        const LAW: &str = "marks::prepare_one_makes_the_mark_held";
+        let held = |h: &mut dyn TicketWrites| -> Result<bool, super::Broken> {
+            let all = got(LAW, "the marks", h.marks(crate::ALL_MAX))?.into_items();
+            Ok(all.iter().any(|m| m.mark == *mark))
+        };
+        hold(!held(h)?, LAW, || format!("{mark:?} was held before"))?;
+        got(LAW, "prepare_one", h.prepare_one(mark))?;
+        hold(held(h)?, LAW, || format!("{mark:?} is not held after"))?;
+        got(LAW, "prepare_one again", h.prepare_one(mark))?;
+        let own = Mark::Project(MarkName::new("ours").unwrap());
+        let answer = h.prepare_one(&own);
+        hold(
+            answer == Err(Outcome::Refused(Refusal::Invalid)),
+            LAW,
+            || format!("a project's own mark answered {answer:?}"),
+        )
+    }
 
     /// The variants listed, every one of the enum but `Unknown`. The match
     /// has no arm for the rest, so a variant added to the enum stops the

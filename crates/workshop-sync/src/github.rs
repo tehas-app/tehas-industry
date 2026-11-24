@@ -2297,10 +2297,11 @@ fn reserved_starts(items: &[WorkItem], reserved: &BTreeSet<u64>) -> bool {
     })
 }
 
-/// Marks `epic` on each of `numbers`, as the factory's account: the mark
-/// alone, never a `prepare` of the project's marks (the lead's ruling 4 of
-/// slice 18; marks are prepared when a factory is made, adopted or
-/// checked). Each answer by number; a spent budget stops the rest, which
+/// Marks `epic` on each of `numbers`, as the factory's account: that one
+/// mark made sure of with `prepare_one` (Decided 127), never a `prepare` of
+/// the project's marks (the lead's ruling 4 of slice 18; marks are prepared
+/// when a factory is made, adopted or checked), and a mark that could not
+/// be made sure of still put on. Each answer by number; a spent budget stops the rest, which
 /// the next sync marks.
 async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Outcome>)> {
     if numbers.is_empty() {
@@ -2310,6 +2311,10 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
     let got = ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let mut w = h.ticket_writes(&QUEUE_ACTOR)?;
         let epic = legacy::mark_of(EPIC);
+        // The one mark this pass writes is made sure of first (Decided
+        // 127), never the project's whole set; a mark that cannot be made
+        // sure of is still put on, and its own answer says what failed.
+        let _ = w.prepare_one(&epic);
         let mut out = Vec::new();
         for n in numbers {
             let Some(key) = crate::ticket_chat::key(n) else {

@@ -172,6 +172,16 @@ pub(crate) fn label_colours() -> impl Iterator<Item = (&'static str, &'static st
     words().labels.iter().map(|row| (row.name, row.colour))
 }
 
+/// The colour of one of tehas's labels, as the table gives it. None for a
+/// name that is not one of them.
+pub(crate) fn label_colour(label: &str) -> Option<&'static str> {
+    words()
+        .labels
+        .iter()
+        .find(|row| row.name == label)
+        .map(|row| row.colour)
+}
+
 /// The text of one of tehas's labels, as the table gives it. None for a
 /// name that is not one of them.
 pub(crate) fn label_about(label: &str) -> Option<&'static str> {
@@ -439,6 +449,22 @@ mod tests {
         }
         fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
             self.0.comment_edits(id, bound)
+        }
+        // A forwarding handle forwards the plurals too, so the inner
+        // handle's batch is kept (tehas's Decided 119).
+        fn body_edits_of(
+            &mut self,
+            nos: &[BlueprintNo],
+            bound: Bound,
+        ) -> Vec<(BlueprintNo, Got<Whole<Edit>>)> {
+            self.0.body_edits_of(nos, bound)
+        }
+        fn comment_edits_of(
+            &mut self,
+            ids: &[CommentId],
+            bound: Bound,
+        ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
+            self.0.comment_edits_of(ids, bound)
         }
         fn search(
             &mut self,
