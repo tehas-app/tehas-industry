@@ -610,7 +610,6 @@ name = "fleet"
 version = "0.1.0"
 dependencies = [
  "factory-api",
- "github-client",
  "provision",
  "queue",
  "regex",
@@ -963,6 +962,7 @@ dependencies = [
  "settings",
  "sha2",
  "site",
+ "tehas-ports",
  "testing",
  "toml",
 ]
@@ -1314,6 +1314,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "tehas-ports",
  "testing",
  "tokio",
  "toml",
@@ -1598,13 +1599,13 @@ dependencies = [
  "concierge",
  "factory-api",
  "github-client",
- "net",
  "patrol",
  "provision",
  "queue",
  "serde_json",
  "settings",
  "sha2",
+ "tehas-ports",
  "testing",
  "wizard",
 ]

@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use base64::Engine;
 use provision::backend::Output;
@@ -19,6 +20,8 @@ use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use service_containers::workshop::Stop;
 use settings::view::names::{ObeyaNames, Sites};
 use settings::view::obeya::Obeya;
+use tehas_ports::fake::{FakeSite, World as CodeWorld};
+use tehas_ports::{Actor, Scope, Site};
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../provision/tests/fixtures");
@@ -55,8 +58,23 @@ struct Fake {
     ran: RefCell<Vec<String>>,
     inputs: RefCell<Vec<(String, String)>>,
     fails: RefCell<Vec<String>>,
-    github: common::GitHub,
+    code: Code,
     empty: Cell<bool>,
+}
+
+/// Obeya's release repository on tehas's fake site (I4 slice 22b),
+/// private to a stranger, so its release is read as industry's App with a
+/// token that reads code over it alone.
+struct Code(CodeWorld);
+
+impl Default for Code {
+    fn default() -> Code {
+        Code(
+            CodeWorld::new()
+                .named(provision::layout::release::OBEYA_REPO)
+                .private(),
+        )
+    }
 }
 
 impl Fake {
@@ -129,13 +147,14 @@ impl Fake {
             .collect()
     }
 
-    /// The downloads of the release's files from GitHub's storage.
-    fn downloads(&self) -> Vec<String> {
-        self.github
-            .stored()
-            .iter()
-            .map(testing::fake_http::Seen::line)
-            .collect()
+    /// How many of the release's files were downloaded: the code host's
+    /// answers to the App's token that reads code, but the one read of the
+    /// release before them.
+    fn downloads(&self) -> u64 {
+        self.code
+            .0
+            .sent_by(&Actor::Ours(Scope::Files))
+            .saturating_sub(1)
     }
 
     fn unpack(&self, args: &[String]) {
@@ -193,8 +212,13 @@ impl Runner for Fake {
         Ok(self.reply(&l, l.contains("/obeya/serves")))
     }
 
-    fn github_api(&self) -> String {
-        self.github.url()
+    fn code_host_site(
+        &self,
+        repo: &str,
+        _reach: provision::github::Reach,
+    ) -> Result<Arc<dyn Site>, String> {
+        assert_eq!(repo, provision::layout::release::OBEYA_REPO);
+        Ok(Arc::new(FakeSite::new(&self.code.0)))
     }
 }
 
@@ -319,20 +343,25 @@ fn released(f: &Fake, signature: &str) {
     let [tarball, sum, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
     let data = fixture("obeya-release.txt");
     let signature = fixture(signature);
-    f.github.release(
-        provision::layout::release::OBEYA_REPO,
+    let _ = f.code.0.clone().release(
         TAG,
         &[
-            (tarball.as_str(), data.as_str()),
-            (sum.as_str(), "a hash"),
-            (sig.as_str(), signature.as_str()),
+            (tarball.as_str(), data.as_bytes()),
+            (sum.as_str(), b"a hash"),
+            (sig.as_str(), signature.as_bytes()),
         ],
     );
 }
 
 /// A well host with no Obeya container yet, and the release on GitHub.
 fn fresh(f: &Fake) {
-    released(f, "obeya-release.txt.minisig");
+    fresh_signed(f, "obeya-release.txt.minisig");
+}
+
+/// `fresh`, the release's tarball signed as `signature` says: a release
+/// is made once, as the code host keeps the first of a tag.
+fn fresh_signed(f: &Fake, signature: &str) {
+    released(f, signature);
     f.answer(&["uname -m"], 0, "x86_64\n");
     f.answer(&["incus info obeya"], 1, "");
     f.answer(&["incus exec obeya --"], 1, "");
@@ -409,24 +438,10 @@ fn the_program_comes_from_the_pinned_release_signed_with_obeyas_key() {
     let f = Fake::default();
     fresh(&f);
     let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let [tarball, sum, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
-    assert_eq!(
-        f.downloads(),
-        [
-            format!("GET /{TAG}/{tarball}"),
-            format!("GET /{TAG}/{sum}"),
-            format!("GET /{TAG}/{sig}"),
-        ]
-    );
+    let [tarball, _, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    assert_eq!(f.downloads(), 3, "each file once");
     // A private repository: read with a token of industry's app.
-    assert!(
-        f.github
-            .lines()
-            .iter()
-            .any(|l| l == "GET /repos/tehas-app/tehas-obeya/installation"),
-        "{:#?}",
-        f.github.lines()
-    );
+    assert_eq!(f.code.0.sent_by(&Actor::Operator), 0);
     assert!(
         said.iter()
             .any(|l| l == &format!("{tarball}: signed with Obeya's key")),
@@ -468,7 +483,7 @@ fn a_kept_release_is_checked_again_and_not_downloaded() {
         &digest,
     );
     let said = run(&again, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(again.downloads(), Vec::<String>::new());
+    assert_eq!(again.downloads(), 0);
     assert!(
         said.iter().any(|l| l.contains("signed with Obeya's key")),
         "{said:#?}"
@@ -494,7 +509,7 @@ fn a_kept_tarball_changed_since_is_downloaded_again() {
     let again = Fake::default();
     fresh(&again);
     run(&again, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(again.downloads().len(), 3, "{:#?}", again.downloads());
+    assert_eq!(again.downloads(), 3);
     assert_eq!(
         std::fs::read_to_string(&tarball).unwrap(),
         fixture("obeya-release.txt")
@@ -516,16 +531,14 @@ fn a_release_not_signed_as_obeyas_is_refused_before_any_container() {
     // Signed with the right key as industry's file.
     let w = world();
     let f = Fake::default();
-    fresh(&f);
-    released(&f, "obeya-as-industry.txt.minisig");
+    fresh_signed(&f, "obeya-as-industry.txt.minisig");
     let e = refused_before_any_container(&f, &w);
     assert!(e.contains("not as \"tehas-obeya v0.1.0"), "{e}");
 
     // Industry's own signature, made with another key.
     let w = world();
     let f = Fake::default();
-    fresh(&f);
-    released(&f, "release.txt.minisig");
+    fresh_signed(&f, "release.txt.minisig");
     let e = refused_before_any_container(&f, &w);
     assert!(e.contains("Obeya v0.1.0"), "{e}");
     assert!(!w.kept().join("bin").exists());
@@ -567,7 +580,7 @@ fn an_architecture_with_no_release_is_refused() {
     f.answer(&["uname -m"], 0, "riscv64\n");
     let e = refused_before_any_container(&f, &w);
     assert!(e.contains("no release is built for riscv64"), "{e}");
-    assert_eq!(f.downloads(), Vec::<String>::new());
+    assert_eq!(f.downloads(), 0);
 }
 
 // --- No factory is touched ----------------------------------------------------
@@ -599,7 +612,7 @@ fn with_obeya_off_everywhere_its_container_is_turned_off() {
     );
     assert!(!ran.iter().any(|l| l.contains("incus launch")), "{ran:#?}");
     // Nothing to run, so nothing downloaded.
-    assert_eq!(f.downloads(), Vec::<String>::new());
+    assert_eq!(f.downloads(), 0);
 }
 
 // --- Refused before any machine ----------------------------------------------
@@ -609,7 +622,7 @@ fn refused_before_any_machine(w: &World) -> String {
     fresh(&f);
     let got = run(&f, w);
     assert!(f.every_line().is_empty(), "{:#?}", f.every_line());
-    assert_eq!(f.github.lines(), Vec::<String>::new());
+    assert_eq!(f.code.0.sent(), 0);
     match got {
         Err(Stop::Settings(e)) => e,
         other => panic!("not refused as a setting: {other:?}"),

@@ -75,11 +75,6 @@ pub trait Runner {
         let _ = (program, args, env);
         Err(no_env())
     }
-    /// The root of GitHub's API that [`crate::github`] asks. A fake points
-    /// it at a test's server.
-    fn github_api(&self) -> String {
-        github_client::API.to_owned()
-    }
 }
 
 fn no_env() -> io::Error {
