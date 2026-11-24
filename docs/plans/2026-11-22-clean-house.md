@@ -362,7 +362,7 @@ contract" marks one that also adds to the "Changed in 2.0" section of
    owner, 2026-11-23): every step stays. One pull request adds dumps of
    what v1.0.0 leaves and tests that 2.0 opens them; see the Old
    migrations rows. Done (#1658), and `cargo xtask store-dumps` writes
-   the dumps from the v1.0.0 tag's code (#1720): its programs in
+   the dumps from the v1.0.0 tag's code (#1721): its programs in
    `crates/xtask/store-dumps/` run as examples in an export of the tag,
    with the random tokens and the times set, so `store-dumps check` makes
    the same bytes again. The gate does not build the tag; it holds each
