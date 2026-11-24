@@ -97,6 +97,8 @@ fn each_read_runs_the_arguments_its_callers_built() {
     };
     assert_eq!(ran(now(f.api())), ["api", "--json"]);
     assert_eq!(ran(now(f.status())), ["status", "--json"]);
+    assert_eq!(ran(now(f.status_text())), ["status"]);
+    assert_eq!(ran(now(f.history())), ["history", "--json"]);
     assert_eq!(ran(now(f.limit())), ["limit", "--json"]);
     assert_eq!(ran(now(f.limit_clear())), ["limit", "clear"]);
     assert_eq!(ran(now(f.drain())), ["drain", "--json"]);
@@ -257,6 +259,8 @@ fn every_command_built_is_one_tehas_lists() {
     let f = Factory::new(&fake, "acme-web");
     now(f.api()).unwrap();
     now(f.status()).unwrap();
+    now(f.status_text()).unwrap();
+    now(f.history()).unwrap();
     now(f.limit()).unwrap();
     now(f.limit_clear()).unwrap();
     now(f.drain()).unwrap();

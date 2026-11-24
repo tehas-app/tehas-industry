@@ -583,6 +583,30 @@ fn bare_status_names_the_traits_with_no_file() {
     );
 }
 
+/// The factory's commands go through factory-api's handle, which refuses an
+/// issue number past `ISSUE_MAX` before anything runs; 1.x sent it on.
+#[test]
+fn an_issue_number_tehas_does_not_take_runs_nothing() {
+    let f = F::new();
+    for verb in ["history", "park-evidence"] {
+        let o = f.run(&[verb, "1000000000"]);
+        assert_eq!(o.code, 64, "{verb}");
+        assert!(
+            o.err
+                .contains("not an issue number tehas takes: 1000000000"),
+            "{verb}: {}",
+            o.err
+        );
+        assert_eq!(o.out, "", "{verb}: nothing printed");
+    }
+    assert_eq!(f.read("ssh.log"), "", "nothing reached the host");
+    f.run(&["history", "999999999"]);
+    assert!(
+        f.read("tehas.log")
+            .contains("history --json --issue 999999999")
+    );
+}
+
 #[test]
 fn history_is_one_compact_object_a_line_in_the_factorys_order() {
     let f = F::new();

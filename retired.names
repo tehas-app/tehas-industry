@@ -1058,3 +1058,5 @@ impl Subjects for Gh	I4 slice 15
 \bTAG_TARGET\b	I4 slice 15
 \bSEARCH_QUERY\b	I4 slice 15
 \btag_query\b	I4 slice 15
+\btehas_on_host\b	I6 millwright
+\bhistory_issue_line\b	I6 millwright

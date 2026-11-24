@@ -382,6 +382,7 @@ factory-api method factory::Factory::api
 factory-api method factory::Factory::disk
 factory-api method factory::Factory::drain
 factory-api method factory::Factory::drain_wait
+factory-api method factory::Factory::history
 factory-api method factory::Factory::history_after
 factory-api method factory::Factory::history_issue
 factory-api method factory::Factory::history_read
@@ -397,6 +398,7 @@ factory-api method factory::Factory::question
 factory-api method factory::Factory::refresh
 factory-api method factory::Factory::start
 factory-api method factory::Factory::status
+factory-api method factory::Factory::status_text
 factory-api method factory::Offered::choice
 factory-api method factory::Offered::label
 factory-api method factory::Output::answered

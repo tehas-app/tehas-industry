@@ -4,8 +4,9 @@
 //! script, `adapters/<name>/factory.sh`, and runs as before.
 //!
 //! The tehas adapter talks to the factory only as the factory API allows
-//! (AGENTS.md rule 1): its own commands as its user over SSH, or its
-//! read-only MCP server through `industry-mcp`, and GitHub through
+//! (AGENTS.md rule 1): its own commands as its user over SSH, through
+//! factory-api's `Factory` handle over millwright's `Backend` (`backend`),
+//! or its read-only MCP server through `industry-mcp`, and GitHub through
 //! `github-client` as `gh` is logged in.
 //! The reads of the factory's files where the API has no answer yet are
 //! marked GAP: each is a thing to propose for the factory API, not a habit
@@ -20,6 +21,7 @@
 //! follow's polls, 15 unset) and `MW_GATE` for the reads that go through
 //! industry's gate. `MW_FACTORY_LOGIN` for stuck, titles and stale.
 
+mod backend;
 pub mod read;
 
 use std::collections::{HashMap, HashSet};
@@ -28,11 +30,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use factory_api::factory::{Asked, Factory};
 use queue::ticket::label;
 use serde_json::{Value, json};
 
 use crate::bounded::{self, Kill};
 use crate::github::{self, Gh};
+use backend::{Ssh, now, ran};
 
 /// What `industry-millwright` does after a factory verb: exit, or run one of
 /// its own verbs in this process, with `stdin` as its input where given.
@@ -256,6 +260,11 @@ fn print_lines<S: AsRef<str>>(lines: &[S]) {
     }
 }
 
+/// A command's output as it printed it.
+fn print_raw(text: &str) {
+    let _ = std::io::stdout().lock().write_all(text.as_bytes());
+}
+
 /// `$(...)` and `printf '%s\n'`: the text without its trailing newlines, as
 /// one line more, or nothing when it is empty.
 fn print_text(text: &str) {
@@ -287,13 +296,6 @@ fn num(n: &str) -> Result<u64, Next> {
             Err(exit(64))
         }
     }
-}
-
-/// `tehas history --json --issue <n>` as a shell line, spelled here and not
-/// by `factory_api::history_issue`, which refuses a number past its bound
-/// that this has always sent on to tehas. A known departure until I9.
-fn history_issue_line(n: u64) -> String {
-    format!("tehas/bin/tehas history --json --issue {n}")
 }
 
 /// A verb the MCP server has no tool for: say what tehas lacks. Its tools
@@ -387,6 +389,10 @@ struct Tehas<'a> {
     factory: &'a str,
     repo: &'a str,
     gh: Gh,
+    /// The factory's host over ssh, its stderr ours, and the same with its
+    /// stderr dropped.
+    loud: Ssh<'a>,
+    quiet: Ssh<'a>,
 }
 
 impl<'a> Tehas<'a> {
@@ -425,6 +431,8 @@ impl<'a> Tehas<'a> {
             factory: env.get("MW_FACTORY"),
             repo: env.get("MW_REPO"),
             gh: Gh::ambient(),
+            loud: Ssh::new(env, false),
+            quiet: Ssh::new(env, true),
         })
     }
 
@@ -439,37 +447,30 @@ impl<'a> Tehas<'a> {
         }
     }
 
-    /// ssh to the factory as its user.
-    fn ssh(&self) -> Command {
-        let mut c = Command::new("ssh");
-        c.args(["-l", self.env.get("MW_SSH_USER")]);
-        c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=20"]);
-        c.args(["-o", "ServerAliveInterval=60"]);
-        let key = self.env.get("MW_SSH_KEY");
-        if !key.is_empty() {
-            let key = match key.strip_prefix('~') {
-                Some(rest) => format!("{}{rest}", self.env.get("HOME")),
-                None => key.to_owned(),
-            };
-            c.args(["-i", &key, "-o", "IdentitiesOnly=yes"]);
+    /// The factory, reached one way: factory-api's handle over the ssh
+    /// backend. What its commands say on stderr goes on to ours unless
+    /// `quiet`.
+    fn tehas(&self, quiet: bool) -> Factory<'_, Ssh<'a>> {
+        Factory::new(if quiet { &self.quiet } else { &self.loud }, self.factory)
+    }
+
+    /// `tehas history --json --issue <n>`. A number factory-api refuses
+    /// (past `factory_api::ISSUE_MAX`) is refused here too, with 64, and
+    /// nothing runs.
+    fn history_issue(&self, n: u64) -> Result<Asked<'_, Ssh<'a>>, Next> {
+        match self.tehas(false).history_issue(n) {
+            Some(asked) => Ok(asked),
+            None => {
+                say(format!("not an issue number tehas takes: {n}"));
+                Err(exit(64))
+            }
         }
-        c.arg(self.env.get("MW_SSH_HOST"));
-        c
     }
 
-    /// Only the factory's own command, with its settings loaded as a login
-    /// would. Paths are relative to the factory user's home, where ssh starts.
+    /// A GAP read on the factory's host: a shell line over the same login,
+    /// for what the factory API has no answer to yet.
     fn on_host(&self, remote: &str) -> Command {
-        let mut c = self.ssh();
-        c.arg(format!("source ~/tehas/env.sh; {remote}"));
-        c
-    }
-
-    /// `tehas <args>` on the factory's host, the arguments built by
-    /// factory-api. They are words with no shell meaning, so they are
-    /// joined as they are.
-    fn tehas_on_host(&self, args: &[String]) -> Command {
-        self.on_host(&format!("tehas/bin/tehas {}", args.join(" ")))
+        self.loud.shell(remote)
     }
 
     /// Industry's gate, the SSH host `industry workshop create` writes.
@@ -489,11 +490,7 @@ impl<'a> Tehas<'a> {
     /// read, is an error and never an empty disk.
     fn disk_read(&self, full: bool) -> Result<Vec<String>, String> {
         let shown = format!("tehas {}", factory_api::disk::disk_args(full).join(" "));
-        let r = capture(
-            &mut self.on_host(&format!("tehas/bin/{shown}")),
-            None,
-            false,
-        );
+        let r = ran(self.tehas(false).disk(full));
         if !r.ok() {
             return Err(format!("{shown}: exit {}", r.code));
         }
@@ -814,18 +811,18 @@ impl<'a> Tehas<'a> {
 
     fn status(&self, arg: &str) -> Next {
         match arg {
-            "--json" => exit(inherit(
-                &mut self.tehas_on_host(&factory_api::factory::status_args()),
-            )),
+            // The factory's own exit, 3 for fail or stale among them.
+            "--json" => {
+                let r = ran(self.tehas(false).status());
+                print_raw(&r.out);
+                exit(r.code)
+            }
             "--sweep" => self.sweep(),
-            "" => exit(
-                if inherit(&mut self.tehas_on_host(&factory_api::factory::status_text_args())) == 0
-                {
-                    0
-                } else {
-                    1
-                },
-            ),
+            "" => {
+                let r = ran(self.tehas(false).status_text());
+                print_raw(&r.out);
+                exit(if r.ok() { 0 } else { 1 })
+            }
             other => {
                 say(format!("status: unknown argument: {other}"));
                 exit(64)
@@ -837,11 +834,7 @@ impl<'a> Tehas<'a> {
         // tehas status --json exits 3 on fail or stale
         // and still prints the object, so the output decides, not the exit
         // status.
-        let status = capture(
-            &mut self.tehas_on_host(&factory_api::factory::status_args()),
-            None,
-            false,
-        );
+        let status = ran(self.tehas(false).status());
         match read::status_lines(&status.out) {
             Ok(lines) => print_lines(&lines),
             Err(_) => {
@@ -901,11 +894,7 @@ impl<'a> Tehas<'a> {
             // before any step says `refused`: its cause is only in the park
             // comment. The word is all the history adds, so a history that
             // cannot be read leaves the stops as they are.
-            let history = capture(
-                &mut self.tehas_on_host(&factory_api::history_all()),
-                None,
-                true,
-            );
+            let history = ran(self.tehas(true).history());
             let refused = read::refused(&read::cycles(&history.out));
             print_lines(&read::mark_refused(&stops, &refused));
         }
@@ -914,15 +903,14 @@ impl<'a> Tehas<'a> {
     }
 
     fn history(&self, issue: &str) -> Next {
-        let mut c = if issue.is_empty() {
-            self.tehas_on_host(&factory_api::history_all())
+        let r = if issue.is_empty() {
+            ran(self.tehas(false).history())
         } else {
-            match num(issue) {
-                Ok(n) => self.on_host(&history_issue_line(n)),
+            match num(issue).and_then(|n| self.history_issue(n)) {
+                Ok(asked) => ran(asked.run()),
                 Err(next) => return next,
             }
         };
-        let r = capture(&mut c, None, false);
         let lines = Some(&r)
             .filter(|r| r.ok())
             .ok_or(())
@@ -937,6 +925,11 @@ impl<'a> Tehas<'a> {
     }
 
     fn park_evidence(&self, n: u64) -> Next {
+        // Refused before any section, as a number that is not one.
+        let history = match self.history_issue(n) {
+            Ok(asked) => asked,
+            Err(next) => return next,
+        };
         // GAP: the failing checks of a parked run are only in its workspace
         // and logs; the API gives the cap, not the assertion.
         // A build that ran out of room fails like a bad change: read this
@@ -944,8 +937,7 @@ impl<'a> Tehas<'a> {
         print_lines(&["== disk now (bytes: mount, free, total, floor)"]);
         print_lines(&self.disk_line(&self.disk_brief()));
         print_lines(&["== last runs"]);
-        let history = capture(&mut self.on_host(&history_issue_line(n)), None, false);
-        let history = read::cycles(&history.out);
+        let history = read::cycles(&ran(history.run()).out);
         print_lines(&read::last_runs(&history));
         // A person who took tehas:ready off after the run ended took the
         // issue out of the queue on purpose (a hand build, a hold): do not
@@ -1101,12 +1093,7 @@ impl<'a> Tehas<'a> {
                 // The verb reads the features and holds the rule. No answer
                 // is an empty input, and it then writes no title.
                 let api = if !self.mcp {
-                    capture(
-                        &mut self.tehas_on_host(&factory_api::factory::api_args()),
-                        None,
-                        false,
-                    )
-                    .out
+                    ran(self.tehas(false).api()).out
                 } else if self.has_gate() {
                     capture(
                         &mut self.gate(&format!("factory api {}", self.factory)),
@@ -1172,16 +1159,13 @@ impl<'a> Tehas<'a> {
             "" => self.config_dir().join(format!("{}.eras", self.factory)),
             f => PathBuf::from(f),
         };
-        let history = capture(
-            &mut self.tehas_on_host(&factory_api::history_all()),
-            None,
-            false,
-        );
-        let Some(history) = Some(&history)
-            .filter(|r| r.ok())
-            .and_then(|r| factory_api::History::parse(&r.out).ok())
-        else {
-            return exit(1);
+        let history = match now(self.tehas(false).history_read(None)) {
+            Some(Ok(h)) => h,
+            Some(Err(e)) => {
+                say(format!("eras: {e}"));
+                return exit(1);
+            }
+            None => return exit(1),
         };
         let work: Vec<factory_api::Cycle> = history
             .cycles

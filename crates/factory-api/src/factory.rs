@@ -175,6 +175,11 @@ impl<'a, B: Backend> Factory<'a, B> {
         self.backend.run(self.name, &status_args()).await
     }
 
+    /// `tehas status`, the text a person reads.
+    pub async fn status_text(&self) -> io::Result<Output> {
+        self.backend.run(self.name, &status_text_args()).await
+    }
+
     /// `tehas limit --json`.
     pub async fn limit(&self) -> io::Result<Output> {
         self.backend.run(self.name, &limit_args()).await
@@ -240,6 +245,12 @@ impl<'a, B: Backend> Factory<'a, B> {
         let text = String::from_utf8(out.stdout)
             .map_err(|_| HistoryFailure::Unreadable("not UTF-8".to_owned()))?;
         History::parse(&text).map_err(|e| HistoryFailure::Unreadable(e.to_string()))
+    }
+
+    /// `tehas history --json`, every line as tehas printed it, for a reader
+    /// that passes the lines on rather than reading them.
+    pub async fn history(&self) -> io::Result<Output> {
+        self.backend.run(self.name, &crate::history_all()).await
     }
 
     /// `tehas history --json --after <cursor>`. None, and nothing run, for
