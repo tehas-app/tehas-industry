@@ -576,7 +576,7 @@ pub async fn pass<A: FactoryReads>(
             })
             .collect();
         done.held = Some(format!(
-            "not searched this pass, every proposal held: {}",
+            "not searched this pass, every proposal held, this pass will be asked again: {}",
             said.join("; ")
         ));
         done.failed = proposals

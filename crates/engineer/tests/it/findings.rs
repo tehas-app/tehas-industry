@@ -543,7 +543,7 @@ async fn a_component_the_app_cannot_reach_holds_every_proposal_of_the_pass() {
     let held = d.held.clone().unwrap_or_default();
     assert!(
         held.starts_with(
-            "not searched this pass, every proposal held: component pi (acme/pi): the search: "
+            "not searched this pass, every proposal held, this pass will be asked again: component pi (acme/pi): the search: "
         ),
         "{d:?}"
     );
