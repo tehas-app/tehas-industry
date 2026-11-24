@@ -62,7 +62,7 @@ impl Keyring {
     }
 
     /// Whether `token` is the one GitHub refused last under `key`.
-    pub(crate) fn refused(&self, key: &PersonKey, token: &str) -> bool {
+    pub(crate) fn refused_last(&self, key: &PersonKey, token: &str) -> bool {
         lock(&self.inner)
             .refused
             .get(key)
@@ -85,6 +85,26 @@ impl Keyring {
     /// The scope a given token was handed in with.
     pub(crate) fn given_scope(&self, key: &PersonKey) -> Option<Scope> {
         lock(&self.inner).given.get(key).map(|(_, s)| *s)
+    }
+
+    /// GitHub refused `secret`, held under `key`: drops it and tells the
+    /// caller, as `signed_out`, unless the key holds another credential by
+    /// now (a sign-in since the handle was made), which stays.
+    pub(crate) fn refused(&self, key: &PersonKey, secret: &str) {
+        let held = {
+            let ring = lock(&self.inner);
+            ring.persons
+                .get(key)
+                .map(|(_, s)| s.expose() == secret)
+                .or_else(|| {
+                    ring.given
+                        .get(key)
+                        .map(|(t, _)| t.secret.expose() == secret)
+                })
+        };
+        if held != Some(false) {
+            tehas_ports::Keyring::signed_out(self, key);
+        }
     }
 
     /// The login of a person's session.

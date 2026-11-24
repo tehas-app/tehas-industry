@@ -11,7 +11,7 @@ use std::sync::Arc;
 use github_client::ports::{self, WORKSHOP_PAGE};
 use tehas_ports::{
     Actor, Applied, BoardAsk, ChangeStates, CommentId, Depth, HappenedKind, Item, Outcome,
-    PersonKey, Posted, Scope, Site, Step, StepPart, Window, WorkItem,
+    PersonKey, Posted, Scope, Sent, Site, Step, StepPart, Unread, Window, WorkItem,
 };
 
 use workshop_sync::ticket_chat;
@@ -23,6 +23,10 @@ const NOTES: NonZeroU32 = NonZeroU32::new(100).unwrap();
 /// the 1.x read took. More open ones than this fail the read closed
 /// (`Unread(Cut)`), never a short list.
 const CHANGES: NonZeroU32 = NonZeroU32::new(5).unwrap();
+
+/// How many notes a ticket too large to read whole is read with, each cut
+/// to the adapter's bound.
+const NOTES_CUT: u8 = 100;
 
 /// Who the pages read as: the factory's account, for reading.
 const APP: Actor = Actor::Ours(Scope::Read);
@@ -48,12 +52,47 @@ pub fn person_key(login: &str) -> PersonKey {
 
 /// Ticket `n` as the board reads it, as the App; None when there is no
 /// such ticket (a change's number is none).
+///
+/// A ticket the page's ask cannot read whole is read again with less, so
+/// it is never blank: more open changes closing it than [`CHANGES`] (a
+/// fork's pull requests can add them) reads it with no changes, its list
+/// empty with `more`, so no pull request is drawn; a note too large to give
+/// whole reads its notes cut (`Depth::Cut`), with `more`. Its history and
+/// marks are read as asked either way, so its state and presses stand.
 pub async fn work_item(site: &Arc<dyn Site>, n: u64) -> Result<Option<WorkItem>, Outcome> {
     let Some(key) = ticket_chat::key(n) else {
         return Ok(None);
     };
     let got = ports::blocking(site, WORKSHOP_PAGE, move |h| {
-        h.board(&APP)?.work_item(&key, &page_ask())
+        let mut board = h.board(&APP)?;
+        let mut ask = page_ask();
+        let (mut no_changes, mut cut_notes) = (false, false);
+        loop {
+            match board.work_item(&key, &ask) {
+                Err(Outcome::Unread(Unread::Cut)) if !no_changes => {
+                    no_changes = true;
+                    ask.changes = None;
+                }
+                Err(Outcome::Unread(Unread::TooLarge)) if !cut_notes => {
+                    cut_notes = true;
+                    ask.depth = Depth::Cut { notes: NOTES_CUT };
+                }
+                Ok(mut item) => {
+                    if no_changes {
+                        item.changes.items.clear();
+                        item.changes.more = true;
+                    }
+                    if cut_notes {
+                        item.notes.more = true;
+                        for b in &mut item.blueprints {
+                            b.comments.more = true;
+                        }
+                    }
+                    return Ok(item);
+                }
+                Err(o) => return Err(o),
+            }
+        }
     })
     .await;
     match got {
@@ -85,11 +124,18 @@ pub async fn is_ticket(site: &Arc<dyn Site>, n: u64) -> Result<bool, Outcome> {
 pub enum Pressed {
     /// Every part was applied; the note's address, when it posted one.
     Done(Option<String>),
-    /// The note was posted, at this address, and a later part stopped for
-    /// this outcome: the press is in the logbook and not whole on the
-    /// ticket.
-    Cut(Option<String>, Outcome),
-    /// Nothing is known to have been applied, for this outcome.
+    /// Some parts were applied, `done`, and the next stopped for `why`: the
+    /// note's address and id, when it posted one.
+    Cut {
+        link: Option<String>,
+        posted: Option<String>,
+        done: Vec<StepPart>,
+        why: Outcome,
+    },
+    /// The note may have been posted: GitHub did not answer whether it was
+    /// (`Unavailable` once it may have been sent). Nothing after it was.
+    Unsure(Outcome),
+    /// Nothing was applied, for this outcome.
     Failed(Outcome),
 }
 
@@ -109,11 +155,21 @@ pub async fn press(site: &Arc<dyn Site>, person: PersonKey, n: u64, step: Step) 
 }
 
 fn of_applied((applied, posted): (Applied<StepPart>, Option<Posted<CommentId>>)) -> Pressed {
-    let link = posted.map(|p| p.link.as_str().to_owned());
+    let link = posted.as_ref().map(|p| p.link.as_str().to_owned());
     match applied.stopped {
         None => Pressed::Done(link),
+        Some((StepPart::Note, why @ Outcome::Unavailable { sent, .. }))
+            if applied.done.is_empty() && sent != Sent::No =>
+        {
+            Pressed::Unsure(why)
+        }
         Some((_, why)) if applied.done.is_empty() => Pressed::Failed(why),
-        Some((_, why)) => Pressed::Cut(link, why),
+        Some((_, why)) => Pressed::Cut {
+            link,
+            posted: posted.map(|p| p.id.as_str().to_owned()),
+            done: applied.done,
+            why,
+        },
     }
 }
 

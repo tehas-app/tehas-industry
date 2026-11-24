@@ -3466,3 +3466,77 @@ fn the_queue_and_the_ticket_agree_on_a_plugins_phase() {
         );
     }
 }
+
+/// Every label a press or a close writes is a mark the adapter knows, so no
+/// press of the page is refused as one the workshop cannot write.
+#[test]
+fn every_label_a_press_writes_is_a_mark() {
+    use queue::ticket::{Action, Closing, Hold, Reason, act, close};
+    let hold = Hold {
+        by: "janit".into(),
+        reason: "later".into(),
+        waited_on: vec![4],
+    };
+    let states = [
+        Ticket::Queued,
+        Ticket::Running,
+        Ticket::Planning,
+        Ticket::Refreshing,
+        Ticket::Held(hold),
+        Ticket::Waits(vec![4]),
+        Ticket::Blocked,
+        Ticket::Question,
+        Ticket::NeedsPerson,
+        Ticket::InReview,
+        Ticket::NotReady,
+        Ticket::Done,
+    ];
+    let actions = [
+        Action::Start,
+        Action::Hold {
+            reason: "later".into(),
+        },
+        Action::Release,
+        Action::Top,
+        Action::Retry,
+        Action::Plan,
+        Action::Refine,
+        Action::Reply {
+            text: "words".into(),
+        },
+        Action::Log {
+            text: "words".into(),
+        },
+    ];
+    let mut checked = 0;
+    for now in &states {
+        for a in &actions {
+            if let Ok(step) = act(now, a, "janit") {
+                assert!(
+                    workshop_sync::ticket_chat::port_step(&step, None).is_some(),
+                    "{now:?} {a:?}: {step:?}"
+                );
+                checked += 1;
+            }
+        }
+        for reason in Reason::ALL {
+            let c = Closing {
+                number: 9,
+                open: true,
+                underway: false,
+                open_parts: 0,
+                pull: None,
+                of_found: true,
+            };
+            let of = (reason == Reason::Duplicate).then_some(8);
+            if let Ok(closed) = close(now, &c, reason, of, None, "janit") {
+                assert!(
+                    workshop_sync::ticket_chat::port_step(&closed.step, of).is_some(),
+                    "{now:?} {reason:?}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 20, "{checked}");
+}

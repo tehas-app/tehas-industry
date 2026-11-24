@@ -251,7 +251,7 @@ impl People {
     pub fn hold(&self, key: &PersonKey, login: &str, token: &str) {
         let held =
             tehas_ports::Keyring::secret(&*self.keyring, key).is_some_and(|s| s.expose() == token);
-        if !held && !self.keyring.refused(key, token) {
+        if !held && !self.keyring.refused_last(key, token) {
             self.keyring
                 .person(key.clone(), login, Secret::new(token.to_owned()));
         }
@@ -262,6 +262,11 @@ impl People {
 impl People {
     pub(crate) fn keyring(&self) -> &Keyring {
         &self.keyring
+    }
+
+    /// The people of a keyring a test's site was built on.
+    pub(crate) fn of(keyring: Arc<Keyring>) -> People {
+        People { keyring }
     }
 }
 
@@ -865,6 +870,10 @@ impl Handle {
                         }
                     }
                 }
+                // A credential no header can carry is no good either.
+                if fault == Fault::BadToken {
+                    self.credential_refused();
+                }
                 return Err(failed);
             }
         };
@@ -887,12 +896,22 @@ impl Handle {
         // A person's or a given credential GitHub no longer takes is
         // dropped, and the caller told once, on whichever port met it: a
         // handle made after it answers `SignedOut` with no request.
-        if judged == Err(Outcome::SignedOut)
-            && let Cred::Person(key, _) | Cred::Given(key, _, _) = &self.cred
-        {
-            self.shared.signed_out(key);
+        if judged == Err(Outcome::SignedOut) {
+            self.credential_refused();
         }
         Ok(answer)
+    }
+
+    /// The handle's person or given credential is no longer good: the
+    /// keyring drops that very token, never one a sign-in held since.
+    fn credential_refused(&self) {
+        match &self.cred {
+            Cred::Person(key, secret) => self.shared.keyring.refused(key, secret.expose()),
+            Cred::Given(key, token, _) => {
+                self.shared.keyring.refused(key, token.secret.expose());
+            }
+            _ => {}
+        }
     }
 
     /// Past the handle's deadline, every call answers a timeout that was

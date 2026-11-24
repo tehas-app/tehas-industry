@@ -130,6 +130,8 @@ const QUESTION_PARK: &str = include_str!("../../../../vendor/tehas/api/question.
 impl Default for Fake {
     fn default() -> Self {
         let world = tehas_ports::fake::World::new();
+        // GitHub's clock is ours, as a press's time is read against it.
+        world.set_now(tehas_ports::At::new(seconds()));
         // The people signed in: janit may set marks, the teammate too, and
         // a reader may only comment. `ghost` is signed in to the workshop,
         // and GitHub no longer takes their token: the World holds no key.
@@ -716,11 +718,10 @@ async fn a_press_cut_after_its_note_is_kept_as_cut_and_waits_for_nothing() {
         )
         .await;
     assert_eq!(status, 502, "{why}");
-    assert_eq!(
-        why["error"],
-        workshop::web::says(&tehas_ports::Outcome::Forbidden),
-        "{why}"
-    );
+    let error = why["error"].as_str().unwrap_or("");
+    let says = workshop::web::says(&tehas_ports::Outcome::Forbidden);
+    assert!(error.contains(&says), "{why}");
+    assert!(error.contains("Press it again"), "{why}");
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert!(writes[0].1.remove.is_empty(), "{writes:?}");
@@ -4108,4 +4109,137 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
     github_client::legacy::write(&text, &[marker]).unwrap()
+}
+
+/// The marks ticket `n` carries now, as the board reads them.
+fn marks_of(s: &Server, n: u64) -> Vec<tehas_ports::Mark> {
+    ports_fake::item(&s.fake.site, n).ticket.digest.marks
+}
+
+/// The reader may set marks from now on, as a sign-in with more standing.
+fn reader_may_write(s: &Server) {
+    s.fake.world().clone().with_account(
+        "reader",
+        tehas_ports::AccountKind::Person,
+        tehas_ports::Standing::Write,
+    );
+}
+
+/// A hold cut after its note is finished by the next hold press, settled
+/// by a read: the note is there, so only the label left is taken off. No
+/// second note is posted, and the cut is gone.
+#[tokio::test]
+async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
+    let s = server().await;
+    let hold = json!({"kind": "hold", "reason": "not yet"});
+    let (status, why) = s.act(&s.reader, MANAGED, 398, hold.clone()).await;
+    assert_eq!(status, 502, "{why}");
+    assert!(s.store.cut(MANAGED, 398, "reader").unwrap().is_some());
+    reader_may_write(&s);
+    let (status, why) = s.act(&s.reader, MANAGED, 398, hold).await;
+    assert_eq!(status, 200, "{why}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "one note: {writes:?}");
+    assert_eq!(writes[0].1.remove, vec!["tehas:ready".to_owned()]);
+    let ready = github_client::legacy::mark_of("tehas:ready");
+    assert!(!marks_of(&s, 398).contains(&ready));
+    assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
+}
+
+/// A close cut after its note is finished the same way: no second note,
+/// and the ticket closes.
+#[tokio::test]
+async fn a_close_cut_after_its_note_is_finished_by_the_next_close() {
+    let s = server().await;
+    let close = json!({"kind": "close", "reason": "completed"});
+    let (status, why) = s.act(&s.reader, MANAGED, 398, close.clone()).await;
+    assert_eq!(status, 502, "{why}");
+    reader_may_write(&s);
+    let (status, why) = s.act(&s.reader, MANAGED, 398, close).await;
+    assert_eq!(status, 200, "{why}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "one note: {writes:?}");
+    assert!(writes[0].1.close.is_some(), "{writes:?}");
+    assert!(!ticket_chat::is_open(&ports_fake::item(&s.fake.site, 398)));
+}
+
+/// A press GitHub did not say had posted its note is settled by a read: a
+/// note of the person's with the same text and markers since the press is
+/// the press's, and is not posted again; none found, the press is posted
+/// again whole, once.
+#[tokio::test]
+async fn a_press_whose_note_may_have_posted_is_settled_by_a_read() {
+    for landed in [true, false] {
+        let s = server().await;
+        let hold = json!({"kind": "hold", "reason": "not yet"});
+        let (status, _) = s.act(&s.reader, MANAGED, 398, hold.clone()).await;
+        assert_eq!(status, 502);
+        // As GitHub's answer to the note had been lost: no id is known.
+        let mut cut = s.store.cut(MANAGED, 398, "reader").unwrap().unwrap();
+        let posted = cut.posted.take().unwrap();
+        s.store.set_cut(MANAGED, 398, "reader", &cut).unwrap();
+        if !landed {
+            s.fake
+                .world()
+                .delete_comment(&tehas_ports::CommentId::new(posted));
+        }
+        reader_may_write(&s);
+        let (status, why) = s.act(&s.reader, MANAGED, 398, hold).await;
+        assert_eq!(status, 200, "{landed}: {why}");
+        let notes = s.fake.writes().len();
+        assert_eq!(notes, if landed { 1 } else { 2 }, "{landed}");
+        let ready = github_client::legacy::mark_of("tehas:ready");
+        assert!(!marks_of(&s, 398).contains(&ready), "{landed}");
+    }
+}
+
+/// A ticket closed by more open pull requests than the page reads (a
+/// fork's can add them) is still drawn and pressed: no pull request is
+/// shown, and the view says so.
+#[tokio::test]
+async fn too_many_open_pull_requests_leave_the_ticket_drawn_and_pressable() {
+    let s = server().await;
+    let mut many = issue(398, &["tehas:ready"], Vec::new());
+    many["closedByPullRequestsReferences"] = json!({"nodes": (500..506)
+        .map(|n| json!({"number": n, "state": "OPEN", "mergedAt": null}))
+        .collect::<Vec<_>>()});
+    s.fake.put(many);
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(v["changes_unread"], true, "{v}");
+    let (status, why) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "hold", "reason": "wait"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{why}");
+}
+
+/// A person's reply is a note on the ticket, never an answer: while a
+/// question of a kind industry does not know waits, a reply posts one note
+/// and sends nothing to the factory's `tehas answer`.
+#[tokio::test]
+async fn a_reply_to_a_question_of_an_unknown_kind_is_one_note_and_no_answer() {
+    let s = server().await;
+    *s.fake.asks.lock().unwrap() = Some(question_made_up());
+    s.fake.put(issue(
+        398,
+        &["tehas:question"],
+        vec![comment("tehas-app[bot]", "How was this cycle?")],
+    ));
+    let (status, why) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "reply", "text": "Draw it round."}),
+        )
+        .await;
+    assert_eq!(status, 200, "{why}");
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].1.comment.contains("Draw it round."), "{writes:?}");
 }

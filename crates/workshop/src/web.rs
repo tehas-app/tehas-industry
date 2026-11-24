@@ -179,6 +179,9 @@ const FLOOR_WAIT: Duration = Duration::from_secs(5);
 /// How long a page waits for a question the last sync had not seen, read
 /// after the other slow reads rather than beside them.
 const QUESTION_LATE_WAIT: Duration = Duration::from_secs(2);
+/// How many of a ticket read's freshness periods it may be old and still
+/// draw a first view.
+const FIRST_VIEW_PERIODS: i64 = 4;
 /// The most ticket histories kept read.
 const HISTORIES_KEPT: usize = 256;
 
@@ -2633,7 +2636,13 @@ impl App {
     fn first_view(&self, f: &str, n: u64, login: &str) -> Option<Value> {
         let t = self.tickets.get()?;
         let setup = t.setups.get(f)?;
-        let (_, issue) = t.read.get(&(f.to_owned(), n))?;
+        // A read older than a few freshness periods is not painted: the full
+        // view brings the ticket as it is.
+        let fresh_for = self.issue_fresh.load(Ordering::Relaxed);
+        let (_, issue) = t
+            .read
+            .get(&(f.to_owned(), n))
+            .filter(|(when, _)| now() - when < fresh_for.saturating_mul(FIRST_VIEW_PERIODS))?;
         let not_asked = ticket_chat::Asked::NotAsked;
         let (mut v, _, _) = self.page_view(setup, n, login, &issue, &not_asked).ok()?;
         v["progress"] = Value::Null;
@@ -3460,6 +3469,12 @@ impl App {
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
         check(&issue)?;
+        // A press of the same action GitHub took part of is finished first.
+        if let Some(cut) = self.cut_of(f, n, login, action)? {
+            return self
+                .finish_cut(t, setup, n, person, &cut, &issue, logs)
+                .await;
+        }
         let (waits, unnamed, _) = self.waits_of(f, n);
         let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
         if let Some(why) =
@@ -3614,6 +3629,13 @@ impl App {
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
+        // A close GitHub took part of is finished first, as any press.
+        if let Some(cut) = self.cut_of(f, n, &person.login, action)? {
+            let url = self
+                .finish_cut(t, setup, n, person, &cut, &issue, None)
+                .await?;
+            return Ok((url, ticket_chat::pressed(action, &person.login)));
+        }
         // Whether the number a duplicate names is a ticket, read only when
         // the rule asks it.
         let of_found = match (reason, of) {
@@ -3696,40 +3718,148 @@ impl App {
         of: Option<u64>,
         logs: Option<i64>,
     ) -> Result<String, Box<Response<Out>>> {
-        let f = setup.factory.as_str();
-        let login = person.login.as_str();
-        let site = t.site(f).map_err(|e| refuse(StatusCode::BAD_GATEWAY, &e))?;
         let Some(step) = ticket_chat::port_step(step, of) else {
             return Err(refuse(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the press names a label or a ticket the workshop cannot write",
             ));
         };
+        self.send_press(t, setup, n, person, action, step, None, logs)
+            .await
+    }
+
+    /// `login`'s cut press of `action` on `n` that a press of the same
+    /// action finishes (`ticket_chat::Cut`); None when there is none, or it
+    /// is stale, and then it is dropped.
+    fn cut_of(
+        &self,
+        f: &str,
+        n: u64,
+        login: &str,
+        action: &queue::ticket::Action,
+    ) -> Result<Option<ticket_chat::Cut>, Box<Response<Out>>> {
+        let cut = self
+            .store
+            .cut(f, n, login)
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        match cut {
+            Some(c) if c.stale(now()) => {
+                if let Err(e) = self.store.clear_cut(f, n, login) {
+                    eprintln!("industry-workshop: {f}: #{n}: {e}");
+                }
+                Ok(None)
+            }
+            Some(c) if c.action == *action => Ok(Some(c)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Finishes `cut`, settled by `issue`, read just now: its note found,
+    /// the parts left alone are applied; not found, the press is posted
+    /// again whole. Neither the state nor the rule is asked again: the
+    /// press was decided when it was first pressed, and the half-applied
+    /// state it left must not refuse its end.
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_cut(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        cut: &ticket_chat::Cut,
+        issue: &WorkItem,
+        logs: Option<i64>,
+    ) -> Result<String, Box<Response<Out>>> {
+        let step = if cut.noted(issue, &person.login) {
+            cut.finish()
+        } else {
+            cut.again()
+        };
+        self.send_press(t, setup, n, person, &cut.action, step, Some(cut), logs)
+            .await
+    }
+
+    /// Sends `step` of `action` as `person` and keeps what came of it: a
+    /// whole press in the chats and as pending, as every press; a press
+    /// GitHub took part of as a cut (`ticket_chat::Cut`), which the next
+    /// press of the same action finishes. `base` is the cut this finishes.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_press(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        action: &queue::ticket::Action,
+        step: tehas_ports::Step,
+        base: Option<&ticket_chat::Cut>,
+        logs: Option<i64>,
+    ) -> Result<String, Box<Response<Out>>> {
+        let f = setup.factory.as_str();
+        let login = person.login.as_str();
+        let site = t.site(f).map_err(|e| refuse(StatusCode::BAD_GATEWAY, &e))?;
         let key = ticket_port::person_key(login);
         if let Some(people) = &t.people {
             people.hold(&key, login, person.token());
         }
-        let failed = |o: &tehas_ports::Outcome| {
-            eprintln!(
-                "industry-workshop: {f}: #{n}: a press: {}",
-                ticket_port::says(o)
-            );
+        let started = base.map_or_else(now, |c| c.at);
+        let failed = |o: &tehas_ports::Outcome, says: String| {
+            eprintln!("industry-workshop: {f}: #{n}: a press: {says}");
             if *o == tehas_ports::Outcome::SignedOut
                 && let Some(auth) = self.auth.get()
             {
                 auth.end_login(login);
                 return refuse(StatusCode::UNAUTHORIZED, "sign in first");
             }
-            refuse(StatusCode::BAD_GATEWAY, &ticket_port::says(o))
+            refuse(StatusCode::BAD_GATEWAY, &says)
         };
-        let url = match ticket_port::press(&site, key, n, step).await {
-            Pressed::Done(link) => link.unwrap_or_default(),
-            Pressed::Failed(o) => return Err(failed(&o)),
-            Pressed::Cut(link, o) => {
-                self.keep_cut(t, f, n, login, action, link.as_deref(), logs);
-                return Err(failed(&o));
+        // What is left to finish, the note as first pressed kept to find it by.
+        let keep = |mut cut: ticket_chat::Cut| {
+            if let Some(b) = base {
+                cut.note.clone_from(&b.note);
+                cut.markers.clone_from(&b.markers);
+                cut.posted = cut.posted.or_else(|| b.posted.clone());
+            }
+            if let Err(e) = self.store.set_cut(f, n, login, &cut) {
+                eprintln!("industry-workshop: {f}: #{n}: {e}");
             }
         };
+        let url = match ticket_port::press(&site, key, n, step.clone()).await {
+            Pressed::Done(link) => link.unwrap_or_default(),
+            Pressed::Failed(o) => return Err(failed(&o, ticket_port::says(&o))),
+            Pressed::Unsure(o) => {
+                keep(ticket_chat::Cut::of(action, &step, &[], None, started));
+                t.read.forget(&(f.to_owned(), n));
+                return Err(failed(
+                    &o,
+                    format!(
+                        "{} GitHub did not say whether the note was posted. Press it again: \
+                         it is finished, and the note is not posted twice.",
+                        ticket_port::says(&o)
+                    ),
+                ));
+            }
+            Pressed::Cut {
+                link,
+                posted,
+                done,
+                why,
+            } => {
+                keep(ticket_chat::Cut::of(action, &step, &done, posted, started));
+                self.keep_cut(t, f, n, login, action, link.as_deref(), logs);
+                return Err(failed(
+                    &why,
+                    format!(
+                        "GitHub took part of the press and stopped: {} Press it again to \
+                         finish it: the note is not posted twice.",
+                        ticket_port::says(&why)
+                    ),
+                ));
+            }
+        };
+        if let Err(e) = self.store.clear_cut(f, n, login) {
+            eprintln!("industry-workshop: {f}: #{n}: {e}");
+        }
         self.keep_press(
             t,
             f,
@@ -4963,6 +5093,30 @@ pub fn plain_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ticket the page's ask cannot read whole is read again with less,
+    /// never blank: a note too large is read cut, and more open changes
+    /// than the page reads is read with none, its list empty with `more`.
+    #[tokio::test]
+    async fn a_ticket_too_large_or_closed_by_too_many_changes_is_read_with_less() {
+        use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, World};
+        let world = World::new().ticket(1, |t| t.comment("janit", "words"));
+        for fault in [Fault::TooLarge, Fault::Cut] {
+            let site: Arc<dyn tehas_ports::Site> = Arc::new(
+                Faulty::new(FakeSite::new(&world))
+                    .on(Op::Board(BoardOp::WorkItem), fault)
+                    .times(1),
+            );
+            let item = ticket_port::work_item(&site, 1)
+                .await
+                .unwrap_or_else(|o| panic!("{fault:?}: {o:?}"))
+                .unwrap();
+            match fault {
+                Fault::TooLarge => assert!(item.ticket_comments().more),
+                _ => assert!(item.changes.more && item.changes.items.is_empty()),
+            }
+        }
+    }
 
     #[test]
     fn a_page_carries_a_tag_of_its_bytes() {

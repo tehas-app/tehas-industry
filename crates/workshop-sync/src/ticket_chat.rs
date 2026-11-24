@@ -26,8 +26,8 @@ use queue::{State, View};
 use serde_json::{Value, json};
 use site::markdown::{self, Refs};
 use tehas_ports::{
-    Account, ChangeDigest, ChangeState, CloseReason, Comment, Happened, Mark, Step as PortStep,
-    TicketKey, TicketState, WorkItem,
+    Account, ChangeDigest, ChangeState, CloseReason, Comment, Happened, Mark, Marker,
+    Step as PortStep, StepPart, TicketKey, TicketState, WorkItem,
 };
 
 use factory_api::factory::{Offered, QuestionKind, QuestionOutcome};
@@ -187,6 +187,101 @@ pub fn waits_of(view: &View, n: u64) -> Vec<u64> {
 /// link to another repository, or a marker or link list that does not read.
 pub fn unnamed_of(view: &View, n: u64) -> bool {
     matches!(view.state(n), Some(State::Unnamed(_) | State::Unreadable))
+}
+
+/// How far GitHub's clock and ours may be apart when a cut's note is looked
+/// for by its time, in seconds.
+const CLOCKS_APART: i64 = 120;
+
+/// A press GitHub took part of (I4 slice 17): its note was posted, or may
+/// have been, and the parts after it were not applied. Kept for the person
+/// who pressed, so their next press of the same action finishes it, settled
+/// by a read, never sent twice: the note found on the ticket, the parts
+/// left alone are applied; not found, the press is posted again whole.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Cut {
+    /// What was pressed.
+    pub action: Action,
+    /// The note's text and markers, to find it by when its id is not known.
+    pub note: Option<String>,
+    pub markers: Vec<Marker>,
+    /// The parts not applied: the marks to take off and put on, the close.
+    pub undone: PortStep,
+    /// The note's id, when GitHub answered it.
+    pub posted: Option<String>,
+    /// When the press began, in Unix seconds.
+    pub at: i64,
+}
+
+impl Cut {
+    /// What is left of `step` once the parts `done` were applied.
+    pub fn of(
+        action: &Action,
+        step: &PortStep,
+        done: &[StepPart],
+        posted: Option<String>,
+        at: i64,
+    ) -> Cut {
+        let mut undone = PortStep {
+            note: None,
+            markers: Vec::new(),
+            unmark: step.unmark.clone(),
+            mark: step.mark.clone(),
+            close: step.close.clone(),
+        };
+        for part in done {
+            match part {
+                StepPart::Unmark(m) => undone.unmark.retain(|x| x != m),
+                StepPart::Mark(m) => undone.mark.retain(|x| x != m),
+                StepPart::Close => undone.close = None,
+                _ => {}
+            }
+        }
+        Cut {
+            action: action.clone(),
+            note: step.note.clone(),
+            markers: step.markers.clone(),
+            undone,
+            posted,
+            at,
+        }
+    }
+
+    /// Whether the cut's note is on `item`: by its id when GitHub gave one,
+    /// or a comment by `login`, posted since the press began (give or take
+    /// [`CLOCKS_APART`]), with the same text and markers: all a note whose
+    /// answer was lost leaves.
+    pub fn noted(&self, item: &WorkItem, login: &str) -> bool {
+        item.ticket_comments().items.iter().any(|c| {
+            self.posted.as_deref() == Some(c.id.as_str())
+                || (c
+                    .author
+                    .as_ref()
+                    .is_some_and(|a| a.login.as_str().eq_ignore_ascii_case(login))
+                    && c.created.secs() >= self.at - CLOCKS_APART
+                    && c.body.trim() == self.note.as_deref().unwrap_or("").trim()
+                    && c.markers == self.markers)
+        })
+    }
+
+    /// The step that finishes the press, its note found: the parts left.
+    pub fn finish(&self) -> PortStep {
+        self.undone.clone()
+    }
+
+    /// The step that posts the press again, its note not found.
+    pub fn again(&self) -> PortStep {
+        let mut step = self.undone.clone();
+        step.note.clone_from(&self.note);
+        step.markers.clone_from(&self.markers);
+        step
+    }
+
+    /// Whether the cut is too old to finish: past [`PENDING_STALE`], the
+    /// ticket may have moved on, and a press is decided afresh.
+    pub fn stale(&self, now: i64) -> bool {
+        now - self.at >= PENDING_STALE
+    }
 }
 
 /// The ticket's state as the page shows it, from the ticket as the board
@@ -956,6 +1051,9 @@ pub fn view(p: &Page<'_>) -> Value {
         "chat": as_markdown(proposals(thread(p.own, p.presses, p.history, p.login), p), |r| r["kind"] == "assistant"),
         "assistant": { "on": p.assistant, "thinking": p.thinking },
         "logbook": as_markdown(with_question(logbook(p.issue), p.asked), |e| e["text"] != ""),
+        // The changes that close it were too many to read (more open ones
+        // than the page reads): no pull request is drawn, and this says so.
+        "changes_unread": p.issue.changes.more && p.issue.changes.items.is_empty(),
     })
 }
 

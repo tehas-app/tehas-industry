@@ -12,9 +12,6 @@ use std::collections::BTreeSet;
 
 use queue::ticket::label::NEEDS_PERSON;
 use serde_json::{Value, json};
-// The millwright's decisions, by a name of their own: the 1.x press of the
-// same word is a retired name.
-use tehas_ports::MillwrightAction as Decided;
 use tehas_ports::{
     BlueprintNo, ChangeState, Comment, Marker, MarkerKind, MillwrightAction, WorkItem,
 };
@@ -161,7 +158,7 @@ pub fn item_millwright_acts(item: &WorkItem, n: u64) -> Vec<Value> {
                 Marked::Said(MillwrightAction::Retry) => {
                     "The millwright asked the factory to try again.".to_owned()
                 }
-                Marked::Said(Decided::Change) => {
+                Marked::Said(MillwrightAction::Change) => {
                     "The millwright asked the factory to try again, working differently.".to_owned()
                 }
                 Marked::Said(MillwrightAction::Person) => {
