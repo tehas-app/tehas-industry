@@ -167,8 +167,8 @@ fn a_hold_reads_from_its_comment_on() {
 }
 
 /// A read whose label history may be cut says nothing of what happened
-/// since the last sync's newest event when its oldest event read is after
-/// it, or when nothing was kept (the lead's ruling 3 of I4 slice 18).
+/// since the last sync's newest event when a full window's oldest event is
+/// after it, or when nothing was kept (the lead's ruling 3 of I4 slice 18).
 #[test]
 fn a_cut_history_is_unknown_only_past_what_was_kept() {
     let mut read = Read::new(
@@ -184,7 +184,7 @@ fn a_cut_history_is_unknown_only_past_what_was_kept() {
     );
     assert!(!read.unknown_since(None), "a whole history is known");
     assert!(!read.unknown_since(Some(50)));
-    read.cut = true;
+    read.cut = vec![100];
     assert!(read.unknown_since(None), "nothing kept to start from");
     assert!(
         read.unknown_since(Some(50)),

@@ -1262,6 +1262,7 @@ fn a_held_issue_is_said_once() {
         busy: true,
         shared: vec!["src/q.rs".to_owned()],
         refresh,
+        unread: false,
     };
     let none = std::collections::BTreeMap::new();
     let mut said = std::collections::BTreeMap::new();

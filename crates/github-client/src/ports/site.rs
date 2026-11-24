@@ -428,14 +428,27 @@ impl Program {
         bot: Option<u64>,
         people: &People,
     ) -> Result<Arc<dyn Site>, String> {
+        let site: Arc<dyn Site> = self.person_github(agent, repo, app, api, bot, people)?;
+        Ok(site)
+    }
+
+    /// [`Program::person_site`], as the adapter's own type.
+    pub(crate) fn person_github(
+        &self,
+        agent: &'static str,
+        repo: &str,
+        app: App,
+        api: Option<&str>,
+        bot: Option<u64>,
+        people: &People,
+    ) -> Result<Arc<GitHub>, String> {
         let mut options = Options::new(agent, repo, Arc::clone(&people.keyring));
         options.app = Some(app);
         if let Some(api) = api {
             options.api = api.to_owned();
         }
         options.bot = bot;
-        let site: Arc<dyn Site> = self.site_of(options)?;
-        Ok(site)
+        self.site_of(options)
     }
 
     /// The site of `options` on what the program's sites share.

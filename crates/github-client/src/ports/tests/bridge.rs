@@ -256,8 +256,8 @@ async fn a_programs_sites_share_one_board_cache() {
         )
         .unwrap();
     let people = super::super::site::People::new();
-    program
-        .person_site(
+    let person = program
+        .person_github(
             "industry-test",
             REPO,
             super::app(),
@@ -266,6 +266,10 @@ async fn a_programs_sites_share_one_board_cache() {
             &people,
         )
         .unwrap();
+    assert!(Arc::ptr_eq(
+        &person.shared().board_cache,
+        program.board_cache()
+    ));
     assert!(Arc::ptr_eq(
         &kept.site().shared().board_cache,
         program.board_cache()

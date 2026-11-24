@@ -2126,8 +2126,9 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
     )
     .await
     .unwrap();
-    // The mark alone, as the factory's account (I4 slice 18), where 1.x
-    // posted the label by REST.
+    // The mark, as the factory's account (I4 slice 18), where 1.x posted
+    // the label by REST: `prepare_one` of that mark first sends nothing
+    // while it is right, and the project's whole set is never prepared.
     let wrote: Vec<_> = world.wrote().into_iter().map(|w| w.what).collect();
     assert_eq!(
         wrote,

@@ -43,10 +43,11 @@ pub struct Read {
     pub hold: Option<(Hold, i64)>,
     /// The state all of that gives, by `queue::ticket::read`.
     pub ticket: Ticket,
-    /// Its label history may be cut: a window of the read is full
-    /// (`github::history_cut`), so an event older than what was read may
-    /// be missing.
-    pub cut: bool,
+    /// Where its label history may be cut: the time of the oldest event
+    /// of each window of the read that is full (`github::cut_windows`),
+    /// one a window. An event of that window's kind older than it may be
+    /// missing. Empty when no window is full.
+    pub cut: Vec<i64>,
 }
 
 impl Read {
@@ -68,18 +69,22 @@ impl Read {
             unnamed,
             hold,
             ticket,
-            cut: false,
+            cut: Vec::new(),
         }
     }
 
     /// Whether what was read cannot say how the ticket came to its state
-    /// since `seen`, the newest event kept: its history is cut and its
-    /// oldest event read is after `seen`, or nothing was kept yet. A fact
+    /// since `seen`, the newest event kept: a window of its history is full
+    /// and that window's oldest event is after `seen`, or nothing was kept
+    /// yet. Each window is taken alone: one that reaches further back says
+    /// nothing of the events another full window may have lost. A fact
     /// older than the window reads unknown (the lead's ruling 3 of slice
     /// 18): the ticket keeps its kept state, with no row.
     pub fn unknown_since(&self, seen: Option<i64>) -> bool {
-        let oldest = self.events.iter().map(|e| e.at).min();
-        self.cut && seen.is_none_or(|s| oldest.is_none_or(|o| o > s))
+        self.cut
+            .iter()
+            .max()
+            .is_some_and(|&from| seen.is_none_or(|s| from > s))
     }
 
     /// The hold as it stood at `at`: none before its comment. A hold is a

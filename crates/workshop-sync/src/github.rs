@@ -308,6 +308,27 @@ fn window_full(item: &WorkItem, kind: HappenedKind) -> bool {
     item.ticket.history.more && events_of(item, kind) >= size
 }
 
+/// The time of the oldest event of each window of [`QUEUE_HISTORY`] that is
+/// full for this ticket ([`window_full`]), one a window: an event of that
+/// window's kind older than it may be missing. A full window none of whose
+/// events is dated may be missing anything, so it counts as cut now.
+pub fn cut_windows(item: &WorkItem) -> Vec<i64> {
+    QUEUE_HISTORY
+        .iter()
+        .filter(|(kind, _)| window_full(item, *kind))
+        .map(|(kind, _)| {
+            item.ticket
+                .history
+                .items
+                .iter()
+                .filter(|e| e.what.kind() == *kind)
+                .filter_map(|e| Some(e.at?.secs()))
+                .min()
+                .unwrap_or(i64::MAX)
+        })
+        .collect()
+}
+
 /// Whether a ticket's label history may be cut: either window of
 /// [`QUEUE_HISTORY`] is full (the lead's ruling 3 of slice 18). Then a fact
 /// older than the window reads unknown for that ticket.
@@ -900,8 +921,8 @@ pub fn hold_of(item: &WorkItem) -> Option<(Hold, i64)> {
 
 /// What a sync reads of each open ticket for a managed factory's ticket
 /// state: its labels, label events, live hold, and what it waits on as
-/// `view` says; and whether its label history may be cut
-/// ([`history_cut`]), when a fact older than the window reads unknown.
+/// `view` says; and where its label history may be cut
+/// ([`cut_windows`]), when a fact older than a window reads unknown.
 pub fn ticket_reads(items: &[WorkItem], view: &View) -> Vec<Read> {
     items
         .iter()
@@ -916,7 +937,7 @@ pub fn ticket_reads(items: &[WorkItem], view: &View) -> Vec<Read> {
             };
             let unnamed = crate::ticket_chat::unnamed_of(view, n);
             let mut read = Read::new(n, labels_of(i), events, waits, unnamed, hold);
-            read.cut = history_cut(i);
+            read.cut = cut_windows(i);
             Some(read)
         })
         .collect()
@@ -2105,6 +2126,14 @@ pub fn stalled_says(reason: &str) -> String {
 
 /// Why an issue is held for an overlap, in a clause for the chat.
 pub fn overlap_says(o: &Overlap) -> String {
+    if o.unread {
+        return format!(
+            "it changes {}, and #{} did not read: the queue cannot say whether #{} changes them too or has work running on them",
+            o.shared.join(", "),
+            o.with,
+            o.with
+        );
+    }
     if let Some(pr) = o.refresh {
         return format!(
             "it changes {} too, and a refresh of #{pr}, the pull request of #{}, is asked or running",
@@ -2150,9 +2179,11 @@ pub fn order_issues(picked: &Picked) -> Vec<u64> {
 /// startable, and the factory stays idle however long it waits. A reserved
 /// number carrying a ready label says something too: industry keeps reserved
 /// numbers out of its queue, tehas has no rule for them, and the order naming no
-/// issue is the only thing holding such an issue back.
-fn order_has_nothing_to_say(picked: &Picked, reserved_ready: bool) -> bool {
-    picked.ranked.is_empty() && picked.held.is_empty() && !reserved_ready
+/// issue is the only thing holding such an issue back. So does an open ticket
+/// that did not read (`unread`): the queue cannot say whether the rule would
+/// hold it, and with no order the factory would start it by its labels.
+fn order_has_nothing_to_say(picked: &Picked, reserved_ready: bool, unread: bool) -> bool {
+    picked.ranked.is_empty() && picked.held.is_empty() && !reserved_ready && !unread
 }
 
 /// Hands the ranking to a factory with `start-order`, and checks that the
@@ -2160,15 +2191,18 @@ fn order_has_nothing_to_say(picked: &Picked, reserved_ready: bool) -> bool {
 /// restart of the factory or of the workshop's host; each sync sends it
 /// again, which the factory takes as no change when it is the same. With
 /// nothing to say the sync clears the order instead, which is the only way a
-/// factory holding ready issues on an old order starts them again. A failure
-/// changes nothing more: the factory keeps the order it held.
+/// factory holding ready issues on an old order starts them again. While an
+/// open ticket did not read (`unread`) it never clears: the ranking goes with
+/// `--only`, empty or not, so nothing outside it starts. A failure changes
+/// nothing more: the factory keeps the order it held.
 async fn send_order(
     orders: &dyn Orders,
     picked: &Picked,
     reserved_ready: bool,
+    unread: bool,
 ) -> Result<OrderShow, String> {
     let issues = order_issues(picked);
-    if order_has_nothing_to_say(picked, reserved_ready) {
+    if order_has_nothing_to_say(picked, reserved_ready, unread) {
         let shown = orders
             .clear()
             .await
@@ -2358,6 +2392,40 @@ pub fn refresh_paths(
     }
 }
 
+/// Holds each ranked ticket that names a path while an open ticket did not
+/// read (`unread`): the one that did not read may name the same paths, or
+/// have a cycle or a refresh of its pull request running on them, and the
+/// read cannot say, so it counts as meeting every path, as
+/// [`refresh_paths`] counts a pull request whose files did not read. Each is
+/// held with the lowest that did not read. A ticket that names no path is
+/// held by none.
+pub fn unread_holds(
+    picked: &mut Picked,
+    paths: &BTreeMap<u64, Vec<String>>,
+    unread: &BTreeSet<u64>,
+) {
+    let Some(&with) = unread.iter().next() else {
+        return;
+    };
+    let held = &mut picked.held;
+    picked.ranked.retain(|n| {
+        let Some(named) = paths.get(n).filter(|p| !p.is_empty()) else {
+            return true;
+        };
+        held.insert(
+            *n,
+            Overlap {
+                with,
+                busy: false,
+                shared: named.clone(),
+                refresh: None,
+                unread: true,
+            },
+        );
+        false
+    });
+}
+
 /// Whether a number industry reserves is one tehas would start: it carries a
 /// mark tehas reads as ready, which is all tehas reads about it. `state`
 /// answers Held before it looks at marks, so this is where the two facts
@@ -2420,7 +2488,9 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
 /// The open tickets are read through the board as the factory's account,
 /// taking a read kept at most [`OPEN_REUSE`] seconds; a ticket that did not
 /// read is left out of the view alone, never read as closed, and a marker
-/// naming it still holds. The factory gets the whole ranking by `tehas
+/// naming it still holds; while one does not read, every ticket that names
+/// a path is held ([`unread_holds`]) and the order is never cleared. The
+/// factory gets the whole ranking by `tehas
 /// order set --only`, so an issue the rule holds back does not start. No
 /// mark of order is written or read.
 pub async fn sync(
@@ -2489,7 +2559,12 @@ pub async fn sync(
         ),
     };
     refresh_paths(&mut paths, &view, &files);
-    let mut picked = queue::rank(&order, &view, rules.lanes, &paths, &rules.stalls.stalled());
+    let rank = |stalled: &BTreeMap<u64, String>| {
+        let mut picked = queue::rank(&order, &view, rules.lanes, &paths, stalled);
+        unread_holds(&mut picked, &paths, &unread_numbers);
+        picked
+    };
+    let mut picked = rank(&rules.stalls.stalled());
     let stalls = rules.stalls.step(&queue::stall::Seen {
         decided,
         first: picked.ranked.first().copied(),
@@ -2500,12 +2575,13 @@ pub async fn sync(
             .collect(),
     });
     if stalls.stalled() != rules.stalls.stalled() {
-        picked = queue::rank(&order, &view, rules.lanes, &paths, &stalls.stalled());
+        picked = rank(&stalls.stalled());
     }
     let shown = send_order(
         rules.orders,
         &picked,
         reserved_starts(&items, rules.reserved),
+        !unread.is_empty(),
     )
     .await?;
     let next = picked.first(rules.lanes, running);
