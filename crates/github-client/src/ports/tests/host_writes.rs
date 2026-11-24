@@ -16,8 +16,8 @@ use sha2::Digest;
 use tehas_ports::{
     ALL_MAX, Actor, Blobs, Body, Branch, ChangeNo, CodeHostWrites, CommitId, FileName, Lost, Mark,
     MarkName, MarkerEdit, MergeHow, NewChange, NewRelease, Outcome, Passing, Proposal,
-    ProposalPart, Refusal, ReleaseId, RepoPath, Scope, Sent, Sha256, Status, StatusState, Sum,
-    Secret, TagName, Takeover, laws,
+    ProposalPart, Refusal, ReleaseId, RepoPath, Scope, Secret, Sent, Sha256, Status, StatusState,
+    Sum, TagName, Takeover, laws,
 };
 
 use super::super::code_host::recent::{release_path, releases_path};
@@ -26,7 +26,6 @@ use super::super::code_host::{branch_question, change_query, change_vars};
 use super::super::code_host_writes::written;
 use super::super::code_host_writes::{Op, PROPOSE, PULL, ProposeAsk, PullAsk, UPLOADS, scope_may};
 use super::super::replay::{Heard, Player, Step};
-use crate::Method;
 use super::super::site::GitHub;
 use super::super::wire::{Ask, Fault, Live, Wire, whole_url};
 use super::super::words::mark_name;
@@ -36,6 +35,7 @@ use super::reads::{Q, ok};
 use super::writes::{played_as, rest};
 use super::writes_cache::{kept_read, open_step};
 use super::{C, REPO_PATH};
+use crate::Method;
 
 pub(super) const BASE: &str = "3333333333333333333333333333333333333333";
 pub(super) const OLD_BASE: &str = "3030303030303030303030303030303030303030";
@@ -613,7 +613,11 @@ fn githubs_message_without_its_line_end_is_still_the_proposals_own() {
     );
     let (_, files) = fixture();
     let mut h = writes(&site, Scope::Full);
-    for (name, n, c) in [("bump-1", 7, &one), ("bump-2", 8, &two), ("bump-3", 9, &three)] {
+    for (name, n, c) in [
+        ("bump-1", 7, &one),
+        ("bump-2", 8, &two),
+        ("bump-3", 9, &three),
+    ] {
         let got = h.propose(&proposal(name), &files).expect(name);
         assert_eq!(got.change.id, no(n), "{name}");
         assert_eq!(got.head, commit(c), "{name}");
@@ -1176,7 +1180,10 @@ fn a_tag_or_a_status_at_a_commit_github_lacks_is_not_found() {
                     json!({ "state": "success", "context": "tehas/plugin", "description": "" })
                         .to_string(),
                 ),
-                status(422, &format!(r#"{{"message":"No commit found for SHA: {at}"}}"#)),
+                status(
+                    422,
+                    &format!(r#"{{"message":"No commit found for SHA: {at}"}}"#),
+                ),
             ),
         ],
         &[],
@@ -1192,10 +1199,7 @@ fn a_tag_or_a_status_at_a_commit_github_lacks_is_not_found() {
         about: String::new(),
         link: None,
     };
-    assert_eq!(
-        h.set_status(&commit(&at), &passed),
-        Err(Outcome::NotFound)
-    );
+    assert_eq!(h.set_status(&commit(&at), &passed), Err(Outcome::NotFound));
     all_played(&player);
 }
 
@@ -1257,14 +1261,20 @@ fn a_whole_url_off_the_upload_host_is_not_sent() {
     }
     // Under the root's upload host (a stand-in's is its root): sent, and
     // no one listens there.
-    let ask = Ask::new(Method::POST, "http://127.0.0.1:1/repos/acme/web/releases/1/assets");
+    let ask = Ask::new(
+        Method::POST,
+        "http://127.0.0.1:1/repos/acme/web/releases/1/assets",
+    );
     assert_ne!(wire.send(&ask, soon()).map(|_| ()), Err(Fault::Unbuilt));
     assert_eq!(
         whole_url("https://api.github.com", "https://uploads.github.com/x"),
         Ok("https://uploads.github.com/x".to_owned())
     );
     assert_eq!(
-        whole_url("https://api.github.com", "https://uploads.github.com.example/x"),
+        whole_url(
+            "https://api.github.com",
+            "https://uploads.github.com.example/x"
+        ),
         Err(Fault::Unbuilt)
     );
 }

@@ -323,10 +323,7 @@ impl Handle {
         if open.is_some_and(|x| !may_be(x)) {
             return Err(first(Outcome::Refused(Refusal::Exists)));
         }
-        let merged_may_be = found
-            .pulls
-            .iter()
-            .any(|x| x.state == "MERGED" && may_be(x));
+        let merged_may_be = found.pulls.iter().any(|x| x.state == "MERGED" && may_be(x));
         // A branch no pull request could answer for, and that cannot be the
         // proposal's own: `takeover` decides from reads alone.
         let mut asked = false;
@@ -348,9 +345,10 @@ impl Handle {
                 _ => Err(first(Outcome::Refused(Refusal::Exists))),
             };
         }
-        let merged = found.pulls.iter().find(|x| {
-            x.state == "MERGED" && x.fits(p, &body) && x.one_commit().is_some_and(own)
-        });
+        let merged = found
+            .pulls
+            .iter()
+            .find(|x| x.state == "MERGED" && x.fits(p, &body) && x.one_commit().is_some_and(own));
         if let Some(m) = merged {
             return m.proposed().map_err(first);
         }
