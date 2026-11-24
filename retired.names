@@ -1039,3 +1039,18 @@ marker::line	I4 slice 14
 \bpark_line\b	I4 slice 14
 \bmarker_action\b	I4 slice 14
 records::is_marker	I4 slice 14
+
+# I4 slice 16: the millwright's overlap, stuck, titles, stale and approvals read
+# and write through tehas's ports as the operator, so their GitHub questions,
+# their answers' readers and the pull request shapes of their own go.
+\bapprovals_answer\b	I4 slice 16
+\bline_query\b	I4 slice 16
+impl Titles for	I4 slice 16
+pulls::Titles	I4 slice 16
+pulls::Linked	I4 slice 16
+pulls::Note	I4 slice 16
+overlap::Pull	I4 slice 16
+stale::query	I4 slice 16
+stale::items	I4 slice 16
+approvals::query	I4 slice 16
+approvals::waiting	I4 slice 16
