@@ -278,10 +278,7 @@ fn a_comment_of_someone_who_cannot_write_answers_nothing() {
         open_ask(&i, 431, &who(), &BTreeSet::new()).is_some(),
         "a login not known to write counts as not answering"
     );
-    assert_eq!(
-        ask_candidates(&i, 431, &who()),
-        writers(&["passer-by"])
-    );
+    assert_eq!(ask_candidates(&i, 431, &who()), writers(&["passer-by"]));
 }
 
 #[test]
@@ -319,11 +316,7 @@ fn an_ask_the_millwright_has_moved_past_waits_on_nobody() {
                 said_by("janit", "Per account."),
             ],
         );
-        assert_eq!(
-            open_ask(&i, 431, &who(), &BTreeSet::new()),
-            None,
-            "{later}"
-        );
+        assert_eq!(open_ask(&i, 431, &who(), &BTreeSet::new()), None, "{later}");
         assert!(ask_candidates(&i, 431, &who()).is_empty(), "{later}");
     }
     // A new ask after a park waits again.
@@ -404,20 +397,14 @@ fn an_ask_is_open_only_while_the_millwright_reads_answers_on_the_ticket() {
     }
     let mut closed = parked(431, vec![comment(&ask(431))]);
     closed["state"] = json!("CLOSED");
-    assert_eq!(
-        open_ask(&closed, 431, &who(), &BTreeSet::new()),
-        None
-    );
+    assert_eq!(open_ask(&closed, 431, &who(), &BTreeSet::new()), None);
     assert!(ask_candidates(&closed, 431, &who()).is_empty());
 }
 
 #[test]
 fn an_ask_about_another_ticket_is_not_this_ones() {
     let i = parked(431, vec![comment(&ask(9))]);
-    assert_eq!(
-        open_ask(&i, 431, &who(), &writers(&["acme-bot"])),
-        None
-    );
+    assert_eq!(open_ask(&i, 431, &who(), &writers(&["acme-bot"])), None);
 }
 
 /// A preview as the factory lists it.
@@ -553,19 +540,23 @@ fn no_act_of_the_millwright_goes_untold() {
 
 #[test]
 fn tehas_and_industry_labels_are_not_shown() {
-    let labels = BTreeSet::from(["bug", "tehas:ready", "industry:held", "ui"]);
+    let labels: BTreeSet<String> = ["bug", "tehas:ready", "industry:held", "ui"]
+        .map(str::to_owned)
+        .into();
     assert_eq!(obeya::shown_labels(&labels), ["bug", "ui"]);
 }
 
 #[test]
 fn a_tehas_label_industry_does_not_know_is_shown_by_its_name() {
-    let labels = BTreeSet::from([
+    let labels: BTreeSet<String> = [
         "bug",
         "epic",
         "tehas:p-audit-review",
         "tehas:ready",
         "tehas:new",
-    ]);
+    ]
+    .map(str::to_owned)
+    .into();
     assert_eq!(
         obeya::shown_labels(&labels),
         ["bug", "epic", "tehas:new", "tehas:p-audit-review"]
@@ -647,12 +638,7 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
 #[test]
 fn a_waiting_approval_alone_is_not_urgent() {
     let view = view();
-    assert!(!urgent_of(
-        &issue(432, &[], vec![]),
-        &view,
-        432,
-        true
-    ));
+    assert!(!urgent_of(&issue(432, &[], vec![]), &view, 432, true));
     assert!(urgent_of(
         &issue(432, &["urgent"], vec![]),
         &view,

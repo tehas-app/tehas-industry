@@ -29,9 +29,9 @@ use queue::ticket::{self, Hold, Said};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use serde_json::{Value, json};
 use tehas_ports::{
-    Account, AccountKind, Actor, BlockerState, BoardAsk, Bound, ChangeAsk,
-    ChangeFilter, ChangeNo, ChangeStates, Depth, Happened, HappenedKind, Item as PortItem, Mark,
-    OpenWork, Outcome, Ref, Site, TicketKey, TicketState, Unread, Window, WorkItem,
+    Account, AccountKind, Actor, BlockerState, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeNo,
+    ChangeStates, Depth, Happened, HappenedKind, Item as PortItem, Mark, OpenWork, Outcome, Ref,
+    Site, TicketKey, TicketState, Unread, Window, WorkItem,
 };
 
 use crate::ports::Orders;
@@ -96,7 +96,11 @@ pub const QUEUE_ACTOR: Actor = Actor::Ours(tehas_ports::Scope::Full);
 /// [`FIELDS_HISTORY`], and the open changes that close it.
 pub fn queue_ask() -> BoardAsk {
     let mut ask = BoardAsk::new(Depth::Last { notes: NOTES });
-    ask.history_by_kind = QUEUE_HISTORY.iter().chain(&FIELDS_HISTORY).copied().collect();
+    ask.history_by_kind = QUEUE_HISTORY
+        .iter()
+        .chain(&FIELDS_HISTORY)
+        .copied()
+        .collect();
     ask.changes = Some((ChangeStates::Open, Window::Last(CLOSERS)));
     ask
 }
@@ -127,7 +131,13 @@ pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<Arc<OpenWork>, Out
     let kept = q.kept.clone();
     ports::blocking(&q.site, WORKSHOP_SYNC, move |h| match kept {
         Some(k) => Ok(k
-            .open_work(&QUEUE_ACTOR, h.caller(), &queue_ask(), open_bound(), max_age)?
+            .open_work(
+                &QUEUE_ACTOR,
+                h.caller(),
+                &queue_ask(),
+                open_bound(),
+                max_age,
+            )?
             .0),
         None => Ok(Arc::new(
             h.board(&QUEUE_ACTOR)?
@@ -283,7 +293,11 @@ pub fn parts(epic: &WorkItem) -> Vec<u64> {
     }
     // A marker that does not read gives no parts, as none does: the list is
     // never cut to what reads.
-    let texts = epic.ticket_comments().items.iter().map(|c| c.markers.as_slice());
+    let texts = epic
+        .ticket_comments()
+        .items
+        .iter()
+        .map(|c| c.markers.as_slice());
     if let Says::On(mark) = last_marker(texts) {
         return unique(mark);
     }
@@ -631,7 +645,11 @@ pub fn view_live(
         .iter()
         .filter_map(|(&n, i)| {
             let refreshing = legacy::mark_of(REFRESHING);
-            let pr = i.changes.items.iter().find(|c| c.marks.contains(&refreshing))?;
+            let pr = i
+                .changes
+                .items
+                .iter()
+                .find(|c| c.marks.contains(&refreshing))?;
             Some((n, pr.no.get()))
         })
         .collect();
@@ -1205,7 +1223,6 @@ impl Gh {
         }
         unreachable!("the page bound returns")
     }
-
 }
 
 /// `s` as one part of a URL path: anything but a letter, a digit or `-._~/`
@@ -2198,7 +2215,10 @@ pub async fn pull_files(
     let bound = Bound::new(FILES_MAX).unwrap_or(tehas_ports::ALL_MAX);
     ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let paths = |files: Vec<tehas_ports::ChangedFile>| -> Vec<String> {
-            files.into_iter().map(|f| f.path.as_str().to_owned()).collect()
+            files
+                .into_iter()
+                .map(|f| f.path.as_str().to_owned())
+                .collect()
         };
         let ask = ChangeAsk {
             filter: ChangeFilter {
@@ -2307,7 +2327,11 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
     .await;
     match got {
         Ok(out) => out,
-        Err(o) => all.into_iter().take(1).map(|n| (n, Err(o.clone()))).collect(),
+        Err(o) => all
+            .into_iter()
+            .take(1)
+            .map(|n| (n, Err(o.clone())))
+            .collect(),
     }
 }
 
@@ -2365,7 +2389,10 @@ pub async fn sync(
     for (n, did) in mark_epics(q, to_mark).await {
         match did {
             Ok(()) => labelled.push(n),
-            Err(o) => unlabelled.push(outcome_says(&format!("#{n} could not be marked {EPIC}"), &o)),
+            Err(o) => unlabelled.push(outcome_says(
+                &format!("#{n} could not be marked {EPIC}"),
+                &o,
+            )),
         }
     }
     // An issue the stored order has not met yet still gets a place in it.
@@ -2461,4 +2488,3 @@ pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
     let hosts = format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n");
     settings::write_atomic(&dir.join("hosts.yml"), hosts.as_bytes(), 0o600)
 }
-

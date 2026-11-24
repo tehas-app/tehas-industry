@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use mcp::FactoryTool;
 use queue::ticket::Ticket;
 use serde_json::{Value, json};
-use tehas_ports::fake::{Fault, FakeSite, Faulty, Op, TicketsOp, World};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{At, Happened, Mark, Refusal, Site};
 use testing::fake_mcp;
 use workshop_sync::github::{self, QueueSite};
@@ -83,7 +83,11 @@ async fn sync_over(
         &q,
         &mcp,
         REPO,
-        &queue::Order::default(),
+        &queue::Order {
+            priority: Vec::new(),
+            epics: Vec::new(),
+            loose: Vec::new(),
+        },
         &github::Rules {
             lanes: 2,
             reserved: &BTreeSet::new(),
@@ -116,7 +120,11 @@ fn busy_world() -> World {
     world.clone().ticket(7, |t| {
         t.title("Busy")
             .mark(ready())
-            .event(Happened::Marked(ready()), Some("acme-owner"), Some(At::new(100)))
+            .event(
+                Happened::Marked(ready()),
+                Some("acme-owner"),
+                Some(At::new(100)),
+            )
             .events(202, At::new(1_000))
     });
     world
@@ -145,12 +153,21 @@ async fn a_history_whose_deciding_event_is_past_the_window_keeps_the_kept_state(
         .set_ticket("acme", 7, &Ticket::Queued, Some(50), &[], 40)
         .unwrap();
     let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
-    let report = sync_over(site, &BTreeSet::new()).await.expect("the sync goes on");
+    let report = sync_over(site, &BTreeSet::new())
+        .await
+        .expect("the sync goes on");
     assert!(report.unread.is_empty(), "{:?}", report.unread);
     let read = report.tickets.iter().find(|r| r.issue == 7).unwrap();
     assert!(read.cut);
-    let unknown =
-        tickets::record(&store, "acme", &report.tickets, &BTreeSet::new(), APP, 2_000).unwrap();
+    let unknown = tickets::record(
+        &store,
+        "acme",
+        &report.tickets,
+        &BTreeSet::new(),
+        APP,
+        2_000,
+    )
+    .unwrap();
     assert_eq!(unknown, [7]);
     let (state, rows) = store.ticket("acme", 7).unwrap().unwrap();
     assert_eq!(state, Ticket::Queued, "the kept state stands");
@@ -188,7 +205,9 @@ fn a_full_window_that_holds_every_event_since_the_last_sync_is_read() {
 async fn a_ticket_that_does_not_read_is_never_closed() {
     let world = World::new();
     world.clone().ticket(3, |t| t.title("Fine").mark(ready()));
-    world.clone().ticket(4, |t| t.title("Too many closers").mark(ready()));
+    world
+        .clone()
+        .ticket(4, |t| t.title("Too many closers").mark(ready()));
     for no in 10..16 {
         world
             .clone()
@@ -214,14 +233,14 @@ async fn a_ticket_that_does_not_read_is_never_closed() {
 #[tokio::test]
 async fn a_mark_that_cannot_be_prepared_still_goes_on() {
     let world = World::new();
-    world.clone().ticket(40, |t| t.title("Epic: search").text("- #41"));
+    world
+        .clone()
+        .ticket(40, |t| t.title("Epic: search").text("- #41"));
     world.clone().ticket(41, |t| t.title("Index").mark(ready()));
-    let faulty = Arc::new(
-        Faulty::new(FakeSite::new(&world)).on(
-            Op::Tickets(TicketsOp::Prepare),
-            Fault::Refused(Refusal::Invalid),
-        ),
-    );
+    let faulty = Arc::new(Faulty::new(FakeSite::new(&world)).on(
+        Op::Tickets(TicketsOp::Prepare),
+        Fault::Refused(Refusal::Invalid),
+    ));
     let site: Arc<dyn Site> = faulty.clone();
     let report = sync_over(site, &BTreeSet::new()).await.unwrap();
     assert_eq!(report.labelled, [40], "{:?}", report.unlabelled);
@@ -236,15 +255,21 @@ async fn a_mark_that_cannot_be_prepared_still_goes_on() {
 #[tokio::test]
 async fn a_sync_reads_files_only_for_a_held_tickets_change() {
     let world = World::new();
-    world.clone().ticket(5, |t| t.title("Under review").text("Changes `src/a.rs`."));
-    world.clone().ticket(6, |t| t.title("Next").text("Changes `src/a.rs`.").mark(ready()));
+    world
+        .clone()
+        .ticket(5, |t| t.title("Under review").text("Changes `src/a.rs`."));
+    world.clone().ticket(6, |t| {
+        t.title("Next").text("Changes `src/a.rs`.").mark(ready())
+    });
     world
         .clone()
         .change(20, "work-5", |c| c.closes(5).file("src/a.rs", 1, 1));
 
     let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
     let before = world.sent();
-    let plain = sync_over(Arc::clone(&site), &BTreeSet::new()).await.unwrap();
+    let plain = sync_over(Arc::clone(&site), &BTreeSet::new())
+        .await
+        .unwrap();
     let plain_sent = world.sent() - before;
     assert!(plain.files_unread.is_none());
 
@@ -260,11 +285,15 @@ async fn a_sync_reads_files_only_for_a_held_tickets_change() {
     );
 }
 
-/// What a sync of two open tickets sends on the fake: its list and each
-/// ticket's read. Pinned so a change to what a sync asks is seen.
-const PLAIN_SENT: u64 = 0;
-/// What reading one refreshed change's files adds.
-const FILES_SENT: u64 = 0;
+/// What a sync of two open tickets sends on tehas's fake World, whose board
+/// is the join over its ports (each ticket's read, its kinds' windows,
+/// notes and changes apart): pinned so a change to what a sync asks is
+/// seen. On GitHub the list is one question a page (the adapter's
+/// `open_work_is_one_question_a_page_each_item_whole`).
+const PLAIN_SENT: u64 = 17;
+/// What reading one refreshed change's files adds: the change's read and
+/// its files, and nothing for a ticket no refresh holds.
+const FILES_SENT: u64 = 2;
 
 /// A spent budget fails the read whole, with no order sent and nothing
 /// kept, as a failed 1.x read did; said in our words with its time.

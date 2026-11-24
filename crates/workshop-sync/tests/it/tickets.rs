@@ -167,7 +167,13 @@ fn a_cut_history_is_unknown_only_past_what_was_kept() {
     assert!(!read.unknown_since(Some(50)));
     read.cut = true;
     assert!(read.unknown_since(None), "nothing kept to start from");
-    assert!(read.unknown_since(Some(50)), "events between 50 and 100 may be missing");
-    assert!(!read.unknown_since(Some(100)), "the window reaches what was kept");
+    assert!(
+        read.unknown_since(Some(50)),
+        "events between 50 and 100 may be missing"
+    );
+    assert!(
+        !read.unknown_since(Some(100)),
+        "the window reaches what was kept"
+    );
     assert!(!read.unknown_since(Some(150)));
 }

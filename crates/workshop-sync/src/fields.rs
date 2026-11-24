@@ -78,9 +78,7 @@ fn by_person(by: Option<&tehas_ports::Account>) -> bool {
 fn is_app(by: &tehas_ports::Account, login: &str) -> bool {
     match by.kind {
         AccountKind::Ours => true,
-        AccountKind::Bot => {
-            !login.is_empty() && queue::login::same_login(by.login.as_str(), login)
-        }
+        AccountKind::Bot => !login.is_empty() && queue::login::same_login(by.login.as_str(), login),
         _ => false,
     }
 }
@@ -233,14 +231,18 @@ pub fn plan(items: &[WorkItem], repo: &str, view: &View, org: &Org, login: &str)
     known
         .into_iter()
         .filter_map(|(n, i, place, now)| {
-            let mut changes =
-                fields::fields(n, &i.ticket.digest.title, &place, &now, &org.options, &mut g);
+            let mut changes = fields::fields(
+                n,
+                &i.ticket.digest.title,
+                &place,
+                &now,
+                &org.options,
+                &mut g,
+            );
             changes.add_blocked_by.retain(|b| seen.contains_key(b));
             changes.remove_blocked_by.retain(|b| seen.contains_key(b));
-            (!changes.is_empty() || !changes.cycles.is_empty()).then_some(Write {
-                issue: n,
-                changes,
-            })
+            (!changes.is_empty() || !changes.cycles.is_empty())
+                .then_some(Write { issue: n, changes })
         })
         .collect()
 }
@@ -430,7 +432,10 @@ struct Wrote {
 /// Whether `o` refuses the write for good, so trying again changes
 /// nothing: a refusal, or a conflict with what is there.
 fn for_good(o: &Outcome) -> bool {
-    matches!(o, Outcome::Refused(_) | Outcome::Conflict(_) | Outcome::NotFound)
+    matches!(
+        o,
+        Outcome::Refused(_) | Outcome::Conflict(_) | Outcome::NotFound
+    )
 }
 
 fn ticket(n: u64) -> Option<TicketKey> {

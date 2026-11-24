@@ -158,7 +158,13 @@ fn account_of(world: &tehas_ports::fake::World, login: &str) -> tehas_ports::Acc
 }
 
 /// What a 1.x timeline node says happened, by whom and when.
-fn happened(e: &serde_json::Value) -> Option<(tehas_ports::Happened, Option<String>, Option<tehas_ports::At>)> {
+fn happened(
+    e: &serde_json::Value,
+) -> Option<(
+    tehas_ports::Happened,
+    Option<String>,
+    Option<tehas_ports::At>,
+)> {
     use github_client::legacy;
     use tehas_ports::{Happened, Item, Kind, Ref};
     let what = match e["__typename"].as_str()? {
@@ -209,17 +215,30 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
     let nodes = |v: &serde_json::Value| v["nodes"].as_array().cloned().unwrap_or_default();
     let n = v["number"].as_u64().unwrap();
     let key = |n: u64| TicketKey::Number(std::num::NonZeroU64::new(n.max(1)).unwrap());
-    for e in nodes(&v["timelineItems"]).iter().chain(&nodes(&v["linkEvents"])) {
+    for e in nodes(&v["timelineItems"])
+        .iter()
+        .chain(&nodes(&v["linkEvents"]))
+    {
         if let Some(l) = e["actor"]["login"].as_str()
             && e["actor"]["__typename"] == "Bot"
         {
-            let l = if l.ends_with("[bot]") { l.to_owned() } else { format!("{l}[bot]") };
-            world.clone().with_account(&l, tehas_ports::AccountKind::Bot, tehas_ports::Standing::None);
+            let l = if l.ends_with("[bot]") {
+                l.to_owned()
+            } else {
+                format!("{l}[bot]")
+            };
+            world.clone().with_account(
+                &l,
+                tehas_ports::AccountKind::Bot,
+                tehas_ports::Standing::None,
+            );
         }
     }
     if let Some(title) = v["milestone"]["title"].as_str() {
         let id = v["milestone"]["number"].as_u64().unwrap_or(1).to_string();
-        world.clone().target(&id, title, at_of(&v["milestone"]["dueOn"]));
+        world
+            .clone()
+            .target(&id, title, at_of(&v["milestone"]["dueOn"]));
     }
     for p in nodes(&v["closedByPullRequestsReferences"]) {
         let no = p["number"].as_u64().unwrap();
@@ -312,7 +331,10 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
         if let Some(when) = at_of(&c["createdAt"]) {
             world.set_now(when);
         }
-        let who = c["author"]["login"].as_str().unwrap_or("someone").to_owned();
+        let who = c["author"]["login"]
+            .as_str()
+            .unwrap_or("someone")
+            .to_owned();
         let (markers, body) = markers_of(c["body"].as_str().unwrap_or(""), n);
         world
             .clone()
@@ -324,7 +346,11 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
 /// `item` with what the World cannot hold put back from `v`, its 1.x read:
 /// each comment's editor, each link's state and repository, the
 /// milestone's state, the times, and the address.
-pub fn patched(world: &tehas_ports::fake::World, mut item: tehas_ports::WorkItem, v: &serde_json::Value) -> tehas_ports::WorkItem {
+pub fn patched(
+    world: &tehas_ports::fake::World,
+    mut item: tehas_ports::WorkItem,
+    v: &serde_json::Value,
+) -> tehas_ports::WorkItem {
     use tehas_ports::{BlockerState, Item, ItemName, ProjectName, Ref, TicketKey};
     let nodes = |v: &serde_json::Value| v["nodes"].as_array().cloned().unwrap_or_default();
     let comments = nodes(&v["comments"]);
@@ -379,11 +405,17 @@ pub fn patched(world: &tehas_ports::fake::World, mut item: tehas_ports::WorkItem
 }
 
 /// Ticket `n` of `world` as a sync reads it.
-pub fn queue_item(world: &tehas_ports::fake::World, n: u64) -> tehas_ports::Got<tehas_ports::WorkItem> {
+pub fn queue_item(
+    world: &tehas_ports::fake::World,
+    n: u64,
+) -> tehas_ports::Got<tehas_ports::WorkItem> {
     use tehas_ports::Site;
     let site = tehas_ports::fake::FakeSite::new(world);
     let mut board = site
-        .board(&workshop_sync::github::QUEUE_ACTOR, github_client::ports::WORKSHOP_SYNC)
+        .board(
+            &workshop_sync::github::QUEUE_ACTOR,
+            github_client::ports::WORKSHOP_SYNC,
+        )
         .unwrap();
     board.work_item(&world.key(n), &workshop_sync::github::queue_ask())
 }
@@ -438,10 +470,7 @@ pub fn queue_of(
     }
     let site: std::sync::Arc<dyn tehas_ports::Site> =
         std::sync::Arc::new(tehas_ports::fake::FakeSite::new(&world));
-    (
-        workshop_sync::github::QueueSite { site, kept: None },
-        world,
-    )
+    (workshop_sync::github::QueueSite { site, kept: None }, world)
 }
 
 /// The nodes of a 1.x closed-issues read, as the achievements read gives

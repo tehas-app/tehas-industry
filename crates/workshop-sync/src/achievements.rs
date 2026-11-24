@@ -839,7 +839,10 @@ pub async fn closed_read(q: &QueueSite, since: i64) -> Result<Vec<WorkItem>, Str
             Err(Outcome::NotFound) => {}
             Err(o) => {
                 let n = github::number_of(&key).unwrap_or(0);
-                return Err(github::outcome_says(&format!("the closed ticket #{n}'s read"), &o));
+                return Err(github::outcome_says(
+                    &format!("the closed ticket #{n}'s read"),
+                    &o,
+                ));
             }
         }
     }

@@ -238,17 +238,42 @@ async fn a_programs_sites_share_one_board_cache() {
     let state = testing::TestDir::new("gh-program-cache");
     let program = super::super::site::Program::new(state.path());
     let (_, kept) = program
-        .queue_site("industry-test", REPO, super::app(), Some("http://127.0.0.1:9"), None)
+        .queue_site(
+            "industry-test",
+            REPO,
+            super::app(),
+            Some("http://127.0.0.1:9"),
+            None,
+        )
         .unwrap();
     let (_, other) = program
-        .queue_site("industry-test", "acme/other", super::app(), Some("http://127.0.0.1:9"), None)
+        .queue_site(
+            "industry-test",
+            "acme/other",
+            super::app(),
+            Some("http://127.0.0.1:9"),
+            None,
+        )
         .unwrap();
     let people = super::super::site::People::new();
     program
-        .person_site("industry-test", REPO, super::app(), Some("http://127.0.0.1:9"), None, &people)
+        .person_site(
+            "industry-test",
+            REPO,
+            super::app(),
+            Some("http://127.0.0.1:9"),
+            None,
+            &people,
+        )
         .unwrap();
-    assert!(Arc::ptr_eq(&kept.site().shared().board_cache, program.board_cache()));
-    assert!(Arc::ptr_eq(&other.site().shared().board_cache, program.board_cache()));
+    assert!(Arc::ptr_eq(
+        &kept.site().shared().board_cache,
+        program.board_cache()
+    ));
+    assert!(Arc::ptr_eq(
+        &other.site().shared().board_cache,
+        program.board_cache()
+    ));
 }
 
 /// The adapter reads a milestone's number out of a target's id, and only
@@ -257,7 +282,19 @@ async fn a_programs_sites_share_one_board_cache() {
 fn a_targets_milestone_number_is_the_adapters_to_read() {
     use tehas_ports::TargetId;
     assert_eq!(super::super::milestone_of(&TargetId::new("12")), Some(12));
-    for not in ["", "0", "012", "m-1", "1.0", "-3", "99999999999999999999999"] {
-        assert_eq!(super::super::milestone_of(&TargetId::new(not)), None, "{not}");
+    for not in [
+        "",
+        "0",
+        "012",
+        "m-1",
+        "1.0",
+        "-3",
+        "99999999999999999999999",
+    ] {
+        assert_eq!(
+            super::super::milestone_of(&TargetId::new(not)),
+            None,
+            "{not}"
+        );
     }
 }

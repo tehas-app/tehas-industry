@@ -563,6 +563,10 @@ pub fn queue_items(issues: &[Value]) -> Vec<WorkItem> {
                 .work_item(&world.key(n), &workshop_sync::github::queue_ask())
                 .unwrap_or_else(|o| panic!("#{n}: {o:?}"));
             numbered(&mut item, &BTreeMap::new());
+            // The World files a ticket at its clock; the 1.x read named when.
+            if let Some(created) = at(&v["createdAt"]) {
+                item.ticket.digest.created = created;
+            }
             item
         })
         .collect()

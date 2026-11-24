@@ -229,7 +229,11 @@ pub fn record(
     now: i64,
 ) -> Result<Vec<u64>, String> {
     let kept = store.tickets(factory)?;
-    let open: BTreeSet<u64> = reads.iter().map(|r| r.issue).chain(unread.iter().copied()).collect();
+    let open: BTreeSet<u64> = reads
+        .iter()
+        .map(|r| r.issue)
+        .chain(unread.iter().copied())
+        .collect();
     let mut unknown = Vec::new();
     for r in reads {
         let (was, seen) = match kept.get(&r.issue) {

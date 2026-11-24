@@ -134,8 +134,8 @@ pub(crate) use wire::Fault;
 // What a consumer outside this crate names (I4 slice 7, the engineer
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
-pub use bridge::{Handles, blocking_on as blocking, off_runtime};
 pub use board::KeptReads;
+pub use bridge::{Handles, blocking_on as blocking, off_runtime};
 pub use callers::{
     ENGINEER, FILE_ISSUE, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
     WORKSHOP_PAGE, WORKSHOP_SYNC,

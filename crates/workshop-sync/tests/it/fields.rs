@@ -258,13 +258,7 @@ fn a_link_names_the_blocking_ticket() {
 
 #[test]
 fn a_blocker_this_read_did_not_see_is_not_linked() {
-    let plan = fields::plan(
-        &items(&[node(3, "x")]),
-        REPO,
-        &view(),
-        &Org::default(),
-        APP,
-    );
+    let plan = fields::plan(&items(&[node(3, "x")]), REPO, &view(), &Org::default(), APP);
     assert!(plan.is_empty(), "{plan:?}");
 }
 
@@ -316,9 +310,13 @@ impl Pass {
                 Write::SetKind { ticket, kind } => Some(format!(
                     "kind #{} {}",
                     n(&ticket),
-                    kind.as_ref().and_then(fields::kind_name).unwrap_or_default()
+                    kind.as_ref()
+                        .and_then(fields::kind_name)
+                        .unwrap_or_default()
                 )),
-                Write::WaitOn { ticket, on: o } => Some(format!("wait #{} on #{}", n(&ticket), on(&o))),
+                Write::WaitOn { ticket, on: o } => {
+                    Some(format!("wait #{} on #{}", n(&ticket), on(&o)))
+                }
                 Write::StopWaiting { ticket, on: o } => {
                     Some(format!("stop #{} on #{}", n(&ticket), on(&o)))
                 }
@@ -436,7 +434,10 @@ async fn a_refused_link_is_said_once_and_not_tried_again() {
     assert_eq!(r.refused.len(), 1, "{r:?}");
     assert!(r.refused[0].contains("#3"), "{r:?}");
     // The ports' refusal, in our words: GitHub's own are never read.
-    assert!(r.refused[0].contains("refused the link of #3 to #2"), "{r:?}");
+    assert!(
+        r.refused[0].contains("refused the link of #3 to #2"),
+        "{r:?}"
+    );
     for later in [120, 3600, 12 * 3600] {
         let before = p.faulty.requests();
         let r = p.keep(&mut refused, NOW + later).await.unwrap();
@@ -558,7 +559,13 @@ fn linked_by(actor: Option<Value>, body: &str) -> Value {
 
 /// What the plan retracts of `issue`'s links, as `login` reads its own.
 fn retracted(issue: Value, login: &str) -> Vec<u64> {
-    let plan = fields::plan(&items(&[typed(2), issue]), REPO, &view(), &Org::default(), login);
+    let plan = fields::plan(
+        &items(&[typed(2), issue]),
+        REPO,
+        &view(),
+        &Org::default(),
+        login,
+    );
     plan.iter()
         .flat_map(|w| w.changes.remove_blocked_by.clone())
         .collect()
@@ -671,7 +678,8 @@ async fn keep_retracts_the_app_s_link_no_marker_names() {
 
 #[test]
 fn what_the_markers_name_is_read_from_each_ticket() {
-    let i = |n: u64, body: &str| one(&json!({"number": n, "body": body, "comments": {"nodes": []}}));
+    let i =
+        |n: u64, body: &str| one(&json!({"number": n, "body": body, "comments": {"nodes": []}}));
     assert_eq!(fields::named(&i(3, "tehas:blocked by=2")), Some(vec![2]));
     assert_eq!(fields::named(&i(4, "<!-- tehas:blocked by=0 -->")), None);
     assert_eq!(fields::named(&i(5, "")), Some(vec![]));

@@ -6,6 +6,8 @@ use std::time::Duration;
 use queue::ticket::{Source, Ticket};
 use serde_json::{Value, json};
 use settings::Tickets;
+use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::{Pool, Site};
 use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop_sessions::line::Kind;
@@ -13,8 +15,6 @@ use workshop_sessions::pacer::Input;
 use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::Sink;
 use workshop_sync::achievements;
-use tehas_ports::fake::{BoardOp, Fault, FakeSite, Faulty, Op, World};
-use tehas_ports::{Pool, Site};
 use workshop_sync::github::{self, Gh, QueueSite};
 use workshop_sync::store::Store;
 use workshop_sync::watch::{self, Gate, Hub as _, NO_WATCH, Watched};
@@ -509,7 +509,14 @@ async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
     assert!(kept.closed_at.is_some() && kept.history_at.is_some());
     // The closed issues are those of the window, with what a card reads, and
     // the lines are those the gate printed.
-    let numbers: Vec<u64> = kept.closed.as_ref().unwrap().issues().iter().map(number).collect();
+    let numbers: Vec<u64> = kept
+        .closed
+        .as_ref()
+        .unwrap()
+        .issues()
+        .iter()
+        .map(number)
+        .collect();
     assert!(numbers.contains(&20), "{numbers:?}");
     assert_eq!(
         kept.closed.as_ref().unwrap().since(),
@@ -626,7 +633,11 @@ async fn a_failed_closed_issue_read_keeps_the_last_issues() {
     assert_eq!(number(&closed.issues()[0]), 9);
     assert_eq!(closed.since(), Some(50));
     assert!(
-        closed.failure().unwrap().0.contains("the closed tickets' read"),
+        closed
+            .failure()
+            .unwrap()
+            .0
+            .contains("the closed tickets' read"),
         "{:?}",
         closed.failure()
     );

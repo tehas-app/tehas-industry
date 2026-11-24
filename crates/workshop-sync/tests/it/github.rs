@@ -1727,7 +1727,12 @@ async fn the_tag_is_made_as_the_app_and_kept_when_it_is_there() {
 
 /// `sync` over the usual issues with `status` as the factory's answer, and
 /// the writes it made to GitHub.
-async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<tehas_ports::fake::Wrote>) {
+async fn sync_with(
+    status: Value,
+) -> (
+    Result<github::SyncReport, String>,
+    Vec<tehas_ports::fake::Wrote>,
+) {
     let orders = FakeOrders::default();
     let (q, world) = support::queue_of(&support::issues_of_pages(&pages()));
     let mcp_fake =
@@ -1803,10 +1808,10 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
     // #6 runs and changes `lib/`; #5 says, in the factory's list form, that
     // it changes a file under it.
     let (q, world) = support::queue_of(&support::issues_of_pages(&pages_with_bodies(&[
-            (6, "Rework `lib/`."),
-            (5, "Fix it. [paths: `lib/a.sh`, docs/x.md (new)]"),
-            (2, "Change `src/main.rs`."),
-        ])));
+        (6, "Rework `lib/`."),
+        (5, "Fix it. [paths: `lib/a.sh`, docs/x.md (new)]"),
+        (2, "Change `src/main.rs`."),
+    ])));
     let mcp_fake = fake_mcp::start(
         fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
     );
@@ -1909,7 +1914,7 @@ fn a_refreshed_pull_requests_files_are_its_issues_paths() {
 #[tokio::test]
 async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
     use std::sync::Arc;
-    use tehas_ports::fake::{BoardOp, Fault, FakeSite, Faulty, Op};
+    use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op};
     let mut issues = support::issues_of_pages(&pages_with_bodies(&[(2, "Change `src/main.rs`.")]));
     let mut review = in_review(
         40,
@@ -1919,7 +1924,10 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
     );
     review["body"] = json!("Nothing named.");
     // Its pull request is put with the files it changes, below.
-    review.as_object_mut().unwrap().remove("closedByPullRequestsReferences");
+    review
+        .as_object_mut()
+        .unwrap()
+        .remove("closedByPullRequestsReferences");
     issues.push(review);
     // The board reads the changed files; past a fault of that read they
     // count as every path an issue names.
@@ -2187,7 +2195,10 @@ async fn order_sync(
     status: Value,
     orders: &FakeOrders,
     managed: Option<&str>,
-) -> (Result<github::SyncReport, String>, Vec<tehas_ports::fake::Wrote>) {
+) -> (
+    Result<github::SyncReport, String>,
+    Vec<tehas_ports::fake::Wrote>,
+) {
     order_reserved(pages, status, orders, managed, &none()).await
 }
 
@@ -2214,7 +2225,10 @@ async fn order_reserved(
     orders: &FakeOrders,
     managed: Option<&str>,
     reserved: &BTreeSet<u64>,
-) -> (Result<github::SyncReport, String>, Vec<tehas_ports::fake::Wrote>) {
+) -> (
+    Result<github::SyncReport, String>,
+    Vec<tehas_ports::fake::Wrote>,
+) {
     let (q, world) = support::queue_of(&support::issues_of_pages(&pages));
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
@@ -2490,9 +2504,7 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
         milestones: settings::Milestones::Industry,
         stalls: &Default::default(),
     };
-    let report = github::sync(&q, &mcp, REPO, &order, &rules)
-        .await
-        .unwrap();
+    let report = github::sync(&q, &mcp, REPO, &order, &rules).await.unwrap();
     assert!(report.ranked.is_empty(), "{:?}", report.ranked);
     let asked = orders.asked();
     assert_eq!(asked, vec!["set  --only".to_owned()]);
@@ -2977,4 +2989,67 @@ fn every_label_a_press_writes_is_a_mark() {
         }
     }
     assert!(checked > 20, "{checked}");
+}
+
+/// A factory's start order as the gate would answer: what was asked, and an
+/// answer that holds it, or `refuse` as the failure.
+#[derive(Default)]
+struct FakeOrders {
+    asked: std::sync::Mutex<Vec<String>>,
+    features: Vec<&'static str>,
+    refuse: Option<String>,
+    /// What the factory answers after a clear. None answers that it holds none,
+    /// as tehas does; some other state stands for an order that survived it.
+    clear_state: Option<&'static str>,
+}
+
+impl FakeOrders {
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+    fn answer(&self, json: String) -> Result<factory_api::OrderShow, String> {
+        match &self.refuse {
+            Some(why) => Err(why.clone()),
+            None => factory_api::OrderShow::parse(&json).map_err(|e| e.to_string()),
+        }
+    }
+}
+
+impl workshop_sync::ports::Orders for FakeOrders {
+    fn api(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::Api> {
+        let features = self.features.clone();
+        Box::pin(async move {
+            let json = json!({"api": 1, "repo": REPO, "features": features}).to_string();
+            factory_api::Api::parse(&json).map_err(|e| e.to_string())
+        })
+    }
+    fn set<'a>(
+        &'a self,
+        issues: &'a [u64],
+    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::OrderShow> {
+        Box::pin(async move {
+            let list: Vec<String> = issues.iter().map(u64::to_string).collect();
+            self.asked
+                .lock()
+                .unwrap()
+                .push(format!("set {} --only", list.join(",")));
+            self.answer(
+                json!({"api": 1, "state": "ok", "issues": issues, "only": true,
+                       "reason": "industry queue"})
+                .to_string(),
+            )
+        })
+    }
+
+    fn clear(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::OrderShow> {
+        Box::pin(async move {
+            self.asked.lock().unwrap().push("clear".to_owned());
+            let state = self.clear_state.unwrap_or("none");
+            let mut shown = json!({"api": 1, "state": state});
+            if state != "none" {
+                shown["only"] = json!(true);
+            }
+            self.answer(shown.to_string())
+        })
+    }
 }

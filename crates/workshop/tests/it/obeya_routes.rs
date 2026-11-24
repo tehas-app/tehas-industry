@@ -3,7 +3,7 @@
 //! the work order, the releases, one ticket, its presses and comments, a
 //! filing and the live stream, with GitHub stood in for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -841,7 +841,8 @@ async fn rig_kept(
     if read {
         app.milestones_read(FACTORY, Ok(if release { offered() } else { milestones() }));
         app.synced(FACTORY, view(), vec![431]).await.unwrap();
-        app.board().open_read(FACTORY, crate::ports_fake::open_items(issues()));
+        app.board()
+            .open_read(FACTORY, crate::ports_fake::open_items(issues()));
     }
     let id = auth
         .session_for(Person::new("janit".into(), TOKEN.into()), now())
@@ -3284,6 +3285,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         &r.store,
         FACTORY,
         &[read(&[label::QUESTION], vec![])],
+        &BTreeSet::new(),
         "acme-app",
         at - 5,
     )
@@ -3299,6 +3301,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         &r.store,
         FACTORY,
         &[read(&[label::QUESTION, label::LEAN], vec![own.clone()])],
+        &BTreeSet::new(),
         "acme-app",
         at + 1,
     )
@@ -3314,6 +3317,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         &r.store,
         FACTORY,
         &[read(&[label::LEAN], vec![own, gone])],
+        &BTreeSet::new(),
         "acme-app",
         at + 2,
     )
@@ -3772,7 +3776,9 @@ async fn the_samples_are_what_the_routes_answer() {
     let mut open = issues();
     open.insert(436, issue(436, &["tehas:p-audit-review"], vec![]));
     r.app.synced(FACTORY, phased, vec![431]).await.unwrap();
-    r.app.board().open_read(FACTORY, crate::ports_fake::open_items(open));
+    r.app
+        .board()
+        .open_read(FACTORY, crate::ports_fake::open_items(open));
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/436", None).await;
     assert_eq!(body["state"]["phase"], "tehas:p-audit-review", "{body}");

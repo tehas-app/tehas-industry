@@ -909,6 +909,7 @@ async fn serve(s: Serve) -> ExitCode {
             gate: gate.clone(),
             project: project.clone(),
         }));
+        let queue = queues[&c.repo].clone();
         watched.push((
             Arc::new(Watched {
                 name: c.name,
@@ -921,7 +922,7 @@ async fn serve(s: Serve) -> ExitCode {
                 milestones,
                 login: login.clone(),
                 mcp,
-                queue: queues[&c.repo].clone(),
+                queue,
                 ordering,
                 index,
                 of,

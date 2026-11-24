@@ -127,7 +127,11 @@ fn fixture_kept() -> Kept {
     } = reads();
     let mut kept = Kept::default();
     for (factory, nodes) in &issues {
-        kept.set_closed(factory, Closed::read(crate::ports_fake::closed_items(nodes), at), at);
+        kept.set_closed(
+            factory,
+            Closed::read(crate::ports_fake::closed_items(nodes), at),
+            at,
+        );
     }
     for (factory, runs) in &answered {
         let none = fixture()["lines"][factory.as_str()].is_null();
@@ -175,7 +179,10 @@ fn stale() -> String {
     let mut stale = Kept::default();
     stale.set_closed(
         WEB,
-        Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now() - 86_400),
+        Closed::read(
+            crate::ports_fake::closed_items(&[closed(1)]),
+            now() - 86_400,
+        ),
         now() - 86_400,
     );
     stale.closed_failed(WEB, "the socket closed".to_owned(), now() - 600);
@@ -201,7 +208,11 @@ fn drawn_with(v: &Value) -> String {
     let cards = achievements::cards(&crate::ports_fake::closed_by(&issues), &lines, &tokens, at);
     let mut kept = Kept::default();
     for (factory, nodes) in &issues {
-        kept.set_closed(factory, Closed::read(crate::ports_fake::closed_items(nodes), at), at);
+        kept.set_closed(
+            factory,
+            Closed::read(crate::ports_fake::closed_items(nodes), at),
+            at,
+        );
     }
     for (factory, runs) in &answered {
         let none = v["lines"][factory.as_str()].is_null();
@@ -801,13 +812,22 @@ fn with_the_history_off_each_tab_says_history_is_not_set_up() {
     let Reads {
         issues, tokens, at, ..
     } = reads();
-    let cards = achievements::cards(&crate::ports_fake::closed_by(&issues), &BTreeMap::new(), &tokens, at);
+    let cards = achievements::cards(
+        &crate::ports_fake::closed_by(&issues),
+        &BTreeMap::new(),
+        &tokens,
+        at,
+    );
     let mut kept = Kept {
         history_off: true,
         ..Kept::default()
     };
     for (factory, nodes) in &issues {
-        kept.set_closed(factory, Closed::read(crate::ports_fake::closed_items(nodes), at), at);
+        kept.set_closed(
+            factory,
+            Closed::read(crate::ports_fake::closed_items(nodes), at),
+            at,
+        );
     }
     let html = landing(&cards, &kept);
     for name in [WEB, API] {
@@ -848,7 +868,11 @@ fn the_note_of_a_fresh_read_is_one_sentence_and_no_more() {
     // came in, so the note is that sentence alone: it must open and close like
     // one, and not run into the age the way a fragment without its period does.
     let mut kept = Kept::default();
-    kept.set_closed(WEB, Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now()), now());
+    kept.set_closed(
+        WEB,
+        Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now()),
+        now(),
+    );
     kept.set_history(WEB, history_lines(Vec::new(), false), now());
     let html = landing(&fixture_cards(), &kept);
     assert!(
@@ -878,7 +902,11 @@ fn the_note_of_an_old_read_names_the_age_and_no_failure() {
 #[test]
 fn the_note_names_the_older_of_the_two_reads() {
     let mut kept = Kept::default();
-    kept.set_closed(WEB, Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now()), now() - 3_600);
+    kept.set_closed(
+        WEB,
+        Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now()),
+        now() - 3_600,
+    );
     kept.set_history(WEB, history_lines(Vec::new(), false), now() - 7_200);
     let html = landing(&fixture_cards(), &kept);
     assert!(
@@ -965,7 +993,12 @@ fn the_all_tab_adds_cycles_and_not_rounded_percents() {
         issues.insert(f.to_string(), vec![closed(1)]);
         lines.insert(f.to_string(), Some(leaked(&runs[..])));
     }
-    let cards = achievements::cards(&crate::ports_fake::closed_by(&issues), &lines, &BTreeMap::new(), now());
+    let cards = achievements::cards(
+        &crate::ports_fake::closed_by(&issues),
+        &lines,
+        &BTreeMap::new(),
+        now(),
+    );
     for h in &cards.heads[1..] {
         assert_eq!(h.success, Some(67), "each factory on its own");
     }
@@ -1016,13 +1049,22 @@ fn a_factory_head_lines_only_its_own_rows_of_by_issue() {
 #[test]
 fn a_factory_kept_as_having_no_history_gives_the_cards_no_hours() {
     let mut kept = Kept::default();
-    kept.set_closed(WEB, Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now()), now());
+    kept.set_closed(
+        WEB,
+        Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now()),
+        now(),
+    );
     kept.set_history(WEB, history_lines(Vec::new(), true), now());
     let mut issues = BTreeMap::new();
     issues.insert(WEB.to_owned(), vec![closed(1)]);
     let mut lines = BTreeMap::new();
     lines.insert(WEB.to_owned(), kept.factories[WEB].history_lines());
-    let cards = achievements::cards(&crate::ports_fake::closed_by(&issues), &lines, &BTreeMap::new(), now());
+    let cards = achievements::cards(
+        &crate::ports_fake::closed_by(&issues),
+        &lines,
+        &BTreeMap::new(),
+        now(),
+    );
     let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
     // A factory that has no history cannot say it worked no hours, so a card of
     // it has none rather than 0.
@@ -1053,7 +1095,12 @@ fn the_head_of_a_factory_is_its_own_and_the_all_tab_adds_them() {
     let none: BTreeMap<String, achievements::History> = BTreeMap::new();
     let only_api: BTreeMap<String, Vec<Value>> =
         BTreeMap::from([(API.to_owned(), issues[API].clone())]);
-    let cards = achievements::cards(&crate::ports_fake::closed_by(&only_api), &none, &BTreeMap::new(), at);
+    let cards = achievements::cards(
+        &crate::ports_fake::closed_by(&only_api),
+        &none,
+        &BTreeMap::new(),
+        at,
+    );
     // No history given at all: the factory cannot say it worked on anything, so
     // every closed issue is drawn and the head counts them.
     assert!(cards.epics.is_empty());
@@ -1352,34 +1399,19 @@ fn a_ticket_with_no_merged_pull_request_draws_no_throughput_line() {
 
 #[test]
 fn a_pull_request_the_read_does_not_say_was_merged_adds_no_lines() {
-    // `merged` and `mergedAt` are the gate: a closed PR, or one with no moment,
-    // is not a diff the card may count; nor is a diff that does not read.
-    for (what, pr) in [
-        (
-            "not merged",
-            json!({"merged": false, "mergedAt": NOW, "additions": 10, "deletions": 5}),
-        ),
-        (
-            "no mergedAt",
-            json!({"merged": true, "additions": 10, "deletions": 5}),
-        ),
-        (
-            "an empty mergedAt",
-            json!({"merged": true, "mergedAt": "", "additions": 10, "deletions": 5}),
-        ),
-        (
-            "sides that do not read",
-            json!({"merged": true, "mergedAt": NOW, "additions": "many", "deletions": null}),
-        ),
-    ] {
-        let mut node = closed(1);
-        node["closedByPullRequestsReferences"]["nodes"] = json!([pr]);
-        let cards = built(vec![node], vec![run(1, 3_600)]);
-        let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
-        let rate = c;
-        assert_eq!(rate.lines, None, "{what} was counted as a diff");
-        assert_eq!(rate.throughput, None, "{what} gave a rate");
-    }
+    // Only a merged change counts its diff: a closed one is no diff the card
+    // may count. A merged change on tehas's ports always says when it was
+    // merged and its sizes are counts, so 1.x's cases of a missing or empty
+    // `mergedAt` and of sides that do not read are no cases any more (I4
+    // slice 18).
+    let mut node = closed(1);
+    node["closedByPullRequestsReferences"]["nodes"] = json!([
+        {"number": 9, "state": "CLOSED", "merged": false, "additions": 10, "deletions": 5}
+    ]);
+    let cards = built(vec![node], vec![run(1, 3_600)]);
+    let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
+    assert_eq!(c.lines, None, "a closed change was counted as a diff");
+    assert_eq!(c.throughput, None, "a closed change gave a rate");
 }
 
 #[test]
@@ -1388,8 +1420,8 @@ fn a_diff_beyond_the_ceiling_is_clamped_and_not_wrapped() {
     // of them: each side is clamped before it is added, and the total after.
     let mut node = closed(1);
     node["closedByPullRequestsReferences"]["nodes"] = json!([
-        {"merged": true, "mergedAt": NOW, "additions": u64::MAX, "deletions": u64::MAX},
-        {"merged": true, "mergedAt": NOW, "additions": 1, "deletions": 0},
+        {"number": 9, "merged": true, "mergedAt": NOW, "additions": u32::MAX, "deletions": u32::MAX},
+        {"number": 10, "merged": true, "mergedAt": NOW, "additions": 1, "deletions": 0},
     ]);
     let cards = built(vec![node], vec![run(1, 3_600)]);
     let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
@@ -1466,7 +1498,10 @@ fn a_broken_closed_read_says_why_and_the_reason_is_escaped() {
     let mut kept = Kept::default();
     kept.set_closed(
         WEB,
-        Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now() - 86_400),
+        Closed::read(
+            crate::ports_fake::closed_items(&[closed(1)]),
+            now() - 86_400,
+        ),
         now() - 86_400,
     );
     kept.closed_failed(WEB, "the gate said \"<nope>\"".to_owned(), now() - 600);
@@ -1486,7 +1521,11 @@ fn a_broken_closed_read_says_why_and_the_reason_is_escaped() {
 #[test]
 fn a_long_failure_reason_is_cut_and_the_page_stays_a_page() {
     let mut kept = Kept::default();
-    kept.set_closed(WEB, Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now() - 600), now() - 600);
+    kept.set_closed(
+        WEB,
+        Closed::read(crate::ports_fake::closed_items(&[closed(1)]), now() - 600),
+        now() - 600,
+    );
     kept.history_failed(WEB, "/x".repeat(4_000), now() - 600);
     let html = landing(&cards_of(vec![card(1, WEB)]), &kept);
     assert!(html.contains("/x/x/x"), "{html}");
@@ -1573,7 +1612,12 @@ fn built(issues: Vec<Value>, runs: Vec<Value>) -> Cards {
     by.insert(WEB.to_owned(), issues);
     let mut lines = BTreeMap::new();
     lines.insert(WEB.to_owned(), Some(leaked(&runs[..])));
-    achievements::cards(&crate::ports_fake::closed_by(&by), &lines, &BTreeMap::new(), now())
+    achievements::cards(
+        &crate::ports_fake::closed_by(&by),
+        &lines,
+        &BTreeMap::new(),
+        now(),
+    )
 }
 
 fn one_run(n: u64) -> Vec<Value> {
