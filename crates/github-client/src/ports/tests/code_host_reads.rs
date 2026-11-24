@@ -779,11 +779,11 @@ fn named(checks: &tehas_ports::Checks) -> Vec<(&str, CheckStatus)> {
 }
 
 #[test]
-fn checks_ask_for_the_newest_runs_and_the_combined_status() {
+fn checks_ask_for_every_run_and_the_combined_status() {
     let Q::Get(path) = runs_q(None, 1) else {
         unreachable!()
     };
-    assert!(path.contains("filter=latest"), "{path}");
+    assert!(path.contains("filter=all"), "{path}");
     let (p, got) = checks_of(
         sample!("check_runs_rerun.json"),
         sample!("statuses_none.json"),
@@ -1274,9 +1274,10 @@ fn a_cite_names_an_item_as_github_links_it() {
     }
 }
 
-/// Adapter policy beside the ports' law, until tehas rules: two workflows
-/// of one App, each with a job named `test`, are two check suites, and
-/// neither hides the other. A rerun in one suite still folds to its newest.
+/// The ports' law (Decided 129), read from every run: two workflows of
+/// one App, each with a job named `test`, are two check suites, both in
+/// the answer, and neither hides the other. A rerun in one suite still
+/// folds to its newest.
 #[test]
 fn a_failed_job_of_one_name_in_another_workflow_fails_the_checks() {
     let runs = r#"{"total_count":3,"check_runs":[
