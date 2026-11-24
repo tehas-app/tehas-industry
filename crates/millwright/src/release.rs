@@ -18,8 +18,8 @@ use std::io::Write;
 use tehas_ports::{Act, At, Mark, State};
 
 pub use tracker::{
-    Closer, Edited, Failed, MERGED_COUNTED, MERGED_MAX, Merged, Part, Published, Stands,
-    TAGS_DATED, Text, Tracker,
+    Closer, Edited, Failed, MERGED_COUNTED, MERGED_MAX, Merged, Part, Published, Stands, Text,
+    Tracker,
 };
 
 pub const USAGE: &str = "Usage: MW_FACTORY=<name> release <verb> [args]

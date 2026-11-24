@@ -9,7 +9,8 @@
 //! and a comment are read without our markers by slice 5's reader (I4,
 //! slice 4b). Slice 10 adds `compare`, `resolve_tag` and `release`, the
 //! reads its writes stand on (`refs`, `recent`); slice 15 adds
-//! `latest_release`, the millwright's release tracker's (`recent`). Every
+//! `latest_release`, `tags` and `releases`, the millwright's release
+//! tracker's (`recent`). Every
 //! other read answers `Refused(Unsupported)` before any request, as slice 2
 //! answers a read not built yet. GitHub's GraphQL answers no anonymous question, so an
 //! anonymous handle reads `facts`, `file`, `checks`, `compare`,
@@ -383,12 +384,18 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    fn tags(&mut self, _bound: Bound) -> Got<Whole<Tag>> {
-        self.not_yet()
+    /// Every tag, in GitHub's order, a GraphQL question a page of a
+    /// hundred; more than `bound` is `Unread(Cut)` (`recent`).
+    fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>> {
+        let answer = self
+            .within()
+            .and_then(|()| self.tags_of(bound.get()))
+            .map(Whole::new);
+        self.answered(answer)
     }
 
-    /// One GraphQL question a page of a hundred, newest first by the date
-    /// of the commit each tag names (`recent`).
+    /// Every tag read, up to `ALL_MAX`, then the newest `first` by when
+    /// each was made, the lightweight ones last (`recent`).
     fn recent_tags(&mut self, first: NonZeroU32) -> Got<Took<Tag>> {
         let answer = self.within().and_then(|()| self.recent_tags_of(first));
         self.answered(answer)
@@ -403,8 +410,14 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    fn releases(&mut self, _bound: Bound) -> Got<Whole<Release>> {
-        self.not_yet()
+    /// Every release, a REST call a page of a hundred; more than `bound`
+    /// is `Unread(Cut)` (`recent`).
+    fn releases(&mut self, bound: Bound) -> Got<Whole<Release>> {
+        let answer = self
+            .within()
+            .and_then(|()| self.releases_of(bound.get()))
+            .map(Whole::new);
+        self.answered(answer)
     }
 
     /// One REST call a page of a hundred, newest made first (`recent`).

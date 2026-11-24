@@ -816,7 +816,7 @@ fn a_tag_github_does_not_answer_for_is_not_read() {
     for op in [
         CodeHostOp::ResolveTag,
         CodeHostOp::Release,
-        CodeHostOp::RecentTags,
+        CodeHostOp::Tags,
     ] {
         let faulty: Arc<dyn Site> =
             Arc::new(Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(op), Fault::Timeout));
@@ -837,6 +837,24 @@ fn a_tag_that_is_not_there_is_not_read() {
     let o = run_on(site(&empty), &Mem::default(), now, &["tag"]);
     assert_eq!(o.code, 2, "{}", o.out);
     assert_eq!(o.out, "tag       not-read the newest tag: no such tag\n");
+}
+
+/// A named tag is read by its name and dated from the whole list, however
+/// many newer tags there are.
+#[test]
+fn a_named_tag_older_than_a_hundred_newer_ones_is_read() {
+    let (w, now) = tagged(4);
+    let c = w.push("main", "more", "factory");
+    let mut w = w;
+    for n in 0..101 {
+        w = w.tag(&format!("v1.0.{n}"), &c);
+    }
+    let o = run_on(site(&w), &Mem::default(), now, &["tag", "v0.9.0"]);
+    assert_eq!(o.code, 0, "{}", o.out);
+    assert_eq!(
+        o.out,
+        "tag       pending v0.9.0: 4 min old, no release yet (stuck after 60 min)\n"
+    );
 }
 
 #[test]

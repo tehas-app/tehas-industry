@@ -11,9 +11,9 @@ use std::sync::{Arc, OnceLock};
 
 use github_client::ports::{self, Handles, MILLWRIGHT_RELEASE};
 use tehas_ports::{
-    Actor, At, BlueprintNo, Bound, ChangeDigest, ChangeFilter, ChangeNo, ChangeState, ChangeStates,
-    Depth, Item, Lost, Mark, MarkerEdit, Outcome, Passing, Ref, Release, Revision, Sent, Site, Tag,
-    TagName, TicketKey, TicketState, Unread,
+    ALL_MAX, Actor, At, BlueprintNo, Bound, ChangeDigest, ChangeFilter, ChangeNo, ChangeState,
+    ChangeStates, Depth, Item, Lost, Mark, MarkerEdit, Outcome, Passing, Ref, Release, Revision,
+    Sent, Site, Tag, TagName, TicketKey, TicketState, Unread,
 };
 
 /// The most pull requests `show` reads merged since the last release. Past
@@ -26,9 +26,6 @@ pub const MERGED_COUNTED: u32 = 1000;
 
 /// The most open pull requests read for the ones that close the parts.
 const CLOSERS_MAX: u32 = 1000;
-
-/// The newest tags read to date a named tag that has no release yet.
-pub const TAGS_DATED: u32 = 100;
 
 /// What failed: what was asked, and the outcome in the ports' words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,21 +378,18 @@ impl Tracker {
         })
     }
 
-    /// When `tag` was made, as the newest [`TAGS_DATED`] tags give it:
-    /// None for a tag with no time of its own (a lightweight tag). A tag
-    /// older than those fails `Unread(Cut)`: its age is not known.
+    /// When `tag` was made, from the whole list of tags, whatever its age:
+    /// None for a tag with no time of its own (a lightweight tag). More
+    /// tags than `ALL_MAX` fails `Unread(Cut)`: its age is not known.
     pub fn made(&self, tag: &TagName) -> Result<Option<At>, Failed> {
         let what = format!("when {} was made", tag.as_str());
         let tag = tag.clone();
         self.pass(&what.clone(), move |h, by| {
-            let newest = h
+            let all = h
                 .code_host(by)
-                .and_then(|mut c| {
-                    c.recent_tags(NonZeroU32::new(TAGS_DATED).unwrap_or(NonZeroU32::MIN))
-                })
+                .and_then(|mut c| c.tags(ALL_MAX))
                 .map_err(Failed::of(what.clone()))?;
-            newest
-                .items
+            all.into_items()
                 .into_iter()
                 .find(|t| t.name == tag)
                 .map(|t| t.at)

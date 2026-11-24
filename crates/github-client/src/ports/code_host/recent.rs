@@ -2,13 +2,13 @@
 //! page of the newest, with `more` exact. Slice 15 adds `latest_release`
 //! on the same list of releases.
 //!
-//! Tags come from GraphQL, in the order GitHub keeps for them: newest
-//! first by the date of the commit each names. A tag's `at` is when the tag
-//! was made (tehas Decided 128): an annotated tag's tagger date, read from
-//! the tag object, and None for a lightweight tag, which records no time of
-//! its own. The commit's date is never a tag's `at`, so a page is newest
-//! first by GitHub's order, not by `at` where a tag was made long after its
-//! commit (slice 15). Releases come from REST, which
+//! Tags come from GraphQL, which pages them by the date of the commit each
+//! names. A tag's `at` is when the tag was made (tehas Decided 128): an
+//! annotated tag's tagger date, read from the tag object, and None for a
+//! lightweight tag, which records no time of its own; the commit's date is
+//! never a tag's `at`. So `recent_tags` reads every tag, up to `ALL_MAX`,
+//! and sorts them newest made first, the lightweight ones last (slice 15).
+//! Releases come from REST, which
 //! lists them newest made first, drafts among them. A read of several
 //! pages holds together or is `Unread(Inconsistent)`: every tags page says
 //! the same total, and no tag or release is read twice.
@@ -18,8 +18,8 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 use tehas_ports::{
-    At, CommitId, FileName, Outcome, Release, ReleaseFile, ReleaseId, Tag, TagName, Took, Unread,
-    WebLink,
+    ALL_MAX, At, CommitId, FileName, Outcome, Release, ReleaseFile, ReleaseId, Tag, TagName, Took,
+    Unread, WebLink,
 };
 
 use super::super::site::Handle;
@@ -210,11 +210,13 @@ pub(crate) fn release_of(r: RestRelease) -> Result<Release, Outcome> {
 }
 
 impl Handle {
-    /// One GraphQL question a page of a hundred.
-    pub(super) fn recent_tags_of(&mut self, first: NonZeroU32) -> Result<Took<Tag>, Outcome> {
-        let want = first.get();
+    /// Every tag, in GitHub's order (newest first by the date of the
+    /// commit each names), a GraphQL question a page of a hundred; more
+    /// than `bound` is `Unread(Cut)` after the first page, which says the
+    /// total.
+    pub(crate) fn tags_of(&mut self, bound: u32) -> Result<Vec<Tag>, Outcome> {
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
-        let (query, mut ask) = tags_ask(&owner, &name, want);
+        let (query, mut ask) = tags_ask(&owner, &name, bound);
         let mut tags: Vec<Tag> = Vec::new();
         let mut seen = BTreeSet::new();
         let mut total = None;
@@ -225,6 +227,9 @@ impl Handle {
                 .ok_or_else(malformed)?
                 .refs
                 .ok_or_else(malformed)?;
+            if refs.total > u64::from(bound) {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
             if *total.get_or_insert(refs.total) != refs.total {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
@@ -235,25 +240,64 @@ impl Handle {
                 }
                 tags.push(tag_of(node)?);
             }
-            let held = tags.len() as u64;
-            let wanted = u64::from(want).min(refs.total);
-            if held >= wanted {
-                tags.truncate(want as usize);
-                break;
+            if tags.len() as u64 >= refs.total {
+                if tags.len() as u64 > refs.total {
+                    return Err(Outcome::Unread(Unread::Inconsistent));
+                }
+                return Ok(tags);
             }
             match (refs.page.more, refs.page.cursor) {
                 (true, Some(c)) if !empty => {
-                    let left = want.saturating_sub(tags.len() as u32);
+                    let left = bound.saturating_sub(tags.len() as u32);
                     ask.next(&c, left);
                 }
                 // Fewer than the total says, and nothing more to read.
                 _ => return Err(Outcome::Unread(Unread::Inconsistent)),
             }
         }
+    }
+
+    /// The newest `first` tags by when each was made (tehas Decided 128):
+    /// every tag read (`tags_of`, bounded at `ALL_MAX`), the timed ones
+    /// newest first, then the lightweight ones, which have no time, in
+    /// GitHub's order. GitHub pages tags by their commits' dates, so a tag
+    /// made lately on an old commit may stand on any page: only the whole
+    /// list says which is newest.
+    pub(super) fn recent_tags_of(&mut self, first: NonZeroU32) -> Result<Took<Tag>, Outcome> {
+        let mut all = self.tags_of(ALL_MAX.get())?;
+        // A stable sort: ties and the untimed keep GitHub's order.
+        all.sort_by_key(|t| std::cmp::Reverse(t.at.map(|a| (1, a.secs())).unwrap_or((0, 0))));
         let mut took = Took::default();
-        took.more = total.unwrap_or(0) > u64::from(want);
-        took.items = tags;
+        took.more = all.len() > first.get() as usize;
+        all.truncate(first.get() as usize);
+        took.items = all;
         Ok(took)
+    }
+
+    /// Every release, drafts among them, newest made first, a REST call a
+    /// page of a hundred; more than `bound` is `Unread(Cut)`.
+    pub(crate) fn releases_of(&mut self, bound: u32) -> Result<Vec<Release>, Outcome> {
+        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
+        let mut releases = Vec::new();
+        let mut ids = BTreeSet::new();
+        for page in 1u32.. {
+            let read: Vec<RestRelease> =
+                self.rest_read(releases_path(&owner, &name, PAGE, page))?;
+            let short = (read.len() as u32) < PAGE;
+            for r in read {
+                if !ids.insert(r.id) {
+                    return Err(Outcome::Unread(Unread::Inconsistent));
+                }
+                releases.push(release_of(r)?);
+            }
+            if releases.len() > bound as usize {
+                return Err(Outcome::Unread(Unread::Cut));
+            }
+            if short {
+                break;
+            }
+        }
+        Ok(releases)
     }
 
     /// One REST call a page: one past the `first` asked is read, so

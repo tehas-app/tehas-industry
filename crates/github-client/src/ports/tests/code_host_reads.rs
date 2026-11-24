@@ -1208,8 +1208,6 @@ fn every_read_not_built_yet_is_unsupported_with_no_request() {
         h.changed_files(no, ALL_MAX).map(|_| ()),
         h.activity(no, tehas_ports::Window::Whole(ALL_MAX))
             .map(|_| ()),
-        h.tags(ALL_MAX).map(|_| ()),
-        h.releases(ALL_MAX).map(|_| ()),
         h.download(&tag, &file, 10, &mut sink),
         h.archive(&commit(HEAD), 10, &mut sink),
         h.changed(None).map(|_| ()),
