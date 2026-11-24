@@ -45,8 +45,6 @@ const HEADER: &str = "\
 /// Why a name the code has is not on the surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// It goes before the freeze (plan, "Before the freeze").
-    Old,
     /// Its feature is building: outside the contract until it ships.
     Building,
     /// Only industry's own parts use it, and they ship together.
@@ -56,12 +54,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 16] = [
-    // Old keys the settings still parse, to ignore them with a note or a
-    // warning.
-    ("setting industry.toml [disk] pause_*", Why::Old),
-    // #1401: a factory's host site is <factory>-host.
-    ("setting industry.toml [workshop] host_label", Why::Old),
+pub const NOT_PUBLIC: [(&str, Why); 14] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),

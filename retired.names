@@ -163,6 +163,18 @@ host_label = "	#1401
 host_label = \"	#1401
 host_label is needed	#1401
 
+# I12 item 12 (v2/i12-annex-12): 2.0's loader no longer parses `[disk]
+# pause_*` or `[workshop] host_label`. `industry upgrade`'s rewrite takes them
+# out of a 1.0.x tree and names them, so the keys themselves stay off this
+# list; the loader's fields and notes for them, and xtask's `Why::Old`, go.
+\bold_host_label\b	v2/i12-annex-12
+host_label is no longer a setting	v2/i12-annex-12
+is no longer used: the pause step is gone	v2/i12-annex-12
+pause_above: Option	v2/i12-annex-12
+pause_undo: Option	v2/i12-annex-12
+pause_free_bytes: Option	v2/i12-annex-12
+Why::Old	v2/i12-annex-12
+
 # The per-role apps' names, read and ignored with a warning before 1.0 and
 # refused from it (plan 2026-11-19-v1.0.0.md, "Old names still read").
 # The names themselves stay in the code that refuses them.

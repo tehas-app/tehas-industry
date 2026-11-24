@@ -313,8 +313,9 @@
 //! fall, and an undo line at or above its fire line is refused. The pause
 //! step and its keys `pause_above`, `pause_undo` and `pause_free_bytes` are
 //! gone (#828): on a low disk the factory's own cycle stop acts, and the
-//! guard cleans the factory after it. The keys still load, are ignored, and
-//! each is said in a note.
+//! guard cleans the factory after it. `industry upgrade`'s rewrite takes the
+//! keys out of a 1.0.x tree ([`rewrite`]), and a load refuses them as
+//! unknown keys.
 //!
 //! ```toml
 //! [disk]
@@ -2259,31 +2260,6 @@ struct DiskFile {
     hold_above: Option<u8>,
     hold_undo: Option<u8>,
     hold_free_bytes: Option<u64>,
-    // The pause step's keys, gone in #828: read only to say they are no
-    // longer used, so a host that still sets them loads.
-    pause_above: Option<u8>,
-    pause_undo: Option<u8>,
-    pause_free_bytes: Option<u64>,
-}
-
-impl DiskFile {
-    /// A note for each key of the gone pause step this `[disk]` still sets.
-    fn gone(&self) -> Vec<String> {
-        [
-            ("pause_above", self.pause_above.is_some()),
-            ("pause_undo", self.pause_undo.is_some()),
-            ("pause_free_bytes", self.pause_free_bytes.is_some()),
-        ]
-        .into_iter()
-        .filter(|(_, set)| *set)
-        .map(|(key, _)| {
-            format!(
-                "industry.toml: disk {key} is no longer used: the pause step is gone, and on a \
-                 low disk the factory's own cycle stop acts; take it out in a pull request"
-            )
-        })
-        .collect()
-    }
 }
 
 /// `[patrol]` as written: `targets` and `toolchain`, which [`patrol`]
@@ -2329,11 +2305,6 @@ struct WorkshopFile {
     pool: String,
     vision_model: Option<String>,
     url: Option<String>,
-    /// The host site's label end when it was a setting (#1401). Only the
-    /// fixed one, [`HOST_LABEL`], is taken, with a note, so that a settings
-    /// tree 0.37.x still reads (it needs the key) loads here too.
-    #[serde(rename = "host_label")]
-    old_host_label: Option<toml::Value>,
     tickets: Option<String>,
     wizard: Option<bool>,
     obeya: Option<bool>,
@@ -3602,28 +3573,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
 
     let mut notes = Vec::new();
     let workshop_file = file.workshop;
-    if let Some(label) = workshop_file
-        .as_ref()
-        .and_then(|w| w.old_host_label.as_ref())
-    {
-        let gone = format!(
-            "industry.toml: [workshop] host_label is no longer a setting: every factory's host \
-             site is <factory>{HOST_LABEL}.<suffix>"
-        );
-        if label.as_str() == Some(HOST_LABEL) {
-            notes.push(format!(
-                "{gone}; take the key out once no host runs industry 0.37.x, which needs it"
-            ));
-        } else {
-            // 0.37.x refuses the tree without the key, so while a host runs
-            // it the fix is the fixed value, not taking the key out.
-            problems.push(format!(
-                "{gone}, and {label} is another; set it to \"{HOST_LABEL}\" in a pull request, \
-                 or take the key out if no host runs industry 0.37.x, which needs it (the host \
-                 sites become <factory>{HOST_LABEL}.<suffix>, so update their DNS and links)"
-            ));
-        }
-    }
     let github = file.github.map(|g| {
         if g.app_id == 0 {
             problems.push("industry.toml: github app_id 0 is not an ID".to_owned());
@@ -3828,9 +3777,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         }
     }
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
-    let disk_file = file.disk.unwrap_or_default();
-    notes.extend(disk_file.gone());
-    let disk = disk(disk_file, &mut problems);
+    let disk = disk(file.disk.unwrap_or_default(), &mut problems);
     let warehouse = file
         .warehouse
         .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
