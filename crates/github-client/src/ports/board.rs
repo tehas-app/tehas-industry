@@ -152,7 +152,7 @@ fn history_window(ask: &BoardAsk) -> Option<Window> {
 /// asks them, so a pull request nested here reads by slice 4's mapping:
 /// the selection of its nodes, taken from that question's text.
 pub(crate) fn pull_fields() -> String {
-    let q = changes_query(false, false);
+    let q = changes_query(false, false, false);
     let Some(start) = q.find("nodes { number title") else {
         return String::new();
     };

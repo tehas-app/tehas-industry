@@ -410,7 +410,12 @@ pub(crate) fn read_node(
     read_whole(n, here, project, bot).map(|r| r.digest)
 }
 
-pub(crate) fn read_whole(n: Node, here: u64, project: &str, bot: Option<u64>) -> Result<Read, Outcome> {
+pub(crate) fn read_whole(
+    n: Node,
+    here: u64,
+    project: &str,
+    bot: Option<u64>,
+) -> Result<Read, Outcome> {
     let no = ChangeNo::new(n.number).ok_or_else(malformed)?;
     let merged = at_maybe(n.merged_at.as_deref())?;
     let state = match n.state.as_str() {
