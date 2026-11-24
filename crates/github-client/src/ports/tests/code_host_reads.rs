@@ -807,9 +807,18 @@ fn a_failed_commit_status_beside_a_passing_run_fails_the_checks() {
     );
     assert_eq!(checks.overall, Overall::Fail);
     p.all_asked();
-    // A pending status keeps the checks pending.
+    // A pending status is held running, as the ports fold it, and keeps
+    // the checks pending.
     let (_, got) = checks_of(one_pass, sample!("statuses_pending.json"));
-    assert_eq!(got.expect("the checks").overall, Overall::Pending);
+    let checks = got.expect("the checks");
+    assert_eq!(
+        named(&checks),
+        [
+            ("build", CheckStatus::Done(Conclusion::Passed)),
+            ("ci/external", CheckStatus::Running),
+        ]
+    );
+    assert_eq!(checks.overall, Overall::Pending);
     // Statuses alone, and runs alone.
     let none = r#"{"total_count":0,"check_runs":[]}"#;
     let (_, got) = checks_of(none, sample!("statuses_failed.json"));
@@ -823,11 +832,37 @@ fn a_failed_commit_status_beside_a_passing_run_fails_the_checks() {
         ("success", CheckStatus::Done(Conclusion::Passed)),
         ("failure", CheckStatus::Done(Conclusion::Failed)),
         ("error", CheckStatus::Done(Conclusion::Failed)),
-        ("pending", CheckStatus::Queued),
+        ("pending", CheckStatus::Running),
         ("stale", CheckStatus::Done(Conclusion::Unknown)),
     ] {
         assert_eq!(status_state(word), want, "{word}");
     }
+}
+
+/// A status word GitHub may add later is done in a way not known, and
+/// `Overall::of` never reads that as a pass: beside a passing run, alone,
+/// or beside a passing status.
+#[test]
+fn a_status_of_an_unknown_word_never_makes_the_checks_pass() {
+    let one_pass = r#"{"total_count":1,"check_runs":[{"id":12,"name":"build","status":"completed","conclusion":"success","app":{"id":2}}]}"#;
+    let none = r#"{"total_count":0,"check_runs":[]}"#;
+    let stale = statuses_page(1, 1..2, "stale");
+    let (p, got) = checks_of(one_pass, &stale);
+    let checks = got.expect("the checks");
+    assert_eq!(
+        named(&checks),
+        [
+            ("build", CheckStatus::Done(Conclusion::Passed)),
+            ("ctx/1", CheckStatus::Done(Conclusion::Unknown)),
+        ]
+    );
+    assert_eq!(checks.overall, Overall::Unknown);
+    p.all_asked();
+    let (_, got) = checks_of(none, &stale);
+    assert_eq!(got.expect("the status alone").overall, Overall::Unknown);
+    let passing = r#"{"state":"success","total_count":2,"statuses":[{"context":"a","state":"success"},{"context":"b","state":"stale"}]}"#;
+    let (_, got) = checks_of(one_pass, passing);
+    assert_eq!(got.expect("beside a pass").overall, Overall::Unknown);
 }
 
 #[test]

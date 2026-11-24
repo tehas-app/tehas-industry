@@ -15,7 +15,7 @@
 //! `GitHub::code_host_until`, so a handle holds the deadline of the site's
 //! call or of the pass.
 
-mod changes;
+pub(crate) mod changes;
 mod checks;
 mod recent;
 

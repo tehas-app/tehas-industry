@@ -30,6 +30,7 @@ mod ours;
 mod outcome;
 mod p3;
 mod p3_reads;
+mod project_markers;
 mod reads;
 mod recorded;
 mod replay;

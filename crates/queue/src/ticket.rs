@@ -337,6 +337,16 @@ pub const HOLD: &str = "industry:hold";
 pub const HOLD_BY: &str = "by";
 /// The hold marker's field naming what it waited on.
 pub const HOLD_WAITED_ON: &str = "waited_on";
+/// The name of the millwright's own question, a project marker: 1.0 wrote
+/// it as the millwright's marker with `asked=` alone, which the adapter
+/// reads as this name, its key `asked=` and the question's key.
+pub const ASKED: &str = "industry:asked";
+/// The name of om's marker on an issue it filed, a project marker: 1.0
+/// wrote it as `tehas-om` with [`OM_FINGERPRINT`], which the adapter reads
+/// as this name, found by that field.
+pub const OM: &str = "industry:om";
+/// The field of om's marker, and of its key, that holds the fingerprint.
+pub const OM_FINGERPRINT: &str = "fingerprint";
 /// The longest reason a hold takes, in characters.
 pub const REASON_MAX: usize = 300;
 

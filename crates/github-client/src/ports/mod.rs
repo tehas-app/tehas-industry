@@ -46,7 +46,9 @@ mod code_host;
 mod identity;
 mod issue_reads;
 mod keyring;
-mod marker_text;
+// The reader of markers; legacy's 1.0 project markers read through it
+// (slice 5b).
+pub(crate) mod marker_text;
 mod outcome;
 mod pools;
 mod replay;
