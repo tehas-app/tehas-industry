@@ -359,14 +359,14 @@ pub(crate) fn started_of(
     how: Option<factory_api::How>,
     by: Option<&str>,
 ) -> Option<CycleStarted> {
-    Some(CycleStarted {
-        cycle: CycleId::read(cycle?)?,
-        blueprint: BlueprintNo::new(issue)?,
-        ticket: None,
-        started: at(started),
-        how: how_of(how?),
-        by: by.map(Login::new),
-    })
+    let mut s = CycleStarted::new(
+        CycleId::read(cycle?)?,
+        BlueprintNo::new(issue)?,
+        at(started),
+        how_of(how?),
+    );
+    s.by = by.map(Login::new);
+    Some(s)
 }
 
 /// The events a work line of history witnesses, in the order within a
@@ -396,42 +396,24 @@ pub fn line_events(line: &Cycle) -> Option<Vec<Event>> {
     ];
     // A parked line whose end does not stop for a person raises no park.
     if parked && let Some(stop) = end.stop() {
-        events.push(
-            CycleParked {
-                cycle,
-                blueprint,
-                ticket: None,
-                at: at(ended),
-                end: stop,
-                step: runner(&line.step),
-                cap: runner(&line.cap),
-                park_reason: runner(&line.park_reason),
-                failure_kind: runner(&line.failure_kind),
-                failure_cause: runner(&line.failure_cause),
-                provider: line.provider.unwrap_or(false),
-                repeat: line.repeat.and_then(std::num::NonZeroU32::new),
-                change,
-            }
-            .into(),
-        );
+        let mut p = CycleParked::new(cycle, blueprint, at(ended), stop);
+        p.step = runner(&line.step);
+        p.cap = runner(&line.cap);
+        p.park_reason = runner(&line.park_reason);
+        p.failure_kind = runner(&line.failure_kind);
+        p.failure_cause = runner(&line.failure_cause);
+        p.provider = line.provider.unwrap_or(false);
+        p.repeat = line.repeat.and_then(std::num::NonZeroU32::new);
+        p.change = change;
+        events.push(p.into());
     }
-    events.push(
-        CycleEnded {
-            cycle,
-            blueprint,
-            ticket: None,
-            started: at(started),
-            ended: at(ended),
-            recorded: line.recorded.map(at),
-            end,
-            outcome,
-            status: line.status.and_then(|s| u8::try_from(s).ok()),
-            parked,
-            signalled: line.signalled.unwrap_or(false),
-            change,
-        }
-        .into(),
-    );
+    let mut e = CycleEnded::new(cycle, blueprint, at(started), at(ended), end, outcome);
+    e.recorded = line.recorded.map(at);
+    e.status = line.status.and_then(|s| u8::try_from(s).ok());
+    e.parked = parked;
+    e.signalled = line.signalled.unwrap_or(false);
+    e.change = change;
+    events.push(e.into());
     Some(events)
 }
 

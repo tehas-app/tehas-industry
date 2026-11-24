@@ -425,14 +425,12 @@ async fn the_snapshot_keeps_the_newest_events_raised() {
     let source = wire::events::Source::new("a").unwrap();
     for n in 1..=(EVENTS_KEPT as u64 + 3) {
         let blueprint = wire::events::BlueprintNo::new(n).unwrap();
-        let p = wire::events::CycleStarted {
-            cycle: wire::events::CycleId::new(blueprint, std::num::NonZeroU32::MIN).unwrap(),
+        let p = wire::events::CycleStarted::new(
+            wire::events::CycleId::new(blueprint, std::num::NonZeroU32::MIN).unwrap(),
             blueprint,
-            ticket: None,
-            started: at,
-            how: wire::events::How::Hand,
-            by: None,
-        };
+            at,
+            wire::events::How::Hand,
+        );
         d.raise_envelope(&Envelope::new(p).from(source.clone()));
     }
     let kept = more.envelopes();

@@ -391,7 +391,10 @@ fn the_changes_of_one_page_are_read_whole_in_one_request() {
     let ChangeState::Merged { by, commit: c, .. } = &two.state else {
         panic!("2 is merged: {:?}", two.state);
     };
-    assert_eq!(c, &commit("4444444444444444444444444444444444444444"));
+    assert_eq!(
+        c.as_ref(),
+        Some(&commit("4444444444444444444444444444444444444444"))
+    );
     assert_eq!(by.as_ref().map(|a| a.login.as_str()), Some("octo-person"));
     // GraphQL names the App `helper`; REST `helper[bot]`: one login.
     let app = two.author.as_ref().expect("the App");
@@ -407,6 +410,39 @@ fn the_changes_of_one_page_are_read_whole_in_one_request() {
             item: ItemName::new("4"),
         }]
     );
+}
+
+#[test]
+fn a_merged_change_with_a_null_merge_commit_reads_with_no_commit() {
+    let merged = pr(2, "MERGED", &[], "null");
+    let oid = r#""mergeCommit":{"oid":"4444444444444444444444444444444444444444"}"#;
+    let read = |node: String| {
+        let p = played(vec![changes_q(&every(), None).step(ok(&page(
+            1,
+            None,
+            &[node],
+            None,
+        )))]);
+        p.code_host(&ours())
+            .changes(&every(), ALL_MAX)
+            .map(|w| w.into_items())
+    };
+    let list = read(merged.replace(oid, r#""mergeCommit":null"#)).expect("the change");
+    assert!(
+        matches!(list[0].state, ChangeState::Merged { commit: None, .. }),
+        "{:?}",
+        list[0].state
+    );
+    // A missing field, or a null merge time, still does not read.
+    for node in [
+        merged.replace(&format!("{oid},"), ""),
+        merged.replace(r#""mergedAt":"2026-11-21T12:00:00Z""#, r#""mergedAt":null"#),
+    ] {
+        assert_eq!(
+            read(node).map(|_| ()),
+            Err(Outcome::Unread(Unread::Malformed))
+        );
+    }
 }
 
 #[test]
