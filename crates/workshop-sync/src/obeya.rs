@@ -13,6 +13,7 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use factory_api::Preview;
+use github_client::legacy;
 use queue::milestone::{self as ms, Version};
 use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
 use queue::ticket::Ticket;
@@ -21,6 +22,7 @@ use queue::{Order, Pin, State, View};
 use serde::Serialize;
 use serde_json::{Value, json};
 use settings::secrets::same;
+use tehas_ports::{Marker, MarkerKind, MillwrightAction, MillwrightAction as Port};
 
 use crate::github;
 use crate::milestones;
@@ -50,11 +52,6 @@ pub fn kind(t: &Ticket) -> &'static str {
     }
 }
 
-/// The millwright's marker line: millwright's `marker::line`. The workshop
-/// reads it without depending on the millwright's crate.
-const MARKER: &str = "<!-- tehas:millwright ";
-/// The factory's park marker, which the bot writes and which answers nothing.
-const PARK: &str = "<!-- tehas:park ";
 /// The heads of an ask's question and choices in the millwright's comment.
 const QUESTION_HEAD: &str = "**The question**";
 const OPTIONS_HEAD: &str = "**The answers I see**";
@@ -107,22 +104,36 @@ fn body(c: &Value) -> &str {
     c["body"].as_str().unwrap_or("")
 }
 
-/// The millwright's decision on `n` that a comment's first line names.
-fn decision(body: &str, n: u64) -> Option<&str> {
-    body.lines()
-        .next()?
-        .trim_end()
-        .strip_prefix(&format!("{MARKER}issue={n} action="))?
-        .strip_suffix(" -->")
+/// What a millwright's marker on ticket `n` says, as the adapter's reader
+/// of markers reads the comment (I4 slice 14): its decision, or a marker of
+/// the millwright's that does not read. The workshop reads it without
+/// depending on the millwright's crate, and never by its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Marked {
+    Said(MillwrightAction),
+    Unreadable,
 }
 
-/// The action a millwright marker for `n` names on any line of `body`. The
-/// millwright puts its marker first, but a comment it wrote is its own
-/// wherever the line sits, and Obeya never leaves one of its acts untold.
-fn marked(body: &str, n: u64) -> Option<&str> {
-    let head = format!("{MARKER}issue={n} action=");
-    body.lines()
-        .find_map(|l| l.trim().strip_prefix(head.as_str())?.strip_suffix(" -->"))
+/// The millwright's first marker for `n` in `body`, if any.
+fn marked(body: &str, n: u64) -> Option<Marked> {
+    legacy::markers(body, n)
+        .0
+        .into_iter()
+        .find_map(|m| match m {
+            Marker::Millwright(d) if d.blueprint.get() == n => Some(Marked::Said(d.action)),
+            Marker::Unreadable {
+                kind: MarkerKind::Millwright,
+            } => Some(Marked::Unreadable),
+            _ => None,
+        })
+}
+
+/// The millwright's decision on `n` that a comment's marker names.
+fn decision(body: &str, n: u64) -> Option<MillwrightAction> {
+    match marked(body, n)? {
+        Marked::Said(a) => Some(a),
+        Marked::Unreadable => None,
+    }
 }
 
 /// The quoted block under `head`.
@@ -153,14 +164,14 @@ fn listed(body: &str, head: &str) -> Vec<String> {
     got
 }
 
-/// Whether `body` holds the factory's park marker for ticket `n` on a line
-/// of its own, as millwright's `marker::park` reads it.
+/// Whether `body` holds the factory's park for ticket `n` and no marker of
+/// the millwright's, as millwright's `facts.rs` reads a park.
 fn parks(body: &str, n: u64) -> bool {
-    let head = format!("{PARK}issue={n} ");
-    !body.lines().any(|l| l.trim_end().starts_with(MARKER))
-        && body
-            .lines()
-            .any(|l| l.trim_end().starts_with(head.as_str()))
+    let (markers, _) = legacy::markers(body, n);
+    !markers.iter().any(|m| m.kind() == MarkerKind::Millwright)
+        && markers
+            .iter()
+            .any(|m| matches!(m, Marker::Park(p) if p.blueprint.get() == n))
 }
 
 /// Whether the millwright reads an answer on the ticket now, by its labels
@@ -195,7 +206,7 @@ fn last_ask<'a>(issue: &'a Value, n: u64, who: &Machine) -> Option<(usize, Vec<&
     let later_park = all[at + 1..]
         .iter()
         .any(|c| who.factorys(c) && parks(body(c), n));
-    (decision(body(all[at]), n) == Some("ask") && !later_park).then_some((at, all))
+    (decision(body(all[at]), n) == Some(MillwrightAction::Ask) && !later_park).then_some((at, all))
 }
 
 fn author(c: &Value) -> &str {
@@ -262,20 +273,24 @@ pub fn millwright_acts(issue: &Value, n: u64) -> Vec<Value> {
         .chain(comments(issue).filter_map(|c| {
             let b = body(c);
             let what = match marked(b, n)? {
-                "retry" => "The millwright asked the factory to try again.".to_owned(),
-                "change" => {
+                Marked::Said(MillwrightAction::Retry) => {
+                    "The millwright asked the factory to try again.".to_owned()
+                }
+                Marked::Said(Port::Change) => {
                     "The millwright asked the factory to try again, working differently.".to_owned()
                 }
-                "person" => "The millwright left this to a person.".to_owned(),
-                // Only a marker on the first line is an ask the millwright
-                // waits on, as its own reading of the ticket has it.
-                "ask" if decision(b, n) == Some("ask") => match quoted(b, QUESTION_HEAD) {
+                Marked::Said(MillwrightAction::Person) => {
+                    "The millwright left this to a person.".to_owned()
+                }
+                Marked::Said(MillwrightAction::Ask) => match quoted(b, QUESTION_HEAD) {
                     Some(q) => format!("The millwright asks: {q}"),
                     None => "The millwright asks a question.".to_owned(),
                 },
-                "finish" => "The millwright asked the factory to finish this as it is, since what failed is outside the change.".to_owned(),
-                "answer" => "The millwright answered the factory's question.".to_owned(),
-                _ => "The millwright commented on this.".to_owned(),
+                Marked::Said(MillwrightAction::Finish) => "The millwright asked the factory to finish this as it is, since what failed is outside the change.".to_owned(),
+                Marked::Said(MillwrightAction::Answer) => {
+                    "The millwright answered the factory's question.".to_owned()
+                }
+                Marked::Unreadable => "The millwright commented on this.".to_owned(),
             };
             Some(json!({ "what": what, "at": github::created(c) }))
         }))

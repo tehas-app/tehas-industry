@@ -1,7 +1,9 @@
 //! `industry-millwright`: the millwright skill's verbs that hold logic, for
 //! its scripts. The verbs reach GitHub's API over HTTPS as `gh` is logged
 //! in: `gh auth token` gives the token, and `MW_GITHUB_API` may point them at
-//! a test's fake. `overlap` reads an issue's line.
+//! a test's fake. `held` reads through tehas's ports as the operator
+//! (`millwright::OPERATOR`, I4 slice 14); the others wait for their slices.
+//! `overlap` reads an issue's line.
 //! `stuck` and `titles` read a factory's pull requests, and `titles` writes
 //! their titles. `stale` reads the stopped
 //! issues and the factory's pull requests nobody has touched for some hours.
@@ -22,7 +24,7 @@ use std::process::ExitCode;
 use millwright::approvals;
 use millwright::factory;
 use millwright::file_issue;
-use millwright::github::{Gh, GitHub, TrackerGh};
+use millwright::github::{Gh, TrackerGh};
 use millwright::hold;
 use millwright::mem;
 use millwright::overlap;
@@ -744,16 +746,12 @@ fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {
 
 /// The hold `held` prints, for `reserved`.
 fn held_line(repo: &str, issue: u64) -> Result<Option<String>, String> {
-    let hold = Gh::ambient()
-        .issue(repo, issue)
-        .and_then(|i| hold::live(&i))?;
+    let hold = millwright::read_hold(repo, issue)?;
     Ok(hold.map(|h| hold::line(issue, &h)))
 }
 
 fn held_verb(o: &OneIssue) -> ExitCode {
-    let found = Gh::ambient()
-        .issue(&o.repo, o.issue)
-        .and_then(|i| hold::live(&i));
+    let found = millwright::read_hold(&o.repo, o.issue);
     match found {
         Ok(Some(h)) => {
             println!("{}", hold::line(o.issue, &h));

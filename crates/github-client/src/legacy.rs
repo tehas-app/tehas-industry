@@ -5,8 +5,9 @@
 //! typed values; how GitHub writes them stays here, in the adapter.
 //!
 //! It goes when its last caller reads through the ports: the workshop's
-//! queue read at slice 18, the millwright's holds and facts at slice 14,
-//! its chain at slice 16, the ticket wizard at slice 20b and the concierge
+//! queue read at slice 18 and its Obeya's reading of the millwright's
+//! comments (`markers`, slice 14) at slices 17 and 18, the millwright's
+//! chain at slice 16, the ticket wizard at slice 20b and the concierge
 //! at slice 21. The text rules are
 //! 1.0's, so a hold comment, a label and a marker an install wrote before
 //! still read the same.
@@ -46,6 +47,18 @@ pub fn label_of(mark: &Mark) -> String {
 /// Whether an issue's state word says it is open; None when it has none.
 pub fn is_open(state: &Value) -> Option<bool> {
     state.as_str().map(|s| s == "OPEN")
+}
+
+/// Every marker of a text of item `item` (an issue's or a comment's on
+/// it), in the order they stand, and the text without them, by the
+/// adapter's reader of markers: what the ports' `Comment.markers` and
+/// `Comment.body` hold. For a caller that still reads the raw text; a
+/// marker of another item is none of this one's. I4 slice 23 makes it
+/// private or removes it, once Obeya reads `WorkItem` (slices 17 and 18)
+/// and no schema 1 index is left to bring over.
+pub fn markers(text: &str, item: u64) -> (Vec<Marker>, String) {
+    let read = marker_text::read(text, tehas_ports::BlueprintNo::new(item));
+    (read.markers, read.text)
 }
 
 /// A comment's text as the queue reads it: its markers, in the order they

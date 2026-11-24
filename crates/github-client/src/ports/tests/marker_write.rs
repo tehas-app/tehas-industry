@@ -96,9 +96,9 @@ fn a_millwright_decision_is_written_byte_for_byte_as_one_zero_wrote_it() {
     }
 }
 
-/// The millwright's own question: the text, then its line on the next.
-/// Copied from millwright/src/marker.rs lines 103 to 105 (`asked_line`)
-/// and millwright/src/comment.rs lines 108 to 111.
+/// The millwright's own question: the text, then its line on the next, as
+/// 1.0's millwright wrote it (its marker.rs and comment.rs, before I4
+/// slice 14 gave the writing to this adapter).
 #[test]
 fn the_millwrights_own_question_is_written_byte_for_byte_as_one_zero_wrote_it() {
     let word = millwright_word();

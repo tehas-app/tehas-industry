@@ -1339,6 +1339,51 @@ Release asset names, install flags, `vendor/tehas`, `cargo xtask tehas`
 and industry's own repository and schema ids keep their names. No
 `factory-api` item changes, so the end-to-end tests are not affected.
 
+### The millwright's batch run, its index and `held` go through tehas's ports
+
+The batch run (`industry millwright`) reads and writes each factory
+through tehas's ports (I4 slice 14), as the App's agent
+(`millwright::BATCH`, `Actor::Ours(Scope::Agent)`), on the adapter's site
+of that factory's repository: the parked issues are `Tickets::list` of
+the open tickets carrying `needs-human-attention`, each one is read whole
+(`Board::work_item` with every note and event, `Unread(Cut)` past 1000),
+who may answer is `Identity::account_by_login` with a standing of `Write`
+or above, and the decision is `TicketWrites::note` with its markers
+beside the text, then `mark` or `unmark` of the escalation. The tickets
+index is fed by three deltas (`Tickets::delta`, `Blueprints::delta`,
+`CodeHost::delta`, with the pull requests' conversation comments), each
+from its own stored cursor. `held`, which `reserved` and the sweep ask,
+reads `Board::work_item` as the operator's `gh` login (`Actor::Operator`,
+on slice 12's `operator_site`). The markers are read and written by the
+adapter: the factory's park (`Marker::Park`), millwright's decision
+(`Marker::Millwright`) and its question's mark (`Marker::Project` of
+`industry:asked`), in the forms 1.0 wrote them, so a comment 1.0 wrote
+reads the same. What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The tickets index | state file | Operators. Schema 2 keeps a comment by the site's id within its project, its text without our markers, its park sig and decision word from its markers, and its author's kind and id beside the login. An index of schema 1 is brought over in place when the next run opens it: each comment's id as text, its stored text read again through the adapter's reader of markers, its author of kind `legacy` (told by login for one release), and the three deltas started from 1.x's two times, everything of those seconds read again, at most 500 changes a delta a run; the run's index line says `; more next run` until they are through. A 1.x binary does not read schema 2: going back to 1.x is deleting the index, which 1.x then reads again from GitHub |
+| An index still reading its history | output | The millwright's agent. While the last sync left more to read (an index brought over, or a busy factory), `millwright-decisions` and `millwright-inbox` say `industry-mcp: <factory>: millwright's tickets index is still reading this factory's history; these records may be partial` on stderr, never a silent partial answer |
+| Whose a stored comment is | behaviour | Operators. The index and the mcp verbs take millwright's decisions as the App's account (`ours`) and the factory's parks as the App's, or as the factory's own App's bot account, by its Bot kind and the id millwright's run read for it by login once a run, which the index keeps for its readers (the mcp verbs read no GitHub); with no id known no comment is that bot's; a login decides only for a comment brought over from 1.x |
+| A busy list of comments | behaviour | Operators. The two deltas read one list of comments, by time, from where the last read ended. Comments of the other kind, and one whose address names no item of this project (a renamed or moved repository, said once), are passed over and the mark moves past them, so a busy list never stalls a delta; a list cut by the most pages a read takes says `more`, and a read that gave nothing says no more and reads on next time. A comment edited while the list is read is read where it moved to. The pull requests are read oldest updated first from the page the last read got to, so neither a pull request opened meanwhile nor a history of more than 10,000 fails the delta |
+| The index's pull requests | behaviour | The model. A pull request is kept with its title, its marks and how it ended, not its text: the code host's delta reads digests. Its conversation comments are kept, as before |
+| `millwright-decisions` and `millwright-inbox` | output | The millwright's agent and Obeya's readers of the MCP verbs. A comment's `comment` and `id` are the site's id as a JSON string (`"70"`), where they were a number. A decision's action is the index's `decision` column, the word of millwright's marker; the words a comment shows are its text without markers. An index of schema 1 is refused (`millwright's tickets index of an older schema; its next run reads it again`) until millwright's next run |
+| Which comments are millwright's | behaviour | Operators. Its decisions and questions count only from the App's own account (`AccountKind::Ours`: GitHub types it `Bot` and its id is the App's bot account's, read by `Identity::me` at the start of each factory's run), never by login. A factory with an App of its own has its bot account read by login once a run (`Identity::account_by_login`), and its parks count only from a `Bot` of that id; one that is not a bot account stops the run |
+| Where a marker stands | behaviour | Operators. The adapter's reader takes a wrapped marker wherever it stands outside a quote and code: millwright's decision on a later line of its own comment counts, a park written inline counts, a quoted one does not, and a marker of millwright's that does not read still makes the comment millwright's. Before, the decision was the first line alone and a park a line of its own. Obeya reads the same way: an ask on a later line is an ask |
+| The escalation's mark | behaviour | Operators. The run puts `tehas:millwright-escalated` on by `mark` alone, and sets up no label on the way (the industry lead's ruling on #1708): a label that cannot be set up never blocks an escalation or a question. Before, the run made that label with its colour and text first. Where the label is missing, GitHub makes it as the mark is put on, with no colour and no text; the factory's labels are set up as tehas's table has them where a factory is made or adopted, never per escalation |
+| A decision's text holding a marker | behaviour | Operators. A text the model wrote that still holds a marker of tehas's or industry's in any form, after its HTML comments are shown, is refused by the adapter before any request (`Refused(Invalid)`), and the run fails there |
+| Who may answer | behaviour | Operators. A candidate's standing is `Write`, `Maintain` or `Admin`; `Triage` is not. A custom role GitHub gives no evidence for fails the run, as an unknown permission word did |
+| The words of a failure | log line | Operators. `<repo>#<n>: <outcome>` and `the tickets' changes: <outcome>` in our words, never GitHub's text; what each factory's site met is said once at the end of its run, `<factory>: the board: <outcome> (<n> calls)` |
+| GitHub's tokens | behaviour | Operators. Each factory's site mints its own agent token over that repository alone, where one token over all the factories' repositories was minted; `act_as` reads the App's login alone |
+| `held`'s login | output | `scripts/reserved` and the sweep. `held #<n> by=<login>` names the login folded, lower case, as the ports fold every account |
+
+No public name of the surface changes; the surface generator reads the
+millwright's marker forms from tehas's vendored table now. The batch run's
+`GitHub` trait over `Gh`, `facts::Issue`, `EventKind`, the issue read's
+queries, `make_label`, the marker text readers of the millwright, the mcp
+verbs and Obeya go; they are in `retired.names`. No `factory-api` item
+changes, so the end-to-end tests are not affected.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
