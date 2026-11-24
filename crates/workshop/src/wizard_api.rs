@@ -116,6 +116,10 @@ pub struct Env<'a> {
     pub store: &'a Store,
     /// Each factory's repository, `owner/name`.
     pub repos: &'a BTreeMap<String, String>,
+    /// Each factory's site on tehas's ports, which the wizard's read token
+    /// is minted through (`Identity::token`, I4 slice 20a). None: no token
+    /// is minted.
+    pub sites: Option<&'a BTreeMap<String, std::sync::Arc<dyn tehas_ports::Site>>>,
     pub access: &'a dyn Served,
     pub now: i64,
 }
@@ -247,14 +251,33 @@ pub async fn token(env: &Env<'_>, body: &[u8], person: &Person) -> Reply {
         );
     }
     m.asked.push_back(env.now);
-    match env.gh.read_token(repo).await {
-        Ok(t) => {
+    let Some(site) = env.sites.and_then(|s| s.get(factory)).cloned() else {
+        return fail(502, "GitHub did not give a token for the wizard");
+    };
+    match read_token(&site).await {
+        Some(t) => {
             let r = answer(&t);
             m.held = Some(t);
             r
         }
-        Err(_) => fail(502, "GitHub did not give a token for the wizard"),
+        None => fail(502, "GitHub did not give a token for the wizard"),
     }
+}
+
+/// A token of the factory's that reads `site`'s repository alone, as the
+/// identity port mints it (`Scope::Read`): the token, when it ends as
+/// GitHub writes it, and that time in seconds.
+async fn read_token(site: &std::sync::Arc<dyn tehas_ports::Site>) -> Option<(String, String, u64)> {
+    use tehas_ports::{Actor, Scope};
+    let t = github_client::ports::blocking(site, github_client::ports::WORKSHOP_TOKENS, |h| {
+        h.identity(&Actor::Ours(Scope::Read))?.token(Scope::Read)
+    })
+    .await
+    .ok()?;
+    let secs = t.until.secs();
+    let at = chrono::DateTime::from_timestamp(secs, 0)?
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    Some((t.secret.expose().to_owned(), at, u64::try_from(secs).ok()?))
 }
 
 fn parse(body: &[u8]) -> Result<Value, Reply> {

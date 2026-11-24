@@ -110,20 +110,6 @@ async fn a_token_with_no_expiry_is_refused() {
 }
 
 #[tokio::test]
-async fn a_narrowed_token_names_one_repository() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let c = client(&fake);
-    let t = c.narrowed_token("acme/acme-web", read()).await.unwrap();
-    assert_eq!(t.value, fake_github::TOKEN);
-    assert_eq!(t.at, "2099-01-01T00:00:00Z");
-    assert_eq!(Some(t.expires), github_client::app::epoch_of(&t.at));
-    assert!(!format!("{t:?}").contains(fake_github::TOKEN));
-    c.narrowed_token("acme/acme-web", read()).await.unwrap();
-    assert_eq!(fake.mints(), 1);
-    assert!(c.narrowed_token("acme", read()).await.is_err());
-}
-
-#[tokio::test]
 async fn debug_holds_no_key_or_token() {
     let fake = fake_github::start(fake_github::Script::default());
     let c = client(&fake);

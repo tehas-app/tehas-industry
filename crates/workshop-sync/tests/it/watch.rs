@@ -940,14 +940,22 @@ async fn the_start_order_goes_through_the_gate_in_its_own_words() {
 
 // --- pi's gh token ---
 
-fn app_gh(fake: &fake_github::Fake) -> Arc<Gh> {
-    Arc::new(
-        Gh::new(github_client::app::App {
-            id: 1,
-            pem: FAKE_PEM.to_owned(),
-        })
-        .with_api(&fake.url),
-    )
+/// The App's sites of the fake, one per repository, as the workshop builds
+/// them on its program: what the token keepers mint through (I4 slice 20a).
+fn app_sites(fake: &fake_github::Fake) -> watch::SiteOf {
+    let api = fake.url.clone();
+    Arc::new(move |repo: &str| {
+        github_client::ports::app_site(
+            "industry-test",
+            repo,
+            github_client::app::App {
+                id: 1,
+                pem: FAKE_PEM.to_owned(),
+            },
+            Some(&api),
+            None,
+        )
+    })
 }
 
 /// Waits until the fake has minted `n` tokens.
@@ -966,19 +974,17 @@ async fn chat_agent_token_is_scoped() {
     // One check, awaited: no timer and no abort to race the write.
     let fake = fake_github::start(fake_github::Script::default());
     let d = dir();
-    let gh = app_gh(&fake);
-    let (home, scope) = watch::pi_scope(&["acme/acme-web".into(), "acme/acme-api".into()]).unwrap();
+    let want = watch::pi_want(&["acme/acme-web".into(), "acme/acme-api".into()]).unwrap();
     let t = watch::token_once(
-        &gh,
+        &app_sites(&fake),
         &d.path().join("gh"),
         &Scrub::default(),
-        &home,
-        &scope,
+        &want,
         "",
     )
     .await
     .unwrap();
-    assert_eq!(t, fake_github::TOKEN);
+    assert_eq!(t.token, fake_github::TOKEN);
     let want = github_client::app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]);
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
     assert_eq!(bodies, vec![(77, want.json())]);
@@ -991,14 +997,14 @@ async fn chat_agent_token_is_scoped() {
 async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     let fake = fake_github::start(fake_github::Script::default());
     let d = dir();
-    let gh = app_gh(&fake);
+    let sites = app_sites(&fake);
     let scrub = Scrub::default();
-    let (home, scope) = watch::pi_scope(&["acme/acme-web".into()]).unwrap();
-    watch::token_once(&gh, &d.path().join("gh"), &scrub, &home, &scope, "")
+    let want = watch::pi_want(&["acme/acme-web".into()]).unwrap();
+    watch::token_once(&sites, &d.path().join("gh"), &scrub, &want, "")
         .await
         .unwrap();
-    let (home, scope) = watch::pull_scope("acme/industry-settings").unwrap();
-    watch::token_once(&gh, &d.path().join("pull-gh"), &scrub, &home, &scope, "")
+    let want = watch::pull_want("acme/industry-settings").unwrap();
+    watch::token_once(&sites, &d.path().join("pull-gh"), &scrub, &want, "")
         .await
         .unwrap();
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
@@ -1022,32 +1028,35 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
         let hosts = std::fs::read_to_string(d.path().join(sub).join("hosts.yml")).unwrap();
         assert!(hosts.contains(fake_github::TOKEN), "{sub}: {hosts}");
     }
-    assert!(watch::pull_scope("not a repo").is_err());
+    assert!(watch::pull_want("not a repo").is_err());
 }
 
-/// The patrol clones its targets with a token of its own: code read over the
-/// targets of the installation pi's token is minted on, so a private target
-/// that is no factory can be read without pi's token reaching it.
+/// The patrol clones its targets with a token of its own: code read over
+/// the targets of the installation pi's token is minted on, so a private
+/// target that is no factory can be read without pi's token reaching it.
 #[tokio::test]
 async fn the_patrol_gets_a_token_of_its_own_that_reads_its_targets() {
     let fake = fake_github::start(fake_github::Script::default());
     let d = dir();
-    let gh = app_gh(&fake);
-    let scrub = Scrub::default();
-    let targets: Vec<String> = vec![
-        "acme/acme-web".into(),
-        "acme/acme-store".into(),
-        "elsewhere/public-lib".into(),
-        "acme/acme-store".into(),
-    ];
-    let (home, scope) = watch::patrol_scope("acme/acme-web", &targets).unwrap();
-    assert_eq!(home, "acme/acme-web");
-    watch::token_once(&gh, &d.path().join("patrol-gh"), &scrub, &home, &scope, "")
-        .await
-        .unwrap();
+    let want = watch::Want::Patrol {
+        home: "acme/acme-web".into(),
+        targets: vec![
+            "acme/acme-web".into(),
+            "acme/acme-store".into(),
+            "acme/acme-store".into(),
+        ],
+    };
+    watch::token_once(
+        &app_sites(&fake),
+        &d.path().join("patrol-gh"),
+        &Scrub::default(),
+        &want,
+        "",
+    )
+    .await
+    .unwrap();
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
-    // Read only, over the targets of acme alone, each once: a target of
-    // another owner is another installation's, and is cloned without it.
+    // Read only, over the targets of acme, each once.
     assert_eq!(
         bodies,
         vec![(
@@ -1058,9 +1067,96 @@ async fn the_patrol_gets_a_token_of_its_own_that_reads_its_targets() {
     );
     let hosts = std::fs::read_to_string(d.path().join("patrol-gh").join("hosts.yml")).unwrap();
     assert!(hosts.contains(fake_github::TOKEN), "{hosts}");
-    assert!(watch::patrol_scope("acme/acme-web", &["elsewhere/public-lib".into()]).is_err());
-    assert!(watch::patrol_scope("acme/acme-web", &[]).is_err());
-    assert!(watch::patrol_scope("not a repo", &targets).is_err());
+}
+
+/// The patrol's targets on tehas's fake sites: `acme-store` in the App's
+/// grant; `acme-lib` and `acme-secret` of the same owner but outside it,
+/// one public, one private; and two of another owner, one public, one
+/// private.
+fn patrol_sites() -> watch::SiteOf {
+    use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
+    Arc::new(|repo: &str| {
+        let world = World::new().named(repo);
+        let site: Arc<dyn tehas_ports::Site> = match repo {
+            "acme/acme-store" => Arc::new(FakeSite::new(&world)),
+            // Outside the grant: a token of its own is refused, as GitHub
+            // refuses a mint over a repository the App is not installed on.
+            "acme/acme-lib" | "elsewhere/public-lib" => Arc::new(
+                Faulty::new(FakeSite::new(&world))
+                    .on(Op::Identity(IdentityOp::Token), Fault::Forbidden),
+            ),
+            "acme/acme-secret" | "elsewhere/private-lib" => {
+                let world = world.private();
+                Arc::new(
+                    Faulty::new(FakeSite::new(&world))
+                        .on(Op::Identity(IdentityOp::Token), Fault::Forbidden),
+                )
+            }
+            other => return Err(format!("no site of {other}")),
+        };
+        Ok(site)
+    })
+}
+
+/// A target outside the App's grant is read anonymously when GitHub says
+/// it is public, and is `Forbidden` when it is private: the token covers
+/// the targets in the grant alone, never a wider set (I4 slice 20a).
+#[tokio::test]
+async fn a_patrol_target_outside_the_grant_is_public_and_read_anonymously_or_private_and_forbidden()
+{
+    let targets: Vec<String> = [
+        "acme/acme-store",
+        "acme/acme-lib",
+        "acme/acme-secret",
+        "elsewhere/public-lib",
+        "elsewhere/private-lib",
+    ]
+    .map(String::from)
+    .to_vec();
+    let grant = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets)
+        .await
+        .unwrap();
+    assert!(grant.token.is_some(), "{grant:?}");
+    assert_eq!(grant.covered, ["acme/acme-store"]);
+    assert_eq!(grant.anonymous, ["acme/acme-lib", "elsewhere/public-lib"]);
+    assert_eq!(
+        grant.forbidden,
+        ["acme/acme-secret", "elsewhere/private-lib"]
+    );
+}
+
+/// With no target in the grant the patrol has no token, and says why.
+#[tokio::test]
+async fn a_patrol_with_no_target_in_the_grant_gets_no_token() {
+    let targets = vec![
+        "elsewhere/public-lib".to_owned(),
+        "acme/acme-secret".to_owned(),
+    ];
+    let grant = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets)
+        .await
+        .unwrap();
+    assert!(grant.token.is_none());
+    assert_eq!(grant.anonymous, ["elsewhere/public-lib"]);
+    assert_eq!(grant.forbidden, ["acme/acme-secret"]);
+    let d = dir();
+    let e = watch::token_once(
+        &patrol_sites(),
+        &d.path().join("patrol-gh"),
+        &Scrub::default(),
+        &watch::Want::Patrol {
+            home: "acme/acme-web".into(),
+            targets,
+        },
+        "",
+    )
+    .await
+    .unwrap_err();
+    assert!(e.contains("no target is in the App's grant"), "{e}");
+    assert!(
+        watch::patrol_grant(&patrol_sites(), "not a repo", &[])
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -1070,7 +1166,7 @@ async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
     let fake = fake_github::start(fake_github::Script::default());
     let d = dir();
     let task = tokio::spawn(watch::keep_token(
-        app_gh(&fake),
+        app_sites(&fake),
         d.path().join("gh"),
         Scrub::default(),
         vec!["acme/acme-web".into(), "other-owner/x".into()],
@@ -1093,7 +1189,7 @@ async fn keep_token_refreshes_the_scoped_token() {
     });
     let d = dir();
     let task = tokio::spawn(watch::keep_token(
-        app_gh(&fake),
+        app_sites(&fake),
         d.path().join("gh"),
         Scrub::default(),
         vec!["acme/acme-web".into()],

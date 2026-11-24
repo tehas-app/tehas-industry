@@ -173,6 +173,15 @@ impl Wire {
         Ok(answer)
     }
 
+    /// A secret a recording scrubs wherever it shows, such as a sign-in's
+    /// code or a person's token it was just handed. Nothing to do live or
+    /// played back.
+    pub(crate) fn secret(&self, secret: &str) {
+        if let Wire::Record(_, recorder) = self {
+            recorder.secret(secret);
+        }
+    }
+
     /// A hook the fixture runs, such as a push: run live, run and marked in
     /// a recording, and only marked as reached when played back.
     pub(crate) fn hook(

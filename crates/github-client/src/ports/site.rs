@@ -106,8 +106,9 @@ pub(crate) struct Options {
     pub(crate) record: Option<Arc<Recorder>>,
     /// Answer from a recording, sending nothing.
     pub(crate) play: Option<Arc<Player>>,
-    /// The OAuth client a person signs in through.
-    pub(crate) sign_in_client: Option<String>,
+    /// The App's client a person signs in through, with where they sign
+    /// in and come back to. None: no one signs in on this site.
+    pub(crate) sign_in: Option<SignInClient>,
     /// The user id of the App's bot account, `<slug>[bot]`, as the program
     /// was given it. None: `Identity::me` reads it from GitHub.
     pub(crate) bot: Option<u64>,
@@ -118,6 +119,34 @@ pub(crate) struct Options {
     /// The ledger and the notices of the program's trust domain, with the
     /// clock the ledger reads. None: the site keeps its holds alone.
     pub(crate) health: Option<Health>,
+}
+
+/// The App's side of GitHub's web flow, for one site a person signs in on
+/// (I4 slice 20a): where people sign in (`https://github.com`, or a test's
+/// stand-in), the App's client id and secret, and the callback on that
+/// site that GitHub sends them back to. One per site, so each web origin
+/// that starts a sign-in has its own.
+#[derive(Clone)]
+pub struct SignInClient {
+    /// Where people sign in, with no trailing `/`.
+    pub web: String,
+    /// The App's client id.
+    pub id: String,
+    /// The App's client secret: sent in a code's exchange alone.
+    pub secret: Secret,
+    /// The whole URL GitHub sends the person back to.
+    pub callback: String,
+}
+
+// The secret is left out (rule 5).
+impl std::fmt::Debug for SignInClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignInClient")
+            .field("web", &self.web)
+            .field("id", &self.id)
+            .field("callback", &self.callback)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a site keeps GitHub's health through: its trust domain's ledger,
@@ -142,7 +171,7 @@ impl Options {
             realms: vec![Realm::CodeHost, Realm::Tickets],
             record: None,
             play: None,
-            sign_in_client: None,
+            sign_in: None,
             bot: None,
             operator: None,
             health: None,
@@ -342,6 +371,35 @@ impl Program {
         let site: Arc<dyn Site> = site;
         Ok((site, covers))
     }
+
+    /// The site of `repo` for a program that acts as the App and as the
+    /// people signed in to it, as `person_site` builds it, wired to the
+    /// program's ledger, notices and tokens. With `sign_in`, a person signs
+    /// in on it: `Identity::sign_in_link` and `signed_in` go through that
+    /// client (I4 slice 20a).
+    #[allow(clippy::too_many_arguments)]
+    pub fn person_site(
+        &self,
+        agent: &'static str,
+        repo: &str,
+        app: App,
+        api: Option<&str>,
+        bot: Option<u64>,
+        people: &People,
+        sign_in: Option<SignInClient>,
+    ) -> Result<Arc<dyn Site>, String> {
+        let mut options = Options::new(agent, repo, Arc::clone(&people.keyring));
+        options.app = Some(app);
+        if let Some(api) = api {
+            options.api = api.to_owned();
+        }
+        options.bot = bot;
+        options.sign_in = sign_in;
+        options.tokens = Arc::clone(&self.tokens);
+        options.health = Some(self.health.clone());
+        let site: Arc<dyn Site> = GitHub::new(options)?;
+        Ok(site)
+    }
 }
 
 /// The host a site's health is kept under: GitHub's own for its API, else
@@ -379,7 +437,7 @@ pub(crate) struct Shared {
     pub(crate) keyring: Arc<Keyring>,
     pub(crate) wire: Wire,
     pub(crate) pass: Duration,
-    pub(crate) sign_in_client: Option<String>,
+    pub(crate) sign_in: Option<SignInClient>,
     /// What the board keeps between reads, which every write of the site
     /// tells (slice 9): one per site, shared by its views and handles.
     pub(crate) board_cache: Arc<BoardCache>,
@@ -450,7 +508,7 @@ impl GitHub {
             keyring: options.keyring,
             wire,
             pass: options.pass,
-            sign_in_client: options.sign_in_client,
+            sign_in: options.sign_in,
             board_cache: Arc::new(BoardCache::new(Arc::new(Steady::new()))),
             bot: Mutex::new(options.bot),
             operator: options.operator,

@@ -1159,7 +1159,6 @@ async fn queue_cli_fails_closed() {
 
 use testing::TestDir;
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
-use workshop_sync::ports::GitHubSignIn;
 
 const LANDING: &str = "industry.example.org";
 const WIZARD: &str = "http://wizard.tehas";
@@ -1175,17 +1174,9 @@ async fn signed_server() -> (Server, Arc<Auth>, String) {
         pem: String::new(),
     }));
     let auth = Arc::new(
-        Auth::new(
-            Sites {
-                origin: format!("http://{LANDING}"),
-            },
-            Arc::new(GitHubSignIn {
-                web: "https://github.com".into(),
-                client_id: "Iv1.abc".into(),
-                client_secret: "never-shown".into(),
-                gh: Arc::clone(&gh),
-            }),
-        )
+        Auth::new(Sites {
+            origin: format!("http://{LANDING}"),
+        })
         .with_factories([FACTORY.to_owned()]),
     );
     s.app.sign_in_with(Arc::clone(&auth), gh);
@@ -1469,17 +1460,9 @@ async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
         id: 1,
         pem: String::new(),
     }));
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&gh),
-        }),
-    ));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
     s.app.sign_in_with(Arc::clone(&auth), gh);
     let id = auth
         .session_for(Person::new("janit".into(), "gho_secret".into()), net::now())
@@ -1937,17 +1920,9 @@ async fn the_message_route_stands_outside_the_sign_in_and_nothing_else_does() {
         pem: String::new(),
     }));
     s.app.sign_in_with(
-        Arc::new(Auth::new(
-            Sites {
-                origin: "http://industry.example.org".into(),
-            },
-            Arc::new(GitHubSignIn {
-                web: "https://github.com".into(),
-                client_id: "client".into(),
-                client_secret: "secret".into(),
-                gh: Arc::clone(&gh),
-            }),
-        )),
+        Arc::new(Auth::new(Sites {
+            origin: "http://industry.example.org".into(),
+        })),
         gh,
     );
     let (status, body) = s.message(Some(KEY), None, "hold #12").await;
@@ -2052,17 +2027,9 @@ async fn serves_needs_the_wizard_s_key_and_names_what_is_served() {
         id: 1,
         pem: String::new(),
     }));
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&gh),
-        }),
-    ));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
     s.app.sign_in_with(auth, gh);
     s.app.wizard_with(
         WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
@@ -2154,17 +2121,9 @@ async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
         pem: String::new(),
     }));
     s.app.sign_in_with(
-        Arc::new(Auth::new(
-            Sites {
-                origin: format!("http://{LANDING}"),
-            },
-            Arc::new(GitHubSignIn {
-                web: "https://github.com".into(),
-                client_id: "Iv1.abc".into(),
-                client_secret: "never-shown".into(),
-                gh: Arc::clone(&gh),
-            }),
-        )),
+        Arc::new(Auth::new(Sites {
+            origin: format!("http://{LANDING}"),
+        })),
         gh,
     );
     s.app.wizard_with(
@@ -2438,17 +2397,9 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
         })
         .with_api(&url),
     );
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&gh),
-        }),
-    ));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
     s.app.sign_in_with(Arc::clone(&auth), gh);
     let on: Vec<String> = if wizard_on {
         vec![FACTORY.to_owned()]

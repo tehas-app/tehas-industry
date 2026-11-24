@@ -653,7 +653,7 @@ fn respond(
         if auth != format!("Bearer {USER_TOKEN}") {
             return reply(401, json!({"message": "Bad credentials"}));
         }
-        return reply(200, json!({"login": LOGIN}));
+        return reply(200, json!({"login": LOGIN, "id": 4242, "type": "User"}));
     }
     if let Some(r) = release(script, repo, record, &method, path, auth, body) {
         return r;

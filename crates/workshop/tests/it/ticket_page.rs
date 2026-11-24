@@ -32,7 +32,6 @@ use workshop_sessions::session::Sink;
 use workshop_sync::assistant::{self, Answer, Ask, Call, Runs};
 use workshop_sync::github::Gh;
 use workshop_sync::ports::Floor;
-use workshop_sync::ports::GitHubSignIn;
 
 use crate::ports_fake;
 use workshop_sync::store::{ChatKind, ChatRow, HistoryRow, Store};
@@ -457,17 +456,9 @@ async fn server_read(
         pem: String::new(),
     }));
     let auth = Arc::new(
-        Auth::new(
-            Sites {
-                origin: landing.into(),
-            },
-            Arc::new(GitHubSignIn {
-                web: "https://github.com".into(),
-                client_id: "client".into(),
-                client_secret: "secret".into(),
-                gh: Arc::clone(&gh),
-            }),
-        )
+        Auth::new(Sites {
+            origin: landing.into(),
+        })
         .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
         .with_host_sites(host_sites),
     );
