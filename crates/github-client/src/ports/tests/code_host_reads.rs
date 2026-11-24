@@ -198,7 +198,7 @@ fn facts_of_a_renamed_project_follow_githubs_id_once() {
 fn a_move_to_anywhere_but_githubs_id_is_not_followed() {
     for location in [
         "https://elsewhere.example.test/repositories/4242".to_owned(),
-        format!("{}/repos/acme/web-app", crate::API),
+        format!("{}{REPO_PATH}-app", crate::API),
         format!("{}/repositories/4242?x=1", crate::API),
         format!("{}/repositories/", crate::API),
     ] {
