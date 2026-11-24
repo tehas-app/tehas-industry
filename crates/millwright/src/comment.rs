@@ -1,10 +1,14 @@
 //! The comment millwright writes for a decision, and what it reads back from
 //! its own earlier ones. The model's text goes in with every mention broken
-//! and every HTML comment shown, under a marker the dispatcher reads.
+//! and every HTML comment shown. Its markers, the decision the dispatcher
+//! reads and the script's question, go beside the text, for the adapter to
+//! write ([`markers`]).
 
 use queue::ticket::label::{ESCALATED, READY};
 
 use crate::check::Decision;
+use tehas_ports::Marker;
+
 use crate::marker::{self, Action};
 
 const NOTE_HEAD: &str = "**What a person needs to decide**";
@@ -38,7 +42,6 @@ fn quoted(text: &str) -> String {
 /// comment names the person whose act it carries out.
 pub fn render(d: &Decision, repo: &str, model: &str, approved_by: &str) -> String {
     let mut out = vec![
-        marker::line(d.issue, d.action),
         format!(
             "_Millwright, read by the model `{model}`. A model decided this from the earlier cycles of this issue and past tickets; a person can overrule it._"
         ),
@@ -82,7 +85,7 @@ pub fn render(d: &Decision, repo: &str, model: &str, approved_by: &str) -> Strin
         let refs: Vec<String> = d
             .precedent
             .iter()
-            .map(|p| match p.comment {
+            .map(|p| match &p.comment {
                 None => format!("#{}", p.issue),
                 Some(c) => format!(
                     "https://github.com/{repo}/issues/{}#issuecomment-{c}",
@@ -105,10 +108,18 @@ pub fn render(d: &Decision, repo: &str, model: &str, approved_by: &str) -> Strin
             "Reply in a comment: an answer from an account in the factory's allowed labellers with write access to this repository, other than the factory's bot, hands it back. Millwright carries the answer into its next decision, and takes `{ESCALATED}` off when it starts the issue again. Or edit the body and apply `{READY}` yourself."
         ),
     });
-    if let Some(key) = d.asked {
-        out.push(marker::asked_line(key));
-    }
     out.join("\n")
+}
+
+/// The markers of `d`'s comment: its decision, and the mark of the
+/// script's question when it asked one. None when the issue's number or
+/// the question's key is one no marker can hold: nothing is written then.
+pub fn markers(d: &Decision) -> Option<Vec<Marker>> {
+    let mut out = vec![marker::decision_marker(d.issue, d.action)?];
+    if let Some(key) = d.asked {
+        out.push(marker::asked_marker(key)?);
+    }
+    Some(out)
 }
 
 /// The quoted block under `head` in one of millwright's comments.

@@ -1206,7 +1206,6 @@ fn every_read_not_built_yet_is_unsupported_with_no_request() {
         h.activity(no, tehas_ports::Window::Whole(ALL_MAX))
             .map(|_| ()),
         h.changed(None).map(|_| ()),
-        h.delta(None, ALL_MAX).map(|_| ()),
         h.remote(tehas_ports::Access::Fetch).map(|_| ()),
     ];
     for a in answers {

@@ -504,7 +504,9 @@ impl Blueprints for Items {
         self.not_yet_blueprints()
     }
 
-    fn delta(&mut self, _from: Option<&Cursor>, _bound: Bound) -> Got<BlueprintDelta> {
-        self.not_yet_blueprints()
+    /// The issues and their comments GitHub last saw change since the
+    /// cursor (`deltas`).
+    fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
+        self.answer(|me| me.blueprint_delta(from, bound))
     }
 }

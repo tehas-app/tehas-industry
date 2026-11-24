@@ -777,6 +777,81 @@ impl Handle {
     }
 }
 
+/// One page of the code host's delta: the pull requests in it, and where
+/// the next page starts when there is one.
+pub(crate) struct DeltaPage {
+    pub(crate) changes: Vec<ChangeDigest>,
+    pub(crate) next: Option<String>,
+}
+
+/// The question of one page of the code host's delta: every pull request,
+/// oldest updated first. A pull request that changes while the pages are
+/// read moves to the end, past where they are, so none is lost; one read
+/// twice is the delta's to skip. No total is asked: the list may grow
+/// while it is read.
+pub(crate) fn delta_query() -> String {
+    format!(
+        "query($owner: String!, $name: String!, $after: String) {{ repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: {PAGE}, after: $after, states: [OPEN, CLOSED, MERGED], orderBy: {{field: UPDATED_AT, direction: ASC}}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {} }} }} }} }}",
+        node_fields(false)
+    )
+}
+
+/// The variables of one page of the delta's question.
+#[derive(Serialize)]
+pub(crate) struct DeltaAsk<'a> {
+    pub(crate) owner: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) after: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct DeltaData {
+    repository: Option<DeltaRepo>,
+}
+
+#[derive(Deserialize)]
+struct DeltaRepo {
+    #[serde(rename = "databaseId")]
+    id: u64,
+    #[serde(rename = "pullRequests")]
+    pulls: DeltaList,
+}
+
+#[derive(Deserialize)]
+struct DeltaList {
+    #[serde(rename = "pageInfo")]
+    page: PageInfo,
+    nodes: Vec<Node>,
+}
+
+impl Handle {
+    /// The page of the code host's delta after `after`, the first with
+    /// none, through slice 4's mapping of a pull request.
+    pub(crate) fn delta_page(&mut self, after: Option<&str>) -> Result<DeltaPage, Outcome> {
+        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
+        let project = format!("{owner}/{name}");
+        let ask = DeltaAsk {
+            owner: &owner,
+            name: &name,
+            after,
+        };
+        let data: DeltaData = self.graphql_read(&delta_query(), &ask)?;
+        let repo = data.repository.ok_or_else(malformed)?;
+        let changes = repo
+            .pulls
+            .nodes
+            .into_iter()
+            .map(|n| read_whole(n, repo.id, &project, self.shared.bot()).map(|r| r.digest))
+            .collect::<Result<Vec<_>, _>>()?;
+        let next = match (repo.pulls.page.more, repo.pulls.page.cursor) {
+            (false, _) => None,
+            (true, Some(c)) => Some(c),
+            (true, None) => return Err(malformed()),
+        };
+        Ok(DeltaPage { changes, next })
+    }
+}
+
 impl Handle {
     /// A filter of numbers asks for those pull requests alone, a page of
     /// numbers a question, rather than reading every pull request to find
