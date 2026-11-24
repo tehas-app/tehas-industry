@@ -15,31 +15,26 @@ fn at(text: &str) -> wire::events::At {
 }
 
 fn started() -> CycleStarted {
-    CycleStarted {
-        cycle: CycleId::read("12-3").unwrap(),
-        blueprint: BlueprintNo::new(12).unwrap(),
-        ticket: None,
-        started: at("2026-11-22T11:20:00Z"),
-        how: How::Approved,
-        by: None,
-    }
+    CycleStarted::new(
+        CycleId::read("12-3").unwrap(),
+        BlueprintNo::new(12).unwrap(),
+        at("2026-11-22T11:20:00Z"),
+        How::Approved,
+    )
 }
 
 fn ended() -> CycleEnded {
-    CycleEnded {
-        cycle: CycleId::read("12-3").unwrap(),
-        blueprint: BlueprintNo::new(12).unwrap(),
-        ticket: None,
-        started: at("2026-11-22T11:20:00Z"),
-        ended: at("2026-11-22T13:20:00Z"),
-        recorded: None,
-        end: End::Failed,
-        outcome: "failed".to_owned(),
-        status: Some(10),
-        parked: true,
-        signalled: false,
-        change: None,
-    }
+    let mut e = CycleEnded::new(
+        CycleId::read("12-3").unwrap(),
+        BlueprintNo::new(12).unwrap(),
+        at("2026-11-22T11:20:00Z"),
+        at("2026-11-22T13:20:00Z"),
+        End::Failed,
+        "failed".to_owned(),
+    );
+    e.status = Some(10);
+    e.parked = true;
+    e
 }
 
 /// tehas-ports' dispatcher raises industry's envelope as it is: every
