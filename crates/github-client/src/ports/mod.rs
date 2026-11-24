@@ -54,6 +54,12 @@
 //! with `holds_marker` and `same_title` for their checks. The operator is
 //! never ours: `AccountKind::Ours` is the App's bot account, by its type
 //! and numeric id, and nothing the operator's credential reads or makes.
+//!
+//! Slice 22b: `command_site` and `on_own_runtime`, the site and the bridge
+//! of a program that runs and exits (a host command, the fleet's laptop
+//! tool), acting as the App, the operator or no one (`Reach`); the
+//! operator's arm of the code host's writes, `open_change` alone; and the
+//! App's setup (`crate::setup`), which is not a port.
 #![cfg_attr(
     not(test),
     expect(
@@ -109,10 +115,10 @@ pub(crate) use wire::Fault;
 // What a consumer outside this crate names (I4 slice 7, the engineer
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
-pub use bridge::{Handles, blocking_on as blocking, off_runtime};
-pub use callers::{ENGINEER, FILE_ISSUE, LOOP};
+pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime};
+pub use callers::{ENGINEER, FILE_ISSUE, FLEET, HOST, LOOP};
 pub use ledger::WAIT as LEDGER_WAIT;
-pub use site::{Program, app_site, operator_site};
+pub use site::{Program, Reach, app_site, command_site, operator_site};
 
 /// Whether `text` may not go into a ticket's text or a note as it stands:
 /// it holds a marker of tehas's or industry's, in any form, which the

@@ -14,8 +14,11 @@
 //!   edited or commented on; `CycleMerge` those and the merge of a change
 //!   the factory's account opened, by tehas's one rule of `Ours` (the
 //!   account GitHub types `Bot` whose id is the bot account's). A person's
-//!   own standing on GitHub decides for them. Any other is `Forbidden`
-//!   before any request.
+//!   own standing on GitHub decides for them. The operator's (slice 22b)
+//!   opens a change and makes no other write, as the fleet's laptop tool
+//!   needs: their standing on GitHub decides that one, as a person's does,
+//!   and a merge, a tag or a release is never theirs here. Any other is
+//!   `Forbidden` before any request.
 //! - Refusals come before any request: a summed text, a way to merge or a
 //!   takeover this copy does not know, a mark no label is, a file whose
 //!   bytes do not match its sum (`Refused(Invalid)`).
@@ -436,9 +439,11 @@ impl Handle {
             // A person's own standing on GitHub decides; a write GitHub
             // accepts and does not apply is `Forbidden` from its answer.
             Cred::Person(..) => true,
-            // No operator's tool writes to the code host yet: refused, the
-            // stricter reading, until one does.
-            Cred::Operator(_) | Cred::Deploy(_) | Cred::Anonymous => false,
+            // The fleet's pull request alone: the operator's standing
+            // decides it as a person's does. Every other write stays
+            // refused, the stricter reading, until a tool needs it.
+            Cred::Operator(_) => op == Op::OpenChange,
+            Cred::Deploy(_) | Cred::Anonymous => false,
         };
         if ok { Ok(()) } else { Err(Outcome::Forbidden) }
     }

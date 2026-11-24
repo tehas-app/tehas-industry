@@ -506,7 +506,12 @@ fn check_lists_a_public_release_repository_as_needing_no_installation() {
     )
     // A stranger sees tehas-app/tehas, and the installation lookup there
     // would be a 404: it must not be asked.
-    .on("GET https://api.github.com/repos/tehas-app/tehas\n", 0, "{}", "")
+    .on(
+        "GET https://api.github.com/repos/tehas-app/tehas\n",
+        0,
+        r#"{"full_name":"tehas-app/tehas","private":false,"has_issues":true,"archived":false,"default_branch":"main"}"#,
+        "",
+    )
     .on(
         "/repos/tehas-app/tehas/installation",
         22,

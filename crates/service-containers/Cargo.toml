@@ -28,6 +28,9 @@ sha2.workspace = true
 [dev-dependencies]
 # A tokens file keeps the app's key as the base64 of its .pem.
 base64.workspace = true
+# tehas's fake site over a World, the code host Obeya's release is read
+# from (I4 slice 22b).
+tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
 # The config `concierge create` writes is checked against the one the
 # concierge reads.

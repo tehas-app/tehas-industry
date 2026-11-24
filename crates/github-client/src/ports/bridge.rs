@@ -112,6 +112,11 @@ impl Handles {
     pub fn identity(&self, by: &Actor) -> Got<Box<dyn Identity + Send>> {
         self.site.identity(by, self.caller)
     }
+
+    /// A code host writes handle for `by`.
+    pub fn code_host_writes(&self, by: &Actor) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.site.code_host_writes(by, self.caller)
+    }
 }
 
 /// `ports::blocking` for a consumer: runs `pass` on tokio's blocking pool
@@ -138,6 +143,53 @@ where
             why: Passing::Timeout,
             sent: Sent::Maybe,
         }),
+    }
+}
+
+/// One pass of `caller` for a program that is not async, as a host command
+/// or the fleet's laptop tool is: a runtime of its own, made for the pass,
+/// the site `make` builds on it, and `pass` run as `blocking_on` runs it.
+/// The runtime runs, and is dropped, on a thread of its own, so this may
+/// be called from inside another runtime too. Err: no runtime could be
+/// made, or `make` made no site: why. A panic in `pass` goes on in the
+/// caller.
+pub fn on_own_runtime<T, F>(
+    make: impl FnOnce() -> Result<Arc<dyn Site>, String>,
+    caller: Caller,
+    pass: F,
+) -> Result<Got<T>, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&Handles) -> Got<T> + Send + 'static,
+{
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("no runtime to reach GitHub on: {e}"))?;
+    let made = {
+        let _in = rt.enter();
+        make()
+    };
+    let site = match made {
+        Ok(site) => site,
+        Err(why) => {
+            // Dropped where blocking is allowed, as below.
+            let _ = std::thread::spawn(move || drop(rt)).join();
+            return Err(why);
+        }
+    };
+    let ran = std::thread::scope(|s| {
+        s.spawn(move || {
+            let got = rt.block_on(blocking_on(&site, caller, pass));
+            drop(site);
+            drop(rt);
+            got
+        })
+        .join()
+    });
+    match ran {
+        Ok(got) => Ok(got),
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 

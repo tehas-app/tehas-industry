@@ -1014,3 +1014,15 @@ reviews::PAGE_MAX	I4 slice 13
 file_issue::Tracker	I4 slice 12
 file_issue::is_private	I4 slice 12
 \bTracks\b	I4 slice 12
+
+# I4 slice 22b: the host's and provision's release, tag and tarball reads go
+# through github-client's code host port by the reader's rule, the App's
+# tokens through its identity port, and the App's setup is github-client's
+# App setup, so provision's token for a release, its raw requests as the App
+# and as a stranger, its raw repository read and the upgrade's release token
+# go.
+\brelease_token\b	I4 slice 22b
+\bget_as_app\b	I4 slice 22b
+\bpost_anonymous\b	I4 slice 22b
+\brepo_get\b	I4 slice 22b
+\bgithub_token\b	I4 slice 22b

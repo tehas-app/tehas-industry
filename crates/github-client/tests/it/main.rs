@@ -12,3 +12,4 @@ mod limit;
 mod meter;
 mod releases;
 mod repo;
+mod setup;

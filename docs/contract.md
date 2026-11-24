@@ -1317,6 +1317,41 @@ Both enums are `#[non_exhaustive]`. What that changes:
 No name leaves the surface. `variant factory::QuestionKind::Unknown` is
 added to it.
 
+### The host's releases, tags and tarballs are read through tehas's ports
+
+`industry upgrade`, `industry bootstrap`, the front's download, `industry
+factory create` and Obeya's create read a release, a tag and a skills
+repository's tarball through github-client's code host port (I4 slice
+22b), one site per repository (`ports::command_site`), on a runtime of
+their own (`ports::on_own_runtime`). Each read is by the reader's rule:
+with no credential when a stranger sees the repository (`CodeHost::facts`
+as `Actor::Anonymous`), else as the App with a token that reads code over
+that one repository alone (`Actor::Ours(Scope::Files)`). A laptop reads
+as the operator (`Actor::Operator`, its `gh` sign-in) or as a stranger.
+The App's tokens (`provision::github::mint`) come from the identity port
+(`Identity::token`, `token_over`), and the App's setup (the manifest's
+code traded for the App, its installations, its login, its installation
+on an owner, an owner's kind) is github-client's App setup
+(`github_client::app`), not a port. The operator may open a change on the
+code host (`CodeHostWrites::open_change`), their standing on GitHub
+deciding as a person's does; every other code host write stays refused to
+them, a merge, a tag and a release above all. What going through the
+ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A skills repository that is public | behaviour | Operators. `industry upgrade` reads a public `[[skills]]` repository with no credential, where it minted the App's read token for every one; a private one is read with the App's token over that one repository, as before |
+| A tehas release `industry factory create` downloads | behaviour | Operators. A public release repository is read with no credential, where the token of the operator's `gh` sign-in on the host went with it when there was one. A private one is read with the App's token over that one repository, as before |
+| A token of the App with no scope | behaviour | Operators. `industry github check`'s test token covers the one repository it was made for, where it covered every repository of the installation. A token of permissions industry does not mint (other than code read, or an agent's) is refused before any request |
+| The words of a failed read or token | log line | Operators. A refused or failed release, tag, tarball or token read says the ports' outcome in our words after what was read (`the release v1.2.0 of tehas-app/tehas-industry: not found, or not visible to this actor`), where it said GitHub's status (`GitHub answered 404 to ...`) |
+| A tag of a skills repository | behaviour | Operators. An annotated tag is followed to its commit by the code host's own read, where industry followed at most four tags deep itself; a tag of anything but a commit is still refused |
+| A release file past 1 GiB, or a pass past fifteen minutes | behaviour | Operators. Unchanged in size and time; a release file is now held in memory whole before it is written, so 1 GiB is also what one may cost there |
+
+No public name of the surface changes. `provision::github::release_token`,
+`get_as_app`, `post_anonymous`, `repo_get` and the upgrade's `github_token`
+go; they are in `retired.names`. No `factory-api` item changes, so the
+end-to-end tests are not affected.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

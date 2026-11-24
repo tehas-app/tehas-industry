@@ -962,6 +962,7 @@ dependencies = [
  "settings",
  "sha2",
  "site",
+ "tehas-ports",
  "testing",
  "toml",
 ]
@@ -1313,6 +1314,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "tehas-ports",
  "testing",
  "tokio",
  "toml",
@@ -1604,6 +1606,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "tehas-ports",
  "testing",
  "wizard",
 ]

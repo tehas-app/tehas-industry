@@ -252,67 +252,19 @@ pub fn code_of(pasted: &str) -> Option<String> {
     is_code(code).then(|| code.to_owned())
 }
 
-/// The app GitHub made from the manifest. The key and the client secret are
-/// left out of its `Debug`.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Converted {
-    pub id: u64,
-    pub slug: String,
-    pub owner: String,
-    pub pem: String,
-    pub client_id: String,
-    pub client_secret: String,
-}
+/// The app GitHub made from the manifest: github-client's App setup.
+pub use github_client::app::Converted;
 
-impl std::fmt::Debug for Converted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Converted")
-            .field("id", &self.id)
-            .field("slug", &self.slug)
-            .field("owner", &self.owner)
-            .field("client_id", &self.client_id)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Trade the code for the app: `POST /app-manifests/{code}/conversions`,
-/// which takes no auth. The code goes in a request's path alone, never on a
-/// command line.
+/// Trade the code for the app, by github-client's App setup, which takes no
+/// credential. The code goes in a request's path alone, never on a command
+/// line.
 pub fn convert<R: Runner>(r: &R, code: &str) -> Result<Converted, String> {
     if !is_code(code) {
         return Err("that is not a code GitHub gives".to_owned());
     }
-    let what = "the app from the code";
-    let (status, body) = github::post_anonymous(r, &format!("/app-manifests/{code}/conversions"))
-        .map_err(|e| format!("{what}: {e}"))?;
-    if status != 201 {
-        return Err(format!(
-            "{what}: GitHub answered {status}. A code works once and lasts an hour: run sudo industry github setup again"
-        ));
-    }
-    // The answer holds the key: what goes wrong is said without it.
-    let v: serde_json::Value = serde_json::from_slice(&body)
-        .map_err(|_| format!("{what}: GitHub's answer could not be read"))?;
-    let text = |k: &str| {
-        v[k].as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| format!("{what}: GitHub's answer has no {k}"))
-    };
-    let c = Converted {
-        id: v["id"]
-            .as_u64()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| format!("{what}: GitHub's answer has no id"))?,
-        slug: text("slug")?,
-        owner: v["owner"]["login"].as_str().unwrap_or_default().to_owned(),
-        pem: text("pem")?,
-        client_id: text("client_id")?,
-        client_secret: text("client_secret")?,
-    };
-    github_client::app::key_pair(&c.pem).map_err(|e| format!("{what}: {e}"))?;
+    let c = github_client::app::convert(&r.github_api(), github::AGENT, code)?;
     if !is_login(&c.slug) {
-        return Err(format!("{what}: GitHub's answer has no app slug"));
+        return Err("the app from the code: GitHub's answer has no app slug".to_owned());
     }
     Ok(c)
 }
@@ -372,21 +324,7 @@ pub fn install_link(slug: &str) -> String {
 
 /// The app's installations, each ID with the account it is on.
 fn installations<R: Runner>(r: &R, app: &App) -> Result<Vec<(u64, String)>, String> {
-    let what = "the app's installations";
-    let body = github::get_as_app(r, app, "/app/installations", what)?;
-    let v: serde_json::Value = serde_json::from_slice(&body)
-        .map_err(|_| format!("{what}: GitHub's answer could not be read"))?;
-    let list = v
-        .as_array()
-        .ok_or_else(|| format!("{what}: GitHub's answer is not a list"))?;
-    Ok(list
-        .iter()
-        .filter_map(|i| {
-            let id = i["id"].as_u64().filter(|n| *n > 0)?;
-            let account = i["account"]["login"].as_str().unwrap_or_default();
-            Some((id, account.to_owned()))
-        })
-        .collect())
+    github_client::app::installations(&r.github_api(), github::AGENT, app)
 }
 
 /// Wait for the app to be installed: ask every five seconds, for at most
@@ -510,18 +448,13 @@ impl Report {
     }
 }
 
-/// The app's slug and the permissions it holds, from `GET /app`.
+/// The app's slug and the permissions it holds.
 fn app_info<R: Runner>(
     r: &R,
     app: &App,
-) -> Result<(String, serde_json::Map<String, serde_json::Value>), String> {
-    let what = "the app";
-    let body = github::get_as_app(r, app, "/app", what)?;
-    let login = github_client::app::login_answer(&body).map_err(|e| format!("{what}: {e}"))?;
-    let slug = login.trim_end_matches("[bot]").to_owned();
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-    let permissions = v["permissions"].as_object().cloned().unwrap_or_default();
-    Ok((slug, permissions))
+) -> Result<(String, std::collections::BTreeMap<String, String>), String> {
+    let info = github_client::app::app_info(&r.github_api(), github::AGENT, app)?;
+    Ok((info.slug, info.permissions))
 }
 
 /// The check of `app` against what the settings name: its login, its
@@ -539,7 +472,7 @@ fn check_app<R: Runner>(
         .lines
         .push(format!("the app: {slug}[bot], ID {}", app.id));
     for (k, want) in PERMISSIONS {
-        match have.get(k).and_then(|v| v.as_str()) {
+        match have.get(k).map(String::as_str) {
             Some(v) if v == want => {}
             Some(v) => report.bad(format!(
                 "permission {k}: {v}, industry needs {want}; change it on the app's settings page"
@@ -551,7 +484,6 @@ fn check_app<R: Runner>(
     }
     for (k, v) in &have {
         if !PERMISSIONS.iter().any(|(p, _)| p == k) {
-            let v = v.as_str().unwrap_or_default();
             report
                 .lines
                 .push(format!("permission {k}: {v}, which industry does not need"));
@@ -683,16 +615,8 @@ fn is_org<R: Runner>(r: &R, owner: &str) -> Option<bool> {
     if !is_login(owner) {
         return None;
     }
-    let (status, body) = github::get_anonymous(r, &format!("/users/{owner}")).ok()?;
-    if status != 200 {
-        return None;
-    }
-    let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    match v["type"].as_str()? {
-        "Organization" => Some(true),
-        "User" => Some(false),
-        _ => None,
-    }
+    github_client::app::owner_kind(&r.github_api(), github::AGENT, owner)
+        .map(|k| k == github_client::app::OwnerKind::Organisation)
 }
 
 /// The workshop's sign-in callback on its chat site, when `[workshop] url`

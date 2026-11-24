@@ -30,10 +30,13 @@ pub(crate) const CONCIERGE: Caller = Caller::new("concierge.gate");
 pub const LOOP: Caller = Caller::new("industry-loop.poll");
 /// industry's om findings.
 pub(crate) const OM: Caller = Caller::new("industry.om");
-/// A host command: a factory's creation, adoption or settings pull.
-pub(crate) const HOST: Caller = Caller::new("industry-host.command");
-/// The fleet's report over the hosts.
-pub(crate) const FLEET: Caller = Caller::new("fleet.report");
+/// A host command: a factory's creation, adoption or settings pull, an
+/// upgrade's release read, a laptop's bootstrap. Public because the host's
+/// commands name it (slice 22b).
+pub const HOST: Caller = Caller::new("industry-host.command");
+/// The fleet's laptop tool: its release check and its pull request.
+/// Public because the fleet names it (slice 22b).
+pub const FLEET: Caller = Caller::new("fleet.report");
 
 /// Every caller name, for the test that keeps them apart.
 pub(crate) const ALL: &[Caller] = &[

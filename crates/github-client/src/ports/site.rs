@@ -199,6 +199,48 @@ pub fn operator_site(
     Ok(site)
 }
 
+/// Who a command's site acts as (`command_site`, I4 slice 22b).
+#[derive(Clone)]
+pub enum Reach {
+    /// The App, by its key: the factory's tokens are minted for
+    /// `Actor::Ours`, each over the site's project alone.
+    App(App),
+    /// The operator's own credential, as their command-line tool for
+    /// GitHub holds it, for `Actor::Operator`.
+    Operator(Secret),
+    /// No credential: `Actor::Anonymous` alone.
+    Anonymous,
+}
+
+/// The adapter's GitHub site of `repo` (`owner/name`) for one command of a
+/// program that runs and exits, as a host command or the fleet's laptop
+/// tool is: it acts as `reach` says, and each pass may take `pass`, which
+/// a download needs longer than a service's pass. Nothing is kept past the
+/// site's life: a token minted is kept in memory for it alone. `api` is
+/// GitHub's API root, or a stand-in's in tests. Built on the runtime that
+/// drives its requests (`on_own_runtime` makes one).
+pub fn command_site(
+    agent: &'static str,
+    repo: &str,
+    reach: Reach,
+    api: Option<&str>,
+    pass: Duration,
+) -> Result<Arc<dyn Site>, String> {
+    let keyring = Arc::new(Keyring::new(|_: &PersonKey, _: Option<&str>| {}));
+    let mut options = Options::new(agent, repo, keyring);
+    match reach {
+        Reach::App(app) => options.app = Some(app),
+        Reach::Operator(token) => options.operator = Some(token),
+        Reach::Anonymous => {}
+    }
+    if let Some(api) = api {
+        options.api = api.to_owned();
+    }
+    options.pass = pass;
+    let site: Arc<dyn Site> = GitHub::new(options)?;
+    Ok(site)
+}
+
 /// What every GitHub site of one program shares: the `Ledger` of its trust
 /// domain's state folder, the program's `Notices` (one line on stderr per
 /// notice), and the factory's tokens, kept in memory for the program's

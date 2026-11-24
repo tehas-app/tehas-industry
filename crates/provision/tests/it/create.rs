@@ -6,9 +6,12 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::common;
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::{Actor, Scope, Site};
 
 use decision::Priority;
 use provision::backend::Output;
@@ -72,6 +75,25 @@ struct Fake {
     /// and the factory user's file commands leave there.
     files: RefCell<BTreeMap<String, Option<String>>>,
     github: common::GitHub,
+    /// The code host tehas's releases are read from (I4 slice 22b).
+    code: Code,
+}
+
+/// `tehas-app/tehas` on tehas's fake site, private to a stranger as the
+/// 1.x tests had it, so a release is read as the App with a token; and a
+/// fault every call of one method answers, if any.
+struct Code {
+    world: World,
+    fault: RefCell<Option<(Op, Fault)>>,
+}
+
+impl Default for Code {
+    fn default() -> Code {
+        Code {
+            world: World::new().named("tehas-app/tehas").private(),
+            fault: RefCell::default(),
+        }
+    }
 }
 
 impl Fake {
@@ -319,6 +341,19 @@ impl Fake {
 impl Runner for Fake {
     fn github_api(&self) -> String {
         self.github.url()
+    }
+
+    fn code_host_site(
+        &self,
+        repo: &str,
+        _reach: provision::github::Reach,
+    ) -> Result<Arc<dyn Site>, String> {
+        assert_eq!(repo, "tehas-app/tehas");
+        let site = FakeSite::new(&self.code.world);
+        Ok(match *self.code.fault.borrow() {
+            Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+            None => Arc::new(site),
+        })
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -1709,24 +1744,18 @@ fn fresh_release_machine() -> Fake {
     fake
 }
 
-/// The release v1.0.0 of tehas-app/tehas on the fake GitHub, carrying
+/// The release v1.0.0 of tehas-app/tehas on the fake code host, carrying
 /// `files`, each holding its own name.
 fn publish(fake: &Fake, files: &[String]) {
-    let files: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), f.as_str())).collect();
-    fake.github.release("tehas-app/tehas", "v1.0.0", &files);
+    let files: Vec<(&str, &[u8])> = files.iter().map(|f| (f.as_str(), f.as_bytes())).collect();
+    let _ = fake.code.world.clone().release("v1.0.0", &files);
 }
 
-/// The requests for the release's files, which the API answers with a
-/// redirect to the storage.
-fn downloads(fake: &Fake) -> Vec<testing::fake_http::Seen> {
-    fake.github
-        .seen()
-        .into_iter()
-        .filter(|s| {
-            s.path
-                .starts_with("/repos/tehas-app/tehas/releases/assets/")
-        })
-        .collect()
+/// How many of the code host's answers went to the App with a token that
+/// reads code alone: the release read twice (its files, then before the
+/// download) and each file once.
+fn read_as_files(fake: &Fake) -> u64 {
+    fake.code.world.sent_by(&Actor::Ours(Scope::Files))
 }
 
 fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<String>, String> {
@@ -1795,21 +1824,10 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         "{}",
         calls[push]
     );
-    let got = downloads(&fake);
-    assert_eq!(got.len(), release_files("v1.0.0").len(), "every file once");
-    for s in &got {
-        assert_eq!(
-            s.header("authorization"),
-            Some(format!("Bearer {APP_TOKEN}").as_str()),
-            "the app's token goes to the API in a header"
-        );
-    }
-    assert!(
-        fake.github
-            .stored()
-            .iter()
-            .all(|s| s.header("authorization").is_none()),
-        "and never to the storage"
+    assert_eq!(
+        read_as_files(&fake),
+        release_files("v1.0.0").len() as u64 + 2,
+        "every file once, as the App with a token that reads code alone"
     );
     assert!(
         !calls.iter().any(|c| c.contains(TOKEN)),
@@ -2605,34 +2623,17 @@ fn create_passes_app_id_and_key_to_setup() {
 }
 
 #[test]
-fn a_factory_is_downloaded_with_a_minted_token_and_set_up_as_the_app() {
+fn a_factory_is_downloaded_with_a_token_and_set_up_as_the_app() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
     run_create(&fake, &d, &d.release()).unwrap();
-    let seen = fake.github.seen();
-    let mint = seen.iter().find(|s| s.line() == MINT).expect("a mint");
-    assert!(
-        mint.header("authorization")
-            .is_some_and(|a| a.starts_with("Bearer ")),
-        "the app's JSON Web Token goes as a bearer"
-    );
     let calls = fake.calls();
-    let lookups = fake.github.lines();
-    assert!(
-        lookups
-            .iter()
-            .any(|c| c == &format!("{LOOKUP}tehas-app/tehas/installation")),
-        "the installation is looked up on the release repository: {lookups:#?}"
+    assert!(read_as_files(&fake) > 0, "read as the App, with a token");
+    assert_eq!(
+        fake.code.world.sent_by(&Actor::Operator),
+        0,
+        "never as the operator"
     );
-    let got = downloads(&fake);
-    assert!(!got.is_empty());
-    for s in &got {
-        assert_eq!(
-            s.header("authorization"),
-            Some(format!("Bearer {APP_TOKEN}").as_str()),
-            "the app's token"
-        );
-    }
     assert!(
         !calls
             .iter()
@@ -2729,14 +2730,13 @@ fn a_tehas_older_than_lowest_is_refused_before_anything_is_touched() {
 }
 
 #[test]
-fn a_mint_that_fails_touches_no_machine() {
+fn a_release_read_that_fails_touches_no_machine() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
-    fake.github
-        .set(MINT, 401, r#"{"message":"Bad credentials"}"#);
+    *fake.code.fault.borrow_mut() = Some((Op::CodeHost(CodeHostOp::Release), Fault::SignedOut));
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.contains("installation on tehas-app/tehas") && e.contains("401"),
+        e.contains("tehas-app/tehas") && e.contains("no longer good"),
         "{e}"
     );
     assert!(

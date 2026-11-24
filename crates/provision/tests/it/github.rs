@@ -1,21 +1,25 @@
-//! What industry asks GitHub, through `github-client`, against a fake
-//! GitHub: the app's installation looked up, its token (narrowed or not), its
-//! login, an anonymous read, and the token `gh` is signed in with on a laptop.
+//! What industry asks of GitHub from the host through github-client's ports
+//! (I4 slice 22b), against tehas's fake site over a `World`: whether a
+//! stranger sees a repository, the App's tokens by their scope and what
+//! they cover, and the token `gh` is signed in with on a laptop. The App's
+//! own setup (its installation, its login) is github-client's, tested
+//! there.
 
 use std::io;
+use std::sync::{Arc, Mutex};
 
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::{
-    App, Scope, ambient_token, get_anonymous, is_public, login, mint, mint_read, release_token,
+    App, Reach, Scope, ambient_token, get_anonymous, is_public, mint, mint_read,
 };
 use serde_json::json;
+use tehas_ports::fake::{Asked, FakeSite, MemoryTokens, World};
+use tehas_ports::{Covers, ProjectName, Scope as PortScope, Site, SiteId};
 use testing::fake_http::{self, Fake};
 
 /// A key made for these tests alone.
 const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
-const MINT: &str = "/app/installations/174742089/access_tokens";
-const LOOKUP: &str = "/repos/acme/w/installation";
 
 fn app() -> App {
     App {
@@ -24,8 +28,13 @@ fn app() -> App {
     }
 }
 
-/// Runs nothing, and points GitHub's API at the fake.
-struct Host(Fake);
+/// Runs nothing; its code host is `world`, whose site keeps the tokens it
+/// mints in `tokens`.
+struct Host {
+    world: World,
+    tokens: Arc<MemoryTokens>,
+    reaches: Mutex<Vec<&'static str>>,
+}
 
 impl Runner for Host {
     fn ask(&self, _program: &str, _args: &[String]) -> io::Result<Output> {
@@ -36,195 +45,131 @@ impl Runner for Host {
         self.ask(program, args)
     }
 
-    fn github_api(&self) -> String {
-        self.0.url.clone()
+    fn code_host_site(&self, _repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
+        self.reaches.lock().unwrap().push(match reach {
+            Reach::App(_) => "app",
+            Reach::Operator(_) => "operator",
+            Reach::Anonymous => "anonymous",
+        });
+        let tokens: Arc<dyn tehas_ports::TokenStore> = self.tokens.clone();
+        Ok(Arc::new(FakeSite::new(&self.world).with_tokens(tokens)))
     }
 }
 
-fn host() -> Host {
-    let h = Host(fake_http::start());
-    h.0.set(LOOKUP, 200, &json!({"id": 174742089}));
-    h
-}
-
-#[test]
-fn the_installation_is_looked_up_then_the_token_minted_with_the_jwt_as_a_bearer() {
-    let h = host();
-    h.0.set(
-        MINT,
-        201,
-        &json!({"token": "ghs_installation_token", "expires_at": "2099-01-01T00:00:00Z"}),
-    );
-    assert_eq!(
-        mint(&h, &app(), "acme/w", None).unwrap(),
-        "ghs_installation_token"
-    );
-    let seen = h.0.seen();
-    let [lookup, ask] = seen.as_slice() else {
-        panic!("two requests: {}", h.0.lines())
-    };
-    assert_eq!(lookup.line(), format!("GET {LOOKUP}"));
-    assert_eq!(ask.line(), format!("POST {MINT}"));
-    for s in [lookup, ask] {
-        // GitHub decodes an app's JSON Web Token only under `Bearer`.
-        let jwt = s
-            .header("authorization")
-            .and_then(|a| a.strip_prefix("Bearer "))
-            .expect("a bearer");
-        assert_eq!(jwt.split('.').count(), 3, "{jwt}");
+fn host(world: World) -> Host {
+    let tokens = Arc::new(MemoryTokens::new(world.clock()));
+    Host {
+        world,
+        tokens,
+        reaches: Mutex::default(),
     }
-    // Unscoped: no body. A host command keeps nothing: the next mint looks
-    // the installation up again.
-    assert!(ask.body.is_empty(), "{:?}", ask.body);
-    mint(&h, &app(), "acme/w", None).unwrap();
-    assert_eq!(h.0.asked(LOOKUP), 2);
+}
+
+/// What the App's tokens were kept under, in order.
+fn kept(h: &Host) -> Vec<(Covers, PortScope)> {
+    h.tokens
+        .asked()
+        .into_iter()
+        .filter_map(|a| match a {
+            Asked::Keep(covers, scope) => Some((covers, scope)),
+            Asked::Forget(..) => None,
+        })
+        .collect()
 }
 
 #[test]
-fn a_scoped_token_names_its_repositories_and_permissions() {
-    let h = host();
-    h.0.set(
-        MINT,
-        201,
-        &json!({"token": "ghs_scoped", "expires_at": "2099-01-01T00:00:00Z"}),
-    );
-    let scope = Scope::agents(&["w".to_owned()]);
-    assert_eq!(
-        mint(&h, &app(), "acme/w", Some(&scope)).unwrap(),
-        "ghs_scoped"
-    );
-    let seen = h.0.seen();
-    let sent: serde_json::Value = serde_json::from_str(&seen[1].body).unwrap();
-    assert_eq!(sent, scope.json());
+fn a_repository_is_public_when_a_stranger_sees_it() {
+    let h = host(World::new().named("acme/w"));
+    assert!(is_public(&h, "acme/w"));
+    assert_eq!(*h.reaches.lock().unwrap(), ["anonymous"]);
+    let h = host(World::new().named("acme/w").private());
+    assert!(!is_public(&h, "acme/w"));
 }
 
 #[test]
 fn a_release_is_read_with_a_token_that_reads_code_of_that_repository_alone() {
-    let h = host();
-    h.0.set(
-        MINT,
-        201,
-        &json!({"token": "ghs_read", "expires_at": "2099-01-01T00:00:00Z"}),
-    );
-    assert_eq!(mint_read(&h, &app(), "acme/w").unwrap(), "ghs_read");
-    let seen = h.0.seen();
-    let sent: serde_json::Value = serde_json::from_str(&seen[1].body).unwrap();
+    let h = host(World::new().named("acme/w").private());
+    let token = mint_read(&h, &app(), "acme/w").unwrap();
+    assert!(!token.is_empty());
     assert_eq!(
-        sent,
-        json!({"repositories": ["w"], "permissions": {"contents": "read"}})
+        kept(&h),
+        [(Covers::Site(SiteId::new("acme/w")), PortScope::Files)]
     );
+    assert_eq!(*h.reaches.lock().unwrap(), ["app"]);
 }
 
 #[test]
-fn a_public_release_repository_is_read_with_no_token_and_no_installation() {
-    let h = host();
-    h.0.set("/repos/acme/w", 200, &json!({"private": false}));
-    assert!(is_public(&h, "acme/w"));
-    assert_eq!(release_token(&h, &app(), "acme/w").unwrap(), None);
-    let lines: Vec<String> = h.0.seen().iter().map(|s| s.line()).collect();
-    assert!(
-        lines
-            .iter()
-            .all(|l| !l.contains("installation") && !l.contains("access_tokens")),
-        "{lines:?}"
-    );
-}
-
-#[test]
-fn a_private_release_repository_gets_a_read_token_and_an_unanswered_check_counts_as_private() {
-    let h = host();
-    h.0.set("/repos/acme/w", 404, &json!({"message": "Not Found"}));
-    h.0.set(
-        MINT,
-        201,
-        &json!({"token": "ghs_read", "expires_at": "2099-01-01T00:00:00Z"}),
-    );
-    assert!(!is_public(&h, "acme/w"));
+fn an_unscoped_token_covers_its_repository_alone() {
+    let h = host(World::new().named("acme/w"));
+    mint(&h, &app(), "acme/w", None).unwrap();
     assert_eq!(
-        release_token(&h, &app(), "acme/w").unwrap(),
-        Some("ghs_read".to_owned())
+        kept(&h),
+        [(Covers::Site(SiteId::new("acme/w")), PortScope::Full)]
     );
-    // A malformed name is never asked about, and never public.
-    assert!(!is_public(&h, "not-a-repo"));
-    assert!(mint_read(&h, &app(), "not-a-repo").is_err());
 }
 
 #[test]
-fn a_refused_scope_names_the_repositories() {
-    let h = host();
-    h.0.set(
-        MINT,
-        422,
-        &json!({"message": "repositories not accessible"}),
+fn an_agents_token_covers_the_repositories_its_scope_names() {
+    let h = host(
+        World::new()
+            .named("acme/w")
+            .grant(&["acme/w", "acme/w-backlog"]),
     );
     let scope = Scope::agents(&["w".to_owned(), "w-backlog".to_owned()]);
+    mint(&h, &app(), "acme/w", Some(&scope)).unwrap();
+    let kept = kept(&h);
+    let [(Covers::Projects { projects, .. }, PortScope::Agent)] = kept.as_slice() else {
+        panic!("{kept:?}")
+    };
+    assert_eq!(
+        projects.as_slice(),
+        [
+            ProjectName::new("acme/w"),
+            ProjectName::new("acme/w-backlog")
+        ]
+    );
+}
+
+#[test]
+fn a_set_past_the_grant_is_refused_and_nothing_kept() {
+    let h = host(World::new().named("acme/w").grant(&["acme/w"]));
+    let scope = Scope::agents(&["w".to_owned(), "w-backlog".to_owned()]);
     let e = mint(&h, &app(), "acme/w", Some(&scope)).unwrap_err();
-    assert!(
-        e.contains("w, w-backlog") && e.contains("not installed"),
-        "{e}"
-    );
-    // Unscoped, a 422 is only a status.
-    let e = mint(&h, &app(), "acme/w", None).unwrap_err();
-    assert!(e.contains("422") && !e.contains("not installed"), "{e}");
+    assert!(e.contains("acme/w") && e.contains("may not do this"), "{e}");
+    assert!(kept(&h).is_empty());
 }
 
 #[test]
-fn a_missing_installation_says_which_owner() {
-    let h = host();
-    let e = mint(&h, &app(), "nobody-acme/w", None).unwrap_err();
-    assert!(e.contains("nobody-acme") && e.contains("404"), "{e}");
+fn permissions_industry_does_not_mint_are_refused_before_any_request() {
+    let h = host(World::new().named("acme/w"));
+    let mut scope = Scope::read(&["w".to_owned()]);
+    scope
+        .permissions
+        .insert("administration".to_owned(), "write".to_owned());
+    let e = mint(&h, &app(), "acme/w", Some(&scope)).unwrap_err();
+    assert!(e.contains("industry does not mint"), "{e}");
+    assert!(h.reaches.lock().unwrap().is_empty());
+    assert_eq!(h.world.sent(), 0);
 }
 
+/// A malformed name makes no site: never public, never minted for, and
+/// nothing asked.
 #[test]
-fn login_is_the_slug_and_bot() {
-    let h = host();
-    h.0.set("/app", 200, &json!({"slug": "acme-industry"}));
-    assert_eq!(login(&h, &app()).unwrap(), "acme-industry[bot]");
-    let seen = h.0.seen();
-    assert_eq!(seen[0].line(), "GET /app");
-    assert!(
-        seen[0]
-            .header("authorization")
-            .unwrap()
-            .starts_with("Bearer ey")
-    );
-    h.0.set("/app", 200, &json!({}));
-    assert!(login(&h, &app()).is_err());
-}
-
-#[test]
-fn a_mint_github_refuses_says_why() {
-    let h = host();
-    h.0.set(MINT, 401, &json!({"message": "Bad credentials"}));
-    let e = mint(&h, &app(), "acme/w", None).unwrap_err();
-    assert!(e.contains("acme/w") && e.contains("401"), "{e}");
-    h.0.set(MINT, 201, &json!({}));
-    let e = mint(&h, &app(), "acme/w", None).unwrap_err();
-    assert!(e.contains("no token"), "{e}");
-    h.0.set_raw(MINT, 201, "not json", &[]);
-    let e = mint(&h, &app(), "acme/w", None).unwrap_err();
-    assert!(e.contains("could not be read"), "{e}");
-}
-
-#[test]
-fn an_unreachable_github_is_a_reason() {
-    // Port 1 is privileged and nothing listens there. A port bound and
-    // dropped here could be taken by another test's fake GitHub before the
-    // mint, which then answers it.
-    let mut h = host();
-    h.0.url = "http://127.0.0.1:1".to_owned();
-    let e = mint(&h, &app(), "acme/w", None).unwrap_err();
-    assert!(e.contains("could not be reached"), "{e}");
+fn a_malformed_name_is_never_public_and_never_minted_for() {
+    let l = Laptop::new("http://127.0.0.1:9", None);
+    assert!(!is_public(&l, "not-a-repo"));
+    assert!(mint_read(&l, &app(), "not-a-repo").is_err());
 }
 
 #[test]
 fn an_anonymous_read_carries_no_credential() {
-    let h = host();
-    h.0.set("/repos/example-org/tehas", 200, &json!({"private": false}));
-    let (status, body) = get_anonymous(&h, "/repos/example-org/tehas").unwrap();
+    let f: Fake = fake_http::start();
+    f.set("/zen", 200, &json!({"private": false}));
+    let l = Laptop::new(&f.url, None);
+    let (status, body) = get_anonymous(&l, "/zen").unwrap();
     assert_eq!(status, 200);
     assert_eq!(&body[..], br#"{"private":false}"#);
-    let seen = h.0.seen();
+    let seen = f.seen();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].header("authorization"), None);
     assert!(seen[0].header("user-agent").is_some());
