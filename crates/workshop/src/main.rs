@@ -379,21 +379,6 @@ struct WebFlow {
     client_secret: String,
 }
 
-/// The numeric id of the App's bot account, read with `Identity::me` on
-/// `home`'s site of `program`, the first factory's (`ports::bot_id`).
-async fn bot_id(
-    program: &github_client::ports::Program,
-    home: Option<String>,
-    app: &github_client::app::App,
-    api: Option<&str>,
-) -> Result<u64, String> {
-    let repo = home.ok_or_else(|| "no factory to ask on".to_owned())?;
-    let (site, _) = program.queue_site(TICKETS_AGENT, &repo, app.clone(), api, None)?;
-    github_client::ports::bot_id(&site, github_client::ports::WORKSHOP_SYNC)
-        .await
-        .map_err(|o| workshop_sync::github::outcome_says("its read", &o))
-}
-
 /// The sites the workshop's own tokens are minted through, one per
 /// repository, each the App's site on the workshop's `program`, built once
 /// and kept.
@@ -425,6 +410,18 @@ async fn app_login(app: &github_client::app::App, api: Option<String>) -> Result
     tokio::task::spawn_blocking(move || github_client::app::login(&api, TICKETS_AGENT, &app))
         .await
         .map_err(|e| format!("who the App is: {e}"))?
+}
+
+/// The numeric id of the App's bot account, read with `Identity::me` on
+/// `home`'s site (`ports::bot_id`): what the workshop gives every site of
+/// its program, so the factory's own account is told by GitHub's type and
+/// that id, never by a login.
+async fn bot_id(sites: &watch::SiteOf, home: Option<&str>) -> Result<u64, String> {
+    let home = home.ok_or_else(|| "no factory to ask on".to_owned())?;
+    let site = sites(home)?;
+    github_client::ports::bot_id(&site, github_client::ports::WORKSHOP_TOKENS)
+        .await
+        .map_err(|o| workshop_sync::github::outcome_says("its read", &o))
 }
 
 /// Everything serve needs, read and checked before anything starts.
@@ -808,18 +805,19 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    // One program: the ticket pages' sites and the sync's share its ledger
-    // under the state folder, its notices, its tokens and its board cache,
-    // so one outage or spent pool holds both and is said once.
+    // Every GitHub site of the workshop is on its one program: the ledger
+    // under its state, its notices, the factory's tokens and the board's
+    // cache, so one outage or spent pool holds them all and is said once
+    // (I4 slices 18 and 20a).
     let program = Arc::new(github_client::ports::Program::new(&s.state));
+    let sites_of = token_sites(&program, &r.app, r.github_api.clone());
     // The App's bot account by its numeric id, read once and given to
     // every site, so the factory's own account is told by GitHub's type
     // and that id, never by a login. Not read, no account is ours (fail
     // closed): each queue's site asks again at the start of each sync
     // until it reads (`github::ask_me`); the ticket pages' sites keep none
     // until a restart.
-    let home = r.factories.first().map(|f| f.c.repo.clone());
-    let bot = match bot_id(&program, home, &r.app, r.github_api.as_deref()).await {
+    let bot = match bot_id(&sites_of, r.factories.first().map(|f| f.c.repo.as_str())).await {
         Ok(id) => Some(id),
         Err(e) => {
             eprintln!(
@@ -860,7 +858,6 @@ async fn serve(s: Serve) -> ExitCode {
         }
     }
     let gh = Arc::new(r.gh.with_queues(queues.clone()));
-    let sites_of = token_sites(&program, &r.app, r.github_api.clone());
     // The workshop acts as the App, whose login is what GitHub says it is.
     let login = match app_login(&r.app, r.github_api.clone()).await {
         Ok(l) => l,
