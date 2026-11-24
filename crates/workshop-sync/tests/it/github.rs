@@ -1548,6 +1548,21 @@ fn a_hold_comment_is_read_until_ready_comes_after_it() {
     assert_eq!(github::hold_of(&released, &events), None);
 }
 
+/// A press writes the hold marker with the person's folded login, while
+/// GitHub names the comment's author in their own spelling: the hold is
+/// read, with what it waited on, so its release puts the blocked mark back.
+#[test]
+fn a_mixed_case_person_s_hold_is_read_with_what_it_waited_on() {
+    let issue = json!({"comments": {"nodes": [{"createdAt": "2026-11-05T11:00:00Z",
+        "author": {"login": "JaniT"},
+        "body": "<!-- industry:hold by=janit waited_on=423 -->\nHeld by janit: later It waited on #423.\n\nAdd `tehas:ready` again to release it."}]}});
+    let (hold, posted) = github::hold_of(&issue, &[]).expect("held");
+    assert_eq!(hold.by, "janit");
+    assert_eq!(hold.reason, "later");
+    assert_eq!(hold.waited_on, [423]);
+    assert_eq!(posted, 1_793_876_400);
+}
+
 #[test]
 fn a_hold_comment_edited_by_someone_else_holds_nothing() {
     let mut issue = ticket_issue(7);
@@ -2385,10 +2400,9 @@ async fn token_for_names_repos_the_app_is_not_on_and_owners_it_is_not_on() {
 }
 
 #[tokio::test]
-async fn login_is_the_slug_and_bot_and_debug_shows_no_key() {
+async fn debug_shows_no_key() {
     let fake = fake_github::start(fake_github::Script::default());
     let gh = one_app(&fake);
-    assert_eq!(gh.login().await.unwrap(), "acme-industry[bot]");
     let shown = format!("{gh:?}");
     assert!(!shown.contains("PRIVATE"), "{shown}");
 }
@@ -3344,42 +3358,6 @@ fn a_close_is_a_note_then_its_labels_then_its_reason() {
     .unwrap()
     .step;
     assert_eq!(workshop_sync::ticket_chat::port_step(&step, None), None);
-}
-
-// --- GitHub's web flow, the sign-in's SignIn ---------------------------------
-
-/// GitHub's web flow as a test's App has it.
-fn web_flow() -> workshop_sync::ports::GitHubSignIn {
-    workshop_sync::ports::GitHubSignIn {
-        web: "https://github.com/".into(),
-        client_id: "Iv1.abc".into(),
-        client_secret: "never-shown".into(),
-        gh: std::sync::Arc::new(Gh::new(github_client::app::App {
-            id: 1,
-            pem: String::new(),
-        })),
-    }
-}
-
-#[test]
-fn the_authorize_url_sends_people_back_to_the_site_they_came_from() {
-    use workshop_auth::SignIn;
-    let u = web_flow().authorize_url("http://chat.tehas", "s123");
-    assert!(
-        u.starts_with("https://github.com/login/oauth/authorize?client_id=Iv1.abc&"),
-        "{u}"
-    );
-    assert!(
-        u.contains("redirect_uri=http%3A%2F%2Fchat.tehas%2Fauth%2Fcallback"),
-        "{u}"
-    );
-    assert!(u.contains("state=s123"));
-    assert!(!u.contains("never-shown"), "the secret is in the URL");
-}
-
-#[test]
-fn the_web_flow_s_debug_holds_no_secret() {
-    assert!(!format!("{:?}", web_flow()).contains("never-shown"));
 }
 
 #[test]

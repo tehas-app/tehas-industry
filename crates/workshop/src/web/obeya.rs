@@ -232,6 +232,7 @@ impl App {
             gh: auth.gh(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: o,
             now: now(),
         };
@@ -1085,6 +1086,7 @@ impl App {
             gh: auth.gh(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: o,
             now: now(),
         };
@@ -1554,6 +1556,7 @@ impl App {
             gh: auth.gh(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: o,
             now: now(),
         };
@@ -1781,6 +1784,7 @@ impl App {
             gh: auth.gh(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: o,
             now: now(),
         };

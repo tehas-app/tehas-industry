@@ -146,3 +146,45 @@ fn a_hold_reads_from_its_comment_on() {
     assert_eq!(rows[1].after, "Held: waits for the design review");
     assert_eq!(rows[1].source, Source::Person("acme-owner".into()));
 }
+
+/// A hold a press wrote names the person's folded login, while GitHub's
+/// event names them in their own spelling: the row still says they held it.
+#[test]
+fn a_mixed_case_person_s_hold_reads_as_theirs() {
+    let read = Read::new(
+        7,
+        labels(&[]),
+        vec![
+            event(10, "tehas:ready", true, "Acme-Owner"),
+            event(100, "tehas:ready", false, "Acme-Owner"),
+        ],
+        Vec::new(),
+        false,
+        Some((hold(), 101)),
+    );
+    let rows = history(&read, None, None, APP, 200);
+    assert_eq!(rows[1].what, "Acme-Owner held this");
+}
+
+/// A press is pending until someone other than the presser moves the
+/// ticket: their own label change, named in GitHub's spelling, is not one.
+#[test]
+fn a_mixed_case_person_s_own_change_does_not_move_their_press() {
+    use workshop_sync::store::HistoryRow;
+    use workshop_sync::ticket_chat::{Pending, moved};
+    let p = Pending {
+        kind: "hold".into(),
+        choice: None,
+        by: "janit".into(),
+        at: 100,
+    };
+    let row = |who: &str| HistoryRow {
+        at: 101,
+        before: "Assigned to be worked on".into(),
+        after: "Held".into(),
+        source: Source::Person(who.into()),
+        what: "this left tehas:ready".into(),
+    };
+    assert!(!moved(&p, &[row("JaniT")]));
+    assert!(moved(&p, &[row("mallory")]));
+}

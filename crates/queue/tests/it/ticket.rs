@@ -361,6 +361,26 @@ fn the_latest_hold_is_the_one_that_counts() {
     assert_eq!(h.waited_on, [5]);
 }
 
+/// A press writes the hold with the person's login as the identity port
+/// gives it, folded to lower case, while GitHub names the comment's author
+/// in their own spelling. The hold is theirs, and keeps what it waited on,
+/// so its release puts the blocked mark back.
+#[test]
+fn a_hold_by_a_mixed_case_person_reads_back_as_theirs_with_its_blockers() {
+    let s = act(
+        &Ticket::Waits(vec![423]),
+        &Action::Hold {
+            reason: "later".into(),
+        },
+        "janit",
+    )
+    .unwrap();
+    let h = hold_live(&[said(10, "JaniT", &s.markers, &s.comment)], None).unwrap();
+    assert_eq!(h.waited_on, [423]);
+    assert_eq!(h.reason, "later");
+    assert_eq!(h.by, "janit");
+}
+
 #[test]
 fn a_hold_comment_naming_another_account_holds_as_its_authors() {
     let (m, c) = written("janit", "later", &[]);

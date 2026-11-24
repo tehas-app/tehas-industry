@@ -41,15 +41,15 @@
 //!
 //! The rules about cookies, states and where a person may be sent back to
 //! are pure, here, so they are tested without a browser. GitHub's side of
-//! the web flow, its sign-in page and the code's exchange, is a [`SignIn`],
-//! which the workshop's GitHub adapter implements with the App's client id
-//! and secret, so this crate holds no GitHub client and no forge settings.
+//! the web flow, its sign-in page and the code's exchange, is the caller's:
+//! [`Auth::start`] takes the link the caller made for a state, and
+//! [`Auth::finish`] hands back the checked code for the caller to trade
+//! (the workshop does both through tehas's identity port, I4 slice 20a), so
+//! this crate holds no GitHub client and no forge settings.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use base64::Engine;
 use settings::secrets::{random_id, same};
@@ -123,23 +123,6 @@ impl Sites {
     }
 }
 
-/// What a [`SignIn`]'s exchange answers, in time.
-pub type Exchange<'a> = Pin<Box<dyn Future<Output = Result<Person, String>> + Send + 'a>>;
-
-/// The forge's side of a sign-in: where a browser goes to sign in, and the
-/// code it comes back with traded for the person. The workshop's GitHub
-/// adapter implements it and holds the forge's settings (where people sign
-/// in, the App's client id and secret). This crate holds no GitHub client,
-/// though its words still say GitHub (a person's login and token, the
-/// refusal of a code), until I4's ports name the identity.
-pub trait SignIn: Send + Sync {
-    /// The forge's sign-in page for `state`, coming back to `site`, the
-    /// origin of the site the person signs in on.
-    fn authorize_url(&self, site: &str, state: &str) -> String;
-    /// The person whose sign-in `code` is: their login and their token.
-    fn exchange<'a>(&'a self, code: &'a str) -> Exchange<'a>;
-}
-
 struct Pending {
     at: i64,
     nonce: String,
@@ -192,7 +175,6 @@ struct Frame {
 /// The sign-ins under way and the sessions, in memory.
 pub struct Auth {
     pub sites: Sites,
-    sign_in: Arc<dyn SignIn>,
     states: Mutex<HashMap<String, Pending>>,
     sessions: Mutex<HashMap<String, Kept>>,
     handoffs: Mutex<HashMap<String, Handoff>>,
@@ -213,6 +195,22 @@ impl fmt::Debug for Auth {
     }
 }
 
+/// A sign-in GitHub sent back that this server started: the code to trade
+/// for the person, and the path to go back to.
+pub struct Finished {
+    pub code: String,
+    pub path: String,
+}
+
+// The code is left out: it is a credential until it is traded.
+impl fmt::Debug for Finished {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Finished")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A sign-in under way: where to send the browser, and the nonce cookie to
 /// set on it.
 #[derive(Debug)]
@@ -226,10 +224,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Auth {
-    pub fn new<S: SignIn + 'static>(sites: Sites, sign_in: Arc<S>) -> Auth {
+    pub fn new(sites: Sites) -> Auth {
         Auth {
             sites,
-            sign_in,
             states: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             handoffs: Mutex::new(HashMap::new()),
@@ -332,13 +329,20 @@ impl Auth {
 
     /// GitHub's sign-in for someone on `site` who will come back to `path`
     /// there. The state and the nonce are random; the state goes to GitHub,
-    /// the nonce only to this browser.
-    pub fn start(&self, site: &str, path: &str, now: i64) -> Result<Started, String> {
+    /// in the link `link` makes of it (the caller's, for `site`'s
+    /// callback), the nonce only to this browser.
+    pub fn start(
+        &self,
+        site: &str,
+        path: &str,
+        now: i64,
+        link: impl FnOnce(&str) -> Result<String, String>,
+    ) -> Result<Started, String> {
         let (state, nonce) = self.pend(site, path, now)?;
-        Ok(Started {
-            url: self.sign_in.authorize_url(site, &state),
-            nonce,
-        })
+        let url = link(&state).inspect_err(|_| {
+            lock(&self.states).remove(&state);
+        })?;
+        Ok(Started { url, nonce })
     }
 
     /// A sign-in under way on `site`, back to `path`: its state and nonce.
@@ -476,9 +480,9 @@ impl Auth {
         Ok((id, handoff.path))
     }
 
-    /// A session for `person`, whose token was had some other way than this
-    /// server's web flow, as a test has it: what `finish` opens once GitHub
-    /// answered. Returns the session id the cookie carries.
+    /// A session for `person`: what the caller opens once the code
+    /// [`Auth::finish`] gave was traded for them, or a test with a token
+    /// had some other way. Returns the session id the cookie carries.
     pub fn open_session(&self, person: Person, now: i64) -> Result<String, String> {
         self.open(person, None, now)
     }
@@ -501,17 +505,18 @@ impl Auth {
 
     /// GitHub's answer on `site`. The state must be one this server gave
     /// out, once, in the last [`STATE_TTL`] seconds, for this site, and the
-    /// browser must hold its nonce. The code is exchanged for the person's
-    /// token, and a session opened. Returns the session id and the path to
-    /// go back to.
-    pub async fn finish(
+    /// browser must hold its nonce. Returns the code, for the caller to
+    /// trade for the person and open their session with
+    /// [`Auth::open_session`], and the path to go back to. Nothing is
+    /// traded for a code of another shape.
+    pub fn finish(
         &self,
         site: &str,
         code: &str,
         state: &str,
         cookie_header: Option<&str>,
         now: i64,
-    ) -> Result<(String, String), String> {
+    ) -> Result<Finished, String> {
         let refused =
             || "the sign-in is not one this browser started, or it took too long".to_owned();
         let pending = lock(&self.states).remove(state).ok_or_else(refused)?;
@@ -529,9 +534,10 @@ impl Auth {
         {
             return Err("GitHub's answer holds no code".into());
         }
-        let person = self.sign_in.exchange(code).await?;
-        let id = self.open(person, None, now)?;
-        Ok((id, pending.path))
+        Ok(Finished {
+            code: code.to_owned(),
+            path: pending.path,
+        })
     }
 
     /// Forgets the session the cookie names, and every session of its

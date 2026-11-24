@@ -301,10 +301,10 @@ impl Setup {
     /// The button on `host`: the state GitHub is sent, and the nonce cookie
     /// as the browser sends it back.
     async fn start_sign_in(&self, host: &str) -> (String, String) {
-        let (status, headers, _) = self
+        let (status, headers, body) = self
             .request("GET", host, "/auth/signin?back=%2F", None, None)
             .await;
-        assert_eq!(status, 303);
+        assert_eq!(status, 303, "{body}");
         let to = headers["location"].to_str().unwrap().to_owned();
         assert!(
             to.contains(&format!(

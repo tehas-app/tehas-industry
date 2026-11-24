@@ -41,7 +41,6 @@ use workshop_sync::obeya::ObeyaAccess;
 use workshop_sync::ports::AnswerFault;
 use workshop_sync::ports::Answering;
 use workshop_sync::ports::Floor;
-use workshop_sync::ports::GitHubSignIn;
 use workshop_sync::store::Store;
 use workshop_sync::ticket_chat::{Fut, Setup};
 
@@ -777,17 +776,9 @@ async fn rig_kept(
         })
         .with_api(&gh.url),
     );
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&ghc),
-        }),
-    ));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
     app.sign_in_with(Arc::clone(&auth), Arc::clone(&ghc));
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),

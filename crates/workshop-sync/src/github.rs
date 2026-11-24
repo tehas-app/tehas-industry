@@ -14,7 +14,7 @@ use std::path::Path;
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
 use github_client::app::{App, Scope, epoch_of};
-use github_client::{Bytes, Client, Method, parse};
+use github_client::{Client, Method, parse};
 pub use github_client::{agent_scope, split_repo};
 use queue::blocked::{Held, Says, held_by, last_marker, links};
 use queue::pull::{self, Mark};
@@ -696,7 +696,7 @@ pub fn hold_of(issue: &Value, events: &[LabelEvent]) -> Option<(Hold, i64)> {
     let hold = ticket::hold_live(&comments, ready_at)?;
     let posted = comments
         .iter()
-        .filter(|c| c.author == hold.by && ticket::is_hold(c.markers))
+        .filter(|c| queue::login::same_login(c.author, &hold.by) && ticket::is_hold(c.markers))
         .map(|c| c.at)
         .max()
         .and_then(|t| i64::try_from(t).ok())?;
@@ -745,19 +745,6 @@ pub fn repo_of_remote(url: &str) -> Option<String> {
 /// year chrono can stamp.
 fn github_stamp(seconds: i64) -> Option<String> {
     chrono::DateTime::from_timestamp(seconds, 0).map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-}
-
-/// What a token for the wizard may do: read the code, the issues and the
-/// repository's metadata, and nothing else.
-pub fn wizard_permissions() -> BTreeMap<String, String> {
-    [
-        ("contents", "read"),
-        ("issues", "read"),
-        ("metadata", "read"),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), v.to_owned()))
-    .collect()
 }
 
 /// GitHub as the one App of the industry.
@@ -852,81 +839,6 @@ impl Gh {
     /// minutes before it expires.
     pub async fn token_for(&self, repo: &str, scope: Option<&Scope>) -> Result<String, String> {
         self.client.token_for(repo, scope).await
-    }
-
-    /// The login the App acts under, `<slug>[bot]`.
-    pub async fn login(&self) -> Result<String, String> {
-        self.client.login().await
-    }
-
-    /// A token for the ticket wizard (spec `2026-11-06-ticket-wizard.md`,
-    /// "Private repositories"): for `repo` alone, and able only to read. The
-    /// App may write, so the token is narrowed where the key is: the wizard
-    /// never holds the key. Gives the token, GitHub's `expires_at` and that
-    /// time in seconds.
-    pub async fn read_token(&self, repo: &str) -> Result<(String, String, u64), String> {
-        let t = self
-            .client
-            .narrowed_token(repo, wizard_permissions())
-            .await
-            .map_err(|e| format!("the wizard's token for {repo}: {e}"))?;
-        Ok((t.value, t.at, t.expires))
-    }
-
-    /// A person's user token for the `code` GitHub's sign-in gave, through
-    /// the App's web flow at `web` (`https://github.com`). The secret goes in
-    /// the body only, and no error names it or the code.
-    pub async fn user_token(
-        &self,
-        web: &str,
-        client_id: &str,
-        client_secret: &str,
-        code: &str,
-    ) -> Result<String, String> {
-        let url = format!("{}/login/oauth/access_token", web.trim_end_matches('/'));
-        let body = json!({"client_id": client_id, "client_secret": client_secret, "code": code});
-        let req = self
-            .client
-            .request(Method::POST, &url)
-            .header("content-type", "application/json")
-            .body(Bytes::from(body.to_string()).into())
-            .map_err(|_| "the sign-in request could not be made".to_owned())?;
-        let (status, answer) = self.client.send(req, "the sign-in").await?;
-        if status != 200 {
-            return Err(format!("GitHub answered {status} to the sign-in"));
-        }
-        let v: Value = serde_json::from_slice(&answer)
-            .map_err(|_| "GitHub's answer to the sign-in could not be read".to_owned())?;
-        if let Some(e) = v["error"].as_str() {
-            // GitHub's error is a code such as bad_verification_code.
-            let e: String = e
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .take(64)
-                .collect();
-            return Err(format!("GitHub refused the sign-in: {e}"));
-        }
-        v["access_token"]
-            .as_str()
-            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
-            .map(str::to_owned)
-            .ok_or_else(|| "GitHub's answer to the sign-in has no token".to_owned())
-    }
-
-    /// The login of the person whose user token `token` is.
-    pub async fn user_login(&self, token: &str) -> Result<String, String> {
-        let url = format!("{}/user", self.client.api());
-        let (status, body) = self.client.ask(Method::GET, &url, token, None).await?;
-        if status != 200 {
-            return Err(format!("GitHub answered {status} to who signed in"));
-        }
-        let v: Value = serde_json::from_slice(&body)
-            .map_err(|_| "GitHub's answer of who signed in could not be read".to_owned())?;
-        v["login"]
-            .as_str()
-            .filter(|l| queue::login::is_login(l))
-            .map(str::to_owned)
-            .ok_or_else(|| "GitHub's answer of who signed in has no login".to_owned())
     }
 
     /// Whether `login` may write to `repo`, as its collaborator permission

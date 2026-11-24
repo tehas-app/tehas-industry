@@ -1159,7 +1159,6 @@ async fn queue_cli_fails_closed() {
 
 use testing::TestDir;
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
-use workshop_sync::ports::GitHubSignIn;
 
 const LANDING: &str = "industry.example.org";
 const WIZARD: &str = "http://wizard.tehas";
@@ -1175,17 +1174,9 @@ async fn signed_server() -> (Server, Arc<Auth>, String) {
         pem: String::new(),
     }));
     let auth = Arc::new(
-        Auth::new(
-            Sites {
-                origin: format!("http://{LANDING}"),
-            },
-            Arc::new(GitHubSignIn {
-                web: "https://github.com".into(),
-                client_id: "Iv1.abc".into(),
-                client_secret: "never-shown".into(),
-                gh: Arc::clone(&gh),
-            }),
-        )
+        Auth::new(Sites {
+            origin: format!("http://{LANDING}"),
+        })
         .with_factories([FACTORY.to_owned()]),
     );
     s.app.sign_in_with(Arc::clone(&auth), gh);
@@ -1199,6 +1190,18 @@ async fn signed_server() -> (Server, Arc<Auth>, String) {
         .session_for(Person::new("janit".into(), "gho_secret".into()), now)
         .unwrap();
     (s, auth, format!("industry_session={id}"))
+}
+
+/// With no watched factory there is no sign-in site: a GitHub sign-in on the
+/// landing site answers 503, naming why, and sends no one to GitHub (I4
+/// slice 20a; 1.x signed in with no factory).
+#[tokio::test]
+async fn with_no_sign_in_site_a_sign_in_answers_503() {
+    let (s, _auth, _) = signed_server().await;
+    let (status, headers, body) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("no one signs in here"), "{body}");
+    assert!(headers.get("location").is_none());
 }
 
 /// A request with `headers`: the status, the headers and the body.
@@ -1469,17 +1472,9 @@ async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
         id: 1,
         pem: String::new(),
     }));
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&gh),
-        }),
-    ));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
     s.app.sign_in_with(Arc::clone(&auth), gh);
     let id = auth
         .session_for(Person::new("janit".into(), "gho_secret".into()), net::now())
@@ -1937,17 +1932,9 @@ async fn the_message_route_stands_outside_the_sign_in_and_nothing_else_does() {
         pem: String::new(),
     }));
     s.app.sign_in_with(
-        Arc::new(Auth::new(
-            Sites {
-                origin: "http://industry.example.org".into(),
-            },
-            Arc::new(GitHubSignIn {
-                web: "https://github.com".into(),
-                client_id: "client".into(),
-                client_secret: "secret".into(),
-                gh: Arc::clone(&gh),
-            }),
-        )),
+        Arc::new(Auth::new(Sites {
+            origin: "http://industry.example.org".into(),
+        })),
         gh,
     );
     let (status, body) = s.message(Some(KEY), None, "hold #12").await;
@@ -2052,17 +2039,9 @@ async fn serves_needs_the_wizard_s_key_and_names_what_is_served() {
         id: 1,
         pem: String::new(),
     }));
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&gh),
-        }),
-    ));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
     s.app.sign_in_with(auth, gh);
     s.app.wizard_with(
         WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
@@ -2154,17 +2133,9 @@ async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
         pem: String::new(),
     }));
     s.app.sign_in_with(
-        Arc::new(Auth::new(
-            Sites {
-                origin: format!("http://{LANDING}"),
-            },
-            Arc::new(GitHubSignIn {
-                web: "https://github.com".into(),
-                client_id: "Iv1.abc".into(),
-                client_secret: "never-shown".into(),
-                gh: Arc::clone(&gh),
-            }),
-        )),
+        Arc::new(Auth::new(Sites {
+            origin: format!("http://{LANDING}"),
+        })),
         gh,
     );
     s.app.wizard_with(
@@ -2438,17 +2409,9 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
         })
         .with_api(&url),
     );
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&gh),
-        }),
-    ));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
     s.app.sign_in_with(Arc::clone(&auth), gh);
     let on: Vec<String> = if wizard_on {
         vec![FACTORY.to_owned()]
@@ -3224,4 +3187,101 @@ async fn signed_in_the_chat_and_milestones_link_tickets_to_the_factory_site() {
     assert!(js.contains("f.origin + \"/host/ticket/\" + n"));
     // Pull requests stay on GitHub.
     assert!(js.contains("\"https://github.com/\" + f.repo + \"/pull/\" + n"));
+}
+
+/// The landing site's `/auth/signin`: the state GitHub is sent, and the
+/// nonce cookie as the browser sends it back.
+async fn sign_in_started(s: &Server) -> (String, String) {
+    let (status, headers, body) = raw(s, "GET", "/auth/signin?back=%2F", &[], None).await;
+    assert_eq!(status, 303, "{body}");
+    let to = headers["location"].to_str().unwrap();
+    let state = to
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    let nonce = headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    (state.to_owned(), nonce.to_owned())
+}
+
+/// As serve hands the sign-in sites over with no factory: none for any
+/// origin. The workshop still serves, and the sign-in answers 503 in our
+/// words, never a redirect to GitHub.
+#[tokio::test]
+async fn with_no_factory_s_sign_in_site_the_sign_in_answers_503_for_its_origin() {
+    let (s, _, _) = signed_server().await;
+    s.app
+        .sign_in_sites(BTreeMap::new(), github_client::ports::People::new());
+    let (status, headers, body) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(
+        body.contains(&format!("no one signs in on http://{LANDING}")),
+        "{body}"
+    );
+    assert!(headers.get("location").is_none());
+}
+
+/// A sign-in GitHub could not finish says why in our words: the 400's body
+/// never shows the port's own value.
+#[tokio::test]
+async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
+    let (s, _, _) = signed_server().await;
+    let d = TestDir::new("sign-in-site");
+    // A port nothing listens on: the code's trade reaches no one.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let nowhere = format!("http://127.0.0.1:{closed}");
+    let origin = format!("http://{LANDING}");
+    let pem = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../github-client/tests/fixtures/test-app-key.pem"),
+    )
+    .unwrap();
+    let people = github_client::ports::People::new();
+    let site = github_client::ports::Program::new(d.path())
+        .person_site(
+            "industry-workshop-test",
+            "acme/acme-web",
+            github_client::app::App { id: 1, pem },
+            Some(&nowhere),
+            None,
+            &people,
+            Some(github_client::ports::SignInClient {
+                web: "https://github.com".into(),
+                exchange: nowhere.clone(),
+                id: "client-id".into(),
+                secret: tehas_ports::Secret::new("client-secret"),
+                callback: workshop_auth::callback(&origin),
+            }),
+        )
+        .unwrap();
+    s.app
+        .sign_in_sites(BTreeMap::from([(origin, site)]), people);
+    let (state, nonce) = sign_in_started(&s).await;
+    let (status, _, body) = raw(
+        &s,
+        "GET",
+        &format!("/auth/callback?code=good&state={state}"),
+        &[("cookie", nonce.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.contains("did not finish: GitHub could not be reached"),
+        "{body}"
+    );
+    for debug in ["Unavailable", "Passing", "Unreachable", "Sent::", "sent:"] {
+        assert!(!body.contains(debug), "{debug} in {body}");
+    }
 }

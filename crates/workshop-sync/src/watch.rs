@@ -12,6 +12,7 @@ use github_client::limit::Notice;
 use mcp::{FactoryTool, McpError};
 use queue::View;
 use serde_json::Value;
+use tehas_ports::Site;
 use tokio::sync::Notify;
 use wire::status::View as Status;
 
@@ -522,19 +523,37 @@ pub fn held_lines(
     lines
 }
 
-/// Keeps pi's `gh` configuration in `dir` on a fresh installation token,
-/// scoped to what an agent may do over `repos` (`owner/name`), and tells
-/// `scrub` each one before pi can read it. The token is checked every
-/// `every`; [`Gh::token_for`] renews the scoped one, never a wider one.
+/// Where the workshop's tokens are minted: the site of a repository
+/// (`owner/name`) on tehas's ports, as the program builds it on its one
+/// `Program` (I4 slice 20a).
+pub type SiteOf = Arc<dyn Fn(&str) -> Result<Arc<dyn Site>, String> + Send + Sync>;
+
+/// A token a keeper holds a `gh` directory on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Want {
+    /// pi's: what an agent may do over `projects`, `home` first, one
+    /// grant's (`Identity::token_over`, `Scope::Agent`).
+    Pi { home: String, projects: Vec<String> },
+    /// The settings pull's: code read over `repo` alone (`Scope::Files`).
+    Pull { repo: String },
+    /// The patrol's: code read over its targets ([`patrol_grant`]).
+    Patrol { home: String, targets: Vec<String> },
+}
+
+/// Keeps pi's `gh` configuration in `dir` on a fresh token of the
+/// factory's, over the factories' repositories of the first one's owner
+/// (`Identity::token_over`, `Scope::Agent`), and tells `scrub` each one
+/// before pi can read it. The token is checked every `every`; the port
+/// renews it, never a wider one.
 pub async fn keep_token(
-    gh: Arc<Gh>,
+    sites: SiteOf,
     dir: PathBuf,
     scrub: Scrub,
     repos: Vec<String>,
     every: Duration,
 ) {
-    match pi_scope(&repos) {
-        Ok((home, scope)) => keep(&gh, &dir, &scrub, &home, &scope, every).await,
+    match pi_want(&repos) {
+        Ok(want) => keep(&sites, &dir, &scrub, &want, every).await,
         Err(e) => eprintln!("industry-workshop: {e}"),
     }
 }
@@ -544,116 +563,341 @@ pub async fn keep_token(
 /// uses this directory, never pi's, whose token covers the factories only.
 /// pi runs as the same user, so `scrub` is told each token too.
 pub async fn keep_pull_token(
-    gh: Arc<Gh>,
+    sites: SiteOf,
     dir: PathBuf,
     scrub: Scrub,
     settings_repo: String,
     every: Duration,
 ) {
-    match pull_scope(&settings_repo) {
-        Ok((home, scope)) => keep(&gh, &dir, &scrub, &home, &scope, every).await,
+    match pull_want(&settings_repo) {
+        Ok(want) => keep(&sites, &dir, &scrub, &want, every).await,
         Err(e) => eprintln!("industry-workshop: the settings repository: {e}"),
     }
 }
 
-/// The repository pi's token is minted on and its scope: what an agent may
-/// do over `repos` of the first one's owner, whose installation it is.
-pub fn pi_scope(repos: &[String]) -> Result<(String, github_client::app::Scope), String> {
+/// pi's token: the factories' repositories of the first one's owner, whose
+/// installation it is, the first one first.
+pub fn pi_want(repos: &[String]) -> Result<Want, String> {
     let home = repos
         .first()
         .cloned()
         .ok_or_else(|| "no factory repository to scope pi's token to".to_owned())?;
     let (owner, _) = github::split_repo(&home)?;
-    let scope = github::agent_scope(repos, owner);
-    Ok((home, scope))
+    let mut projects = vec![home.clone()];
+    for r in repos {
+        if github::split_repo(r).is_ok_and(|(o, _)| o == owner) && !projects.contains(r) {
+            projects.push(r.clone());
+        }
+    }
+    Ok(Want::Pi { home, projects })
 }
 
-/// The patrol's: code read over those of `targets` (`owner/name`) whose owner
-/// is `home`'s, minted on `home`'s installation, the one pi's token is of.
-/// A target need not be a factory, so pi's token, which covers the
-/// factories alone, cannot clone a private one. A target of another owner
-/// is left out: the patrol clones it without this token, which reads only a
-/// public repository.
-pub fn patrol_scope(
+/// The settings pull's: code read over `settings_repo` alone.
+pub fn pull_want(settings_repo: &str) -> Result<Want, String> {
+    github::split_repo(settings_repo)?;
+    Ok(Want::Pull {
+        repo: settings_repo.to_owned(),
+    })
+}
+
+/// What the patrol's targets come to: the token over those the factory's
+/// grant covers, those read anonymously because GitHub says they are
+/// public, and those it can read neither way.
+#[derive(Debug, Default)]
+pub struct PatrolGrant {
+    /// The token over the targets in `covered`, if any is.
+    pub token: Option<String>,
+    /// The targets the token covers.
+    pub covered: Vec<String>,
+    /// Targets outside the grant that GitHub says are public: the patrol
+    /// clones them with no token.
+    pub anonymous: Vec<String>,
+    /// Targets outside the grant that read as private (`Forbidden`): the
+    /// patrol cannot clone them. Install the App on each, or leave it out
+    /// of `[patrol] targets`.
+    pub forbidden: Vec<String>,
+}
+
+/// What the patrol last learned of its targets outside the grant: whether
+/// GitHub said each is public, and the token it learned that with. They
+/// are asked again only when a new token is minted, so the anonymous
+/// budget (60 an hour for an address) is not spent every minute.
+#[derive(Debug, Default, Clone)]
+pub struct PatrolSeen {
+    /// The token of the last grant, if it had one.
+    pub token: Option<String>,
+    /// Each target outside the grant: whether GitHub said it is public.
+    pub public: BTreeMap<String, bool>,
+}
+
+/// The patrol's targets as the ports see them (I4 slice 20a). Its token
+/// is minted on `home`'s owner's grant, so a target of another owner is
+/// outside it. The targets of that owner are asked for in one token over
+/// them all (`token_over`, `Scope::Files`), on `home`'s site when `home`
+/// is one of them (the port's set holds the site's own project); when the
+/// grant does not cover one (`Forbidden`, or `NotFound` when GitHub has no
+/// installation for it), each is asked alone. A target outside the grant
+/// is read as `Actor::Anonymous` (`CodeHost::facts`): public, it is cloned
+/// with no token; private, it is `Forbidden` and named, never given a
+/// wider token. That read is made only with a new token or for a target
+/// not read yet (`seen`); a spent or passing failure keeps what `seen`
+/// says, and a target never read is left out until a read answers.
+pub async fn patrol_grant(
+    sites: &SiteOf,
     home: &str,
     targets: &[String],
-) -> Result<(String, github_client::app::Scope), String> {
+    seen: &mut PatrolSeen,
+) -> Result<PatrolGrant, String> {
+    use tehas_ports::{Actor, Outcome, ProjectName, Scope};
     let (owner, _) = github::split_repo(home)?;
-    let mut names: Vec<String> = targets
-        .iter()
-        .filter_map(|t| github::split_repo(t).ok())
-        .filter(|(o, _)| *o == owner)
-        .map(|(_, n)| n.to_owned())
-        .collect();
-    names.sort();
-    names.dedup();
-    if names.is_empty() {
-        return Err(format!("no patrol target belongs to {owner}"));
+    let mut same: Vec<String> = Vec::new();
+    let mut outside: Vec<String> = Vec::new();
+    for t in targets {
+        let (o, _) = github::split_repo(t)?;
+        let to = if o == owner { &mut same } else { &mut outside };
+        if !to.contains(t) {
+            to.push(t.clone());
+        }
     }
-    Ok((home.to_owned(), github_client::app::Scope::read(&names)))
+    same.sort();
+    outside.sort();
+    let over = |set: Vec<String>| async move {
+        let on = if set.iter().any(|t| t == home) {
+            home.to_owned()
+        } else {
+            set.first().cloned().ok_or_else(|| "no target".to_owned())?
+        };
+        let site = sites(&on)?;
+        let projects: Vec<ProjectName> = set.iter().map(|p| ProjectName::new(p.as_str())).collect();
+        Ok::<_, String>(
+            github_client::ports::blocking(
+                &site,
+                github_client::ports::WORKSHOP_TOKENS,
+                move |h| {
+                    h.identity(&Actor::Ours(Scope::Files))?
+                        .token_over(Scope::Files, &projects)
+                },
+            )
+            .await,
+        )
+    };
+    let not_granted = |o: &Outcome| matches!(o, Outcome::Forbidden | Outcome::NotFound);
+    let mut grant = PatrolGrant::default();
+    if !same.is_empty() {
+        let mut covered = same.clone();
+        let mut got = over(same.clone()).await?;
+        if got.as_ref().err().is_some_and(not_granted) {
+            covered.clear();
+            for t in &same {
+                let site = sites(t)?;
+                let alone = github_client::ports::blocking(
+                    &site,
+                    github_client::ports::WORKSHOP_TOKENS,
+                    |h| h.identity(&Actor::Ours(Scope::Files))?.token(Scope::Files),
+                )
+                .await;
+                match alone {
+                    Ok(_) => covered.push(t.clone()),
+                    Err(o) if not_granted(&o) => outside.push(t.clone()),
+                    Err(o) => {
+                        return Err(format!("the patrol's token for {t}: {}", patrol_words(&o)));
+                    }
+                }
+            }
+            got = if covered.is_empty() {
+                Err(Outcome::Forbidden)
+            } else {
+                over(covered.clone()).await?
+            };
+        }
+        match got {
+            Ok(t) => {
+                grant.token = Some(t.secret.expose().to_owned());
+                grant.covered = covered;
+            }
+            Err(Outcome::Forbidden) if covered.is_empty() => {}
+            Err(o) => return Err(format!("the patrol's token: {}", patrol_words(&o))),
+        }
+    }
+    outside.sort();
+    let fresh = grant.token != seen.token;
+    for t in outside {
+        let public = match seen.public.get(&t).copied() {
+            Some(p) if !fresh => Some(p),
+            last => {
+                let site = sites(&t)?;
+                let facts = github_client::ports::blocking(
+                    &site,
+                    github_client::ports::WORKSHOP_TOKENS,
+                    |h| h.code_host(&Actor::Anonymous)?.facts(),
+                )
+                .await;
+                match facts {
+                    Ok(f) => Some(f.public),
+                    Err(Outcome::NotFound | Outcome::Forbidden) => Some(false),
+                    Err(Outcome::Spent { .. } | Outcome::Unavailable { .. }) => last,
+                    Err(o) => return Err(format!("whether {t} is public: {}", patrol_words(&o))),
+                }
+            }
+        };
+        match public {
+            Some(true) => grant.anonymous.push(t.clone()),
+            Some(false) => grant.forbidden.push(t.clone()),
+            None => {}
+        }
+        if let Some(p) = public {
+            seen.public.insert(t, p);
+        }
+    }
+    seen.token.clone_from(&grant.token);
+    Ok(grant)
+}
+
+/// An outcome of tehas's ports in a log line, in our words.
+fn patrol_words(o: &tehas_ports::Outcome) -> &'static str {
+    use tehas_ports::Outcome;
+    match o {
+        Outcome::NotFound => "GitHub has no such repository or installation",
+        Outcome::Conflict(_) => "it changed meanwhile",
+        Outcome::Refused(_) => "GitHub refused it",
+        Outcome::Forbidden => "the App may not do this",
+        Outcome::SignedOut => "the App's credential is no longer good",
+        Outcome::Spent { .. } => "GitHub's budget for it is spent for now",
+        Outcome::Unavailable { .. } => "GitHub could not be reached",
+        Outcome::Unread(_) => "GitHub's answer could not be read",
+    }
 }
 
 /// Keeps the patrol's own `gh` configuration in `dir` on a fresh token of
-/// [`patrol_scope`]. A session clones its targets with it (`MW_PATROL_GH`);
+/// [`patrol_grant`]. A session clones its targets with it (`MW_PATROL_GH`);
 /// pi's own token keeps covering the factories alone. pi runs as the same
 /// user, so `scrub` is told each token too.
 pub async fn keep_patrol_token(
-    gh: Arc<Gh>,
+    sites: SiteOf,
     dir: PathBuf,
     scrub: Scrub,
     home: String,
     targets: Vec<String>,
     every: Duration,
 ) {
-    match patrol_scope(&home, &targets) {
-        Ok((home, scope)) => keep(&gh, &dir, &scrub, &home, &scope, every).await,
-        Err(e) => eprintln!("industry-workshop: the patrol gets no token: {e}"),
+    let want = Want::Patrol { home, targets };
+    keep(&sites, &dir, &scrub, &want, every).await;
+}
+
+/// A token a keeper wrote, and the patrol's targets it cannot read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Minted {
+    pub token: String,
+    /// The patrol's private targets outside the App's grant.
+    pub forbidden: Vec<String>,
+}
+
+/// The token `want` names, minted or kept by the port.
+async fn mint(sites: &SiteOf, want: &Want, seen: &mut PatrolSeen) -> Result<Minted, String> {
+    let token = |t: tehas_ports::Got<tehas_ports::Token>| {
+        t.map(|t| Minted {
+            token: t.secret.expose().to_owned(),
+            forbidden: Vec::new(),
+        })
+        .map_err(|o| format!("the App's token: {o:?}"))
+    };
+    use tehas_ports::{Actor, ProjectName, Scope};
+    match want {
+        Want::Pi { home, projects } => {
+            let site = sites(home)?;
+            let projects: Vec<ProjectName> = projects
+                .iter()
+                .map(|p| ProjectName::new(p.as_str()))
+                .collect();
+            let got = github_client::ports::blocking(
+                &site,
+                github_client::ports::WORKSHOP_TOKENS,
+                move |h| {
+                    h.identity(&Actor::Ours(Scope::Agent))?
+                        .token_over(Scope::Agent, &projects)
+                },
+            )
+            .await;
+            token(got)
+        }
+        Want::Pull { repo } => {
+            let site = sites(repo)?;
+            let got =
+                github_client::ports::blocking(&site, github_client::ports::WORKSHOP_TOKENS, |h| {
+                    h.identity(&Actor::Ours(Scope::Files))?.token(Scope::Files)
+                })
+                .await;
+            token(got)
+        }
+        Want::Patrol { home, targets } => {
+            let grant = patrol_grant(sites, home, targets, seen).await?;
+            let forbidden = grant.forbidden;
+            let token = grant.token.ok_or_else(|| {
+                let names = forbidden.join(", ");
+                format!(
+                    "the patrol gets no token: no target is in the App's grant (forbidden: {names})"
+                )
+            })?;
+            Ok(Minted { token, forbidden })
+        }
     }
 }
 
-/// The settings pull's: code read over `settings_repo` alone.
-pub fn pull_scope(settings_repo: &str) -> Result<(String, github_client::app::Scope), String> {
-    let (_, name) = github::split_repo(settings_repo)?;
-    Ok((
-        settings_repo.to_owned(),
-        github_client::app::Scope::read(&[name.to_owned()]),
-    ))
-}
-
-/// One check of the token in `dir`: a token of `scope` on `home`'s
-/// installation, written when it is not `written` (the one written last),
-/// and told to `scrub` first. Returns the token the directory holds now.
+/// One check of the token in `dir`: the token `want` names, written when
+/// it is not `written` (the one written last), and told to `scrub` first.
+/// Returns what the directory holds now.
 pub async fn token_once(
-    gh: &Gh,
+    sites: &SiteOf,
     dir: &Path,
     scrub: &Scrub,
-    home: &str,
-    scope: &github_client::app::Scope,
+    want: &Want,
     written: &str,
-) -> Result<String, String> {
-    let t = gh
-        .token_for(home, Some(scope))
-        .await
-        .map_err(|e| format!("the App's token: {e}"))?;
-    if t != written {
-        scrub.rotate(&t);
-        github::write_gh_config(dir, &t).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    Ok(t)
+) -> Result<Minted, String> {
+    token_seen(sites, dir, scrub, want, written, &mut PatrolSeen::default()).await
 }
 
-async fn keep(
-    gh: &Gh,
+/// [`token_once`], with what the patrol learned of its targets before:
+/// the keeper's loop holds `seen` from one check to the next.
+pub async fn token_seen(
+    sites: &SiteOf,
     dir: &Path,
     scrub: &Scrub,
-    home: &str,
-    scope: &github_client::app::Scope,
-    every: Duration,
-) {
+    want: &Want,
+    written: &str,
+    seen: &mut PatrolSeen,
+) -> Result<Minted, String> {
+    let m = mint(sites, want, seen).await?;
+    if m.token != written {
+        scrub.rotate(&m.token);
+        github::write_gh_config(dir, &m.token).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    Ok(m)
+}
+
+/// The line a patrol target the patrol cannot read is said with, once
+/// while it stays so.
+pub fn forbidden_line(target: &str) -> String {
+    format!(
+        "the patrol cannot read {target}: it is private and the App's grant does not cover it \
+         (Forbidden); install the App on it, or leave it out of [patrol] targets"
+    )
+}
+
+async fn keep(sites: &SiteOf, dir: &Path, scrub: &Scrub, want: &Want, every: Duration) {
     let mut written = String::new();
+    let mut said: Vec<String> = Vec::new();
+    let mut seen = PatrolSeen::default();
     loop {
-        match token_once(gh, dir, scrub, home, scope, &written).await {
-            Ok(t) => written = t,
+        match token_seen(sites, dir, scrub, want, &written, &mut seen).await {
+            Ok(m) => {
+                if m.forbidden != said {
+                    for t in m.forbidden.iter().filter(|t| !said.contains(t)) {
+                        eprintln!("industry-workshop: {}", forbidden_line(t));
+                    }
+                    said = m.forbidden;
+                }
+                written = m.token;
+            }
             Err(e) => eprintln!("industry-workshop: {e}"),
         }
         tokio::time::sleep(every).await;

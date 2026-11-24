@@ -23,7 +23,6 @@ use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::board::Known;
-use workshop_sync::ports::GitHubSignIn;
 use workshop_sync::store::{Filed, Store};
 
 const FACTORY: &str = "acme-web";
@@ -117,18 +116,28 @@ async fn rig_on(gh: Fake) -> Rig {
         })
         .with_api(&gh.url),
     );
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&ghc),
-        }),
-    ));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
     app.sign_in_with(Arc::clone(&auth), ghc);
+    // The wizard's read token is minted through the factory's site on
+    // tehas's ports (I4 slice 20a).
+    let site = github_client::ports::app_site(
+        "industry-test",
+        REPO,
+        github_client::app::App {
+            id: 1,
+            pem: APP_KEY.to_owned(),
+        },
+        Some(&gh.url),
+        None,
+    )
+    .unwrap();
+    app.keep_tickets(
+        Vec::new(),
+        BTreeMap::from([(FACTORY.to_string(), site)]),
+        None,
+    );
     app.wizard_with(
         WizardAccess::new("http://wizard.tehas".into(), KEY.into())
             .with_factories([FACTORY.to_string()]),
@@ -441,7 +450,9 @@ async fn the_token_is_asked_read_only_for_the_one_repository() {
         body,
         &json!({
             "repositories": ["acme-web"],
-            "permissions": {"contents": "read", "issues": "read", "metadata": "read"},
+            "permissions": {
+                "contents": "read", "issues": "read", "pull_requests": "read", "metadata": "read",
+            },
         })
     );
     // Nothing else was asked of GitHub but whether the person may read the
