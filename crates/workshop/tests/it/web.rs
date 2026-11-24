@@ -1192,6 +1192,18 @@ async fn signed_server() -> (Server, Arc<Auth>, String) {
     (s, auth, format!("industry_session={id}"))
 }
 
+/// With no watched factory there is no sign-in site: a GitHub sign-in on the
+/// landing site answers 503, naming why, and sends no one to GitHub (I4
+/// slice 20a; 1.x signed in with no factory).
+#[tokio::test]
+async fn with_no_sign_in_site_a_sign_in_answers_503() {
+    let (s, _auth, _) = signed_server().await;
+    let (status, headers, body) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("no one signs in here"), "{body}");
+    assert!(headers.get("location").is_none());
+}
+
 /// A request with `headers`: the status, the headers and the body.
 async fn raw(
     s: &Server,

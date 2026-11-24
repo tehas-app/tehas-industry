@@ -1664,15 +1664,17 @@ from the sign-in on. The tokens the workshop keeps are the port's: pi's
 `token_over(Scope::Agent)` over the factories' repositories of the first
 one's owner, the settings pull's `token(Scope::Files)`, the patrol's
 `token_over(Scope::Files)` over its targets in the App's grant, and the
-ticket wizard's `token(Scope::Read)`. The App's login is
-`Identity::me`'s. What going through the ports changes:
+ticket wizard's `token(Scope::Read)`. The App's login is read by
+github-client's App setup (`GET /app`), as the host's commands read it.
+What going through the ports changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | A patrol target outside the App's grant | behaviour, log line | Operators. Before, one token was minted over every `[patrol] targets` repository of the first factory's owner, so one target the App is not installed on failed the patrol's token for all of them, and a target of another owner was cloned with no token whatever it was. Now the targets the grant covers get the token. A target outside it is read anonymously when GitHub says it is public, and cloned with no token, as before. A private one is `Forbidden`, never given a wider token, and the workshop says once, while it stays so: `the patrol cannot read <target>: it is private and the App's grant does not cover it (Forbidden); install the App on it, or leave it out of [patrol] targets`. The remedy is one of the two |
-| The ticket wizard's read token | behaviour | The wizard. It reads pull requests too (`Scope::Read`: contents, issues, pull requests and metadata, read), where 1.x's left pull requests out. It still covers the factory's one repository and writes nothing |
+| The ticket wizard's read token | behaviour | The wizard. Its reach widens to pull requests on the same repository (`Scope::Read`: contents, issues, pull requests and metadata, read), where 1.x's left pull requests out: tehas's ports have no narrower scope, and narrowing it is for 2.1. It still covers the factory's one repository and writes nothing |
+| A sign-in with no factory of `[workshop]` | behaviour | Operators. The sign-in sites are built on the first watched factory's repository, since the port's site is a project's. A workshop with no factory answers a sign-in with 503 `no one signs in here`, where 1.x signed people in. The remedy is to add a factory to `[workshop] factories` |
 | A sign-in GitHub refuses | log line, page | People. The sign-in's error says `GitHub refused the sign-in`, without GitHub's error code |
-| The login of a person signed in | behaviour | People and the pages. It is the port's: lower case, as every account is read |
+| The login of a person signed in | behaviour | People and the pages. It is the port's: lower case, as every account is read, for what a page shows and for matching a login a person types. Who is the factory's own account is decided by GitHub's numeric id and type, never by a login |
 
 No public name of the surface changes. `workshop_auth::SignIn` and its
 `Exchange`, `GitHubSignIn`, `Gh::login`, `Gh::read_token`,
