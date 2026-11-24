@@ -256,19 +256,41 @@ fn factory() -> fake_mcp::Fake {
     )
 }
 
+/// A merged pull request of GitHub's REST answers.
+fn pull(number: u64, url: &str, head: &str, login: &str, merged_at: &str) -> serde_json::Value {
+    json!({"number": number, "html_url": url,
+           "head": {"ref": head, "sha": "1111111111111111111111111111111111111111"},
+           "base": {"ref": "main", "sha": "2222222222222222222222222222222222222222"},
+           "user": {"login": login, "id": 7, "type": "Bot"},
+           "created_at": "2099-01-01T00:30:00Z", "updated_at": "2099-01-01T02:00:00Z",
+           "merged_at": merged_at, "closed_at": merged_at,
+           "merge_commit_sha": "3333333333333333333333333333333333333333"})
+}
+
 /// GitHub with pull request 9 merged, and a person's release bump.
 fn merged(gh: &fake_github::Fake) {
+    let mut nine = pull(
+        9,
+        URL,
+        "feature/issue-5-x",
+        "acme-industry[bot]",
+        "2099-01-01T01:30:00Z",
+    );
+    nine["title"] = json!("Add the export button");
+    nine["body"] = json!("Adds the export button. Tested with cargo test.");
+    nine["changed_files"] = json!(1);
     gh.with(|script| fake_github::Script {
         pulls: vec![
-            json!({"number": 9, "html_url": URL, "head": {"ref": "feature/issue-5-x"},
-                   "user": {"login": "acme-industry[bot]"},
-                   "updated_at": "2099-01-01T02:00:00Z", "merged_at": "2099-01-01T01:30:00Z"}),
-            json!({"number": 8, "html_url": "https://github.com/acme/acme-web/pull/8",
-                   "head": {"ref": "release-bump"}, "user": {"login": "a-person"},
-                   "updated_at": "2099-01-01T02:00:00Z", "merged_at": "2099-01-01T01:00:00Z"}),
+            nine.clone(),
+            pull(
+                8,
+                "https://github.com/acme/acme-web/pull/8",
+                "release-bump",
+                "a-person",
+                "2099-01-01T01:00:00Z",
+            ),
         ],
-        pull: json!({"number": 9, "title": "Add the export button",
-                     "body": "Adds the export button. Tested with cargo test."}),
+        pull: nine,
         pull_files: vec![json!({"filename": "src/export.rs", "additions": 40, "deletions": 2})],
         review_comments: vec![
             json!({"user": {"login": "a-reviewer"}, "path": "src/export.rs", "body": "Fine."}),
@@ -300,14 +322,14 @@ fn once_finds_a_merged_cycle_and_scores_it() {
     assert!(out.contains("acme-web: merged 2 found 1 queued 1"), "{out}");
     assert!(out.contains("scored 1 unscored 0"), "{out}");
     assert!(out.contains("scored: 1"), "{out}");
-    // It only read GitHub.
-    assert!(
-        gh.requests()
-            .iter()
-            .all(|r| r.starts_with("GET ") || r.ends_with("/access_tokens")),
-        "{:?}",
-        gh.requests()
-    );
+    // It only read GitHub: every request but its token mints is a read.
+    let mints = gh.record.lock().unwrap().mint_bodies.len();
+    let writes = gh
+        .requests()
+        .iter()
+        .filter(|r| !r.starts_with("GET "))
+        .count();
+    assert_eq!(writes, mints, "{:?}", gh.requests());
     // One page of the issue's runs, the session, and the log twice: its size,
     // then its tail. What each call carries is mcp's to pin (tests/it/reads.rs).
     let calls = |tool: FactoryTool| {

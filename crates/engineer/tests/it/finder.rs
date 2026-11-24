@@ -1,40 +1,21 @@
-//! The finder and the store, with GitHub and the factory as fakes.
+//! The finder and the store, with the code host as tehas's fake site and
+//! the factory as a fake.
 
 use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
 
-use engineer::decide::{NO_CYCLE, Pull, Run, TOO_OLD, TOO_OLD_REASON};
-use engineer::finder::{self, FactoryApi, Github, Target};
+use engineer::Said;
+use engineer::decide::{NO_CYCLE, Run, TOO_OLD, TOO_OLD_REASON};
+use engineer::finder::{self, FactoryApi, MERGED_MAX, Target};
 use engineer::store::{SCHEMA_VERSION, Store};
+use tehas_ports::fake::{CodeHostOp, Fault, Op, World};
+use tehas_ports::{Pool, Site};
 use testing::TestDir;
 
+use crate::sites::{self, BOT, cycle, merged, site};
+
 const NOW: i64 = 1_800_000_000;
-
-/// GitHub with a fixed list of merged pull requests. It filters on `since`
-/// as GitHub does, and remembers each `since` it was asked.
-#[derive(Default)]
-struct FakeGithub {
-    pulls: RefCell<Vec<Pull>>,
-    asked: RefCell<Vec<i64>>,
-    down: bool,
-}
-
-impl Github for FakeGithub {
-    async fn merged_since(&self, repo: &str, since: i64) -> Result<Vec<Pull>, String> {
-        assert_eq!(repo, "acme/web");
-        self.asked.borrow_mut().push(since);
-        if self.down {
-            return Err("GitHub could not be reached".to_owned());
-        }
-        Ok(self
-            .pulls
-            .borrow()
-            .iter()
-            .filter(|p| p.merged_at >= since)
-            .cloned()
-            .collect())
-    }
-}
 
 /// A factory whose runs are fixed, or which does not answer.
 #[derive(Default)]
@@ -57,32 +38,23 @@ impl FactoryApi for FakeFactory {
 fn target() -> Target {
     Target {
         name: "acme-web".to_owned(),
-        repo: "acme/web".to_owned(),
-        login: Some("tehas-bot[bot]".to_owned()),
+        repo: sites::PROJECT.to_owned(),
+        login: Some(BOT.to_owned()),
     }
 }
 
-fn url(n: u64) -> String {
-    format!("https://github.com/acme/web/pull/{n}")
-}
-
-fn pull(n: u64, issue: u64, merged_at: i64) -> Pull {
-    Pull {
-        number: n,
-        url: url(n),
-        head: format!("feature/issue-{issue}-words"),
-        author: "tehas-bot[bot]".to_owned(),
-        merged_at,
-    }
-}
-
-fn run(id: &str, issue: u64, pr: u64, ended: Option<i64>) -> Run {
+/// A run of `issue` that worked on change `pr` of `world`.
+fn run(world: &World, id: &str, issue: u64, pr: u64, ended: Option<i64>) -> Run {
     Run {
         id: id.to_owned(),
         issue: Some(issue),
-        pr_url: Some(url(pr)),
+        pr_url: Some(sites::link(world, pr)),
         ended,
     }
+}
+
+async fn read(s: &mut Store, site: &Arc<dyn Site>, now: i64) -> Result<finder::Report, String> {
+    finder::read_merged(s, site, &target(), now, &Said::default()).await
 }
 
 fn store(dir: &TestDir) -> Store {
@@ -93,98 +65,119 @@ fn store(dir: &TestDir) -> Store {
 async fn the_first_read_starts_now_and_later_reads_at_the_cursor() {
     let dir = TestDir::new("engineer-first");
     let mut s = store(&dir);
-    let gh = FakeGithub::default();
-    gh.pulls.borrow_mut().push(pull(1, 5, NOW - 60));
-    let rep = finder::read_merged(&mut s, &gh, &target(), NOW)
-        .await
-        .unwrap();
+    let w = cycle(sites::world(NOW), 1, 5, NOW - 60);
+    let rep = read(&mut s, &site(&w), NOW).await.unwrap();
     // Merged before the first read: not scored.
     assert_eq!(rep.found, 0);
     assert_eq!(s.cursor("acme-web").unwrap(), Some(NOW));
 
-    gh.pulls.borrow_mut().push(pull(2, 6, NOW + 100));
-    gh.pulls.borrow_mut().push(pull(3, 7, NOW + 100));
-    let rep = finder::read_merged(&mut s, &gh, &target(), NOW + 200)
-        .await
-        .unwrap();
+    let w = cycle(cycle(w, 2, 6, NOW + 100), 3, 7, NOW + 100);
+    let rep = read(&mut s, &site(&w), NOW + 200).await.unwrap();
     assert_eq!((rep.merged, rep.found), (2, 2));
     assert_eq!(s.cursor("acme-web").unwrap(), Some(NOW + 100));
+    let found = s.found("acme-web").unwrap();
+    assert_eq!(found[0].url, sites::link(&w, 2));
+    assert_eq!((found[0].issue, found[0].merged_at), (6, NOW + 100));
 
     // The cursor's second is asked again, and what it gives is kept once.
-    let rep = finder::read_merged(&mut s, &gh, &target(), NOW + 300)
-        .await
-        .unwrap();
+    let rep = read(&mut s, &site(&w), NOW + 300).await.unwrap();
     assert_eq!((rep.merged, rep.found), (2, 0));
-    assert_eq!(*gh.asked.borrow(), [NOW, NOW, NOW + 100]);
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn only_the_factorys_cycles_are_found() {
     let dir = TestDir::new("engineer-keep");
     let mut s = store(&dir);
-    let gh = FakeGithub::default();
-    finder::read_merged(&mut s, &gh, &target(), NOW)
-        .await
-        .unwrap();
-    let mut by_hand = pull(2, 6, NOW + 10);
-    by_hand.author = "a-person".to_owned();
-    let mut not_a_cycle = pull(3, 7, NOW + 10);
-    not_a_cycle.head = "bump-version".to_owned();
-    gh.pulls
-        .borrow_mut()
-        .extend([pull(1, 5, NOW + 10), by_hand, not_a_cycle]);
-    let rep = finder::read_merged(&mut s, &gh, &target(), NOW + 20)
-        .await
-        .unwrap();
+    let w = sites::world(NOW);
+    read(&mut s, &site(&w), NOW).await.unwrap();
+    let w = cycle(w, 1, 5, NOW + 10);
+    let w = merged(w, 2, "feature/issue-6-words", "a-person", NOW + 10, |c| c);
+    let w = merged(w, 3, "bump-version", BOT, NOW + 10, |c| c);
+    // Open, not merged: not asked for.
+    let w = w.change(4, "feature/issue-8-words", |c| c.author(BOT));
+    let rep = read(&mut s, &site(&w), NOW + 20).await.unwrap();
     assert_eq!((rep.merged, rep.found), (3, 1));
     assert_eq!(s.cycle("acme-web", 1).unwrap().unwrap().state, "found");
     assert_eq!(s.cycle("acme-web", 2).unwrap(), None);
+    assert_eq!(s.cycle("acme-web", 4).unwrap(), None);
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_read_leaves_the_cursor() {
     let dir = TestDir::new("engineer-down");
     let mut s = store(&dir);
-    let gh = FakeGithub {
-        down: true,
-        ..FakeGithub::default()
-    };
-    assert!(
-        finder::read_merged(&mut s, &gh, &target(), NOW)
-            .await
-            .is_err()
-    );
+    let w = sites::world(NOW);
+    let down = sites::faulty(&w, Op::CodeHost(CodeHostOp::Changes), Fault::Unreachable);
+    let e = read(&mut s, &down, NOW).await.unwrap_err();
+    assert!(e.contains("the code host"), "{e}");
     assert_eq!(s.cursor("acme-web").unwrap(), None);
 }
 
-/// A store whose acme-web has found pull requests 1 (issue 5), 2 (issue 6)
-/// and 3 (issue 7), merged at `merged_at`.
-async fn found(dir: &TestDir, merged_at: i64) -> Store {
+#[tokio::test(flavor = "current_thread")]
+async fn more_merged_than_the_bound_moves_the_cursor_to_now() {
+    let dir = TestDir::new("engineer-cut");
+    let mut s = store(&dir);
+    let w = sites::world(NOW);
+    read(&mut s, &site(&w), NOW).await.unwrap();
+    let mut w = w;
+    for n in 1..=u64::from(MERGED_MAX.get()) + 1 {
+        w = cycle(w, n, n, NOW + 10);
+    }
+    let rep = read(&mut s, &site(&w), NOW + 600).await.unwrap();
+    assert!(rep.cut);
+    assert_eq!((rep.merged, rep.found), (0, 0));
+    assert_eq!(s.cursor("acme-web").unwrap(), Some(NOW + 600));
+    // The next pass reads from now: the list is no longer cut.
+    let rep = read(&mut s, &site(&w), NOW + 900).await.unwrap();
+    assert!(!rep.cut);
+    assert_eq!(rep.merged, 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_spent_code_host_is_one_report_of_the_pass() {
+    let dir = TestDir::new("engineer-spent");
+    let mut s = store(&dir);
+    let w = sites::world(NOW);
+    let spent = Fault::Spent {
+        pool: Pool::Calls,
+        until: tehas_ports::At::new(NOW + 60),
+    };
+    let site = sites::faulty(&w, Op::CodeHost(CodeHostOp::Changes), spent);
+    let said = Said::default();
+    let e = finder::read_merged(&mut s, &site, &target(), NOW, &said)
+        .await
+        .unwrap_err();
+    assert!(e.contains("spent"), "{e}");
+    let reports = said.take();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].calls, 1);
+}
+
+/// A store whose acme-web has found changes 1 (issue 5), 2 (issue 6) and
+/// 3 (issue 7), merged at `merged_at`, and the world they are in.
+async fn found(dir: &TestDir, merged_at: i64) -> (Store, World) {
     let mut s = store(dir);
-    let gh = FakeGithub::default();
-    finder::read_merged(&mut s, &gh, &target(), merged_at - 1)
-        .await
-        .unwrap();
-    gh.pulls.borrow_mut().extend([
-        pull(1, 5, merged_at),
-        pull(2, 6, merged_at),
-        pull(3, 7, merged_at),
-    ]);
-    finder::read_merged(&mut s, &gh, &target(), merged_at)
-        .await
-        .unwrap();
-    s
+    let w = sites::world(merged_at - 1);
+    read(&mut s, &site(&w), merged_at - 1).await.unwrap();
+    let w = cycle(
+        cycle(cycle(w, 1, 5, merged_at), 2, 6, merged_at),
+        3,
+        7,
+        merged_at,
+    );
+    read(&mut s, &site(&w), merged_at).await.unwrap();
+    (s, w)
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn found_cycles_are_matched_queued_unscored_or_left_waiting() {
     let dir = TestDir::new("engineer-match");
-    let s = found(&dir, NOW).await;
+    let (s, w) = found(&dir, NOW).await;
     let api = FakeFactory {
         runs: vec![
-            run("work-5-1", 5, 1, Some(NOW - 900)),
-            run("work-5-2", 5, 1, Some(NOW - 10)),
-            run("work-7-1", 7, 3, None),
+            run(&w, "work-5-1", 5, 1, Some(NOW - 900)),
+            run(&w, "work-5-2", 5, 1, Some(NOW - 10)),
+            run(&w, "work-7-1", 7, 3, None),
         ],
         ..FakeFactory::default()
     };
@@ -216,7 +209,7 @@ async fn found_cycles_are_matched_queued_unscored_or_left_waiting() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_factory_that_does_not_answer_leaves_its_cycles_waiting_since_first() {
     let dir = TestDir::new("engineer-wait");
-    let s = found(&dir, NOW).await;
+    let (s, _) = found(&dir, NOW).await;
     let api = FakeFactory {
         down: true,
         ..FakeFactory::default()
@@ -244,7 +237,7 @@ async fn a_factory_that_does_not_answer_leaves_its_cycles_waiting_since_first() 
 #[tokio::test(flavor = "current_thread")]
 async fn a_cycle_waiting_past_twenty_five_days_is_too_old() {
     let dir = TestDir::new("engineer-old");
-    let s = found(&dir, NOW).await;
+    let (s, _) = found(&dir, NOW).await;
     let api = FakeFactory {
         down: true,
         ..FakeFactory::default()
@@ -264,9 +257,9 @@ async fn a_cycle_waiting_past_twenty_five_days_is_too_old() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_queued_cycle_past_twenty_five_days_expires() {
     let dir = TestDir::new("engineer-expire");
-    let s = found(&dir, NOW).await;
+    let (s, w) = found(&dir, NOW).await;
     let api = FakeFactory {
-        runs: vec![run("work-5-1", 5, 1, Some(NOW))],
+        runs: vec![run(&w, "work-5-1", 5, 1, Some(NOW))],
         ..FakeFactory::default()
     };
     finder::match_found(&s, &api, &target(), NOW).await.unwrap();
@@ -283,21 +276,18 @@ async fn a_queued_cycle_past_twenty_five_days_expires() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_pass_matches_what_earlier_reads_found_when_github_is_down() {
+async fn a_pass_matches_what_earlier_reads_found_when_the_code_host_is_down() {
     let dir = TestDir::new("engineer-pass");
-    let mut s = found(&dir, NOW).await;
-    let gh = FakeGithub {
-        down: true,
-        ..FakeGithub::default()
-    };
+    let (mut s, w) = found(&dir, NOW).await;
+    let down = sites::faulty(&w, Op::CodeHost(CodeHostOp::Changes), Fault::Timeout);
     let api = FakeFactory {
-        runs: vec![run("work-5-1", 5, 1, Some(NOW))],
+        runs: vec![run(&w, "work-5-1", 5, 1, Some(NOW))],
         ..FakeFactory::default()
     };
-    let e = finder::pass(&mut s, &gh, &api, &target(), NOW + 5)
+    let e = finder::pass(&mut s, &down, &api, &target(), NOW + 5, &Said::default())
         .await
         .unwrap_err();
-    assert!(e.contains("GitHub"), "{e}");
+    assert!(e.contains("acme-web: the code host"), "{e}");
     assert_eq!(s.cycle("acme-web", 1).unwrap().unwrap().state, "queued");
 }
 

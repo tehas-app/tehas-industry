@@ -6,7 +6,7 @@
 use tehas_ports::Caller;
 
 /// The engineer's pass: merged changes, scores and findings.
-pub(crate) const ENGINEER: Caller = Caller::new("engineer.pass");
+pub const ENGINEER: Caller = Caller::new("engineer.pass");
 /// The millwright's pass over a factory's queue and stopped runs.
 pub(crate) const MILLWRIGHT: Caller = Caller::new("millwright.pass");
 /// The millwright's release of a factory's product.
