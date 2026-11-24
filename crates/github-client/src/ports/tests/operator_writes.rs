@@ -1,24 +1,21 @@
-//! The operator's arm of the code host's writes (slice 22b): the fleet's
-//! laptop tool opens its pull request as `Actor::Operator`, with the
-//! operator's own credential, and their standing on GitHub decides it as a
-//! person's does: GitHub's refusal is the answer. Every other write stays
-//! refused before any request, a merge, a tag and a release above all.
+//! The operator's arm of the code host's writes: a change's title and
+//! marks alone (the millwright's `titles`, slice 16). A new change, which
+//! slice 22b allowed for the fleet's pull request until slice 23's
+//! preparation took it back, a merge, a tag, a release and every other
+//! write are refused before any request.
 
 use std::sync::Arc;
 
-use serde_json::json;
 use tehas_ports::{
-    Actor, Body, ChangeFilter, ChangeStates, CodeHostWrites, MarkerEdit, MergeHow, NewChange,
-    NewRelease, Outcome, Passing, Refusal, Secret, Sent, Status, StatusState, TagName,
+    Actor, Body, CodeHostWrites, MarkerEdit, MergeHow, NewChange, NewRelease, Outcome, Secret,
+    Status, StatusState, TagName,
 };
 
-use super::super::replay::{Exchange, Heard, Player, Recording, Step};
+use super::super::replay::{Player, Recording, Step};
 use super::super::site::{GitHub, Options};
-use super::code_host_reads::{changes_q, page, pr, who};
-use super::host_writes::{branch, commit, no, opened, sha, soon};
-use super::issues::{all_played, status};
-use super::reads::ok;
-use super::{C, REPO, REPO_PATH, keyring};
+use super::host_writes::{branch, commit, no, sha, soon};
+use super::issues::all_played;
+use super::{C, REPO, keyring};
 
 /// A site of the operator's tool that plays `steps`: no App key, so
 /// nothing of the factory's is minted.
@@ -50,103 +47,15 @@ fn new_change() -> NewChange {
     }
 }
 
-/// The pull request asked of GitHub, with a credential, answered `answer`.
-fn open_step(answer: Heard) -> Step {
-    Step::Asked(Exchange {
-        method: "POST".to_owned(),
-        path: format!("{REPO_PATH}/pulls"),
-        body: Some(
-            json!({ "title": "Move the factories", "head": "industry-fleet/move", "base": "main", "body": "Moved.", "draft": false })
-                .to_string(),
-        ),
-        tag: None,
-        bearer: Some(true),
-        answer,
-    })
-}
-
+/// A new change is not the operator's: `Forbidden` before any request,
+/// so nothing reaches GitHub, whatever their standing there.
 #[test]
-fn the_operator_opens_a_change_with_their_own_credential() {
-    let (site, player) = operator_site(vec![open_step(opened(12, &sha(0xc1)))]);
-    let posted = writes(&site).open_change(&new_change()).expect("opened");
-    assert_eq!(posted.id, no(12));
-    all_played(&player);
-}
-
-/// Their standing decides, as a person's: GitHub's refusal is the answer,
-/// a credential it no longer takes is `SignedOut`, and the request is
-/// sent once.
-#[test]
-fn githubs_answer_to_the_operator_decides() {
-    for (answer, outcome) in [
-        (
-            status(403, r#"{"message":"Resource not accessible"}"#),
-            Outcome::Forbidden,
-        ),
-        (
-            status(401, r#"{"message":"Bad credentials"}"#),
-            Outcome::SignedOut,
-        ),
-        (
-            status(
-                422,
-                r#"{"message":"Validation Failed","errors":[{"message":"A pull request already exists for acme:industry-fleet/move."}]}"#,
-            ),
-            Outcome::Refused(Refusal::Exists),
-        ),
-    ] {
-        let (site, player) = operator_site(vec![open_step(answer)]);
-        assert_eq!(writes(&site).open_change(&new_change()), Err(outcome));
-        all_played(&player);
-    }
-}
-
-/// The open pull requests on the change's head, read with the operator's
-/// own credential, answered with `nodes`.
-fn opened_read_step(nodes: &[String]) -> Step {
-    let filter = ChangeFilter {
-        states: ChangeStates::Open,
-        head: Some(branch("industry-fleet/move")),
-        ..Default::default()
-    };
-    let Step::Asked(mut asked) =
-        changes_q(&filter, None).step(ok(&page(nodes.len() as u64, None, nodes, None)))
-    else {
-        unreachable!("a question is one step")
-    };
-    asked.bearer = Some(true);
-    Step::Asked(asked)
-}
-
-/// The pull request the operator's POST opened, as the read finds it.
-fn the_opened_change() -> String {
-    pr(12, "OPEN", &[], &who("User", "the-operator", 101))
-        .replace(r#""title":"Change 12""#, r#""title":"Move the factories""#)
-        .replace(
-            r#""headRefName":"feature-12""#,
-            r#""headRefName":"industry-fleet/move""#,
-        )
-}
-
-/// A pull request the operator's POST may have opened is settled by a read
-/// with their own credential: found, it is opened; not found, the outcome
-/// stays. Either way the POST is sent once.
-#[test]
-fn an_operators_change_that_may_have_opened_is_settled_by_a_read() {
-    let lost = Outcome::Unavailable {
-        why: Passing::Server,
-        sent: Sent::Maybe,
-    };
-    let (site, player) = operator_site(vec![
-        open_step(status(502, "")),
-        opened_read_step(&[the_opened_change()]),
-    ]);
-    let posted = writes(&site).open_change(&new_change()).expect("opened");
-    assert_eq!(posted.id, no(12));
-    all_played(&player);
-
-    let (site, player) = operator_site(vec![open_step(status(502, "")), opened_read_step(&[])]);
-    assert_eq!(writes(&site).open_change(&new_change()), Err(lost));
+fn the_operators_new_change_is_refused_with_nothing_sent() {
+    let (site, player) = operator_site(Vec::new());
+    assert_eq!(
+        writes(&site).open_change(&new_change()).map(|_| ()),
+        Err(Outcome::Forbidden)
+    );
     all_played(&player);
 }
 
