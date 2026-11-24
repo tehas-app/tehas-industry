@@ -181,6 +181,159 @@ async fn a_read_begun_while_a_write_was_out_is_not_kept() {
     keep_one(&c);
 }
 
+// Slice 8b's writes: each family tells the cache when it sends, and a
+// refused one tells it nothing.
+
+mod more {
+    use tehas_ports::{
+        BlueprintWrites, Item, Kind, Lost, MarkerEdit, MarkerKind, Outcome, Refusal, Revision,
+        TargetEdit, TargetId, TicketWrites,
+    };
+
+    use super::super::super::issue_reads::revision;
+    use super::super::super::words::{label_colours, marker_row_of};
+    use super::super::board::cache;
+    use super::super::issues::{all_played, played};
+    use super::super::writes::rest;
+    use super::super::writes_more::table;
+    use super::super::writes_more::{
+        as_table, edited, held_step, kind_set, kind_step, label_made, labels_found, labels_step,
+        make_step, milestone, wait_done, wait_mutation, waits_step,
+    };
+    use super::{EPICS_REUSE, REPO_PATH, json, keep_one, key, queue_key, soon, writer};
+
+    #[test]
+    fn a_label_made_by_prepare_unserves_and_a_prepared_project_does_not() {
+        let first = label_colours().next().unwrap().0;
+        let (site, player) = played(vec![
+            labels_step(labels_found(as_table)),
+            labels_step(labels_found(|i, name, colour| {
+                (i > 0).then(|| as_table(i, name, colour)).flatten()
+            })),
+            make_step(first, label_made(first)),
+        ]);
+        let (c, _clock) = cache();
+        keep_one(&c);
+        let mut h = writer(&site, &c, soon());
+        h.prepare().expect("as the table says");
+        assert!(c.kept(&queue_key(), EPICS_REUSE).is_some());
+        h.prepare().expect("made");
+        all_played(&player);
+        assert!(c.kept(&queue_key(), EPICS_REUSE).is_none());
+        assert!(table().len() > 1);
+    }
+
+    #[test]
+    fn a_type_set_unserves_and_an_unknown_type_does_not() {
+        let (site, player) = played(vec![
+            kind_step(7, None),
+            rest(
+                "PATCH",
+                format!("{REPO_PATH}/issues/7"),
+                Some(json!({ "type": "Bug" }).to_string()),
+                kind_set(7, Some("Bug")),
+            ),
+        ]);
+        let (c, _clock) = cache();
+        keep_one(&c);
+        let mut h = writer(&site, &c, soon());
+        assert_eq!(
+            h.set_kind(&key(7), Some(&Kind::Unknown)),
+            Err(Outcome::Refused(Refusal::Invalid))
+        );
+        assert!(c.kept(&queue_key(), EPICS_REUSE).is_some());
+        h.set_kind(&key(7), Some(&Kind::Bug)).expect("set");
+        all_played(&player);
+        assert!(c.kept(&queue_key(), EPICS_REUSE).is_none());
+    }
+
+    #[test]
+    fn a_link_made_unserves_and_a_loop_refused_does_not() {
+        let (site, player) = played(vec![
+            waits_step((7, &[]), (3, &[7])),
+            waits_step((7, &[]), (3, &[])),
+            super::step(
+                wait_mutation(super::super::super::link_writes::WAIT_ON, 7, 3),
+                wait_done(7, 3),
+            ),
+        ]);
+        let (c, _clock) = cache();
+        keep_one(&c);
+        let mut h = writer(&site, &c, soon());
+        assert_eq!(
+            h.wait_on(&key(7), &Item::Ticket(key(3))),
+            Err(Outcome::Refused(Refusal::Cycle))
+        );
+        assert!(c.kept(&queue_key(), EPICS_REUSE).is_some());
+        h.wait_on(&key(7), &Item::Ticket(key(3))).expect("waits");
+        all_played(&player);
+        assert!(c.kept(&queue_key(), EPICS_REUSE).is_none());
+    }
+
+    #[test]
+    fn a_target_changed_unserves_and_a_target_of_no_number_does_not() {
+        let (site, player) = played(vec![rest(
+            "PATCH",
+            format!("{REPO_PATH}/milestones/4"),
+            Some(json!({ "state": "closed" }).to_string()),
+            milestone(4, "v2", "closed", None),
+        )]);
+        let (c, _clock) = cache();
+        keep_one(&c);
+        let mut h = writer(&site, &c, soon());
+        assert_eq!(
+            h.edit_target(&TargetId::new("v2"), &TargetEdit::Close),
+            Err(Outcome::NotFound)
+        );
+        assert!(c.kept(&queue_key(), EPICS_REUSE).is_some());
+        h.edit_target(&TargetId::new("4"), &TargetEdit::Close)
+            .expect("closed");
+        all_played(&player);
+        assert!(c.kept(&queue_key(), EPICS_REUSE).is_none());
+    }
+
+    #[test]
+    fn an_edit_unserves_and_a_stale_or_foreign_one_does_not() {
+        let since = revision(&["T", "Words."]);
+        let foreign = marker_row_of(&MarkerKind::HoldCleared).unwrap().open;
+        let (site, player) = played(vec![
+            held_step(7, "T", "Words."),
+            held_step(7, "T", "Words."),
+            held_step(7, "T", "Words."),
+            rest(
+                "PATCH",
+                format!("{REPO_PATH}/issues/7"),
+                Some(json!({ "body": "New." }).to_string()),
+                edited(7, "T", "New."),
+            ),
+        ]);
+        let (c, _clock) = cache();
+        keep_one(&c);
+        let mut h = writer(&site, &c, soon());
+        let none = MarkerEdit::default();
+        assert_eq!(
+            TicketWrites::edit(
+                &mut h,
+                &key(7),
+                None,
+                Some("New."),
+                &none,
+                &Revision::new("r")
+            ),
+            Err(Outcome::Conflict(Lost::Changed))
+        );
+        assert_eq!(
+            TicketWrites::edit(&mut h, &key(7), None, Some(foreign), &none, &since),
+            Err(Outcome::Refused(Refusal::Invalid))
+        );
+        assert!(c.kept(&queue_key(), EPICS_REUSE).is_some());
+        let no = tehas_ports::BlueprintNo::new(7).unwrap();
+        BlueprintWrites::edit(&mut h, no, None, Some("New."), &none, &since).expect("edited");
+        all_played(&player);
+        assert!(c.kept(&queue_key(), EPICS_REUSE).is_none());
+    }
+}
+
 /// The queue's read as the board asks it, answered with two open tickets.
 fn open_step() -> Step {
     let ask = queue_ask();

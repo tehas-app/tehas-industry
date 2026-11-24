@@ -3,8 +3,9 @@
 //! hold to the rules of the tickets port's writes (`ticket_writes`): who
 //! may write, the issue read first, one request sent once.
 //!
-//! `open`, `edit` and `edit_comment` are not built yet: each answers
-//! `Refused(Unsupported)` after the actor's check, with no request.
+//! `edit` and `edit_comment`, the conditional edits, are `edit_writes`'s
+//! (slice 8b). `open` is not built yet: it answers `Refused(Unsupported)`
+//! after the actor's check, with no request.
 
 use tehas_ports::{
     BlueprintNo, BlueprintWrites, CommentId, Did, Got, Marker, MarkerEdit, NewBlueprint, Posted,
@@ -19,15 +20,18 @@ impl BlueprintWrites for Items {
         self.not_built(Grant::Text, new.markers.is_empty())
     }
 
+    /// The issue's title and body, if still at `since`: `edit_issue`.
     fn edit(
         &mut self,
-        _no: BlueprintNo,
-        _title: Option<&str>,
-        _body: Option<&str>,
+        no: BlueprintNo,
+        title: Option<&str>,
+        body: Option<&str>,
         markers: &MarkerEdit,
-        _since: &Revision,
+        since: &Revision,
     ) -> Got<WebLink> {
-        self.not_built(Grant::Text, *markers == MarkerEdit::default())
+        self.writing(Grant::Text, *markers == MarkerEdit::default(), |me| {
+            me.edit_issue(no.get(), Some(no), title, body, markers, since)
+        })
     }
 
     /// The issue read, then one `POST` of the comment, its text and
@@ -43,14 +47,18 @@ impl BlueprintWrites for Items {
         })
     }
 
+    /// The comment's body, if still at `since`: `comment_edited`. No
+    /// cycle edits a comment, as tehas-ports' fake allows none.
     fn edit_comment(
         &mut self,
-        _id: &CommentId,
-        _body: &str,
+        id: &CommentId,
+        body: &str,
         markers: &MarkerEdit,
-        _since: &Revision,
+        since: &Revision,
     ) -> Got<WebLink> {
-        self.not_built(Grant::Text, *markers == MarkerEdit::default())
+        self.writing(Grant::Factory, true, |me| {
+            me.comment_edited(id, body, markers, since)
+        })
     }
 
     /// The issue read, then one `PATCH`: closed as completed when its work
