@@ -962,9 +962,9 @@ release_gate.rs	#1668
 # it), the factory's labels are marks, a hold is the project marker
 # industry:hold, and blocked.rs's reading of a text is the adapter's
 # (github_client::legacy), its answer renamed Says.
-label::ALL	#PRNUM
-\bFACTORY_LABELS\b	#PRNUM
-\bHOLD_MARKER\b	#PRNUM
-\bhold_comment\b	#PRNUM
-\bis_hold_comment\b	#PRNUM
-blocked::Marker	#PRNUM
+label::ALL	#1685
+\bFACTORY_LABELS\b	#1685
+\bHOLD_MARKER\b	#1685
+\bhold_comment\b	#1685
+\bis_hold_comment\b	#1685
+blocked::Marker	#1685
