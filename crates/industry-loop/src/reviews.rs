@@ -246,6 +246,7 @@ pub fn open_of(item: &ChangeItem, login: &str, site: &dyn Site, cut: bool) -> Op
             .iter()
             .map(|(blueprint, ticket)| Closing {
                 number: blueprint.no.get(),
+                open: blueprint.open,
                 marks: ticket.as_ref().map(|t| t.marks.clone()).unwrap_or_default(),
                 labels: ticket.as_ref().map(|t| names(&t.marks)).unwrap_or_default(),
                 paths: queue::paths::paths(&blueprint.body),

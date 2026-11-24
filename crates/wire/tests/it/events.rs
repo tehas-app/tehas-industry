@@ -69,10 +69,8 @@ fn an_envelope_reaches_every_listener_with_its_source_and_the_log_says_it() {
         [format!("event {}", serde_json::to_string(&env).unwrap())]
     );
     // An event this copy does not know is refused, and no listener hears it.
-    let unknown = Envelope {
-        event: Event::Unknown,
-        ..env
-    };
+    let mut unknown = env;
+    unknown.event = Event::Unknown;
     assert!(d.raise_envelope(&unknown).refused.is_some());
     assert_eq!(heard.lock().unwrap().len(), 1);
 }
@@ -144,10 +142,9 @@ fn a_bad_or_unknown_envelope_is_dropped_not_the_view() {
     assert_eq!(serde_json::to_value(&view.events[0]).unwrap(), good);
 
     let mut view = view;
-    view.events.push(Envelope {
-        event: Event::Unknown,
-        ..view.events[0].clone()
-    });
+    let mut unknown = view.events[0].clone();
+    unknown.event = Event::Unknown;
+    view.events.push(unknown);
     let written = serde_json::to_value(&view).expect("an unknown event is skipped, not an error");
     assert_eq!(written["events"], serde_json::json!([good]));
 }
