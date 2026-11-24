@@ -41,7 +41,7 @@ const PAGES_MAX: usize = 100;
 /// The fields of an issue every digest is read from.
 fn digest_fields() -> String {
     format!(
-        "title body state stateReason url createdAt updatedAt closedAt author {{ {ACCOUNT} }} issueType {{ name }} milestone {{ number title }} parent {{ number repository {{ nameWithOwner }} }} labels(first: 100) {{ totalCount nodes {{ id name }} }}"
+        "title body state stateReason url createdAt updatedAt closedAt author {{ {ACCOUNT} }} issueType {{ name }} milestone {{ number title state dueOn }} parent {{ number repository {{ nameWithOwner }} }} labels(first: 100) {{ totalCount nodes {{ id name }} }}"
     )
 }
 
@@ -49,7 +49,7 @@ fn digest_fields() -> String {
 const ASSIGNEE: &str = "assignee { __typename ... on User { login databaseId } ... on Bot { login databaseId } ... on Mannequin { login } ... on Organization { login } }";
 
 /// What closed an issue, as a close event names it.
-const CLOSER: &str = "stateReason closer { __typename ... on PullRequest { number merged repository { nameWithOwner } } ... on Commit { oid } }";
+const CLOSER: &str = "stateReason closer { __typename ... on PullRequest { number merged url repository { nameWithOwner } } ... on Commit { oid } }";
 
 /// Each kind of event a history reads: the ports' kind, GitHub's item type,
 /// its node, and the fields asked of it beside its time and actor.
@@ -231,8 +231,29 @@ pub(crate) fn history_question(only: Option<&[HappenedKind]>, window: Window) ->
 /// first. `narrow` is GitHub's filter, which only narrows: each issue is
 /// held to the caller's filter again.
 pub(crate) fn list_question(narrow: &str) -> String {
+    issues_question("CREATED_AT, direction: ASC", narrow)
+}
+
+/// The question `recent` asks of a page: the project's issues, newest
+/// updated first.
+pub(crate) fn recent_question(narrow: &str) -> String {
+    issues_question("UPDATED_AT, direction: DESC", narrow)
+}
+
+/// The question `count` asks: how many issues GitHub's own filter takes.
+pub(crate) fn count_question(narrow: &str) -> String {
+    let args = match narrow.strip_prefix(", ") {
+        Some(f) => format!("({f})"),
+        None => String::new(),
+    };
     format!(
-        "query($owner: String!, $name: String!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ issues(first: 100, after: $cursor, orderBy: {{field: CREATED_AT, direction: ASC}}{narrow}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ number repository {{ nameWithOwner }} {} }} }} }} }}",
+        "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ issues{args} {{ totalCount }} }} }}"
+    )
+}
+
+fn issues_question(order: &str, narrow: &str) -> String {
+    format!(
+        "query($owner: String!, $name: String!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ issues(first: 100, after: $cursor, orderBy: {{field: {order}}}{narrow}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ number repository {{ nameWithOwner }} {} }} }} }} }}",
         digest_fields()
     )
 }
@@ -267,6 +288,10 @@ struct Name {
 pub(crate) struct Milestone {
     number: u64,
     title: String,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default, rename = "dueOn")]
+    due_on: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -367,6 +392,8 @@ struct Closing {
     repository: Option<issue_reads::Repo>,
     #[serde(default)]
     oid: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
 }
 
 /// One event of a timeline, of any kind a history reads.
@@ -402,6 +429,11 @@ struct EventNode {
 #[derive(Deserialize)]
 struct Issues {
     issues: Page<DigestNode>,
+}
+
+#[derive(Deserialize)]
+struct Counted {
+    issues: Count,
 }
 
 #[derive(Deserialize)]
@@ -512,10 +544,15 @@ impl Items {
             .iter()
             .filter_map(|l| words::mark_of(&l.name))
             .collect();
-        digest.target = d
-            .milestone
-            .as_ref()
-            .map(|m| TargetName::new(TargetId::new(m.number.to_string()), m.title.clone()));
+        digest.target = match &d.milestone {
+            None => None,
+            Some(m) => {
+                let mut t = TargetName::new(TargetId::new(m.number.to_string()), m.title.clone());
+                t.open = m.state.as_deref().map(open_of).transpose()?;
+                t.due = m.due_on.as_deref().map(at).transpose()?;
+                Some(t)
+            }
+        };
         digest.author = d.author.as_ref().map(account);
         digest.parent = match &d.parent {
             None => None,
@@ -531,12 +568,22 @@ impl Items {
             None => e.actor.as_ref().map(|a| Closer::Account(account(a))),
             Some(c) => match c.kind.as_str() {
                 "PullRequest" => {
-                    let here = c.repository.as_ref().is_some_and(|r| self.mine(r));
-                    let no = c.number.and_then(ChangeNo::new)?;
-                    here.then_some(Closer::Change {
-                        no,
-                        merged: c.merged.unwrap_or(false),
-                    })
+                    let repo = c.repository.as_ref()?;
+                    let n = c.number?;
+                    if self.mine(repo) {
+                        return Some(Closer::Change {
+                            no: ChangeNo::new(n)?,
+                            merged: c.merged.unwrap_or(false),
+                        });
+                    }
+                    // A change of another project, named as GitHub names
+                    // it there, with its link.
+                    let link = WebLink::new(c.url.clone()?).ok()?;
+                    Some(Closer::change_elsewhere(
+                        tehas_ports::ProjectName::new(repo.name_with_owner.clone()),
+                        tehas_ports::ItemName::new(format!("#{n}")),
+                        link,
+                    ))
                 }
                 "Commit" => CommitId::new(c.oid.clone()?).ok().map(Closer::Commit),
                 _ => None,
@@ -1012,6 +1059,56 @@ impl Items {
         Err(CUT)
     }
 
+    /// `Tickets::recent`: pages of the newest updated issues, each held
+    /// to the filter, until one more than `first` are taken or the issues
+    /// end, so `more` is exact.
+    fn recent_of(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        let question = recent_question(&narrow(filter)?);
+        let wanted = first.get() as usize;
+        let mut taken: Vec<TicketDigest> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..PAGES_MAX {
+            let mut vars = project_vars(self, None);
+            vars.push(("cursor", cursor.clone().map_or(Var::Null, Var::Text)));
+            let page: Issues = self.query(&question, &vars)?;
+            let next = page.issues.next()?;
+            for node in page.issues.whole()? {
+                let digest = self.digest(&node)?;
+                if taken.iter().any(|d| d.key == digest.key) {
+                    return Err(INCONSISTENT);
+                }
+                if takes(filter, &digest) {
+                    taken.push(digest);
+                }
+            }
+            if taken.len() > wanted || next.is_none() {
+                let more = taken.len() > wanted;
+                taken.truncate(wanted);
+                let mut took = Took::default();
+                took.items = taken;
+                took.more = more;
+                return Ok(took);
+            }
+            cursor = next;
+        }
+        // Too far to tell whether one more is taken.
+        Err(INCONSISTENT)
+    }
+
+    /// `Tickets::count`: GitHub's own count, for a filter it can express
+    /// whole: the state, at most one mark and the target.
+    fn count_of(&mut self, filter: &Filter) -> Got<u64> {
+        let marks = filter.carrying.len() + filter.carrying_any.len();
+        if marks > 1 || filter.kind.is_some() {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        }
+        let mut whole = filter.clone();
+        whole.carrying.append(&mut whole.carrying_any);
+        let vars = project_vars(self, None);
+        let page: Counted = self.query(&count_question(&narrow(&whole)?), &vars)?;
+        Ok(page.issues.total_count)
+    }
+
     fn marks_of(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
         let labels = self.paged(MARKS, bound, |l: Labels| l.labels)?;
         let mut held: Vec<MarkHeld> = Vec::new();
@@ -1220,6 +1317,20 @@ impl Tickets for Items {
         self.not_yet()
     }
 
+    fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        self.answer(|me| me.recent_of(filter, first))
+    }
+
+    /// Its `ClosedTicket`s carry the merged changes that closed them, the
+    /// code host's reads (slice 4): not built yet.
+    fn recently_closed(&mut self, _first: NonZeroU32) -> Got<Took<ClosedTicket>> {
+        self.not_yet()
+    }
+
+    fn count(&mut self, filter: &Filter) -> Got<u64> {
+        self.answer(|me| me.count_of(filter))
+    }
+
     fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
         self.answer(|me| me.marks_of(bound))
     }
@@ -1261,7 +1372,7 @@ impl Tickets for Items {
 }
 
 /// GitHub's web root.
-const WEB: &str = "https://github.com";
+const WEB: &str = issue_reads::WEB;
 
 impl Items {
     /// The project's page on GitHub's web.

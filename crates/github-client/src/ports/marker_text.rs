@@ -58,6 +58,8 @@ enum Conv {
     Numbers,
     /// A ticket's key, a number when it is one.
     Ticket,
+    /// A comment's id: 1 to 19 digits, no leading zero.
+    Id,
 }
 
 /// One field of a row: its name in the table, the payload's key (None
@@ -125,8 +127,10 @@ fn payload(kind: &MarkerKind) -> Option<&'static [Field]> {
         field("blueprint", "blueprint", Conv::Number),
         field("remove", "remove", Conv::Present("1")),
     ];
+    const DECLINED: &[Field] = &[field("question", "question", Conv::Id)];
     Some(match kind {
         MarkerKind::Question => QUESTION,
+        MarkerKind::Declined => DECLINED,
         MarkerKind::Blocked => BLOCKED,
         MarkerKind::HoldCleared => &[],
         MarkerKind::Park => PARK,
@@ -509,6 +513,12 @@ fn build(kind: &MarkerKind, values: &[(&str, &str)], note: Option<&str>) -> Opti
                     .collect::<Option<Vec<_>>>()?;
                 json!(all)
             }
+            (Conv::Id, Some(v)) => {
+                let ok = (1..=19).contains(&v.len())
+                    && v.bytes().all(|b| b.is_ascii_digit())
+                    && (v == "0" || !v.starts_with('0'));
+                ok.then(|| json!(v))?
+            }
             (Conv::Ticket, Some(v)) => {
                 let key = match number(v) {
                     Some(n) => json!({ "Number": n }),
@@ -680,7 +690,7 @@ pub(crate) fn typed(marker: &Marker) -> Option<String> {
         let text = match f.conv {
             Conv::Number => given.as_u64()?.to_string(),
             Conv::Word => given.as_str()?.to_ascii_lowercase(),
-            Conv::Text => given.as_str()?.to_owned(),
+            Conv::Text | Conv::Id => given.as_str()?.to_owned(),
             Conv::Flag => u8::from(given.as_bool()?).to_string(),
             Conv::Present(word) => match given.as_bool()? {
                 true => word.to_owned(),

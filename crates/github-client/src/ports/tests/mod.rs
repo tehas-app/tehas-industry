@@ -23,6 +23,7 @@ mod laws_identity;
 mod laws_items;
 mod marker_text;
 mod outcome;
+mod p3;
 mod replay;
 mod samples;
 mod site;

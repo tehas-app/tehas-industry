@@ -19,7 +19,7 @@ use serde::Deserialize;
 use tehas_ports::{
     ALL_MAX, Attachment, AttachmentId, Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo,
     Blueprints, Bound, ChangeToken, Comment, CommentId, Cursor, Depth, Did, Edit, Got, Outcome,
-    Refusal, Took, WebLink, Whole, Within,
+    Refusal, Relation, Took, WebLink, Whole, Within,
 };
 
 use super::issue_reads::{
@@ -85,7 +85,7 @@ pub(crate) fn blueprint_question(take: Take) -> String {
     of_item(
         "",
         &format!(
-            "title body state url createdAt lastEditedAt author {{ {ACCOUNT} }} editor {{ {ACCOUNT} }} {}",
+            "title body state url createdAt lastEditedAt authorAssociation author {{ {ACCOUNT} }} editor {{ {ACCOUNT} }} {}",
             comments_page(&take.first_page())
         ),
     )
@@ -143,6 +143,7 @@ struct BlueprintNode {
     url: String,
     created_at: String,
     last_edited_at: Option<String>,
+    author_association: Option<String>,
     author: Option<Who>,
     editor: Option<Who>,
     #[serde(flatten)]
@@ -226,6 +227,20 @@ pub(crate) fn attachments_of(text: &str) -> Vec<Attachment> {
         out.push(a);
     }
     out
+}
+
+/// How GitHub words an author's relation to the project. A word this
+/// copy does not know is `Unknown`, which counts as none of them.
+fn relation(word: &str) -> Relation {
+    match word {
+        "OWNER" => Relation::Owner,
+        "MEMBER" => Relation::Member,
+        "COLLABORATOR" => Relation::Collaborator,
+        "CONTRIBUTOR" | "FIRST_TIMER" | "FIRST_TIME_CONTRIBUTOR" | "MANNEQUIN" | "NONE" => {
+            Relation::Outside
+        }
+        _ => Relation::Unknown,
+    }
 }
 
 impl Items {
@@ -376,6 +391,7 @@ impl Items {
         b.body = read.text;
         b.open = open;
         b.author = node.author.as_ref().map(account);
+        b.author_relation = node.author_association.as_deref().map(relation);
         b.editor = editor;
         b.edited = edited;
         b.markers = read.markers;
@@ -447,6 +463,12 @@ impl Blueprints for Items {
             let node: BodyNode = me.issue(item.item, n)?;
             Ok(Whole::new(attachments_of(&node.body)))
         })
+    }
+
+    /// The files `text` links to, by the rule `attachments` reads a body
+    /// by. No request.
+    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+        attachments_of(text)
     }
 
     fn fetch(&mut self, _a: &AttachmentId, _limit: u64, _into: &mut dyn std::io::Write) -> Did {

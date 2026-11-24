@@ -25,7 +25,7 @@ use serde_json::json;
 use tehas_ports::{
     Account, AccountId, AccountKind, At, Cite, Cites, Got, Holder, HolderId, Identity, ItemName,
     Kept, Outcome, ProjectName, Realm, Ref, Refusal, Report, Reports, Revision, Secret, TicketKey,
-    Unread,
+    Unread, WebLink,
 };
 
 use super::identity::login;
@@ -92,6 +92,27 @@ impl Cites for Items {
             _ => String::new(),
         }
     }
+
+    /// The link each read of this project's item gives, and an account's
+    /// page; None for a mark, a marker and an item of another project.
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        let page = |path: String| WebLink::new(format!("{}{path}", web_root())).ok();
+        let project = self.project();
+        match what {
+            Cite::Ticket(Ref::Here(TicketKey::Number(n))) => page(format!("/{project}/issues/{n}")),
+            Cite::Blueprint(Ref::Here(n)) => page(format!("/{project}/issues/{}", n.get())),
+            Cite::Change(Ref::Here(n)) => page(format!("/{project}/pull/{}", n.get())),
+            Cite::Account(l) => page(format!("/{}", l.as_str())),
+            _ => None,
+        }
+    }
+}
+
+/// GitHub's web root.
+pub(crate) const WEB: &str = "https://github.com";
+
+fn web_root() -> &'static str {
+    WEB
 }
 
 fn numbered<T: Copy>(r: &Ref<T>, get: impl Fn(T) -> u64) -> Ref<u64> {

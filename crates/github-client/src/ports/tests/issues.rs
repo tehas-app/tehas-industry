@@ -330,7 +330,7 @@ impl Issue {
         };
         let opt = |v: Option<&str>| v.map_or("null".to_owned(), |s| format!("\"{s}\""));
         format!(
-            r#"{{"__typename":"Issue","number":{number},"repository":{{"nameWithOwner":"{repo}"}},"title":{title},"body":{body},"state":"{state}","stateReason":{reason},"url":"{WEB}/issues/{number}","createdAt":"{T0}","updatedAt":"{updated}","closedAt":{closed},"lastEditedAt":{edited},"author":{author},"editor":{editor},"issueType":{kind},"milestone":{milestone},"parent":{parent},"labels":{{"totalCount":{nlabels},"nodes":[{labels}]}},"assignees":{{"totalCount":{nassign},"nodes":[{assignees}]}},"closes":{{"nodes":[{closes}]}},"blockedBy":{blockers},"subIssues":{parts},"mentions":{{"pageInfo":{{"hasNextPage":false}},"nodes":[{mentions}]}},"events":{{"pageInfo":{einfo},"nodes":[{events}]}},{comments}}}"#,
+            r#"{{"__typename":"Issue","number":{number},"repository":{{"nameWithOwner":"{repo}"}},"title":{title},"body":{body},"state":"{state}","stateReason":{reason},"url":"{WEB}/issues/{number}","createdAt":"{T0}","updatedAt":"{updated}","closedAt":{closed},"lastEditedAt":{edited},"authorAssociation":"MEMBER","author":{author},"editor":{editor},"issueType":{kind},"milestone":{milestone},"parent":{parent},"labels":{{"totalCount":{nlabels},"nodes":[{labels}]}},"assignees":{{"totalCount":{nassign},"nodes":[{assignees}]}},"closes":{{"nodes":[{closes}]}},"blockedBy":{blockers},"subIssues":{parts},"mentions":{{"pageInfo":{{"hasNextPage":false}},"nodes":[{mentions}]}},"events":{{"pageInfo":{einfo},"nodes":[{events}]}},{comments}}}"#,
             number = self.number,
             repo = self.repo,
             title = json!(self.title),
@@ -344,7 +344,7 @@ impl Issue {
                 .kind
                 .map_or("null".to_owned(), |k| json!({ "name": k }).to_string()),
             milestone = self.milestone.map_or("null".to_owned(), |(n, t)| {
-                json!({ "number": n, "title": t }).to_string()
+                json!({ "number": n, "title": t, "state": "OPEN", "dueOn": T2 }).to_string()
             }),
             parent = self.parent.map_or("null".to_owned(), |n| {
                 json!({ "number": n, "repository": { "nameWithOwner": REPO } }).to_string()
