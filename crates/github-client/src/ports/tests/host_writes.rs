@@ -17,7 +17,7 @@ use tehas_ports::{
     ALL_MAX, Actor, Blobs, Body, Branch, ChangeNo, CodeHostWrites, CommitId, FileName, Lost, Mark,
     MarkName, MarkerEdit, MergeHow, NewChange, NewRelease, Outcome, Passing, Proposal,
     ProposalPart, Refusal, ReleaseId, RepoPath, Scope, Sent, Sha256, Status, StatusState, Sum,
-    TagName, Takeover, laws,
+    Secret, TagName, Takeover, laws,
 };
 
 use super::super::code_host::recent::{release_path, releases_path};
@@ -26,8 +26,9 @@ use super::super::code_host::{branch_question, change_query, change_vars};
 use super::super::code_host_writes::written;
 use super::super::code_host_writes::{Op, PROPOSE, PULL, ProposeAsk, PullAsk, UPLOADS, scope_may};
 use super::super::replay::{Heard, Player, Step};
+use crate::Method;
 use super::super::site::GitHub;
-use super::super::wire::Fault;
+use super::super::wire::{Ask, Fault, Live, Wire, whole_url};
 use super::super::words::mark_name;
 use super::code_host_reads::who;
 use super::issues::{WEB, all_played, fault, played, status};
@@ -177,11 +178,17 @@ pub(super) fn own(oid: &str) -> String {
     shape(oid, &written(MESSAGE), TREE, &[BASE])
 }
 
-/// A pull request from the branch, as the proposal's question gives it,
-/// with its one commit.
+/// A pull request from the branch into `main`, of the proposal's title
+/// and body, as the proposal's question gives it, with its one commit.
 pub(super) fn pull_node(n: u64, state: &str, head: &str, one: &str) -> String {
+    pull_node_into(n, state, head, one, "main")
+}
+
+/// A pull request as `pull_node`, into `base`.
+pub(super) fn pull_node_into(n: u64, state: &str, head: &str, one: &str, base: &str) -> String {
     format!(
-        r#"{{"number":{n},"state":"{state}","isCrossRepository":false,"headRefOid":"{head}","url":"{WEB}/pull/{n}","commits":{{"totalCount":1,"nodes":[{{"commit":{one}}}]}}}}"#
+        r#"{{"number":{n},"state":"{state}","isCrossRepository":false,"headRefOid":"{head}","baseRefName":"{base}","title":{},"body":"A bump.","url":"{WEB}/pull/{n}","commits":{{"totalCount":1,"nodes":[{{"commit":{one}}}]}}}}"#,
+        quoted(MESSAGE)
     )
 }
 
@@ -487,7 +494,9 @@ fn propose_pressed_twice_answers_the_open_pull_request() {
 }
 
 /// An open pull request from the branch of anything else is
-/// `Refused(Exists)`, whatever the takeover, and nothing is made.
+/// `Refused(Exists)`, whatever the takeover. Its commit is on the base
+/// with the proposal's message, so only its tree tells it: the tree is
+/// made, and nothing more.
 #[test]
 fn an_open_pull_request_of_another_commit_is_refused() {
     let tip = sha(0xd1);
@@ -511,6 +520,105 @@ fn an_open_pull_request_of_another_commit_is_refused() {
         stop,
         Some((ProposalPart::Branch, Outcome::Refused(Refusal::Exists)))
     );
+}
+
+/// An open pull request the read alone tells is not the proposal's is
+/// `Refused(Exists)` with nothing sent: its commit of another message, or
+/// the proposal's own commit in a pull request into another base.
+#[test]
+fn an_open_pull_request_the_read_rules_out_is_refused_with_nothing_sent() {
+    let (tip, c) = (sha(0xd2), sha(0xc3));
+    let theirs = shape(&tip, "Another change", TREE, &[BASE]);
+    let (site, player) = host_site(
+        vec![
+            propose_step(
+                "bump-1",
+                Some(&theirs),
+                &[pull_node(9, "OPEN", &tip, &theirs)],
+            ),
+            propose_step(
+                "bump-2",
+                Some(&own(&c)),
+                &[pull_node_into(10, "OPEN", &c, &own(&c), "release")],
+            ),
+        ],
+        &[],
+    );
+    let (_, files) = fixture();
+    let mut h = writes(&site, Scope::Full);
+    for name in ["bump-1", "bump-2"] {
+        let stop = h
+            .propose(&proposal(name), &files)
+            .expect_err("refused")
+            .stopped;
+        assert_eq!(
+            stop,
+            Some((ProposalPart::Branch, Outcome::Refused(Refusal::Exists))),
+            "{name}"
+        );
+    }
+    all_played(&player);
+}
+
+/// A branch that cannot be the proposal's own, with no pull request that
+/// could answer, is refused by `Takeover::Never` with nothing sent.
+#[test]
+fn a_branch_never_taken_over_is_refused_with_nothing_sent() {
+    let tip = sha(0xd3);
+    let theirs = shape(&tip, "Another change", OTHER_TREE, &[BASE]);
+    let (site, player) = host_site(vec![propose_step("bump-1", Some(&theirs), &[])], &[]);
+    let (_, files) = fixture();
+    let p = Proposal {
+        takeover: Takeover::Never,
+        ..proposal("bump-1")
+    };
+    let stop = writes(&site, Scope::Full)
+        .propose(&p, &files)
+        .expect_err("refused")
+        .stopped;
+    all_played(&player);
+    assert_eq!(
+        stop,
+        Some((ProposalPart::Branch, Outcome::Refused(Refusal::Exists)))
+    );
+}
+
+/// GitHub gives a commit's message back without its last line end. The
+/// proposal's own commit is still told: pressed twice, the open pull
+/// request; merged, the merged one; a branch at it with no pull request
+/// gets its pull request.
+#[test]
+fn githubs_message_without_its_line_end_is_still_the_proposals_own() {
+    let as_github = |c: &str| shape(c, MESSAGE, TREE, &[BASE]);
+    let (one, two, three) = (sha(0xe1), sha(0xe2), sha(0xe3));
+    let (site, player) = host_site(
+        vec![
+            propose_step(
+                "bump-1",
+                Some(&as_github(&one)),
+                &[pull_node(7, "OPEN", &one, &as_github(&one))],
+            ),
+            tree_step(),
+            propose_step(
+                "bump-2",
+                None,
+                &[pull_node(8, "MERGED", &two, &as_github(&two))],
+            ),
+            tree_step(),
+            propose_step("bump-3", Some(&as_github(&three)), &[]),
+            tree_step(),
+            opened_step("bump-3", MESSAGE, opened(9, &three)),
+        ],
+        &[],
+    );
+    let (_, files) = fixture();
+    let mut h = writes(&site, Scope::Full);
+    for (name, n, c) in [("bump-1", 7, &one), ("bump-2", 8, &two), ("bump-3", 9, &three)] {
+        let got = h.propose(&proposal(name), &files).expect(name);
+        assert_eq!(got.change.id, no(n), "{name}");
+        assert_eq!(got.head, commit(c), "{name}");
+    }
+    all_played(&player);
 }
 
 /// A pull request that may have been opened is looked for by the new
@@ -1045,6 +1153,120 @@ fn a_release_write_refuses_what_it_cannot_make() {
         Err(Outcome::NotFound)
     );
     all_played(&player);
+}
+
+/// A tag or a status at a commit GitHub does not hold is `NotFound`, as
+/// tehas-ports' fake answers it.
+#[test]
+fn a_tag_or_a_status_at_a_commit_github_lacks_is_not_found() {
+    let at = sha(0xf1);
+    let (site, player) = host_site(
+        vec![
+            tag_step("v2.0.0", None),
+            rest(
+                "POST",
+                format!("{REPO_PATH}/git/refs"),
+                Some(json!({ "ref": "refs/tags/v2.0.0", "sha": at }).to_string()),
+                status(422, r#"{"message":"Object does not exist"}"#),
+            ),
+            rest(
+                "POST",
+                format!("{REPO_PATH}/statuses/{at}"),
+                Some(
+                    json!({ "state": "success", "context": "tehas/plugin", "description": "" })
+                        .to_string(),
+                ),
+                status(422, &format!(r#"{{"message":"No commit found for SHA: {at}"}}"#)),
+            ),
+        ],
+        &[],
+    );
+    let mut h = writes(&site, Scope::Full);
+    assert_eq!(
+        h.tag(&TagName::new("v2.0.0").unwrap(), &commit(&at)),
+        Err(Outcome::NotFound)
+    );
+    let passed = Status {
+        name: "tehas/plugin".to_owned(),
+        state: StatusState::Passed,
+        about: String::new(),
+        link: None,
+    };
+    assert_eq!(
+        h.set_status(&commit(&at), &passed),
+        Err(Outcome::NotFound)
+    );
+    all_played(&player);
+}
+
+/// No reader takes markers from release notes, so notes that quote a
+/// marker's form go as written.
+#[test]
+fn release_notes_that_quote_a_marker_go_as_written() {
+    let notes = "Markers read like `<!-- tehas:x -->`.\n<!-- tehas:attempts 2 -->\n";
+    let (site, player) = host_site(
+        vec![
+            tag_step("v1.3.0", Some(&sha(0xc1))),
+            releases_step(&[]),
+            rest(
+                "POST",
+                format!("{REPO_PATH}/releases"),
+                Some(
+                    json!({ "tag_name": "v1.3.0", "name": "v1.3.0", "body": notes, "draft": true, "prerelease": false })
+                        .to_string(),
+                ),
+                status(201, &release_json(77, "v1.3.0", true, "")),
+            ),
+        ],
+        &[],
+    );
+    let new = NewRelease {
+        tag: TagName::new("v1.3.0").unwrap(),
+        title: "v1.3.0".to_owned(),
+        notes: Body::Text(notes.to_owned()),
+        draft: true,
+        prerelease: false,
+    };
+    let made = writes(&site, Scope::Full).new_release(&new).expect("made");
+    assert_eq!(made.id, ReleaseId::new("77"));
+    all_played(&player);
+}
+
+/// A whole URL off the site's upload host is not sent, credential or
+/// not: only one under the root's upload host goes out.
+#[test]
+fn a_whole_url_off_the_upload_host_is_not_sent() {
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let wire = Wire::Live(Live {
+        http: crate::Http::new("industry-test"),
+        api: "http://127.0.0.1:1".to_owned(),
+        rt: rt.handle().clone(),
+    });
+    for path in [
+        "https://elsewhere.example/repos/acme/web/releases/1/assets?name=x",
+        "http://127.0.0.1:1.elsewhere.example/x",
+        "http://127.0.0.1:10/x",
+    ] {
+        let mut ask = Ask::new(Method::POST, path);
+        ask.token = Some(Secret::new("ghs_nottobesent"));
+        assert_eq!(
+            wire.send(&ask, soon()).map(|_| ()),
+            Err(Fault::Unbuilt),
+            "{path}"
+        );
+    }
+    // Under the root's upload host (a stand-in's is its root): sent, and
+    // no one listens there.
+    let ask = Ask::new(Method::POST, "http://127.0.0.1:1/repos/acme/web/releases/1/assets");
+    assert_ne!(wire.send(&ask, soon()).map(|_| ()), Err(Fault::Unbuilt));
+    assert_eq!(
+        whole_url("https://api.github.com", "https://uploads.github.com/x"),
+        Ok("https://uploads.github.com/x".to_owned())
+    );
+    assert_eq!(
+        whole_url("https://api.github.com", "https://uploads.github.com.example/x"),
+        Err(Fault::Unbuilt)
+    );
 }
 
 // ----- the site's read cache -----

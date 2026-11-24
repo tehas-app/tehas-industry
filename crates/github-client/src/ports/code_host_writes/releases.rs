@@ -69,10 +69,8 @@ impl Handle {
     /// tag twice is the same release. A tag the project lacks is
     /// `NotFound`, as tehas-ports' fake answers it.
     pub(super) fn new_release_of(&mut self, new: &NewRelease) -> Got<Posted<ReleaseId>> {
+        // No reader takes markers from release notes: they go as written.
         let notes = text_of(&new.notes)?;
-        if super::super::marker_write::foreign_text(notes) {
-            return Err(super::super::ticket_writes::invalid());
-        }
         if self.tag_commit(&new.tag).map_err(unsent)?.is_none() {
             return Err(Outcome::NotFound);
         }

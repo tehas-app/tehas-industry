@@ -14,6 +14,7 @@ use tehas_ports::{
     StatusState, TagName, laws,
 };
 
+use super::super::code_host_writes::same_message;
 use super::super::replay::{Hook, Step};
 use super::super::site::GitHub;
 use super::host_writes::*;
@@ -105,13 +106,23 @@ fn case_steps(k: u64, c: &Case) -> Vec<Step> {
         Step::Hook(Hook::Leave),
         branch_step(&name, Some(&c.tip)),
         propose_step(&name, Some(&left), &pulls),
-        tree_step(),
     ];
+    // A commit on the base with the proposal's message may be its own:
+    // only the tree tells, so it is made before the takeover is asked.
+    // Any other is asked of from the read alone, the tree made only for a
+    // move.
+    let may_be_own = c.open || (c.parents == [BASE] && same_message(c.message, MESSAGE));
+    if may_be_own {
+        steps.push(tree_step());
+    }
     if let Some((ahead, behind)) = c.ahead {
         steps.push(compare_step(&c.tip, ahead, behind));
     }
     let new = sha(0x200 + k);
     if c.moves {
+        if !may_be_own {
+            steps.push(tree_step());
+        }
         steps.push(commit_step(&new));
         steps.push(branch_moved_step(&name, &new));
         steps.push(opened_step(&name, MESSAGE, opened(10 + k, &new)));

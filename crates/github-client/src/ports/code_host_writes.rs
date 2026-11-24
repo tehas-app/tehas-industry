@@ -21,7 +21,9 @@
 //!   bytes do not match its sum (`Refused(Invalid)`).
 //! - The read before a write asks what the write needs, in one GraphQL
 //!   question with its arguments as variables, so a write already made is
-//!   done with nothing sent, and a lost race is named before sending.
+//!   done with nothing sent, and a lost race is named before sending. A
+//!   proposal alone makes its tree first, when the read cannot tell its
+//!   own commit without it (`propose`).
 //! - Every request a write sends goes out through `Handle::send_ask`,
 //!   which tells the site's read cache before and after it
 //!   (`board_cache::around`), and its body is a typed struct sent as JSON
@@ -38,9 +40,10 @@
 mod propose;
 mod releases;
 
+pub(crate) use releases::upload_root;
 #[cfg(test)]
 pub(crate) use {
-    propose::{PROPOSE, ProposeAsk, written},
+    propose::{PROPOSE, ProposeAsk, same_message, written},
     releases::UPLOADS,
 };
 
@@ -313,6 +316,12 @@ struct SaidError {
 /// GitHub's message in a 404 to taking off a label the pull request does
 /// not carry. Any other 404 is the pull request or the project gone.
 const NO_LABEL: &str = "Label does not exist";
+
+/// GitHub's 422 to a ref made at a commit it does not hold.
+const NO_OBJECT: &str = "Object does not exist";
+
+/// GitHub's 422 to a status set on a commit it does not hold.
+const NO_COMMIT: &str = "No commit found for SHA";
 
 /// GitHub's words in a 422 to a pull request opened from a branch that
 /// already has an open one.
@@ -832,7 +841,14 @@ impl Handle {
             name: &qualified,
             sha: at.as_str(),
         };
-        let sent = self.judged_write(Method::POST, path, &body).and_then(|a| {
+        let asked = Asked::of(&Method::POST, &path, false);
+        let sent = self.send_write(Method::POST, path, &body).and_then(|a| {
+            // A commit GitHub does not hold: `NotFound`, as tehas-ports'
+            // fake answers it.
+            if a.status == 422 && says(&a, NO_OBJECT) {
+                return Err(Outcome::NotFound);
+            }
+            self.judged(&a, asked)?;
             let made: RefMade = read(&a.body)?;
             if made.object.sha.eq_ignore_ascii_case(at.as_str()) {
                 Ok(())
@@ -865,7 +881,14 @@ impl Handle {
             description: cut_to(&status.about, ABOUT_MAX),
             target_url: status.link.as_ref().map(WebLink::as_str),
         };
-        let answer = self.judged_write(Method::POST, path, &body)?;
+        let asked = Asked::of(&Method::POST, &path, false);
+        let answer = self.send_write(Method::POST, path, &body)?;
+        // A commit GitHub does not hold: `NotFound`, as tehas-ports' fake
+        // answers it.
+        if answer.status == 422 && says(&answer, NO_COMMIT) {
+            return Err(Outcome::NotFound);
+        }
+        self.judged(&answer, asked)?;
         let made: StatusMade = read(&answer.body)?;
         if made.context != status.name || made.state != body.state {
             return Err(INCONSISTENT);

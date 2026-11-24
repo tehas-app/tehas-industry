@@ -16,6 +16,7 @@ use std::time::Instant;
 use tehas_ports::Secret;
 use tokio::runtime::Handle;
 
+use super::code_host_writes::upload_root;
 use super::replay::{Hook, Player, Recorder};
 use crate::{Answer, Bytes, Full, Http, Method, Request, header};
 
@@ -163,15 +164,25 @@ impl Wire {
     }
 }
 
+/// The URL `path` names for a site at API root `api`: a path under the
+/// root, or a whole URL under the root's upload host (`upload_root`), as a
+/// release file's upload names. Any other whole URL is `Unbuilt`, nothing
+/// sent, so the credential goes to the site's own hosts alone.
+pub(crate) fn whole_url(api: &str, path: &str) -> Result<String, Fault> {
+    if path.starts_with('/') {
+        return Ok(format!("{api}{path}"));
+    }
+    let uploads = format!("{}/", upload_root(api));
+    if path.starts_with(&uploads) {
+        Ok(path.to_owned())
+    } else {
+        Err(Fault::Unbuilt)
+    }
+}
+
 impl Live {
     fn send(&self, ask: &Ask, within: std::time::Duration) -> Result<Answer, Fault> {
-        // Only an upload names a whole URL, one `upload_root` built from
-        // the API root, so the credential goes to GitHub's own hosts.
-        let url = if ask.path.starts_with("https://") || ask.path.starts_with("http://") {
-            ask.path.clone()
-        } else {
-            format!("{}{}", self.api, ask.path)
-        };
+        let url = whole_url(&self.api, &ask.path)?;
         let mut req = self
             .http
             .request(ask.method.clone(), &url, "application/vnd.github+json")

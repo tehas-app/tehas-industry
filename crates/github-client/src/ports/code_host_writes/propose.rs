@@ -3,20 +3,27 @@
 //!
 //! One GraphQL question reads first (`PROPOSE`): the branch's head commit,
 //! the base commit and its tree, and the pull requests from the branch,
-//! newest first, each with its commits. Then the tree is made, from the
-//! base's tree and the files (`POST git/trees`; a file that is not UTF-8
-//! goes first as a blob), so the proposal's own commit can be told by its
-//! tree. Each file is written as a plain file (mode 100644), as the
-//! workshop's bump writes them today.
+//! newest first, each with its commits, base, title and body. What the
+//! read alone decides is decided there, with nothing sent: an open pull
+//! request that cannot be the proposal's, and a branch `takeover` does not
+//! let move when no pull request could be the proposal's. Otherwise the
+//! tree is made, from the base's tree and the files (`POST git/trees`; a
+//! file that is not UTF-8 goes first as a blob), so the proposal's own
+//! commit can be told by its tree: a proposal pressed twice makes its tree
+//! again, unreferenced, and sends nothing more. Each file is written as a
+//! plain file (mode 100644), as the workshop's bump writes them today.
 //!
-//! "The same inputs" is read as the same commit: one parent, the base; the
-//! tree of the base and the files; the message as `propose` writes it (the
-//! message and one line end). So:
-//! - an open pull request from the branch whose one commit is that is the
-//!   answer, with nothing more sent: pressed twice, the open pull request,
-//!   never a second; an open pull request of anything else is
-//!   `Refused(Exists)`;
-//! - a merged one whose one commit is that is the answer too;
+//! "The same inputs" is read as the same commit and the same change: one
+//! parent, the base; the tree of the base and the files; the message as
+//! `propose` writes it (the message and one line end), compared once the
+//! spaces, tabs and line ends at the end are taken off, as GitHub gives a
+//! message back without its last line end; and a pull request into the
+//! change's base, of its title and of the body `propose` writes, its body
+//! compared the same way. So:
+//! - an open pull request from the branch that is that is the answer, with
+//!   only the tree sent: pressed twice, the open pull request, never a
+//!   second; an open pull request of anything else is `Refused(Exists)`;
+//! - a merged one that is that is the answer too;
 //! - a branch at that commit with no pull request at it (an earlier ask
 //!   that stopped before its pull request) gets its pull request;
 //! - a branch at that commit whose pull request was closed unmerged moves
@@ -55,7 +62,7 @@ use super::{OpenBody, Opened, RefBody, RefMade, blob, change_body, commit_id, ma
 use crate::{Method, encoded};
 
 /// The question `propose` reads first.
-pub(crate) const PROPOSE: &str = "query($owner: String!, $name: String!, $ref: String!, $branch: String!, $base: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid ... on Commit { message tree { oid } parents(first: 2) { totalCount nodes { oid } } } } } base: object(expression: $base) { oid ... on Commit { tree { oid } } } pullRequests(headRefName: $branch, first: 100, states: [OPEN, CLOSED, MERGED], orderBy: {field: CREATED_AT, direction: DESC}) { totalCount nodes { number state isCrossRepository headRefOid url commits(first: 2) { totalCount nodes { commit { oid message tree { oid } parents(first: 2) { totalCount nodes { oid } } } } } } } } }";
+pub(crate) const PROPOSE: &str = "query($owner: String!, $name: String!, $ref: String!, $branch: String!, $base: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid ... on Commit { message tree { oid } parents(first: 2) { totalCount nodes { oid } } } } } base: object(expression: $base) { oid ... on Commit { tree { oid } } } pullRequests(headRefName: $branch, first: 100, states: [OPEN, CLOSED, MERGED], orderBy: {field: CREATED_AT, direction: DESC}) { totalCount nodes { number state isCrossRepository headRefOid baseRefName title body url commits(first: 2) { totalCount nodes { commit { oid message tree { oid } parents(first: 2) { totalCount nodes { oid } } } } } } } } }";
 
 /// The variables of `PROPOSE`.
 #[derive(Serialize)]
@@ -125,6 +132,9 @@ struct PullNode {
     state: String,
     is_cross_repository: bool,
     head_ref_oid: String,
+    base_ref_name: String,
+    title: String,
+    body: String,
     url: String,
     commits: Page<CommitNode>,
 }
@@ -223,13 +233,22 @@ impl Shape {
         }
     }
 
-    /// Whether this commit is the proposal's own: one parent, the base,
-    /// the tree, and the message as `propose` writes it.
-    fn is(&self, base: &str, tree: &str, message: &str) -> bool {
+    /// Whether this commit may be the proposal's own, as far as the read
+    /// alone tells: one parent, the base, and the message as `propose`
+    /// writes it. GitHub gives a message back without its last line end.
+    fn may_be(&self, base: &str, message: &str) -> bool {
         self.one_parent()
             .is_some_and(|p| p.eq_ignore_ascii_case(base))
-            && self.tree.as_ref().is_some_and(|t| t.oid == tree)
-            && self.message.as_deref() == Some(message)
+            && self
+                .message
+                .as_deref()
+                .is_some_and(|m| same_message(m, message))
+    }
+
+    /// Whether this commit is the proposal's own: as `may_be`, and of the
+    /// tree.
+    fn is(&self, base: &str, tree: &str, message: &str) -> bool {
+        self.may_be(base, message) && self.tree.as_ref().is_some_and(|t| t.oid == tree)
     }
 }
 
@@ -244,6 +263,20 @@ impl PullNode {
             [Some(c)] if c.commit.oid.eq_ignore_ascii_case(&self.head_ref_oid) => Some(&c.commit),
             _ => None,
         }
+    }
+
+    /// Whether this pull request is the proposal's change: into its base,
+    /// of its title, and of the body `propose` writes.
+    fn fits(&self, p: &Proposal, body: &str) -> bool {
+        self.base_ref_name == p.change.base.as_str()
+            && self.title == p.change.title
+            && same_message(&self.body, body)
+    }
+
+    /// Whether this pull request may be the proposal's, as far as the read
+    /// alone tells.
+    fn may_be(&self, p: &Proposal, base: &str, body: &str, message: &str) -> bool {
+        self.fits(p, body) && self.one_commit().is_some_and(|c| c.may_be(base, message))
     }
 
     fn proposed(&self) -> Got<Proposed> {
@@ -285,20 +318,39 @@ impl Handle {
         }
         let message = written(&p.message);
         let found = self.propose_read(p).map_err(|o| first(unsent(o)))?;
+        let may_be = |x: &PullNode| x.may_be(p, &found.base, &body, &message);
+        let open = found.pulls.iter().find(|x| x.state == "OPEN");
+        if open.is_some_and(|x| !may_be(x)) {
+            return Err(first(Outcome::Refused(Refusal::Exists)));
+        }
+        let merged_may_be = found
+            .pulls
+            .iter()
+            .any(|x| x.state == "MERGED" && may_be(x));
+        // A branch no pull request could answer for, and that cannot be the
+        // proposal's own: `takeover` decides from reads alone.
+        let mut asked = false;
+        if let Some(tip) = &found.tip
+            && open.is_none()
+            && !merged_may_be
+            && !tip.may_be(&found.base, &message)
+        {
+            self.may_move(p, tip, &found.base).map_err(first)?;
+            asked = true;
+        }
         let tree = self
             .make_tree(&found.base_tree, &bytes)
             .map_err(|o| stopped(ProposalPart::Commit, Vec::new(), o))?;
         let own = |c: &Shape| c.is(&found.base, &tree, &message);
-        if let Some(open) = found.pulls.iter().find(|x| x.state == "OPEN") {
+        if let Some(open) = open {
             return match open.one_commit() {
                 Some(c) if own(c) => open.proposed().map_err(first),
                 _ => Err(first(Outcome::Refused(Refusal::Exists))),
             };
         }
-        let merged = found
-            .pulls
-            .iter()
-            .find(|x| x.state == "MERGED" && x.one_commit().is_some_and(own));
+        let merged = found.pulls.iter().find(|x| {
+            x.state == "MERGED" && x.fits(p, &body) && x.one_commit().is_some_and(own)
+        });
         if let Some(m) = merged {
             return m.proposed().map_err(first);
         }
@@ -323,7 +375,7 @@ impl Handle {
                 commit_id(&tip.oid).map_err(first)?
             }
             Some(tip) => {
-                if !own(tip) {
+                if !own(tip) && !asked {
                     self.may_move(p, tip, &found.base).map_err(first)?;
                 }
                 let head = self
