@@ -164,7 +164,7 @@ mod tests {
 
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
-        Actor, Attachment, AttachmentId, Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo,
+        Actor, At, Attachment, AttachmentId, Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo,
         BlueprintWrites, Blueprints, Board, Bound, Caller, ChangeToken, Cite, Cites, CodeHost,
         CodeHostWrites, Comment, CommentId, Cursor, Depth, Did, Edit, Got, Identity, MarkName,
         Marker, MarkerEdit, MeterRow, NewBlueprint, Posted, Realm, Report, Reports, Revision,
@@ -177,7 +177,7 @@ mod tests {
 
     /// The fake's site, naming and citing marks as this adapter does, so
     /// the ports' laws of marks run against the adapter's words.
-    struct Named(FakeSite);
+    struct Named(Arc<dyn Site>);
 
     impl Site for Named {
         fn realms(&self) -> &[Realm] {
@@ -220,6 +220,9 @@ mod tests {
         }
         fn mark_name(&self, mark: &Mark) -> String {
             mark_name(mark)
+        }
+        fn until(&self, until: At) -> Arc<dyn Site> {
+            Arc::new(Named(self.0.until(until)))
         }
     }
 
@@ -346,7 +349,7 @@ mod tests {
     fn every_mark_names_a_word() {
         for w in [World::same_item(), World::split()] {
             ok(laws::marks::every_mark_names_a_word(
-                &Named(FakeSite::new(&w)),
+                &Named(Arc::new(FakeSite::new(&w))),
                 &project(),
             ));
         }
@@ -360,7 +363,7 @@ mod tests {
                 _ => 101,
             };
             let w = w.blueprint(no, |b| b.title("a plan"));
-            let site = Named(FakeSite::new(&w));
+            let site = Named(Arc::new(FakeSite::new(&w)));
             let mut h = site.blueprint_writes(&Actor::Ours(Scope::Full), C).unwrap();
             let no = BlueprintNo::new(no).unwrap();
             for m in laws::marks::factory_marks().iter().chain(&project()) {

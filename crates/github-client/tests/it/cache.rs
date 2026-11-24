@@ -207,11 +207,10 @@ fn past_the_most_kept_the_oldest_etag_goes() {
 
 #[tokio::test]
 async fn a_read_that_began_while_a_write_was_out_is_not_served_after_it() {
+    let gate = fake_github::Gate::shut();
     let fake = fake_github::start(fake_github::Script {
         options: json!({"repository": {"issueTypes": {"nodes": [{"id": "T1", "name": "Bug"}]}}}),
-        // Long enough that the read below ends while the write is out, on
-        // a machine with more work than cores; the test waits it once.
-        write_delay_ms: 3000,
+        write_gate: Some(gate.clone()),
         ..Default::default()
     });
     let c = std::sync::Arc::new(client(&fake));
@@ -232,17 +231,14 @@ async fn a_read_that_began_while_a_write_was_out_is_not_served_after_it() {
             .await
         })
     };
-    // The write is out: a read now may see the repository before it.
-    while !fake.requests().iter().any(|r| r.contains("/labels")) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // The write is out, held by the fake until the gate opens: a read now
+    // may see the repository before it.
+    gate.holding().await;
     c.graphql_kept("acme/acme-web", types_query(), name, max)
         .await
         .unwrap();
-    assert!(
-        !writer.is_finished(),
-        "the read ended after the write came back, so this run checked nothing"
-    );
+    assert!(!writer.is_finished(), "the gate holds the write");
+    gate.open();
     writer.await.unwrap().unwrap();
     c.graphql_kept("acme/acme-web", types_query(), name, max)
         .await
