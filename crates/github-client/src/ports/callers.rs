@@ -42,9 +42,6 @@ pub const OM: Caller = Caller::new("industry.om");
 /// upgrade's release read, a laptop's bootstrap. Public because the host's
 /// commands name it (slice 22b).
 pub const HOST: Caller = Caller::new("industry-host.command");
-/// The fleet's laptop tool: its release check and its pull request.
-/// Public because the fleet names it (slice 22b).
-pub const FLEET: Caller = Caller::new("fleet.report");
 
 /// Every caller name, for the test that keeps them apart.
 pub(crate) const ALL: &[Caller] = &[
@@ -61,5 +58,4 @@ pub(crate) const ALL: &[Caller] = &[
     LOOP,
     OM,
     HOST,
-    FLEET,
 ];

@@ -442,7 +442,7 @@ fn stop_waiting_sends_one_mutation_and_an_absent_wait_is_done() {
 
 // add_part and remove_part.
 
-fn parts_step(p: (u64, Option<u64>), c: (u64, Option<u64>)) -> Step {
+pub(super) fn parts_step(p: (u64, Option<u64>), c: (u64, Option<u64>)) -> Step {
     let field = |(n, up): (u64, Option<u64>)| {
         node(n, &format!(r#""id":"I_{n}","parent":{}"#, parent_of(up)))
     };
@@ -474,7 +474,7 @@ fn add_part_reads_both_then_sends_one_mutation_whose_answer_names_the_parent() {
 }
 
 #[test]
-fn add_part_already_there_is_done_and_another_parents_child_exists() {
+fn add_part_already_there_is_done_and_another_parents_child_is_invalid() {
     let (site, player) = played(vec![
         parts_step((7, None), (8, Some(7))),
         parts_step((7, None), (8, Some(9))),
@@ -483,7 +483,7 @@ fn add_part_already_there_is_done_and_another_parents_child_exists() {
     h.add_part(&key(7), &key(8)).expect("done");
     assert_eq!(
         h.add_part(&key(7), &key(8)),
-        Err(Outcome::Refused(Refusal::Exists))
+        Err(Outcome::Refused(Refusal::Invalid))
     );
     assert_eq!(h.add_part(&key(7), &key(7)), Err(cycle()));
     all_played(&player);

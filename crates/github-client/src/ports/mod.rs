@@ -70,8 +70,9 @@
 //! Slice 22b: `command_site` and `on_own_runtime`, the site and the bridge
 //! of a program that runs and exits (a host command, the fleet's laptop
 //! tool), acting as the App, the operator or no one (`Reach`); the
-//! operator's arm of the code host's writes, `open_change`; and the
-//! App's setup (`crate::setup`), which is not a port.
+//! operator's arm of the code host's writes, `open_change`, which slice
+//! 23's preparation took back with the fleet's pull request; and the App's
+//! setup (`crate::setup`), which is not a port.
 //!
 //! Slice 17, the workshop's ticket page and press: `person_site`, the site
 //! of a program that acts as the App and as its signed-in people, and
@@ -150,8 +151,8 @@ pub(crate) use wire::Fault;
 pub use board::KeptReads;
 pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime};
 pub use callers::{
-    ENGINEER, FILE_ISSUE, FLEET, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM,
-    WORKSHOP_ACHIEVEMENTS, WORKSHOP_PAGE, WORKSHOP_SYNC,
+    ENGINEER, FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
+    WORKSHOP_PAGE, WORKSHOP_SYNC,
 };
 pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use gh_login::{GH_BOUND, GhLogin, api_root};

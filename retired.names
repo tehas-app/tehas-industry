@@ -1142,3 +1142,17 @@ Gh::ambient	I4 slice 16
 github::app(	I4 slice 22c
 github::blocking(	I4 slice 22c
 concierge::public(	I4 slice 22c
+
+# I4 slice 23's preparation: industry-fleet's release check and rollout pull
+# request, which no command called since d45bf22f and 1.0 shipped without,
+# go with the fleet's code host site and github-client's caller for it; a
+# rollout's pull request is a 2.1 feature on the ports.
+fleet::github::check	I4 slice 23 prep
+\bmay_roll_out\b	I4 slice 23 prep
+\bNotLatest\b	I4 slice 23 prep
+\bBadLatest\b	I4 slice 23 prep
+\bNoAsset\b	I4 slice 23 prep
+\bopen_pull_request\b	I4 slice 23 prep
+\bPullOutcome\b	I4 slice 23 prep
+\bPullError\b	I4 slice 23 prep
+ports::FLEET	I4 slice 23 prep

@@ -1,26 +1,36 @@
-//! `CodeHost::activity` on GitHub (I4 slice 16): a pull request's
+//! `CodeHost::activity` on GitHub (I4 slice 16, and its follow-up on
+//! tehas-84's ruling, the same as tehas's own adapter's): a pull request's
 //! timeline, the newest `n` of it in one GraphQL question, for the
 //! millwright's stale read, which asks `Window::Last(50)` of each of a
 //! factory's open pull requests through `Board::open_changes`.
 //!
-//! What it holds to:
-//! - the timeline's kinds a person or a tool touches a pull request with,
-//!   as 1.x's stale read asked them: a commit, a review, a comment, a mark
-//!   on or off, a merge, a close, a reopen, a forced push, a draft turned
-//!   ready or back, an assignment and a cross reference. The last four
-//!   have no word in the ports and are `ChangeHappened::Unknown`, with
-//!   who and when kept, so a touch is never lost for its kind;
+//! The adapter's reading of the ports' contract (Decided 124 and 126):
+//! - every kind of item the timeline holds is given (no `itemTypes`
+//!   filter): a commit, a review, a comment, a mark on or off, a merge, a
+//!   close, a reopen and a forced push in the ports' words, and every
+//!   other kind `ChangeHappened::Unknown`, with who and when as far as
+//!   GitHub names them, so a touch is never lost for its kind;
+//! - two items alone are left out, each by a decision that names it: a
+//!   review still pending, which no one else sees yet, and a mark event
+//!   whose label is gone, which names no mark;
 //! - a commit is `Pushed` at its commit time, which is also `committed`:
 //!   GitHub's timeline names no push time for it;
-//! - every event has a time, or the answer is `Unread(Malformed)`;
-//! - `Window::Last(n)` up to a page of a hundred, `more` when the
-//!   timeline holds more than it gave. A wider window, or `Whole`, is
-//!   `Refused(Unsupported)` before any request, the stricter reading, until
-//!   a caller needs it;
+//! - an item GitHub gives no time for (a review thread, a commit's comment
+//!   thread, a revision marker, a kind this question asks nothing of) takes
+//!   the time of the next dated item in the list, else of the previous
+//!   one: never a time later than a real event after it. The list's own
+//!   order orders the events, never their times (Decided 126). A read in
+//!   which no item has a time is `Unread(Malformed)`;
+//! - `Window::Last(n)` up to a page of a hundred, `more` when the timeline
+//!   holds more than it gave, the items left out among them. A wider
+//!   window, or `Whole`, is `Refused(Unsupported)` before any request, the
+//!   stricter reading, until a caller needs it;
 //! - every account by `account_of`, with the site's bot id (the Ours rule).
 
 use serde::{Deserialize, Serialize};
-use tehas_ports::{ChangeEvent, ChangeHappened, ChangeNo, Outcome, Refusal, Took, Unread, Window};
+use tehas_ports::{
+    Account, At, ChangeEvent, ChangeHappened, ChangeNo, Outcome, Refusal, Took, Unread, Window,
+};
 
 use super::super::identity::account_of;
 use super::super::issue_reads::ACCOUNT;
@@ -31,29 +41,61 @@ use super::changes::{at, malformed};
 /// The most events one question gives.
 const PAGE: u32 = 100;
 
-/// The timeline's kinds the question asks, GitHub's item types.
-const KINDS: &str = "PULL_REQUEST_COMMIT, PULL_REQUEST_REVIEW, ISSUE_COMMENT, LABELED_EVENT, \
-     UNLABELED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, \
-     READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ASSIGNED_EVENT, CROSS_REFERENCED_EVENT";
+/// The timeline's kinds this question asks who and when of, beside the
+/// commit, the review, the comment and the two mark events, which it asks
+/// more of: each has a time and an actor. Any other kind comes back with
+/// its name alone, and is given as `Unknown` with no account.
+const ACTORED: [&str; 34] = [
+    "AssignedEvent",
+    "UnassignedEvent",
+    "ClosedEvent",
+    "ReopenedEvent",
+    "MergedEvent",
+    "MilestonedEvent",
+    "DemilestonedEvent",
+    "RenamedTitleEvent",
+    "ReviewRequestedEvent",
+    "ReviewRequestRemovedEvent",
+    "ReviewDismissedEvent",
+    "HeadRefForcePushedEvent",
+    "HeadRefDeletedEvent",
+    "HeadRefRestoredEvent",
+    "BaseRefForcePushedEvent",
+    "BaseRefChangedEvent",
+    "ReadyForReviewEvent",
+    "ConvertToDraftEvent",
+    "CrossReferencedEvent",
+    "ReferencedEvent",
+    "MentionedEvent",
+    "SubscribedEvent",
+    "UnsubscribedEvent",
+    "LockedEvent",
+    "UnlockedEvent",
+    "DeployedEvent",
+    "AutoMergeEnabledEvent",
+    "AutoMergeDisabledEvent",
+    "PinnedEvent",
+    "UnpinnedEvent",
+    "MarkedAsDuplicateEvent",
+    "UnmarkedAsDuplicateEvent",
+    "AddedToProjectEvent",
+    "RemovedFromProjectEvent",
+];
 
-/// The question of a pull request's newest `$last` events.
+/// The question of a pull request's newest `$last` items, of every kind.
 pub(crate) fn activity_query() -> String {
     let actor = format!("createdAt actor {{ {ACCOUNT} }}");
+    let actored: String = ACTORED
+        .iter()
+        .map(|kind| format!(" ... on {kind} {{ {actor} }}"))
+        .collect();
     format!(
-        "query($owner: String!, $name: String!, $number: Int!, $last: Int!) {{ repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{ number timelineItems(last: $last, itemTypes: [{KINDS}]) {{ totalCount nodes {{ __typename \
+        "query($owner: String!, $name: String!, $number: Int!, $last: Int!) {{ repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{ number timelineItems(last: $last) {{ totalCount nodes {{ __typename \
          ... on PullRequestCommit {{ commit {{ committedDate author {{ user {{ __typename login databaseId }} }} }} }} \
-         ... on PullRequestReview {{ createdAt author {{ {ACCOUNT} }} }} \
+         ... on PullRequestReview {{ state createdAt author {{ {ACCOUNT} }} }} \
          ... on IssueComment {{ createdAt author {{ {ACCOUNT} }} }} \
          ... on LabeledEvent {{ {actor} label {{ name }} }} \
-         ... on UnlabeledEvent {{ {actor} label {{ name }} }} \
-         ... on MergedEvent {{ {actor} }} \
-         ... on ClosedEvent {{ {actor} }} \
-         ... on ReopenedEvent {{ {actor} }} \
-         ... on HeadRefForcePushedEvent {{ {actor} }} \
-         ... on ReadyForReviewEvent {{ {actor} }} \
-         ... on ConvertToDraftEvent {{ {actor} }} \
-         ... on AssignedEvent {{ {actor} }} \
-         ... on CrossReferencedEvent {{ {actor} }} }} }} }} }} }}"
+         ... on UnlabeledEvent {{ {actor} label {{ name }} }}{actored} }} }} }} }} }}"
     )
 }
 
@@ -137,12 +179,17 @@ struct Label {
 struct Event {
     #[serde(rename = "__typename")]
     kind: String,
+    state: Option<String>,
     created_at: Option<String>,
     actor: Option<Who>,
     author: Option<Who>,
     commit: Option<Commit>,
     label: Option<Label>,
 }
+
+/// One item as read: what happened, by whom, its own time where GitHub
+/// gives one, and a commit's time.
+type Item = (ChangeHappened, Option<Account>, Option<At>, Option<At>);
 
 /// How many events a window asks in one question, or `Unsupported`.
 fn last_of(window: Window) -> Result<u32, Outcome> {
@@ -180,17 +227,21 @@ impl Handle {
             return Err(Outcome::Unread(Unread::Inconsistent));
         }
         let account = |w: Option<&Who>| w.map(|w| account_of(&w.login, Some(&w.kind), w.id, bot));
-        let mut items = Vec::with_capacity(pull.timeline.nodes.len());
+        // Each item in the list's order, its time where GitHub gives one.
+        let mut read: Vec<Item> = Vec::with_capacity(pull.timeline.nodes.len());
         for e in &pull.timeline.nodes {
-            let event = match e.kind.as_str() {
+            match e.kind.as_str() {
                 "PullRequestCommit" => {
                     let c = e.commit.as_ref().ok_or_else(malformed)?;
-                    let when = at(c.committed_date.as_deref().ok_or_else(malformed)?)?;
-                    let mut event = ChangeEvent::new(ChangeHappened::Pushed, when);
-                    event.by = account(c.author.as_ref().and_then(|a| a.user.as_ref()));
-                    event.committed = Some(when);
-                    event
+                    let when = c.committed_date.as_deref().map(at).transpose()?;
+                    let by = account(c.author.as_ref().and_then(|a| a.user.as_ref()));
+                    read.push((ChangeHappened::Pushed, by, when, when));
                 }
+                // A review still pending is the reviewer's own until it is
+                // sent: left out, by name (the ports' decision on reviews).
+                "PullRequestReview" if e.state.as_deref() == Some("PENDING") => {}
+                // A mark event whose label is gone names no mark: left out.
+                "LabeledEvent" | "UnlabeledEvent" if e.label.is_none() => {}
                 kind => {
                     let what = match kind {
                         "PullRequestReview" => ChangeHappened::Reviewed,
@@ -208,12 +259,22 @@ impl Handle {
                         "HeadRefForcePushedEvent" => ChangeHappened::Pushed,
                         _ => ChangeHappened::Unknown,
                     };
-                    let when = at(e.created_at.as_deref().ok_or_else(malformed)?)?;
-                    let mut event = ChangeEvent::new(what, when);
-                    event.by = account(e.actor.as_ref().or(e.author.as_ref()));
-                    event
+                    let when = e.created_at.as_deref().map(at).transpose()?;
+                    read.push((
+                        what,
+                        account(e.actor.as_ref().or(e.author.as_ref())),
+                        when,
+                        None,
+                    ));
                 }
-            };
+            }
+        }
+        let times = dated(&read.iter().map(|r| r.2).collect::<Vec<_>>())?;
+        let mut items = Vec::with_capacity(read.len());
+        for ((what, by, _, committed), when) in read.into_iter().zip(times) {
+            let mut event = ChangeEvent::new(what, when);
+            event.by = by;
+            event.committed = committed;
             items.push(event);
         }
         let mut took = Took::default();
@@ -221,4 +282,30 @@ impl Handle {
         took.more = pull.timeline.total > held;
         Ok(took)
     }
+}
+
+/// Each item's time: its own, or for one GitHub gives none the next dated
+/// item's, else the previous dated item's, so an undated item is never
+/// later than a real event after it. With items and not one of them dated
+/// the read is `Unread(Malformed)`; no items is no times.
+pub(crate) fn dated(times: &[Option<At>]) -> Result<Vec<At>, Outcome> {
+    if times.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut next: Vec<Option<At>> = vec![None; times.len()];
+    let mut seen = None;
+    for (i, t) in times.iter().enumerate().rev() {
+        seen = t.or(seen);
+        next[i] = seen;
+    }
+    let mut before = None;
+    let mut out = Vec::with_capacity(times.len());
+    for (i, t) in times.iter().enumerate() {
+        let when = t.or(next[i]).or(before).ok_or_else(malformed)?;
+        if t.is_some() {
+            before = *t;
+        }
+        out.push(when);
+    }
+    Ok(out)
 }
