@@ -986,7 +986,7 @@ impl Dirs {
         Dirs::with(
             tag,
             settings::Source::Release {
-                repo: "tehas-app/tehas".to_owned(),
+                repo: "tehas-app/tehas-factory".to_owned(),
             },
         )
     }

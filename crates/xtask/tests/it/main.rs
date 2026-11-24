@@ -4,6 +4,7 @@
 
 mod config_check;
 mod quick;
+mod renamed;
 mod retired;
 mod surface;
 mod types;
