@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use factory_api::{Cycle, CycleKind, HistoryLines, Status};
-use queue::blocked::{self, Marker};
+use queue::blocked::{self, Link, Linked, Says};
 use queue::ticket::label::{BLOCKED, NEEDS_PERSON, READY, RUNNING};
 use serde_json::Value;
 
@@ -333,10 +333,48 @@ pub fn park_comment(issue: &Value) -> String {
 /// reading of a marker (`queue::blocked`), as text. A marker that does not
 /// read names none: [`part_line`] says so rather than guess at its list.
 fn marker(issue: &Value) -> Vec<String> {
-    match blocked::last_marker(issue, |_| true) {
-        Marker::On(on) => on.iter().map(u64::to_string).collect(),
-        Marker::None | Marker::Unreadable => Vec::new(),
+    match last_marker(issue) {
+        Says::On(on) => on.iter().map(u64::to_string).collect(),
+        Says::None | Says::Unreadable => Vec::new(),
     }
+}
+
+// What the queue core reads of a node of today's GraphQL answer, typed
+// through the adapter's words: its comments' blocked markers, by any
+// account, and its "blocked by" links. It goes when the sweep reads
+// WorkItem on Operator handles (I4, slice 16).
+
+/// The newest blocked marker among the node's comments.
+fn last_marker(issue: &Value) -> Says {
+    let texts: Vec<_> = issue["comments"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| github_client::legacy::blocked(c["body"].as_str().unwrap_or("")))
+        .collect();
+    blocked::last_marker(texts.iter().map(Vec::as_slice))
+}
+
+/// The node's links, read with `blockedBy { totalCount nodes { number state
+/// repository { nameWithOwner } } }`. A missing list, or one cut short of
+/// its count, is not whole.
+fn links_of(issue: &Value) -> Linked {
+    let list = &issue["blockedBy"];
+    let read = list["nodes"].as_array();
+    let whole = match (list["totalCount"].as_u64(), read) {
+        (Some(total), Some(read)) => total <= read.len() as u64,
+        _ => false,
+    };
+    let links = read
+        .into_iter()
+        .flatten()
+        .map(|b| Link {
+            number: b["number"].as_u64(),
+            open: github_client::legacy::is_open(&b["state"]),
+            repo: b["repository"]["nameWithOwner"].as_str().map(str::to_owned),
+        })
+        .collect();
+    Linked { links, whole }
 }
 
 /// An issue or pull request an epic names: its number, and its repository
@@ -784,9 +822,9 @@ pub fn part_line(
     let l = labels(i);
     let has = |name: &str| l.iter().any(|x| x == name);
     let blocked = has(BLOCKED);
-    let unreadable = blocked && blocked::last_marker(i, |_| true) == Marker::Unreadable;
+    let unreadable = blocked && last_marker(i) == Says::Unreadable;
     let blockers = if blocked { marker(i) } else { Vec::new() };
-    let (linked, link_unnamed) = blocked::links(i, repo).split();
+    let (linked, link_unnamed) = blocked::links(&links_of(i), repo).split();
     // A link's state is read with it; a marker's blocker from `states`.
     let mut open: Vec<(u64, String)> = blockers
         .iter()

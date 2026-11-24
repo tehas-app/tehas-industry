@@ -21,4 +21,5 @@ pub mod progress;
 pub mod store;
 pub mod ticket_chat;
 pub mod tickets;
+mod typed;
 pub mod watch;

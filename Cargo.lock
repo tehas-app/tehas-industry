@@ -736,6 +736,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "net",
+ "queue",
  "ring",
  "serde",
  "serde_json",
@@ -1106,6 +1107,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "tehas-ports",
  "testing",
  "tokio",
  "wire",
@@ -1312,6 +1314,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tehas-ports",
 ]
 
 [[package]]
@@ -2294,6 +2297,7 @@ dependencies = [
  "settings",
  "sha2",
  "site",
+ "tehas-ports",
  "testing",
  "tokio",
  "wire",
@@ -2349,6 +2353,7 @@ dependencies = [
  "serde_json",
  "settings",
  "site",
+ "tehas-ports",
  "testing",
  "tokio",
  "wire",
