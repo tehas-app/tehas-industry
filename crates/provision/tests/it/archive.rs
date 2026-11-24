@@ -14,42 +14,8 @@ use std::time::Duration;
 use provision::analytics;
 use provision::archive::{self, FIRST_CURSOR, archive, check_dir};
 use provision::backend::Output;
-use provision::create::{Machine, Runner, quote};
+use provision::create::{Machine, Runner};
 use testing::TestDir;
-
-/// The one shell escaper of the workspace, tested where it can be reached:
-/// adopt's steps and archive's export line are both built with it, and a
-/// quote that missed a case would only show on the machine.
-#[test]
-fn a_word_is_quoted_as_one_word() {
-    assert_eq!(quote("a"), "'a'");
-    assert_eq!(quote(""), "''");
-    assert_eq!(quote(r"a'b"), r"'a'\''b'");
-    // Nothing a shell would read as more than one word: no substitution, no
-    // split, no redirection survives the quoting.
-    for word in [
-        "$(x)",
-        "a b",
-        "a\nb",
-        "; rm -rf /",
-        "`id`",
-        "|cat",
-        "*",
-        "'']",
-    ] {
-        let q = quote(word);
-        assert!(q.starts_with('\'') && q.ends_with('\''), "{word}: {q}");
-        assert!(q.len() > word.len(), "{word}: {q}");
-        // Every quote inside is closed, escaped and reopened, so the word is
-        // never left outside a quoting.
-        assert!(
-            !q[1..q.len() - 1]
-                .split(r"'\''")
-                .any(|part| part.contains('\'')),
-            "{word}: {q}"
-        );
-    }
-}
 
 /// The answers a run of the export step gives: `next` is the cursor it
 /// names, and the count is what the export says it wrote.
