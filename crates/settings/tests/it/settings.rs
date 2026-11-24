@@ -217,10 +217,28 @@ fn factories_come_from_signed_releases_unless_a_checkout_is_named() {
     assert_eq!(
         source(&repo.load().unwrap()),
         Source::Release {
-            repo: "tehas-app/tehas".to_owned()
+            repo: "tehas-app/tehas-factory".to_owned()
         },
         "the default: tehas's own releases"
     );
+    assert_eq!(settings::RELEASE_REPO_DEFAULT, "tehas-app/tehas-factory");
+    backend("release_repo = \"tehas-app/tehas-factory\"\n");
+    assert!(repo.load().is_ok(), "the new name, written out");
+    // The old name is refused, in any case, and the problem names the new
+    // one: GitHub's redirect ends once the name is used again.
+    // The old name is the new one without its suffix, so no test writes it.
+    let renamed = settings::RELEASE_REPO_DEFAULT
+        .strip_suffix("-factory")
+        .expect("the new name");
+    for old in [renamed.to_owned(), renamed.to_uppercase()] {
+        backend(&format!("release_repo = {old:?}\n"));
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: backend release_repo {old:?} is tehas's old name; it is \"tehas-app/tehas-factory\" now"
+            ),
+        );
+    }
     backend("release_repo = \"acme/tehas-fork\"\n");
     assert_eq!(
         source(&repo.load().unwrap()),

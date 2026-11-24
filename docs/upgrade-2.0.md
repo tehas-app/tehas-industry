@@ -10,6 +10,13 @@ or `industry upgrade` rewrites it to the 2.0 form and says what changed.
 2.0 then reads only the new form. Make the same change in the settings
 repository first, so the host's checkout and the repository stay the same.
 
+One exception, the owner's call: tehas's repository was renamed, and 2.0
+refuses an `industry.toml` whose `[backend] release_repo` names the old
+name. The line to change is `release_repo = "tehas-app/tehas"`, to `release_repo = "tehas-app/tehas-factory"`.
+Or drop the line, since the new name is the default. The config check
+shows it as a `fail` line. 1.0.x reads the new name too, so make the
+change in the settings repository before the upgrade.
+
 ## The order
 
 1. **Check the settings.** From a checkout of industry at the 2.0 tag, run

@@ -1297,6 +1297,25 @@ No public name of the surface changes. `file_issue::Tracker`,
 are in `retired.names`. No `factory-api` item changes, so the end-to-end
 tests are not affected.
 
+### tehas's repository is `tehas-app/tehas-factory`
+
+The owner renamed tehas's repository. It was
+`tehas-app/tehas` and is `tehas-app/tehas-factory` now. The product and
+the `tehas` command keep their names. GitHub redirects the old name only
+until it is used again, so industry names the new one everywhere and
+refuses the old one (the owner's call).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[backend] release_repo` defaults to `tehas-app/tehas-factory`. An explicit `tehas-app/tehas`, in any case, is refused with 78 by `industry settings check` and every command that loads the settings, and the line names the new name: `industry.toml: backend release_repo "tehas-app/tehas" is tehas's old name; it is "tehas-app/tehas-factory" now`. No rewrite turns it into the new name: the host's settings repository changes it in a pull request of its own | `setting` (its default, and a value refused) | Hosts' `industry.toml` |
+
+Not on the list, all internal: the host's front and `cargo xtask tehas`
+download from the same constant, `settings::RELEASE_REPO_DEFAULT`, in
+place of copies of their own (`front::REPO` and `xtask::REPO` go).
+Release asset names, install flags, `vendor/tehas`, `cargo xtask tehas`
+and industry's own repository and schema ids keep their names. No
+`factory-api` item changes, so the end-to-end tests are not affected.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes
@@ -1304,9 +1323,7 @@ the names, writes the surface again, adds the names to `retired.names`
 and moves its row into a section of its own above. The plan's I9, "What
 tehas 2.0 removes", has the whole list and the order.
 
-| Change | Kind | Readers |
-| --- | --- | --- |
-| `[backend] release_repo` defaults to `tehas-app/tehas-factory`, after tehas renames its repository. `industry upgrade` rewrites an explicit `tehas-app/tehas` to the new name and says so, and `cargo xtask config-check` shows it. A configuration that names the old repository is not refused | `setting` (its default) | Hosts' `industry.toml` |
+None at present.
 
 ## Appendix: notes from the first draft
 

@@ -24,7 +24,7 @@
 //! [backend]
 //! kind = "incus"         # how factories' machines are reached; incus only, so far
 //! user = "tehas"         # the factory's user on its machine
-//! release_repo = "tehas-app/tehas"  # optional, this is the default: factories are
+//! release_repo = "tehas-app/tehas-factory"  # optional, this is the default: factories are
 //!                        # installed from that repository's signed releases
 //! platform = "git@github.com:janit/tehas.git"  # instead of release_repo: the
 //!                        # development path, a checkout cloned here at the tag
@@ -1922,8 +1922,15 @@ pub enum Source {
     Checkout { platform: String },
 }
 
-/// Where tehas's releases are unless the backend names another repository.
-pub const RELEASE_REPO_DEFAULT: &str = "tehas-app/tehas";
+/// tehas's own repository: where its signed releases and its source are.
+/// The backend's `release_repo` unless it names another; the host's front
+/// and xtask's pulls read it too, so the name is written once.
+pub const RELEASE_REPO_DEFAULT: &str = "tehas-app/tehas-factory";
+
+/// The name tehas's repository had before it was renamed. GitHub redirects
+/// it until the name is used again, so a backend that names it is refused
+/// rather than followed.
+const RELEASE_REPO_RENAMED: &str = "tehas-app/tehas";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pool {
@@ -3498,6 +3505,11 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
                     if !is_repo(&repo) {
                         problems.push(format!(
                             "industry.toml: backend release_repo {repo:?} is not owner/name"
+                        ));
+                    } else if repo.eq_ignore_ascii_case(RELEASE_REPO_RENAMED) {
+                        problems.push(format!(
+                            "industry.toml: backend release_repo {repo:?} is tehas's old name; \
+                             it is {RELEASE_REPO_DEFAULT:?} now"
                         ));
                     }
                     Some(Source::Release { repo })
