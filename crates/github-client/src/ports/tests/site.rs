@@ -46,14 +46,16 @@ fn github_alone_serves_both_realms() {
     let ours = Actor::Ours(Scope::Full);
     assert!(setup.identity(Realm::CodeHost, &ours, C).is_ok());
     assert!(setup.identity(Realm::Tickets, &ours, C).is_ok());
-    // The code host's handle is slice 4's, reached from the site.
+    // The code host's handle is slice 4's, the tickets and blueprints
+    // handles slice 5's, each reached from the site.
     assert!(setup.code_host(&ours, C).is_ok());
     assert!(setup.code_host(&Actor::Anonymous, C).is_ok());
-    // The ports not routed yet fail closed: tickets and blueprints come
-    // with slice 5, the writes and the board later.
+    assert!(setup.tickets(&ours, C).is_ok());
+    assert!(setup.tickets(&Actor::Anonymous, C).is_ok());
+    assert!(setup.blueprints(&ours, C).is_ok());
+    assert!(setup.blueprints(&Actor::Anonymous, C).is_ok());
+    // The ports not routed yet fail closed: the writes and the board.
     let unsupported = Some(Outcome::Refused(Refusal::Unsupported));
-    assert_eq!(refused(setup.tickets(&ours, C)), unsupported);
-    assert_eq!(refused(setup.blueprints(&ours, C)), unsupported);
     assert_eq!(refused(setup.code_host_writes(&ours, C)), unsupported);
     assert_eq!(refused(setup.board(&ours, C)), unsupported);
 }
@@ -78,9 +80,11 @@ fn github_as_the_code_host_of_a_split_setup() {
         Some(Outcome::Refused(Refusal::Unsupported))
     );
     assert!(setup.identity(Realm::CodeHost, &ours, C).is_ok());
-    // The code host's handle is GitHub's.
+    // The code host's and the blueprints' handles are GitHub's.
     assert!(setup.code_host(&ours, C).is_ok());
     assert!(code_host.code_host(&ours, C).is_ok());
+    assert!(setup.blueprints(&ours, C).is_ok());
+    assert!(code_host.blueprints(&ours, C).is_ok());
     // A GitHub of both realms is no code host of a split.
     let both = quiet(vec![Realm::CodeHost, Realm::Tickets]);
     assert!(site::split(both, tickets, Arc::new(SameItem)).is_err());

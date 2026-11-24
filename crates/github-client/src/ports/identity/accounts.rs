@@ -59,9 +59,11 @@ struct PermissionOf {
 /// lower reading stands, never above what `role_name` says. A word outside
 /// GitHub's four beside a base role is no answer to read. Any other role, a
 /// custom one or an empty one, is never above `Read`, whatever the word
-/// says: `Read` when the word shows access, `None` when it says none, and
-/// no answer to read without a word. The word alone is one of GitHub's
-/// four, so it never answers `Maintain` or `Triage`. Every word is GitHub's
+/// says: `Read` when the word is `admin`, `write` or `read`, `None` when it
+/// is `none`, and no answer to read without a word or with any other word,
+/// `maintain` and `triage` included, since those are roles and never
+/// legacy words. The word alone is one of GitHub's four, so it never
+/// answers `Maintain` or `Triage`. Every word is GitHub's
 /// spelling exactly: a role in another case is no base role, so it is never
 /// above `Read` either.
 pub(crate) fn standing_of(
@@ -87,7 +89,7 @@ pub(crate) fn standing_of(
         "none" => Standing::None,
         _ => {
             return match permission {
-                Some("admin" | "maintain" | "write" | "triage" | "read") => Ok(Standing::Read),
+                Some("admin" | "write" | "read") => Ok(Standing::Read),
                 Some("none") => Ok(Standing::None),
                 _ => Err(malformed),
             };
