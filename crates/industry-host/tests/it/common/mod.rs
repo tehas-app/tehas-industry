@@ -1,23 +1,111 @@
 //! The fake host for the host tests, `testing::fake_host` on provision's
-//! `Runner` with `testing::fake_github_app` as its GitHub, and a prompt that
-//! answers from a script.
+//! `Runner` with tehas's fake site over one `World` per repository as its
+//! code host (I4 slice 22b), and a prompt that answers from a script.
 
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::ops::Deref;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use industry_host::prompt::Prompt;
 use provision::backend::Output;
 use provision::create::Runner;
-pub use testing::fake_github_app::{GitHub, MINTED};
+use provision::github::Reach;
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::{Actor, Scope, Site};
 use testing::fake_host::{self, Reply};
 
-/// The fake host, with a fake GitHub its runner asks.
+/// The code host the host's commands read releases, tags and tarballs
+/// from: one `World` per repository, made public on first ask, and who
+/// each site was made to act as.
 #[derive(Default)]
-pub struct Host(fake_host::Host, pub GitHub);
+pub struct Code {
+    worlds: Mutex<HashMap<String, World>>,
+    reaches: Mutex<Vec<(String, &'static str)>>,
+    faults: Mutex<Vec<(String, Op, Fault)>>,
+}
+
+impl Code {
+    /// `repo`'s world, made on first ask.
+    pub fn world(&self, repo: &str) -> World {
+        self.worlds
+            .lock()
+            .unwrap()
+            .entry(repo.to_owned())
+            .or_insert_with(|| World::new().named(repo))
+            .clone()
+    }
+
+    /// The release `tag` of `repo`, carrying `files`, each a name and its
+    /// body.
+    pub fn release(&self, repo: &str, tag: &str, files: &[(&str, &str)]) {
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, b.as_bytes())).collect();
+        let _ = self.world(repo).release(tag, &files);
+    }
+
+    /// The fake site of `repo`, kept as made for `reach`.
+    pub fn site(&self, repo: &str, reach: &Reach) -> Arc<dyn Site> {
+        let kind = match reach {
+            Reach::App(_) => "app",
+            Reach::Operator(_) => "operator",
+            Reach::Anonymous => "anonymous",
+        };
+        self.reaches.lock().unwrap().push((repo.to_owned(), kind));
+        let site = FakeSite::new(&self.world(repo));
+        let faults: Vec<(Op, Fault)> = self
+            .faults
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(r, _, _)| r == repo)
+            .map(|(_, op, f)| (*op, *f))
+            .collect();
+        if faults.is_empty() {
+            return Arc::new(site);
+        }
+        let mut faulty = Faulty::new(site);
+        for (op, fault) in faults {
+            faulty = faulty.on(op, fault);
+        }
+        Arc::new(faulty)
+    }
+
+    /// Every later call of `op` on `repo` answers `fault`.
+    pub fn fail(&self, repo: &str, op: Op, fault: Fault) {
+        self.faults
+            .lock()
+            .unwrap()
+            .push((repo.to_owned(), op, fault));
+    }
+
+    /// Who each site was made to act as, by repository, in order.
+    pub fn reaches(&self) -> Vec<(String, &'static str)> {
+        self.reaches.lock().unwrap().clone()
+    }
+
+    /// How many requests `repo`'s world answered `actor`.
+    pub fn sent_by(&self, repo: &str, actor: &Actor) -> u64 {
+        self.world(repo).sent_by(actor)
+    }
+
+    /// How many requests `repo`'s world answered the App with a token
+    /// that reads code alone.
+    pub fn read_as_files(&self, repo: &str) -> u64 {
+        self.sent_by(repo, &Actor::Ours(Scope::Files))
+    }
+
+    /// How many requests every world answered.
+    pub fn sent(&self) -> u64 {
+        self.worlds.lock().unwrap().values().map(World::sent).sum()
+    }
+}
+
+/// The fake host, with the code host its runner asks.
+#[derive(Default)]
+pub struct Host(fake_host::Host, pub Code);
 
 impl Deref for Host {
     type Target = fake_host::Host;
@@ -74,8 +162,8 @@ impl Runner for Host {
         out(self.call_input(program, args, stdin))
     }
 
-    fn github_api(&self) -> String {
-        self.1.url()
+    fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
+        Ok(self.1.site(repo, &reach))
     }
 }
 

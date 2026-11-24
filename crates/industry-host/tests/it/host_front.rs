@@ -91,12 +91,12 @@ fn the_front_is_put_in_place_once_and_then_left() {
         std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o755
     );
-    let asked = h.1.seen().len();
+    let asked = h.1.sent();
     assert_eq!(
         front::install(&h, &l, &pin("v1.2.0", BODY), "x86_64").unwrap(),
         None
     );
-    assert_eq!(h.1.seen().len(), asked, "nothing is downloaded again");
+    assert_eq!(h.1.sent(), asked, "nothing is downloaded again");
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn a_tehas_that_is_not_industrys_is_left() {
     let said = front::install(&h, &l, &pin("v1.2.0", BODY), "x86_64").unwrap();
     assert!(said.unwrap().contains("left as it is"));
     assert_eq!(link(&l), Path::new("/opt/tehas/bin/tehas"));
-    assert!(h.1.seen().is_empty(), "nothing is downloaded");
+    assert_eq!(h.1.sent(), 0, "nothing is downloaded");
 }
 
 #[test]

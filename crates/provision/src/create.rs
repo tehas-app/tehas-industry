@@ -179,6 +179,22 @@ pub trait Runner {
     fn github_api(&self) -> String {
         github_client::API.to_owned()
     }
+    /// The code host's site of `repo` (`owner/name`) acting as `reach`,
+    /// which [`crate::github`] reads releases, tags and tarballs through:
+    /// the adapter's, on [`Runner::github_api`]. A fake gives tehas's fake
+    /// site over a `World` instead.
+    fn code_host_site(
+        &self,
+        repo: &str,
+        reach: crate::github::Reach,
+    ) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        crate::github::site(self, repo, reach)
+    }
+    /// The login the App `app` acts under, `<slug>[bot]`: github-client's
+    /// App setup on [`Runner::github_api`]. A fake answers it instead.
+    fn app_login(&self, app: &crate::github::App) -> Result<String, String> {
+        github_client::app::login(&self.github_api(), crate::github::AGENT, app)
+    }
 }
 
 pub struct System;
@@ -2588,18 +2604,10 @@ pub fn install<R: Runner>(
                 // The installation on the release repository's owner is
                 // looked up, not read from the instance.
                 // Industry's app: a factory's own is on its repositories alone.
-                // Read-only, and none for a public repository: the release
-                // is only downloaded.
-                let token = crate::github::release_token(runner, &apps.industry, release_repo)?;
-                fetch_release(
-                    runner,
-                    release_repo,
-                    &f.tag,
-                    &dir,
-                    &key,
-                    token.as_deref(),
-                    say,
-                )?;
+                // Read-only, and with no credential for a public repository:
+                // the release is only downloaded.
+                let reach = crate::github::Reach::App(apps.industry.clone());
+                fetch_release(runner, release_repo, &f.tag, &dir, &key, &reach, say)?;
             }
             write_instance_env()?;
             resize(runner, &m, say)?;
@@ -2790,30 +2798,22 @@ fn is_plain_path(v: &str) -> bool {
 
 /// Download the release and check its installer, stopping before any
 /// machine is touched when the release lacks a file: a tag from before the
-/// installer existed cannot make a factory this way. `token` is the bot's,
-/// for a repository this machine's `gh` cannot read; without one, `gh`'s own
-/// sign-in reads it. Either goes in a request's header, never on a command
-/// line.
+/// installer existed cannot make a factory this way. It is read as `reach`
+/// says, by the reader's rule (`crate::github`): with no credential for a
+/// public repository, else the App's token over that repository alone,
+/// which goes in a request's header, never on a command line.
 fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
     tag: &str,
     dir: &Path,
     key: &Path,
-    token: Option<&str>,
+    reach: &crate::github::Reach,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let ambient;
-    let token = match token {
-        Some(t) => Some(t),
-        None => {
-            ambient = crate::github::ambient_token(runner);
-            ambient.as_deref()
-        }
-    };
     let what = format!("download tehas {tag} from {repo}");
     say(&what);
-    let carried = crate::github::release_files(runner, repo, tag, token)
+    let carried = crate::github::release_files(runner, repo, tag, reach)
         .map_err(|e| format!("{what}: {e}"))?;
     let wanted = release_files(tag);
     let missing: Vec<&str> = wanted
@@ -2827,7 +2827,7 @@ fn fetch_release<R: Runner>(
             missing.join(", ")
         ));
     }
-    crate::github::download_release(runner, repo, tag, &wanted, dir, token)
+    crate::github::download_release(runner, repo, tag, &wanted, dir, reach)
         .map_err(|e| format!("{what}: {e}"))?;
     run_steps(runner, &[check_step(dir, key)], say)
 }

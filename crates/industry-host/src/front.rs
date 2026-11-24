@@ -165,7 +165,7 @@ fn fetch<R: Runner>(r: &R, dir: &Path, pin: &Pin) -> Result<(), String> {
         &pin.tag,
         std::slice::from_ref(&pin.file),
         &part,
-        None,
+        &provision::github::Reach::Anonymous,
     )
     .map_err(|e| format!("{what}: {e}"))
     .and_then(|()| {

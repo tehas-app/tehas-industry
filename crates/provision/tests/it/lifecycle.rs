@@ -45,9 +45,8 @@ struct Fake {
     /// last one registered first: a command the factory's user runs has the
     /// working directory and the environment in front of it.
     containing: Mutex<Vec<(String, Output)>>,
-    /// GitHub as the app: the installation on a repository's owner and the
-    /// app's login.
-    github: common::GitHub,
+    /// The App each login was asked of, by its ID (the App's setup).
+    logins: Mutex<Vec<u64>>,
     /// What each `incus file push` carried, by destination, read while the
     /// source was still there.
     pushed: Mutex<Vec<(String, String)>>,
@@ -212,7 +211,13 @@ impl Runner for Fake {
     }
 
     fn github_api(&self) -> String {
-        self.github.url()
+        // Nothing listens there: no test reaches GitHub.
+        "http://127.0.0.1:9".to_owned()
+    }
+
+    fn app_login(&self, app: &provision::github::App) -> Result<String, String> {
+        self.logins.lock().unwrap().push(app.id);
+        Ok("acme-industry[bot]".to_owned())
     }
 }
 
@@ -1675,14 +1680,8 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
     );
     // The machine runs v1.30.0, which ignores the installation and the
     // login: neither is looked up, and no pushed copy names them.
-    let github = f.github.lines();
-    assert!(
-        !github
-            .iter()
-            .any(|l| l.starts_with("GET /repos/") && l.ends_with("/installation")),
-        "{github:?}"
-    );
-    assert!(!github.iter().any(|l| l == "GET /app"), "{github:?}");
+    let logins = f.logins.lock().unwrap().clone();
+    assert!(logins.is_empty(), "{logins:?}");
     for (to, text) in f.pushed.lock().unwrap().iter() {
         if to.ends_with("/instance.env") {
             assert!(!text.contains("TEHAS_GITHUB_APP_INSTALLATION"), "{text}");
