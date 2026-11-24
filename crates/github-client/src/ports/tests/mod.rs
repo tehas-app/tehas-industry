@@ -25,7 +25,9 @@ mod keyring;
 mod laws_code_host;
 mod laws_identity;
 mod laws_items;
+mod laws_writes;
 mod marker_text;
+mod marker_write;
 mod ours;
 mod outcome;
 mod p3;
@@ -38,6 +40,7 @@ mod samples;
 mod site;
 mod tickets;
 mod until;
+mod writes;
 
 /// github-client's own test key, not a copy of anything of tehas's.
 const PEM: &str = include_str!(concat!(

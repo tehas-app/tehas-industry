@@ -490,7 +490,7 @@ struct Milestones {
 
 /// The number of a ticket key: GitHub's issues are numbers alone, so a
 /// key of another tracker names no issue here.
-fn number(key: &TicketKey) -> Got<u64> {
+pub(crate) fn number(key: &TicketKey) -> Got<u64> {
     match key {
         TicketKey::Number(n) => Ok(n.get()),
         TicketKey::Key(_) => Err(Outcome::NotFound),
