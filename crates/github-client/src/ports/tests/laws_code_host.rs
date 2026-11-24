@@ -53,72 +53,97 @@ fn ok_law(law: Result<laws::Law, tehas_ports::Outcome>) {
     }
 }
 
-/// The checks law over the runs `all` and `build` and the commit's
-/// statuses, none, as the adapter reads them inside a pass.
+/// A checks law over the runs `all` and the statuses `statuses`, then
+/// the runs `build` and the statuses again, as the adapter reads them
+/// inside a pass. A law that reads the checks once leaves the second pair
+/// unasked, so `whole` asks that every step was taken only when it reads
+/// both.
 async fn checks_law(
     all: &'static str,
     build: &'static str,
+    statuses: &'static str,
     whole: bool,
+    law: fn(&mut dyn tehas_ports::CodeHost, &CommitId) -> laws::Law,
 ) -> Result<laws::Law, Outcome> {
     let at = CommitId::new(HEAD).unwrap();
-    let statuses = || Q::Get(statuses_path("acme", "web", &at, 1));
+    let statuses_q = || Q::Get(statuses_path("acme", "web", &at, 1));
     let p = played(vec![
         Q::Get(runs_path("acme", "web", &at, None, 1)).step(ok(all)),
-        statuses().step(ok(sample!("statuses_none.json"))),
+        statuses_q().step(ok(statuses)),
         Q::Get(runs_path("acme", "web", &at, Some("build"), 1)).step(ok(build)),
-        statuses().step(ok(sample!("statuses_none.json"))),
+        statuses_q().step(ok(statuses)),
     ]);
     let site = Arc::clone(&p.site);
-    let law = blocking(&p.site, C, move |_| {
+    let got = blocking(&p.site, C, move |_| {
         let mut ch = code_host_of(&site, &ours(), site.deadline());
-        Ok(laws::code_host::checks_hold_the_newest_run_of_each_name(
-            &mut *ch,
-            &at,
-            "build",
-            &CheckStatus::Done(Conclusion::Passed),
-        ))
+        Ok(law(&mut *ch, &at))
     })
     .await;
     if whole {
         p.all_asked();
     }
-    law
+    got
 }
 
 #[tokio::test]
-async fn checks_hold_the_newest_run_of_each_name() {
+async fn checks_hold_the_newest_run_of_each_app_and_name() {
     // One App ran build twice: the newer pass is held, the older failure
     // not.
     ok_law(
         checks_law(
             sample!("check_runs_rerun.json"),
             sample!("check_runs_build.json"),
+            sample!("statuses_none.json"),
             true,
+            |ch, at| {
+                laws::code_host::checks_hold_the_newest_run_of_each_app_and_name(
+                    ch,
+                    at,
+                    "build",
+                    &CheckStatus::Done(Conclusion::Passed),
+                )
+            },
         )
         .await,
     );
 }
 
-/// Two Apps' runs of one name are each held, so the law as vendored at
-/// P3, which asks one entry per name, is broken by them. tehas's coming
-/// ports change words it "the newest of each App and name"; this pin
-/// flips to a pass when the lead vendors it.
 #[tokio::test]
-async fn two_apps_runs_of_one_name_break_the_law_as_vendored_at_p3() {
-    let law = checks_law(
-        sample!("check_runs.json"),
-        sample!("check_runs_build_two_apps.json"),
-        false,
-    )
-    .await;
-    let Ok(Err(broken)) = law else {
-        panic!("the law as vendored at P3 asks one run of each name: {law:?}");
-    };
-    assert_eq!(
-        broken.law,
-        "code_host::checks_hold_the_newest_run_of_each_name"
+async fn two_apps_runs_of_one_name_are_both_held() {
+    // One App's newest build failed, a newer build of another App passed:
+    // both are held, and the failure fails the checks.
+    ok_law(
+        checks_law(
+            sample!("check_runs.json"),
+            sample!("check_runs_build_two_apps.json"),
+            sample!("statuses_none.json"),
+            true,
+            |ch, at| laws::code_host::two_apps_runs_of_one_name_are_both_held(ch, at, "build"),
+        )
+        .await,
     );
-    assert_eq!(broken.what, "build is given more than once");
+}
+
+#[tokio::test]
+async fn a_failed_status_beside_a_passing_run_fails() {
+    // build passed by a run; the status ci/external failed.
+    ok_law(
+        checks_law(
+            r#"{"total_count":1,"check_runs":[{"id":12,"name":"build","status":"completed","conclusion":"success","app":{"id":2}}]}"#,
+            sample!("check_runs_build.json"),
+            sample!("statuses_failed.json"),
+            false,
+            |ch, at| {
+                laws::code_host::a_failed_status_beside_a_passing_run_fails(
+                    ch,
+                    at,
+                    "build",
+                    "ci/external",
+                )
+            },
+        )
+        .await,
+    );
 }
 
 #[tokio::test]

@@ -3,8 +3,8 @@
 //! What it answers is tehas-ports' types, never a status, a header or
 //! GitHub's own words. A consumer outside the crate names only `blocking`
 //! (over any `Site`), the `Handles` a pass makes, its caller's name and,
-//! until slices 4 and 5 land, the engineer's `Interim`; the rest stays
-//! private.
+//! until the adapter reads a change whole, the engineer's `Interim`; the
+//! rest stays private.
 //!
 //! The foundation (I4, slice 2):
 //! - `site`: `GitHub`, the `Site` of one project, its meter and the
@@ -28,8 +28,9 @@
 //!
 //! Slice 7, the engineer first: `blocking` and `Handles` for a consumer,
 //! and `Interim`, the engineer's old REST reads behind the code host and
-//! tickets ports, which goes once slices 4 and 5 give the engineer the
-//! adapter's own handles.
+//! tickets ports. It goes once the adapter's code host answers `change`
+//! and a filter of bodies, the scoring's two reads, which slice 4 left
+//! `Refused(Unsupported)` until slice 5's marker reader.
 #![cfg_attr(
     not(test),
     expect(
@@ -68,8 +69,8 @@ mod health;
 mod ledger;
 mod notices;
 
-// The engineer's old GitHub path behind the ports, until slices 4 and 5
-// land (I4 slice 7). It goes with the wiring pull request.
+// The engineer's old GitHub path behind the ports (I4 slice 7), until the
+// adapter's code host reads a change whole and a filter of bodies.
 mod interim;
 
 #[cfg(test)]

@@ -104,11 +104,13 @@ struct AppGithub(Arc<github_client::Client>, Option<String>);
 
 /// The site of `repo` the engineer reads through.
 ///
-/// INTERIM, until I4's slices 4 and 5 land: the adapter's GitHub site does
-/// not answer the code host or the tickets yet, so production reads
-/// through `github_client::ports::Interim`, the engineer's old REST path
-/// behind the same ports. The wiring pull request gives the adapter's site
-/// here and deletes `Interim`; nothing else changes in the engineer.
+/// INTERIM, until the adapter's code host reads a change whole: its GitHub
+/// site answers the merged changes and the backlog, but not `change` or a
+/// filter of bodies, which the scoring reads, so production reads through
+/// `github_client::ports::Interim`, the engineer's old REST path behind the
+/// same ports. The pull request that adds those two reads gives the
+/// adapter's site here and deletes `Interim`; nothing else changes in the
+/// engineer.
 fn site(gh: &AppGithub, repo: &str) -> Result<Arc<dyn Site>, String> {
     github_client::ports::Interim::over(Arc::clone(&gh.0), repo)
 }

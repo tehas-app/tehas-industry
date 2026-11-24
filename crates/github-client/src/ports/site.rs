@@ -13,12 +13,10 @@
 //! view's `until`. Past a handle's deadline every call answers
 //! `Unavailable { Timeout, sent: No }` with no request.
 //!
-//! The site reaches the identity and code host handles through
-//! `identity_until` and `code_host_until`, each bound to the deadline of a
-//! site's call or of a pass. The tickets and blueprints handles come with
-//! slice 5, which adds `tickets_until` and `blueprints_until` beside them;
-//! until then those ports, the writes and the board answer
-//! `Refused(Unsupported)` after the actor's check.
+//! The site reaches its read handles through `identity_until`,
+//! `code_host_until`, `tickets_until` and `blueprints_until`, each bound to
+//! the deadline of a site's call or of a pass. The writes and the board
+//! answer `Refused(Unsupported)` after the actor's check.
 //!
 //! Which account is the factory's own (`AccountKind::Ours`) is one rule,
 //! tehas's (#3028): GitHub types it `Bot` and its numeric id is the user id
@@ -47,6 +45,7 @@ use tehas_ports::{
 };
 use tokio::runtime::Handle as Runtime;
 
+use super::issue_reads::Items;
 use super::keyring::Keyring;
 use super::outcome;
 use super::pools::Asked;
@@ -287,9 +286,27 @@ impl GitHub {
         Ok(Box::new(h))
     }
 
-    // Slice 5 adds `tickets_until` and `blueprints_until` here, in this
-    // shape, and routes `Site::tickets`, `Site::blueprints` and the
-    // bridge's `Pass` through them.
+    /// A tickets handle bound to `deadline`: slice 5's reads.
+    pub(crate) fn tickets_until(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        deadline: Instant,
+    ) -> Got<Box<dyn Tickets + Send>> {
+        let h = self.port(by, caller, PortName::Tickets, false, deadline)?;
+        Ok(Box::new(Items::new(h)))
+    }
+
+    /// A blueprints handle bound to `deadline`: slice 5's reads.
+    pub(crate) fn blueprints_until(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        deadline: Instant,
+    ) -> Got<Box<dyn Blueprints + Send>> {
+        let h = self.port(by, caller, PortName::Blueprints, false, deadline)?;
+        Ok(Box::new(Items::new(h)))
+    }
 
     /// A port this slice does not answer yet: the actor is checked as for
     /// any handle, then `Refused(Unsupported)`, which fails closed.
@@ -534,7 +551,7 @@ impl Site for GitHub {
     }
 
     fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
-        self.not_yet(by, caller, PortName::Tickets, false, self.deadline())
+        self.tickets_until(by, caller, self.deadline())
     }
 
     fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
@@ -542,7 +559,7 @@ impl Site for GitHub {
     }
 
     fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
-        self.not_yet(by, caller, PortName::Blueprints, false, self.deadline())
+        self.blueprints_until(by, caller, self.deadline())
     }
 
     fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
