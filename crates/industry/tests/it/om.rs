@@ -99,7 +99,10 @@ async fn a_draft_is_filed_with_its_labels_made_and_its_marker_beside_the_text() 
     };
     assert_eq!(
         writes(&w)[..2],
-        [Write::EnsureMark(spec("om")), Write::EnsureMark(spec("om:p1"))]
+        [
+            Write::EnsureMark(spec("om")),
+            Write::EnsureMark(spec("om:p1"))
+        ]
     );
     assert_eq!(r.opened.len(), 1);
     assert_eq!(st.issues.get(FP).copied(), Some(r.opened[0].1));
@@ -173,12 +176,10 @@ async fn a_failed_look_for_the_marker_files_nothing() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_lost_filing_is_found_on_the_next_pass() {
     let w = shop();
-    let lost: Arc<dyn Site> = Arc::new(
-        Faulty::new(FakeSite::new(&w)).on(
-            Op::Tickets(TicketsOp::File),
-            Fault::TimeoutMaybe { applied: true },
-        ),
-    );
+    let lost: Arc<dyn Site> = Arc::new(Faulty::new(FakeSite::new(&w)).on(
+        Op::Tickets(TicketsOp::File),
+        Fault::TimeoutMaybe { applied: true },
+    ));
     let e = entry("a.json", draft("file", "p3"));
     let mut st = State::default();
     let r = pass(std::slice::from_ref(&e), &mut st, lost).await;
@@ -198,7 +199,12 @@ async fn an_elevation_notes_the_issue_and_labels_it() {
     let w = shop().ticket(7, |t| t.title("filed").mark(label("om")));
     let mut st = State::default();
     st.issues.insert(FP.to_owned(), 7);
-    let r = pass(&[entry("b.json", draft("elevate", "p2"))], &mut st, site(&w)).await;
+    let r = pass(
+        &[entry("b.json", draft("elevate", "p2"))],
+        &mut st,
+        site(&w),
+    )
+    .await;
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert_eq!(r.raised, vec![(FP.to_owned(), 7)]);
     let wrote = writes(&w);

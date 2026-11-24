@@ -326,16 +326,19 @@ pub async fn intake<T: Tracker>(
             return r;
         }
         let done = match s {
-            Step::Open => tracker.open(&title, &body, &labels, &d.fingerprint).await.map(|n| {
-                state.issues.insert(d.fingerprint.clone(), n);
-                r.opened.push((d.fingerprint.clone(), n));
-            }),
+            Step::Open => tracker
+                .open(&title, &body, &labels, &d.fingerprint)
+                .await
+                .map(|n| {
+                    state.issues.insert(d.fingerprint.clone(), n);
+                    r.opened.push((d.fingerprint.clone(), n));
+                }),
             Step::Raise(n) => tracker
                 .raise(n, &body, &labels[1..], &d.fingerprint)
                 .await
                 .map(|()| {
-                r.raised.push((d.fingerprint.clone(), n));
-            }),
+                    r.raised.push((d.fingerprint.clone(), n));
+                }),
             Step::Done => Ok(()),
         };
         match done {

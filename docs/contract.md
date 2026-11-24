@@ -1297,6 +1297,35 @@ No public name of the surface changes. `file_issue::Tracker`,
 are in `retired.names`. No `factory-api` item changes, so the end-to-end
 tests are not affected.
 
+### om's field reports file through tehas's ports
+
+`industry om intake` reads, files and raises field reports through
+tehas's ports (I4 slice 21), as the App's agent (`Actor::Ours(Scope::Agent)`),
+one pass a write over the adapter's GitHub site of the factory's
+repository, built on the host programs' `github_client::ports::Program`
+as the loop's sites are. A write that may have been made is looked for by
+`Tickets::find_marked` (the issues carrying `om`, open or closed, whose
+text or a comment holds om's marker of that fingerprint) and, when that
+finds none, by a search of the fingerprint's text among the issues
+carrying `om`. An issue is filed with `TicketWrites::file`, its labels
+made first with `ensure_mark`; an elevation is a `note` and a `mark`. The
+marker is the adapter's to write, `<!-- tehas-om fingerprint=<fingerprint> -->`
+as 1.0 wrote it, so the issues 1.0 filed are found by it and never filed
+again. The labels, the marker's text and om's state file are unchanged.
+What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The look for a pending write | behaviour | Operators. Before, the om issues were listed (open and closed) and one whose body held the marker's text anywhere was the filing. Now the adapter reads each om issue whole, its text and every comment, and a marker it reads there is the filing: one in a quote or code is not, and one in a comment is. When none is found, a search for the fingerprint's text among issues carrying `om` stands beside it, so an issue whose marker no longer reads is not filed again. Of several, the lowest number is the filing. A failure of either read files nothing, and the write stays pending |
+| The labels | behaviour | Operators. Before, the labels were asked for on the filing and GitHub made those missing. Now each is made first if it is missing (`ensure_mark`, its name alone, so a colour or text a person gave it is kept), then asked for on the filing or put on after the note. A label that cannot be made fails the write before anything else is sent |
+| A draft whose text holds a marker after the neutral pass | behaviour | Operators. A title or text that still holds a marker of tehas or industry (in a fence the pass keeps as written) is skipped and said (`skipped: the text holds a marker of tehas's or industry's`), with nothing sent. Before, it was filed, and the marker in it read as the factory's |
+| The words of a failure | log line | Operators. `<factory>: <file>: open the issue: <outcome>`, `raise the issue: <outcome>` or `the search for its marker: <outcome>`, in our words, never GitHub's text |
+| GitHub's tokens and budgets | behaviour | Operators. Each factory's site mints its own agent token over its repository alone, kept in memory for the run. The reads spend GitHub's GraphQL budget, and a spent budget or an outage is held in the host programs' ledger and said once on stderr, as the loop's is |
+
+No public name of the surface changes. `om::Github` goes; it is in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests
+are not affected.
+
 ### A question of a kind industry does not know reads by its text
 
 tehas may add a kind of question in 2.x (a plugin's answers, under an

@@ -4,11 +4,15 @@
 
 use std::num::NonZeroU64;
 
-use tehas_ports::{Filter, MarkName, Marker, MarkerKey, Outcome, TicketKey, Tickets, Mark};
+use tehas_ports::{
+    Filter, Mark, MarkName, Marker, MarkerKey, MarkerKind, Outcome, TicketKey, Tickets,
+};
 
 use super::super::blueprints::{Take, blueprint_question};
+use super::super::marker_text::OM_WORD;
 use super::super::replay::Step;
 use super::super::tickets::{list_question, narrow};
+use super::super::words::marker_row_of;
 use super::issues::*;
 
 const PRINT: &str = "0123456789abcdef";
@@ -26,9 +30,19 @@ fn marker() -> Marker {
     }
 }
 
-/// om's marker as industry 1.0 wrote it.
+/// A comment's opening, as tehas's table writes it.
+fn open() -> &'static str {
+    let row = marker_row_of(&MarkerKind::HoldCleared).unwrap();
+    &row.open[..row.open.find(row.word).unwrap()]
+}
+
+/// om's marker of `print` as industry 1.0 wrote it.
+fn written_of(print: &str) -> String {
+    format!("{}{OM_WORD} fingerprint={print} -->", open())
+}
+
 fn written() -> String {
-    format!("<!-- tehas-om fingerprint={PRINT} -->")
+    written_of(PRINT)
 }
 
 fn key(n: u64) -> TicketKey {
@@ -86,7 +100,7 @@ fn a_marker_in_the_text_or_a_comment_finds_its_issue_and_only_those() {
         &[Note::new(41, 4, &format!("Raised.\n\n{}", written()))],
     );
     let quoted = labelled(5, &format!("> {}", written()), &[]);
-    let other = labelled(6, "<!-- tehas-om fingerprint=ffffffffffffffff -->", &[]);
+    let other = labelled(6, &written_of("ffffffffffffffff"), &[]);
     let all = [in_text, in_comment, quoted, other];
     let mut steps = vec![list_step(&all)];
     steps.extend(all.iter().map(blueprint_step));
@@ -115,8 +129,5 @@ fn a_failed_read_of_one_issue_is_the_answer_never_a_shorter_list() {
     let m = marker();
     let got = items(&site).find_marked(&om(), &m.kind(), &m.key().unwrap(), None);
     all_played(&player);
-    assert!(
-        matches!(got, Err(Outcome::Unavailable { .. })),
-        "{got:?}"
-    );
+    assert!(matches!(got, Err(Outcome::Unavailable { .. })), "{got:?}");
 }

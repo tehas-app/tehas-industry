@@ -55,7 +55,8 @@
 //! never ours: `AccountKind::Ours` is the App's bot account, by its type
 //! and numeric id, and nothing the operator's credential reads or makes.
 //! Slice 21: `Tickets::find_marked`, and `OM`, the caller of `industry om`,
-//! which files field reports through the ticket writes.
+//! which files field reports through the ticket writes; `handoff`, the
+//! reading of pi-rukas's handoff marker, which is no port marker.
 #![cfg_attr(
     not(test),
     expect(
@@ -76,6 +77,8 @@ mod callers;
 mod code_host;
 // The code host's writes (slice 10).
 mod code_host_writes;
+// pi-rukas's handoff marker, read as industry's own (slice 21).
+mod handoff;
 mod identity;
 mod issue_reads;
 mod keyring;
@@ -113,6 +116,7 @@ pub(crate) use wire::Fault;
 // consumers' callers, and the site of a program that acts as the App.
 pub use bridge::{Handles, blocking_on as blocking, off_runtime};
 pub use callers::{ENGINEER, FILE_ISSUE, LOOP, OM};
+pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
 pub use site::{Program, app_site, operator_site};
 
