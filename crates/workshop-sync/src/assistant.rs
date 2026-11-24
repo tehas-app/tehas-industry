@@ -27,6 +27,7 @@ use model_client::{Failure, Gateway, Model};
 use crate::ports::Reads;
 use crate::store::{ChatKind, ChatRow};
 use crate::ticket_chat::{self, Fut, ISSUE_MAX, proposable};
+use tehas_ports::WorkItem;
 
 /// The rules and the voice the model is given.
 pub const SYSTEM: &str = queue::fill!(include_str!("assistant.md"));
@@ -361,12 +362,12 @@ fn entries(logbook: &[Value], max: usize) -> Vec<Value> {
 /// One logbook entry of `issue` whole, as [`READ_ENTRY`] gives it: up to
 /// [`WHOLE_MAX`] characters, and past that it says how much is left out and
 /// where the rest is.
-pub fn entry_whole(issue: &Value, id: &str) -> Option<Value> {
-    let e = ticket_chat::entry(issue, id)?;
+pub fn entry_whole(item: &WorkItem, id: &str) -> Option<Value> {
+    let e = ticket_chat::entry(item, id)?;
     let text = e["text"].as_str().unwrap_or("");
     let of = text.chars().count();
     let mut out = json!({
-        "number": issue["number"],
+        "number": ticket_chat::number_of(item),
         "entry": e["id"],
         "who": e["who"],
         "at": e["at"],
@@ -386,9 +387,9 @@ pub fn entry_whole(issue: &Value, id: &str) -> Option<Value> {
 
 /// A ticket as [`READ_TICKET`] gives it. Its state is read from its labels
 /// alone, in the page's words, never a label's name.
-pub fn ticket_summary(issue: &Value, this: u64) -> Value {
-    let n = issue["number"].as_u64().unwrap_or(0);
-    let now = ticket_chat::state(issue, false, &[], false);
+pub fn ticket_summary(item: &WorkItem, this: u64) -> Value {
+    let n = ticket_chat::number_of(item);
+    let now = ticket_chat::item_state(item, false, &[], false);
     let note = if n == this {
         "this is the ticket the chat is about"
     } else {
@@ -396,10 +397,10 @@ pub fn ticket_summary(issue: &Value, this: u64) -> Value {
     };
     json!({
         "number": n,
-        "title": issue["title"].as_str().unwrap_or(""),
-        "open": issue["state"].as_str() == Some("OPEN"),
+        "title": item.ticket.digest.title,
+        "open": ticket_chat::is_open(item),
         "says": ticket::says(&now),
-        "logbook": entries(&ticket_chat::logbook(issue), ENTRIES_MAX),
+        "logbook": entries(&ticket_chat::logbook(item), ENTRIES_MAX),
         "note": note,
     })
 }

@@ -41,29 +41,6 @@ impl Sink for Double {
     }
 }
 
-/// Tickets no test here reads: only their setups count, for who may act.
-struct NoIssues;
-
-impl workshop_sync::ports::Issues for NoIssues {
-    fn issue<'a>(
-        &'a self,
-        _repo: &'a str,
-        _n: u64,
-    ) -> workshop_sync::ticket_chat::Fut<'a, Option<Value>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn write<'a>(
-        &'a self,
-        _repo: &'a str,
-        _n: u64,
-        _step: &'a queue::ticket::Step,
-        _token: &'a str,
-    ) -> workshop_sync::ticket_chat::Fut<'a, String> {
-        Box::pin(async { Err("no writes here".to_owned()) })
-    }
-}
-
 struct Rig {
     _dir: TestDir,
     addr: SocketAddr,
@@ -124,7 +101,14 @@ async fn rig() -> Rig {
             markers: [OPERATOR.to_owned()].into(),
             machine: Default::default(),
         }],
-        Arc::new(NoIssues),
+        // Tickets no test here reads: an empty World, which has none.
+        BTreeMap::from([(
+            FACTORY.to_owned(),
+            Arc::new(tehas_ports::fake::FakeSite::new(
+                &tehas_ports::fake::World::new(),
+            )) as Arc<dyn tehas_ports::Site>,
+        )]),
+        None,
     );
     let cookie = |login: &str| {
         let id = auth

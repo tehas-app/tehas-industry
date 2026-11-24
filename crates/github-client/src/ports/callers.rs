@@ -13,11 +13,12 @@ pub const MILLWRIGHT: Caller = Caller::new("millwright.pass");
 /// commented on in the backlog, and a component's visibility.
 pub const FILE_ISSUE: Caller = Caller::new("millwright.file-issue");
 /// The millwright's release of a factory's product.
-pub(crate) const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
+pub const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
 /// The workshop's sync of a factory's queue.
 pub(crate) const WORKSHOP_SYNC: Caller = Caller::new("workshop.sync");
-/// A workshop page a person opened.
-pub(crate) const WORKSHOP_PAGE: Caller = Caller::new("workshop.page");
+/// A workshop page a person opened, and what they pressed on it. Public
+/// because the workshop's ticket pages name it (slice 17).
+pub const WORKSHOP_PAGE: Caller = Caller::new("workshop.page");
 /// A person's sign-in to the workshop.
 pub(crate) const WORKSHOP_SIGN_IN: Caller = Caller::new("workshop.sign-in");
 /// The ticket wizard, as its given token.

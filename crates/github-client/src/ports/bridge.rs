@@ -122,6 +122,12 @@ impl Handles {
     pub fn identity(&self, by: &Actor) -> Got<Box<dyn Identity + Send>> {
         self.site.identity(by, self.caller)
     }
+
+    /// A blueprint writes handle for `by`: the release tracker's edit
+    /// (slice 15).
+    pub fn blueprint_writes(&self, by: &Actor) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.site.blueprint_writes(by, self.caller)
+    }
 }
 
 /// `ports::blocking` for a consumer: runs `pass` on tokio's blocking pool

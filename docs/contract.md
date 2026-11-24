@@ -1,22 +1,56 @@
-# The contract of industry 1.x
+# The contract of industry 2.x
 
-What industry promises the programs and people that use it, from v1.0.0 on:
-what is public, what is internal, and what is building. The plan
-`docs/plans/2026-11-19-v1.0.0.md` is where this was decided; its Decisions
-section wins over this page where the two differ, until this page is
-changed to match.
+What industry promises the programs and people that use it in 2.x: what is
+public, what is internal, and what is building. The plan
+`docs/plans/2026-11-19-v1.0.0.md` is where the 1.0 contract was decided, and
+`docs/plans/2026-11-21-coding-standard-v2.md` (step I9) is where 2.0 changes
+it; their decisions win over this page where they differ, until this page
+is changed to match.
 
 Industry's readers are few: its operator, the end-to-end tests of the
 tehas system, Obeya, the factories' dashboards and the skills in this
 repository. Each of them breaks with no warning when a public name changes,
 so the names are written down and a test holds them.
 
+2.0 is a major release. What it changed is listed once, in "Changed in
+2.0", each change with its readers.
+
 ## The rules
 
-- Within 1.x the public surface is only added to. A command, flag, exit
-  status, setting, value, route, field, label, marker or public item of
-  `factory-api` keeps its name and its meaning. A change to either waits for
-  a major version.
+- **What 2.x keeps.** Within 2.x a public name is only added, never
+  renamed, removed or given a new meaning. A command, flag, exit status,
+  setting, value, route, field, label, marker, sentence, event name or
+  public item of `factory-api` keeps its name and its meaning. A change to
+  either waits for a major version.
+- **What 2.x may add.** Within 2.x a command, flag, setting, route, field,
+  enum value, exit status, event name or optional field of an event's
+  payload may be added. Nothing is added beside an old term to bring back a
+  behaviour 2.0 removed: 2.x keeps no alias, renamed command, deprecated
+  flag or setting for a form of 1.x.
+- **Readers.** A program that reads what industry prints or answers (a
+  `--json` view, a route's answer, a sample, an event) ignores a field it
+  does not know, and treats an enum value, a state or an event name it does
+  not know as unknown, not as an error: it skips an event it does not
+  know. A schema or sample in the repository describes the release that
+  ships it, and a later 2.x release may add to it. "Rules for readers and
+  writers" below has the rest, as tehas's contract has them.
+- **Events from industry's polls.** Industry raises a factory's events from
+  what it reads of the factory by its polls, so which events a reader sees
+  depends on industry's release as well as the factory's. The events tehas
+  adds in 2.1 that industry raises from its polls, `phase.*`,
+  `question.answered` and `plugin.verdict`, reach Obeya only with industry
+  2.1. Under industry 2.0 a tehas 2.1 factory's events of those names do
+  not arrive, and a reader does not take their absence as a sign that
+  nothing happened.
+- **Plugins are not promised yet** (the owner's word). Industry 2.x
+  promises nothing of tehas's plugins: no plugin's setting, command, grant,
+  label, event, skill or page is on the list, and what industry already
+  reads of them is building ("What is building"). A later 2.x release may
+  promise them, as an addition. Two names that touch plugins are public,
+  because Obeya reads them today, each under its own rule: a ticket's
+  `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
+  /obeya/f/<factory>/skills` ("What is building"). `GET /wizard/skills`,
+  which only industry's own wizard reads, is building.
 - A public name is one line of `api/surface-1.0.txt`. A name that is not
   there is internal or building, and may change in any release.
 - A building feature's settings, commands, routes and fields are outside the
@@ -85,16 +119,16 @@ stops the generator with its path rather than dropping names.
 
 ## What is public
 
-| Surface | In 1.0 | On the list |
+| Surface | In 2.x | On the list |
 | --- | --- | --- |
 | The `industry` commands and their flags | Public. The two usage texts are the list | `command`, `flag` |
-| `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. `industry <words>` itself works as before through 1.x; 2.0 may retire it. A file of that name that is not a link is left, and `init` says so. `/usr/local/bin/tehas` is the front of the tehas release `vendor/tehas-front.pin` names, put in place by `init` and every upgrade on an x86_64 host, so the host has a `tehas` to type. A `tehas` that is not industry's link is left, and `init` says so | No: industry-host's `machine::PART_PROGRAM` and `front`, and their tests |
+| `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. `industry <words>` is as in 2.0, and within 2.x only added to, like every listed name: the words on the list are promised, and words not on it are not. A file of that name that is not a link is left, and `init` says so. `/usr/local/bin/tehas` is the front of the tehas release `vendor/tehas-front.pin` names, put in place by `init` and every upgrade on an x86_64 host, so the host has a `tehas` to type. A `tehas` that is not industry's link is left, and `init` says so | No: industry-host's `machine::PART_PROGRAM` and `front`, and their tests |
 | Exit statuses | Public: the meanings below | `exit`, for the whole program |
 | `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 2`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
 | The secrets' names and the secrets file's grammar | Public. The grammar is the tightened one (#1084, #1106), and `industry settings check --secrets <dir>` lists every line it refuses | `secret`, `file`, `flag` |
 | `factory-api` public items | Public under semver from 1.0. The crate carries industry's version, and a test fails when the two differ. Trimmed to what industry's other crates and the end-to-end tests use: an item only the crate itself reads is `pub(crate)`, and its tests live in the crate | `factory-api` |
-| The tehas releases industry manages | Public: tehas 1.x, from `factory_api::LOWEST`, v1.0.0. A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
+| The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is v1.0.0 on `refactor/coding-standard-v2` until the trio's signed pull, where it rises to v2.0.0. A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses | Public. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status` |
 | The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
@@ -440,12 +474,26 @@ generator's `NOT_PUBLIC` as building.
   `plugin_skills_args` and `Factory::plugin_skills`, over tehas's
   `tehas plugin skills --json`. tehas 2.0 keeps that command outside its
   frozen surface and 2.1 reshapes it, so these stay building until tehas
-  ships plugins. The routes that serve them, `GET /wizard/skills` and
-  `GET /obeya/f/<factory>/skills`, stay public (Obeya reads them), under
-  one rule for all of 2.x: their answers only gain optional fields (tehas
-  2.1's tools, `entry`), a name or its meaning never changes, and a reader
-  ignores a field it does not know. Industry passes on a field tehas adds
-  as tehas printed it.
+  ships plugins. The route Obeya reads them through, `GET
+  /obeya/f/<factory>/skills` (tehas-obeya's `crates/obeya/src/industry/http.rs`),
+  stays public, under one rule for all of 2.x: its answers only gain
+  optional fields (tehas 2.1's tools, `entry`), a name or its meaning never
+  changes, and a reader ignores a field it does not know. Industry passes
+  on a field tehas adds as tehas printed it.
+- The wizard's plugin skills route, `GET /wizard/skills`: only industry's
+  own wizard reads it (`crates/wizard/src/workshop.rs`), so it is building
+  in 2.x. It is still a line of `api/surface-1.0.txt` and leaves the list
+  when `api/surface-2.0.txt` is written, at step I9.
+- Plugin event delivery: **specified, not delivered**
+  (`docs/specs/2026-11-24-plugin-delivery.md`, plan I11). How an event
+  reaches a plugin (tehas's envelope as JSON, held to tehas's
+  `api/event*.schema.json`; a notify run after the fact, or a gate that may
+  hold the step, each with a time limit) and each event as a `hook:` grant
+  a person reviews, checked again on every install, enable and pin move.
+  Plugins are off in 2.0.0 and the owner has promised no plugin surface
+  yet, so industry 2.0 promises none of it: no command, setting, field,
+  schema or grant word, and `api/surface-1.0.txt` names none. Industry
+  delivers no event to a plugin, and its own events reach none.
 
 ## Exit statuses
 
@@ -541,7 +589,7 @@ The workshop writes GitHub milestones through the App. The rules are in
 - The roll: after a minor release the old next is current and a new next is
   made. A patch release rolls nothing.
 - No majors. Industry never makes, proposes or renames to a major. A person
-  decides and designs one. Majors may come in a later 1.x as an addition.
+  decides and designs one. Majors may come in a later 2.x as an addition.
   The workshop's button for a major (`Press::Major`), `milestone::majors`
   and "Plan a later release" went in #1479 and are in `retired.names`.
 - The cap of 10 open tickets in next, strays and the refill, as the spec
@@ -1436,6 +1484,69 @@ millwright's marker forms from tehas's vendored table now. The batch run's
 queries, `make_label`, the marker text readers of the millwright, the mcp
 verbs and Obeya go; they are in `retired.names`. No `factory-api` item
 changes, so the end-to-end tests are not affected.
+
+### The release tracker and an ask's subjects go through tehas's ports
+
+The millwright's `release` verbs and `mw-mem ask`'s reads of an ask's issue
+and pull request go through tehas's ports (I4 slice 15), as the operator's
+own `gh` login (`Actor::Operator`, on slice 12's `operator_site`), the site
+made when a verb first reaches GitHub. The tracking issue is read by
+`Blueprints::blueprint` and written by `BlueprintWrites::edit` held to the
+revision it was read at; its parts are what `Tickets::what_are` says each
+number is, read by `several`, `parts` and `CodeHost::changes`; the merged
+pull requests are `changes` of the merged since a time; the tags and
+releases are `latest_release`, `release`, `resolve_tag` and `recent_tags`.
+An ask's issues are `what_are`, then `several`, and its pull
+requests `changes`, each number with its own answer. What going through the
+ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| An edit of the tracker | behaviour | Operators and the millwright's agent. `take`, `drop`, `tick` and `shipped` hold each edit to the text they read: an edit someone made before the adapter's read for the write (`Conflict(Changed)`) is read again, the edit planned again from the new text, and tried once more; a second loss stops the verb, exit 1, `millwright: #<n> changed while it was edited, twice: nothing written; run the verb again`, nothing written and nothing logged. This narrows the overwrite, it does not close it: GitHub takes no condition with the write (no If-Match), so a person's edit in the moment between the adapter's read and its write is still written over. An edit whose answer was lost (sent, no answer that reads) says it may have been written, exit 1, nothing logged; the run again finds it done (`#<n> is already a part`, `#<n> is already moved out of #<t>`), exit 0, and logs it. Before, an edit wrote over whatever the issue held, and a `drop` of a part already moved out was refused |
+| `shipped` | behaviour | Operators. The done parts are ticked, moved under `## Shipped in <tag>` and the tracker renamed in one edit, where it was three writes (the ticks, the body, the title), any of which could fail after another had written |
+| More than 200 merged pull requests | behaviour | Operators and the millwright's agent. `show` reads the pull requests merged since the last release whole, at most 200. Past it, the line `untracked not-read: more than 200 merged since <tag> (<n> in all)`, or `more pull requests changed since <tag> than one read of the code host takes` when even a count of 1000 does not read, and a list that moved while it was read twice says so; each is said in place of the untracked lines, and the parts' verdict and its exit stand. Before, the list was cut at 200 and the rest not said. `--since <tag>` starts at the tag's release, or, with none published, when the tag itself was made; a lightweight tag with no published release has no time to start from and fails |
+| The latest release | behaviour | Operators. The newest release made that is published and no prerelease, read from the list of releases a page of a hundred at a time, as GitHub's own latest; before, from the newest twenty alone, and none past them |
+| A tag's age | behaviour | Operators and the millwright's agent. A tag's age is when the tag was made, as tehas's port says (`Tag.at`, Decided 128): the adapter reads an annotated tag's tagger date from the tag object and never a commit's date, so an annotated tag made just now on an old commit is pending, not stuck. A lightweight tag has no time of its own: `not-read <tag>: no time of its own (a lightweight tag), so its age is not known`, exit 2, never stuck; 1.x took its commit's date. The line says `<tag>: <n> min old`. The tag and its release are two reads, the tag first, so a release published between them is read as published; the newest tag is the newest made, of every tag (the adapter reads them all, up to 1000, since GitHub pages them by their commits' dates), and a named tag is read by its name and dated from the same whole list whatever its age; past 1000 tags a tag's age is `not-read`, never stuck |
+| A missing tag | output | Operators. `tag       not-read the tag <tag>: no such tag`, or `the newest tag: no such tag`, where it said `<repo> has no tag <tag>` |
+| A part's state | behaviour | Operators. An issue's open closing pull request is the open one of the lowest number among those whose closing references name it, where it was the first of three GitHub gave; its sub-issues are its parts in this repository; `blocked` and `queued` are the block and approve marks. A taken number that is neither an issue nor a pull request stops `take`, exit 1 |
+| An ask's subject | output | Operators and the workshop's deck. A retired ask's line says `issue #<n> is closed` and `pull request #<n> is merged` (lower case), where it said `CLOSED` and `MERGED`; a waiting issue is named by the mark as the site spells it; a number that is nothing reads `not found, or not visible to this actor`. An issue updated after the answer is compared by time, not by text; an answer's time that does not read is never settled |
+| The words of a failure | log line | Operators. `millwright: <what>: <outcome>` in the ports' words, never GitHub's text |
+
+No public name of the surface changes. `TrackerGh`, the tracker's queries,
+`impl Subjects for Gh` and the subjects' query and its parse go; they are in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests are
+not affected.
+
+### The ticket page reads and presses through tehas's ports
+
+The workshop's ticket page, Obeya's ticket answer and the assistant's
+ticket reads read one ticket through tehas's ports (I4 slice 17):
+`Board::work_item`, as the factory's account narrowed to reads, with the
+ticket's newest 100 notes, its approvals and its closes in a window of
+100 each, and the five changes that close it in any state. A press, a
+close and a logbook entry are written with `TicketWrites::apply` as the
+person who pressed (`Actor::Person`), their user token held for them by
+the site; whether the number a duplicate names is a ticket is
+`Tickets::what_is`. main.rs builds one site a factory
+(`github_client::ports::person_site`), its people held once for all
+(`People`). What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The words of a failed read or press | page, log line | People and operators. A ticket that could not be read, or a press GitHub did not take, says it in our words (`GitHub could not be reached just now`, `GitHub's budget for this is spent until 14:05 UTC`, `GitHub does not allow this here`), never GitHub's text |
+| A token GitHub no longer takes, on a press | behaviour | People. As in 1.x, the press answers 401 `sign in first` and the person's sessions end everywhere; now that is read from the press's `Outcome::SignedOut`, never from GitHub's words. The site drops the token, so a session that still holds it presses nothing more, with no request, until the person signs in again. The wizard's and Obeya's walk routes end the sessions on their reply's sign-out, no longer on its status |
+| A press cut part way | behaviour, chat, store | People. Before, a press whose comment was posted and whose labels or close then failed answered 502 and was kept nowhere, and pressing again posted a second comment. Now the press's note stays in the chats, said with `(cut short)` and logged at the note's address, and what is left of the press is kept for the person in the store's new `cut_presses` table (made on first use; nothing else migrates). It answers 502, saying to press again. The same person's next press of the same action, within 30 minutes, reads the ticket afresh and finishes it: its note found (by its id, or, when GitHub did not say whether it was posted, by a comment of theirs since the press with the same text and markers), only the marks and the close left are applied; not found, the press is posted again whole. The rule and the state are not asked again for it, so the half-applied state cannot refuse its end. The note is never posted twice |
+| The first view of a ticket | page | People. It is drawn from the ticket as a page last read it, at most four freshness periods old (`issue_fresh`, a minute by default), no longer from the sync's copy of the issue: a ticket no page has read yet has no first view, and the page waits for the full one. The sync reads the queue through the board at I4 slice 18, and the first view comes from it again then |
+| The pull requests a page reads of a ticket | behaviour, page | People. The five newest that close it, open first, in any state, as 1.x read five. With more than five open ones (a fork's pull requests can add them), the ports refuse a short list, so the ticket is read again without them: no pull request is drawn, the view says `changes_unread`, and the state and presses stand, where 1.x took the first five |
+| A note too large to read whole | behaviour | People. The ticket is read again with its notes cut to the adapter's bound, as 1.x's logbook showed a long note cut; the page is never blank and its presses stand |
+| The logbook's entry ids | page | Obeya and the page's script. An entry's id is its comment's id as the site names it: on GitHub the comment's number, as before. A comment GitHub gave no address for is no longer named by its place |
+| The millwright's ask and acts on Obeya's ticket answer | behaviour | Obeya. They are read from the markers the adapter reads out of each comment: the millwright's first marker for the ticket, wherever it stands in the comment, where 1.x took an ask only from a marker on the comment's first line. A millwright's marker that does not read is an act said as a comment, never an ask |
+
+No public name of the surface changes. `ports::Issues`, `ISSUE_QUERY`,
+`Gh::issue`, `Gh::write_step` and `progress::Pr` go. All
+but `Gh::issue`, a name the millwright's own client still has, are in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests
+are not affected.
 
 ### Decided, and not made yet
 
