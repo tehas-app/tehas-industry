@@ -13,7 +13,7 @@ pub const MILLWRIGHT: Caller = Caller::new("millwright.pass");
 /// commented on in the backlog, and a component's visibility.
 pub const FILE_ISSUE: Caller = Caller::new("millwright.file-issue");
 /// The millwright's release of a factory's product.
-pub(crate) const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
+pub const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
 /// The workshop's sync of a factory's queue.
 pub(crate) const WORKSHOP_SYNC: Caller = Caller::new("workshop.sync");
 /// A workshop page a person opened, and what they pressed on it. Public
@@ -29,8 +29,10 @@ pub(crate) const CONCIERGE: Caller = Caller::new("concierge.gate");
 /// because the loop names no adapter: main.rs hands it this name, so the
 /// meter's rows keep one spelling.
 pub const LOOP: Caller = Caller::new("industry-loop.poll");
-/// industry's om findings.
-pub(crate) const OM: Caller = Caller::new("industry.om");
+/// industry's om intake: a field report found by its marker, filed, or
+/// raised on the issue it was filed as. Public because `industry om` names
+/// its passes with it (I4 slice 21).
+pub const OM: Caller = Caller::new("industry.om");
 /// A host command: a factory's creation, adoption or settings pull.
 pub(crate) const HOST: Caller = Caller::new("industry-host.command");
 /// The fleet's report over the hosts.

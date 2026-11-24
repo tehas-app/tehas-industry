@@ -1297,6 +1297,42 @@ No public name of the surface changes. `file_issue::Tracker`,
 are in `retired.names`. No `factory-api` item changes, so the end-to-end
 tests are not affected.
 
+### om's field reports file through tehas's ports
+
+`industry om intake` reads, files and raises field reports through
+tehas's ports (I4 slice 21), as the App's agent (`Actor::Ours(Scope::Agent)`),
+one pass a write over the adapter's GitHub site of the factory's
+repository, built on the host programs' `github_client::ports::Program`
+as the loop's sites are. A write that may have been made is looked for by
+`Tickets::find_marked` (the issues carrying `om`, open or closed, whose
+text or a comment holds om's marker of that fingerprint) and, when that
+finds none, by a search of the fingerprint's text among the issues
+carrying `om`. An issue is filed with `TicketWrites::file`, its labels
+made first with `ensure_mark`; an elevation is a `note` and a `mark`. The
+marker is the adapter's to write, `<!-- tehas-om fingerprint=<fingerprint> -->`
+as 1.0 wrote it, so the issues 1.0 filed are found by it and never filed
+again. The labels, the marker's text and om's state file are unchanged.
+What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The look for a pending write | behaviour | Operators. Before, the om issues were listed (open and closed) and one whose body held the marker's text anywhere, by anyone, was the filing. Now the App's bot account is read first (`Identity::me`), and the adapter reads each om issue whole, its text and every comment: a marker it reads there is the filing only in a text or comment written by the App's bot (its type and numeric id), unedited or last edited by the bot or by an account whose standing on the repository is Triage or higher (read through the adapter's identity, by the one rule of who may act). A marker in a quote or code, one a person wrote, or one in a text anyone else last edited, even an edit that kept the marker, is not; nor is one edited by an account GitHub names no permission of. Past 200 issues carrying `om`, or in an issue past 1000 comments whose text holds no marker of ours, that read is cut (`Unread(Cut)`), and om then reads the newest updated om issues made since the write began, less an hour for the clocks, for the marker in their text. When neither finds one, a search for the fingerprint stands beside them: a hit is the filing only when it carries `om`, is the App's bot's own text by the same rule, and holds `tehas-om fingerprint=<fingerprint>` as visible text (the draft's own marker, escaped by the neutral pass, as 1.0's bodies hold it). Of several, the lowest number is the filing. A failure of any read files nothing, and the write stays pending |
+| The labels | behaviour | Operators. Before, the labels were asked for on the filing and GitHub made those missing. Now each is made first if it is missing (`ensure_mark`, its name alone, so a colour or text a person gave it is kept), then asked for on the filing or put on after the note. A label that cannot be made fails the write before anything else is sent |
+| A draft whose text holds a marker after the neutral pass | behaviour | Operators. A title or text that still holds a marker of tehas or industry (in a fence the pass keeps as written) is skipped and said once (`skipped: the text holds a marker of tehas's or industry's`), with nothing sent; that version of the file is recorded, so a later pass does not say it again. Before, it was filed, and the marker in it read as the factory's |
+| An elevation's writes | behaviour | Operators. The label is made and put on first, then the note with the marker: a pass that fails after the label tries again with no second note. Before, the comment went first, then the label |
+| The words of a failure | log line | Operators. `<factory>: <file>: open the issue: <outcome>`, `raise the issue: <outcome>` or `the search for its marker: <outcome>`, in our words, never GitHub's text |
+| GitHub's tokens and budgets | behaviour | Operators. Each factory's site mints its own agent token over its repository alone, kept in memory for the run. The reads spend GitHub's GraphQL budget, and a spent budget or an outage is held in the ledger under the parent of `om intake`'s `--state`, said once on stderr. That is the loop's ledger, shared with it, only when both `--state` folders are parts of the same state root, as the units set them (`/var/lib/industry/state/<part>`) |
+
+The concierge and the wizard do not move in 2.0: they read GitHub as a
+stranger, or with the wizard's given token, as in 1.x, through
+github-client's `anonymous` reads, with the concierge's gate reserve
+unchanged. Nothing a visitor or an operator sees changes there (a written
+departure until 2.1, in docs/architecture.md).
+
+No public name of the surface changes. `om::Github` goes; it is in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests
+are not affected.
+
 ### A question of a kind industry does not know reads by its text
 
 tehas may add a kind of question in 2.x (a plugin's answers, under an
@@ -1383,6 +1419,38 @@ millwright's marker forms from tehas's vendored table now. The batch run's
 queries, `make_label`, the marker text readers of the millwright, the mcp
 verbs and Obeya go; they are in `retired.names`. No `factory-api` item
 changes, so the end-to-end tests are not affected.
+
+### The release tracker and an ask's subjects go through tehas's ports
+
+The millwright's `release` verbs and `mw-mem ask`'s reads of an ask's issue
+and pull request go through tehas's ports (I4 slice 15), as the operator's
+own `gh` login (`Actor::Operator`, on slice 12's `operator_site`), the site
+made when a verb first reaches GitHub. The tracking issue is read by
+`Blueprints::blueprint` and written by `BlueprintWrites::edit` held to the
+revision it was read at; its parts are what `Tickets::what_are` says each
+number is, read by `several`, `parts` and `CodeHost::changes`; the merged
+pull requests are `changes` of the merged since a time; the tags and
+releases are `latest_release`, `release`, `resolve_tag` and `recent_tags`.
+An ask's issues are `what_are`, then `several`, and its pull
+requests `changes`, each number with its own answer. What going through the
+ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| An edit of the tracker | behaviour | Operators and the millwright's agent. `take`, `drop`, `tick` and `shipped` hold each edit to the text they read: an edit someone made before the adapter's read for the write (`Conflict(Changed)`) is read again, the edit planned again from the new text, and tried once more; a second loss stops the verb, exit 1, `millwright: #<n> changed while it was edited, twice: nothing written; run the verb again`, nothing written and nothing logged. This narrows the overwrite, it does not close it: GitHub takes no condition with the write (no If-Match), so a person's edit in the moment between the adapter's read and its write is still written over. An edit whose answer was lost (sent, no answer that reads) says it may have been written, exit 1, nothing logged; the run again finds it done (`#<n> is already a part`, `#<n> is already moved out of #<t>`), exit 0, and logs it. Before, an edit wrote over whatever the issue held, and a `drop` of a part already moved out was refused |
+| `shipped` | behaviour | Operators. The done parts are ticked, moved under `## Shipped in <tag>` and the tracker renamed in one edit, where it was three writes (the ticks, the body, the title), any of which could fail after another had written |
+| More than 200 merged pull requests | behaviour | Operators and the millwright's agent. `show` reads the pull requests merged since the last release whole, at most 200. Past it, the line `untracked not-read: more than 200 merged since <tag> (<n> in all)`, or `more pull requests changed since <tag> than one read of the code host takes` when even a count of 1000 does not read, and a list that moved while it was read twice says so; each is said in place of the untracked lines, and the parts' verdict and its exit stand. Before, the list was cut at 200 and the rest not said. `--since <tag>` starts at the tag's release, or, with none published, when the tag itself was made; a lightweight tag with no published release has no time to start from and fails |
+| The latest release | behaviour | Operators. The newest release made that is published and no prerelease, read from the list of releases a page of a hundred at a time, as GitHub's own latest; before, from the newest twenty alone, and none past them |
+| A tag's age | behaviour | Operators and the millwright's agent. A tag's age is when the tag was made, as tehas's port says (`Tag.at`, Decided 128): the adapter reads an annotated tag's tagger date from the tag object and never a commit's date, so an annotated tag made just now on an old commit is pending, not stuck. A lightweight tag has no time of its own: `not-read <tag>: no time of its own (a lightweight tag), so its age is not known`, exit 2, never stuck; 1.x took its commit's date. The line says `<tag>: <n> min old`. The tag and its release are two reads, the tag first, so a release published between them is read as published; the newest tag is the newest made, of every tag (the adapter reads them all, up to 1000, since GitHub pages them by their commits' dates), and a named tag is read by its name and dated from the same whole list whatever its age; past 1000 tags a tag's age is `not-read`, never stuck |
+| A missing tag | output | Operators. `tag       not-read the tag <tag>: no such tag`, or `the newest tag: no such tag`, where it said `<repo> has no tag <tag>` |
+| A part's state | behaviour | Operators. An issue's open closing pull request is the open one of the lowest number among those whose closing references name it, where it was the first of three GitHub gave; its sub-issues are its parts in this repository; `blocked` and `queued` are the block and approve marks. A taken number that is neither an issue nor a pull request stops `take`, exit 1 |
+| An ask's subject | output | Operators and the workshop's deck. A retired ask's line says `issue #<n> is closed` and `pull request #<n> is merged` (lower case), where it said `CLOSED` and `MERGED`; a waiting issue is named by the mark as the site spells it; a number that is nothing reads `not found, or not visible to this actor`. An issue updated after the answer is compared by time, not by text; an answer's time that does not read is never settled |
+| The words of a failure | log line | Operators. `millwright: <what>: <outcome>` in the ports' words, never GitHub's text |
+
+No public name of the surface changes. `TrackerGh`, the tracker's queries,
+`impl Subjects for Gh` and the subjects' query and its parse go; they are in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests are
+not affected.
 
 ### The ticket page reads and presses through tehas's ports
 

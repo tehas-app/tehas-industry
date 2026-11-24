@@ -215,10 +215,10 @@ or the wrong one.
 | `usage_db::Store` (industry, no trait) | token totals | rusqlite | real files | ours |
 | millwright `GitHub` (github.rs:23) | the millwright run's GitHub | millwright `Gh` | tests/it/run.rs Hub | ours |
 | millwright `pulls::Titles` | PR titles and state labels | `Gh` | tests/it/pulls.rs | ours; repeats add and remove label |
-| millwright `release::Tracker` | a release's tracking issue | `TrackerGh` | none | the supplier's: `node -> Value` |
+| millwright `release::Tracker` (no trait since I4 slice 15) | a release's tracking issue, its parts, tags and releases | tehas's ports on the repository's site: `blueprint` and `edit` held to a revision, `what_are`, `several`, `changes`, `parts`, `latest_release`, `release`, `resolve_tag`, `recent_tags` | millwright tests/it/release.rs on World | ours |
 | millwright `release::Memory` | logging a release change | `MwMem` (spawns mw-mem) | none | ours |
 | millwright `file_issue::Tracker` | backlog search, label, create, comment | `Gh` | engineer's FakeTracker | the supplier's: search syntax, raw repo JSON, a file path |
-| millwright `mem::subject::Subjects` | an ask's issue and PR state | `Gh` | workshop's AllOpen | the supplier's: state words as `String` |
+| millwright `mem::subject::Subjects` | an ask's issue and PR state | `SiteSubjects`, tehas's ports (`what_are`, `several`, `changes`) since I4 slice 15 | workshop's AllOpen; millwright tests/it/mem.rs on World | ours: `Is`, `At` and marks |
 | millwright factory adapter `Tehas` (no trait) | a factory over ssh, industry-mcp and the gate | itself | fake ssh scripts | the supplier's |
 | `model_client::Model` | one tool-calling chat completion | `Gateway` | 4 fakes | the supplier's: `&[Value]` messages and tools |
 | `model_client::Prompt` | one question, maybe with a schema | `Gateway` | 4 fakes | ours, but errors are `String` |
@@ -709,6 +709,7 @@ the departure is named.
 
 ### R2 Ports in our terms
 
+- **The concierge and the wizard read GitHub through `github_client::anonymous::Anonymous` until 2.1** (written departure, the lead's ruling on I4 slice 21, #1714). GitHub's GraphQL takes no anonymous reader, and the adapter's `Board::work_item` and `Tickets::search` are GraphQL questions, which it refuses for `Actor::Anonymous` with nothing sent. The concierge's gate reserve (`gate_reserve`: six rounds a factory and four, the gate's own reads going on while the tool reads wait at or below it) must stay on one transport with the same numbers, so the gate cannot move to `CodeHost::facts` while the tool reads stay. The concierge (concierge/src/reach.rs, gate.rs, main.rs, tools.rs) and the wizard (wizard/src/issues.rs, tools.rs) keep `Anonymous` whole, its `_as` reads carrying the wizard's given token. Slice 23 keeps anonymous.rs and its public items: `Seen`, `gate_reserve`, `clean_words`, `last_page`, `Anonymous` with `new`, `new_at`, `reserving`, `renews`, `visibility`, `issue`, `issue_as`, `search` and `search_as`. 2.1 builds an anonymous REST mapping of those reads in the adapter, with the reserve as adapter policy by caller.
 - github-client's API is `call(method, path, Value)` (lib.rs:589-613,828-844,897-912) and re-exports hyper types (lib.rs:26-36); callers use the generic shapes 63 times on one line (`github-calls`) and 30 times split over lines (`github-calls-split`).
 - workshop `Gh::as_person(Method, path, token, Option<Value>)` (github.rs:976), used 14 times outside the adapter (wizard_api.rs 8, web/obeya.rs 3, web/debug_output.rs 3).
 - industry::github path helpers `get_as_app`, `get_anonymous`, `post_anonymous`, `repo_get` (github.rs:94-124,205-225).

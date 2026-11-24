@@ -14,7 +14,6 @@ use serde_json::Value;
 /// The label whose newest event is when a cycle stopped.
 pub use queue::ticket::label::NEEDS_PERSON as STOP_LABEL;
 
-const MARKER: &str = "<!-- pi-rukas:handoff issue=";
 const PROSE: &str = "stopped on the cap `";
 
 /// An open pull request as GitHub gives it.
@@ -148,13 +147,11 @@ pub fn keep(host: &impl Titles, repo: &str, login: &str) -> Result<Vec<String>, 
 }
 
 /// The cap in one of the factory's comments on `issue`: pi-rukas's handoff
-/// marker, or the words tehas's cycle writes where it has no marker.
+/// marker, as the adapter reads it (`github_client::ports::handoff`), or
+/// the words tehas's cycle writes where it has no marker.
 pub fn cap_of(body: &str, issue: u64) -> Option<String> {
-    if let Some(at) = body.find(MARKER) {
-        let rest = &body[at + MARKER.len()..];
-        let (number, rest) = rest.split_once(" cap=")?;
-        let cap = rest.split_whitespace().next()?;
-        return (number == issue.to_string() && cap != "none").then(|| cap.to_owned());
+    if let Some(h) = github_client::ports::handoff(body) {
+        return h.cap.filter(|_| h.issue == Some(issue));
     }
     let at = body.find(PROSE)? + PROSE.len();
     let (cap, _) = body[at..].split_once('`')?;
