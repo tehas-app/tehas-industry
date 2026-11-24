@@ -37,7 +37,7 @@ pub fn merged(
         f(c.author(author).state(ChangeState::Merged {
             at: tehas_ports::At::new(at),
             by: None,
-            commit,
+            commit: Some(commit),
         }))
     })
 }

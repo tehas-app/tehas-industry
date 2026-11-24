@@ -1983,14 +1983,12 @@ mod tests {
     #[test]
     fn an_event_is_told_to_its_factory_s_stream_alone() {
         use wire::events::{CycleId, CycleStarted, Envelope, How, Source, rfc3339};
-        let p = CycleStarted {
-            cycle: CycleId::read("431-1").unwrap(),
-            blueprint: wire::events::BlueprintNo::new(431).unwrap(),
-            ticket: None,
-            started: rfc3339::read("2026-11-18T11:20:00Z").unwrap(),
-            how: How::Hand,
-            by: None,
-        };
+        let p = CycleStarted::new(
+            CycleId::read("431-1").unwrap(),
+            wire::events::BlueprintNo::new(431).unwrap(),
+            rfc3339::read("2026-11-18T11:20:00Z").unwrap(),
+            How::Hand,
+        );
         let bare = Envelope::new(p);
         let env = bare.clone().from(Source::new("acme-web").unwrap());
         let told = |e: &Envelope, f: &str| {

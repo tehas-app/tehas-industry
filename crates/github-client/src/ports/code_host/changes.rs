@@ -259,9 +259,20 @@ pub(crate) struct Node {
     author: Option<Who>,
     editor: Option<Who>,
     merged_by: Option<Who>,
-    merge_commit: Option<Oid>,
+    /// None when the answer has no `mergeCommit`, `Some(None)` when it is
+    /// null: GitHub may hold no merge commit for a merged pull request.
+    #[serde(default, deserialize_with = "present")]
+    merge_commit: Option<Option<Oid>>,
     labels: Connection<Label>,
     closing_issues_references: Connection<Closing>,
+}
+
+/// A field the answer holds, null or not, as `Some`; serde's default
+/// leaves a missing one None.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// How GitHub's `authorAssociation` stands the author to the project: an
@@ -423,10 +434,12 @@ pub(crate) fn read_whole(
         "MERGED" => ChangeState::Merged {
             at: merged.ok_or_else(malformed)?,
             by: account(n.merged_by, bot),
+            // A null merge commit is None; a missing one does not read.
             commit: n
                 .merge_commit
-                .and_then(|c| CommitId::new(c.oid).ok())
-                .ok_or_else(malformed)?,
+                .ok_or_else(malformed)?
+                .map(|c| CommitId::new(c.oid).map_err(|_| malformed()))
+                .transpose()?,
         },
         "CLOSED" => ChangeState::Closed {
             at: at_maybe(n.closed_at.as_deref())?.ok_or_else(malformed)?,

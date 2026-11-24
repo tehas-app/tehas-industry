@@ -50,7 +50,7 @@ fn change() -> Change {
         ChangeState::Merged {
             at: At::new(100),
             by: None,
-            commit: commit.clone(),
+            commit: Some(commit.clone()),
         },
         Branch::new("feature/issue-5-x").unwrap(),
         commit.clone(),
