@@ -14,8 +14,11 @@
 //!   edited or commented on; `CycleMerge` those and the merge of a change
 //!   the factory's account opened, by tehas's one rule of `Ours` (the
 //!   account GitHub types `Bot` whose id is the bot account's). A person's
-//!   own standing on GitHub decides for them. Any other is `Forbidden`
-//!   before any request.
+//!   own standing on GitHub decides for them. The operator's writes a
+//!   change's title and marks alone (the millwright's `titles`, slice 16):
+//!   their standing on GitHub decides those, as a person's does, and a new
+//!   change, a merge, a tag or a release is never theirs here. Any other is
+//!   `Forbidden` before any request.
 //! - Refusals come before any request: a summed text, a way to merge or a
 //!   takeover this copy does not know, a mark no label is, a file whose
 //!   bytes do not match its sum (`Refused(Invalid)`).
@@ -436,9 +439,13 @@ impl Handle {
             // A person's own standing on GitHub decides; a write GitHub
             // accepts and does not apply is `Forbidden` from its answer.
             Cred::Person(..) => true,
-            // No operator's tool writes to the code host yet: refused, the
-            // stricter reading, until one does.
-            Cred::Operator(_) | Cred::Deploy(_) | Cred::Anonymous => false,
+            // The operator's tool writes a change's title (`edit_change`
+            // refuses a body or a marker from it) and marks (the
+            // millwright's `titles`, slice 16) alone, its own standing on
+            // GitHub deciding; anything else stays refused, the stricter
+            // reading, until a tool needs it.
+            Cred::Operator(_) => matches!(op, Op::EditChange | Op::MarkChange | Op::UnmarkChange),
+            Cred::Deploy(_) | Cred::Anonymous => false,
         };
         if ok { Ok(()) } else { Err(Outcome::Forbidden) }
     }
@@ -929,6 +936,14 @@ impl CodeHostWrites for Handle {
         body: Option<&str>,
         markers: &MarkerEdit,
     ) -> Got<WebLink> {
+        // The operator writes a change's title alone (the millwright's
+        // `titles`): a body or a marker from its tool is `Forbidden`
+        // before any request.
+        let text = body.is_some() || !markers.set.is_empty() || !markers.drop.is_empty();
+        if matches!(self.cred, Cred::Operator(_)) && text {
+            let refused = self.within().and(Err(Outcome::Forbidden));
+            return self.answered(refused);
+        }
         self.writing(Op::EditChange, |h| h.edit_of(no, title, body, markers))
     }
 

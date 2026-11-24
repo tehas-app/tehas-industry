@@ -57,9 +57,29 @@
 //! with `holds_marker` and `same_title` for their checks. The operator is
 //! never ours: `AccountKind::Ours` is the App's bot account, by its type
 //! and numeric id, and nothing the operator's credential reads or makes.
+//!
+//! Slice 16, the millwright's last verbs: `gh_login`, the operator's
+//! credential as `gh` holds it (`GhLogin`, which builds `operator_site`),
+//! moved here from the millwright's `Gh`; `CodeHost::activity` and
+//! `open_changes`' activity, each change's timeline in one question; and
+//! the operator's code host writes of a change's title, body and marks.
 //! Slice 21: `Tickets::find_marked`, and `OM`, the caller of `industry om`,
 //! which files field reports through the ticket writes; `handoff`, the
 //! reading of pi-rukas's handoff marker, which is no port marker.
+//!
+//! Slice 22b: `command_site` and `on_own_runtime`, the site and the bridge
+//! of a program that runs and exits (a host command, the fleet's laptop
+//! tool), acting as the App, the operator or no one (`Reach`); the
+//! operator's arm of the code host's writes, `open_change`, which slice
+//! 23's preparation took back with the fleet's pull request; and the App's
+//! setup (`crate::setup`), which is not a port.
+//!
+//! Slice 17, the workshop's ticket page and press: `person_site`, the site
+//! of a program that acts as the App and as its signed-in people, and
+//! `People`, the keys their user tokens are held under; a pass's `board`
+//! from `Handles`; and a person's or given credential GitHub refuses on
+//! any port is dropped at once (`Handle::exchange`), so the next handle
+//! for it answers `SignedOut` with no request.
 #![cfg_attr(
     not(test),
     expect(
@@ -83,6 +103,7 @@ mod code_host_writes;
 // The three deltas: tickets, blueprints and changes since a cursor (slice
 // 14).
 mod deltas;
+mod gh_login;
 // pi-rukas's handoff marker, read as industry's own (slice 21).
 mod handoff;
 mod identity;
@@ -120,12 +141,15 @@ pub(crate) use wire::Fault;
 // What a consumer outside this crate names (I4 slice 7, the engineer
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
-pub use bridge::{Handles, blocking_on as blocking, off_runtime};
-pub use callers::{ENGINEER, FILE_ISSUE, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM};
+pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime};
+pub use callers::{
+    ENGINEER, FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_PAGE,
+};
 pub use deltas::{Of as DeltaOf, resume_cursor};
+pub use gh_login::{GH_BOUND, GhLogin, api_root};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
-pub use site::{Program, app_site, operator_site};
+pub use site::{People, Program, Reach, app_site, command_site, operator_site, person_site};
 
 /// Whether `text` may not go into a ticket's text or a note as it stands:
 /// it holds a marker of tehas's or industry's, in any form, which the

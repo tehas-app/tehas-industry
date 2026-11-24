@@ -2229,10 +2229,6 @@ const MATE_TOKEN: &str = "gho_mate";
 /// The labels of each issue, which both GitHub fakes below read.
 type Labels = Arc<Mutex<BTreeMap<u64, Vec<String>>>>;
 
-/// GitHub as the ticket page reads an issue, each read taking the time
-/// given.
-struct FramedIssues(Labels, Duration);
-
 fn graph_issue(n: u64, labels: &[String]) -> Value {
     json!({
         "__typename": "Issue",
@@ -2249,29 +2245,23 @@ fn graph_issue(n: u64, labels: &[String]) -> Value {
     })
 }
 
-impl workshop_sync::ports::Issues for FramedIssues {
-    fn issue<'a>(
-        &'a self,
-        _repo: &'a str,
-        n: u64,
-    ) -> workshop_sync::ticket_chat::Fut<'a, Option<Value>> {
-        let got = self.0.lock().unwrap().get(&n).map(|l| graph_issue(n, l));
-        let slow = self.1;
-        Box::pin(async move {
-            tokio::time::sleep(slow).await;
-            Ok(got)
-        })
-    }
-
-    fn write<'a>(
-        &'a self,
-        _repo: &'a str,
-        _n: u64,
-        _step: &'a queue::ticket::Step,
-        _token: &'a str,
-    ) -> workshop_sync::ticket_chat::Fut<'a, String> {
-        Box::pin(async move { Ok(format!("https://github.com/{REPO}/issues/1#c")) })
-    }
+/// The ticket page's site: tehas's fake World, each read taking `slow`,
+/// and each ticket filed into it as `labels` holds it when it is read, so
+/// what the wizard's routes wrote is what the page reads.
+fn framed_site(labels: Labels, slow: Duration) -> Arc<dyn tehas_ports::Site> {
+    let site = crate::ports_fake::Counted::new(&tehas_ports::fake::World::new());
+    site.set_slow(slow);
+    let filed = Mutex::new(BTreeSet::new());
+    site.before_read(move |world, n| {
+        let Some(l) = labels.lock().unwrap().get(&n).cloned() else {
+            return;
+        };
+        if filed.lock().unwrap().insert(n) {
+            crate::ports_fake::put(world, &graph_issue(n, &l));
+        }
+        crate::ports_fake::set_labels(world, n, &l);
+    });
+    site.site()
 }
 
 /// GitHub's REST API as the workshop asks it, with the person's token, what they
@@ -2480,7 +2470,8 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
             markers: ["janit".to_owned()].into(),
             machine: Default::default(),
         }],
-        Arc::new(FramedIssues(Arc::clone(&labels), issue)),
+        BTreeMap::from([(FACTORY.to_owned(), framed_site(Arc::clone(&labels), issue))]),
+        None,
     );
     s.app.keep_assistant(
         Arc::new(Proposer),

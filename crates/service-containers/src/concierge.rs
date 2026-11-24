@@ -30,11 +30,11 @@
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use github_client::Method;
 use serde_json::json;
 use settings::Settings;
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
+use tehas_ports::{Colour, MarkName, MarkSpec, Outcome};
 
 use crate::workshop::{
     PUT_SH, Put, SHIPPED, Stop, asked, dir_in, exec_in, incus, isolated_steps, push_program,
@@ -412,35 +412,30 @@ pub fn digest(c: &ConciergeMachine<'_>) -> Result<String, String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Whether GitHub's answer to an anonymous `GET /repos/<repo>` says a
-/// stranger can see it, as the service's gate reads it: anything less than
-/// plain is a refusal (AGENTS rule 2). The error says why.
-pub fn public(body: &[u8], status: u16) -> Result<(), String> {
-    match status {
-        200 => {}
-        404 => return Err("GitHub shows a stranger no such repository".to_owned()),
-        s => return Err(format!("GitHub answered {s}")),
-    }
-    let v: serde_json::Value =
-        serde_json::from_slice(body).map_err(|_| "GitHub's answer does not read".to_owned())?;
-    match (v["private"].as_bool(), v.get("visibility")) {
-        (Some(false), None) => Ok(()),
-        (Some(false), Some(said)) if said == "public" => Ok(()),
-        (Some(_), _) => Err("it is not public".to_owned()),
-        (None, _) => Err("GitHub's answer does not say".to_owned()),
-    }
-}
-
-/// Refused unless a stranger can see `repo`. Asked with no credential, on
-/// purpose: a credential could see more.
+/// Refused unless a stranger can see `repo`: `CodeHost::facts` as a
+/// stranger, with no credential on purpose, since a credential could see
+/// more. Anything less than plain is a refusal (AGENTS rule 2): not public,
+/// not found, a refusal or an answer that does not read, and a repository
+/// GitHub names otherwise, moved or renamed, since the service's gate asks
+/// by the name it is given. A failure that passes (out of reach, a spent
+/// budget, a site that failed) stops it as a failure.
 fn check_public<R: Runner>(r: &R, repo: &str) -> Result<(), Stop> {
-    let (status, body) = github::get_anonymous(r, &format!("/repos/{repo}"))
-        .map_err(|e| Stop::Failed(format!("ask GitHub about {repo}: {e}")))?;
-    public(&body, status).map_err(|why| {
+    let ask = |why: &str| Stop::Failed(format!("ask GitHub about {repo}: {why}"));
+    let refused = |why: &str| {
         Stop::Settings(format!(
             "{repo}: {why}, and the concierge serves only a repository a stranger can see"
         ))
-    })
+    };
+    match github::stranger_facts(r, repo).map_err(|e| ask(&e))? {
+        Ok(f) if !f.name.as_str().eq_ignore_ascii_case(repo) => {
+            Err(refused(&format!("GitHub names it {}", f.name.as_str())))
+        }
+        Ok(f) if f.public => Ok(()),
+        Ok(_) => Err(refused("it is not public")),
+        Err(Outcome::NotFound) => Err(refused("GitHub shows a stranger no such repository")),
+        Err(o @ (Outcome::Unavailable { .. } | Outcome::Spent { .. })) => Err(ask(o.line())),
+        Err(o) => Err(refused(o.line())),
+    }
 }
 
 /// Refused unless `m`'s tehas has [`FEATURES`].
@@ -472,36 +467,25 @@ fn check_factory<R: Runner>(r: &R, m: &Machine<'_>) -> Result<(), Stop> {
     }
 }
 
-/// The concierge's label on each of `repos`, as the industry's app. A 422 is
-/// the label that is already there.
+/// The concierge's label's colour and text.
+const LABEL_COLOUR: &str = "ededed";
+const LABEL_ABOUT: &str = "Filed by the concierge for an anonymous visitor";
+
+/// The concierge's label on each of `repos`, as the industry's App:
+/// `TicketWrites::ensure_mark`, so one already there is done, its colour
+/// and text put back as these give them.
 fn make_labels<R: Runner>(r: &R, app: &github::App, repos: &[&str]) -> Result<(), Stop> {
-    let client = github::app(r, app);
-    let label = json!({
-        "name": queue::ticket::industry::CONCIERGE,
-        "description": "Filed by the concierge for an anonymous visitor",
-        "color": "ededed",
-    });
-    github::blocking(async {
-        for repo in repos {
-            let token = client
-                .token_for(repo, None)
-                .await
-                .map_err(|e| format!("a token of the app's installation on {repo}: {e}"))?;
-            let what = format!("the label on {repo}");
-            client
-                .call(
-                    &token,
-                    Method::POST,
-                    &format!("/repos/{repo}/labels"),
-                    Some(label.clone()),
-                    &[201, 422],
-                    &what,
-                )
-                .await?;
-        }
-        Ok(())
-    })
-    .map_err(Stop::Failed)
+    let name = queue::ticket::industry::CONCIERGE;
+    let spec = MarkSpec {
+        name: MarkName::new(name)
+            .map_err(|_| Stop::Failed(format!("{name}: not a label's name")))?,
+        colour: Colour::new(LABEL_COLOUR).ok(),
+        about: Some(LABEL_ABOUT.to_owned()),
+    };
+    for repo in repos {
+        github::ensure_mark(r, app, repo, spec.clone()).map_err(Stop::Failed)?;
+    }
+    Ok(())
 }
 
 /// Refused unless the container is at `address`: Caddy shuts the workshop and the

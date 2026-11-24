@@ -1136,14 +1136,14 @@ fn a_closed_blueprint_not_found_is_left_out_and_any_other_error_fails() {
 }
 
 #[test]
-fn an_ask_of_activity_is_refused_before_any_request() {
+fn an_ask_of_activity_past_one_question_is_refused_before_any_request() {
     let p = played(Vec::new());
     let ask = tehas_ports::ChangeAsk {
         filter: ChangeFilter::default(),
         files: None,
         closing: false,
         siblings: None,
-        activity: Some(Window::Last(n(50))),
+        activity: Some(Window::Last(n(101))),
     };
     assert_eq!(
         work(&p).open_changes(&ask, bound(10)).map(|_| ()),

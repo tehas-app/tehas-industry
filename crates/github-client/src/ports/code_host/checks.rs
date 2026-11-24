@@ -3,13 +3,17 @@
 //! and what they add up to by the ports' `Overall::of`.
 //!
 //! GitHub keeps two kinds of check on a commit. A check run belongs to an
-//! App; `filter=latest` gives the newest run of each name of each App, and
-//! the newest of an App and name is held again here by GitHub's run id,
-//! which grows. A commit status belongs to a context; the combined status
-//! gives the newest state of each context, held as a check named by its
-//! context. Nothing is folded across Apps or kinds: two Apps' runs of one
+//! App and a check suite (one workflow's run of the commit): every run is
+//! read (`filter=all`), and the newest of each App, suite and name, by
+//! GitHub's run id, which grows, is held. That is the ports' law (Decided
+//! 129), read here whatever GitHub's own `filter=latest` would fold, which
+//! may take one job name across two workflows for one. A commit status
+//! belongs to a context; the combined status gives the newest state of
+//! each context, held as a check named by its context. Nothing is folded
+//! across Apps, suites or kinds: two Apps' or two workflows' runs of one
 //! name, and a context of a run's name, are each held, and `Overall::of`
-//! reads every one, so no pass hides another's failure.
+//! reads every one, so no pass hides another's failure. A list past the
+//! bound is `Unread(Cut)`, never a partial verdict.
 //!
 //! Every page must say the same total and hold nothing twice: a commit
 //! whose checks changed while they were read is `Unread(Inconsistent)`. A
@@ -46,6 +50,14 @@ struct Run {
     conclusion: Option<String>,
     #[serde(default)]
     app: Option<App>,
+    #[serde(default)]
+    check_suite: Option<Suite>,
+}
+
+/// The check suite a run belongs to: one workflow's run of a commit.
+#[derive(Deserialize)]
+struct Suite {
+    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -78,7 +90,7 @@ pub(crate) fn runs_path(
         .map(|n| format!("&check_name={}", encoded(n)))
         .unwrap_or_default();
     format!(
-        "/repos/{owner}/{name}/commits/{}/check-runs?filter=latest&per_page={PAGE}&page={page}{named}",
+        "/repos/{owner}/{name}/commits/{}/check-runs?filter=all&per_page={PAGE}&page={page}{named}",
         at.as_str()
     )
 }
@@ -141,7 +153,8 @@ impl Handle {
         Ok(answer)
     }
 
-    /// The commit's check runs, whole, the newest of each App and name.
+    /// The commit's check runs, every one read, the newest of each App,
+    /// check suite and name kept.
     fn runs_of(
         &mut self,
         owner: &str,
@@ -176,10 +189,19 @@ impl Handle {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
         }
+        // The ports' law (Decided 129): the newest run of each App, check
+        // suite and name. Two workflows of one App may each have a job of
+        // one name (`test`), and a passing one must never hide a failing
+        // one; a rerun in one suite folds to its newest.
         let mut newest: Vec<Run> = Vec::new();
         for run in runs {
             let app = run.app.as_ref().map(|a| a.id);
-            let same = |r: &&mut Run| r.name == run.name && r.app.as_ref().map(|a| a.id) == app;
+            let suite = run.check_suite.as_ref().map(|c| c.id);
+            let same = |r: &&mut Run| {
+                r.name == run.name
+                    && r.app.as_ref().map(|a| a.id) == app
+                    && r.check_suite.as_ref().map(|c| c.id) == suite
+            };
             match newest.iter_mut().find(same) {
                 Some(kept) if kept.id < run.id => *kept = run,
                 Some(_) => {}

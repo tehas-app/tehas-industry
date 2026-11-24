@@ -779,11 +779,11 @@ fn named(checks: &tehas_ports::Checks) -> Vec<(&str, CheckStatus)> {
 }
 
 #[test]
-fn checks_ask_for_the_newest_runs_and_the_combined_status() {
+fn checks_ask_for_every_run_and_the_combined_status() {
     let Q::Get(path) = runs_q(None, 1) else {
         unreachable!()
     };
-    assert!(path.contains("filter=latest"), "{path}");
+    assert!(path.contains("filter=all"), "{path}");
     let (p, got) = checks_of(
         sample!("check_runs_rerun.json"),
         sample!("statuses_none.json"),
@@ -1203,8 +1203,6 @@ fn every_read_not_built_yet_is_unsupported_with_no_request() {
     let no = ChangeNo::new(1).unwrap();
     let answers = [
         h.changed_files(no, ALL_MAX).map(|_| ()),
-        h.activity(no, tehas_ports::Window::Whole(ALL_MAX))
-            .map(|_| ()),
         h.changed(None).map(|_| ()),
         h.remote(tehas_ports::Access::Fetch).map(|_| ()),
     ];
@@ -1274,4 +1272,28 @@ fn a_cite_names_an_item_as_github_links_it() {
     for (what, want) in cases {
         assert_eq!(h.cite(&what), want, "{what:?}");
     }
+}
+
+/// The ports' law (Decided 129), read from every run: two workflows of
+/// one App, each with a job named `test`, are two check suites, both in
+/// the answer, and neither hides the other. A rerun in one suite still
+/// folds to its newest.
+#[test]
+fn a_failed_job_of_one_name_in_another_workflow_fails_the_checks() {
+    let runs = r#"{"total_count":3,"check_runs":[
+        {"id":21,"name":"test","status":"completed","conclusion":"failure","app":{"id":15368},"check_suite":{"id":501}},
+        {"id":22,"name":"test","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":502}},
+        {"id":23,"name":"test","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":502}}
+    ]}"#;
+    let (p, got) = checks_of(runs, sample!("statuses_none.json"));
+    p.all_asked();
+    let checks = got.expect("the checks");
+    assert_eq!(
+        named(&checks),
+        [
+            ("test", CheckStatus::Done(Conclusion::Failed)),
+            ("test", CheckStatus::Done(Conclusion::Passed)),
+        ]
+    );
+    assert_eq!(checks.overall, Overall::Fail);
 }

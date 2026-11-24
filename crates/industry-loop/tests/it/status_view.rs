@@ -88,7 +88,8 @@ fn a_reader_takes_only_its_version() {
 #[test]
 fn the_schema_names_every_event_and_no_other() {
     let names: Vec<&str> = wire::events::Name::ALL
-        .into_iter()
+        .iter()
+        .copied()
         .map(wire::events::Name::as_str)
         .collect();
     let schema = json(SCHEMA);

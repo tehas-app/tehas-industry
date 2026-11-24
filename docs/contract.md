@@ -484,6 +484,16 @@ generator's `NOT_PUBLIC` as building.
   own wizard reads it (`crates/wizard/src/workshop.rs`), so it is building
   in 2.x. It is still a line of `api/surface-1.0.txt` and leaves the list
   when `api/surface-2.0.txt` is written, at step I9.
+- Plugin event delivery: **specified, not delivered**
+  (`docs/specs/2026-11-24-plugin-delivery.md`, plan I11). How an event
+  reaches a plugin (tehas's envelope as JSON, held to tehas's
+  `api/event*.schema.json`; a notify run after the fact, or a gate that may
+  hold the step, each with a time limit) and each event as a `hook:` grant
+  a person reviews, checked again on every install, enable and pin move.
+  Plugins are off in 2.0.0 and the owner has promised no plugin surface
+  yet, so industry 2.0 promises none of it: no command, setting, field,
+  schema or grant word, and `api/surface-1.0.txt` names none. Industry
+  delivers no event to a plugin, and its own events reach none.
 
 ## Exit statuses
 
@@ -1335,6 +1345,25 @@ No public name of the surface changes. `file_issue::Tracker`,
 are in `retired.names`. No `factory-api` item changes, so the end-to-end
 tests are not affected.
 
+### The batch millwright reads the App's login through tehas's ports
+
+`industry millwright` reads the App's login, the account the factories
+without an App of their own post as, through the adapter's
+`Identity::me`, as the batch run's agent on the first factory's site (I4
+slice 21's millwright glue). Before, it was the App's setup through the
+host's runner (`provision::github::login`, `Runner::app_login`, since slice
+22c), which reads `GET /app`.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The App's login | behaviour | Operators. Read as the App's bot account: `GET /app` with the App's key, then the bot account `<slug>[bot]` by its login, which the adapter checks is a bot of the id it knows, so a later read of the run tells the App's own comments by id. A failure stops the run before any factory, as before, in our words: `the App's account: <outcome>` |
+| A factory with an App of its own | none | As slice 14 left it: the run acts as industry's App on every factory's site, its agent token minted over that repository alone, and reads the factory's own App's bot account by its login (`Identity::account_by_login`), so its comments are told by id. The factory's own App's key is in its own layer, so the run never acts as that App, and no token over several repositories (`token_over`) is minted |
+
+No public name of the surface changes. `millwright::act_as` takes the
+first factory's site in place of a runner and the App; it is not in the
+surface. `provision::github::login` stays for provision's own callers. No `factory-api` item changes, so the end-to-end tests are not
+affected.
+
 ### om's field reports file through tehas's ports
 
 `industry om intake` reads, files and raises field reports through
@@ -1489,6 +1518,139 @@ No public name of the surface changes. `TrackerGh`, the tracker's queries,
 `impl Subjects for Gh` and the subjects' query and its parse go; they are in
 `retired.names`. No `factory-api` item changes, so the end-to-end tests are
 not affected.
+
+### The ticket page reads and presses through tehas's ports
+
+The workshop's ticket page, Obeya's ticket answer and the assistant's
+ticket reads read one ticket through tehas's ports (I4 slice 17):
+`Board::work_item`, as the factory's account narrowed to reads, with the
+ticket's newest 100 notes, its approvals and its closes in a window of
+100 each, and the five changes that close it in any state. A press, a
+close and a logbook entry are written with `TicketWrites::apply` as the
+person who pressed (`Actor::Person`), their user token held for them by
+the site; whether the number a duplicate names is a ticket is
+`Tickets::what_is`. main.rs builds one site a factory
+(`github_client::ports::person_site`), its people held once for all
+(`People`). What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The words of a failed read or press | page, log line | People and operators. A ticket that could not be read, or a press GitHub did not take, says it in our words (`GitHub could not be reached just now`, `GitHub's budget for this is spent until 14:05 UTC`, `GitHub does not allow this here`), never GitHub's text |
+| A token GitHub no longer takes, on a press | behaviour | People. As in 1.x, the press answers 401 `sign in first` and the person's sessions end everywhere; now that is read from the press's `Outcome::SignedOut`, never from GitHub's words. The site drops the token, so a session that still holds it presses nothing more, with no request, until the person signs in again. The wizard's and Obeya's walk routes end the sessions on their reply's sign-out, no longer on its status |
+| A press cut part way | behaviour, chat, store | People. Before, a press whose comment was posted and whose labels or close then failed answered 502 and was kept nowhere, and pressing again posted a second comment. Now the press's note stays in the chats, said with `(cut short)` and logged at the note's address, and what is left of the press is kept for the person in the store's new `cut_presses` table (made on first use; nothing else migrates). It answers 502, saying to press again. The same person's next press of the same action, within 30 minutes, reads the ticket afresh and finishes it: its note found (by its id, or, when GitHub did not say whether it was posted, by a comment of theirs since the press with the same text and markers), only the marks and the close left are applied; not found, the press is posted again whole. The rule and the state are not asked again for it, so the half-applied state cannot refuse its end. The note is never posted twice |
+| The first view of a ticket | page | People. It is drawn from the ticket as a page last read it, at most four freshness periods old (`issue_fresh`, a minute by default), no longer from the sync's copy of the issue: a ticket no page has read yet has no first view, and the page waits for the full one. The sync reads the queue through the board at I4 slice 18, and the first view comes from it again then |
+| The pull requests a page reads of a ticket | behaviour, page | People. The five newest that close it, open first, in any state, as 1.x read five. With more than five open ones (a fork's pull requests can add them), the ports refuse a short list, so the ticket is read again without them: no pull request is drawn, the view says `changes_unread`, and the state and presses stand, where 1.x took the first five |
+| A note too large to read whole | behaviour | People. The ticket is read again with its notes cut to the adapter's bound, as 1.x's logbook showed a long note cut; the page is never blank and its presses stand |
+| The logbook's entry ids | page | Obeya and the page's script. An entry's id is its comment's id as the site names it: on GitHub the comment's number, as before. A comment GitHub gave no address for is no longer named by its place |
+| The millwright's ask and acts on Obeya's ticket answer | behaviour | Obeya. They are read from the markers the adapter reads out of each comment: the millwright's first marker for the ticket, wherever it stands in the comment, where 1.x took an ask only from a marker on the comment's first line. A millwright's marker that does not read is an act said as a comment, never an ask |
+
+No public name of the surface changes. `ports::Issues`, `ISSUE_QUERY`,
+`Gh::issue`, `Gh::write_step` and `progress::Pr` go. All
+but `Gh::issue`, a name the millwright's own client still has, are in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests
+are not affected.
+
+### The millwright's skill verbs go through tehas's ports
+
+`industry-millwright`'s `overlap`, `stuck`, `titles`, `stale` and
+`approvals`, and `scripts/factory`'s sweep, `park-evidence` and `chain`,
+read and write through tehas's ports (I4 slice 16) as the operator's `gh`
+login (`Actor::Operator`, on github-client's `GhLogin`, which asks
+`gh auth token` once and builds slice 12's operator site), on
+`MW_GITHUB_API`'s root in tests. `overlap` reads the issue's blueprint,
+`Board::open_work` of the open issues carrying `tehas:running` or
+`tehas:ready` and `Board::open_changes` with each one's files; `stuck`
+and `titles` read `Board::open_changes` with the issues each closes,
+`stuck` reads a stuck one's issue (`Board::work_item`) and its head's
+`CodeHost::checks`, and `titles` writes `mark_change`, `unmark_change`
+and `edit_change` of the title alone; `stale` reads `Board::open_work` of
+the open issues carrying `needs-human-attention` or `tehas:question`
+and `Board::open_changes` of the factory's pull requests with their
+newest 50 events (`CodeHost::activity`, built in this slice);
+`approvals` reads `Blueprints::several` and `Tickets::several`. What
+going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| Whose pull requests are the factory's | behaviour | Operators. `stuck`, `titles` and `stale` read `MW_FACTORY_LOGIN` as an account (`Identity::account_by_login`) once a verb: a `<slug>[bot]` login must name a bot account with an id, any other a person's. The rule for every bot millwright resolves, the batch run's factory with an App of its own too: a bot is asked by its full login with the `[bot]` suffix, never by the bare slug folded from it, since the slug may be an organisation's (`tehas-app` the organisation, `tehas-app[bot]` the App), and is then compared by its numeric id. A pull request is the factory's when its author is that account, by id and kind, never by the login's text; the factory's pull requests are asked by that author, so others' open pull requests never push the read past its bound. A login that names no such account stops the verb with exit 2 (`the factory's login <login>: not found`) |
+| The millwright's own touches | behaviour | Operators. `stale --ignore <login>` reads each login as an account once a verb, as given, and passes over the touches of that account, by id and kind; a login GitHub has no account of passes over nothing, so every touch counts, and stderr says so (`--ignore <login>: GitHub has no such account; its touches count`). A pull request closed between the list and its events' read is left out, not the run |
+| What touches an issue | behaviour | Operators. An issue's touches are its last 50 comments and its last 50 events, of every kind the ports read (a mark on or off, an assignment, a reopen, a title, a target, a blocker), and the last edit of its text; a cross reference from elsewhere no longer counts on an issue, since the ports have no word for it. The touches are cut when either list held more. A pull request's touches are its newest 50 timeline items of every kind (`CodeHost::activity`, Decided 124 as tehas-84 ruled): a subscription, a review asked for or a base branch changed counts now too, where 1.x read 13 kinds; a pending review and a mark event whose label is gone are left out. An item GitHub gives no time for (a review thread) takes the next item's time, else the previous one's, and a read with no dated item fails |
+| Two jobs of one name | behaviour | `stuck`'s readers. Every check run is read (`filter=all`) and the newest of each App, check suite and name is kept, the ports' law (Decided 129): a failed `test` of one workflow beside a passing `test` of another is `failing`, whatever GitHub's own latest fold would take |
+| An unknown end of a check | output | `stuck`'s readers. A check that ended in a word industry does not fold (GitHub's `action_required` or `stale`, and any word GitHub adds) is `checks=unreadable`, where 1.x read it as `failing`; a failed check beside it is still `failing`. A cancelled check is `failing`, as before |
+| `titles`' writes | behaviour | Operators. A mark goes on or off and a title is written through the ports as the operator; the adapter takes the operator's writes of a change's title and marks alone (a body or a marker from the operator is `Forbidden` before any request), its standing on GitHub deciding. A failed write's line names the outcome in industry's words (`failed #<pr> <outcome>`), never GitHub's message |
+| `approvals`' record | behaviour | Operators. An issue counts as approved by the `tehas:ready` or `tehas:refine` mark, and its edit time is the body's last edit as the ports read it, to the second in UTC, as GitHub wrote it, so a record 1.x wrote reads the same |
+| `overlap`'s lists | behaviour | Operators. The running and readied issues are one list of at most 200 (100 each before), and each open pull request's files are read whole up to 3000, GitHub's own most; one past it fails the read (1.x read a hundred pages). An issue of the line that does not read fails the read |
+| The sweep's stops | behaviour | `scripts/industry` and the millwright's agent. `status --sweep`'s `stopped` lines are `Board::open_work` of the open issues carrying `needs-human-attention`, read whole up to 200, where 1.x took the first 50 of a search; past 200, or with one stopped issue that does not read, or more than 20 open pull requests closing one, the sweep fails (exit 1, `<factory>: the stops not read: <why>`). An issue is in review only when an open pull request of the same repository closes it. A stop's time is the newest of the 20 newest times the mark went on, else the issue's last update, in UTC to the second |
+| The sweep's `queued` | behaviour | `scripts/industry`. The ready issues are read whole up to 1000, where 1.x counted the first 200; past 1000 the sweep fails rather than count short |
+| `park-evidence`'s GitHub part | output | The millwright's agent. The label changes and the park comment come from one read of the issue (every comment and every mark event, whole up to 1000). A change counts as a person's when its account is a person's, by kind; the factory's account, bots and deleted accounts are left out, and the login is printed folded. The park comment is its text without tehas's markers. A read that fails says `<factory>: #<n> not read: <why>` once, prints nothing under those two headings, still prints the host's sections, and exits 2, where 1.x printed `none` and exited with the last host command's code |
+| `chain`'s reads | behaviour | The millwright's agent. The epic, its parts and their blockers are read through the ports: an epic that is not there says `GitHub not read (epic): #<n>: <outcome>`; its sub-issues are read whole (1.x took 50); a sub-issue of another repository is named as the site names it, `done` or `elsewhere`, with no title; a part of another repository is read on that repository's own operator site, and one the token cannot see still says `GitHub shows no such repository to this token`; up to 20 open closing pull requests a part are read (1.x read 5) and more fails the chain; a part's blocked-by list too long to read whole fails the chain (exit 2), where 1.x printed it as held. Reading part by part costs more requests than 1.x's one question |
+| The words of a failure | log line | Operators. `<repo>: <verb>: GitHub not read: <what>: <outcome>` in industry's words, never GitHub's text; what the verb's handles met is said once at its end, `<repo>: the board: <outcome> (<n> calls)` |
+### The host's releases, tags and tarballs are read through tehas's ports
+
+`industry upgrade`, `industry bootstrap`, the front's download, `industry
+factory create` and Obeya's create read a release, a tag and a skills
+repository's tarball through github-client's code host port (I4 slice
+22b), one site per repository (`ports::command_site`), on a runtime of
+their own (`ports::on_own_runtime`). Each read is by the reader's rule:
+with no credential when a stranger sees the repository (`CodeHost::facts`
+as `Actor::Anonymous`), else as the App with a token that reads code over
+that one repository alone (`Actor::Ours(Scope::Files)`). A laptop reads
+as the operator (`Actor::Operator`, its `gh` sign-in) or as a stranger.
+The App's tokens (`provision::github::mint`) come from the identity port
+(`Identity::token`, `token_over`), and the App's setup (the manifest's
+code traded for the App, its installations, its login, its installation
+on an owner, an owner's kind) is github-client's App setup
+(`github_client::app`), not a port. The operator may write a change's
+title and marks on the code host (slice 16's), their standing on GitHub
+deciding as a person's does; every other code host write stays refused to
+them, a new change, a merge, a tag and a release above all (the fleet's
+pull request, which 22b opened as the operator, went at slice 23's
+preparation). What going through the
+ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A skills repository that is public | behaviour | Operators. `industry upgrade` reads a public `[[skills]]` repository with no credential, where it minted the App's read token for every one; a private one is read with the App's token over that one repository, as before |
+| A tehas release `industry factory create` downloads | behaviour | Operators. A public release repository is read with no credential, where the token of the operator's `gh` sign-in on the host went with it when there was one. A private one is read with the App's token over that one repository, as before |
+| A token of the App with no scope | behaviour | Operators. `industry github check`'s test token reads code alone, over the one repository it was made for, where it had every permission of the installation over every repository. A token of permissions industry does not mint (other than code read, or an agent's) is refused before any request |
+| The words of a failed read or token | log line | Operators. A refused or failed release, tag, tarball or token read says the ports' outcome in our words after what was read (`the release v1.2.0 of tehas-app/tehas-industry: not found, or not visible to this actor`), where it said GitHub's status (`GitHub answered 404 to ...`) |
+| A tag of a skills repository | behaviour | Operators. An annotated tag is followed to its commit by the code host's own read. It follows a tag of a tag of a commit, two annotated tags deep, and refuses a deeper chain as an answer that does not read, where industry followed three annotated tags deep itself; a tag of anything but a commit is still refused |
+| A release file past 1 GiB, or a pass past fifteen minutes | behaviour | Operators. Unchanged in size. In time, a release's files and the reads before them (whether the repository is public, the token, the release) share one pass of fifteen minutes, where each file had fifteen minutes of its own. A release file is now held in memory whole before it is written, so 1 GiB is also what one may cost there. It is written beside its name with `.part` added and renamed once whole, as before, and a disk that will not take it says the file and the disk's own error |
+
+No public name of the surface changes. `provision::github::release_token`,
+`get_as_app`, `post_anonymous`, `repo_get` and the upgrade's `github_token`
+go; they are in `retired.names`. No `factory-api` item changes, so the
+end-to-end tests are not affected.
+
+### The concierge's setup and the fleet's GitHub go through tehas's ports
+
+`industry concierge create` asks whether a stranger sees each served
+repository with `CodeHost::facts` as `Actor::Anonymous`, and makes its
+`concierge` label with `TicketWrites::ensure_mark` as the App, with an
+agent's token over that one repository (I4 slice 22c). The concierge
+service's own gate and tools keep their anonymous reads through
+`github_client::anonymous` until 2.1, a written departure. `industry
+workshop create` reads the App's key with github-client's App setup and
+mints the settings clone's token through the identity port, as 22b's
+`provision::github::mint_read`. The fleet crate's library had a release
+check and a pull request on the ports too, which no command called; they
+went before 2.0 (slice 23's preparation), and a rollout's pull request is
+a 2.1 feature on the ports. What changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A served repository GitHub names otherwise | behaviour | Operators. `industry concierge create` refuses a repository GitHub knows by another name, moved or renamed, and names that name (`GitHub names it example-org/new`), where it refused GitHub's answer that it moved (`GitHub answered 301`) |
+| A visibility read that fails in passing | exit code | Operators. `industry concierge create` stops with exit 1 when GitHub is out of reach, its budget is spent or it failed, where a spent budget (403) and a server's error (5xx) were refused as a setting (78). Not public, not found, a refusal and an answer that does not read stay 78 |
+| The concierge's label | behaviour | Operators. The label is read first and made only when it is missing. One already there gets its colour (`ededed`) and its text put back, where GitHub's 422 was taken as there and the label left as it was. It is made with an agent's token over that one repository, where the token had every permission of the installation over every repository |
+| The words of a failed concierge check or label | log line | Operators. They say the ports' outcome in our words (`ask GitHub about example-org/web: the site could not be reached`, `the label concierge on example-org/web: this actor may not do this`), where they said GitHub's status |
+
+No public name of the surface changes. `provision::github::app`,
+`blocking` and `get_anonymous`, `fleet::github::blocking` and
+`service_containers::concierge::public` go; they are in `retired.names`.
+testing's shared fake GitHub of the host's commands (`fake_github_app`)
+goes: the tests read from tehas's fake site over a `World`, and the App's
+login is asked through `Runner::app_login`. No `factory-api` item
+changes, so the end-to-end tests are not affected.
 
 ### Decided, and not made yet
 

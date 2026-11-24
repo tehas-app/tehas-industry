@@ -370,7 +370,10 @@ pub async fn run(
     // factory's: the run stops rather than read its comments as anyone's.
     let mut resolved = f.clone();
     if !f.bot_is_me() {
-        let login = Login::new(queue::login::login_fold(&f.bot));
+        // By its full login, `<slug>[bot]`: the bare slug may name an
+        // organisation or a person of the same name (the App `tehas-app`
+        // and the organisation `tehas-app`), which is no bot.
+        let login = Login::new(queue::login::bot_login(queue::login::login_slug(&f.bot)));
         let account = site::pass(site, said, move |h| {
             let mut who = match h.identity(&BATCH) {
                 Ok(w) => w,

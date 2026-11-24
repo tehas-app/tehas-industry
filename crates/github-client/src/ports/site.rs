@@ -199,6 +199,131 @@ pub fn operator_site(
     Ok(site)
 }
 
+/// Who a command's site acts as (`command_site`, I4 slice 22b).
+#[derive(Clone)]
+pub enum Reach {
+    /// The App, by its key: the factory's tokens are minted for
+    /// `Actor::Ours`, each over the site's project alone.
+    App(App),
+    /// The operator's own credential, as their command-line tool for
+    /// GitHub holds it, for `Actor::Operator`.
+    Operator(Secret),
+    /// No credential: `Actor::Anonymous` alone.
+    Anonymous,
+}
+
+/// The adapter's GitHub site of `repo` (`owner/name`) for one command of a
+/// program that runs and exits, as a host command or the fleet's laptop
+/// tool is: it acts as `reach` says, and each pass may take `pass`, which
+/// a download needs longer than a service's pass. Nothing is kept past the
+/// site's life: a token minted is kept in memory for it alone. `api` is
+/// GitHub's API root, or a stand-in's in tests. Built on the runtime that
+/// drives its requests (`on_own_runtime` makes one).
+pub fn command_site(
+    agent: &'static str,
+    repo: &str,
+    reach: Reach,
+    api: Option<&str>,
+    pass: Duration,
+) -> Result<Arc<dyn Site>, String> {
+    let keyring = Arc::new(Keyring::new(|_: &PersonKey, _: Option<&str>| {}));
+    let mut options = Options::new(agent, repo, keyring);
+    match reach {
+        Reach::App(app) => options.app = Some(app),
+        Reach::Operator(token) => options.operator = Some(token),
+        Reach::Anonymous => {}
+    }
+    if let Some(api) = api {
+        options.api = api.to_owned();
+    }
+    options.pass = pass;
+    let site: Arc<dyn Site> = GitHub::new(options)?;
+    Ok(site)
+}
+
+/// The adapter's GitHub site of `repo` (`owner/name`) for a program that
+/// acts as the App and as the people signed in to it, as the workshop's
+/// ticket pages do: the App's key mints the factory's tokens, and each
+/// person's user token is held under their key in `people`, which the
+/// program fills as they press and may share between its sites. GitHub no
+/// longer taking a person's token drops it there; the handle that met it
+/// answers `SignedOut`, and so does every handle made for that key after,
+/// with no request, until the person's next sign-in hands a token in
+/// again. `api` and `bot` are as `app_site` takes them. Built on the
+/// program's runtime.
+pub fn person_site(
+    agent: &'static str,
+    repo: &str,
+    app: App,
+    api: Option<&str>,
+    bot: Option<u64>,
+    people: &People,
+) -> Result<Arc<dyn Site>, String> {
+    let mut options = Options::new(agent, repo, Arc::clone(&people.keyring));
+    options.app = Some(app);
+    if let Some(api) = api {
+        options.api = api.to_owned();
+    }
+    options.bot = bot;
+    let site: Arc<dyn Site> = GitHub::new(options)?;
+    Ok(site)
+}
+
+/// The people signed in to a program's `person_site`s, by key: what
+/// `Actor::Person` reaches. The tokens stay inside; nothing reads one back
+/// out.
+#[derive(Clone)]
+pub struct People {
+    keyring: Arc<Keyring>,
+}
+
+impl People {
+    /// No one yet. The caller hears of a sign-out through the outcome of
+    /// its own pass, so the keyring tells nobody.
+    pub fn new() -> People {
+        People {
+            keyring: Arc::new(Keyring::new(|_: &PersonKey, _: Option<&str>| {})),
+        }
+    }
+
+    /// Holds `token`, `login`'s user token, under `key`, unless that very
+    /// token is held there already: a token held again is not a new
+    /// sign-in, so one GitHub refused stays refused, and its sign-out is
+    /// told once.
+    pub fn hold(&self, key: &PersonKey, login: &str, token: &str) {
+        let held =
+            tehas_ports::Keyring::secret(&*self.keyring, key).is_some_and(|s| s.expose() == token);
+        if !held && !self.keyring.refused_last(key, token) {
+            self.keyring
+                .person(key.clone(), login, Secret::new(token.to_owned()));
+        }
+    }
+}
+
+#[cfg(test)]
+impl People {
+    pub(crate) fn keyring(&self) -> &Keyring {
+        &self.keyring
+    }
+
+    /// The people of a keyring a test's site was built on.
+    pub(crate) fn of(keyring: Arc<Keyring>) -> People {
+        People { keyring }
+    }
+}
+
+impl Default for People {
+    fn default() -> People {
+        People::new()
+    }
+}
+
+impl std::fmt::Debug for People {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("People(..)")
+    }
+}
+
 /// What every GitHub site of one program shares: the `Ledger` of its trust
 /// domain's state folder, the program's `Notices` (one line on stderr per
 /// notice), and the factory's tokens, kept in memory for the program's
@@ -787,6 +912,10 @@ impl Handle {
                         }
                     }
                 }
+                // A credential no header can carry is no good either.
+                if fault == Fault::BadToken {
+                    self.credential_refused();
+                }
                 return Err(failed);
             }
         };
@@ -800,12 +929,31 @@ impl Handle {
         }
         // Whatever answer says its budget is spent is held, a 429 that
         // names no reset too, so the holder's next call sends nothing.
-        if let Err(Outcome::Spent { pool, until }) = outcome::of(&answer, asked, now) {
+        let judged = outcome::of(&answer, asked, now);
+        if let Err(Outcome::Spent { pool, until }) = judged {
             self.shared.hold(holder, pool, until.secs());
         } else if let Said::Last(until) = limit::said(&answer, asked.budget(), now) {
             self.shared.hold(holder, pools[0], until);
         }
+        // A person's or a given credential GitHub no longer takes is
+        // dropped, and the caller told once, on whichever port met it: a
+        // handle made after it answers `SignedOut` with no request.
+        if judged == Err(Outcome::SignedOut) {
+            self.credential_refused();
+        }
         Ok(answer)
+    }
+
+    /// The handle's person or given credential is no longer good: the
+    /// keyring drops that very token, never one a sign-in held since.
+    fn credential_refused(&self) {
+        match &self.cred {
+            Cred::Person(key, secret) => self.shared.keyring.refused(key, secret.expose()),
+            Cred::Given(key, token, _) => {
+                self.shared.keyring.refused(key, token.secret.expose());
+            }
+            _ => {}
+        }
     }
 
     /// Past the handle's deadline, every call answers a timeout that was
