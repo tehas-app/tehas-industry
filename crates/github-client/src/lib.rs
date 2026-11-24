@@ -42,7 +42,7 @@ pub mod download;
 pub mod legacy;
 pub mod limit;
 pub mod meter;
-mod ports;
+pub mod ports;
 pub mod releases;
 pub mod repo;
 

@@ -5,8 +5,7 @@
 
 use std::path::Path;
 
-use engineer::decide::Pull;
-use engineer::store::{NewScore, SCHEMA_VERSION, Store};
+use engineer::store::{Merged, NewScore, SCHEMA_VERSION, Store};
 use engineer::tally::{Outcome, State};
 use serde_json::json;
 use testing::TestDir;
@@ -36,18 +35,12 @@ fn what_the_engineer_writes_reads_back_as_failing_groups() {
     let dir = TestDir::new("engineer-programme");
     let path = dir.join(engineer::STORE);
     let mut s = Store::open(&path).unwrap();
-    let kept: Vec<(Pull, u64)> = (1..=5)
-        .map(|n| {
-            (
-                Pull {
-                    number: n,
-                    url: format!("https://github.com/acme/web/pull/{n}"),
-                    head: format!("tehas/issue-{}", n + 100),
-                    author: "tehas-bot[bot]".to_owned(),
-                    merged_at: 1_793_577_600 + n as i64,
-                },
-                n + 100,
-            )
+    let kept: Vec<Merged> = (1..=5)
+        .map(|n| Merged {
+            pr: n,
+            issue: n + 100,
+            url: format!("https://github.com/acme/web/pull/{n}"),
+            merged_at: 1_793_577_600 + n as i64,
         })
         .collect();
     s.record_read("tehas", &kept, 1_793_577_700, 1_793_577_700)

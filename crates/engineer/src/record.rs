@@ -5,13 +5,18 @@
 //! [`crate::scoring`].
 //!
 //! Input is kept small: a line per step and per role, the pull request's
-//! title, body, files and review comments, each cut to a bound, and the end
-//! of the console in blocks of lines. The cycle's tool calls and failed tool
+//! title, body, files and review notes, each cut to a bound, and the end
+//! of the console in blocks of lines. The pull request is tehas's `Change`,
+//! read whole up to [`CHANGE_MAX`] files, reviews and comments; past that
+//! it is its digest alone, and the record says so. The cycle's tool calls and failed tool
 //! calls are read from the session when tehas serves them there, and the
 //! record says so when it does not.
 
+use std::num::NonZeroU32;
+
 use factory_api::mcp::{SessionDetail, SessionRole, SessionStep};
 use serde_json::{Map, Value, json};
+use tehas_ports::Change;
 
 use crate::score::{Part, Record};
 
@@ -28,75 +33,16 @@ pub const BODY_MAX: usize = 4000;
 pub const COMMENT_MAX: usize = 600;
 /// The most files of the pull request listed.
 pub const FILES_MAX: usize = 60;
-/// The most review comments kept.
+/// The most review notes kept.
 pub const COMMENTS_MAX: usize = 20;
-
-/// One file the pull request changed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PrFile {
-    pub path: String,
-    pub additions: u64,
-    pub deletions: u64,
-}
-
-/// One review comment on the pull request.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Comment {
-    pub author: String,
-    /// The file it is on.
-    pub path: Option<String>,
-    pub body: String,
-}
-
-/// The cycle's pull request as GitHub gives it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Pr {
-    pub title: String,
-    pub body: String,
-    /// The first files GitHub gives, at most a page of them.
-    pub files: Vec<PrFile>,
-    /// How many files the pull request changed in all, which can be more
-    /// than `files` holds.
-    pub changed_files: u64,
-    pub comments: Vec<Comment>,
-}
-
-impl Pr {
-    /// The pull request of GitHub's REST answers: the pull request, the
-    /// first page of its files and of its review comments. A file or
-    /// comment that does not read is left out; a pull request with no title
-    /// does not read.
-    pub fn from_rest(pull: &Value, files: &[Value], comments: &[Value]) -> Option<Pr> {
-        Some(Pr {
-            title: pull["title"].as_str()?.to_owned(),
-            body: pull["body"].as_str().unwrap_or("").to_owned(),
-            changed_files: pull["changed_files"].as_u64().unwrap_or(files.len() as u64),
-            files: files
-                .iter()
-                .filter_map(|f| {
-                    Some(PrFile {
-                        path: f["filename"].as_str()?.to_owned(),
-                        additions: f["additions"].as_u64().unwrap_or(0),
-                        deletions: f["deletions"].as_u64().unwrap_or(0),
-                    })
-                })
-                .collect(),
-            comments: comments
-                .iter()
-                .filter_map(|c| {
-                    Some(Comment {
-                        author: c["user"]["login"].as_str().unwrap_or("someone").to_owned(),
-                        path: c["path"].as_str().map(str::to_owned),
-                        body: c["body"].as_str()?.to_owned(),
-                    })
-                })
-                .collect(),
-        })
-    }
-}
+/// The most files, reviews or comments a read of the pull request takes
+/// whole: three pages of GitHub's hundred, past the most the record lists,
+/// so a cycle's pull request is read whole on every pass. Past it the read
+/// is `Unread(Cut)`, and the record holds the digest alone.
+pub const CHANGE_MAX: NonZeroU32 = NonZeroU32::new(300).unwrap();
 
 /// Everything read of one cycle.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Cycle {
     /// The issue the cycle worked on.
     pub issue: u64,
@@ -105,7 +51,11 @@ pub struct Cycle {
     /// The end of the console, or None when the session has none left (the
     /// host removes work logs after seven days).
     pub log: Option<String>,
-    pub pr: Pr,
+    /// Its pull request. When `cut`, only its digest was read: `files`,
+    /// `reviews` and `comments` are empty and the body is the digest's.
+    pub change: Change,
+    /// The pull request was past [`CHANGE_MAX`].
+    pub cut: bool,
 }
 
 /// `text` cut to at most `max` characters, on a character, saying so.
@@ -250,35 +200,50 @@ pub fn build(c: &Cycle) -> Record {
     for (i, r) in c.session.roles.iter().enumerate() {
         part(format!("role.{}", i + 1), role_line(r));
     }
-    part("pr.title".to_owned(), cut(&c.pr.title, COMMENT_MAX));
-    let body = if c.pr.body.trim().is_empty() {
+    let pr = &c.change;
+    part("pr.title".to_owned(), cut(&pr.digest.title, COMMENT_MAX));
+    let body = if pr.body.trim().is_empty() {
         "(no body)".to_owned()
     } else {
-        cut(&c.pr.body, BODY_MAX)
+        cut(&pr.body, BODY_MAX)
     };
     part("pr.body".to_owned(), body);
-    if !c.pr.files.is_empty() {
-        let mut lines: Vec<String> =
-            c.pr.files
-                .iter()
-                .take(FILES_MAX)
-                .map(|f| format!("{} +{} -{}", f.path, f.additions, f.deletions))
-                .collect();
+    let all = pr
+        .digest
+        .size
+        .map_or(0, |s| u64::from(s.files))
+        .max(pr.files.len() as u64);
+    if !pr.files.is_empty() {
+        let mut lines: Vec<String> = pr
+            .files
+            .iter()
+            .take(FILES_MAX)
+            .map(|f| format!("{} +{} -{}", f.path.as_str(), f.added, f.deleted))
+            .collect();
         let listed = lines.len() as u64;
-        let all = c.pr.changed_files.max(c.pr.files.len() as u64);
         if all > listed {
             lines.push(format!("and {} more", all - listed));
         }
         part("pr.files".to_owned(), lines.join("\n"));
     }
-    for (i, r) in c.pr.comments.iter().take(COMMENTS_MAX).enumerate() {
-        let on = r
+    if c.cut {
+        part(
+            "pr.cut".to_owned(),
+            format!(
+                "{all} files; its files, reviews and comments are past {CHANGE_MAX} each and were not read"
+            ),
+        );
+    }
+    let notes = pr.reviews.iter().flat_map(|r| &r.notes);
+    for (i, n) in notes.take(COMMENTS_MAX).enumerate() {
+        let author = n.by.as_ref().map_or("someone", |a| a.login.as_str());
+        let on = n
             .path
-            .as_deref()
-            .map_or(String::new(), |p| format!(" on {p}"));
+            .as_ref()
+            .map_or(String::new(), |p| format!(" on {}", p.as_str()));
         part(
             format!("review.{}", i + 1),
-            format!("{}{on}: {}", r.author, cut(&r.body, COMMENT_MAX)),
+            format!("{author}{on}: {}", cut(&n.body, COMMENT_MAX)),
         );
     }
     if let Some(log) = &c.log {

@@ -1,7 +1,10 @@
 //! tehas's ports, answered for GitHub: industry's GitHub adapter, grown here
 //! in place of the raw calls (plan I4, the bridge decision of #1673).
-//! Private until a consumer moves onto it: what it answers is tehas-ports'
-//! types, never a status, a header or GitHub's own words.
+//! What it answers is tehas-ports' types, never a status, a header or
+//! GitHub's own words. A consumer outside the crate names only `blocking`
+//! (over any `Site`), the `Handles` a pass makes, its caller's name and,
+//! until slices 4 and 5 land, the engineer's `Interim`; the rest stays
+//! private.
 //!
 //! The foundation (I4, slice 2):
 //! - `site`: `GitHub`, the `Site` of one project, its meter and the
@@ -22,6 +25,11 @@
 //!
 //! Slice 3: `ledger`, the file `Ledger` of one trust domain; `notices`, its
 //! one-line notices; `health`, the watch over both.
+//!
+//! Slice 7, the engineer first: `blocking` and `Handles` for a consumer,
+//! and `Interim`, the engineer's old REST reads behind the code host and
+//! tickets ports, which goes once slices 4 and 5 give the engineer the
+//! adapter's own handles.
 #![cfg_attr(
     not(test),
     expect(
@@ -48,7 +56,18 @@ mod health;
 mod ledger;
 mod notices;
 
+// The engineer's old GitHub path behind the ports, until slices 4 and 5
+// land (I4 slice 7). It goes with the wiring pull request.
+mod interim;
+
 #[cfg(test)]
 mod tests;
 
 pub(crate) use wire::Fault;
+
+// What a consumer outside this crate names (I4 slice 7, the engineer
+// first): the one way into the ports, the handles a pass makes, and the
+// consumers' callers.
+pub use bridge::{Handles, blocking_on as blocking};
+pub use callers::ENGINEER;
+pub use interim::Interim;
