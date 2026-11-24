@@ -2,7 +2,8 @@
 # packed, signed with industry's own key, checked, and published as the
 # tag's GitHub Release. Written by a person: CI files are protected.
 #
-# A tag is vX.Y.Z, or a pre-release vX.Y.Z-beta.N or vX.Y.Z-rc.N. A
+# A tag is vX.Y.Z, or a pre-release vX.Y.Z-alpha.N, vX.Y.Z-beta.N or
+# vX.Y.Z-rc.N. A
 # pre-release is published as a GitHub pre-release and never as the latest
 # release, so `industry upgrade` and `deploy/install`, which read the latest
 # release, never move a host to one; a host takes it by name with
@@ -36,6 +37,7 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
 permissions:
@@ -60,7 +62,7 @@ jobs:
       - name: the tag is the program's version
         run: |
           # The same shape as scripts/pack-release.sh takes.
-          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/industry/Cargo.toml | head -1)
           [ "v$version" = "$TAG" ] || { echo "crates/industry is $version, the tag is $TAG" >&2; exit 1; }
           echo "DIST=$RUNNER_TEMP/dist" >>"$GITHUB_ENV"
