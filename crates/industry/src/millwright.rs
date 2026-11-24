@@ -1,6 +1,7 @@
 //! `industry millwright`: one run of millwright over the factories it decides
 //! for (spec, "Millwright"). Millwright acts as the industry's GitHub App,
-//! the account the factories post as too: its login is `GET /app`. It reads
+//! the account the factories post as too: its login is the App's bot
+//! account, read through the adapter's `Identity::me` (I4 slice 21). It reads
 //! and writes each factory through the adapter's site of that repository,
 //! as the App's agent (`millwright::BATCH`, I4 slice 14), whose
 //! token the adapter mints narrowed to that one repository. Comments are
@@ -26,8 +27,8 @@ use settings::Settings;
 use tehas_ports::Site;
 
 use provision::backend::{Backend, Incus, Output};
-use provision::create::{self, Runner};
-use provision::github::{self, App};
+use provision::create;
+use provision::github::App;
 
 /// The lock that lets only one run go at a time.
 pub const LOCK: &str = "millwright.lock";
@@ -61,15 +62,24 @@ pub struct Acts {
     pub me: String,
 }
 
-/// The app's login. The `MW_MILLWRIGHT_LOGIN` that mcp verbs need is `me`;
-/// the batch run asks no mcp verb itself. No token is minted here: each
-/// factory's site mints its own, an agent's over that repository alone.
-pub fn act_as<R: Runner>(r: &R, b: &settings::Millwright, app: &App) -> Result<Acts, Stop> {
+/// The App's login, `<slug>[bot]`, read through the adapter as the batch
+/// run's actor (`millwright::BATCH`) on `site`, a factory's site: the App's
+/// bot account `Identity::me` answers (I4 slice 21). The
+/// `MW_MILLWRIGHT_LOGIN` that mcp verbs need is `me`; the batch run asks no
+/// mcp verb itself. No token is minted here: each factory's site mints its
+/// own, an agent's over that repository alone.
+pub async fn act_as(site: &Arc<dyn Site>, b: &settings::Millwright) -> Result<Acts, Stop> {
     if b.factories.is_empty() {
         return Err(Stop::Settings("[millwright] names no factory".into()));
     }
-    let me = github::login(r, app).map_err(Stop::Failed)?;
-    Ok(Acts { me })
+    let me = github_client::ports::blocking(site, github_client::ports::MILLWRIGHT, |h| {
+        h.identity(&millwright::BATCH)?.me()
+    })
+    .await
+    .map_err(|o| Stop::Failed(format!("the App's account: {}", o.line())))?;
+    Ok(Acts {
+        me: queue::login::bot_login(me.login.as_str()),
+    })
 }
 
 /// The adapter's site of `repo`, as the App: the batch run's one site per
@@ -205,7 +215,12 @@ pub async fn once(
     let app = settings::app_id(s)
         .and_then(|id| App::from(id, &settings::app_key(&own)?))
         .map_err(Stop::Settings)?;
-    let acts = act_as(&create::System, b, &app)?;
+    let first = b
+        .factories
+        .values()
+        .next()
+        .ok_or_else(|| Stop::Settings("[millwright] names no factory".into()))?;
+    let acts = act_as(&site_of(&app, &first.repo)?, b).await?;
     let mut factories = factories(b, &acts.me);
     // A factory with an app of its own posts as that app, not as millwright.
     for f in &mut factories {

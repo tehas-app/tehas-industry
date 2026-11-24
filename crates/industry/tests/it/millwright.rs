@@ -2,33 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
 use industry::millwright::{act_as, factories};
 use provision::backend::Output;
-use provision::create::Runner;
-use provision::github::App;
 use settings::{Decides, Millwright};
-
-const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
-
-/// Runs nothing; GitHub is a fake that gives the app's login, its
-/// installation and a token.
-#[derive(Default)]
-struct Fake {
-    github: testing::fake_github_app::GitHub,
-}
-
-impl Runner for Fake {
-    fn ask(&self, _: &str, _: &[String]) -> io::Result<Output> {
-        Err(io::Error::other("nothing runs here"))
-    }
-    fn run(&self, p: &str, a: &[String]) -> io::Result<Output> {
-        self.ask(p, a)
-    }
-    fn github_api(&self) -> String {
-        self.github.url()
-    }
-}
+use tehas_ports::Site;
+use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
 
 fn decides(repo: &str) -> Decides {
     Decides {
@@ -50,53 +30,52 @@ fn millwright() -> Millwright {
     }
 }
 
-fn app() -> App {
-    App {
-        id: 5452597,
-        pem: KEY.to_owned(),
-    }
+/// A factory's site on tehas's fake: its own account is `factory`.
+fn site(w: &World) -> Arc<dyn Site> {
+    Arc::new(FakeSite::new(w))
 }
 
-fn fake() -> Fake {
-    Fake::default()
-}
-
-#[test]
-fn millwright_runs_when_bot_is_me() {
-    let r = fake();
-    let a = act_as(&r, &millwright(), &app()).unwrap();
-    assert_eq!(a.me, "acme-industry[bot]");
+/// The App's login is the bot account `Identity::me` answers, read through
+/// the adapter as the batch run's actor (I4 slice 21), and every factory
+/// without an App of its own posts as it.
+#[tokio::test(flavor = "current_thread")]
+async fn millwright_runs_when_bot_is_me() {
+    let w = World::new().named("acme/api");
+    let a = act_as(&site(&w), &millwright()).await.unwrap();
+    assert_eq!(a.me, "factory[bot]");
     let fs = factories(&millwright(), &a.me);
     assert_eq!(fs.len(), 2);
     for f in &fs {
         assert_eq!(f.bot, a.me);
         assert_eq!(f.me, a.me);
     }
+    // One read, no write: no token of the run's own.
+    assert!(w.wrote().is_empty());
 }
 
-/// The batch run mints no token of its own: each factory's site mints an
-/// agent's over that repository alone (I4 slice 14). Only the App's login
-/// is read here.
-#[test]
-fn millwright_reads_the_apps_login_and_mints_nothing() {
-    let r = fake();
-    act_as(&r, &millwright(), &app()).unwrap();
-    let lines: Vec<String> = r.github.seen().iter().map(|s| s.line()).collect();
-    assert_eq!(lines, ["GET /app"]);
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_read_of_the_apps_account_stops_the_run() {
+    let w = World::new().named("acme/api");
+    let faulty: Arc<dyn Site> =
+        Arc::new(Faulty::new(FakeSite::new(&w)).on(Op::Identity(IdentityOp::Me), Fault::Timeout));
+    assert!(matches!(
+        act_as(&faulty, &millwright()).await,
+        Err(industry::millwright::Stop::Failed(_))
+    ));
 }
 
-#[test]
-fn millwright_with_no_factory_is_a_setting_missing() {
-    let r = fake();
+#[tokio::test(flavor = "current_thread")]
+async fn millwright_with_no_factory_is_a_setting_missing() {
+    let w = World::new().named("acme/api");
     let none = Millwright {
         factories: BTreeMap::new(),
         ..millwright()
     };
     assert!(matches!(
-        act_as(&r, &none, &app()),
+        act_as(&site(&w), &none).await,
         Err(industry::millwright::Stop::Settings(_))
     ));
-    assert!(r.github.seen().is_empty());
+    assert_eq!(w.sent(), 0);
 }
 
 /// The example settings with acme-web at `tag`.
