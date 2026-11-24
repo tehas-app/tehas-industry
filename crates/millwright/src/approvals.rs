@@ -2,7 +2,10 @@
 //! for the owner's `tehas:ready`, in the order the queue would start them,
 //! each with its link, in one message instead of one ask an issue.
 //!
-//! [`query`] and [`waiting`] read GitHub; [`digest`] decides, with no
+//! [`read`] reads GitHub, through tehas's ports as the operator (I4 slice
+//! 16): the issues' blueprints (`Blueprints::several`) for the title, the
+//! link, whether it is open and when its body was last edited, and their
+//! tickets (`Tickets::several`) for the marks. [`digest`] decides, with no
 //! network, clock or files (rule 4). The record of what the last digest
 //! listed is a file the verb keeps: [`parse_record`] reads it and
 //! [`Digest::record`] is what it becomes.
@@ -11,9 +14,13 @@
 //! owner approves on GitHub.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
+use std::sync::Arc;
 
-use queue::ticket::label;
-use serde_json::Value;
+use tehas_ports::{Act, BlueprintNo, Depth, Mark, Site, TicketKey};
+
+use crate::pulls::iso;
+use crate::site::{self, OPERATOR, Said};
 
 /// The most issues one digest lists. Enough for the owner to clear in one
 /// sitting; the rest wait for the next pass in the same order.
@@ -24,9 +31,10 @@ pub const SHOWN_MAX: usize = 5;
 /// closed; this many is more than a digest skips in practice, and one query.
 pub const READ_MAX: usize = 30;
 
-/// The labels that approve an issue as it is. One of them on the issue means
-/// the owner already answered, so it is not asked again.
-pub const APPROVED: [&str; 2] = [label::READY, label::REFINE];
+/// The marks that approve an issue as it is (`tehas:ready` and
+/// `tehas:refine`). One of them on the issue means the owner already
+/// answered, so it is not asked again.
+pub const APPROVED: [Mark; 2] = [Mark::Act(Act::Approve), Mark::Act(Act::Refine)];
 
 /// What the record keeps for an issue that was never edited.
 pub const NEVER_EDITED: &str = "-";
@@ -38,8 +46,8 @@ pub struct Waiting {
     pub title: String,
     pub url: String,
     pub open: bool,
-    pub labels: Vec<String>,
-    /// When its body was last edited, as GitHub says (`lastEditedAt`), or
+    pub marks: Vec<Mark>,
+    /// When its body was last edited, as GitHub says, to the second, or
     /// [`NEVER_EDITED`]. It stands for the body: an approval covers the body
     /// as it was, so an edit makes it another question.
     pub edited: String,
@@ -125,7 +133,7 @@ pub fn digest(waiting: &[Waiting], unread: &[u64], asked: &BTreeMap<u64, String>
     let mut record = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for w in waiting {
-        let approved = w.labels.iter().any(|l| APPROVED.contains(&l.as_str()));
+        let approved = w.marks.iter().any(|m| APPROVED.contains(m));
         if !w.open || approved || !seen.insert(w.number) {
             continue;
         }
@@ -187,52 +195,63 @@ pub fn split(awaiting: &[u64]) -> (&[u64], &[u64]) {
     awaiting.split_at(awaiting.len().min(READ_MAX))
 }
 
-/// One GraphQL query for `numbers`, each issue under its own alias.
-pub fn query(numbers: &[u64]) -> String {
-    let issues: String = numbers
+/// The issues `numbers` as GitHub has them now, in their order. An issue
+/// the answer does not carry, or that does not read, fails the read: one
+/// left out would move every issue after it up the digest on a guess.
+pub async fn read(
+    site: &Arc<dyn Site>,
+    said: &Said,
+    numbers: &[u64],
+) -> Result<Vec<Waiting>, String> {
+    let nos: Vec<BlueprintNo> = numbers
         .iter()
-        .map(|n| {
-            format!(
-                "    i{n}: issue(number: {n}) {{ number title url state lastEditedAt labels(first: 100) {{ nodes {{ name }} }} }}\n"
-            )
-        })
+        .map(|&n| BlueprintNo::new(n).ok_or_else(|| format!("{n} is no issue number")))
+        .collect::<Result<_, _>>()?;
+    let keys: Vec<TicketKey> = numbers
+        .iter()
+        .filter_map(|&n| NonZeroU64::new(n).map(TicketKey::Number))
         .collect();
-    format!(
-        "query($owner: String!, $name: String!) {{\n  repository(owner: $owner, name: $name) {{\n{issues}  }}\n}}\n"
-    )
-}
-
-/// GitHub's answer to [`query`], in the order of `numbers`. An issue the
-/// answer does not carry is an error: one left out would move every issue
-/// after it up the digest on a guess.
-pub fn waiting(answer: &Value, numbers: &[u64]) -> Result<Vec<Waiting>, String> {
-    let repo = &answer["data"]["repository"];
+    let (blueprints, tickets) = site::pass(site, said, move |h| {
+        let mut reports = Vec::new();
+        let got = (|| {
+            let mut b = h.blueprints(&OPERATOR)?;
+            let blueprints = b.several(&nos, Depth::Cut { notes: 0 });
+            reports.extend(b.take_reports());
+            let mut t = h.tickets(&OPERATOR)?;
+            let tickets = t.several(&keys);
+            reports.extend(t.take_reports());
+            Ok((blueprints, tickets))
+        })();
+        (got, reports)
+    })
+    .await
+    .map_err(|o| site::failed("the waiting issues", &o))?;
     numbers
         .iter()
         .map(|&n| {
-            let i = &repo[format!("i{n}")];
-            if i["number"].as_u64() != Some(n) {
-                return Err(format!("issue {n} is not in the answer"));
-            }
-            let text = |k: &str| i[k].as_str().map(str::to_owned);
-            let labels = i["labels"]["nodes"]
-                .as_array()
-                .ok_or_else(|| format!("issue {n}: no labels in the answer"))?
+            let b = blueprints
                 .iter()
-                .filter_map(|l| l["name"].as_str().map(str::to_owned))
-                .collect();
-            let edited = match &i["lastEditedAt"] {
-                Value::Null => NEVER_EDITED.to_owned(),
-                Value::String(s) if !s.is_empty() && !s.contains(char::is_whitespace) => s.clone(),
-                _ => return Err(format!("issue {n}: lastEditedAt does not read")),
-            };
+                .find(|(no, _)| no.get() == n)
+                .ok_or_else(|| format!("issue {n} is not in the answer"))?
+                .1
+                .as_ref()
+                .map_err(|o| site::failed(&format!("issue {n}"), o))?;
+            let t = tickets
+                .iter()
+                .find(|(k, _)| k.same_item().is_some_and(|no| no.get() == n))
+                .ok_or_else(|| format!("issue {n} is not in the answer"))?
+                .1
+                .as_ref()
+                .map_err(|o| site::failed(&format!("issue {n}"), o))?;
             Ok(Waiting {
                 number: n,
-                title: text("title").unwrap_or_default(),
-                url: text("url").ok_or_else(|| format!("issue {n}: no url"))?,
-                open: text("state").as_deref() == Some("OPEN"),
-                labels,
-                edited,
+                title: b.title.clone(),
+                url: b.link.as_str().to_owned(),
+                open: b.open,
+                marks: t.marks.clone(),
+                edited: b
+                    .edited
+                    .map_or_else(|| NEVER_EDITED.to_owned(), |at| iso(at.secs())),
             })
         })
         .collect()

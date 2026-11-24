@@ -1,16 +1,22 @@
-use crate::github_reach;
+//! The approval digest: the pure rule, `approvals::read` on tehas's fake
+//! site as the operator (I4 slice 16), and the verb's own failures, which
+//! stop before GitHub is read or when it cannot be.
+
+use crate::unreached;
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::{Output, Stdio};
+use std::sync::Arc;
 
+use millwright::Said;
 use millwright::approvals::{
-    Digest, Kind, NEVER_EDITED, READ_MAX, SHOWN_MAX, Waiting, digest, parse_record, query, split,
-    waiting,
+    self, Digest, Kind, NEVER_EDITED, READ_MAX, SHOWN_MAX, Waiting, digest, parse_record, split,
 };
-use serde_json::{Value, json};
+use serde_json::json;
+use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
+use tehas_ports::{Act, At, Mark, Pool, Site};
 use testing::TestDir;
-use testing::fake_http::Fake;
 
 fn w(number: u64) -> Waiting {
     Waiting {
@@ -18,7 +24,7 @@ fn w(number: u64) -> Waiting {
         title: format!("issue {number}"),
         url: format!("https://github.com/o/r/issues/{number}"),
         open: true,
-        labels: Vec::new(),
+        marks: Vec::new(),
         edited: NEVER_EDITED.to_owned(),
     }
 }
@@ -54,9 +60,9 @@ fn ten_waiting_issues_give_one_digest_of_five_in_queue_order() {
 #[test]
 fn an_issue_the_owner_approved_or_closed_is_not_asked_again() {
     let mut ready = w(3);
-    ready.labels = vec!["tehas:ready".into()];
+    ready.marks = vec![Mark::Act(Act::Approve)];
     let mut refine = w(4);
-    refine.labels = vec!["tehas:refine".into()];
+    refine.marks = vec![Mark::Act(Act::Refine)];
     let mut closed = w(5);
     closed.open = false;
     let asked = BTreeMap::from([(3, NEVER_EDITED.to_owned())]);
@@ -146,70 +152,91 @@ fn at_most_read_max_are_read_and_the_rest_are_counted() {
     let (read, rest) = split(&all);
     assert_eq!(read.len(), READ_MAX);
     assert_eq!(rest.len(), 40 - READ_MAX);
-    let q = query(&[3, 4]);
-    assert!(q.contains("i3: issue(number: 3)"));
-    assert!(q.contains("i4: issue(number: 4)"));
-    assert!(q.contains("lastEditedAt"));
 }
 
-#[test]
-fn github_s_answer_reads_in_queue_order_and_a_missing_issue_is_an_error() {
-    let answer = json!({"data": {"repository": {
-        "i4": {"number": 4, "title": "four", "url": "https://github.com/o/r/issues/4",
-               "state": "OPEN", "lastEditedAt": null, "labels": {"nodes": []}},
-        "i3": {"number": 3, "title": "three", "url": "https://github.com/o/r/issues/3",
-               "state": "CLOSED", "lastEditedAt": "2026-11-06T10:00:00Z",
-               "labels": {"nodes": [{"name": "tehas:ready"}]}}
-    }}});
-    let got = waiting(&answer, &[4, 3]).unwrap();
-    assert_eq!(got[0].number, 4);
-    assert_eq!(got[0].edited, NEVER_EDITED);
+// `approvals::read` on tehas's fake site, as the operator.
+
+// 2026-11-06T10:00:00Z
+const EDITED: i64 = 1_793_959_200;
+
+/// acme/web: #4 open, never edited; #3 closed and approved, its body
+/// edited at [`EDITED`]; #6 open, refined.
+fn world() -> World {
+    let w = World::new()
+        .named("acme/web")
+        .ticket(4, |t| t.title("four"))
+        .ticket(3, |t| {
+            t.title("three")
+                .mark(Mark::Act(Act::Approve))
+                .closed(tehas_ports::CloseReason::Done)
+        })
+        .ticket(6, |t| t.title("six").mark(Mark::Act(Act::Refine)));
+    w.set_now(At::new(EDITED));
+    w.edit_elsewhere(&w.key(3), "A new body.", "alice");
+    w
+}
+
+fn site(w: &World) -> Arc<dyn Site> {
+    Arc::new(FakeSite::new(w))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn read_is_in_queue_order_with_each_issue_as_it_is_now() {
+    let got = approvals::read(&site(&world()), &Said::default(), &[4, 3, 6])
+        .await
+        .unwrap();
+    assert_eq!(got.iter().map(|w| w.number).collect::<Vec<_>>(), [4, 3, 6]);
+    assert_eq!(got[0].title, "four");
     assert!(got[0].open);
-    assert_eq!(got[1].edited, "2026-11-06T10:00:00Z");
+    assert_eq!(got[0].edited, NEVER_EDITED);
+    assert!(got[0].marks.is_empty());
+    assert!(got[0].url.ends_with("/4"), "{}", got[0].url);
     assert!(!got[1].open);
-    assert_eq!(got[1].labels, vec!["tehas:ready"]);
-    assert!(waiting(&answer, &[4, 5]).is_err());
-    let no_labels =
-        json!({"data": {"repository": {"i4": {"number": 4, "url": "u", "state": "OPEN"}}}});
-    assert!(waiting(&no_labels, &[4]).is_err());
+    assert_eq!(got[1].edited, "2026-11-06T10:00:00Z");
+    assert_eq!(got[1].marks, [Mark::Act(Act::Approve)]);
+    assert_eq!(got[2].marks, [Mark::Act(Act::Refine)]);
+    // Closed or approved, neither is asked.
+    let d = digest(&got, &[], &BTreeMap::new());
+    assert_eq!(shown(&d), [(Kind::Approve, 4)]);
 }
 
-// The verb, against a fake GitHub that answers GraphQL from a value.
-
-struct Stub {
-    dir: TestDir,
-    fake: Fake,
+#[tokio::test(flavor = "current_thread")]
+async fn a_missing_issue_fails_the_read() {
+    let got = approvals::read(&site(&world()), &Said::default(), &[4, 5]).await;
+    assert!(got.unwrap_err().contains("5"));
 }
 
-impl std::ops::Deref for Stub {
-    type Target = std::path::Path;
-
-    fn deref(&self) -> &std::path::Path {
-        &self.dir
+/// A read the budget or the clock stopped fails closed: an issue left out
+/// would move every issue after it up the digest on a guess.
+#[tokio::test(flavor = "current_thread")]
+async fn a_read_that_fails_fails_closed() {
+    let w = world();
+    let spent = Fault::Spent {
+        pool: Pool::Calls,
+        until: At::new(EDITED + 3_600),
+    };
+    for (op, fault) in [
+        (Op::Blueprints(BlueprintsOp::Several), spent),
+        (Op::Tickets(TicketsOp::Several), Fault::Timeout),
+    ] {
+        let s: Arc<dyn Site> = Arc::new(Faulty::new(FakeSite::new(&w)).on(op, fault));
+        let got = approvals::read(&s, &Said::default(), &[4]).await;
+        assert!(got.is_err(), "{op:?}: {got:?}");
     }
 }
 
-fn stub(name: &str, answer: Option<&Value>) -> Stub {
-    let answer = answer.cloned();
-    Stub {
-        dir: github_reach::dir(&format!("industry-millwright-approvals-{name}")),
-        fake: github_reach::start(move |_| github_reach::graphql(answer.as_ref())),
-    }
-}
+// The verb, which fails closed before GitHub is read, or exits 2 when it
+// cannot be.
 
-fn run(dir: &Stub, stdin: &str) -> Output {
-    let mut child = github_reach::reach(
-        &mut std::process::Command::new(env!("CARGO_BIN_EXE_industry-millwright")),
-        &dir.dir,
-        &dir.fake,
-    )
-    .args(["approvals", "--repo", "o/r", "--record"])
-    .arg(dir.join("mw/record"))
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .spawn()
-    .unwrap();
+fn run(dir: &TestDir, stdin: &str) -> Output {
+    let mut child = unreached::command(dir)
+        .args(["approvals", "--repo", "o/r", "--record"])
+        .arg(dir.join("mw/record"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     // The verb may exit before it reads stdin, as it does when it fails
     // closed, so a broken pipe here is not the test's failure.
     match child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
@@ -219,53 +246,17 @@ fn run(dir: &Stub, stdin: &str) -> Output {
     child.wait_with_output().unwrap()
 }
 
-fn item(n: u64, state: &str) -> Value {
-    json!({"issue": n, "title": format!("issue {n}"), "state": state})
-}
-
-fn node(n: u64, labels: &[&str]) -> Value {
-    let labels: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
-    json!({"number": n, "title": format!("issue {n}"),
-           "url": format!("https://github.com/o/r/issues/{n}"),
-           "state": "OPEN", "lastEditedAt": null, "labels": {"nodes": labels}})
-}
-
-#[test]
-fn the_verb_lists_in_queue_order_and_keeps_its_record() {
-    let queue = json!({
-        "order": {"priority": [{"issue": 7}], "epics": [], "loose": [5, 6, 7, 8]},
-        "view": {"epics": {}, "loose": {
-            "5": item(5, "NeedsApproval"), "6": item(6, "CanStart"),
-            "7": item(7, "NeedsApproval"), "8": item(8, "NeedsApproval")}},
-        "next": [], "paused": null, "generatedAt": null, "age": null
-    });
-    let answer = json!({"data": {"repository": {
-        "i7": node(7, &[]), "i5": node(5, &["tehas:ready"]), "i8": node(8, &[])}}});
-    let dir = stub("order", Some(&answer));
-    let o = run(&dir, &queue.to_string());
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(
-        String::from_utf8_lossy(&o.stdout),
-        "approve #7 https://github.com/o/r/issues/7 issue 7\n\
-         approve #8 https://github.com/o/r/issues/8 issue 8\n\
-         waiting 2 shown 2\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("mw/record")).unwrap(),
-        "7 -\n8 -\n"
-    );
-}
-
 #[test]
 fn the_verb_fails_closed() {
+    let item = json!({"issue": 5, "title": "issue 5", "state": "NeedsApproval"});
     let queue = json!({
         "order": {"priority": [], "epics": [], "loose": [5]},
-        "view": {"epics": {}, "loose": {"5": item(5, "NeedsApproval")}}
+        "view": {"epics": {}, "loose": {"5": item}}
     });
     // GitHub not read: exit 2, nothing printed, no record written.
-    let dir = stub("nogh", None);
+    let dir = unreached::dir("industry-millwright-approvals-unread");
     let o = run(&dir, &queue.to_string());
-    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
     assert!(o.stdout.is_empty());
     assert!(!dir.join("mw/record").exists());
     // The queue before the workshop's first read: exit 3.
@@ -282,4 +273,19 @@ fn the_verb_fails_closed() {
     let o = run(&dir, &queue.to_string());
     assert_eq!(o.status.code(), Some(78));
     assert!(o.stdout.is_empty());
+}
+
+/// Nothing waits: the digest is empty and GitHub is never asked, so it
+/// is written even with no GitHub to reach.
+#[test]
+fn nothing_waiting_reads_nothing_and_keeps_an_empty_record() {
+    let queue = json!({
+        "order": {"priority": [], "epics": [], "loose": [6]},
+        "view": {"epics": {}, "loose": {"6": {"issue": 6, "title": "six", "state": "CanStart"}}}
+    });
+    let dir = unreached::dir("industry-millwright-approvals-none");
+    let o = run(&dir, &queue.to_string());
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "waiting 0 shown 0\n");
+    assert_eq!(std::fs::read_to_string(dir.join("mw/record")).unwrap(), "");
 }

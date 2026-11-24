@@ -325,3 +325,32 @@ fn marks_are_cut_when_the_labels_outlast_the_ceiling() {
     assert_eq!(got.map(|_| ()), Err(Outcome::Unread(Unread::Cut)));
     all_played(&player);
 }
+
+/// What the millwright's chain asks of another repository to tell a
+/// repository the token cannot see from a number it does not hold (slice
+/// 16): its first mark. GitHub's answer for a repository it shows no one
+/// is `NotFound`; one with labels past the bound is `Unread(Cut)`, a
+/// repository seen.
+#[test]
+fn the_first_mark_of_an_unseen_repository_is_not_found_and_of_a_labelled_one_cut() {
+    let unseen = r#"{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name 'acme/web'."}]}"#;
+    let (site, player) = played(vec![step(
+        body(MARKS, &vars(None, Some(None))),
+        ok(unseen.to_owned()),
+    )]);
+    assert_eq!(
+        items(&site).marks(Bound::new(1).unwrap()).map(|_| ()),
+        Err(Outcome::NotFound)
+    );
+    all_played(&player);
+    let labelled = labels_page(&[("L1", "bug"), ("L2", "docs")], None, 2);
+    let (site, player) = played(vec![step(
+        body(MARKS, &vars(None, Some(None))),
+        ok(labelled),
+    )]);
+    assert_eq!(
+        items(&site).marks(Bound::new(1).unwrap()).map(|_| ()),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    all_played(&player);
+}
