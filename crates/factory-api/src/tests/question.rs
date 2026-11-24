@@ -237,6 +237,11 @@ fn a_question_of_a_kind_industry_does_not_know_reads_with_no_choice() {
         {"label": "Five stars", "choice": "rate:5"},
         {"label": "Leave it parked", "choice": "park"},
         {"label": "", "choice": "rate:5"},
+        // Not in version 1's shape at all: passed over all the same.
+        {"stars": 5},
+        "rate:5",
+        [1, 2],
+        null,
     ]);
     let Ok(QuestionOutcome::Waits { question: q }) = read(&v.to_string()) else {
         panic!("a question of a made-up kind reads");
@@ -263,11 +268,41 @@ fn a_question_of_a_kind_industry_does_not_know_reads_with_no_choice() {
         ("/question/id", serde_json::json!(0)),
         ("/question/comment", serde_json::json!(0)),
         ("/question/askedAt", serde_json::json!("yesterday")),
-        ("/question/choices", serde_json::json!("rate:5")),
+        // The choices stay a list, whatever its items.
+        ("/question/choices", serde_json::json!({"rate": 5})),
     ] {
         let mut w = v.clone();
         *w.pointer_mut(path).unwrap() = value.clone();
         assert!(read(&w.to_string()).is_err(), "{path} = {value}");
+    }
+    // And every field the schema requires of a question, its choices among
+    // them, stays required.
+    let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
+    let required = schema["properties"]["question"]["required"]
+        .as_array()
+        .unwrap();
+    assert_eq!(required.len(), 4);
+    for field in required {
+        let mut w = v.clone();
+        w["question"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field.as_str().unwrap());
+        assert!(read(&w.to_string()).is_err(), "no {field}");
+    }
+    // A known kind takes no item out of version 1's shape.
+    for item in [
+        serde_json::json!({"stars": 5}),
+        serde_json::json!("park"),
+        serde_json::json!(null),
+    ] {
+        let mut w: serde_json::Value = serde_json::from_str(PARK).unwrap();
+        w.pointer_mut("/question/choices")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(item.clone());
+        assert!(read(&w.to_string()).is_err(), "{item}");
     }
 }
 

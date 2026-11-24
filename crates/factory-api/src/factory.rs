@@ -612,16 +612,25 @@ impl AnswerAsk {
         // Only a person's answer by `tehas answer` is the one asked for: an
         // answer a plugin gave, or one of a kind industry does not know, is
         // never taken as this person's.
-        let same = answer.issue == self.issue
+        let same_but_kind = answer.issue == self.issue
             && r.how == How::Answer
-            && answer.question.kind == self.choice.asks()
             && r.choice == self.choice.recorded()
             && r.by.eq_ignore_ascii_case(&self.by)
             && match self.choice {
                 Choice::Option(k) => r.option == Some(k),
                 _ => true,
             };
-        if !same {
+        // The answer asked, recorded to a question industry cannot tell is
+        // the one it answered: said apart, so it is not taken for another
+        // person's answer.
+        if same_but_kind && answer.question.kind == QuestionKind::Unknown {
+            return Err(format!(
+                "tehas answer: it recorded #{} {} to a question of a kind industry does not know",
+                self.issue,
+                self.choice.word().unwrap_or_else(|| "--text".to_owned())
+            ));
+        }
+        if !(same_but_kind && answer.question.kind == self.choice.asks()) {
             return Err(format!(
                 "tehas answer: it recorded another answer than #{} {}",
                 self.issue,
@@ -834,7 +843,17 @@ struct QuestionWire {
     comment: Option<u64>,
     #[serde(rename = "askedAt")]
     asked_at: DateTime<Utc>,
-    choices: Vec<OfferedWire>,
+    choices: Vec<Item>,
+}
+
+/// One item of a question's choices as JSON gives it: a choice in version
+/// 1's shape, or anything else, which a question of a kind industry does
+/// not know may list and is passed over unread.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Item {
+    V1(OfferedWire),
+    Other(serde::de::IgnoredAny),
 }
 
 impl TryFrom<QuestionWire> for Question {
@@ -849,7 +868,7 @@ impl Question {
     /// The question `w` holds, when it is one tehas would give: an issue
     /// and an id from 1, and choices of its own kind, each offered once.
     /// A question of a kind industry does not know reads with no choice:
-    /// what it offers is passed over, never pressed. The one check of a
+    /// every item it lists, of any shape, is passed over, never pressed. The one check of a
     /// question, whichever way it is read.
     fn checked(w: QuestionWire) -> Result<Question, String> {
         let choices = match w.kind {
@@ -857,7 +876,10 @@ impl Question {
             _ => w
                 .choices
                 .into_iter()
-                .map(Offered::try_from)
+                .map(|item| match item {
+                    Item::V1(o) => Offered::try_from(o),
+                    Item::Other(_) => Err("a choice that is no label and word".to_owned()),
+                })
                 .collect::<Result<Vec<Offered>, String>>()?,
         };
         let problem = if w.issue == 0 {
@@ -997,7 +1019,7 @@ struct PrintedQuestion {
     comment: Option<u64>,
     #[serde(rename = "askedAt")]
     asked_at: DateTime<Utc>,
-    choices: Vec<OfferedWire>,
+    choices: Vec<Item>,
 }
 
 impl QuestionOutcome {

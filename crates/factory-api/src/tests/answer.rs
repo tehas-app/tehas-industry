@@ -280,7 +280,8 @@ fn an_answer_off_the_schema_does_not_read() {
 /// choice word it does not know, reads (docs/contract.md, "Rules for
 /// readers and writers"): the kind as `QuestionKind::Unknown`, the word as
 /// `ChoiceWord::Unknown`, with an option number or without one. It is never
-/// the answer industry asked for. An option out of range still does not
+/// the answer industry asked for; the answer asked, recorded to a question
+/// of an unknown kind, is said apart. An option out of range still does not
 /// read.
 #[test]
 fn an_answer_of_a_kind_industry_does_not_know_reads() {
@@ -315,10 +316,19 @@ fn an_answer_of_a_kind_industry_does_not_know_reads() {
         stdout: stdout.into_bytes(),
         stderr: String::new(),
     };
-    for printed in [made_up(serde_json::json!(null)), word, kind] {
+    for printed in [made_up(serde_json::json!(null)), word] {
         let e = ask(12, Choice::Retry).outcome(&out(printed)).unwrap_err();
         assert!(e.contains("recorded another answer"), "{e}");
     }
+    // The answer asked, recorded to a question of a kind industry does not
+    // know: said apart, never taken as recorded, nor as another answer.
+    assert_eq!(
+        ask(12, Choice::Retry).outcome(&out(kind)),
+        Err(
+            "tehas answer: it recorded #12 retry to a question of a kind industry does not know"
+                .to_owned()
+        )
+    );
 }
 
 /// Each exit tehas names is an outcome; any other, and an answer of

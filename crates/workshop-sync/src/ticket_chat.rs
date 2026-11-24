@@ -394,6 +394,23 @@ pub fn answer_press(
     }
 }
 
+/// Whether an answer may go to the question `asked` says waits, or why
+/// not: one of a kind industry does not know takes no answer from here,
+/// however it was pressed (a page drawn before the kind changed, Obeya's
+/// words, a direct press or a proposal). A question that was not read, or
+/// none, leaves it to `tehas answer`, which refuses an answer no question
+/// takes. Pure: the route asks the factory first.
+pub fn answer_asked(asked: &Asked) -> Result<(), &'static str> {
+    match asked {
+        Asked::Read(QuestionOutcome::Waits { question })
+            if question.kind() == QuestionKind::Unknown =>
+        {
+            Err(UNKNOWN_KIND)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Why an answer press goes nowhere, before anything runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnswerRefused {
@@ -803,16 +820,13 @@ fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
     let unoffered = match p.asked {
         Asked::NotAsked => QUESTION_NOT_ASKED,
         Asked::Unread => QUESTION_UNREAD,
-        Asked::Read(QuestionOutcome::Waits { question })
-            if question.kind() == QuestionKind::Unknown =>
-        {
-            UNKNOWN_KIND
-        }
         Asked::Read(_) => ANSWERED,
     };
+    // An unknown kind is said before who may answer: no one may, here.
     let why = answer_route(p.has_answer)
         .err()
         .map(AnswerRefused::says)
+        .or(answer_asked(p.asked).err())
         .or((!p.allowed).then_some(NOT_ALLOWED))
         .or(offered.is_empty().then_some(unoffered));
     Answers {

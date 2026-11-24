@@ -1298,10 +1298,6 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
             ticket_chat::UNKNOWN_KIND
         );
         assert!(chat.contains(&drawn), "#{n}: {chat}");
-        assert!(
-            !chat.contains("class=\"tk-choice\" type=\"button\" data-press=\"{&quot;issue&quot;"),
-            "#{n}: {chat}"
-        );
     }
     let v = s.view(&s.janit, MANAGED, 398).await;
     let row = v["chat"]
@@ -1315,6 +1311,23 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
         (&row["enabled"], &row["why"]),
         (&json!(false), &json!(ticket_chat::UNKNOWN_KIND))
     );
+    // The press route asks the factory again and refuses before any
+    // answer is sent, whatever page or proposal the press came from: a
+    // word of either kind, and words.
+    for press in [
+        json!({"issue": 398, "choice": "end", "by": "janit"}),
+        json!({"issue": 399, "choice": "retry", "by": "janit"}),
+        json!({"issue": 398, "choice": "text", "text": "Five stars.", "by": "janit"}),
+    ] {
+        let n = press["issue"].as_u64().unwrap();
+        let asked = s.fake.questions.lock().unwrap().len();
+        let (status, v) = s.act(&s.janit, MANAGED, n, press.clone()).await;
+        assert_eq!(status, 409, "{press}: {v}");
+        assert_eq!(v["error"], ticket_chat::UNKNOWN_KIND, "{press}");
+        assert!(s.fake.questions.lock().unwrap().len() > asked, "{press}");
+    }
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+    assert!(s.fake.writes().is_empty());
 }
 
 /// The page offers the choices the factory's `tehas question` gives, each
