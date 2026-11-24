@@ -14,17 +14,19 @@
 //! `Unavailable { Timeout, sent: No }` with no request.
 //!
 //! The site reaches its handles through `identity_until`,
-//! `code_host_until`, `tickets_until`, `blueprints_until`, `board_until`,
-//! `ticket_writes_until` and `blueprint_writes_until`, each bound to the
-//! deadline of a site's call or of a pass. The code host's writes answer
-//! `Refused(Unsupported)` after the actor's check.
+//! `code_host_until`, `code_host_writes_until`, `tickets_until`,
+//! `blueprints_until`, `board_until`, `ticket_writes_until` and
+//! `blueprint_writes_until`, each bound to the deadline of a site's call or
+//! of a pass.
 //!
 //! The board's read cache (`BoardCache`, slice 9) is one per site, on
 //! `Shared`, made with the site; a view shares it. The board's handle reads
-//! through it, and every write handle of the tickets and blueprints ports
-//! tells it of each write before and after its send (`Items::send_write`),
-//! so no answer the site kept is served after the site's own write. Another
-//! site keeps its own: a write through it tells this one nothing.
+//! through it, and every write handle of the tickets, blueprints and code
+//! host ports tells it of each write before and after its send
+//! (`board_cache::around`, through `Items::send_write` and the code host's
+//! `Handle::send_ask`), so no answer the site kept is served after the
+//! site's own write. Another site keeps its own: a write through it tells
+//! this one nothing.
 //!
 //! Which account is the factory's own (`AccountKind::Ours`) is one rule,
 //! tehas's (#3028): GitHub types it `Bot` and its numeric id is the user id
@@ -305,6 +307,7 @@ impl GitHub {
             caller,
             port,
             deadline,
+            cache: None,
             reports: Vec::new(),
             _one_task: PhantomData,
         })
@@ -412,6 +415,20 @@ impl GitHub {
         Ok(Items::new(h).with_cache(Arc::clone(&self.shared.board_cache)))
     }
 
+    /// A code host writes handle bound to `deadline`: slice 10's writes,
+    /// slice 4's reads beside them, telling the site's cache of each write
+    /// it sends.
+    pub(crate) fn code_host_writes_until(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        deadline: Instant,
+    ) -> Got<Box<dyn CodeHostWrites + Send>> {
+        let mut h = self.port(by, caller, PortName::CodeHost, true, deadline)?;
+        h.cache = Some(Arc::clone(&self.shared.board_cache));
+        Ok(Box::new(h))
+    }
+
     /// A ticket writes handle bound to `deadline`: slice 8's writes.
     pub(crate) fn ticket_writes_until(
         &self,
@@ -432,20 +449,6 @@ impl GitHub {
     ) -> Got<Box<dyn BlueprintWrites + Send>> {
         let w = self.writes_until(by, caller, PortName::Blueprints, deadline)?;
         Ok(Box::new(w))
-    }
-
-    /// A port this slice does not answer yet: the actor is checked as for
-    /// any handle, then `Refused(Unsupported)`, which fails closed.
-    pub(crate) fn not_yet<T>(
-        &self,
-        by: &Actor,
-        caller: Caller,
-        port: PortName,
-        write: bool,
-        deadline: Instant,
-    ) -> Got<T> {
-        self.port(by, caller, port, write, deadline)?;
-        Err(Outcome::Refused(Refusal::Unsupported))
     }
 }
 
@@ -601,6 +604,9 @@ pub(crate) struct Handle {
     pub(crate) caller: Caller,
     pub(crate) port: PortName,
     pub(crate) deadline: Instant,
+    /// The site's read cache, which a code host write tells before and
+    /// after its send; a read handle has none, since it writes nothing.
+    pub(crate) cache: Option<Arc<BoardCache>>,
     reports: Vec<Report>,
     /// Not `Sync`: a handle serves one task and is never shared.
     _one_task: PhantomData<Cell<()>>,
@@ -713,7 +719,7 @@ impl Site for GitHub {
     }
 
     fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
-        self.not_yet(by, caller, PortName::CodeHost, true, self.deadline())
+        self.code_host_writes_until(by, caller, self.deadline())
     }
 
     fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {

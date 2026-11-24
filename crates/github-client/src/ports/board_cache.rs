@@ -446,6 +446,24 @@ impl BoardCache {
     }
 }
 
+/// `send`, one write to `repo`, with `cache` told of it before and again
+/// after, whatever it answered (`BoardCache::wrote`): the one way every
+/// write handle of the site sends, the tickets and blueprints ports'
+/// (`Items::send_write`) and the code host's (`code_host_writes`). Told
+/// before, a read that begins while the write is out keeps nothing; told
+/// after, nothing read before the write's answer is served. A handle with
+/// no cache sends alone.
+pub(crate) fn around<T>(cache: Option<&BoardCache>, repo: &str, send: impl FnOnce() -> T) -> T {
+    if let Some(cache) = cache {
+        cache.wrote(repo);
+    }
+    let answer = send();
+    if let Some(cache) = cache {
+        cache.wrote(repo);
+    }
+    answer
+}
+
 /// The key of an answer of `repo` read by `who` for `ask` and `bound`.
 pub(crate) fn key_of(repo: &str, who: &str, ask: &BoardAsk, bound: Bound) -> Key {
     (lower(repo), who.to_owned(), ask_key(ask, bound))

@@ -335,7 +335,7 @@ mod more {
 }
 
 /// The queue's read as the board asks it, answered with two open tickets.
-fn open_step() -> Step {
+pub(super) fn open_step() -> Step {
     let ask = queue_ask();
     list_q(&open_which(&ask.filter), &ask, Closers::None, false, None)
         .step(reads::ok(&whole_page(&seven_and_eight())))
@@ -361,7 +361,7 @@ fn mark_steps() -> Vec<Step> {
 
 /// The queue's read through the site's board route, kept while it is
 /// younger than `EPICS_REUSE`: whether it was kept.
-fn kept_read(site: &GitHub) -> bool {
+pub(super) fn kept_read(site: &GitHub) -> bool {
     let served = site
         .work_until(&Actor::Ours(Scope::Full), C, soon())
         .expect("a board handle")

@@ -35,6 +35,9 @@
 //! The routes: `Site::board` and a pass's `board` reach `Work` on the
 //! site's one cache (`Shared::board_cache`), and the ticket and blueprint
 //! writes (slice 8) reach `Items` telling that cache of each write.
+//! Slice 10: `code_host_writes`, the code host's writes on slice 4's
+//! handle, telling the same cache of each write; `Site::code_host_writes`
+//! and a pass's reach it.
 //!
 //! Slice 7, the engineer first: `blocking` and `Handles` for a consumer.
 //! Slice 4b answers `change` and a filter of bodies, so the engineer reads
@@ -64,6 +67,8 @@ mod board_cache;
 mod bridge;
 mod callers;
 mod code_host;
+// The code host's writes (slice 10).
+mod code_host_writes;
 mod identity;
 mod issue_reads;
 mod keyring;
