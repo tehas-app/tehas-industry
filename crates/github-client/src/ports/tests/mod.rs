@@ -15,19 +15,27 @@ use super::site::{GitHub, Options};
 use super::tokens::Tokens;
 use crate::App;
 
+mod blueprints;
 mod bridge;
 mod code_host_reads;
+mod first_read;
 mod identity_reads;
+mod issues;
 mod keyring;
 mod laws_code_host;
 mod laws_identity;
+mod laws_items;
+mod marker_text;
 mod ours;
 mod outcome;
+mod p3;
 mod p3_reads;
 mod reads;
 mod recorded;
 mod replay;
+mod samples;
 mod site;
+mod tickets;
 mod until;
 
 /// github-client's own test key, not a copy of anything of tehas's.

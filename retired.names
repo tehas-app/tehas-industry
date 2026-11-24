@@ -576,7 +576,10 @@ is a chat-era name	#1592
 # The box parser, gone with tehas 2.0's boxes (tehas#2843, I12 step 21).
 \bhas_boxes\b	#1596
 \bedit_events\b	#1596
-\bcomment_edits\b	#1596
+# The workshop's old Gh::comment_edits; github-client's ports implement
+# tehas's synchronous Blueprints::comment_edits, which these do not match.
+async fn comment_edits(	#1596
+gh.comment_edits(	#1596
 \bCOMMENT_EDITS_QUERY\b	#1596
 # I7 step 15 moved industry's host modules, all but cli, and ops.rs into
 # industry-host: callers name industry_host::<module>. The binary's version
@@ -968,3 +971,16 @@ label::ALL	#1685
 \bhold_comment\b	#1685
 \bis_hold_comment\b	#1685
 blocked::Marker	#1685
+
+# I4 slice 7: the engineer reads through tehas's ports. Its own GitHub
+# shapes go: decide.rs's Pull and record.rs's Pr read ChangeDigest and
+# Change, and its GitHub traits give way to the code host and tickets ports
+# over a Site its caller gives.
+\bdecide::Pull\b	#1690
+\bPull::from_rest\b	#1690
+\brecord::Pr\b	#1690
+\bPr::from_rest\b	#1690
+\bPrFile\b	#1690
+\brecord::Comment\b	#1690
+\bfinder::Github\b	#1690
+\bPullApi\b	#1690

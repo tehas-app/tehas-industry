@@ -6,24 +6,24 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
+use engineer::Said;
 use engineer::config::{self, Setup};
-use engineer::decide::{self, Pull, Run};
-use engineer::finder::{self, FactoryApi, Github, Target};
+use engineer::decide::{self, Run};
+use engineer::finder::{self, FactoryApi, Target};
 use engineer::findings::{self, FactoryReads, Stopped};
-use engineer::record::Pr;
 use engineer::score;
-use engineer::scoring::{self, CycleApi, Factory, Models, PullApi};
+use engineer::scoring::{self, CycleApi, Factory, Models};
 use engineer::store::Store;
 use factory_api::mcp::SessionDetail;
-use github_client::Method;
 use mcp::{FactoryTool, McpError, SessionsAsk};
 use model_client::Gateway;
 use net::now;
 use rubrics::RubricSet;
-use serde_json::Value;
 use settings::view::engineer::Engineer;
+use tehas_ports::{PortName, Site};
 
 const USAGE: &str = queue::fill!(
     "usage: industry-engineer check --settings DIR [--secrets DIR]
@@ -98,69 +98,34 @@ fn args() -> Result<Args, String> {
     })
 }
 
-/// GitHub as the workshop's App, and the API root when a test stands in.
-struct AppGithub(github_client::Client, Option<String>);
+/// The App's agent client, and the API root when a test stands in: what
+/// the filing route mints its token with.
+struct AppGithub(Arc<github_client::Client>, Option<String>);
 
-impl Github for AppGithub {
-    async fn merged_since(&self, repo: &str, since: i64) -> Result<Vec<Pull>, String> {
-        let pulls = self.0.merged_pulls(repo, since).await?;
-        Ok(pulls.iter().filter_map(Pull::from_rest).collect())
-    }
+/// The site of `repo` the engineer reads through.
+///
+/// INTERIM, until I4's slices 4 and 5 land: the adapter's GitHub site does
+/// not answer the code host or the tickets yet, so production reads
+/// through `github_client::ports::Interim`, the engineer's old REST path
+/// behind the same ports. The wiring pull request gives the adapter's site
+/// here and deletes `Interim`; nothing else changes in the engineer.
+fn site(gh: &AppGithub, repo: &str) -> Result<Arc<dyn Site>, String> {
+    github_client::ports::Interim::over(Arc::clone(&gh.0), repo)
 }
 
-impl AppGithub {
-    /// The first page of the REST list at `path`, up to 100 items.
-    async fn first_page(&self, token: &str, path: &str, what: &str) -> Result<Vec<Value>, String> {
-        let body = self
-            .0
-            .call(
-                token,
-                Method::GET,
-                &format!("{path}?per_page=100&page=1"),
-                None,
-                &[200],
-                what,
-            )
-            .await?;
-        serde_json::from_slice(&body).map_err(|_| format!("the {what} could not be read"))
-    }
-}
-
-impl PullApi for AppGithub {
-    async fn pull(&self, repo: &str, number: u64) -> Result<Pr, String> {
-        github_client::split_repo(repo)?;
-        let token = self.0.act_token(repo).await?;
-        let what = format!("pull request {number}");
-        let body = self
-            .0
-            .call(
-                &token,
-                Method::GET,
-                &format!("/repos/{repo}/pulls/{number}"),
-                None,
-                &[200],
-                &what,
-            )
-            .await?;
-        let pull: Value =
-            serde_json::from_slice(&body).map_err(|_| format!("{what} could not be read"))?;
-        // One page of each: the record keeps fewer than a page, and a list
-        // past the client's page bound would fail the cycle on every pass.
-        let files = self
-            .first_page(
-                &token,
-                &format!("/repos/{repo}/pulls/{number}/files"),
-                &format!("files of {what}"),
-            )
-            .await?;
-        let comments = self
-            .first_page(
-                &token,
-                &format!("/repos/{repo}/pulls/{number}/comments"),
-                &format!("review comments of {what}"),
-            )
-            .await?;
-        Pr::from_rest(&pull, &files, &comments).ok_or(format!("{what} has no title"))
+/// What a pass's reads met, said once each.
+fn say(said: &Said) {
+    for r in said.take() {
+        let port = match r.port {
+            PortName::CodeHost => "the code host",
+            PortName::Tickets => "the tickets",
+            _ => "a port",
+        };
+        eprintln!(
+            "industry-engineer: {port}: {} ({} calls this pass)",
+            r.outcome.line(),
+            r.calls
+        );
     }
 }
 
@@ -405,25 +370,44 @@ struct Pair {
     checker: Gateway,
 }
 
+/// The sites a pass reads: each factory's project, and its backlog's when
+/// it has one.
+struct Sites {
+    factories: Vec<Arc<dyn Site>>,
+    backlogs: Vec<Option<Arc<dyn Site>>>,
+}
+
 /// One pass over every factory, then the scoring of what is queued. A
 /// factory that fails is said and the others go on; the pass fails when any
-/// did, or a model did not answer.
+/// did, or a model did not answer. What the sites met is said once, at the
+/// end.
 #[allow(clippy::too_many_arguments)]
 async fn pass(
     store: &mut Store,
     r: &Ready,
     gh: &AppGithub,
+    sites: &Sites,
     targets: &[Target],
     clients: &[Mcp],
     models: &Pair,
 ) -> bool {
+    let said = Said::default();
     let mut ok = true;
-    for (target, api) in targets.iter().zip(clients) {
-        match finder::pass(store, gh, api, target, now()).await {
-            Ok(rep) => println!(
-                "{}: merged {} found {} queued {} unscored {} waiting {}",
-                target.name, rep.merged, rep.found, rep.queued, rep.unscored, rep.waiting
-            ),
+    for ((target, api), site) in targets.iter().zip(clients).zip(&sites.factories) {
+        match finder::pass(store, site, api, target, now(), &said).await {
+            Ok(rep) => {
+                println!(
+                    "{}: merged {} found {} queued {} unscored {} waiting {}",
+                    target.name, rep.merged, rep.found, rep.queued, rep.unscored, rep.waiting
+                );
+                if rep.cut {
+                    println!(
+                        "{}: more than {} merged since the cursor: it moves to now, and those are not scored",
+                        target.name,
+                        finder::MERGED_MAX
+                    );
+                }
+            }
             Err(e) => {
                 eprintln!("industry-engineer: {e}");
                 ok = false;
@@ -444,8 +428,10 @@ async fn pass(
         .iter()
         .zip(&r.setups)
         .zip(clients)
-        .map(|((target, (setup, _)), api)| Factory {
+        .zip(&sites.factories)
+        .map(|(((target, (setup, _)), api), site)| Factory {
             target,
+            site,
             traits: &setup.traits,
             api,
         })
@@ -456,12 +442,12 @@ async fn pass(
     };
     match scoring::pass(
         store,
-        gh,
         &factories,
         &pair,
         &r.rubrics,
         r.engineer.limits.tokens_per_day,
         now(),
+        &said,
     )
     .await
     {
@@ -487,26 +473,47 @@ async fn pass(
             ok = false;
         }
     }
-    for ((target, (setup, _)), api) in targets.iter().zip(&r.setups).zip(clients) {
-        if !findings_pass(store, r, gh, target, setup, api, &models.scorer).await {
+    for (((target, (setup, _)), api), backlog) in targets
+        .iter()
+        .zip(&r.setups)
+        .zip(clients)
+        .zip(&sites.backlogs)
+    {
+        let to = Findings {
+            target,
+            setup,
+            api,
+            backlog: backlog.clone(),
+        };
+        if !findings_pass(store, r, gh, &to, &models.scorer, &said).await {
             ok = false;
         }
     }
+    say(&said);
     ok
+}
+
+/// One factory as its cycle findings read it and file from it.
+struct Findings<'a> {
+    target: &'a Target,
+    setup: &'a Setup,
+    api: &'a Mcp,
+    backlog: Option<Arc<dyn Site>>,
 }
 
 /// One factory's cycle findings: what it did, or why it held, is said and
 /// kept in the store. False when it failed.
-#[allow(clippy::too_many_arguments)]
 async fn findings_pass(
     store: &mut Store,
     r: &Ready,
     gh: &AppGithub,
-    target: &Target,
-    setup: &Setup,
-    api: &Mcp,
+    to: &Findings<'_>,
     model: &Gateway,
+    said: &Said,
 ) -> bool {
+    let Findings {
+        target, setup, api, ..
+    } = *to;
     let reads = Reads { mcp: api };
     let tracker = Backlog {
         gh,
@@ -517,6 +524,7 @@ async fn findings_pass(
         name: &target.name,
         repo: &target.repo,
         filing: setup.filing.clone(),
+        backlog: to.backlog.clone(),
         api: &reads,
     };
     match findings::pass(
@@ -526,6 +534,7 @@ async fn findings_pass(
         model,
         r.engineer.limits.tokens_per_day,
         now(),
+        said,
     )
     .await
     {
@@ -591,7 +600,21 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
             ..s.target.clone()
         })
         .collect();
-    let gh = AppGithub(gh, a.github_api.clone());
+    let gh = AppGithub(Arc::new(gh), a.github_api.clone());
+    let sites = Sites {
+        factories: targets
+            .iter()
+            .map(|t| site(&gh, &t.repo))
+            .collect::<Result<_, _>>()?,
+        backlogs: r
+            .setups
+            .iter()
+            .map(|(s, _)| match &s.filing {
+                Ok(f) => site(&gh, &f.backlog).map(Some),
+                Err(_) => Ok(None),
+            })
+            .collect::<Result<_, String>>()?,
+    };
     let clients = r
         .setups
         .iter()
@@ -608,7 +631,7 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
         checker: score::gateway(url, &e.pool, key.clone(), &e.check_model),
     };
     loop {
-        let ok = pass(&mut store, r, &gh, &targets, &clients, &models).await;
+        let ok = pass(&mut store, r, &gh, &sites, &targets, &clients, &models).await;
         if a.verb == "once" {
             for (state, n) in store.counts()? {
                 println!("{state}: {n}");

@@ -12,14 +12,20 @@
 //! millwright's review of its own skill (`MW_IMPROVE_HOURS`).
 //!
 //! [`decide`] is pure, with its own tests (AGENTS.md rule 4). [`pass`] reads
-//! and writes through traits, so its tests use fakes.
+//! and writes through traits, so its tests use fakes. How many findings the
+//! backlog holds open is read through tehas's ports (`Tickets::list` of the
+//! open tickets carrying tehas's improvement mark, as [`crate::ACTOR`]);
+//! the search and the filing stay on the millwright's route until it moves
+//! onto the ports (I4, slice 12).
 //!
 //! Every tehas industry manages (from `factory_api::LOWEST`) has no
 //! improvement loop of its own (tehas#1927), so a pass runs on every factory
 //! with somewhere to file (tehas-industry#1016).
 
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::Arc;
 
 use chrono::DateTime;
 use factory_api::mcp::Session;
@@ -27,18 +33,23 @@ use millwright::file_issue::{self, Tracker, Verb};
 use model_client::Prompt;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tehas_ports::{Bound, Filter, Mark, Outcome, Site, State, Unread};
 
 use crate::decide::utc_day;
 use crate::record::{self, cut};
 use crate::score::ask_twice;
 use crate::scoring::CycleApi;
 use crate::store::Store;
+use crate::{Said, on_tickets};
 
 /// The most findings filed in one pass, as the factory's loop did.
 pub const CAP: usize = 3;
 /// The most open findings a backlog holds before a pass files more, as the
 /// factory's own loop held them before tehas 1.0 removed it.
 pub const OPEN_MAX: usize = 10;
+/// [`OPEN_MAX`] as the bound of the list that counts them: a longer list
+/// is `Unread(Cut)`, a full backlog.
+const OPEN_BOUND: NonZeroU32 = NonZeroU32::new(OPEN_MAX as u32).unwrap();
 /// The most findings the model may propose in one pass.
 pub const PROPOSALS_MAX: usize = 6;
 /// The most stopped cycles read in one pass; the rest wait for the next.
@@ -355,6 +366,9 @@ pub struct Target<'a, A> {
     /// None when `MW_BACKLOG` or `MW_COMPONENTS` is not set, or does not
     /// read: then no pass runs, and this says why.
     pub filing: Result<file_issue::Settings, String>,
+    /// The site of the backlog's project, where the open findings are
+    /// counted; None when there is nowhere to file.
+    pub backlog: Option<Arc<dyn Site>>,
     pub api: &'a A,
 }
 
@@ -378,7 +392,8 @@ pub struct Done {
 /// moves in the same transaction as the record. A model that answers off
 /// the shape twice moves it too, so the same cycles are not paid for on
 /// every pass. An error is the store, the factory's reads, GitHub or a
-/// model that does not answer, which leave the cursor where it was.
+/// model that does not answer, which leave the cursor where it was. What
+/// the backlog's site met goes to `said`.
 pub async fn pass<A: FactoryReads>(
     store: &mut Store,
     target: &Target<'_, A>,
@@ -386,6 +401,7 @@ pub async fn pass<A: FactoryReads>(
     model: &impl Prompt,
     limit: u64,
     now: i64,
+    said: &Said,
 ) -> Result<Done, String> {
     let name = target.name;
     let held = |why: String| Done {
@@ -417,17 +433,35 @@ pub async fn pass<A: FactoryReads>(
         store.record_findings(name, &d, None, now)?;
         return Ok(d);
     };
+    let backlog = target
+        .backlog
+        .as_ref()
+        .ok_or_else(|| format!("{name}: no site for {}", filing.backlog))?;
+    let open = match open_findings(backlog, said).await {
+        Ok(open) => Some(open),
+        Err(Outcome::Unread(Unread::Cut)) => None,
+        Err(e) => {
+            return Err(format!(
+                "{}: the open findings: {}",
+                filing.backlog,
+                e.line()
+            ));
+        }
+    };
+    let label = queue::ticket::industry::IMPROVEMENT;
+    let open = match open {
+        Some(n) if n < OPEN_MAX => n,
+        full => {
+            let why = match full {
+                Some(n) => format!("holds {n} open {label}, the most at once"),
+                None => format!("holds more than {OPEN_MAX} open {label}, past the most at once"),
+            };
+            let d = held(format!("{} {why}", filing.backlog));
+            store.record_findings(name, &d, None, now)?;
+            return Ok(d);
+        }
+    };
     let gh = tracks.tracker().await.map_err(|e| format!("{name}: {e}"))?;
-    let open = open_findings(gh, &filing.backlog)?;
-    if open >= OPEN_MAX {
-        let d = held(format!(
-            "{} holds {open} open {}, the most at once",
-            filing.backlog,
-            queue::ticket::industry::IMPROVEMENT
-        ));
-        store.record_findings(name, &d, None, now)?;
-        return Ok(d);
-    }
     let mut reads = Vec::new();
     for s in stopped {
         let log = match target.api.session(&s.id).await {
@@ -525,13 +559,22 @@ pub async fn pass<A: FactoryReads>(
     Ok(done)
 }
 
-/// How many open findings `backlog` holds, counted up to [`OPEN_MAX`].
-fn open_findings(gh: &impl Tracker, backlog: &str) -> Result<usize, String> {
-    let label = format!("label:\"{}\"", queue::ticket::industry::IMPROVEMENT);
-    let most = u32::try_from(OPEN_MAX).unwrap_or(u32::MAX);
-    gh.issues(backlog, "open", &label, most)
-        .map(|found| found.len())
-        .map_err(|e| format!("{backlog}: the open findings: {e}"))
+/// How many open findings the backlog's site holds: its open tickets that
+/// carry tehas's improvement mark, its proposal state. More than
+/// [`OPEN_MAX`] is `Unread(Cut)`.
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
+)]
+async fn open_findings(backlog: &Arc<dyn Site>, said: &Said) -> tehas_ports::Got<usize> {
+    let mut open = Filter::default();
+    open.open = Some(true);
+    open.carrying = vec![Mark::State(State::Proposal)];
+    on_tickets(backlog, said, move |t| {
+        t.list(&open, Bound::from(OPEN_BOUND))
+    })
+    .await
+    .map(|found| found.items().len())
 }
 
 /// The issues the backlog and the components hold for `words`, through the

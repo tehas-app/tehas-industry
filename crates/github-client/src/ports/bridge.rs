@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use tehas_ports::{
     Actor, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Outcome, Passing, PortName, Sent, TicketWrites, Tickets,
+    Outcome, Passing, PortName, Sent, Site, TicketWrites, Tickets,
 };
 
 use super::replay::Hook;
@@ -80,6 +80,60 @@ impl Pass {
     fn not_yet<T>(&self, by: &Actor, port: PortName, write: bool) -> Got<T> {
         self.site
             .not_yet(by, self.caller, port, write, self.deadline)
+    }
+}
+
+/// One pass of one caller over any `Site`, as a consumer outside this
+/// crate holds it: what `ports::blocking` gives the closure. Each handle is
+/// the site's own, so it holds the deadline the site gives it (GitHub's:
+/// the pass length from when it was made).
+pub struct Handles {
+    site: Arc<dyn Site>,
+    caller: Caller,
+}
+
+impl Handles {
+    /// The caller the site counts this pass's requests under.
+    pub fn caller(&self) -> Caller {
+        self.caller
+    }
+
+    /// A code host handle for `by`.
+    pub fn code_host(&self, by: &Actor) -> Got<Box<dyn CodeHost + Send>> {
+        self.site.code_host(by, self.caller)
+    }
+
+    /// A tickets handle for `by`.
+    pub fn tickets(&self, by: &Actor) -> Got<Box<dyn Tickets + Send>> {
+        self.site.tickets(by, self.caller)
+    }
+}
+
+/// `ports::blocking` for a consumer: runs `pass` on tokio's blocking pool
+/// with the `Handles` of `site` for `caller`, as `blocking` runs a pass of
+/// GitHub. The site is the caller's: the adapter's, a fake, or, until
+/// slices 4 and 5 land, the engineer's `Interim`.
+pub async fn blocking_on<T, F>(site: &Arc<dyn Site>, caller: Caller, pass: F) -> Got<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Handles) -> Got<T> + Send + 'static,
+{
+    let h = Handles {
+        site: Arc::clone(site),
+        caller,
+    };
+    let ran = tokio::task::spawn_blocking(move || {
+        let _in = InPass::enter();
+        pass(&h)
+    })
+    .await;
+    match ran {
+        Ok(got) => got,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        }),
     }
 }
 
