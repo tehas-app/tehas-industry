@@ -13,7 +13,12 @@
 use std::sync::OnceLock;
 
 use serde_json::json;
-use tehas_ports::{Act, Choice, Mark, MarkerKind, State};
+// Named apart: a retired name of industry's own (see `retired.names`)
+// is spelled by the full path of tehas's millwright word for a change.
+use tehas_ports::MillwrightAction as Wright;
+use tehas_ports::{
+    Act, Choice, FinishResult, Mark, Marker, MarkerKind, QuestionKind, Ref, State, TicketKey,
+};
 
 /// tehas's labels: name, colour, text and the port's word, a tab between.
 const LABELS: &str = include_str!("../../../../vendor/tehas/host/labels.tsv");
@@ -155,6 +160,137 @@ pub(crate) fn marker_rows() -> &'static [MarkerRow] {
 /// the consumer's, and for a kind the table has no row of.
 pub(crate) fn marker_row_of(kind: &MarkerKind) -> Option<&'static MarkerRow> {
     words().markers.iter().find(|r| r.kind == *kind)
+}
+
+/// A marker's fields as its row of the table names them, each with its
+/// value, None for an optional field left out, and the text a block holds.
+struct Fields<'a> {
+    values: Vec<(&'static str, Option<String>)>,
+    note: Option<&'a str>,
+}
+
+/// The values of `marker`'s fields, by the table's names. None for a marker
+/// the table writes no row of: a project's own, whose text is the
+/// consumer's, and any kind or value this copy does not know.
+fn fields_of(marker: &Marker) -> Option<Fields<'_>> {
+    let one = |values: Vec<(&'static str, Option<String>)>| Fields { values, note: None };
+    let n = |v: u64| Some(v.to_string());
+    Some(match marker {
+        Marker::Question {
+            kind,
+            blueprint,
+            turn,
+        } => {
+            let kind = match kind {
+                QuestionKind::Plan => "plan",
+                QuestionKind::Park => "park",
+                _ => return None,
+            };
+            one(vec![
+                ("kind", Some(kind.to_owned())),
+                ("issue", n(blueprint.get())),
+                ("turn", n(u64::from(turn.get()))),
+            ])
+        }
+        Marker::Blocked { by } => {
+            let mut numbers = Vec::with_capacity(by.len());
+            for t in by {
+                let Ref::Here(TicketKey::Number(no)) = t else {
+                    return None;
+                };
+                numbers.push(no.get().to_string());
+            }
+            one(vec![("by", Some(numbers.join(",")))])
+        }
+        Marker::HoldCleared => one(Vec::new()),
+        Marker::Park(park) => one(vec![
+            ("issue", n(park.blueprint.get())),
+            ("step", Some(park.step.as_str().to_owned())),
+            ("kind", Some(park.kind.as_str().to_owned())),
+            ("provider", n(u64::from(park.provider))),
+            ("sig", Some(park.sig.as_str().to_owned())),
+        ]),
+        Marker::Finish(finish) => {
+            let result = match finish.result {
+                FinishResult::Opened => "opened",
+                FinishResult::Refused => "refused",
+                FinishResult::Stopped => "stopped",
+            };
+            one(vec![
+                ("issue", n(finish.blueprint.get())),
+                ("result", Some(result.to_owned())),
+                ("by", finish.by_poll.then(|| "poll".to_owned())),
+            ])
+        }
+        Marker::LastAttempt(last) => Fields {
+            values: vec![("base", Some(last.base.as_str().to_owned()))],
+            note: Some(&last.note),
+        },
+        Marker::Millwright(m) => {
+            let action = match m.action {
+                Wright::Retry => "retry",
+                Wright::Change => "change",
+                Wright::Answer => "answer",
+                Wright::Finish => "finish",
+                Wright::Person => "person",
+                Wright::Ask => "ask",
+            };
+            one(vec![
+                ("issue", n(m.blueprint.get())),
+                ("action", Some(action.to_owned())),
+            ])
+        }
+        Marker::TicketOf(Ref::Here(key)) => {
+            let key = match key {
+                TicketKey::Number(no) => no.get().to_string(),
+                TicketKey::Key(k) => k.as_str().to_owned(),
+            };
+            one(vec![("ticket", Some(key))])
+        }
+        Marker::Link { blueprint, remove } => one(vec![
+            ("blueprint", n(blueprint.get())),
+            ("remove", remove.then(|| "1".to_owned())),
+        ]),
+        Marker::Declined { question } => {
+            one(vec![("question", Some(question.as_str().to_owned()))])
+        }
+        // A project's own marker, a ticket of elsewhere, an unreadable or
+        // bare marker, and a kind this copy does not know: no text.
+        _ => return None,
+    })
+}
+
+/// `Site::marker_text`: the text a person types to make `marker` on
+/// GitHub, from its row of the table, not quoted. Each `{name}` is that
+/// field's value; an optional field with no value goes with the space
+/// before it. A block is its open line, the text it holds and its close
+/// line. `""` for a marker that is not `Marker::writable`, and for one the
+/// table has no row of.
+pub(crate) fn marker_text(marker: &Marker) -> String {
+    if !marker.writable() {
+        return String::new();
+    }
+    let (Some(fields), Some(row)) = (fields_of(marker), marker_row_of(&marker.kind())) else {
+        return String::new();
+    };
+    let mut text = row.open.to_owned();
+    for (name, value) in fields.values {
+        let slot = format!("{{{name}}}");
+        text = match value {
+            Some(value) => text.replace(&slot, &value),
+            None => text.replace(&format!(" {name}={slot}"), ""),
+        };
+    }
+    // A slot left unfilled is a row this copy cannot write whole.
+    if text.contains('{') {
+        return String::new();
+    }
+    match (fields.note, row.close) {
+        (Some(note), Some(close)) => format!("{text}\n{note}\n{close}"),
+        (None, None) => text,
+        // A block with no close line, or a note with no block: no text.
+        _ => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -462,6 +598,127 @@ mod tests {
         }
         let own = MarkerKind::Project(MarkName::new("hold").unwrap());
         assert_eq!(marker_row_of(&own), None);
+    }
+
+    fn no(n: u64) -> BlueprintNo {
+        BlueprintNo::new(n).unwrap()
+    }
+
+    const SIG: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// One writable marker of each kind the table writes, in the order of
+    /// their texts in `tests/samples/markers_written.json`, written by hand
+    /// from `host/markers.tsv`.
+    fn written() -> Vec<Marker> {
+        use std::num::NonZeroU64;
+        use tehas_ports::{
+            FinishMarker, LastAttemptMarker, MarkerWord, MillwrightMarker, ParkMarker, Sha256,
+        };
+        let ticket = |n| Ref::Here(TicketKey::Number(NonZeroU64::new(n).unwrap()));
+        let mut park = ParkMarker::new(no(7), Sha256::new(SIG).unwrap());
+        park.step = MarkerWord::new("verify").unwrap();
+        park.kind = MarkerWord::new("tests").unwrap();
+        park.provider = true;
+        let mut by_poll = FinishMarker::new(no(7), FinishResult::Stopped);
+        by_poll.by_poll = true;
+        let mut last = LastAttemptMarker::new(Sha256::new(SIG).unwrap());
+        last.note = "what it learned".to_owned();
+        vec![
+            Marker::Question {
+                kind: QuestionKind::Plan,
+                blueprint: no(7),
+                turn: NonZeroU32::new(2).unwrap(),
+            },
+            Marker::Blocked {
+                by: vec![ticket(3), ticket(12)],
+            },
+            Marker::HoldCleared,
+            Marker::Park(park),
+            Marker::Finish(FinishMarker::new(no(7), FinishResult::Opened)),
+            Marker::Finish(by_poll),
+            Marker::LastAttempt(last),
+            Marker::Millwright(MillwrightMarker::new(no(7), Wright::Ask)),
+            Marker::TicketOf(ticket(9)),
+            Marker::Link {
+                blueprint: no(7),
+                remove: false,
+            },
+            Marker::Link {
+                blueprint: no(7),
+                remove: true,
+            },
+            Marker::Declined {
+                question: CommentId::new("1234567890123"),
+            },
+        ]
+    }
+
+    #[test]
+    fn a_marker_is_written_by_its_row_of_the_table() {
+        let texts: Vec<String> =
+            serde_json::from_str(include_str!("tests/samples/markers_written.json")).unwrap();
+        let cases = written();
+        assert_eq!(cases.len(), texts.len());
+        for (m, text) in cases.iter().zip(&texts) {
+            assert_eq!(&marker_text(m), text, "{m:?}");
+        }
+        // Every row of the table is written by one case at least.
+        for r in marker_rows() {
+            assert!(
+                cases.iter().any(|m| m.kind() == r.kind),
+                "no case writes {:?}",
+                r.kind
+            );
+        }
+    }
+
+    #[test]
+    fn a_marker_that_is_not_writable_has_no_text() {
+        use std::num::NonZeroU64;
+        let elsewhere = Ref::Elsewhere {
+            project: tehas_ports::ProjectName::new("acme/tools"),
+            item: tehas_ports::ItemName::new("4"),
+        };
+        for m in [
+            Marker::Unknown,
+            Marker::Unreadable {
+                kind: MarkerKind::Blocked,
+            },
+            Marker::Bare {
+                kind: MarkerKind::HoldCleared,
+                read: None,
+            },
+            Marker::Blocked { by: Vec::new() },
+            Marker::Blocked {
+                by: vec![elsewhere.clone()],
+            },
+            Marker::TicketOf(elsewhere),
+            Marker::Question {
+                kind: QuestionKind::Unknown,
+                blueprint: no(7),
+                turn: NonZeroU32::MIN,
+            },
+            Marker::Question {
+                kind: QuestionKind::Park,
+                blueprint: no(1_000_000_000),
+                turn: NonZeroU32::MIN,
+            },
+            Marker::Declined {
+                question: CommentId::new("0123"),
+            },
+            Marker::Project {
+                name: MarkName::new("industry:hold").unwrap(),
+                key: None,
+                fields: vec![("by".to_owned(), "someone".to_owned())],
+            },
+        ] {
+            assert_eq!(marker_text(&m), "", "{m:?}");
+        }
+        let ticket = Ref::Here(TicketKey::Number(NonZeroU64::MIN));
+        let too_many = Marker::Blocked {
+            by: vec![ticket; tehas_ports::BLOCKED_MAX + 1],
+        };
+        assert_eq!(marker_text(&too_many), "");
     }
 
     /// A vendored value written by serde and read back: the same value.

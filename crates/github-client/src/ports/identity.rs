@@ -14,6 +14,11 @@
 //! GitHub spells an App's account two ways, `name[bot]` in REST and `name`
 //! in GraphQL; `login` folds both to one `Login`, once, here, and
 //! `account_of` makes every `Account` the adapter answers from it.
+//! `account_of` alone decides which account is the factory's own: GitHub
+//! types it `Bot` and its id is the user id of the App's bot account, the
+//! login aside (tehas #3028). `me` reads that account, `<slug>[bot]`, from
+//! GitHub as the handle's actor, and the site keeps its id when the
+//! program gave none and the login was read fresh from `/app`.
 //!
 //! The reads of other accounts and of standing are in `accounts` (slice
 //! 4), and how a handle's reads go out as its actor in `ask`. A person's
@@ -118,14 +123,30 @@ fn mint_body(names: &[String], scope: Scope) -> Result<String, Outcome> {
 }
 
 /// The `Account` of one of GitHub's spellings of a login, its account
-/// type as GitHub names it (`User`, `Bot`, `Organization`), and its id.
-/// A login spelled as an App's is a bot's whatever the type says; an
+/// type as GitHub names it (REST's `type`, GraphQL's `__typename`), its id
+/// (REST's `id`, GraphQL's `databaseId`, never the node id), and `bot`,
+/// the user id of the App's bot account if the site knows it.
+///
+/// The account is `Ours` only when GitHub types it `Bot` and its id is
+/// `bot`, tehas's one rule (#3028): the login decides nothing, so an App
+/// renamed since keeps its account, and an organisation, a person, a
+/// mannequin or an untyped account holding the App's login is never ours.
+/// With no `bot` known, or one of 0, no account is `Ours`. Otherwise a
+/// login spelled as an App's is a bot's whatever the type says; an
 /// organisation, or a type GitHub has not named, is `Unknown`.
-pub(crate) fn account_of(spelling: &str, kind: Option<&str>, id: Option<u64>) -> Account {
-    let (name, bot) = login(spelling);
-    let kind = match (bot, kind) {
-        (true, _) | (_, Some("Bot")) => AccountKind::Bot,
-        (_, Some("User")) => AccountKind::Person,
+pub(crate) fn account_of(
+    spelling: &str,
+    kind: Option<&str>,
+    id: Option<u64>,
+    bot: Option<u64>,
+) -> Account {
+    let (name, spelled_bot) = login(spelling);
+    let ours =
+        matches!((kind, id, bot), (Some("Bot"), Some(id), Some(bot)) if id == bot && bot != 0);
+    let kind = match (ours, spelled_bot, kind) {
+        (true, _, _) => AccountKind::Ours,
+        (_, true, _) | (_, _, Some("Bot")) => AccountKind::Bot,
+        (_, _, Some("User")) => AccountKind::Person,
         _ => AccountKind::Unknown,
     };
     let mut account = Account::new(Realm::CodeHost, name, kind);
@@ -283,31 +304,90 @@ impl Handle {
         self.token_of(&covers, scope, &names)
     }
 
+    /// The App's login as GitHub gives it now, read as the App and kept.
+    /// A keyless site cannot read it: `Refused(Unsupported)`.
+    fn fresh_app_login(&mut self) -> Result<String, Outcome> {
+        let shared = std::sync::Arc::clone(&self.shared);
+        let Some(app) = &shared.app else {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        };
+        let mut ask = Ask::new(Method::GET, "/app");
+        ask.token = Some(Shared::jwt(app)?);
+        let answer = self.exchange(Asked::App, ask, &Shared::app_holder(app))?;
+        outcome::of(&answer, Asked::App, net::now())?;
+        let login = crate::app::login_answer(&answer.body)
+            .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))?;
+        // A fact not kept costs one read next time, never a wrong answer.
+        let _kept = shared.tokens.keep_fact(&shared.site, Kept::Me, &login);
+        Ok(login)
+    }
+
+    /// The factory's account: the App's bot account, `<slug>[bot]`, read
+    /// from GitHub as the handle's actor, so its type and id are GitHub's.
+    /// `Ours` by `account_of`'s rule.
+    ///
+    /// The kept login is only a cache: nothing tells the store of a
+    /// rename, and an App's old name can pass to another App. So with no
+    /// bot id known, a keyed site reads its login fresh from `/app`, and
+    /// only a fresh login teaches the site an id. A kept login GitHub no
+    /// longer answers as the factory's (not found, another login, or a bot
+    /// of another id) is read fresh once, and the read asked again.
+    fn me_of_app(&mut self) -> Result<Account, Outcome> {
+        let shared = std::sync::Arc::clone(&self.shared);
+        let keyed = shared.app.is_some();
+        let kept = shared
+            .tokens
+            .fact(&shared.site, Kept::Me)
+            .filter(|_| !keyed || shared.bot().is_some());
+        let Some(kept) = kept else {
+            let fresh = self.fresh_app_login()?;
+            return self.bot_account(&fresh, true);
+        };
+        match self.bot_account(&kept, false) {
+            Err(Outcome::NotFound | Outcome::Unread(tehas_ports::Unread::Inconsistent))
+                if keyed =>
+            {
+                let fresh = self.fresh_app_login()?;
+                self.bot_account(&fresh, true)
+            }
+            other => other,
+        }
+    }
+
+    /// The bot account of the App's login `app_login`. A bot of another
+    /// id than the site knows is `Unread(Inconsistent)`: a wrong id given,
+    /// or a login now another App's, shows at the first `me`. The id read
+    /// is kept as the bot account's only when the login is `fresh` and the
+    /// site knows none.
+    fn bot_account(&mut self, app_login: &str, fresh: bool) -> Result<Account, Outcome> {
+        let (name, _) = login(app_login);
+        let path = format!("/users/{}", encoded(&format!("{}[bot]", name.as_str())));
+        let someone: accounts::Someone = self.rest_read(path)?;
+        // GitHub answers the login asked; any other is not that account.
+        if login(&someone.login).0 != name {
+            return Err(Outcome::Unread(tehas_ports::Unread::Inconsistent));
+        }
+        if someone.kind == "Bot" {
+            match self.shared.bot() {
+                Some(bot) if bot != someone.id => {
+                    return Err(Outcome::Unread(tehas_ports::Unread::Inconsistent));
+                }
+                None if fresh => self.shared.learn_bot(someone.id),
+                _ => {}
+            }
+        }
+        Ok(account_of(
+            &someone.login,
+            Some(&someone.kind),
+            Some(someone.id),
+            self.shared.bot(),
+        ))
+    }
+
     fn me_of_actor(&mut self) -> Result<Account, Outcome> {
         let shared = std::sync::Arc::clone(&self.shared);
         match self.cred.clone() {
-            Cred::Ours(_) | Cred::Given(..) => {
-                let kept = shared.tokens.fact(&shared.site, Kept::Me);
-                let spelling = match (kept, &shared.app) {
-                    (Some(login), _) => login,
-                    (None, Some(app)) => {
-                        let mut ask = Ask::new(Method::GET, "/app");
-                        ask.token = Some(Shared::jwt(app)?);
-                        let answer = self.exchange(Asked::App, ask, &Shared::app_holder(app))?;
-                        outcome::of(&answer, Asked::App, net::now())?;
-                        let login = crate::app::login_answer(&answer.body)
-                            .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))?;
-                        let _kept = shared.tokens.keep_fact(&shared.site, Kept::Me, &login);
-                        login
-                    }
-                    (None, None) => return Err(Outcome::Refused(Refusal::Unsupported)),
-                };
-                Ok(Account::new(
-                    Realm::CodeHost,
-                    login(&spelling).0,
-                    AccountKind::Ours,
-                ))
-            }
+            Cred::Ours(_) | Cred::Given(..) => self.me_of_app(),
             Cred::Person(key, secret) => {
                 let mut ask = Ask::new(Method::GET, "/user");
                 ask.token = Some(secret);
@@ -320,7 +400,12 @@ impl Handle {
                     return Err(o);
                 }
                 let user: User = read(&answer.body)?;
-                Ok(account_of(&user.login, user.kind.as_deref(), user.id))
+                Ok(account_of(
+                    &user.login,
+                    user.kind.as_deref(),
+                    user.id,
+                    shared.bot(),
+                ))
             }
             Cred::Deploy(_) | Cred::Anonymous => Err(Outcome::Refused(Refusal::Unsupported)),
         }

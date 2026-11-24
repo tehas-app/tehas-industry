@@ -39,7 +39,7 @@ fn branch_q(name: &str) -> Q {
     Q::ask(query, &ask)
 }
 
-fn changes_q(filter: &ChangeFilter, after: Option<&str>) -> Q {
+pub(super) fn changes_q(filter: &ChangeFilter, after: Option<&str>) -> Q {
     let (query, mut ask) = changes_ask("acme", "web", filter).expect("a question");
     if let Some(c) = after {
         ask.after(c);
@@ -51,7 +51,7 @@ fn runs_q(name: Option<&str>, page: u32) -> Q {
     Q::Get(runs_path("acme", "web", &commit(HEAD), name, page))
 }
 
-fn every() -> ChangeFilter {
+pub(super) fn every() -> ChangeFilter {
     ChangeFilter {
         states: ChangeStates::All,
         ..Default::default()
@@ -61,12 +61,12 @@ fn every() -> ChangeFilter {
 // ----- the pull requests' answers, in GitHub's GraphQL shape -----
 
 /// An account as GraphQL names it: an App's login without `[bot]`.
-fn who(kind: &str, login: &str, id: u64) -> String {
+pub(super) fn who(kind: &str, login: &str, id: u64) -> String {
     format!(r#"{{"__typename":"{kind}","login":"{login}","databaseId":{id}}}"#)
 }
 
 /// A pull request numbered `no` in `state`, with `labels` and an author.
-fn pr(no: u64, state: &str, labels: &[&str], author: &str) -> String {
+pub(super) fn pr(no: u64, state: &str, labels: &[&str], author: &str) -> String {
     let merged = state == "MERGED";
     let closed = state != "OPEN";
     let labels: Vec<String> = labels
@@ -110,7 +110,12 @@ fn pr(no: u64, state: &str, labels: &[&str], author: &str) -> String {
 }
 
 /// One page of the question's answer.
-fn page(total: u64, next: Option<&str>, nodes: &[String], viewer: Option<u64>) -> String {
+pub(super) fn page(
+    total: u64,
+    next: Option<&str>,
+    nodes: &[String],
+    viewer: Option<u64>,
+) -> String {
     let info = match next {
         Some(c) => format!(r#"{{"hasNextPage":true,"endCursor":"{c}"}}"#),
         None => r#"{"hasNextPage":false,"endCursor":null}"#.to_owned(),

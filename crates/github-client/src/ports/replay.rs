@@ -15,7 +15,8 @@
 //! fails instead of reading the world after it.
 //!
 //! No credential is kept (AGENTS.md rule 5): no `Authorization` header, no
-//! header but a few that hold none, and in a body every secret the site
+//! header but a few that hold none (a `Location` with no query and no
+//! user, scrubbed), and in a body every secret the site
 //! sent or was handed, every token-shaped word, and the value of every key
 //! that names a credential become `<scrubbed>`.
 
@@ -30,11 +31,13 @@ use crate::{Answer, Bytes, HeaderMap, HeaderValue};
 /// What a scrubbed credential reads as.
 pub(crate) const SCRUBBED: &str = "<scrubbed>";
 
-/// The headers kept: none holds a credential.
+/// The headers kept: none holds a credential. `location` is kept with no
+/// query, since a redirect to a download can carry a signed one.
 const KEPT_HEADERS: &[&str] = &[
     "content-type",
     "etag",
     "link",
+    "location",
     "retry-after",
     "x-ratelimit-limit",
     "x-ratelimit-remaining",
@@ -153,7 +156,7 @@ impl Recorder {
         let heard = match answer {
             Ok(a) => Heard::Answer {
                 status: a.status,
-                headers: kept_headers(&a.headers),
+                headers: kept_headers(&a.headers, &secrets),
                 body: scrub(&String::from_utf8_lossy(&a.body), &secrets),
             },
             Err(f) => Heard::Fault(*f),
@@ -282,11 +285,39 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn kept_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+/// A redirect's target as kept: its query and any user and password cut,
+/// and the rest scrubbed as a body is, since a signed path can hold a
+/// credential too.
+fn location(v: &str, secrets: &[String]) -> String {
+    let (v, query) = match v.split_once('?') {
+        Some((before, _)) => (before, true),
+        None => (v, false),
+    };
+    let v = match v.split_once("://") {
+        Some((scheme, rest)) => {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+            format!("{scheme}://{host}{path}")
+        }
+        None => v.to_owned(),
+    };
+    let v = scrub(&v, secrets);
+    if query { format!("{v}?{SCRUBBED}") } else { v }
+}
+
+fn kept_headers(headers: &HeaderMap, secrets: &[String]) -> Vec<(String, String)> {
     let mut kept: Vec<(String, String)> = headers
         .iter()
         .filter(|(k, _)| KEPT_HEADERS.contains(&k.as_str()))
-        .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+        .filter_map(|(k, v)| {
+            let v = v.to_str().ok()?;
+            let v = if k.as_str() == "location" {
+                location(v, secrets)
+            } else {
+                v.to_owned()
+            };
+            Some((k.as_str().to_owned(), v))
+        })
         .collect();
     kept.sort();
     kept

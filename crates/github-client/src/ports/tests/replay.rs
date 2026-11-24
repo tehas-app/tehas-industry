@@ -14,18 +14,17 @@ use super::{C, REPO, app, keyring, rig};
 
 const FIXTURE: &str = "acme/web on the shared fake: the App installed as 77";
 
-/// What the fixture asks: the factory's token, who the App is and who a
-/// person is, with a push between.
+/// What the fixture asks: the factory's token and who a person is, with a
+/// push between. The factory's own `me` reads its bot account, which the
+/// shared fake does not hold: `ours.rs` plays it back.
 fn questions(h: &Pass) -> tehas_ports::Got<Vec<String>> {
     let mut ours = h.identity(&Actor::Ours(Scope::Full))?;
     let token = ours.token(Scope::Full)?;
-    let me = ours.me()?;
     h.hook(Hook::Push, || Ok(()))
         .map_err(|_| Outcome::Unread(Unread::Inconsistent))?;
     let person = h.identity(&Actor::Person(PersonKey::new("s1")))?.me()?;
     Ok(vec![
         token.secret.expose().to_owned(),
-        me.login.as_str().to_owned(),
         person.login.as_str().to_owned(),
     ])
 }
@@ -94,7 +93,6 @@ async fn a_request_past_a_hook_not_reached_is_not_in_the_recording() {
     let skipped = blocking(&site, C, |h| {
         let mut ours = h.identity(&Actor::Ours(Scope::Full))?;
         ours.token(Scope::Full)?;
-        ours.me()?;
         // The push is skipped: the person's read is past it.
         let early = h.identity(&Actor::Person(PersonKey::new("s1")))?.me();
         h.hook(Hook::Push, || Ok(()))
@@ -148,4 +146,51 @@ fn every_credential_is_scrubbed() {
         scrub("a s3cret-value b", &["s3cret-value".to_owned()]),
         "a <scrubbed> b"
     );
+}
+
+/// A moved project's `Location` is kept, for the code host's facts to
+/// follow it in a replay; its query is not, since a redirect to a download
+/// can carry a signed one.
+#[test]
+fn a_location_is_kept_with_no_query_no_user_and_scrubbed() {
+    use super::super::replay::{Heard, Step};
+    use super::super::wire::Ask;
+    use crate::{Answer, Bytes, HeaderMap, HeaderValue, Method};
+    let recorder = Recorder::new();
+    for (location, kept) in [
+        (
+            "https://api.github.com/repositories/42",
+            "https://api.github.com/repositories/42",
+        ),
+        (
+            "https://objects.example/file?X-Signature=abc&token=def",
+            "https://objects.example/file?<scrubbed>",
+        ),
+        (
+            "https://user:ghs_inauserinfo@objects.example/file",
+            "https://objects.example/file",
+        ),
+        (
+            "https://objects.example/ghs_inapathsegment/file",
+            "https://objects.example/<scrubbed>/file",
+        ),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert("location", HeaderValue::from_static(location));
+        headers.insert("set-cookie", HeaderValue::from_static("session=abc"));
+        let answer = Answer {
+            status: 301,
+            headers,
+            body: Bytes::new(),
+        };
+        recorder.record(&Ask::new(Method::GET, super::REPO_PATH), &Ok(answer));
+        let recording = recorder.recording(FIXTURE);
+        let Some(Step::Asked(ex)) = recording.steps.last() else {
+            panic!("no step");
+        };
+        let Heard::Answer { headers, .. } = &ex.answer else {
+            panic!("no answer");
+        };
+        assert_eq!(headers, &vec![("location".to_owned(), kept.to_owned())]);
+    }
 }

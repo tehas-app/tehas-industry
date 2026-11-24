@@ -580,7 +580,7 @@ impl Items {
                 Some(t)
             }
         };
-        digest.author = d.author.as_ref().map(account);
+        digest.author = d.author.as_ref().map(|a| account(a, self.h.shared.bot()));
         digest.parent = match &d.parent {
             None => None,
             Some(p) => Some(self.named(&p.repository, p.number, ticket_key)?),
@@ -592,7 +592,10 @@ impl Items {
     /// this project, a commit, or by hand the account that closed it.
     fn closer(&self, e: &EventNode) -> Option<Closer> {
         match &e.closer {
-            None => e.actor.as_ref().map(|a| Closer::Account(account(a))),
+            None => e
+                .actor
+                .as_ref()
+                .map(|a| Closer::Account(account(a, self.h.shared.bot()))),
             Some(c) => match c.kind.as_str() {
                 "PullRequest" => {
                     let repo = c.repository.as_ref()?;
@@ -638,14 +641,12 @@ impl Items {
                 },
                 None => Happened::Unknown,
             },
-            "AssignedEvent" => e
-                .assignee
-                .as_ref()
-                .map_or(Happened::Unknown, |a| Happened::Assigned(account(a))),
-            "UnassignedEvent" => e
-                .assignee
-                .as_ref()
-                .map_or(Happened::Unknown, |a| Happened::Unassigned(account(a))),
+            "AssignedEvent" => e.assignee.as_ref().map_or(Happened::Unknown, |a| {
+                Happened::Assigned(account(a, self.h.shared.bot()))
+            }),
+            "UnassignedEvent" => e.assignee.as_ref().map_or(Happened::Unknown, |a| {
+                Happened::Unassigned(account(a, self.h.shared.bot()))
+            }),
             "MilestonedEvent" => match (milestone, &e.milestone_title) {
                 (Some(m), Some(t)) if m.title == *t => {
                     Happened::Targeted(Some(TargetId::new(m.number.to_string())))
@@ -686,7 +687,7 @@ impl Items {
             _ => Happened::Unknown,
         };
         let mut event = TicketEvent::new(what);
-        event.by = e.actor.as_ref().map(account);
+        event.by = e.actor.as_ref().map(|a| account(a, self.h.shared.bot()));
         event.at = Some(at(e.created_at.as_deref().ok_or(MALFORMED)?)?);
         event.mark_id = mark_id;
         Ok(event)
@@ -815,7 +816,12 @@ impl Items {
                 None => None,
             },
         };
-        let assignees = node.assignees.one_page()?.iter().map(account).collect();
+        let assignees = node
+            .assignees
+            .one_page()?
+            .iter()
+            .map(|a| account(a, self.h.shared.bot()))
+            .collect();
         let parts = node
             .sub_issues
             .one_page()?

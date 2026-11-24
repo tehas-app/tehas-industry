@@ -11,9 +11,9 @@
 //! (slice 5). GitHub's GraphQL answers no anonymous question, so an
 //! anonymous handle reads `facts`, `file` and `checks` alone.
 //!
-//! Not reached through `Site::code_host` yet: the lead wires the site's
-//! route to this handle once slices 4 and 5 land; until then a handle is
-//! made with `GitHub::port`.
+//! Reached through `Site::code_host` and a pass's `code_host`, both by
+//! `GitHub::code_host_until`, so a handle holds the deadline of the site's
+//! call or of the pass.
 
 pub(crate) mod changes;
 mod checks;
