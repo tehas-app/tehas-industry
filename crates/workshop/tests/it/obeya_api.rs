@@ -45,29 +45,6 @@ impl Sink for Quiet {
     fn input(&self, _: Input) {}
 }
 
-/// Tickets no test here reads: only their setups count, for `allowed`.
-struct NoIssues;
-
-impl workshop_sync::ports::Issues for NoIssues {
-    fn issue<'a>(
-        &'a self,
-        _repo: &'a str,
-        _n: u64,
-    ) -> workshop_sync::ticket_chat::Fut<'a, Option<Value>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn write<'a>(
-        &'a self,
-        _repo: &'a str,
-        _n: u64,
-        _step: &'a queue::ticket::Step,
-        _token: &'a str,
-    ) -> workshop_sync::ticket_chat::Fut<'a, String> {
-        Box::pin(async { Err("no writes here".to_owned()) })
-    }
-}
-
 struct Rig {
     _dir: TestDir,
     _gh: Fake,
@@ -136,7 +113,14 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
             markers: markers.iter().map(|m| (*m).to_owned()).collect(),
             machine: Default::default(),
         }],
-        Arc::new(NoIssues),
+        // Tickets no test here reads: an empty World, which has none.
+        BTreeMap::from([(
+            FACTORY.to_owned(),
+            Arc::new(tehas_ports::fake::FakeSite::new(
+                &tehas_ports::fake::World::new(),
+            )) as Arc<dyn tehas_ports::Site>,
+        )]),
+        None,
     );
     let id = auth
         .session_for(Person::new("janit".into(), PERSON_TOKEN.into()), now())

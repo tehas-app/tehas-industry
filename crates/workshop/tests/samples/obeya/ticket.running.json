@@ -67,7 +67,7 @@
     "logbook": [
       {
         "id": "opened",
-        "at": 1793781600,
+        "at": 1000000,
         "who": "janit",
         "kind": "opened",
         "text": "Shaped with the ticket wizard.\n\nWhat issue 406 asks for.",
@@ -76,6 +76,7 @@
         "html": "<p>Shaped with the ticket wizard.</p><p>What issue 406 asks for.</p>"
       }
     ],
+    "changes_unread": false,
     "pending": null,
     "progress": {
       "stages": [

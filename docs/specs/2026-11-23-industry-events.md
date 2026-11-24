@@ -49,10 +49,14 @@ Industry uses tehas's words.
 A name is `<subject>.<what-happened>`: lower case, words joined by `-`,
 past tense, in the ports' words. Never a supplier's word.
 
-Each name is written as a string once, in `wire::events::Name::as_str`,
-and once more where `Event` is read. The check `event-names` in
-`architecture.toml` holds every other file to 0. Code names
-`Name::CycleEnded`.
+Each name is written as a string in tehas-ports alone (`Name::as_str`
+and the reading of `Event`), which `wire::events` re-exports. The check
+`event-names` in `architecture.toml` holds industry's code to 0: its
+pattern holds every name of tehas's `api/events.txt`, the four industry
+raises today (`cycle.started`, `cycle.parked`, `cycle.ended`,
+`factory.limit-changed`) and the five it does not yet. wire's test
+`the_event_names_check_holds_every_name_tehas_lists` fails when tehas
+lists a name the pattern does not hold. Code names `Name::CycleEnded`.
 
 ## The envelope
 
@@ -291,7 +295,8 @@ same, so Obeya's client and its tests read the shape now.
 
 ## Plugins
 
-Plugin delivery and grants are specified by tehas's events spec. The grant
-word is `hook:<when>:<event>`: `hook:after:<event>` for a notify event,
-`hook:before:<event>=<policy>` for a gate. Plugins are off in 2.0.0, and
-industry delivers no event to a plugin.
+Plugin delivery and grants are specified, not delivered, in
+`docs/specs/2026-11-24-plugin-delivery.md`, after tehas's events spec. The
+grant word is `hook:<when>:<event>`: `hook:after:<event>` for a notify
+event, `hook:before:<event>=<policy>` for a gate. Plugins are off in 2.0.0,
+and industry delivers no event to a plugin.

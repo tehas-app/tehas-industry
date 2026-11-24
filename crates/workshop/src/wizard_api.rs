@@ -18,7 +18,8 @@ use github_client::legacy;
 use hyper::Method;
 use queue::ticket::{self, Ticket, label};
 use serde_json::{Value, json};
-use tehas_ports::MarkName;
+use tehas_ports::{Happened, MarkName, WorkItem};
+use workshop_sync::ticket_chat;
 
 use workshop_auth::{Person, Served};
 use workshop_sync::github::{Gh, split_repo};
@@ -47,21 +48,29 @@ pub const TOKEN_RENEW: u64 = 10 * 60;
 pub const MINTS_PER_HOUR: usize = 6;
 const MINT_WINDOW: i64 = 3600;
 
-/// An answer: a status and a JSON body.
+/// An answer: a status and a JSON body, and whether GitHub no longer took
+/// the person's sign-in, which ends their sessions. The routes read that
+/// from here, never from the status.
 #[derive(Debug)]
 pub struct Reply {
     pub status: u16,
     pub body: Value,
+    pub signed_out: bool,
 }
 
 fn ok(body: Value) -> Reply {
-    Reply { status: 200, body }
+    Reply {
+        status: 200,
+        body,
+        signed_out: false,
+    }
 }
 
 fn fail(status: u16, why: &str) -> Reply {
     Reply {
         status,
         body: json!({ "error": why }),
+        signed_out: false,
     }
 }
 
@@ -270,7 +279,10 @@ fn repo_of<'a>(env: &'a Env<'_>, factory: &str) -> Result<&'a str, Reply> {
 /// What GitHub's answer `status` means to the person, in a plain sentence.
 fn refused(status: u16, what: &str) -> Reply {
     match status {
-        401 => fail(401, "GitHub does not accept your sign-in. Sign in again."),
+        401 => Reply {
+            signed_out: true,
+            ..fail(401, "GitHub does not accept your sign-in. Sign in again.")
+        },
         403 => fail(403, &format!("GitHub does not let you {what}")),
         404 => fail(404, &format!("GitHub cannot find what you asked to {what}")),
         410 => fail(409, "issues are turned off on the repository"),
@@ -477,33 +489,32 @@ async fn seen(env: &Env<'_>, person: &Person, repo: &str, n: u64) -> Result<Seen
 }
 
 /// Whether `login` may withdraw the issue and change it, as the ticket page
-/// shows it: from the App's read of the issue (`github::ISSUE_QUERY`) and the
-/// state the page derived from it, so the page reads the issue once. `triage`
-/// is what GitHub said of the person and the repository. Pure, so the rule
-/// has its own test. A press reads the issue again with the person's token
-/// before it acts.
-pub fn walk_back(issue: &Value, now: &Ticket, login: &str, triage: bool) -> (bool, bool) {
-    let open = issue["state"].as_str() == Some("OPEN");
-    let author = issue["author"]["login"].as_str().unwrap_or("");
-    if !open || !may_close(author.eq_ignore_ascii_case(login), triage) {
+/// shows it: from the board's read of the ticket and the state the page
+/// derived from it, so the page reads the ticket once. `triage` is what
+/// GitHub said of the person and the repository. Pure, so the rule has its
+/// own test. A press reads the issue again with the person's token before
+/// it acts.
+pub fn walk_back(item: &WorkItem, now: &Ticket, login: &str, triage: bool) -> (bool, bool) {
+    let author = item
+        .ticket
+        .digest
+        .author
+        .as_ref()
+        .map_or("", |a| a.login.as_str());
+    if !ticket_chat::is_open(item) || !may_close(author.eq_ignore_ascii_case(login), triage) {
         return (false, false);
     }
-    let nodes = |v: &Value| v["nodes"].as_array().cloned().unwrap_or_default();
-    let has_pr = !nodes(&issue["closedByPullRequestsReferences"]).is_empty()
-        || nodes(&issue["refs"])
+    // A pull request that closes it, in any state, or one that names it.
+    let has_pr = !item.changes.items.is_empty() || !item.ticket.mentioned_by.is_empty();
+    let cycle_started = label::CYCLE
+        .iter()
+        .any(|l| item.ticket.digest.marks.contains(l))
+        || item
+            .ticket
+            .history
+            .items
             .iter()
-            .any(|e| match e["__typename"].as_str() {
-                Some("ConnectedEvent") => true,
-                Some("CrossReferencedEvent") => {
-                    e["source"]["__typename"].as_str() == Some("PullRequest")
-                }
-                _ => false,
-            });
-    let marks = legacy::marks(workshop_sync::github::labels_of(issue));
-    let cycle_started = label::CYCLE.iter().any(|l| marks.contains(l))
-        || workshop_sync::github::label_events(issue)
-            .iter()
-            .any(|e| e.added && label::CYCLE.contains(&legacy::mark_of(&e.label)));
+            .any(|e| matches!(&e.what, Happened::Marked(m) if label::CYCLE.contains(m)));
     (
         ticket::may_withdraw(now, has_pr, cycle_started),
         ticket::may_change(now),

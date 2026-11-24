@@ -2256,9 +2256,11 @@ dependencies = [
  "chrono",
  "factory-api",
  "queue",
+ "regex",
  "serde",
  "serde_json",
  "tehas-ports",
+ "toml",
 ]
 
 [[package]]

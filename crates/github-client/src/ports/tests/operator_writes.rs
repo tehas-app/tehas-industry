@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use tehas_ports::{
-    Actor, Body, ChangeFilter, ChangeStates, CodeHostWrites, Mark, MarkName, MarkerEdit, MergeHow,
+    Actor, Body, ChangeFilter, ChangeStates, CodeHostWrites, MarkerEdit, MergeHow,
     NewChange, NewRelease, Outcome, Passing, Refusal, Secret, Sent, Status, StatusState, TagName,
 };
 
@@ -151,13 +151,13 @@ fn an_operators_change_that_may_have_opened_is_settled_by_a_read() {
 }
 
 /// A merge, a tag and a release are never the operator's here, nor any
-/// other write a tool does not need: `Forbidden` with nothing sent.
+/// other write a tool does not need (a change's title and marks are
+/// slice 16's `titles`): `Forbidden` with nothing sent.
 #[test]
 fn every_other_write_of_the_operator_is_refused_with_nothing_sent() {
     let (site, player) = operator_site(Vec::new());
     let mut h = writes(&site);
     let head = commit(&sha(0xc1));
-    let mark = Mark::Project(MarkName::new("area-docs").unwrap());
     let tag = TagName::new("v1.0.0").unwrap();
     let forbidden = Err(Outcome::Forbidden);
     assert_eq!(h.merge(no(3), &head, MergeHow::Merge), forbidden);
@@ -171,11 +171,9 @@ fn every_other_write_of_the_operator_is_refused_with_nothing_sent() {
     };
     assert_eq!(h.new_release(&release).map(|_| ()), forbidden);
     assert_eq!(h.close_change(no(3)), forbidden);
-    assert_eq!(h.mark_change(no(3), &mark), forbidden);
-    assert_eq!(h.unmark_change(no(3), &mark), forbidden);
     assert_eq!(h.comment_change(no(3), "x", &[]).map(|_| ()), forbidden);
     assert_eq!(
-        h.edit_change(no(3), Some("t"), None, &MarkerEdit::default())
+        h.edit_change(no(3), None, Some("a body"), &MarkerEdit::default())
             .map(|_| ()),
         forbidden
     );

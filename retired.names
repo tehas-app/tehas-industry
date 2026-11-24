@@ -486,7 +486,7 @@ act.answer.json	#1562
 \bstart_by\b	#1585
 \bask_start_by\b	#1585
 \brender_by\b	#1585
-Action::Change	#1585
+\bAction::Change\b	#1585
 \bchange_of\b	#1585
 \blast_change\b	#1585
 \bCHANGE_HEAD\b	#1585
@@ -1040,6 +1040,25 @@ marker::line	I4 slice 14
 \bmarker_action\b	I4 slice 14
 records::is_marker	I4 slice 14
 
+# I4 slice 16: the millwright's overlap, stuck, titles, stale and approvals read
+# and write through tehas's ports as the operator, so their GitHub questions,
+# their answers' readers and the pull request shapes of their own go.
+\bapprovals_answer\b	I4 slice 16
+\bline_query\b	I4 slice 16
+impl Titles for	I4 slice 16
+pulls::Titles	I4 slice 16
+pulls::Linked	I4 slice 16
+pulls::Note	I4 slice 16
+overlap::Pull	I4 slice 16
+stale::query	I4 slice 16
+stale::items	I4 slice 16
+approvals::query	I4 slice 16
+approvals::waiting	I4 slice 16
+\bSTOPS_QUERY\b	I4 slice 16
+\bEPIC_QUERY\b	I4 slice 16
+\bparts_query\b	I4 slice 16
+\bparts_errors\b	I4 slice 16
+\bblockers_query\b	I4 slice 16
 # I4 slice 21: industry om files its field reports through tehas's ports,
 # so its GitHub tracker over github-client's raw calls goes.
 om::Github	I4 slice 21
@@ -1059,6 +1078,19 @@ impl Subjects for Gh	I4 slice 15
 \bSEARCH_QUERY\b	I4 slice 15
 \btag_query\b	I4 slice 15
 
+# I4 slice 17: the workshop's ticket page reads a ticket as the board's
+# WorkItem and presses through the tickets port as the person, so the
+# page's GitHub trait, its issue question, the press's REST writes and the
+# progress line's own pull request type go.
+ports::Issues	I4 slice 17
+\bISSUE_QUERY\b	I4 slice 17
+\bwrite_step\b	I4 slice 17
+\bprogress::Pr\b	I4 slice 17
+
+# I4 slice 16, merged on slice 15: the millwright's own GitHub transport,
+# `Gh`, went with its last verbs.
+millwright::github	I4 slice 16
+Gh::ambient	I4 slice 16
 # I4 slice 22b: the host's and provision's release, tag and tarball reads go
 # through github-client's code host port by the reader's rule, the App's
 # tokens through its identity port, and the App's setup is github-client's

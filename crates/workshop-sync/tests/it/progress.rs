@@ -8,7 +8,11 @@ use chrono::{DateTime, Utc};
 use factory_api::{Cycle, CycleKind, Planning, Running};
 use queue::ticket::{Hold, Ticket};
 use serde_json::{Value, json};
-use workshop_sync::progress::{self, Facts, Place, Pr};
+use tehas_ports::{
+    Account, AccountKind, At, Branch, ChangeDigest, ChangeNo, ChangeState, CommitId, Login, Realm,
+    WebLink,
+};
+use workshop_sync::progress::{self, Change, Facts, Place};
 
 const T0: i64 = 1_762_300_000;
 
@@ -98,13 +102,36 @@ fn planned() -> Vec<Cycle> {
     ]
 }
 
-fn pr() -> Pr {
-    Pr {
-        number: 461,
-        url: "https://github.com/acme/acme-web/pull/461".to_owned(),
-        merged_by: Some("janit".to_owned()),
-        merged_at: Some(T0 + 9000),
+/// Change `no` in `state`, as the board gives one that closes a ticket.
+fn change(no: u64, state: ChangeState) -> ChangeDigest {
+    let commit = CommitId::new("a".repeat(40)).unwrap();
+    ChangeDigest::new(
+        ChangeNo::new(no).unwrap(),
+        state,
+        Branch::new("work").unwrap(),
+        commit.clone(),
+        Branch::new("main").unwrap(),
+        commit,
+        At::new(T0),
+        At::new(T0),
+        WebLink::new(format!("https://github.com/acme/acme-web/pull/{no}")).unwrap(),
+    )
+}
+
+fn merged_by(login: &str, at: i64) -> ChangeState {
+    ChangeState::Merged {
+        at: At::new(at),
+        by: Some(Account::new(
+            Realm::CodeHost,
+            Login::new(login),
+            AccountKind::Person,
+        )),
+        commit: None,
     }
+}
+
+fn pr() -> ChangeDigest {
+    change(461, merged_by("janit", T0 + 9000))
 }
 
 fn shown(f: &Facts<'_>) -> Value {
@@ -478,17 +505,13 @@ fn every_step_of_the_driver_has_words() {
 
 #[test]
 fn review_waiting_for_a_person_to_merge() {
-    let pr = Pr {
-        merged_by: None,
-        merged_at: None,
-        ..pr()
-    };
+    let pr = change(461, ChangeState::Open);
     let history = vec![Cycle {
         step_total: Some(11),
         ..line(CycleKind::Work, T0, T0 + 4000)
     }];
     let f = Facts {
-        pr: Some(&pr),
+        pr: Some(Change::Read(&pr)),
         history: Some(&history),
         ..facts(&Ticket::InReview)
     };
@@ -601,7 +624,7 @@ fn shipped_with_its_times_and_tokens() {
     let pr = pr();
     let f = Facts {
         shipped: true,
-        pr: Some(&pr),
+        pr: Some(Change::Read(&pr)),
         history: Some(&history),
         milestone: Some("0.9 Ripeä Ilves"),
         tokens: Some(1_800_000),
@@ -680,7 +703,7 @@ fn no_waiting_time_anywhere() {
     ] {
         let f = Facts {
             place: Some(&place),
-            pr: Some(&pr),
+            pr: Some(Change::Read(&pr)),
             closed_at: Some(T0),
             ..facts(&now)
         };
@@ -895,50 +918,64 @@ fn the_place_is_the_start_order_of_what_can_start() {
     assert_eq!(progress::place_of(&order, &view, 5), None, "not assigned");
 }
 
-fn issue(state: &str, labels: &[&str], prs: Value) -> Value {
-    json!({
-        "state": state,
-        "closedAt": "2026-11-05T14:05:00Z",
-        "milestone": {"title": "0.9 Ripeä Ilves"},
-        "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
-        "closedByPullRequestsReferences": {"nodes": prs},
-        "timelineItems": {"nodes": [
-            {"__typename": "LabeledEvent", "createdAt": "2026-11-04T09:00:00Z",
-             "actor": {"login": "janit"}, "label": {"name": "tehas:ready"}},
-            {"__typename": "ClosedEvent", "createdAt": "2026-11-05T13:00:00Z", "actor": {"login": "first"}},
-            {"__typename": "ClosedEvent", "createdAt": "2026-11-05T14:05:00Z", "actor": {"login": "teammate"}}
-        ]},
-    })
+/// Ticket 1 as the board reads it: closed or open, with `marks`, in the
+/// target "0.9 Ripeä Ilves", closed twice, by `first` and then by
+/// `teammate`, and closed by the changes `prs`.
+fn issue(open: bool, marks: &[&str], prs: &[(u64, ChangeState)]) -> tehas_ports::WorkItem {
+    use tehas_ports::{CloseReason, Happened};
+    let mut world = tehas_ports::fake::World::new().target("t1", "0.9 Ripeä Ilves", None);
+    for (no, state) in prs {
+        let state = state.clone();
+        world = world.change(*no, &format!("b{no}"), move |c| c.closes(1).state(state));
+    }
+    let world = world.ticket(1, |t| {
+        let mut t = t.target("t1");
+        for m in marks {
+            t = t.mark(github_client::legacy::mark_of(m));
+        }
+        if !open {
+            let closed = || Happened::Closed {
+                reason: CloseReason::Done,
+                closer: None,
+            };
+            t = t
+                .closed(CloseReason::Done)
+                .event(closed(), Some("first"), Some(At::new(T0)))
+                .event(closed(), Some("teammate"), Some(At::new(T0 + 60)));
+        }
+        t
+    });
+    crate::support::work_item(&world, 1)
 }
 
 #[test]
 fn the_pull_request_is_the_merged_one_else_the_open_one() {
     use workshop_sync::ticket_chat;
-    let prs = json!([
-        {"number": 460, "url": "https://github.com/acme/acme-web/pull/460", "state": "CLOSED", "mergedAt": null},
-        {"number": 461, "url": "https://github.com/acme/acme-web/pull/461", "state": "MERGED",
-         "mergedAt": "2026-11-05T14:05:00Z", "mergedBy": {"login": "janit"}},
-        {"number": 462, "url": "https://github.com/acme/acme-web/pull/462", "state": "OPEN", "mergedAt": null}
-    ]);
-    let i = issue("CLOSED", &[], prs);
+    let prs = [
+        (460, ChangeState::Closed { at: At::new(T0) }),
+        (461, merged_by("janit", T0 + 9000)),
+        (462, ChangeState::Open),
+    ];
+    let i = issue(false, &[], &prs);
     let pr = ticket_chat::pull_request(&i).unwrap();
-    assert_eq!(pr.number, 461);
-    assert_eq!(pr.merged_by.as_deref(), Some("janit"));
-    assert_eq!(pr.merged_at, ticket_chat::closed_at(&i));
-    assert!(ticket_chat::shipped(&i, Some(&pr)));
+    assert_eq!(pr.no.get(), 461);
+    assert!(ticket_chat::shipped(&i, Some(pr)));
     assert_eq!(ticket_chat::closed_by(&i).as_deref(), Some("teammate"));
     assert_eq!(
         ticket_chat::milestone(&i).as_deref(),
         Some("0.9 Ripeä Ilves")
     );
+    let line = progress::line(&Facts {
+        shipped: true,
+        pr: Some(Change::Read(pr)),
+        ..facts(&Ticket::Done)
+    });
+    let v = serde_json::to_value(line).unwrap();
+    assert!(v.to_string().contains("by janit"), "{v}");
 
-    let open = issue(
-        "OPEN",
-        &["tehas:awaiting-merge"],
-        json!([{"number": 462, "url": "https://github.com/acme/acme-web/pull/462", "state": "OPEN", "mergedAt": null}]),
-    );
+    let open = issue(true, &["tehas:awaiting-merge"], &[(462, ChangeState::Open)]);
     let pr = ticket_chat::pull_request(&open).unwrap();
-    assert_eq!((pr.number, pr.merged_by, pr.merged_at), (462, None, None));
+    assert_eq!((pr.no.get(), &pr.state), (462, &ChangeState::Open));
     assert_eq!(
         ticket_chat::closed_by(&open),
         None,
@@ -946,16 +983,14 @@ fn the_pull_request_is_the_merged_one_else_the_open_one() {
     );
 
     let none = issue(
-        "CLOSED",
+        false,
         &[],
-        json!([
-            {"number": 460, "url": "https://github.com/acme/acme-web/pull/460", "state": "CLOSED", "mergedAt": null}
-        ]),
+        &[(460, ChangeState::Closed { at: At::new(T0) })],
     );
     assert_eq!(ticket_chat::pull_request(&none), None);
     assert!(!ticket_chat::shipped(&none, None));
     assert!(ticket_chat::shipped(
-        &issue("CLOSED", &["tehas:shipped"], json!([])),
+        &issue(false, &["tehas:shipped"], &[]),
         None
     ));
 }
@@ -964,19 +999,19 @@ fn the_pull_request_is_the_merged_one_else_the_open_one() {
 fn a_plan_label_is_a_planning_flow() {
     use workshop_sync::ticket_chat;
     assert!(ticket_chat::planning_labels(&issue(
-        "OPEN",
+        true,
         &["tehas:plan"],
-        json!([])
+        &[]
     )));
     assert!(ticket_chat::planning_labels(&issue(
-        "OPEN",
+        true,
         &["tehas:refine", "tehas:question"],
-        json!([])
+        &[]
     )));
     assert!(!ticket_chat::planning_labels(&issue(
-        "OPEN",
+        true,
         &["tehas:ready", "tehas:question"],
-        json!([])
+        &[]
     )));
 }
 
@@ -984,7 +1019,7 @@ fn a_plan_label_is_a_planning_flow() {
 fn a_pull_request_from_the_history_is_one_on_github_only() {
     let pr = progress::pr_of_url("https://github.com/acme/widget/pull/9").unwrap();
     assert_eq!(
-        (pr.number, pr.url.as_str()),
+        (pr.number(), pr.url()),
         (9, "https://github.com/acme/widget/pull/9")
     );
     for bad in [

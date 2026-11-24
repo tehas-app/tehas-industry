@@ -1707,3 +1707,91 @@ async fn a_persons_and_a_given_actors_writes_carry_their_own_credential() {
     );
     assert_eq!(r.fake.mints(), 0, "the factory's token is never minted");
 }
+
+/// A person's token GitHub no longer takes, met on any port, is dropped
+/// at once (slice 17): the handle that met it answers `SignedOut`, and the
+/// next handle made for that person answers it too, with no request.
+#[test]
+fn a_persons_refused_token_is_dropped_and_the_next_handle_sends_nothing() {
+    use tehas_ports::Keyring as _;
+    let person = PersonKey::new("workshop:janit");
+    let (site, player) = played(vec![there_step(
+        7,
+        super::reads::answer(401, r#"{"message":"Bad credentials"}"#),
+    )]);
+    site.shared()
+        .keyring
+        .person(person.clone(), "janit", Secret::new("gho_janit"));
+    let by = Actor::Person(person.clone());
+    let got = writer_as(&site, &by)
+        .expect("a handle while the token is held")
+        .note(&key(7), "words", &[]);
+    assert_eq!(got.map(|p| p.id), Err(Outcome::SignedOut));
+    assert!(site.shared().keyring.secret(&person).is_none());
+    assert_eq!(writer_as(&site, &by).err(), Some(Outcome::SignedOut));
+    all_played(&player);
+}
+
+/// Only the token that met the 401 is dropped: one a sign-in held under
+/// the same key since the handle was made stays.
+#[test]
+fn a_401_on_an_old_token_keeps_the_token_signed_in_since() {
+    use tehas_ports::Keyring as _;
+    let person = PersonKey::new("workshop:janit");
+    let (site, player) = played(vec![there_step(
+        7,
+        super::reads::answer(401, r#"{"message":"Bad credentials"}"#),
+    )]);
+    let ring = &site.shared().keyring;
+    ring.person(person.clone(), "janit", Secret::new("gho_old"));
+    let mut h = writer_as(&site, &Actor::Person(person.clone())).expect("a handle");
+    ring.person(person.clone(), "janit", Secret::new("gho_new"));
+    assert_eq!(
+        h.note(&key(7), "words", &[]).map(|p| p.id),
+        Err(Outcome::SignedOut)
+    );
+    assert_eq!(
+        ring.secret(&person).map(|s| s.expose().to_owned()),
+        Some("gho_new".into())
+    );
+    all_played(&player);
+}
+
+/// A person held in `People` whose first write GitHub answers 401: a new
+/// session with that old token sends nothing, and one with a new token
+/// sends (slice 17).
+#[test]
+fn a_refused_token_held_again_sends_nothing_and_a_new_one_sends() {
+    let person = PersonKey::new("workshop:janit");
+    let (site, player) = played(vec![
+        there_step(
+            7,
+            super::reads::answer(401, r#"{"message":"Bad credentials"}"#),
+        ),
+        there_step(7, open(7)),
+        rest(
+            "POST",
+            format!("{}/comments", issue_path(7)),
+            comment_body("words"),
+            made(902, 7),
+        ),
+    ]);
+    let people = super::super::site::People::of(Arc::clone(&site.shared().keyring));
+    let by = Actor::Person(person.clone());
+    people.hold(&person, "janit", "gho_old");
+    let first = writer_as(&site, &by)
+        .expect("a handle")
+        .note(&key(7), "words", &[]);
+    assert_eq!(first.map(|p| p.id), Err(Outcome::SignedOut));
+    // A new session that still holds the old token.
+    people.hold(&person, "janit", "gho_old");
+    assert_eq!(writer_as(&site, &by).err(), Some(Outcome::SignedOut));
+    // A sign-in with a new token.
+    people.hold(&person, "janit", "gho_new");
+    let posted = writer_as(&site, &by)
+        .expect("a handle")
+        .note(&key(7), "words", &[])
+        .expect("the note");
+    assert_eq!(posted.id, CommentId::new("902"));
+    all_played(&player);
+}
