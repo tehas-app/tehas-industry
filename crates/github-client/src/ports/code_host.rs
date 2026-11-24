@@ -35,7 +35,7 @@ pub(crate) mod whole;
 
 #[cfg(test)]
 pub(crate) use {
-    activity::{activity_query, activity_vars},
+    activity::{activity_query, activity_vars, dated},
     change::{
         List, change_query, change_vars, notes_query, notes_vars, page_query, page_vars, verdict,
     },
