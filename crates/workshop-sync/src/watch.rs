@@ -153,8 +153,14 @@ pub trait Hub: Send + Sync {
     /// A quiet note in `factory`'s chat.
     fn note(&self, factory: &str, text: &str);
     /// A sync of `factory` went through: the order is put in step with
-    /// `view`.
-    fn synced<'a>(&'a self, factory: &'a str, view: View, next: Vec<u64>) -> Fut<'a, ()>;
+    /// `view`, read at `read_at` (the read's time, not the sync's).
+    fn synced<'a>(
+        &'a self,
+        factory: &'a str,
+        view: View,
+        next: Vec<u64>,
+        read_at: i64,
+    ) -> Fut<'a, ()>;
     /// What `industry status --json` printed last.
     fn set_status(&self, status: Status);
     /// What the gate's `usage --json` printed, read at `at`.
@@ -458,7 +464,7 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     let held = held_says(&r.held, &r.skipped);
     app.board().open_read(&f.name, r.open);
     app.board().held_read(&f.name, held.clone());
-    app.synced(&f.name, r.view, r.next).await?;
+    app.synced(&f.name, r.view, r.next, r.read_at).await?;
     app.board().line_read(&f.name, r.created, r.running);
     Ok(Pass {
         view: kept,

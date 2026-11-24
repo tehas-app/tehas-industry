@@ -868,8 +868,14 @@ impl workshop_sync::watch::Hub for App {
     fn note(&self, factory: &str, text: &str) {
         App::note(self, factory, text);
     }
-    fn synced<'a>(&'a self, factory: &'a str, view: View, next: Vec<u64>) -> Fut<'a, ()> {
-        Box::pin(App::synced(self, factory, view, next))
+    fn synced<'a>(
+        &'a self,
+        factory: &'a str,
+        view: View,
+        next: Vec<u64>,
+        read_at: i64,
+    ) -> Fut<'a, ()> {
+        Box::pin(App::synced_at(self, factory, view, next, read_at))
     }
     fn set_status(&self, status: Status) {
         App::set_status(self, status);
@@ -1757,9 +1763,24 @@ impl App {
         }
     }
 
-    /// A sync of `factory` went through ([`Board::synced`]).
+    /// A sync of `factory` went through ([`Board::synced`]), its read made
+    /// now.
     pub async fn synced(&self, factory: &str, view: View, next: Vec<u64>) -> Result<(), String> {
-        self.board.synced(&self.store, factory, view, next).await
+        self.synced_at(factory, view, next, now()).await
+    }
+
+    /// A sync of `factory` went through ([`Board::synced`]), its read begun
+    /// at `read_at`: the queue's `generatedAt` and `age` are the read's.
+    pub async fn synced_at(
+        &self,
+        factory: &str,
+        view: View,
+        next: Vec<u64>,
+        read_at: i64,
+    ) -> Result<(), String> {
+        self.board
+            .synced(&self.store, factory, view, next, read_at)
+            .await
     }
 
     /// Whether `factory`'s features list `answer`, as last read; None before

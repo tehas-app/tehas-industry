@@ -1210,7 +1210,7 @@ async fn the_milestones_read_the_epics_through_the_queue_site() {
     let fresh = gh.epics(repo).await.unwrap();
     let recent = gh.recent_epics(repo).await.unwrap();
     assert_eq!(fresh, recent);
-    let (items, _) = github::split_work(&github::open_work(&s.watched.queue, 0).await.unwrap());
+    let (items, _) = github::split_work(&github::open_work(&s.watched.queue, 0).await.unwrap().0);
     let expected: Vec<u64> = items
         .iter()
         .filter(|i| github::is_epic(i))

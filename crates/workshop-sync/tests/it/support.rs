@@ -50,8 +50,14 @@ impl Hub for Hubbed {
         self.board.note(&self.store, factory, text);
     }
 
-    fn synced<'a>(&'a self, factory: &'a str, view: View, next: Vec<u64>) -> Fut<'a, ()> {
-        Box::pin(self.board.synced(&self.store, factory, view, next))
+    fn synced<'a>(
+        &'a self,
+        factory: &'a str,
+        view: View,
+        next: Vec<u64>,
+        read_at: i64,
+    ) -> Fut<'a, ()> {
+        Box::pin(self.board.synced(&self.store, factory, view, next, read_at))
     }
 
     fn set_status(&self, status: Status) {

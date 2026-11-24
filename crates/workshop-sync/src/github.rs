@@ -29,7 +29,7 @@ use queue::ticket::{self, Hold, Said};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use serde_json::{Value, json};
 use tehas_ports::{
-    Account, AccountKind, Actor, BlockerState, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeNo,
+    Account, Actor, BlockerState, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeNo,
     ChangeStates, Depth, Happened, HappenedKind, Item as PortItem, Mark, OpenWork, Outcome, Ref,
     Site, TicketKey, TicketState, Unread, Window, WorkItem,
 };
@@ -126,22 +126,29 @@ impl fmt::Debug for QueueSite {
 
 /// The open work of `q`'s project as the queue asks it: kept while younger
 /// than `max_age` seconds when the site keeps reads, else read now. One pass
-/// of `ports::blocking` under `WORKSHOP_SYNC`.
-pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<Arc<OpenWork>, Outcome> {
+/// of `ports::blocking` under `WORKSHOP_SYNC`. With it, when its read began,
+/// in Unix seconds: a kept read's own time, never the time it was taken
+/// again, so what is shown from it is dated by the read.
+pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<(Arc<OpenWork>, i64), Outcome> {
     let kept = q.kept.clone();
+    let asked = net::now();
     ports::blocking(&q.site, WORKSHOP_SYNC, move |h| match kept {
-        Some(k) => Ok(k
-            .open_work(
+        Some(k) => {
+            let (work, at) = k.open_work(
                 &QUEUE_ACTOR,
                 h.caller(),
                 &queue_ask(),
                 open_bound(),
                 max_age,
-            )?
-            .0),
-        None => Ok(Arc::new(
-            h.board(&QUEUE_ACTOR)?
-                .open_work(&queue_ask(), open_bound())?,
+            )?;
+            Ok((work, at.unwrap_or(asked)))
+        }
+        None => Ok((
+            Arc::new(
+                h.board(&QUEUE_ACTOR)?
+                    .open_work(&queue_ask(), open_bound())?,
+            ),
+            asked,
         )),
     })
     .await
@@ -952,7 +959,7 @@ impl Gh {
             .find(|(r, _)| r.eq_ignore_ascii_case(repo))
             .map(|(_, q)| q)
             .ok_or_else(|| format!("{repo} has no queue site to read its epics through"))?;
-        let work = open_work(q, max_age)
+        let (work, _) = open_work(q, max_age)
             .await
             .map_err(|o| outcome_says("the epics' read", &o))?;
         epics_of(&work)
@@ -1927,6 +1934,10 @@ pub struct SyncReport {
     pub unread: BTreeMap<u64, String>,
     /// The answer the sync read, which the fields pass reads too.
     pub work: Arc<OpenWork>,
+    /// When the read of `work` began, in Unix seconds: a kept read's own
+    /// time when the sync took one, so the queue's `generatedAt` and `age`
+    /// are the read's, not the sync's.
+    pub read_at: i64,
 }
 
 /// What the queue of one factory is kept by.
@@ -2353,7 +2364,7 @@ pub async fn sync(
         Ok(d) => (Some(d), None),
         Err(why) => (None, Some(why)),
     };
-    let work = open_work(q, OPEN_REUSE)
+    let (work, read_at) = open_work(q, OPEN_REUSE)
         .await
         .map_err(|o| outcome_says("the open tickets' read", &o))?;
     let (items, unread) = split_work(&work);
@@ -2456,6 +2467,7 @@ pub async fn sync(
         open,
         unread,
         work,
+        read_at,
     })
 }
 

@@ -290,7 +290,7 @@ impl Pass {
             site: Arc::new(FakeSite::new(&self.world)),
             kept: None,
         };
-        let work = github::open_work(&read, 0).await.unwrap();
+        let (work, _) = github::open_work(&read, 0).await.unwrap();
         let site: Arc<dyn Site> = self.faulty.clone();
         let q = QueueSite { site, kept: None };
         fields::keep(&q, &work, REPO, &view(), refused, now).await

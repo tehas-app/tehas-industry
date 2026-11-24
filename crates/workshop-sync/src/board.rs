@@ -221,12 +221,15 @@ impl Board {
     /// A sync of `factory` went through, kept in `store`: the order is put in step with
     /// `view` and Priority loses what it no longer holds back, under the
     /// lock a move takes, so a move made while GitHub was read is kept.
+    /// `read_at` is when the read that gave `view` began (a kept read's own
+    /// time), which the queue's age is counted from.
     pub async fn synced(
         &self,
         store: &Store,
         factory: &str,
         view: View,
         next: Vec<u64>,
+        read_at: i64,
     ) -> Result<(), String> {
         let tab = self
             .tabs
@@ -239,8 +242,9 @@ impl Board {
             store.set_order(factory, &order)?;
             let mut s = lock(&tab.synced);
             s.view = Some(view);
-            s.read_at = Some(now());
-            s.read_from = s.started.take();
+            s.read_at = Some(read_at);
+            // A kept read began before this sync did.
+            s.read_from = s.started.take().map(|at| at.min(read_at));
             s.next = next;
             s.paused = None;
         }

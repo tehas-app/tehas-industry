@@ -951,6 +951,29 @@ async fn queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it() {
     );
 }
 
+/// A sync that took a kept read shows the read's time and age, not the
+/// sync's (#1736): `generatedAt` and `age` come from when the read began.
+#[tokio::test]
+async fn the_queues_time_and_age_are_the_reads_not_the_syncs() {
+    let s = server().await;
+    let read_at = chrono::Utc::now().timestamp() - 150;
+    s.app
+        .synced_at(FACTORY, view(), vec![2], read_at)
+        .await
+        .unwrap();
+    let (status, body) = s
+        .ask("GET", &format!("/api/{FACTORY}/queue"), None, None)
+        .await;
+    assert_eq!(status, 200);
+    let q: Value = serde_json::from_str(&body).unwrap();
+    let at = chrono::DateTime::from_timestamp(read_at, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    assert_eq!(q["generatedAt"], json!(at), "the read's time");
+    let age = q["age"].as_i64().expect("an age in seconds");
+    assert!((150..210).contains(&age), "the read's age: {age}");
+}
+
 #[tokio::test]
 async fn a_move_asks_for_a_sync() {
     let s = server().await;
