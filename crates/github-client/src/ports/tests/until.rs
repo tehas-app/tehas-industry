@@ -273,8 +273,13 @@ async fn tickets_and_blueprints_are_reached_from_the_site_and_a_pass_under_their
 }
 
 /// Health's law of the deadline against GitHub's view: a ticket read past
-/// the deadline sends nothing and raises no outage, and one made before
-/// the view reads the fake's ticket.
+/// the deadline sends nothing and answers `Timeout` with nothing sent, and
+/// the handle made before the view reads the fake's ticket. Only those
+/// deadline claims bind here. `GitHub` is not wired to a `health::Watch`
+/// yet, so the site never writes this ledger or tells this sink, and the
+/// law's health claims (no `Unavailable` told, the host healthy) pass
+/// whatever the site does. They bind once `Watch` is wired into `GitHub`
+/// with this ledger and sink.
 #[tokio::test]
 async fn health_past_the_deadline_raises_no_unavailable() {
     let r = rig(|_| {});

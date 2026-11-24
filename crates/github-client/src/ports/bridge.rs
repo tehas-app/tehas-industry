@@ -136,8 +136,8 @@ where
 
 /// Runs `pass` on tokio's blocking pool with a `Pass` of `site` for
 /// `caller`, its deadline the site's pass length from now, or the view's
-/// `until` when `site` is a view (`GitHub::until_at`) and that comes
-/// first. The site is shared; the pass and its handles are the closure's alone. A panic in the
+/// `until` when `site` is a view (`GitHub::until_at`) and that comes first. The site is
+/// shared; the pass and its handles are the closure's alone. A panic in the
 /// closure goes on in the caller. A pass the runtime dropped before it
 /// ended may have sent its requests: `Unavailable { Timeout, sent: Maybe }`.
 pub(crate) async fn blocking<T, F>(site: &Arc<GitHub>, caller: Caller, pass: F) -> Got<T>
