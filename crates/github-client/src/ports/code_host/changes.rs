@@ -231,8 +231,8 @@ struct ClosingRepo {
 /// One pull request as GitHub's question gives it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Node {
-    pub(super) number: u64,
+pub(crate) struct Node {
+    pub(crate) number: u64,
     title: String,
     /// Asked only with bodies.
     #[serde(default)]
@@ -357,8 +357,8 @@ fn issue_ref(target: &str, project: &str) -> Option<Ref<BlueprintNo>> {
 }
 
 /// What `changes` reads of a pull request to filter it, beside its digest.
-struct Read {
-    digest: ChangeDigest,
+pub(crate) struct Read {
+    pub(crate) digest: ChangeDigest,
     author: Option<AccountId>,
     merged: Option<At>,
 }
@@ -401,7 +401,7 @@ fn whole<T>(part: Connection<T>) -> Result<Vec<T>, Outcome> {
 /// `bot` the user id of the App's bot account, if the site knows it. A
 /// body asked is read without our markers, and what it says it closes is
 /// read from what is left.
-pub(super) fn read_node(
+pub(crate) fn read_node(
     n: Node,
     here: u64,
     project: &str,
@@ -410,7 +410,7 @@ pub(super) fn read_node(
     read_whole(n, here, project, bot).map(|r| r.digest)
 }
 
-fn read_whole(n: Node, here: u64, project: &str, bot: Option<u64>) -> Result<Read, Outcome> {
+pub(crate) fn read_whole(n: Node, here: u64, project: &str, bot: Option<u64>) -> Result<Read, Outcome> {
     let no = ChangeNo::new(n.number).ok_or_else(malformed)?;
     let merged = at_maybe(n.merged_at.as_deref())?;
     let state = match n.state.as_str() {
@@ -585,7 +585,7 @@ impl Handle {
     /// Read to the end, to one past the bound, or `PAGES_MAX` pages: past
     /// the bound or those pages, `Unread(Cut)`. In the order of their
     /// numbers. A filter that asks for bodies asks each page for them.
-    pub(super) fn changes_of(
+    pub(crate) fn changes_of(
         &mut self,
         filter: &ChangeFilter,
         bound: Bound,

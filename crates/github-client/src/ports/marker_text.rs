@@ -164,13 +164,13 @@ const NOTE: &str = "note";
 
 /// The comment's opening and close, and our prefix of every word, as the
 /// table writes them: `<!-- `, `-->` and the word up to its `:`.
-struct Wrap {
-    open: &'static str,
-    close: &'static str,
-    ours: &'static str,
+pub(crate) struct Wrap {
+    pub(crate) open: &'static str,
+    pub(crate) close: &'static str,
+    pub(crate) ours: &'static str,
 }
 
-fn wrap() -> Option<Wrap> {
+pub(crate) fn wrap() -> Option<Wrap> {
     let row = words::marker_rows().first()?;
     let at = row.open.find(row.word)?;
     let ours = row.word.split_inclusive(':').next()?;
@@ -182,7 +182,7 @@ fn wrap() -> Option<Wrap> {
 }
 
 /// The field names of a row, in its order, from its open text.
-fn names(row: &MarkerRow) -> Vec<&'static str> {
+pub(crate) fn names(row: &MarkerRow) -> Vec<&'static str> {
     row.open
         .split(' ')
         .filter_map(|t| t.split_once('=').map(|(name, _)| name))
@@ -233,10 +233,10 @@ pub(crate) fn read(body: &str, item: Option<BlueprintNo>) -> Read {
 ///   quote and code, found by its key.
 pub(crate) use queue::ticket::{ASKED, HOLD, OM, OM_FINGERPRINT};
 /// om's word in the text 1.0 wrote, before its fingerprint.
-const OM_WORD: &str = "tehas-om";
+pub(crate) const OM_WORD: &str = "tehas-om";
 /// The field of the millwright's question in the text 1.0 wrote, and of
 /// its key.
-const ASKED_FIELD: &str = "asked";
+pub(crate) const ASKED_FIELD: &str = "asked";
 
 /// A project marker of `name` that `key` finds, its fields as written.
 fn project_of(name: &str, fields: Vec<(String, String)>, key: MarkerKey) -> Option<Marker> {

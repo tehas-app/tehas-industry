@@ -29,6 +29,13 @@
 //! Slice 7, the engineer first: `blocking` and `Handles` for a consumer.
 //! Slice 4b: the code host reads a change whole and a filter of bodies,
 //! and the engineer reads through `app_site`, the adapter's own site.
+//! Slice 9: `board`, the joined reads (`Board`) on slices 4 and 5's
+//! handle and mappings, and `board_cache`, what it keeps between reads.
+//! No route reaches it yet: the wiring gives `Site::board` its handle.
+//!
+//! Slice 7, the engineer first: `blocking` and `Handles` for a consumer.
+//! Slice 4b answers `change` and a filter of bodies, so the engineer reads
+//! through the adapter's site and its interim reads went.
 #![cfg_attr(
     not(test),
     expect(
@@ -37,7 +44,11 @@
     )
 )]
 
+mod blueprint_writes;
 mod blueprints;
+// The board and the cache of its reads (slice 9).
+mod board;
+mod board_cache;
 mod bridge;
 mod callers;
 mod code_host;
@@ -47,10 +58,14 @@ mod keyring;
 // The reader of markers; legacy's 1.0 project markers read through it
 // (slice 5b).
 pub(crate) mod marker_text;
+// The writer of markers, the reader's inverse, and the writes of the
+// tickets and blueprints ports (slice 8).
+mod marker_write;
 mod outcome;
 mod pools;
 mod replay;
 mod site;
+mod ticket_writes;
 mod tickets;
 mod tokens;
 mod wire;
