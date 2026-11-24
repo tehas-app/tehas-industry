@@ -1357,12 +1357,14 @@ impl App {
                 Ok(auth.start(&here, &back, at, |state| {
                     id.sign_in_link(&tehas_ports::SignInState::new(state))
                         .map(|l| l.as_str().to_owned())
-                        .map_err(|o| format!("GitHub's sign-in cannot start here: {o:?}"))
+                        .map_err(|o| {
+                            format!("GitHub's sign-in cannot start here: {}", sign_in_said(&o))
+                        })
                 }))
             },
         )
         .await;
-        started.map_err(|o| format!("GitHub's sign-in cannot start here: {o:?}"))?
+        started.map_err(|o| format!("GitHub's sign-in cannot start here: {}", sign_in_said(&o)))?
     }
 
     /// GitHub's answer on `here`: the state checked by the sign-in, then
@@ -1388,7 +1390,7 @@ impl App {
         .await;
         let (account, secret) = got.map_err(|o| match o {
             tehas_ports::Outcome::Refused(_) => "GitHub refused the sign-in".to_owned(),
-            other => format!("GitHub's sign-in did not finish: {other:?}"),
+            other => format!("GitHub's sign-in did not finish: {}", sign_in_said(&other)),
         })?;
         let login = account.login.as_str().to_owned();
         if !queue::login::is_login(&login) {
@@ -1633,7 +1635,7 @@ impl App {
         self.tickets
             .get()
             .and_then(|t| t.setups.get(f))
-            .is_some_and(|s| s.markers.iter().any(|m| m.eq_ignore_ascii_case(login)))
+            .is_some_and(|s| s.takes_from(login))
     }
 
     /// The programs that may post to `POST /api/<factory>/messages`.
@@ -2791,7 +2793,7 @@ impl App {
             managed,
             now: &now_is,
             epic,
-            allowed: setup.markers.contains(login),
+            allowed: setup.takes_from(login),
             login,
             own: &own,
             presses: &presses,
@@ -3591,9 +3593,7 @@ impl App {
         }
         let (waits, unnamed, _) = self.waits_of(f, n);
         let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
-        if let Some(why) =
-            ticket_chat::refused(&now_is, action, login, setup.markers.contains(login))
-        {
+        if let Some(why) = ticket_chat::refused(&now_is, action, login, setup.takes_from(login)) {
             return Err(refuse(StatusCode::CONFLICT, &why));
         }
         let step = match queue::ticket::act(&now_is, action, login) {
@@ -3659,7 +3659,7 @@ impl App {
         if !queue::login::same_login(ask.by(), login) {
             return Err(refuse(StatusCode::FORBIDDEN, ticket_chat::ANSWER_NOT_YOURS));
         }
-        if !setup.markers.contains(login) {
+        if !setup.takes_from(login) {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::NOT_ALLOWED));
         }
         // The press as the chats and the pending record name it: the
@@ -5202,6 +5202,22 @@ pub fn plain_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     !["%2f", "%2e", "%25"].iter().any(|e| lower.contains(e))
         && !path.split('/').any(|seg| seg == "." || seg == "..")
+}
+
+/// What a sign-in says of an outcome of tehas's identity port, in our
+/// words: a page or a log line never shows the port's own value.
+fn sign_in_said(o: &tehas_ports::Outcome) -> &'static str {
+    use tehas_ports::Outcome;
+    match o {
+        Outcome::Refused(_) => "GitHub refused it",
+        Outcome::Forbidden => "GitHub does not allow it",
+        Outcome::NotFound => "GitHub does not know this sign-in",
+        Outcome::SignedOut => "GitHub no longer takes the credential",
+        Outcome::Spent { .. } => "GitHub's budget for it is spent for now; try again later",
+        Outcome::Unavailable { .. } => "GitHub could not be reached; try again in a minute",
+        Outcome::Conflict(_) => "it changed meanwhile; try again",
+        Outcome::Unread(_) => "GitHub's answer could not be read",
+    }
 }
 
 #[cfg(test)]

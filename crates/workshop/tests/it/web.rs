@@ -3188,3 +3188,100 @@ async fn signed_in_the_chat_and_milestones_link_tickets_to_the_factory_site() {
     // Pull requests stay on GitHub.
     assert!(js.contains("\"https://github.com/\" + f.repo + \"/pull/\" + n"));
 }
+
+/// The landing site's `/auth/signin`: the state GitHub is sent, and the
+/// nonce cookie as the browser sends it back.
+async fn sign_in_started(s: &Server) -> (String, String) {
+    let (status, headers, body) = raw(s, "GET", "/auth/signin?back=%2F", &[], None).await;
+    assert_eq!(status, 303, "{body}");
+    let to = headers["location"].to_str().unwrap();
+    let state = to
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    let nonce = headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    (state.to_owned(), nonce.to_owned())
+}
+
+/// As serve hands the sign-in sites over with no factory: none for any
+/// origin. The workshop still serves, and the sign-in answers 503 in our
+/// words, never a redirect to GitHub.
+#[tokio::test]
+async fn with_no_factory_s_sign_in_site_the_sign_in_answers_503_for_its_origin() {
+    let (s, _, _) = signed_server().await;
+    s.app
+        .sign_in_sites(BTreeMap::new(), github_client::ports::People::new());
+    let (status, headers, body) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(
+        body.contains(&format!("no one signs in on http://{LANDING}")),
+        "{body}"
+    );
+    assert!(headers.get("location").is_none());
+}
+
+/// A sign-in GitHub could not finish says why in our words: the 400's body
+/// never shows the port's own value.
+#[tokio::test]
+async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
+    let (s, _, _) = signed_server().await;
+    let d = TestDir::new("sign-in-site");
+    // A port nothing listens on: the code's trade reaches no one.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let nowhere = format!("http://127.0.0.1:{closed}");
+    let origin = format!("http://{LANDING}");
+    let pem = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../github-client/tests/fixtures/test-app-key.pem"),
+    )
+    .unwrap();
+    let people = github_client::ports::People::new();
+    let site = github_client::ports::Program::new(d.path())
+        .person_site(
+            "industry-workshop-test",
+            "acme/acme-web",
+            github_client::app::App { id: 1, pem },
+            Some(&nowhere),
+            None,
+            &people,
+            Some(github_client::ports::SignInClient {
+                web: "https://github.com".into(),
+                exchange: nowhere.clone(),
+                id: "client-id".into(),
+                secret: tehas_ports::Secret::new("client-secret"),
+                callback: workshop_auth::callback(&origin),
+            }),
+        )
+        .unwrap();
+    s.app
+        .sign_in_sites(BTreeMap::from([(origin, site)]), people);
+    let (state, nonce) = sign_in_started(&s).await;
+    let (status, _, body) = raw(
+        &s,
+        "GET",
+        &format!("/auth/callback?code=good&state={state}"),
+        &[("cookie", nonce.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.contains("did not finish: GitHub could not be reached"),
+        "{body}"
+    );
+    for debug in ["Unavailable", "Passing", "Unreachable", "Sent::", "sent:"] {
+        assert!(!body.contains(debug), "{debug} in {body}");
+    }
+}

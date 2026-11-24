@@ -156,6 +156,14 @@ impl Setup {
     pub fn managed(&self) -> bool {
         self.tickets == settings::Tickets::Managed
     }
+
+    /// Whether tehas takes work from `login`: one of `markers`, in any
+    /// case. A person's login is the identity port's, folded to lower
+    /// case, while `TEHAS_ALLOWED_LABELERS` keeps the spelling it was
+    /// written in, as GitHub's own labels are matched to it.
+    pub fn takes_from(&self, login: &str) -> bool {
+        self.markers.iter().any(|m| m.eq_ignore_ascii_case(login))
+    }
 }
 
 /// Where `n` sits in an epic of `view`: the epic, and its place among the
