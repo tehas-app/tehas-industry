@@ -117,14 +117,14 @@ fn run_status(run: &Run) -> CheckStatus {
     }
 }
 
-/// A commit status's state in the port's words: `success` passes,
-/// `failure` and `error` fail, `pending` waits, any other word is done in
-/// a way not known, never a pass.
+/// A commit status's state in the port's words, as `Checks` folds it:
+/// `success` passes, `failure` and `error` fail, `pending` is not done
+/// (`Running`), any other word is done in a way not known, never a pass.
 pub(crate) fn status_state(state: &str) -> CheckStatus {
     match state {
         "success" => CheckStatus::Done(Conclusion::Passed),
         "failure" | "error" => CheckStatus::Done(Conclusion::Failed),
-        "pending" => CheckStatus::Queued,
+        "pending" => CheckStatus::Running,
         _ => CheckStatus::Done(Conclusion::Unknown),
     }
 }
