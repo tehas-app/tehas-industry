@@ -168,6 +168,31 @@ pub fn holds_marker(text: &str) -> bool {
     marker_write::foreign_text(text)
 }
 
+/// The numeric id of the App's bot account, `<slug>[bot]`, as
+/// `Identity::me` reads it on `site` as the factory's account (one pass of
+/// `blocking` under `caller`): what a program gives its sites as `bot`, so
+/// an account is `AccountKind::Ours` by its type and id, never its login.
+/// `Unread(Malformed)` when the answer names no bot account of the App's.
+pub async fn bot_id(
+    site: &std::sync::Arc<dyn tehas_ports::Site>,
+    caller: tehas_ports::Caller,
+) -> tehas_ports::Got<u64> {
+    use tehas_ports::{AccountKind, Actor, Outcome, Scope, Unread};
+    let me = blocking(site, caller, |h| {
+        h.identity(&Actor::Ours(Scope::Read))?.me()
+    })
+    .await?;
+    let id = me
+        .id
+        .as_ref()
+        .and_then(|i| i.as_str().parse::<u64>().ok())
+        .filter(|id| *id != 0);
+    match (me.kind, id) {
+        (AccountKind::Ours, Some(id)) => Ok(id),
+        _ => Err(Outcome::Unread(Unread::Malformed)),
+    }
+}
+
 /// The number of the milestone a target names on GitHub, where a target is
 /// a milestone and its id that number (`link_writes`): for a 1.0 store,
 /// and the milestones' pass, which still keep milestones by number, so the

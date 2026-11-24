@@ -305,9 +305,7 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) 
                     && queue::budget::may_write(fields_at, now)
                 {
                     fields_at = Some(now);
-                    match fields::keep(&f.queue, &work, &f.repo, &view, &f.login, &mut refused, now)
-                        .await
-                    {
+                    match fields::keep(&f.queue, &work, &f.repo, &view, &mut refused, now).await {
                         Ok(report) => {
                             // A link GitHub refused for good, or one that
                             // would close a cycle, is said once, not on
@@ -447,10 +445,10 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
         eprintln!("industry-workshop: {}: {why}", f.name);
     }
     let mut unknown = Vec::new();
-    if let Some(login) = managed {
+    if managed.is_some() {
         let at = net::now();
         let unread: BTreeSet<u64> = r.unread.keys().copied().collect();
-        match tickets::record(store, &f.name, &r.tickets, &unread, login, at) {
+        match tickets::record(store, &f.name, &r.tickets, &unread, at) {
             Ok(u) => unknown = u,
             Err(e) => eprintln!("industry-workshop: {}: tickets: {e}", f.name),
         }

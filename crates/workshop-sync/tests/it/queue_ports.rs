@@ -159,15 +159,8 @@ async fn a_history_whose_deciding_event_is_past_the_window_keeps_the_kept_state(
     assert!(report.unread.is_empty(), "{:?}", report.unread);
     let read = report.tickets.iter().find(|r| r.issue == 7).unwrap();
     assert!(read.cut);
-    let unknown = tickets::record(
-        &store,
-        "acme",
-        &report.tickets,
-        &BTreeSet::new(),
-        APP,
-        2_000,
-    )
-    .unwrap();
+    let unknown =
+        tickets::record(&store, "acme", &report.tickets, &BTreeSet::new(), 2_000).unwrap();
     assert_eq!(unknown, [7]);
     let (state, rows) = store.ticket("acme", 7).unwrap().unwrap();
     assert_eq!(state, Ticket::Queued, "the kept state stands");
@@ -223,7 +216,7 @@ async fn a_ticket_that_does_not_read_is_never_closed() {
         .set_ticket("acme", 4, &Ticket::Queued, Some(50), &[], 40)
         .unwrap();
     let unread: BTreeSet<u64> = report.unread.keys().copied().collect();
-    tickets::record(&store, "acme", &report.tickets, &unread, APP, 2_000).unwrap();
+    tickets::record(&store, "acme", &report.tickets, &unread, 2_000).unwrap();
     let (state, _) = store.ticket("acme", 4).unwrap().unwrap();
     assert_eq!(state, Ticket::Queued, "not closed");
 }

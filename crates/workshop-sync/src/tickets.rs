@@ -21,9 +21,10 @@ pub struct LabelEvent {
     pub label: String,
     /// Added, or else removed.
     pub added: bool,
-    /// The login that changed it, in GitHub's form: an App's is its bare
-    /// slug. None for an account that is gone.
-    pub actor: Option<String>,
+    /// The account that changed it, as the site names it: its kind says
+    /// whether it is the factory's own, another program's or a person's.
+    /// None for an account that is gone.
+    pub actor: Option<tehas_ports::Account>,
 }
 
 /// What one sync read of one open ticket.
@@ -102,7 +103,7 @@ fn state(labels: &BTreeSet<String>, waits: &[u64], unnamed: bool, hold: Option<&
 
 /// The history rows a sync adds for `read`, given the state kept for it
 /// (`stored`) and the time of the newest label event already recorded
-/// (`seen`). `app` is the workshop's App login, `now` the time of the sync.
+/// (`seen`). `now` is the time of the sync.
 ///
 /// Each label event from `seen` on is one row. The labels before an event are
 /// worked out from the labels now, undoing the events after it, so each row
@@ -114,7 +115,6 @@ pub fn history(
     read: &Read,
     stored: Option<&Ticket>,
     seen: Option<i64>,
-    app: &str,
     now: i64,
 ) -> Vec<HistoryRow> {
     let mut events: Vec<&LabelEvent> = read
@@ -152,7 +152,7 @@ pub fn history(
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let source = ticket::source_of(&legacy::mark_of(&e.label), e.actor.as_deref(), app);
+            let source = ticket::source_of(&legacy::mark_of(&e.label), e.actor.as_ref());
             let by = match &source {
                 Source::Person(p) => Some(p.as_str()),
                 _ => None,
@@ -225,7 +225,6 @@ pub fn record(
     factory: &str,
     reads: &[Read],
     unread: &BTreeSet<u64>,
-    app: &str,
     now: i64,
 ) -> Result<Vec<u64>, String> {
     let kept = store.tickets(factory)?;
@@ -247,7 +246,7 @@ pub fn record(
             store.set_ticket(factory, r.issue, keep, newest.max(seen), &[], now)?;
             continue;
         }
-        let rows = history(r, was, seen, app, now);
+        let rows = history(r, was, seen, now);
         let seen = newest.max(seen);
         store.set_ticket(factory, r.issue, &r.ticket, seen, &rows, now)?;
         // A press waits until the ticket moves under someone else's hand.

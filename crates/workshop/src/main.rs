@@ -380,6 +380,21 @@ struct WebFlow {
     client_secret: String,
 }
 
+/// The numeric id of the App's bot account, read with `Identity::me` on
+/// `home`'s site of `program`, the first factory's (`ports::bot_id`).
+async fn bot_id(
+    program: &github_client::ports::Program,
+    home: Option<String>,
+    app: &github_client::app::App,
+    api: Option<&str>,
+) -> Result<u64, String> {
+    let repo = home.ok_or_else(|| "no factory to ask on".to_owned())?;
+    let (site, _) = program.queue_site(TICKETS_AGENT, &repo, app.clone(), api, None)?;
+    github_client::ports::bot_id(&site, github_client::ports::WORKSHOP_SYNC)
+        .await
+        .map_err(|o| format!("{o:?}"))
+}
+
 /// Everything serve needs, read and checked before anything starts.
 struct Ready {
     workshop: settings::Workshop,
@@ -765,6 +780,20 @@ async fn serve(s: Serve) -> ExitCode {
     // under the state folder, its notices, its tokens and its board cache,
     // so one outage or spent pool holds both and is said once.
     let program = github_client::ports::Program::new(&s.state);
+    // The App's bot account by its numeric id, read once and given to
+    // every site, so the factory's own account is told by GitHub's type
+    // and that id, never by a login. Not read, no account is ours: no link
+    // the App wrote is retracted until a restart reads it.
+    let home = r.factories.first().map(|f| f.c.repo.clone());
+    let bot = match bot_id(&program, home, &r.app, r.github_api.as_deref()).await {
+        Ok(id) => Some(id),
+        Err(e) => {
+            eprintln!(
+                "industry-workshop: the App's bot account could not be read, so no account counts as the App's: {e}"
+            );
+            None
+        }
+    };
     let mut queues = BTreeMap::new();
     for f in &r.factories {
         match program.queue_site(
@@ -772,7 +801,7 @@ async fn serve(s: Serve) -> ExitCode {
             &f.c.repo,
             r.app.clone(),
             r.github_api.as_deref(),
-            None,
+            bot,
         ) {
             Ok((site, kept)) => {
                 queues.insert(
@@ -973,7 +1002,7 @@ async fn serve(s: Serve) -> ExitCode {
             &w.repo,
             r.app.clone(),
             r.github_api.as_deref(),
-            None,
+            bot,
             &people,
         ) {
             Ok(site) => {
