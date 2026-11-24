@@ -1548,6 +1548,21 @@ fn a_hold_comment_is_read_until_ready_comes_after_it() {
     assert_eq!(github::hold_of(&released, &events), None);
 }
 
+/// A press writes the hold marker with the person's folded login, while
+/// GitHub names the comment's author in their own spelling: the hold is
+/// read, with what it waited on, so its release puts the blocked mark back.
+#[test]
+fn a_mixed_case_person_s_hold_is_read_with_what_it_waited_on() {
+    let issue = json!({"comments": {"nodes": [{"createdAt": "2026-11-05T11:00:00Z",
+        "author": {"login": "JaniT"},
+        "body": "<!-- industry:hold by=janit waited_on=423 -->\nHeld by janit: later It waited on #423.\n\nAdd `tehas:ready` again to release it."}]}});
+    let (hold, posted) = github::hold_of(&issue, &[]).expect("held");
+    assert_eq!(hold.by, "janit");
+    assert_eq!(hold.reason, "later");
+    assert_eq!(hold.waited_on, [423]);
+    assert_eq!(posted, 1_793_876_400);
+}
+
 #[test]
 fn a_hold_comment_edited_by_someone_else_holds_nothing() {
     let mut issue = ticket_issue(7);

@@ -146,7 +146,9 @@ pub fn history(
             // row says the hold, not the label.
             let what = match (before, after, by) {
                 (Ticket::Held(_), _, _) => ticket::words(&e.label, e.added, by),
-                (_, Ticket::Held(h), Some(p)) if h.by == p => format!("{p} held this"),
+                (_, Ticket::Held(h), Some(p)) if queue::login::same_login(&h.by, p) => {
+                    format!("{p} held this")
+                }
                 _ => ticket::words(&e.label, e.added, by),
             };
             HistoryRow {

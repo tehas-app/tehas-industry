@@ -1074,7 +1074,8 @@ async fn the_patrol_gets_a_token_of_its_own_that_reads_its_targets() {
 /// one public, one private; and two of another owner, one public, one
 /// private.
 fn patrol_sites() -> watch::SiteOf {
-    use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
+    use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, IdentityOp, Op, World};
+    use tehas_ports::{At, Pool};
     Arc::new(|repo: &str| {
         let world = World::new().named(repo);
         let site: Arc<dyn tehas_ports::Site> = match repo {
@@ -1086,6 +1087,14 @@ fn patrol_sites() -> watch::SiteOf {
                     .on(Op::Identity(IdentityOp::Token), Fault::Forbidden)
                     .on(Op::Identity(IdentityOp::TokenOver), Fault::Forbidden),
             ),
+            // Public, but the anonymous budget is spent just now.
+            "elsewhere/spent-lib" => Arc::new(Faulty::new(FakeSite::new(&world)).on(
+                Op::CodeHost(CodeHostOp::Facts),
+                Fault::Spent {
+                    pool: Pool::Calls,
+                    until: At::new(4_000_000_000),
+                },
+            )),
             "acme/acme-secret" | "elsewhere/private-lib" => {
                 let world = world.private();
                 Arc::new(
@@ -1115,9 +1124,14 @@ async fn a_patrol_target_outside_the_grant_is_public_and_read_anonymously_or_pri
     ]
     .map(String::from)
     .to_vec();
-    let grant = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets)
-        .await
-        .unwrap();
+    let grant = watch::patrol_grant(
+        &patrol_sites(),
+        "acme/acme-web",
+        &targets,
+        &mut watch::PatrolSeen::default(),
+    )
+    .await
+    .unwrap();
     assert!(grant.token.is_some(), "{grant:?}");
     assert_eq!(grant.covered, ["acme/acme-store"]);
     assert_eq!(grant.anonymous, ["acme/acme-lib", "elsewhere/public-lib"]);
@@ -1134,9 +1148,14 @@ async fn a_patrol_with_no_target_in_the_grant_gets_no_token() {
         "elsewhere/public-lib".to_owned(),
         "acme/acme-secret".to_owned(),
     ];
-    let grant = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets)
-        .await
-        .unwrap();
+    let grant = watch::patrol_grant(
+        &patrol_sites(),
+        "acme/acme-web",
+        &targets,
+        &mut watch::PatrolSeen::default(),
+    )
+    .await
+    .unwrap();
     assert!(grant.token.is_none());
     assert_eq!(grant.anonymous, ["elsewhere/public-lib"]);
     assert_eq!(grant.forbidden, ["acme/acme-secret"]);
@@ -1155,9 +1174,111 @@ async fn a_patrol_with_no_target_in_the_grant_gets_no_token() {
     .unwrap_err();
     assert!(e.contains("no target is in the App's grant"), "{e}");
     assert!(
-        watch::patrol_grant(&patrol_sites(), "not a repo", &[])
-            .await
-            .is_err()
+        watch::patrol_grant(
+            &patrol_sites(),
+            "not a repo",
+            &[],
+            &mut watch::PatrolSeen::default(),
+        )
+        .await
+        .is_err()
+    );
+}
+
+/// A target outside the grant is read anonymously with a new token alone:
+/// with the token unchanged, what the patrol learned stands, so it spends
+/// no anonymous budget every minute.
+#[tokio::test]
+async fn a_patrol_target_outside_the_grant_is_read_again_only_with_a_new_token() {
+    let targets: Vec<String> = ["acme/acme-store", "elsewhere/public-lib"]
+        .map(String::from)
+        .to_vec();
+    let mut seen = watch::PatrolSeen::default();
+    let grant = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets, &mut seen)
+        .await
+        .unwrap();
+    assert_eq!(grant.anonymous, ["elsewhere/public-lib"]);
+    assert_eq!(seen.token, grant.token);
+    // Marked private as if learned so: the same token reads nothing again.
+    seen.public.insert("elsewhere/public-lib".into(), false);
+    let again = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets, &mut seen)
+        .await
+        .unwrap();
+    assert!(again.anonymous.is_empty(), "{again:?}");
+    assert_eq!(again.forbidden, ["elsewhere/public-lib"]);
+    // A new token reads it again.
+    seen.token = Some("an older token".into());
+    let fresh = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets, &mut seen)
+        .await
+        .unwrap();
+    assert_eq!(fresh.anonymous, ["elsewhere/public-lib"]);
+}
+
+/// A spent budget for the anonymous read keeps what the patrol learned
+/// last, and the grant stands; a target never read is left out until a
+/// read answers.
+#[tokio::test]
+async fn a_spent_read_of_an_outside_target_keeps_the_last_word() {
+    let targets: Vec<String> = ["acme/acme-store", "elsewhere/spent-lib"]
+        .map(String::from)
+        .to_vec();
+    let mut seen = watch::PatrolSeen::default();
+    let grant = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets, &mut seen)
+        .await
+        .unwrap();
+    assert!(grant.token.is_some(), "{grant:?}");
+    assert!(
+        grant.anonymous.is_empty() && grant.forbidden.is_empty(),
+        "{grant:?}"
+    );
+    assert!(seen.public.is_empty());
+    let mut seen = watch::PatrolSeen {
+        token: Some("an older token".into()),
+        public: [("elsewhere/spent-lib".to_owned(), true)].into(),
+    };
+    let grant = watch::patrol_grant(&patrol_sites(), "acme/acme-web", &targets, &mut seen)
+        .await
+        .unwrap();
+    assert!(grant.token.is_some(), "{grant:?}");
+    assert_eq!(grant.anonymous, ["elsewhere/spent-lib"]);
+    assert_eq!(seen.public.get("elsewhere/spent-lib"), Some(&true));
+}
+
+/// Over the adapter: GitHub has no installation for a repository the
+/// App's installation does not select (404), and refuses a mint over it.
+/// That target is outside the grant, and the token over the others is
+/// still minted, never the whole grant lost.
+#[tokio::test]
+async fn a_target_github_has_no_installation_for_leaves_the_others_their_token() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let targets: Vec<String> = ["acme/acme-store", "acme/acme-web", "acme/unlisted"]
+        .map(String::from)
+        .to_vec();
+    // The shared fake answers no anonymous read, so the target's word is
+    // the one learned with this token before: private.
+    let mut seen = watch::PatrolSeen {
+        token: Some(fake_github::TOKEN.to_owned()),
+        public: [("acme/unlisted".to_owned(), false)].into(),
+    };
+    let grant = watch::patrol_grant(&app_sites(&fake), "acme/acme-web", &targets, &mut seen)
+        .await
+        .unwrap();
+    assert_eq!(
+        grant.token.as_deref(),
+        Some(fake_github::TOKEN),
+        "{grant:?}"
+    );
+    assert_eq!(grant.covered, ["acme/acme-store", "acme/acme-web"]);
+    assert_eq!(grant.forbidden, ["acme/unlisted"]);
+    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
+    assert_eq!(
+        bodies.last(),
+        Some(&(
+            77,
+            json!({"repositories": ["acme-store", "acme-web"],
+                   "permissions": {"contents": "read"}})
+        )),
+        "{bodies:?}"
     );
 }
 

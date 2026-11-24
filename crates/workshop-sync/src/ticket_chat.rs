@@ -682,7 +682,7 @@ pub fn repeats(p: &Pending, a: &Action, now: i64) -> bool {
 /// the presser made. The press's own label change is not the factory acting.
 pub fn moved(p: &Pending, rows: &[HistoryRow]) -> bool {
     rows.iter()
-        .any(|r| r.at >= p.at && !matches!(&r.source, ticket::Source::Person(who) if *who == p.by))
+        .any(|r| r.at >= p.at && !matches!(&r.source, ticket::Source::Person(who) if queue::login::same_login(who, &p.by)))
 }
 
 /// The view's `pending`.
@@ -870,7 +870,10 @@ pub fn thread(
         };
         out.push((r.at, r.id, row));
     }
-    for r in presses.iter().filter(|r| r.login != login) {
+    for r in presses
+        .iter()
+        .filter(|r| !queue::login::same_login(&r.login, login))
+    {
         out.push((
             r.at,
             r.id,
@@ -880,7 +883,11 @@ pub fn thread(
     let all_presses: Vec<&ChatRow> = own
         .iter()
         .filter(|r| r.kind == ChatKind::Press)
-        .chain(presses.iter().filter(|r| r.login != login))
+        .chain(
+            presses
+                .iter()
+                .filter(|r| !queue::login::same_login(&r.login, login)),
+        )
         .collect();
     for h in history {
         let echo = all_presses.iter().any(|p| {

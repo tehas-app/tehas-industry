@@ -696,7 +696,7 @@ pub fn hold_of(issue: &Value, events: &[LabelEvent]) -> Option<(Hold, i64)> {
     let hold = ticket::hold_live(&comments, ready_at)?;
     let posted = comments
         .iter()
-        .filter(|c| c.author == hold.by && ticket::is_hold(c.markers))
+        .filter(|c| queue::login::same_login(c.author, &hold.by) && ticket::is_hold(c.markers))
         .map(|c| c.at)
         .max()
         .and_then(|t| i64::try_from(t).ok())?;

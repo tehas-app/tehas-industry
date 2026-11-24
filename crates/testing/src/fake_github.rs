@@ -591,10 +591,11 @@ fn respond(
                 json!({"message": "A JSON web token could not be decoded"}),
             );
         }
-        // A repository named `uninstalled` is one the app is not installed on.
+        // A repository named `uninstalled` or `unlisted` is one the app is
+        // not installed on.
         if body["repositories"]
             .as_array()
-            .is_some_and(|r| r.contains(&json!("uninstalled")))
+            .is_some_and(|r| r.contains(&json!("uninstalled")) || r.contains(&json!("unlisted")))
         {
             return reply(422, json!({"message": "repositories not accessible"}));
         }
@@ -613,7 +614,9 @@ fn respond(
         );
     }
     // The installation of the app on a repository's owner (77; 88 for
-    // `other-owner`; none for `nobody`), and who the app is.
+    // `other-owner`; none for `nobody`, nor for a repository named
+    // `unlisted`, which the owner's installation does not select), and who
+    // the app is.
     if method == Method::GET && path.starts_with("/repos/") && path.ends_with("/installation") {
         if !auth.starts_with("Bearer eyJ") {
             return reply(
@@ -621,9 +624,12 @@ fn respond(
                 json!({"message": "A JSON web token could not be decoded"}),
             );
         }
-        return match path.split('/').nth(2) {
-            Some("nobody") => reply(404, json!({"message": "Not Found"})),
-            Some("other-owner") => reply(200, json!({"id": 88})),
+        let mut parts = path.split('/').skip(2);
+        return match (parts.next(), parts.next()) {
+            (Some("nobody"), _) | (_, Some("unlisted")) => {
+                reply(404, json!({"message": "Not Found"}))
+            }
+            (Some("other-owner"), _) => reply(200, json!({"id": 88})),
             _ => reply(200, json!({"id": 77})),
         };
     }

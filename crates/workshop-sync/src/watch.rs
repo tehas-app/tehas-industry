@@ -618,17 +618,35 @@ pub struct PatrolGrant {
     pub forbidden: Vec<String>,
 }
 
+/// What the patrol last learned of its targets outside the grant: whether
+/// GitHub said each is public, and the token it learned that with. They
+/// are asked again only when a new token is minted, so the anonymous
+/// budget (60 an hour for an address) is not spent every minute.
+#[derive(Debug, Default, Clone)]
+pub struct PatrolSeen {
+    /// The token of the last grant, if it had one.
+    pub token: Option<String>,
+    /// Each target outside the grant: whether GitHub said it is public.
+    pub public: BTreeMap<String, bool>,
+}
+
 /// The patrol's targets as the ports see them (I4 slice 20a). Its token
 /// is minted on `home`'s owner's grant, so a target of another owner is
 /// outside it. The targets of that owner are asked for in one token over
-/// them all (`token_over`, `Scope::Files`); when the grant does not cover
-/// one, each is asked alone. A target outside the grant is read as
-/// `Actor::Anonymous` (`CodeHost::facts`): public, it is cloned with no
-/// token; private, it is `Forbidden` and named, never given a wider token.
+/// them all (`token_over`, `Scope::Files`), on `home`'s site when `home`
+/// is one of them (the port's set holds the site's own project); when the
+/// grant does not cover one (`Forbidden`, or `NotFound` when GitHub has no
+/// installation for it), each is asked alone. A target outside the grant
+/// is read as `Actor::Anonymous` (`CodeHost::facts`): public, it is cloned
+/// with no token; private, it is `Forbidden` and named, never given a
+/// wider token. That read is made only with a new token or for a target
+/// not read yet (`seen`); a spent or passing failure keeps what `seen`
+/// says, and a target never read is left out until a read answers.
 pub async fn patrol_grant(
     sites: &SiteOf,
     home: &str,
     targets: &[String],
+    seen: &mut PatrolSeen,
 ) -> Result<PatrolGrant, String> {
     use tehas_ports::{Actor, Outcome, ProjectName, Scope};
     let (owner, _) = github::split_repo(home)?;
@@ -644,8 +662,12 @@ pub async fn patrol_grant(
     same.sort();
     outside.sort();
     let over = |set: Vec<String>| async move {
-        let first = set.first().cloned().ok_or_else(|| "no target".to_owned())?;
-        let site = sites(&first)?;
+        let on = if set.iter().any(|t| t == home) {
+            home.to_owned()
+        } else {
+            set.first().cloned().ok_or_else(|| "no target".to_owned())?
+        };
+        let site = sites(&on)?;
         let projects: Vec<ProjectName> = set.iter().map(|p| ProjectName::new(p.as_str())).collect();
         Ok::<_, String>(
             github_client::ports::blocking(
@@ -659,11 +681,12 @@ pub async fn patrol_grant(
             .await,
         )
     };
+    let not_granted = |o: &Outcome| matches!(o, Outcome::Forbidden | Outcome::NotFound);
     let mut grant = PatrolGrant::default();
     if !same.is_empty() {
         let mut covered = same.clone();
         let mut got = over(same.clone()).await?;
-        if got.as_ref().err() == Some(&Outcome::Forbidden) {
+        if got.as_ref().err().is_some_and(not_granted) {
             covered.clear();
             for t in &same {
                 let site = sites(t)?;
@@ -675,8 +698,10 @@ pub async fn patrol_grant(
                 .await;
                 match alone {
                     Ok(_) => covered.push(t.clone()),
-                    Err(Outcome::Forbidden) => outside.push(t.clone()),
-                    Err(o) => return Err(format!("the patrol's token for {t}: {o:?}")),
+                    Err(o) if not_granted(&o) => outside.push(t.clone()),
+                    Err(o) => {
+                        return Err(format!("the patrol's token for {t}: {}", patrol_words(&o)));
+                    }
                 }
             }
             got = if covered.is_empty() {
@@ -691,24 +716,56 @@ pub async fn patrol_grant(
                 grant.covered = covered;
             }
             Err(Outcome::Forbidden) if covered.is_empty() => {}
-            Err(o) => return Err(format!("the patrol's token: {o:?}")),
+            Err(o) => return Err(format!("the patrol's token: {}", patrol_words(&o))),
         }
     }
     outside.sort();
+    let fresh = grant.token != seen.token;
     for t in outside {
-        let site = sites(&t)?;
-        let facts =
-            github_client::ports::blocking(&site, github_client::ports::WORKSHOP_TOKENS, |h| {
-                h.code_host(&Actor::Anonymous)?.facts()
-            })
-            .await;
-        match facts {
-            Ok(f) if f.public => grant.anonymous.push(t),
-            Ok(_) | Err(Outcome::NotFound | Outcome::Forbidden) => grant.forbidden.push(t),
-            Err(o) => return Err(format!("whether {t} is public: {o:?}")),
+        let public = match seen.public.get(&t).copied() {
+            Some(p) if !fresh => Some(p),
+            last => {
+                let site = sites(&t)?;
+                let facts = github_client::ports::blocking(
+                    &site,
+                    github_client::ports::WORKSHOP_TOKENS,
+                    |h| h.code_host(&Actor::Anonymous)?.facts(),
+                )
+                .await;
+                match facts {
+                    Ok(f) => Some(f.public),
+                    Err(Outcome::NotFound | Outcome::Forbidden) => Some(false),
+                    Err(Outcome::Spent { .. } | Outcome::Unavailable { .. }) => last,
+                    Err(o) => return Err(format!("whether {t} is public: {}", patrol_words(&o))),
+                }
+            }
+        };
+        match public {
+            Some(true) => grant.anonymous.push(t.clone()),
+            Some(false) => grant.forbidden.push(t.clone()),
+            None => {}
+        }
+        if let Some(p) = public {
+            seen.public.insert(t, p);
         }
     }
+    seen.token.clone_from(&grant.token);
     Ok(grant)
+}
+
+/// An outcome of tehas's ports in a log line, in our words.
+fn patrol_words(o: &tehas_ports::Outcome) -> &'static str {
+    use tehas_ports::Outcome;
+    match o {
+        Outcome::NotFound => "GitHub has no such repository or installation",
+        Outcome::Conflict(_) => "it changed meanwhile",
+        Outcome::Refused(_) => "GitHub refused it",
+        Outcome::Forbidden => "the App may not do this",
+        Outcome::SignedOut => "the App's credential is no longer good",
+        Outcome::Spent { .. } => "GitHub's budget for it is spent for now",
+        Outcome::Unavailable { .. } => "GitHub could not be reached",
+        Outcome::Unread(_) => "GitHub's answer could not be read",
+    }
 }
 
 /// Keeps the patrol's own `gh` configuration in `dir` on a fresh token of
@@ -736,7 +793,7 @@ pub struct Minted {
 }
 
 /// The token `want` names, minted or kept by the port.
-async fn mint(sites: &SiteOf, want: &Want) -> Result<Minted, String> {
+async fn mint(sites: &SiteOf, want: &Want, seen: &mut PatrolSeen) -> Result<Minted, String> {
     let token = |t: tehas_ports::Got<tehas_ports::Token>| {
         t.map(|t| Minted {
             token: t.secret.expose().to_owned(),
@@ -773,7 +830,7 @@ async fn mint(sites: &SiteOf, want: &Want) -> Result<Minted, String> {
             token(got)
         }
         Want::Patrol { home, targets } => {
-            let grant = patrol_grant(sites, home, targets).await?;
+            let grant = patrol_grant(sites, home, targets, seen).await?;
             let forbidden = grant.forbidden;
             let token = grant.token.ok_or_else(|| {
                 let names = forbidden.join(", ");
@@ -796,7 +853,20 @@ pub async fn token_once(
     want: &Want,
     written: &str,
 ) -> Result<Minted, String> {
-    let m = mint(sites, want).await?;
+    token_seen(sites, dir, scrub, want, written, &mut PatrolSeen::default()).await
+}
+
+/// [`token_once`], with what the patrol learned of its targets before:
+/// the keeper's loop holds `seen` from one check to the next.
+pub async fn token_seen(
+    sites: &SiteOf,
+    dir: &Path,
+    scrub: &Scrub,
+    want: &Want,
+    written: &str,
+    seen: &mut PatrolSeen,
+) -> Result<Minted, String> {
+    let m = mint(sites, want, seen).await?;
     if m.token != written {
         scrub.rotate(&m.token);
         github::write_gh_config(dir, &m.token).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -816,8 +886,9 @@ pub fn forbidden_line(target: &str) -> String {
 async fn keep(sites: &SiteOf, dir: &Path, scrub: &Scrub, want: &Want, every: Duration) {
     let mut written = String::new();
     let mut said: Vec<String> = Vec::new();
+    let mut seen = PatrolSeen::default();
     loop {
-        match token_once(sites, dir, scrub, want, &written).await {
+        match token_seen(sites, dir, scrub, want, &written, &mut seen).await {
             Ok(m) => {
                 if m.forbidden != said {
                     for t in m.forbidden.iter().filter(|t| !said.contains(t)) {
