@@ -395,19 +395,18 @@ impl Identity for Handle {
     }
 
     /// GitHub's authorize page for the site's OAuth client, carrying
-    /// `state`; with no client, GitHub's sign-in page.
-    fn sign_in_link(&self, state: &SignInState) -> WebLink {
-        let link = match &self.shared.sign_in_client {
-            Some(client) => format!(
-                "https://github.com/login/oauth/authorize?client_id={}&state={}",
-                encoded(client),
-                encoded(state.as_str())
-            ),
-            None => "https://github.com/login".to_owned(),
+    /// `state`. With no client no sign-in can finish, so the port's
+    /// contract answers `Refused(Unsupported)`.
+    fn sign_in_link(&self, state: &SignInState) -> tehas_ports::Got<WebLink> {
+        let Some(client) = &self.shared.sign_in_client else {
+            return Err(Outcome::Refused(Refusal::Unsupported));
         };
-        WebLink::new(link)
-            .or_else(|_| WebLink::new("https://github.com/login"))
-            .expect("GitHub's sign-in page is a link")
+        WebLink::new(format!(
+            "https://github.com/login/oauth/authorize?client_id={}&state={}",
+            encoded(client),
+            encoded(state.as_str())
+        ))
+        .map_err(|_| Outcome::Refused(Refusal::Invalid))
     }
 
     // The workshop's sign-in moves onto the ports in its own slice (20a).

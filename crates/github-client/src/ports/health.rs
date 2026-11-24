@@ -433,6 +433,9 @@ mod tests {
         fn cite(&self, what: &Cite) -> String {
             self.inner.cite(what)
         }
+        fn link(&self, what: &Cite) -> Option<WebLink> {
+            self.inner.link(what)
+        }
     }
 
     impl Tickets for Gated<dyn Tickets + Send> {
@@ -465,6 +468,15 @@ mod tests {
         }
         fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
             self.inner.marks(bound)
+        }
+        fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+            self.inner.recent(filter, first)
+        }
+        fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
+            self.inner.recently_closed(first)
+        }
+        fn count(&mut self, filter: &Filter) -> Got<u64> {
+            self.inner.count(filter)
         }
         fn history(
             &mut self,
@@ -557,7 +569,7 @@ mod tests {
         fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
             self.call(&[], |h| h.token_over(scope, projects))
         }
-        fn sign_in_link(&self, state: &SignInState) -> WebLink {
+        fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
             self.inner.sign_in_link(state)
         }
         fn signed_in(&mut self, code: &SignInCode) -> Got<(Account, Secret)> {
