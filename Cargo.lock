@@ -610,14 +610,12 @@ name = "fleet"
 version = "0.1.0"
 dependencies = [
  "factory-api",
- "github-client",
  "provision",
  "queue",
  "regex",
  "ring",
  "serde_json",
  "settings",
- "tehas-ports",
  "testing",
 ]
 

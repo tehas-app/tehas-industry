@@ -79,7 +79,7 @@ pub(super) fn issue_path(n: u64) -> String {
 }
 
 /// The read before a mark, an unmark, a close or a reopen, and its answer.
-fn state_step(n: u64, answer: Heard) -> Step {
+pub(super) fn state_step(n: u64, answer: Heard) -> Step {
     step(
         body(&of_item("", STATE_FIELDS), &vars(Some(n), None)),
         answer,
@@ -125,7 +125,7 @@ fn open(n: u64) -> Heard {
     open_with(n, &[])
 }
 
-fn closed(n: u64) -> Heard {
+pub(super) fn closed(n: u64) -> Heard {
     ok(one(Issue::new(n).closed("COMPLETED", Vec::new()).json()))
 }
 
