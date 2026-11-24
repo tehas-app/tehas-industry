@@ -293,9 +293,10 @@ The skeptic's review keeps these, or keeps part of them.
 - **`DiskFull.stopped_containers` as an Option.** The 2.0 schema does not
   require it. Only its comment goes.
 - **The serde defaults whose reason is files from before 1.0.** Making
-  the fields required brings back the window after an upgrade where
-  status cannot be read, and breaks rebuilds of old rotated records. Only
-  their comments change.
+  the fields required breaks programs that parse `industry status --json`
+  (its version only adds fields), brings back the window after an upgrade
+  for the one field 1.0.x lacks (`events`), and breaks rebuilds of old
+  rotated records. Only their comments change.
 - **Done plans, docs/handover/ and docs/gateway-check/.** These are
   records, and code cites them. At most, add a "done" or "record" line.
 - **Concierge draft rows, in part.** The cards and the press go, but a

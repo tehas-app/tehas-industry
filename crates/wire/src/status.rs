@@ -14,11 +14,12 @@ use crate::line;
 use crate::liveness;
 
 /// What the loop writes each turn. A field marked `#[serde(default)]` here
-/// or in a [`Pool`]'s factory is one added after the first snapshot: right
-/// after an upgrade, status reads the snapshot the older loop left until the
-/// new loop's first turn writes its own, so a required field would make
-/// status unreadable in that window. That is why they stay, not to read
-/// files of a release before 1.0.
+/// or in a [`Pool`]'s factory is one added after the first snapshot. Two
+/// reasons keep the defaults. `Pool` and its factories are part of `View`,
+/// the `industry status --json` other programs parse, and its API version
+/// only adds fields. And `events` is new in 2.0: right after an upgrade,
+/// status reads the snapshot the 1.0.x loop left, which has none, until the
+/// new loop's first turn writes its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     /// The turn's clock.
