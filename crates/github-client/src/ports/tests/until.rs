@@ -230,6 +230,8 @@ async fn health_past_the_deadline_raises_no_unavailable() {
     })
     .await
     .expect("the pass");
+    // Slice 5 builds the ticket reads; this becomes Ok when Site::tickets
+    // and Site::blueprints hand out the slice 5 handle: the lead's wiring PR.
     let broken = law.expect_err("no ticket read until slice 5");
     assert_eq!(
         broken.law,

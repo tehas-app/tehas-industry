@@ -576,7 +576,10 @@ is a chat-era name	#1592
 # The box parser, gone with tehas 2.0's boxes (tehas#2843, I12 step 21).
 \bhas_boxes\b	#1596
 \bedit_events\b	#1596
-\bcomment_edits\b	#1596
+# The workshop's old Gh::comment_edits; github-client's ports implement
+# tehas's synchronous Blueprints::comment_edits, which these do not match.
+async fn comment_edits(	#1596
+gh.comment_edits(	#1596
 \bCOMMENT_EDITS_QUERY\b	#1596
 # I7 step 15 moved industry's host modules, all but cli, and ops.rs into
 # industry-host: callers name industry_host::<module>. The binary's version

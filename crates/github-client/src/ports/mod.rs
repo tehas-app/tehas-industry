@@ -30,15 +30,19 @@
     )
 )]
 
+mod blueprints;
 mod bridge;
 mod callers;
 mod code_host;
 mod identity;
+mod issue_reads;
 mod keyring;
+mod marker_text;
 mod outcome;
 mod pools;
 mod replay;
 mod site;
+mod tickets;
 mod tokens;
 mod wire;
 // `legacy` reads labels and the blocked marker's word through it (slice 6).
