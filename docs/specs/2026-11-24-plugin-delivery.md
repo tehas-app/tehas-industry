@@ -23,7 +23,8 @@ tehas's `refactor/coding-standard-v2`:
 - the plugin specification v2 draft,
   `docs/specs/2026-11-24-plugins-2.0.0-embedded-runtime.md` (revision 2,
   not validated, not handed over), and the plugins lead's five decisions
-  for the 2.0 freeze (2026-11-24).
+  for the 2.0 freeze (2026-11-24), with their "Later answers" to this page
+  (`plugins-v2-five-decisions-2026-11-24.md`).
 
 Where these differ, the stricter reading is taken and listed under "Open".
 Industry's events themselves are in `docs/specs/2026-11-23-industry-events.md`.
@@ -94,10 +95,11 @@ source. Two more:
   keeps the events a plugin is granted and starts its run. It does not
   wait for the run: the raise returns, as for every notify listener.
 - **The time limit** is the manifest's, held by the runner, never by the
-  dispatcher. The run past it is ended and recorded with its reason. Its
-  bound is the lower of tehas's events spec (60 to 1,800 seconds for an
-  `after` hook) and plugin spec v2's run cap (at most 600 seconds): 60 to
-  600 seconds (see "Open").
+  dispatcher. The run past it is ended and recorded with its reason. A
+  hook's run is an operator run, so it is capped as every run is (plugin
+  spec v2, part 1.4): 600 seconds at most. tehas's events spec's 60 to
+  1,800 seconds is the outer range for any listener; a plugin's is the
+  narrower 60 to 600 seconds (see "Decided").
 - **What it cannot do.** A notify run never undoes the fact and never
   fails the act. Its failure is the run's (plugin spec v2, part 1.2).
 - **In 2.0** tehas takes one notify grant, `hook:after:change.offered`
@@ -154,9 +156,11 @@ event and side. A plugin hears nothing it was not granted.
   admin"). A commit that asks fewer runs at once.
 - **Our own plugins.** In plugin spec v2, turning one of our vetted plugins
   on gives it its vetted grants in the same click (decision 28): that click
-  is the person's review. A gate grant carries a policy, which says what
-  the factory does with no answer; the policy is the admin's to choose, so
-  turning a plugin on gives no `before` grant by itself (see "Open").
+  is the person's review. It never gives a grant that holds or acts on a
+  person's path: `hook:before:<event>=<policy>` (the policy is the admin's
+  choice), `phase:<id>` and `answer:<kind>`. Each of these needs the admin's
+  own grant, and `tehas plugin review` and industry's plugin page list them
+  apart, as "needs your grant" (see "Decided").
 - **Through industry.** Industry writes a factory's plugin settings only as
   the settings repository says (`docs/specs/2026-11-21-tehas-plugins-v1.md`).
   The settings pull request that adds a `hook:` word, or moves a pin and
@@ -182,17 +186,25 @@ What industry 2.0 does promise about events is in its contract's "Industry
 raises events from its polls": the envelopes on the `/obeya` stream and in
 `industry status --json`. Those are not plugin deliveries.
 
+## Decided
+
+By the plugins lead, 2026-11-24 (the five decisions, "Later answers").
+Neither is a 2.0 change.
+
+- **An `after` hook's time limit is 600 seconds at most.** A hook's run is
+  an operator run, capped by plugin spec v2's part 1.4: the manifest's
+  `timeout`, at most 600 seconds. tehas's events spec's 60 to 1,800 seconds
+  is the outer range for any listener; a plugin's is narrower.
+- **Turning a plugin on never gives a gate grant.** Decision 28's click
+  gives the vetted grants except `hook:before:<event>=<policy>`,
+  `phase:<id>` and `answer:<kind>`, which each need the admin's own grant
+  and are listed apart as "needs your grant". This narrows decision 28 and
+  widens nothing.
+
 ## Open
 
-- **The notify time limit.** tehas's events spec gives an `after` hook 60
-  to 1,800 seconds; plugin spec v2 caps a run at 600 seconds. This page
-  takes 600 as the upper bound. For the plugins lead.
 - **The gate's answer under the operator.** tehas's spec writes the answer
   to `/out/_tehas/answer.json`; plugin spec v2 has no `/out` file for a
   hook yet. The shape (`gate-answer.schema.json`) holds either way; where
   the runner reads it is tehas's.
-- **Gate grants on turning a plugin on.** Plugin spec v2's decision 28
-  gives a vetted plugin's grants at the turn-on click. This page reads it as
-  never including a `before` grant, whose policy is the admin's choice. If
-  the vetted entry may carry a policy, the plugins lead says so.
 - **Industry's events to plugins.** Not specified. A surface request first.
