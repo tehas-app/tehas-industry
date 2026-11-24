@@ -1,8 +1,11 @@
 //! `industry-millwright`: the millwright skill's verbs that hold logic, for
-//! its scripts. The verbs reach GitHub's API over HTTPS as `gh` is logged
-//! in: `gh auth token` gives the token, and `MW_GITHUB_API` may point them at
-//! a test's fake. `held` reads through tehas's ports as the operator
-//! (`millwright::OPERATOR`, I4 slice 14); the others wait for their slices.
+//! its scripts. The verbs reach GitHub through tehas's ports as the
+//! operator, the login `gh` has (`millwright::OPERATOR`, on
+//! `millwright::Operator`'s sites): `gh auth token` gives the token, asked
+//! once, and `MW_GITHUB_API` may point them at a test's stand-in. `held`
+//! moved in I4 slice 14, `file-issue` in 12, `overlap`, `stuck`, `titles`,
+//! `stale` and `approvals` in 16; `release` and `mem`'s subjects still read
+//! through millwright's own transport until slice 15.
 //! `overlap` reads an issue's line.
 //! `stuck` and `titles` read a factory's pull requests, and `titles` writes
 //! their titles. `stale` reads the stopped
@@ -67,13 +70,15 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
              left #<pr> <why its state was not read>
            cap, since and for are - when GitHub does not say. since is when
            {label::NEEDS_PERSON} last went on the issue. checks is ok,
-           failing, pending, none (no check on the head) or unreadable (the
-           read failed or was cut short), never a pass it did not read.
+           failing (a check failed or was cancelled), pending, none (no
+           check on the head) or unreadable (the read failed, or a check
+           ended in a word industry does not know), never a pass it did not
+           read.
   titles   with the output of `tehas api --json` on standard input, gives
            each of the factory's pull requests the state label of its issue
            ({label::RUNNING}, {label::NEEDS_PERSON} or {label::AWAITING_MERGE}),
            takes the other two off, and takes an old WIP:/HALT:/STUCK: prefix
-           off its title, through REST, one a line:
+           off its title, as the operator, one a line:
              labelled #<pr> <label>   put on
              unlabelled #<pr> <label> taken off
              titled #<pr> <title>     an old prefix taken off

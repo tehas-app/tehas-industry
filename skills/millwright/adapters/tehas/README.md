@@ -456,15 +456,15 @@ The `WIP: ` / `HALT: ` / `STUCK: ` title prefixes these replace are only taken
 off, never written. A title that is nothing but a prefix is a `left` line.
 
 It holds only for the factory's own pull requests: head `feature/issue-<n>-*`,
-author `MW_FACTORY_LOGIN`, closing issue `<n>`. A person's is never touched.
+author the account `MW_FACTORY_LOGIN` names (told by its id, never by the
+login's text), closing issue `<n>`. A person's is never touched.
 A cycle's pull request that does not close the issue its branch names is a
 `left` line: its state is not known, so nothing is written. When `tehas api`
 cannot be read, or is of another repository, the verb writes nothing.
 
-The verb writes through REST (`POST` and `DELETE repos/<repo>/issues/<n>/labels`,
-and `PATCH repos/<repo>/pulls/<n>` for a title), not `gh pr edit`, which asks a
-GraphQL question a bot's token may not answer (#120). It writes as `gh` is
-logged in. In the chat that is the chat's App; in a session of your own it is
+The verb writes through tehas's ports (a mark on or off the pull request,
+and its title), not `gh pr edit`, which asks a question a bot's token may
+not answer (#120). It writes as `gh` is logged in. In the chat that is the chat's App; in a session of your own it is
 your account. Who may start a cycle does not come into it.
 
 The labels follow the issue only as often as the verb runs, once a pass. Read
