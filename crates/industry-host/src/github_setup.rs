@@ -270,8 +270,13 @@ pub fn convert<R: Runner>(r: &R, code: &str) -> Result<Converted, String> {
 }
 
 /// Set `pairs` in the shared layer, `industry.env`, in one write.
-fn write_secrets<R: Runner>(r: &R, l: &Layout, pairs: &[(&str, &str)]) -> Result<(), String> {
-    write_layer(r, l, None, pairs)
+fn write_secrets<R: Runner>(
+    r: &R,
+    l: &Layout,
+    pairs: &[(&str, &str)],
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    write_layer(r, l, None, pairs, say)
 }
 
 /// Set `pairs` in `factory`'s layer, or the shared one, in one write.
@@ -280,13 +285,14 @@ fn write_layer<R: Runner>(
     l: &Layout,
     factory: Option<&str>,
     pairs: &[(&str, &str)],
+    say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let layer = creds::layer(factory);
     let mut text = creds::read(r, l, &layer)?;
     for (name, value) in pairs {
         text = creds::set_value(&text, name, value)?;
     }
-    creds::write(r, l, &layer, &text)
+    creds::write(r, l, &layer, &text, say)
 }
 
 /// Keep the new app's key (the base64 of its `.pem`), client ID and client
@@ -307,6 +313,7 @@ pub fn store<R: Runner>(
             (settings::GITHUB_CLIENT_ID, &c.client_id),
             (settings::GITHUB_CLIENT_SECRET, &c.client_secret),
         ],
+        say,
     )?;
     say(&format!(
         "{}, {} and {}: written to industry.env",
@@ -741,7 +748,7 @@ fn take<R: Runner, P: Prompt>(
         }
     }
     let refs: Vec<(&str, &str)> = pairs.iter().map(|(n, v)| (*n, v.as_str())).collect();
-    write_secrets(r, l, &refs).map_err(failed)?;
+    write_secrets(r, l, &refs, say).map_err(failed)?;
     say(&format!(
         "took the app {slug}[bot], ID {id}: its key is in industry.env"
     ));
@@ -984,7 +991,7 @@ fn keep_factory_key<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let key = STANDARD.encode(pem.as_bytes());
-    write_layer(r, l, Some(name), &[(settings::FACTORY_APP_KEY, &key)]).map_err(failed)?;
+    write_layer(r, l, Some(name), &[(settings::FACTORY_APP_KEY, &key)], say).map_err(failed)?;
     say(&format!(
         "{}: written to {}",
         settings::FACTORY_APP_KEY,
