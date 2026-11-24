@@ -42,7 +42,8 @@ impl Pass {
     }
 
     pub(crate) fn ticket_writes(&self, by: &Actor) -> Got<Box<dyn TicketWrites + Send>> {
-        self.not_yet(by, PortName::Tickets, true)
+        self.site
+            .ticket_writes_until(by, self.caller, self.deadline)
     }
 
     pub(crate) fn blueprints(&self, by: &Actor) -> Got<Box<dyn Blueprints + Send>> {
@@ -50,7 +51,8 @@ impl Pass {
     }
 
     pub(crate) fn blueprint_writes(&self, by: &Actor) -> Got<Box<dyn BlueprintWrites + Send>> {
-        self.not_yet(by, PortName::Blueprints, true)
+        self.site
+            .blueprint_writes_until(by, self.caller, self.deadline)
     }
 
     pub(crate) fn code_host(&self, by: &Actor) -> Got<Box<dyn CodeHost + Send>> {
@@ -62,7 +64,7 @@ impl Pass {
     }
 
     pub(crate) fn board(&self, by: &Actor) -> Got<Box<dyn Board + Send>> {
-        self.not_yet(by, PortName::Board, false)
+        self.site.board_until(by, self.caller, self.deadline)
     }
 
     /// A fixture's hook, run live, recorded or reached in a replay.

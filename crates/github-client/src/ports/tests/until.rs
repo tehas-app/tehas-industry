@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use tehas_ports::fake::NoticeLog;
 use tehas_ports::laws::{self, health::Wiring};
 use tehas_ports::{
-    Actor, At, BlueprintNo, Covers, Depth, HostId, Outcome, Passing, PersonKey, Realm, Scope,
-    Secret, Sent, Site, SiteId, TicketKey, Token, TokenStore,
+    Act, Actor, At, BlueprintNo, BoardAsk, Bound, Covers, Depth, HostId, Mark, Outcome, Passing,
+    PersonKey, Realm, Scope, Secret, Sent, Site, SiteId, TicketKey, Token, TokenStore,
 };
 use testing::TestDir;
 
@@ -265,6 +265,51 @@ async fn tickets_and_blueprints_are_reached_from_the_site_and_a_pass_under_their
     })
     .await
     .expect("both handles");
+    for answer in from_site.into_iter().chain(from_pass) {
+        assert_eq!(answer, Err(timeout()));
+    }
+    assert_eq!(r.requests(), 0);
+    assert!(r.site.meter().is_empty());
+}
+
+/// The board and the ticket and blueprint writes, reached from the site
+/// and from a pass, stop at their deadline with nothing sent: a write's
+/// read before it and the write alike.
+#[tokio::test]
+async fn the_board_and_the_writes_are_reached_from_the_site_and_a_pass_under_their_deadline() {
+    let r = rig(|_| {});
+    let key = TicketKey::Number(std::num::NonZeroU64::MIN);
+    let no = BlueprintNo::new(1).expect("a number");
+    let approve = Mark::Act(Act::Approve);
+    let ask = BoardAsk::new(Depth::Cut { notes: 0 });
+    let bound = Bound::new(10).expect("a bound");
+    let view = r.site.until(from_now(0));
+    let (k, a, m, b) = (key.clone(), ask.clone(), approve.clone(), bound);
+    let from_site = blocking(&r.site, C, move |_| {
+        let by = Actor::Ours(Scope::Full);
+        Ok([
+            view.board(&by, C)?.open_work(&a, b).map(|_| ()),
+            view.ticket_writes(&by, C)?.mark(&k, &m),
+            view.blueprint_writes(&by, C)?
+                .comment(no, "a note", &[])
+                .map(|_| ()),
+        ])
+    })
+    .await
+    .expect("every handle");
+    let past = r.site.until_at(from_now(0));
+    let from_pass = blocking(&past, C, move |h| {
+        let by = Actor::Ours(Scope::Full);
+        Ok([
+            h.board(&by)?.open_work(&ask, bound).map(|_| ()),
+            h.ticket_writes(&by)?.mark(&key, &approve),
+            h.blueprint_writes(&by)?
+                .comment(no, "a note", &[])
+                .map(|_| ()),
+        ])
+    })
+    .await
+    .expect("every handle");
     for answer in from_site.into_iter().chain(from_pass) {
         assert_eq!(answer, Err(timeout()));
     }

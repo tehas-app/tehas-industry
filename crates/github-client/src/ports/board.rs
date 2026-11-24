@@ -1112,10 +1112,10 @@ impl Work {
     /// queue's read (`EPICS_REUSE` for the milestones' pass). Plain about
     /// which it is.
     ///
-    /// UNTIL EVERY WRITE HANDLE OF THE SITE CALLS `BoardCache::wrote(repo)`
-    /// BEFORE IT SENDS (slice 8's follow-up, as workshop-sync's `Client`
-    /// does today), a kept answer outlives this process's own writes for up
-    /// to `max_age`: no consumer may take kept answers before then.
+    /// Every write handle of the site tells the site's cache before and
+    /// after its send, so no kept answer outlives the site's own write. A
+    /// write through another site, or another process, is not seen: it
+    /// outlives that for up to `max_age`, as workshop-sync's reuse does.
     pub(crate) fn open_work_kept(
         &mut self,
         ask: &BoardAsk,

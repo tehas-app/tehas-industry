@@ -57,8 +57,8 @@ pub(crate) const ACCOUNT: &str =
 pub(crate) struct Items {
     pub(crate) h: Handle,
     /// Slice 9's read cache, which every write tells before and after it
-    /// sends (`ticket_writes`). None until the site's write routes hand
-    /// it over; a test sets it.
+    /// sends (`ticket_writes`). The site's write routes set it to the
+    /// site's cache; a read handle has none, since it writes nothing.
     pub(crate) cache: Option<Arc<BoardCache>>,
 }
 
