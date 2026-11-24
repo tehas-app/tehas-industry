@@ -2,8 +2,6 @@
 //! up once per owner, a token is minted once per owner and scope and kept,
 //! and a REST list is read as the App.
 
-use std::collections::BTreeMap;
-
 use github_client::{App, Client, Scope, split_repo};
 use serde_json::json;
 
@@ -20,10 +18,6 @@ fn client(fake: &fake_github::Fake) -> Client {
         },
     )
     .with_api(&format!("{}/", fake.url))
-}
-
-fn read() -> BTreeMap<String, String> {
-    [("contents".to_owned(), "read".to_owned())].into()
 }
 
 #[tokio::test]

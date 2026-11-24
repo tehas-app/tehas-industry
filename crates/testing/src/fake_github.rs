@@ -661,6 +661,18 @@ fn respond(
     if auth != format!("Bearer {TOKEN}") {
         return reply(401, json!({"message": "Bad credentials"}));
     }
+    // The App's bot account, which `Identity::me` reads by the App's login.
+    if method == Method::GET
+        && matches!(
+            path,
+            "/users/acme-industry[bot]" | "/users/acme-industry%5Bbot%5D"
+        )
+    {
+        return reply(
+            200,
+            json!({"login": "acme-industry[bot]", "id": 41_000_001, "type": "Bot"}),
+        );
+    }
     if let Some(limit) = script.limited {
         let graphql = method == Method::POST && path == "/graphql";
         if graphql == limit.graphql {

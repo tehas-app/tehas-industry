@@ -953,8 +953,17 @@ async fn serve(s: Serve) -> ExitCode {
     let mut sign_in_sites = BTreeMap::new();
     if let Some(home) = watched.first().map(|(w, _)| w.repo.clone()) {
         for origin in sign_in_origins.into_iter().filter(|o| !o.is_empty()) {
+            // The link a browser is sent to is `https`, as the port's links
+            // are: a stand-in on plain http (a test's) trades the code, and
+            // the link names GitHub's own root.
+            let link_root = if r.web_flow.web.starts_with("https://") {
+                r.web_flow.web.clone()
+            } else {
+                "https://github.com".to_owned()
+            };
             let client = github_client::ports::SignInClient {
-                web: r.web_flow.web.clone(),
+                web: link_root,
+                exchange: r.web_flow.web.clone(),
                 id: r.web_flow.client_id.clone(),
                 secret: tehas_ports::Secret::new(r.web_flow.client_secret.clone()),
                 callback: auth::callback(&origin),

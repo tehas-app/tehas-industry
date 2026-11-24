@@ -16,7 +16,8 @@ use super::{C, REPO, app, keyring, rig, sent};
 /// The fake's web flow, as a site's sign-in client names it.
 fn client(fake: &fake_github::Fake, secret: &str) -> SignInClient {
     SignInClient {
-        web: fake.url.clone(),
+        web: "https://github.com".into(),
+        exchange: fake.url.clone(),
         id: "client-id".into(),
         secret: Secret::new(secret),
         callback: "http://industry.tehas/auth/callback".into(),

@@ -124,6 +124,7 @@ async fn a_sign_in_link_needs_a_client_and_carries_the_state() {
         let r = rig(|o| {
             o.sign_in = id.map(|id| SignInClient {
                 web: "https://github.com/".into(),
+                exchange: "https://github.com/".into(),
                 id,
                 secret: Secret::new("never-shown"),
                 callback: "http://chat.tehas/auth/callback".into(),

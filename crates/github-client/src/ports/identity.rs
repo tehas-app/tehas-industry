@@ -543,7 +543,7 @@ impl Handle {
             Method::POST,
             format!(
                 "{}/login/oauth/access_token",
-                client.web.trim_end_matches('/')
+                client.exchange.trim_end_matches('/')
             ),
         );
         ask.accept = Some("application/json");

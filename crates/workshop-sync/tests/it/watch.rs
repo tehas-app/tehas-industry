@@ -1083,13 +1083,15 @@ fn patrol_sites() -> watch::SiteOf {
             // refuses a mint over a repository the App is not installed on.
             "acme/acme-lib" | "elsewhere/public-lib" => Arc::new(
                 Faulty::new(FakeSite::new(&world))
-                    .on(Op::Identity(IdentityOp::Token), Fault::Forbidden),
+                    .on(Op::Identity(IdentityOp::Token), Fault::Forbidden)
+                    .on(Op::Identity(IdentityOp::TokenOver), Fault::Forbidden),
             ),
             "acme/acme-secret" | "elsewhere/private-lib" => {
                 let world = world.private();
                 Arc::new(
                     Faulty::new(FakeSite::new(&world))
-                        .on(Op::Identity(IdentityOp::Token), Fault::Forbidden),
+                        .on(Op::Identity(IdentityOp::Token), Fault::Forbidden)
+                        .on(Op::Identity(IdentityOp::TokenOver), Fault::Forbidden),
                 )
             }
             other => return Err(format!("no site of {other}")),

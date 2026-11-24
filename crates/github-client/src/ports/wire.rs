@@ -174,11 +174,13 @@ impl Wire {
     }
 
     /// A secret a recording scrubs wherever it shows, such as a sign-in's
-    /// code or a person's token it was just handed. Nothing to do live or
-    /// played back.
+    /// code or a person's token it was just handed, and a played-back
+    /// request is matched without. Nothing to do live.
     pub(crate) fn secret(&self, secret: &str) {
-        if let Wire::Record(_, recorder) = self {
-            recorder.secret(secret);
+        match self {
+            Wire::Record(_, recorder) => recorder.secret(secret),
+            Wire::Play(player) => player.secret(secret),
+            Wire::Live(_) => {}
         }
     }
 

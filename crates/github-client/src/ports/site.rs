@@ -122,14 +122,17 @@ pub(crate) struct Options {
 }
 
 /// The App's side of GitHub's web flow, for one site a person signs in on
-/// (I4 slice 20a): where people sign in (`https://github.com`, or a test's
-/// stand-in), the App's client id and secret, and the callback on that
-/// site that GitHub sends them back to. One per site, so each web origin
-/// that starts a sign-in has its own.
+/// (I4 slice 20a): where people sign in (`https://github.com`), where the
+/// code is traded (the same root, or a test's stand-in), the App's client
+/// id and secret, and the callback on that site that GitHub sends them back
+/// to. One per site, so each web origin that starts a sign-in has its own.
 #[derive(Clone)]
 pub struct SignInClient {
-    /// Where people sign in, with no trailing `/`.
+    /// Where people sign in, with no trailing `/`: an `https` root, as a
+    /// link the port gives always is.
     pub web: String,
+    /// Where the code is traded for the token, with no trailing `/`.
+    pub exchange: String,
     /// The App's client id.
     pub id: String,
     /// The App's client secret: sent in a code's exchange alone.
@@ -143,6 +146,7 @@ impl std::fmt::Debug for SignInClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SignInClient")
             .field("web", &self.web)
+            .field("exchange", &self.exchange)
             .field("id", &self.id)
             .field("callback", &self.callback)
             .finish_non_exhaustive()
