@@ -15,7 +15,7 @@
 //! fails instead of reading the world after it.
 //!
 //! No credential is kept (AGENTS.md rule 5): no `Authorization` header, no
-//! header but a few that hold none, and in a body every secret the site
+//! header but a few that hold none (a `Location` with no query), and in a body every secret the site
 //! sent or was handed, every token-shaped word, and the value of every key
 //! that names a credential become `<scrubbed>`.
 
@@ -30,11 +30,13 @@ use crate::{Answer, Bytes, HeaderMap, HeaderValue};
 /// What a scrubbed credential reads as.
 pub(crate) const SCRUBBED: &str = "<scrubbed>";
 
-/// The headers kept: none holds a credential.
+/// The headers kept: none holds a credential. `location` is kept with no
+/// query, since a redirect to a download can carry a signed one.
 const KEPT_HEADERS: &[&str] = &[
     "content-type",
     "etag",
     "link",
+    "location",
     "retry-after",
     "x-ratelimit-limit",
     "x-ratelimit-remaining",
@@ -286,7 +288,14 @@ fn kept_headers(headers: &HeaderMap) -> Vec<(String, String)> {
     let mut kept: Vec<(String, String)> = headers
         .iter()
         .filter(|(k, _)| KEPT_HEADERS.contains(&k.as_str()))
-        .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+        .filter_map(|(k, v)| {
+            let v = v.to_str().ok()?;
+            let v = match (k.as_str(), v.split_once('?')) {
+                ("location", Some((before, _))) => format!("{before}?{SCRUBBED}"),
+                _ => v.to_owned(),
+            };
+            Some((k.as_str().to_owned(), v))
+        })
         .collect();
     kept.sort();
     kept

@@ -277,8 +277,10 @@ fn at_maybe(text: Option<&str>) -> Result<Option<At>, Outcome> {
     text.map(at).transpose()
 }
 
-fn account(a: Option<Who>) -> Option<Account> {
-    a.map(|a| account_of(&a.login, Some(&a.kind), a.id))
+/// An account of GraphQL's answer, by `account_of`: its `__typename` and
+/// `databaseId` decide whether it is the factory's bot account, `bot`.
+fn account(a: Option<Who>, bot: Option<u64>) -> Option<Account> {
+    a.map(|a| account_of(&a.login, Some(&a.kind), a.id, bot))
 }
 
 /// A part of a pull request read whole: more than one page of it is
@@ -293,15 +295,16 @@ fn whole<T>(part: Connection<T>) -> Result<Vec<T>, Outcome> {
 }
 
 /// One pull request read whole, in the port's words. `here` is the
-/// repository's id, so a closed issue of this project is `Ref::Here`.
-fn read_node(n: Node, here: u64) -> Result<Read, Outcome> {
+/// repository's id, so a closed issue of this project is `Ref::Here`;
+/// `bot` the user id of the App's bot account, if the site knows it.
+fn read_node(n: Node, here: u64, bot: Option<u64>) -> Result<Read, Outcome> {
     let no = ChangeNo::new(n.number).ok_or_else(malformed)?;
     let merged = at_maybe(n.merged_at.as_deref())?;
     let state = match n.state.as_str() {
         "OPEN" => ChangeState::Open,
         "MERGED" => ChangeState::Merged {
             at: merged.ok_or_else(malformed)?,
-            by: account(n.merged_by),
+            by: account(n.merged_by, bot),
             commit: n
                 .merge_commit
                 .and_then(|c| CommitId::new(c.oid).ok())
@@ -323,7 +326,7 @@ fn read_node(n: Node, here: u64) -> Result<Read, Outcome> {
         at(&n.updated_at)?,
         WebLink::new(n.url).map_err(|_| malformed())?,
     );
-    let author = account(n.author);
+    let author = account(n.author, bot);
     let author_id = author.as_ref().and_then(|a| a.id.clone());
     digest.title = n.title;
     digest.author = author;
@@ -355,7 +358,7 @@ fn read_node(n: Node, here: u64) -> Result<Read, Outcome> {
     size.deleted = n.deletions;
     digest.size = Some(size);
     digest.edited = at_maybe(n.last_edited_at.as_deref())?;
-    digest.editor = digest.edited.and_then(|_| account(n.editor));
+    digest.editor = digest.edited.and_then(|_| account(n.editor, bot));
     Ok(Read {
         digest,
         author: author_id,
@@ -436,7 +439,7 @@ impl Handle {
                 if !numbers.insert(node.number) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
-                let read = read_node(node, repo.id)?;
+                let read = read_node(node, repo.id, self.shared.bot())?;
                 if since.is_some_and(|t| read.digest.updated < t) {
                     older = true;
                     break;

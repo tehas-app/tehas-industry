@@ -46,9 +46,14 @@ fn github_alone_serves_both_realms() {
     let ours = Actor::Ours(Scope::Full);
     assert!(setup.identity(Realm::CodeHost, &ours, C).is_ok());
     assert!(setup.identity(Realm::Tickets, &ours, C).is_ok());
-    // The ports this slice does not answer yet fail closed.
+    // The code host's handle is slice 4's, reached from the site.
+    assert!(setup.code_host(&ours, C).is_ok());
+    assert!(setup.code_host(&Actor::Anonymous, C).is_ok());
+    // The ports not routed yet fail closed: tickets and blueprints come
+    // with slice 5, the writes and the board later.
     let unsupported = Some(Outcome::Refused(Refusal::Unsupported));
     assert_eq!(refused(setup.tickets(&ours, C)), unsupported);
+    assert_eq!(refused(setup.blueprints(&ours, C)), unsupported);
     assert_eq!(refused(setup.code_host_writes(&ours, C)), unsupported);
     assert_eq!(refused(setup.board(&ours, C)), unsupported);
 }
@@ -73,6 +78,9 @@ fn github_as_the_code_host_of_a_split_setup() {
         Some(Outcome::Refused(Refusal::Unsupported))
     );
     assert!(setup.identity(Realm::CodeHost, &ours, C).is_ok());
+    // The code host's handle is GitHub's.
+    assert!(setup.code_host(&ours, C).is_ok());
+    assert!(code_host.code_host(&ours, C).is_ok());
     // A GitHub of both realms is no code host of a split.
     let both = quiet(vec![Realm::CodeHost, Realm::Tickets]);
     assert!(site::split(both, tickets, Arc::new(SameItem)).is_err());
@@ -281,4 +289,25 @@ fn a_request_that_may_have_gone_out_is_metered() {
     let rows = site.meter();
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].calls, rows[0].points), (2, 2));
+}
+
+#[test]
+fn the_sites_marker_text_is_the_tables_in_a_setup_and_a_view() {
+    use tehas_ports::{BlueprintNo, Marker, QuestionKind};
+    let site = quiet(vec![Realm::CodeHost, Realm::Tickets]);
+    let setup = site::setup(Arc::clone(&site));
+    let question = Marker::Question {
+        kind: QuestionKind::Park,
+        blueprint: BlueprintNo::new(7).expect("a number"),
+        turn: std::num::NonZeroU32::MIN,
+    };
+    let cleared = Marker::HoldCleared;
+    for m in [question, cleared] {
+        let text = super::super::words::marker_text(&m);
+        assert!(!text.is_empty(), "{m:?}");
+        assert_eq!(site.marker_text(&m), text);
+        assert_eq!(setup.marker_text(Realm::Tickets, &m), text);
+        assert_eq!(site.until(At::new(1)).marker_text(&m), text);
+    }
+    assert_eq!(site.marker_text(&Marker::Unknown), "");
 }

@@ -15,27 +15,32 @@ use super::{C, REPO, keyring, rig};
 #[tokio::test(flavor = "current_thread")]
 async fn two_passes_at_once_on_a_current_thread_runtime() {
     let r = rig(|_| {});
-    let (token, me) = tokio::join!(
+    let (first, second) = tokio::join!(
         blocking(&r.site, C, |h| h
             .identity(&Actor::Ours(Scope::Full))?
             .token(Scope::Full)),
         blocking(&r.site, callers::LOOP, |h| h
             .identity(&Actor::Ours(Scope::Full))?
-            .me()),
+            .token(Scope::Full)),
     );
-    assert_eq!(token.expect("a token").secret.expose(), fake_github::TOKEN);
-    assert_eq!(me.expect("the App").login.as_str(), "acme-industry");
+    for token in [first, second] {
+        assert_eq!(token.expect("a token").secret.expose(), fake_github::TOKEN);
+    }
     let rows = r.site.meter();
     let calls = |caller| {
         rows.iter()
             .filter(|row| row.caller == caller && row.port == PortName::Identity)
-            .map(|row| (row.pool, row.calls))
-            .collect::<Vec<_>>()
+            .map(|row| {
+                assert_eq!(row.pool, Pool::Calls, "{row:?}");
+                row.calls
+            })
+            .sum::<u32>()
     };
-    // The installation's look-up and the mint, and who the App is: each on
-    // the App's REST budget.
-    assert_eq!(calls(C), vec![(Pool::Calls, 2)]);
-    assert_eq!(calls(callers::LOOP), vec![(Pool::Calls, 1)]);
+    // Both passes want the factory's token: one looks the installation up
+    // and mints it, on the App's REST budget, while the other waits for it,
+    // whichever comes first. One mint, two calls in all.
+    assert_eq!(r.fake.mints(), 1);
+    assert_eq!(calls(C) + calls(callers::LOOP), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -100,7 +105,7 @@ async fn a_refused_connection_is_unreachable_and_never_sent() {
 }
 
 #[tokio::test]
-async fn a_pass_makes_the_ports_this_slice_does_not_answer_yet_fail_closed() {
+async fn a_pass_makes_the_ports_not_routed_yet_fail_closed() {
     let r = rig(|_| {});
     let answers = blocking(&r.site, C, |h| {
         let ours = Actor::Ours(Scope::Full);
@@ -111,7 +116,6 @@ async fn a_pass_makes_the_ports_this_slice_does_not_answer_yet_fail_closed() {
                 h.ticket_writes(&ours).err(),
                 h.blueprints(&ours).err(),
                 h.blueprint_writes(&ours).err(),
-                h.code_host(&ours).err(),
                 h.code_host_writes(&ours).err(),
                 h.board(&ours).err(),
             ],

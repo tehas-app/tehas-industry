@@ -93,6 +93,12 @@ pub(super) struct Played {
 }
 
 pub(super) fn played(steps: Vec<Step>) -> Played {
+    played_with_bot(steps, None)
+}
+
+/// `played`, on a site given `bot` as the user id of the App's bot
+/// account.
+pub(super) fn played_with_bot(steps: Vec<Step>, bot: Option<u64>) -> Played {
     let player = Arc::new(Player::new(Recording {
         fixture: "acme/web, hand-made in GitHub's shapes".to_owned(),
         steps,
@@ -109,6 +115,7 @@ pub(super) fn played(steps: Vec<Step>) -> Played {
     let mut options = Options::new("industry-test", REPO, keyring);
     options.tokens = Arc::clone(&tokens) as _;
     options.play = Some(Arc::clone(&player));
+    options.bot = bot;
     Played {
         site: GitHub::new(options).expect("a playing site"),
         player,
@@ -117,17 +124,15 @@ pub(super) fn played(steps: Vec<Step>) -> Played {
     }
 }
 
-/// A code host handle of `site` for `by`, bound to `deadline`, made as
-/// slice 2 makes a port's handle: the site's route to it comes later.
+/// A code host handle of `site` for `by`, bound to `deadline`, by the
+/// route `Site::code_host` and a pass take.
 pub(super) fn code_host_of(
     site: &GitHub,
     by: &Actor,
     deadline: Instant,
 ) -> Box<dyn CodeHost + Send> {
-    Box::new(
-        site.port(by, C, tehas_ports::PortName::CodeHost, false, deadline)
-            .expect("a code host handle"),
-    )
+    site.code_host_until(by, C, deadline)
+        .expect("a code host handle")
 }
 
 /// The factory's account, as most reads are asked.
