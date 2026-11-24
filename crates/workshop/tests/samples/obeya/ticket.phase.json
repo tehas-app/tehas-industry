@@ -77,6 +77,7 @@
         "html": "<p>Shaped with the ticket wizard.</p><p>What issue 436 asks for.</p>"
       }
     ],
+    "changes_unread": false,
     "pending": null,
     "progress": {
       "stages": [

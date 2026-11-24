@@ -127,6 +127,7 @@
         "html": "<p>How should the ball be drawn?</p><p>Reply in a comment with the number of one of these, or answer in your own words:</p><ol><li>Update this issue</li><li>End this planning session: the session ends, and nothing more is planned.</li></ol><p>Only an answer from an account that may authorise work counts.</p>"
       }
     ],
+    "changes_unread": false,
     "pending": {
       "kind": "answer",
       "choice": "option:1",

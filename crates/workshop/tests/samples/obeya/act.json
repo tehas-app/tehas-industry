@@ -95,6 +95,7 @@
         "html": "<p>janit assigned this to be worked on.</p>"
       }
     ],
+    "changes_unread": false,
     "pending": {
       "kind": "start",
       "choice": null,

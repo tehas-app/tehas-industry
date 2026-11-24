@@ -137,6 +137,7 @@
         "html": "<p>A look-and-confirm by eye.</p>"
       }
     ],
+    "changes_unread": false,
     "pending": {
       "kind": "reply",
       "choice": null,
