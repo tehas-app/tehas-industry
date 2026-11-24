@@ -33,9 +33,8 @@ pub type Call = (String, String, String, Value);
 pub struct Script {
     /// The `expires_at` of each token it mints.
     pub expires_at: String,
-    /// How long a REST write to a repository takes to answer, in
-    /// milliseconds.
-    pub write_delay_ms: u64,
+    /// Holds each REST write to a repository until the test opens it.
+    pub write_gate: Option<Gate>,
     /// The open pull requests' labels read says there is always another page.
     pub open_pulls_endless: bool,
     /// The open pull requests' labels read gives none, so every closing pull
@@ -122,11 +121,46 @@ pub struct Limited {
     pub reset: i64,
 }
 
+/// A gate the fake holds REST writes to a repository at, shut until the test
+/// opens it: a test can then act while a write is out, for as long as it
+/// takes, and know the write is out because the gate says one is held.
+#[derive(Clone)]
+pub struct Gate {
+    open: Arc<tokio::sync::watch::Sender<bool>>,
+    held: Arc<tokio::sync::watch::Sender<usize>>,
+}
+
+impl Gate {
+    pub fn shut() -> Gate {
+        Gate {
+            open: Arc::new(tokio::sync::watch::channel(false).0),
+            held: Arc::new(tokio::sync::watch::channel(0).0),
+        }
+    }
+
+    /// Lets every write held and every later one through.
+    pub fn open(&self) {
+        self.open.send_replace(true);
+    }
+
+    /// Returns once a write is held at the gate.
+    pub async fn holding(&self) {
+        let mut held = self.held.subscribe();
+        let _ = held.wait_for(|n| *n > 0).await;
+    }
+
+    async fn pass(&self) {
+        let mut open = self.open.subscribe();
+        self.held.send_modify(|n| *n += 1);
+        let _ = open.wait_for(|o| *o).await;
+    }
+}
+
 impl Default for Script {
     fn default() -> Script {
         Script {
             expires_at: "2099-01-01T00:00:00Z".into(),
-            write_delay_ms: 0,
+            write_gate: None,
             open_pulls_endless: false,
             open_pulls_none: false,
             unresolvable: Vec::new(),
@@ -475,8 +509,11 @@ async fn answer(
         (t.repo_status, t.repo.clone())
     };
     let get = method == Method::GET;
-    if !get && path.starts_with("/repos/") && script.write_delay_ms > 0 {
-        tokio::time::sleep(std::time::Duration::from_millis(script.write_delay_ms)).await;
+    if !get
+        && path.starts_with("/repos/")
+        && let Some(gate) = &script.write_gate
+    {
+        gate.pass().await;
     }
     let answered = respond(script, &repo, record, method, &path, &auth, &body);
     Some(if get {
