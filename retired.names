@@ -956,3 +956,15 @@ release_gate.rs	#1668
 \bapp_id_with\b	#1675
 \bold_app_id\b	#1675
 \bconfig::app_id\b	#1675
+
+# I4 slice 6: the queue core reads tehas-ports' Mark and Marker. tehas's
+# label list goes (the ports' factory marks and the adapter's words hold
+# it), the factory's labels are marks, a hold is the project marker
+# industry:hold, and blocked.rs's reading of a text is the adapter's
+# (github_client::legacy), its answer renamed Says.
+label::ALL	#1685
+\bFACTORY_LABELS\b	#1685
+\bHOLD_MARKER\b	#1685
+\bhold_comment\b	#1685
+\bis_hold_comment\b	#1685
+blocked::Marker	#1685

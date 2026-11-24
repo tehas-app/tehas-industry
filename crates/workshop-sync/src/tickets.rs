@@ -81,7 +81,7 @@ const HOLD_SLACK: i64 = 60;
 
 fn state(labels: &BTreeSet<String>, waits: &[u64], unnamed: bool, hold: Option<&Hold>) -> Ticket {
     let labels: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
-    ticket::read(&labels, waits, unnamed, hold)
+    ticket::read(&crate::typed::marks(&labels), waits, unnamed, hold)
 }
 
 /// The history rows a sync adds for `read`, given the state kept for it
@@ -136,7 +136,7 @@ pub fn history(
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let source = ticket::source_of(&e.label, e.actor.as_deref(), app);
+            let source = crate::typed::source_of(&e.label, e.actor.as_deref(), app);
             let by = match &source {
                 Source::Person(p) => Some(p.as_str()),
                 _ => None,

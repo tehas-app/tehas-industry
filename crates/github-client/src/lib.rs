@@ -39,6 +39,7 @@ pub mod anonymous;
 pub mod app;
 pub mod cache;
 pub mod download;
+pub mod legacy;
 pub mod limit;
 pub mod meter;
 mod ports;

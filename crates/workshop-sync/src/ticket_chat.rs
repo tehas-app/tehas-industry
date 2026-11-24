@@ -158,13 +158,13 @@ pub fn state(issue: &Value, managed: bool, waits: &[u64], unnamed: bool) -> Tick
     if issue["state"].as_str().is_some_and(|s| s != "OPEN") {
         return Ticket::Done;
     }
-    let labels = github::labels_of(issue);
+    let marks = crate::typed::marks(&github::labels_of(issue));
     let hold = if managed {
         github::hold_of(issue, &github::label_events(issue)).map(|(h, _)| h)
     } else {
         None
     };
-    ticket::read(&labels, waits, unnamed, hold.as_ref())
+    ticket::read(&marks, waits, unnamed, hold.as_ref())
 }
 
 fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
@@ -542,7 +542,14 @@ pub fn whole(issue: &Value) -> Vec<Value> {
         let who = c["author"]["login"].as_str().unwrap_or("someone");
         let body = c["body"].as_str().unwrap_or("");
         let at = github::created(c);
-        let hold = ticket::hold_live(&[(0, who, body)], None);
+        let (markers, text) = crate::typed::hold_text(body);
+        let said = ticket::Said {
+            at: 0,
+            author: who,
+            markers: &markers,
+            body: &text,
+        };
+        let hold = ticket::hold_live(&[said], None);
         let (kind, text) = match hold {
             Some(h) => ("hold", format!("{} held this: {}", h.by, h.reason)),
             None => ("", without_markers(body)),

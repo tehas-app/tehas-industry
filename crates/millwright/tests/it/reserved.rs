@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use millwright::reserved::{self, NotDropped, Settings};
-use queue::ticket::hold_comment;
 use serde_json::json;
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake};
@@ -445,4 +444,11 @@ fn rewritten_keeps_every_other_line() {
         reserved::rewritten(text, &["3".into(), "4-5".into()]),
         "A=1\nB=2\nMW_RESERVED=\"3 4-5\"\n"
     );
+}
+
+/// A hold comment as the workshop posts it: queue's hold, written in by
+/// the adapter's words, as a 1.0.x install wrote it too.
+fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
+    let (text, marker) = queue::ticket::hold(by, reason, waited_on);
+    github_client::legacy::write(&text, &[marker]).unwrap()
 }
