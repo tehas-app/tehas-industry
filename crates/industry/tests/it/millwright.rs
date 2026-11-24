@@ -1,21 +1,28 @@
 //! The batch millwright acts as the industry's app.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
 use industry::millwright::{act_as, factories};
 use provision::backend::Output;
 use provision::create::Runner;
-use provision::github::App;
+use provision::github::{App, Reach};
 use settings::{Decides, Millwright};
+use tehas_ports::Site;
 
 const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
-/// Runs nothing; GitHub is a fake that gives the app's login, its
-/// installation and a token.
+/// Runs nothing; the App's login is its setup's answer (I4 slice 22c), and
+/// no code host site is given: the batch run's sites are the adapter's,
+/// one per factory (I4 slice 14).
 #[derive(Default)]
 struct Fake {
-    github: testing::fake_github_app::GitHub,
+    /// The App each login was asked of, by its ID.
+    logins: RefCell<Vec<u64>>,
+    /// Each code host site asked for, by its repository.
+    sites: RefCell<Vec<String>>,
 }
 
 impl Runner for Fake {
@@ -26,7 +33,16 @@ impl Runner for Fake {
         self.ask(p, a)
     }
     fn github_api(&self) -> String {
-        self.github.url()
+        // Nothing listens there: no test reaches GitHub.
+        "http://127.0.0.1:9".to_owned()
+    }
+    fn app_login(&self, app: &App) -> Result<String, String> {
+        self.logins.borrow_mut().push(app.id);
+        Ok("acme-industry[bot]".to_owned())
+    }
+    fn code_host_site(&self, repo: &str, _: Reach) -> Result<Arc<dyn Site>, String> {
+        self.sites.borrow_mut().push(repo.to_owned());
+        Err("no code host here".to_owned())
     }
 }
 
@@ -81,8 +97,8 @@ fn millwright_runs_when_bot_is_me() {
 fn millwright_reads_the_apps_login_and_mints_nothing() {
     let r = fake();
     act_as(&r, &millwright(), &app()).unwrap();
-    let lines: Vec<String> = r.github.seen().iter().map(|s| s.line()).collect();
-    assert_eq!(lines, ["GET /app"]);
+    assert_eq!(*r.logins.borrow(), [5452597]);
+    assert!(r.sites.borrow().is_empty());
 }
 
 #[test]
@@ -96,7 +112,8 @@ fn millwright_with_no_factory_is_a_setting_missing() {
         act_as(&r, &none, &app()),
         Err(industry::millwright::Stop::Settings(_))
     ));
-    assert!(r.github.seen().is_empty());
+    assert!(r.logins.borrow().is_empty());
+    assert!(r.sites.borrow().is_empty());
 }
 
 /// The example settings with acme-web at `tag`.

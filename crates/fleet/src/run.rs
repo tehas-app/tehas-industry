@@ -80,6 +80,17 @@ pub trait Runner {
     fn github_api(&self) -> String {
         github_client::API.to_owned()
     }
+    /// The code host's site of `repo` (`owner/name`) acting as `reach`,
+    /// which [`crate::github`] reads releases and opens the pull request
+    /// through: the adapter's, on [`Runner::github_api`]. A fake gives
+    /// tehas's fake site over a `World` instead.
+    fn code_host_site(
+        &self,
+        repo: &str,
+        reach: github_client::ports::Reach,
+    ) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
+        crate::github::site(self, repo, reach)
+    }
 }
 
 fn no_env() -> io::Error {

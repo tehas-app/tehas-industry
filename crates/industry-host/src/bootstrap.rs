@@ -15,18 +15,18 @@ use provision::layout::Layout;
 const REMOTE_PRESEED: &str = "/tmp/industry-preseed.toml";
 
 /// The download, on the laptop: the release's tarball, hash and signature
-/// into `dir`, through `github-client` with the token the laptop's `gh` is
-/// signed in with, or as a stranger when it has none, which a public
-/// release answers. The token goes in a request's header alone.
+/// into `dir`, through github-client's code host port as the operator, with
+/// the token the laptop's `gh` is signed in with, or as a stranger when it
+/// has none, which a public release answers. The token goes in a request's
+/// header alone.
 pub fn download<R: Runner>(r: &R, tag: &str, arch: &str, dir: &Path) -> Result<(), String> {
-    let token = github::ambient_token(r);
     github::download_release(
         r,
         provision::layout::release::REPO,
         tag,
         &provision::layout::release::files(tag, arch),
         dir,
-        token.as_deref(),
+        &github::ambient(r),
     )
     .map_err(|e| format!("download {tag} for {arch}: {e}"))
 }

@@ -265,3 +265,9 @@ pub fn installation_token(answer: &[u8]) -> Result<InstallationToken, String> {
         expires_at: v["expires_at"].as_str().map(str::to_owned),
     })
 }
+
+// The App's setup on GitHub (I4 slice 22b): adapter setup, not a port.
+pub use crate::setup::{
+    AppInfo, Converted, OwnerKind, app_info, convert, installation, installations, login,
+    owner_kind,
+};

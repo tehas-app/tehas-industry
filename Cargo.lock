@@ -617,6 +617,7 @@ dependencies = [
  "ring",
  "serde_json",
  "settings",
+ "tehas-ports",
  "testing",
 ]
 
@@ -963,6 +964,7 @@ dependencies = [
  "settings",
  "sha2",
  "site",
+ "tehas-ports",
  "testing",
  "toml",
 ]
@@ -1314,6 +1316,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "tehas-ports",
  "testing",
  "tokio",
  "toml",
@@ -1598,13 +1601,13 @@ dependencies = [
  "concierge",
  "factory-api",
  "github-client",
- "net",
  "patrol",
  "provision",
  "queue",
  "serde_json",
  "settings",
  "sha2",
+ "tehas-ports",
  "testing",
  "wizard",
 ]

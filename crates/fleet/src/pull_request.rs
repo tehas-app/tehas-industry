@@ -10,9 +10,8 @@
 
 use std::fmt;
 
-use github_client::Http;
-use github_client::repo::Repo;
-use serde_json::{Value, json};
+use github_client::ports::Reach;
+use tehas_ports::{Actor, Body, Branch, NewChange, Outcome, Secret, Sent};
 
 use crate::github;
 use crate::push::MovedFactory;
@@ -38,8 +37,9 @@ pub enum PullOutcome {
 pub enum PullError {
     /// `gh` is not signed in on this laptop, or GitHub refused its token.
     NoCredential { repo: String, branch: String },
-    /// GitHub refused the pull request or did not answer. It is not tried
-    /// again: a second try could open a second pull request.
+    /// GitHub refused the pull request or did not answer, in the ports'
+    /// words. It is not tried again: a second try could open a second pull
+    /// request.
     Open {
         repo: String,
         branch: String,
@@ -114,13 +114,12 @@ pub fn body(industry: &str, moved: &[MovedFactory]) -> String {
     text
 }
 
-/// How much of GitHub's own message a reason keeps.
-const MESSAGE_MAX: usize = 200;
-
 /// Opens one pull request of `branch` against `base` on `repo`, which is
-/// `owner/name`, through `github-client` with the token `gh` is signed in
-/// with on this laptop. The token goes in the request's header and the body
-/// in its JSON, never in an argument. The request is sent once.
+/// `owner/name`: `CodeHostWrites::open_change` as `Actor::Operator`, with
+/// the token `gh` is signed in with on this laptop, their standing on
+/// GitHub deciding it. The token goes in the request's header and the body
+/// in its JSON, never in an argument. It is asked once; an answer that was
+/// lost is settled by a read, never by a second request.
 pub fn open_pull_request(
     runner: &impl Runner,
     repo: &str,
@@ -141,70 +140,40 @@ pub fn open_pull_request(
         branch: branch.to_owned(),
         reason,
     };
+    let branch_of =
+        |name: &str| Branch::new(name).map_err(|_| failed(format!("{name:?} is not a branch")));
+    let new = NewChange {
+        head: branch_of(branch)?,
+        base: branch_of(base)?,
+        title: title(industry, moved),
+        body: Body::Text(body(industry, moved)),
+        draft: false,
+        closes: Vec::new(),
+    };
     let token = github::ambient_token(runner).ok_or_else(no_credential)?;
-    let request = json!({
-        "title": title(industry, moved),
-        "head": branch,
-        "base": base,
-        "body": body(industry, moved),
-    });
-    let api = runner.github_api();
-    let (status, answer) = github::blocking(async {
-        let http = Http::new(github::AGENT);
-        Repo {
-            http: &http,
-            api: &api,
-            repo,
-            token: Some(&token),
-        }
-        .post("/pulls", &request, "the pull request")
-        .await
+    let reach = Reach::Operator(Secret::new(token));
+    let opened = github::pass(runner, repo, reach, move |h| {
+        h.code_host_writes(&Actor::Operator)?.open_change(&new)
     })
-    // The request may have reached GitHub before the answer was lost.
-    .map_err(|e| failed(format!("{e}; {LOOK}")))?;
-    if status == 401 {
-        return Err(no_credential());
-    }
-    if status != 201 {
-        return Err(failed(refused(status, &answer)));
-    }
-    let opened: Option<(u64, String)> = serde_json::from_slice::<Value>(&answer)
-        .ok()
-        .and_then(|v| Some((v["number"].as_u64()?, v["html_url"].as_str()?.to_owned())));
+    // No runtime or no site: nothing was sent.
+    .map_err(failed)?;
     match opened {
-        Some((number, url)) if number_of(&url) == Some(number) => {
-            Ok(PullOutcome::Opened { number, url })
-        }
-        // GitHub said it worked, so the pull request is there: say so, so
-        // nobody runs it again into a second one.
-        _ => Err(failed(format!(
-            "GitHub opened it but named no pull request address; {LOOK}"
-        ))),
+        Ok(posted) => Ok(PullOutcome::Opened {
+            number: posted.id.get(),
+            url: posted.link.as_str().to_owned(),
+        }),
+        Err(Outcome::SignedOut) => Err(no_credential()),
+        // The request may have reached GitHub before the answer was lost,
+        // or GitHub opened it and its answer did not read.
+        Err(
+            o @ (Outcome::Unavailable {
+                sent: Sent::Maybe, ..
+            }
+            | Outcome::Unread(_)),
+        ) => Err(failed(format!("{}; {LOOK}", o.line()))),
+        Err(o) => Err(failed(o.line().to_owned())),
     }
 }
 
 /// What a reason says when the pull request may exist after all.
 const LOOK: &str = "look for one on the branch before trying again";
-
-/// GitHub's refusal as a reason: its status and the start of its message.
-fn refused(status: u16, answer: &[u8]) -> String {
-    let message = serde_json::from_slice::<Value>(answer)
-        .ok()
-        .and_then(|v| v["message"].as_str().map(str::to_owned));
-    match message {
-        Some(m) if !m.trim().is_empty() => {
-            let m: String = m.trim().chars().take(MESSAGE_MAX).collect();
-            format!("GitHub answered {status}: {m}")
-        }
-        _ => format!("GitHub answered {status}"),
-    }
-}
-
-/// The number at the end of `https://host/owner/name/pull/<n>`.
-fn number_of(url: &str) -> Option<u64> {
-    let (rest, n) = url.rsplit_once('/')?;
-    if !rest.ends_with("/pull") {
-        return None;
-    }
-    n.parse().ok()
-}

@@ -401,18 +401,15 @@ fn token_sites(
     })
 }
 
-/// The App's login, `<slug>[bot]`, as `Identity::me` reads it on `home`'s
-/// site: the factory's account, which GitHub names a bot.
-async fn app_login(sites: &watch::SiteOf, home: Option<&str>) -> Result<String, String> {
-    use tehas_ports::{Actor, Scope};
-    let home = home.ok_or_else(|| "no factory to ask on".to_owned())?;
-    let site = sites(home)?;
-    let me = github_client::ports::blocking(&site, github_client::ports::WORKSHOP_TOKENS, |h| {
-        h.identity(&Actor::Ours(Scope::Full))?.me()
-    })
-    .await
-    .map_err(|o| format!("{o:?}"))?;
-    Ok(format!("{}[bot]", me.login.as_str()))
+/// The App's login, `<slug>[bot]`, as github-client's App setup reads it
+/// (`GET /app` as the App), off the runtime. Which account is the factory's
+/// own is decided by its numeric id and type in the ports, never by this.
+async fn app_login(app: &github_client::app::App, api: Option<String>) -> Result<String, String> {
+    let app = app.clone();
+    let api = api.unwrap_or_else(|| github_client::API.to_owned());
+    tokio::task::spawn_blocking(move || github_client::app::login(&api, TICKETS_AGENT, &app))
+        .await
+        .map_err(|e| format!("who the App is: {e}"))?
 }
 
 /// Everything serve needs, read and checked before anything starts.
@@ -802,7 +799,7 @@ async fn serve(s: Serve) -> ExitCode {
     let program = Arc::new(github_client::ports::Program::new(&s.state));
     let sites_of = token_sites(&program, &r.app, r.github_api.clone());
     // The workshop acts as the App, whose login is what GitHub says it is.
-    let login = match app_login(&sites_of, r.factories.first().map(|f| f.c.repo.as_str())).await {
+    let login = match app_login(&r.app, r.github_api.clone()).await {
         Ok(l) => l,
         Err(e) => {
             eprintln!("industry-workshop: who the App is: {e}");

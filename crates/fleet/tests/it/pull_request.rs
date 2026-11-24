@@ -1,7 +1,8 @@
 //! The one pull request a rollout opens: exactly one when a factory moved,
-//! none when nothing did, the body in the request's JSON naming every moved
-//! factory, and nothing anywhere that lands it. GitHub is a fake; `gh` is
-//! asked only for its token.
+//! none when nothing did, the body naming every moved factory, and nothing
+//! anywhere that lands it. GitHub is tehas's fake site over a `World` (I4
+//! slice 22c), where the pull request is `open_change` as the operator;
+//! `gh` is asked only for its token.
 
 use crate::common;
 
@@ -10,16 +11,15 @@ use std::path::{Path, PathBuf};
 
 use common::Host;
 use fleet::github::{MovedFactory, PullError, PullOutcome, body, open_pull_request};
-use serde_json::{Value, json};
+use tehas_ports::fake::{CodeHostOp, Fault, Op, World};
+use tehas_ports::{Actor, Body, NewChange, Write};
 use testing::TestDir;
-use testing::fake_http::{self, Answer, Fake};
 
 const REPO: &str = "tehas/settings";
 const BASE: &str = "main";
 const BRANCH: &str = "fleet/tehas-20261107T101500";
 const INDUSTRY: &str = "tehas";
 const AUTH: &str = "gh auth token";
-const URL: &str = "https://github.com/tehas/settings/pull/42";
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
 
 const BODY: &str = "industry-fleet moved these factories of tehas:\n\
@@ -50,30 +50,38 @@ fn rollout() -> Vec<MovedFactory> {
     ]
 }
 
-const PULLS: &str = "/repos/tehas/settings/pulls";
-
-/// A fake GitHub that opens pull request 42 for every write to the pulls.
-fn api() -> Fake {
-    fake_http::start_with(|s| {
-        if s.method == "POST" && s.path == PULLS {
-            Answer::new(201, json!({"number": 42, "html_url": URL}).to_string())
-        } else {
-            Answer::new(404, "")
-        }
-    })
-}
-
-/// A fake GitHub that answers every request `status` with `body`.
-fn answering(status: u16, body: &str) -> Fake {
-    let body = body.to_owned();
-    fake_http::start_with(move |_| Answer::new(status, body.clone()))
-}
-
-/// A laptop whose `gh` is signed in, against `github`.
-fn laptop(github: &Fake) -> Host {
-    let h = Host::with_github(&github.url);
+/// A laptop whose `gh` is signed in, and whose settings repository has the
+/// branch `branch` the push made.
+fn laptop(branch: &str) -> Host {
+    let h = Host::default();
     h.answer(AUTH, 0, &format!("{TOKEN}\n"));
+    pushed(&h, branch);
     h
+}
+
+/// The settings repository's world on `h`, with `branch` pushed.
+fn pushed(h: &Host, branch: &str) -> World {
+    let world = h.code.world(REPO);
+    world.push(branch, "move the factories", "operator");
+    world
+}
+
+/// Every write the settings repository took, in order.
+fn wrote(h: &Host) -> Vec<Write> {
+    h.code
+        .world(REPO)
+        .wrote()
+        .into_iter()
+        .map(|w| w.what)
+        .collect()
+}
+
+/// The one change opened, as asked.
+fn opened(h: &Host) -> NewChange {
+    match wrote(h).as_slice() {
+        [Write::OpenChange(new)] => new.clone(),
+        other => panic!("not one change opened: {other:#?}"),
+    }
 }
 
 fn open(h: &Host, branch: &str, moved: &[MovedFactory]) -> Result<PullOutcome, PullError> {
@@ -107,48 +115,58 @@ fn assert_nothing_lands(h: &Host) {
     }
 }
 
-/// Nothing GitHub was asked lands a pull request: the one write is the
+/// Nothing the code host took lands a pull request: the one write is the
 /// pull request itself.
-fn assert_github_lands_nothing(github: &Fake) {
-    for s in github.seen() {
-        assert_eq!(s.line(), format!("POST {PULLS}"), "GitHub was asked more");
+fn assert_github_lands_nothing(h: &Host) {
+    for w in wrote(h) {
+        assert!(
+            matches!(w, Write::OpenChange(_)),
+            "GitHub was asked more: {w:?}"
+        );
     }
 }
 
 #[test]
 fn a_rollout_that_moved_a_factory_opens_exactly_one_pull_request() {
-    let g = api();
-    let h = laptop(&g);
+    let h = laptop(BRANCH);
     let r = open(&h, BRANCH, &rollout()).unwrap();
-    assert_eq!(
-        r,
-        PullOutcome::Opened {
-            number: 42,
-            url: URL.to_owned()
-        }
-    );
-    assert_eq!(g.seen().len(), 1, "{}", g.lines());
-    assert_github_lands_nothing(&g);
+    let PullOutcome::Opened { number, url } = &r else {
+        panic!("{r:?}");
+    };
+    assert!(url.ends_with(&format!("/{number}")), "{url}");
+    assert_eq!(wrote(&h).len(), 1);
+    assert_github_lands_nothing(&h);
     assert_eq!(*h.calls.borrow(), vec![AUTH.to_owned()]);
     assert_eq!(r.exit_code(), 0);
-    assert_eq!(r.to_string(), format!("opened pull request #42: {URL}"));
+    assert_eq!(
+        r.to_string(),
+        format!("opened pull request #{number}: {url}")
+    );
 }
 
 #[test]
-fn the_request_carries_the_branch_base_title_and_body_in_its_json() {
-    let g = api();
-    open(&laptop(&g), BRANCH, &rollout()).unwrap();
-    let seen = g.seen();
-    let v: Value = serde_json::from_str(&seen[0].body).unwrap();
+fn the_change_is_opened_as_the_operator() {
+    let h = laptop(BRANCH);
+    open(&h, BRANCH, &rollout()).unwrap();
+    let world = h.code.world(REPO);
+    assert_eq!(world.sent(), world.sent_by(&Actor::Operator));
+    assert!(h.code.reaches().iter().all(|(_, k)| *k == "operator"));
+}
+
+#[test]
+fn the_change_carries_the_branch_base_title_and_body() {
+    let h = laptop(BRANCH);
+    open(&h, BRANCH, &rollout()).unwrap();
+    let new = opened(&h);
+    assert_eq!(new.head.as_str(), BRANCH);
+    assert_eq!(new.base.as_str(), BASE);
     assert_eq!(
-        v,
-        json!({
-            "title": "industry-fleet: move 2 factories of tehas to new tehas releases",
-            "head": BRANCH,
-            "base": BASE,
-            "body": BODY,
-        })
+        new.title,
+        "industry-fleet: move 2 factories of tehas to new tehas releases"
     );
+    assert_eq!(new.body, Body::Text(BODY.to_owned()));
+    assert!(!new.draft);
+    assert!(new.closes.is_empty());
 }
 
 #[test]
@@ -165,8 +183,7 @@ fn a_rollout_that_moved_nothing_opens_nothing_and_says_so() {
             .filter(|m| !m.moved || m.from_tag == m.to_tag)
             .collect::<Vec<_>>(),
     ] {
-        let g = api();
-        let h = laptop(&g);
+        let h = laptop(BRANCH);
         let r = open(&h, BRANCH, &moved).unwrap();
         assert_eq!(r, PullOutcome::NothingMoved);
         assert_eq!(r.exit_code(), 0);
@@ -174,7 +191,7 @@ fn a_rollout_that_moved_nothing_opens_nothing_and_says_so() {
             r.to_string(),
             "no factory moved, so no pull request was opened"
         );
-        assert!(g.seen().is_empty(), "{}", g.lines());
+        assert!(h.code.reaches().is_empty(), "GitHub was asked");
         assert!(h.calls.borrow().is_empty(), "{:?}", h.calls.borrow());
     }
 }
@@ -182,55 +199,94 @@ fn a_rollout_that_moved_nothing_opens_nothing_and_says_so() {
 #[test]
 fn the_branch_is_taken_as_given() {
     // Not a name any rollout would make from a time or an issue.
-    let branch = "operator/Hand Named.branch-7";
-    let g = api();
-    open(&laptop(&g), branch, &rollout()).unwrap();
-    let v: Value = serde_json::from_str(&g.seen()[0].body).unwrap();
-    assert_eq!(v["head"], branch);
-    assert_eq!(v["base"], BASE);
-    assert_eq!(g.seen()[0].path, PULLS);
+    let branch = "operator/Hand-Named.branch-7";
+    let h = laptop(branch);
+    open(&h, branch, &rollout()).unwrap();
+    let new = opened(&h);
+    assert_eq!(new.head.as_str(), branch);
+    assert_eq!(new.base.as_str(), BASE);
 }
 
 #[test]
-fn a_refused_open_is_reported_with_github_s_reason_and_not_tried_again() {
-    let g = answering(422, r#"{"message":"Validation Failed"}"#);
-    let e = open(&laptop(&g), BRANCH, &rollout()).unwrap_err();
-    assert_eq!(g.seen().len(), 1);
+fn a_name_that_is_no_branch_is_refused_before_github_is_asked() {
+    let h = laptop(BRANCH);
+    let e = open(&h, "a branch", &rollout()).unwrap_err();
+    assert!(matches!(e, PullError::Open { .. }), "{e:?}");
+    assert!(e.to_string().contains("is not a branch"), "{e}");
+    assert!(h.code.reaches().is_empty());
+    assert!(h.calls.borrow().is_empty(), "gh was asked");
+}
+
+#[test]
+fn a_refused_open_is_reported_and_not_tried_again() {
+    let h = laptop(BRANCH);
+    h.code
+        .fail(REPO, Op::CodeHost(CodeHostOp::OpenChange), Fault::Forbidden);
+    let e = open(&h, BRANCH, &rollout()).unwrap_err();
+    assert_eq!(h.code.reaches().len(), 1);
     assert!(matches!(e, PullError::Open { .. }), "{e:?}");
     assert_eq!(e.exit_code(), 1);
     let text = e.to_string();
     assert!(text.contains(BRANCH), "{text}");
     assert!(text.contains(REPO), "{text}");
-    assert!(
-        text.contains("422") && text.contains("Validation Failed"),
-        "{text}"
+    assert!(text.contains("may not do this"), "{text}");
+    assert!(!text.contains("before trying again"), "{text}");
+}
+
+#[test]
+fn an_open_whose_answer_was_lost_warns_against_a_second() {
+    for fault in [
+        Fault::TimeoutMaybe { applied: true },
+        Fault::Server { applied: true },
+        // The site failed after the request went out: from here it may have
+        // been opened, whatever the site did.
+        Fault::Server { applied: false },
+        Fault::Malformed,
+    ] {
+        let h = laptop(BRANCH);
+        h.code
+            .fail(REPO, Op::CodeHost(CodeHostOp::OpenChange), fault);
+        let e = open(&h, BRANCH, &rollout()).unwrap_err();
+        assert_eq!(h.code.reaches().len(), 1, "{fault:?}");
+        assert_eq!(e.exit_code(), 1);
+        assert!(
+            e.to_string().contains("before trying again"),
+            "{fault:?}: {e}"
+        );
+    }
+}
+
+#[test]
+fn an_unreachable_github_is_a_failure() {
+    let h = laptop(BRANCH);
+    h.code.fail(
+        REPO,
+        Op::CodeHost(CodeHostOp::OpenChange),
+        Fault::Unreachable,
     );
-}
-
-#[test]
-fn an_open_that_names_no_address_is_a_failure_that_warns_against_a_second() {
-    let g = answering(201, r#"{"number":42}"#);
-    let e = open(&laptop(&g), BRANCH, &rollout()).unwrap_err();
-    assert_eq!(g.seen().len(), 1);
-    assert_eq!(e.exit_code(), 1);
-    assert!(e.to_string().contains("before trying again"), "{e}");
-}
-
-#[test]
-fn an_unreachable_github_warns_against_a_second_try() {
-    let h = Host::default();
-    h.answer(AUTH, 0, &format!("{TOKEN}\n"));
     let e = open(&h, BRANCH, &rollout()).unwrap_err();
     assert_eq!(e.exit_code(), 1);
     let text = e.to_string();
     assert!(text.contains("could not be reached"), "{text}");
-    assert!(text.contains("before trying again"), "{text}");
+    // Nothing went out, so there is no pull request to look for.
+    assert!(!text.contains("before trying again"), "{text}");
+}
+
+#[test]
+fn a_timeout_before_the_request_went_out_says_nothing_of_looking() {
+    let h = laptop(BRANCH);
+    h.code
+        .fail(REPO, Op::CodeHost(CodeHostOp::OpenChange), Fault::Timeout);
+    let e = open(&h, BRANCH, &rollout()).unwrap_err();
+    assert_eq!(e.exit_code(), 1);
+    let text = e.to_string();
+    assert!(!text.contains("before trying again"), "{text}");
 }
 
 #[test]
 fn gh_without_a_credential_exits_78_and_asks_github_nothing() {
-    let g = api();
-    let h = Host::with_github(&g.url);
+    let h = Host::default();
+    pushed(&h, BRANCH);
     h.answer(AUTH, 4, "");
     let e = open(&h, BRANCH, &rollout()).unwrap_err();
     assert_eq!(
@@ -241,33 +297,29 @@ fn gh_without_a_credential_exits_78_and_asks_github_nothing() {
         }
     );
     assert_eq!(e.exit_code(), 78);
-    assert!(g.seen().is_empty(), "{}", g.lines());
+    assert!(h.code.reaches().is_empty());
     let text = e.to_string();
     assert!(text.contains(BRANCH) && text.contains(REPO), "{text}");
 }
 
 #[test]
 fn a_token_github_refuses_exits_78() {
-    let g = answering(401, r#"{"message":"Bad credentials"}"#);
-    let e = open(&laptop(&g), BRANCH, &rollout()).unwrap_err();
+    let h = laptop(BRANCH);
+    h.code
+        .fail(REPO, Op::CodeHost(CodeHostOp::OpenChange), Fault::SignedOut);
+    let e = open(&h, BRANCH, &rollout()).unwrap_err();
     assert!(matches!(e, PullError::NoCredential { .. }), "{e:?}");
     assert_eq!(e.exit_code(), 78);
-    assert_eq!(g.seen().len(), 1);
+    assert_eq!(h.code.reaches().len(), 1);
 }
 
 #[test]
-fn the_token_goes_in_the_header_alone() {
+fn the_token_goes_to_the_site_alone() {
     let scratch = TestDir::new("fleet-pull-request-token");
-    let g = api();
-    let h = laptop(&g);
+    let h = laptop(BRANCH);
     open(&h, BRANCH, &rollout()).unwrap();
-    let seen = g.seen();
-    assert_eq!(
-        seen[0].header("authorization"),
-        Some(format!("Bearer {TOKEN}").as_str())
-    );
-    assert!(!seen[0].body.contains(TOKEN), "the request's body holds it");
-    assert!(!seen[0].path.contains(TOKEN) && !seen[0].query.contains(TOKEN));
+    let new = opened(&h);
+    assert!(!new.title.contains(TOKEN) && new.body != Body::Text(TOKEN.to_owned()));
     h.assert_never_given(TOKEN.as_bytes());
     // The function takes no path, so the run writes no file at all.
     assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
