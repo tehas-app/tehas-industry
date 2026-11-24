@@ -26,8 +26,10 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use factory_api::factory::quote;
+
 use crate::analytics;
-use crate::create::{Ids, Machine, Runner, Step, as_user, ask_as_user, ids, quote, run_steps};
+use crate::create::{Ids, Machine, Runner, Step, as_user, ask_as_user, ids, run_steps};
 
 /// What `tehas export` takes as the start when the archive holds no cursor
 /// yet: tehas's own start, the `0-1-1` its `cursor_shaped` in

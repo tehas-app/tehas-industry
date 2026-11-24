@@ -88,7 +88,7 @@ fn state(target: &str, name: &str) -> String {
 fn api_line(target: &str, name: &str) -> String {
     format!(
         "ssh {target} sudo incus exec {name} --cwd /home/tehas -- runuser -u tehas -- \
-         /home/tehas/tehas/bin/tehas api --json"
+         /home/tehas/tehas/bin/tehas 'api' '--json'"
     )
 }
 
@@ -179,7 +179,7 @@ fn only_reads(h: &Host) {
         }
         let read = c.ends_with(" industry version")
             || (c.contains(" sudo incus query /1.0/instances/") && c.ends_with("/state"))
-            || c.ends_with("/tehas/bin/tehas api --json");
+            || c.ends_with("/tehas/bin/tehas 'api' '--json'");
         assert!(read, "not one of the reads: {c}");
         assert!(c.starts_with("ssh "), "{c}");
     }
