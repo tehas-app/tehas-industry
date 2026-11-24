@@ -2,8 +2,6 @@
 //! up once per owner, a token is minted once per owner and scope and kept,
 //! and a REST list is read as the App.
 
-use std::collections::BTreeMap;
-
 use github_client::{App, Client, Scope, split_repo};
 use serde_json::json;
 
@@ -20,10 +18,6 @@ fn client(fake: &fake_github::Fake) -> Client {
         },
     )
     .with_api(&format!("{}/", fake.url))
-}
-
-fn read() -> BTreeMap<String, String> {
-    [("contents".to_owned(), "read".to_owned())].into()
 }
 
 #[tokio::test]
@@ -107,20 +101,6 @@ async fn a_token_with_no_expiry_is_refused() {
     });
     let e = client(&fake).token_for("acme/web", None).await.unwrap_err();
     assert!(e.contains("expires"), "{e}");
-}
-
-#[tokio::test]
-async fn a_narrowed_token_names_one_repository() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let c = client(&fake);
-    let t = c.narrowed_token("acme/acme-web", read()).await.unwrap();
-    assert_eq!(t.value, fake_github::TOKEN);
-    assert_eq!(t.at, "2099-01-01T00:00:00Z");
-    assert_eq!(Some(t.expires), github_client::app::epoch_of(&t.at));
-    assert!(!format!("{t:?}").contains(fake_github::TOKEN));
-    c.narrowed_token("acme/acme-web", read()).await.unwrap();
-    assert_eq!(fake.mints(), 1);
-    assert!(c.narrowed_token("acme", read()).await.is_err());
 }
 
 #[tokio::test]

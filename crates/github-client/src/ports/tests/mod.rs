@@ -55,6 +55,7 @@ mod release_reads;
 mod replay;
 mod samples;
 mod search;
+mod sign_in;
 mod site;
 mod tickets;
 mod until;

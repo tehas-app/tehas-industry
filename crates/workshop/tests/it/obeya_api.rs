@@ -23,7 +23,6 @@ use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::board::Known;
 use workshop_sync::obeya::ObeyaAccess;
-use workshop_sync::ports::GitHubSignIn;
 use workshop_sync::store::Store;
 
 const FACTORY: &str = "acme-web";
@@ -74,17 +73,9 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
         })
         .with_api(&gh.url),
     );
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&ghc),
-        }),
-    ));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
     app.sign_in_with(Arc::clone(&auth), ghc);
     if wizard {
         app.wizard_with(

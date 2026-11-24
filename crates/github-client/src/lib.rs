@@ -646,22 +646,6 @@ impl Client {
         self.call(&jwt, method, path, None, &[200], what).await
     }
 
-    /// A token for the repository `repo` (`owner/name`) alone, with
-    /// `permissions` alone: narrowed here, where the key is, so whoever is
-    /// handed it never holds the key. Kept as [`Client::token_for`] keeps one.
-    pub async fn narrowed_token(
-        &self,
-        repo: &str,
-        permissions: BTreeMap<String, String>,
-    ) -> Result<Token, String> {
-        let (_, name) = split_repo(repo)?;
-        let scope = Scope {
-            repositories: vec![name.to_owned()],
-            permissions,
-        };
-        self.scoped_token(repo, Some(&scope)).await
-    }
-
     /// Sends `req` with the bounds every request here has: an answer of at
     /// most 16 MiB within 20 seconds. `what` names the request in a reason.
     pub async fn send(

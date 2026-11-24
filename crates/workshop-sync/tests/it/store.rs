@@ -659,3 +659,29 @@ fn the_store_keeps_by_the_keep_rules() {
     ));
     testing::keeps_as_the_store_does(&Rules(open(&d.join("chat.db"))), some);
 }
+
+/// A person's chat kept before 2.0 has GitHub's spelling of their login,
+/// and a person's login is now the identity port's, folded to lower case:
+/// their old rows are still theirs, found without case, and still no one
+/// else's.
+#[test]
+fn a_chat_kept_under_github_s_spelling_is_found_by_the_folded_login() {
+    let d = dir();
+    let store = open(&d.path().join("chat.db"));
+    let old = store
+        .chat_answer("alpha", 7, "JaniT", 10, "Kept before 2.0.", false)
+        .unwrap();
+    store
+        .chat_answer("alpha", 7, "janit", 11, "Said after.", false)
+        .unwrap();
+    store
+        .chat_answer("alpha", 7, "jani", 12, "Someone else.", false)
+        .unwrap();
+    assert_eq!(
+        said(&store.chat("alpha", 7, "janit").unwrap()),
+        [("Kept before 2.0.", false), ("Said after.", false)]
+    );
+    let row = store.chat_row("alpha", 7, "janit", old).unwrap().unwrap();
+    assert_eq!(row.text, "Kept before 2.0.");
+    assert!(store.chat_row("alpha", 7, "jani", old).unwrap().is_none());
+}

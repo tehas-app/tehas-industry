@@ -21,7 +21,6 @@ use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::line::Kind;
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
-use workshop_sync::ports::GitHubSignIn;
 use workshop_sync::store::Store;
 
 const FACTORY: &str = "acme-web";
@@ -81,17 +80,9 @@ async fn rig() -> Rig {
         id: 1,
         pem: String::new(),
     }));
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&gh),
-        }),
-    ));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
     app.sign_in_with(Arc::clone(&auth), gh);
     app.keep_tickets(
         vec![workshop_sync::ticket_chat::Setup {

@@ -1170,3 +1170,20 @@ fleet::github::check	I4 slice 23 prep
 ports::FLEET	I4 slice 23 prep
 \btehas_on_host\b	I6 millwright
 \bhistory_issue_line\b	I6 millwright
+
+# I4 slice 20a: the workshop's sign-in and its tokens on tehas's identity
+# port. GitHub's web flow behind workshop-auth's own trait went into the
+# GitHub adapter (`Identity::sign_in_link`, `signed_in`), and the tokens
+# pi, the settings pull, the patrol and the ticket wizard hold are the
+# port's `token` and `token_over`.
+\bGitHubSignIn\b	v2/i4-slice-20a
+workshop_auth::SignIn	v2/i4-slice-20a
+\bauthorize_url\b	v2/i4-slice-20a
+\bwizard_permissions\b	v2/i4-slice-20a
+\bnarrowed_token\b	v2/i4-slice-20a
+\buser_token\b	v2/i4-slice-20a
+\buser_login\b	v2/i4-slice-20a
+\bsign_in_client\b	v2/i4-slice-20a
+\bpi_scope\b	v2/i4-slice-20a
+\bpull_scope\b	v2/i4-slice-20a
+\bpatrol_scope\b	v2/i4-slice-20a

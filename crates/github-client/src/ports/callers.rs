@@ -24,8 +24,12 @@ pub const WORKSHOP_ACHIEVEMENTS: Caller = Caller::new("workshop.achievements");
 /// A workshop page a person opened, and what they pressed on it. Public
 /// because the workshop's ticket pages name it (slice 17).
 pub const WORKSHOP_PAGE: Caller = Caller::new("workshop.page");
-/// A person's sign-in to the workshop.
-pub(crate) const WORKSHOP_SIGN_IN: Caller = Caller::new("workshop.sign-in");
+/// A person's sign-in to the workshop. Public because the workshop's
+/// sign-in names it (slice 20a).
+pub const WORKSHOP_SIGN_IN: Caller = Caller::new("workshop.sign-in");
+/// The tokens the workshop keeps for pi, the settings pull, the patrol and
+/// the ticket wizard (slice 20a).
+pub const WORKSHOP_TOKENS: Caller = Caller::new("workshop.tokens");
 /// The ticket wizard, as its given token.
 pub(crate) const WIZARD: Caller = Caller::new("wizard.ticket");
 /// The concierge's gate and its tools' reads, anonymous.
@@ -53,6 +57,7 @@ pub(crate) const ALL: &[Caller] = &[
     WORKSHOP_ACHIEVEMENTS,
     WORKSHOP_PAGE,
     WORKSHOP_SIGN_IN,
+    WORKSHOP_TOKENS,
     WIZARD,
     CONCIERGE,
     LOOP,

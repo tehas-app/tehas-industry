@@ -1,8 +1,10 @@
 # Spec: the concierge
 
-> **Note, 2026-11-10.** Superseded where it gives the concierge a GitHub App of its own (`app_id`, `installation`, `login`, `INDUSTRY_CONCIERGE_APP_KEY`). The industry has one app, set by `[github] app_id` (`docs/specs/2026-11-10-one-github-app.md`). The old settings are read, warned about and ignored.
+> **Note, 2026-11-10.** Superseded where it gives the concierge a GitHub App of its own (`app_id`, `installation`, `login`, `INDUSTRY_CONCIERGE_APP_KEY`). The industry has one app, set by `[github] app_id` (`docs/specs/2026-11-10-one-github-app.md`). The old TOML keys are refused at load as unknown keys. `INDUSTRY_CONCIERGE_APP_KEY` is not a load error: `industry upgrade` unsets it (#1598, "the per-role app refusals go").
 
-**Status**: Draft 2026-10-30, for the owner's review. Plan:
+**Status**: Drafted 2026-10-30, and built, with the ticket wizard taking over
+its drafting and filing (below). Names as of 2026-10-30: `foreman` is the
+workshop now (`industry-workshop`, `[workshop]`). Plan:
 `docs/plans/2026-10-30-concierge.md`. What this asks of tehas is drafted, not
 filed, in `docs/specs/2026-10-30-concierge/tehas-proposal.md`.
 

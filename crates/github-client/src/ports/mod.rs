@@ -73,6 +73,10 @@
 //! operator's arm of the code host's writes, `open_change`, which slice
 //! 23's preparation took back with the fleet's pull request; and the App's
 //! setup (`crate::setup`), which is not a port.
+//! Slice 20a, the workshop's sign-in and tokens: `SignInClient`, a site's
+//! side of GitHub's web flow, which `Identity::sign_in_link` and
+//! `signed_in` go through; `Program::person_site`; `WORKSHOP_SIGN_IN` and
+//! `WORKSHOP_TOKENS`.
 //!
 //! Slice 17, the workshop's ticket page and press: `person_site`, the site
 //! of a program that acts as the App and as its signed-in people, and
@@ -154,13 +158,15 @@ pub use board::KeptReads;
 pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime};
 pub use callers::{
     ENGINEER, FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
-    WORKSHOP_PAGE, WORKSHOP_SYNC,
+    WORKSHOP_PAGE, WORKSHOP_SIGN_IN, WORKSHOP_SYNC, WORKSHOP_TOKENS,
 };
 pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use gh_login::{GH_BOUND, GhLogin, api_root};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
-pub use site::{People, Program, Reach, app_site, command_site, operator_site, person_site};
+pub use site::{
+    People, Program, Reach, SignInClient, app_site, command_site, operator_site, person_site,
+};
 
 /// Whether `text` may not go into a ticket's text or a note as it stands:
 /// it holds a marker of tehas's or industry's, in any form, which the

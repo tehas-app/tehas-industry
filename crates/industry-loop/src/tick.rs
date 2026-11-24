@@ -267,8 +267,8 @@ pub struct Saved {
     /// What each factory last reported it runs, from `tehas api --json`.
     /// A factory that reports no tag is installed from an untagged
     /// checkout, which is not drift, and such a report takes away the one it
-    /// replaces. Default, so a saved file written before this existed still
-    /// loads and the held clocks survive.
+    /// replaces. Default, so the saved file an older loop left still loads
+    /// after an upgrade and the held clocks survive.
     #[serde(default)]
     pub installed: BTreeMap<String, String>,
     /// When each factory was last asked, whether it answered or not.

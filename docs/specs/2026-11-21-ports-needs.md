@@ -365,7 +365,7 @@ which parts were applied before it stopped.
 One App installation serves the workshop, industry's loop and the factories
 of one owner, and they share its 5,000 GraphQL points an hour. Before
 v0.37.6 the busiest installation spent about 6,200 an hour
-(`docs/plans/2026-11-19-github-reads-v1.1.0.md`):
+(`docs/plans/2026-11-19-github-reads.md`):
 
 | Reader | Points an hour | Share |
 | --- | --- | --- |
@@ -488,7 +488,7 @@ they start with `skills/`, `deploy/` or `.github/`.
 | Blockers | T | queue/src/blocked.rs:265, :280, :319; fields.rs:35-56; ticket.rs:143-146; millwright/src/factory/read.rs:628, :711 |
 | Change history | T | queue/src/ticket.rs:291, :654, :719; epic.rs:24-34; fields.rs:41-44, :51; wizard_api.rs:371; web/debug_output.rs:322; millwright/src/factory/read.rs:274; skills/millwright/adapters/tehas/README.md:346 |
 | Changed since (index) | T+B | millwright/src/run.rs:55, :61; github.rs:916, :947; industry/src/millwright.rs:229 |
-| Changed at all (check) | T+B | planned: docs/plans/2026-11-19-github-reads-v1.1.0.md phase 2 |
+| Changed at all (check) | T+B | planned: docs/plans/2026-11-19-github-reads.md phase 2 |
 | Tickets by label | T | millwright/src/run.rs:194; github.rs:816; factory/read.rs:119, :141; factory/mod.rs:611, :854 |
 | Several by number | T | millwright/src/github.rs:1471; mem/ask.rs:165, :216, :311; approvals.rs:191, :208 |
 | Closed since | T+C | workshop/src/watch.rs:960; github.rs:142, :1780; milestones.rs:952; queue/src/milestone.rs:427-439, :445 |

@@ -1208,3 +1208,32 @@ fn every_chat_item_carries_its_text() {
         );
     }
 }
+
+/// A person's own press is in their chat (`Store::chat`, matched without
+/// case) and in everyone's presses: kept before 2.0 under GitHub's spelling,
+/// it is still theirs, so it shows once, not again as someone else's line.
+#[test]
+fn a_mixed_case_person_s_own_press_shows_once() {
+    use workshop_sync::store::{ChatKind, ChatRow};
+    let row = |id: i64, login: &str, kind: ChatKind, text: &str| ChatRow {
+        id,
+        login: login.into(),
+        at: id,
+        kind,
+        text: text.into(),
+        logged: None,
+        shaped: false,
+    };
+    let own = [row(2, "JaniT", ChatKind::Press, "JaniT assigned this")];
+    let presses = [
+        row(2, "JaniT", ChatKind::Press, "JaniT assigned this"),
+        row(6, "mallory", ChatKind::Press, "mallory held this"),
+    ];
+    let items = workshop_sync::ticket_chat::thread(&own, &presses, &[], "janit");
+    let texts: Vec<&str> = items.iter().filter_map(|i| i["text"].as_str()).collect();
+    assert_eq!(
+        texts,
+        ["JaniT assigned this", "mallory held this"],
+        "{items:?}"
+    );
+}

@@ -1,4 +1,4 @@
-# GitHub reads toward v1.1.0: from polling to a push
+# GitHub reads after 2.0: from polling to a push
 
 **Goal:** industry reads GitHub only when something changed, and only the part
 that changed. The destination is GitHub's webhooks, or an equivalent push.
@@ -6,7 +6,9 @@ Today's polling is the stopgap. Each step before the push builds a part the
 push reuses: the change cursor, the per-issue cache and the path that wakes
 one reader for one issue. Nothing is thrown away.
 
-**Status:** phase 0 is released in v0.37.6. The rest is planned for v1.1.0.
+**Status:** phase 0 is released in v0.37.6. The rest is planned for a
+release after industry 2.0 (retargeted from v1.1.0 at 2.0's clean house,
+2026-11-24, and the file renamed from `2026-11-19-github-reads-v1.1.0.md`).
 Nothing here is decided until the owner says so: see "Open questions".
 
 **Builds on:** `docs/plans/2026-11-17-change-feed.md` (#1404, open), which
@@ -290,8 +292,8 @@ received, relayed and dropped.
   ways: a public receiver that relays into the private network instead of a
   route in industry, and deliveries that wake one reader for one issue, not
   only a factory.
-- #1402 and #1403 sit in the 0.40 milestone today. The owner's word puts
-  this work in v1.1.0; the owner moves them.
+- #1402 and #1403 sit in the 0.40 milestone today. The owner's word put
+  this work in v1.1.0, which is after 2.0 now; the owner moves them.
 
 ## Order of pull requests
 

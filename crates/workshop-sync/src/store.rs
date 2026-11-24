@@ -819,11 +819,14 @@ impl Store {
     }
 
     /// `login`'s own chat about `factory`'s `issue`, its newest
-    /// [`CHAT_MAX`] rows, oldest first. No one else's rows are in it.
+    /// [`CHAT_MAX`] rows, oldest first. No one else's rows are in it. The
+    /// login is matched without case: a row kept before 2.0 has GitHub's
+    /// spelling, and a person's login is now the identity port's, folded
+    /// to lower case.
     pub fn chat(&self, factory: &str, issue: u64, login: &str) -> Result<Vec<ChatRow>, String> {
         self.chat_rows(
             "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
-             WHERE factory = ?1 AND issue = ?2 AND login = ?3
+             WHERE factory = ?1 AND issue = ?2 AND login = ?3 COLLATE NOCASE
              ORDER BY id DESC LIMIT ?4",
             params![factory, issue_key(issue)?, login, CHAT_MAX],
         )
@@ -842,7 +845,8 @@ impl Store {
     }
 
     /// One row of `login`'s chat about `factory`'s `issue`, by its id: none
-    /// when it is someone else's or another ticket's.
+    /// when it is someone else's or another ticket's. The login is matched
+    /// without case, as in [`Store::chat`].
     pub fn chat_row(
         &self,
         factory: &str,
@@ -852,7 +856,7 @@ impl Store {
     ) -> Result<Option<ChatRow>, String> {
         let mut rows = self.chat_rows(
             "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
-             WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND id = ?4",
+             WHERE factory = ?1 AND issue = ?2 AND login = ?3 COLLATE NOCASE AND id = ?4",
             params![factory, issue_key(issue)?, login, id],
         )?;
         Ok(rows.pop())

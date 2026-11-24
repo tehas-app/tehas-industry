@@ -264,6 +264,7 @@ async fn a_programs_sites_share_one_board_cache() {
             Some("http://127.0.0.1:9"),
             None,
             &people,
+            None,
         )
         .unwrap();
     assert!(Arc::ptr_eq(

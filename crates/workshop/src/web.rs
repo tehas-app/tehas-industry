@@ -135,8 +135,9 @@ struct Walk<'a> {
 
 /// The sign-in as the App holds it: the sessions, and GitHub, which a
 /// signed-in person's calls are made through with their token. The sign-in
-/// holds no GitHub client of its own (its [`auth::SignIn`] is only the web
-/// flow), so the App keeps the one its routes write with beside it.
+/// holds no GitHub client of its own (GitHub's side of it goes through the
+/// sign-in sites, [`App::sign_in_sites`]), so the App keeps the one its
+/// routes write with beside it.
 pub(crate) struct SignedIn {
     auth: Arc<Auth>,
     gh: Arc<Gh>,
@@ -203,6 +204,14 @@ struct Tickets {
     setups: BTreeMap<String, TicketSetup>,
     read: Arc<IssuesKept>,
     reading: Mutex<BTreeMap<(String, u64), Turn>>,
+}
+
+/// The sites people sign in through, by the web origin that starts the
+/// sign-in, and the people they hold, whose user tokens the ticket pages
+/// press with.
+struct SignInSites {
+    sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
+    people: github_client::ports::People,
 }
 
 /// How old an issue read may be for what it is read for.
@@ -318,6 +327,10 @@ pub struct App {
     fragment_faults: Mutex<BTreeMap<String, String>>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
+    /// The site a person signs in through on each web origin that starts a
+    /// GitHub sign-in (the landing site's and the chat's), each with its
+    /// own callback (I4 slice 20a), and where their user token is held.
+    sign_in_sites: OnceLock<SignInSites>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
     issue_fresh: AtomicI64,
     /// The assistant in their chats, once `serve` sets it. Without it the
@@ -931,6 +944,7 @@ impl App {
             fragments: Mutex::new(BTreeMap::new()),
             fragment_faults: Mutex::new(BTreeMap::new()),
             tickets: OnceLock::new(),
+            sign_in_sites: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),
             images: OnceLock::new(),
@@ -1283,6 +1297,17 @@ impl App {
         let _ = self.auth.set(SignedIn { auth, gh });
     }
 
+    /// From now on a person signs in on each web origin of `sites` through
+    /// its site, and their user token is held in `people` (I4 slice 20a). An
+    /// origin with none answers its sign-in with 503.
+    pub fn sign_in_sites(
+        &self,
+        sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
+        people: github_client::ports::People,
+    ) {
+        let _ = self.sign_in_sites.set(SignInSites { sites, people });
+    }
+
     /// From now on the ticket wizard's frame may sign in through the landing
     /// site, and the wizard's service may call the `/wizard/` routes.
     pub fn wizard_with(&self, wizard: auth::WizardAccess) {
@@ -1299,6 +1324,88 @@ impl App {
     /// call the `/obeya/` routes.
     pub fn obeya_with(&self, obeya: workshop_sync::obeya::ObeyaAccess) {
         let _ = self.obeya.set(obeya);
+    }
+
+    /// The site a person signs in through on `origin`, and the people it
+    /// holds.
+    fn sign_in_site(
+        &self,
+        origin: &str,
+    ) -> Result<(Arc<dyn tehas_ports::Site>, &github_client::ports::People), String> {
+        let s = self
+            .sign_in_sites
+            .get()
+            .ok_or_else(|| "no one signs in here".to_owned())?;
+        let site = s
+            .sites
+            .get(origin)
+            .cloned()
+            .ok_or_else(|| format!("no one signs in on {origin}"))?;
+        Ok((site, &s.people))
+    }
+
+    /// GitHub's sign-in for someone on `here`, back to `back`: the link is
+    /// the identity port's, for `here`'s callback, made in a pass of its
+    /// sign-in site (no request).
+    async fn start_sign_in(
+        &self,
+        auth: &Arc<Auth>,
+        here: &str,
+        back: &str,
+    ) -> Result<auth::Started, String> {
+        let (site, _) = self.sign_in_site(here)?;
+        let (auth, here, back, at) = (Arc::clone(auth), here.to_owned(), back.to_owned(), now());
+        let started = github_client::ports::blocking(
+            &site,
+            github_client::ports::WORKSHOP_SIGN_IN,
+            move |h| {
+                let id = h.identity(&tehas_ports::Actor::Anonymous)?;
+                Ok(auth.start(&here, &back, at, |state| {
+                    id.sign_in_link(&tehas_ports::SignInState::new(state))
+                        .map(|l| l.as_str().to_owned())
+                        .map_err(|o| {
+                            format!("GitHub's sign-in cannot start here: {}", sign_in_said(&o))
+                        })
+                }))
+            },
+        )
+        .await;
+        started.map_err(|o| format!("GitHub's sign-in cannot start here: {}", sign_in_said(&o)))?
+    }
+
+    /// GitHub's answer on `here`: the state checked by the sign-in, then
+    /// the code traded for the person through the identity port, their
+    /// session opened, and their user token held under their key for the
+    /// ticket pages' presses. Returns the session id and the path back.
+    async fn finish_sign_in(
+        &self,
+        auth: &Arc<Auth>,
+        here: &str,
+        code: &str,
+        state: &str,
+        cookie: Option<&str>,
+    ) -> Result<(String, String), String> {
+        let finished = auth.finish(here, code, state, cookie, now())?;
+        let (site, people) = self.sign_in_site(here)?;
+        let code = tehas_ports::SignInCode::new(finished.code);
+        let got = github_client::ports::blocking(
+            &site,
+            github_client::ports::WORKSHOP_SIGN_IN,
+            move |h| h.identity(&tehas_ports::Actor::Anonymous)?.signed_in(&code),
+        )
+        .await;
+        let (account, secret) = got.map_err(|o| match o {
+            tehas_ports::Outcome::Refused(_) => "GitHub refused the sign-in".to_owned(),
+            other => format!("GitHub's sign-in did not finish: {}", sign_in_said(&other)),
+        })?;
+        let login = account.login.as_str().to_owned();
+        if !queue::login::is_login(&login) {
+            return Err("GitHub's answer of who signed in has no login".to_owned());
+        }
+        people.hold(&ticket_port::person_key(&login), &login, secret.expose());
+        let person = auth::Person::new(login, secret.expose().to_owned());
+        let id = auth.open_session(person, now())?;
+        Ok((id, finished.path))
     }
 
     /// The program whose origin `origin` is, of those this run serves.
@@ -1416,6 +1523,7 @@ impl App {
             gh: auth.gh(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: w,
             now: now(),
         };
@@ -1505,6 +1613,7 @@ impl App {
                     gh: auth.gh(),
                     store: &self.store,
                     repos: &repos,
+                    sites: self.tickets.get().map(|t| &t.sites),
                     access: o,
                     now: now(),
                 };
@@ -1532,7 +1641,7 @@ impl App {
         self.tickets
             .get()
             .and_then(|t| t.setups.get(f))
-            .is_some_and(|s| s.markers.iter().any(|m| m.eq_ignore_ascii_case(login)))
+            .is_some_and(|s| s.takes_from(login))
     }
 
     /// The programs that may post to `POST /api/<factory>/messages`.
@@ -1682,7 +1791,7 @@ impl App {
             (&Method::GET, "/auth/signin") => {
                 let path = param(query, "back").and_then(auth::unform);
                 let back = auth::back_of(path.as_deref());
-                return Some(match auth.start(&here, &back, now()) {
+                return Some(match self.start_sign_in(&auth.auth, &here, &back).await {
                     Ok(s) => redirect(&s.url, &[auth::nonce_cookie(&here, &s.nonce)]),
                     Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
                 });
@@ -1690,16 +1799,21 @@ impl App {
             (&Method::GET, "/auth/callback") => {
                 let code = param(query, "code").unwrap_or("");
                 let state = param(query, "state").unwrap_or("");
-                return Some(match auth.finish(&here, code, state, cookie, now()).await {
-                    Ok((id, back)) => redirect(
-                        &format!("{here}{back}"),
-                        &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
-                    ),
-                    Err(e) => {
-                        eprintln!("industry-workshop: sign-in: {e}");
-                        error(StatusCode::BAD_REQUEST, &e)
-                    }
-                });
+                return Some(
+                    match self
+                        .finish_sign_in(&auth.auth, &here, code, state, cookie)
+                        .await
+                    {
+                        Ok((id, back)) => redirect(
+                            &format!("{here}{back}"),
+                            &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
+                        ),
+                        Err(e) => {
+                            eprintln!("industry-workshop: sign-in: {e}");
+                            error(StatusCode::BAD_REQUEST, &e)
+                        }
+                    },
+                );
             }
             (&Method::POST, "/auth/signout") => {
                 let from = req
@@ -2708,7 +2822,7 @@ impl App {
             managed,
             now: &now_is,
             epic,
-            allowed: setup.markers.contains(login),
+            allowed: setup.takes_from(login),
             login,
             own: &own,
             presses: &presses,
@@ -2879,6 +2993,7 @@ impl App {
             gh: auth.gh(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: w,
             now: now(),
         };
@@ -3004,6 +3119,7 @@ impl App {
             gh: walk.auth.gh(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: walk.access,
             now: now(),
         };
@@ -3506,9 +3622,7 @@ impl App {
         }
         let (waits, unnamed, _) = self.waits_of(f, n);
         let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
-        if let Some(why) =
-            ticket_chat::refused(&now_is, action, login, setup.markers.contains(login))
-        {
+        if let Some(why) = ticket_chat::refused(&now_is, action, login, setup.takes_from(login)) {
             return Err(refuse(StatusCode::CONFLICT, &why));
         }
         let step = match queue::ticket::act(&now_is, action, login) {
@@ -3574,7 +3688,7 @@ impl App {
         if !queue::login::same_login(ask.by(), login) {
             return Err(refuse(StatusCode::FORBIDDEN, ticket_chat::ANSWER_NOT_YOURS));
         }
-        if !setup.markers.contains(login) {
+        if !setup.takes_from(login) {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::NOT_ALLOWED));
         }
         // The press as the chats and the pending record name it: the
@@ -5117,6 +5231,22 @@ pub fn plain_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     !["%2f", "%2e", "%25"].iter().any(|e| lower.contains(e))
         && !path.split('/').any(|seg| seg == "." || seg == "..")
+}
+
+/// What a sign-in says of an outcome of tehas's identity port, in our
+/// words: a page or a log line never shows the port's own value.
+fn sign_in_said(o: &tehas_ports::Outcome) -> &'static str {
+    use tehas_ports::Outcome;
+    match o {
+        Outcome::Refused(_) => "GitHub refused it",
+        Outcome::Forbidden => "GitHub does not allow it",
+        Outcome::NotFound => "GitHub does not know this sign-in",
+        Outcome::SignedOut => "GitHub no longer takes the credential",
+        Outcome::Spent { .. } => "GitHub's budget for it is spent for now; try again later",
+        Outcome::Unavailable { .. } => "GitHub could not be reached; try again in a minute",
+        Outcome::Conflict(_) => "it changed meanwhile; try again",
+        Outcome::Unread(_) => "GitHub's answer could not be read",
+    }
 }
 
 #[cfg(test)]
