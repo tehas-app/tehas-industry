@@ -1,7 +1,7 @@
 # Stops seen on tehas factories
 
 Source: the millwright's field log for the tehas-tehas
-factory (repo `tehas-app/tehas`). Issue numbers are evidence from that log.
+factory (repo `tehas-app/tehas-factory`). Issue numbers are evidence from that log.
 "(once)" means the log shows that cause one time. Where the log names no cap,
 the row says "cap not named".
 

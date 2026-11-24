@@ -3,28 +3,26 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use industry::millwright::{act_as, factories};
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::{App, Reach};
 use settings::{Decides, Millwright};
-use tehas_ports::fake::{Asked, FakeSite, MemoryTokens, World};
-use tehas_ports::{Actor, Covers, ProjectName, Scope, Site};
+use tehas_ports::Site;
 
 const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
-/// Runs nothing; the App's login is its setup's answer, and its tokens are
-/// minted by tehas's fake site over a `World` of `acme/api`, which the App
-/// is granted with `acme/web` (I4 slice 22c).
+/// Runs nothing; the App's login is its setup's answer (I4 slice 22c), and
+/// no code host site is given: the batch run's sites are the adapter's,
+/// one per factory (I4 slice 14).
+#[derive(Default)]
 struct Fake {
-    world: World,
-    tokens: Arc<MemoryTokens>,
     /// The App each login was asked of, by its ID.
     logins: RefCell<Vec<u64>>,
-    /// Each site's repository and who it acts as.
-    sites: Mutex<Vec<(String, &'static str)>>,
+    /// Each code host site asked for, by its repository.
+    sites: RefCell<Vec<String>>,
 }
 
 impl Runner for Fake {
@@ -42,15 +40,9 @@ impl Runner for Fake {
         self.logins.borrow_mut().push(app.id);
         Ok("acme-industry[bot]".to_owned())
     }
-    fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
-        let kind = match reach {
-            Reach::App(_) => "app",
-            Reach::Operator(_) => "operator",
-            Reach::Anonymous => "anonymous",
-        };
-        self.sites.lock().unwrap().push((repo.to_owned(), kind));
-        let tokens: Arc<dyn tehas_ports::TokenStore> = self.tokens.clone();
-        Ok(Arc::new(FakeSite::new(&self.world).with_tokens(tokens)))
+    fn code_host_site(&self, repo: &str, _: Reach) -> Result<Arc<dyn Site>, String> {
+        self.sites.borrow_mut().push(repo.to_owned());
+        Err("no code host here".to_owned())
     }
 }
 
@@ -82,14 +74,7 @@ fn app() -> App {
 }
 
 fn fake() -> Fake {
-    let world = World::new().named("acme/api").grant(&["acme/web"]);
-    let tokens = Arc::new(MemoryTokens::new(world.clock()));
-    Fake {
-        world,
-        tokens,
-        logins: RefCell::default(),
-        sites: Mutex::default(),
-    }
+    Fake::default()
 }
 
 #[test]
@@ -105,33 +90,30 @@ fn millwright_runs_when_bot_is_me() {
     }
 }
 
+/// The batch run mints no token of its own: each factory's site mints an
+/// agent's over that repository alone (I4 slice 14). Only the App's login
+/// is read here.
 #[test]
-fn millwright_token_is_scoped() {
+fn millwright_reads_the_apps_login_and_mints_nothing() {
     let r = fake();
-    let a = act_as(&r, &millwright(), &app()).unwrap();
-    assert!(a.token.starts_with("minted-"), "{}", a.token);
-    // The login once, then one mint as the App on the first repository's
-    // site, an agent's token over the factories' repositories and no more.
+    act_as(&r, &millwright(), &app()).unwrap();
     assert_eq!(*r.logins.borrow(), [5452597]);
-    assert_eq!(*r.sites.lock().unwrap(), [("acme/api".to_owned(), "app")]);
-    assert_eq!(r.world.sent(), 1);
-    assert_eq!(r.world.sent_by(&Actor::Ours(Scope::Agent)), 1);
-    let kept: Vec<(Covers, Scope)> = r
-        .tokens
-        .asked()
-        .into_iter()
-        .filter_map(|a| match a {
-            Asked::Keep(covers, scope) => Some((covers, scope)),
-            Asked::Forget(..) => None,
-        })
-        .collect();
-    let [(Covers::Projects { projects, .. }, Scope::Agent)] = kept.as_slice() else {
-        panic!("{kept:?}")
+    assert!(r.sites.borrow().is_empty());
+}
+
+#[test]
+fn millwright_with_no_factory_is_a_setting_missing() {
+    let r = fake();
+    let none = Millwright {
+        factories: BTreeMap::new(),
+        ..millwright()
     };
-    assert_eq!(
-        projects.as_slice(),
-        [ProjectName::new("acme/api"), ProjectName::new("acme/web")]
-    );
+    assert!(matches!(
+        act_as(&r, &none, &app()),
+        Err(industry::millwright::Stop::Settings(_))
+    ));
+    assert!(r.logins.borrow().is_empty());
+    assert!(r.sites.borrow().is_empty());
 }
 
 /// The example settings with acme-web at `tag`.

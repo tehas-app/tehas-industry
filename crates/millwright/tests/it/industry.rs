@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use rusqlite::Connection;
-use serde_json::json;
 use testing::fake_http::{Answer, Fake};
 use testing::{TestDir, write_exe};
 
@@ -78,47 +77,51 @@ fn industry() -> Industry {
         if v["query"].as_str().is_some_and(|q| q.contains("search(")) {
             return Answer::new(200, r#"{"data":{"search":{"nodes":[]}}}"#);
         }
-        // What `mw-mem ask` reads of an ask's issue: open.
-        if let Some(n) = github_reach::subject_numbers(v["query"].as_str().unwrap_or_default()) {
-            return github_reach::subjects(&n, |_| {
-                Some(github_reach::subject(
-                    "Issue",
-                    "OPEN",
-                    "2026-11-05T10:00:00Z",
-                    &[],
-                ))
-            });
-        }
-        let one = held.join(format!("held-{}.json", v["variables"]["n"]));
+        let one = held.join(format!("held-{}.json", v["variables"]["number"]));
+        let free = || {
+            let n = v["variables"]["number"].as_u64().unwrap_or(1);
+            Ok::<_, std::io::Error>(github_reach::work_item(n, &[]).to_string())
+        };
+        let text = std::fs::read_to_string(one).or_else(|_| free()).unwrap();
         Answer::new(
             200,
-            std::fs::read_to_string(one)
-                .or_else(|_| std::fs::read_to_string(held.join("free.json")))
-                .unwrap(),
+            github_reach::of_repo(&text, &v["variables"]).to_string(),
         )
     });
     std::fs::write(dir.join("api"), &fake.url).unwrap();
-    std::fs::write(dir.join("free.json"), issue(&[]).to_string()).unwrap();
     Industry { dir, _fake: fake }
 }
 
-fn issue(comments: &[serde_json::Value]) -> serde_json::Value {
-    json!({"data": {"repository": {"issue": {
-        "number": 1, "state": "OPEN", "title": "t", "body": "b", "lastEditedAt": null,
-        "labels": {"totalCount": 0, "nodes": []},
-        "timelineItems": {"pageInfo": {"hasPreviousPage": false}, "nodes": []},
-        "comments": {"pageInfo": {"hasPreviousPage": false}, "nodes": comments},
-    }}}})
+/// An open ask of f1's on issue `n`, as `mw-mem ask add` records one once
+/// GitHub says the issue is open: the sweep reads the memory alone, so the
+/// row is written here, the memory made by `mw-mem init` first. Its id.
+fn ask_on(dir: &Path, n: i64) -> String {
+    let o = script(dir, "mw-mem", &[], &["init"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let db = Connection::open(dir.join("m.db")).unwrap();
+    db.execute(
+        "INSERT INTO asks (at, industry, factory, issue, question) \
+         VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'i1', 'f1', ?1, 'split it?')",
+        [n],
+    )
+    .unwrap();
+    db.last_insert_rowid().to_string()
 }
 
 /// Alice holds issue `n` on GitHub.
 fn hold(dir: &Path, n: u64) {
-    let c = json!({
-        "databaseId": 900 + n, "author": {"login": "alice"},
-        "createdAt": "2026-11-05T10:00:00Z", "lastEditedAt": null, "editor": null,
-        "body": hold_comment("alice", "wait for the design", &[]),
-    });
-    std::fs::write(dir.join(format!("held-{n}.json")), issue(&[c]).to_string()).unwrap();
+    let c = github_reach::comment(
+        900 + n,
+        n,
+        "alice",
+        "2026-11-05T10:00:00Z",
+        &hold_comment("alice", "wait for the design", &[]),
+    );
+    std::fs::write(
+        dir.join(format!("held-{n}.json")),
+        github_reach::work_item(n, &[c]).to_string(),
+    )
+    .unwrap();
 }
 
 fn sweep_file(dir: &Path, fac: &str, text: &str) {
@@ -423,8 +426,7 @@ fn a_stop_that_is_not_a_pass_work_is_not_a_park() {
         "nor one a person holds on GitHub"
     );
     std::fs::remove_file(dir.join("held-14.json")).unwrap();
-    let o = script(&dir, "mw-mem", &[], &["ask", "add", "14", "split it?"]);
-    assert_eq!(code(&o), 0, "{}", err(&o));
+    ask_on(&dir, 14);
     assert_eq!(
         f1(&dir),
         "f1 ok | free 0, queued 1",
@@ -492,9 +494,7 @@ fn abandoned_work_is_stale() {
             "stale issue #23 last=2026-01-01T00:00:00Z by=o for=1d0h mw=2026-01-01T05:00:00Z acted on",
         ],
     );
-    let o = script(&dir, "mw-mem", &[], &["ask", "add", "14", "split it?"]);
-    assert_eq!(code(&o), 0, "{}", err(&o));
-    let aid = out(&o);
+    let aid = ask_on(&dir, 14);
     assert_eq!(
         f1(&dir),
         "f1 stale | free 0, queued 1; stale #21 #40",

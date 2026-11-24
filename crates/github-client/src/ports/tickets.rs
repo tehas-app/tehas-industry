@@ -16,11 +16,12 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use serde::Deserialize;
 use tehas_ports::{
-    ALL_MAX, AccountId, At, Blocker, BlockerState, Bound, ChangeNo, ChangeToken, CloseReason,
-    ClosedTicket, Closer, Comment, CommentId, CommitId, Cursor, Depth, Edit, Filed, Filter, Got,
-    Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkId, MarkerKey, MarkerKind, Outcome,
-    Part, Refusal, Target, TargetId, TargetName, Ticket, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketState, Tickets, Took, WebLink, Whole, Window, WithCloser, Within,
+    ALL_MAX, Account, AccountId, AccountKind, At, Blocker, BlockerState, BlueprintNo, Bound,
+    ChangeNo, ChangeToken, CloseReason, ClosedTicket, Closer, Comment, CommentId, CommitId, Cursor,
+    Depth, Edit, Filed, Filter, Got, Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkId,
+    Marker, MarkerKey, MarkerKind, Outcome, Part, Refusal, Target, TargetId, TargetName, Ticket,
+    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketState, Tickets, Took, WebLink, Whole,
+    Window, WithCloser, Within,
 };
 
 use super::issue_reads::{
@@ -33,6 +34,10 @@ use crate::encoded;
 
 /// The most items one question of several asks.
 const SEVERAL_MAX: usize = 50;
+
+/// The most issues carrying a mark `find_marked` reads, each whole: past
+/// it the read is `Unread(Cut)`, so a look for a marker has a bounded cost.
+pub(crate) const FIND_MARKED_MAX: u32 = 200;
 
 /// The most pages a list or a history reads before it says it cannot be
 /// read whole.
@@ -1322,6 +1327,106 @@ impl Items {
             .map(Whole::new)
     }
 
+    /// `Tickets::find_marked` (I4 slice 21): the issues carrying `mark`,
+    /// open, closed or both as `open` asks, listed whole to
+    /// `FIND_MARKED_MAX`, then each read whole as its blueprint, its body
+    /// and every comment, since ticket and blueprint are one item on
+    /// GitHub. A ticket is kept when a marker of `kind` and `key` stands in
+    /// its body or a comment that is ours (`vouched`): written by the
+    /// factory's own account and unedited, or last edited by it or by an
+    /// account of Triage standing or higher. A marker anyone else wrote,
+    /// or that anyone else last edited, is never ours. One question for the list, a page a
+    /// hundred, then one a ticket and a page of its comments: a caller asks
+    /// it only to settle a write that may have been made.
+    ///
+    /// Any read that fails is the answer: a ticket not read is never left
+    /// out. More issues than `FIND_MARKED_MAX` carrying the mark is
+    /// `Unread(Cut)` with none read; so is one past `ALL_MAX` comments
+    /// whose body holds no marker of ours, since its comments cannot be
+    /// read whole.
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
+    )]
+    fn find_marked_of(
+        &mut self,
+        mark: &Mark,
+        kind: &MarkerKind,
+        key: &MarkerKey,
+        open: Option<bool>,
+    ) -> Got<Whole<TicketKey>> {
+        let mut filter = Filter::default();
+        filter.open = open;
+        filter.carrying = vec![mark.clone()];
+        let bound = Bound::new(FIND_MARKED_MAX).ok_or(MALFORMED)?;
+        let listed = self.settled(|me| me.list_of(&filter, bound))?;
+        let holds = |markers: &[Marker]| {
+            markers
+                .iter()
+                .any(|m| m.kind() == *kind && m.key().as_ref() == Some(key))
+        };
+        let mut found = Vec::new();
+        for digest in listed.into_items() {
+            let no = BlueprintNo::new(number(&digest.key)?).ok_or(MALFORMED)?;
+            let read = match self.settled(|me| me.blueprint_of(no, Depth::All)) {
+                Ok(read) => read,
+                // Past `ALL_MAX` comments: its body may still vouch for it.
+                Err(o) if o == CUT => {
+                    let body = self.settled(|me| me.blueprint_of(no, Depth::Cut { notes: 0 }))?;
+                    if holds(&body.markers)
+                        && self.vouched(body.author.as_ref(), body.editor.as_ref())?
+                    {
+                        found.push(digest.key);
+                        continue;
+                    }
+                    return Err(CUT);
+                }
+                Err(o) => return Err(o),
+            };
+            let mut is_marked =
+                holds(&read.markers) && self.vouched(read.author.as_ref(), read.editor.as_ref())?;
+            for c in read.comments.items.iter().filter(|c| holds(&c.markers)) {
+                if is_marked {
+                    break;
+                }
+                is_marked = self.vouched(c.author.as_ref(), c.editor.as_ref())?;
+            }
+            if is_marked {
+                found.push(digest.key);
+            }
+        }
+        Ok(Whole::new(found))
+    }
+
+    /// Whether a text by `author`, last edited by `editor`, is ours to
+    /// trust (the lead's ruling on I4 slice 21): written by the factory's
+    /// own account (`AccountKind::Ours`, the App's bot by its type and
+    /// numeric id) and unedited, or last edited by that account or by one
+    /// whose standing on the project (`Identity::standing`, the one rule of
+    /// who may act) is Triage or higher. Anyone else's edit, or an editor
+    /// with no id, makes it not ours; so does one GitHub names no
+    /// permission of. Any other standing that cannot be read is the answer.
+    fn vouched(&mut self, author: Option<&Account>, editor: Option<&Account>) -> Got<bool> {
+        let ours = |a: &Account| a.kind == AccountKind::Ours;
+        if !author.is_some_and(ours) {
+            return Ok(false);
+        }
+        match editor {
+            None => Ok(true),
+            Some(e) if ours(e) => Ok(true),
+            Some(e) => match &e.id {
+                None => Ok(false),
+                // An account GitHub names no permission of on the project
+                // has none.
+                Some(id) => match tehas_ports::Identity::standing(&mut self.h, id) {
+                    Ok(standing) => Ok(standing >= tehas_ports::Standing::Triage),
+                    Err(Outcome::NotFound) => Ok(false),
+                    Err(o) => Err(o),
+                },
+            },
+        }
+    }
+
     /// One issue's parts or blockers, by its own question.
     fn parts_node(&mut self, key: &TicketKey, fields: &str) -> Got<PartsNode> {
         let n = number(key)?;
@@ -1489,12 +1594,12 @@ impl Tickets for Items {
 
     fn find_marked(
         &mut self,
-        _mark: &Mark,
-        _kind: &MarkerKind,
-        _key: &MarkerKey,
-        _open: Option<bool>,
+        mark: &Mark,
+        kind: &MarkerKind,
+        key: &MarkerKey,
+        open: Option<bool>,
     ) -> Got<Whole<TicketKey>> {
-        self.not_yet()
+        self.answer(|me| me.find_marked_of(mark, kind, key, open))
     }
 
     fn kinds(&mut self) -> Got<Whole<Kind>> {
@@ -1535,8 +1640,9 @@ impl Tickets for Items {
         self.not_yet()
     }
 
-    fn delta(&mut self, _from: Option<&Cursor>, _bound: Bound) -> Got<TicketDelta> {
-        self.not_yet()
+    /// The issues GitHub last saw change since the cursor (`deltas`).
+    fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
+        self.answer(|me| me.ticket_delta(from, bound))
     }
 
     /// GitHub's page for a new issue of the project, with the title and

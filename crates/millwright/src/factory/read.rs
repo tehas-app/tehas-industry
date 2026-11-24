@@ -318,7 +318,7 @@ pub fn park_comment(issue: &Value) -> String {
         .flatten()
         .rfind(|c| {
             let b = c["body"].as_str().unwrap_or("");
-            b.contains("pi-rukas:handoff") || b.contains("cycle stopped")
+            github_client::ports::names_handoff(b) || b.contains("cycle stopped")
         })
         .map_or_else(
             || "none".to_owned(),

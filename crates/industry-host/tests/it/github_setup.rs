@@ -481,7 +481,7 @@ fn check_lists_missing_repos_with_link() {
     assert!(lines.contains("example-org-industry[bot]"), "{lines}");
     assert!(lines.contains("example-org/acme-web: ok"), "{lines}");
     assert!(lines.contains("example-org/settings: ok"), "{lines}");
-    assert!(lines.contains("tehas-app/tehas: ok"), "{lines}");
+    assert!(lines.contains("tehas-app/tehas-factory: ok"), "{lines}");
     assert!(lines.contains("tehas-app/tehas-industry: ok"), "{lines}");
     assert!(
         lines.contains(
@@ -514,16 +514,16 @@ fn check_lists_a_public_release_repository_as_needing_no_installation() {
         r#"{"slug":"example-org-industry","permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"read"}}"#,
         "",
     )
-    // A stranger sees tehas-app/tehas, and the installation lookup there
+    // A stranger sees tehas-app/tehas-factory, and the installation lookup there
     // would be a 404: it must not be asked.
     .on(
-        "GET https://api.github.com/repos/tehas-app/tehas\n",
+        "GET https://api.github.com/repos/tehas-app/tehas-factory\n",
         0,
-        r#"{"full_name":"tehas-app/tehas","private":false,"has_issues":true,"archived":false,"default_branch":"main"}"#,
+        r#"{"full_name":"tehas-app/tehas-factory","private":false,"has_issues":true,"archived":false,"default_branch":"main"}"#,
         "",
     )
     .on(
-        "/repos/tehas-app/tehas/installation",
+        "/repos/tehas-app/tehas-factory/installation",
         22,
         "",
         "curl: (22) The requested URL returned error: 404",
@@ -540,7 +540,7 @@ fn check_lists_a_public_release_repository_as_needing_no_installation() {
         github_setup::check(&r, &s, &l.settings(), &answers().settings_url, &secrets).unwrap();
     let lines = report.lines.join("\n");
     assert!(
-        lines.contains("tehas-app/tehas: ok (public, no installation needed)"),
+        lines.contains("tehas-app/tehas-factory: ok (public, no installation needed)"),
         "{lines}"
     );
     // Industry's own repository is private on the fake: still looked up.
@@ -1152,7 +1152,7 @@ fn setup_makes_a_factory_app_with_its_key_in_the_factorys_layer() {
     // Only the factory's repositories are checked.
     assert!(all.contains("example-org/acme-web: ok"), "{all}");
     assert_eq!(r.count("/repos/example-org/settings/installation"), 0);
-    assert_eq!(r.count("/repos/tehas-app/tehas/installation"), 0);
+    assert_eq!(r.count("/repos/tehas-app/tehas-factory/installation"), 0);
     for bad in ["BEGIN", SECRET, &b64(KEY)] {
         assert!(!all.contains(bad), "{all}");
     }

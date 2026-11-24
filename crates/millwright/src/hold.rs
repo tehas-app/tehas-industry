@@ -1,46 +1,41 @@
-//! A person's hold on an issue, as GitHub shows it (spec
+//! A person's hold on an issue, as the ticket shows it (spec
 //! `docs/specs/2026-11-05-ticket-state.md`, "Holds"): a comment that carries
 //! the project marker [`queue::ticket::HOLD`] (`queue::ticket::is_hold`),
 //! live until `tehas:ready` is added after it. One whose rest does not read
 //! holds too. The millwright reads it here, not in industry's store, so a hold
 //! stands without industry too.
 //!
-//! The rule is `queue::ticket::hold_live`, the one the workshop reads holds with;
-//! this only turns millwright's [`Issue`] into its inputs, reading each
-//! comment's markers through the adapter's words until the millwright reads
-//! WorkItem (I4, slice 14).
+//! The rule is `queue::ticket::hold_live`, the one the workshop reads holds
+//! with; this only gives it the comments and the approvals of a
+//! `WorkItem`, whose markers the adapter's reader took out of each text
+//! (1.0's hold comments too, as `industry:hold`).
 
-use chrono::DateTime;
 use queue::ticket::{self, Hold, Said};
-use tehas_ports::{MarkName, Marker};
+use tehas_ports::{Happened, WorkItem};
 
-use crate::facts::{EventKind, Issue, READY};
+use crate::facts::{self, APPROVE};
 
-/// The issue's live hold, or `None`. An `Err` when a time on a hold comment
-/// does not read: the caller treats that as held (rule 2), since a hold whose
-/// time is unknown cannot be shown to be released.
-pub fn live(issue: &Issue) -> Result<Option<Hold>, String> {
-    let name =
-        MarkName::new(ticket::HOLD).map_err(|_| format!("{} is no mark name", ticket::HOLD))?;
-    let mut read: Vec<(u64, &str, Vec<Marker>, String)> = Vec::new();
-    for c in &issue.comments {
+/// The issue's live hold, or `None`.
+pub fn live(item: &WorkItem) -> Option<Hold> {
+    let read: Vec<(u64, String, &[tehas_ports::Marker], &str)> = facts::comments(item)
+        .iter()
         // A hold edited by someone else is not the person's word any more,
         // as the workshop reads it.
-        if c.editor.as_ref().is_some_and(|e| *e != c.author) {
-            continue;
-        }
-        let (markers, body) = github_client::legacy::read(&c.body, &[&name]);
-        if !ticket::is_hold(&markers) {
-            continue;
-        }
-        let at = seconds(&c.at).ok_or_else(|| {
-            format!(
-                "#{}: the time of hold comment {} does not read: {:?}",
-                issue.number, c.id, c.at
+        .filter(|c| {
+            c.editor
+                .as_ref()
+                .is_none_or(|e| Some(e) == c.author.as_ref())
+        })
+        .filter(|c| ticket::is_hold(&c.markers))
+        .map(|c| {
+            (
+                secs(c.created.secs()),
+                facts::login(c.author.as_ref()),
+                c.markers.as_slice(),
+                c.body.as_str(),
             )
-        })?;
-        read.push((at, c.author.as_str(), markers, body));
-    }
+        })
+        .collect();
     let comments: Vec<Said<'_>> = read
         .iter()
         .map(|(at, author, markers, body)| Said {
@@ -50,15 +45,16 @@ pub fn live(issue: &Issue) -> Result<Option<Hold>, String> {
             body,
         })
         .collect();
-    // A ready whose time does not read releases nothing: fewer releases only
-    // hold more.
-    let ready_at = issue
-        .events
+    // A ready with no time releases nothing: fewer releases only hold more.
+    let ready_at = item
+        .ticket
+        .history
+        .items
         .iter()
-        .filter(|e| e.kind == EventKind::Labeled(READY.into()))
-        .filter_map(|e| seconds(&e.at))
+        .filter(|e| e.what == Happened::Marked(APPROVE))
+        .filter_map(|e| e.at.map(|t| secs(t.secs())))
         .max();
-    Ok(ticket::hold_live(&comments, ready_at))
+    ticket::hold_live(&comments, ready_at)
 }
 
 /// One line for the report: `held #<n> by=<login> <reason>`.
@@ -66,7 +62,7 @@ pub fn line(number: u64, hold: &Hold) -> String {
     format!("held #{number} by={} {}", hold.by, hold.reason)
 }
 
-fn seconds(at: &str) -> Option<u64> {
-    let t = DateTime::parse_from_rfc3339(at).ok()?.timestamp();
-    u64::try_from(t).ok()
+/// A time before the epoch is the epoch.
+fn secs(t: i64) -> u64 {
+    u64::try_from(t).unwrap_or(0)
 }

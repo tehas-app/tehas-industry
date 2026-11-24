@@ -39,6 +39,9 @@
 //! Slice 10: `code_host_writes`, the code host's writes on slice 4's
 //! handle, telling the same cache of each write; `Site::code_host_writes`
 //! and a pass's reach it.
+//! Slice 14: `deltas`, the tickets', blueprints' and changes' deltas from
+//! a cursor of the adapter's own, for the millwright's index; `Handles`
+//! gives a consumer the board, identity, blueprints and ticket writes.
 //! Slice 13, the loop: `Program`, the ledger, notices and tokens one
 //! program's sites share, each site keeping GitHub's health in that
 //! ledger; `off_runtime`, the bridge for a consumer that holds its sites
@@ -54,6 +57,9 @@
 //! with `holds_marker` and `same_title` for their checks. The operator is
 //! never ours: `AccountKind::Ours` is the App's bot account, by its type
 //! and numeric id, and nothing the operator's credential reads or makes.
+//! Slice 21: `Tickets::find_marked`, and `OM`, the caller of `industry om`,
+//! which files field reports through the ticket writes; `handoff`, the
+//! reading of pi-rukas's handoff marker, which is no port marker.
 //!
 //! Slice 22b: `command_site` and `on_own_runtime`, the site and the bridge
 //! of a program that runs and exits (a host command, the fleet's laptop
@@ -80,6 +86,11 @@ mod callers;
 mod code_host;
 // The code host's writes (slice 10).
 mod code_host_writes;
+// The three deltas: tickets, blueprints and changes since a cursor (slice
+// 14).
+mod deltas;
+// pi-rukas's handoff marker, read as industry's own (slice 21).
+mod handoff;
 mod identity;
 mod issue_reads;
 mod keyring;
@@ -116,7 +127,9 @@ pub(crate) use wire::Fault;
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
 pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime};
-pub use callers::{ENGINEER, FILE_ISSUE, FLEET, HOST, LOOP, MILLWRIGHT};
+pub use callers::{ENGINEER, FILE_ISSUE, FLEET, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM};
+pub use deltas::{Of as DeltaOf, resume_cursor};
+pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
 pub use site::{Program, Reach, app_site, command_site, operator_site};
 

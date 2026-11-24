@@ -1297,6 +1297,42 @@ No public name of the surface changes. `file_issue::Tracker`,
 are in `retired.names`. No `factory-api` item changes, so the end-to-end
 tests are not affected.
 
+### om's field reports file through tehas's ports
+
+`industry om intake` reads, files and raises field reports through
+tehas's ports (I4 slice 21), as the App's agent (`Actor::Ours(Scope::Agent)`),
+one pass a write over the adapter's GitHub site of the factory's
+repository, built on the host programs' `github_client::ports::Program`
+as the loop's sites are. A write that may have been made is looked for by
+`Tickets::find_marked` (the issues carrying `om`, open or closed, whose
+text or a comment holds om's marker of that fingerprint) and, when that
+finds none, by a search of the fingerprint's text among the issues
+carrying `om`. An issue is filed with `TicketWrites::file`, its labels
+made first with `ensure_mark`; an elevation is a `note` and a `mark`. The
+marker is the adapter's to write, `<!-- tehas-om fingerprint=<fingerprint> -->`
+as 1.0 wrote it, so the issues 1.0 filed are found by it and never filed
+again. The labels, the marker's text and om's state file are unchanged.
+What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The look for a pending write | behaviour | Operators. Before, the om issues were listed (open and closed) and one whose body held the marker's text anywhere, by anyone, was the filing. Now the App's bot account is read first (`Identity::me`), and the adapter reads each om issue whole, its text and every comment: a marker it reads there is the filing only in a text or comment written by the App's bot (its type and numeric id), unedited or last edited by the bot or by an account whose standing on the repository is Triage or higher (read through the adapter's identity, by the one rule of who may act). A marker in a quote or code, one a person wrote, or one in a text anyone else last edited, even an edit that kept the marker, is not; nor is one edited by an account GitHub names no permission of. Past 200 issues carrying `om`, or in an issue past 1000 comments whose text holds no marker of ours, that read is cut (`Unread(Cut)`), and om then reads the newest updated om issues made since the write began, less an hour for the clocks, for the marker in their text. When neither finds one, a search for the fingerprint stands beside them: a hit is the filing only when it carries `om`, is the App's bot's own text by the same rule, and holds `tehas-om fingerprint=<fingerprint>` as visible text (the draft's own marker, escaped by the neutral pass, as 1.0's bodies hold it). Of several, the lowest number is the filing. A failure of any read files nothing, and the write stays pending |
+| The labels | behaviour | Operators. Before, the labels were asked for on the filing and GitHub made those missing. Now each is made first if it is missing (`ensure_mark`, its name alone, so a colour or text a person gave it is kept), then asked for on the filing or put on after the note. A label that cannot be made fails the write before anything else is sent |
+| A draft whose text holds a marker after the neutral pass | behaviour | Operators. A title or text that still holds a marker of tehas or industry (in a fence the pass keeps as written) is skipped and said once (`skipped: the text holds a marker of tehas's or industry's`), with nothing sent; that version of the file is recorded, so a later pass does not say it again. Before, it was filed, and the marker in it read as the factory's |
+| An elevation's writes | behaviour | Operators. The label is made and put on first, then the note with the marker: a pass that fails after the label tries again with no second note. Before, the comment went first, then the label |
+| The words of a failure | log line | Operators. `<factory>: <file>: open the issue: <outcome>`, `raise the issue: <outcome>` or `the search for its marker: <outcome>`, in our words, never GitHub's text |
+| GitHub's tokens and budgets | behaviour | Operators. Each factory's site mints its own agent token over its repository alone, kept in memory for the run. The reads spend GitHub's GraphQL budget, and a spent budget or an outage is held in the ledger under the parent of `om intake`'s `--state`, said once on stderr. That is the loop's ledger, shared with it, only when both `--state` folders are parts of the same state root, as the units set them (`/var/lib/industry/state/<part>`) |
+
+The concierge and the wizard do not move in 2.0: they read GitHub as a
+stranger, or with the wizard's given token, as in 1.x, through
+github-client's `anonymous` reads, with the concierge's gate reserve
+unchanged. Nothing a visitor or an operator sees changes there (a written
+departure until 2.1, in docs/architecture.md).
+
+No public name of the surface changes. `om::Github` goes; it is in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests
+are not affected.
+
 ### A question of a kind industry does not know reads by its text
 
 tehas may add a kind of question in 2.x (a plugin's answers, under an
@@ -1316,6 +1352,105 @@ Both enums are `#[non_exhaustive]`. What that changes:
 
 No name leaves the surface. `variant factory::QuestionKind::Unknown` is
 added to it.
+
+### tehas's repository is `tehas-app/tehas-factory`
+
+The owner renamed tehas's repository. It was
+`tehas-app/tehas` and is `tehas-app/tehas-factory` now. The product and
+the `tehas` command keep their names. GitHub redirects the old name only
+until it is used again, so industry's own code names the new one
+everywhere. A host's settings may still name the old one: the backend's
+`release_repo` is refused (the owner's call), and every other setting
+that names it loads with a note.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[backend] release_repo` defaults to `tehas-app/tehas-factory`. An explicit `tehas-app/tehas`, in any case, is refused with 78 by `industry settings check` and every command that loads the settings, and the line names the new name: `industry.toml: backend release_repo "tehas-app/tehas" is tehas's old name; it is "tehas-app/tehas-factory" now`. No rewrite turns it into the new name: the host's settings repository changes it in a pull request of its own | `setting` (its default, and a value refused) | Hosts' `industry.toml` |
+| A factory's `TEHAS_REPO`, `[backend] platform` (a clone of the old name), `[concierge.factory.*] repo`, `[patrol] targets` and `[[skills]] repo` that name `tehas-app/tehas`, in any case, still load, each with a note every command that loads the settings says: `factories/<name>/instance.env: TEHAS_REPO "tehas-app/tehas" names tehas's old repository; it is "tehas-app/tehas-factory" now, and GitHub redirects the old name only until it is used again`. The factory whose own project is tehas is the one most likely to name it | `setting` (a note) | Hosts' settings repositories |
+
+Not on the list, all internal: the host's front and `cargo xtask tehas`
+download from the same constant, `settings::RELEASE_REPO_DEFAULT`, in
+place of copies of their own (`front::REPO` and `xtask::REPO` go).
+Release asset names, install flags, `vendor/tehas`, `cargo xtask tehas`
+and industry's own repository and schema ids keep their names. No
+`factory-api` item changes, so the end-to-end tests are not affected.
+
+### The millwright's batch run, its index and `held` go through tehas's ports
+
+The batch run (`industry millwright`) reads and writes each factory
+through tehas's ports (I4 slice 14), as the App's agent
+(`millwright::BATCH`, `Actor::Ours(Scope::Agent)`), on the adapter's site
+of that factory's repository: the parked issues are `Tickets::list` of
+the open tickets carrying `needs-human-attention`, each one is read whole
+(`Board::work_item` with every note and event, `Unread(Cut)` past 1000),
+who may answer is `Identity::account_by_login` with a standing of `Write`
+or above, and the decision is `TicketWrites::note` with its markers
+beside the text, then `mark` or `unmark` of the escalation. The tickets
+index is fed by three deltas (`Tickets::delta`, `Blueprints::delta`,
+`CodeHost::delta`, with the pull requests' conversation comments), each
+from its own stored cursor. `held`, which `reserved` and the sweep ask,
+reads `Board::work_item` as the operator's `gh` login (`Actor::Operator`,
+on slice 12's `operator_site`). The markers are read and written by the
+adapter: the factory's park (`Marker::Park`), millwright's decision
+(`Marker::Millwright`) and its question's mark (`Marker::Project` of
+`industry:asked`), in the forms 1.0 wrote them, so a comment 1.0 wrote
+reads the same. What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The tickets index | state file | Operators. Schema 2 keeps a comment by the site's id within its project, its text without our markers, its park sig and decision word from its markers, and its author's kind and id beside the login. An index of schema 1 is brought over in place when the next run opens it: each comment's id as text, its stored text read again through the adapter's reader of markers, its author of kind `legacy` (told by login for one release), and the three deltas started from 1.x's two times, everything of those seconds read again, at most 500 changes a delta a run; the run's index line says `; more next run` until they are through. A 1.x binary does not read schema 2: going back to 1.x is deleting the index, which 1.x then reads again from GitHub |
+| An index still reading its history | output | The millwright's agent. While the last sync left more to read (an index brought over, or a busy factory), `millwright-decisions` and `millwright-inbox` say `industry-mcp: <factory>: millwright's tickets index is still reading this factory's history; these records may be partial` on stderr, never a silent partial answer |
+| Whose a stored comment is | behaviour | Operators. The index and the mcp verbs take millwright's decisions as the App's account (`ours`) and the factory's parks as the App's, or as the factory's own App's bot account, by its Bot kind and the id millwright's run read for it by login once a run, which the index keeps for its readers (the mcp verbs read no GitHub); with no id known no comment is that bot's; a login decides only for a comment brought over from 1.x |
+| A busy list of comments | behaviour | Operators. The two deltas read one list of comments, by time, from where the last read ended. Comments of the other kind, and one whose address names no item of this project (a renamed or moved repository, said once), are passed over and the mark moves past them, so a busy list never stalls a delta; a list cut by the most pages a read takes says `more`, and a read that gave nothing says no more and reads on next time. A comment edited while the list is read is read where it moved to. The pull requests are read oldest updated first from the page the last read got to, so neither a pull request opened meanwhile nor a history of more than 10,000 fails the delta |
+| The index's pull requests | behaviour | The model. A pull request is kept with its title, its marks and how it ended, not its text: the code host's delta reads digests. Its conversation comments are kept, as before |
+| `millwright-decisions` and `millwright-inbox` | output | The millwright's agent and Obeya's readers of the MCP verbs. A comment's `comment` and `id` are the site's id as a JSON string (`"70"`), where they were a number. A decision's action is the index's `decision` column, the word of millwright's marker; the words a comment shows are its text without markers. An index of schema 1 is refused (`millwright's tickets index of an older schema; its next run reads it again`) until millwright's next run |
+| Which comments are millwright's | behaviour | Operators. Its decisions and questions count only from the App's own account (`AccountKind::Ours`: GitHub types it `Bot` and its id is the App's bot account's, read by `Identity::me` at the start of each factory's run), never by login. A factory with an App of its own has its bot account read by login once a run (`Identity::account_by_login`), and its parks count only from a `Bot` of that id; one that is not a bot account stops the run |
+| Where a marker stands | behaviour | Operators. The adapter's reader takes a wrapped marker wherever it stands outside a quote and code: millwright's decision on a later line of its own comment counts, a park written inline counts, a quoted one does not, and a marker of millwright's that does not read still makes the comment millwright's. Before, the decision was the first line alone and a park a line of its own. Obeya reads the same way: an ask on a later line is an ask |
+| The escalation's mark | behaviour | Operators. The run puts `tehas:millwright-escalated` on by `mark` alone, and sets up no label on the way (the industry lead's ruling on #1708): a label that cannot be set up never blocks an escalation or a question. Before, the run made that label with its colour and text first. Where the label is missing, GitHub makes it as the mark is put on, with no colour and no text; the factory's labels are set up as tehas's table has them where a factory is made or adopted, never per escalation |
+| A decision's text holding a marker | behaviour | Operators. A text the model wrote that still holds a marker of tehas's or industry's in any form, after its HTML comments are shown, is refused by the adapter before any request (`Refused(Invalid)`), and the run fails there |
+| Who may answer | behaviour | Operators. A candidate's standing is `Write`, `Maintain` or `Admin`; `Triage` is not. A custom role GitHub gives no evidence for fails the run, as an unknown permission word did |
+| The words of a failure | log line | Operators. `<repo>#<n>: <outcome>` and `the tickets' changes: <outcome>` in our words, never GitHub's text; what each factory's site met is said once at the end of its run, `<factory>: the board: <outcome> (<n> calls)` |
+| GitHub's tokens | behaviour | Operators. Each factory's site mints its own agent token over that repository alone, where one token over all the factories' repositories was minted; `act_as` reads the App's login alone |
+| `held`'s login | output | `scripts/reserved` and the sweep. `held #<n> by=<login>` names the login folded, lower case, as the ports fold every account |
+
+No public name of the surface changes; the surface generator reads the
+millwright's marker forms from tehas's vendored table now. The batch run's
+`GitHub` trait over `Gh`, `facts::Issue`, `EventKind`, the issue read's
+queries, `make_label`, the marker text readers of the millwright, the mcp
+verbs and Obeya go; they are in `retired.names`. No `factory-api` item
+changes, so the end-to-end tests are not affected.
+
+### The release tracker and an ask's subjects go through tehas's ports
+
+The millwright's `release` verbs and `mw-mem ask`'s reads of an ask's issue
+and pull request go through tehas's ports (I4 slice 15), as the operator's
+own `gh` login (`Actor::Operator`, on slice 12's `operator_site`), the site
+made when a verb first reaches GitHub. The tracking issue is read by
+`Blueprints::blueprint` and written by `BlueprintWrites::edit` held to the
+revision it was read at; its parts are what `Tickets::what_are` says each
+number is, read by `several`, `parts` and `CodeHost::changes`; the merged
+pull requests are `changes` of the merged since a time; the tags and
+releases are `latest_release`, `release`, `resolve_tag` and `recent_tags`.
+An ask's issues are `what_are`, then `several`, and its pull
+requests `changes`, each number with its own answer. What going through the
+ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| An edit of the tracker | behaviour | Operators and the millwright's agent. `take`, `drop`, `tick` and `shipped` hold each edit to the text they read: an edit someone made before the adapter's read for the write (`Conflict(Changed)`) is read again, the edit planned again from the new text, and tried once more; a second loss stops the verb, exit 1, `millwright: #<n> changed while it was edited, twice: nothing written; run the verb again`, nothing written and nothing logged. This narrows the overwrite, it does not close it: GitHub takes no condition with the write (no If-Match), so a person's edit in the moment between the adapter's read and its write is still written over. An edit whose answer was lost (sent, no answer that reads) says it may have been written, exit 1, nothing logged; the run again finds it done (`#<n> is already a part`, `#<n> is already moved out of #<t>`), exit 0, and logs it. Before, an edit wrote over whatever the issue held, and a `drop` of a part already moved out was refused |
+| `shipped` | behaviour | Operators. The done parts are ticked, moved under `## Shipped in <tag>` and the tracker renamed in one edit, where it was three writes (the ticks, the body, the title), any of which could fail after another had written |
+| More than 200 merged pull requests | behaviour | Operators and the millwright's agent. `show` reads the pull requests merged since the last release whole, at most 200. Past it, the line `untracked not-read: more than 200 merged since <tag> (<n> in all)`, or `more pull requests changed since <tag> than one read of the code host takes` when even a count of 1000 does not read, and a list that moved while it was read twice says so; each is said in place of the untracked lines, and the parts' verdict and its exit stand. Before, the list was cut at 200 and the rest not said. `--since <tag>` starts at the tag's release, or, with none published, when the tag itself was made; a lightweight tag with no published release has no time to start from and fails |
+| The latest release | behaviour | Operators. The newest release made that is published and no prerelease, read from the list of releases a page of a hundred at a time, as GitHub's own latest; before, from the newest twenty alone, and none past them |
+| A tag's age | behaviour | Operators and the millwright's agent. A tag's age is when the tag was made, as tehas's port says (`Tag.at`, Decided 128): the adapter reads an annotated tag's tagger date from the tag object and never a commit's date, so an annotated tag made just now on an old commit is pending, not stuck. A lightweight tag has no time of its own: `not-read <tag>: no time of its own (a lightweight tag), so its age is not known`, exit 2, never stuck; 1.x took its commit's date. The line says `<tag>: <n> min old`. The tag and its release are two reads, the tag first, so a release published between them is read as published; the newest tag is the newest made, of every tag (the adapter reads them all, up to 1000, since GitHub pages them by their commits' dates), and a named tag is read by its name and dated from the same whole list whatever its age; past 1000 tags a tag's age is `not-read`, never stuck |
+| A missing tag | output | Operators. `tag       not-read the tag <tag>: no such tag`, or `the newest tag: no such tag`, where it said `<repo> has no tag <tag>` |
+| A part's state | behaviour | Operators. An issue's open closing pull request is the open one of the lowest number among those whose closing references name it, where it was the first of three GitHub gave; its sub-issues are its parts in this repository; `blocked` and `queued` are the block and approve marks. A taken number that is neither an issue nor a pull request stops `take`, exit 1 |
+| An ask's subject | output | Operators and the workshop's deck. A retired ask's line says `issue #<n> is closed` and `pull request #<n> is merged` (lower case), where it said `CLOSED` and `MERGED`; a waiting issue is named by the mark as the site spells it; a number that is nothing reads `not found, or not visible to this actor`. An issue updated after the answer is compared by time, not by text; an answer's time that does not read is never settled |
+| The words of a failure | log line | Operators. `millwright: <what>: <outcome>` in the ports' words, never GitHub's text |
+
+No public name of the surface changes. `TrackerGh`, the tracker's queries,
+`impl Subjects for Gh` and the subjects' query and its parse go; they are in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests are
+not affected.
 
 ### The host's releases, tags and tarballs are read through tehas's ports
 
@@ -1395,9 +1530,7 @@ the names, writes the surface again, adds the names to `retired.names`
 and moves its row into a section of its own above. The plan's I9, "What
 tehas 2.0 removes", has the whole list and the order.
 
-| Change | Kind | Readers |
-| --- | --- | --- |
-| `[backend] release_repo` defaults to `tehas-app/tehas-factory`, after tehas renames its repository. `industry upgrade` rewrites an explicit `tehas-app/tehas` to the new name and says so, and `cargo xtask config-check` shows it. A configuration that names the old repository is not refused | `setting` (its default) | Hosts' `industry.toml` |
+None at present.
 
 ## Appendix: notes from the first draft
 

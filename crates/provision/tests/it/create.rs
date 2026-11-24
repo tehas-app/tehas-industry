@@ -75,7 +75,7 @@ struct Fake {
     code: Code,
 }
 
-/// `tehas-app/tehas` on tehas's fake site, private to a stranger as the
+/// `tehas-app/tehas-factory` on tehas's fake site, private to a stranger as the
 /// 1.x tests had it, so a release is read as the App with a token; and a
 /// fault every call of one method answers, if any.
 struct Code {
@@ -86,7 +86,7 @@ struct Code {
 impl Default for Code {
     fn default() -> Code {
         Code {
-            world: World::new().named("tehas-app/tehas").private(),
+            world: World::new().named("tehas-app/tehas-factory").private(),
             fault: RefCell::default(),
         }
     }
@@ -346,7 +346,7 @@ impl Runner for Fake {
         repo: &str,
         _reach: provision::github::Reach,
     ) -> Result<Arc<dyn Site>, String> {
-        assert_eq!(repo, "tehas-app/tehas");
+        assert_eq!(repo, "tehas-app/tehas-factory");
         let site = FakeSite::new(&self.code.world);
         Ok(match *self.code.fault.borrow() {
             Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
@@ -1043,7 +1043,7 @@ impl Dirs {
 
     fn release(&self) -> settings::Settings {
         self.with(settings::Source::Release {
-            repo: "tehas-app/tehas".to_owned(),
+            repo: "tehas-app/tehas-factory".to_owned(),
         })
     }
 
@@ -1742,7 +1742,7 @@ fn fresh_release_machine() -> Fake {
     fake
 }
 
-/// The release v1.0.0 of tehas-app/tehas on the fake code host, carrying
+/// The release v1.0.0 of tehas-app/tehas-factory on the fake code host, carrying
 /// `files`, each holding its own name.
 fn publish(fake: &Fake, files: &[String]) {
     let files: Vec<(&str, &[u8])> = files.iter().map(|f| (f.as_str(), f.as_bytes())).collect();
@@ -1806,7 +1806,7 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
     );
     let download = said
         .iter()
-        .position(|l| l == "download tehas v1.0.0 from tehas-app/tehas")
+        .position(|l| l == "download tehas v1.0.0 from tehas-app/tehas-factory")
         .expect("the download said");
     assert!(
         said.iter()
@@ -2731,7 +2731,7 @@ fn a_release_read_that_fails_touches_no_machine() {
     *fake.code.fault.borrow_mut() = Some((Op::CodeHost(CodeHostOp::Release), Fault::SignedOut));
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.contains("tehas-app/tehas") && e.contains("no longer good"),
+        e.contains("tehas-app/tehas-factory") && e.contains("no longer good"),
         "{e}"
     );
     assert!(

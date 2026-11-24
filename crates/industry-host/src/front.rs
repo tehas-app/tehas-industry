@@ -14,9 +14,6 @@ use std::path::{Path, PathBuf};
 use provision::create::Runner;
 use provision::layout::Layout;
 
-/// Where tehas's releases are.
-pub const REPO: &str = "tehas-app/tehas";
-
 /// The command a person types.
 pub const PROGRAM: &str = "tehas";
 
@@ -164,7 +161,7 @@ fn fetch<R: Runner>(r: &R, dir: &Path, pin: &Pin) -> Result<(), String> {
     let what = format!("download the front of tehas {}", pin.tag);
     let got = provision::github::download_release(
         r,
-        REPO,
+        settings::RELEASE_REPO_DEFAULT,
         &pin.tag,
         std::slice::from_ref(&pin.file),
         &part,

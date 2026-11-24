@@ -380,7 +380,7 @@ impl Items {
     /// `Blueprints::blueprint`: one question for the issue and its first
     /// page of comments, one for each page after, and one to read the
     /// issue again after more than one page.
-    fn blueprint_of(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
+    pub(crate) fn blueprint_of(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         let n = no.get();
         let take = Take::of(depth);
         let vars = project_vars(self, Some(n));
@@ -504,7 +504,9 @@ impl Blueprints for Items {
         self.not_yet_blueprints()
     }
 
-    fn delta(&mut self, _from: Option<&Cursor>, _bound: Bound) -> Got<BlueprintDelta> {
-        self.not_yet_blueprints()
+    /// The issues and their comments GitHub last saw change since the
+    /// cursor (`deltas`).
+    fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
+        self.answer(|me| me.blueprint_delta(from, bound))
     }
 }

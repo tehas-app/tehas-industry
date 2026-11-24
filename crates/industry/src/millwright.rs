@@ -1,8 +1,10 @@
 //! `industry millwright`: one run of millwright over the factories it decides
 //! for (spec, "Millwright"). Millwright acts as the industry's GitHub App,
-//! the account the factories post as too: its login is `GET /app`, its token
-//! an installation token narrowed to the factories' repositories. Comments
-//! are told apart by marker, not by author. Its gateway key comes from
+//! the account the factories post as too: its login is `GET /app`. It reads
+//! and writes each factory through the adapter's site of that repository,
+//! as the App's agent (`millwright::BATCH`, I4 slice 14), whose
+//! token the adapter mints narrowed to that one repository. Comments are
+//! told apart by marker, not by author. Its gateway key comes from
 //! industry's secrets.
 //!
 //! Every start is the factory's own `tehas start <n>`, run as its user
@@ -14,15 +16,18 @@
 use std::io;
 use std::path::Path;
 
+use std::sync::Arc;
+
+use millwright::Said;
 use millwright::facts::Factory;
-use millwright::github::Gh;
 use millwright::run::{self, HostStart};
 use millwright::tickets::Index;
 use settings::Settings;
+use tehas_ports::Site;
 
 use provision::backend::{Backend, Incus, Output};
 use provision::create::{self, Runner};
-use provision::github::{self, App, Scope};
+use provision::github::{self, App};
 
 /// The lock that lets only one run go at a time.
 pub const LOCK: &str = "millwright.lock";
@@ -49,41 +54,38 @@ pub enum Stop {
     Failed(String),
 }
 
-/// Who the batch millwright acts as and the token it acts with.
+/// Who the batch millwright acts as.
 pub struct Acts {
     /// The app's login, `<slug>[bot]`: millwright's, and the factories' that
     /// have no app of their own.
     pub me: String,
-    pub token: String,
 }
 
-/// The app's login, and an installation token of it over the repositories of
-/// `b`'s factories, nothing wider. The `MW_MILLWRIGHT_LOGIN` that mcp verbs
-/// need is `me`; the batch run asks no mcp verb itself.
+/// The app's login. The `MW_MILLWRIGHT_LOGIN` that mcp verbs need is `me`;
+/// the batch run asks no mcp verb itself. No token is minted here: each
+/// factory's site mints its own, an agent's over that repository alone.
 pub fn act_as<R: Runner>(r: &R, b: &settings::Millwright, app: &App) -> Result<Acts, Stop> {
+    if b.factories.is_empty() {
+        return Err(Stop::Settings("[millwright] names no factory".into()));
+    }
     let me = github::login(r, app).map_err(Stop::Failed)?;
-    let repos: Vec<&str> = b.factories.values().map(|d| d.repo.as_str()).collect();
-    let anchor = repos
-        .first()
-        .ok_or_else(|| Stop::Settings("[millwright] names no factory".into()))?;
-    let owner = anchor.split_once('/').map(|(o, _)| o).unwrap_or_default();
-    let mut names: Vec<String> = repos
-        .iter()
-        .filter_map(|r| r.split_once('/'))
-        .filter(|(o, _)| *o == owner)
-        .map(|(_, n)| n.to_owned())
-        .collect();
-    names.sort();
-    names.dedup();
-    let token = github::mint(
-        r,
-        app,
-        anchor,
-        Some(&Scope::agents(&names)),
-        github_client::ports::MILLWRIGHT,
+    Ok(Acts { me })
+}
+
+/// The adapter's site of `repo`, as the App: the batch run's one site per
+/// factory, its tokens minted with the App's key.
+fn site_of(app: &App, repo: &str) -> Result<Arc<dyn Site>, Stop> {
+    github_client::ports::app_site(
+        "industry-millwright",
+        repo,
+        github_client::app::App {
+            id: app.id,
+            pem: app.pem.clone(),
+        },
+        None,
+        None,
     )
-    .map_err(Stop::Failed)?;
-    Ok(Acts { me, token })
+    .map_err(Stop::Settings)
 }
 
 /// The factories millwright decides for. Every comment of theirs and of
@@ -98,6 +100,7 @@ pub fn factories(b: &settings::Millwright, me: &str) -> Vec<Factory> {
             me: me.to_owned(),
             allowed: d.allowed.clone(),
             control: d.control,
+            bot_id: None,
         })
         .collect()
 }
@@ -203,7 +206,6 @@ pub async fn once(
         .and_then(|id| App::from(id, &settings::app_key(&own)?))
         .map_err(Stop::Settings)?;
     let acts = act_as(&create::System, b, &app)?;
-    let gh = Gh::new(acts.token);
     let mut factories = factories(b, &acts.me);
     // A factory with an app of its own posts as that app, not as millwright.
     for f in &mut factories {
@@ -230,23 +232,35 @@ pub async fn once(
             all = false;
             continue;
         }
-        match run::sync(&gh, &mut index, &f.project, &f.repo) {
-            Ok((t, c)) => say(&format!(
-                "{}: index: {t} tickets, {c} comments new or changed",
-                f.project
-            )),
+        let site = site_of(&app, &f.repo)?;
+        let said = Said::default();
+        let synced = run::sync(&site, &said, &mut index, &f.project, run::DELTA_MAX).await;
+        let ran = match synced {
+            Ok(n) => {
+                let more = if n.more { "; more next run" } else { "" };
+                say(&format!(
+                    "{}: index: {} tickets, {} comments new or changed{more}",
+                    f.project, n.tickets, n.comments
+                ));
+                Some(run::run(&site, &said, &model, &index, f, &host).await)
+            }
             Err(e) => {
                 say(&format!("{}: failed: the index: {e}", f.project));
                 all = false;
-                continue;
+                None
             }
-        }
-        match run::run(&gh, &model, &index, f, &host).await {
-            Ok(report) => say(&report.line(&f.project)),
-            Err(e) => {
+        };
+        match ran {
+            Some(Ok(report)) => say(&report.line(&f.project)),
+            Some(Err(e)) => {
                 say(&format!("{}: failed: {e}", f.project));
                 all = false;
             }
+            None => {}
+        }
+        // What the factory's site met, once each.
+        for line in said.lines() {
+            say(&format!("{}: {line}", f.project));
         }
     }
     Ok(all)
