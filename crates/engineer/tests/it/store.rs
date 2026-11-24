@@ -1,18 +1,16 @@
 //! The store's numbers: SQLite keeps i64, the store's types are u64, and a
 //! number that does not fit refuses its row by field and row.
 
-use engineer::decide::Pull;
-use engineer::store::Store;
+use engineer::store::{Merged, Store};
 use testing::TestDir;
 
 const NOW: i64 = 1_780_000_000;
 
-fn pull(number: u64) -> Pull {
-    Pull {
-        number,
-        url: format!("https://github.com/acme/web/pull/{number}"),
-        head: "tehas/issue-5".to_owned(),
-        author: "tehas-bot[bot]".to_owned(),
+fn pull(pr: u64, issue: u64) -> Merged {
+    Merged {
+        pr,
+        issue,
+        url: format!("https://github.com/acme/web/pull/{pr}"),
         merged_at: NOW - 600,
     }
 }
@@ -22,7 +20,7 @@ fn a_number_sqlite_cannot_keep_is_refused_by_field_and_row() {
     let dir = TestDir::new("engineer-store-too-large");
     let mut s = Store::open(&dir.join("engineer.db")).unwrap();
     let err = s
-        .record_read("acme-web", &[(pull(12), u64::MAX)], NOW, NOW)
+        .record_read("acme-web", &[pull(12, u64::MAX)], NOW, NOW)
         .unwrap_err();
     assert!(
         err.contains("issue 18446744073709551615 of cycle acme-web #12 is too large"),
@@ -40,8 +38,7 @@ fn a_number_below_zero_in_the_store_refuses_its_row() {
     let dir = TestDir::new("engineer-store-below-zero");
     let path = dir.join("engineer.db");
     let mut s = Store::open(&path).unwrap();
-    s.record_read("acme-web", &[(pull(12), 5)], NOW, NOW)
-        .unwrap();
+    s.record_read("acme-web", &[pull(12, 5)], NOW, NOW).unwrap();
     s.spend(20_000, 7).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute("UPDATE cycles SET issue = -5", []).unwrap();

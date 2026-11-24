@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use engineer::decide::{Pull, TOO_OLD_REASON};
+use engineer::decide::TOO_OLD_REASON;
 use engineer::report::{self, Counts, ScoreRow, Waiting};
-use engineer::store::Store;
+use engineer::store::{Merged, Store};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use testing::TestDir;
@@ -143,17 +143,13 @@ fn the_status_lines_say_what_waits_and_since_when() {
     );
 }
 
-fn pull(n: u64, merged_at: i64) -> (Pull, u64) {
-    (
-        Pull {
-            number: n,
-            url: format!("https://github.com/acme/web/pull/{n}"),
-            head: format!("tehas/issue-{n}"),
-            author: "tehas-bot[bot]".to_owned(),
-            merged_at,
-        },
-        n,
-    )
+fn pull(n: u64, merged_at: i64) -> Merged {
+    Merged {
+        pr: n,
+        issue: n,
+        url: format!("https://github.com/acme/web/pull/{n}"),
+        merged_at,
+    }
 }
 
 /// A store with six cycles of `tehas` and one of `other`, two scores.
