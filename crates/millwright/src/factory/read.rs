@@ -293,7 +293,7 @@ pub fn label_changes(
 pub fn park_comment(comments: &[Comment]) -> String {
     comments
         .iter()
-        .rfind(|c| c.body.contains("pi-rukas:handoff") || c.body.contains("cycle stopped"))
+        .rfind(|c| github_client::ports::names_handoff(&c.body) || c.body.contains("cycle stopped"))
         .map_or_else(|| "none".to_owned(), |c| c.body.chars().take(900).collect())
 }
 

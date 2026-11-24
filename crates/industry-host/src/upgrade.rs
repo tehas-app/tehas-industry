@@ -93,8 +93,9 @@ fn a_later_program(name: &str, aside: &[&str]) -> bool {
 /// The version as it sorts: a prerelease (`-alpha.N`, `-beta.N`, `-rc.N`)
 /// comes before its version, beta before rc, and rc.10 after rc.9.
 fn version(v: &str) -> Result<queue::milestone::Tag, String> {
-    queue::milestone::Tag::parse(v)
-        .ok_or_else(|| format!("{v:?} is not a version (vX.Y.Z, vX.Y.Z-beta.N or vX.Y.Z-rc.N)"))
+    queue::milestone::Tag::parse(v).ok_or_else(|| {
+        format!("{v:?} is not a version (vX.Y.Z, vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z-rc.N)")
+    })
 }
 
 /// Whether `wanted` is newer than `current`.

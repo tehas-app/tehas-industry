@@ -1297,6 +1297,42 @@ No public name of the surface changes. `file_issue::Tracker`,
 are in `retired.names`. No `factory-api` item changes, so the end-to-end
 tests are not affected.
 
+### om's field reports file through tehas's ports
+
+`industry om intake` reads, files and raises field reports through
+tehas's ports (I4 slice 21), as the App's agent (`Actor::Ours(Scope::Agent)`),
+one pass a write over the adapter's GitHub site of the factory's
+repository, built on the host programs' `github_client::ports::Program`
+as the loop's sites are. A write that may have been made is looked for by
+`Tickets::find_marked` (the issues carrying `om`, open or closed, whose
+text or a comment holds om's marker of that fingerprint) and, when that
+finds none, by a search of the fingerprint's text among the issues
+carrying `om`. An issue is filed with `TicketWrites::file`, its labels
+made first with `ensure_mark`; an elevation is a `note` and a `mark`. The
+marker is the adapter's to write, `<!-- tehas-om fingerprint=<fingerprint> -->`
+as 1.0 wrote it, so the issues 1.0 filed are found by it and never filed
+again. The labels, the marker's text and om's state file are unchanged.
+What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The look for a pending write | behaviour | Operators. Before, the om issues were listed (open and closed) and one whose body held the marker's text anywhere, by anyone, was the filing. Now the App's bot account is read first (`Identity::me`), and the adapter reads each om issue whole, its text and every comment: a marker it reads there is the filing only in a text or comment written by the App's bot (its type and numeric id), unedited or last edited by the bot or by an account whose standing on the repository is Triage or higher (read through the adapter's identity, by the one rule of who may act). A marker in a quote or code, one a person wrote, or one in a text anyone else last edited, even an edit that kept the marker, is not; nor is one edited by an account GitHub names no permission of. Past 200 issues carrying `om`, or in an issue past 1000 comments whose text holds no marker of ours, that read is cut (`Unread(Cut)`), and om then reads the newest updated om issues made since the write began, less an hour for the clocks, for the marker in their text. When neither finds one, a search for the fingerprint stands beside them: a hit is the filing only when it carries `om`, is the App's bot's own text by the same rule, and holds `tehas-om fingerprint=<fingerprint>` as visible text (the draft's own marker, escaped by the neutral pass, as 1.0's bodies hold it). Of several, the lowest number is the filing. A failure of any read files nothing, and the write stays pending |
+| The labels | behaviour | Operators. Before, the labels were asked for on the filing and GitHub made those missing. Now each is made first if it is missing (`ensure_mark`, its name alone, so a colour or text a person gave it is kept), then asked for on the filing or put on after the note. A label that cannot be made fails the write before anything else is sent |
+| A draft whose text holds a marker after the neutral pass | behaviour | Operators. A title or text that still holds a marker of tehas or industry (in a fence the pass keeps as written) is skipped and said once (`skipped: the text holds a marker of tehas's or industry's`), with nothing sent; that version of the file is recorded, so a later pass does not say it again. Before, it was filed, and the marker in it read as the factory's |
+| An elevation's writes | behaviour | Operators. The label is made and put on first, then the note with the marker: a pass that fails after the label tries again with no second note. Before, the comment went first, then the label |
+| The words of a failure | log line | Operators. `<factory>: <file>: open the issue: <outcome>`, `raise the issue: <outcome>` or `the search for its marker: <outcome>`, in our words, never GitHub's text |
+| GitHub's tokens and budgets | behaviour | Operators. Each factory's site mints its own agent token over its repository alone, kept in memory for the run. The reads spend GitHub's GraphQL budget, and a spent budget or an outage is held in the ledger under the parent of `om intake`'s `--state`, said once on stderr. That is the loop's ledger, shared with it, only when both `--state` folders are parts of the same state root, as the units set them (`/var/lib/industry/state/<part>`) |
+
+The concierge and the wizard do not move in 2.0: they read GitHub as a
+stranger, or with the wizard's given token, as in 1.x, through
+github-client's `anonymous` reads, with the concierge's gate reserve
+unchanged. Nothing a visitor or an operator sees changes there (a written
+departure until 2.1, in docs/architecture.md).
+
+No public name of the surface changes. `om::Github` goes; it is in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests
+are not affected.
+
 ### A question of a kind industry does not know reads by its text
 
 tehas may add a kind of question in 2.x (a plugin's answers, under an

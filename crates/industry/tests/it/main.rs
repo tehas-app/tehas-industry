@@ -10,6 +10,7 @@ mod host_fleet;
 mod journal_command;
 mod lifecycle_command;
 mod millwright;
+mod om;
 mod refused_command;
 mod remanufacture;
 mod secrets_dir;

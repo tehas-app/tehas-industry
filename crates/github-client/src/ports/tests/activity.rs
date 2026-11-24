@@ -46,9 +46,8 @@ fn every_kind() -> Vec<String> {
     let bot = who("Bot", "factory", 9);
     let ready = mark_name(&tehas_ports::Mark::Act(tehas_ports::Act::Approve));
     vec![
-        format!(
-            r#"{{"__typename":"PullRequestCommit","commit":{{"committedDate":"2026-11-20T10:00:00Z","author":{{"user":{{"__typename":"User","login":"Octo-Person","databaseId":101}}}}}}}}"#
-        ),
+        r#"{"__typename":"PullRequestCommit","commit":{"committedDate":"2026-11-20T10:00:00Z","author":{"user":{"__typename":"User","login":"Octo-Person","databaseId":101}}}}"#
+            .to_owned(),
         format!(
             r#"{{"__typename":"PullRequestReview","createdAt":"2026-11-20T11:00:00Z","author":{person}}}"#
         ),

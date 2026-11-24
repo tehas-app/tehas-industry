@@ -1386,7 +1386,8 @@ async fn factory(
 }
 
 /// `industry om intake`: tehas-om's drafts filed on each factory with
-/// `[om]` (spec `2026-11-21-om-intake.md`). 78 before GitHub is touched
+/// `[om]` (spec `2026-11-21-om-intake.md`), through the adapter's site of
+/// each repository. 78 before GitHub is touched
 /// for settings or secrets; 1 when a draft or a call failed.
 async fn om_intake(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
     let s = match first_settings(repo) {
@@ -1411,7 +1412,10 @@ async fn om_intake(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
         }
     };
     let mut say = |line: &str| log(&format!("om: {line}"));
-    match industry::om::once(&s, repo, state, secrets, &mut say).await {
+    // The host programs' GitHub ledger, in industry's shared state root, as
+    // the loop's (I4 slice 21).
+    let program = github_client::ports::Program::new(state_root(state));
+    match industry::om::once(&s, repo, state, secrets, &program, &mut say).await {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(industry::om::Stop::Settings(e)) => {

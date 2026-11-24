@@ -30,7 +30,6 @@ pub use queue::ticket::label::NEEDS_PERSON as STOP_LABEL;
 /// The mark of [`STOP_LABEL`].
 pub const STOP: tehas_ports::Mark = tehas_ports::Mark::State(State::NeedsPerson);
 
-const MARKER: &str = "<!-- pi-rukas:handoff issue=";
 const PROSE: &str = "stopped on the cap `";
 
 /// The most open pull requests a read takes: past it the read fails,
@@ -222,13 +221,11 @@ fn label_of(m: &tehas_ports::Mark) -> &'static str {
 }
 
 /// The cap in one of the factory's comments on `issue`: pi-rukas's handoff
-/// marker, or the words tehas's cycle writes where it has no marker.
+/// marker, as the adapter reads it (`github_client::ports::handoff`), or
+/// the words tehas's cycle writes where it has no marker.
 pub fn cap_of(body: &str, issue: u64) -> Option<String> {
-    if let Some(at) = body.find(MARKER) {
-        let rest = &body[at + MARKER.len()..];
-        let (number, rest) = rest.split_once(" cap=")?;
-        let cap = rest.split_whitespace().next()?;
-        return (number == issue.to_string() && cap != "none").then(|| cap.to_owned());
+    if let Some(h) = github_client::ports::handoff(body) {
+        return h.cap.filter(|_| h.issue == Some(issue));
     }
     let at = body.find(PROSE)? + PROSE.len();
     let (cap, _) = body[at..].split_once('`')?;

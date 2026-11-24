@@ -74,7 +74,10 @@ fn industry() -> Industry {
         }
         let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
         // The board's list of the stopped issues, over MCP: none.
-        if v["query"].as_str().is_some_and(|q| q.contains("list: issues(")) {
+        if v["query"]
+            .as_str()
+            .is_some_and(|q| q.contains("list: issues("))
+        {
             return Answer::new(
                 200,
                 r#"{"data":{"repository":{"list":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},"keys":{"nodes":[]}}}}"#,
