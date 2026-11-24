@@ -16,6 +16,7 @@ use std::time::Instant;
 use tehas_ports::Secret;
 use tokio::runtime::Handle;
 
+use super::code_host_writes::upload_root;
 use super::replay::{Hook, Player, Recorder};
 use crate::{Answer, Bytes, Full, Http, Method, Request, header};
 
@@ -45,10 +46,16 @@ pub(crate) enum Fault {
 /// One request, before it goes out. The token is never recorded.
 pub(crate) struct Ask {
     pub(crate) method: Method,
-    /// The path under the API root, with its query.
+    /// The path under the API root, with its query; or, for a release
+    /// file's upload alone, the whole URL of GitHub's upload host, which
+    /// the code host's writes build from the API root (`upload_root`).
     pub(crate) path: String,
-    /// The JSON body, as text.
+    /// The JSON body, as text. For bytes sent raw, a line that names them
+    /// (their length and sum), as a recording keeps and matches them.
     pub(crate) body: Option<String>,
+    /// Bytes sent as they are, as a release file's upload sends them, in
+    /// place of `body`.
+    pub(crate) raw: Option<Bytes>,
     /// The bearer credential.
     pub(crate) token: Option<Secret>,
     /// The `If-None-Match` of a read asked again.
@@ -61,6 +68,7 @@ impl Ask {
             method,
             path: path.into(),
             body: None,
+            raw: None,
             token: None,
             tag: None,
         }
@@ -156,9 +164,25 @@ impl Wire {
     }
 }
 
+/// The URL `path` names for a site at API root `api`: a path under the
+/// root, or a whole URL under the root's upload host (`upload_root`), as a
+/// release file's upload names. Any other whole URL is `Unbuilt`, nothing
+/// sent, so the credential goes to the site's own hosts alone.
+pub(crate) fn whole_url(api: &str, path: &str) -> Result<String, Fault> {
+    if path.starts_with('/') {
+        return Ok(format!("{api}{path}"));
+    }
+    let uploads = format!("{}/", upload_root(api));
+    if path.starts_with(&uploads) {
+        Ok(path.to_owned())
+    } else {
+        Err(Fault::Unbuilt)
+    }
+}
+
 impl Live {
     fn send(&self, ask: &Ask, within: std::time::Duration) -> Result<Answer, Fault> {
-        let url = format!("{}{}", self.api, ask.path);
+        let url = whole_url(&self.api, &ask.path)?;
         let mut req = self
             .http
             .request(ask.method.clone(), &url, "application/vnd.github+json")
@@ -169,14 +193,19 @@ impl Live {
             auth.set_sensitive(true);
             req = req.header(header::AUTHORIZATION, auth);
         }
-        if ask.body.is_some() {
+        if ask.raw.is_some() {
+            req = req.header(header::CONTENT_TYPE, "application/octet-stream");
+        } else if ask.body.is_some() {
             req = req.header(header::CONTENT_TYPE, "application/json");
         }
         if let Some(tag) = &ask.tag {
             req = req.header(header::IF_NONE_MATCH, tag.as_str());
         }
         let req: Request<Full<Bytes>> = req
-            .body(Full::new(Bytes::from(ask.body.clone().unwrap_or_default())))
+            .body(Full::new(match &ask.raw {
+                Some(raw) => raw.clone(),
+                None => Bytes::from(ask.body.clone().unwrap_or_default()),
+            }))
             .map_err(|_| Fault::Unbuilt)?;
         self.rt.block_on(self.http.exchange_within(req, within))
     }

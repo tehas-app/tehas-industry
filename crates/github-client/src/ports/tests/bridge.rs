@@ -112,30 +112,27 @@ async fn a_pass_reaches_the_routed_ports_and_fails_closed_on_the_rest() {
     let r = rig(|_| {});
     let answers = blocking(&r.site, C, |h| {
         let ours = Actor::Ours(Scope::Full);
-        // The reads, the board and the ticket and blueprint writes are
-        // reached; the code host's writes are not built yet.
+        // The reads, the board and every write handle are reached; an
+        // anonymous actor gets no write.
         assert!(h.tickets(&ours).is_ok());
         assert!(h.blueprints(&ours).is_ok());
         assert!(h.board(&ours).is_ok());
         assert!(h.ticket_writes(&ours).is_ok());
         assert!(h.blueprint_writes(&ours).is_ok());
+        assert!(h.code_host_writes(&ours).is_ok());
         Ok((
             h.caller(),
-            h.code_host_writes(&ours).err(),
             [
                 h.ticket_writes(&Actor::Anonymous).err(),
                 h.blueprint_writes(&Actor::Anonymous).err(),
+                h.code_host_writes(&Actor::Anonymous).err(),
             ],
         ))
     })
     .await
     .expect("the pass");
     assert_eq!(answers.0, C);
-    assert_eq!(
-        answers.1,
-        Some(Outcome::Refused(tehas_ports::Refusal::Unsupported))
-    );
-    for answer in answers.2 {
+    for answer in answers.1 {
         assert_eq!(answer, Some(Outcome::Forbidden));
     }
     assert_eq!(r.requests(), 0);

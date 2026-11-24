@@ -125,7 +125,7 @@ struct CommentHeld {
 /// that does not read, changed in place and read back by
 /// `marker_write::edit`. None when neither the text nor a marker changes:
 /// the body is left as it is.
-fn rewritten(
+pub(crate) fn rewritten(
     held: &str,
     text: Option<&str>,
     edit: &MarkerEdit,
