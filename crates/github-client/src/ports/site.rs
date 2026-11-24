@@ -13,10 +13,18 @@
 //! view's `until`. Past a handle's deadline every call answers
 //! `Unavailable { Timeout, sent: No }` with no request.
 //!
-//! The site reaches its read handles through `identity_until`,
-//! `code_host_until`, `tickets_until` and `blueprints_until`, each bound to
-//! the deadline of a site's call or of a pass. The writes and the board
-//! answer `Refused(Unsupported)` after the actor's check.
+//! The site reaches its handles through `identity_until`,
+//! `code_host_until`, `tickets_until`, `blueprints_until`, `board_until`,
+//! `ticket_writes_until` and `blueprint_writes_until`, each bound to the
+//! deadline of a site's call or of a pass. The code host's writes answer
+//! `Refused(Unsupported)` after the actor's check.
+//!
+//! The board's read cache (`BoardCache`, slice 9) is one per site, on
+//! `Shared`, made with the site; a view shares it. The board's handle reads
+//! through it, and every write handle of the tickets and blueprints ports
+//! tells it of each write before and after its send (`Items::send_write`),
+//! so no answer the site kept is served after the site's own write. Another
+//! site keeps its own: a write through it tells this one nothing.
 //!
 //! Which account is the factory's own (`AccountKind::Ours`) is one rule,
 //! tehas's (#3028): GitHub types it `Bot` and its numeric id is the user id
@@ -45,6 +53,8 @@ use tehas_ports::{
 };
 use tokio::runtime::Handle as Runtime;
 
+use super::board::Work;
+use super::board_cache::{BoardCache, Steady};
 use super::issue_reads::Items;
 use super::keyring::Keyring;
 use super::outcome;
@@ -156,6 +166,9 @@ pub(crate) struct Shared {
     pub(crate) wire: Wire,
     pub(crate) pass: Duration,
     pub(crate) sign_in_client: Option<String>,
+    /// What the board keeps between reads, which every write of the site
+    /// tells (slice 9): one per site, shared by its views and handles.
+    pub(crate) board_cache: Arc<BoardCache>,
     /// The user id of the App's bot account: given, or read by `me`.
     bot: Mutex<Option<u64>>,
     meter: Mutex<Meter>,
@@ -204,6 +217,7 @@ impl GitHub {
             wire,
             pass: options.pass,
             sign_in_client: options.sign_in_client,
+            board_cache: Arc::new(BoardCache::new(Arc::new(Steady::new()))),
             bot: Mutex::new(options.bot),
             meter: Mutex::default(),
             holds: Mutex::default(),
@@ -332,6 +346,61 @@ impl GitHub {
     ) -> Got<Box<dyn Blueprints + Send>> {
         let h = self.port(by, caller, PortName::Blueprints, false, deadline)?;
         Ok(Box::new(Items::new(h)))
+    }
+
+    /// The board's handle bound to `deadline`: slice 9's `Work`, on the
+    /// site's cache.
+    pub(crate) fn work_until(&self, by: &Actor, caller: Caller, deadline: Instant) -> Got<Work> {
+        let h = self.port(by, caller, PortName::Board, false, deadline)?;
+        Ok(Work::new(
+            Items::new(h),
+            Arc::clone(&self.shared.board_cache),
+        ))
+    }
+
+    /// A board handle bound to `deadline`: slice 9's reads.
+    pub(crate) fn board_until(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        deadline: Instant,
+    ) -> Got<Box<dyn Board + Send>> {
+        Ok(Box::new(self.work_until(by, caller, deadline)?))
+    }
+
+    /// A write handle of `port` bound to `deadline`, telling the site's
+    /// cache of each write it sends.
+    fn writes_until(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        port: PortName,
+        deadline: Instant,
+    ) -> Got<Items> {
+        let h = self.port(by, caller, port, true, deadline)?;
+        Ok(Items::new(h).with_cache(Arc::clone(&self.shared.board_cache)))
+    }
+
+    /// A ticket writes handle bound to `deadline`: slice 8's writes.
+    pub(crate) fn ticket_writes_until(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        deadline: Instant,
+    ) -> Got<Box<dyn TicketWrites + Send>> {
+        let w = self.writes_until(by, caller, PortName::Tickets, deadline)?;
+        Ok(Box::new(w))
+    }
+
+    /// A blueprint writes handle bound to `deadline`: slice 8's writes.
+    pub(crate) fn blueprint_writes_until(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        deadline: Instant,
+    ) -> Got<Box<dyn BlueprintWrites + Send>> {
+        let w = self.writes_until(by, caller, PortName::Blueprints, deadline)?;
+        Ok(Box::new(w))
     }
 
     /// A port this slice does not answer yet: the actor is checked as for
@@ -581,7 +650,7 @@ impl Site for GitHub {
     }
 
     fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
-        self.not_yet(by, caller, PortName::Tickets, true, self.deadline())
+        self.ticket_writes_until(by, caller, self.deadline())
     }
 
     fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
@@ -589,7 +658,7 @@ impl Site for GitHub {
     }
 
     fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
-        self.not_yet(by, caller, PortName::Blueprints, true, self.deadline())
+        self.blueprint_writes_until(by, caller, self.deadline())
     }
 
     fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
@@ -605,7 +674,7 @@ impl Site for GitHub {
     }
 
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
-        self.not_yet(by, caller, PortName::Board, false, self.deadline())
+        self.board_until(by, caller, self.deadline())
     }
 
     fn meter(&self) -> Vec<MeterRow> {

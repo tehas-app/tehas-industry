@@ -1,8 +1,8 @@
 //! What the board keeps between reads (I4 slice 9): workshop-sync's rules
 //! for its queue read, moved behind the port. Today they live in
 //! github-client's `Client` cache, which workshop-sync's `Gh` holds one of
-//! per process; this cache is one per site the wiring builds, which is one
-//! per process the same way. Nothing here is written to disk.
+//! per process; this cache is one per site (`Shared::board_cache`), which
+//! is one per process the same way. Nothing here is written to disk.
 //!
 //! The rules, each as workshop-sync keeps it:
 //! - A kept answer is never given as a fresh one. `Board::open_work`
@@ -85,22 +85,8 @@ pub(crate) trait Clock: Send + Sync {
 
 /// The site's clock: seconds since it was made, by `Instant`, and the
 /// wall clock for display.
-#[cfg_attr(
-    test,
-    expect(
-        dead_code,
-        reason = "the wiring builds the site's cache on it; tests set their own"
-    )
-)]
 pub(crate) struct Steady(std::time::Instant);
 
-#[cfg_attr(
-    test,
-    expect(
-        dead_code,
-        reason = "the wiring builds the site's cache on it; tests set their own"
-    )
-)]
 impl Steady {
     pub(crate) fn new() -> Steady {
         Steady(std::time::Instant::now())
@@ -290,11 +276,9 @@ impl BoardCache {
 
     /// A write to `repo`: nothing read of it before is served again.
     ///
-    /// NOTHING CALLS THIS YET (slice 9). Until every write handle of the
-    /// site calls `wrote(repo)` before it sends, as workshop-sync's
-    /// `Client` moves its generation today, a kept answer outlives this
-    /// process's own writes for up to the age its caller takes. The wiring
-    /// owes it before a consumer reads kept answers.
+    /// Every write handle the site makes calls it before its send and
+    /// again after the answer (`Items::send_write`), as workshop-sync's
+    /// `Client` moves its generation today.
     pub(crate) fn wrote(&self, repo: &str) {
         let mut inner = self.lock();
         *inner.generations.entry(lower(repo)).or_insert(0) += 1;
