@@ -7,6 +7,7 @@ mod app;
 mod cache;
 mod client;
 mod http;
+mod legacy;
 mod limit;
 mod meter;
 mod releases;

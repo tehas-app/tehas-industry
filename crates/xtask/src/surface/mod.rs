@@ -164,7 +164,7 @@ const WEB: &str = "crates/workshop/src/web.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
 const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
 const TICKET: &str = "crates/queue/src/ticket.rs";
-const BLOCKED: &str = "crates/queue/src/blocked.rs";
+const LEGACY: &str = "crates/github-client/src/legacy.rs";
 const MILESTONE: &str = "crates/queue/src/milestone.rs";
 const MARKER: &str = "crates/millwright/src/marker.rs";
 const RELEASE: &str = "crates/millwright/src/release.rs";
@@ -259,7 +259,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         OBEYA,
         OBEYA_SAYS,
         TICKET,
-        BLOCKED,
+        LEGACY,
         MILESTONE,
         MARKER,
         RELEASE,
@@ -974,21 +974,27 @@ fn github(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
         "label {}",
         code.str_const(TICKET, "label::ESCALATED")?
     ));
-    let consts = code.str_consts(TICKET)?;
-    for f in code.formats(TICKET, "hold_comment")? {
-        if f.starts_with("{HOLD_MARKER}") {
-            all.insert(format!(
-                "marker {}",
-                fill(&f, &consts, &[("by", "<login>"), ("", "<n>,<n>")])?
-            ));
-        }
-    }
+    // The adapter writes a marker in an HTML comment, a project's own with
+    // its fields as `name=value` words (`legacy::write`); the hold's fields
+    // are queue's.
+    let (open, close) = (
+        code.str_const(LEGACY, "WRAP")?,
+        code.str_const(LEGACY, "WRAP_END")?,
+    );
+    let hold = format!(
+        "{open}{} {}=<login>",
+        code.str_const(TICKET, "HOLD")?,
+        code.str_const(TICKET, "HOLD_BY")?
+    );
+    all.insert(format!("marker {hold}{close}"));
+    all.insert(format!(
+        "marker {hold} {}=<n>,<n>{close}",
+        code.str_const(TICKET, "HOLD_WAITED_ON")?
+    ));
     let blocked = format!(
-        "{}{}{}<n>,<n>{}",
-        code.str_const(BLOCKED, "WRAP")?,
+        "{open}{}{}<n>,<n>{close}",
         code.str_const(TICKET, "label::BLOCKED")?,
-        code.str_const(BLOCKED, "BY")?,
-        code.str_const(BLOCKED, "WRAP_END")?
+        code.str_const(LEGACY, "BY")?,
     );
     all.insert(format!("marker {blocked}"));
     for f in code.formats(MARKER, "line")? {

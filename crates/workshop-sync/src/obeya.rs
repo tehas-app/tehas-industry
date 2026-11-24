@@ -315,7 +315,7 @@ pub fn shown_labels(labels: &BTreeSet<&str>) -> Vec<String> {
     labels
         .iter()
         .filter(|l| {
-            let known = l.starts_with("tehas:") && queue::ticket::label::ALL.contains(l);
+            let known = l.starts_with("tehas:") && crate::typed::is_tehas(l);
             !known && !l.starts_with("industry:")
         })
         .map(|l| (*l).to_owned())

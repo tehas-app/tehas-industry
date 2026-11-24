@@ -5,7 +5,7 @@
 //! Errors are this service's own words: a server's text never reaches the
 //! model or a visitor.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -118,13 +118,16 @@ pub fn stage(issue: &Value) -> Option<String> {
     if issue["state"] == "closed" {
         return Some(ticket::says(&ticket::Ticket::Done));
     }
-    let labels: BTreeSet<&str> = issue["labels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    Some(ticket::says(&ticket::read(&labels, &[], false, None)))
+    // The labels as marks, through the adapter's words until the concierge
+    // reads `work_item` (I4, slice 21).
+    let marks = github_client::legacy::marks(
+        issue["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    Some(ticket::says(&ticket::read(&marks, &[], false, None)))
 }
 
 impl Live {

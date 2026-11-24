@@ -267,7 +267,10 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     if let Some(l) = issue.labels.iter().find(|l| BUSY.contains(&l.as_str())) {
         return Read::Skip(Skip::Busy(l.clone()));
     }
-    if queue::ticket::industry::held(|l| issue.labels.iter().any(|x| x == l)) {
+    // The labels as marks through the adapter's words, until facts.rs
+    // takes WorkItem (I4, slice 14).
+    let marks = github_client::legacy::marks(issue.labels.iter().map(String::as_str));
+    if queue::ticket::industry::held(|m| marks.contains(m)) {
         return Read::Skip(Skip::CrossProject);
     }
     // A hold whose time does not read counts as held (rule 2).

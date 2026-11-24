@@ -318,35 +318,3 @@ fn what_is_not_wanted_or_held_any_more_is_forgotten() {
     r.forget(|_, _| true, NOW + REFUSED_HOLD_SECS);
     assert!(r.is_empty());
 }
-
-// --- what the markers name ---
-
-#[test]
-fn every_marker_of_every_comment_and_the_body_is_named() {
-    let issue = serde_json::json!({
-        "body": "Needs the parser. tehas:blocked by=7",
-        "comments": {"nodes": [
-            {"body": "<!-- tehas:blocked by=3,4 --> and later <!-- tehas:blocked by=5 -->"},
-            {"body": "The tehas:blocked marker, in prose, names nothing."},
-            {"author": {"login": "someone"}, "body": "<!-- tehas:blocked by=4 -->"},
-        ]},
-    });
-    assert_eq!(queue::blocked::named(&issue), Some(vec![3, 4, 5, 7]));
-    assert_eq!(
-        queue::blocked::named(&serde_json::json!({})),
-        Some(vec![]),
-        "no marker names nothing"
-    );
-}
-
-#[test]
-fn a_marker_that_does_not_read_names_nothing_for_sure() {
-    for bad in [
-        "<!-- tehas:blocked by=012 -->",
-        "<!-- tehas:blocked -->",
-        "<!-- tehas:blocked by=3 --> then <!-- tehas:blocked by=x -->",
-    ] {
-        let issue = serde_json::json!({"comments": {"nodes": [{"body": bad}]}});
-        assert_eq!(queue::blocked::named(&issue), None, "{bad}");
-    }
-}
