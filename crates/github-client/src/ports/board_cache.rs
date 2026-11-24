@@ -182,6 +182,9 @@ pub(crate) fn who(cred: &Cred, login: Option<&str>) -> String {
     match cred {
         Cred::Ours(scope) => format!("ours {scope:?}"),
         Cred::Person(key, _) => format!("person {key:?} {login}"),
+        // Never reached: `Work::who` keeps nothing of the operator's, whose
+        // login the site does not know. The arm stays because `Cred` is
+        // matched whole here, so a credential added later must be named.
         Cred::Operator(_) => "operator".to_owned(),
         Cred::Given(key, _, scope) => format!("given {key:?} {login} {scope:?}"),
         Cred::Deploy(_) => "deploy".to_owned(),

@@ -30,11 +30,13 @@ use std::sync::Arc;
 
 use chrono::DateTime;
 use factory_api::mcp::Session;
-use millwright::file_issue::{self, Finding, Places};
+use millwright::file_issue::{self, Finding, Places, Unsearched};
 use model_client::Prompt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tehas_ports::{Actor, Bound, Caller, Filter, Mark, Outcome, Report, Site, State, Unread};
+use tehas_ports::{
+    Actor, At, Bound, Caller, Filter, Mark, Outcome, Report, Site, State, Unread, Within,
+};
 
 use crate::decide::utc_day;
 use crate::record::{self, cut};
@@ -374,6 +376,8 @@ struct Filing<'a> {
     backlog: (&'a str, &'a Arc<dyn Site>),
     components: &'a [(String, Arc<dyn Site>)],
     said: &'a Said,
+    /// The pass's time, when a filing's attempt starts.
+    now: i64,
 }
 
 impl Places for Filing<'_> {
@@ -399,6 +403,10 @@ impl Places for Filing<'_> {
     fn said(&self, reports: Vec<Report>) {
         self.said.add(reports);
     }
+
+    fn now(&self) -> At {
+        At::new(self.now)
+    }
 }
 
 /// What one factory's pass did, as the store keeps it.
@@ -411,8 +419,12 @@ pub struct Done {
     /// Why no pass ran, when none did.
     pub held: Option<String>,
     /// What failed in the filing, one line each. The cursor still moves:
-    /// the cycles were read.
+    /// the cycles were read. A proposal about a component whose
+    /// repository could not be searched is one, `not searched: ..`.
     pub failed: Vec<String>,
+    /// What the pass says once: each component's repository the App could
+    /// not search, and why.
+    pub notices: Vec<String>,
 }
 
 /// One factory's pass at `now`. A factory that has nowhere to file, or whose
@@ -493,6 +505,7 @@ pub async fn pass<A: FactoryReads>(
         backlog: (&filing.backlog, backlog),
         components: &target.components,
         said,
+        now,
     };
     let mut reads = Vec::new();
     for s in stopped {
@@ -529,14 +542,47 @@ pub async fn pass<A: FactoryReads>(
         return Ok(done);
     };
     let mut hits = Vec::new();
+    let mut unreached: Vec<(String, String)> = Vec::new();
     for p in &proposals {
-        hits.push(match search(&gh, filing, &p.search, &p.title).await {
-            Ok(h) => Some(h),
-            Err(e) => {
-                done.failed.push(format!("search: {e}"));
-                None
-            }
-        });
+        hits.push(
+            match search(&gh, filing, &p.search, &p.title, &mut unreached).await {
+                Ok(h) => Some(h),
+                Err(e) => {
+                    done.failed.push(format!("search: {e}"));
+                    None
+                }
+            },
+        );
+    }
+    // A component whose repository was not searched: said once, and each
+    // proposal about it is not searched, never taken as one with no hit.
+    for (repo, why) in &unreached {
+        let names: Vec<&str> = filing
+            .components
+            .iter()
+            .filter(|(_, r)| r.as_deref() == Some(repo.as_str()))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        done.notices.push(format!(
+            "component {} ({repo}) not searched this pass: {why}",
+            names.join(" ")
+        ));
+    }
+    for (p, hit) in proposals.iter().zip(hits.iter_mut()) {
+        let repo = filing
+            .components
+            .iter()
+            .find(|(n, _)| *n == p.component)
+            .and_then(|(_, r)| r.as_deref());
+        let Some((repo, why)) = repo.and_then(|r| unreached.iter().find(|(u, _)| u == r)) else {
+            continue;
+        };
+        if hit.take().is_some() {
+            done.failed.push(format!(
+                "not searched: {}: component {}'s repository {repo}: {why}",
+                p.title, p.component
+            ));
+        }
     }
     let stack: Vec<String> = filing
         .components
@@ -608,28 +654,59 @@ async fn open_findings(backlog: &Arc<dyn Site>, said: &Said) -> tehas_ports::Got
 }
 
 /// The issues the backlog and the components hold for `words`, through the
-/// filing route's own search: every hit, or the first failure.
+/// filing route's own search ([`file_issue::search_in`], as
+/// [`file_issue::search`] reads, the first [`file_issue::SEARCH_FIRST`]
+/// of each): every hit, or the first failure. A component's repository
+/// the App cannot reach (no site, `NotFound` or `Forbidden`: not
+/// installed there, or not granted it) is kept in `unreached` with why,
+/// and neither searched again this pass nor a failure of this search; one
+/// already there is skipped.
 async fn search(
     gh: &Filing<'_>,
     filing: &file_issue::Settings,
     words: &str,
     title: &str,
+    unreached: &mut Vec<(String, String)>,
 ) -> Result<Vec<Hit>, String> {
     let words = match words.trim() {
         "" => title.trim(),
         w => w,
     };
-    let (found, failed) = file_issue::search(filing, gh, words).await;
-    if let Some(stop) = failed {
-        return Err(stop.why);
+    let mut out = Vec::new();
+    for repo in filing.searched() {
+        if unreached.iter().any(|(r, _)| *r == repo) {
+            continue;
+        }
+        let found = file_issue::search_in(
+            gh,
+            &repo,
+            words,
+            Within::Everything,
+            None,
+            file_issue::SEARCH_FIRST,
+        )
+        .await;
+        match found {
+            Ok(found) => out.extend(found.into_iter().map(|f| Hit {
+                repo: f.repo,
+                number: f.number,
+                open: f.open,
+                title: f.title,
+            })),
+            Err(u) if repo != filing.backlog && unreachable(&u) => {
+                unreached.push((repo, u.line()));
+            }
+            Err(u) => return Err(format!("{repo}: {}", u.line())),
+        }
     }
-    Ok(found
-        .into_iter()
-        .map(|f| Hit {
-            repo: f.repo,
-            number: f.number,
-            open: f.open,
-            title: f.title,
-        })
-        .collect())
+    Ok(out)
+}
+
+/// Whether a search's failure says the App cannot reach the repository at
+/// all, rather than that this search failed.
+fn unreachable(u: &Unsearched) -> bool {
+    matches!(
+        u,
+        Unsearched::Site(_) | Unsearched::Outcome(Outcome::NotFound | Outcome::Forbidden)
+    )
 }

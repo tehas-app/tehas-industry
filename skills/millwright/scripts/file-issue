@@ -17,8 +17,8 @@
 #   comment <backlog-issue> <body-file>  comments on one backlog issue; it
 #                                        never writes anywhere else
 #   visibility <component>               prints private or public: private
-#                                        only when GitHub says the
-#                                        repository is private
+#                                        only when GitHub answers a plain
+#                                        "private": true for its repository
 # Severity: critical, high, medium or low.
 #
 # Settings, beside the common ones (scripts/mw-env.sh):

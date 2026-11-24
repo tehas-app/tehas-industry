@@ -8,7 +8,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use tehas_ports::laws::search;
-use tehas_ports::{Actor, Outcome, Refusal, Secret, TicketDigest, Tickets, Took, Unread, Within};
+use tehas_ports::{
+    AccountId, Actor, Filter, Holder, Outcome, Pool, Refusal, Secret, TicketDigest, Tickets, Took,
+    Unread, Within,
+};
+use testing::fake_github;
 
 use super::super::issue_reads::Var;
 use super::super::search::{query, search_question, words_of};
@@ -353,4 +357,68 @@ async fn the_operators_writes_carry_the_operators_credential() {
     .expect("the pass");
     assert_eq!(refused, Err(Outcome::Refused(Refusal::Unsupported)));
     assert_eq!(r.requests(), 0);
+}
+
+/// The operator's tool reads with the operator's own credential too: a
+/// search and the newest issues are GraphQL questions sent with it, which
+/// spend the operator's budget (`Person(operator)`), never the factory's,
+/// and mint nothing. The fake answers every question as a spent budget, so
+/// the hold shows whose budget it was. The fake takes one token, its own,
+/// which the operator's tool holds here; nothing is minted, so it is the
+/// operator's that went.
+#[tokio::test(flavor = "current_thread")]
+async fn the_operators_reads_carry_the_operators_credential_and_spend_their_budget() {
+    let script = fake_github::Script {
+        limited: Some(fake_github::Limited {
+            graphql: true,
+            reset: 4_000_000_000,
+        }),
+        ..fake_github::Script::default()
+    };
+    let r = super::rig_on(script, |o| {
+        o.operator = Some(Secret::new(fake_github::TOKEN));
+    });
+    let site = Arc::clone(&r.site);
+    let (searched, recent) = tokio::task::spawn_blocking(move || {
+        let _pass = super::super::wire::InPass::enter();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut t = site
+            .tickets_until(&Actor::Operator, tehas_ports::Caller::new("test"), deadline)
+            .expect("a read handle");
+        let searched = t
+            .search("docker", Within::Everything, None, n(3))
+            .map(|_| ());
+        let mut t = site
+            .tickets_until(&Actor::Operator, tehas_ports::Caller::new("test"), deadline)
+            .expect("a read handle");
+        let recent = t.recent(&Filter::default(), n(3)).map(|_| ());
+        (searched, recent)
+    })
+    .await
+    .expect("the pass");
+    assert!(
+        matches!(
+            searched,
+            Err(Outcome::Spent {
+                pool: Pool::Priced,
+                ..
+            })
+        ),
+        "{searched:?}"
+    );
+    // Held on the operator's budget: the next question is not sent.
+    assert!(matches!(recent, Err(Outcome::Spent { .. })), "{recent:?}");
+    let auth: Vec<String> = r
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.1 == "/graphql")
+        .map(|c| c.2)
+        .collect();
+    assert_eq!(auth, [format!("Bearer {}", fake_github::TOKEN)]);
+    assert_eq!(r.fake.mints(), 0, "the factory's token is never minted");
+    let operator = Holder::Person(AccountId::new("operator"));
+    let holders = r.site.shared().holders();
+    assert!(!holders.is_empty());
+    assert!(holders.iter().all(|(h, _)| *h == operator), "{holders:?}");
 }

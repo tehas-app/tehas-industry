@@ -26,12 +26,13 @@ use settings::view::engineer::Engineer;
 use tehas_ports::{PortName, Site};
 
 const USAGE: &str = queue::fill!(
-    "usage: industry-engineer check --settings DIR [--secrets DIR]
+    "usage: industry-engineer check --settings DIR [--secrets DIR] [--github-api URL]
        industry-engineer once  --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
        industry-engineer run   --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
 
   check  load [engineer] and what it needs of each factory, and the
-         secrets; print what it would read
+         secrets; print what it would read, and each component's
+         repository the App cannot read, whose findings are not searched
   once   one pass: per factory, the pull requests merged since its
          cursor, matched to the cycles that opened them, into the store;
          then the queued cycles, each scored against the rubrics of its
@@ -112,6 +113,66 @@ fn site(app: &(u64, String), api: Option<&str>, repo: &str) -> Result<Arc<dyn Si
         api,
         None,
     )
+}
+
+/// Each component's repository of a factory's cycle findings that the
+/// App cannot read, one line each: its findings are not searched there.
+/// One read of its newest issue on the site a pass would search it on.
+fn components_unread(a: &Args, r: &Ready) -> Vec<String> {
+    let Some(app) = r.app.clone() else {
+        return Vec::new();
+    };
+    let wanted: Vec<(String, String, String)> = r
+        .setups
+        .iter()
+        .filter_map(|(s, _)| s.filing.as_ref().ok().map(|f| (s, f)))
+        .flat_map(|(s, f)| {
+            f.components.iter().filter_map(move |(name, repo)| {
+                repo.clone()
+                    .map(|repo| (s.target.name.clone(), name.clone(), repo))
+            })
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => return vec![format!("components not checked: {e}")],
+    };
+    let api = a.github_api.as_deref();
+    rt.block_on(async {
+        let mut out = Vec::new();
+        for (factory, name, repo) in wanted {
+            let why = match site(&app, api, &repo) {
+                Err(e) => Some(e),
+                Ok(site) => {
+                    let read = github_client::ports::blocking(
+                        &site,
+                        github_client::ports::ENGINEER,
+                        |h| {
+                            let mut t = h.tickets(&engineer::ACTOR)?;
+                            t.recent(
+                                &tehas_ports::Filter::default(),
+                                std::num::NonZeroU32::MIN,
+                            )
+                        },
+                    )
+                    .await;
+                    read.err().map(|o| o.line().to_owned())
+                }
+            };
+            if let Some(why) = why {
+                out.push(format!(
+                    "factory {factory} component {name} ({repo}) cannot be read by the App ({why}): its findings are not searched there"
+                ));
+            }
+        }
+        out
+    })
 }
 
 /// What a pass's reads met, said once each.
@@ -510,6 +571,9 @@ async fn findings_pass(
                     target.name, d.read, d.filed, d.commented, d.dropped
                 ),
             }
+            for n in &d.notices {
+                eprintln!("industry-engineer: {}: findings: {n}", target.name);
+            }
             for e in &d.failed {
                 eprintln!("industry-engineer: {}: findings: {e}", target.name);
             }
@@ -678,6 +742,9 @@ fn main() -> ExitCode {
                 }
                 Err(e) => println!("factory {} no cycle findings: {e}", s.target.name),
             }
+        }
+        for line in components_unread(&a, &r) {
+            println!("{line}");
         }
         return ExitCode::SUCCESS;
     }

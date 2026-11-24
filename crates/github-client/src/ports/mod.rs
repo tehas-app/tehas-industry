@@ -41,8 +41,11 @@
 //! through the adapter's site and its interim reads went.
 //! Slice 12: `search`, `Tickets::search`; `Actor::Operator` on a site
 //! built by `operator_site`, the millwright's `file-issue`; and the
-//! ticket writes reached from `Handles`, which the millwright's
-//! `file-issue` and the engineer's findings file through.
+//! ticket writes and identity reached from `Handles`, which the
+//! millwright's `file-issue` and the engineer's findings file through,
+//! with `holds_marker` and `same_title` for their checks. The operator is
+//! never ours: `AccountKind::Ours` is the App's bot account, by its type
+//! and numeric id, and nothing the operator's credential reads or makes.
 #![cfg_attr(
     not(test),
     expect(
@@ -99,3 +102,17 @@ pub(crate) use wire::Fault;
 pub use bridge::{Handles, blocking_on as blocking};
 pub use callers::{ENGINEER, FILE_ISSUE};
 pub use site::{app_site, operator_site};
+
+/// Whether `text` may not go into a ticket's text or a note as it stands:
+/// it holds a marker of tehas's or industry's, in any form, which the
+/// adapter writes alone (`marker_write::foreign_text`). A consumer asks
+/// it before any request, so such a text is refused with nothing sent.
+pub fn holds_marker(text: &str) -> bool {
+    marker_write::foreign_text(text)
+}
+
+/// Whether a title GitHub answered is the title sent, as the adapter's
+/// writes compare them (`link_writes::same_text`).
+pub fn same_title(answered: &str, sent: &str) -> bool {
+    link_writes::same_text(answered, sent)
+}

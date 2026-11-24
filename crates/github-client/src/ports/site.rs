@@ -458,6 +458,8 @@ pub(crate) enum Cred {
     Person(PersonKey, Secret),
     /// The operator's own credential on this machine (`Actor::Operator`):
     /// their standing on GitHub decides what it may do, as a person's.
+    /// The operator is never ours: an account they made is a person's,
+    /// never `AccountKind::Ours`, which is the App's bot by its id alone.
     Operator(Secret),
     /// A token handed in, used as given, for its own scope alone.
     Given(PersonKey, Token, Scope),
@@ -553,6 +555,13 @@ impl Shared {
         pools
             .iter()
             .find_map(|p| holds.get(&(holder.clone(), *p)).map(|u| (*p, *u)))
+    }
+
+    /// Each holder held on a pool now, for a test of whose budget a
+    /// request spent.
+    #[cfg(test)]
+    pub(crate) fn holders(&self) -> Vec<(Holder, Pool)> {
+        lock(&self.holds).keys().cloned().collect()
     }
 
     fn hold(&self, holder: &Holder, pool: Pool, until: i64) {

@@ -26,8 +26,8 @@ use github_client::ports;
 use queue::ticket::industry;
 use regex::Regex;
 use tehas_ports::{
-    Actor, Body, Caller, Colour, Filter, Got, Mark, MarkName, MarkSpec, NewTicket, Outcome,
-    Priority, Report, Sent, Site, State, TicketKey, TicketState, Within,
+    AccountKind, Actor, At, Body, Caller, Colour, Filter, Got, Mark, MarkName, MarkSpec, NewTicket,
+    Outcome, Priority, Report, Sent, Site, State, TicketKey, TicketState, Unread, Within,
 };
 
 /// The verb's usage, as the script's header says it.
@@ -45,8 +45,8 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> file-issue <verb> [args]
   comment <backlog-issue> <body-file>  comments on one backlog issue; it
                                        never writes anywhere else
   visibility <component>               prints private or public: private
-                                       only when GitHub says the
-                                       repository is private
+                                       only when GitHub answers a plain
+                                       \"private\": true for its repository
 Severity: critical, high, medium or low.";
 
 /// GitHub failed.
@@ -56,6 +56,9 @@ pub const ALREADY_OPEN: u8 = 3;
 pub const BAD_USAGE: u8 = 64;
 /// The body looks like it holds a token.
 pub const TOKEN: u8 = 65;
+/// The body holds a marker of tehas's or industry's, which only the
+/// adapter writes: the same refusal of a body as [`TOKEN`].
+pub const MARKER: u8 = 65;
 /// A setting is missing or malformed, or the backlog is one of the
 /// components' repositories.
 pub const SETTINGS: u8 = 78;
@@ -207,6 +210,15 @@ pub trait Places {
     /// What a handle met, for a caller that says it once a pass. The
     /// verb says each failure itself, so by default nothing.
     fn said(&self, _reports: Vec<Report>) {}
+    /// The time now, as the sites read it: a filing's attempt starts
+    /// here, and an issue made before it is never that filing. By default
+    /// this machine's clock.
+    fn now(&self) -> At {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        At::new(secs)
+    }
 }
 
 /// One issue a search found.
@@ -230,6 +242,14 @@ impl Stop {
         Stop {
             code: GH_FAILED,
             why,
+        }
+    }
+
+    /// A body refused for a marker it holds, before any request.
+    fn marker(what: &str) -> Stop {
+        Stop {
+            code: MARKER,
+            why: format!("the body holds a marker of tehas or industry; not {what}"),
         }
     }
 }
@@ -418,16 +438,38 @@ fn reach(at: &impl Places, repo: &str) -> Result<Arc<dyn Site>, Stop> {
     at.site(repo).map_err(Stop::gh)
 }
 
-/// The issues of `repo` that hold `words`, its first `first` hits.
-pub async fn search_repo(
+/// Why a repository's search found nothing to give: its site could not
+/// be made, or what the site answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unsearched {
+    /// The site of the repository could not be made: why.
+    Site(String),
+    /// The site's outcome. An issue with no number is
+    /// `Unread(Malformed)`.
+    Outcome(Outcome),
+}
+
+impl Unsearched {
+    /// Its words, after the repository's name.
+    pub fn line(&self) -> String {
+        match self {
+            Unsearched::Site(why) => why.clone(),
+            Unsearched::Outcome(o) => format!("the search: {}", o.line()),
+        }
+    }
+}
+
+/// The issues of `repo` that hold `words`, its first `first` hits, or why
+/// it was not searched.
+pub async fn search_in(
     at: &impl Places,
     repo: &str,
     words: &str,
     within: Within,
     open: Option<bool>,
     first: NonZeroU32,
-) -> Result<Vec<Found>, Stop> {
-    let site = reach(at, repo)?;
+) -> Result<Vec<Found>, Unsearched> {
+    let site = at.site(repo).map_err(Unsearched::Site)?;
     let asked = words.to_owned();
     let took = on(at, &site, move |h, by, reports| {
         let mut t = h.tickets(by)?;
@@ -436,7 +478,7 @@ pub async fn search_repo(
         got
     })
     .await
-    .map_err(|o| Stop::gh(format!("{repo}: the search: {}", o.line())))?;
+    .map_err(Unsearched::Outcome)?;
     took.items
         .into_iter()
         .map(|d| match d.key {
@@ -446,11 +488,23 @@ pub async fn search_repo(
                 open: d.state == TicketState::Open,
                 title: d.title,
             }),
-            _ => Err(Stop::gh(format!(
-                "{repo}: the search: an issue with no number"
-            ))),
+            _ => Err(Unsearched::Outcome(Outcome::Unread(Unread::Malformed))),
         })
         .collect()
+}
+
+/// [`search_in`], its failure a stop that names the repository.
+pub async fn search_repo(
+    at: &impl Places,
+    repo: &str,
+    words: &str,
+    within: Within,
+    open: Option<bool>,
+    first: NonZeroU32,
+) -> Result<Vec<Found>, Stop> {
+    search_in(at, repo, words, within, open, first)
+        .await
+        .map_err(|u| Stop::gh(format!("{repo}: {}", u.line())))
 }
 
 /// The open and closed issues that hold `words` in their title or text,
@@ -495,6 +549,10 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, 
             why: "the body looks like it holds a token or key; not filed".to_owned(),
         });
     }
+    let text = filed_body(&f.text, s, &f.component, &f.marks);
+    if ports::holds_marker(&text) || ports::holds_marker(&f.title) {
+        return Err(Stop::marker("filed"));
+    }
     let backlog = s.backlog.as_str();
     let open = search_repo(
         at,
@@ -525,7 +583,7 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, 
     };
     let new = NewTicket {
         title: f.title.clone(),
-        text: Body::Text(filed_body(&f.text, s, &f.component, &f.marks)),
+        text: Body::Text(text),
         markers: Vec::new(),
         marks: labels.iter().map(|l| mark_of(l)).collect(),
         kind: None,
@@ -534,7 +592,9 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, 
         parent: None,
     };
     let site = reach(at, backlog)?;
-    let filed = on(at, &site, move |h, by, reports| {
+    // An issue made before this is never this filing.
+    let start = at.now();
+    let filed = match on(at, &site, move |h, by, reports| {
         let mut w = h.ticket_writes(by)?;
         let made = w.ensure_mark(&spec).map_err(|o| (o, true));
         let got = made.and_then(|()| w.file(&new).map_err(|o| (o, false)));
@@ -542,7 +602,12 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, 
         Ok(got)
     })
     .await
-    .map_err(|o| Stop::gh(format!("{backlog}: {}", o.line())))?;
+    {
+        Ok(filed) => filed,
+        // The pass itself lost its answer: the filing may have gone out.
+        Err(o) if uncertain(&o) => return settle(at, &site, backlog, &f.title, start, &o).await,
+        Err(o) => return Err(Stop::gh(format!("{backlog}: {}", o.line()))),
+    };
     match filed {
         Ok(posted) => Ok(Filed {
             link: posted.link.as_str().to_owned(),
@@ -553,13 +618,18 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, 
             labels[0],
             o.line()
         ))),
-        Err((o, false)) if uncertain(&o) => settle(at, &site, backlog, &f.title, &o).await,
+        Err((o, false)) if uncertain(&o) => settle(at, &site, backlog, &f.title, start, &o).await,
         Err((o, false)) => Err(Stop::gh(format!("{backlog}: the filing: {}", o.line()))),
     }
 }
 
 /// A filing whose answer `lost` was lost, settled by the backlog's newest
-/// open issues: one of `title` is the filing.
+/// open issues ([`SETTLE_FIRST`]): the filing is one of `title` (as the
+/// adapter compares titles), made at or after `start`, by the account that
+/// acts, when that account is ours (the App's bot, by its type and
+/// numeric id). Any other account, the operator's among them (the
+/// operator is never ours), cannot be told from another person's filing,
+/// so it is never settled as filed: it may have been.
 #[expect(
     clippy::field_reassign_with_default,
     reason = "P1's freeze rule: a ports struct is built from its default and its fields set by name, never a literal"
@@ -569,6 +639,7 @@ async fn settle(
     site: &Arc<dyn Site>,
     backlog: &str,
     title: &str,
+    start: At,
     lost: &Outcome,
 ) -> Result<Filed, Stop> {
     let may = |why: String| {
@@ -579,23 +650,46 @@ async fn settle(
     };
     let mut open = Filter::default();
     open.open = Some(true);
-    let newest = on(at, site, move |h, by, reports| {
+    let read = on(at, site, move |h, by, reports| {
+        let mut i = h.identity(by)?;
+        let me = i.me();
+        reports.extend(i.take_reports());
+        let me = match me {
+            Ok(me) => me,
+            Err(o) => return Ok(Err(o)),
+        };
         let mut t = h.tickets(by)?;
         let got = t.recent(&open, SETTLE_FIRST);
         reports.extend(t.take_reports());
-        got
+        Ok(Ok((me, got?)))
     })
     .await
     .map_err(|o| may(format!("the backlog not read: {}", o.line())))?;
+    let (me, newest) = read.map_err(|o| may(format!("who files not read: {}", o.line())))?;
+    if me.kind != AccountKind::Ours || me.id.is_none() {
+        return Err(may(
+            "the filing account is not ours, so its issue cannot be told from another's".to_owned(),
+        ));
+    }
     newest
         .items
         .iter()
-        .find(|d| d.title == title)
+        .find(|d| {
+            ports::same_title(&d.title, title)
+                && d.created.secs() >= start.secs()
+                && d.author
+                    .as_ref()
+                    .is_some_and(|a| a.kind == AccountKind::Ours && a.id.is_some() && a.id == me.id)
+        })
         .map(|d| Filed {
             link: d.link.as_str().to_owned(),
             settled: true,
         })
-        .ok_or_else(|| may(format!("not among the {SETTLE_FIRST} newest open issues")))
+        .ok_or_else(|| {
+            may(format!(
+                "none of ours made since the attempt among the {SETTLE_FIRST} newest open issues"
+            ))
+        })
 }
 
 /// Comments on backlog issue `issue` with `text`, never anywhere else; the
@@ -611,6 +705,9 @@ pub async fn comment(
             code: TOKEN,
             why: "the body looks like it holds a token or key; not posted".to_owned(),
         });
+    }
+    if ports::holds_marker(text) {
+        return Err(Stop::marker("posted"));
     }
     let Some(key) = std::num::NonZeroU64::new(issue).map(TicketKey::Number) else {
         return Err(Stop {
@@ -723,6 +820,16 @@ pub async fn run(
                 );
                 return TOKEN;
             }
+            if ports::holds_marker(&text) {
+                say(
+                    err,
+                    &format!(
+                        "{} holds a marker of tehas or industry; not filed",
+                        body.display()
+                    ),
+                );
+                return MARKER;
+            }
             let finding = Finding {
                 component: component.clone(),
                 severity: severity.clone(),
@@ -758,6 +865,16 @@ pub async fn run(
                     ),
                 );
                 return TOKEN;
+            }
+            if ports::holds_marker(&text) {
+                say(
+                    err,
+                    &format!(
+                        "{} holds a marker of tehas or industry; not posted",
+                        body.display()
+                    ),
+                );
+                return MARKER;
             }
             match comment(s, at, *issue, &text).await {
                 Ok(link) => {
