@@ -11,7 +11,7 @@ use tehas_ports::{
 use super::super::bridge::blocking;
 use super::super::code_host::{changes_ask, runs_path};
 use super::C;
-use super::reads::{Q, ok, ours, played, sample};
+use super::reads::{Q, code_host_of, ok, ours, played, sample};
 
 const HEAD: &str = "2222222222222222222222222222222222222222";
 
@@ -62,8 +62,8 @@ async fn checks_hold_the_newest_run_of_each_name() {
             .step(ok(sample!("check_runs_build.json"))),
     ]);
     let site = Arc::clone(&p.site);
-    let law = blocking(&p.site, C, move |h| {
-        let mut ch = site.code_host_until(&ours(), h.caller(), site.deadline())?;
+    let law = blocking(&p.site, C, move |_| {
+        let mut ch = code_host_of(&site, &ours(), site.deadline());
         Ok(laws::code_host::checks_hold_the_newest_run_of_each_name(
             &mut *ch,
             &at,
@@ -93,8 +93,8 @@ async fn carrying_takes_changes_with_every_mark() {
         changes_q(&carrying).step(ok(&pulls(&[1, 2]))),
     ]);
     let site = Arc::clone(&p.site);
-    let law = blocking(&p.site, C, move |h| {
-        let mut ch = site.code_host_until(&ours(), h.caller(), site.deadline())?;
+    let law = blocking(&p.site, C, move |_| {
+        let mut ch = code_host_of(&site, &ours(), site.deadline());
         Ok(laws::code_host::carrying_takes_changes_with_every_mark(
             &mut *ch, &marks,
         ))
@@ -115,8 +115,8 @@ async fn changes_past_the_bound_are_unread() {
         changes_q(&every).step(ok(&pulls(&[1, 2, 3]))),
     ]);
     let site = Arc::clone(&p.site);
-    let law = blocking(&p.site, C, move |h| {
-        let mut ch = site.code_host_until(&ours(), h.caller(), site.deadline())?;
+    let law = blocking(&p.site, C, move |_| {
+        let mut ch = code_host_of(&site, &ours(), site.deadline());
         Ok(laws::lists::past_the_bound_is_unread(
             |bound| ch.changes(&every, bound),
             3,

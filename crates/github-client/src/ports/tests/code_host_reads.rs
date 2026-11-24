@@ -13,8 +13,10 @@ use tehas_ports::{
 use super::super::code_host::{
     PAGES_MAX, branch_question, changes_ask, conclusion, mergeable, runs_path,
 };
-use super::reads::{Played, Q, Read, answer, every_failure, ok, ours, played, sample};
-use super::{C, REPO_PATH};
+use super::REPO_PATH;
+use super::reads::{
+    Played, Q, Read, answer, code_host_of, every_failure, ok, ours, played, sample,
+};
 
 const HEAD: &str = "2222222222222222222222222222222222222222";
 const BASE: &str = "3333333333333333333333333333333333333333";
@@ -886,9 +888,7 @@ fn every_read_not_built_yet_is_unsupported_with_no_request() {
 fn past_the_deadline_every_code_host_read_times_out_with_no_request() {
     let p = played(Vec::new());
     let view = p.site.until_at(At::new(net::now() - 1));
-    let mut h = view
-        .code_host_until(&ours(), C, view.deadline())
-        .expect("a handle of the view");
+    let mut h = code_host_of(&view, &ours(), view.deadline());
     let timeout = Err(Outcome::Unavailable {
         why: tehas_ports::Passing::Timeout,
         sent: tehas_ports::Sent::No,

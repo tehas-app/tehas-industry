@@ -11,8 +11,9 @@
 //! (slice 5). GitHub's GraphQL answers no anonymous question, so an
 //! anonymous handle reads `facts`, `file` and `checks` alone.
 //!
-//! Not reached through `Site::code_host` yet: the site makes the handle
-//! with `GitHub::code_host_until` until a consumer moves onto it.
+//! Not reached through `Site::code_host` yet: the lead wires the site's
+//! route to this handle once slices 4 and 5 land; until then a handle is
+//! made with `GitHub::port`.
 
 mod changes;
 mod checks;
@@ -23,35 +24,19 @@ pub(crate) use {
     checks::{conclusion, runs_path},
 };
 
-use std::time::Instant;
-
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use tehas_ports::{
-    Access, Actor, Bound, Branch, Caller, Change, ChangeDelta, ChangeDigest, ChangeEvent,
-    ChangeFilter, ChangeNo, ChangeToken, ChangedFile, Checks, Cite, Cites, CodeHost, CommitId,
-    Compared, Cursor, Did, Facts, FileName, Got, Outcome, PortName, ProjectName, Ref, Release,
-    Remote, RepoPath, Rev, Tag, TagName, TicketKey, Took, Unread, Whole, Window,
+    Access, Bound, Branch, Change, ChangeDelta, ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo,
+    ChangeToken, ChangedFile, Checks, Cite, Cites, CodeHost, CommitId, Compared, Cursor, Did,
+    Facts, FileName, Got, Outcome, ProjectName, Ref, Release, Remote, RepoPath, Rev, Tag, TagName,
+    TicketKey, Took, Unread, Whole, Window,
 };
 
-use super::site::{GitHub, Handle};
+use super::site::Handle;
 use super::words;
 use crate::encoded;
-
-impl GitHub {
-    /// A code host handle bound to `deadline`: the actor is checked as for
-    /// any handle. The site's `code_host` answers it once a consumer moves.
-    pub(crate) fn code_host_until(
-        &self,
-        by: &Actor,
-        caller: Caller,
-        deadline: Instant,
-    ) -> Got<Box<dyn CodeHost + Send>> {
-        let h = self.port(by, caller, PortName::CodeHost, false, deadline)?;
-        Ok(Box::new(h))
-    }
-}
 
 /// GitHub's REST answer for the repository.
 #[derive(Deserialize)]

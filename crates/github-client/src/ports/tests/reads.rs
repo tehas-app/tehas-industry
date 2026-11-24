@@ -117,6 +117,19 @@ pub(super) fn played(steps: Vec<Step>) -> Played {
     }
 }
 
+/// A code host handle of `site` for `by`, bound to `deadline`, made as
+/// slice 2 makes a port's handle: the site's route to it comes later.
+pub(super) fn code_host_of(
+    site: &GitHub,
+    by: &Actor,
+    deadline: Instant,
+) -> Box<dyn CodeHost + Send> {
+    Box::new(
+        site.port(by, C, tehas_ports::PortName::CodeHost, false, deadline)
+            .expect("a code host handle"),
+    )
+}
+
 /// The factory's account, as most reads are asked.
 pub(super) fn ours() -> Actor {
     Actor::Ours(Scope::Full)
@@ -128,9 +141,7 @@ fn deadline() -> Instant {
 
 impl Played {
     pub(super) fn code_host(&self, by: &Actor) -> Box<dyn CodeHost + Send> {
-        self.site
-            .code_host_until(by, C, deadline())
-            .expect("a code host handle")
+        code_host_of(&self.site, by, deadline())
     }
 
     pub(super) fn identity(&self, by: &Actor) -> Box<dyn Identity + Send> {
