@@ -1,14 +1,13 @@
 //! `CodeHost::recent_tags` and `recent_releases` on GitHub (ports P3): a
-//! page of the newest, with `more` exact. Slice 15 adds `latest_release`
-//! on the same list of releases.
+//! page of the newest, with `more` exact.
 //!
 //! Tags come from GraphQL, which pages them by the date of the commit each
 //! names. A tag's `at` is when the tag was made (tehas Decided 128): an
 //! annotated tag's tagger date, read from the tag object, and None for a
 //! lightweight tag, which records no time of its own; the commit's date is
-//! never a tag's `at`. So `recent_tags` reads every tag, up to `ALL_MAX`,
-//! and sorts them newest made first, the lightweight ones last (slice 15).
-//! Releases come from REST, which
+//! never a tag's `at`. So `recent_tags` reads the whole list (`whole`), up
+//! to `ALL_MAX`, and sorts it newest made first, the lightweight tags last
+//! in GitHub's order (slice 15). Releases come from REST, which
 //! lists them newest made first, drafts among them. A read of several
 //! pages holds together or is `Unread(Inconsistent)`: every tags page says
 //! the same total, and no tag or release is read twice.
@@ -142,13 +141,17 @@ pub(crate) struct RestRelease {
     body: Option<String>,
     html_url: String,
     #[serde(default)]
-    assets: Vec<Asset>,
+    pub(crate) assets: Vec<Asset>,
 }
 
+/// A release file as GitHub's REST answers it: its id, which a download
+/// asks by.
 #[derive(Deserialize)]
-struct Asset {
-    name: String,
-    size: u64,
+pub(crate) struct Asset {
+    #[serde(default)]
+    pub(crate) id: Option<u64>,
+    pub(crate) name: String,
+    pub(crate) size: u64,
 }
 
 fn malformed() -> Outcome {
@@ -210,13 +213,36 @@ pub(crate) fn release_of(r: RestRelease) -> Result<Release, Outcome> {
 }
 
 impl Handle {
-    /// Every tag, in GitHub's order (newest first by the date of the
-    /// commit each names), a GraphQL question a page of a hundred; more
-    /// than `bound` is `Unread(Cut)` after the first page, which says the
-    /// total.
-    pub(crate) fn tags_of(&mut self, bound: u32) -> Result<Vec<Tag>, Outcome> {
+    /// The newest `first` tags by when each was made (tehas Decided 128):
+    /// the whole list (`tags_of`, bounded at `ALL_MAX`), the timed tags
+    /// newest first, then the lightweight ones, which have no time, in
+    /// GitHub's order. GitHub pages tags by their commits' dates, so a tag
+    /// made lately on an old commit may stand on any page: only the whole
+    /// list says which is newest.
+    pub(super) fn recent_tags_of(&mut self, first: NonZeroU32) -> Result<Took<Tag>, Outcome> {
+        // An anonymous handle's REST list says no tag's time: refused, as
+        // GraphQL refuses it.
+        self.graphql_allowed()?;
+        let mut all = self.tags_of(ALL_MAX)?.into_items();
+        // A stable sort: ties and the untimed keep GitHub's order.
+        all.sort_by_key(|t| std::cmp::Reverse(t.at.map(|a| (1, a.secs())).unwrap_or((0, 0))));
+        let mut took = Took::default();
+        took.more = all.len() > first.get() as usize;
+        all.truncate(first.get() as usize);
+        took.items = all;
+        Ok(took)
+    }
+
+    /// `recent_tags_of`, or with `whole` the whole list: past `first` by
+    /// the first page's total is `Unread(Cut)` at once, nothing more read.
+    pub(super) fn newest_tags(
+        &mut self,
+        first: NonZeroU32,
+        whole: bool,
+    ) -> Result<Took<Tag>, Outcome> {
+        let want = first.get();
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
-        let (query, mut ask) = tags_ask(&owner, &name, bound);
+        let (query, mut ask) = tags_ask(&owner, &name, want);
         let mut tags: Vec<Tag> = Vec::new();
         let mut seen = BTreeSet::new();
         let mut total = None;
@@ -227,11 +253,11 @@ impl Handle {
                 .ok_or_else(malformed)?
                 .refs
                 .ok_or_else(malformed)?;
-            if refs.total > u64::from(bound) {
-                return Err(Outcome::Unread(Unread::Cut));
-            }
             if *total.get_or_insert(refs.total) != refs.total {
                 return Err(Outcome::Unread(Unread::Inconsistent));
+            }
+            if whole && refs.total > u64::from(want) {
+                return Err(Outcome::Unread(Unread::Cut));
             }
             let empty = refs.nodes.is_empty();
             for node in refs.nodes {
@@ -240,64 +266,25 @@ impl Handle {
                 }
                 tags.push(tag_of(node)?);
             }
-            if tags.len() as u64 >= refs.total {
-                if tags.len() as u64 > refs.total {
-                    return Err(Outcome::Unread(Unread::Inconsistent));
-                }
-                return Ok(tags);
+            let held = tags.len() as u64;
+            let wanted = u64::from(want).min(refs.total);
+            if held >= wanted {
+                tags.truncate(want as usize);
+                break;
             }
             match (refs.page.more, refs.page.cursor) {
                 (true, Some(c)) if !empty => {
-                    let left = bound.saturating_sub(tags.len() as u32);
+                    let left = want.saturating_sub(tags.len() as u32);
                     ask.next(&c, left);
                 }
                 // Fewer than the total says, and nothing more to read.
                 _ => return Err(Outcome::Unread(Unread::Inconsistent)),
             }
         }
-    }
-
-    /// The newest `first` tags by when each was made (tehas Decided 128):
-    /// every tag read (`tags_of`, bounded at `ALL_MAX`), the timed ones
-    /// newest first, then the lightweight ones, which have no time, in
-    /// GitHub's order. GitHub pages tags by their commits' dates, so a tag
-    /// made lately on an old commit may stand on any page: only the whole
-    /// list says which is newest.
-    pub(super) fn recent_tags_of(&mut self, first: NonZeroU32) -> Result<Took<Tag>, Outcome> {
-        let mut all = self.tags_of(ALL_MAX.get())?;
-        // A stable sort: ties and the untimed keep GitHub's order.
-        all.sort_by_key(|t| std::cmp::Reverse(t.at.map(|a| (1, a.secs())).unwrap_or((0, 0))));
         let mut took = Took::default();
-        took.more = all.len() > first.get() as usize;
-        all.truncate(first.get() as usize);
-        took.items = all;
+        took.more = total.unwrap_or(0) > u64::from(want);
+        took.items = tags;
         Ok(took)
-    }
-
-    /// Every release, drafts among them, newest made first, a REST call a
-    /// page of a hundred; more than `bound` is `Unread(Cut)`.
-    pub(crate) fn releases_of(&mut self, bound: u32) -> Result<Vec<Release>, Outcome> {
-        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
-        let mut releases = Vec::new();
-        let mut ids = BTreeSet::new();
-        for page in 1u32.. {
-            let read: Vec<RestRelease> =
-                self.rest_read(releases_path(&owner, &name, PAGE, page))?;
-            let short = (read.len() as u32) < PAGE;
-            for r in read {
-                if !ids.insert(r.id) {
-                    return Err(Outcome::Unread(Unread::Inconsistent));
-                }
-                releases.push(release_of(r)?);
-            }
-            if releases.len() > bound as usize {
-                return Err(Outcome::Unread(Unread::Cut));
-            }
-            if short {
-                break;
-            }
-        }
-        Ok(releases)
     }
 
     /// One REST call a page: one past the `first` asked is read, so
@@ -338,6 +325,14 @@ impl Handle {
     /// release alone. None when no release is of it. Past
     /// `RELEASE_PAGES_MAX` pages, `Unread(Cut)`, never a guess.
     pub(crate) fn release_of_tag(&mut self, tag: &TagName) -> Result<Option<Release>, Outcome> {
+        self.rest_release_of_tag(tag)?.map(release_of).transpose()
+    }
+
+    /// `release_of_tag` as GitHub answers it, its files' ids kept.
+    pub(crate) fn rest_release_of_tag(
+        &mut self,
+        tag: &TagName,
+    ) -> Result<Option<RestRelease>, Outcome> {
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
         let mut ids = BTreeSet::new();
         for page in 1..=RELEASE_PAGES_MAX {
@@ -349,39 +344,7 @@ impl Handle {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
                 if r.tag_name == tag.as_str() {
-                    return release_of(r).map(Some);
-                }
-            }
-            if short {
-                return Ok(None);
-            }
-        }
-        Err(Outcome::Unread(Unread::Cut))
-    }
-
-    /// The newest release made that is published and no prerelease, from
-    /// the list of releases read a page of a hundred at a time, newest
-    /// made first: GitHub's own latest release, with no read by GitHub's
-    /// `latest`, whose 404 cannot tell no release from no project. A draft
-    /// and a prerelease are passed over. None when no release is one. Past
-    /// `RELEASE_PAGES_MAX` pages, `Unread(Cut)`, never a guess.
-    pub(crate) fn latest_release_of(&mut self) -> Result<Option<Release>, Outcome> {
-        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
-        let mut ids = BTreeSet::new();
-        for page in 1..=RELEASE_PAGES_MAX {
-            let read: Vec<RestRelease> =
-                self.rest_read(releases_path(&owner, &name, PAGE, page))?;
-            let short = (read.len() as u32) < PAGE;
-            for r in read {
-                if !ids.insert(r.id) {
-                    return Err(Outcome::Unread(Unread::Inconsistent));
-                }
-                if !r.draft && !r.prerelease {
-                    let release = release_of(r)?;
-                    if release.published.is_none() {
-                        return Err(malformed());
-                    }
-                    return Ok(Some(release));
+                    return Ok(Some(r));
                 }
             }
             if short {

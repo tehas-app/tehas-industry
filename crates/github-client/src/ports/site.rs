@@ -762,15 +762,24 @@ impl Handle {
             Err(fault) => {
                 // A request that went out, or may have, may have spent
                 // budget: it is counted, at the least it could cost.
-                if matches!(fault, Fault::Lost | Fault::Late | Fault::BrokeOff) {
+                if matches!(
+                    fault,
+                    Fault::Lost | Fault::Late | Fault::BrokeOff | Fault::TooLarge
+                ) {
                     self.shared.count(self.caller, self.port, pools, 1);
                 }
                 let failed = outcome::of_fault(fault);
                 if let (Some(watch), Some(attempt)) = (&self.shared.watch, attempt) {
                     // A refused connection tried to reach GitHub: it is
-                    // seen. A fault of this side, or a replay's miss, is not.
+                    // seen, and so is a download that ran past its limit,
+                    // which went out and was answered. A fault of this
+                    // side, or a replay's miss, is not.
                     match fault {
-                        Fault::NotSent | Fault::Lost | Fault::Late | Fault::BrokeOff => {
+                        Fault::NotSent
+                        | Fault::Lost
+                        | Fault::Late
+                        | Fault::BrokeOff
+                        | Fault::TooLarge => {
                             watch.went_out(attempt, &Err(failed.clone()));
                         }
                         Fault::Past | Fault::BadToken | Fault::Unbuilt | Fault::Unrecorded => {

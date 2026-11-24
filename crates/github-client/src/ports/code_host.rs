@@ -8,13 +8,15 @@
 //! for bodies gives each digest its body and what it says it closes: a body
 //! and a comment are read without our markers by slice 5's reader (I4,
 //! slice 4b). Slice 10 adds `compare`, `resolve_tag` and `release`, the
-//! reads its writes stand on (`refs`, `recent`); slice 15 adds
-//! `latest_release`, `tags` and `releases`, the millwright's release
-//! tracker's (`recent`). Every
-//! other read answers `Refused(Unsupported)` before any request, as slice 2
-//! answers a read not built yet. GitHub's GraphQL answers no anonymous question, so an
-//! anonymous handle reads `facts`, `file`, `checks`, `compare`,
-//! `resolve_tag` and `release` alone.
+//! reads its writes stand on (`refs`, `recent`). Slice 22a adds the reads
+//! of releases 1.x made (`whole`, `download`): `tags`, `releases`,
+//! `latest_release`, `download` and `archive`. Every other read answers
+//! `Refused(Unsupported)` before any request, as slice 2 answers a read not
+//! built yet. GitHub's GraphQL answers no anonymous question, so an
+//! anonymous handle reads `facts`, `file`, `checks`, `compare`, `tags`
+//! (from REST), `resolve_tag`, `releases`, `latest_release`, `release`,
+//! `download` and `archive` alone. Slice 15: a tag's `at` is its tagger's
+//! date, and `recent_tags` the newest made of the whole list (`recent`).
 //!
 //! Reached through `Site::code_host` and a pass's `code_host`, both by
 //! `GitHub::code_host_until`, and beside the writes through
@@ -24,8 +26,10 @@
 mod change;
 pub(crate) mod changes;
 mod checks;
+pub(crate) mod download;
 pub(crate) mod recent;
 pub(crate) mod refs;
+pub(crate) mod whole;
 
 #[cfg(test)]
 pub(crate) use {
@@ -172,6 +176,13 @@ fn decoded(content: &str, size: u64) -> Result<Vec<u8>, Outcome> {
         return Err(Outcome::Unread(Unread::Malformed));
     }
     Ok(bytes)
+}
+
+/// A download's bytes into the caller's writer; one that will not take
+/// them holds what is not whole.
+fn written(bytes: &[u8], into: &mut dyn std::io::Write) -> Result<(), Outcome> {
+    into.write_all(bytes)
+        .map_err(|_| Outcome::Unread(Unread::Malformed))
 }
 
 /// Where GitHub says a renamed or moved repository is now: a 301 whose
@@ -384,18 +395,16 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    /// Every tag, in GitHub's order, a GraphQL question a page of a
-    /// hundred; more than `bound` is `Unread(Cut)` (`recent`).
+    /// The newest-first GraphQL question of `recent_tags`, cut by the
+    /// total its first page says; for an anonymous handle, REST pages of a
+    /// hundred one past the bound (`whole`).
     fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>> {
-        let answer = self
-            .within()
-            .and_then(|()| self.tags_of(bound.get()))
-            .map(Whole::new);
+        let answer = self.within().and_then(|()| self.tags_of(bound));
         self.answered(answer)
     }
 
-    /// Every tag read, up to `ALL_MAX`, then the newest `first` by when
-    /// each was made, the lightweight ones last (`recent`).
+    /// The whole list of tags, then the newest `first` by when each was
+    /// made, the lightweight ones last (`recent`).
     fn recent_tags(&mut self, first: NonZeroU32) -> Got<Took<Tag>> {
         let answer = self.within().and_then(|()| self.recent_tags_of(first));
         self.answered(answer)
@@ -410,13 +419,10 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    /// Every release, a REST call a page of a hundred; more than `bound`
-    /// is `Unread(Cut)` (`recent`).
+    /// REST pages of a hundred, one past the bound read, drafts among
+    /// them (`whole`).
     fn releases(&mut self, bound: Bound) -> Got<Whole<Release>> {
-        let answer = self
-            .within()
-            .and_then(|()| self.releases_of(bound.get()))
-            .map(Whole::new);
+        let answer = self.within().and_then(|()| self.releases_of(bound));
         self.answered(answer)
     }
 
@@ -426,9 +432,8 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    /// The list of releases, a REST call a page of a hundred, newest made
-    /// first, until the first that is published and no prerelease
-    /// (`recent`), as GitHub's own latest release is.
+    /// One REST call; two when GitHub has no latest release, the second
+    /// telling no release (`None`) from no project (`NotFound`).
     fn latest_release(&mut self) -> Got<Option<Release>> {
         let answer = self.within().and_then(|()| self.latest_release_of());
         self.answered(answer)
@@ -443,26 +448,43 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
+    /// The release read as `release` reads it, then the file and its
+    /// redirect to storage (`download`). Past `limit` is
+    /// `Unread(TooLarge)`, and nothing is written; a writer that will not
+    /// take the bytes is `Unread(Malformed)`.
     fn download(
         &mut self,
-        _tag: &TagName,
-        _file: &FileName,
-        _limit: u64,
-        _into: &mut dyn std::io::Write,
+        tag: &TagName,
+        file: &FileName,
+        limit: u64,
+        into: &mut dyn std::io::Write,
     ) -> Did {
-        self.not_yet()
+        let answer = self
+            .within()
+            .and_then(|()| self.download_of(tag, file, limit))
+            .and_then(|bytes| written(&bytes, into));
+        self.answered(answer)
     }
 
-    fn archive(&mut self, _at: &CommitId, _limit: u64, _into: &mut dyn std::io::Write) -> Did {
-        self.not_yet()
+    /// The tarball and its redirect to storage (`download`), as
+    /// `download` holds a file.
+    fn archive(&mut self, at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        let answer = self
+            .within()
+            .and_then(|()| self.archive_of(at, limit))
+            .and_then(|bytes| written(&bytes, into));
+        self.answered(answer)
     }
 
     fn changed(&mut self, _since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
         self.not_yet()
     }
 
-    fn delta(&mut self, _from: Option<&Cursor>, _bound: Bound) -> Got<ChangeDelta> {
-        self.not_yet()
+    /// The pull requests and their comments GitHub last saw change since
+    /// the cursor (`deltas`).
+    fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
+        let answer = self.within().and_then(|()| self.change_delta(from, bound));
+        self.answered(answer)
     }
 
     /// A push by an actor that may not push is `Forbidden` before any

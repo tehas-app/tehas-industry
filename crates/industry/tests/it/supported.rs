@@ -292,3 +292,40 @@ fn settings_check_judges_a_1_0_tree_as_the_upgrade_leaves_it() {
     );
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), text, "only read");
 }
+
+/// tehas's repository was renamed. `settings check` refuses a backend that
+/// names the old name with 78, and the line names the new one; the new name
+/// written out passes.
+#[test]
+fn settings_check_refuses_tehas_s_old_repository_name() {
+    let d = TestDir::new("industry-renamed");
+    let repo = d.path().join("settings");
+    copy_tree(&example_dir(), &repo);
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let with = |name: &str| {
+        let named = text.replacen(
+            "user = \"tehas\"\n",
+            &format!("user = \"tehas\"\nrelease_repo = {name:?}\n"),
+            1,
+        );
+        assert_ne!(named, text, "the example's backend names its user");
+        std::fs::write(&toml, named).unwrap();
+        check(&repo)
+    };
+    // The new name without its suffix, so no test writes the old one.
+    let old = settings::RELEASE_REPO_DEFAULT
+        .strip_suffix("-factory")
+        .expect("the new name");
+    let (code, said) = with(old);
+    assert_eq!(code, Some(78), "{said}");
+    assert!(
+        said.contains(&format!(
+            "backend release_repo {old:?} is tehas's old name; it is \"tehas-app/tehas-factory\" now"
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("the settings are good"), "{said}");
+    let (code, said) = with("tehas-app/tehas-factory");
+    assert_eq!(code, Some(0), "{said}");
+}

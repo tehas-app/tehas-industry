@@ -64,6 +64,7 @@ impl Q {
             path,
             body,
             tag: None,
+            bearer: None,
             answer,
         })
     }

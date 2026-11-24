@@ -228,7 +228,7 @@ Loading::Map	#1491
 TEHAS_INDUSTRY_VERSION	#1533
 
 # The cycle findings' check of the factory's own improvement loop, which no
-# tehas 1.x has (tehas-app/tehas#1927).
+# tehas 1.x has (tehas-app/tehas-factory#1927).
 \bfactory_loop_held\b	#1016
 \bPlanUnsaid\b	#1016
 
@@ -1014,6 +1014,31 @@ reviews::PAGE_MAX	I4 slice 13
 file_issue::Tracker	I4 slice 12
 file_issue::is_private	I4 slice 12
 \bTracks\b	I4 slice 12
+
+# I10: tehas's repository was renamed, and the host's front and xtask read
+# its name from settings::RELEASE_REPO_DEFAULT in place of copies of their own.
+front::REPO	I10
+xtask::REPO	I10
+
+# I4 slice 14: the millwright's batch run, its index and `held` read and
+# write through tehas's ports, so the batch run's GitHub trait over Gh, the
+# issue read and its GitHub shapes, and the text readers of markers in the
+# millwright, the mcp verbs and Obeya go.
+impl GitHub for Gh	I4 slice 14
+facts::Issue	I4 slice 14
+facts::EventKind	I4 slice 14
+\bEventKind\b	I4 slice 14
+\bissue_query\b	I4 slice 14
+\bolder_query\b	I4 slice 14
+\bwhole_list\b	I4 slice 14
+\bISSUE_LISTS\b	I4 slice 14
+\bsince_query\b	I4 slice 14
+\bmake_label\b	I4 slice 14
+\basked_line\b	I4 slice 14
+marker::line	I4 slice 14
+\bpark_line\b	I4 slice 14
+\bmarker_action\b	I4 slice 14
+records::is_marker	I4 slice 14
 
 # I4 slice 15: the millwright's release tracker and an ask's subjects read
 # and write through tehas's ports, so the tracker's GitHub trait over Gh,

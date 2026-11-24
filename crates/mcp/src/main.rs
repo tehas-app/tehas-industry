@@ -880,9 +880,11 @@ fn decision_sql(projects: usize, folded: usize) -> String {
     format!(
         "SELECT c.project, c.number, c.id, c.created_at, c.body,
            lower(replace(c.author, '[bot]', '')),
-           t.pull, t.state, t.state_reason, t.merged, t.labels
+           t.pull, t.state, t.state_reason, t.merged, t.labels, c.decision, c.author_kind
          FROM comments c JOIN tickets t ON t.project = c.project AND t.number = c.number
-         WHERE c.project IN ({projects}) AND lower(replace(c.author, '[bot]', '')) IN ({folds})
+         WHERE c.project IN ({projects})
+           AND (c.author_kind = 'ours'
+             OR (c.author_kind = 'legacy' AND lower(replace(c.author, '[bot]', '')) IN ({folds})))
            AND c.decision IS NOT NULL
            AND (?1 IS NULL OR c.number = ?1)
          ORDER BY c.created_at DESC, c.id DESC LIMIT ?{limit}",
@@ -1030,7 +1032,30 @@ impl Store {
                 path.display()
             ));
         }
+        // Schema 1 kept comments by GitHub's number and their markers in
+        // the text; millwright empties such an index when its next run
+        // opens it and reads it again (I4 slice 14).
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if version < 2 {
+            return Err(format!(
+                "{}: millwright's tickets index of an older schema; its next run reads it again",
+                path.display()
+            ));
+        }
         Ok(Store { db })
+    }
+
+    /// Whether millwright's last sync of `project` left more of its history
+    /// to read (the index's `more` cursor).
+    fn catching_up(&self, project: &str) -> Result<bool, String> {
+        let rows = self.db.prepare_and_map(
+            "SELECT since FROM cursors WHERE project = ?1 AND what = 'more'",
+            Arguments::new().text(project),
+            |r| r.get::<_, String>(0),
+        )?;
+        Ok(rows.iter().any(|s| s == "1"))
     }
 
     /// Whether the index holds the ticket `issue` of `project`.
@@ -1058,30 +1083,52 @@ impl Store {
         issue: u64,
         after: &str,
         bot: &str,
+        me: &str,
     ) -> Result<Vec<String>, String> {
         let fold = queue::login::login_fold(bot);
+        // The factory's bot is millwright's App, `ours`, or an App of its
+        // own: a Bot account of the id millwright's last run read for it by
+        // its login (the index's `bot-id`), never its login. With no id
+        // known, no comment is that bot's. A comment a 1.x index brought
+        // over is told by its login, for one release.
+        let bot_is_me = i64::from(queue::login::same_login(bot, me));
+        let bot_id = self.bot_id(project)?;
         let issue = stored(issue, "number", format_args!("ticket {project}#{issue}"))?;
         let rows = self.db.prepare_and_map(
-            "SELECT p.park_sig, lower(replace(p.author, '[bot]', '')) FROM comments p
+            "SELECT p.park_sig FROM comments p
                JOIN tickets pt ON pt.project = p.project AND pt.number = p.number
              WHERE p.project = ?1 AND p.number = ?2 AND p.created_at > ?3
-               AND lower(replace(p.author, '[bot]', '')) = ?4
+               AND ((?5 = 1 AND p.author_kind = 'ours')
+                 OR (?5 = 0 AND p.author_kind = 'bot' AND p.author_id = ?6)
+                 OR (p.author_kind = 'legacy' AND lower(replace(p.author, '[bot]', '')) = ?4))
                AND pt.pull = 0 AND p.park_sig IS NOT NULL
              ORDER BY p.created_at ASC, p.id ASC",
             Arguments::new()
                 .text(project)
                 .with(&issue)
                 .text(after)
-                .text(&fold),
-            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+                .text(&fold)
+                .with(&bot_is_me)
+                .with(&bot_id),
+            |r| r.get::<_, Option<String>>(0),
         )?;
         Ok(rows
             .into_iter()
-            .filter(|(_, folded)| queue::login::same_login(folded, bot))
             // A row whose column holds no sig is not a park the record can
             // answer for, whatever it was written as.
-            .filter_map(|(sig, _)| sig.filter(|s| records::is_sig(s)))
+            .filter_map(|sig| sig.filter(|s| records::is_sig(s)))
             .collect())
+    }
+
+    /// The id of the factory's own App's bot account, as millwright's last
+    /// run read it; None where none was read.
+    fn bot_id(&self, project: &str) -> Result<Option<String>, String> {
+        let rows = self.db.prepare_and_map(
+            "SELECT since FROM cursors WHERE project = ?1 AND what = 'bot-id'",
+            Arguments::new().text(project),
+            |r| r.get::<_, String>(0),
+        )?;
+        Ok(rows.into_iter().next())
     }
 
     /// The comments of `project`s `issue`, oldest first, at most
@@ -1097,24 +1144,22 @@ impl Store {
             Arguments::new().with(&project).with(&issue).with(&limit),
             |r| {
                 Ok((
-                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                 ))
             },
         )?;
-        let mut out = rows
+        let mut out: Vec<records::Said> = rows
             .into_iter()
-            .map(|(id, by, at, body)| {
-                Ok(records::Said {
-                    id: unsigned(id, "id", format_args!("a comment of {name}"))?,
-                    by,
-                    at,
-                    text: records::said_text(&body),
-                })
+            .map(|(id, by, at, body)| records::Said {
+                id,
+                by,
+                at,
+                text: records::said_text(&body),
             })
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect();
         out.reverse();
         Ok(out)
     }
@@ -1156,7 +1201,7 @@ impl records::Records for Store {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
@@ -1165,26 +1210,42 @@ impl records::Records for Store {
                     r.get::<_, Option<String>>(8)?,
                     r.get::<_, bool>(9)?,
                     r.get::<_, String>(10)?,
+                    r.get::<_, String>(11)?,
+                    r.get::<_, String>(12)?,
                 ))
             },
         )?;
         let mut out = Vec::with_capacity(rows.len());
-        for (project, issue, comment, at, body, folded, pull, state, reason, merged, labels) in rows
+        for (
+            project,
+            issue,
+            comment,
+            at,
+            body,
+            folded,
+            pull,
+            state,
+            reason,
+            merged,
+            labels,
+            action,
+            kind,
+        ) in rows
         {
-            // The statement matched the fold; the record needs the account.
-            if !queue::login::same_login(&folded, me) {
+            // Millwright's own are the App's account, `ours`; a comment a
+            // 1.x index brought over is told by its login, for one release.
+            if kind != "ours" && !queue::login::same_login(&folded, me) {
                 continue;
             }
             let row = format!("decision {comment} of {project}#{issue}");
             let issue = unsigned(issue, "number", &row)?;
-            let comment = unsigned(comment, "id", &row)?;
-            // The action is the marker's own word, read from the comment.
-            // The index's `decision` column holds the model's answer to the
-            // same question, and a check that sent the decision to a person
-            // rewrote what was done, so the marker is what millwright did.
-            let Some(action) = marker_action(&body, issue) else {
+            // The action is the word of millwright's marker on the comment,
+            // which the index read from the markers the adapter gave
+            // (I4 slice 14), as millwright wrote it: what it did. A word
+            // that is none of millwright's actions is no record.
+            if !records::is_kind(&action) {
                 continue;
-            };
+            }
             let precedents = records::cited(&body, &project, issue, |p, n| {
                 self.holds(p, n).unwrap_or(false)
             });
@@ -1192,7 +1253,7 @@ impl records::Records for Store {
             // The park that ended the decision, and the sig it carries, come
             // from one read of the same rows: the bot's own parks of this
             // ticket written after the decision.
-            let parks = self.parks_of_bot(&project, issue, &at, bot)?;
+            let parks = self.parks_of_bot(&project, issue, &at, bot, me)?;
             let then = records::then(!parks.is_empty(), || {
                 queue::ticket::resolution(pull, &state, reason.as_deref(), merged, &labels)
             });
@@ -1237,7 +1298,7 @@ impl records::Records for Store {
                     r.get::<_, bool>(6)?,
                     r.get::<_, String>(7)?,
                     r.get::<_, String>(8)?,
-                    r.get::<_, Option<i64>>(9)?,
+                    r.get::<_, Option<String>>(9)?,
                     r.get::<_, Option<String>>(10)?,
                     r.get::<_, Option<String>>(11)?,
                     r.get::<_, Option<String>>(12)?,
@@ -1273,7 +1334,7 @@ impl records::Records for Store {
                     let issue = unsigned(issue, "number", &row)?;
                     let said = match (id, by, said_at, body) {
                         (Some(id), Some(by), Some(at), Some(body)) => Some(records::Said {
-                            id: unsigned(id, "id", format_args!("a comment of {row}"))?,
+                            id,
                             by,
                             at,
                             text: records::said_text(&body),
@@ -1330,21 +1391,6 @@ fn bounded(projects: &[String]) -> Result<Vec<String>, String> {
     Ok(projects.to_vec())
 }
 
-/// The action of millwright's marker on `issue`: the first line is
-/// `<!-- tehas:millwright issue=<n> action=<word> -->`, and a marker of
-/// another issue says nothing about this one.
-fn marker_action(body: &str, issue: u64) -> Option<String> {
-    // The marker line tehas writes, read the way millwright reads it: the
-    // word after `action=`, which is one field of the line.
-    let inner = body
-        .lines()
-        .next()?
-        .trim_end()
-        .strip_prefix(&format!("<!-- tehas:millwright issue={issue} action="))?
-        .strip_suffix(" -->")?;
-    records::is_kind(inner).then(|| inner.to_owned())
-}
-
 /// The two millwright verbs: read the records and print one JSON line each.
 /// The factories a millwright verb answers for: the one named, or every
 /// factory the settings allow. A request naming a factory the settings do
@@ -1399,6 +1445,15 @@ fn records_verb(command: &Command) -> Result<(), String> {
         }
         _ => return Err("not a millwright verb".into()),
     };
+    // A factory whose history millwright is still reading answers in part:
+    // said, never silent.
+    for name in &asked {
+        if store.catching_up(name)? {
+            eprintln!(
+                "industry-mcp: {name}: millwright's tickets index is still reading this factory's history; these records may be partial"
+            );
+        }
+    }
     match command {
         Command::Decisions { issue, kinds, .. } => {
             // One read per factory, so each decision's `then` is weighed

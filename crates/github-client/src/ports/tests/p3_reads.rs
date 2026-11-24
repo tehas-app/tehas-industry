@@ -1,6 +1,6 @@
 //! Slice 4's reads that ports P3 brought: the newest tags and releases, a
 //! cite's link, a change author's relation, and P3's identity laws; and
-//! slice 15's latest release, on the same list of releases.
+//! slice 15's newest tags by when each was made.
 
 use std::num::NonZeroU32;
 
@@ -20,7 +20,7 @@ fn first(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap()
 }
 
-fn tags_q(want: u32, after: Option<(&str, u32)>) -> Q {
+pub(super) fn tags_q(want: u32, after: Option<(&str, u32)>) -> Q {
     let (query, mut ask) = tags_ask("acme", "web", want);
     if let Some((c, left)) = after {
         ask.next(c, left);
@@ -30,7 +30,7 @@ fn tags_q(want: u32, after: Option<(&str, u32)>) -> Q {
 
 /// A tag as GraphQL names it: lightweight on a commit, or annotated, its
 /// tagger dating it `date`. A lightweight tag carries no date.
-fn tag(name: &str, commit: &str, date: &str, annotated: bool) -> String {
+pub(super) fn tag(name: &str, commit: &str, date: &str, annotated: bool) -> String {
     let c = format!(r#"{{"__typename":"Commit","oid":"{commit}"}}"#);
     let target = if annotated {
         format!(
@@ -42,7 +42,7 @@ fn tag(name: &str, commit: &str, date: &str, annotated: bool) -> String {
     format!(r#"{{"name":"{name}","target":{target}}}"#)
 }
 
-fn tags_page(total: u64, next: Option<&str>, nodes: &[String]) -> String {
+pub(super) fn tags_page(total: u64, next: Option<&str>, nodes: &[String]) -> String {
     let info = match next {
         Some(c) => format!(r#"{{"hasNextPage":true,"endCursor":"{c}"}}"#),
         None => r#"{"hasNextPage":false,"endCursor":null}"#.to_owned(),
@@ -290,97 +290,6 @@ fn the_newest_releases_read_one_past_what_is_asked() {
     );
 }
 
-/// A release as GitHub's REST list gives it: published unless a draft.
-fn release_json(id: u64, tag: &str, draft: bool, prerelease: bool) -> String {
-    let published = if draft {
-        "null"
-    } else {
-        r#""2026-11-20T10:00:00Z""#
-    };
-    format!(
-        r#"{{"id":{id},"tag_name":"{tag}","name":"{tag}","draft":{draft},"prerelease":{prerelease},"published_at":{published},"html_url":"https://github.com/acme/web/releases/tag/{tag}","assets":[]}}"#
-    )
-}
-
-/// The adapter answers GitHub's own latest release: the newest made that
-/// is published and no prerelease. tehas's World takes the newest by its
-/// time of publication; the two differ only for a release published after
-/// a newer one was made (the lead's ruling on #1713).
-#[test]
-fn the_latest_release_is_the_newest_made_that_is_published_and_no_prerelease() {
-    let body = format!(
-        "[{},{},{},{}]",
-        release_json(4, "v4.0", true, false),
-        release_json(3, "v3.0-rc.1", false, true),
-        release_json(2, "v2.0", false, false),
-        release_json(1, "v1.0", false, false)
-    );
-    let p = played(vec![
-        Q::Get(releases_path("acme", "web", 100, 1)).step(ok(&body)),
-    ]);
-    let latest = p
-        .code_host(&Actor::Anonymous)
-        .latest_release()
-        .expect("the releases");
-    let latest = latest.expect("one is published");
-    assert_eq!(latest.tag.as_str(), "v2.0", "a draft and a prerelease pass");
-    assert!(latest.published.is_some());
-    p.all_asked();
-    assert_eq!(p.calls(Pool::Calls), 1, "one page answers it");
-
-    let none = format!("[{}]", release_json(1, "v1.0", true, false));
-    let p = played(vec![
-        Q::Get(releases_path("acme", "web", 100, 1)).step(ok(&none)),
-    ]);
-    assert_eq!(p.code_host(&ours()).latest_release(), Ok(None));
-    p.all_asked();
-
-    // A page of a hundred drafts reads on; the next page holds the latest.
-    let drafts: Vec<String> = (0..100)
-        .map(|n| release_json(1000 - n, &format!("v9.{n}"), true, false))
-        .collect();
-    let p = played(vec![
-        Q::Get(releases_path("acme", "web", 100, 1)).step(ok(&format!("[{}]", drafts.join(",")))),
-        Q::Get(releases_path("acme", "web", 100, 2))
-            .step(ok(&format!("[{}]", release_json(5, "v5.0", false, false)))),
-    ]);
-    let latest = p.code_host(&ours()).latest_release().expect("two pages");
-    assert_eq!(
-        latest.map(|r| r.tag.as_str().to_owned()).as_deref(),
-        Some("v5.0")
-    );
-    p.all_asked();
-
-    // A published release with no time of publication does not read.
-    let odd = r#"[{"id":1,"tag_name":"v1.0","name":"v1.0","draft":false,"prerelease":false,"published_at":null,"html_url":"https://github.com/acme/web/releases/tag/v1.0","assets":[]}]"#;
-    let p = played(vec![
-        Q::Get(releases_path("acme", "web", 100, 1)).step(ok(odd)),
-    ]);
-    assert_eq!(
-        p.code_host(&ours()).latest_release().map(|_| ()),
-        Err(Outcome::Unread(Unread::Malformed))
-    );
-}
-
-#[test]
-fn a_latest_release_past_the_pages_is_cut() {
-    let page = |p: u64| {
-        let all: Vec<String> = (0..100)
-            .map(|n| release_json(p * 1000 + n, &format!("v{p}.{n}"), true, false))
-            .collect();
-        format!("[{}]", all.join(","))
-    };
-    let steps = (1..=10)
-        .map(|n| Q::Get(releases_path("acme", "web", 100, n as u32)).step(ok(&page(n))))
-        .collect();
-    let p = played(steps);
-    assert_eq!(
-        p.code_host(&ours()).latest_release().map(|_| ()),
-        Err(Outcome::Unread(Unread::Cut))
-    );
-    p.all_asked();
-}
-
 #[test]
 fn the_newest_tags_and_releases_fail_as_their_named_outcomes() {
     let reads = [
@@ -406,12 +315,6 @@ fn the_newest_tags_and_releases_fail_as_their_named_outcomes() {
             name: "recent_releases",
             steps: vec![(Q::Get(releases_path("acme", "web", 3, 1)), ok("[]"))],
             run: |p| p.code_host(&ours()).recent_releases(first(2)).map(|_| ()),
-            unlike: Vec::new(),
-        },
-        Read {
-            name: "latest_release",
-            steps: vec![(Q::Get(releases_path("acme", "web", 100, 1)), ok("[]"))],
-            run: |p| p.code_host(&ours()).latest_release().map(|_| ()),
             unlike: Vec::new(),
         },
     ];

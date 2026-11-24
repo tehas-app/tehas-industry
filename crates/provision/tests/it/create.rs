@@ -1010,7 +1010,7 @@ impl Dirs {
 
     fn release(&self) -> settings::Settings {
         self.with(settings::Source::Release {
-            repo: "tehas-app/tehas".to_owned(),
+            repo: "tehas-app/tehas-factory".to_owned(),
         })
     }
 
@@ -1709,11 +1709,12 @@ fn fresh_release_machine() -> Fake {
     fake
 }
 
-/// The release v1.0.0 of tehas-app/tehas on the fake GitHub, carrying
+/// The release v1.0.0 of tehas-app/tehas-factory on the fake GitHub, carrying
 /// `files`, each holding its own name.
 fn publish(fake: &Fake, files: &[String]) {
     let files: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), f.as_str())).collect();
-    fake.github.release("tehas-app/tehas", "v1.0.0", &files);
+    fake.github
+        .release("tehas-app/tehas-factory", "v1.0.0", &files);
 }
 
 /// The requests for the release's files, which the API answers with a
@@ -1724,7 +1725,7 @@ fn downloads(fake: &Fake) -> Vec<testing::fake_http::Seen> {
         .into_iter()
         .filter(|s| {
             s.path
-                .starts_with("/repos/tehas-app/tehas/releases/assets/")
+                .starts_with("/repos/tehas-app/tehas-factory/releases/assets/")
         })
         .collect()
 }
@@ -1779,7 +1780,7 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
     );
     let download = said
         .iter()
-        .position(|l| l == "download tehas v1.0.0 from tehas-app/tehas")
+        .position(|l| l == "download tehas v1.0.0 from tehas-app/tehas-factory")
         .expect("the download said");
     assert!(
         said.iter()
@@ -2621,7 +2622,7 @@ fn a_factory_is_downloaded_with_a_minted_token_and_set_up_as_the_app() {
     assert!(
         lookups
             .iter()
-            .any(|c| c == &format!("{LOOKUP}tehas-app/tehas/installation")),
+            .any(|c| c == &format!("{LOOKUP}tehas-app/tehas-factory/installation")),
         "the installation is looked up on the release repository: {lookups:#?}"
     );
     let got = downloads(&fake);
@@ -2736,7 +2737,7 @@ fn a_mint_that_fails_touches_no_machine() {
         .set(MINT, 401, r#"{"message":"Bad credentials"}"#);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.contains("installation on tehas-app/tehas") && e.contains("401"),
+        e.contains("installation on tehas-app/tehas-factory") && e.contains("401"),
         "{e}"
     );
     assert!(
