@@ -1039,3 +1039,7 @@ marker::line	I4 slice 14
 \bpark_line\b	I4 slice 14
 \bmarker_action\b	I4 slice 14
 records::is_marker	I4 slice 14
+
+# I4 slice 21: industry om files its field reports through tehas's ports,
+# so its GitHub tracker over github-client's raw calls goes.
+om::Github	I4 slice 21
