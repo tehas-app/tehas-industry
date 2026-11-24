@@ -32,7 +32,6 @@ use workshop_sessions::session::Sink;
 use workshop_sync::assistant::{self, Answer, Ask, Call, Runs};
 use workshop_sync::github::Gh;
 use workshop_sync::ports::Floor;
-use workshop_sync::ports::GitHubSignIn;
 
 use crate::ports_fake;
 use workshop_sync::store::{ChatKind, ChatRow, HistoryRow, Store};
@@ -427,16 +426,18 @@ async fn server_on(
     landing: &str,
     host_sites: bool,
 ) -> Server {
-    server_read(assistant, landing, host_sites, Some(true)).await
+    server_read(assistant, landing, host_sites, Some(true), "janit").await
 }
 
 /// [`server_on`], with the factory's features read as `answer` says:
-/// whether they list `answer`, or None for a sync that has not read them.
+/// whether they list `answer`, or None for a sync that has not read them;
+/// and janit written in `TEHAS_ALLOWED_LABELERS` as `labeller`.
 async fn server_read(
     assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
     landing: &str,
     host_sites: bool,
     answer: Option<bool>,
+    labeller: &str,
 ) -> Server {
     let d = dir();
     let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
@@ -457,17 +458,9 @@ async fn server_read(
         pem: String::new(),
     }));
     let auth = Arc::new(
-        Auth::new(
-            Sites {
-                origin: landing.into(),
-            },
-            Arc::new(GitHubSignIn {
-                web: "https://github.com".into(),
-                client_id: "client".into(),
-                client_secret: "secret".into(),
-                gh: Arc::clone(&gh),
-            }),
-        )
+        Auth::new(Sites {
+            origin: landing.into(),
+        })
         .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
         .with_host_sites(host_sites),
     );
@@ -490,7 +483,7 @@ async fn server_read(
         fake.put(issue(n, &["tehas:ready"], Vec::new()));
     }
     fake.put(issue(400, &["tehas:ready", "tehas:running"], Vec::new()));
-    let markers: BTreeSet<String> = ["janit".to_owned()].into();
+    let markers: BTreeSet<String> = [labeller.to_owned()].into();
     app.keep_tickets(
         vec![
             Setup {
@@ -843,6 +836,51 @@ fn action<'a>(view: &'a Value, kind: &str) -> &'a Value {
         .iter()
         .find(|a| a["kind"] == kind)
         .unwrap_or_else(|| panic!("no {kind} in {view}"))
+}
+
+/// `TEHAS_ALLOWED_LABELERS` keeps the spelling it was written in, GitHub's,
+/// while a person's login is the identity port's, folded to lower case:
+/// janit, listed as `JaniT`, still presses, and their chat from before 2.0,
+/// kept under `JaniT`, is still theirs.
+#[tokio::test]
+async fn a_labeller_listed_in_another_case_presses_and_keeps_their_chat() {
+    let s = server_read(
+        None,
+        "http://industry.example.org",
+        false,
+        Some(true),
+        "JaniT",
+    )
+    .await;
+    s.store
+        .chat_answer(MANAGED, 398, "JaniT", seconds(), "Kept before 2.0.", false)
+        .unwrap();
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(texts(&v), ["Kept before 2.0."], "{v}");
+    // Held by someone else, Release assigns work, so it is janit's alone.
+    let (status, v) = s
+        .act(
+            &s.mate,
+            MANAGED,
+            398,
+            json!({"kind": "hold", "reason": "waits for the spec"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(action(&v, "release")["enabled"], false, "{v}");
+    let (status, v) = s
+        .act(&s.mate, MANAGED, 398, json!({"kind": "release"}))
+        .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(v["error"], ticket_chat::NOT_ALLOWED);
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(action(&v, "release")["enabled"], true, "{v}");
+    let (status, v) = s
+        .act(&s.janit, MANAGED, 398, json!({"kind": "release"}))
+        .await;
+    assert_eq!(status, 200, "{v}");
+    let (_, _, token) = s.fake.writes().last().cloned().unwrap();
+    assert_eq!(token, "tok-janit");
 }
 
 #[tokio::test]
@@ -1616,7 +1654,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
 /// them.
 #[tokio::test]
 async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
-    let s = server_read(None, "http://industry.example.org", false, None).await;
+    let s = server_read(None, "http://industry.example.org", false, None, "janit").await;
     let body = "The plan has one open point.\n\n1. Update this issue\n2. End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
     s.fake.put(issue(
         398,

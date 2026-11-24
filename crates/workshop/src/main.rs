@@ -31,7 +31,6 @@ use workshop_sessions::shell::{self as pi_shell, PiShell};
 use workshop_sessions::shift::{self, Shift};
 use workshop_sync::board::Known;
 use workshop_sync::github::Gh;
-use workshop_sync::ports::GitHubSignIn;
 use workshop_sync::store::Store;
 use workshop_sync::watch::{self, Gate, Watched};
 
@@ -380,6 +379,39 @@ struct WebFlow {
     client_secret: String,
 }
 
+/// The sites the workshop's own tokens are minted through, one per
+/// repository, each the App's site on the workshop's `program`, built once
+/// and kept.
+fn token_sites(
+    program: &Arc<github_client::ports::Program>,
+    app: &github_client::app::App,
+    api: Option<String>,
+) -> watch::SiteOf {
+    let (program, app) = (Arc::clone(program), app.clone());
+    let kept: std::sync::Mutex<BTreeMap<String, Arc<dyn tehas_ports::Site>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    Arc::new(move |repo: &str| {
+        let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(site) = kept.get(repo) {
+            return Ok(Arc::clone(site));
+        }
+        let (site, _) = program.app_site(TICKETS_AGENT, repo, app.clone(), api.as_deref(), None)?;
+        kept.insert(repo.to_owned(), Arc::clone(&site));
+        Ok(site)
+    })
+}
+
+/// The App's login, `<slug>[bot]`, as github-client's App setup reads it
+/// (`GET /app` as the App), off the runtime. Which account is the factory's
+/// own is decided by its numeric id and type in the ports, never by this.
+async fn app_login(app: &github_client::app::App, api: Option<String>) -> Result<String, String> {
+    let app = app.clone();
+    let api = api.unwrap_or_else(|| github_client::API.to_owned());
+    tokio::task::spawn_blocking(move || github_client::app::login(&api, TICKETS_AGENT, &app))
+        .await
+        .map_err(|e| format!("who the App is: {e}"))?
+}
+
 /// Everything serve needs, read and checked before anything starts.
 struct Ready {
     workshop: settings::Workshop,
@@ -402,7 +434,7 @@ struct Ready {
     scrub: Scrub,
     sites: auth::Sites,
     /// The App's side of GitHub's web flow: where people sign in, and its
-    /// client id and secret, for the sign-in's [`GitHubSignIn`].
+    /// client id and secret, for the sign-in sites ([`github_client::ports::SignInClient`]).
     web_flow: WebFlow,
     wizard: Option<auth::WizardAccess>,
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
@@ -762,8 +794,12 @@ async fn serve(s: Serve) -> ExitCode {
         }
     };
     let gh = Arc::new(r.gh);
+    // Every GitHub site of the workshop is on its one program: the ledger
+    // under its state, its notices and the factory's tokens (I4 slice 20a).
+    let program = Arc::new(github_client::ports::Program::new(&s.state));
+    let sites_of = token_sites(&program, &r.app, r.github_api.clone());
     // The workshop acts as the App, whose login is what GitHub says it is.
-    let login = match gh.login().await {
+    let login = match app_login(&r.app, r.github_api.clone()).await {
         Ok(l) => l,
         Err(e) => {
             eprintln!("industry-workshop: who the App is: {e}");
@@ -771,7 +807,7 @@ async fn serve(s: Serve) -> ExitCode {
         }
     };
     tokio::spawn(watch::keep_token(
-        Arc::clone(&gh),
+        Arc::clone(&sites_of),
         s.state.join("gh"),
         r.scrub.clone(),
         r.factories.iter().map(|f| f.c.repo.clone()).collect(),
@@ -782,7 +818,7 @@ async fn serve(s: Serve) -> ExitCode {
     match settings_repo(&s.repo) {
         Ok(repo) => {
             tokio::spawn(watch::keep_pull_token(
-                Arc::clone(&gh),
+                Arc::clone(&sites_of),
                 s.state.join(PULL_GH),
                 r.scrub.clone(),
                 repo,
@@ -797,7 +833,7 @@ async fn serve(s: Serve) -> ExitCode {
         match r.factories.first() {
             Some(f) => {
                 tokio::spawn(watch::keep_patrol_token(
-                    Arc::clone(&gh),
+                    Arc::clone(&sites_of),
                     s.state.join(PATROL_GH),
                     r.scrub.clone(),
                     f.c.repo.clone(),
@@ -906,22 +942,57 @@ async fn serve(s: Serve) -> ExitCode {
     if history.is_none() {
         app.history_off();
     }
+    // The landing site and the chat's each start a GitHub sign-in, so each
+    // has a site of its own with its own callback; the people signed in
+    // are held once for those and the ticket pages' sites.
+    let people = github_client::ports::People::new();
+    let sign_in_origins = [r.sites.site(false), r.sites.site(true)];
+    let mut sign_in_sites = BTreeMap::new();
+    if let Some(home) = watched.first().map(|(w, _)| w.repo.clone()) {
+        for origin in sign_in_origins.into_iter().filter(|o| !o.is_empty()) {
+            // The link a browser is sent to is `https`, as the port's links
+            // are: a stand-in on plain http (a test's) trades the code, and
+            // the link names GitHub's own root.
+            let link_root = if r.web_flow.web.starts_with("https://") {
+                r.web_flow.web.clone()
+            } else {
+                "https://github.com".to_owned()
+            };
+            let client = github_client::ports::SignInClient {
+                web: link_root,
+                exchange: r.web_flow.web.clone(),
+                id: r.web_flow.client_id.clone(),
+                secret: tehas_ports::Secret::new(r.web_flow.client_secret.clone()),
+                callback: auth::callback(&origin),
+            };
+            match program.person_site(
+                TICKETS_AGENT,
+                &home,
+                r.app.clone(),
+                r.github_api.as_deref(),
+                None,
+                &people,
+                Some(client),
+            ) {
+                Ok(site) => {
+                    sign_in_sites.insert(origin, site);
+                }
+                Err(e) => {
+                    eprintln!("industry-workshop: the sign-in's site: {e}");
+                    return ExitCode::from(78);
+                }
+            }
+        }
+    }
     app.sign_in_with(
         Arc::new(
-            auth::Auth::new(
-                r.sites,
-                Arc::new(GitHubSignIn {
-                    web: r.web_flow.web,
-                    client_id: r.web_flow.client_id,
-                    client_secret: r.web_flow.client_secret,
-                    gh: Arc::clone(&gh),
-                }),
-            )
-            .with_factories(sites)
-            .with_host_sites(r.workshop.url.is_some()),
+            auth::Auth::new(r.sites)
+                .with_factories(sites)
+                .with_host_sites(r.workshop.url.is_some()),
         ),
         Arc::clone(&gh),
     );
+    app.sign_in_sites(sign_in_sites, people.clone());
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {
         app.wizard_with(w);
@@ -935,16 +1006,16 @@ async fn serve(s: Serve) -> ExitCode {
     }
     // Each factory's ticket pages read and press through tehas's ports, on
     // a site of its repository; the people signed in are held once for all.
-    let people = github_client::ports::People::new();
     let mut ticket_sites = BTreeMap::new();
     for (w, _) in &watched {
-        match github_client::ports::person_site(
+        match program.person_site(
             TICKETS_AGENT,
             &w.repo,
             r.app.clone(),
             r.github_api.as_deref(),
             None,
             &people,
+            None,
         ) {
             Ok(site) => {
                 ticket_sites.insert(w.name.clone(), site);

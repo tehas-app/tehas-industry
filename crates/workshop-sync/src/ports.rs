@@ -4,21 +4,16 @@
 //! trait, so tests can stand in, and each is implemented beside its adapter
 //! (`Gh`, the gate). This is the one place I4 swaps for tehas's ports (plan
 //! `docs/plans/2026-11-21-coding-standard-v2.md`, I7, "What waits for I4").
-//!
-//! One adapter is kept here: `GitHubSignIn`, GitHub's web flow behind the
-//! sign-in's [`auth::SignIn`], until I4 moves it into the GitHub adapter.
+//! GitHub's web flow for a sign-in went to the GitHub adapter's identity
+//! port in I4 slice 20a.
 
-use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
 
 use factory_api::OrderShow;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, QuestionOutcome};
 use queue::milestone::Closed;
 use tehas_ports::WorkItem;
-use workshop_auth as auth;
 
-use crate::github::Gh;
 use crate::milestones::{
     As, Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, Pull, sort_of,
 };
@@ -216,48 +211,4 @@ pub trait Reads: Send + Sync {
     /// The tokens the gateway counted for ticket `n`, input and output, when
     /// the gate's usage has a row for it.
     fn tokens(&self, n: u64) -> Option<(u64, u64)>;
-}
-
-/// GitHub's web flow, the sign-in's [`auth::SignIn`]: its authorize page,
-/// and a code traded for the person's token and then their login, as the
-/// App's client from the settings and the secrets.
-pub struct GitHubSignIn {
-    /// Where people sign in: `https://github.com`, or a test's fake.
-    pub web: String,
-    pub client_id: String,
-    pub client_secret: String,
-    /// The client that trades the code and asks who signed in.
-    pub gh: Arc<Gh>,
-}
-
-impl auth::SignIn for GitHubSignIn {
-    fn authorize_url(&self, site: &str, state: &str) -> String {
-        format!(
-            "{}/login/oauth/authorize?client_id={}&redirect_uri={}&state={state}&allow_signup=false",
-            self.web.trim_end_matches('/'),
-            auth::form(&self.client_id),
-            auth::form(&auth::callback(site)),
-        )
-    }
-
-    fn exchange<'a>(&'a self, code: &'a str) -> auth::Exchange<'a> {
-        Box::pin(async move {
-            let token = self
-                .gh
-                .user_token(&self.web, &self.client_id, &self.client_secret, code)
-                .await?;
-            let login = self.gh.user_login(&token).await?;
-            Ok(auth::Person::new(login, token))
-        })
-    }
-}
-
-// The secret is left out (rule 5).
-impl fmt::Debug for GitHubSignIn {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GitHubSignIn")
-            .field("client_id", &self.client_id)
-            .field("web", &self.web)
-            .finish_non_exhaustive()
-    }
 }

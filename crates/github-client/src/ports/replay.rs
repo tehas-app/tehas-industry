@@ -202,6 +202,9 @@ pub(crate) struct Player {
 struct Playing {
     steps: VecDeque<Step>,
     misses: Vec<String>,
+    /// The secrets the playing site was handed, scrubbed from a request
+    /// before it is matched, as the recorder scrubbed the recorded one's.
+    secrets: Vec<String>,
 }
 
 impl Player {
@@ -210,7 +213,17 @@ impl Player {
             inner: Mutex::new(Playing {
                 steps: recording.steps.into(),
                 misses: Vec::new(),
+                secrets: Vec::new(),
             }),
+        }
+    }
+
+    /// A secret the playing site was handed, such as a sign-in's code:
+    /// scrubbed from each request before it is matched.
+    pub(crate) fn secret(&self, secret: &str) {
+        let mut playing = lock(&self.inner);
+        if !secret.is_empty() && !playing.secrets.iter().any(|s| s == secret) {
+            playing.secrets.push(secret.to_owned());
         }
     }
 
@@ -221,7 +234,7 @@ impl Player {
         let mut playing = lock(&self.inner);
         let method = ask.method.to_string();
         let path = kept_path(ask, &[]);
-        let body = ask.body.as_deref().map(|b| scrub(b, &[]));
+        let body = ask.body.as_deref().map(|b| scrub(b, &playing.secrets));
         let bearer = ask.token.is_some();
         let next = playing.steps.front().cloned();
         let matched = match &next {

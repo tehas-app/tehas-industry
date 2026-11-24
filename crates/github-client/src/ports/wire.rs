@@ -173,6 +173,17 @@ impl Wire {
         Ok(answer)
     }
 
+    /// A secret a recording scrubs wherever it shows, such as a sign-in's
+    /// code or a person's token it was just handed, and a played-back
+    /// request is matched without. Nothing to do live.
+    pub(crate) fn secret(&self, secret: &str) {
+        match self {
+            Wire::Record(_, recorder) => recorder.secret(secret),
+            Wire::Play(player) => player.secret(secret),
+            Wire::Live(_) => {}
+        }
+    }
+
     /// A hook the fixture runs, such as a push: run live, run and marked in
     /// a recording, and only marked as reached when played back.
     pub(crate) fn hook(

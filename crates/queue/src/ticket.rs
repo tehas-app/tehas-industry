@@ -1002,7 +1002,7 @@ pub fn hold_live(comments: &[Said<'_>], ready_at: Option<u64>) -> Option<Hold> {
 /// The hold a hold comment by `author` makes.
 fn hold_of(author: &str, marker: &Marker, body: &str) -> Hold {
     let why = match parse_hold(marker, body) {
-        Ok(h) if h.by == author => return h,
+        Ok(h) if crate::login::same_login(&h.by, author) => return h,
         Ok(h) => format!("it names {}, but {author} wrote it", h.by),
         Err(why) => why.to_owned(),
     };

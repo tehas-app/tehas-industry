@@ -156,6 +156,14 @@ impl Setup {
     pub fn managed(&self) -> bool {
         self.tickets == settings::Tickets::Managed
     }
+
+    /// Whether tehas takes work from `login`: one of `markers`, in any
+    /// case. A person's login is the identity port's, folded to lower
+    /// case, while `TEHAS_ALLOWED_LABELERS` keeps the spelling it was
+    /// written in, as GitHub's own labels are matched to it.
+    pub fn takes_from(&self, login: &str) -> bool {
+        self.markers.iter().any(|m| m.eq_ignore_ascii_case(login))
+    }
 }
 
 /// Where `n` sits in an epic of `view`: the epic, and its place among the
@@ -674,7 +682,7 @@ pub fn repeats(p: &Pending, a: &Action, now: i64) -> bool {
 /// the presser made. The press's own label change is not the factory acting.
 pub fn moved(p: &Pending, rows: &[HistoryRow]) -> bool {
     rows.iter()
-        .any(|r| r.at >= p.at && !matches!(&r.source, ticket::Source::Person(who) if *who == p.by))
+        .any(|r| r.at >= p.at && !matches!(&r.source, ticket::Source::Person(who) if queue::login::same_login(who, &p.by)))
 }
 
 /// The view's `pending`.
@@ -862,7 +870,10 @@ pub fn thread(
         };
         out.push((r.at, r.id, row));
     }
-    for r in presses.iter().filter(|r| r.login != login) {
+    for r in presses
+        .iter()
+        .filter(|r| !queue::login::same_login(&r.login, login))
+    {
         out.push((
             r.at,
             r.id,
@@ -872,7 +883,11 @@ pub fn thread(
     let all_presses: Vec<&ChatRow> = own
         .iter()
         .filter(|r| r.kind == ChatKind::Press)
-        .chain(presses.iter().filter(|r| r.login != login))
+        .chain(
+            presses
+                .iter()
+                .filter(|r| !queue::login::same_login(&r.login, login)),
+        )
         .collect();
     for h in history {
         let echo = all_presses.iter().any(|p| {
