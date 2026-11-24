@@ -31,7 +31,7 @@ use tehas_ports::{
 
 use crate::github::{self, QUEUE_ACTOR, QueueSite};
 
-/// What the organisation has: the kinds a ticket may be given.
+/// What the project offers: the kinds a ticket may be given.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Org {
     pub options: Options,
@@ -52,7 +52,7 @@ pub fn kind_name(k: &Kind) -> Option<String> {
     })
 }
 
-/// The organisation's kinds, as `Tickets::kinds` lists them.
+/// The project's kinds, as `Tickets::kinds` lists them.
 pub fn org(kinds: &[Kind]) -> Org {
     let types: BTreeMap<String, Kind> = kinds
         .iter()
@@ -312,7 +312,7 @@ pub fn cost(w: &Write, org: &Org) -> usize {
     usize::from(typed) + w.changes.add_blocked_by.len() + w.changes.remove_blocked_by.len()
 }
 
-/// Reads the organisation's kinds, and writes what `plan` says of `work`,
+/// Reads the project's kinds, and writes what `plan` says of `work`,
 /// the sync's answer, as the factory's account. `view` is what the queue's
 /// sync just saw of it. A failed write stops the pass; what was written
 /// stays, and the next pass sees it. A link GitHub refuses for good is kept

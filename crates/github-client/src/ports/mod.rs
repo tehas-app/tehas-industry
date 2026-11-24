@@ -119,7 +119,7 @@ mod gh_login;
 mod handoff;
 mod identity;
 mod issue_reads;
-// `Tickets::kinds`: the organisation's issue types (#1736).
+// `Tickets::kinds`: the project's issue types (#1736).
 mod keyring;
 mod kinds;
 // The reader of markers; legacy's 1.0 project markers read through it

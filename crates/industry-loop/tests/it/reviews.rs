@@ -513,12 +513,20 @@ async fn a_cut_board_reads_each_change_s_files_apart() {
 }
 
 /// #1736, failing closed: when the board answers `Cut` and the site will
-/// not list a change's files (`Refused(Unsupported)`, any refusal), that
-/// change is read as cut, so it may change anything; the rest of the read
-/// and the factory's count stand, never a failed read.
+/// not list a change's files (`Refused(Unsupported)`, any refusal) or
+/// gives an answer that cannot be read (any `Unread`, which would stay so
+/// until the pull request closes), that change is read as cut, so it may
+/// change anything; the rest of the read and the factory's count stand,
+/// never a failed read.
 #[tokio::test]
 async fn a_refused_files_read_counts_the_change_as_cut() {
-    for refusal in [Refusal::Unsupported, Refusal::Invalid] {
+    for fault in [
+        Fault::Refused(Refusal::Unsupported),
+        Fault::Refused(Refusal::Invalid),
+        Fault::Cut,
+        Fault::Malformed,
+        Fault::Inconsistent,
+    ] {
         let world = World::new()
             .ticket(1, |t| t.mark(Mark::State(State::AwaitingMerge)))
             .change(11, "feature/issue-1", |c| {
@@ -527,20 +535,17 @@ async fn a_refused_files_read_counts_the_change_as_cut() {
         let faulty = Faulty::new(FakeSite::new(&world))
             .on(Op::Board(BoardOp::OpenChanges), Fault::Cut)
             .times(1)
-            .on(
-                Op::CodeHost(CodeHostOp::ChangedFiles),
-                Fault::Refused(refusal),
-            );
+            .on(Op::CodeHost(CodeHostOp::ChangedFiles), fault);
         let (mut r, _) = reader(Arc::new(faulty), tokens(&world));
         let s = settings_with(Some(3));
         let mut reads = BTreeMap::new();
         read_once(&mut r, &s, &mut reads, world.now().secs(), &[]).await;
         let read = &reads["web"];
-        assert_eq!(read.count, Ok(1), "{refusal:?}: {read:?}");
+        assert_eq!(read.count, Ok(1), "{fault:?}: {read:?}");
         let [p] = read.pulls.as_slice() else {
             panic!("one pull request: {read:?}");
         };
-        assert!(!p.all_files, "{refusal:?}: it may change anything");
+        assert!(!p.all_files, "{fault:?}: it may change anything");
         assert!(p.files.is_empty());
     }
 }

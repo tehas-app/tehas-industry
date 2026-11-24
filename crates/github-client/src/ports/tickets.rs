@@ -1602,8 +1602,7 @@ impl Tickets for Items {
         self.answer(|me| me.find_marked_of(mark, kind, key, open))
     }
 
-    /// The types of issue of the project's organisation, none for a
-    /// person's project (`kinds`).
+    /// The types of issue the project offers (`kinds`).
     fn kinds(&mut self) -> Got<Whole<Kind>> {
         self.answer(|me| me.kinds_of())
     }

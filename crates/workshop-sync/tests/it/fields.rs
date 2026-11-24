@@ -13,7 +13,7 @@ use crate::support;
 
 const REPO: &str = "acme/acme-web";
 
-/// The organisation's kinds: Task, Bug and Feature, as the options query
+/// The project's kinds: Task, Bug and Feature, as the options query
 /// gave them.
 fn kinds() -> Vec<Kind> {
     vec![Kind::Task, Kind::Bug, Kind::Feature]
@@ -265,7 +265,7 @@ fn a_blocker_this_read_did_not_see_is_not_linked() {
 
 const NOW: i64 = 1_800_000_000;
 
-/// A World holding `issues` and the organisation's kinds, the sync's read
+/// A World holding `issues` and the project's kinds, the sync's read
 /// of it, and a site over it that answers as `faulty` says.
 struct Pass {
     world: World,

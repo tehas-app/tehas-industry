@@ -1,11 +1,12 @@
 //! The two reads #1736's production paths reach that slice 18 left
-//! unbuilt, over replays: `Tickets::kinds`, the organisation's issue types
+//! unbuilt, over replays: `Tickets::kinds`, the project's issue types
 //! (the fields pass asks it first on every sync), and
 //! `CodeHost::changed_files`, REST's list of a pull request's files (the
 //! sync's and the loop's reads of a change past the board's files bound).
 //! tehas-ports' laws run over each: `tickets::kinds_hold_no_unknown` and
-//! `lists::past_the_bound_is_unread`. The organisation's answers are
-//! shaped as GitHub answered the question live (2026-11-24, read only).
+//! `lists::past_the_bound_is_unread`. The answers of the types are shaped
+//! as GitHub answered `Repository.issueTypes` live (2026-11-24, read only),
+//! for an organisation's project and for a person's (`octocat/Hello-World`).
 
 use tehas_ports::{
     ALL_MAX, Bound, ChangeNo, Kind, MarkName, Outcome, PortName, Reports, Tickets, Unread, laws,
@@ -28,9 +29,9 @@ fn kinds_q(cursor: Option<&str>, answer: String) -> Step {
     step(body(KINDS, &vars(None, Some(cursor))), ok(answer))
 }
 
-/// An organisation's page of `types` (name, enabled), of `total`, with the
+/// A project's page of `types` (name, enabled), of `total`, with the
 /// cursor of the next page when there is one.
-fn org_page(total: usize, next: Option<&str>, types: &[(&str, bool)]) -> String {
+fn types_page(total: usize, next: Option<&str>, types: &[(&str, bool)]) -> String {
     let nodes: Vec<String> = types
         .iter()
         .map(|(n, on)| format!(r#"{{"name":{},"isEnabled":{on}}}"#, serde_json::json!(n)))
@@ -40,14 +41,15 @@ fn org_page(total: usize, next: Option<&str>, types: &[(&str, bool)]) -> String 
         None => r#"{"hasNextPage":false,"endCursor":"Mw"}"#.to_owned(),
     };
     data(format!(
-        r#"{{"owner":{{"__typename":"Organization","issueTypes":{{"totalCount":{total},"pageInfo":{info},"nodes":[{}]}}}}}}"#,
+        r#"{{"issueTypes":{{"totalCount":{total},"pageInfo":{info},"nodes":[{}]}}}}"#,
         nodes.join(",")
     ))
 }
 
-/// A person's project: GitHub's answer names the owner's type alone.
-fn user_answer() -> String {
-    data(r#"{"owner":{"__typename":"User"}}"#.to_owned())
+/// A person's project (`octocat/Hello-World`), as GitHub answered it
+/// live: the types GitHub gives every project.
+fn persons_answer() -> String {
+    types_page(3, None, &[("Task", true), ("Bug", true), ("Feature", true)])
 }
 
 fn other(name: &str) -> Kind {
@@ -55,7 +57,7 @@ fn other(name: &str) -> Kind {
 }
 
 #[test]
-fn an_organisations_kinds_hold_no_unknown() {
+fn a_projects_kinds_hold_no_unknown() {
     // A type no kind can be named is left out, as is one turned off.
     let types = [
         ("Task", true),
@@ -65,12 +67,12 @@ fn an_organisations_kinds_hold_no_unknown() {
         ("Spike", false),
         ("Chore", true),
     ];
-    let (site, player) = played(vec![kinds_q(None, org_page(6, None, &types))]);
+    let (site, player) = played(vec![kinds_q(None, types_page(6, None, &types))]);
     let mut h = items(&site);
     ok_law(laws::tickets::kinds_hold_no_unknown(&mut h));
     all_played(&player);
 
-    let (site, player) = played(vec![kinds_q(None, org_page(6, None, &types))]);
+    let (site, player) = played(vec![kinds_q(None, types_page(6, None, &types))]);
     let mut h = items(&site);
     let kinds = h.kinds().unwrap().into_items();
     assert_eq!(
@@ -88,15 +90,18 @@ fn an_organisations_kinds_hold_no_unknown() {
 }
 
 #[test]
-fn a_persons_project_has_no_kinds() {
-    let (site, player) = played(vec![kinds_q(None, user_answer())]);
+fn a_persons_project_has_githubs_kinds() {
+    let (site, player) = played(vec![kinds_q(None, persons_answer())]);
     let mut h = items(&site);
     ok_law(laws::tickets::kinds_hold_no_unknown(&mut h));
     all_played(&player);
 
-    let (site, player) = played(vec![kinds_q(None, user_answer())]);
+    let (site, player) = played(vec![kinds_q(None, persons_answer())]);
     let mut h = items(&site);
-    assert_eq!(h.kinds().map(|k| k.into_items()), Ok(Vec::new()));
+    assert_eq!(
+        h.kinds().map(|k| k.into_items()),
+        Ok(vec![Kind::Task, Kind::Bug, Kind::Feature])
+    );
     assert!(h.take_reports().is_empty());
     all_played(&player);
 }
@@ -106,8 +111,8 @@ fn kinds_are_read_page_by_page_and_cut_past_the_bound() {
     let first: Vec<(String, bool)> = (0..100).map(|i| (format!("Type {i}"), true)).collect();
     let first: Vec<(&str, bool)> = first.iter().map(|(n, on)| (n.as_str(), *on)).collect();
     let (site, player) = played(vec![
-        kinds_q(None, org_page(101, Some("c1"), &first)),
-        kinds_q(Some("c1"), org_page(101, None, &[("Bug", true)])),
+        kinds_q(None, types_page(101, Some("c1"), &first)),
+        kinds_q(Some("c1"), types_page(101, None, &[("Bug", true)])),
     ]);
     let mut h = items(&site);
     let kinds = h.kinds().unwrap().into_items();
@@ -117,7 +122,7 @@ fn kinds_are_read_page_by_page_and_cut_past_the_bound() {
 
     // Past `ALL_MAX` by the first page's count: no page more is asked.
     let past = ALL_MAX.get() as usize + 1;
-    let (site, player) = played(vec![kinds_q(None, org_page(past, Some("c1"), &first))]);
+    let (site, player) = played(vec![kinds_q(None, types_page(past, Some("c1"), &first))]);
     let mut h = items(&site);
     assert_eq!(h.kinds().map(|_| ()), Err(Outcome::Unread(Unread::Cut)));
     all_played(&player);
@@ -127,18 +132,13 @@ fn kinds_are_read_page_by_page_and_cut_past_the_bound() {
 fn a_malformed_kinds_answer_is_unread() {
     let malformed = Err(Outcome::Unread(Unread::Malformed));
     for answer in [
-        // An organisation's answer without its page.
-        data(r#"{"owner":{"__typename":"Organization","issueTypes":null}}"#.to_owned()),
-        // An owner of a type GitHub has no types on, or none named.
-        data(r#"{"owner":{"__typename":"Enterprise"}}"#.to_owned()),
-        data(r#"{"owner":{}}"#.to_owned()),
+        // A project's answer without its page, null or left out.
+        data(r#"{"issueTypes":null}"#.to_owned()),
+        data(r#"{}"#.to_owned()),
         // A page without its count, and a node that is not one.
+        data(r#"{"issueTypes":{"pageInfo":{"hasNextPage":false},"nodes":[]}}"#.to_owned()),
         data(
-            r#"{"owner":{"__typename":"Organization","issueTypes":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#
-                .to_owned(),
-        ),
-        data(
-            r#"{"owner":{"__typename":"Organization","issueTypes":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"Bug"}]}}}"#
+            r#"{"issueTypes":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"Bug"}]}}"#
                 .to_owned(),
         ),
         // No project.
@@ -152,8 +152,8 @@ fn a_malformed_kinds_answer_is_unread() {
     // A page that holds fewer types than its count says, and one type
     // twice.
     for answer in [
-        org_page(2, None, &[("Bug", true)]),
-        org_page(2, None, &[("Bug", true), ("Bug", true)]),
+        types_page(2, None, &[("Bug", true)]),
+        types_page(2, None, &[("Bug", true), ("Bug", true)]),
     ] {
         let (site, player) = played(vec![kinds_q(None, answer.clone())]);
         let mut h = items(&site);
@@ -164,9 +164,9 @@ fn a_malformed_kinds_answer_is_unread() {
         );
         all_played(&player);
     }
-    // An actor that may not read the organisation's types, as GitHub
-    // answered it live: refused, never an empty list.
-    let forbidden = r#"{"data":{"repository":{"owner":{"__typename":"Organization","issueTypes":null}}},"errors":[{"type":"FORBIDDEN","path":["repository","owner","issueTypes"],"locations":[{"line":1,"column":141}],"message":"x does not have permission to retrieve issueType information."}]}"#;
+    // An actor that may not read the types, in the shape GitHub refuses a
+    // field: refused, never an empty list.
+    let forbidden = r#"{"data":{"repository":{"issueTypes":null}},"errors":[{"type":"FORBIDDEN","path":["repository","issueTypes"],"locations":[{"line":1,"column":110}],"message":"x does not have permission to retrieve issueType information."}]}"#;
     let (site, player) = played(vec![step(
         body(KINDS, &vars(None, Some(None))),
         status(200, forbidden),
