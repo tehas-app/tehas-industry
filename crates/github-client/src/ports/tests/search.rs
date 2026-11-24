@@ -408,13 +408,8 @@ async fn the_operators_reads_carry_the_operators_credential_and_spend_their_budg
     );
     // Held on the operator's budget: the next question is not sent.
     assert!(matches!(recent, Err(Outcome::Spent { .. })), "{recent:?}");
-    let auth: Vec<String> = r
-        .fake
-        .calls()
-        .into_iter()
-        .filter(|c| c.1 == "/graphql")
-        .map(|c| c.2)
-        .collect();
+    // One request in all, the search's question; the next was held.
+    let auth: Vec<String> = r.fake.calls().into_iter().map(|c| c.2).collect();
     assert_eq!(auth, [format!("Bearer {}", fake_github::TOKEN)]);
     assert_eq!(r.fake.mints(), 0, "the factory's token is never minted");
     let operator = Holder::Person(AccountId::new("operator"));
