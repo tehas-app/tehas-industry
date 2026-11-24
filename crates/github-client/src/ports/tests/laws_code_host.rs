@@ -125,6 +125,25 @@ async fn two_apps_runs_of_one_name_are_both_held() {
 }
 
 #[tokio::test]
+#[ignore = "enabled when #1718 lands"]
+async fn two_suites_runs_of_one_name_are_both_held() {
+    // One App ran build in two suites: the newest of the first failed, a
+    // newer build of the second passed. Both are held (tehas's Decided
+    // 129), and the failure fails the checks. The adapter keys runs on
+    // App and name until #1718 keys them on the suite too.
+    ok_law(
+        checks_law(
+            sample!("check_runs_two_suites.json"),
+            sample!("check_runs_build_two_suites.json"),
+            sample!("statuses_none.json"),
+            true,
+            |ch, at| laws::code_host::two_suites_runs_of_one_name_are_both_held(ch, at, "build"),
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
 async fn a_failed_status_beside_a_passing_run_fails() {
     // build passed by a run; the status ci/external failed.
     ok_law(
