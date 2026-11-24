@@ -55,10 +55,16 @@ fn github_alone_serves_both_realms() {
     assert!(setup.blueprints(&ours, C).is_ok());
     assert!(setup.blueprints(&Actor::Anonymous, C).is_ok());
     // The board is slice 9's, the ticket and blueprint writes slice 8's,
-    // each reached from the site; an anonymous actor gets no write.
+    // the code host's writes slice 10's, each reached from the site; an
+    // anonymous actor gets no write.
     assert!(setup.board(&ours, C).is_ok());
     assert!(setup.ticket_writes(&ours, C).is_ok());
     assert!(setup.blueprint_writes(&ours, C).is_ok());
+    assert!(setup.code_host_writes(&ours, C).is_ok());
+    assert_eq!(
+        refused(setup.code_host_writes(&Actor::Anonymous, C)),
+        Some(Outcome::Forbidden)
+    );
     assert_eq!(
         refused(setup.ticket_writes(&Actor::Anonymous, C)),
         Some(Outcome::Forbidden)
@@ -67,9 +73,6 @@ fn github_alone_serves_both_realms() {
         refused(setup.blueprint_writes(&Actor::Anonymous, C)),
         Some(Outcome::Forbidden)
     );
-    // The code host's writes are not built yet: they fail closed.
-    let unsupported = Some(Outcome::Refused(Refusal::Unsupported));
-    assert_eq!(refused(setup.code_host_writes(&ours, C)), unsupported);
 }
 
 #[test]

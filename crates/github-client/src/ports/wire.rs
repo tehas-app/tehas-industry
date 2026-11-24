@@ -45,10 +45,16 @@ pub(crate) enum Fault {
 /// One request, before it goes out. The token is never recorded.
 pub(crate) struct Ask {
     pub(crate) method: Method,
-    /// The path under the API root, with its query.
+    /// The path under the API root, with its query; or, for a release
+    /// file's upload alone, the whole URL of GitHub's upload host, which
+    /// the code host's writes build from the API root (`upload_root`).
     pub(crate) path: String,
-    /// The JSON body, as text.
+    /// The JSON body, as text. For bytes sent raw, a line that names them
+    /// (their length and sum), as a recording keeps and matches them.
     pub(crate) body: Option<String>,
+    /// Bytes sent as they are, as a release file's upload sends them, in
+    /// place of `body`.
+    pub(crate) raw: Option<Bytes>,
     /// The bearer credential.
     pub(crate) token: Option<Secret>,
     /// The `If-None-Match` of a read asked again.
@@ -61,6 +67,7 @@ impl Ask {
             method,
             path: path.into(),
             body: None,
+            raw: None,
             token: None,
             tag: None,
         }
@@ -158,7 +165,13 @@ impl Wire {
 
 impl Live {
     fn send(&self, ask: &Ask, within: std::time::Duration) -> Result<Answer, Fault> {
-        let url = format!("{}{}", self.api, ask.path);
+        // Only an upload names a whole URL, one `upload_root` built from
+        // the API root, so the credential goes to GitHub's own hosts.
+        let url = if ask.path.starts_with("https://") || ask.path.starts_with("http://") {
+            ask.path.clone()
+        } else {
+            format!("{}{}", self.api, ask.path)
+        };
         let mut req = self
             .http
             .request(ask.method.clone(), &url, "application/vnd.github+json")
@@ -169,14 +182,19 @@ impl Live {
             auth.set_sensitive(true);
             req = req.header(header::AUTHORIZATION, auth);
         }
-        if ask.body.is_some() {
+        if ask.raw.is_some() {
+            req = req.header(header::CONTENT_TYPE, "application/octet-stream");
+        } else if ask.body.is_some() {
             req = req.header(header::CONTENT_TYPE, "application/json");
         }
         if let Some(tag) = &ask.tag {
             req = req.header(header::IF_NONE_MATCH, tag.as_str());
         }
         let req: Request<Full<Bytes>> = req
-            .body(Full::new(Bytes::from(ask.body.clone().unwrap_or_default())))
+            .body(Full::new(match &ask.raw {
+                Some(raw) => raw.clone(),
+                None => Bytes::from(ask.body.clone().unwrap_or_default()),
+            }))
             .map_err(|_| Fault::Unbuilt)?;
         self.rt.block_on(self.http.exchange_within(req, within))
     }

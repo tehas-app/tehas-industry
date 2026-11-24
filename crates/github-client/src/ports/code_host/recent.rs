@@ -55,6 +55,15 @@ impl TagsAsk {
     }
 }
 
+/// The path of release `id`.
+pub(crate) fn release_path(owner: &str, name: &str, id: u64) -> String {
+    format!("/repos/{owner}/{name}/releases/{id}")
+}
+
+/// The most pages of releases `release` reads to find a tag's: a
+/// thousand releases.
+pub(crate) const RELEASE_PAGES_MAX: u32 = 10;
+
 /// The path of page `page` of releases, `per` a page, as
 /// `recent_releases` asks it.
 pub(crate) fn releases_path(owner: &str, name: &str, per: u32, page: u32) -> String {
@@ -106,8 +115,9 @@ struct Object {
     target: Option<Box<Object>>,
 }
 
+/// A release as GitHub's REST answers it.
 #[derive(Deserialize)]
-struct RestRelease {
+pub(crate) struct RestRelease {
     id: u64,
     tag_name: String,
     #[serde(default)]
@@ -159,7 +169,7 @@ fn tag_of(node: RefNode) -> Result<Tag, Outcome> {
 }
 
 /// A release in the port's words. Its notes are GitHub's body as written.
-fn release_of(r: RestRelease) -> Result<Release, Outcome> {
+pub(crate) fn release_of(r: RestRelease) -> Result<Release, Outcome> {
     let mut release = Release::new(
         ReleaseId::new(r.id.to_string()),
         TagName::new(r.tag_name).map_err(|_| malformed())?,
@@ -256,4 +266,54 @@ impl Handle {
         took.items = releases;
         Ok(took)
     }
+}
+
+impl Handle {
+    /// The release of `tag`, a draft too, from the list of releases read a
+    /// page of a hundred at a time: GitHub's read by tag gives a published
+    /// release alone. None when no release is of it. Past
+    /// `RELEASE_PAGES_MAX` pages, `Unread(Cut)`, never a guess.
+    pub(crate) fn release_of_tag(&mut self, tag: &TagName) -> Result<Option<Release>, Outcome> {
+        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
+        let mut ids = BTreeSet::new();
+        for page in 1..=RELEASE_PAGES_MAX {
+            let read: Vec<RestRelease> =
+                self.rest_read(releases_path(&owner, &name, PAGE, page))?;
+            let short = (read.len() as u32) < PAGE;
+            for r in read {
+                if !ids.insert(r.id) {
+                    return Err(Outcome::Unread(Unread::Inconsistent));
+                }
+                if r.tag_name == tag.as_str() {
+                    return release_of(r).map(Some);
+                }
+            }
+            if short {
+                return Ok(None);
+            }
+        }
+        Err(Outcome::Unread(Unread::Cut))
+    }
+
+    /// Release `id`, read by the id this adapter made for it; an id it
+    /// never made is `NotFound`.
+    pub(crate) fn release_by_id(&mut self, id: &ReleaseId) -> Result<Release, Outcome> {
+        let n = release_number(id)?;
+        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
+        let read: RestRelease = self.rest_read(release_path(&owner, &name, n))?;
+        if read.id != n {
+            return Err(Outcome::Unread(Unread::Inconsistent));
+        }
+        release_of(read)
+    }
+}
+
+/// GitHub's number of a release, from the id this adapter made of it; an
+/// id it never made is `NotFound`.
+pub(crate) fn release_number(id: &ReleaseId) -> Result<u64, Outcome> {
+    let text = id.as_str();
+    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Outcome::NotFound);
+    }
+    text.parse().map_err(|_| Outcome::NotFound)
 }

@@ -1169,15 +1169,12 @@ fn every_read_not_built_yet_is_unsupported_with_no_request() {
     let file = tehas_ports::FileName::new("a.tar.gz").unwrap();
     let mut sink = Vec::new();
     let answers = [
-        h.compare(&commit(BASE), &commit(HEAD)).map(|_| ()),
         h.changed_files(no, ALL_MAX).map(|_| ()),
         h.activity(no, tehas_ports::Window::Whole(ALL_MAX))
             .map(|_| ()),
         h.tags(ALL_MAX).map(|_| ()),
-        h.resolve_tag(&tag).map(|_| ()),
         h.releases(ALL_MAX).map(|_| ()),
         h.latest_release().map(|_| ()),
-        h.release(&tag).map(|_| ()),
         h.download(&tag, &file, 10, &mut sink),
         h.archive(&commit(HEAD), 10, &mut sink),
         h.changed(None).map(|_| ()),
