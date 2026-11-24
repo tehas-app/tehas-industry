@@ -80,7 +80,12 @@ pub(super) fn vars(number: Option<u64>, cursor: Option<Option<&str>>) -> Vec<(&'
     v
 }
 
-pub(super) fn body(doc: &str, vars: &[(&str, Var)]) -> String {
+/// The variables of a question of several items, by their numbers.
+pub(super) fn numbers(numbers: &[u64]) -> Vec<(String, Var)> {
+    issue_reads::several_vars(OWNER, NAME, numbers)
+}
+
+pub(super) fn body<S: AsRef<str>>(doc: &str, vars: &[(S, Var)]) -> String {
     issue_reads::body(doc, vars)
 }
 
@@ -251,6 +256,8 @@ pub(super) struct Issue {
     pub(super) blockers: Vec<(u64, &'static str)>,
     pub(super) closes: Vec<String>,
     pub(super) mentions: Vec<u64>,
+    /// The cursor of the mentions' next page, when there is one.
+    pub(super) mentions_next: Option<&'static str>,
     pub(super) events: Vec<String>,
     pub(super) events_info: String,
     /// The comments page as JSON members, `"comments":{..}`.
@@ -280,6 +287,7 @@ impl Issue {
             blockers: Vec::new(),
             closes: Vec::new(),
             mentions: Vec::new(),
+            mentions_next: None,
             events: Vec::new(),
             events_info: info(None, None),
             comments: notes_page(0, &[], info(None, None)),
@@ -331,7 +339,7 @@ impl Issue {
         };
         let opt = |v: Option<&str>| v.map_or("null".to_owned(), |s| format!("\"{s}\""));
         format!(
-            r#"{{"__typename":"Issue","number":{number},"repository":{{"nameWithOwner":"{repo}"}},"title":{title},"body":{body},"state":"{state}","stateReason":{reason},"url":"{WEB}/issues/{number}","createdAt":"{T0}","updatedAt":"{updated}","closedAt":{closed},"lastEditedAt":{edited},"authorAssociation":"MEMBER","author":{author},"editor":{editor},"issueType":{kind},"milestone":{milestone},"parent":{parent},"labels":{{"totalCount":{nlabels},"nodes":[{labels}]}},"assignees":{{"totalCount":{nassign},"nodes":[{assignees}]}},"closes":{{"nodes":[{closes}]}},"blockedBy":{blockers},"subIssues":{parts},"mentions":{{"pageInfo":{{"hasNextPage":false}},"nodes":[{mentions}]}},"events":{{"pageInfo":{einfo},"nodes":[{events}]}},{comments}}}"#,
+            r#"{{"__typename":"Issue","number":{number},"repository":{{"nameWithOwner":"{repo}"}},"title":{title},"body":{body},"state":"{state}","stateReason":{reason},"url":"{WEB}/issues/{number}","createdAt":"{T0}","updatedAt":"{updated}","closedAt":{closed},"lastEditedAt":{edited},"authorAssociation":"MEMBER","author":{author},"editor":{editor},"issueType":{kind},"milestone":{milestone},"parent":{parent},"labels":{{"totalCount":{nlabels},"nodes":[{labels}]}},"assignees":{{"totalCount":{nassign},"nodes":[{assignees}]}},"closes":{{"nodes":[{closes}]}},"blockedBy":{blockers},"subIssues":{parts},"mentions":{{"pageInfo":{minfo},"nodes":[{mentions}]}},"events":{{"pageInfo":{einfo},"nodes":[{events}]}},{comments}}}"#,
             number = self.number,
             repo = self.repo,
             title = json!(self.title),
@@ -358,6 +366,7 @@ impl Issue {
             blockers = named(&self.blockers, None),
             parts = named(&self.parts, self.parts_total),
             mentions = mentions.join(","),
+            minfo = info(self.mentions_next, None),
             einfo = self.events_info,
             events = self.events.join(","),
             comments = self.comments,

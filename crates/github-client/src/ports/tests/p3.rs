@@ -29,12 +29,18 @@ fn first(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap()
 }
 
-fn page(question: &str, issues: &[Issue], next: Option<&str>, cursor: Option<&str>) -> Step {
+fn page(
+    question: &str,
+    issues: &[Issue],
+    next: Option<&str>,
+    cursor: Option<&str>,
+    total: usize,
+) -> Step {
     let nodes: Vec<String> = issues.iter().map(Issue::json).collect();
     step(
         body(question, &vars(None, Some(cursor))),
         ok(data(format!(
-            r#"{{"issues":{{"pageInfo":{},"nodes":[{}]}}}}"#,
+            r#"{{"issues":{{"totalCount":{total},"pageInfo":{},"nodes":[{}]}}}}"#,
             info(next, None),
             nodes.join(",")
         ))),
@@ -57,9 +63,15 @@ fn recent_is_newest_updated_first_with_more_exact() {
     let filter = Filter::default();
     let recent = recent_question(&narrow(&filter).unwrap());
     let (site, player) = played(vec![
-        page(&list_question(&narrow(&filter).unwrap()), &all, None, None),
-        page(&recent, &newest, None, None),
-        page(&recent, &newest, None, None),
+        page(
+            &list_question(&narrow(&filter).unwrap()),
+            &all,
+            None,
+            None,
+            3,
+        ),
+        page(&recent, &newest, None, None, 3),
+        page(&recent, &newest, None, None, 3),
     ]);
     let mut h = items(&site);
     let law = laws::tickets::recent_is_newest_updated_first(
@@ -83,8 +95,10 @@ fn recent_pages_on_until_one_more_is_taken() {
     };
     let recent = recent_question(&narrow(&filter).unwrap());
     let (site, player) = played(vec![
-        page(&recent, &[Issue::new(3), a.clone()], Some("c1"), None),
-        page(&recent, &[Issue::new(2)], None, Some("c1")),
+        page(&recent, &[Issue::new(3), a.clone()], Some("c1"), None, 3),
+        page(&recent, &[Issue::new(2)], None, Some("c1"), 3),
+        // After more than one page the first is read again.
+        page(&recent, &[Issue::new(3), a.clone()], Some("c1"), None, 3),
     ]);
     let got = items(&site).recent(&filter, first(1)).unwrap();
     all_played(&player);
@@ -112,9 +126,10 @@ fn count_is_the_lists_length_and_refuses_what_it_cannot_express() {
             &all,
             None,
             None,
+            3,
         ),
         count_step(&Filter::default(), 3),
-        page(&list_question(&narrow(&open).unwrap()), &all, None, None),
+        page(&list_question(&narrow(&open).unwrap()), &all, None, None, 3),
         count_step(&open, 3),
     ]);
     let mut h = items(&site);

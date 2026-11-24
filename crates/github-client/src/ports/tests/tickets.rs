@@ -515,12 +515,15 @@ fn marks_name_each_labels_node_id_and_trust_no_name_alone() {
 fn several_answers_each_key_alone_from_one_question() {
     let numbers = [7, 8, 40];
     let answer = format!(
-        r#"{{"data":{{"repository":{{"i7":{},"i8":null,"i40":{}}}}},"errors":[{{"type":"NOT_FOUND","path":["repository","i8"],"message":"no"}}]}}"#,
+        r#"{{"data":{{"repository":{{"k0":{},"k1":null,"k2":{}}}}},"errors":[{{"type":"NOT_FOUND","path":["repository","k1"],"message":"no"}}]}}"#,
         seven().json(),
         pull(40)
     );
     let (site, player) = played(vec![step(
-        body(&several_question(&numbers, false), &vars(None, None)),
+        body(
+            &several_question(3, false),
+            &super::issues::numbers(&numbers),
+        ),
         ok(answer),
     )]);
     let other = TicketKey::Key(KeyText::new("ABC-1").unwrap());
@@ -536,9 +539,9 @@ fn several_answers_each_key_alone_from_one_question() {
 
 #[test]
 fn several_fails_every_key_on_any_other_error() {
-    let answer = r#"{"data":{"repository":{"i7":null}},"errors":[{"type":"FORBIDDEN","path":["repository","i7"],"message":"no"}]}"#;
+    let answer = r#"{"data":{"repository":{"k0":null}},"errors":[{"type":"FORBIDDEN","path":["repository","k0"],"message":"no"}]}"#;
     let (site, _) = played(vec![step(
-        body(&several_question(&[7], false), &vars(None, None)),
+        body(&several_question(1, false), &super::issues::numbers(&[7])),
         ok(answer.to_owned()),
     )]);
     let got = items(&site).several(&[key(7)]);
@@ -554,12 +557,12 @@ fn several_with_closers_carries_each_closer() {
         r#""stateReason":"NOT_PLANNED","closer":null"#,
     )];
     let answer = data(format!(
-        r#"{{"i7":{},"i8":{}}}"#,
+        r#"{{"k0":{},"k1":{}}}"#,
         Issue::new(7).closed("NOT_PLANNED", closes).json(),
         Issue::new(8).json()
     ));
     let (site, player) = played(vec![step(
-        body(&several_question(&[7, 8], true), &vars(None, None)),
+        body(&several_question(2, true), &super::issues::numbers(&[7, 8])),
         ok(answer),
     )]);
     let got = items(&site).several_with_closers(&[key(7), key(8)]);
@@ -581,9 +584,9 @@ fn what_is_and_what_are_tell_a_ticket_from_a_change() {
             ok(one(pull(40))),
         ),
         step(
-            body(&of_items(&[7, 40], ""), &vars(None, None)),
+            body(&of_items(2, ""), &super::issues::numbers(&[7, 40])),
             ok(data(format!(
-                r#"{{"i7":{},"i40":{}}}"#,
+                r#"{{"k0":{},"k1":{}}}"#,
                 Issue::new(7).json(),
                 pull(40)
             ))),
@@ -602,10 +605,10 @@ fn what_is_and_what_are_tell_a_ticket_from_a_change() {
 }
 
 /// A page of the project's issues.
-fn issues_page(issues: &[Issue], next: Option<&str>) -> String {
+fn issues_page(issues: &[Issue], next: Option<&str>, total: usize) -> String {
     let nodes: Vec<String> = issues.iter().map(Issue::json).collect();
     data(format!(
-        r#"{{"issues":{{"pageInfo":{},"nodes":[{}]}}}}"#,
+        r#"{{"issues":{{"totalCount":{total},"pageInfo":{},"nodes":[{}]}}}}"#,
         info(next, None),
         nodes.join(",")
     ))
@@ -626,11 +629,11 @@ fn list_reads_every_page_and_holds_each_ticket_to_the_filter() {
     let (site, player) = played(vec![
         step(
             body(&question, &vars(None, Some(None))),
-            ok(issues_page(&[a, b.clone()], Some("c1"))),
+            ok(issues_page(&[a, b.clone()], Some("c1"), 3)),
         ),
         step(
             body(&question, &vars(None, Some(Some("c1")))),
-            ok(issues_page(&[c], None)),
+            ok(issues_page(&[c], None, 3)),
         ),
     ]);
     let got = items(&site).list(&filter, ALL_MAX).unwrap().into_items();
@@ -644,7 +647,7 @@ fn a_list_past_its_bound_is_cut_and_a_mark_with_no_label_refused() {
     let question = list_question(&narrow(&Filter::default()).unwrap());
     let (site, player) = played(vec![step(
         body(&question, &vars(None, Some(None))),
-        ok(issues_page(&[Issue::new(1), Issue::new(2)], Some("c1"))),
+        ok(issues_page(&[Issue::new(1), Issue::new(2)], Some("c1"), 3)),
     )]);
     let mut h = items(&site);
     let got = h.list(&Filter::default(), Bound::new(1).unwrap());

@@ -108,17 +108,15 @@ fn lists_last_n_is_never_cut_and_more_is_exact() {
 fn list_step(filter: &Filter, issues: &[Issue]) -> Step {
     let nodes: Vec<String> = issues.iter().map(Issue::json).collect();
     let answer = data(format!(
-        r#"{{"issues":{{"pageInfo":{},"nodes":[{}]}}}}"#,
+        r#"{{"issues":{{"totalCount":{},"pageInfo":{},"nodes":[{}]}}}}"#,
+        issues.len(),
         info(None, None),
         nodes.join(",")
     ));
-    step(
-        body(
-            &list_question(&narrow(filter).unwrap()),
-            &vars(None, Some(None)),
-        ),
-        ok(answer),
-    )
+    let narrow = narrow(filter).unwrap();
+    let mut v = vars(None, Some(None));
+    v.extend(narrow.vars());
+    step(body(&list_question(&narrow), &v), ok(answer))
 }
 
 #[test]
@@ -187,9 +185,9 @@ fn tickets_a_parent_holds_its_parts() {
         steps.push(ticket_step(i.number, Some(Window::Whole(ALL_MAX)), i));
     }
     steps.push(step(
-        body(&several_question(&[7, 8], false), &vars(None, None)),
+        body(&several_question(2, false), &numbers(&[7, 8])),
         ok(data(format!(
-            r#"{{"i7":{},"i8":{}}}"#,
+            r#"{{"k0":{},"k1":{}}}"#,
             parent.json(),
             part.json()
         ))),
@@ -214,17 +212,17 @@ fn tickets_several_carries_each_closer() {
     let closed = Issue::new(7).closed("COMPLETED", closes);
     let open = Issue::new(8);
     let both = data(format!(
-        r#"{{"i7":{},"i8":{}}}"#,
+        r#"{{"k0":{},"k1":{}}}"#,
         closed.json(),
         open.json()
     ));
     let (site, player) = played(vec![
         step(
-            body(&several_question(&[7, 8], false), &vars(None, None)),
+            body(&several_question(2, false), &numbers(&[7, 8])),
             ok(both.clone()),
         ),
         step(
-            body(&several_question(&[7, 8], true), &vars(None, None)),
+            body(&several_question(2, true), &numbers(&[7, 8])),
             ok(both),
         ),
         ticket_step(7, None, &closed),

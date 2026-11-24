@@ -199,3 +199,113 @@ fn two_blocks_of_one_kind_are_each_unreadable() {
     };
     assert_eq!(r.markers, vec![bad.clone(), bad]);
 }
+
+/// The finish marker of the first read's probes, of blueprint 7.
+fn finish() -> Marker {
+    Marker::Finish(FinishMarker::new(no(7), FinishResult::Opened))
+}
+
+fn dead_in(body: &str) {
+    let r = read(body, Some(no(7)));
+    assert!(r.markers.is_empty(), "{body:?} read {:?}", r.markers);
+    assert_eq!(r.text, body);
+}
+
+fn live_in(body: &str) {
+    assert_eq!(read(body, Some(no(7))).markers, vec![finish()], "{body:?}");
+}
+
+#[test]
+fn a_fence_closed_by_a_shorter_fence_is_still_open() {
+    let m = text_of(&finish());
+    dead_in(&format!("````\n```\n{m}\n````"));
+    dead_in(&format!("~~~~\n~~~\n{m}\n~~~~"));
+}
+
+#[test]
+fn a_fence_with_words_after_it_does_not_close_one() {
+    let m = text_of(&finish());
+    dead_in(&format!("```\n```rust\n{m}\n```"));
+}
+
+#[test]
+fn a_fence_indented_four_spaces_does_not_close_one() {
+    let m = text_of(&finish());
+    dead_in(&format!("```\n    ```\n{m}\n```"));
+}
+
+#[test]
+fn an_escaped_backtick_opens_no_span() {
+    let m = text_of(&finish());
+    dead_in(&format!("x \\`` {m} `"));
+}
+
+#[test]
+fn a_backtick_fence_with_a_backtick_in_its_words_opens_none() {
+    let m = text_of(&finish());
+    live_in(&format!("``` a`b\n{m}"));
+}
+
+#[test]
+fn a_line_lazily_continuing_a_quote_is_text() {
+    let m = text_of(&finish());
+    dead_in(&format!("> quoted\nlazy {m}"));
+}
+
+#[test]
+fn a_blank_line_ends_the_quote() {
+    let m = text_of(&finish());
+    live_in(&format!("> quoted\n\n{m}"));
+}
+
+#[test]
+fn a_marker_on_its_own_line_after_a_quote_starts_its_own_block() {
+    let m = text_of(&finish());
+    live_in(&format!("> quoted\n{m}"));
+}
+
+#[test]
+fn an_indented_code_block_is_text() {
+    let m = text_of(&finish());
+    dead_in(&format!("para\n\n    {m}"));
+    dead_in(&format!("para\n\n\t{m}"));
+}
+
+#[test]
+fn a_line_indented_after_a_paragraph_line_continues_the_paragraph() {
+    let m = text_of(&finish());
+    live_in(&format!("para\n    {m}"));
+}
+
+#[test]
+fn an_indented_line_continuing_a_list_item_is_not_code() {
+    let m = text_of(&finish());
+    live_in(&format!("- item\n\n    {m}"));
+}
+
+/// A known departure, as in tehas's reader: a code span that crosses a
+/// line end is read as no span, so a marker inside one reads.
+#[test]
+fn a_code_span_across_two_lines_is_a_known_departure() {
+    let m = text_of(&finish());
+    live_in(&format!("a `x\nb {m} `"));
+}
+
+#[test]
+fn the_old_millwright_word_of_this_item_is_unreadable_and_of_another_stays() {
+    let row = marker_row_of(&MarkerKind::Millwright).unwrap();
+    let word = row.word.replace("millwright", "fixer");
+    let open = &row.open[..row.open.find(row.word).unwrap()];
+    let own = format!("{open}{word} issue=7 action=retry -->");
+    let r = read(&own, Some(no(7)));
+    assert_eq!(
+        r.markers,
+        vec![Marker::Unreadable {
+            kind: MarkerKind::Millwright
+        }]
+    );
+    let other = format!("{open}{word} issue=8 action=retry -->");
+    let r = read(&other, Some(no(7)));
+    assert!(r.markers.is_empty());
+    assert_eq!(r.text, other);
+}

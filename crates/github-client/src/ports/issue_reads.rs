@@ -129,20 +129,23 @@ fn numbered<T: Copy>(r: &Ref<T>, get: impl Fn(T) -> u64) -> Ref<u64> {
 pub(crate) enum Var {
     Int(u64),
     Text(String),
+    /// A list of texts, as a filter's labels.
+    Texts(Vec<String>),
     /// Sent as null: no cursor yet.
     Null,
 }
 
 /// The body of a question, as it is sent.
-pub(crate) fn body(doc: &str, vars: &[(&str, Var)]) -> String {
+pub(crate) fn body<S: AsRef<str>>(doc: &str, vars: &[(S, Var)]) -> String {
     let mut variables = serde_json::Map::new();
     for (name, v) in vars {
         let value = match v {
             Var::Int(n) => json!(n),
             Var::Text(t) => json!(t),
+            Var::Texts(t) => json!(t),
             Var::Null => serde_json::Value::Null,
         };
-        variables.insert((*name).to_owned(), value);
+        variables.insert(name.as_ref().to_owned(), value);
     }
     json!({ "query": doc, "variables": variables }).to_string()
 }
@@ -436,7 +439,7 @@ impl Items {
     /// One question sent, and GitHub's answer whole: its outcome when it
     /// is none, a person's credential GitHub no longer takes told to the
     /// keyring.
-    fn send(&mut self, doc: &str, vars: &[(&str, Var)]) -> Got<crate::Answer> {
+    fn send<S: AsRef<str>>(&mut self, doc: &str, vars: &[(S, Var)]) -> Got<crate::Answer> {
         let (token, holder) = self.credential()?;
         let mut ask = Ask::new(Method::POST, GRAPHQL);
         ask.body = Some(body(doc, vars));
@@ -452,7 +455,11 @@ impl Items {
 
     /// One question, its answer's `data.repository` read as `T`. Any
     /// GraphQL error fails the whole answer, partial data or not.
-    pub(crate) fn query<T: DeserializeOwned>(&mut self, doc: &str, vars: &[(&str, Var)]) -> Got<T> {
+    pub(crate) fn query<T: DeserializeOwned, S: AsRef<str>>(
+        &mut self,
+        doc: &str,
+        vars: &[(S, Var)],
+    ) -> Got<T> {
         let answer = self.send(doc, vars)?;
         if let Err(o) = outcome::of(&answer, Asked::Query, net::now()) {
             self.signed_out(&o);
@@ -462,45 +469,86 @@ impl Items {
         envelope.data.and_then(|d| d.repository).ok_or(MALFORMED)
     }
 
-    /// One question of several items, each under its alias: an item GitHub
-    /// says it cannot find is `NotFound` alone, and every other error
-    /// fails them all.
-    pub(crate) fn query_each(
+    /// One question of several items, each under its alias. An item is
+    /// `NotFound` only when its alias is null and a NOT_FOUND error names
+    /// its path; a null that no error names is `Unread(Malformed)`. Any
+    /// other error fails them all, with the outcome of the first such
+    /// error, so a permission error is never read as not found.
+    pub(crate) fn query_each<S: AsRef<str>>(
         &mut self,
         doc: &str,
-        vars: &[(&str, Var)],
+        vars: &[(S, Var)],
         aliases: &[String],
-    ) -> Got<HashMap<String, Option<Typed>>> {
+    ) -> Got<HashMap<String, Got<Typed>>> {
         let answer = self.send(doc, vars)?;
-        if let Err(o) = outcome::of(&answer, Asked::Query, net::now()) {
-            self.signed_out(&o);
-            let each_not_found = o == Outcome::NotFound
-                && answer.status == 200
-                && serde_json::from_slice::<Errors>(&answer.body).is_ok_and(|e| {
-                    !e.errors.is_empty()
-                        && e.errors.iter().all(|e| {
-                            e.kind.as_deref() == Some("NOT_FOUND")
-                                && e.path.len() == 2
-                                && e.path[1]
-                                    .as_str()
-                                    .is_some_and(|a| aliases.iter().any(|x| x == a))
-                        })
-                });
-            if !each_not_found {
-                return Err(o);
+        let errors = match serde_json::from_slice::<Errors>(&answer.body) {
+            Ok(e) if answer.status == 200 => e.errors,
+            _ => Vec::new(),
+        };
+        let not_found = |e: &PathError| e.kind.as_deref() == Some("NOT_FOUND");
+        // The answer judged with only its first error that is not
+        // NOT_FOUND, or with none: its status, a spent budget, or that
+        // error names the outcome, through slice 2's mapping.
+        let other = errors.iter().position(|e| !not_found(e));
+        let mut whole: serde_json::Value =
+            serde_json::from_slice(&answer.body).unwrap_or(serde_json::Value::Null);
+        if let Some(map) = whole.as_object_mut() {
+            match other {
+                Some(i) => {
+                    let first = map
+                        .get("errors")
+                        .and_then(|e| e.get(i))
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    map.insert("errors".to_owned(), json!([first]));
+                }
+                None => {
+                    map.remove("errors");
+                }
             }
+        }
+        let judged = crate::Answer {
+            status: answer.status,
+            headers: answer.headers.clone(),
+            body: if whole.is_object() {
+                bytes::Bytes::from(whole.to_string())
+            } else {
+                answer.body.clone()
+            },
+        };
+        if let Err(o) = outcome::of(&judged, Asked::Query, net::now()) {
+            self.signed_out(&o);
+            return Err(o);
+        }
+        let named: Vec<&str> = errors
+            .iter()
+            .filter(|e| not_found(e))
+            .map(|e| match e.path.as_slice() {
+                [_, alias] => alias.as_str().unwrap_or(""),
+                _ => "",
+            })
+            .collect();
+        if named.iter().any(|a| !aliases.iter().any(|x| x == a)) {
+            // A NOT_FOUND of no item asked.
+            return Err(MALFORMED);
         }
         let envelope: Envelope<HashMap<String, Option<Typed>>> =
             serde_json::from_slice(&answer.body).map_err(|_| MALFORMED)?;
         let mut items = envelope.data.and_then(|d| d.repository).ok_or(MALFORMED)?;
-        // Every alias asked is answered, null or not.
+        let mut out = HashMap::new();
         for a in aliases {
-            if !items.contains_key(a) {
-                return Err(MALFORMED);
-            }
+            let named = named.contains(&a.as_str());
+            // Every alias asked is answered, null or not.
+            let got = match (items.remove(a).ok_or(MALFORMED)?, named) {
+                (Some(node), false) => Ok(node),
+                (None, true) => Err(Outcome::NotFound),
+                // An item and an error that says it is not there, or a null
+                // no error explains.
+                (Some(_), true) | (None, false) => Err(MALFORMED),
+            };
+            out.insert(a.clone(), got);
         }
-        items.retain(|k, _| aliases.contains(k));
-        Ok(items)
+        Ok(out)
     }
 
     /// The issue `number` of this project from a node of
@@ -538,27 +586,43 @@ pub(crate) fn of_item(vars: &str, fields: &str) -> String {
     )
 }
 
-/// A question of several items by number, each under the alias
-/// `i<number>`, with `fields` asked of each as an issue.
-pub(crate) fn of_items(numbers: &[u64], fields: &str) -> String {
-    let each: Vec<String> = numbers
-        .iter()
-        .map(|n| {
+/// A question of several items by number, each item `i` under the alias
+/// `k<i>` and its number in the variable `$n<i>`, with `fields` asked of
+/// each as an issue: no number is written into the question's text.
+pub(crate) fn of_items(count: usize, fields: &str) -> String {
+    let decls: String = (0..count).map(|i| format!(", $n{i}: Int!")).collect();
+    let each: Vec<String> = (0..count)
+        .map(|i| {
             format!(
-                "{}: issueOrPullRequest(number: {n}) {{ __typename ... on Issue {{ number repository {{ nameWithOwner }} {fields} }} ... on PullRequest {{ number repository {{ nameWithOwner }} }} }}",
-                alias(*n)
+                "{}: issueOrPullRequest(number: $n{i}) {{ __typename ... on Issue {{ number repository {{ nameWithOwner }} {fields} }} ... on PullRequest {{ number repository {{ nameWithOwner }} }} }}",
+                alias(i)
             )
         })
         .collect();
     format!(
-        "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {} }} }}",
+        "query($owner: String!, $name: String!{decls}) {{ repository(owner: $owner, name: $name) {{ {} }} }}",
         each.join(" ")
     )
 }
 
-/// The alias of item `n` in a question of several.
-pub(crate) fn alias(n: u64) -> String {
-    format!("i{n}")
+/// The alias of the `i`th item of a question of several.
+pub(crate) fn alias(i: usize) -> String {
+    format!("k{i}")
+}
+
+/// The variables of a question of several items of `owner/name`.
+pub(crate) fn several_vars(owner: &str, name: &str, numbers: &[u64]) -> Vec<(String, Var)> {
+    let mut vars = vec![
+        ("owner".to_owned(), Var::Text(owner.to_owned())),
+        ("name".to_owned(), Var::Text(name.to_owned())),
+    ];
+    vars.extend(
+        numbers
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (format!("n{i}"), Var::Int(*n))),
+    );
+    vars
 }
 
 /// The variables of a question of the project, and of item `number`.

@@ -17,6 +17,7 @@ use crate::App;
 
 mod blueprints;
 mod bridge;
+mod first_read;
 mod issues;
 mod keyring;
 mod laws_identity;

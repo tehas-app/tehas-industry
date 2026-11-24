@@ -276,11 +276,9 @@ fn the_comment_id_keeps_githubs_database_id() {
 }
 
 #[test]
-fn an_editor_is_none_only_when_unedited_and_an_unread_one_fails() {
+fn an_editor_is_none_only_when_unedited() {
     let mut edited = Note::new(1, 7, "x");
     edited.edited = Some((T2.to_owned(), Some(user("fixer", 31))));
-    let mut ghost = Note::new(2, 7, "y");
-    ghost.edited = Some((T2.to_owned(), None));
     let unedited = Note::new(3, 7, "z");
     let mut issue = with_comments(2, &[edited, unedited.clone()], info(None, None));
     issue.editor = Some((T1.to_owned(), Some(user("editor", 41))));
@@ -294,15 +292,26 @@ fn an_editor_is_none_only_when_unedited_and_an_unread_one_fails() {
         Some("fixer")
     );
     assert_eq!((c[1].editor.clone(), c[1].edited), (None, None));
-    let failing = ok(one(with_comments(
-        2,
-        &[ghost, Note::new(4, 7, "w")],
-        info(None, None),
-    )
-    .json()));
-    let (site, _) = played(vec![step(blueprint_ask(ALL), failing)]);
-    let got = items(&site).blueprint(no(7), Depth::All);
-    assert_eq!(got.map(|_| ()), Err(Outcome::Unread(Unread::Malformed)));
+}
+
+#[test]
+fn a_deleted_editor_is_ghost_never_unedited_or_ours() {
+    let mut gone = Note::new(2, 7, "y");
+    gone.edited = Some((T2.to_owned(), None));
+    let mut issue = with_comments(1, &[gone], info(None, None));
+    issue.editor = Some((T1.to_owned(), None));
+    let (site, _) = played(vec![step(blueprint_ask(ALL), ok(one(issue.json())))]);
+    let b = items(&site).blueprint(no(7), Depth::All).unwrap();
+    for (editor, edited) in [
+        (&b.editor, b.edited),
+        (&b.comments.items[0].editor, b.comments.items[0].edited),
+    ] {
+        let editor = editor.as_ref().expect("an editor");
+        assert_eq!(editor.login.as_str(), "ghost");
+        assert_eq!(editor.kind, tehas_ports::AccountKind::Unknown);
+        assert_eq!(editor.id, None);
+        assert!(edited.is_some());
+    }
 }
 
 #[test]

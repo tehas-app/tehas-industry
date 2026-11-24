@@ -16,16 +16,16 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use serde::Deserialize;
 use tehas_ports::{
-    AccountId, At, Blocker, BlockerState, Bound, ChangeNo, ChangeToken, CloseReason, ClosedTicket,
-    Closer, Comment, CommentId, CommitId, Cursor, Depth, Edit, Filed, Filter, Got, Happened,
-    HappenedKind, Item, Kind, Mark, MarkHeld, MarkId, MarkerKey, MarkerKind, Outcome, Part,
-    Refusal, Target, TargetId, TargetName, Ticket, TicketDelta, TicketDigest, TicketEvent,
+    ALL_MAX, AccountId, At, Blocker, BlockerState, Bound, ChangeNo, ChangeToken, CloseReason,
+    ClosedTicket, Closer, Comment, CommentId, CommitId, Cursor, Depth, Edit, Filed, Filter, Got,
+    Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkId, MarkerKey, MarkerKind, Outcome,
+    Part, Refusal, Target, TargetId, TargetName, Ticket, TicketDelta, TicketDigest, TicketEvent,
     TicketKey, TicketState, Tickets, Took, WebLink, Whole, Window, WithCloser, Within,
 };
 
 use super::issue_reads::{
     self, ACCOUNT, ByNumber, CUT, INCONSISTENT, Items, MALFORMED, NAMED, Named, Page, Typed, Var,
-    Who, account, alias, at, of_item, of_items, project_vars, revision,
+    Who, account, alias, at, of_item, of_items, project_vars, revision, several_vars,
 };
 use super::marker_text;
 use super::words;
@@ -184,9 +184,25 @@ pub(crate) fn history_fields(only: Option<&[HappenedKind]>, window: Window) -> O
 pub(crate) fn beside_fields() -> String {
     let closed = event_nodes(&[&EVENTS[7]]);
     format!(
-        "assignees(first: 100) {{ totalCount nodes {{ {ACCOUNT} }} }} closes: timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {{ nodes {{ __typename {closed} }} }} {} {} mentions: timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], first: 100) {{ pageInfo {{ hasNextPage }} nodes {{ __typename ... on CrossReferencedEvent {{ source {{ __typename ... on PullRequest {{ number repository {{ nameWithOwner }} }} }} }} }} }}",
+        "assignees(first: 100) {{ totalCount nodes {{ {ACCOUNT} }} }} closes: timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {{ nodes {{ __typename {closed} }} }} {} {} {}",
         blockers_fields(),
-        parts_fields()
+        parts_fields(),
+        mentions_fields("first: 100")
+    )
+}
+
+/// The changes that name an issue, a page of them.
+fn mentions_fields(page: &str) -> String {
+    format!(
+        "mentions: timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], {page}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ __typename ... on CrossReferencedEvent {{ source {{ __typename ... on PullRequest {{ number repository {{ nameWithOwner }} }} }} }} }} }}"
+    )
+}
+
+/// The question of a page of an issue's mentions past the first.
+pub(crate) fn mentions_question() -> String {
+    of_item(
+        ", $cursor: String",
+        &mentions_fields("first: 100, after: $cursor"),
     )
 }
 
@@ -230,30 +246,33 @@ pub(crate) fn history_question(only: Option<&[HappenedKind]>, window: Window) ->
 /// The question `list` asks of a page: the project's issues, oldest filed
 /// first. `narrow` is GitHub's filter, which only narrows: each issue is
 /// held to the caller's filter again.
-pub(crate) fn list_question(narrow: &str) -> String {
+pub(crate) fn list_question(narrow: &Narrow) -> String {
     issues_question("CREATED_AT, direction: ASC", narrow)
 }
 
 /// The question `recent` asks of a page: the project's issues, newest
 /// updated first.
-pub(crate) fn recent_question(narrow: &str) -> String {
+pub(crate) fn recent_question(narrow: &Narrow) -> String {
     issues_question("UPDATED_AT, direction: DESC", narrow)
 }
 
 /// The question `count` asks: how many issues GitHub's own filter takes.
-pub(crate) fn count_question(narrow: &str) -> String {
-    let args = match narrow.strip_prefix(", ") {
+pub(crate) fn count_question(narrow: &Narrow) -> String {
+    let args = match narrow.args.strip_prefix(", ") {
         Some(f) => format!("({f})"),
         None => String::new(),
     };
     format!(
-        "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ issues{args} {{ totalCount }} }} }}"
+        "query($owner: String!, $name: String!{}) {{ repository(owner: $owner, name: $name) {{ issues{args} {{ totalCount }} }} }}",
+        narrow.decls
     )
 }
 
-fn issues_question(order: &str, narrow: &str) -> String {
+fn issues_question(order: &str, narrow: &Narrow) -> String {
     format!(
-        "query($owner: String!, $name: String!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ issues(first: 100, after: $cursor, orderBy: {{field: {order}}}{narrow}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ number repository {{ nameWithOwner }} {} }} }} }} }}",
+        "query($owner: String!, $name: String!, $cursor: String{}) {{ repository(owner: $owner, name: $name) {{ issues(first: 100, after: $cursor, orderBy: {{field: {order}}}{}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ number repository {{ nameWithOwner }} {} }} }} }} }}",
+        narrow.decls,
+        narrow.args,
         digest_fields()
     )
 }
@@ -267,7 +286,7 @@ pub(crate) const TARGETS: &str = "query($owner: String!, $name: String!, $cursor
 
 /// The question of several digests, with the newest close of each when
 /// `closers`.
-pub(crate) fn several_question(numbers: &[u64], closers: bool) -> String {
+pub(crate) fn several_question(count: usize, closers: bool) -> String {
     let closes = if closers {
         format!(
             " closes: timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {{ nodes {{ __typename {} }} }}",
@@ -276,7 +295,7 @@ pub(crate) fn several_question(numbers: &[u64], closers: bool) -> String {
     } else {
         String::new()
     };
-    of_items(numbers, &format!("{}{closes}", digest_fields()))
+    of_items(count, &format!("{}{closes}", digest_fields()))
 }
 
 #[derive(Deserialize)]
@@ -365,6 +384,11 @@ struct PartsNode {
     sub_issues: Option<Page<Named>>,
     #[serde(default)]
     blocked_by: Option<Page<Named>>,
+}
+
+#[derive(Deserialize)]
+struct MentionsNode {
+    mentions: Page<Mention>,
 }
 
 #[derive(Deserialize)]
@@ -477,12 +501,15 @@ fn ticket_key(n: u64) -> Got<TicketKey> {
     NonZeroU64::new(n).map(TicketKey::Number).ok_or(MALFORMED)
 }
 
-/// Why an issue closed, as GitHub words it. GitHub's duplicate names no
-/// original here, so it reads as not planned (open for the lead).
-fn reason(word: Option<&str>) -> CloseReason {
+/// Why an issue closed, as GitHub words it; none given reads as done.
+/// GitHub's duplicate names no original here, so it reads as not planned,
+/// as tehas reads it: the original into `Duplicate` is a 2.1 item. A word
+/// this copy does not know fails closed.
+fn reason(word: Option<&str>) -> Got<CloseReason> {
     match word {
-        Some("NOT_PLANNED" | "DUPLICATE") => CloseReason::NotPlanned,
-        _ => CloseReason::Done,
+        None | Some("COMPLETED") => Ok(CloseReason::Done),
+        Some("NOT_PLANNED" | "DUPLICATE") => Ok(CloseReason::NotPlanned),
+        Some(_) => Err(MALFORMED),
     }
 }
 
@@ -511,7 +538,7 @@ impl Items {
     fn digest(&self, d: &DigestNode) -> Got<TicketDigest> {
         let state = match open_of(&d.state)? {
             true => TicketState::Open,
-            false => TicketState::Closed(reason(d.state_reason.as_deref())),
+            false => TicketState::Closed(reason(d.state_reason.as_deref())?),
         };
         let link = WebLink::new(d.url.clone()).map_err(|_| MALFORMED)?;
         let labels = Page {
@@ -634,7 +661,7 @@ impl Items {
                 _ => Happened::Unknown,
             },
             "ClosedEvent" => Happened::Closed {
-                reason: reason(e.state_reason.as_deref()),
+                reason: reason(e.state_reason.as_deref())?,
                 closer: self.closer(e),
             },
             "ReopenedEvent" => Happened::Reopened,
@@ -801,22 +828,7 @@ impl Items {
             .iter()
             .map(|b| self.blocker(b))
             .collect::<Got<Vec<_>>>()?;
-        if node.mentions.next()?.is_some() {
-            return Err(CUT);
-        }
-        let mut mentioned_by = Vec::new();
-        for m in node.mentions.whole()? {
-            let Some(source) = m.source.filter(|s| s.kind == "PullRequest") else {
-                continue;
-            };
-            let s: Source = source.read()?;
-            let r = self.named(&s.repository, s.number, |n| {
-                ChangeNo::new(n).ok_or(MALFORMED)
-            })?;
-            if !mentioned_by.contains(&r) {
-                mentioned_by.push(r);
-            }
-        }
+        let mentioned_by = self.mentions_of(n, node.mentions)?;
         let history = match window {
             None => {
                 let mut cut = Took::default();
@@ -853,6 +865,46 @@ impl Items {
         Ok(ticket)
     }
 
+    /// The changes that name issue `n`, each once, from its first page of
+    /// cross-references and the pages after it. Past `ALL_MAX` events,
+    /// `Unread(Cut)`, never a short list.
+    fn mentions_of(
+        &mut self,
+        n: u64,
+        first: Page<Mention>,
+    ) -> Got<Vec<tehas_ports::Ref<ChangeNo>>> {
+        let mut mentioned_by = Vec::new();
+        let mut read = 0usize;
+        let mut page = first;
+        loop {
+            let next = page.next()?;
+            for m in page.whole()? {
+                read += 1;
+                let Some(source) = m.source.filter(|s| s.kind == "PullRequest") else {
+                    continue;
+                };
+                let s: Source = source.read()?;
+                let r = self.named(&s.repository, s.number, |n| {
+                    ChangeNo::new(n).ok_or(MALFORMED)
+                })?;
+                if !mentioned_by.contains(&r) {
+                    mentioned_by.push(r);
+                }
+            }
+            if read > ALL_MAX.get() as usize {
+                return Err(CUT);
+            }
+            let Some(cursor) = next else {
+                return Ok(mentioned_by);
+            };
+            let mut vars = project_vars(self, Some(n));
+            vars.push(("cursor", Var::Text(cursor)));
+            let item: ByNumber = self.query(&mentions_question(), &vars)?;
+            let node: MentionsNode = self.issue(item.item, n)?;
+            page = node.mentions;
+        }
+    }
+
     /// What a number names: an issue is a ticket, a pull request a change.
     fn what(&self, node: Option<Typed>, n: u64) -> Got<Item> {
         let node = node.ok_or(Outcome::NotFound)?;
@@ -878,7 +930,7 @@ impl Items {
     fn each<T: Clone>(
         &mut self,
         keys: &[TicketKey],
-        question: impl Fn(&[u64]) -> String,
+        question: impl Fn(usize) -> String,
         read: impl Fn(&Items, Option<Typed>, u64) -> Got<T>,
     ) -> Vec<(TicketKey, Got<T>)> {
         let mut numbers: Vec<u64> = keys.iter().filter_map(|k| number(k).ok()).collect();
@@ -886,14 +938,16 @@ impl Items {
         numbers.dedup();
         let mut answers: Vec<(u64, Got<T>)> = Vec::new();
         for chunk in numbers.chunks(SEVERAL_MAX) {
-            let aliases: Vec<String> = chunk.iter().map(|n| alias(*n)).collect();
-            let vars = project_vars(self, None);
-            let got = self.answer(|me| me.query_each(&question(chunk), &vars, &aliases));
+            let aliases: Vec<String> = (0..chunk.len()).map(alias).collect();
+            let vars = several_vars(&self.h.shared.owner, &self.h.shared.name, chunk);
+            let got = self.answer(|me| me.query_each(&question(chunk.len()), &vars, &aliases));
             match got {
                 Ok(mut items) => {
                     for (n, a) in chunk.iter().zip(&aliases) {
-                        let node = items.remove(a).flatten();
-                        let one = read(self, node, *n);
+                        let one = match items.remove(a).unwrap_or(Err(MALFORMED)) {
+                            Ok(node) => read(self, Some(node), *n),
+                            Err(o) => Err(o),
+                        };
                         if let Err(o) = &one {
                             self.h.report(o);
                         }
@@ -936,69 +990,127 @@ fn takes(filter: &Filter, digest: &TicketDigest) -> bool {
             .is_none_or(|t| digest.target.as_ref().is_some_and(|d| d.id == *t))
 }
 
-/// GitHub's own filter for `filter`, which only narrows: the state, the
-/// labels every taken ticket carries, and the milestone. A mark with no
-/// label or a target that is no milestone's number is `Refused(Invalid)`.
-pub(crate) fn narrow(filter: &Filter) -> Got<String> {
+/// GitHub's own filter for a `Filter`, which only narrows: the state, the
+/// labels every taken ticket carries, and the milestone. The labels and the
+/// milestone are the question's variables, never its text.
+pub(crate) struct Narrow {
+    /// The issues' arguments, after their order.
+    pub(crate) args: String,
+    /// The variables the arguments declare.
+    pub(crate) decls: String,
+    labels: Option<Vec<String>>,
+    milestone: Option<String>,
+}
+
+impl Narrow {
+    /// The variables of the filter, after the project's and the cursor.
+    pub(crate) fn vars(&self) -> Vec<(&'static str, Var)> {
+        let mut vars = Vec::new();
+        if let Some(labels) = &self.labels {
+            vars.push(("labels", Var::Texts(labels.clone())));
+        }
+        if let Some(m) = &self.milestone {
+            vars.push(("milestone", Var::Text(m.clone())));
+        }
+        vars
+    }
+}
+
+/// GitHub's filter for `filter`. A mark with no label or a target that is
+/// no milestone's number is `Refused(Invalid)`.
+pub(crate) fn narrow(filter: &Filter) -> Got<Narrow> {
     let invalid = Outcome::Refused(Refusal::Invalid);
-    let mut narrow = Vec::new();
+    let mut args = Vec::new();
+    let mut decls = String::new();
     match filter.open {
-        Some(true) => narrow.push("states: [OPEN]".to_owned()),
-        Some(false) => narrow.push("states: [CLOSED]".to_owned()),
+        Some(true) => args.push("states: [OPEN]"),
+        Some(false) => args.push("states: [CLOSED]"),
         None => {}
     }
+    let label = |m: &Mark| {
+        let label = words::mark_name(m);
+        if label.is_empty() {
+            Err(invalid.clone())
+        } else {
+            Ok(label)
+        }
+    };
+    let mut labels = None;
     if !filter.carrying.is_empty() {
-        let labels = filter
-            .carrying
-            .iter()
-            .map(|m| {
-                let label = words::mark_name(m);
-                if label.is_empty() {
-                    return Err(invalid.clone());
-                }
-                serde_json::to_string(&label).map_err(|_| invalid.clone())
-            })
-            .collect::<Got<Vec<String>>>()?;
-        narrow.push(format!("labels: [{}]", labels.join(", ")));
+        labels = Some(filter.carrying.iter().map(label).collect::<Got<Vec<_>>>()?);
+        args.push("labels: $labels");
+        decls.push_str(", $labels: [String!]");
     }
-    if filter
+    filter
         .carrying_any
         .iter()
-        .any(|m| words::mark_name(m).is_empty())
-    {
-        return Err(invalid);
-    }
+        .map(label)
+        .collect::<Got<Vec<_>>>()?;
+    let mut milestone = None;
     if let Some(target) = &filter.target {
         let no = target.as_str();
         if no.is_empty() || !no.bytes().all(|b| b.is_ascii_digit()) {
             return Err(invalid);
         }
-        narrow.push(format!("milestoneNumber: \"{no}\""));
+        milestone = Some(no.to_owned());
+        args.push("milestoneNumber: $milestone");
+        decls.push_str(", $milestone: String");
     }
-    Ok(match narrow.is_empty() {
-        true => String::new(),
-        false => format!(", filterBy: {{{}}}", narrow.join(", ")),
+    Ok(Narrow {
+        args: match args.is_empty() {
+            true => String::new(),
+            false => format!(", filterBy: {{{}}}", args.join(", ")),
+        },
+        decls,
+        labels,
+        milestone,
     })
 }
 
+/// The most pages of labels `marks` reads: a project with more labels than
+/// these hold is answered `Unread(Cut)`, never a short list of its marks.
+const MARK_PAGES: usize = 10;
+
 impl Items {
+    /// A page of the project's issues by `question`, after `cursor`.
+    fn issues_page(
+        &mut self,
+        question: &str,
+        narrow: &Narrow,
+        cursor: Option<String>,
+    ) -> Got<Issues> {
+        let mut vars = project_vars(self, None);
+        vars.push(("cursor", cursor.map_or(Var::Null, Var::Text)));
+        vars.extend(narrow.vars());
+        self.query(question, &vars)
+    }
+
     /// `Tickets::list`: a question a page of a hundred issues, to the end
-    /// or past the bound.
+    /// or past the bound, held to GitHub's count: every page gives the
+    /// same count, and a whole read holds exactly it, so an issue that
+    /// went or came between pages is `Unread(Inconsistent)`, read again
+    /// once by the caller.
     fn list_of(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
-        let question = list_question(&narrow(filter)?);
+        let narrow = narrow(filter)?;
+        let question = list_question(&narrow);
         let mut all: Vec<TicketDigest> = Vec::new();
+        let mut seen: Vec<u64> = Vec::new();
+        let mut total = None;
         let mut cursor: Option<String> = None;
         for _ in 0..PAGES_MAX {
-            let mut vars = project_vars(self, None);
-            vars.push(("cursor", cursor.clone().map_or(Var::Null, Var::Text)));
-            let page: Issues = self.query(&question, &vars)?;
-            let next = page.issues.next()?;
-            for node in page.issues.whole()? {
-                let head_ok = node.number > 0;
-                let digest = self.digest(&node)?;
-                if !head_ok || all.iter().any(|d| d.key == digest.key) {
+            let page = self.issues_page(&question, &narrow, cursor.take())?.issues;
+            let count = page.total_count.ok_or(MALFORMED)?;
+            if total.is_some_and(|t| t != count) {
+                return Err(INCONSISTENT);
+            }
+            total = Some(count);
+            let next = page.next()?;
+            for node in page.whole()? {
+                if seen.contains(&node.number) {
                     return Err(INCONSISTENT);
                 }
+                seen.push(node.number);
+                let digest = self.digest(&node)?;
                 if takes(filter, &digest) {
                     all.push(digest);
                 }
@@ -1009,6 +1121,9 @@ impl Items {
             match next {
                 Some(c) => cursor = Some(c),
                 None => {
+                    if u64::try_from(seen.len()).ok() != total {
+                        return Err(INCONSISTENT);
+                    }
                     all.sort_by(|a, b| {
                         let no = |d: &TicketDigest| number(&d.key).unwrap_or_default();
                         a.created.cmp(&b.created).then_with(|| no(a).cmp(&no(b)))
@@ -1061,27 +1176,54 @@ impl Items {
 
     /// `Tickets::recent`: pages of the newest updated issues, each held
     /// to the filter, until one more than `first` are taken or the issues
-    /// end, so `more` is exact.
+    /// end, so `more` is exact. An issue updated between two pages moves
+    /// to the first, out of the pages read: after more than one page the
+    /// first is read again, and a count or first page that moved is
+    /// `Unread(Inconsistent)`, read again once by the caller.
     fn recent_of(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
-        let question = recent_question(&narrow(filter)?);
+        let narrow = narrow(filter)?;
+        let question = recent_question(&narrow);
         let wanted = first.get() as usize;
         let mut taken: Vec<TicketDigest> = Vec::new();
+        let mut seen: Vec<u64> = Vec::new();
+        let mut front: Option<(u64, Vec<(u64, String)>)> = None;
         let mut cursor: Option<String> = None;
-        for _ in 0..PAGES_MAX {
-            let mut vars = project_vars(self, None);
-            vars.push(("cursor", cursor.clone().map_or(Var::Null, Var::Text)));
-            let page: Issues = self.query(&question, &vars)?;
-            let next = page.issues.next()?;
-            for node in page.issues.whole()? {
-                let digest = self.digest(&node)?;
-                if taken.iter().any(|d| d.key == digest.key) {
+        let shape = |page: &Page<DigestNode>| -> Got<(u64, Vec<(u64, String)>)> {
+            let total = page.total_count.ok_or(MALFORMED)?;
+            let nodes = page
+                .nodes
+                .iter()
+                .map(|n| n.as_ref().map(|n| (n.number, n.updated_at.clone())))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(INCONSISTENT)?;
+            Ok((total, nodes))
+        };
+        for pages in 1..=PAGES_MAX {
+            let page = self.issues_page(&question, &narrow, cursor.take())?.issues;
+            let now = shape(&page)?;
+            match &front {
+                None => front = Some(now),
+                Some((total, _)) if *total != now.0 => return Err(INCONSISTENT),
+                Some(_) => {}
+            }
+            let next = page.next()?;
+            for node in page.whole()? {
+                if seen.contains(&node.number) {
                     return Err(INCONSISTENT);
                 }
+                seen.push(node.number);
+                let digest = self.digest(&node)?;
                 if takes(filter, &digest) {
                     taken.push(digest);
                 }
             }
             if taken.len() > wanted || next.is_none() {
+                if pages > 1 {
+                    let again = self.issues_page(&question, &narrow, None)?.issues;
+                    if Some(shape(&again)?) != front {
+                        return Err(INCONSISTENT);
+                    }
+                }
                 let more = taken.len() > wanted;
                 taken.truncate(wanted);
                 let mut took = Took::default();
@@ -1104,24 +1246,54 @@ impl Items {
         }
         let mut whole = filter.clone();
         whole.carrying.append(&mut whole.carrying_any);
-        let vars = project_vars(self, None);
-        let page: Counted = self.query(&count_question(&narrow(&whole)?), &vars)?;
+        let narrow = narrow(&whole)?;
+        let mut vars = project_vars(self, None);
+        vars.extend(narrow.vars());
+        let page: Counted = self.query(&count_question(&narrow), &vars)?;
         Ok(page.issues.total_count)
     }
 
+    /// `Tickets::marks`: the project's labels, a hundred a page, to at
+    /// most `MARK_PAGES` pages, each that is a mark kept. The bound counts
+    /// the marks: past it, or with labels left past the last page read,
+    /// `Unread(Cut)`. Every page gives the same count of labels, and the
+    /// labels read hold exactly it.
     fn marks_of(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
-        let labels = self.paged(MARKS, bound, |l: Labels| l.labels)?;
         let mut held: Vec<MarkHeld> = Vec::new();
-        for l in labels {
-            let Some(mark) = words::mark_of(&l.name) else {
-                continue;
-            };
-            if held.iter().any(|h| h.mark == mark || h.id.as_str() == l.id) {
+        let mut read = 0u64;
+        let mut total = None;
+        let mut cursor: Option<String> = None;
+        for _ in 0..MARK_PAGES {
+            let mut vars = project_vars(self, None);
+            vars.push(("cursor", cursor.take().map_or(Var::Null, Var::Text)));
+            let page: Labels = self.query(MARKS, &vars)?;
+            let page = page.labels;
+            let count = page.total_count.ok_or(MALFORMED)?;
+            if total.is_some_and(|t| t != count) {
                 return Err(INCONSISTENT);
             }
-            held.push(MarkHeld::new(mark, MarkId::new(l.id)));
+            total = Some(count);
+            let next = page.next()?;
+            for l in page.whole()? {
+                read += 1;
+                let Some(mark) = words::mark_of(&l.name) else {
+                    continue;
+                };
+                if held.iter().any(|h| h.mark == mark || h.id.as_str() == l.id) {
+                    return Err(INCONSISTENT);
+                }
+                held.push(MarkHeld::new(mark, MarkId::new(l.id)));
+            }
+            if held.len() > bound.get() as usize {
+                return Err(CUT);
+            }
+            match next {
+                Some(c) => cursor = Some(c),
+                None if Some(read) == total => return Ok(Whole::new(held)),
+                None => return Err(INCONSISTENT),
+            }
         }
-        Ok(Whole::new(held))
+        Err(CUT)
     }
 
     fn targets_of(&mut self, bound: Bound) -> Got<Whole<Target>> {
@@ -1176,21 +1348,25 @@ impl Tickets for Items {
 
     fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)> {
         let keys: Vec<TicketKey> = numbers.iter().map(|n| TicketKey::Number(*n)).collect();
-        self.each(&keys, |ns| of_items(ns, ""), |me, node, n| me.what(node, n))
-            .into_iter()
-            .zip(numbers)
-            .map(|((_, got), n)| (*n, got))
-            .collect()
+        self.each(
+            &keys,
+            |count| of_items(count, ""),
+            |me, node, n| me.what(node, n),
+        )
+        .into_iter()
+        .zip(numbers)
+        .map(|((_, got), n)| (*n, got))
+        .collect()
     }
 
     fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
-        self.answer(|me| me.list_of(filter, bound))
+        self.answer(|me| me.settled(|me| me.list_of(filter, bound)))
     }
 
     fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
         self.each(
             keys,
-            |ns| several_question(ns, false),
+            |count| several_question(count, false),
             |me, node, n| {
                 let d: DigestNode = me.issue(node, n)?;
                 me.digest(&d)
@@ -1201,7 +1377,7 @@ impl Tickets for Items {
     fn several_with_closers(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)> {
         self.each(
             keys,
-            |ns| several_question(ns, true),
+            |count| several_question(count, true),
             |me, node, n| {
                 let d: WithClosesNode = me.issue(node, n)?;
                 let digest = me.digest(&d.digest)?;
@@ -1318,7 +1494,7 @@ impl Tickets for Items {
     }
 
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
-        self.answer(|me| me.recent_of(filter, first))
+        self.answer(|me| me.settled(|me| me.recent_of(filter, first)))
     }
 
     /// Its `ClosedTicket`s carry the merged changes that closed them, the
@@ -1344,7 +1520,7 @@ impl Tickets for Items {
             target: Some(target.clone()),
             ..Filter::default()
         };
-        self.answer(|me| me.list_of(&filter, bound))
+        self.answer(|me| me.settled(|me| me.list_of(&filter, bound)))
     }
 
     fn changed(&mut self, _since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {

@@ -175,9 +175,10 @@ struct BodyNode {
     body: String,
 }
 
-/// The last editor and the time of a text's last edit, both or neither:
-/// an edit whose editor GitHub does not give fails the read, never reads
-/// as unedited.
+/// The last editor and the time of a text's last edit, both or neither.
+/// An edit whose editor GitHub no longer gives, a deleted account, is
+/// GitHub's own name for one, `ghost`, of no kind the site says, as
+/// tehas reads it: never unedited, and never the factory's.
 fn edited(
     when: Option<&str>,
     who: Option<&Who>,
@@ -185,14 +186,35 @@ fn edited(
     match (when, who) {
         (None, _) => Ok((None, None)),
         (Some(t), Some(w)) => Ok((Some(account(w)), Some(at(t)?))),
-        (Some(_), None) => Err(MALFORMED),
+        (Some(t), None) => {
+            let ghost = tehas_ports::Account::new(
+                tehas_ports::Realm::CodeHost,
+                tehas_ports::Login::new(GHOST),
+                tehas_ports::AccountKind::Unknown,
+            );
+            Ok((Some(ghost), Some(at(t)?)))
+        }
     }
 }
+
+/// The login GitHub gives a deleted account.
+const GHOST: &str = "ghost";
 
 /// GitHub's store of the files a person attaches to a text, and of the
 /// images pasted into one, which it names by no file name.
 const FILES: &str = "https://github.com/user-attachments/files/";
 const PASTED: &str = "https://github.com/user-attachments/assets/";
+
+/// Whether `part` is one segment of a path: not empty, not `.` or `..`,
+/// with no slash, plain or encoded.
+fn segment(part: &str) -> bool {
+    !part.is_empty()
+        && part != "."
+        && part != ".."
+        && !part.contains(['/', '\\'])
+        && !part.to_ascii_lowercase().contains("%2f")
+        && !part.to_ascii_lowercase().contains("%5c")
+}
 
 /// The files `text` links to on GitHub's store, in the order it links
 /// them, each once: a named file with its name, a pasted image with none.
@@ -208,12 +230,10 @@ pub(crate) fn attachments_of(text: &str) -> Vec<Attachment> {
         rest = &tail[end..];
         let name = match (link.strip_prefix(FILES), link.strip_prefix(PASTED)) {
             (Some(path), _) => match path.split_once('/') {
-                Some((id, name)) if !id.is_empty() && !name.is_empty() => {
-                    Some(Some(name.to_owned()))
-                }
+                Some((id, name)) if segment(id) && segment(name) => Some(Some(name.to_owned())),
                 _ => None,
             },
-            (None, Some(id)) if !id.is_empty() && !id.contains('/') => Some(None),
+            (None, Some(id)) if segment(id) => Some(None),
             _ => None,
         };
         let (Some(name), Ok(web)) = (name, WebLink::new(link)) else {
@@ -461,7 +481,9 @@ impl Blueprints for Items {
             let vars = project_vars(me, Some(n));
             let item: ByNumber = me.query(&body_question(), &vars)?;
             let node: BodyNode = me.issue(item.item, n)?;
-            Ok(Whole::new(attachments_of(&node.body)))
+            // The text as `Blueprint.body` gives it: this item's markers out.
+            let text = marker_text::read(&node.body, Some(no)).text;
+            Ok(Whole::new(attachments_of(&text)))
         })
     }
 

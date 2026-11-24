@@ -227,40 +227,198 @@ fn lines(body: &str) -> Vec<Line> {
     out
 }
 
-/// The parts of the text that hold no marker: quoted lines, fenced code
-/// with its fences, and the code spans of a line.
+/// What the line before was, as far as what a line may continue.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// The text's start, or a blank line.
+    Blank,
+    /// A paragraph's line.
+    Paragraph,
+    /// A quote's paragraph line, or its lazy continuation.
+    Quote,
+    /// A list item's line, or a line that continues one.
+    List,
+    /// An indented code block's line.
+    Code,
+}
+
+/// How far a line is indented, a tab counted as four spaces, and its text
+/// after the indent.
+fn indent(raw: &str) -> (usize, &str) {
+    let mut width = 0;
+    for (i, c) in raw.char_indices() {
+        match c {
+            ' ' => width += 1,
+            '\t' => width += 4 - width % 4,
+            _ => return (width, &raw[i..]),
+        }
+    }
+    (width, "")
+}
+
+/// Whether `text`, a line's text after an indent of 0 to 3, is a list
+/// item's first line: `-`, `*` or `+`, or digits and `.` or `)`, then a
+/// space, a tab or the line's end.
+fn list_item(text: &str) -> bool {
+    let after = match text.as_bytes().first() {
+        Some(b'-' | b'*' | b'+') => &text[1..],
+        Some(b) if b.is_ascii_digit() => {
+            let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+            match text[digits..].as_bytes().first() {
+                Some(b'.' | b')') if digits <= 9 => &text[digits + 1..],
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    after.is_empty() || after.starts_with([' ', '\t'])
+}
+
+/// Whether `text`, after an indent of 0 to 3, starts a block that ends a
+/// paragraph rather than continuing it: a quote, a heading, a list item,
+/// an HTML block (a marker's own line among them), a fence or a break.
+fn starts_block(text: &str) -> bool {
+    let rule = |c: char| {
+        let t: String = text.chars().filter(|x| !x.is_whitespace()).collect();
+        t.len() >= 3 && t.chars().all(|x| x == c)
+    };
+    text.starts_with(['>', '#', '<'])
+        || list_item(text)
+        || opens(text).is_some()
+        || rule('-')
+        || rule('*')
+        || rule('_')
+}
+
+/// The parts of the text that hold no marker, as GitHub's CommonMark
+/// renders them: a fenced code block with its fences; a quote's lines, and
+/// a line that lazily continues a quote's paragraph (one right after it,
+/// with no blank line between, that starts no block of its own); an
+/// indented code block, a line indented four spaces or more (a tab is four)
+/// after a blank line, outside a list; and the code spans of a line. A line
+/// indented four or more right after a paragraph's line continues the
+/// paragraph, as CommonMark reads it, and is text.
+///
+/// A code span that crosses a line end, which CommonMark allows, is a known
+/// departure, as in tehas's reader: it is read as no span. A factory marker
+/// stands alone on its line, so none reaches one.
 fn dead(body: &str, lines: &[Line]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
-    let mut fence: Option<&str> = None;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut before = Before::Blank;
+    // Inside a list: a blank line between its items, or before an indented
+    // line of one, keeps it.
+    let mut in_list = false;
     for l in lines {
-        let text = body[l.start..l.end].trim_start();
-        let opens = ["```", "~~~"].into_iter().find(|f| text.starts_with(f));
-        match fence {
-            Some(f) => {
-                out.push((l.start, l.next));
-                if text.starts_with(f) {
-                    fence = None;
-                }
+        let raw = &body[l.start..l.end];
+        let (width, rest) = indent(raw);
+        // A fence's line, and a block's, is indented 0 to 3 spaces; more
+        // is code or a continued line.
+        let text = (width <= 3).then_some(rest);
+        if let Some((c, n)) = fence {
+            out.push((l.start, l.next));
+            let closes = text.is_some_and(|t| {
+                let run = t.bytes().take_while(|b| *b == c).count();
+                run >= n && t[run..].bytes().all(|b| b == b' ' || b == b'\t')
+            });
+            if closes {
+                fence = None;
+                before = Before::Blank;
             }
-            None if opens.is_some() => {
-                out.push((l.start, l.next));
-                fence = opens;
-            }
-            None if text.starts_with('>') => out.push((l.start, l.next)),
-            None => spans(&body[l.start..l.end], l.start, &mut out),
+            continue;
         }
+        if rest.trim().is_empty() {
+            before = Before::Blank;
+            continue;
+        }
+        let Some(text) = text else {
+            // Indented four or more.
+            before = match before {
+                Before::Blank if in_list => {
+                    spans(raw, l.start, &mut out);
+                    Before::List
+                }
+                Before::Blank | Before::Code => {
+                    out.push((l.start, l.next));
+                    Before::Code
+                }
+                Before::Quote => {
+                    out.push((l.start, l.next));
+                    Before::Quote
+                }
+                Before::List => {
+                    spans(raw, l.start, &mut out);
+                    Before::List
+                }
+                Before::Paragraph => {
+                    spans(raw, l.start, &mut out);
+                    Before::Paragraph
+                }
+            };
+            continue;
+        };
+        // A line at the margin ends a list unless it is an item of one, or
+        // lazily continues an item's paragraph.
+        if !list_item(text) && !(before == Before::List && !starts_block(text)) {
+            in_list = false;
+        }
+        if let Some(open) = opens(text) {
+            out.push((l.start, l.next));
+            fence = Some(open);
+            continue;
+        }
+        if text.starts_with('>') {
+            out.push((l.start, l.next));
+            let inner = text[1..].trim();
+            before = if inner.is_empty() {
+                Before::Blank
+            } else {
+                Before::Quote
+            };
+            continue;
+        }
+        if before == Before::Quote && !starts_block(text) {
+            out.push((l.start, l.next));
+            continue;
+        }
+        spans(raw, l.start, &mut out);
+        before = if list_item(text) || (before == Before::List && !starts_block(text)) {
+            in_list = true;
+            Before::List
+        } else {
+            Before::Paragraph
+        };
     }
     out
 }
 
+/// The fence a line opens, as CommonMark and GitHub read it: three or more
+/// backticks or tildes, after an indent of 0 to 3 spaces, and a backtick
+/// fence's words after it hold no backtick. It closes at a line of the
+/// same character, at least as many, indented 0 to 3 spaces, with nothing
+/// but spaces and tabs after them (tehas's reader, #3035).
+fn opens(text: &str) -> Option<(u8, usize)> {
+    let c = *text
+        .as_bytes()
+        .first()
+        .filter(|c| **c == b'`' || **c == b'~')?;
+    let n = text.bytes().take_while(|b| *b == c).count();
+    (n >= 3 && (c == b'~' || !text[n..].contains('`'))).then_some((c, n))
+}
+
 /// The code spans of one line: a run of backticks to the next run of the
-/// same length.
+/// same length, a backtick after an odd run of backslashes opening none.
 fn spans(line: &str, at: usize, out: &mut Vec<(usize, usize)>) {
     let bytes = line.as_bytes();
     let run = |from: usize| bytes[from..].iter().take_while(|b| **b == b'`').count();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let slashes = bytes[..i].iter().rev().take_while(|b| **b == b'\\').count();
+        if slashes % 2 == 1 {
             i += 1;
             continue;
         }
@@ -303,8 +461,26 @@ struct Found {
     marker: Option<Marker>,
 }
 
+/// The 1.x word of the millwright's marker, as tehas's reader names it: a
+/// marker of it reads as an unreadable millwright's, and one of another
+/// item stays in the text as any other's.
+const OLD_MILLWRIGHT: &str = "fixer";
+
 fn row_of<'a>(word: &str, rows: &'a [MarkerRow]) -> Option<&'a MarkerRow> {
     rows.iter().find(|r| r.word.eq_ignore_ascii_case(word))
+}
+
+/// The row a word reads by: its own, or for the 1.x millwright's word the
+/// millwright's, whose form it no longer has.
+fn row_by<'a>(word: &str, rows: &'a [MarkerRow], wrap: &Wrap) -> Option<&'a MarkerRow> {
+    row_of(word, rows).or_else(|| {
+        let old = word
+            .get(..wrap.ours.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(wrap.ours))
+            && word[wrap.ours.len()..].eq_ignore_ascii_case(OLD_MILLWRIGHT);
+        old.then(|| rows.iter().find(|r| r.kind == MarkerKind::Millwright))
+            .flatten()
+    })
 }
 
 /// What a comment with our prefix and nothing readable in it is.
@@ -379,7 +555,7 @@ fn wrapped(
             Some(_) => fields.split(wrap.close).next().unwrap_or_default(),
             None => fields.lines().next().unwrap_or_default(),
         };
-        let row = row_of(word, rows);
+        let row = row_by(word, rows, wrap);
         if row.is_some_and(|r| foreign(r, fields, item)) {
             covered = close.unwrap_or(line.end.max(at + open.len()));
             out.push(Found {
