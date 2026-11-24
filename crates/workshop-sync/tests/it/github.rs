@@ -1574,6 +1574,10 @@ fn a_one_zero_hold_comment_still_holds() {
             "<!-- industry:hold by=acme-owner waited_on=3,4 -->\nHeld by acme-owner: later It waited on #3 and #4.\n\nAdd `tehas:ready` again to release it.",
             vec![3, 4],
         ),
+        (
+            "<!-- industry:hold by=acme-owner waited_on=3,4 -->\r\nHeld by acme-owner: later It waited on #3 and #4.\r\n\r\nAdd `tehas:ready` again to release it.",
+            vec![3, 4],
+        ),
     ];
     for (body, waited_on) in written {
         let (hold, _) = github::hold_of(&issue(body), &[]).unwrap_or_else(|| panic!("{body}"));

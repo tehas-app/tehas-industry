@@ -108,6 +108,13 @@ fn a_one_zero_hold_comment_reads_as_a_project_marker() {
         }]
     );
     assert!(body.starts_with("Held by janit: later"), "{body}");
+    // The same comment as GitHub's web editor keeps it, with CRLF endings.
+    let (crlf, body) = read(
+        "<!-- industry:hold by=janit waited_on=1,2 -->\r\nHeld by janit: later\r\n",
+        &[&hold()],
+    );
+    assert_eq!(crlf, m);
+    assert!(body.starts_with("Held by janit: later"), "{body}");
     let unreadable = Marker::Unreadable {
         kind: MarkerKind::Project(hold()),
     };

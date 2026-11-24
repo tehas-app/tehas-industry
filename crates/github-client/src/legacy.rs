@@ -5,8 +5,9 @@
 //! typed values; how GitHub writes them stays here, in the adapter.
 //!
 //! It goes when its last caller reads through the ports: the workshop's
-//! queue read at slice 18, the millwright's chain at slice 16, the ticket
-//! wizard at slice 20b and the concierge at slice 21. The text rules are
+//! queue read at slice 18, the millwright's holds and facts at slice 14,
+//! its chain at slice 16, the ticket wizard at slice 20b and the concierge
+//! at slice 21. The text rules are
 //! 1.0's, so a hold comment, a label and a marker an install wrote before
 //! still read the same.
 
@@ -80,9 +81,13 @@ pub fn read(text: &str, projects: &[&MarkName]) -> (Vec<Marker>, String) {
 /// `Unreadable`; a bare one is `Bare`, its list read when it reads.
 pub fn blocked(text: &str) -> Vec<Marker> {
     // The marker's word, from the vendored markers' table, which a test
-    // holds to a row for every kind.
+    // holds to a row for every kind. Without the row no text can be read
+    // as free of the marker, so each reads as one that does not read
+    // (rule 2): no link is retracted on a guess.
     let Some(row) = words::marker_row_of(&MarkerKind::Blocked) else {
-        return Vec::new();
+        return vec![Marker::Unreadable {
+            kind: MarkerKind::Blocked,
+        }];
     };
     let word = row.word;
     let mut out = Vec::new();
@@ -153,6 +158,9 @@ fn project<'t>(text: &'t str, name: &MarkName) -> Option<(Marker, &'t str)> {
         return None;
     }
     let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    // GitHub keeps a comment typed in its web editor with CRLF endings;
+    // 1.0 took this line with `lines()`, which drops the `\r`.
+    let first = first.strip_suffix('\r').unwrap_or(first);
     let fields = first
         .strip_prefix(&open)
         .and_then(|l| l.strip_suffix("-->"))
