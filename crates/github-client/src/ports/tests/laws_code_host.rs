@@ -34,7 +34,7 @@ fn pulls(nos: &[u64]) -> String {
             _ => r#"{"totalCount":0,"nodes":[]}"#,
         };
         format!(
-            r#"{{"number":{no},"title":"Change {no}","state":"OPEN","isDraft":false,"isCrossRepository":false,"headRefName":"feature-{no}","headRefOid":"{HEAD}","baseRefName":"main","baseRefOid":"{HEAD}","createdAt":"2026-11-19T08:00:00Z","updatedAt":"2026-11-22T08:00:00Z","mergedAt":null,"closedAt":null,"lastEditedAt":null,"additions":1,"deletions":0,"changedFiles":1,"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","url":"https://github.com/acme/web/pull/{no}","author":null,"editor":null,"mergedBy":null,"mergeCommit":null,"labels":{labels},"closingIssuesReferences":{{"totalCount":0,"nodes":[]}}}}"#
+            r#"{{"number":{no},"title":"Change {no}","state":"OPEN","isDraft":false,"isCrossRepository":false,"headRefName":"feature-{no}","headRefOid":"{HEAD}","baseRefName":"main","baseRefOid":"{HEAD}","createdAt":"2026-11-19T08:00:00Z","updatedAt":"2026-11-22T08:00:00Z","mergedAt":null,"closedAt":null,"lastEditedAt":null,"additions":1,"deletions":0,"changedFiles":1,"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","url":"https://github.com/acme/web/pull/{no}","authorAssociation":"MEMBER","author":null,"editor":null,"mergedBy":null,"mergeCommit":null,"labels":{labels},"closingIssuesReferences":{{"totalCount":0,"nodes":[]}}}}"#
         )
     };
     let nodes: Vec<String> = nos.iter().map(|n| node(*n)).collect();

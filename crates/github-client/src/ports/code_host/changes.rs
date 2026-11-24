@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tehas_ports::{
     Account, AccountId, At, Author, BlueprintNo, Bound, Branch, ChangeDigest, ChangeFilter,
     ChangeNo, ChangeState, ChangeStates, CommitId, ItemName, Mark, Mergeable, NotMergeable,
-    Outcome, ProjectName, Ref, Refusal, Size, Unread, WebLink, Whole,
+    Outcome, ProjectName, Ref, Refusal, Relation, Size, Unread, WebLink, Whole,
 };
 
 use super::super::identity::account_of;
@@ -34,7 +34,7 @@ pub(crate) fn changes_query(me: bool) -> String {
     let viewer = if me { "viewer { databaseId } " } else { "" };
     let account = "{ __typename login ... on User { databaseId } ... on Bot { databaseId } }";
     format!(
-        "query($owner: String!, $name: String!, $states: [PullRequestState!], $head: String, $labels: [String!], $after: String) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {{field: CREATED_AT, direction: ASC}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ number title state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid createdAt updatedAt mergedAt closedAt lastEditedAt additions deletions changedFiles mergeable mergeStateStatus url author {account} editor {account} mergedBy {account} mergeCommit {{ oid }} labels(first: 100) {{ totalCount nodes {{ name }} }} closingIssuesReferences(first: 100) {{ totalCount nodes {{ number repository {{ databaseId nameWithOwner }} }} }} }} }} }} }}"
+        "query($owner: String!, $name: String!, $states: [PullRequestState!], $head: String, $labels: [String!], $after: String) {{ {viewer}repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $after, headRefName: $head, labels: $labels, states: $states, orderBy: {{field: CREATED_AT, direction: ASC}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ number title state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid createdAt updatedAt mergedAt closedAt lastEditedAt additions deletions changedFiles mergeable mergeStateStatus url authorAssociation author {account} editor {account} mergedBy {account} mergeCommit {{ oid }} labels(first: 100) {{ totalCount nodes {{ name }} }} closingIssuesReferences(first: 100) {{ totalCount nodes {{ number repository {{ databaseId nameWithOwner }} }} }} }} }} }} }}"
     )
 }
 
@@ -209,12 +209,29 @@ struct Node {
     mergeable: String,
     merge_state_status: String,
     url: String,
+    author_association: String,
     author: Option<Who>,
     editor: Option<Who>,
     merged_by: Option<Who>,
     merge_commit: Option<Oid>,
     labels: Connection<Label>,
     closing_issues_references: Connection<Closing>,
+}
+
+/// How GitHub's `authorAssociation` stands the author to the project: an
+/// owner, a member of the owning organisation, a collaborator, or an
+/// account with none of these (a contributor, a first-timer, a mannequin,
+/// none). A word GitHub adds is `Unknown`, never one of these.
+pub(crate) fn relation(word: &str) -> Relation {
+    match word {
+        "OWNER" => Relation::Owner,
+        "MEMBER" => Relation::Member,
+        "COLLABORATOR" => Relation::Collaborator,
+        "CONTRIBUTOR" | "FIRST_TIME_CONTRIBUTOR" | "FIRST_TIMER" | "MANNEQUIN" | "NONE" => {
+            Relation::Outside
+        }
+        _ => Relation::Unknown,
+    }
 }
 
 /// What `changes` reads of a pull request to filter it, beside its digest.
@@ -289,6 +306,7 @@ fn read_node(n: Node, here: u64) -> Result<Read, Outcome> {
     let author_id = author.as_ref().and_then(|a| a.id.clone());
     digest.title = n.title;
     digest.author = author;
+    digest.author_relation = Some(relation(&n.author_association));
     digest.from_fork = n.is_cross_repository;
     digest.draft = n.is_draft;
     digest.merge_state = mergeable(&n.mergeable, &n.merge_state_status);

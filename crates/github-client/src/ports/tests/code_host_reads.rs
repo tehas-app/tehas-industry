@@ -102,7 +102,7 @@ fn pr(no: u64, state: &str, labels: &[&str], author: &str) -> String {
         r#""lastEditedAt":null,"editor":null"#.to_owned()
     };
     format!(
-        r#"{{"number":{no},"title":"Change {no}","state":"{state}","isDraft":false,"isCrossRepository":false,"headRefName":"feature-{no}","headRefOid":"{HEAD}","baseRefName":"main","baseRefOid":"{BASE}","createdAt":"2026-11-19T08:00:00Z","updatedAt":"2026-11-22T08:00:00Z","mergedAt":{merged_at},"closedAt":{closed_at},{edited},"additions":10,"deletions":2,"changedFiles":3,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","url":"https://github.com/acme/web/pull/{no}","author":{author},"mergedBy":{merged_by},"mergeCommit":{merge_commit},"labels":{{"totalCount":{n},"nodes":[{labels}]}},"closingIssuesReferences":{closing}}}"#,
+        r#"{{"number":{no},"title":"Change {no}","state":"{state}","isDraft":false,"isCrossRepository":false,"headRefName":"feature-{no}","headRefOid":"{HEAD}","baseRefName":"main","baseRefOid":"{BASE}","createdAt":"2026-11-19T08:00:00Z","updatedAt":"2026-11-22T08:00:00Z","mergedAt":{merged_at},"closedAt":{closed_at},{edited},"additions":10,"deletions":2,"changedFiles":3,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","url":"https://github.com/acme/web/pull/{no}","authorAssociation":"MEMBER","author":{author},"mergedBy":{merged_by},"mergeCommit":{merge_commit},"labels":{{"totalCount":{n},"nodes":[{labels}]}},"closingIssuesReferences":{closing}}}"#,
         n = labels.len(),
         labels = labels.join(","),
     )
@@ -323,6 +323,7 @@ fn the_changes_of_one_page_are_read_whole_in_one_request() {
     let (one, two, three) = (&list[0], &list[1], &list[2]);
     assert_eq!(one.state, ChangeState::Open);
     assert_eq!(one.merge_state, Mergeable::Yes);
+    assert_eq!(one.author_relation, Some(tehas_ports::Relation::Member));
     assert_eq!(one.marks, [mark("bug"), mark("area: docs")]);
     assert_eq!(one.closes, [Ref::Here(BlueprintNo::new(7).unwrap())]);
     assert_eq!(one.head_commit, commit(HEAD));

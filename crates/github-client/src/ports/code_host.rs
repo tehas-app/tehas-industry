@@ -17,12 +17,16 @@
 
 mod changes;
 mod checks;
+mod recent;
 
 #[cfg(test)]
 pub(crate) use {
-    changes::{PAGES_MAX, changes_ask, mergeable},
+    changes::{PAGES_MAX, changes_ask, mergeable, relation},
     checks::{conclusion, runs_path},
+    recent::{releases_path, tags_ask},
 };
+
+use std::num::NonZeroU32;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -31,7 +35,7 @@ use tehas_ports::{
     Access, Bound, Branch, Change, ChangeDelta, ChangeDigest, ChangeEvent, ChangeFilter, ChangeNo,
     ChangeToken, ChangedFile, Checks, Cite, Cites, CodeHost, CommitId, Compared, Cursor, Did,
     Facts, FileName, Got, Outcome, ProjectName, Ref, Release, Remote, RepoPath, Rev, Tag, TagName,
-    TicketKey, Took, Unread, Whole, Window,
+    TicketKey, Took, Unread, WebLink, Whole, Window,
 };
 
 use super::site::Handle;
@@ -252,6 +256,27 @@ impl Cites for Handle {
             _ => String::new(),
         }
     }
+
+    /// Where GitHub shows an item of this project, `https://github.com/`
+    /// and the project's path: a change's pull request, a ticket's or a
+    /// blueprint's issue; an account's page. None for another project's
+    /// item, a ticket by a key GitHub does not give, a mark and a marker.
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        let project = format!(
+            "https://github.com/{}/{}",
+            self.shared.owner, self.shared.name
+        );
+        let link = match what {
+            Cite::Change(Ref::Here(n)) => format!("{project}/pull/{}", n.get()),
+            Cite::Blueprint(Ref::Here(n)) => format!("{project}/issues/{}", n.get()),
+            Cite::Ticket(Ref::Here(TicketKey::Number(n))) => {
+                format!("{project}/issues/{}", n.get())
+            }
+            Cite::Account(login) => format!("https://github.com/{}", encoded(login.as_str())),
+            _ => return None,
+        };
+        WebLink::new(link).ok()
+    }
 }
 
 impl CodeHost for Handle {
@@ -308,12 +333,25 @@ impl CodeHost for Handle {
         self.not_yet()
     }
 
+    /// One GraphQL question a page of a hundred, newest first by the date
+    /// of the commit each tag names (`recent`).
+    fn recent_tags(&mut self, first: NonZeroU32) -> Got<Took<Tag>> {
+        let answer = self.within().and_then(|()| self.recent_tags_of(first));
+        self.answered(answer)
+    }
+
     fn resolve_tag(&mut self, _name: &TagName) -> Got<CommitId> {
         self.not_yet()
     }
 
     fn releases(&mut self, _bound: Bound) -> Got<Whole<Release>> {
         self.not_yet()
+    }
+
+    /// One REST call a page of a hundred, newest made first (`recent`).
+    fn recent_releases(&mut self, first: NonZeroU32) -> Got<Took<Release>> {
+        let answer = self.within().and_then(|()| self.recent_releases_of(first));
+        self.answered(answer)
     }
 
     fn latest_release(&mut self) -> Got<Option<Release>> {

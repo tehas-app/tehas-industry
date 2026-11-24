@@ -9,8 +9,8 @@ use tehas_ports::{
 };
 
 use super::super::code_host::{relation, releases_path, tags_ask};
-use super::reads::{Q, Read, answer, every_failure, ok, ours, played, sample};
 use super::REPO_PATH;
+use super::reads::{Q, Read, answer, every_failure, ok, ours, played, sample};
 
 const C1: &str = "1111111111111111111111111111111111111111";
 const C2: &str = "2222222222222222222222222222222222222222";
@@ -31,7 +31,9 @@ fn tags_q(want: u32, after: Option<(&str, u32)>) -> Q {
 fn tag(name: &str, commit: &str, date: &str, annotated: bool) -> String {
     let c = format!(r#"{{"__typename":"Commit","oid":"{commit}","committedDate":"{date}"}}"#);
     let target = if annotated {
-        format!(r#"{{"__typename":"Tag","oid":"9999999999999999999999999999999999999999","target":{c}}}"#)
+        format!(
+            r#"{{"__typename":"Tag","oid":"9999999999999999999999999999999999999999","target":{c}}}"#
+        )
     } else {
         c
     };
@@ -58,18 +60,36 @@ fn two_tags() -> Vec<String> {
 
 #[test]
 fn the_newest_tags_come_in_one_question_with_more_exact() {
-    let p = played(vec![tags_q(2, None).step(ok(&tags_page(3, Some("t2"), &two_tags())))]);
-    let took = p.code_host(&ours()).recent_tags(first(2)).expect("the tags");
+    let p = played(vec![tags_q(2, None).step(ok(&tags_page(
+        3,
+        Some("t2"),
+        &two_tags(),
+    )))]);
+    let took = p
+        .code_host(&ours())
+        .recent_tags(first(2))
+        .expect("the tags");
     assert!(took.more);
     let names: Vec<&str> = took.items.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["v2.0", "v1.0"]);
     assert!(took.items[0].annotated && !took.items[1].annotated);
-    assert_eq!(took.items[0].commit.as_str(), C2, "an annotated tag is peeled");
+    assert_eq!(
+        took.items[0].commit.as_str(),
+        C2,
+        "an annotated tag is peeled"
+    );
     assert!(took.items[0].at > took.items[1].at);
     p.all_asked();
     assert_eq!(p.calls(Pool::Priced), 1);
-    let all = played(vec![tags_q(5, None).step(ok(&tags_page(2, None, &two_tags())))]);
-    let took = all.code_host(&ours()).recent_tags(first(5)).expect("the tags");
+    let all = played(vec![tags_q(5, None).step(ok(&tags_page(
+        2,
+        None,
+        &two_tags(),
+    )))]);
+    let took = all
+        .code_host(&ours())
+        .recent_tags(first(5))
+        .expect("the tags");
     assert!(!took.more);
     assert_eq!(took.items.len(), 2);
 }
@@ -84,7 +104,10 @@ fn tags_over_two_pages_hold_together_or_are_inconsistent() {
         tags_q(101, None).step(ok(&tags_page(101, Some("t100"), &many))),
         tags_q(101, Some(("t100", 1))).step(ok(&tags_page(101, None, &last))),
     ]);
-    let took = p.code_host(&ours()).recent_tags(first(101)).expect("the tags");
+    let took = p
+        .code_host(&ours())
+        .recent_tags(first(101))
+        .expect("the tags");
     assert_eq!((took.items.len(), took.more), (101, false));
     p.all_asked();
     for second in [
@@ -106,31 +129,53 @@ fn tags_over_two_pages_hold_together_or_are_inconsistent() {
 #[test]
 fn the_newest_releases_read_one_past_what_is_asked() {
     let one = |id: u64, tag: &str, draft: bool| {
-        let published = if draft { "null" } else { r#""2026-11-20T10:00:00Z""# };
+        let published = if draft {
+            "null"
+        } else {
+            r#""2026-11-20T10:00:00Z""#
+        };
         format!(
             r#"{{"id":{id},"tag_name":"{tag}","name":"Release {tag}","draft":{draft},"prerelease":false,"created_at":"2026-11-20T09:00:00Z","published_at":{published},"body":"What changed.","html_url":"https://github.com/acme/web/releases/tag/{tag}","assets":[{{"name":"web-{tag}.tar.gz","size":1234}}]}}"#
         )
     };
-    let body = format!("[{},{},{}]", one(3, "v3.0", true), one(2, "v2.0", false), one(1, "v1.0", false));
-    let p = played(vec![Q::Get(releases_path("acme", "web", 3, 1)).step(ok(&body))]);
+    let body = format!(
+        "[{},{},{}]",
+        one(3, "v3.0", true),
+        one(2, "v2.0", false),
+        one(1, "v1.0", false)
+    );
+    let p = played(vec![
+        Q::Get(releases_path("acme", "web", 3, 1)).step(ok(&body)),
+    ]);
     let took = p
         .code_host(&Actor::Anonymous)
         .recent_releases(first(2))
         .expect("the releases");
     assert!(took.more);
     let tags: Vec<&str> = took.items.iter().map(|r| r.tag.as_str()).collect();
-    assert_eq!(tags, ["v3.0", "v2.0"], "a draft among them, newest made first");
+    assert_eq!(
+        tags,
+        ["v3.0", "v2.0"],
+        "a draft among them, newest made first"
+    );
     let draft = &took.items[0];
     assert!(draft.draft && draft.published.is_none());
     assert_eq!(draft.notes, "What changed.");
     assert_eq!(draft.files[0].size, 1234);
     p.all_asked();
     assert_eq!(p.calls(Pool::Calls), 1);
-    let short = played(vec![Q::Get(releases_path("acme", "web", 3, 1)).step(ok("[]"))]);
-    let took = short.code_host(&ours()).recent_releases(first(2)).expect("none");
+    let short = played(vec![
+        Q::Get(releases_path("acme", "web", 3, 1)).step(ok("[]")),
+    ]);
+    let took = short
+        .code_host(&ours())
+        .recent_releases(first(2))
+        .expect("none");
     assert!(took.items.is_empty() && !took.more);
     let twice = format!("[{},{}]", one(2, "v2.0", false), one(2, "v2.0", false));
-    let p = played(vec![Q::Get(releases_path("acme", "web", 3, 1)).step(ok(&twice))]);
+    let p = played(vec![
+        Q::Get(releases_path("acme", "web", 3, 1)).step(ok(&twice)),
+    ]);
     assert_eq!(
         p.code_host(&ours()).recent_releases(first(2)).map(|_| ()),
         Err(Outcome::Unread(Unread::Inconsistent))
@@ -158,7 +203,9 @@ fn the_newest_tags_and_releases_fail_as_their_named_outcomes() {
     }
     let p = played(Vec::new());
     assert_eq!(
-        p.code_host(&Actor::Anonymous).recent_tags(first(1)).map(|_| ()),
+        p.code_host(&Actor::Anonymous)
+            .recent_tags(first(1))
+            .map(|_| ()),
         Err(Outcome::Refused(Refusal::Unsupported))
     );
     p.all_asked();
