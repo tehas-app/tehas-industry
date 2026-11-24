@@ -206,7 +206,7 @@ fn a_question_off_the_schema_does_not_read() {
         ("/api", serde_json::json!(2)),
         ("/issue", serde_json::json!(13)),
         ("/question/id", serde_json::json!(0)),
-        ("/question/kind", serde_json::json!("stop")),
+        ("/question/kind", serde_json::json!(1)),
         ("/question/askedAt", serde_json::json!("yesterday")),
         ("/question/choices/0/label", serde_json::json!("")),
         ("/question/choices/0/choice", serde_json::json!("text")),
@@ -220,6 +220,54 @@ fn a_question_off_the_schema_does_not_read() {
             changed(&|v| *v.pointer_mut(path).unwrap() = value.clone()).is_err(),
             "{path} = {value}"
         );
+    }
+}
+
+/// A question of a kind industry does not know, as tehas would print one
+/// with a made-up kind and its own words, reads whole (docs/contract.md,
+/// "Rules for readers and writers"): its kind as `QuestionKind::Unknown`,
+/// its issue, id, comment and time as given, and no choice, so nothing is
+/// pressed for it. It goes over the gate as `unknown` and reads back the
+/// same. Its other fields keep their checks.
+#[test]
+fn a_question_of_a_kind_industry_does_not_know_reads_with_no_choice() {
+    let mut v: serde_json::Value = serde_json::from_str(PARK).unwrap();
+    v["question"]["kind"] = serde_json::json!("survey");
+    *v.pointer_mut("/question/choices").unwrap() = serde_json::json!([
+        {"label": "Five stars", "choice": "rate:5"},
+        {"label": "Leave it parked", "choice": "park"},
+        {"label": "", "choice": "rate:5"},
+    ]);
+    let Ok(QuestionOutcome::Waits { question: q }) = read(&v.to_string()) else {
+        panic!("a question of a made-up kind reads");
+    };
+    assert_eq!(
+        (q.issue(), q.id(), q.kind()),
+        (12, 2, QuestionKind::Unknown)
+    );
+    assert_eq!(q.comment(), Some(4003), "the comment whose text is drawn");
+    assert!(q.choices().is_empty());
+    // The gate's copy: written as `unknown`, read back the same, and a
+    // choice put into it there is passed over too.
+    let o = QuestionOutcome::Waits { question: q };
+    let text = serde_json::to_string(&o).unwrap();
+    assert!(text.contains(r#""kind":"unknown""#), "{text}");
+    assert_eq!(serde_json::from_str::<QuestionOutcome>(&text).unwrap(), o);
+    let mut back: serde_json::Value = serde_json::from_str(&text).unwrap();
+    back["question"]["kind"] = serde_json::json!("survey");
+    *back.pointer_mut("/question/choices").unwrap() =
+        serde_json::json!([{"label": "Five stars", "choice": "rate:5"}]);
+    assert_eq!(serde_json::from_value::<QuestionOutcome>(back).unwrap(), o);
+    for (path, value) in [
+        ("/issue", serde_json::json!(13)),
+        ("/question/id", serde_json::json!(0)),
+        ("/question/comment", serde_json::json!(0)),
+        ("/question/askedAt", serde_json::json!("yesterday")),
+        ("/question/choices", serde_json::json!("rate:5")),
+    ] {
+        let mut w = v.clone();
+        *w.pointer_mut(path).unwrap() = value.clone();
+        assert!(read(&w.to_string()).is_err(), "{path} = {value}");
     }
 }
 

@@ -1297,6 +1297,25 @@ No public name of the surface changes. `file_issue::Tracker`,
 are in `retired.names`. No `factory-api` item changes, so the end-to-end
 tests are not affected.
 
+### A question of a kind industry does not know reads by its text
+
+tehas may add a kind of question in 2.x (a plugin's answers, under an
+`answer:<kind>` grant). Industry 2.0 keeps reading the whole question, by
+its own reader rule ("Rules for readers and writers"): `factory-api` reads a
+kind it does not know as `factory::QuestionKind::Unknown`, from
+`tehas question --json` and `tehas answer --json` alike, and a choice word
+it does not know in an answer as the crate-private `ChoiceWord::Unknown`.
+Both enums are `#[non_exhaustive]`. What that changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory::QuestionKind` gains `Unknown` and is `#[non_exhaustive]`: a kind tehas adds reads as it, and the gate writes it back as `unknown` | public enum (`variant factory::QuestionKind::Unknown`) | Programs built on `factory-api` that match on the kind must have an arm for other kinds. The end-to-end tests use `factory::{AnswerAsk, AnswerOutcome, Choice, Output}`, not `QuestionKind`, and `Choice` does not change |
+| A question of a kind industry does not know | behaviour | People on the ticket page and in Obeya. Before, `tehas question` with a kind other than `park` or `plan` did not read, and the page said the question could not be read. Now it reads with no choice: whatever it lists is passed over, never pressed. The comment it names is marked as the question in the logbook and drawn by its text, the block the labels show offers no button, and its note, and any proposed answer, says `ticket_chat::UNKNOWN_KIND`. Its other fields keep their checks |
+| An answer of a kind, or with a choice word, industry does not know | behaviour | None today. `tehas answer --json` with such a kind or word reads, an option number with the word or without, and is never the answer asked for (`tehas answer: it recorded another answer than ...`), as a plugin's answer is not |
+
+No name leaves the surface. `variant factory::QuestionKind::Unknown` is
+added to it.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

@@ -49,6 +49,11 @@ pub const NOT_A_CHOICE: &str = "That is not one of the question's choices.";
 /// What the view says of a question the labels show and the factory no
 /// longer asks: it is answered, and the labels catch up at its next look.
 pub const ANSWERED: &str = "The question is answered already.";
+/// What the view says of a question of a kind industry does not know
+/// (tehas may add one in 2.x): its text is in the logbook, and industry
+/// offers no answer to it.
+pub const UNKNOWN_KIND: &str = "The factory asks a kind of question this workshop does not know, \
+     so it offers no answer here. The question is in the logbook.";
 /// What the view says when the factory's question could not be read, so no
 /// choice is offered.
 pub const QUESTION_UNREAD: &str =
@@ -785,7 +790,9 @@ pub struct Answers {
 }
 
 /// The [`Answers`] of the question of `kind`. A question of another kind,
-/// or none, offers nothing.
+/// or none, offers nothing. One of a kind industry does not know offers
+/// nothing either, whatever the labels show, and says so: it is drawn by
+/// its text alone, in the logbook.
 fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
     let offered: Vec<Offered> = match p.asked {
         Asked::Read(QuestionOutcome::Waits { question }) if question.kind() == kind => {
@@ -796,6 +803,11 @@ fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
     let unoffered = match p.asked {
         Asked::NotAsked => QUESTION_NOT_ASKED,
         Asked::Unread => QUESTION_UNREAD,
+        Asked::Read(QuestionOutcome::Waits { question })
+            if question.kind() == QuestionKind::Unknown =>
+        {
+            UNKNOWN_KIND
+        }
         Asked::Read(_) => ANSWERED,
     };
     let why = answer_route(p.has_answer)

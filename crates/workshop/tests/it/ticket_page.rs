@@ -1239,6 +1239,84 @@ async fn the_logbook_marks_the_comment_tehas_question_names() {
     );
 }
 
+/// What a factory's `tehas question` might print for a kind industry does
+/// not know (tehas may add one in 2.x): tehas's planning sample with a
+/// made-up kind and a choice in a word of its own.
+fn question_made_up() -> &'static str {
+    QUESTION_PLAN
+        .replace(r#""kind": "plan""#, r#""kind": "survey""#)
+        .replace(r#""choice": "option:1""#, r#""choice": "rate:5""#)
+        .leak()
+}
+
+/// A question of a kind industry does not know is drawn by its text, the
+/// comment `tehas question` names marked as the question in the logbook,
+/// with no press: no button, whichever block the labels show, the block's
+/// note saying why, and a proposed answer greyed out with the same words.
+#[tokio::test]
+async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
+    let s = server().await;
+    *s.fake.asks.lock().unwrap() = Some(question_made_up());
+    let mut asked = comment("tehas-app[bot]", "How was this cycle?");
+    asked["url"] = json!("https://github.com/acme/acme-web/issues/398#issuecomment-4002");
+    s.fake
+        .put(issue(398, &["tehas:question"], vec![asked.clone()]));
+    s.fake.put(issue(
+        399,
+        &[queue::ticket::label::NEEDS_PERSON],
+        vec![asked],
+    ));
+    let proposed = json!({"kind": "answer", "choice": "end"});
+    s.store
+        .chat_turn(
+            MANAGED,
+            398,
+            "janit",
+            seconds(),
+            ChatKind::Propose,
+            &proposed.to_string(),
+            false,
+        )
+        .unwrap();
+    let none = json!({"answers": [], "why": ticket_chat::UNKNOWN_KIND});
+    for (n, block) in [(398, "question"), (399, "stop")] {
+        let v = s.view(&s.janit, MANAGED, n).await;
+        assert_eq!(v[block], none, "#{n}");
+        let question = v["logbook"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "question")
+            .cloned()
+            .unwrap_or_else(|| panic!("#{n}: the question's comment is marked"));
+        assert_eq!(question["id"], "4002", "#{n}");
+        assert_eq!(question["html"], "<p>How was this cycle?</p>", "#{n}");
+        let chat = ticket_parts::chat(&v);
+        // The block holds no button, and its note says why.
+        let drawn = format!(
+            "<div class=\"tk-choices\"></div><div class=\"tk-note\">{}</div>",
+            ticket_chat::UNKNOWN_KIND
+        );
+        assert!(chat.contains(&drawn), "#{n}: {chat}");
+        assert!(
+            !chat.contains("class=\"tk-choice\" type=\"button\" data-press=\"{&quot;issue&quot;"),
+            "#{n}: {chat}"
+        );
+    }
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let row = v["chat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "propose")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        (&row["enabled"], &row["why"]),
+        (&json!(false), &json!(ticket_chat::UNKNOWN_KIND))
+    );
+}
+
 /// The page offers the choices the factory's `tehas question` gives, each
 /// a button that sends the answer press of its word as the person; only an
 /// account the factory takes work from may press them. The old press, a
