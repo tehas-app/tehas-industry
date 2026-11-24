@@ -423,13 +423,15 @@ fn a_model_down_leaves_the_cycle_queued_and_fails_the_pass() {
 }
 
 #[test]
-fn a_merged_pull_without_a_merge_commit_holds_the_cursor() {
+fn a_merged_pull_without_a_merge_commit_is_read_and_the_cursor_moves() {
     // GitHub's schema lets a merged pull request's merge commit be null.
-    // The read fails closed on it and the cursor holds, so once GitHub
-    // answers it whole, what merged is found.
+    // The engineer decides by branch and author, never by the merge
+    // commit, so such a pull request is read as merged with none, its
+    // cycle is found and scored, and the cursor moves past it.
     let mcp = factory();
     let gh = fake_github::start(fake_github::Script::default());
-    let s = Setup::new(&mcp.url);
+    let gw = gateway();
+    let s = Setup::with_gateway(&mcp.url, &gw.url);
     assert!(s.run("once", Some(&gh.url)).status.success());
     merged(&gh);
     gh.with(|script| {
@@ -441,16 +443,16 @@ fn a_merged_pull_without_a_merge_commit_holds_the_cursor() {
         }
     });
     let o = s.run("once", Some(&gh.url));
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(
-        text(&o).contains("acme-web: the code host: the answer does not read"),
-        "{}",
-        text(&o)
-    );
-    merged(&gh);
-    let o = s.run("once", Some(&gh.url));
+    assert!(o.status.success(), "{}", text(&o));
     let out = String::from_utf8_lossy(&o.stdout);
-    assert!(out.contains("acme-web: merged 2 found 1"), "{}", text(&o));
+    assert!(out.contains("acme-web: merged 2 found 1 queued 1"), "{out}");
+    assert!(out.contains("scored 1 unscored 0"), "{out}");
+    // The cursor moved to the newest merge, 9's: 8 is behind it, and 9,
+    // read again at the cursor, is kept once.
+    let o = s.run("once", Some(&gh.url));
+    assert!(o.status.success(), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("acme-web: merged 1 found 0"), "{out}");
 }
 
 #[test]

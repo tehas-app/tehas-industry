@@ -22,7 +22,7 @@ fn change(head: &str, author: &str, at: i64) -> ChangeDigest {
         ChangeState::Merged {
             at: At::new(at),
             by: None,
-            commit: commit.clone(),
+            commit: Some(commit.clone()),
         },
         Branch::new(head).unwrap(),
         commit.clone(),
