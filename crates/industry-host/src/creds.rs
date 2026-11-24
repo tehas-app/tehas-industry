@@ -198,7 +198,7 @@ fn replace<R: Runner>(
     } else {
         None
     };
-    write(r, l, layer, text).map_err(|e| kept_at(e, layer, kept.as_deref()))?;
+    encrypt(r, l, layer, text).map_err(|e| kept_at(e, layer, kept.as_deref()))?;
     Ok(kept)
 }
 
@@ -218,9 +218,22 @@ fn kept_at(e: String, layer: &str, kept: Option<&str>) -> String {
     }
 }
 
+/// Write `text` as the layer, for a caller that read the layer with
+/// [`read`] and changed it: the GitHub App setup and `industry init`. The
+/// previous layer is kept at `<layer>.previous` first when there is one, as
+/// [`set`] and [`unset`] keep it, so a write that goes wrong can be put back
+/// by hand. A write that fails after the copy names it. Whether the layer is
+/// there is probed again, and a probe that could not run stops the write,
+/// so a layer that is there is never replaced without its copy.
+pub fn write<R: Runner>(r: &R, l: &Layout, layer: &str, text: &str) -> Result<(), String> {
+    let existed = exists(r, &path(l, layer))
+        .map_err(|e| format!("cannot keep the previous {layer}, so it is not changed: {e}"))?;
+    replace(r, l, layer, existed, text, &mut |_| {}).map(|_| ())
+}
+
 /// Encrypt `text` as the layer, named so that a unit's
 /// `LoadCredentialEncrypted=<layer>` finds it.
-pub fn write<R: Runner>(r: &R, l: &Layout, layer: &str, text: &str) -> Result<(), String> {
+fn encrypt<R: Runner>(r: &R, l: &Layout, layer: &str, text: &str) -> Result<(), String> {
     let args = [
         "encrypt".to_owned(),
         format!("--name={layer}"),
