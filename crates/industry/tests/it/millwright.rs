@@ -6,7 +6,7 @@ use std::io;
 use industry::millwright::{act_as, factories};
 use provision::backend::Output;
 use provision::create::Runner;
-use provision::github::{App, Scope};
+use provision::github::App;
 use settings::{Decides, Millwright};
 
 const KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
@@ -74,24 +74,29 @@ fn millwright_runs_when_bot_is_me() {
     }
 }
 
+/// The batch run mints no token of its own: each factory's site mints an
+/// agent's over that repository alone (I4 slice 14). Only the App's login
+/// is read here.
 #[test]
-fn millwright_token_is_scoped() {
+fn millwright_reads_the_apps_login_and_mints_nothing() {
     let r = fake();
-    let a = act_as(&r, &millwright(), &app()).unwrap();
-    assert_eq!(a.token, testing::fake_github_app::MINTED);
-    let seen = r.github.seen();
-    let lines: Vec<String> = seen.iter().map(|s| s.line()).collect();
-    assert_eq!(
-        lines,
-        [
-            "GET /app",
-            "GET /repos/acme/api/installation",
-            "POST /app/installations/174742089/access_tokens"
-        ]
-    );
-    let want = Scope::agents(&["api".to_owned(), "web".to_owned()]).json();
-    let sent: serde_json::Value = serde_json::from_str(&seen[2].body).unwrap();
-    assert_eq!(sent, want);
+    act_as(&r, &millwright(), &app()).unwrap();
+    let lines: Vec<String> = r.github.seen().iter().map(|s| s.line()).collect();
+    assert_eq!(lines, ["GET /app"]);
+}
+
+#[test]
+fn millwright_with_no_factory_is_a_setting_missing() {
+    let r = fake();
+    let none = Millwright {
+        factories: BTreeMap::new(),
+        ..millwright()
+    };
+    assert!(matches!(
+        act_as(&r, &none, &app()),
+        Err(industry::millwright::Stop::Settings(_))
+    ));
+    assert!(r.github.seen().is_empty());
 }
 
 /// The example settings with acme-web at `tag`.

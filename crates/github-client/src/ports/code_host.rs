@@ -479,8 +479,11 @@ impl CodeHost for Handle {
         self.not_yet()
     }
 
-    fn delta(&mut self, _from: Option<&Cursor>, _bound: Bound) -> Got<ChangeDelta> {
-        self.not_yet()
+    /// The pull requests and their comments GitHub last saw change since
+    /// the cursor (`deltas`).
+    fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
+        let answer = self.within().and_then(|()| self.change_delta(from, bound));
+        self.answered(answer)
     }
 
     /// A push by an actor that may not push is `Forbidden` before any

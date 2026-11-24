@@ -41,7 +41,6 @@ queue = { path = "../queue" }
 remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
 github-client = { path = "../github-client" }
-# om files through the adapter's ports (I4 slice 21).
 tehas-ports.workspace = true
 sha2.workspace = true
 

@@ -1640,8 +1640,9 @@ impl Tickets for Items {
         self.not_yet()
     }
 
-    fn delta(&mut self, _from: Option<&Cursor>, _bound: Bound) -> Got<TicketDelta> {
-        self.not_yet()
+    /// The issues GitHub last saw change since the cursor (`deltas`).
+    fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
+        self.answer(|me| me.ticket_delta(from, bound))
     }
 
     /// GitHub's page for a new issue of the project, with the title and

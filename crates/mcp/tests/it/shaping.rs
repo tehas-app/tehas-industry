@@ -19,7 +19,7 @@ fn decision(
     Decision {
         project: project.into(),
         issue,
-        comment,
+        comment: comment.to_string(),
         action: action.into(),
         at: at.into(),
         then: "parked again".into(),
@@ -104,7 +104,7 @@ fn decisions_are_newest_first_and_one_json_record_a_line() {
     assert_eq!(
         out[0],
         json!({
-            "project": "acme-web", "issue": 7, "comment": 71, "action": "change",
+            "project": "acme-web", "issue": 7, "comment": "71", "action": "change",
             "at": "2026-10-06T00:00:00Z", "then": "parked again",
         })
     );
@@ -122,7 +122,7 @@ fn a_decision_carries_the_precedent_it_rested_on() {
     );
     d.sig = Some("a".repeat(64));
     d.comments = vec![Said {
-        id: 31,
+        id: "31".to_owned(),
         by: "alice".into(),
         at: "2026-10-02T01:00:00Z".into(),
         text: "Retry it; the gate was flaky.".into(),
@@ -131,11 +131,11 @@ fn a_decision_carries_the_precedent_it_rested_on() {
     assert_eq!(
         out[0],
         json!({
-            "project": "acme-web", "issue": 7, "comment": 71, "action": "retry",
+            "project": "acme-web", "issue": 7, "comment": "71", "action": "retry",
             "at": "2026-10-06T00:00:00Z", "then": "parked again",
             "sig": "a".repeat(64),
             "precedents": [{"project": "acme-web", "issue": 3, "found_by": "text"}],
-            "comments": [{"id": 31, "by": "alice", "at": "2026-10-02T01:00:00Z",
+            "comments": [{"id": "31", "by": "alice", "at": "2026-10-02T01:00:00Z",
                           "text": "Retry it; the gate was flaky."}],
         })
     );
@@ -300,7 +300,7 @@ fn the_inbox_is_newest_first_and_of_the_allowed_factories_only() {
 fn the_inbox_says_what_was_left_and_who_last_spoke() {
     let mut r = left("acme-web", 7, "2026-10-07T00:00:00Z");
     r.said = Some(Said {
-        id: 70,
+        id: "70".to_owned(),
         by: "acme-millwright".into(),
         at: "2026-10-07T00:00:00Z".into(),
         text: "Which column is the total?".into(),
@@ -308,7 +308,7 @@ fn the_inbox_says_what_was_left_and_who_last_spoke() {
     let out = records::inbox(&[r], &allowed(ACME));
     assert_eq!(
         out[0]["said"],
-        json!({"id": 70, "by": "acme-millwright", "at": "2026-10-07T00:00:00Z",
+        json!({"id": "70", "by": "acme-millwright", "at": "2026-10-07T00:00:00Z",
                "text": "Which column is the total?"})
     );
 }
@@ -357,12 +357,13 @@ fn the_precedents_of_one_decision_are_capped() {
 }
 
 #[test]
-fn a_marker_line_is_not_the_words_a_person_reads() {
-    let said = records::said_text(
-        "<!-- tehas:millwright issue=7 action=ask -->\nWhich column is the total?",
+fn the_words_a_person_reads_are_the_body_the_index_holds() {
+    // The index holds each comment without its markers: the adapter took
+    // them out when it read the comment, so the record shows the body.
+    assert_eq!(
+        records::said_text(" Which column is the total?\n"),
+        "Which column is the total?"
     );
-    assert_eq!(said, "Which column is the total?");
-    // A comment with no marker is shown as it is.
     assert_eq!(records::said_text("Plain words."), "Plain words.");
     // A long comment is cut, and the cut is marked.
     let long = records::said_text(&"x".repeat(records::TEXT_MAX + 10));
@@ -371,20 +372,8 @@ fn a_marker_line_is_not_the_words_a_person_reads() {
 }
 
 #[test]
-fn a_marker_line_is_bookkeeping_and_not_the_words() {
-    // millwright's decision marker is the first line; tehas's park marker
-    // sits above or below the words of the stop. Neither is what a person
-    // reads, and the sig of the park is the index's to keep.
+fn a_sig_is_64_lower_case_hex() {
     let sig = "a".repeat(64);
-    let body =
-        format!("Parked.\n<!-- tehas:park issue=7 step=gate kind=test provider=0 sig={sig} -->");
-    assert_eq!(records::said_text(&body), "Parked.");
-    assert_eq!(
-        records::said_text(&format!(
-            "<!-- tehas:park issue=7 step=gate kind=test provider=0 sig={sig} -->\nParked."
-        )),
-        "Parked."
-    );
     assert!(records::is_sig(&sig));
     assert!(!records::is_sig("nothex"));
     assert!(!records::is_sig(&"a".repeat(63)));
