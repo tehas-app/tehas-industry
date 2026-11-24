@@ -228,7 +228,7 @@ Loading::Map	#1491
 TEHAS_INDUSTRY_VERSION	#1533
 
 # The cycle findings' check of the factory's own improvement loop, which no
-# tehas 1.x has (tehas-app/tehas#1927).
+# tehas 1.x has (tehas-app/tehas-factory#1927).
 \bfactory_loop_held\b	#1016
 \bPlanUnsaid\b	#1016
 
@@ -1014,3 +1014,8 @@ reviews::PAGE_MAX	I4 slice 13
 file_issue::Tracker	I4 slice 12
 file_issue::is_private	I4 slice 12
 \bTracks\b	I4 slice 12
+
+# I10: tehas's repository was renamed, and the host's front and xtask read
+# its name from settings::RELEASE_REPO_DEFAULT in place of copies of their own.
+front::REPO	I10
+xtask::REPO	I10
