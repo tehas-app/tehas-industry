@@ -1,22 +1,55 @@
-# The contract of industry 1.x
+# The contract of industry 2.x
 
-What industry promises the programs and people that use it, from v1.0.0 on:
-what is public, what is internal, and what is building. The plan
-`docs/plans/2026-11-19-v1.0.0.md` is where this was decided; its Decisions
-section wins over this page where the two differ, until this page is
-changed to match.
+What industry promises the programs and people that use it in 2.x: what is
+public, what is internal, and what is building. The plan
+`docs/plans/2026-11-19-v1.0.0.md` is where the 1.0 contract was decided, and
+`docs/plans/2026-11-21-coding-standard-v2.md` (step I9) is where 2.0 changes
+it; their decisions win over this page where they differ, until this page
+is changed to match.
 
 Industry's readers are few: its operator, the end-to-end tests of the
 tehas system, Obeya, the factories' dashboards and the skills in this
 repository. Each of them breaks with no warning when a public name changes,
 so the names are written down and a test holds them.
 
+2.0 is a major release. What it changed is listed once, in "Changed in
+2.0", each change with its readers.
+
 ## The rules
 
-- Within 1.x the public surface is only added to. A command, flag, exit
-  status, setting, value, route, field, label, marker or public item of
-  `factory-api` keeps its name and its meaning. A change to either waits for
-  a major version.
+- **What 2.x keeps.** Within 2.x a public name is only added, never
+  renamed, removed or given a new meaning. A command, flag, exit status,
+  setting, value, route, field, label, marker, sentence, event name or
+  public item of `factory-api` keeps its name and its meaning. A change to
+  either waits for a major version.
+- **What 2.x may add.** Within 2.x a command, flag, setting, route, field,
+  enum value, exit status, event name or optional field of an event's
+  payload may be added. Nothing is added beside an old term to bring back a
+  behaviour 2.0 removed: 2.x keeps no alias, renamed command, deprecated
+  flag or setting for a form of 1.x.
+- **Readers.** A program that reads what industry prints or answers (a
+  `--json` view, a route's answer, a sample, an event) ignores a field it
+  does not know, and treats an enum value, a state or an event name it does
+  not know as unknown, not as an error: it skips an event it does not
+  know. A schema or sample in the repository describes the release that
+  ships it, and a later 2.x release may add to it. "Rules for readers and
+  writers" below has the rest, as tehas's contract has them.
+- **Events from industry's polls.** Industry raises a factory's events from
+  what it reads of the factory by its polls, so which events a reader sees
+  depends on industry's release as well as the factory's. The events tehas
+  adds in 2.1 that industry raises from its polls, `phase.*`,
+  `question.answered` and `plugin.verdict`, reach Obeya only with industry
+  2.1. Under industry 2.0 a tehas 2.1 factory's events of those names do
+  not arrive, and a reader does not take their absence as a sign that
+  nothing happened.
+- **Plugins are not promised yet** (the owner's word). Industry 2.x
+  promises nothing of tehas's plugins: no plugin's setting, command, grant,
+  label, event, skill or page is on the list, and what industry already
+  reads of them is building ("What is building"). A later 2.x release may
+  promise them, as an addition. Two names that touch plugins are public
+  already, each under its own rule: the plugin skills' routes, `GET
+  /wizard/skills` and `GET /obeya/f/<factory>/skills` ("What is building"),
+  and a ticket's `phase` in Obeya's answers ("Obeya's answers").
 - A public name is one line of `api/surface-1.0.txt`. A name that is not
   there is internal or building, and may change in any release.
 - A building feature's settings, commands, routes and fields are outside the
@@ -85,16 +118,16 @@ stops the generator with its path rather than dropping names.
 
 ## What is public
 
-| Surface | In 1.0 | On the list |
+| Surface | In 2.x | On the list |
 | --- | --- | --- |
 | The `industry` commands and their flags | Public. The two usage texts are the list | `command`, `flag` |
-| `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. `industry <words>` itself works as before through 1.x; 2.0 may retire it. A file of that name that is not a link is left, and `init` says so. `/usr/local/bin/tehas` is the front of the tehas release `vendor/tehas-front.pin` names, put in place by `init` and every upgrade on an x86_64 host, so the host has a `tehas` to type. A `tehas` that is not industry's link is left, and `init` says so | No: industry-host's `machine::PART_PROGRAM` and `front`, and their tests |
+| `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. `industry <words>` itself works as before: 2.0 kept it, and its commands are on the list. A file of that name that is not a link is left, and `init` says so. `/usr/local/bin/tehas` is the front of the tehas release `vendor/tehas-front.pin` names, put in place by `init` and every upgrade on an x86_64 host, so the host has a `tehas` to type. A `tehas` that is not industry's link is left, and `init` says so | No: industry-host's `machine::PART_PROGRAM` and `front`, and their tests |
 | Exit statuses | Public: the meanings below | `exit`, for the whole program |
 | `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 2`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
 | The secrets' names and the secrets file's grammar | Public. The grammar is the tightened one (#1084, #1106), and `industry settings check --secrets <dir>` lists every line it refuses | `secret`, `file`, `flag` |
 | `factory-api` public items | Public under semver from 1.0. The crate carries industry's version, and a test fails when the two differ. Trimmed to what industry's other crates and the end-to-end tests use: an item only the crate itself reads is `pub(crate)`, and its tests live in the crate | `factory-api` |
-| The tehas releases industry manages | Public: tehas 1.x, from `factory_api::LOWEST`, v1.0.0. A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
+| The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is v1.0.0 on `refactor/coding-standard-v2` until the trio's signed pull, where it rises to v2.0.0. A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses | Public. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status` |
 | The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
@@ -541,7 +574,7 @@ The workshop writes GitHub milestones through the App. The rules are in
 - The roll: after a minor release the old next is current and a new next is
   made. A patch release rolls nothing.
 - No majors. Industry never makes, proposes or renames to a major. A person
-  decides and designs one. Majors may come in a later 1.x as an addition.
+  decides and designs one. Majors may come in a later 2.x as an addition.
   The workshop's button for a major (`Press::Major`), `milestone::majors`
   and "Plan a later release" went in #1479 and are in `retired.names`.
 - The cap of 10 open tickets in next, strays and the refill, as the spec
