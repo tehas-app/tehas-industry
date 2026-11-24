@@ -4,7 +4,7 @@
 //! and the `NoticeLog` sink, on the fake's clock.
 
 use std::io::Read;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use tehas_ports::fake::{
@@ -393,6 +393,76 @@ fn tickets_a_ticket_names_its_target_as_targets_does() {
 }
 
 #[test]
+fn board_as_blockers_name_each_number() {
+    let at = At::new(5);
+    let w = World::same_item()
+        .ticket(1, |t| t.title("open"))
+        .ticket(2, |t| t.title("closed").closed(CloseReason::Done))
+        .change(50, "a", |c| c.title("open change"))
+        .change(51, "b", |c| {
+            c.title("merged").state(ChangeState::Merged {
+                at,
+                by: None,
+                commit: None,
+            })
+        })
+        .change(52, "c", |c| {
+            c.title("closed change").state(ChangeState::Closed { at })
+        });
+    let site = FakeSite::new(&w);
+    let mut board = site.board(&full(), C).unwrap();
+    let n = |x: u64| NonZeroU64::new(x).unwrap();
+    let ticket = |x: u64, s| {
+        Ok(Blocker::new(
+            Ref::Here(Item::Ticket(TicketKey::Number(n(x)))),
+            s,
+        ))
+    };
+    let change = |x: u64, s| Ok(Blocker::new(Ref::Here(Item::Change(cn(x))), s));
+    ok(laws::board::as_blockers_name_each_number(
+        board.as_mut(),
+        &[
+            (n(2), ticket(2, BlockerState::Closed)),
+            (n(50), change(50, BlockerState::Open)),
+            (n(1), ticket(1, BlockerState::Open)),
+            (n(51), change(51, BlockerState::Merged)),
+            (n(999), Err(Outcome::NotFound)),
+            (n(52), change(52, BlockerState::Closed)),
+            (n(1), ticket(1, BlockerState::Open)),
+        ],
+    ));
+    let wrong = laws::board::as_blockers_name_each_number(
+        board.as_mut(),
+        &[(n(1), ticket(1, BlockerState::Closed))],
+    );
+    assert!(wrong.is_err(), "a wrong state passed");
+}
+
+#[test]
+fn board_as_blockers_is_unsupported_where_numbers_name_no_ticket() {
+    let w = World::split().ticket(1, |t| t.title("open"));
+    let site = FakeSite::new(&w);
+    let mut board = site.board(&full(), C).unwrap();
+    let one = NonZeroU64::new(1).unwrap();
+    assert_eq!(
+        board.as_blockers(&[one]),
+        vec![(one, Err(Outcome::Refused(Refusal::Unsupported)))]
+    );
+}
+
+#[test]
+fn board_as_blockers_faults_each_number() {
+    let w = World::same_item().ticket(1, |t| t.title("open"));
+    let site = Faulty::new(FakeSite::new(&w)).on(Op::Board(BoardOp::AsBlockers), Fault::Timeout);
+    let mut board = site.board(&full(), C).unwrap();
+    let one = NonZeroU64::new(1).unwrap();
+    let two = NonZeroU64::new(2).unwrap();
+    let got = board.as_blockers(&[one, two]);
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|(_, a)| a.is_err()), "{got:?}");
+}
+
+#[test]
 fn board_a_window_per_kind_cuts_no_other() {
     for w in both() {
         let at = w.now();
@@ -589,6 +659,43 @@ fn code_host_two_apps_runs_of_one_name_are_both_held() {
             if collapse {
                 // A site that keeps only the newest run of a name across
                 // Apps fails the law.
+                assert!(law.is_err(), "{law:?}");
+            } else {
+                ok(law);
+            }
+        }
+    }
+}
+
+#[test]
+fn code_host_two_suites_runs_of_one_name_are_both_held() {
+    let run = |status: CheckStatus| Check::new("test".into(), status);
+    for collapse in [false, true] {
+        for w in both() {
+            let at = w.head("main").unwrap();
+            let w = w
+                .check_in(
+                    "actions",
+                    "lint",
+                    &at,
+                    run(CheckStatus::Done(Conclusion::Failed)),
+                )
+                .check_in(
+                    "actions",
+                    "build",
+                    &at,
+                    run(CheckStatus::Done(Conclusion::Passed)),
+                );
+            let w = if collapse {
+                w.checks_collapsing_apps()
+            } else {
+                w
+            };
+            let site = FakeSite::new(&w);
+            let mut h = site.code_host(&full(), C).unwrap();
+            let law =
+                laws::code_host::two_suites_runs_of_one_name_are_both_held(h.as_mut(), &at, "test");
+            if collapse {
                 assert!(law.is_err(), "{law:?}");
             } else {
                 ok(law);
@@ -843,6 +950,24 @@ fn anonymous_reads_public_releases_and_writes_nothing() {
             &at,
             1 << 20,
         ));
+    }
+}
+
+#[test]
+fn tickets_kinds_hold_no_unknown() {
+    for w in both() {
+        let w = w
+            .kind(Kind::Unknown)
+            .kind(Kind::Other(MarkName::new("Chore").unwrap()));
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        ok(laws::tickets::kinds_hold_no_unknown(h.as_mut()));
+        let kinds = h.kinds().unwrap().into_items();
+        assert!(kinds.contains(&Kind::Feature), "{kinds:?}");
+        assert!(
+            kinds.contains(&Kind::Other(MarkName::new("Chore").unwrap())),
+            "{kinds:?}"
+        );
     }
 }
 
@@ -1194,6 +1319,49 @@ fn a_sign_in_link_may_be_refused_and_a_marker_names_its_text() {
 }
 
 #[test]
+fn faulty_passes_the_plural_edit_reads_whole_and_fails_each_item() {
+    let w = World::same_item()
+        .blueprint(1, |b| b.title("a").body("x"))
+        .blueprint(2, |b| b.title("b").body("y"));
+    let nos = [bp(1), bp(2)];
+    let plain = FakeSite::new(&w);
+    let want = plain
+        .blueprints(&full(), C)
+        .unwrap()
+        .body_edits_of(&nos, ALL_MAX);
+    let site = Faulty::new(FakeSite::new(&w));
+    let mut h = site.blueprints(&full(), C).unwrap();
+    assert_eq!(h.body_edits_of(&nos, ALL_MAX), want);
+    let site = Faulty::new(FakeSite::new(&w))
+        .on(Op::Blueprints(BlueprintsOp::BodyEditsOf), Fault::Timeout);
+    let mut h = site.blueprints(&full(), C).unwrap();
+    let got = h.body_edits_of(&nos, ALL_MAX);
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|(_, a)| a.is_err()), "{got:?}");
+    let ids = [CommentId::new("c1"), CommentId::new("c2")];
+    let site = Faulty::new(FakeSite::new(&w))
+        .on(Op::Blueprints(BlueprintsOp::CommentEditsOf), Fault::Timeout);
+    let mut h = site.blueprints(&full(), C).unwrap();
+    let got = h.comment_edits_of(&ids, ALL_MAX);
+    assert_eq!(got.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>(), ids);
+    assert!(got.iter().all(|(_, a)| a.is_err()), "{got:?}");
+}
+
+#[test]
+fn marks_prepare_one_makes_the_mark_held() {
+    for w in both() {
+        let site = FakeSite::new(&w);
+        let mut h = site.ticket_writes(&full(), C).unwrap();
+        ok(laws::marks::prepare_one_makes_the_mark_held(
+            h.as_mut(),
+            &Mark::State(State::Escalated),
+        ));
+        let others = h.marks(ALL_MAX).unwrap().into_items();
+        assert_eq!(others.len(), 1, "one mark made, not every one: {others:?}");
+    }
+}
+
+#[test]
 fn every_mark_names_a_word_and_reads_back_cited() {
     for w in both() {
         let no = first_blueprint(&w);
@@ -1341,6 +1509,62 @@ fn blueprints_an_edit_moves_the_revision() {
             h.as_mut(),
             bp(no),
         ));
+    }
+}
+
+#[test]
+fn blueprints_several_edits_are_each_ones() {
+    for w in both() {
+        let no = first_blueprint(&w);
+        let w = w
+            .blueprint(no, |b| b.title("a plan").body("Do it."))
+            .blueprint(no + 1, |b| b.title("another").body("As is."));
+        let site = FakeSite::new(&w);
+        let mut h = site.blueprint_writes(&full(), C).unwrap();
+        for body in ["Do it now.", "Do it today."] {
+            let rev = h.blueprint(bp(no), Depth::All).unwrap().revision;
+            h.edit(bp(no), None, Some(body), &MarkerEdit::default(), &rev)
+                .unwrap();
+        }
+        let edited = h.comment(bp(no), "first", &[]).unwrap().id;
+        let plain = h.comment(bp(no), "second", &[]).unwrap().id;
+        for body in ["first, edited", "first, edited again"] {
+            let rev = h.comments_by_id(std::slice::from_ref(&edited))[0]
+                .1
+                .clone()
+                .unwrap()
+                .revision;
+            h.edit_comment(&edited, body, &MarkerEdit::default(), &rev)
+                .unwrap();
+        }
+        let one = Bound::new(1).unwrap();
+        assert_eq!(
+            h.body_edits(bp(no), ALL_MAX).map(|e| e.into_items().len()),
+            Ok(2)
+        );
+        assert_eq!(
+            h.body_edits(bp(no), one).map(drop),
+            Err(Outcome::Unread(Unread::Cut))
+        );
+        assert_eq!(
+            h.comment_edits(&edited, one).map(drop),
+            Err(Outcome::Unread(Unread::Cut))
+        );
+        let nos = [bp(no), bp(no + 1), bp(9999), bp(no)];
+        let ids = [
+            edited.clone(),
+            plain,
+            CommentId::new("no-such-comment"),
+            edited,
+        ];
+        for bound in [ALL_MAX, one] {
+            ok(laws::blueprints::several_edits_are_each_ones(
+                h.as_mut(),
+                &nos,
+                &ids,
+                bound,
+            ));
+        }
     }
 }
 

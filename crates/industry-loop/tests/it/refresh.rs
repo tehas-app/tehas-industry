@@ -54,6 +54,7 @@ fn pull(n: u64) -> Open {
         labels: Default::default(),
         closes: vec![Closing {
             number: n,
+            open: true,
             marks: vec![Mark::State(State::AwaitingMerge)],
             labels: Default::default(),
             paths: Vec::new(),
@@ -125,6 +126,17 @@ fn a_pull_request_whose_issue_s_labels_were_not_read_is_not_asked_for() {
     assert!(asked(&[p], &Records::new()).is_empty());
 }
 
+/// A pull request whose issue has closed is never asked for: its work
+/// landed or is not wanted, and a refresh of it is wasted
+/// (tehas-industry#1486). The same pull request with the issue open is.
+#[test]
+fn a_pull_request_whose_issue_is_closed_is_not_asked_for() {
+    let mut p = pull(1);
+    p.closes[0].open = false;
+    assert!(asked(&[p], &Records::new()).is_empty());
+    assert_eq!(asked(&[pull(1)], &Records::new()), [1]);
+}
+
 /// A draft or a fork's conflicting pull request: the fork's is never asked
 /// for (industry asks only for a branch in the repository), the draft's is,
 /// and the factory checks the rest; a draft is part of what was seen.
@@ -168,6 +180,7 @@ fn only_the_bot_s_own_pull_request_of_one_issue_is_asked_for() {
             other(pull(1), |p| {
                 p.closes.push(Closing {
                     number: 2,
+                    open: true,
                     marks: Vec::new(),
                     labels: Default::default(),
                     paths: Vec::new(),
@@ -632,6 +645,7 @@ fn bodies_and_the_other_pull_requests_files_count() {
     let theirs = Open {
         closes: vec![Closing {
             number: 8,
+            open: true,
             marks: Vec::new(),
             labels: Default::default(),
             paths: Vec::new(),
