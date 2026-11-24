@@ -14,7 +14,8 @@ use tehas_ports::{
 use super::super::board::Closers;
 use super::super::board::files_path;
 use super::super::board_cache::{
-    EPICS_REUSE, KEPT_AGE_MAX, KEPT_MAX, Served, TAGGED_AGE_MAX, TAGGED_MAX, Vouch, key_of, still,
+    EPICS_REUSE, KEPT_AGE_MAX, KEPT_MAX, Served, Stamp, TAGGED_AGE_MAX, TAGGED_MAX, Vouch, key_of,
+    still,
 };
 use super::super::replay::{Exchange, Heard, Step};
 use super::board::{
@@ -31,6 +32,11 @@ fn signed_in() -> Actor {
 fn open_q(ask: &BoardAsk) -> Step {
     list_q(&open_which(&ask.filter), ask, Closers::None, false, None)
         .step(ok(&whole_page(&seven_and_eight())))
+}
+
+/// When a read began, at `t` on both clocks.
+fn st(t: i64) -> Stamp {
+    Stamp { mono: t, wall: t }
 }
 
 fn kept_at(s: &Served<OpenWork>) -> Option<i64> {
@@ -160,15 +166,15 @@ fn a_write_drops_what_was_kept_of_its_repository_alone() {
     let here = key_of("Acme/Web", "ours Full", &ask, bound(10));
     let there = key_of("acme/other", "ours Full", &ask, bound(10));
     let g = c.generation("acme/web");
-    c.keep(here.clone(), 0, g, OpenWork::default());
-    c.keep(there.clone(), 0, 0, OpenWork::default());
+    c.keep(here.clone(), st(0), g, OpenWork::default());
+    c.keep(there.clone(), st(0), 0, OpenWork::default());
     assert!(c.kept(&here, 60).is_some());
     c.wrote("acme/web");
     assert!(c.kept(&here, 60).is_none());
     assert!(c.kept(&there, 60).is_some());
     // A read that began before the write is kept under the older
     // generation, and never served.
-    c.keep(here.clone(), 0, g, OpenWork::default());
+    c.keep(here.clone(), st(0), g, OpenWork::default());
     assert!(c.kept(&here, 60).is_none());
 }
 
@@ -177,7 +183,7 @@ fn a_write_drops_what_was_kept_of_its_repository_alone() {
 fn a_kept_answer_is_served_while_younger_than_the_age_asked() {
     let (c, clock) = cache();
     let k = key_of("acme/web", "ours Full", &queue_ask(), bound(10));
-    c.keep(k.clone(), 0, 0, OpenWork::default());
+    c.keep(k.clone(), st(0), 0, OpenWork::default());
     clock.set(59);
     assert!(c.kept(&k, 60).is_some());
     clock.set(60);
@@ -192,8 +198,9 @@ fn at_most_kept_max_answers_are_kept_and_none_past_kept_age_max() {
     let keys: Vec<_> = (0..=KEPT_MAX as u32)
         .map(|i| key_of("acme/web", "ours Full", &queue_ask(), bound(i + 1)))
         .collect();
+    clock.set(KEPT_MAX as i64);
     for (t, k) in keys.iter().enumerate() {
-        c.keep(k.clone(), t as i64, 0, OpenWork::default());
+        c.keep(k.clone(), st(t as i64), 0, OpenWork::default());
     }
     assert_eq!(c.sizes().0, KEPT_MAX);
     assert!(c.kept(&keys[0], 600).is_none(), "the oldest went");
@@ -434,4 +441,254 @@ fn the_cheapest_reads_cost_one_question_cold_and_none_kept() {
     assert!(matches!(warm, Served::Kept { .. }));
     assert_eq!(p.calls(Pool::Priced), 1, "open_work kept: no request");
     p.all_asked();
+}
+
+// ----- after the first read -----
+
+#[test]
+fn an_age_is_young_only_from_its_start_to_just_before_its_bound() {
+    use super::super::board_cache::young;
+    assert!(young(10, 10, 5));
+    assert!(young(14, 10, 5));
+    assert!(!young(15, 10, 5), "at the bound");
+    assert!(!young(9, 10, 5), "begun after now: a clock that went back");
+}
+
+#[test]
+fn a_clock_stepped_back_expires_what_was_kept() {
+    let (c, clock) = cache();
+    let k = key_of("acme/web", "ours Full", &queue_ask(), bound(10));
+    clock.set(100);
+    c.keep(k.clone(), st(100), 0, OpenWork::default());
+    c.keep_vouch("acme/web", "ours Full", st(100), 0, Vec::new());
+    c.put_tag(
+        "ours Full",
+        "files",
+        "\"t\"",
+        bytes::Bytes::from_static(b"[]"),
+    );
+    assert!(c.kept(&k, EPICS_REUSE).is_some());
+    clock.set(99);
+    assert!(c.kept(&k, EPICS_REUSE).is_none(), "never young again");
+    assert!(c.vouching("acme/web", "ours Full").is_none());
+    assert!(c.tag("ours Full", "files").is_none());
+    assert_eq!(c.sizes(), (0, 0), "dropped, not kept for later");
+}
+
+/// A clock whose wall time is not its monotonic time.
+struct Split(std::sync::atomic::AtomicI64);
+
+impl super::super::board_cache::Clock for Split {
+    fn now(&self) -> i64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn wall(&self) -> i64 {
+        1_800_000_000 + self.now()
+    }
+}
+
+#[test]
+fn a_kept_answer_shows_the_wall_time_its_read_began_and_ages_by_the_other() {
+    let clock = std::sync::Arc::new(Split(std::sync::atomic::AtomicI64::new(5)));
+    let c = super::super::board_cache::BoardCache::new(clock.clone());
+    let k = key_of("acme/web", "ours Full", &queue_ask(), bound(10));
+    c.keep(k.clone(), c.stamp(), 0, OpenWork::default());
+    clock
+        .0
+        .store(5 + EPICS_REUSE - 1, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        c.kept(&k, EPICS_REUSE).as_ref().and_then(kept_at),
+        Some(1_800_000_005)
+    );
+    clock
+        .0
+        .store(5 + EPICS_REUSE, std::sync::atomic::Ordering::SeqCst);
+    assert!(c.kept(&k, EPICS_REUSE).is_none());
+}
+
+#[test]
+fn of_two_overlapping_reads_the_one_begun_last_is_kept() {
+    let (c, clock) = cache();
+    clock.set(20);
+    let k = key_of("acme/web", "ours Full", &queue_ask(), bound(10));
+    let mut later = OpenWork::default();
+    later.items = tehas_ports::Whole::new(vec![(key(1), Err(Outcome::NotFound))]);
+    c.keep(k.clone(), st(10), 0, later.clone());
+    // The read begun at 5 ends after it.
+    c.keep(k.clone(), st(5), 0, OpenWork::default());
+    match c.kept(&k, EPICS_REUSE) {
+        Some(Served::Kept { answer, at, .. }) => {
+            assert_eq!((*answer).clone(), later);
+            assert_eq!(at, 10);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A write is marked before it goes and again when its answer is back
+/// (workshop-sync's `Client`): a read begun before the second mark is not
+/// kept, whenever it ends.
+#[test]
+fn a_read_begun_while_a_write_was_out_is_not_kept() {
+    let (c, _) = cache();
+    let k = key_of("acme/web", "ours Full", &queue_ask(), bound(10));
+    c.wrote("acme/web"); // the write goes
+    let began = c.stamp();
+    let generation = c.generation("acme/web");
+    c.wrote("acme/web"); // its answer is back
+    c.keep(k.clone(), began, generation, OpenWork::default());
+    c.keep_vouch("acme/web", "ours Full", began, generation, Vec::new());
+    assert_eq!(c.sizes().0, 0, "not kept");
+    assert!(c.vouching("acme/web", "ours Full").is_none());
+    // A read begun after both is kept.
+    c.keep(
+        k.clone(),
+        c.stamp(),
+        c.generation("acme/web"),
+        OpenWork::default(),
+    );
+    assert!(c.kept(&k, EPICS_REUSE).is_some());
+}
+
+#[test]
+fn two_handles_on_one_cache_see_each_others_kept_answers_and_writes() {
+    let ask = queue_ask();
+    let p = played(vec![open_q(&ask)]);
+    let (c, clock) = cache();
+    work_as(&p, &ours(), &c)
+        .open_work(&ask, bound(100))
+        .unwrap();
+    clock.set(10);
+    let mut other = work_as(&p, &ours(), &c);
+    let kept = other.open_work_kept(&ask, bound(100), EPICS_REUSE).unwrap();
+    assert_eq!(kept_at(&kept), Some(0));
+    p.all_asked();
+    c.wrote("acme/web");
+    let k = key_of("acme/web", "ours Full", &ask, bound(100));
+    assert!(
+        c.kept(&k, EPICS_REUSE).is_none(),
+        "the write drops it for both"
+    );
+}
+
+#[test]
+fn a_person_is_known_by_key_and_login_and_a_given_token_without_one_is_never_kept() {
+    use super::super::board_cache::who;
+    use super::super::site::Cred;
+    let key = PersonKey::new(PERSON);
+    let cred = Cred::Person(key, tehas_ports::Secret::new("gho_x"));
+    assert_ne!(who(&cred, Some("one")), who(&cred, Some("another")));
+    let ask = queue_ask();
+    let p = played(vec![open_q(&ask), open_q(&ask)]);
+    let given = PersonKey::new("handed-in");
+    p.site.shared().keyring.give(
+        given.clone(),
+        tehas_ports::Token::new(
+            tehas_ports::Secret::new("ghs_given"),
+            tehas_ports::At::new(net::now() + 3600),
+        ),
+        tehas_ports::Scope::Full,
+    );
+    let (c, _) = cache();
+    let mut w = work_as(&p, &Actor::Given(given), &c);
+    w.open_work(&ask, bound(100)).unwrap();
+    let again = w.open_work_kept(&ask, bound(100), EPICS_REUSE).unwrap();
+    assert_eq!(
+        kept_at(&again),
+        None,
+        "read fresh: no login names the reader"
+    );
+    assert_eq!(c.sizes().0, 0);
+    p.all_asked();
+}
+
+#[test]
+fn a_partly_failed_answer_is_never_kept_and_never_replaces_a_good_one() {
+    use super::board::{key_node, list_page};
+    let ask = queue_ask();
+    let issues = seven_and_eight();
+    let mut bad = issues[1].clone();
+    bad.state = "SIDEWAYS";
+    let nodes = vec![issues[0].json(), bad.json()];
+    let keys: Vec<String> = issues.iter().map(|i| key_node(i, None)).collect();
+    let malformed = list_q(&open_which(&ask.filter), &ask, Closers::None, false, None)
+        .step(ok(&list_page(2, None, &nodes, &keys)));
+    let p = played(vec![open_q(&ask), malformed]);
+    let (c, clock) = cache();
+    let mut w = work_as(&p, &ours(), &c);
+    let good = w.open_work(&ask, bound(100)).unwrap();
+    clock.set(10);
+    let partly = w.open_work(&ask, bound(100)).unwrap();
+    assert!(partly.items.items()[1].1.is_err(), "the item fails alone");
+    clock.set(20);
+    match w.open_work_kept(&ask, bound(100), EPICS_REUSE).unwrap() {
+        Served::Kept { answer, at, .. } => {
+            assert_eq!(*answer, good, "the good answer still");
+            assert_eq!(at, 0);
+        }
+        Served::Fresh(_) => panic!("read again"),
+    }
+}
+
+#[test]
+fn an_answer_with_an_item_not_found_is_kept() {
+    let mut open = OpenWork::default();
+    open.items = tehas_ports::Whole::new(vec![(key(1), Err(Outcome::NotFound))]);
+    assert!(super::super::board::keepable(&open));
+    open.items = tehas_ports::Whole::new(vec![(key(1), Err(Outcome::Forbidden))]);
+    assert!(!super::super::board::keepable(&open));
+}
+
+const HEAD: &str = "2222222222222222222222222222222222222222";
+
+fn files_page_step(page: u32, body: &str) -> Step {
+    Step::Asked(Exchange {
+        method: "GET".to_owned(),
+        path: files_path("acme", "web", tehas_ports::ChangeNo::new(1).unwrap(), page),
+        body: None,
+        tag: None,
+        answer: tagged(200, body, None),
+    })
+}
+
+fn head_step(oid: &str) -> Step {
+    super::reads::Q::Ask(super::super::issue_reads::body(
+        super::super::board::HEAD_QUESTION,
+        &super::issues::vars(Some(1), None),
+    ))
+    .step(ok(&format!(
+        r#"{{"data":{{"repository":{{"pullRequest":{{"headRefOid":"{oid}"}}}}}}}}"#
+    )))
+}
+
+fn hundred_files() -> String {
+    let files: Vec<String> = (0..100)
+        .map(|i| format!(r#"{{"filename":"src/f{i}.rs","additions":1,"deletions":0}}"#))
+        .collect();
+    format!("[{}]", files.join(","))
+}
+
+#[test]
+fn files_over_two_pages_read_the_head_again_and_a_moved_head_is_inconsistent() {
+    let mut ask = files_ask();
+    ask.files = Bound::new(200);
+    let run = |oid: &str| {
+        let p = played(vec![
+            pulls_step(),
+            files_page_step(1, &hundred_files()),
+            files_page_step(2, FILES),
+            head_step(oid),
+        ]);
+        let (c, _) = cache();
+        let got = work_as(&p, &ours(), &c)
+            .open_changes(&ask, bound(10))
+            .map(|w| w.items()[0].files.as_ref().unwrap().items().len());
+        p.all_asked();
+        got
+    };
+    assert_eq!(run(HEAD), Ok(102));
+    assert_eq!(
+        run("9999999999999999999999999999999999999999"),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
 }

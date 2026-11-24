@@ -39,6 +39,11 @@ impl Clock for TestClock {
     fn now(&self) -> i64 {
         self.0.load(Ordering::SeqCst)
     }
+
+    /// The wall time shown beside a kept answer: the same seconds.
+    fn wall(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 impl TestClock {
@@ -169,6 +174,17 @@ pub(super) fn whole_page(issues: &[Issue]) -> String {
 /// An issue's JSON with more members put in it.
 pub(super) fn with(json: &str, members: &str) -> String {
     format!("{},{members}}}", &json[..json.len() - 1])
+}
+
+/// A nested closing pull request of this repository: slice 4's node with
+/// the repository the nested question asks beside it.
+pub(super) fn ours_closer(pr: &str) -> String {
+    closer_of(pr, 4242)
+}
+
+/// A nested closing pull request of the repository with id `repo`.
+pub(super) fn closer_of(pr: &str, repo: u64) -> String {
+    with(pr, &format!(r#""repository":{{"databaseId":{repo}}}"#))
 }
 
 /// The comment's opening, as the table writes it.
@@ -648,7 +664,7 @@ fn too_many_open_pull_requests_read_the_closers_nested_for_that_read() {
             let closers = if i.number == 7 {
                 format!(
                     r#""closers":{{"totalCount":1,"nodes":[{}]}}"#,
-                    pr(1, "OPEN", &["bug"], "null")
+                    ours_closer(&pr(1, "OPEN", &["bug"], "null"))
                 )
             } else {
                 r#""closers":{"totalCount":0,"nodes":[]}"#.to_owned()
@@ -737,8 +753,8 @@ fn a_work_item_is_one_question_with_its_closers_nested() {
         &json,
         &format!(
             r#""closers":{{"totalCount":2,"nodes":[{},{}]}}"#,
-            pr(2, "MERGED", &[], "null"),
-            pr(1, "OPEN", &[], "null")
+            ours_closer(&pr(2, "MERGED", &[], "null")),
+            ours_closer(&pr(1, "OPEN", &[], "null"))
         ),
     );
     let q = Q::Ask(super::super::issue_reads::body(
@@ -1268,4 +1284,209 @@ fn the_history_windows_measured() {
     // each, 50 items a page.
     let apart_two = 4 + 2 * OPEN_PAGE as u64;
     assert_eq!(apart_two, 104);
+}
+
+// ----- after the first read -----
+
+#[test]
+fn an_outage_on_an_items_extra_page_fails_the_read() {
+    use super::super::blueprints::{Take, comments_question};
+    let ask = BoardAsk::new(Depth::All);
+    let mut seven = Issue::new(7);
+    let notes: Vec<Note> = (1..=100).map(|i| Note::new(i, 7, "a note")).collect();
+    seven.comments = notes_page(150, &notes, info(Some("c2"), None));
+    let issues = [seven, Issue::new(8)];
+    let more = Q::Ask(super::super::issue_reads::body(
+        &comments_question(Take::All {
+            bound: ALL_MAX.get(),
+        }),
+        &super::issues::vars(Some(7), Some(Some("c2"))),
+    ));
+    for (heard, want) in [
+        (
+            answer(502, "<html>bad gateway</html>"),
+            Outcome::Unavailable {
+                why: Passing::Server,
+                sent: Sent::Maybe,
+            },
+        ),
+        (
+            super::super::replay::Heard::Fault(Fault::Past),
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            },
+        ),
+    ] {
+        let q = list_q(
+            &open_which(&Filter::default()),
+            &ask,
+            Closers::None,
+            false,
+            None,
+        );
+        let p = played(vec![q.step(ok(&whole_page(&issues))), more.step(heard)]);
+        assert_eq!(work(&p).open_work(&ask, bound(10)).map(|_| ()), Err(want));
+        p.all_asked();
+    }
+    // A spent pool too.
+    let q = list_q(
+        &open_which(&Filter::default()),
+        &ask,
+        Closers::None,
+        false,
+        None,
+    );
+    let spent = super::super::replay::Heard::Answer {
+        status: 403,
+        headers: vec![
+            ("x-ratelimit-remaining".to_owned(), "0".to_owned()),
+            (
+                "x-ratelimit-reset".to_owned(),
+                (net::now() + 600).to_string(),
+            ),
+        ],
+        body: r#"{"message":"API rate limit exceeded"}"#.to_owned(),
+    };
+    let p = played(vec![q.step(ok(&whole_page(&issues))), more.step(spent)]);
+    assert!(matches!(
+        work(&p).open_work(&ask, bound(10)),
+        Err(Outcome::Spent { .. })
+    ));
+}
+
+#[test]
+fn a_closer_of_another_repository_is_left_out_on_both_paths_alike() {
+    // Nested: one of ours and one of another repository with a number
+    // that names another change here.
+    let mut ask = queue_ask();
+    ask.changes = Some((ChangeStates::Open, Window::Last(n(5))));
+    let seven = &seven_and_eight()[0];
+    let json = seven.json().replacen(
+        r#""repository":{"nameWithOwner":"acme/web"}"#,
+        r#""repository":{"nameWithOwner":"acme/web","databaseId":4242}"#,
+        1,
+    );
+    let json = with(
+        &json,
+        &format!(
+            r#""closers":{{"totalCount":2,"nodes":[{},{}]}}"#,
+            ours_closer(&pr(1, "OPEN", &[], "null")),
+            closer_of(&pr(12, "OPEN", &[], "null"), 999)
+        ),
+    );
+    let q = Q::Ask(super::super::issue_reads::body(
+        &item_question(
+            &ask,
+            Closers::Nested {
+                first: 100,
+                closed: true,
+            },
+        ),
+        &super::issues::vars(Some(7), Some(None)),
+    ));
+    let p = played(vec![q.step(ok(&super::issues::one(json)))]);
+    let nested = work(&p).work_item(&key(7), &ask).unwrap();
+    // Apart: the project's open pull requests, which hold none of another.
+    let issues = seven_and_eight();
+    let list = list_q(
+        &open_which(&Filter::default()),
+        &ask,
+        Closers::None,
+        true,
+        None,
+    );
+    let pulls = page(1, None, &[pr(1, "OPEN", &[], "null")], None);
+    let p = played(vec![
+        list.step(ok(&counted_page(&issues, &[2, 0]))),
+        changes_q(&ChangeFilter::default(), None).step(ok(&pulls)),
+    ]);
+    let apart = work(&p).open_work(&ask, bound(100)).unwrap();
+    let nos = |t: &tehas_ports::Took<tehas_ports::ChangeDigest>| {
+        t.items.iter().map(|c| c.no.get()).collect::<Vec<_>>()
+    };
+    let apart_seven = apart.items.items()[0].1.as_ref().unwrap();
+    assert_eq!(nos(&nested.changes), [1]);
+    assert_eq!(nos(&apart_seven.changes), nos(&nested.changes));
+}
+
+#[test]
+fn a_missing_count_never_reads_as_no_closing_pull_request() {
+    let issues = seven_and_eight();
+    let ask = changes_ask();
+    let q = list_q(
+        &open_which(&Filter::default()),
+        &ask,
+        Closers::None,
+        true,
+        None,
+    );
+    // The count asked, and GitHub gave none for either issue.
+    let pulls = page(1, None, &[pr(1, "OPEN", &[], "null")], None);
+    let p = played(vec![
+        q.step(ok(&whole_page(&issues))),
+        changes_q(&ChangeFilter::default(), None).step(ok(&pulls)),
+    ]);
+    let w = work(&p).open_work(&ask, bound(100)).unwrap();
+    p.all_asked();
+    let seven = w.items.items()[0].1.as_ref().unwrap();
+    assert_eq!(seven.changes.items.len(), 1, "the pull requests were read");
+}
+
+#[test]
+fn keys_that_do_not_pair_with_the_list_make_the_page_read_again() {
+    let issues = seven_and_eight();
+    let nodes: Vec<String> = issues.iter().map(Issue::json).collect();
+    let shifted = vec![key_node(&issues[1], None), key_node(&issues[0], None)];
+    let q = list_q(
+        &open_which(&Filter::default()),
+        &queue_ask(),
+        Closers::None,
+        false,
+        None,
+    );
+    let p = played(vec![
+        q.step(ok(&list_page(2, None, &nodes, &shifted))),
+        q.step(ok(&whole_page(&issues))),
+    ]);
+    let w = work(&p).open_work(&queue_ask(), bound(100)).unwrap();
+    p.all_asked();
+    assert!(w.items.items().iter().all(|(_, g)| g.is_ok()));
+    // Shifted twice: inconsistent.
+    let p = played(vec![
+        q.step(ok(&list_page(2, None, &nodes, &shifted))),
+        q.step(ok(&list_page(2, None, &nodes, &shifted))),
+    ]);
+    assert_eq!(
+        work(&p).open_work(&queue_ask(), bound(100)).map(|_| ()),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+}
+
+#[test]
+fn the_count_and_the_nested_fallback_cost_what_they_add() {
+    let which = open_which(&Filter::default());
+    let ask = changes_ask();
+    let counted = points_of(&list_question(
+        &which,
+        &item_fields(&ask, Closers::None),
+        true,
+    ));
+    assert_eq!(counted, (452, 5), "the queue's ask with the count in keys");
+    let nested = points_of(&list_question(
+        &which,
+        &item_fields(
+            &ask,
+            Closers::Nested {
+                first: CLOSERS_IN_LIST,
+                closed: false,
+            },
+        ),
+        false,
+    ));
+    assert_eq!(
+        nested,
+        (1452, 15),
+        "the nested fallback, 10 closers an issue"
+    );
 }

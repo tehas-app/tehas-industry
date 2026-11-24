@@ -15,6 +15,12 @@
 //! pages (its total, an item twice) is read again once inside the
 //! deadline, then `Unread(Inconsistent)`.
 //!
+//! Which failure fails what (the lead's ruling): a node not found,
+//! malformed or past a bound fails its item alone; GitHub, the budget, the
+//! deadline or the credential failing on any request, an item's extra
+//! pages included, fails the read. A closing pull request of another
+//! repository is left out on every path.
+//!
 //! The history: a window per kind (`BoardAsk::history_by_kind`, P3) is
 //! asked as one timeline connection per kind in the same question, each
 //! under its own alias, so asking kinds apart costs no request more; a
@@ -60,6 +66,7 @@ use super::issue_reads::{
 };
 use super::marker_text;
 use super::pools::Asked;
+use super::site::Cred;
 use super::tickets::{
     HistoryNode, Narrow, TicketNode, beside_fields, digest_fields, history_fields, narrow, number,
     order, takes, ticket_key,
@@ -205,7 +212,7 @@ pub(crate) fn item_fields(ask: &BoardAsk, closers: Closers) -> String {
     }
     if let Closers::Nested { first, closed } = closers {
         fields.push_str(&format!(
-            " repository {{ databaseId }} closers: closedByPullRequestsReferences(first: {first}, includeClosedPrs: {closed}) {{ totalCount nodes {{ {} }} }}",
+            " repository {{ databaseId }} closers: closedByPullRequestsReferences(first: {first}, includeClosedPrs: {closed}) {{ totalCount nodes {{ {} repository {{ databaseId }} }} }}",
             pull_fields()
         ));
     }
@@ -389,7 +396,9 @@ pub(crate) struct Listed {
     pub(crate) number: u64,
     pub(crate) created: At,
     pub(crate) closed: Option<At>,
-    pub(crate) closers: u64,
+    /// How many open pull requests close it, when counted; None when
+    /// GitHub gave no count, which never reads as none.
+    pub(crate) closers: Option<u64>,
     pub(crate) node: Got<Typed>,
 }
 
@@ -414,6 +423,29 @@ struct WithRepo {
 #[serde(rename_all = "camelCase")]
 struct NestedClosers {
     closers: Page<PullNode>,
+}
+
+/// The repository of each nested closer, read beside slice 4's fields,
+/// which name none.
+#[derive(Deserialize)]
+struct NestedRepos {
+    closers: Page<WithRepo>,
+}
+
+/// The question of a change's head, read again after its files span
+/// pages.
+pub(crate) const HEAD_QUESTION: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid } } }";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HeadData {
+    pull_request: Option<HeadNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HeadNode {
+    head_ref_oid: String,
 }
 
 /// One file of a REST answer of a change's files.
@@ -528,6 +560,17 @@ impl Items {
         let mut out = Vec::with_capacity(repo.list.nodes.len());
         for (i, (node, key)) in repo.list.nodes.into_iter().zip(repo.keys.nodes).enumerate() {
             let key = key.ok_or(INCONSISTENT)?;
+            // `list` and `keys` are paired by place: a node that names
+            // another number than its key means the two lists differ, and
+            // the page is read again.
+            if let Some(n) = node
+                .as_ref()
+                .and_then(|n| n.rest.get("number"))
+                .map(|v| v.as_u64())
+                && n != Some(key.number)
+            {
+                return Err(INCONSISTENT);
+            }
             let error = on_nodes.iter().find(|e| e.node() == Some(i));
             let node = match (node, error) {
                 (_, Some(e)) => {
@@ -548,7 +591,7 @@ impl Items {
                 number: key.number,
                 created: at(&key.created_at)?,
                 closed: key.closed_at.as_deref().map(at).transpose()?,
-                closers: key.closers.map_or(0, |c| c.total_count),
+                closers: key.closers.map(|c| c.total_count),
                 node,
             });
         }
@@ -765,18 +808,29 @@ impl Items {
         Ok(b)
     }
 
-    /// The changes nested in item `n`'s node, of `states`.
+    /// The changes nested in item `n`'s node, of `states`. A pull request
+    /// of another repository that closes the issue is left out, as the
+    /// read apart leaves it out: a `ChangeDigest` is this project's change,
+    /// and its number names another one here.
     fn nested_closers(&self, node: &Typed, states: ChangeStates) -> Got<Vec<ChangeDigest>> {
         let here: WithRepo = from_node(node)?;
         let nested: NestedClosers = from_node(node)?;
+        let repos: NestedRepos = from_node(node)?;
         let total = nested.closers.total_count.ok_or(MALFORMED)?;
         let nodes = nested.closers.whole()?;
+        let repos = repos.closers.whole()?;
         if total > u64::try_from(nodes.len()).unwrap_or(u64::MAX) {
             return Err(CUT);
         }
+        if repos.len() != nodes.len() {
+            return Err(MALFORMED);
+        }
         let bot = self.h.shared.bot();
         let mut out = Vec::new();
-        for node in nodes {
+        for (node, repo) in nodes.into_iter().zip(repos) {
+            if repo.repository.database_id != here.repository.database_id {
+                continue;
+            }
             let read = read_node(node, here.repository.database_id, bot)?;
             if of_states(states, &read.digest) {
                 out.push(read.digest);
@@ -836,14 +890,16 @@ impl Items {
     }
 
     /// Each listed node as its own work item, in list order: oldest filed
-    /// first, ties broken by number. A node that failed, or does not map,
-    /// fails alone and is counted for the pass's report.
+    /// first, ties broken by number. A node that is not found or does not
+    /// map fails alone and is counted for the pass's report; an item's
+    /// extra page that GitHub could not answer (`fails_the_read`) fails the
+    /// read, so a passing outage is never one item's answer.
     fn items_of(
         &mut self,
         listed: Vec<Listed>,
         ask: &BoardAsk,
         joined: &Joined<'_>,
-    ) -> Vec<(TicketKey, At, Got<WorkItem>)> {
+    ) -> Got<Vec<(TicketKey, At, Got<WorkItem>)>> {
         let mut out = Vec::with_capacity(listed.len());
         for l in listed {
             let Ok(key) = ticket_key(l.number) else {
@@ -854,6 +910,9 @@ impl Items {
                 Err(o) => Err(o),
             };
             if let Err(o) = &got {
+                if fails_the_read(o) {
+                    return Err(o.clone());
+                }
                 self.h.report(o);
             }
             out.push((key, l.created, got));
@@ -862,7 +921,7 @@ impl Items {
             a.1.cmp(&b.1)
                 .then_with(|| number(&a.0).unwrap_or(0).cmp(&number(&b.0).unwrap_or(0)))
         });
-        out
+        Ok(out)
     }
 
     /// The work items of `which` as the ask names them, the changes that
@@ -884,7 +943,7 @@ impl Items {
             Some(_) if apart => {
                 let fields = item_fields(ask, Closers::None);
                 let listed = self.settled(|me| me.work_pages(which, &fields, true))?;
-                if !listed.iter().any(|l| l.closers > 0) {
+                if listed.iter().all(|l| l.closers == Some(0)) {
                     // No open issue is closed by an open pull request:
                     // nothing more is read.
                     joined_open = Some(Vec::new());
@@ -934,7 +993,7 @@ impl Items {
             (Some(_), None) => Joined::Nested,
         };
         Ok(self
-            .items_of(listed, ask, &joined)
+            .items_of(listed, ask, &joined)?
             .into_iter()
             .map(|(k, _, g)| (k, g))
             .collect())
@@ -965,6 +1024,37 @@ impl Items {
         };
         self.work_of(n, node, ask, &joined)
     }
+}
+
+/// Whether an item's failure fails the whole read: GitHub, the budget or
+/// the deadline did not answer (the lead's ruling on slice 9), or the
+/// credential is no longer taken, which no other item would read past.
+/// A node not found, malformed or past a bound fails alone.
+pub(crate) fn fails_the_read(o: &Outcome) -> bool {
+    matches!(
+        o,
+        Outcome::Unavailable { .. } | Outcome::Spent { .. } | Outcome::SignedOut
+    )
+}
+
+/// Whether an answer may be kept: every item, and the control ticket,
+/// answered or failing by what the item is (not found, past a bound),
+/// never by how one read of it went.
+pub(crate) fn keepable(work: &OpenWork) -> bool {
+    let of_item = |g: Result<(), &Outcome>| {
+        matches!(
+            g,
+            Ok(()) | Err(Outcome::NotFound | Outcome::Unread(tehas_ports::Unread::Cut))
+        )
+    };
+    work.items
+        .items()
+        .iter()
+        .all(|(_, g)| of_item(g.as_ref().map(|_| ())))
+        && work
+            .control
+            .as_ref()
+            .is_none_or(|g| of_item(g.as_ref().map(|_| ())))
 }
 
 /// A node's fields read as `T`.
@@ -1002,8 +1092,17 @@ impl Work {
         Work { items, cache }
     }
 
-    fn who(&self) -> String {
-        board_cache::who(&self.items.h.cred)
+    /// Who reads, for the cache's key: None for a person or a given token
+    /// whose login the keyring does not hold, whose answers are never kept
+    /// or served from what is kept.
+    fn who(&self) -> Option<String> {
+        let login = match &self.items.h.cred {
+            Cred::Person(key, _) | Cred::Given(key, _, _) => {
+                Some(self.items.h.shared.keyring.login(key)?)
+            }
+            _ => None,
+        };
+        Some(board_cache::who(&self.items.h.cred, login.as_deref()))
     }
 
     /// `open_work`, or the answer kept of the same ask by the same reader
@@ -1011,15 +1110,22 @@ impl Work {
     /// to the project since it was read: workshop-sync's reuse of the
     /// queue's read (`EPICS_REUSE` for the milestones' pass). Plain about
     /// which it is.
+    ///
+    /// UNTIL EVERY WRITE HANDLE OF THE SITE CALLS `BoardCache::wrote(repo)`
+    /// BEFORE IT SENDS (slice 8's follow-up, as workshop-sync's `Client`
+    /// does today), a kept answer outlives this process's own writes for up
+    /// to `max_age`: no consumer may take kept answers before then.
     pub(crate) fn open_work_kept(
         &mut self,
         ask: &BoardAsk,
         bound: Bound,
         max_age: i64,
     ) -> Got<Served<OpenWork>> {
-        let key = board_cache::key_of(&self.items.project(), &self.who(), ask, bound);
-        if let Some(kept) = self.cache.kept(&key, max_age) {
-            return Ok(kept);
+        if let Some(who) = self.who() {
+            let key = board_cache::key_of(&self.items.project(), &who, ask, bound);
+            if let Some(kept) = self.cache.kept(&key, max_age) {
+                return Ok(kept);
+            }
         }
         self.open_work(ask, bound).map(Served::Fresh)
     }
@@ -1028,16 +1134,16 @@ impl Work {
     /// that read began, while it is younger than `SYNC_MAX_AGE` and nothing
     /// was written since.
     pub(crate) fn vouching(&self) -> Option<(Vec<board_cache::Vouch>, i64)> {
-        self.cache.vouching(&self.items.project(), &self.who())
+        self.cache.vouching(&self.items.project(), &self.who()?)
     }
 
     /// A REST read of `path` as the handle's actor, asked again with the
     /// ETag of its last answer: a 304 serves the body kept with that tag,
     /// and a 304 with nothing kept is `Unread(Inconsistent)`. A failure
     /// leaves what is kept as it was.
-    fn rest_tagged(&mut self, path: String) -> Got<bytes::Bytes> {
+    fn rest_tagged(&mut self, path: String, key: &str) -> Got<bytes::Bytes> {
         let who = self.who();
-        let kept = self.cache.tag(&who, &path);
+        let kept = who.as_ref().and_then(|w| self.cache.tag(w, key));
         let mut ask = Ask::new(Method::GET, path.clone());
         ask.tag = kept.as_ref().map(|(t, _)| t.clone());
         let answer = self.items.h.send_as_actor(Asked::Read, ask)?;
@@ -1054,17 +1160,32 @@ impl Work {
                     .get(crate::header::ETAG)
                     .and_then(|v| v.to_str().ok())
                 {
-                    Some(tag) => self.cache.put_tag(&who, &path, tag, answer.body.clone()),
-                    None => self.cache.drop_tag(&who, &path),
+                    Some(tag) if let Some(w) = &who => {
+                        self.cache.put_tag(w, key, tag, answer.body.clone())
+                    }
+                    _ => {
+                        if let Some(w) = &who {
+                            self.cache.drop_tag(w, key);
+                        }
+                    }
                 }
                 Ok(answer.body)
             }
         }
     }
 
-    /// A change's files, whole up to `each`: one REST page of a hundred
-    /// each, asked again with its ETag. More than `each` is `Unread(Cut)`.
-    fn files_of(&mut self, no: ChangeNo, each: Bound) -> Got<Whole<ChangedFile>> {
+    /// A change's files at its head `head`, whole up to `each`: one REST
+    /// page of a hundred each, asked again with its ETag, kept by the head
+    /// so another head's list is never served. After more than one page
+    /// the change's head is read again: one that moved is
+    /// `Unread(Inconsistent)`, never a list of two heads. More than `each`
+    /// is `Unread(Cut)`.
+    fn files_of(
+        &mut self,
+        no: ChangeNo,
+        head: &tehas_ports::CommitId,
+        each: Bound,
+    ) -> Got<Whole<ChangedFile>> {
         let (owner, name) = (
             self.items.h.shared.owner.clone(),
             self.items.h.shared.name.clone(),
@@ -1072,7 +1193,9 @@ impl Work {
         let mut files = Vec::new();
         let pages = each.get() / FILES_PAGE + 1;
         for page in 1..=pages {
-            let body = self.rest_tagged(files_path(&owner, &name, no, page))?;
+            let path = files_path(&owner, &name, no, page);
+            let key = format!("{path} at {}", head.as_str());
+            let body = self.rest_tagged(path, &key)?;
             let nodes: Vec<FileNode> = serde_json::from_slice(&body).map_err(|_| MALFORMED)?;
             let last = (nodes.len() as u32) < FILES_PAGE;
             for f in nodes {
@@ -1085,6 +1208,14 @@ impl Work {
                 return Err(CUT);
             }
             if last {
+                if page > 1 {
+                    let vars = project_vars(&self.items, Some(no.get()));
+                    let now: HeadData = self.items.query(HEAD_QUESTION, &vars)?;
+                    let now = now.pull_request.ok_or(INCONSISTENT)?;
+                    if now.head_ref_oid != head.as_str() {
+                        return Err(INCONSISTENT);
+                    }
+                }
                 return Ok(Whole::new(files));
             }
         }
@@ -1165,7 +1296,7 @@ impl Work {
                 })
                 .collect();
             let files = match ask.files {
-                Some(each) => Some(self.files_of(change.no, each)?),
+                Some(each) => Some(self.files_of(change.no, &change.head_commit, each)?),
                 None => None,
             };
             let closing = match ask.closing {
@@ -1216,13 +1347,15 @@ impl Board for Work {
     /// The open issues the filter takes, whatever its `open` says, each
     /// with its own answer; the control ticket read whole beside them. The
     /// answer is kept for `open_work_kept`, under the generation read
-    /// before the read began; a failure keeps nothing. A read of every
+    /// before the read began, only when every item answered or failed by
+    /// what it is (`keepable`), and only for a reader the key can name; a
+    /// failure keeps nothing. A read of every
     /// open issue keeps what it vouches for too.
     fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
         let repo = self.items.project();
         let who = self.who();
         let generation = self.cache.generation(&repo);
-        let began = self.cache.now();
+        let began = self.cache.stamp();
         let mut filter = ask.filter.clone();
         filter.open = Some(true);
         let got = self.items.answer(|me| {
@@ -1246,7 +1379,9 @@ impl Board for Work {
             work.control = control;
             Ok(work)
         });
-        if let Ok(work) = &got {
+        if let (Ok(work), Some(who)) = (&got, who)
+            && keepable(work)
+        {
             let every = Filter {
                 open: Some(true),
                 ..Filter::default()

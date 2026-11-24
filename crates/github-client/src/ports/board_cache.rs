@@ -35,8 +35,13 @@
 //! Bounds: at most `KEPT_MAX` (16) answers and `TAGGED_MAX` (256) tagged
 //! REST answers, the one kept longest ago dropped first; an answer older
 //! than `KEPT_AGE_MAX` (600 s) or a tagged one older than `TAGGED_AGE_MAX`
-//! (3600 s) is dropped when the cache is next touched. Time is the clock's,
-//! in seconds, so a test sets it.
+//! (3600 s) is dropped when the cache is next touched.
+//!
+//! Time: an age is decided on a monotonic clock (`Clock::now`, `Steady` on
+//! the site, workshop-sync's `Instant`), so a wall clock stepped back never
+//! makes an entry young again; an entry whose start is after now is past
+//! its life. The wall time a read began (`Clock::wall`) is shown to the
+//! caller beside a kept answer and decides nothing. A test sets both.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -71,13 +76,15 @@ pub(crate) const TAGGED_MAX: usize = 256;
 /// again.
 pub(crate) const TAGGED_AGE_MAX: i64 = 3600;
 
-/// The time, in seconds since the epoch. The site's is the wall clock; a
-/// test sets its own.
+/// The cache's time, in seconds: `now` monotonic, for every age; `wall`
+/// since the epoch, for what a caller is shown. A test sets both.
 pub(crate) trait Clock: Send + Sync {
     fn now(&self) -> i64;
+    fn wall(&self) -> i64;
 }
 
-/// The wall clock.
+/// The site's clock: seconds since it was made, by `Instant`, and the
+/// wall clock for display.
 #[cfg_attr(
     test,
     expect(
@@ -85,12 +92,43 @@ pub(crate) trait Clock: Send + Sync {
         reason = "the wiring builds the site's cache on it; tests set their own"
     )
 )]
-pub(crate) struct Wall;
+pub(crate) struct Steady(std::time::Instant);
 
-impl Clock for Wall {
+#[cfg_attr(
+    test,
+    expect(
+        dead_code,
+        reason = "the wiring builds the site's cache on it; tests set their own"
+    )
+)]
+impl Steady {
+    pub(crate) fn new() -> Steady {
+        Steady(std::time::Instant::now())
+    }
+}
+
+impl Clock for Steady {
     fn now(&self) -> i64 {
+        i64::try_from(self.0.elapsed().as_secs()).unwrap_or(i64::MAX)
+    }
+
+    fn wall(&self) -> i64 {
         net::now()
     }
+}
+
+/// When a read began: on the monotonic clock, for its age, and on the
+/// wall clock, to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    pub(crate) mono: i64,
+    pub(crate) wall: i64,
+}
+
+/// Whether something begun at `at` is younger than `max` at `now`. One
+/// begun after now (a clock that went back) is past its life.
+pub(crate) fn young(now: i64, at: i64, max: i64) -> bool {
+    now >= at && now - at < max
 }
 
 /// An answer, fresh from GitHub or kept, and plain about which.
@@ -98,7 +136,8 @@ impl Clock for Wall {
 pub(crate) enum Served<T> {
     /// GitHub answered it now.
     Fresh(T),
-    /// Kept from a read that began at `at` under `generation`.
+    /// Kept from a read that began at the wall time `at` (shown, not
+    /// decided on) under `generation`.
     Kept {
         answer: Arc<T>,
         at: i64,
@@ -146,13 +185,15 @@ pub(crate) fn still(kept: &[Vouch], synced: &[Vouch], older: bool) -> bool {
 }
 
 /// Who read an answer, as far as what they may read goes: the factory's
-/// account by its scope, a person by their key, a given token by its key
-/// and scope, or nobody.
-pub(crate) fn who(cred: &Cred) -> String {
+/// account by its scope, a person by their key and the login the keyring
+/// holds for it (so a key reused for another login is another reader), a
+/// given token by its key, login and scope, or nobody.
+pub(crate) fn who(cred: &Cred, login: Option<&str>) -> String {
+    let login = login.unwrap_or("");
     match cred {
         Cred::Ours(scope) => format!("ours {scope:?}"),
-        Cred::Person(key, _) => format!("person {key:?}"),
-        Cred::Given(key, _, scope) => format!("given {key:?} {scope:?}"),
+        Cred::Person(key, _) => format!("person {key:?} {login}"),
+        Cred::Given(key, _, scope) => format!("given {key:?} {login} {scope:?}"),
         Cred::Deploy(_) => "deploy".to_owned(),
         Cred::Anonymous => "anonymous".to_owned(),
     }
@@ -161,14 +202,14 @@ pub(crate) fn who(cred: &Cred) -> String {
 /// An answer kept: when its read began, under which generation.
 struct Entry {
     answer: Arc<OpenWork>,
-    at: i64,
+    at: Stamp,
     generation: u64,
 }
 
 /// The fields a read vouches for, kept with when it began.
 struct Vouched {
     vouch: Vec<Vouch>,
-    at: i64,
+    at: Stamp,
     generation: u64,
 }
 
@@ -217,16 +258,24 @@ impl BoardCache {
         }
     }
 
-    pub(crate) fn now(&self) -> i64 {
-        self.clock.now()
+    /// When a read begins now.
+    pub(crate) fn stamp(&self) -> Stamp {
+        Stamp {
+            mono: self.clock.now(),
+            wall: self.clock.wall(),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let now = self.clock.now();
-        inner.kept.retain(|_, e| now - e.at < KEPT_AGE_MAX);
-        inner.vouched.retain(|_, v| now - v.at < KEPT_AGE_MAX);
-        inner.tagged.retain(|_, t| now - t.at < TAGGED_AGE_MAX);
+        inner
+            .kept
+            .retain(|_, e| young(now, e.at.mono, KEPT_AGE_MAX));
+        inner
+            .vouched
+            .retain(|_, v| young(now, v.at.mono, KEPT_AGE_MAX));
+        inner.tagged.retain(|_, t| young(now, t.at, TAGGED_AGE_MAX));
         inner
     }
 
@@ -240,6 +289,12 @@ impl BoardCache {
     }
 
     /// A write to `repo`: nothing read of it before is served again.
+    ///
+    /// NOTHING CALLS THIS YET (slice 9). Until every write handle of the
+    /// site calls `wrote(repo)` before it sends, as workshop-sync's
+    /// `Client` moves its generation today, a kept answer outlives this
+    /// process's own writes for up to the age its caller takes. The wiring
+    /// owes it before a consumer reads kept answers.
     pub(crate) fn wrote(&self, repo: &str) {
         let mut inner = self.lock();
         *inner.generations.entry(lower(repo)).or_insert(0) += 1;
@@ -252,28 +307,38 @@ impl BoardCache {
         let now = self.clock.now();
         let current = inner.generations.get(&key.0).copied().unwrap_or(0);
         let e = inner.kept.get(key)?;
-        if e.generation != current || now - e.at >= max_age {
+        if e.generation != current || !young(now, e.at.mono, max_age) {
             return None;
         }
         let served = Served::Kept {
             answer: Arc::clone(&e.answer),
-            at: e.at,
+            at: e.at.wall,
             generation: e.generation,
         };
         inner.served += 1;
         Some(served)
     }
 
-    /// Keeps `answer`, read for `key` from `at` under `generation`. Past
-    /// `KEPT_MAX`, the entry read longest ago goes.
-    pub(crate) fn keep(&self, key: Key, at: i64, generation: u64, answer: OpenWork) {
+    /// Keeps `answer`, read for `key` from `at` under `generation`, unless
+    /// the repository was written since the read began, or what is kept
+    /// began later: of two reads that overlap, the one that
+    /// began last is kept, whichever ends last. Past `KEPT_MAX`, the entry
+    /// read longest ago goes.
+    pub(crate) fn keep(&self, key: Key, at: Stamp, generation: u64, answer: OpenWork) {
         let mut inner = self.lock();
+        // A write since the read began (`wrote` is called before a write
+        // goes and again when its answer is back) means the read may have
+        // seen the repository either side of it: it is not kept.
+        let current = inner.generations.get(&key.0).copied().unwrap_or(0);
+        if generation != current || inner.kept.get(&key).is_some_and(|e| e.at.mono > at.mono) {
+            return;
+        }
         if inner.kept.len() >= KEPT_MAX
             && !inner.kept.contains_key(&key)
             && let Some(oldest) = inner
                 .kept
                 .iter()
-                .min_by_key(|(_, e)| e.at)
+                .min_by_key(|(_, e)| e.at.mono)
                 .map(|(k, _)| k.clone())
         {
             inner.kept.remove(&oldest);
@@ -294,13 +359,18 @@ impl BoardCache {
         &self,
         repo: &str,
         who: &str,
-        at: i64,
+        at: Stamp,
         generation: u64,
         vouch: Vec<Vouch>,
     ) {
         let mut inner = self.lock();
+        let key = (lower(repo), who.to_owned());
+        let current = inner.generations.get(&key.0).copied().unwrap_or(0);
+        if generation != current || inner.vouched.get(&key).is_some_and(|v| v.at.mono > at.mono) {
+            return;
+        }
         inner.vouched.insert(
-            (lower(repo), who.to_owned()),
+            key,
             Vouched {
                 vouch,
                 at,
@@ -310,14 +380,15 @@ impl BoardCache {
     }
 
     /// What the last read of every open ticket of `repo` by `who` vouches
-    /// for, and when it began: when younger than `SYNC_MAX_AGE` and read
-    /// under the current generation.
+    /// for, and the wall time it began: when younger than `SYNC_MAX_AGE`
+    /// and read under the current generation.
     pub(crate) fn vouching(&self, repo: &str, who: &str) -> Option<(Vec<Vouch>, i64)> {
         let inner = self.lock();
         let now = self.clock.now();
         let current = inner.generations.get(&lower(repo)).copied().unwrap_or(0);
         let v = inner.vouched.get(&(lower(repo), who.to_owned()))?;
-        (v.generation == current && now - v.at < SYNC_MAX_AGE).then(|| (v.vouch.clone(), v.at))
+        (v.generation == current && young(now, v.at.mono, SYNC_MAX_AGE))
+            .then(|| (v.vouch.clone(), v.at.wall))
     }
 
     /// The ETag and the body last answered to `path` read by `who`.
