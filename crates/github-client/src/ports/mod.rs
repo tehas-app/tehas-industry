@@ -121,7 +121,7 @@ pub(crate) use wire::Fault;
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
 pub use bridge::{Handles, blocking_on as blocking, off_runtime};
-pub use callers::{ENGINEER, FILE_ISSUE, LOOP, MILLWRIGHT, OM};
+pub use callers::{ENGINEER, FILE_ISSUE, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM};
 pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;

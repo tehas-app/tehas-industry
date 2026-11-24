@@ -77,17 +77,6 @@ fn industry() -> Industry {
         if v["query"].as_str().is_some_and(|q| q.contains("search(")) {
             return Answer::new(200, r#"{"data":{"search":{"nodes":[]}}}"#);
         }
-        // What `mw-mem ask` reads of an ask's issue: open.
-        if let Some(n) = github_reach::subject_numbers(v["query"].as_str().unwrap_or_default()) {
-            return github_reach::subjects(&n, |_| {
-                Some(github_reach::subject(
-                    "Issue",
-                    "OPEN",
-                    "2026-11-05T10:00:00Z",
-                    &[],
-                ))
-            });
-        }
         let one = held.join(format!("held-{}.json", v["variables"]["number"]));
         let free = || {
             let n = v["variables"]["number"].as_u64().unwrap_or(1);
@@ -101,6 +90,22 @@ fn industry() -> Industry {
     });
     std::fs::write(dir.join("api"), &fake.url).unwrap();
     Industry { dir, _fake: fake }
+}
+
+/// An open ask of f1's on issue `n`, as `mw-mem ask add` records one once
+/// GitHub says the issue is open: the sweep reads the memory alone, so the
+/// row is written here, the memory made by `mw-mem init` first. Its id.
+fn ask_on(dir: &Path, n: i64) -> String {
+    let o = script(dir, "mw-mem", &[], &["init"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let db = Connection::open(dir.join("m.db")).unwrap();
+    db.execute(
+        "INSERT INTO asks (at, industry, factory, issue, question) \
+         VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'i1', 'f1', ?1, 'split it?')",
+        [n],
+    )
+    .unwrap();
+    db.last_insert_rowid().to_string()
 }
 
 /// Alice holds issue `n` on GitHub.
@@ -421,8 +426,7 @@ fn a_stop_that_is_not_a_pass_work_is_not_a_park() {
         "nor one a person holds on GitHub"
     );
     std::fs::remove_file(dir.join("held-14.json")).unwrap();
-    let o = script(&dir, "mw-mem", &[], &["ask", "add", "14", "split it?"]);
-    assert_eq!(code(&o), 0, "{}", err(&o));
+    ask_on(&dir, 14);
     assert_eq!(
         f1(&dir),
         "f1 ok | free 0, queued 1",
@@ -490,9 +494,7 @@ fn abandoned_work_is_stale() {
             "stale issue #23 last=2026-01-01T00:00:00Z by=o for=1d0h mw=2026-01-01T05:00:00Z acted on",
         ],
     );
-    let o = script(&dir, "mw-mem", &[], &["ask", "add", "14", "split it?"]);
-    assert_eq!(code(&o), 0, "{}", err(&o));
-    let aid = out(&o);
+    let aid = ask_on(&dir, 14);
     assert_eq!(
         f1(&dir),
         "f1 stale | free 0, queued 1; stale #21 #40",

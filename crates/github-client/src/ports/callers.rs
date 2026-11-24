@@ -13,7 +13,7 @@ pub const MILLWRIGHT: Caller = Caller::new("millwright.pass");
 /// commented on in the backlog, and a component's visibility.
 pub const FILE_ISSUE: Caller = Caller::new("millwright.file-issue");
 /// The millwright's release of a factory's product.
-pub(crate) const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
+pub const MILLWRIGHT_RELEASE: Caller = Caller::new("millwright.release");
 /// The workshop's sync of a factory's queue.
 pub(crate) const WORKSHOP_SYNC: Caller = Caller::new("workshop.sync");
 /// A workshop page a person opened.

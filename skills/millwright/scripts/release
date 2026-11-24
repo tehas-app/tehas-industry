@@ -6,7 +6,8 @@
 # Usage: MW_FACTORY=<name> release show|take|drop|tick|shipped <tracker> [args]
 #        MW_FACTORY=<name> release tag [<tag>] [--stuck-after <minutes>]
 # Exit: 0 done (show: can be tagged); 1 show: parts still open, or a GitHub
-#   call failed; 64 bad usage or a refused take; 78 settings missing or
+#   call failed, or the tracker changed under two edits; 64 bad usage or a
+#   refused take; 78 settings missing or
 #   industry-millwright not on PATH. tag: 0 published or pending, 1 stuck,
 #   2 not read.
 set -uo pipefail

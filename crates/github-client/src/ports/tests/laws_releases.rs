@@ -125,7 +125,9 @@ fn recent_tags_and_releases_are_newest_first() {
     let t = three_tags();
     let p = played(vec![
         tags_q(3, None).step(ok(&tags_page(3, None, &t))),
-        tags_q(2, None).step(ok(&tags_page(3, Some("t2"), &t[..2]))),
+        // `recent_tags` reads the whole list and sorts it by when each tag
+        // was made (slice 15).
+        tags_q(tehas_ports::ALL_MAX.get(), None).step(ok(&tags_page(3, None, &t))),
         Q::Get(releases_path("acme", "web", 4, 1)).step(ok(&three_releases())),
         Q::Get(releases_path("acme", "web", 3, 1)).step(ok(&three_releases())),
     ]);

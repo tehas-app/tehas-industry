@@ -215,10 +215,10 @@ or the wrong one.
 | `usage_db::Store` (industry, no trait) | token totals | rusqlite | real files | ours |
 | millwright `GitHub` (github.rs:23) | the millwright run's GitHub | millwright `Gh` | tests/it/run.rs Hub | ours |
 | millwright `pulls::Titles` | PR titles and state labels | `Gh` | tests/it/pulls.rs | ours; repeats add and remove label |
-| millwright `release::Tracker` | a release's tracking issue | `TrackerGh` | none | the supplier's: `node -> Value` |
+| millwright `release::Tracker` (no trait since I4 slice 15) | a release's tracking issue, its parts, tags and releases | tehas's ports on the repository's site: `blueprint` and `edit` held to a revision, `what_are`, `several`, `changes`, `parts`, `latest_release`, `release`, `resolve_tag`, `recent_tags` | millwright tests/it/release.rs on World | ours |
 | millwright `release::Memory` | logging a release change | `MwMem` (spawns mw-mem) | none | ours |
 | millwright `file_issue::Tracker` | backlog search, label, create, comment | `Gh` | engineer's FakeTracker | the supplier's: search syntax, raw repo JSON, a file path |
-| millwright `mem::subject::Subjects` | an ask's issue and PR state | `Gh` | workshop's AllOpen | the supplier's: state words as `String` |
+| millwright `mem::subject::Subjects` | an ask's issue and PR state | `SiteSubjects`, tehas's ports (`what_are`, `several`, `changes`) since I4 slice 15 | workshop's AllOpen; millwright tests/it/mem.rs on World | ours: `Is`, `At` and marks |
 | millwright factory adapter `Tehas` (no trait) | a factory over ssh, industry-mcp and the gate | itself | fake ssh scripts | the supplier's |
 | `model_client::Model` | one tool-calling chat completion | `Gateway` | 4 fakes | the supplier's: `&[Value]` messages and tools |
 | `model_client::Prompt` | one question, maybe with a schema | `Gateway` | 4 fakes | ours, but errors are `String` |
