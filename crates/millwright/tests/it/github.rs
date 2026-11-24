@@ -1,42 +1,20 @@
-//! GitHub through `github-client`'s transport, against a fake GitHub of the
-//! test's own, and the ambient token asked of a `gh` of the test's own: one
-//! that hangs, or that fails with a long stderr. The verbs still on `Gh`
-//! until their slices of I4 (15 and 16) read this way; the batch run's
-//! reads and writes and `held` are the adapter's since slice 14, and its
-//! tests hold them.
+//! The release tracker's GitHub, through `Gh`, against a fake GitHub of
+//! the test's own, with the ambient token asked of a `gh` of the test's
+//! own. Every other verb reads through tehas's ports since I4 slice 16,
+//! and `gh`'s own login is tested in github-client (`gh_login`).
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use millwright::github::{Gh, TrackerGh, api_root};
-use millwright::pulls::Titles as _;
 use millwright::release::Tracker as _;
 use testing::fake_http::Answer;
 use testing::{TestDir, write_exe};
 
-const BOUND: Duration = Duration::from_secs(1);
-/// Well past [`BOUND`], and well short of the fake's sleep, so a call that
-/// waited for the fake to finish fails the test.
-const WITHIN: Duration = Duration::from_secs(10);
-/// The bound for a fake that answers at once: a loaded host can take more
-/// than [`BOUND`] to start a shell, and only a hang needs the tight one.
+/// The bound for a `gh` that answers at once: a loaded host can take some
+/// seconds to start a shell.
 const ANSWERS: Duration = Duration::from_secs(30);
 const TOKEN: &str = "gho_not_a_real_token_0123";
-
-/// A `gh` that writes its pid and then hangs, as `sleep` itself, so the pid
-/// is the process the call has to end.
-fn hanging(dir: &Path) -> Gh {
-    let gh = dir.join("gh");
-    write_exe(
-        &gh,
-        &format!(
-            "#!/bin/bash\necho $$ >'{}'\nexec sleep 60\n",
-            dir.join("pid").display()
-        ),
-    );
-    Gh::ambient().with_program(gh, BOUND)
-}
 
 /// A `gh` that answers `auth token` with [`TOKEN`] and logs each call.
 fn logged_in(dir: &Path) -> Gh {
@@ -49,66 +27,6 @@ fn logged_in(dir: &Path) -> Gh {
         ),
     );
     Gh::ambient().with_program(gh, ANSWERS)
-}
-
-/// The pid the fake wrote, waited for, as the fake writes it after it starts.
-fn pid_of(dir: &Path) -> u32 {
-    let file = dir.join("pid");
-    let start = Instant::now();
-    loop {
-        if let Some(pid) = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-        {
-            return pid;
-        }
-        assert!(start.elapsed() < WITHIN, "the fake gh never started");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// Running, and not a zombie waiting for its parent.
-fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| {
-            s.rsplit_once(')')
-                .map(|(_, rest)| rest.trim_start().chars().next())
-        })
-        .flatten()
-        .is_some_and(|state| state != 'Z')
-}
-
-#[test]
-fn a_gh_that_never_gives_the_token_ends_at_the_bound_and_is_killed() {
-    let dir = TestDir::new("millwright-github-hang");
-    let gh = hanging(&dir);
-    let start = Instant::now();
-    let err = gh.operator().unwrap_err();
-    assert!(start.elapsed() < WITHIN, "{:?}", start.elapsed());
-    assert_eq!(err, "gh auth: no answer in 1s");
-    assert!(!alive(pid_of(&dir)), "the fake gh still runs");
-}
-
-#[test]
-fn a_failed_gh_keeps_its_exit_status_and_the_cause_line() {
-    let dir = TestDir::new("millwright-github-stderr");
-    let gh = dir.join("gh");
-    write_exe(
-        &gh,
-        "#!/bin/bash\nprintf '%s\\n' 'context one' 'context two' '' \
-         'context three' 'You are not logged into any GitHub hosts.' >&2\n\
-         exit 4\n",
-    );
-    let err = Gh::ambient()
-        .with_program(gh, ANSWERS)
-        .operator()
-        .unwrap_err();
-    assert_eq!(
-        err,
-        "gh auth: exit 4: context two; context three; \
-         You are not logged into any GitHub hosts."
-    );
 }
 
 #[test]
@@ -171,108 +89,6 @@ fn nothing_listening_is_an_error_naming_the_request() {
             .unwrap_err()
             .contains("GET /repos/acme/acme-web/releases?per_page=20: GitHub could not be reached")
     );
-}
-
-#[test]
-fn a_list_is_read_through_every_next_link_on_the_same_root() {
-    // The fake knows its own address only once it listens.
-    let root = Arc::new(Mutex::new(String::new()));
-    let seen = Arc::clone(&root);
-    let fake = testing::fake_http::start_with(move |a| {
-        if a.line() == "POST /graphql" {
-            Answer::new(
-                200,
-                r#"{"data":{"repository":{"issue":{"body":"`a`"},"running":{"totalCount":0,"nodes":[]},"ready":{"totalCount":0,"nodes":[]},"pullRequests":{"totalCount":1,"nodes":[{"number":5,"files":{"totalCount":3,"nodes":[{"path":"a"}]},"closingIssuesReferences":{"nodes":[]}}]}}}}"#,
-            )
-        } else if a.query.contains("page=2") {
-            Answer::new(200, r#"[{"filename":"c"}]"#)
-        } else {
-            let root = seen.lock().unwrap().clone();
-            Answer::new(200, r#"[{"filename":"a"},{"filename":"b"}]"#).with_header(
-                "link",
-                &format!("<{root}/repositories/1/pulls/5/files?page=2>; rel=\"next\""),
-            )
-        }
-    });
-    root.lock().unwrap().clone_from(&fake.url);
-    let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    let line = gh.line("acme/acme-web", 7).unwrap();
-    assert_eq!(line.pulls[0].files, ["a", "b", "c"]);
-    assert_eq!(fake.seen().len(), 3);
-}
-
-#[test]
-fn a_next_link_to_another_host_is_not_followed() {
-    let fake = testing::fake_http::start_with(|a| {
-        if a.line() == "POST /graphql" {
-            return Answer::new(
-                200,
-                r#"{"data":{"repository":{"issue":{"body":"`a`"},"running":{"totalCount":0,"nodes":[]},"ready":{"totalCount":0,"nodes":[]},"pullRequests":{"totalCount":1,"nodes":[{"number":5,"files":{"totalCount":3,"nodes":[{"path":"a"}]},"closingIssuesReferences":{"nodes":[]}}]}}}}"#,
-            );
-        }
-        Answer::new(200, "[]").with_header(
-            "link",
-            "<https://elsewhere.invalid/repos/acme/acme-web/pulls/5/files?page=2>; rel=\"next\"",
-        )
-    });
-    let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    let e = gh.line("acme/acme-web", 7).unwrap_err();
-    assert!(e.contains("another host"), "{e}");
-    assert_eq!(fake.seen().len(), 2);
-}
-
-#[test]
-fn graphql_sends_the_variables_and_an_error_answer_is_an_error() {
-    let fake = testing::fake_http::start_with(|_| {
-        Answer::new(
-            200,
-            r#"{"errors":[{"message":"Could not resolve to an Issue"}]}"#,
-        )
-    });
-    let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    let e = gh.line("acme/acme-web", 7).unwrap_err();
-    assert_eq!(e, "GraphQL: Could not resolve to an Issue");
-    let asked = &fake.seen()[0];
-    assert_eq!(asked.line(), "POST /graphql");
-    let body: serde_json::Value = serde_json::from_str(&asked.body).unwrap();
-    assert_eq!(
-        body["variables"],
-        serde_json::json!({"owner": "acme", "name": "acme-web", "n": 7})
-    );
-}
-
-#[test]
-fn writes_go_to_the_rest_endpoints() {
-    let fake = testing::fake_http::start_with(|_| Answer::new(200, "{}"));
-    let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    gh.set_title("acme/acme-web", 7, "a title").unwrap();
-    gh.add_label("acme/acme-web", 7, "tehas:ready").unwrap();
-    assert_eq!(
-        fake.lines(),
-        "PATCH /repos/acme/acme-web/pulls/7\n\
-         POST /repos/acme/acme-web/issues/7/labels\n"
-    );
-    let asked = fake.seen();
-    assert_eq!(asked[0].body, r#"{"title":"a title"}"#);
-    assert_eq!(asked[1].body, r#"{"labels":["tehas:ready"]}"#);
-}
-
-#[test]
-fn a_label_that_is_not_on_the_issue_is_gone_already() {
-    let fake = testing::fake_http::start_with(|a| match a.line().as_str() {
-        "DELETE /repos/acme/acme-web/issues/7/labels/tehas%3Amillwright-escalated" => {
-            Answer::new(404, r#"{"message":"Label does not exist"}"#)
-        }
-        _ => Answer::new(500, r#"{"message":"Server Error"}"#),
-    });
-    let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    gh.remove_label("acme/acme-web", 7, "tehas:millwright-escalated")
-        .unwrap();
-    // Issue 404's own label read fails as GitHub's 500, not as a 404.
-    let e = gh
-        .remove_label("acme/acme-web", 404, "tehas:millwright-escalated")
-        .unwrap_err();
-    assert!(e.starts_with("GitHub answered 500 "), "{e}");
 }
 
 #[test]

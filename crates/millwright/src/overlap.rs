@@ -167,9 +167,10 @@ pub async fn line(site: &Arc<dyn Site>, said: &Said, issue: u64) -> Result<Line,
             let body = body?;
             let mut board = h.board(&OPERATOR)?;
             let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
-            let mut filter = Filter::default();
-            filter.carrying_any = vec![r, y];
-            ask.filter = filter;
+            ask.filter = Filter {
+                carrying_any: vec![r, y],
+                ..Filter::default()
+            };
             let work = board.open_work(&ask, bound(LINE_MAX));
             let changes = work.and_then(|w| {
                 let ask = ChangeAsk {

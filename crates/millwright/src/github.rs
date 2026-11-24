@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use github_client::{AUTHORIZATION, Bytes, Full, HeaderMap, HeaderValue, Method};
+use github_client::{AUTHORIZATION, Bytes, Full, HeaderValue, Method};
 use serde_json::{Value, json};
 
 use crate::bounded::{self, Kill};
@@ -102,29 +102,14 @@ pub fn api_root(api: &str) -> Result<String, String> {
     }
 }
 
-/// The URL of the next page, from a `Link` header.
-fn next_page(headers: &HeaderMap) -> Option<String> {
-    let link = headers.get("link")?.to_str().ok()?;
-    link.split(',').find_map(|part| {
-        let (url, rel) = part.split_once(';')?;
-        rel.contains("rel=\"next\"").then(|| {
-            url.trim()
-                .trim_start_matches('<')
-                .trim_end_matches('>')
-                .to_owned()
-        })
-    })
-}
-
 /// GitHub's message in an answer, when it gave one.
 fn message_of(body: &Bytes) -> Option<String> {
     let v: Value = serde_json::from_slice(body).ok()?;
     v.get("message").and_then(Value::as_str).map(str::to_owned)
 }
 
-/// What a request GitHub took got: its headers and body.
+/// What a request GitHub took got: its body.
 struct Got {
-    headers: HeaderMap,
     body: Bytes,
 }
 
@@ -228,10 +213,7 @@ impl Gh {
             )))
             .map_err(|_| format!("{what}: the request could not be made"))?;
         match github_client::exchange_blocking(AGENT, req) {
-            Ok(a) if (200..300).contains(&a.status) => Ok(Got {
-                headers: a.headers,
-                body: a.body,
-            }),
+            Ok(a) if (200..300).contains(&a.status) => Ok(Got { body: a.body }),
             Ok(a) => Err(match message_of(&a.body) {
                 Some(m) => format!("GitHub answered {} to {what}: {m}", a.status),
                 None => format!("GitHub answered {} to {what}", a.status),
@@ -267,30 +249,6 @@ impl Gh {
             return Ok(Value::Null);
         }
         serde_json::from_slice(&got.body).map_err(|_| format!("/{path}: not JSON"))
-    }
-
-    /// Every page of a REST list, as one list, following GitHub's `next`
-    /// links on the same API root. A page that is not a list is an error,
-    /// never an empty list.
-    pub(crate) fn pages(&self, path: &str) -> Result<Vec<Value>, String> {
-        let api = self.api()?.to_owned();
-        let mut url = format!("{api}/{path}");
-        let mut out = Vec::new();
-        for _ in 0..PAGES_MAX {
-            let got = self.send(Method::GET, &url, "application/vnd.github+json", None)?;
-            let v: Value =
-                serde_json::from_slice(&got.body).map_err(|_| format!("GET /{path}: not JSON"))?;
-            let Value::Array(items) = v else {
-                return Err(format!("GET /{path}: {}", not_a_list(&v)));
-            };
-            out.extend(items);
-            match next_page(&got.headers) {
-                Some(next) if next.starts_with(&format!("{api}/")) => url = next,
-                Some(_) => return Err(format!("GET /{path}: a next page on another host")),
-                None => return Ok(out),
-            }
-        }
-        Err(format!("GET /{path}: more than {PAGES_MAX} pages"))
     }
 
     /// One GraphQL request with `variables`, GitHub's whole answer. An

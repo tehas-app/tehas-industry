@@ -287,9 +287,10 @@ fn issues_ask() -> BoardAsk {
     });
     ask.history = Some(last(EVENTS));
     ask.changes = Some((ChangeStates::Open, last(SIBLINGS_MAX)));
-    let mut filter = Filter::default();
-    filter.carrying_any = vec![STOPPED, QUESTION];
-    ask.filter = filter;
+    ask.filter = Filter {
+        carrying_any: vec![STOPPED, QUESTION],
+        ..Filter::default()
+    };
     ask
 }
 
@@ -457,10 +458,11 @@ pub async fn read(
             Ok(b) => b,
             Err(o) => return (Err(o), Vec::new()),
         };
-        let mut filter = ChangeFilter::default();
-        filter.author = author.map(Author::Account);
         let ask = ChangeAsk {
-            filter,
+            filter: ChangeFilter {
+                author: author.map(Author::Account),
+                ..ChangeFilter::default()
+            },
             files: None,
             closing: true,
             siblings: Some(bound(SIBLINGS_MAX)),

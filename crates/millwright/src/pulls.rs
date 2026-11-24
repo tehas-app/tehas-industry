@@ -122,15 +122,19 @@ pub async fn factorys(site: &Arc<dyn Site>, said: &Said, login: &str) -> Result<
     Ok(Factorys { account, pulls })
 }
 
+/// One pull request's writes: the marks to put on (true) or take off, and
+/// a bare title.
+type Plan = (
+    tehas_ports::ChangeNo,
+    Vec<(tehas_ports::Mark, bool)>,
+    Option<String>,
+);
+
 /// Brings each of the factory's pull requests to the rule: its state label
 /// on, the other state labels off, an old title prefix off. One line for each
 /// write; a failed write is a line, and the rest go on.
 pub async fn keep(site: &Arc<dyn Site>, said: &Said, f: &Factorys) -> Vec<String> {
-    let mut plan: Vec<(
-        tehas_ports::ChangeNo,
-        Vec<(tehas_ports::Mark, bool)>,
-        Option<String>,
-    )> = Vec::new();
+    let mut plan: Vec<Plan> = Vec::new();
     let mut lines = Vec::new();
     for p in &f.pulls {
         let no = p.change.no.get();
@@ -286,10 +290,10 @@ pub fn checks_of(got: &Got<tehas_ports::Checks>) -> Checks {
     if c.overall == Overall::Fail || c.runs.iter().any(|r| ended(r, Conclusion::Cancelled)) {
         return Checks::Failing;
     }
-    if c.runs.iter().any(|r| match r.status {
-        CheckStatus::Done(Conclusion::Unknown) => true,
-        _ => false,
-    }) {
+    if c.runs
+        .iter()
+        .any(|r| matches!(r.status, CheckStatus::Done(Conclusion::Unknown)))
+    {
         return Checks::Unreadable;
     }
     match c.overall {
