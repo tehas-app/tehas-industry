@@ -1,5 +1,7 @@
 //! What the passes' tests share: [`Hubbed`], a `Hub` with a real board and
-//! store and nothing of the App's pages, so a pass runs without a route.
+//! store and nothing of the App's pages, so a pass runs without a route;
+//! and [`work_item`], a ticket as the board reads it for its page, from
+//! tehas's fake World.
 
 use std::sync::Arc;
 
@@ -95,4 +97,25 @@ pub(crate) fn history_lines(lines: Vec<serde_json::Value>, none: bool) -> Lines 
         cycles,
         none,
     })
+}
+
+/// Ticket `n` of `world` as the board reads it for the ticket page: its
+/// newest notes, its approvals and closes, and the changes that close it.
+pub fn work_item(world: &tehas_ports::fake::World, n: u64) -> tehas_ports::WorkItem {
+    use std::num::NonZeroU32;
+    use tehas_ports::{
+        Actor, BoardAsk, Caller, ChangeStates, Depth, HappenedKind, Scope, Site, Window,
+    };
+    let last = NonZeroU32::new(100).unwrap();
+    let mut ask = BoardAsk::new(Depth::Last { notes: last });
+    ask.history_by_kind = vec![
+        (HappenedKind::Marked, Window::Last(last)),
+        (HappenedKind::Closed, Window::Last(last)),
+    ];
+    ask.changes = Some((ChangeStates::All, Window::Last(NonZeroU32::new(5).unwrap())));
+    let site = tehas_ports::fake::FakeSite::new(world);
+    let mut board = site
+        .board(&Actor::Ours(Scope::Read), Caller::new("workshop-sync.test"))
+        .unwrap();
+    board.work_item(&world.key(n), &ask).unwrap()
 }

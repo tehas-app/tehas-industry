@@ -60,6 +60,13 @@
 //! Slice 21: `Tickets::find_marked`, and `OM`, the caller of `industry om`,
 //! which files field reports through the ticket writes; `handoff`, the
 //! reading of pi-rukas's handoff marker, which is no port marker.
+//!
+//! Slice 17, the workshop's ticket page and press: `person_site`, the site
+//! of a program that acts as the App and as its signed-in people, and
+//! `People`, the keys their user tokens are held under; a pass's `board`
+//! from `Handles`; and a person's or given credential GitHub refuses on
+//! any port is dropped at once (`Handle::exchange`), so the next handle
+//! for it answers `SignedOut` with no request.
 #![cfg_attr(
     not(test),
     expect(
@@ -121,11 +128,11 @@ pub(crate) use wire::Fault;
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
 pub use bridge::{Handles, blocking_on as blocking, off_runtime};
-pub use callers::{ENGINEER, FILE_ISSUE, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM};
+pub use callers::{ENGINEER, FILE_ISSUE, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_PAGE};
 pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
-pub use site::{Program, app_site, operator_site};
+pub use site::{People, Program, app_site, operator_site, person_site};
 
 /// Whether `text` may not go into a ticket's text or a note as it stands:
 /// it holds a marker of tehas's or industry's, in any form, which the

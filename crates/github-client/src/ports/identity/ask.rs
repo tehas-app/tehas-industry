@@ -68,7 +68,10 @@ impl Handle {
         let judged = outcome::of(answer, asked, net::now());
         if judged == Err(Outcome::SignedOut) {
             match self.cred.clone() {
-                Cred::Person(key, _) | Cred::Given(key, _, _) => self.shared.signed_out(&key),
+                Cred::Person(key, secret) => self.shared.keyring.refused(&key, secret.expose()),
+                Cred::Given(key, token, _) => {
+                    self.shared.keyring.refused(&key, token.secret.expose());
+                }
                 Cred::Ours(own) => {
                     let covers = Covers::Site(self.shared.site.clone());
                     // A token not dropped is refused again next time.
