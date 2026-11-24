@@ -3,8 +3,9 @@
 //! it: the loop sends `tehas refresh --pr N` for each [`Ask`], and the
 //! dispatcher checks the request again at the start.
 //!
-//! Pure (AGENTS.md rule 4). The caller reads the pull requests from GitHub,
-//! runs the asks, and passes the clock in.
+//! Pure (AGENTS.md rule 4). The caller reads the pull requests through the
+//! code host's port (tehas-ports' `Board::open_changes`), each as an
+//! [`Open`], runs the asks, and passes the clock in.
 //!
 //! Every managed factory is asked: `refresh-pr` is among
 //! `factory_api::NEEDED` (tehas-industry#1041), and every release that names
@@ -21,8 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use decision::Seconds;
 use factory_api::RefreshAsk;
-use queue::ticket::label::{AWAITING_MERGE, ESCALATED, NEEDS_PERSON, PLAN, REFRESHING, RUNNING};
 use serde::{Deserialize, Serialize};
+use tehas_ports::{Act, Mark, Mergeable, NotMergeable, State};
 
 /// How many asks in a row may fail at one head, one per read, before
 /// industry says so and asks only every [`RETRY_AFTER`].
@@ -44,48 +45,46 @@ pub const RECHECK: Seconds = 600;
 /// runs (tehas-industry#1042).
 pub const HOLD_WARN_AFTER: Seconds = 3_600;
 
-/// What GitHub says of a pull request's merge with its base.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mergeable {
-    Conflicting,
-    Mergeable,
-    /// GitHub computes it lazily: read again at the next read.
-    Unknown,
-}
-
-impl Mergeable {
-    /// GitHub's word. Anything else is read as not known yet.
-    pub fn from_github(word: &str) -> Mergeable {
-        match word {
-            "CONFLICTING" => Mergeable::Conflicting,
-            "MERGEABLE" => Mergeable::Mergeable,
-            _ => Mergeable::Unknown,
-        }
-    }
-}
-
-/// An issue a pull request closes, with its labels.
+/// An issue a pull request closes, with its marks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Closing {
     pub number: u64,
+    pub marks: Vec<Mark>,
+    /// Its marks by their label names, as the site spells them: what a
+    /// record's [`Open::seen`] keeps, so a record 1.x wrote reads as the
+    /// same marks. Only `seen` reads it; the rules read `marks`.
     pub labels: BTreeSet<String>,
     /// The paths its body names ([`queue::paths::paths`]).
     pub paths: Vec<String>,
 }
 
-/// One open pull request of the factory's repository, as GitHub said it.
+/// One open pull request of the factory's repository, as the scheduler
+/// reads it: the code host's `ChangeDigest` and what the read joined to it
+/// (its files, the issues it closes and their marks).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pull {
+pub struct Open {
     pub number: u64,
+    /// The branch it merges from.
+    pub branch: String,
     pub head_sha: String,
     /// Opened by the factory's own account.
     pub by_bot: bool,
     /// Its branch is in a fork.
     pub cross_repo: bool,
     pub draft: bool,
-    pub mergeable: Mergeable,
+    /// Whether it can merge now. Only `No(Conflict)` asks a refresh;
+    /// `Unknown`, while the site works it out, is neither a conflict nor
+    /// mergeable, and is read again at the next read.
+    pub merge_state: Mergeable,
+    pub marks: Vec<Mark>,
+    /// Its marks by their label names, as the site spells them, for
+    /// [`Open::seen`] alone.
     pub labels: BTreeSet<String>,
     pub closes: Vec<Closing>,
+    /// The marks of every issue in `closes` were read. One whose marks were
+    /// not is in `closes` with none: the pull request is never asked for,
+    /// and the review count reads its issue's marks as unseen.
+    pub closes_read: bool,
     /// The files it changes, as far as they were read.
     pub files: Vec<String>,
     /// Every changed file was read. A pull request with more files than
@@ -93,7 +92,7 @@ pub struct Pull {
     pub all_files: bool,
 }
 
-impl Pull {
+impl Open {
     /// The paths it changes: its files and the paths its issues' bodies
     /// name.
     pub fn paths(&self) -> Vec<String> {
@@ -105,7 +104,10 @@ impl Pull {
     }
 
     /// What a decision about it reads besides the head: whether it is a
-    /// draft, its labels and its issues' labels. A change asks again.
+    /// draft, its labels and its issues' labels, each by its label name in
+    /// sorted order, as 1.x wrote it into a record, so a record written
+    /// before the ports reads as seen for the same marks. A change asks
+    /// again.
     pub fn seen(&self) -> Vec<String> {
         let mut out: Vec<String> = self.labels.iter().map(|l| format!("pr {l}")).collect();
         if self.draft {
@@ -132,7 +134,7 @@ pub enum Outcome {
 }
 
 /// The last ask for a pull request at its head. A new head drops it; a
-/// change in what was read ([`Pull::seen`]) or its time running out
+/// change in what was read ([`Open::seen`]) or its time running out
 /// ([`decide`]) asks again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -167,7 +169,7 @@ pub type Records = BTreeMap<u64, Record>;
 pub struct Ask {
     pub pr: u64,
     pub head_sha: String,
-    /// [`Pull::seen`] when it was decided.
+    /// [`Open::seen`] when it was decided.
     pub seen: Vec<String>,
 }
 
@@ -271,7 +273,7 @@ pub struct Decision {
 /// can be compared, as an issue that names no paths is never held in the
 /// queue. A busy issue whose paths are none is passed by for the same
 /// reason.
-pub fn hold(p: &Pull, pulls: &[Pull], line: &Line) -> Option<By> {
+pub fn hold(p: &Open, pulls: &[Open], line: &Line) -> Option<By> {
     let ours = p.paths();
     if ours.is_empty() && p.all_files {
         return None;
@@ -333,25 +335,28 @@ pub struct Answer {
 /// The asks to send at `now` for one factory, from its open `pulls` and
 /// the `records` of earlier asks.
 ///
-/// A pull request is asked for when GitHub says it conflicts, it is the
+/// A pull request is asked for when the code host says it conflicts (a
+/// merge state of `No(Conflict)`; `Unknown` is not), every issue it closes
+/// was read with its marks, it is the
 /// bot's own from a branch in the repository, it closes exactly one issue,
 /// and no other open pull request closes that issue. The branch's name is
 /// not read: a cycle's `finish/issue-<n>` draft or `lean/issue-<n>` is
-/// asked for as `feature/issue-<n>` is, as the factory's own scan did. The issue carries `tehas:awaiting-merge` or, after a handoff,
-/// `needs-human-attention`. Not while a refresh works on it, nor while the
+/// asked for as `feature/issue-<n>` is, as the factory's own scan did. The
+/// issue carries `State::AwaitingMerge` or, after a handoff,
+/// `State::NeedsPerson`. Not while a refresh works on it, nor while the
 /// issue runs, is escalated or is planned: the factory drops a request for
 /// those at the start, so asking would only be declined. It checks the rest
 /// (a draft among them) and declines with its reason. Nor while [`hold`]
 /// holds it for `line`: it is then in [`Decision::held`].
 ///
 /// A record holds while the pull request is open at the same head. A
-/// change in [`Pull::seen`] asks again at once. Otherwise a written or
+/// change in [`Open::seen`] asks again at once. Otherwise a written or
 /// declined ask is made again after [`RECHECK`], and a failed one at the
 /// next read, or after [`RETRY_AFTER`] once it failed [`RETRIES`] times. A
 /// record from later than `now` is due, so a clock set back never stops the
 /// asks.
-pub fn decide(pulls: &[Pull], records: &Records, line: &Line, now: Seconds) -> Decision {
-    let open: BTreeMap<u64, &Pull> = pulls.iter().map(|p| (p.number, p)).collect();
+pub fn decide(pulls: &[Open], records: &Records, line: &Line, now: Seconds) -> Decision {
+    let open: BTreeMap<u64, &Open> = pulls.iter().map(|p| (p.number, p)).collect();
     let mut records: Records = records
         .iter()
         .filter(|(n, r)| open.get(n).is_some_and(|p| p.head_sha == r.head_sha))
@@ -411,8 +416,13 @@ fn due(r: &Record, now: Seconds) -> bool {
     r.at > now || now - r.at >= after
 }
 
-fn askable(p: &Pull, closers: &BTreeMap<u64, u32>) -> bool {
-    if p.mergeable != Mergeable::Conflicting || !p.by_bot || p.cross_repo || p.head_sha.is_empty() {
+fn askable(p: &Open, closers: &BTreeMap<u64, u32>) -> bool {
+    if p.merge_state != Mergeable::No(NotMergeable::Conflict)
+        || !p.by_bot
+        || p.cross_repo
+        || p.head_sha.is_empty()
+        || !p.closes_read
+    {
         return false;
     }
     let [issue] = p.closes.as_slice() else {
@@ -421,20 +431,25 @@ fn askable(p: &Pull, closers: &BTreeMap<u64, u32>) -> bool {
     if closers.get(&issue.number) != Some(&1) {
         return false;
     }
-    !p.labels.contains(REFRESHING)
-        && [AWAITING_MERGE, NEEDS_PERSON]
-            .iter()
-            .any(|l| issue.labels.contains(*l))
-        && ![RUNNING, ESCALATED, PLAN]
-            .iter()
-            .any(|l| issue.labels.contains(*l))
+    let has = |marks: &[Mark], m: Mark| marks.contains(&m);
+    !has(&p.marks, Mark::State(State::Refreshing))
+        && [State::AwaitingMerge, State::NeedsPerson]
+            .into_iter()
+            .any(|st| has(&issue.marks, Mark::State(st)))
+        && ![
+            Mark::State(State::Running),
+            Mark::State(State::Escalated),
+            Mark::Act(Act::Plan),
+        ]
+        .into_iter()
+        .any(|m| has(&issue.marks, m))
 }
 
 /// What the factory's answers make of `records`, at `now`, and the lines
 /// to warn with. An answer for a pull request at another head than the
 /// record's starts a new record; one at the same head keeps its
 /// [`Record::since`], unless the ask before it failed. Failed asks count in a row only at the same
-/// [`Pull::seen`], and warn once, at the [`RETRIES`]th.
+/// [`Open::seen`], and warn once, at the [`RETRIES`]th.
 pub fn settle(records: &Records, answers: &[Answer], now: Seconds) -> (Records, Vec<String>) {
     let mut records = records.clone();
     let mut warnings = Vec::new();

@@ -21,8 +21,10 @@ pub(crate) const WORKSHOP_SIGN_IN: Caller = Caller::new("workshop.sign-in");
 pub(crate) const WIZARD: Caller = Caller::new("wizard.ticket");
 /// The concierge's gate and its tools' reads, anonymous.
 pub(crate) const CONCIERGE: Caller = Caller::new("concierge.gate");
-/// industry-loop's poll of the factories' queues and reviews.
-pub(crate) const LOOP: Caller = Caller::new("industry-loop.poll");
+/// industry-loop's poll of the factories' queues and reviews. Public
+/// because the loop names no adapter: main.rs hands it this name, so the
+/// meter's rows keep one spelling.
+pub const LOOP: Caller = Caller::new("industry-loop.poll");
 /// industry's om findings.
 pub(crate) const OM: Caller = Caller::new("industry.om");
 /// A host command: a factory's creation, adoption or settings pull.
