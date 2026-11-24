@@ -507,67 +507,63 @@ async fn a_search_that_fails_files_nothing_and_says_it_once() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_component_the_app_cannot_reach_is_said_once_and_its_proposals_are_not_searched() {
+async fn a_component_the_app_cannot_reach_holds_every_proposal_of_the_pass() {
     // pi's repository answers as one the App is not installed on, or not
     // granted: its token is not minted, `Forbidden`. (No installation is
     // `NotFound`, which the binary's `check` meets on GitHub's stand-in.)
-    {
-        let fault = Fault::Forbidden;
-        let dir = TestDir::new("engineer-findings-unreached");
-        let mut s = store(&dir);
-        let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
-        let w = backlog_world(0);
-        let m = model(json!([
-            {"title": "Docker pull times out", "body": "Both.", "component": "tehas",
-             "severity": "high", "search": "docker pull"},
-            {"title": "Lint step fails", "body": "Again.", "component": "pi",
-             "severity": "low", "search": "lint step"},
-            {"title": "Runner drops tools", "body": "Again.", "component": "pi",
-             "severity": "low", "search": "runner tools"},
-        ]));
-        let pi = sites::world(NOW)
-            .named("acme/pi")
-            .ticket(4, |t| t.title("Lint step fails").closed(CloseReason::Done));
-        let mut t = with_backlog(&f, sites::site(&w));
-        t.components = vec![
-            components_sites().remove(0),
-            (
-                "acme/pi".to_owned(),
-                sites::faulty(&pi, Op::Tickets(TicketsOp::Search), fault),
-            ),
-        ];
-        let d = findings::pass(&mut s, &t, &m, 1_000_000, NOW, &Said::default())
-            .await
-            .unwrap();
-        // Said once, named, for the pass.
-        assert_eq!(d.notices.len(), 1, "{fault:?}: {d:?}");
-        assert!(
-            d.notices[0].starts_with("component pi (acme/pi) not searched this pass: the search: "),
-            "{d:?}"
-        );
-        // pi's proposals are not searched, never filed as if nothing held
-        // them; tehas's is searched where it can be and filed.
-        assert_eq!(d.filed, 1, "{d:?}");
-        let not: Vec<&String> = d
-            .failed
-            .iter()
-            .filter(|l| l.starts_with("not searched: "))
-            .collect();
-        assert_eq!(not.len(), 2, "{d:?}");
-        assert!(
-            not[0]
-                .starts_with("not searched: Lint step fails: component pi's repository acme/pi: "),
-            "{d:?}"
-        );
-        let titles: Vec<String> = writes(&w)
-            .into_iter()
-            .filter_map(|x| match x {
-                Write::FileTicket(new) => Some(new.title),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(titles, ["Docker pull times out"], "{fault:?}");
-    }
+    let dir = TestDir::new("engineer-findings-unreached");
+    let mut s = store(&dir);
+    let f = FakeFactory::with(vec![stopped(7, NOW - 600)]);
+    // An open finding of the same title in the backlog: even its comment
+    // is held.
+    let w = backlog_world(0).ticket(21, |t| t.title("Image pulls hang"));
+    let m = model(json!([
+        {"title": "Docker pull times out", "body": "Both.", "component": "tehas",
+         "severity": "high", "search": "docker pull"},
+        {"title": "Lint step fails", "body": "Again.", "component": "pi",
+         "severity": "low", "search": "lint step"},
+        {"title": "Image pulls hang", "body": "Again.", "component": "tehas",
+         "severity": "low", "search": "image pulls"},
+    ]));
+    let pi = sites::world(NOW)
+        .named("acme/pi")
+        .ticket(4, |t| t.title("Lint step fails").closed(CloseReason::Done));
+    let mut t = with_backlog(&f, sites::site(&w));
+    t.components = vec![
+        components_sites().remove(0),
+        (
+            "acme/pi".to_owned(),
+            sites::faulty(&pi, Op::Tickets(TicketsOp::Search), Fault::Forbidden),
+        ),
+    ];
+    let d = findings::pass(&mut s, &t, &m, 1_000_000, NOW, &Said::default())
+        .await
+        .unwrap();
+    // One named notice for the pass.
+    let held = d.held.clone().unwrap_or_default();
+    assert!(
+        held.starts_with(
+            "not searched this pass, every proposal held: component pi (acme/pi): the search: "
+        ),
+        "{d:?}"
+    );
+    // Every proposal held and said, whatever its component: none filed,
+    // none commented on, none dropped as if it had no hit.
+    assert_eq!((d.filed, d.commented, d.dropped), (0, 0, 0), "{d:?}");
+    assert_eq!(
+        d.failed,
+        [
+            "not searched: Docker pull times out: held",
+            "not searched: Lint step fails: held",
+            "not searched: Image pulls hang: held",
+        ],
+        "{d:?}"
+    );
+    assert!(writes(&w).is_empty(), "{:?}", writes(&w));
+    // The cursor stays: the cycles are read again once pi answers.
+    assert_eq!(s.findings_cursor("tehas").unwrap(), None);
+    let passes = s.findings_passes().unwrap();
+    assert_eq!(passes.len(), 1);
 }
 
 #[tokio::test(flavor = "current_thread")]

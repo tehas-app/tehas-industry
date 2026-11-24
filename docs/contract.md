@@ -1245,8 +1245,20 @@ changes:
 | A text holding one of the factory's markers | behaviour | Operators and the engineer. A finding (its title or its filed text) or a comment whose text holds a marker of tehas or industry, in any form (`ports::holds_marker`, the adapter's own check), is refused before any request: no search, no label, no write. `file-issue` exits 65 (`file_issue::MARKER`, the code of a body that holds a token) and says the body holds a marker; the engineer's pass says it among its failures. The adapter writes markers alone |
 | The words of a failure | log line | Operators. GitHub's own text is our words: `<repository>: the search: <outcome>`, `the filing: <outcome>`, `the label <name>: <outcome>`, and the visibility notice names why the facts did not read |
 | The engineer's searches of the components | behaviour | Operators. Each component's repository is searched on its own site, which mints an agent token over that repository alone, where one token over the owner's repositories searched them all; the searches spend GitHub's GraphQL budget. A failed filing says `file: <why>` or `comment on #<n>: <why>`, where it said `file-issue exited <n>: <why>` |
-| A component's repository the App is not installed on | behaviour | Operators. In 1.x the backlog's token searched every component's repository, and GitHub's search let it read a public upstream repository the App was not installed on. Now each repository needs a token of its own, so such a repository is not searched. It is never silent: `industry-engineer check` reads each component's repository once and names one the App cannot read (`factory <f> component <c> (<repo>) cannot be read by the App (<why>): its findings are not searched there`), and a pass whose search meets one (no site, `NotFound` or `Forbidden`) says it once (`<f>: findings: component <c> (<repo>) not searched this pass: <why>`), searches it no more that pass, and reports each proposal about that component as `not searched: <title>: ..`, never filed as one with no hit. A proposal about another component is searched in the backlog and the repositories that answer |
+| A component's repository the App cannot read | behaviour | Operators. Never silent: `industry-engineer check` reads each component's repository once and names one the App cannot read (`factory <f> component <c> (<repo>) cannot be read by the App (<why>): its findings are not searched there`). A pass whose search meets one (no site, `NotFound` or `Forbidden`) holds every proposal of the pass, whatever its component: none is filed or commented on, the pass says so once (`<f>: findings held: not searched this pass, every proposal held: component <c> (<repo>): <why>`), each proposal is said as `not searched: <title>: held`, the pass fails, and the cursor stays, so those cycles are read and put to the model again once the repository answers. See the departure below |
 | A component left out of `MW_COMPONENTS` | behaviour | Operators. A component whose name is left out (the row on a label that can be no mark's name) is no component at all: its repository is not searched by `file-issue search` or by the engineer, where 1.x searched it. A finding already filed there is not seen, so a duplicate may be filed in the backlog |
+
+**Departure from 1.x: the engineer's reach into the components' repositories
+(the lead's ruling on #1704).** In 1.x the cycle findings searched every
+component's repository with the backlog's one token, and GitHub's search let
+that token read a public repository the App is not installed on, such as an
+upstream project. In 2.0 each component's repository is searched on a site of
+its own, with an agent token minted over that repository alone (least
+privilege), so a repository the App is not installed on, or not granted, is
+not searched at all. This is kept on purpose, not a gap to close: install the
+App on the component's repository, or leave the component out of
+`MW_COMPONENTS`, to have its findings filed again. Until one of those is done,
+every pass of that factory holds its findings, as the row above says.
 
 No public name of the surface changes. `file_issue::Tracker`,
 `file_issue::is_private` and the engineer's `findings::Tracks` go; they

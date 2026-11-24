@@ -416,15 +416,13 @@ pub struct Done {
     pub filed: usize,
     pub commented: usize,
     pub dropped: usize,
-    /// Why no pass ran, when none did.
+    /// Why no pass ran, when none did, or why its proposals were held.
     pub held: Option<String>,
     /// What failed in the filing, one line each. The cursor still moves:
-    /// the cycles were read. A proposal about a component whose
-    /// repository could not be searched is one, `not searched: ..`.
+    /// the cycles were read. When a component's repository could not be
+    /// searched, every proposal is one, `not searched: <title>: held`,
+    /// with `held` naming the repository, and the cursor stays.
     pub failed: Vec<String>,
-    /// What the pass says once: each component's repository the App could
-    /// not search, and why.
-    pub notices: Vec<String>,
 }
 
 /// One factory's pass at `now`. A factory that has nowhere to file, or whose
@@ -544,6 +542,11 @@ pub async fn pass<A: FactoryReads>(
     let mut hits = Vec::new();
     let mut unreached: Vec<(String, String)> = Vec::new();
     for p in &proposals {
+        // One repository the App cannot reach holds the whole pass: no
+        // search after it is of use.
+        if !unreached.is_empty() {
+            break;
+        }
         hits.push(
             match search(&gh, filing, &p.search, &p.title, &mut unreached).await {
                 Ok(h) => Some(h),
@@ -554,35 +557,34 @@ pub async fn pass<A: FactoryReads>(
             },
         );
     }
-    // A component whose repository was not searched: said once, and each
-    // proposal about it is not searched, never taken as one with no hit.
-    for (repo, why) in &unreached {
-        let names: Vec<&str> = filing
-            .components
+    // A component's repository the App cannot reach holds every proposal
+    // of the pass, whatever its component: a finding held only there
+    // would not be seen, so none is filed or commented on as if it had
+    // no hit. Said once, each proposal reported not searched, and the
+    // cursor kept, so the cycles are read again once it answers.
+    if !unreached.is_empty() {
+        let said: Vec<String> = unreached
             .iter()
-            .filter(|(_, r)| r.as_deref() == Some(repo.as_str()))
-            .map(|(n, _)| n.as_str())
+            .map(|(repo, why)| {
+                let names: Vec<&str> = filing
+                    .components
+                    .iter()
+                    .filter(|(_, r)| r.as_deref() == Some(repo.as_str()))
+                    .map(|(n, _)| n.as_str())
+                    .collect();
+                format!("component {} ({repo}): {why}", names.join(" "))
+            })
             .collect();
-        done.notices.push(format!(
-            "component {} ({repo}) not searched this pass: {why}",
-            names.join(" ")
+        done.held = Some(format!(
+            "not searched this pass, every proposal held: {}",
+            said.join("; ")
         ));
-    }
-    for (p, hit) in proposals.iter().zip(hits.iter_mut()) {
-        let repo = filing
-            .components
+        done.failed = proposals
             .iter()
-            .find(|(n, _)| *n == p.component)
-            .and_then(|(_, r)| r.as_deref());
-        let Some((repo, why)) = repo.and_then(|r| unreached.iter().find(|(u, _)| u == r)) else {
-            continue;
-        };
-        if hit.take().is_some() {
-            done.failed.push(format!(
-                "not searched: {}: component {}'s repository {repo}: {why}",
-                p.title, p.component
-            ));
-        }
+            .map(|p| format!("not searched: {}: held", p.title))
+            .collect();
+        store.record_findings(name, &done, None, now)?;
+        return Ok(done);
     }
     let stack: Vec<String> = filing
         .components

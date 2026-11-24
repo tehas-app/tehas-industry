@@ -571,9 +571,6 @@ async fn findings_pass(
                     target.name, d.read, d.filed, d.commented, d.dropped
                 ),
             }
-            for n in &d.notices {
-                eprintln!("industry-engineer: {}: findings: {n}", target.name);
-            }
             for e in &d.failed {
                 eprintln!("industry-engineer: {}: findings: {e}", target.name);
             }
