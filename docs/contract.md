@@ -1654,6 +1654,38 @@ testing's shared fake GitHub of the host's commands (`fake_github_app`)
 goes: the tests read from tehas's fake site over a `World`, and the App's
 login is asked through `Runner::app_login`. No `factory-api` item
 changes, so the end-to-end tests are not affected.
+### The millwright reaches a factory through factory-api's handle
+
+`scripts/factory`'s tehas adapter runs the factory's own commands (`status`,
+`status --json`, `history`, `history <issue>`, `disk`, the sweep's status
+and history, `park-evidence`'s runs, `titles`' features and `eras`'
+history) through factory-api's `Factory` handle over the millwright's own
+ssh `Backend` (I6, the millwright part), as industry and fleet do. The
+command line on the host is the same: `ssh` to `MW_SSH_USER` at
+`MW_SSH_HOST`, `source ~/tehas/env.sh; tehas/bin/tehas <args>`, the same
+arguments, each now single-quoted for the far side's shell
+(`factory_api::factory::quote`), so a word reaches tehas whole. The GAP reads of the factory's files (`decisions`, `follow`,
+`clean`, the sweep's held issues, `park-evidence`'s workspace sections,
+`eras`' images) are shell lines over the same login, as before. Settings
+are read as before, so every adapter file loads unchanged. What a reader
+can see:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| An issue number past `ISSUE_MAX` | behaviour | Operators and the millwright's agent. `history <n>` and `park-evidence <n>` with a number past 999999999 exit 64, `millwright: not an issue number tehas takes: <n>`, and nothing reaches the host; 1.x sent the number on to tehas. `park-evidence` refuses it before its first section |
+| `status` and `status --json` | behaviour | Operators and the millwright's agent. The factory's answer is read whole, within the adapter's bound for a read (300 s), and then printed, where 1.x streamed it with no bound. An answer is tehas's exit 0 or 3 (fail or stale): `status --json` prints the object and exits with tehas's code, `status` prints the text and exits 0, or 1 for the 3, as before. A command that gave no answer (tehas failed, ssh did not reach the host, the bound ran out) prints nothing on stdout, says why on stderr and exits 1, where 1.x printed what had come, a cut object among it, and `status --json` exited with ssh's or tehas's code (255 for a host ssh did not reach). The command no longer reads the caller's standard input |
+| `eras` with a history that does not read | output | The millwright's agent. One line on stderr, `millwright: eras: <why>`, before exit 1, where 1.x exited 1 with nothing more said |
+
+Three public names are added to `api/surface-1.0.txt`, none changed or
+removed: `factory_api::factory::Factory::status_text` and
+`Factory::history`, over builders factory-api had already, and
+`factory_api::factory::quote`, the one shell quoter, moved from
+`provision::create::quote`, which the list did not hold. Millwright's
+`tehas_on_host` and `history_issue_line` go, internal. The end-to-end
+tests use only `Api`, `LimitSet`, `LimitShow` and `LimitState`, all
+unchanged, so they are not affected. Fleet's `Ssh` backend quotes each
+argument of `tehas` the same way (`fleet/src/report.rs`); the command it
+runs on the host is otherwise the same.
 
 ### Decided, and not made yet
 
