@@ -123,13 +123,14 @@ fn output<R: Runner>(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// What industry reads its own releases with: none when the release
-/// repository is public, else a token of its app's installation on the
-/// releases' owner that can read code and nothing else. `app_id` is `[github] app_id`;
-/// the key is in the shared secrets (`INDUSTRY_GITHUB_APP_KEY`).
-pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<Option<String>, String> {
+/// What industry reads its own releases and its skills repositories as:
+/// its App, whose key is in the shared secrets (`INDUSTRY_GITHUB_APP_KEY`),
+/// `app_id` being `[github] app_id`. Each read is by the reader's rule
+/// (`provision::github`): with no credential for a public repository,
+/// else a token that reads code over that one repository alone.
+pub fn github_reach(tokens: &str, app_id: u64) -> Result<provision::github::Reach, String> {
     let app = github_client::app::App::from(app_id, &settings::app_key(tokens)?)?;
-    provision::github::release_token(r, &app, provision::layout::release::REPO)
+    Ok(provision::github::Reach::App(app))
 }
 
 /// A folder removed when the upgrade returns, whichever way.
@@ -325,7 +326,7 @@ pub fn run<R: Runner>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let token = github_token(r, &tokens, app_id)?;
+    let reach = github_reach(&tokens, app_id)?;
     // Unreadable settings only mean no skills to compare, as before.
     let skills_changed = loaded
         .as_ref()
@@ -333,10 +334,8 @@ pub fn run<R: Runner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => {
-            provision::github::latest_release(r, provision::layout::release::REPO, token.as_deref())
-                .map_err(|e| format!("the newest release: {e}"))?
-        }
+        None => provision::github::latest_release(r, provision::layout::release::REPO, &reach)
+            .map_err(|e| format!("the newest release: {e}"))?,
     };
     let older = newer(&tag, current)?;
     // A change of `[[skills]]` takes effect on the next upgrade, which may
@@ -401,7 +400,7 @@ pub fn run<R: Runner>(
         &tag,
         &provision::layout::release::files(&tag, arch),
         &work,
-        token.as_deref(),
+        &reach,
     )
     .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
@@ -449,15 +448,8 @@ pub fn run<R: Runner>(
     let fetched = if s.skills.is_empty() {
         Vec::new()
     } else {
-        // Each repository is read with a token of the app's installation on
-        // its owner.
-        let app = settings::app_key(&tokens)
-            .and_then(|k| github_client::app::App::from(app_id, &k))
-            .map_err(|e| format!("{e}\nnothing was changed"))?;
-        let mint = |repo: &str| {
-            provision::github::mint_read(r, &app, repo).map_err(|e| format!("skills {repo}: {e}"))
-        };
-        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), &mint, say)
+        // Each repository is read as the App, by the reader's rule.
+        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), &reach, say)
             .map_err(|e| format!("{e}\nnothing was changed"))?;
         let release = skill_repos::release_skills(&new.join("skills"))
             .map_err(|e| format!("{tag}'s skills: {e}\nnothing was changed"))?;
