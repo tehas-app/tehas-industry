@@ -16,6 +16,7 @@
 use factory_api::{Cycle, CycleKind, Planning, Running};
 use queue::ticket::Ticket;
 use serde::Serialize;
+use tehas_ports::{ChangeDigest, ChangeState};
 
 /// The stages, left to right: the factory dashboard's, with its Building
 /// named Production. The key is the stage's colour on the page.
@@ -94,14 +95,43 @@ pub struct Place {
     pub ahead: Vec<u64>,
 }
 
-/// The ticket's pull request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pr {
-    pub number: u64,
-    pub url: String,
-    pub merged_by: Option<String>,
-    /// Unix seconds.
-    pub merged_at: Option<i64>,
+/// The ticket's pull request: a change that closes it, as the board read
+/// it, or one the factory's history names, by its number and address
+/// alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change<'a> {
+    Read(&'a ChangeDigest),
+    Named { number: u64, url: &'a str },
+}
+
+impl Change<'_> {
+    pub fn number(&self) -> u64 {
+        match self {
+            Change::Read(c) => c.no.get(),
+            Change::Named { number, .. } => *number,
+        }
+    }
+
+    pub fn url(&self) -> &str {
+        match self {
+            Change::Read(c) => c.link.as_str(),
+            Change::Named { url, .. } => url,
+        }
+    }
+
+    /// Who merged it, if the site says, and when, in Unix seconds: None
+    /// while it is not known to be merged.
+    fn merged(&self) -> Option<(Option<&str>, i64)> {
+        match self {
+            Change::Read(c) => match &c.state {
+                ChangeState::Merged { at, by, .. } => {
+                    Some((by.as_ref().map(|a| a.login.as_str()), at.secs()))
+                }
+                _ => None,
+            },
+            Change::Named { .. } => None,
+        }
+    }
 }
 
 /// What the line is drawn from. Each `Option` is none when it was not read
@@ -125,7 +155,7 @@ pub struct Facts<'a> {
     pub turn: Option<&'a Planning>,
     /// Its lines of `tehas history --json --issue N`, oldest first.
     pub history: Option<&'a [Cycle]>,
-    pub pr: Option<&'a Pr>,
+    pub pr: Option<Change<'a>>,
     pub milestone: Option<&'a str>,
     /// Tokens the gateway counted for it, input and output together.
     pub tokens: Option<u64>,
@@ -416,11 +446,11 @@ impl Read<'_> {
     }
 }
 
-fn pr_link(pr: &Pr, pre: &str, post: &str) -> Part {
+fn pr_link(pr: &Change<'_>, pre: &str, post: &str) -> Part {
     Part::Link {
         pre: pre.to_owned(),
-        text: format!("#{}", pr.number),
-        href: pr.url.clone(),
+        text: format!("#{}", pr.number()),
+        href: pr.url().to_owned(),
         post: post.to_owned(),
     }
 }
@@ -501,7 +531,7 @@ pub fn line(f: &Facts<'_>) -> Line {
         }
         Ticket::InReview => {
             let mut row = vec![what("Waiting for a person to merge")];
-            if let Some(pr) = f.pr {
+            if let Some(pr) = &f.pr {
                 row.push(pr_link(pr, "", " is ready for review"));
             }
             Line {
@@ -690,10 +720,10 @@ fn stopped(r: &Read<'_>) -> Line {
 fn shipped(r: &Read<'_>) -> Line {
     let f = r.f;
     let mut first = vec![what("Shipped")];
-    if let Some(pr) = f.pr {
+    if let Some(pr) = &f.pr {
         let by = pr
-            .merged_by
-            .as_deref()
+            .merged()
+            .and_then(|(by, _)| by)
             .map(|b| format!(" by {b}"))
             .unwrap_or_default();
         first.push(pr_link(pr, "merged ", &by));
@@ -723,7 +753,9 @@ fn shipped(r: &Read<'_>) -> Line {
     if !second.is_empty() {
         rows.push(second);
     }
-    let when = f.pr.and_then(|p| p.merged_at).or(f.closed_at);
+    let when =
+        f.pr.and_then(|p| p.merged().map(|(_, at)| at))
+            .or(f.closed_at);
     let under = Fact {
         at: when,
         ..Fact::default()
@@ -767,7 +799,7 @@ pub fn place_of(order: &queue::Order, view: &queue::View, n: u64) -> Option<Plac
 
 /// A pull request from its address on GitHub, as `tehas history` names it
 /// (`https://github.com/<owner>/<repo>/pull/<n>`); None for any other.
-pub fn pr_of_url(url: &str) -> Option<Pr> {
+pub fn pr_of_url(url: &str) -> Option<Change<'_>> {
     let rest = url.strip_prefix("https://github.com/")?;
     let parts: Vec<&str> = rest.split('/').collect();
     let [owner, repo, "pull", n] = parts.as_slice() else {
@@ -782,10 +814,8 @@ pub fn pr_of_url(url: &str) -> Option<Pr> {
     if !named(owner) || !named(repo) || !digits || n.starts_with('0') {
         return None;
     }
-    Some(Pr {
+    Some(Change::Named {
         number: n.parse().ok()?,
-        url: url.to_owned(),
-        merged_by: None,
-        merged_at: None,
+        url,
     })
 }

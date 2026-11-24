@@ -94,6 +94,8 @@ const GATE_KEY: &str = "INDUSTRY_WORKSHOP_GATE_KEY";
 const LISTEN_ENV: &str = "INDUSTRY_WORKSHOP_LISTEN";
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(20);
 const ANSWER_MAX: usize = 4 << 20;
+/// The user agent the ticket pages' site sends.
+const TICKETS_AGENT: &str = "tehas-industry-workshop";
 
 struct Serve {
     repo: PathBuf,
@@ -385,6 +387,10 @@ struct Ready {
     factories: Vec<ReadyFactory>,
     shift: Shift,
     gh: Gh,
+    /// The App, for the ticket pages' sites (tehas's ports), and the API
+    /// root they reach when the command line names one.
+    app: github_client::app::App,
+    github_api: Option<String>,
     gate: Gate,
     /// Whether industry.toml has `[archive]`: the gate's `factory history
     /// <p>` refuses without one, so the achievements history is read only
@@ -671,10 +677,11 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         return Err(problems);
     }
     let gate = Gate::ssh(&s.secrets.join(GATE_KEY), &s.gate);
-    let mut gh = Gh::new(github_client::app::App {
+    let app = github_client::app::App {
         id: app_id,
         pem: pem.unwrap_or_default(),
-    });
+    };
+    let mut gh = Gh::new(app.clone());
     if let Some(api) = &s.github_api {
         gh = gh.with_api(api);
     }
@@ -699,6 +706,8 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         obeya,
         concierge,
         gh,
+        app,
+        github_api: s.github_api.clone(),
         shift,
         workshop,
         known,
@@ -924,6 +933,28 @@ async fn serve(s: Serve) -> ExitCode {
         app.obeya_with(o);
         tokio::spawn(Arc::clone(&app).keep_fragments());
     }
+    // Each factory's ticket pages read and press through tehas's ports, on
+    // a site of its repository; the people signed in are held once for all.
+    let people = github_client::ports::People::new();
+    let mut ticket_sites = BTreeMap::new();
+    for (w, _) in &watched {
+        match github_client::ports::person_site(
+            TICKETS_AGENT,
+            &w.repo,
+            r.app.clone(),
+            r.github_api.as_deref(),
+            None,
+            &people,
+        ) {
+            Ok(site) => {
+                ticket_sites.insert(w.name.clone(), site);
+            }
+            Err(e) => {
+                eprintln!("industry-workshop: {}: the ticket pages' site: {e}", w.name);
+                return ExitCode::from(78);
+            }
+        }
+    }
     app.keep_tickets(
         watched
             .iter()
@@ -935,7 +966,8 @@ async fn serve(s: Serve) -> ExitCode {
                 machine: machines.get(&w.name).cloned().unwrap_or_default(),
             })
             .collect(),
-        Arc::clone(&gh) as Arc<dyn workshop_sync::ports::Issues>,
+        ticket_sites,
+        Some(people),
     );
     app.keep_floor(Arc::new(watch::GateFloor {
         gate: gate.clone(),

@@ -31,6 +31,9 @@ struct Ring {
     given: HashMap<PersonKey, (Token, Scope)>,
     deploy: HashMap<PersonKey, DeployCredential>,
     told: HashSet<PersonKey>,
+    /// The person's token GitHub refused last, by key: handed in again, it
+    /// is no new sign-in.
+    refused: HashMap<PersonKey, Secret>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -54,7 +57,16 @@ impl Keyring {
     pub(crate) fn person(&self, key: PersonKey, login: &str, token: Secret) {
         let mut ring = lock(&self.inner);
         ring.told.remove(&key);
+        ring.refused.remove(&key);
         ring.persons.insert(key, (login.to_owned(), token));
+    }
+
+    /// Whether `token` is the one GitHub refused last under `key`.
+    pub(crate) fn refused(&self, key: &PersonKey, token: &str) -> bool {
+        lock(&self.inner)
+            .refused
+            .get(key)
+            .is_some_and(|s| s.expose() == token)
     }
 
     /// A token handed in for `Actor::Given`, and the scope it was minted
@@ -103,7 +115,11 @@ impl tehas_ports::Keyring for Keyring {
                 return;
             }
             ring.given.remove(key);
-            ring.persons.remove(key).map(|(login, _)| login)
+            let person = ring.persons.remove(key);
+            person.map(|(login, secret)| {
+                ring.refused.insert(key.clone(), secret);
+                login
+            })
         };
         (self.signed_out)(key, login.as_deref());
     }

@@ -1317,6 +1317,36 @@ Both enums are `#[non_exhaustive]`. What that changes:
 No name leaves the surface. `variant factory::QuestionKind::Unknown` is
 added to it.
 
+### The ticket page reads and presses through tehas's ports
+
+The workshop's ticket page, Obeya's ticket answer and the assistant's
+ticket reads read one ticket through tehas's ports (I4 slice 17):
+`Board::work_item`, as the factory's account narrowed to reads, with the
+ticket's newest 100 notes, its approvals and its closes in a window of
+100 each, and the five changes that close it in any state. A press, a
+close and a logbook entry are written with `TicketWrites::apply` as the
+person who pressed (`Actor::Person`), their user token held for them by
+the site; whether the number a duplicate names is a ticket is
+`Tickets::what_is`. main.rs builds one site a factory
+(`github_client::ports::person_site`), its people held once for all
+(`People`). What going through the ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The words of a failed read or press | page, log line | People and operators. A ticket that could not be read, or a press GitHub did not take, says it in our words (`GitHub could not be reached just now`, `GitHub's budget for this is spent until 14:05 UTC`, `GitHub does not allow this here`), never GitHub's text |
+| A token GitHub no longer takes, on a press | behaviour | People. As in 1.x, the press answers 401 `sign in first` and the person's sessions end everywhere; now that is read from the press's `Outcome::SignedOut`, never from GitHub's words. The site drops the token, so a session that still holds it presses nothing more, with no request, until the person signs in again. The wizard's and Obeya's walk routes end the sessions on their reply's sign-out, no longer on its status |
+| A press cut part way | behaviour, chat | People. Before, a press whose comment was posted and whose labels or close then failed answered 502 and was kept nowhere. Now the press's note stays in the chats about the ticket, said with `(cut short)` and logged at the note's address, nothing waits as pending, and it answers 502 with what stopped it, so the person sees the note in the logbook and presses again |
+| The first view of a ticket | page | People. It is drawn from the ticket as a page last read it, of any age, no longer from the sync's copy of the issue: a ticket no page has read yet has no first view, and the page waits for the full one. The sync reads the queue through the board at I4 slice 18, and the first view comes from it again then |
+| The pull requests a page reads of a ticket | behaviour | People. The five newest that close it, open first, in any state, as 1.x read five. More than five open ones fail the ticket's read (`Unread(Cut)`, the ports' rule that a list past its bound is never short), where 1.x took the first five |
+| A note too large to read whole | behaviour | People. The ticket's read fails (`Unread(TooLarge)`), where 1.x showed the note as GitHub gave it |
+| The logbook's entry ids | page | Obeya and the page's script. An entry's id is its comment's id as the site names it: on GitHub the comment's number, as before. A comment GitHub gave no address for is no longer named by its place |
+| The millwright's ask and acts on Obeya's ticket answer | behaviour | Obeya. They are read from the markers the adapter reads out of each comment: the millwright's first marker for the ticket, wherever it stands in the comment, where 1.x took an ask only from a marker on the comment's first line. A millwright's marker that does not read is an act said as a comment, never an ask |
+
+No public name of the surface changes. `ports::Issues`, `ISSUE_QUERY`,
+`Gh::issue`, `Gh::write_step` and `progress::Pr` go; they are in
+`retired.names`. No `factory-api` item changes, so the end-to-end tests
+are not affected.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

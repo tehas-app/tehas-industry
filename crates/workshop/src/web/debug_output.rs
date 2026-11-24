@@ -138,7 +138,7 @@ impl App {
         let at = now();
         let states = if history.is_empty() {
             let (waits, unnamed, _) = self.waits_of(f, n);
-            let now_is = ticket_chat::state(&issue, setup.managed(), &waits, unnamed);
+            let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
             vec![flow::state_now(at, rules::kind(&now_is))]
         } else {
             flow::state_events(&history)

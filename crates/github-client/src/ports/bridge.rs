@@ -112,6 +112,11 @@ impl Handles {
     pub fn identity(&self, by: &Actor) -> Got<Box<dyn Identity + Send>> {
         self.site.identity(by, self.caller)
     }
+
+    /// A board handle for `by`.
+    pub fn board(&self, by: &Actor) -> Got<Box<dyn Board + Send>> {
+        self.site.board(by, self.caller)
+    }
 }
 
 /// `ports::blocking` for a consumer: runs `pass` on tokio's blocking pool

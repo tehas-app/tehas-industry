@@ -1707,3 +1707,27 @@ async fn a_persons_and_a_given_actors_writes_carry_their_own_credential() {
     );
     assert_eq!(r.fake.mints(), 0, "the factory's token is never minted");
 }
+
+/// A person's token GitHub no longer takes, met on any port, is dropped
+/// at once (slice 17): the handle that met it answers `SignedOut`, and the
+/// next handle made for that person answers it too, with no request.
+#[test]
+fn a_persons_refused_token_is_dropped_and_the_next_handle_sends_nothing() {
+    use tehas_ports::Keyring as _;
+    let person = PersonKey::new("workshop:janit");
+    let (site, player) = played(vec![there_step(
+        7,
+        super::reads::answer(401, r#"{"message":"Bad credentials"}"#),
+    )]);
+    site.shared()
+        .keyring
+        .person(person.clone(), "janit", Secret::new("gho_janit"));
+    let by = Actor::Person(person.clone());
+    let got = writer_as(&site, &by)
+        .expect("a handle while the token is held")
+        .note(&key(7), "words", &[]);
+    assert_eq!(got.map(|p| p.id), Err(Outcome::SignedOut));
+    assert!(site.shared().keyring.secret(&person).is_none());
+    assert_eq!(writer_as(&site, &by).err(), Some(Outcome::SignedOut));
+    all_played(&player);
+}

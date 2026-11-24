@@ -1014,3 +1014,13 @@ reviews::PAGE_MAX	I4 slice 13
 file_issue::Tracker	I4 slice 12
 file_issue::is_private	I4 slice 12
 \bTracks\b	I4 slice 12
+
+# I4 slice 17: the workshop's ticket page reads a ticket as the board's
+# WorkItem and presses through the tickets port as the person, so the
+# page's GitHub trait, its issue question, the press's REST writes and the
+# progress line's own pull request type go.
+ports::Issues	I4 slice 17
+\bISSUE_QUERY\b	I4 slice 17
+\bwrite_step\b	I4 slice 17
+\bprogress::Pr\b	I4 slice 17
+\bGh::issue\b	I4 slice 17

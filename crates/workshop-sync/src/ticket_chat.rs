@@ -9,24 +9,30 @@
 //! shows.
 //!
 //! What the page shows is worked out here from what was read, with no
-//! network, clock or store (AGENTS.md rule 4): the issue as GitHub gave it,
-//! the person's own chat rows, everyone's presses and the ticket's history.
-//! The server reads those and applies a press through [`Issues`], as the
-//! person who pressed.
+//! network, clock or store (AGENTS.md rule 4): the ticket as the board
+//! gave it (`tehas_ports::Board::work_item`, I4 slice 17), the person's own
+//! chat rows, everyone's presses and the ticket's history. The server
+//! reads those and applies a press through the tickets port
+//! (`TicketWrites::apply`), as the person who pressed.
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::num::NonZeroU64;
 use std::pin::Pin;
 
-use queue::ticket::{self, Action, Step, Ticket, label};
+use github_client::legacy;
+use queue::ticket::{self, Action, Hold, Said, Ticket, label};
 use queue::{State, View};
 use serde_json::{Value, json};
 use site::markdown::{self, Refs};
+use tehas_ports::{
+    Account, ChangeDigest, ChangeState, CloseReason, Comment, Happened, Mark, Step as PortStep,
+    TicketKey, TicketState, WorkItem,
+};
 
 use factory_api::factory::{Offered, QuestionKind, QuestionOutcome};
 
-use crate::github::{self, Gh};
-use crate::ports::Issues;
+use crate::github;
 use crate::store::{ChatKind, ChatRow, HistoryRow};
 
 /// The largest issue number a page is asked for: nine digits, which
@@ -86,23 +92,50 @@ pub fn issue_number(s: &str) -> Option<u64> {
     s.parse().ok().filter(|n| (1..=ISSUE_MAX).contains(n))
 }
 
-/// A boxed future, so [`Issues`] (`crate::ports`) can be held as a trait object.
+/// A boxed future, so the stand-ins of `crate::ports` can be held as trait
+/// objects.
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
-impl Issues for Gh {
-    fn issue<'a>(&'a self, repo: &'a str, n: u64) -> Fut<'a, Option<Value>> {
-        Box::pin(Gh::issue(self, repo, n))
-    }
+/// Ticket `n` of a project whose tickets and blueprints are one item, as
+/// the ports name it.
+pub fn key(n: u64) -> Option<TicketKey> {
+    NonZeroU64::new(n).map(TicketKey::Number)
+}
 
-    fn write<'a>(
-        &'a self,
-        repo: &'a str,
-        n: u64,
-        step: &'a Step,
-        token: &'a str,
-    ) -> Fut<'a, String> {
-        Box::pin(self.write_step(repo, n, step, token))
+/// The number of `item`'s ticket; 0 for a ticket of another tracker.
+pub fn number_of(item: &WorkItem) -> u64 {
+    match item.ticket.digest.key {
+        TicketKey::Number(n) => n.get(),
+        _ => 0,
     }
+}
+
+/// A press's step as the tickets port applies it: its note with its
+/// markers, the labels it takes off and puts on as marks, and its close. A
+/// duplicate closes as a duplicate of `of`; GitHub, which may not take the
+/// reason, closes it as not planned, and the note before it names the
+/// ticket it duplicates. None when a label is no mark the adapter knows,
+/// or a duplicate names no ticket.
+pub fn port_step(step: &ticket::Step, of: Option<u64>) -> Option<PortStep> {
+    let marks = |labels: &[&str]| -> Option<Vec<Mark>> {
+        labels
+            .iter()
+            .map(|l| Some(legacy::mark_of(l)).filter(|m| *m != Mark::Unknown))
+            .collect()
+    };
+    let close = match step.close {
+        None => None,
+        Some(ticket::Reason::Completed) => Some(CloseReason::Done),
+        Some(ticket::Reason::NotPlanned) => Some(CloseReason::NotPlanned),
+        Some(ticket::Reason::Duplicate) => Some(CloseReason::Duplicate(key(of?)?)),
+    };
+    Some(PortStep {
+        note: Some(step.comment.clone()).filter(|c| !c.is_empty()),
+        markers: step.markers.clone(),
+        unmark: marks(&step.remove)?,
+        mark: marks(&step.add)?,
+        close,
+    })
 }
 
 /// What the ticket pages need of one factory.
@@ -156,9 +189,63 @@ pub fn unnamed_of(view: &View, n: u64) -> bool {
     matches!(view.state(n), Some(State::Unnamed(_) | State::Unreadable))
 }
 
-/// The ticket's state as the page shows it, from the issue as read, what it
-/// waits on, and whether it is held on a blocker nobody can name
-/// ([`unnamed_of`]). A factory kept by labels has no holds.
+/// The ticket's state as the page shows it, from the ticket as the board
+/// read it, what it waits on, and whether it is held on a blocker nobody
+/// can name ([`unnamed_of`]). A factory kept by labels has no holds.
+pub fn item_state(item: &WorkItem, managed: bool, waits: &[u64], unnamed: bool) -> Ticket {
+    if !is_open(item) {
+        return Ticket::Done;
+    }
+    let hold = if managed { hold_of(item) } else { None };
+    ticket::read(&item.ticket.digest.marks, waits, unnamed, hold.as_ref())
+}
+
+/// Whether the ticket is open.
+pub fn is_open(item: &WorkItem) -> bool {
+    item.ticket.digest.state == TicketState::Open
+}
+
+fn login(a: Option<&Account>) -> Option<&str> {
+    a.map(|a| a.login.as_str())
+}
+
+/// The ticket's live hold, as `github::hold_of` reads the queue's copy:
+/// its hold comments, as `queue::ticket::hold_live` reads them, against
+/// the newest approval mark put on in its history. A hold comment someone
+/// other than its author edited holds nothing.
+pub fn hold_of(item: &WorkItem) -> Option<Hold> {
+    let said: Vec<Said<'_>> = item
+        .ticket_comments()
+        .items
+        .iter()
+        .filter(|c| c.editor.is_none() || login(c.editor.as_ref()) == login(c.author.as_ref()))
+        .filter_map(|c| {
+            Some(Said {
+                at: u64::try_from(c.created.secs()).ok()?,
+                author: login(c.author.as_ref())?,
+                markers: &c.markers,
+                body: &c.body,
+            })
+        })
+        .collect();
+    let ready = legacy::mark_of(label::READY);
+    let ready_at = item
+        .ticket
+        .history
+        .items
+        .iter()
+        .filter(|e| matches!(&e.what, Happened::Marked(m) if *m == ready))
+        .filter_map(|e| e.at)
+        .map(|at| at.secs())
+        .max()
+        .and_then(|t| u64::try_from(t).ok());
+    ticket::hold_live(&said, ready_at)
+}
+
+/// The ticket's state from the queue's copy of the issue, as the sync read
+/// it (the rows of Obeya's list, and whether a page asks the factory its
+/// question before the board's read lands). Slice 18 reads the queue as
+/// WorkItem, and [`item_state`] takes this one's place.
 pub fn state(issue: &Value, managed: bool, waits: &[u64], unnamed: bool) -> Ticket {
     if issue["state"].as_str().is_some_and(|s| s != "OPEN") {
         return Ticket::Done;
@@ -170,10 +257,6 @@ pub fn state(issue: &Value, managed: bool, waits: &[u64], unnamed: bool) -> Tick
         None
     };
     ticket::read(&marks, waits, unnamed, hold.as_ref())
-}
-
-fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
-    v["nodes"].as_array().into_iter().flatten()
 }
 
 /// Whether an action needs an account the factory takes work from: each
@@ -539,58 +622,53 @@ fn cut(text: &str, max: usize) -> (String, usize) {
     }
 }
 
-/// The id of a logbook entry: `opened` for the issue's own text, the
-/// comment's number on GitHub for a comment, or its place when GitHub gave
-/// no address. The number stays the same as comments come and go, where a
-/// place among the last 100 would not.
-fn entry_id(url: Option<&str>, place: usize) -> String {
-    url.and_then(|u| u.rsplit_once("#issuecomment-"))
-        .map(|(_, n)| n)
-        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .map_or_else(|| format!("c{place}"), str::to_owned)
-}
-
 /// The ticket's logbook with every text whole, as [`logbook`] lists it.
-pub fn whole(issue: &Value) -> Vec<Value> {
+/// The texts come without our markers, as the adapter read them, and
+/// without any other hidden comment.
+pub fn whole(item: &WorkItem) -> Vec<Value> {
+    let d = &item.ticket.digest;
     let mut out = vec![json!({
         "id": "opened",
-        "at": github::created(issue),
-        "who": issue["author"]["login"].as_str().unwrap_or("someone"),
+        "at": d.created.secs(),
+        "who": login(d.author.as_ref()).unwrap_or("someone"),
         "kind": "opened",
-        "text": without_markers(issue["body"].as_str().unwrap_or("")),
-        "url": issue["url"].as_str(),
+        "text": without_markers(&item.ticket.text),
+        "url": d.link.as_str(),
     })];
-    for (place, c) in nodes(&issue["comments"]).enumerate() {
-        let who = c["author"]["login"].as_str().unwrap_or("someone");
-        let body = c["body"].as_str().unwrap_or("");
-        let at = github::created(c);
-        let (markers, text) = crate::typed::hold_text(body);
-        let said = ticket::Said {
-            at: 0,
-            author: who,
-            markers: &markers,
-            body: &text,
-        };
-        let hold = ticket::hold_live(&[said], None);
-        let (kind, text) = match hold {
-            Some(h) => ("hold", format!("{} held this: {}", h.by, h.reason)),
-            None => ("", without_markers(body)),
-        };
-        out.push(json!({
-            "id": entry_id(c["url"].as_str(), place + 1),
-            "at": at,
-            "who": who,
-            "kind": kind,
-            "text": text,
-            "url": c["url"].as_str(),
-        }));
+    for c in &item.ticket_comments().items {
+        out.push(logbook_entry(c));
     }
     out
 }
 
+fn logbook_entry(c: &Comment) -> Value {
+    let who = login(c.author.as_ref()).unwrap_or("someone");
+    let said = Said {
+        at: 0,
+        author: who,
+        markers: &c.markers,
+        body: &c.body,
+    };
+    let (kind, text) = match ticket::hold_live(&[said], None) {
+        Some(h) => ("hold", format!("{} held this: {}", h.by, h.reason)),
+        None => ("", without_markers(&c.body)),
+    };
+    json!({
+        // The comment's id, as the site names it (GitHub's adapter: its
+        // number, which `tehas question` names it by too): it stays the
+        // same as comments come and go, where a place would not.
+        "id": c.id.as_str(),
+        "at": c.created.secs(),
+        "who": who,
+        "kind": kind,
+        "text": text,
+        "url": c.link.as_str(),
+    })
+}
+
 /// One entry of the ticket's logbook by its id, its text whole.
-pub fn entry(issue: &Value, id: &str) -> Option<Value> {
-    whole(issue).into_iter().find(|e| e["id"] == id)
+pub fn entry(item: &WorkItem, id: &str) -> Option<Value> {
+    whole(item).into_iter().find(|e| e["id"] == id)
 }
 
 /// The ticket's logbook: the issue's own text and its comments on GitHub,
@@ -598,8 +676,8 @@ pub fn entry(issue: &Value, id: &str) -> Option<Value> {
 /// as the page says every hold, without the label that releases it. A long
 /// text is cut, and `more` says how many characters were left out, so a
 /// reader never takes a cut text for a whole one.
-pub fn logbook(issue: &Value) -> Vec<Value> {
-    whole(issue)
+pub fn logbook(item: &WorkItem) -> Vec<Value> {
+    whole(item)
         .into_iter()
         .map(|mut e| {
             let (text, more) = cut(e["text"].as_str().unwrap_or(""), LOGBOOK_TEXT_MAX);
@@ -759,7 +837,7 @@ pub fn tone(now: &Ticket) -> &'static str {
 pub struct Page<'a> {
     pub factory: &'a str,
     pub number: u64,
-    pub issue: &'a Value,
+    pub issue: &'a WorkItem,
     pub managed: bool,
     pub now: &'a Ticket,
     pub epic: Option<(u64, usize)>,
@@ -865,8 +943,8 @@ pub fn view(p: &Page<'_>) -> Value {
     json!({
         "factory": p.factory,
         "issue": p.number,
-        "title": p.issue["title"].as_str().unwrap_or(""),
-        "url": p.issue["url"].as_str(),
+        "title": p.issue.ticket.digest.title,
+        "url": p.issue.ticket.digest.link.as_str(),
         "you": p.login,
         "managed": p.managed,
         "state": { "says": ticket::says(p.now), "tone": tone(p.now) },
@@ -964,62 +1042,61 @@ fn proposals(mut chat: Vec<Value>, p: &Page<'_>) -> Vec<Value> {
     chat
 }
 
-/// The pull request of the ticket for its progress line, as GitHub links it:
-/// the one merged that closed it, else one still open. None when GitHub
-/// links neither.
-pub fn pull_request(issue: &Value) -> Option<crate::progress::Pr> {
-    let prs: Vec<&Value> = nodes(&issue["closedByPullRequestsReferences"]).collect();
-    let merged = prs.iter().find(|p| p["mergedAt"].is_string());
-    let open = prs.iter().find(|p| p["state"] == "OPEN");
-    let p = merged.or(open)?;
-    Some(crate::progress::Pr {
-        number: p["number"].as_u64()?,
-        url: p["url"].as_str()?.to_owned(),
-        merged_by: p["mergedBy"]["login"].as_str().map(str::to_owned),
-        merged_at: p["mergedAt"]
-            .as_str()
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-            .map(|t| t.timestamp()),
-    })
+/// The pull request of the ticket for its progress line, as the board
+/// gives the changes that close it: the one merged, else one still open.
+/// None when it gives neither.
+pub fn pull_request(item: &WorkItem) -> Option<&ChangeDigest> {
+    let prs = &item.changes.items;
+    let merged = prs
+        .iter()
+        .find(|p| matches!(p.state, ChangeState::Merged { .. }));
+    let open = prs.iter().find(|p| p.state == ChangeState::Open);
+    merged.or(open)
 }
 
-/// Who closed the issue last, as its timeline says; None while it is open,
-/// or when the timeline does not name them.
-pub fn closed_by(issue: &Value) -> Option<String> {
-    if issue["state"].as_str() == Some("OPEN") {
+/// Who closed the ticket last, as its history says; None while it is
+/// open, or when the history does not name them.
+pub fn closed_by(item: &WorkItem) -> Option<String> {
+    if is_open(item) {
         return None;
     }
-    nodes(&issue["timelineItems"])
-        .filter(|e| e["__typename"] == "ClosedEvent")
-        .last()
-        .and_then(|e| e["actor"]["login"].as_str())
+    item.ticket
+        .history
+        .items
+        .iter()
+        .rfind(|e| matches!(e.what, Happened::Closed { .. }))
+        .and_then(|e| login(e.by.as_ref()))
         .map(str::to_owned)
 }
 
-/// When the issue was closed, in Unix seconds.
-pub fn closed_at(issue: &Value) -> Option<i64> {
-    issue["closedAt"]
-        .as_str()
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-        .map(|t| t.timestamp())
+/// When the ticket was closed, in Unix seconds.
+pub fn closed_at(item: &WorkItem) -> Option<i64> {
+    item.ticket.closed.map(|at| at.secs())
 }
 
-/// The milestone's title, when it has one.
-pub fn milestone(issue: &Value) -> Option<String> {
-    issue["milestone"]["title"]
-        .as_str()
+/// The title of the ticket's target, when it has one.
+pub fn milestone(item: &WorkItem) -> Option<String> {
+    item.ticket
+        .digest
+        .target
+        .as_ref()
+        .map(|t| t.title.clone())
         .filter(|t| !t.is_empty())
-        .map(str::to_owned)
+}
+
+fn carries(item: &WorkItem, label: &str) -> bool {
+    let mark = legacy::mark_of(label);
+    item.ticket.digest.marks.contains(&mark)
 }
 
 /// Whether a done ticket shipped: the factory said so with its shipped
 /// label, or a merged pull request closed it.
-pub fn shipped(issue: &Value, pr: Option<&crate::progress::Pr>) -> bool {
-    github::labels_of(issue).contains(label::SHIPPED) || pr.is_some_and(|p| p.merged_at.is_some())
+pub fn shipped(item: &WorkItem, pr: Option<&ChangeDigest>) -> bool {
+    carries(item, label::SHIPPED)
+        || pr.is_some_and(|p| matches!(p.state, ChangeState::Merged { .. }))
 }
 
 /// Whether a planning flow's label is on the ticket.
-pub fn planning_labels(issue: &Value) -> bool {
-    let labels = github::labels_of(issue);
-    labels.contains(label::PLAN) || labels.contains(label::REFINE)
+pub fn planning_labels(item: &WorkItem) -> bool {
+    carries(item, label::PLAN) || carries(item, label::REFINE)
 }
