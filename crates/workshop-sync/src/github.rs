@@ -2312,6 +2312,10 @@ pub const FILES_MAX: u32 = 100;
 /// board's `open_changes` gives each change's files up to [`FILES_MAX`]; a
 /// change past it cuts that answer, and then each change's files are read
 /// apart, so only the one past it is left out: it may change anything.
+/// The read apart fails closed: a change whose files are past the bound,
+/// not found, or refused (`Refused(Unsupported)` from a site that cannot
+/// list them) is left out too, so it counts as changing every path and its
+/// hold stands; it never fails the whole read.
 pub async fn pull_files(
     q: &QueueSite,
     prs: &BTreeSet<u64>,
@@ -2355,7 +2359,9 @@ pub async fn pull_files(
                         Ok(files) => {
                             out.insert(no.get(), paths(files.into_items()));
                         }
-                        Err(Outcome::Unread(Unread::Cut) | Outcome::NotFound) => {}
+                        Err(
+                            Outcome::Unread(Unread::Cut) | Outcome::NotFound | Outcome::Refused(_),
+                        ) => {}
                         Err(o) => return Err(o),
                     }
                 }

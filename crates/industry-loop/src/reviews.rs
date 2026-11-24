@@ -568,6 +568,9 @@ fn factory_pass(site: &dyn Site, caller: Caller, wanted: &BTreeSet<u64>) -> Pass
 /// read for one change past its files' bound, so then the list is read
 /// again without files and each change's files apart: one past the bound
 /// is read as cut, alone. Past [`PULLS_MAX`] the read is `Unread(Cut)`.
+/// The read apart fails closed: a change whose files the site refuses to
+/// list (`Refused`, `Unsupported` among them) or no longer finds is read
+/// as cut too, so it may change anything, and the factory's read stands.
 fn open_changes(site: &dyn Site, caller: Caller) -> Got<(Vec<ChangeItem>, BTreeSet<u64>)> {
     let bound = |n: u32| Bound::new(n).ok_or(Outcome::Unread(Unread::Malformed));
     let (pulls, files) = (bound(PULLS_MAX)?, bound(FILES_MAX)?);
@@ -591,7 +594,7 @@ fn open_changes(site: &dyn Site, caller: Caller) -> Got<(Vec<ChangeItem>, BTreeS
     for item in &mut items {
         match code_host.changed_files(item.change.no, files) {
             Ok(whole) => item.files = Some(whole),
-            Err(Outcome::Unread(Unread::Cut)) => {
+            Err(Outcome::Unread(Unread::Cut) | Outcome::Refused(_) | Outcome::NotFound) => {
                 cut.insert(item.change.no.get());
             }
             Err(o) => return Err(o),

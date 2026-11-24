@@ -439,7 +439,7 @@ fn a_call_past_the_deadline_is_not_sent_and_times_out() {
     assert_eq!(h.list(&Filter::default(), ALL_MAX).map(|_| ()), timeout);
     assert_eq!(h.several(&[key(7)])[0].1.clone().map(|_| ()), timeout);
     assert_eq!(h.marks(ALL_MAX).map(|_| ()), timeout);
-    assert_eq!(h.kinds().map(|_| ()), timeout, "a read not built yet too");
+    assert_eq!(h.kinds().map(|_| ()), timeout);
     all_played(&player);
     assert!(site.meter().is_empty());
 }

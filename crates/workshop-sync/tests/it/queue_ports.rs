@@ -437,6 +437,51 @@ async fn a_sync_reads_files_only_for_a_held_tickets_change() {
     );
 }
 
+/// #1736, failing closed: the board answers `Cut` (a held change past the
+/// files one read takes), so each change's files are read apart; a site
+/// that will not list them (`Refused(Unsupported)`) leaves that change
+/// changing every path, so the ticket that names one is held, and the
+/// files' read never fails. Read, the same change holds nothing.
+#[tokio::test]
+async fn a_refused_files_read_holds_as_if_the_change_changes_every_path() {
+    let world = World::new();
+    world
+        .clone()
+        .ticket(5, |t| t.title("Under review").text("Nothing named."));
+    world.clone().ticket(6, |t| {
+        t.title("Next").text("Changes `src/a.rs`.").mark(ready())
+    });
+    world
+        .clone()
+        .change(20, "work-5", |c| c.closes(5).file("src/b.rs", 1, 1));
+    let cut = |refused: bool| {
+        let faulty = Faulty::new(FakeSite::new(&world))
+            .on(
+                Op::Board(tehas_ports::fake::BoardOp::OpenChanges),
+                Fault::Cut,
+            )
+            .times(1);
+        let faulty = match refused {
+            true => faulty.on(
+                Op::CodeHost(tehas_ports::fake::CodeHostOp::ChangedFiles),
+                Fault::Refused(Refusal::Unsupported),
+            ),
+            false => faulty,
+        };
+        let site: Arc<dyn Site> = Arc::new(faulty);
+        site
+    };
+
+    let read = sync_over(cut(false), &BTreeSet::from([20])).await.unwrap();
+    assert!(read.files_unread.is_none(), "{:?}", read.files_unread);
+    assert!(read.held.is_empty(), "{:?}", read.held);
+    assert!(read.ranked.contains(&6), "{:?}", read.ranked);
+
+    let refused = sync_over(cut(true), &BTreeSet::from([20])).await.unwrap();
+    assert!(refused.files_unread.is_none(), "{:?}", refused.files_unread);
+    assert_eq!(refused.held[&6].with, 5, "{:?}", refused.held);
+}
+
 /// What a sync of two open tickets sends on tehas's fake World, whose board
 /// is the join over its ports (each ticket's read, its kinds' windows,
 /// notes and changes apart): pinned so a change to what a sync asks is
