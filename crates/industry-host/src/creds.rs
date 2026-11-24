@@ -224,11 +224,18 @@ fn kept_at(e: String, layer: &str, kept: Option<&str>) -> String {
 /// [`set`] and [`unset`] keep it, so a write that goes wrong can be put back
 /// by hand. A write that fails after the copy names it. Whether the layer is
 /// there is probed again, and a probe that could not run stops the write,
-/// so a layer that is there is never replaced without its copy.
-pub fn write<R: Runner>(r: &R, l: &Layout, layer: &str, text: &str) -> Result<(), String> {
+/// so a layer that is there is never replaced without its copy. Where the
+/// copy is, and how to read it and put it back, go to `say`.
+pub fn write<R: Runner>(
+    r: &R,
+    l: &Layout,
+    layer: &str,
+    text: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
     let existed = exists(r, &path(l, layer))
         .map_err(|e| format!("cannot keep the previous {layer}, so it is not changed: {e}"))?;
-    replace(r, l, layer, existed, text, &mut |_| {}).map(|_| ())
+    replace(r, l, layer, existed, text, say).map(|_| ())
 }
 
 /// Encrypt `text` as the layer, named so that a unit's
