@@ -43,9 +43,12 @@ fn left_out(path: &str) -> bool {
         .any(|p| path.starts_with(p))
 }
 
-/// Whether `line` names the old repository as a live name.
+/// Whether `line` names the old repository as a live name, in any case,
+/// as GitHub reads it.
 fn names_old(line: &str) -> bool {
     let old = old();
+    // ASCII lowercasing keeps every byte offset.
+    let line = line.to_ascii_lowercase();
     if line.contains(settings::RELEASE_REPO_DEFAULT) {
         return false;
     }
@@ -129,6 +132,8 @@ fn only_the_old_name_itself_is_refused() {
         format!("https://github.com/{old}/releases"),
         format!("{old}.git"),
         old.to_owned(),
+        old.to_uppercase(),
+        format!("https://github.com/{}", old.to_uppercase()),
     ] {
         assert!(names_old(&live), "{live}");
     }
@@ -138,6 +143,11 @@ fn only_the_old_name_itself_is_refused() {
         format!("{old}x"),
         settings::RELEASE_REPO_DEFAULT.to_owned(),
         format!("{old}, now {}", settings::RELEASE_REPO_DEFAULT),
+        format!(
+            "{}, now {}",
+            old.to_uppercase(),
+            settings::RELEASE_REPO_DEFAULT.to_uppercase()
+        ),
     ] {
         assert!(!names_old(&other), "{other}");
     }

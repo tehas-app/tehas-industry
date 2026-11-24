@@ -1302,12 +1302,15 @@ tests are not affected.
 The owner renamed tehas's repository. It was
 `tehas-app/tehas` and is `tehas-app/tehas-factory` now. The product and
 the `tehas` command keep their names. GitHub redirects the old name only
-until it is used again, so industry names the new one everywhere and
-refuses the old one (the owner's call).
+until it is used again, so industry's own code names the new one
+everywhere. A host's settings may still name the old one: the backend's
+`release_repo` is refused (the owner's call), and every other setting
+that names it loads with a note.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `[backend] release_repo` defaults to `tehas-app/tehas-factory`. An explicit `tehas-app/tehas`, in any case, is refused with 78 by `industry settings check` and every command that loads the settings, and the line names the new name: `industry.toml: backend release_repo "tehas-app/tehas" is tehas's old name; it is "tehas-app/tehas-factory" now`. No rewrite turns it into the new name: the host's settings repository changes it in a pull request of its own | `setting` (its default, and a value refused) | Hosts' `industry.toml` |
+| A factory's `TEHAS_REPO`, `[backend] platform` (a clone of the old name), `[concierge.factory.*] repo`, `[patrol] targets` and `[[skills]] repo` that name `tehas-app/tehas`, in any case, still load, each with a note every command that loads the settings says: `factories/<name>/instance.env: TEHAS_REPO "tehas-app/tehas" names tehas's old repository; it is "tehas-app/tehas-factory" now, and GitHub redirects the old name only until it is used again`. The factory whose own project is tehas is the one most likely to name it | `setting` (a note) | Hosts' settings repositories |
 
 Not on the list, all internal: the host's front and `cargo xtask tehas`
 download from the same constant, `settings::RELEASE_REPO_DEFAULT`, in

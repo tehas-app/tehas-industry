@@ -11,11 +11,20 @@ or `industry upgrade` rewrites it to the 2.0 form and says what changed.
 repository first, so the host's checkout and the repository stay the same.
 
 One exception, the owner's call: tehas's repository was renamed, and 2.0
-refuses an `industry.toml` whose `[backend] release_repo` names the old
-name. The line to change is `release_repo = "tehas-app/tehas"`, to `release_repo = "tehas-app/tehas-factory"`.
-Or drop the line, since the new name is the default. The config check
-shows it as a `fail` line. 1.0.x reads the new name too, so make the
-change in the settings repository before the upgrade.
+refuses an `industry.toml` whose `[backend] release_repo` is tehas's old
+name. Change the line, or drop it, since the new name is the default:
+
+```
+release_repo = "tehas-app/tehas-factory"  # was "tehas-app/tehas"
+```
+
+The config check shows the old name as a `fail` line. Other settings that
+name the old repository still load, each with a note: a factory's
+`TEHAS_REPO` (the factory whose own project is tehas), `[backend]
+platform`, `[concierge.factory.*] repo`, `[patrol] targets` and
+`[[skills]] repo`. GitHub redirects the old name only until it is used
+again, so change those too. 1.0.x reads the new name, so make every change
+in the settings repository before the upgrade.
 
 ## The order
 

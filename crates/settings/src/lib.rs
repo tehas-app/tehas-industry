@@ -24,8 +24,9 @@
 //! [backend]
 //! kind = "incus"         # how factories' machines are reached; incus only, so far
 //! user = "tehas"         # the factory's user on its machine
-//! release_repo = "tehas-app/tehas-factory"  # optional, this is the default: factories are
-//!                        # installed from that repository's signed releases
+//! # Optional, this is the default: factories are installed from that
+//! # repository's signed releases.
+//! release_repo = "tehas-app/tehas-factory"
 //! platform = "git@github.com:janit/tehas.git"  # instead of release_repo: the
 //!                        # development path, a checkout cloned here at the tag
 //! image = "images:ubuntu/26.04"                # optional, this is the default
@@ -3506,7 +3507,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
                         problems.push(format!(
                             "industry.toml: backend release_repo {repo:?} is not owner/name"
                         ));
-                    } else if repo.eq_ignore_ascii_case(RELEASE_REPO_RENAMED) {
+                    } else if is_renamed(&repo) {
                         problems.push(format!(
                             "industry.toml: backend release_repo {repo:?} is tehas's old name; \
                              it is {RELEASE_REPO_DEFAULT:?} now"
@@ -3895,6 +3896,13 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             .map(|c| format!("industry's secrets: {c}")),
     );
     let skills = skill_repos(file.skills, &mut problems);
+    notes.extend(renamed_notes(
+        backend.as_ref(),
+        &factories,
+        concierge.as_ref(),
+        patrol.as_ref(),
+        &skills,
+    ));
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -3928,6 +3936,83 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             Err(Problems(problems))
         }
     }
+}
+
+/// Whether `repo` is tehas's old repository name, in any case, as GitHub
+/// reads it.
+fn is_renamed(repo: &str) -> bool {
+    repo.eq_ignore_ascii_case(RELEASE_REPO_RENAMED)
+}
+
+/// Whether a backend's `platform` is a clone of tehas's old repository
+/// name: `git@github.com:<old>.git` or `https://github.com/<old>`.
+fn platform_is_renamed(platform: &str) -> bool {
+    let p = platform.trim_end_matches('/');
+    let p = p.strip_suffix(".git").unwrap_or(p).to_ascii_lowercase();
+    p.strip_suffix(RELEASE_REPO_RENAMED)
+        .is_some_and(|rest| rest.ends_with(['/', ':']))
+}
+
+/// A note for each setting but `[backend] release_repo` that still names
+/// tehas's old repository. Not a refusal, so a 1.0.x configuration still
+/// loads; the note asks for the change, since GitHub's redirect ends once
+/// the old name is used again.
+fn renamed_notes(
+    backend: Option<&Backend>,
+    factories: &BTreeMap<String, Factory>,
+    concierge: Option<&Concierge>,
+    patrol: Option<&Patrol>,
+    skills: &[SkillRepo],
+) -> Vec<String> {
+    let mut named: Vec<(String, &str)> = Vec::new();
+    if let Some(Backend::Incus {
+        source: Source::Checkout { platform },
+        ..
+    }) = backend
+        && platform_is_renamed(platform)
+    {
+        named.push(("industry.toml: backend platform".to_owned(), platform));
+    }
+    let repos = factories
+        .iter()
+        .map(|(name, f)| {
+            (
+                format!("factories/{name}/instance.env: TEHAS_REPO"),
+                f.repo.as_str(),
+            )
+        })
+        .chain(
+            concierge
+                .iter()
+                .flat_map(|c| &c.factories)
+                .map(|(name, f)| {
+                    (
+                        format!("industry.toml: concierge factory {name} repo"),
+                        f.repo.as_str(),
+                    )
+                }),
+        )
+        .chain(
+            patrol
+                .iter()
+                .flat_map(|p| &p.targets)
+                .map(|t| ("industry.toml: patrol target".to_owned(), t.as_str())),
+        )
+        .chain(
+            skills
+                .iter()
+                .map(|s| ("industry.toml: skills repo".to_owned(), s.repo.as_str())),
+        );
+    named.extend(repos.filter(|(_, repo)| is_renamed(repo)));
+    named
+        .into_iter()
+        .map(|(at, value)| {
+            format!(
+                "{at} {value:?} names tehas's old repository; it is {RELEASE_REPO_DEFAULT:?} \
+                 now, and GitHub redirects the old name only until it is used again"
+            )
+        })
+        .collect()
 }
 
 /// Names that are a branch in nearly every repository, refused as a `ref`
