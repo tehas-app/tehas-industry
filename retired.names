@@ -988,6 +988,6 @@ blocked::Marker	#1685
 # I4 slice 4b: the adapter's code host reads a change whole and a filter of
 # bodies, so the engineer reads through the adapter's own site and the
 # interim path behind the ports goes, with the REST read only it called.
-\bInterim\b	#PRNUM
-\bmerged_pulls\b	#PRNUM
-\bMERGED_PAGES_MAX\b	#PRNUM
+\bInterim\b	#1697
+\bmerged_pulls\b	#1697
+\bMERGED_PAGES_MAX\b	#1697
