@@ -1,15 +1,18 @@
 //! What the board keeps between reads (I4 slice 9): workshop-sync's rules
 //! for its queue read, moved behind the port. Today they live in
 //! github-client's `Client` cache, which workshop-sync's `Gh` holds one of
-//! per process; this cache is one per site (`Shared::board_cache`), which
-//! is one per process the same way. Nothing here is written to disk.
+//! per process. This cache is one per site (`Shared::board_cache`), made by
+//! each `GitHub::new`. A process that holds two sites of one repository
+//! sees a write through one in the other only once the other's kept answer
+//! is older than its `max_age`, as with a write from another process.
+//! Nothing here is written to disk.
 //!
 //! The rules, each as workshop-sync keeps it:
 //! - A kept answer is never given as a fresh one. `Board::open_work`
 //!   always asks GitHub and keeps what it answered; only `Served::Kept`
 //!   gives a kept answer back, and says so, with when it was read and the
 //!   generation it was read under.
-//! - Each write this process makes to a repository moves its generation on
+//! - Each write this site makes to a repository moves its generation on
 //!   (`wrote`), and an answer kept under an older generation is never
 //!   served again, so a person never sees their own write missing. The
 //!   generation is read before a read begins, so a read that began while

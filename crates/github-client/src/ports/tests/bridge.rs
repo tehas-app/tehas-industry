@@ -108,7 +108,7 @@ async fn a_refused_connection_is_unreachable_and_never_sent() {
 }
 
 #[tokio::test]
-async fn a_pass_makes_the_ports_not_routed_yet_fail_closed() {
+async fn a_pass_reaches_the_routed_ports_and_fails_closed_on_the_rest() {
     let r = rig(|_| {});
     let answers = blocking(&r.site, C, |h| {
         let ours = Actor::Ours(Scope::Full);
