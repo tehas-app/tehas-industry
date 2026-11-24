@@ -1,0 +1,201 @@
+//! tehas's markers read out of a text: this item's taken out and typed in
+//! order, another item's left in the text, an unreadable one kept, and a
+//! cited, quoted or code one no marker. Every marker text here is written
+//! from slice 1's rows or by the adapter's own `typed`, never by hand.
+
+use std::num::{NonZeroU32, NonZeroU64};
+
+use tehas_ports::{
+    BlueprintNo, FinishMarker, FinishResult, KeyText, LastAttemptMarker, Marker, MarkerKind,
+    MillwrightAction, MillwrightMarker, ParkMarker, QuestionKind, Ref, Sha256, TicketKey,
+};
+
+use super::super::marker_text::{cite, read, typed};
+use super::super::words::marker_row_of;
+
+fn no(n: u64) -> BlueprintNo {
+    BlueprintNo::new(n).unwrap()
+}
+
+fn here(n: u64) -> Ref<TicketKey> {
+    Ref::Here(TicketKey::Number(NonZeroU64::new(n).unwrap()))
+}
+
+fn sha(c: char) -> Sha256 {
+    Sha256::new(c.to_string().repeat(64)).unwrap()
+}
+
+pub(super) fn question(blueprint: u64) -> Marker {
+    Marker::Question {
+        kind: QuestionKind::Plan,
+        blueprint: no(blueprint),
+        turn: NonZeroU32::new(2).unwrap(),
+    }
+}
+
+/// One marker of each kind the table has a row for, of blueprint 7.
+pub(super) fn every_kind() -> Vec<Marker> {
+    let mut park = ParkMarker::new(no(7), sha('a'));
+    park.step = tehas_ports::MarkerWord::new("tests").unwrap();
+    park.provider = true;
+    let mut finish = FinishMarker::new(no(7), FinishResult::Opened);
+    finish.by_poll = true;
+    let mut last = LastAttemptMarker::new(sha('b'));
+    last.note = "What the cycle learned.\nTwo lines.".to_owned();
+    vec![
+        question(7),
+        Marker::Blocked {
+            by: vec![here(12), here(13)],
+        },
+        Marker::HoldCleared,
+        Marker::Park(park),
+        Marker::Finish(finish),
+        Marker::Finish(FinishMarker::new(no(7), FinishResult::Refused)),
+        Marker::LastAttempt(last),
+        Marker::Millwright(MillwrightMarker::new(no(7), MillwrightAction::Retry)),
+        Marker::TicketOf(here(7)),
+        Marker::TicketOf(Ref::Here(TicketKey::Key(KeyText::new("ABC-12").unwrap()))),
+        Marker::Link {
+            blueprint: no(7),
+            remove: false,
+        },
+        Marker::Link {
+            blueprint: no(8),
+            remove: true,
+        },
+    ]
+}
+
+pub(super) fn text_of(m: &Marker) -> String {
+    typed(m).expect("a writable marker")
+}
+
+#[test]
+fn every_kind_is_taken_out_and_typed_in_order() {
+    let all = every_kind();
+    let mut body = String::from("Before.\n");
+    for m in &all {
+        body.push_str(&text_of(m));
+        body.push('\n');
+    }
+    body.push_str("After.");
+    let r = read(&body, Some(no(7)));
+    assert_eq!(r.markers, all);
+    assert_eq!(r.text, "Before.\nAfter.");
+}
+
+#[test]
+fn another_items_marker_stays_in_the_text_and_is_not_answered() {
+    let other = text_of(&question(8));
+    let body = format!("{other}\n{}", text_of(&question(7)));
+    let r = read(&body, Some(no(7)));
+    assert_eq!(r.markers, vec![question(7)]);
+    assert_eq!(r.text, other);
+}
+
+#[test]
+fn an_unreadable_marker_of_this_item_is_kept_where_it_stands() {
+    let good = text_of(&question(7));
+    let cases = [
+        good.replace("turn=2", "turn=02"),
+        good.replace("turn=2", "turn=x"),
+        good.replace("kind=plan", "kind=nope"),
+        good.replace(" turn=2", ""),
+        good.replace("turn=2", "turn=2 turn=3"),
+    ];
+    for bad in cases {
+        let body = format!("{bad}\n{good}\n{bad}");
+        let r = read(&body, Some(no(7)));
+        let unreadable = Marker::Unreadable {
+            kind: MarkerKind::Question,
+        };
+        assert_eq!(
+            r.markers,
+            vec![unreadable.clone(), question(7), unreadable],
+            "{bad}"
+        );
+    }
+    let many: Vec<String> = (1..=21).map(|n| n.to_string()).collect();
+    let row = marker_row_of(&MarkerKind::Blocked).unwrap();
+    let over = row.open.replace("{by}", &many.join(","));
+    assert_eq!(
+        read(&over, None).markers,
+        vec![Marker::Unreadable {
+            kind: MarkerKind::Blocked
+        }]
+    );
+    let block = marker_row_of(&MarkerKind::LastAttempt).unwrap();
+    let open_only = format!("{}\nnote", block.open.replace("{base}", &"b".repeat(64)));
+    assert_eq!(
+        read(&open_only, None).markers,
+        vec![Marker::Unreadable {
+            kind: MarkerKind::LastAttempt
+        }]
+    );
+}
+
+#[test]
+fn a_cited_quoted_or_code_marker_is_text() {
+    let m = text_of(&question(7));
+    for body in [
+        cite(&question(7)),
+        format!("> {m}"),
+        format!("```\n{m}\n```"),
+        format!("~~~\n{m}\n~~~"),
+        format!("say `{m}` here"),
+    ] {
+        let r = read(&body, Some(no(7)));
+        assert!(r.markers.is_empty(), "{body}");
+        assert_eq!(r.text, body);
+    }
+    assert!(cite(&question(7)).contains(&m));
+    assert_eq!(cite(&Marker::Unknown), "");
+    let unreadable = Marker::Unreadable {
+        kind: MarkerKind::Question,
+    };
+    assert_eq!(cite(&unreadable), "");
+}
+
+#[test]
+fn a_bare_marker_is_bare_and_stays_as_prose() {
+    let row = marker_row_of(&MarkerKind::Question).unwrap();
+    let wrapped = text_of(&question(7));
+    let bare = wrapped
+        .strip_prefix(&row.open[..row.open.find(row.word).unwrap()])
+        .unwrap()
+        .strip_suffix(" -->")
+        .unwrap()
+        .to_owned();
+    let body = format!("Please {bare}");
+    let r = read(&body, Some(no(7)));
+    assert_eq!(
+        r.markers,
+        vec![Marker::Bare {
+            kind: MarkerKind::Question,
+            read: Some(Box::new(question(7)))
+        }]
+    );
+    assert_eq!(r.text, body);
+    // The kind's words with no field are prose.
+    let prose = format!("about {} today", row.word);
+    assert!(read(&prose, Some(no(7))).markers.is_empty());
+}
+
+#[test]
+fn our_prefix_with_a_word_no_row_has_is_unknown() {
+    let row = marker_row_of(&MarkerKind::HoldCleared).unwrap();
+    let unknown = row.open.replace(row.word, &format!("{}x", row.word));
+    assert_eq!(read(&unknown, None).markers, vec![Marker::Unknown]);
+}
+
+#[test]
+fn two_blocks_of_one_kind_are_each_unreadable() {
+    let mut last = LastAttemptMarker::new(sha('b'));
+    last.note = "n".to_owned();
+    let m = text_of(&Marker::LastAttempt(last));
+    let r = read(&format!("{m}\n{m}"), None);
+    let bad = Marker::Unreadable {
+        kind: MarkerKind::LastAttempt,
+    };
+    assert_eq!(r.markers, vec![bad.clone(), bad]);
+}

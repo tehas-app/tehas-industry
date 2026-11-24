@@ -30,14 +30,18 @@
     )
 )]
 
+mod blueprints;
 mod bridge;
 mod callers;
 mod identity;
+mod issue_reads;
 mod keyring;
+mod marker_text;
 mod outcome;
 mod pools;
 mod replay;
 mod site;
+mod tickets;
 mod tokens;
 mod wire;
 mod words;

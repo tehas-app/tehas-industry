@@ -1,0 +1,345 @@
+//! tehas-ports' laws of the tickets and blueprints reads, run against the
+//! adapter's handle over played answers: each recording holds exactly the
+//! questions the law makes the adapter ask, in order.
+
+use std::num::{NonZeroU32, NonZeroU64};
+
+use tehas_ports::laws::{self, markers::Text};
+use tehas_ports::{
+    ALL_MAX, Act, BlueprintNo, Blueprints, Bound, Filter, Mark, Marker, MarkerKind, State,
+    TicketKey, Tickets, Window,
+};
+
+use super::super::blueprints::{Take, blueprint_question, body_question};
+use super::super::issue_reads::of_item;
+use super::super::replay::Step;
+use super::super::tickets::{
+    blockers_fields, history_question, list_question, narrow, parts_fields, several_question,
+    ticket_question,
+};
+use super::super::words::mark_name;
+use super::issues::*;
+use super::marker_text::{question, text_of};
+
+fn key(n: u64) -> TicketKey {
+    TicketKey::Number(NonZeroU64::new(n).unwrap())
+}
+
+fn last(n: u32) -> Window {
+    Window::Last(NonZeroU32::new(n).unwrap())
+}
+
+/// Ticket 7 with five events of history.
+fn seven() -> Issue {
+    let mut i = Issue::new(7);
+    i.events = vec![
+        event(
+            "LabeledEvent",
+            T0,
+            Some(&user("alice", 101)),
+            &label("LA_bug", "bug"),
+        ),
+        event("ReopenedEvent", T0, None, ""),
+        event(
+            "UnlabeledEvent",
+            T1,
+            Some(&user("alice", 101)),
+            &label("LA_bug", "bug"),
+        ),
+        event("DemilestonedEvent", T1, None, r#""milestoneTitle":"v1""#),
+        event(
+            "RenamedTitleEvent",
+            T2,
+            None,
+            r#""previousTitle":"a","currentTitle":"Ticket 7""#,
+        ),
+    ];
+    i
+}
+
+fn history_step(window: Window, answer: &Issue) -> Step {
+    step(
+        body(&history_question(None, window), &vars(Some(7), Some(None))),
+        ok(one(answer.json())),
+    )
+}
+
+fn ticket_step(n: u64, window: Option<Window>, answer: &Issue) -> Step {
+    step(
+        body(
+            &ticket_question(window),
+            &vars(Some(n), window.map(|_| None)),
+        ),
+        ok(one(answer.json())),
+    )
+}
+
+#[test]
+fn history_oldest_first() {
+    let i = seven();
+    let mut steps = vec![
+        history_step(Window::Whole(ALL_MAX), &i),
+        ticket_step(7, Some(Window::Whole(ALL_MAX)), &i),
+    ];
+    steps.extend((1..=5).map(|n| history_step(last(n), &i)));
+    let (site, player) = played(steps);
+    let mut h = items(&site);
+    assert_eq!(laws::history::oldest_first(&mut h, &key(7)), Ok(()));
+    all_played(&player);
+}
+
+#[test]
+fn lists_last_n_is_never_cut_and_more_is_exact() {
+    let i = seven();
+    let whole = Window::Whole(Bound::new(5).unwrap());
+    let mut steps = vec![history_step(whole, &i)];
+    steps.extend((1..=6).map(|n| history_step(last(n), &i)));
+    steps.extend((1..=6).map(|n| history_step(last(n), &i)));
+    steps.push(history_step(whole, &i));
+    let (site, player) = played(steps);
+    let mut h = items(&site);
+    let law = laws::lists::last_n_is_never_cut(|w| h.history(&key(7), w, None), 5);
+    assert_eq!(law, Ok(()));
+    let law = laws::lists::more_is_exact(|w| h.history(&key(7), w, None), 5);
+    assert_eq!(law, Ok(()));
+    all_played(&player);
+}
+
+fn list_step(filter: &Filter, issues: &[Issue]) -> Step {
+    let nodes: Vec<String> = issues.iter().map(Issue::json).collect();
+    let answer = data(format!(
+        r#"{{"issues":{{"pageInfo":{},"nodes":[{}]}}}}"#,
+        info(None, None),
+        nodes.join(",")
+    ));
+    step(
+        body(
+            &list_question(&narrow(filter).unwrap()),
+            &vars(None, Some(None)),
+        ),
+        ok(answer),
+    )
+}
+
+#[test]
+fn lists_past_the_bound_is_unread() {
+    let two = [Issue::new(1), Issue::new(2)];
+    let (site, player) = played(vec![
+        list_step(&Filter::default(), &two),
+        list_step(&Filter::default(), &two),
+    ]);
+    let mut h = items(&site);
+    let law = laws::lists::past_the_bound_is_unread(|b| h.list(&Filter::default(), b), 2);
+    assert_eq!(law, Ok(()));
+    all_played(&player);
+}
+
+#[test]
+fn tickets_carrying_any_takes_any_of_the_marks() {
+    let approve = Mark::Act(Act::Approve);
+    let running = Mark::State(State::Running);
+    let labelled = |n, mark: &Mark| {
+        let mut i = Issue::new(n);
+        i.labels = vec![(format!("LA_{n}"), mark_name(mark))];
+        i
+    };
+    let all = [labelled(1, &approve), labelled(2, &running), Issue::new(3)];
+    let one_mark = |m: &Mark| Filter {
+        carrying: vec![m.clone()],
+        ..Filter::default()
+    };
+    let any = Filter {
+        carrying_any: vec![approve.clone(), running.clone()],
+        ..Filter::default()
+    };
+    let (site, player) = played(vec![
+        list_step(&Filter::default(), &all),
+        list_step(&one_mark(&approve), &all[..1]),
+        list_step(&one_mark(&running), &all[1..2]),
+        list_step(&any, &all),
+    ]);
+    let mut h = items(&site);
+    let law =
+        laws::tickets::carrying_any_takes_any_of_the_marks(&mut h, &[approve, running], ALL_MAX);
+    assert_eq!(law, Ok(()));
+    all_played(&player);
+}
+
+#[test]
+fn tickets_a_parent_holds_its_parts() {
+    let mut parent = Issue::new(7);
+    parent.parts = vec![(8, "OPEN")];
+    parent.blockers = vec![(9, "CLOSED")];
+    let mut part = Issue::new(8);
+    part.parent = Some(7);
+    let fields = |f: String| of_item("", &f);
+    let mut steps = Vec::new();
+    for i in [&parent, &part] {
+        steps.push(step(
+            body(&fields(parts_fields()), &vars(Some(i.number), None)),
+            ok(one(i.json())),
+        ));
+        steps.push(step(
+            body(&fields(blockers_fields()), &vars(Some(i.number), None)),
+            ok(one(i.json())),
+        ));
+        steps.push(ticket_step(i.number, None, i));
+        steps.push(ticket_step(i.number, Some(Window::Whole(ALL_MAX)), i));
+    }
+    steps.push(step(
+        body(&several_question(&[7, 8], false), &vars(None, None)),
+        ok(data(format!(
+            r#"{{"i7":{},"i8":{}}}"#,
+            parent.json(),
+            part.json()
+        ))),
+    ));
+    let (site, player) = played(steps);
+    let mut h = items(&site);
+    assert_eq!(
+        laws::tickets::a_parent_holds_its_parts(&mut h, &[key(7), key(8)]),
+        Ok(())
+    );
+    all_played(&player);
+}
+
+#[test]
+fn tickets_several_carries_each_closer() {
+    let closes = vec![event(
+        "ClosedEvent",
+        T2,
+        Some(&user("alice", 101)),
+        r#""stateReason":"COMPLETED","closer":{"__typename":"Commit","oid":"abc1234"}"#,
+    )];
+    let closed = Issue::new(7).closed("COMPLETED", closes);
+    let open = Issue::new(8);
+    let both = data(format!(
+        r#"{{"i7":{},"i8":{}}}"#,
+        closed.json(),
+        open.json()
+    ));
+    let (site, player) = played(vec![
+        step(
+            body(&several_question(&[7, 8], false), &vars(None, None)),
+            ok(both.clone()),
+        ),
+        step(
+            body(&several_question(&[7, 8], true), &vars(None, None)),
+            ok(both),
+        ),
+        ticket_step(7, None, &closed),
+        ticket_step(8, None, &open),
+    ]);
+    let mut h = items(&site);
+    assert_eq!(
+        laws::tickets::several_carries_each_closer(&mut h, &[key(7), key(8)]),
+        Ok(())
+    );
+    all_played(&player);
+}
+
+fn no(n: u64) -> BlueprintNo {
+    BlueprintNo::new(n).unwrap()
+}
+
+fn blueprint_step(n: u64, answer: String) -> Step {
+    let take = Take::Last { n: 0, cut: true };
+    step(
+        body(&blueprint_question(take), &vars(Some(n), None)),
+        ok(answer),
+    )
+}
+
+#[test]
+fn blueprints_a_changes_number_is_no_blueprint() {
+    let (site, player) = played(vec![
+        blueprint_step(40, one(pull(40))),
+        blueprint_step(40, one(pull(40))),
+    ]);
+    let mut h = items(&site);
+    assert_eq!(
+        laws::blueprints::a_changes_number_is_no_blueprint(&mut h, no(40)),
+        Ok(())
+    );
+    all_played(&player);
+}
+
+#[test]
+fn blueprints_an_attachment_has_a_link_and_a_pasted_one_no_name() {
+    let mut i = Issue::new(7);
+    i.body = "[a](https://github.com/user-attachments/files/9/a.txt) ![](https://github.com/user-attachments/assets/ff00)".to_owned();
+    let (site, player) = played(vec![step(
+        body(&body_question(), &vars(Some(7), None)),
+        ok(one(i.json())),
+    )]);
+    let mut h = items(&site);
+    let law = laws::blueprints::an_attachment_has_a_link_and_a_pasted_one_no_name(
+        &mut h,
+        no(7),
+        &["a.txt"],
+        1,
+    );
+    assert_eq!(law, Ok(()));
+    all_played(&player);
+}
+
+/// A blueprint whose body is `text`, read once by a marker law.
+fn body_law(text: String, law: impl FnOnce(Text<'_>) -> laws::Law) {
+    let mut i = Issue::new(7);
+    i.body = text;
+    let (site, player) = played(vec![blueprint_step(7, one(i.json()))]);
+    let mut h = items(&site);
+    assert_eq!(
+        law(Text::Body(&mut h as &mut dyn Blueprints, no(7))),
+        Ok(())
+    );
+    all_played(&player);
+}
+
+#[test]
+fn markers_laws_over_a_blueprints_body() {
+    let good = text_of(&question(7));
+    let q = MarkerKind::Question;
+    body_law(
+        format!("> {good}"),
+        laws::markers::a_quoted_marker_is_no_marker,
+    );
+    body_law(good.replace("turn=2", "turn=x"), |t| {
+        laws::markers::a_bad_field_is_unreadable(t, &q)
+    });
+    body_law(good.replace("turn=2", "turn=02"), |t| {
+        laws::markers::leading_zeros_are_unreadable(t, &q)
+    });
+    let many: Vec<String> = (1..=21).map(|n| n.to_string()).collect();
+    let blocked = super::super::words::marker_row_of(&MarkerKind::Blocked).unwrap();
+    body_law(
+        blocked.open.replace("{by}", &many.join(",")),
+        laws::markers::a_list_over_its_limit_is_unreadable,
+    );
+    let row = super::super::words::marker_row_of(&q).unwrap();
+    let bare = good
+        .strip_prefix(&row.open[..row.open.find(row.word).unwrap()])
+        .and_then(|b| b.strip_suffix(" -->"))
+        .unwrap()
+        .to_owned();
+    body_law(format!("Please {bare}"), |t| {
+        laws::markers::a_bare_marker_is_bare(t, &q, Some(&question(7)))
+    });
+    body_law(
+        format!("about {} today", row.word),
+        laws::markers::words_without_a_field_are_prose,
+    );
+    let bad = good.replace("turn=2", "turn=x");
+    let unreadable = Marker::Unreadable { kind: q.clone() };
+    body_law(format!("{bad}\n{good}\n{bad}"), |t| {
+        laws::markers::markers_keep_their_order(t, &[unreadable.clone(), question(7), unreadable])
+    });
+    body_law(text_of(&question(8)), |t| {
+        laws::markers::another_items_marker_does_not_read(t, &q)
+    });
+    let block = super::super::words::marker_row_of(&MarkerKind::LastAttempt).unwrap();
+    body_law(
+        format!("{}\nnote", block.open.replace("{base}", &"b".repeat(64))),
+        |t| laws::markers::a_block_without_its_close_is_unreadable(t, &MarkerKind::LastAttempt),
+    );
+}
