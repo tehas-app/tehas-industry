@@ -8,23 +8,24 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::common;
 
 use provision::backend::Output;
 use provision::create::Runner;
+use provision::github::Reach;
 use provision::layout::Layout;
-use service_containers::concierge::{
-    self, CONFIG, CONTAINER, SECRETS, STATE, USER, public, sandbox_holds,
-};
+use service_containers::concierge::{self, CONFIG, CONTAINER, SECRETS, STATE, USER, sandbox_holds};
 use service_containers::workshop::Stop;
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World as CodeWorld};
+use tehas_ports::{Actor, At, Caller, Colour, MarkName, MarkSpec, Pool, Scope, Site, Write};
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-concierge-0123456789abcdefghijklmnop";
 const WEB_KEY: &str = "dash-acme-web-0123456789abcdefghijkl";
 const SITE_KEY: &str = "dash-acme-site-0123456789abcdefghijk";
 const APP_TOKEN: &str = common::MINTED;
-const PUBLIC: &str = r#"{"private":false,"visibility":"public"}"#;
 /// The repositories of the example's concierge.
 const REPOS: [&str; 2] = ["example-org/acme-web", "example-org/acme-site"];
 const API: &str = r#"{"api":1,"tehas":"v0.20.0","repo":"example-org/acme-web","features":["status","mcp-dashboard-keys"]}"#;
@@ -64,9 +65,55 @@ struct Fake {
     envs: RefCell<Vec<(String, String)>>,
     inputs: RefCell<Vec<(String, String)>>,
     fails: RefCell<Vec<String>>,
-    github: common::GitHub,
-    /// Another root of GitHub's API than the fake's.
-    api: RefCell<Option<String>>,
+    /// The factories' repositories on tehas's fake site (I4 slice 22c).
+    code: Code,
+}
+
+/// One `World` per repository, public unless a test says otherwise, the
+/// faults a test sets, and who each site was made to act as.
+#[derive(Default)]
+struct Code {
+    worlds: RefCell<BTreeMap<String, CodeWorld>>,
+    faults: RefCell<Vec<(String, Op, Fault)>>,
+    reaches: RefCell<Vec<(String, &'static str)>>,
+}
+
+impl Code {
+    /// `repo`'s world, made on first ask.
+    fn world(&self, repo: &str) -> CodeWorld {
+        self.worlds
+            .borrow_mut()
+            .entry(repo.to_owned())
+            .or_insert_with(|| CodeWorld::new().named(repo))
+            .clone()
+    }
+
+    /// Every later call of `op` on `repo` answers `fault`.
+    fn fail(&self, repo: &str, op: Op, fault: Fault) {
+        self.faults.borrow_mut().push((repo.to_owned(), op, fault));
+    }
+
+    /// Who each site of `repo` was made to act as, in order.
+    fn reaches(&self, repo: &str) -> Vec<&'static str> {
+        self.reaches
+            .borrow()
+            .iter()
+            .filter(|(r, _)| r == repo)
+            .map(|(_, k)| *k)
+            .collect()
+    }
+
+    /// The labels made on `repo`, in order.
+    fn labels(&self, repo: &str) -> Vec<MarkSpec> {
+        self.world(repo)
+            .wrote()
+            .into_iter()
+            .filter_map(|w| match w.what {
+                Write::EnsureMark(spec) => Some(spec),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 impl Fake {
@@ -124,20 +171,6 @@ impl Fake {
         all.extend(self.envs.borrow().iter().map(|(k, v)| format!("{k}={v}")));
         all
     }
-
-    /// `METHOD path` of every request to GitHub.
-    fn github_lines(&self) -> Vec<String> {
-        self.github.lines()
-    }
-
-    /// The requests to GitHub whose path ends with `end`.
-    fn github_at(&self, end: &str) -> Vec<testing::fake_http::Seen> {
-        self.github
-            .seen()
-            .into_iter()
-            .filter(|s| s.path.ends_with(end))
-            .collect()
-    }
 }
 
 fn line(program: &str, args: &[String]) -> String {
@@ -146,10 +179,34 @@ fn line(program: &str, args: &[String]) -> String {
 
 impl Runner for Fake {
     fn github_api(&self) -> String {
-        self.api
+        // Nothing listens there: no test reaches GitHub.
+        "http://127.0.0.1:9".to_owned()
+    }
+
+    fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
+        let kind = match reach {
+            Reach::App(_) => "app",
+            Reach::Operator(_) => "operator",
+            Reach::Anonymous => "anonymous",
+        };
+        self.code.reaches.borrow_mut().push((repo.to_owned(), kind));
+        let site = FakeSite::new(&self.code.world(repo));
+        let faults: Vec<(Op, Fault)> = self
+            .code
+            .faults
             .borrow()
-            .clone()
-            .unwrap_or_else(|| self.github.url())
+            .iter()
+            .filter(|(r, _, _)| r == repo)
+            .map(|(_, op, f)| (*op, *f))
+            .collect();
+        if faults.is_empty() {
+            return Ok(Arc::new(site));
+        }
+        let mut faulty = Faulty::new(site);
+        for (op, fault) in faults {
+            faulty = faulty.on(op, fault);
+        }
+        Ok(Arc::new(faulty))
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -283,9 +340,7 @@ fn full_world() -> World {
 /// What a well host answers, whether or not the container is there.
 fn host_answers(f: &Fake) {
     for repo in REPOS {
-        f.github.set(&format!("GET /repos/{repo}"), 200, PUBLIC);
-        f.github
-            .set(&format!("POST /repos/{repo}/labels"), 201, "{}");
+        f.code.world(repo);
     }
     f.answer("id -u tehas", 0, "1000\n");
     f.answer("id -g tehas", 0, "1000\n");
@@ -354,11 +409,7 @@ fn private_repository_is_refused_before_anything_runs() {
     let w = full_world();
     let f = Fake::default();
     fresh(&f);
-    f.github.set(
-        "GET /repos/example-org/acme-site",
-        200,
-        "{\"private\":true,\"visibility\":\"private\"}",
-    );
+    let _ = f.code.world("example-org/acme-site").private();
     let e = refused(run(&f, &w));
     assert!(e.contains("example-org/acme-site"), "{e}");
     assert!(f.ran().is_empty(), "{:#?}", f.ran());
@@ -366,34 +417,68 @@ fn private_repository_is_refused_before_anything_runs() {
 
 #[test]
 fn a_repository_a_stranger_cannot_see_is_refused() {
-    for (status, answer, what) in [
-        (404, "{\"message\":\"Not Found\"}", "a 404"),
-        (403, "{\"message\":\"rate limit\"}", "a 403"),
-        (200, "not json", "an answer that does not read"),
+    for (fault, what) in [
+        (Fault::Forbidden, "a refusal"),
+        (Fault::Malformed, "an answer that does not read"),
     ] {
         let w = full_world();
         let f = Fake::default();
         fresh(&f);
-        f.github
-            .set("GET /repos/example-org/acme-web", status, answer);
+        f.code.fail(
+            "example-org/acme-web",
+            Op::CodeHost(CodeHostOp::Facts),
+            fault,
+        );
         let e = refused(run(&f, &w));
         assert!(e.contains("example-org/acme-web"), "{what}: {e}");
         assert!(f.ran().is_empty(), "{what}");
     }
 }
 
+/// The service's gate asks by the name it is given: a repository GitHub
+/// names otherwise, moved or renamed, is refused, as 1.x's read refused
+/// GitHub's answer that it moved.
 #[test]
-fn github_out_of_reach_stops_before_anything_runs() {
+fn a_repository_github_names_otherwise_is_refused() {
     let w = full_world();
     let f = Fake::default();
     fresh(&f);
-    // Port 1 on loopback: nothing listens there, and no other test binds it.
-    *f.api.borrow_mut() = Some("http://127.0.0.1:1".to_owned());
-    match run(&f, &w) {
-        Err(Stop::Failed(e)) => assert!(e.contains("could not be reached"), "{e}"),
-        other => panic!("{other:?}"),
-    }
+    f.code.worlds.borrow_mut().insert(
+        "example-org/acme-web".to_owned(),
+        CodeWorld::new().named("example-org/acme-web-moved"),
+    );
+    let e = refused(run(&f, &w));
+    assert!(e.contains("example-org/acme-web-moved"), "{e}");
     assert!(f.ran().is_empty());
+}
+
+#[test]
+fn github_out_of_reach_stops_before_anything_runs() {
+    for (fault, says) in [
+        (Fault::Unreachable, "could not be reached"),
+        (
+            Fault::Spent {
+                pool: Pool::Calls,
+                until: At::new(2_000_000),
+            },
+            "budget is spent",
+        ),
+        (Fault::Server { applied: false }, "the site failed"),
+    ] {
+        let w = full_world();
+        let f = Fake::default();
+        fresh(&f);
+        f.code.fail(
+            "example-org/acme-web",
+            Op::CodeHost(CodeHostOp::Facts),
+            fault,
+        );
+        match run(&f, &w) {
+            Err(Stop::Failed(e)) => assert!(e.contains(says), "{e}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(f.ran().is_empty());
+    }
 }
 
 #[test]
@@ -402,13 +487,13 @@ fn visibility_is_asked_anonymously() {
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
-    let mut asks = f.github_at("/acme-web");
-    asks.extend(f.github_at("/acme-site"));
-    assert_eq!(asks.len(), 2, "{:#?}", f.github_lines());
-    for a in &asks {
-        assert_eq!(a.method, "GET");
-        assert_eq!(a.header("authorization"), None, "{}", a.line());
-        assert_eq!(a.header("user-agent"), Some("industry"), "{}", a.line());
+    for repo in REPOS {
+        assert_eq!(f.code.reaches(repo)[0], "anonymous", "{repo}");
+        assert_eq!(
+            f.code.world(repo).sent_by(&Actor::Anonymous),
+            1,
+            "one read as a stranger of {repo}"
+        );
     }
 }
 
@@ -796,10 +881,11 @@ fn steps_in_order() {
     .map(|l| position(&ran, l))
     .collect();
     assert!(order.is_sorted(), "{order:?}: {ran:#?}");
-    let asked = f.github_lines();
-    let label = position(&asked, "/labels");
-    let mint = position(&asked, "/access_tokens");
-    assert!(mint < label);
+    // A stranger's read of each repository first, the labels as the App
+    // last.
+    for repo in REPOS {
+        assert_eq!(f.code.reaches(repo), ["anonymous", "app"], "{repo}");
+    }
 }
 
 #[test]
@@ -842,9 +928,9 @@ fn secrets_go_by_stdin() {
             assert!(l.contains(&format!("exec {CONTAINER} --")), "{l}");
         }
     }
-    for label in f.github_at("/labels") {
-        let auth = label.header("authorization");
-        assert_eq!(auth, Some(format!("Bearer {APP_TOKEN}").as_str()));
+    // The labels are made as the App, with its token in the site alone.
+    for repo in REPOS {
+        assert!(f.code.world(repo).sent_by(&Actor::Ours(Scope::Agent)) > 0);
     }
 }
 
@@ -1063,47 +1149,57 @@ fn nothing_is_set_on_a_dashboard_and_no_panel_line_is_said() {
     assert!(!said.iter().any(|l| l.contains("panel")), "{said:#?}");
 }
 
+/// The concierge's label, as `make_labels` asks for it.
+fn concierge_label() -> MarkSpec {
+    MarkSpec {
+        name: MarkName::new("concierge").unwrap(),
+        colour: Colour::new("ededed").ok(),
+        about: Some("Filed by the concierge for an anonymous visitor".to_owned()),
+    }
+}
+
 #[test]
 fn concierge_create_labels_with_the_app() {
     let w = full_world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
-    let labels = f.github_at("/labels");
-    let lines: Vec<String> = labels.iter().map(|l| l.line()).collect();
-    assert_eq!(
-        lines,
-        [
-            "POST /repos/example-org/acme-site/labels",
-            "POST /repos/example-org/acme-web/labels"
-        ],
-        "every repository it files on"
-    );
-    assert!(
-        labels[0].body.contains("\"name\":\"concierge\""),
-        "{}",
-        labels[0].body
-    );
-    // The installation is looked up once for the repositories' owner, and
-    // the token minted with the app's JSON Web Token.
-    let lookups = f.github_at("/installation");
-    assert_eq!(lookups.len(), 1, "{:#?}", f.github_lines());
-    let mints = f.github_at("/access_tokens");
-    assert_eq!(mints.len(), 1, "{:#?}", f.github_lines());
-    let jwt = mints[0].header("authorization").unwrap();
-    assert!(jwt.starts_with("Bearer ey"), "{jwt}");
+    for repo in REPOS {
+        assert_eq!(
+            f.code.labels(repo),
+            [concierge_label()],
+            "every repository it files on: {repo}"
+        );
+        // As the App, with an agent's token over that repository alone.
+        let world = f.code.world(repo);
+        let mine: u64 = world.sent_by(&Actor::Ours(Scope::Agent));
+        assert_eq!(
+            world.sent(),
+            mine + 1,
+            "{repo}: the stranger's read and the App's"
+        );
+    }
 }
 
+/// A label already there is done, its colour and text put back.
 #[test]
-fn a_label_that_exists_is_fine() {
+fn a_label_that_exists_is_put_back() {
     let w = full_world();
     let f = Fake::default();
     fresh(&f);
     for repo in REPOS {
-        f.github
-            .set(&format!("POST /repos/{repo}/labels"), 422, "{}");
+        let mut old = concierge_label();
+        old.colour = Colour::new("000000").ok();
+        FakeSite::new(&f.code.world(repo))
+            .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test.seed"))
+            .unwrap()
+            .ensure_mark(&old)
+            .unwrap();
     }
     run(&f, &w).unwrap();
+    for repo in REPOS {
+        assert_eq!(f.code.labels(repo).last(), Some(&concierge_label()));
+    }
 }
 
 #[test]
@@ -1112,11 +1208,14 @@ fn a_label_refused_stops_and_is_tried_again() {
     let f = Fake::default();
     fresh(&f);
     for repo in REPOS {
-        f.github
-            .set(&format!("POST /repos/{repo}/labels"), 403, "{}");
+        f.code
+            .fail(repo, Op::Tickets(TicketsOp::EnsureMark), Fault::Forbidden);
     }
     match run(&f, &w) {
-        Err(Stop::Failed(e)) => assert!(e.contains("403"), "{e}"),
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains("the label concierge on example-org/"), "{e}");
+            assert!(e.contains("may not"), "{e}");
+        }
         other => panic!("{other:?}"),
     }
     assert!(
@@ -1151,10 +1250,12 @@ fn a_service_that_does_not_answer_is_not_recorded_as_applied() {
         .push("industry-concierge answers".to_owned());
     assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
     assert!(f.input_of("/var/lib/industry-concierge.applied").is_none());
-    assert!(
-        f.github_at("/labels").is_empty(),
-        "no label for a service that is not up"
-    );
+    for repo in REPOS {
+        assert!(
+            f.code.labels(repo).is_empty(),
+            "no label for a service that is not up"
+        );
+    }
     assert!(!f.ran().iter().any(|l| l.contains("tehas panel set")));
 }
 
@@ -1251,10 +1352,12 @@ fn applied_digest_leaves_it_alone() {
         .filter(|l| !l.contains("-perm /6000"))
         .collect();
     assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
-    assert!(
-        again.github_at("/access_tokens").is_empty(),
-        "no token is minted"
-    );
+    for repo in REPOS {
+        assert!(
+            !again.code.reaches(repo).contains(&"app"),
+            "no token is minted"
+        );
+    }
 }
 
 #[test]
@@ -1410,25 +1513,4 @@ fn status_says_when_it_cannot_read() {
     let f = Fake::default();
     f.answer("industry-concierge stats", 78, "");
     assert!(matches!(concierge::status(&f), Err(Stop::Failed(_))));
-}
-
-// --- What GitHub says -------------------------------------------------------
-
-#[test]
-fn public_takes_only_a_plain_answer() {
-    assert!(public(br#"{"private":false,"visibility":"public"}"#, 200).is_ok());
-    assert!(public(br#"{"private":false}"#, 200).is_ok());
-    for (body, status) in [
-        (r#"{"private":true,"visibility":"private"}"#, 200),
-        (r#"{"private":false,"visibility":"internal"}"#, 200),
-        (r#"{"visibility":"public"}"#, 200),
-        (r#"{"private":"false"}"#, 200),
-        ("not json", 200),
-        (r#"{"private":false}"#, 404),
-        (r#"{"private":false}"#, 301),
-        (r#"{"private":false}"#, 403),
-        (r#"{"private":false}"#, 500),
-    ] {
-        assert!(public(body.as_bytes(), status).is_err(), "{body} {status}");
-    }
 }

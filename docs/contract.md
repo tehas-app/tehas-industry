@@ -1350,7 +1350,9 @@ tests are not affected.
 `industry millwright` reads the App's login, the account the factories
 without an App of their own post as, through the adapter's
 `Identity::me`, as the batch run's agent on the first factory's site (I4
-slice 21's millwright glue). Before, it was the App's own `GET /app`.
+slice 21's millwright glue). Before, it was the App's setup through the
+host's runner (`provision::github::login`, `Runner::app_login`, since slice
+22c), which reads `GET /app`.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
@@ -1359,7 +1361,7 @@ slice 21's millwright glue). Before, it was the App's own `GET /app`.
 
 No public name of the surface changes. `millwright::act_as` takes the
 first factory's site in place of a runner and the App; it is not in the
-surface. No `factory-api` item changes, so the end-to-end tests are not
+surface. `provision::github::login` stays for provision's own callers. No `factory-api` item changes, so the end-to-end tests are not
 affected.
 
 ### om's field reports file through tehas's ports
@@ -1583,6 +1585,77 @@ going through the ports changes:
 | `park-evidence`'s GitHub part | output | The millwright's agent. The label changes and the park comment come from one read of the issue (every comment and every mark event, whole up to 1000). A change counts as a person's when its account is a person's, by kind; the factory's account, bots and deleted accounts are left out, and the login is printed folded. The park comment is its text without tehas's markers. A read that fails says `<factory>: #<n> not read: <why>` once, prints nothing under those two headings, still prints the host's sections, and exits 2, where 1.x printed `none` and exited with the last host command's code |
 | `chain`'s reads | behaviour | The millwright's agent. The epic, its parts and their blockers are read through the ports: an epic that is not there says `GitHub not read (epic): #<n>: <outcome>`; its sub-issues are read whole (1.x took 50); a sub-issue of another repository is named as the site names it, `done` or `elsewhere`, with no title; a part of another repository is read on that repository's own operator site, and one the token cannot see still says `GitHub shows no such repository to this token`; up to 20 open closing pull requests a part are read (1.x read 5) and more fails the chain; a part's blocked-by list too long to read whole fails the chain (exit 2), where 1.x printed it as held. Reading part by part costs more requests than 1.x's one question |
 | The words of a failure | log line | Operators. `<repo>: <verb>: GitHub not read: <what>: <outcome>` in industry's words, never GitHub's text; what the verb's handles met is said once at its end, `<repo>: the board: <outcome> (<n> calls)` |
+### The host's releases, tags and tarballs are read through tehas's ports
+
+`industry upgrade`, `industry bootstrap`, the front's download, `industry
+factory create` and Obeya's create read a release, a tag and a skills
+repository's tarball through github-client's code host port (I4 slice
+22b), one site per repository (`ports::command_site`), on a runtime of
+their own (`ports::on_own_runtime`). Each read is by the reader's rule:
+with no credential when a stranger sees the repository (`CodeHost::facts`
+as `Actor::Anonymous`), else as the App with a token that reads code over
+that one repository alone (`Actor::Ours(Scope::Files)`). A laptop reads
+as the operator (`Actor::Operator`, its `gh` sign-in) or as a stranger.
+The App's tokens (`provision::github::mint`) come from the identity port
+(`Identity::token`, `token_over`), and the App's setup (the manifest's
+code traded for the App, its installations, its login, its installation
+on an owner, an owner's kind) is github-client's App setup
+(`github_client::app`), not a port. The operator may open a change on the
+code host (`CodeHostWrites::open_change`), their standing on GitHub
+deciding as a person's does; with slice 16's title and marks of a change,
+every other code host write stays refused to them, a merge, a tag and a
+release above all. What going through the
+ports changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A skills repository that is public | behaviour | Operators. `industry upgrade` reads a public `[[skills]]` repository with no credential, where it minted the App's read token for every one; a private one is read with the App's token over that one repository, as before |
+| A tehas release `industry factory create` downloads | behaviour | Operators. A public release repository is read with no credential, where the token of the operator's `gh` sign-in on the host went with it when there was one. A private one is read with the App's token over that one repository, as before |
+| A token of the App with no scope | behaviour | Operators. `industry github check`'s test token reads code alone, over the one repository it was made for, where it had every permission of the installation over every repository. A token of permissions industry does not mint (other than code read, or an agent's) is refused before any request |
+| The words of a failed read or token | log line | Operators. A refused or failed release, tag, tarball or token read says the ports' outcome in our words after what was read (`the release v1.2.0 of tehas-app/tehas-industry: not found, or not visible to this actor`), where it said GitHub's status (`GitHub answered 404 to ...`) |
+| A tag of a skills repository | behaviour | Operators. An annotated tag is followed to its commit by the code host's own read. It follows a tag of a tag of a commit, two annotated tags deep, and refuses a deeper chain as an answer that does not read, where industry followed three annotated tags deep itself; a tag of anything but a commit is still refused |
+| A release file past 1 GiB, or a pass past fifteen minutes | behaviour | Operators. Unchanged in size. In time, a release's files and the reads before them (whether the repository is public, the token, the release) share one pass of fifteen minutes, where each file had fifteen minutes of its own. A release file is now held in memory whole before it is written, so 1 GiB is also what one may cost there. It is written beside its name with `.part` added and renamed once whole, as before, and a disk that will not take it says the file and the disk's own error |
+
+No public name of the surface changes. `provision::github::release_token`,
+`get_as_app`, `post_anonymous`, `repo_get` and the upgrade's `github_token`
+go; they are in `retired.names`. No `factory-api` item changes, so the
+end-to-end tests are not affected.
+
+### The concierge's setup and the fleet's GitHub go through tehas's ports
+
+`industry concierge create` asks whether a stranger sees each served
+repository with `CodeHost::facts` as `Actor::Anonymous`, and makes its
+`concierge` label with `TicketWrites::ensure_mark` as the App, with an
+agent's token over that one repository (I4 slice 22c). The concierge
+service's own gate and tools keep their anonymous reads through
+`github_client::anonymous` until 2.1, a written departure. `industry
+workshop create` reads the App's key with github-client's App setup and
+mints the settings clone's token through the identity port, as 22b's
+`provision::github::mint_read`. The fleet crate's library reads the
+release check (`fleet::github::check`) with `CodeHost::latest_release` and
+`release` as the operator, or as a stranger when `gh` has no sign-in, and
+opens its pull request (`fleet::github::open_pull_request`) with
+`CodeHostWrites::open_change` as the operator. No command calls either yet,
+so `industry-fleet` shows none of the fleet's rows below. What changes:
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A served repository GitHub names otherwise | behaviour | Operators. `industry concierge create` refuses a repository GitHub knows by another name, moved or renamed, and names that name (`GitHub names it example-org/new`), where it refused GitHub's answer that it moved (`GitHub answered 301`) |
+| A visibility read that fails in passing | exit code | Operators. `industry concierge create` stops with exit 1 when GitHub is out of reach, its budget is spent or it failed, where a spent budget (403) and a server's error (5xx) were refused as a setting (78). Not public, not found, a refusal and an answer that does not read stay 78 |
+| The concierge's label | behaviour | Operators. The label is read first and made only when it is missing. One already there gets its colour (`ededed`) and its text put back, where GitHub's 422 was taken as there and the label left as it was. It is made with an agent's token over that one repository, where the token had every permission of the installation over every repository |
+| The words of a failed concierge check or label | log line | Operators. They say the ports' outcome in our words (`ask GitHub about example-org/web: the site could not be reached`, `the label concierge on example-org/web: this actor may not do this`), where they said GitHub's status |
+| The words of the fleet's failed release read | log line | The fleet crate's library (`fleet::github::check`, not wired into `industry-fleet` yet). `reading the latest release failed: the site could not be reached`, and `GitHub has no latest release` for none, where the reason was GitHub's status or the transport's words |
+| The fleet's refused pull request | log line | The fleet crate's library (`fleet::github::open_pull_request`, not wired into `industry-fleet` yet). The reason is the ports' outcome (`this actor may not do this`), where it was GitHub's status and the start of its message (`GitHub answered 422: Validation Failed`) |
+| The fleet's pull request whose answer was lost | behaviour | The fleet crate's library (`fleet::github::open_pull_request`, not wired into `industry-fleet` yet). It is asked once, and one that may have been opened is settled by a read with the operator's own credential (22b's operator arm). The advice to look for one on the branch before trying again is said when it may have been opened (a lost answer, a failure after it went out, an answer that does not read), and no longer when GitHub could not be reached, since then nothing went out |
+| A branch or base that is no branch name | behaviour | The fleet crate's library (`fleet::github::open_pull_request`, not wired into `industry-fleet` yet). It refuses a branch or a base git would not take before `gh` or GitHub is asked, where GitHub refused it |
+
+No public name of the surface changes. `provision::github::app`,
+`blocking` and `get_anonymous`, `fleet::github::blocking` and
+`service_containers::concierge::public` go; they are in `retired.names`.
+testing's shared fake GitHub of the host's commands (`fake_github_app`)
+goes: the tests read from tehas's fake site over a `World`, and the App's
+login is asked through `Runner::app_login`. No `factory-api` item
+changes, so the end-to-end tests are not affected.
 
 ### Decided, and not made yet
 

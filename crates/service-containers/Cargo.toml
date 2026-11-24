@@ -11,8 +11,6 @@ publish.workspace = true
 # The concierge reads each factory's API for its MCP dashboards' keys.
 factory-api = { path = "../factory-api" }
 github-client = { path = "../github-client" }
-# The workshop mints the App's token with `net::now`, until R3 injects clocks.
-net = { path = "../net" }
 # The patrol's scan user, folder and sudoers rule, which the workshop's
 # container makes.
 patrol = { path = "../patrol" }
@@ -24,6 +22,9 @@ queue = { path = "../queue" }
 serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
+# The concierge's label, made through the tickets port (I4 slice 22c), and
+# a repository's facts as a stranger sees them.
+tehas-ports.workspace = true
 
 [dev-dependencies]
 # A tokens file keeps the app's key as the base64 of its .pem.

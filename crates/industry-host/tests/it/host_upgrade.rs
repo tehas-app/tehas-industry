@@ -10,6 +10,8 @@ use industry_host::upgrade::{newer, run};
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::layout::release;
+use tehas_ports::Actor;
+use tehas_ports::fake::{CodeHostOp, Fault, Op};
 
 /// The version the upgrade is told this program has: no crate's, so an
 /// upgrade that read its own crate's version (0.1.0) or the binary's would
@@ -30,6 +32,11 @@ fn copy(from: &Path, to: &Path) {
 }
 
 fn host() -> (testing::TestDir, Layout, Host) {
+    host_of(true)
+}
+
+/// `host`, its release repository private or public to a stranger.
+fn host_of(private: bool) -> (testing::TestDir, Layout, Host) {
     let r = testing::TestDir::new("industry-upgrade");
     let l = Layout::under(&r);
     copy(
@@ -48,6 +55,11 @@ fn host() -> (testing::TestDir, Layout, Host) {
     let h = Host::default();
     h.answer("uname -m", 0, "x86_64\n");
     h.answer("systemd-creds decrypt", 0, &app_secrets());
+    // Private, as industry's release repository is to a stranger: read as
+    // the App, with a token that reads code over it alone.
+    if private {
+        let _ = h.1.world(release::REPO).private();
+    }
     let same = format!("v{CURRENT}");
     for tag in ["v9.0.0", "v0.0.1", "v0.37.0", "v1.0.0", &same] {
         released(&h, tag);
@@ -55,19 +67,19 @@ fn host() -> (testing::TestDir, Layout, Host) {
     (r, l, h)
 }
 
-/// The release `tag` on the fake GitHub, carrying the files for x86_64.
+/// The release `tag` on the fake code host, carrying the files for x86_64.
 fn released(h: &Host, tag: &str) {
     let files = release::files(tag, "x86_64");
     let bodies: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "a file")).collect();
     h.1.release(release::REPO, tag, &bodies);
 }
 
-/// The `METHOD path` lines of the downloads of `tag`'s files.
-fn downloads(h: &Host, tag: &str) -> Vec<String> {
-    h.1.stored()
-        .iter()
-        .map(testing::fake_http::Seen::line)
-        .filter(|l| l.starts_with(&format!("GET /{tag}/")))
+/// The files of `tag`'s release for x86_64 the upgrade downloaded.
+fn downloads(l: &Layout, tag: &str) -> Vec<String> {
+    let work = l.home().join("upgrade");
+    release::files(tag, "x86_64")
+        .into_iter()
+        .filter(|f| work.join(f).is_file())
         .collect()
 }
 
@@ -150,7 +162,7 @@ fn downgrade_needs_force() {
     let (_r, l, h) = host();
     let e = run(&h, &l, CURRENT, Some("v0.0.1"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("--force"), "{e}");
-    assert!(downloads(&h, "v0.0.1").is_empty());
+    assert!(downloads(&l, "v0.0.1").is_empty());
 }
 
 /// The release is compared with the version the caller gives, not one the
@@ -163,7 +175,7 @@ fn the_release_is_compared_with_the_given_version() {
         e.contains("v9.0.0 is not newer than this program's v9.8.7"),
         "{e}"
     );
-    assert!(downloads(&h, "v9.0.0").is_empty());
+    assert!(downloads(&l, "v9.0.0").is_empty());
 }
 
 #[test]
@@ -183,7 +195,7 @@ fn a_forced_downgrade_below_the_oldest_release_is_refused_before_any_download() 
         let e = run(&h, &l, CURRENT, Some(tag), true, signed, &mut quiet()).unwrap_err();
         assert!(e.contains("older than v1.0.0"), "{tag}: {e}");
         assert!(e.contains("nothing was changed"), "{tag}: {e}");
-        assert!(downloads(&h, tag).is_empty(), "{tag}");
+        assert!(downloads(&l, tag).is_empty(), "{tag}");
     }
 }
 
@@ -191,27 +203,20 @@ fn a_forced_downgrade_below_the_oldest_release_is_refused_before_any_download() 
 fn a_forced_downgrade_to_the_oldest_release_goes_ahead() {
     let (_r, l, h) = host();
     run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
-    assert!(!downloads(&h, "v1.0.0").is_empty());
+    assert!(!downloads(&l, "v1.0.0").is_empty());
 }
 
 #[test]
 fn the_newest_release_is_asked_for_when_none_is_given() {
     let (_r, l, h) = host();
-    h.1.set(
-        "GET /repos/tehas-app/tehas-industry/releases/latest",
-        200,
-        r#"{"tag_name":"v0.0.1"}"#,
-    );
+    // Published last, so the code host's latest.
+    h.1.world(release::REPO).advance(60);
+    released(&h, "v0.0.1");
     let e = run(&h, &l, CURRENT, None, false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("v0.0.1"), "{e}");
-    let seen = h.1.seen();
-    let latest = seen
-        .iter()
-        .find(|s| s.line() == "GET /repos/tehas-app/tehas-industry/releases/latest")
-        .expect("the latest release is asked of GitHub");
-    assert_eq!(
-        latest.header("authorization"),
-        Some(format!("Bearer {}", common::MINTED).as_str())
+    assert!(
+        h.1.read_as_files(release::REPO) > 0,
+        "the latest release is read as the App, with a token that reads code alone"
     );
 }
 
@@ -372,43 +377,37 @@ fn a_clean_rollback_gives_only_the_first_failure() {
     );
 }
 
-/// The bearer each request for a file of the release carried, and whether
-/// any request to the storage it redirects to carried one.
-fn download_bearers(h: &Host) -> (Vec<Option<String>>, bool) {
-    let seen = h.1.seen();
-    let api = seen
-        .iter()
-        .filter(|s| {
-            s.path
-                .starts_with("/repos/tehas-app/tehas-industry/releases/assets/")
-        })
-        .map(|s| s.header("authorization").map(str::to_owned))
-        .collect();
-    let storage =
-        h.1.stored()
-            .iter()
-            .any(|s| s.header("authorization").is_some());
-    (api, storage)
-}
-
+/// A private release is read as the App with a token that reads code over
+/// that repository alone, never with no credential and never as a person;
+/// the token is the adapter's and is in no command line.
 #[test]
-fn the_token_travels_in_a_header_to_github_alone() {
+fn a_private_release_is_read_with_a_token_over_it_alone() {
     let (_r, l, h) = host();
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(h.calls.borrow().iter().all(|c| !c.contains(common::MINTED)));
-    let (api, storage) = download_bearers(&h);
-    assert_eq!(
-        api,
-        vec![Some(format!("Bearer {}", common::MINTED)); 3],
-        "{:#?}",
-        h.1.lines()
+    assert!(h.1.read_as_files(release::REPO) > 0);
+    assert!(
+        h.1.reaches()
+            .iter()
+            .all(|(repo, kind)| repo == release::REPO && *kind == "app"),
+        "{:?}",
+        h.1.reaches()
     );
-    assert!(!storage, "no token goes to the storage host");
-    assert_eq!(downloads(&h, "v9.0.0").len(), 3);
+    assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+    assert_eq!(downloads(&l, "v9.0.0").len(), 3);
     let work = l.home().join("upgrade");
     for f in release::files("v9.0.0", "x86_64") {
         assert_eq!(std::fs::read_to_string(work.join(&f)).unwrap(), "a file");
     }
+}
+
+/// A public release is read with no credential: no token is made for it.
+#[test]
+fn a_public_release_is_read_with_no_credential() {
+    let (_r, l, h) = host_of(false);
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert_eq!(h.1.read_as_files(release::REPO), 0);
+    assert!(h.1.sent_by(release::REPO, &Actor::Anonymous) > 0);
+    assert_eq!(downloads(&l, "v9.0.0").len(), 3);
 }
 
 #[test]
@@ -421,7 +420,7 @@ fn a_release_missing_a_file_stops_before_any_change() {
         e.contains(&format!("the release v9.1.0 has no {}", files[1])),
         "{e}"
     );
-    assert!(downloads(&h, "v9.1.0").is_empty());
+    assert!(downloads(&l, "v9.1.0").is_empty());
     assert!(!h.ran("tar -xzf"));
 }
 
@@ -452,37 +451,6 @@ fn app_secrets() -> String {
 }
 
 #[test]
-fn upgrade_mints_for_the_release_repo() {
-    let (_r, l, h) = host();
-    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    let seen = h.1.seen();
-    assert!(
-        seen.iter()
-            .any(|s| s.line() == "GET /repos/tehas-app/tehas-industry/installation"),
-        "the installation is looked up on the release repository's owner: {:#?}",
-        h.1.lines()
-    );
-    let mint = seen
-        .iter()
-        .find(|s| s.line() == "POST /app/installations/174742089/access_tokens")
-        .expect("a token of industry's installation is asked for");
-    assert!(
-        mint.header("authorization")
-            .and_then(|a| a.strip_prefix("Bearer "))
-            .is_some_and(|jwt| jwt.split('.').count() == 3),
-        "the app's JSON Web Token travels as a bearer"
-    );
-    let (api, storage) = download_bearers(&h);
-    assert_eq!(
-        api,
-        vec![Some(format!("Bearer {}", common::MINTED)); 3],
-        "the app's token, not the user token beside it"
-    );
-    assert!(!storage);
-    assert!(h.calls.borrow().iter().all(|c| !c.contains(common::MINTED)));
-}
-
-#[test]
 fn no_app_key_stops_the_upgrade() {
     let (_r, l, h) = host();
     h.answer("systemd-creds decrypt", 0, "INDUSTRY_MODEL_TOKEN_MAIN=m\n");
@@ -504,7 +472,7 @@ fn a_user_token_stops_the_upgrade_before_any_command() {
     );
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("GH_TOKEN is refused"), "{e}");
-    assert!(h.1.seen().is_empty() && !h.ran("gh "), "{:#?}", h.1.lines());
+    assert!(h.1.sent() == 0 && !h.ran("gh "), "{:?}", h.1.reaches());
 }
 
 /// The layers the upgrade reads the app's ID from on this host, as 1.0 did:
@@ -613,11 +581,9 @@ fn only_the_secret_moves_into_github_and_is_unset() {
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
     assert!(
-        h.1.lines()
-            .iter()
-            .any(|l| l == "POST /app/installations/174742089/access_tokens"),
-        "a token was minted: {:#?}",
-        h.1.lines()
+        h.1.read_as_files(release::REPO) > 0,
+        "read as the App, with a token: {:?}",
+        h.1.reaches()
     );
     assert!(
         said.iter().any(|s| s
@@ -1081,29 +1047,34 @@ fn a_failed_millwright_run_before_the_upgrade_does_not_roll_it_back() {
 
 // --- Skills from other repositories ---------------------------------------------
 
-const SKILLS_COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
+/// The commit a fresh world's first push makes: the one the skills
+/// repositories' tags name here, each in its own world.
+fn skills_commit() -> String {
+    tehas_ports::fake::World::new()
+        .push("main", "skills", "someone")
+        .as_str()
+        .to_owned()
+}
 
-/// The settings with one `[[skills]]` at a tag, GitHub answering for it,
+/// The settings with one `[[skills]]` at a tag, the code host holding it,
 /// the release's skills and the repository's as the unpacks leave them.
 fn with_skills_repo(l: &Layout, h: &Host) {
+    with_skills_repo_tagged(l, h, true);
+}
+
+/// `with_skills_repo`, the tag there on the code host or not.
+fn with_skills_repo_tagged(l: &Layout, h: &Host, tagged: bool) {
     let toml = l.settings().join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str("\n[[skills]]\nrepo = \"acme/skills\"\nref = \"v1.0.0\"\npath = \"skills\"\n");
     std::fs::write(&toml, text).unwrap();
-    // The app's installation on the skills repository's owner is a different
-    // one from the release repository's.
-    h.1.set("GET /repos/acme/skills/installation", 200, r#"{"id":222}"#);
-    h.1.set(
-        "POST /app/installations/222/access_tokens",
-        201,
-        r#"{"token":"ghs_skills","expires_at":"2030-01-01T00:00:00Z"}"#,
-    );
-    h.1.set(
-        "GET /repos/acme/skills/git/ref/tags/v1.0.0",
-        200,
-        &format!("{{\"object\":{{\"type\":\"commit\",\"sha\":\"{SKILLS_COMMIT}\"}}}}"),
-    );
-    h.1.tarball("acme/skills", SKILLS_COMMIT, "a tarball");
+    // Private: read as the App, with a token over it alone.
+    let world = h.1.world("acme/skills").private();
+    let commit = world.push("main", "skills", "someone");
+    assert_eq!(commit.as_str(), skills_commit());
+    if tagged {
+        let _ = world.tag("v1.0.0", &commit);
+    }
     let (_, _, new) = paths(l);
     std::fs::create_dir_all(format!("{new}/skills/millwright")).unwrap();
     std::fs::write(format!("{new}/skills/millwright/SKILL.md"), "release").unwrap();
@@ -1162,50 +1133,38 @@ fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
         settings::installed_skill_repos(&text),
         vec![settings::InstalledSkillRepo {
             repo: "acme/skills".to_owned(),
-            commit: SKILLS_COMMIT.to_owned(),
+            commit: skills_commit(),
             git_ref: "v1.0.0".to_owned(),
             skills: vec!["deploy".to_owned(), "review".to_owned()],
         }]
     );
     assert!(
         said.iter().any(|s| s.contains("skills of acme/skills at")
-            && s.contains(SKILLS_COMMIT)
+            && s.contains(&skills_commit())
             && s.contains("deploy, review")),
         "{said:#?}"
     );
 }
 
+/// A private skills repository is read as the App, with a token that
+/// reads code over it alone; no token is in a command line and `gh` is not
+/// asked.
 #[test]
-fn a_repositorys_skills_are_fetched_with_a_minted_token_in_a_header_alone() {
+fn a_repositorys_skills_are_read_as_the_app_over_it_alone() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(h.calls.borrow().iter().all(|c| !c.contains("ghs_skills")
-        && !c.contains(common::MINTED)
-        && !c.starts_with("gh ")));
-    let seen = h.1.seen();
-    for asked in [
-        "GET /repos/acme/skills/git/ref/tags/v1.0.0".to_owned(),
-        format!("GET /repos/acme/skills/tarball/{SKILLS_COMMIT}"),
-    ] {
-        let s = seen
+    assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+    assert!(
+        h.1.read_as_files("acme/skills") >= 2,
+        "the tag and the tarball"
+    );
+    assert!(
+        h.1.reaches()
             .iter()
-            .find(|s| s.line() == asked)
-            .unwrap_or_else(|| panic!("{asked}: {:#?}", h.1.lines()));
-        assert_eq!(
-            s.header("authorization"),
-            Some("Bearer ghs_skills"),
-            "the token of the installation on the skills repository's owner: {asked}"
-        );
-    }
-    let stored = h.1.stored();
-    let tarball = stored
-        .iter()
-        .find(|s| s.path.starts_with("/tarball/"))
-        .expect("the tarball from the storage");
-    assert_eq!(tarball.header("authorization"), None);
-    let kept = l.home().join("upgrade/repos/0.tar.gz");
-    assert_eq!(std::fs::read_to_string(kept).unwrap(), "a tarball");
+            .any(|(repo, kind)| repo == "acme/skills" && *kind == "app")
+    );
+    assert!(l.home().join("upgrade/repos/0.tar.gz").is_file());
 }
 
 fn nothing_changed(h: &Host, l: &Layout) {
@@ -1222,15 +1181,11 @@ fn nothing_changed(h: &Host, l: &Layout) {
 #[test]
 fn a_repository_this_machine_cannot_read_stops_before_any_change() {
     let (_r, l, h) = host();
-    with_skills_repo(&l, &h);
-    h.1.set("GET /repos/acme/skills/git/ref/tags/v1.0.0", 404, "");
+    with_skills_repo_tagged(&l, &h, false);
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
+    assert!(e.contains("closed repository"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
-    assert!(
-        !e.contains("ghs_skills") && !e.contains("ghs_minted"),
-        "{e}"
-    );
     nothing_changed(&h, &l);
 }
 
@@ -1238,10 +1193,10 @@ fn a_repository_this_machine_cannot_read_stops_before_any_change() {
 fn a_tarball_that_does_not_come_stops_before_any_change() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
-    h.1.set(
-        &format!("GET /repos/acme/skills/tarball/{SKILLS_COMMIT}"),
-        404,
-        "",
+    h.1.fail(
+        "acme/skills",
+        Op::CodeHost(CodeHostOp::Archive),
+        Fault::Forbidden,
     );
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
@@ -1271,16 +1226,12 @@ fn a_skill_in_two_repositories_stops_before_any_change() {
     let toml = l.settings().join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(&format!(
-        "\n[[skills]]\nrepo = \"other/more\"\nref = \"{SKILLS_COMMIT}\"\n"
+        "\n[[skills]]\nrepo = \"other/more\"\nref = \"{}\"\n",
+        skills_commit()
     ));
     std::fs::write(&toml, text).unwrap();
-    h.1.set("GET /repos/other/more/installation", 200, r#"{"id":333}"#);
-    h.1.set(
-        "POST /app/installations/333/access_tokens",
-        201,
-        r#"{"token":"ghs_other","expires_at":"2030-01-01T00:00:00Z"}"#,
-    );
-    h.1.tarball("other/more", SKILLS_COMMIT, "theirs");
+    let commit = h.1.world("other/more").push("main", "theirs", "someone");
+    assert_eq!(commit.as_str(), skills_commit());
     let other = l.home().join("upgrade/repos/1/deploy");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("SKILL.md"), "theirs").unwrap();
@@ -1289,11 +1240,12 @@ fn a_skill_in_two_repositories_stops_before_any_change() {
         e.contains("skills other/more: skill deploy is a skill of acme/skills too"),
         "{e}"
     );
-    // Pinned by commit: no tag is asked for.
-    assert!(
-        !h.1.lines()
-            .iter()
-            .any(|l| l.starts_with("GET /repos/other/more/git/ref"))
+    // Pinned by commit: no tag is asked for, only the tarball, read with
+    // no credential, the repository being public.
+    assert_eq!(
+        h.1.sent_by("other/more", &Actor::Anonymous),
+        2,
+        "its facts and its tarball"
     );
     nothing_changed(&h, &l);
 }
@@ -1305,8 +1257,8 @@ fn a_changed_skills_repository_upgrades_the_release_in_place_without_force() {
     let same = format!("v{CURRENT}");
     run(&h, &l, CURRENT, Some(&same), false, signed, &mut quiet()).unwrap();
     assert!(
-        h.1.lines()
-            .contains(&format!("GET /repos/acme/skills/tarball/{SKILLS_COMMIT}"))
+        l.home().join("upgrade/repos/0.tar.gz").is_file(),
+        "the tarball came"
     );
 }
 
@@ -1317,7 +1269,7 @@ fn skills_in_place_as_the_settings_name_them_need_force_for_the_same_release() {
     std::fs::create_dir_all(l.skills()).unwrap();
     std::fs::write(
         l.skills().join("REPOS"),
-        format!("acme/skills {SKILLS_COMMIT} v1.0.0 deploy review\n"),
+        format!("acme/skills {} v1.0.0 deploy review\n", skills_commit()),
     )
     .unwrap();
     let same = format!("v{CURRENT}");
@@ -1467,13 +1419,11 @@ fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
     // the new release's check was asked: its answer is what stops the
     // upgrade.
     assert!(
-        h.1.lines()
-            .iter()
-            .any(|l| l == "POST /app/installations/174742089/access_tokens"),
-        "a token was minted: {:#?}",
-        h.1.lines()
+        h.1.read_as_files(release::REPO) > 0,
+        "read as the App, with a token: {:?}",
+        h.1.reaches()
     );
-    assert_eq!(downloads(&h, "v9.0.0").len(), 3, "{:#?}", h.1.lines());
+    assert_eq!(downloads(&l, "v9.0.0").len(), 3);
     assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
     assert!(
         said.iter()
@@ -1801,5 +1751,5 @@ fn settings_the_rewrite_cannot_read_stop_the_upgrade_before_anything() {
     );
     assert!(said.is_empty(), "{said:#?}");
     assert!(h.calls.borrow().is_empty(), "{:#?}", h.calls.borrow());
-    assert!(h.1.seen().is_empty());
+    assert_eq!(h.1.sent(), 0);
 }

@@ -47,6 +47,9 @@ sha2.workspace = true
 [dev-dependencies]
 # A test app's key, as the base64 of its .pem, in a factory's layer.
 base64.workspace = true
+# tehas's fake site over a World, which mints the batch millwright's token
+# (I4 slice 22c).
+tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
 # The gateway's records, which the gate's tests write.
 gateway = { path = "../gateway" }
