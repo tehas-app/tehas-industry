@@ -61,9 +61,14 @@ mod callers;
 mod code_host;
 // The code host's writes (slice 10).
 mod code_host_writes;
+// The three deltas: tickets, blueprints and changes since a cursor (slice
+// 14).
+mod deltas;
 mod identity;
 mod issue_reads;
 mod keyring;
+// The operator's own credential, `gh`'s login (slice 14).
+mod operator;
 // The reader of markers; legacy's 1.0 project markers read through it
 // (slice 5b).
 pub(crate) mod marker_text;
@@ -95,5 +100,5 @@ pub(crate) use wire::Fault;
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
 pub use bridge::{Handles, blocking_on as blocking};
-pub use callers::ENGINEER;
-pub use site::app_site;
+pub use callers::{ENGINEER, MILLWRIGHT};
+pub use site::{API_SETTING, api_root, app_site, operator_site};

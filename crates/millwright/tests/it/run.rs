@@ -1,137 +1,48 @@
-//! A run against a GitHub and a model of the test's own: what it reads,
-//! what it asks and what it writes.
+//! A run against tehas's fake site and a model of the test's own: what it
+//! reads, what it asks and what it writes, through the ports (I4 slice
+//! 14). The world's own account, `factory`, is the App millwright and the
+//! factory both post as, `Ours` to the site.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use millwright::check::{Decision, Precedent};
-use millwright::comment;
-use millwright::facts::{self, Comment, Event, EventKind, Factory, Issue};
-use millwright::github::GitHub;
-use millwright::marker::Action;
+use millwright::facts::{self, Factory};
+use millwright::marker::{self, Action};
 use millwright::run;
-use millwright::tickets::{Index, Ticket, TicketComment};
+use millwright::Said;
+use millwright::tickets::Index;
 use model_client::{Prompt, Reply};
 use serde_json::Value;
+use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, TicketsOp, World};
+use tehas_ports::{
+    AccountKind, Act, At, BlueprintNo, Body, CloseReason, Happened, Mark, Marker, ParkMarker, Pool,
+    Sha256, Site, Standing, TicketKey, Write,
+};
 
 const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+/// The world's own account: millwright's, and the factory's.
+const APP: &str = "factory";
+/// When alice approved the parked issues.
+const T0: i64 = 1_790_000_000;
 
-#[derive(Default)]
-struct Hub {
-    issues: RefCell<BTreeMap<u64, Issue>>,
-    /// Issues that change after their first read.
-    moving: Vec<u64>,
-    /// Who approved every issue, as read after its first read.
-    approver_later: Option<String>,
-    reads: RefCell<BTreeMap<u64, u32>>,
-    writes: RefCell<Vec<String>>,
-    tickets: Vec<Ticket>,
-    comments: Vec<TicketComment>,
-    /// The logins whose write access was asked.
-    asked_write: RefCell<Vec<String>>,
-    /// What a permission read answers instead of a yes or no.
-    write_check_fails: Option<String>,
-    /// What making a label answers instead of making it.
-    make_label_fails: Option<String>,
-    /// What taking a label off answers instead of taking it off.
-    remove_label_fails: Option<String>,
-}
-
-impl GitHub for Hub {
-    fn login(&self) -> Result<String, String> {
-        Ok("acme-millwright".into())
-    }
-    fn parked(&self, _repo: &str) -> Result<Vec<u64>, String> {
-        Ok(self.issues.borrow().keys().copied().collect())
-    }
-    fn issue(&self, _repo: &str, number: u64) -> Result<Issue, String> {
-        let mut reads = self.reads.borrow_mut();
-        let n = reads.entry(number).or_default();
-        *n += 1;
-        let mut i = self.issues.borrow()[&number].clone();
-        if *n > 1 && self.moving.contains(&number) {
-            i.labels.push("tehas:ready".into());
-        }
-        if let Some(who) = self.approver_later.as_ref().filter(|_| *n > 1) {
-            for e in &mut i.events {
-                e.actor = who.clone();
-            }
-        }
-        Ok(i)
-    }
-    fn can_write(&self, _repo: &str, login: &str) -> Result<bool, String> {
-        self.asked_write.borrow_mut().push(login.to_owned());
-        match &self.write_check_fails {
-            Some(e) => Err(e.clone()),
-            None => Ok(login == "carol" || login == "dave"),
-        }
-    }
-    fn tickets(&self, _repo: &str, since: Option<&str>) -> Result<Vec<Ticket>, String> {
-        Ok(self
-            .tickets
-            .iter()
-            .filter(|t| since.is_none_or(|s| t.updated_at.as_str() >= s))
-            .cloned()
-            .collect())
-    }
-    fn comments(&self, _repo: &str, since: Option<&str>) -> Result<Vec<TicketComment>, String> {
-        Ok(self
-            .comments
-            .iter()
-            .filter(|c| since.is_none_or(|s| c.updated_at.as_str() >= s))
-            .cloned()
-            .collect())
-    }
-    fn comment(&self, repo: &str, number: u64, body: &str) -> Result<(), String> {
-        self.writes
-            .borrow_mut()
-            .push(format!("comment {repo}#{number}\n{body}"));
-        Ok(())
-    }
-    fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
-        self.writes
-            .borrow_mut()
-            .push(format!("label {repo}#{number} {label}"));
-        Ok(())
-    }
-    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
-        if let Some(e) = &self.remove_label_fails {
-            return Err(e.clone());
-        }
-        self.writes
-            .borrow_mut()
-            .push(format!("remove {repo}#{number} {label}"));
-        Ok(())
-    }
-    fn make_label(
-        &self,
-        repo: &str,
-        label: &str,
-        _color: &str,
-        _description: &str,
-    ) -> Result<(), String> {
-        if let Some(e) = &self.make_label_fails {
-            return Err(e.clone());
-        }
-        self.writes
-            .borrow_mut()
-            .push(format!("make {repo} {label}"));
-        Ok(())
-    }
-}
-
-struct Canned {
+/// A model whose answer is canned, which may change the world while it
+/// reads, as a person may while the model takes its time.
+struct Canned<'a> {
     answer: String,
     asked: RefCell<Vec<String>>,
+    meanwhile: Box<dyn Fn() + 'a>,
 }
 
-impl Prompt for Canned {
+impl Prompt for Canned<'_> {
     fn name(&self) -> &str {
         "test-model"
     }
     async fn ask(&self, ask: &str, schema: Option<&Value>) -> Result<Reply, String> {
         assert!(schema.is_none(), "millwright's answer is free text");
         self.asked.borrow_mut().push(ask.to_owned());
+        (self.meanwhile)();
         Ok(Reply {
             text: self.answer.clone(),
             tokens: 0,
@@ -139,10 +50,11 @@ impl Prompt for Canned {
     }
 }
 
-fn canned(answer: &str) -> Canned {
+fn canned(answer: &str) -> Canned<'static> {
     Canned {
         answer: answer.into(),
         asked: RefCell::new(Vec::new()),
+        meanwhile: Box::new(|| {}),
     }
 }
 
@@ -150,98 +62,143 @@ fn factory() -> Factory {
     Factory {
         project: "acme-web".into(),
         repo: "acme/web".into(),
-        bot: "acme-bot".into(),
-        me: "acme-millwright".into(),
+        bot: APP.into(),
+        me: APP.into(),
         // dave can write to the repository but is not on the list.
         allowed: vec!["alice".into(), "carol".into()],
         control: 1,
     }
 }
 
-fn parked(number: u64, with_marker: bool) -> Issue {
-    let body = if with_marker {
-        format!(
-            "Parked.\n<!-- tehas:park issue={number} step=gate kind=test provider=0 sig={SIG} -->"
-        )
+fn key(n: u64) -> TicketKey {
+    TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
+}
+
+fn park(n: u64) -> Marker {
+    Marker::Park(ParkMarker::new(
+        BlueprintNo::new(n).unwrap(),
+        Sha256::new(SIG).unwrap(),
+    ))
+}
+
+/// A world of acme/web: carol and dave may write, alice may only read;
+/// ticket 3 closed, with a comment saying why.
+fn world() -> World {
+    world_as(Standing::Write)
+}
+
+/// `world`, with carol of `carol`'s standing.
+fn world_as(carol: Standing) -> World {
+    let w = World::new()
+        .named("acme/web")
+        .with_account("alice", AccountKind::Person, Standing::Read)
+        .with_account("carol", AccountKind::Person, carol)
+        .with_account("dave", AccountKind::Person, Standing::Write);
+    w.set_now(At::new(T0 - 86_400));
+    w.ticket(3, |t| {
+        t.title("Export the report as CSV")
+            .text("An export.")
+            .closed(CloseReason::Done)
+            .comment("alice", "The gate was flaky; retry it.")
+    })
+}
+
+/// Ticket `n` parked: alice approved it at T0, which took `tehas:ready`
+/// off as the dispatcher started it, and the factory's park came ten
+/// minutes later, with its marker or with none.
+fn parked(w: World, n: u64, with_marker: bool) -> World {
+    w.set_now(At::new(T0));
+    let w = w.ticket(n, |t| {
+        t.title("Export the table as CSV")
+            .text("Add an export.")
+            .mark(facts::NEEDS_PERSON)
+            .event(
+                Happened::Marked(facts::APPROVE),
+                Some("alice"),
+                Some(At::new(T0)),
+            )
+    });
+    w.set_now(At::new(T0 + 600));
+    let markers = if with_marker {
+        vec![park(n)]
     } else {
-        "Parked, the old way.".to_owned()
+        Vec::new()
     };
-    Issue {
-        number,
-        open: true,
-        title: "Export the table as CSV".into(),
-        body: "Add an export.".into(),
-        labels: vec![facts::PARKED.into()],
-        edited_at: None,
-        events: vec![Event {
-            kind: EventKind::Labeled(facts::READY.into()),
-            actor: "alice".into(),
-            at: "2026-10-20T10:00:00Z".into(),
-        }],
-        comments: vec![Comment {
-            id: number * 10,
-            author: "acme-bot".into(),
-            at: "2026-10-20T10:10:00Z".into(),
-            edited_at: None,
-            editor: None,
-            body,
-        }],
-    }
+    let body = if with_marker {
+        "Parked."
+    } else {
+        "Parked, the old way."
+    };
+    w.ticket(n, |t| t.comment_marked(APP, body, markers))
 }
 
-fn hub(issues: Vec<Issue>) -> Hub {
-    let closed = Ticket {
-        number: 3,
-        pull: false,
-        title: "Export the report as CSV".into(),
-        body: "An export.".into(),
-        state: "closed".into(),
-        state_reason: Some("completed".into()),
-        merged: false,
-        labels: vec!["tehas:shipped".into()],
-        created_at: "2026-10-01T00:00:00Z".into(),
-        updated_at: "2026-10-02T00:00:00Z".into(),
-        closed_at: Some("2026-10-02T00:00:00Z".into()),
-    };
-    Hub {
-        issues: RefCell::new(issues.into_iter().map(|i| (i.number, i)).collect()),
-        tickets: vec![closed],
-        comments: vec![TicketComment {
-            number: 3,
-            id: 31,
-            author: "alice".into(),
-            created_at: "2026-10-01T12:00:00Z".into(),
-            updated_at: "2026-10-01T12:00:00Z".into(),
-            body: "The gate was flaky; retry it.".into(),
-        }],
-        ..Hub::default()
-    }
+fn site(w: &World) -> Arc<dyn Site> {
+    Arc::new(FakeSite::new(w))
 }
 
-fn synced(h: &Hub) -> Index {
+fn faulty(w: &World, op: Op, fault: Fault) -> Arc<dyn Site> {
+    Arc::new(Faulty::new(FakeSite::new(w)).on(op, fault))
+}
+
+async fn synced(site: &Arc<dyn Site>) -> Index {
     let mut index = Index::memory();
-    let (t, c) = run::sync(h, &mut index, "acme-web", "acme/web").unwrap();
-    assert_eq!((t, c), (1, 1));
-    // A second sync from the cursor finds the same rows again, and writes
-    // nothing new.
-    run::sync(h, &mut index, "acme-web", "acme/web").unwrap();
+    let said = Said::default();
+    let n = run::sync(site, &said, &mut index, "acme-web", run::DELTA_MAX)
+        .await
+        .unwrap();
+    assert!(n.tickets >= 1 && n.comments >= 1, "{n:?}");
+    assert!(!n.more);
+    // A second sync from the cursors finds nothing new.
+    let again = run::sync(site, &said, &mut index, "acme-web", run::DELTA_MAX)
+        .await
+        .unwrap();
+    assert_eq!((again.tickets, again.comments), (0, 0), "{again:?}");
+    assert!(said.lines().is_empty());
     index
+}
+
+/// The writes the world took, past what the test set up.
+fn writes(w: &World) -> Vec<Write> {
+    w.wrote().into_iter().map(|w| w.what).collect()
+}
+
+fn note_of(w: &Write) -> Option<(&TicketKey, &str, &[Marker])> {
+    match w {
+        Write::TicketNote {
+            ticket,
+            body: Body::Text(text),
+            markers,
+        } => Some((ticket, text.as_str(), markers.as_slice())),
+        _ => None,
+    }
+}
+
+async fn run(
+    site: &Arc<dyn Site>,
+    model: &Canned<'_>,
+    index: &Index,
+    host: &impl run::HostStart,
+) -> (Result<run::Report, String>, Vec<String>) {
+    let said = Said::default();
+    let got = run::run(site, &said, model, index, &factory(), host).await;
+    (got, said.lines())
 }
 
 /// Every start is the factory's own `tehas start`, carrying out the
 /// approval of the person who applied `tehas:ready`: the comment names
-/// alice, and millwright applies no label.
+/// alice, and millwright applies no mark.
 #[tokio::test(flavor = "current_thread")]
 async fn a_retry_is_commented_with_the_marker_then_started_from_the_host() {
-    let h = hub(vec![parked(7, true)]);
-    let index = synced(&h);
+    let w = parked(world(), 7, true);
+    let s = site(&w);
+    let index = synced(&s).await;
     let model = canned(
-        "Here it is:\n```json\n{\"decisions\": [{\"issue\": 7, \"action\": \"retry\", \"why\": \"The gate was flaky before.\", \"precedent\": [{\"issue\": 3, \"comment\": 31}]}]}\n```",
+        "Here it is:\n```json\n{\"decisions\": [{\"issue\": 7, \"action\": \"retry\", \"why\": \"The gate was flaky before.\", \"precedent\": [{\"issue\": 3}]}]}\n```",
     );
     let host = Host::default();
-    let report = run::run(&h, &model, &index, &factory(), &host)
-        .await
-        .unwrap();
+    let (report, said) = run(&s, &model, &index, &host).await;
+    let report = report.unwrap();
+    assert!(said.is_empty(), "{said:?}");
 
     let asked = model.asked.borrow();
     assert_eq!(asked.len(), 1);
@@ -252,39 +209,40 @@ async fn a_retry_is_commented_with_the_marker_then_started_from_the_host() {
     );
 
     assert_eq!(*host.asked.borrow(), [("acme-web".to_owned(), 7)]);
-    let writes = h.writes.borrow();
+    let writes = writes(&w);
     assert_eq!(writes.len(), 1, "{writes:?}");
+    let (on, text, markers) = note_of(&writes[0]).expect("a note");
+    assert_eq!(*on, key(7));
+    assert_eq!(marker::decision(markers, 7), Some(Action::Retry));
+    assert!(text.contains("`test-model`"));
+    assert!(text.contains("`tehas start`"), "{text}");
+    assert!(text.contains("for `alice`'s approval"), "{text}");
     assert!(
-        writes[0]
-            .starts_with("comment acme/web#7\n<!-- tehas:millwright issue=7 action=retry -->\n")
+        !text.contains("<!--"),
+        "the marker goes beside the text: {text}"
     );
-    assert!(writes[0].contains("`test-model`"));
-    assert!(writes[0].contains("`tehas start`"), "{}", writes[0]);
-    assert!(
-        writes[0].contains("for `alice`'s approval"),
-        "{}",
-        writes[0]
-    );
-    assert!(!writes[0].contains("grant"), "{}", writes[0]);
     assert_eq!(
         report.line("acme-web"),
         "acme-web: waiting=1 read=1 given=1 invalid=0 demoted=0 over=0 retry=1 person=0 ask=0 issues=#7"
     );
 }
 
+const RETRY: &str = r#"{"decisions": [{"issue": 7, "action": "retry", "why": "Flaky.", "precedent": [{"issue": 3}]}]}"#;
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_decision_on_an_issue_that_changed_meanwhile_is_left() {
-    let mut h = hub(vec![parked(7, true)]);
-    h.moving = vec![7];
-    let index = synced(&h);
-    let model = canned(
-        r#"{"decisions": [{"issue": 7, "action": "retry", "why": "x", "precedent": [{"issue": 3}]}]}"#,
-    );
-    let report = run::run(&h, &model, &index, &factory(), &NoHostStart)
-        .await
-        .unwrap();
-    assert!(h.writes.borrow().is_empty());
-    assert_eq!(report.changed, [7]);
+    let w = parked(world(), 7, true);
+    let s = site(&w);
+    let index = synced(&s).await;
+    // A person readies it again while the model reads: it is busy now.
+    let mut model = canned(RETRY);
+    let moved = w.clone();
+    model.meanwhile = Box::new(move || {
+        moved.clone().ticket(7, |t| t.mark(Mark::Act(Act::Approve)));
+    });
+    let (report, _) = run(&s, &model, &index, &NoHostStart).await;
+    assert!(writes(&w).is_empty());
+    assert_eq!(report.unwrap().changed, [7]);
 }
 
 /// A start carries out one person's approval. When the approval reads as
@@ -292,49 +250,67 @@ async fn a_decision_on_an_issue_that_changed_meanwhile_is_left() {
 /// for the next run: nothing is started on an approval the model never read.
 #[tokio::test(flavor = "current_thread")]
 async fn a_decision_whose_approver_changed_meanwhile_is_left() {
-    let mut h = hub(vec![parked(7, true)]);
-    h.approver_later = Some("carol".into());
-    let index = synced(&h);
-    let model = canned(RETRY);
+    let w = parked(world(), 7, true);
+    let s = site(&w);
+    let index = synced(&s).await;
+    let mut model = canned(RETRY);
+    let moved = w.clone();
+    model.meanwhile = Box::new(move || {
+        moved.clone().ticket(7, |t| {
+            t.event(
+                Happened::Marked(facts::APPROVE),
+                Some("carol"),
+                Some(At::new(T0 + 1)),
+            )
+        });
+    });
     let host = Host::default();
-    let report = run::run(&h, &model, &index, &factory(), &host)
-        .await
-        .unwrap();
+    let (report, _) = run(&s, &model, &index, &host).await;
     assert!(host.asked.borrow().is_empty());
-    assert!(h.writes.borrow().is_empty());
-    assert_eq!(report.changed, [7]);
+    assert!(writes(&w).is_empty());
+    assert_eq!(report.unwrap().changed, [7]);
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_park_without_a_marker_is_asked_about_without_the_model() {
-    let h = hub(vec![parked(8, false)]);
-    let index = synced(&h);
+    let w = parked(world(), 8, false);
+    let s = site(&w);
+    let index = synced(&s).await;
     let model = canned("not called");
-    let report = run::run(&h, &model, &index, &factory(), &NoHostStart)
-        .await
-        .unwrap();
+    let (report, _) = run(&s, &model, &index, &NoHostStart).await;
+    let report = report.unwrap();
     assert!(model.asked.borrow().is_empty());
-    let writes = h.writes.borrow();
-    assert_eq!(writes[0], "make acme/web tehas:millwright-escalated");
-    assert!(
-        writes[1].starts_with("comment acme/web#8\n<!-- tehas:millwright issue=8 action=ask -->\n")
+    let writes = writes(&w);
+    // tehas's marks first, so the escalation's is there before the comment.
+    assert_eq!(writes[0], Write::Prepare);
+    let (on, text, markers) = note_of(&writes[1]).expect("a note");
+    assert_eq!(*on, key(8));
+    assert_eq!(marker::decision(markers, 8), Some(Action::Ask));
+    assert_eq!(
+        marker::asked(markers).as_deref(),
+        Some(facts::NO_PARK_KEY),
+        "the script's question is marked"
     );
-    assert!(writes[1].contains(facts::NO_PARK_QUESTION));
-    assert!(writes[1].ends_with("\n<!-- tehas:millwright asked=no-park -->"));
-    assert_eq!(writes[2], "label acme/web#8 tehas:millwright-escalated");
+    assert!(text.contains(facts::NO_PARK_QUESTION));
+    assert_eq!(
+        writes[2],
+        Write::Mark {
+            ticket: key(8),
+            mark: facts::LEFT_TO_PERSON
+        }
+    );
     assert!(report.line("acme-web").contains("ask=1"));
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_model_answer_without_json_fails_the_run_and_writes_nothing() {
-    let h = hub(vec![parked(7, true)]);
-    let index = synced(&h);
+    let w = parked(world(), 7, true);
+    let s = site(&w);
+    let index = synced(&s).await;
     let model = canned("I cannot decide.");
-    let e = run::run(&h, &model, &index, &factory(), &NoHostStart)
-        .await
-        .unwrap_err();
+    let e = run(&s, &model, &index, &NoHostStart).await.0.unwrap_err();
     assert!(e.contains("no JSON object"), "{e}");
-    assert!(h.writes.borrow().is_empty());
+    assert!(writes(&w).is_empty());
 }
 
 /// A precedent the index cannot look up is no answer from it, so the retry
@@ -343,32 +319,29 @@ async fn a_model_answer_without_json_fails_the_run_and_writes_nothing() {
 /// past what SQLite keeps is one such failure of `Index::holds`.
 #[tokio::test(flavor = "current_thread")]
 async fn an_index_that_cannot_answer_fails_the_run_and_writes_nothing() {
-    let h = hub(vec![parked(7, true)]);
-    let index = synced(&h);
+    let w = parked(world(), 7, true);
+    let s = site(&w);
+    let index = synced(&s).await;
     let model = canned(&format!(
         r#"{{"decisions": [{{"issue": 7, "action": "retry", "why": "x", "precedent": [{{"issue": {}}}]}}]}}"#,
         u64::MAX
     ));
-    let e = run::run(&h, &model, &index, &factory(), &NoHostStart)
-        .await
-        .unwrap_err();
+    let e = run(&s, &model, &index, &NoHostStart).await.0.unwrap_err();
     assert!(
         e.starts_with("the ticket index could not say what it holds: "),
         "{e}"
     );
-    assert!(h.writes.borrow().is_empty(), "{:?}", h.writes.borrow());
+    assert!(writes(&w).is_empty(), "{:?}", writes(&w));
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn nothing_to_decide_asks_no_model() {
-    let mut i = parked(7, true);
-    i.labels.push("tehas:running".into());
-    let h = hub(vec![i]);
-    let index = synced(&h);
+    let w =
+        parked(world(), 7, true).ticket(7, |t| t.mark(Mark::State(tehas_ports::State::Running)));
+    let s = site(&w);
+    let index = synced(&s).await;
     let model = canned("not called");
-    let report = run::run(&h, &model, &index, &factory(), &NoHostStart)
-        .await
-        .unwrap();
+    let report = run(&s, &model, &index, &NoHostStart).await.0.unwrap();
     assert!(model.asked.borrow().is_empty());
     assert!(report.line("acme-web").ends_with(" busy=1"));
 }
@@ -398,46 +371,54 @@ impl run::HostStart for Host {
     }
 }
 
-const RETRY: &str = r#"{"decisions": [{"issue": 7, "action": "retry", "why": "Flaky.", "precedent": [{"issue": 3, "comment": 31}]}]}"#;
-
 /// A host start that fails fails the run; the decision's comment is there,
 /// so the next run reads the issue as decided and starts nothing more.
 #[tokio::test(flavor = "current_thread")]
-async fn a_failed_host_start_fails_the_run_and_labels_nothing() {
-    let h = hub(vec![parked(7, true)]);
-    let index = synced(&h);
+async fn a_failed_host_start_fails_the_run_and_marks_nothing() {
+    let w = parked(world(), 7, true);
+    let s = site(&w);
+    let index = synced(&s).await;
     let model = canned(RETRY);
     let host = Host {
         fails: Some("tehas start 7: exit 1".into()),
         ..Host::default()
     };
-    let e = run::run(&h, &model, &index, &factory(), &host)
-        .await
-        .unwrap_err();
+    let e = run(&s, &model, &index, &host).await.0.unwrap_err();
     assert!(e.contains("tehas start 7"), "{e}");
-    assert!(!h.writes.borrow().iter().any(|w| w.starts_with("label ")));
+    assert!(!writes(&w).iter().any(|x| matches!(x, Write::Mark { .. })));
 }
 
-/// A person's decision is a label: a host start is only ever a start.
+/// A person's decision is a mark: a host start is only ever a start.
 #[tokio::test(flavor = "current_thread")]
-async fn an_escalation_is_a_label_and_starts_nothing() {
-    let h = hub(vec![parked(8, false)]);
-    let index = synced(&h);
+async fn an_escalation_is_a_mark_and_starts_nothing() {
+    let w = parked(world(), 8, false);
+    let s = site(&w);
+    let index = synced(&s).await;
     let model = canned("not called");
     let host = Host::default();
-    run::run(&h, &model, &index, &factory(), &host)
-        .await
-        .unwrap();
+    run(&s, &model, &index, &host).await.0.unwrap();
     assert!(host.asked.borrow().is_empty());
-    let writes = h.writes.borrow();
-    assert_eq!(writes[2], "label acme/web#8 tehas:millwright-escalated");
+    assert_eq!(
+        writes(&w)[2],
+        Write::Mark {
+            ticket: key(8),
+            mark: facts::LEFT_TO_PERSON
+        }
+    );
 }
 
-/// Issue 7, parked at :10, escalated by millwright's question at :12, and
-/// `who` replied at :15.
-fn asked_and_answered(who: &str) -> Issue {
-    let mut i = parked(7, true);
-    i.labels.push(facts::ESCALATED.into());
+/// Ticket 7, parked at T0+600, escalated by millwright's question at
+/// T0+720, and `who` replied at T0+900. The question's comment is
+/// millwright's own, written through the site as it writes one.
+fn asked_and_answered(who: &str) -> World {
+    asked_and_answered_on(world(), who)
+}
+
+/// `asked_and_answered` on world `w`.
+fn asked_and_answered_on(w: World, who: &str) -> World {
+    let w = parked(w, 7, true)
+        .ticket(7, |t| t.mark(facts::LEFT_TO_PERSON))
+        .person("replier", who);
     let ask = Decision {
         issue: 7,
         action: Action::Ask,
@@ -452,58 +433,63 @@ fn asked_and_answered(who: &str) -> Issue {
         demoted: None,
         asked: None,
     };
-    let said = |id: u64, author: &str, at: &str, body: String| Comment {
-        id,
-        author: author.into(),
-        at: at.into(),
-        edited_at: None,
-        editor: None,
-        body,
-    };
-    i.comments.push(said(
-        71,
-        "acme-millwright",
-        "2026-10-20T10:12:00Z",
-        comment::render(&ask, "acme/web", "m", "alice"),
-    ));
-    i.comments.push(said(
-        72,
-        who,
-        "2026-10-20T10:15:00Z",
-        "No, visible ones only.".into(),
-    ));
-    i
+    let s = FakeSite::new(&w);
+    w.set_now(At::new(T0 + 720));
+    let text = millwright::comment::render(&ask, "acme/web", "m", "alice");
+    let markers = millwright::comment::markers(&ask).unwrap();
+    s.ticket_writes(&millwright::BATCH, tehas_ports::Caller::new("test"))
+        .unwrap()
+        .note(&key(7), &text, &markers)
+        .unwrap();
+    w.set_now(At::new(T0 + 900));
+    s.ticket_writes(
+        &tehas_ports::Actor::Person(tehas_ports::PersonKey::new("replier")),
+        tehas_ports::Caller::new("test"),
+    )
+    .unwrap()
+    .note(&key(7), "No, visible ones only.", &[])
+    .unwrap();
+    let before = w.wrote().len();
+    assert_eq!(before, 2);
+    w
 }
 
+/// The writes past the two `asked_and_answered` made.
+fn new_writes(w: &World) -> Vec<Write> {
+    writes(w).into_iter().skip(2).collect()
+}
+
+/// A standing that does not read fails the run and writes nothing; the
+/// spent budget is said once however many reads met it.
 #[tokio::test(flavor = "current_thread")]
-async fn a_failed_permission_read_fails_the_run_and_writes_nothing() {
-    let mut h = hub(vec![asked_and_answered("carol"), parked(8, false)]);
-    h.write_check_fails = Some("GitHub answered 403 to GET /x: API rate limit exceeded".into());
-    let index = synced(&h);
+async fn a_failed_standing_read_fails_the_run_and_writes_nothing() {
+    let w = parked(asked_and_answered("carol"), 8, false);
+    let index = synced(&site(&w)).await;
+    let spent = Fault::Spent {
+        pool: Pool::Calls,
+        until: At::new(T0 + 3600),
+    };
+    let s = faulty(&w, Op::Identity(IdentityOp::Standing), spent);
     let model = canned(RETRY);
-    let e = run::run(&h, &model, &index, &factory(), &NoHostStart)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        e,
-        "acme/web#7: GitHub answered 403 to GET /x: API rate limit exceeded"
-    );
+    let (got, said) = run(&s, &model, &index, &NoHostStart).await;
+    let e = got.unwrap_err();
+    assert!(e.starts_with("acme/web#7: "), "{e}");
     assert!(model.asked.borrow().is_empty());
-    assert!(h.writes.borrow().is_empty(), "{:?}", h.writes.borrow());
+    assert!(new_writes(&w).is_empty(), "{:?}", new_writes(&w));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("the identity: "), "{said:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_writer_check_that_says_no_is_not_an_error() {
-    // alice is on the list, and GitHub says she cannot write.
-    let h = hub(vec![asked_and_answered("alice")]);
-    let index = synced(&h);
+    // alice is on the list, and the site says she may only read.
+    let w = asked_and_answered("alice");
+    let s = site(&w);
+    let index = synced(&s).await;
     let model = canned("not called");
-    let report = run::run(&h, &model, &index, &factory(), &NoHostStart)
-        .await
-        .unwrap();
-    assert_eq!(*h.asked_write.borrow(), ["alice"]);
+    let report = run(&s, &model, &index, &NoHostStart).await.0.unwrap();
     assert!(model.asked.borrow().is_empty());
-    assert!(h.writes.borrow().is_empty());
+    assert!(new_writes(&w).is_empty());
     assert!(
         report.line("acme-web").ends_with(" waiting=1"),
         "{}",
@@ -511,145 +497,199 @@ async fn a_writer_check_that_says_no_is_not_an_error() {
     );
 }
 
+/// Standing decides at `Write`: triage is not enough, maintain is.
+#[tokio::test(flavor = "current_thread")]
+async fn a_writer_is_one_of_write_standing_or_above() {
+    for (standing, answers) in [(Standing::Triage, false), (Standing::Maintain, true)] {
+        let w = asked_and_answered_on(world_as(standing), "carol");
+        let s = site(&w);
+        let index = synced(&s).await;
+        let model = canned(RETRY);
+        let report = run(&s, &model, &index, &Host::default()).await.0.unwrap();
+        let asked = model.asked.borrow();
+        if answers {
+            assert!(asked[0].contains("\"by\": \"carol\""), "{standing:?}");
+            assert_eq!(report.done, [(7, Action::Retry)], "{standing:?}");
+        } else {
+            assert!(asked.is_empty(), "{standing:?}");
+            assert!(report.line("acme-web").ends_with(" waiting=1"));
+        }
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_writer_not_on_the_allowlist_does_not_answer() {
-    let h = hub(vec![asked_and_answered("dave")]);
-    let index = synced(&h);
+    let w = asked_and_answered("dave");
+    let s = site(&w);
+    let index = synced(&s).await;
     let model = canned("not called");
-    let report = run::run(&h, &model, &index, &factory(), &NoHostStart)
-        .await
-        .unwrap();
-    assert!(
-        h.asked_write.borrow().is_empty(),
-        "nobody on the list replied, so nothing is asked of GitHub"
-    );
-    assert!(h.writes.borrow().is_empty());
+    let report = run(&s, &model, &index, &NoHostStart).await.0.unwrap();
+    assert!(new_writes(&w).is_empty());
     assert!(report.line("acme-web").ends_with(" waiting=1"));
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_label_that_cannot_be_made_fails_the_run_before_any_comment() {
-    let mut h = hub(vec![parked(8, false)]);
-    h.make_label_fails = Some(
-        "the label tehas:millwright-escalated of acme/web: GitHub answered 403 to POST /repos/acme/web/labels".into(),
-    );
-    let index = synced(&h);
+async fn marks_that_cannot_be_made_fail_the_run_before_any_comment() {
+    let w = parked(world(), 8, false);
+    let index = synced(&site(&w)).await;
+    let s = faulty(&w, Op::Tickets(TicketsOp::Prepare), Fault::Forbidden);
     let model = canned("not called");
-    let e = run::run(&h, &model, &index, &factory(), &NoHostStart)
-        .await
-        .unwrap_err();
-    assert!(e.contains("tehas:millwright-escalated"), "{e}");
-    assert!(h.writes.borrow().is_empty(), "{:?}", h.writes.borrow());
+    let (got, said) = run(&s, &model, &index, &NoHostStart).await;
+    let e = got.unwrap_err();
+    assert!(e.starts_with("the marks of acme/web: "), "{e}");
+    assert!(writes(&w).is_empty(), "{:?}", writes(&w));
+    assert_eq!(said.len(), 1, "{said:?}");
 }
 
 /// The hand-back the question's comment promises: a writer on the list
-/// answers, millwright starts the issue again and takes its label off, with
-/// the label left on the issue until then.
+/// answers, millwright starts the issue again and takes its mark off, with
+/// the mark left on the issue until then.
 #[tokio::test(flavor = "current_thread")]
-async fn an_answer_takes_the_escalation_label_off_after_the_start() {
-    let h = hub(vec![asked_and_answered("carol")]);
-    let index = synced(&h);
+async fn an_answer_takes_the_escalation_mark_off_after_the_start() {
+    let w = asked_and_answered("carol");
+    let s = site(&w);
+    let index = synced(&s).await;
     let model = canned(RETRY);
     let host = Host::default();
-    let report = run::run(&h, &model, &index, &factory(), &host)
-        .await
-        .unwrap();
+    let report = run(&s, &model, &index, &host).await.0.unwrap();
     assert!(model.asked.borrow()[0].contains("\"by\": \"carol\""));
     assert_eq!(*host.asked.borrow(), [("acme-web".to_owned(), 7)]);
-    let writes = h.writes.borrow();
+    let writes = new_writes(&w);
     assert_eq!(writes.len(), 2, "{writes:?}");
-    assert!(
-        writes[0]
-            .starts_with("comment acme/web#7\n<!-- tehas:millwright issue=7 action=retry -->\n")
-    );
+    let (_, text, markers) = note_of(&writes[0]).expect("a note");
+    assert_eq!(marker::decision(markers, 7), Some(Action::Retry));
     // carol answered, and the start is still alice's approval.
-    assert!(
-        writes[0].contains("for `alice`'s approval"),
-        "{}",
-        writes[0]
+    assert!(text.contains("for `alice`'s approval"), "{text}");
+    assert_eq!(
+        writes[1],
+        Write::Unmark {
+            ticket: key(7),
+            mark: facts::LEFT_TO_PERSON
+        }
     );
-    assert_eq!(writes[1], "remove acme/web#7 tehas:millwright-escalated");
     assert_eq!(report.done, [(7, Action::Retry)]);
 }
 
 /// A removal that fails fails the run, and says the decision is posted, so a
 /// person reading the error knows the comment and the start are on the issue.
 #[tokio::test(flavor = "current_thread")]
-async fn a_label_that_cannot_be_taken_off_fails_the_run_after_the_start() {
-    let mut h = hub(vec![asked_and_answered("carol")]);
-    h.remove_label_fails = Some("GitHub answered 403 to DELETE /x: no".into());
-    let index = synced(&h);
+async fn a_mark_that_cannot_be_taken_off_fails_the_run_after_the_start() {
+    let w = asked_and_answered("carol");
+    let index = synced(&site(&w)).await;
+    let s = faulty(&w, Op::Tickets(TicketsOp::Unmark), Fault::Forbidden);
     let model = canned(RETRY);
     let host = Host::default();
-    let e = run::run(&h, &model, &index, &factory(), &host)
-        .await
-        .unwrap_err();
+    let e = run(&s, &model, &index, &host).await.0.unwrap_err();
     assert_eq!(host.asked.borrow().len(), 1);
     assert!(e.starts_with("acme/web#7: the decision is posted, but tehas:millwright-escalated could not be taken off"), "{e}");
-    assert!(e.ends_with("GitHub answered 403 to DELETE /x: no"), "{e}");
-    let writes = h.writes.borrow();
+    let writes = new_writes(&w);
     assert_eq!(writes.len(), 1, "{writes:?}");
 }
 
-/// A decision that leaves the issue to a person keeps the label, so the
+/// A decision that leaves the issue to a person keeps the mark, so the
 /// issue waits: taking it off would read as a hand-back.
 #[tokio::test(flavor = "current_thread")]
-async fn an_answer_that_leaves_it_to_a_person_keeps_the_label() {
-    let h = hub(vec![asked_and_answered("carol")]);
-    let index = synced(&h);
+async fn an_answer_that_leaves_it_to_a_person_keeps_the_mark() {
+    let w = asked_and_answered("carol");
+    let s = site(&w);
+    let index = synced(&s).await;
     let model =
         canned(r#"{"decisions": [{"issue": 7, "action": "person", "why": "They want to look."}]}"#);
-    run::run(&h, &model, &index, &factory(), &NoHostStart)
-        .await
-        .unwrap();
-    let writes = h.writes.borrow();
+    run(&s, &model, &index, &NoHostStart).await.0.unwrap();
+    let writes = new_writes(&w);
     assert!(
-        !writes.iter().any(|w| w.starts_with("remove ")),
+        !writes.iter().any(|x| matches!(x, Write::Unmark { .. })),
         "{writes:?}"
     );
     assert_eq!(
         writes.last().unwrap(),
-        "label acme/web#7 tehas:millwright-escalated"
+        &Write::Mark {
+            ticket: key(7),
+            mark: facts::LEFT_TO_PERSON
+        }
     );
 }
 
-/// The factory's App posts as `<slug>[bot]` in REST and is configured so,
-/// while the issue read gives `<slug>` and GitHub picks the case: its parks
-/// are still its parks, and its comments are no answer.
+/// A factory with an App of its own posts as that App: its parks are its
+/// parks, by its login and its kind, and a person who takes that login's
+/// words is no factory.
 #[tokio::test(flavor = "current_thread")]
-async fn the_bot_is_known_by_either_spelling() {
-    let mut i = asked_and_answered("carol");
-    i.comments[0].author = "Acme-Bot".into();
-    i.comments.insert(
-        2,
-        Comment {
-            id: 73,
-            author: "ACME-BOT".into(),
-            at: "2026-10-20T10:14:00Z".into(),
-            edited_at: None,
-            editor: None,
-            body: "No, visible ones only.".into(),
-        },
-    );
-    let h = hub(vec![i]);
-    let index = synced(&h);
+async fn the_factory_s_own_app_is_known_by_its_login_and_kind() {
+    let w = world().with_account("acme-bot", AccountKind::Bot, Standing::Write);
+    w.set_now(At::new(T0));
+    let w = w.ticket(7, |t| {
+        t.title("Export")
+            .mark(facts::NEEDS_PERSON)
+            .event(
+                Happened::Marked(facts::APPROVE),
+                Some("alice"),
+                Some(At::new(T0)),
+            )
+            .comment_marked("acme-bot", "Parked.", vec![park(7)])
+    });
+    let s = site(&w);
+    let index = synced(&s).await;
     let model = canned(RETRY);
     let f = Factory {
         bot: "acme-bot[bot]".into(),
-        me: "Acme-Millwright".into(),
-        // A bot on the list, as where the bot is a person's own account.
-        allowed: vec!["alice".into(), "carol".into(), "acme-bot".into()],
         ..factory()
     };
-    run::run(&h, &model, &index, &f, &Host::default())
+    let said = Said::default();
+    run::run(&s, &said, &model, &index, &f, &Host::default())
         .await
         .unwrap();
-    // Once as the issue is read and once more before the write.
-    assert_eq!(*h.asked_write.borrow(), ["carol", "carol"]);
     let asked = model.asked.borrow();
-    assert!(
-        asked[0].contains("\"comment\": 72"),
-        "the answer is carol's"
-    );
     assert!(asked[0].contains(SIG), "the park is the bot's");
+}
+
+/// The index is read again over passes: each delta reads on from its
+/// stored cursor, nothing twice and nothing lost.
+#[tokio::test(flavor = "current_thread")]
+async fn the_index_pages_its_deltas_over_passes() {
+    let mut w = world();
+    for n in 10..15 {
+        w = w.ticket(n, |t| t.title("A ticket").comment("alice", "A comment."));
+    }
+    let s = site(&w);
+    let said = Said::default();
+    let mut index = Index::memory();
+    let two = NonZeroU32::new(2).unwrap();
+    let (mut tickets, mut comments, mut passes) = (0, 0, 0);
+    loop {
+        let n = run::sync(&s, &said, &mut index, "acme-web", two)
+            .await
+            .unwrap();
+        tickets += n.tickets;
+        comments += n.comments;
+        passes += 1;
+        if !n.more {
+            break;
+        }
+        assert!(passes < 20, "the deltas never ended");
+    }
+    assert!(passes > 1, "a bound of 2 spreads 6 tickets over passes");
+    assert_eq!((tickets, comments), (6, 6));
+    for n in [3, 10, 14] {
+        assert!(index.holds("acme-web", n, None).unwrap(), "#{n}");
+    }
+    assert!(said.lines().is_empty());
+}
+
+/// A spent budget stops the sync before any row and is said once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_spent_delta_fails_the_sync_with_one_line() {
+    let w = parked(world(), 7, true);
+    let spent = Fault::Spent {
+        pool: Pool::Calls,
+        until: At::new(T0 + 3600),
+    };
+    let s = faulty(&w, Op::Tickets(TicketsOp::Delta), spent);
+    let said = Said::default();
+    let mut index = Index::memory();
+    let e = run::sync(&s, &said, &mut index, "acme-web", run::DELTA_MAX)
+        .await
+        .unwrap_err();
+    assert!(e.starts_with("the tickets' changes: "), "{e}");
+    assert_eq!(said.lines().len(), 1);
+    assert!(!index.holds("acme-web", 7, None).unwrap());
 }

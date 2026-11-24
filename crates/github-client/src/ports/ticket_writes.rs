@@ -261,7 +261,7 @@ impl Items {
             Cred::Ours(s) | Cred::Given(_, _, s) => *s,
             // A person's own standing on GitHub decides; a write GitHub
             // accepts and does not apply is `Forbidden` from its answer.
-            Cred::Person(..) => return Ok(()),
+            Cred::Person(..) | Cred::Operator(_) => return Ok(()),
             Cred::Deploy(_) | Cred::Anonymous => return Err(Outcome::Forbidden),
         };
         let ok = match scope {

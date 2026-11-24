@@ -79,7 +79,8 @@ pub fn start(answer: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> Fake {
 /// The numbers a query of `mem ask` reads, from its `n<number>:` fields, or
 /// `None` when `query` is not that query.
 pub fn subject_numbers(query: &str) -> Option<Vec<u64>> {
-    if !query.contains("issueOrPullRequest") {
+    // The adapter's question of one item names its number as a variable.
+    if !query.contains("issueOrPullRequest") || query.contains("$number") {
         return None;
     }
     Some(
@@ -118,4 +119,53 @@ pub fn subjects(numbers: &[u64], of: impl Fn(u64) -> Option<Value>) -> Answer {
         v["errors"] = Value::Array(errors);
     }
     Answer::new(200, v.to_string())
+}
+
+/// The adapter's question of one issue (`Board::work_item`) answered for
+/// open issue `number` of acme/web, with `comments` its whole page: no
+/// mark, no event, no part or blocker. What the held verb reads through
+/// the adapter since I4 slice 14.
+pub fn work_item(number: u64, comments: &[Value]) -> Value {
+    let none = json!({"totalCount": 0, "nodes": []});
+    let page = json!({"hasNextPage": false, "endCursor": null,
+                      "hasPreviousPage": false, "startCursor": null});
+    json!({"data": {"repository": {"issueOrPullRequest": {
+        "__typename": "Issue", "number": number,
+        "repository": {"nameWithOwner": "acme/acme-web"},
+        "title": "t", "body": "b", "state": "OPEN", "stateReason": null,
+        "url": format!("https://github.com/acme/acme-web/issues/{number}"),
+        "createdAt": "2026-11-01T00:00:00Z", "updatedAt": "2026-11-05T10:00:00Z",
+        "closedAt": null, "lastEditedAt": null, "authorAssociation": "MEMBER",
+        "author": {"__typename": "User", "login": "alice", "databaseId": 1},
+        "editor": null, "issueType": null, "milestone": null, "parent": null,
+        "labels": none, "assignees": none, "closes": {"nodes": []},
+        "blockedBy": none, "subIssues": none,
+        "mentions": {"pageInfo": page, "nodes": []},
+        "events": {"pageInfo": page, "nodes": []},
+        "comments": {"totalCount": comments.len(), "pageInfo": page, "nodes": comments},
+    }}}})
+}
+
+/// A comment of issue `on` by `login`, as the adapter's question reads one.
+pub fn comment(id: u64, on: u64, login: &str, at: &str, body: &str) -> Value {
+    json!({
+        "databaseId": id,
+        "url": format!("https://github.com/acme/acme-web/issues/{on}#issuecomment-{id}"),
+        "body": body, "createdAt": at, "lastEditedAt": null,
+        "author": {"__typename": "User", "login": login, "databaseId": 2},
+        "editor": null, "issue": {"number": on},
+    })
+}
+
+/// A `work_item` answer `text` as of the repository the question's
+/// `variables` name, as GitHub answers for the repository asked.
+pub fn of_repo(text: &str, variables: &Value) -> Value {
+    let mut v: Value = serde_json::from_str(text).unwrap();
+    let repo = format!(
+        "{}/{}",
+        variables["owner"].as_str().unwrap_or_default(),
+        variables["name"].as_str().unwrap_or_default()
+    );
+    v["data"]["repository"]["issueOrPullRequest"]["repository"]["nameWithOwner"] = json!(repo);
+    v
 }

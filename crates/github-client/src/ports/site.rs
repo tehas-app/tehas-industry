@@ -59,6 +59,7 @@ use super::board::Work;
 use super::board_cache::{BoardCache, Steady};
 use super::issue_reads::Items;
 use super::keyring::Keyring;
+use super::operator::{GH_BOUND, Operator};
 use super::outcome;
 use super::pools::Asked;
 use super::replay::{Player, Recorder};
@@ -96,6 +97,9 @@ pub(crate) struct Options {
     /// The user id of the App's bot account, `<slug>[bot]`, as the program
     /// was given it. None: `Identity::me` reads it from GitHub.
     pub(crate) bot: Option<u64>,
+    /// Where `Actor::Operator`'s token comes from. None: the site serves
+    /// no operator, `Refused(Unsupported)`.
+    pub(crate) operator: Option<Arc<Operator>>,
 }
 
 impl Options {
@@ -113,6 +117,7 @@ impl Options {
             play: None,
             sign_in_client: None,
             bot: None,
+            operator: None,
         }
     }
 }
@@ -143,6 +148,53 @@ pub fn app_site(
     Ok(site)
 }
 
+/// The setting that points an operator's tool at another API root: a
+/// test's fake GitHub. Only `https://`, or plain HTTP to this machine, is
+/// taken, so a token never travels in clear to another host.
+pub const API_SETTING: &str = "MW_GITHUB_API";
+
+/// `api` as an API root, with no trailing `/`: `https://`, or plain HTTP to
+/// this machine for a test's fake. Anything else is refused.
+pub fn api_root(api: &str) -> Result<String, String> {
+    let api = api.trim().trim_end_matches('/');
+    let local = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"]
+        .iter()
+        .any(|p| api.starts_with(p));
+    if (api.starts_with("https://") && api.len() > "https://".len()) || local {
+        Ok(api.to_owned())
+    } else {
+        Err(format!(
+            "{API_SETTING} {api:?}: not https:// or http:// to this machine"
+        ))
+    }
+}
+
+/// The adapter's GitHub site of `repo` (`owner/name`) for an operator's
+/// tool, which reads and writes as `Actor::Operator`: the login `gh` has
+/// on this machine, asked of `gh` (or `program`, a test's stand-in) the
+/// first time a handle needs it. `api` is the API root `api_root` took, or
+/// GitHub's. It mints nothing: an `Ours` handle answers from no store.
+/// Built on the program's runtime, which drives its requests.
+pub fn operator_site(
+    agent: &'static str,
+    repo: &str,
+    api: Option<&str>,
+    program: Option<&std::path::Path>,
+) -> Result<Arc<dyn Site>, String> {
+    let keyring = Arc::new(Keyring::new(|_: &PersonKey, _: Option<&str>| {}));
+    let mut options = Options::new(agent, repo, keyring);
+    if let Some(api) = api {
+        options.api = api_root(api)?;
+    }
+    let program = program.map_or_else(
+        || std::path::PathBuf::from("gh"),
+        std::path::Path::to_path_buf,
+    );
+    options.operator = Some(Arc::new(Operator::new(program, GH_BOUND)));
+    let site: Arc<dyn Site> = GitHub::new(options)?;
+    Ok(site)
+}
+
 /// Calls and points by caller, port and pool.
 type Meter = HashMap<(Caller, PortName, Pool), (u32, u32)>;
 
@@ -168,6 +220,8 @@ pub(crate) struct Shared {
     pub(crate) wire: Wire,
     pub(crate) pass: Duration,
     pub(crate) sign_in_client: Option<String>,
+    /// The operator's credential, for `Actor::Operator`.
+    operator: Option<Arc<Operator>>,
     /// What the board keeps between reads, which every write of the site
     /// tells (slice 9): one per site, shared by its views and handles.
     pub(crate) board_cache: Arc<BoardCache>,
@@ -219,6 +273,7 @@ impl GitHub {
             wire,
             pass: options.pass,
             sign_in_client: options.sign_in_client,
+            operator: options.operator,
             board_cache: Arc::new(BoardCache::new(Arc::new(Steady::new()))),
             bot: Mutex::new(options.bot),
             meter: Mutex::default(),
@@ -430,6 +485,9 @@ pub(crate) enum Cred {
     Person(PersonKey, Secret),
     /// A token handed in, used as given, for its own scope alone.
     Given(PersonKey, Token, Scope),
+    /// The operator's own credential on this machine, `gh`'s login: read
+    /// and written as that person, for an operator's tools alone.
+    Operator(Secret),
     /// A project's deploy credential: files and git alone.
     Deploy(
         #[cfg_attr(
@@ -479,9 +537,12 @@ impl Shared {
                 Some(_) if write || port == PortName::Identity => Err(Outcome::Forbidden),
                 Some(c) => Ok(Cred::Deploy(c)),
             },
-            // The operator's credential is their command-line tool's, which
-            // this adapter does not hold.
-            Actor::Operator => Err(Outcome::Refused(Refusal::Unsupported)),
+            // The operator's credential is their command-line tool's: a site
+            // built for an operator's tool asks `gh` for it once.
+            Actor::Operator => match &self.operator {
+                Some(op) => op.secret().map(Cred::Operator),
+                None => Err(Outcome::Refused(Refusal::Unsupported)),
+            },
             Actor::Anonymous if write => Err(Outcome::Forbidden),
             Actor::Anonymous => Ok(Cred::Anonymous),
         }

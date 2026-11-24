@@ -105,9 +105,10 @@ fn index(dir: &Path) -> Connection {
            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT,
            PRIMARY KEY (project, number));
          CREATE TABLE IF NOT EXISTS comments (
-           project TEXT NOT NULL, number INTEGER NOT NULL, id INTEGER NOT NULL PRIMARY KEY,
+           project TEXT NOT NULL, number INTEGER NOT NULL, id TEXT NOT NULL,
            author TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-           body TEXT NOT NULL, park_sig TEXT, decision TEXT);",
+           body TEXT NOT NULL, park_sig TEXT, decision TEXT, PRIMARY KEY (project, id));
+         PRAGMA user_version = 2;",
     )
     .unwrap();
     db
@@ -141,7 +142,7 @@ fn comment(db: &Connection, at: Comment) {
         rusqlite::params![
             at.project,
             at.number as i64,
-            at.id as i64,
+            at.id.to_string(),
             at.author,
             at.at,
             at.body,
@@ -167,24 +168,23 @@ struct Comment<'a> {
 /// millwright's login, as the settings name it and as its index stores it.
 const MILLWRIGHT: &str = "acme-millwright";
 
-/// The first line of every comment millwright writes, as its marker reader
-/// writes it.
-fn decided(number: u64, action: &str, rest: &str) -> String {
-    format!("<!-- tehas:millwright issue={number} action={action} -->\n{rest}")
+/// The words of a comment millwright wrote on `number`, as the index keeps
+/// them: its decision marker went to the `decision` column when the
+/// adapter read it out of the text.
+fn decided(_number: u64, _action: &str, rest: &str) -> String {
+    rest.to_owned()
 }
 
-/// The bot's park: the words of the stop with tehas's marker beside them and
-/// the sig the index keeps.
-fn park(number: u64) -> String {
-    format!(
-        "Parked at the gate.\n<!-- tehas:park issue={number} step=gate kind=test provider=0 sig={SIG} -->"
-    )
+/// The bot's park, as the index keeps it: the words of the stop, its
+/// marker's sig in the `park_sig` column.
+fn park(_number: u64) -> String {
+    "Parked at the gate.".to_owned()
 }
 
 /// The comment millwright wrote on `number` of `project` at `at`, deciding
-/// `action` with `rest` as its words. The index's `decision` column holds the
-/// model's own answer to the same question; the record prints the marker in
-/// the body, which is what millwright did.
+/// `action` with `rest` as its words. The index's `decision` column holds
+/// the word of millwright's marker, which the record prints: what
+/// millwright did.
 fn decided_by<'a>(
     project: &'a str,
     number: u64,
@@ -476,9 +476,10 @@ fn millwright_decisions_print_the_records_newest_first() {
         json!([{"project": "acme-web", "issue": 3, "found_by": "text"}])
     );
     assert_eq!(out[0]["sig"], SIG);
-    assert_eq!(out[0]["comment"], 70);
-    // The words of the ticket, each with its marker line taken off: the
-    // decision's own words, then the park's.
+    // The site's id of the comment, as the index keeps it: opaque text.
+    assert_eq!(out[0]["comment"], "70");
+    // The words of the ticket as the index keeps them, without markers:
+    // the decision's own words, then the park's.
     assert_eq!(
         out[0]["comments"][0]["text"],
         "The gate was flaky, as #3 shows."
@@ -599,15 +600,17 @@ fn a_number_below_zero_in_the_index_refuses_its_row_not_wraps() {
         why.contains("number -9 of ticket acme-web#-9 is below zero"),
         "{why}"
     );
+}
 
-    let out = records("belowzeroid", &["millwright-decisions"], |db| {
+#[test]
+fn an_index_of_the_older_schema_is_refused_until_millwright_reads_it_again() {
+    let out = records("oldschema", &["millwright-decisions"], |db| {
         rows(db);
-        db.execute("UPDATE comments SET id = -id", []).unwrap();
+        db.execute_batch("PRAGMA user_version = 1").unwrap();
     });
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let why = String::from_utf8(out.stderr.clone()).unwrap();
-    assert!(why.contains("is below zero"), "{why}");
-    assert!(why.contains("id -"), "{why}");
+    assert!(why.contains("older schema"), "{why}");
 }
 
 #[test]

@@ -1,14 +1,33 @@
 //! The tickets index (spec, "What millwright knows"): every project's issues,
-//! pull requests and comments, as GitHub gave them, with full-text search.
-//! It holds nothing GitHub does not, so a lost index is rebuilt.
+//! pull requests and comments, as tehas's ports gave them, with full-text
+//! search. It holds nothing the site does not, so a lost index is rebuilt.
+//!
+//! Schema 2 (I4 slice 14): a comment is keyed by the site's opaque id
+//! within its project, its text is kept without our markers, and the park
+//! sig and the decision are read from the markers the adapter gave. An
+//! index of schema 1 is emptied when it is opened, and its cursors with
+//! it: the three deltas read it again from the start, over passes.
 
 use std::fmt::Display;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use tehas_ports::{ChangeDigest, ChangeState, CloseReason, Comment, TicketChange, TicketState};
 
+use crate::facts::{self, iso};
 use crate::marker;
+
+/// The index's schema: 2 since comments are keyed by the site's id.
+const VERSION: i64 = 2;
+
+/// What schema 1 held, dropped whole when an index of it is opened.
+const OLD: &str = "
+DROP TABLE IF EXISTS search;
+DROP TABLE IF EXISTS cursors;
+DROP TABLE IF EXISTS comments;
+DROP TABLE IF EXISTS tickets;
+";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tickets (
@@ -29,13 +48,14 @@ CREATE TABLE IF NOT EXISTS tickets (
 CREATE TABLE IF NOT EXISTS comments (
   project TEXT NOT NULL,
   number INTEGER NOT NULL,
-  id INTEGER NOT NULL PRIMARY KEY,
+  id TEXT NOT NULL,
   author TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   body TEXT NOT NULL,
   park_sig TEXT,
-  decision TEXT
+  decision TEXT,
+  PRIMARY KEY (project, id)
 );
 CREATE INDEX IF NOT EXISTS comments_ticket ON comments (project, number, created_at);
 CREATE INDEX IF NOT EXISTS comments_sig ON comments (park_sig);
@@ -67,20 +87,105 @@ pub struct Ticket {
     pub closed_at: Option<String>,
 }
 
+/// A comment as the index keeps it: its text without our markers, and
+/// what two of its markers say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TicketComment {
     pub number: u64,
-    pub id: u64,
+    /// The site's id of the comment, opaque.
+    pub id: String,
+    /// The author's login, folded.
     pub author: String,
     pub created_at: String,
     pub updated_at: String,
     pub body: String,
+    /// The sig of the factory's park it carries, if any.
+    pub park_sig: Option<String>,
+    /// The word of millwright's decision it carries, if any.
+    pub decision: Option<String>,
+}
+
+impl Ticket {
+    /// An issue's row from the tickets' delta, its marks as the site spells
+    /// them (`labels`). None for a ticket that is no issue number.
+    pub fn of_ticket(t: &TicketChange, labels: Vec<String>) -> Option<Ticket> {
+        let tehas_ports::TicketKey::Number(n) = &t.digest.key else {
+            return None;
+        };
+        let (state, state_reason) = match &t.digest.state {
+            TicketState::Open => ("open", None),
+            TicketState::Closed(r) => ("closed", Some(reason(r))),
+        };
+        Some(Ticket {
+            number: n.get(),
+            pull: false,
+            title: t.digest.title.clone(),
+            body: t.text.clone(),
+            state: state.to_owned(),
+            state_reason: state_reason.map(str::to_owned),
+            merged: false,
+            labels,
+            created_at: iso(t.digest.created),
+            updated_at: iso(t.digest.updated),
+            closed_at: t.closed.map(iso),
+        })
+    }
+
+    /// A pull request's row from the changes' delta. Its body is kept when
+    /// the delta gave one.
+    pub fn of_change(c: &ChangeDigest, labels: Vec<String>) -> Ticket {
+        let (state, merged, closed) = match &c.state {
+            ChangeState::Merged { at, .. } => ("closed", true, Some(*at)),
+            ChangeState::Closed { at } => ("closed", false, Some(*at)),
+            // Open, or a state this copy does not know: not ended.
+            _ => ("open", false, None),
+        };
+        Ticket {
+            number: c.no.get(),
+            pull: true,
+            title: c.title.clone(),
+            body: c.body.clone().unwrap_or_default(),
+            state: state.to_owned(),
+            state_reason: None,
+            merged,
+            labels,
+            created_at: iso(c.created),
+            updated_at: iso(c.updated),
+            closed_at: closed.map(iso),
+        }
+    }
+}
+
+/// Why a ticket closed, in the word the index keeps.
+fn reason(r: &CloseReason) -> &'static str {
+    match r {
+        CloseReason::Done => "completed",
+        CloseReason::NotPlanned => "not_planned",
+        CloseReason::Duplicate(_) => "duplicate",
+    }
+}
+
+impl TicketComment {
+    /// Comment `c` of item `number`, its park and decision read from its
+    /// markers.
+    pub fn of(number: u64, c: &Comment) -> TicketComment {
+        TicketComment {
+            number,
+            id: c.id.as_str().to_owned(),
+            author: facts::login(c.author.as_ref()),
+            created_at: iso(c.created),
+            updated_at: iso(c.edited.unwrap_or(c.created)),
+            body: c.body.clone(),
+            park_sig: marker::park_sig(&c.markers, number),
+            decision: marker::decision(&c.markers, number).map(|a| a.word().to_owned()),
+        }
+    }
 }
 
 /// A comment of a precedent, as the model reads it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Said {
-    pub id: u64,
+    pub id: String,
     pub by: String,
     pub at: String,
     pub text: String,
@@ -103,7 +208,7 @@ pub struct Found {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Past {
     pub issue: u64,
-    pub comment: u64,
+    pub comment: String,
     pub action: String,
     pub at: String,
     pub then: String,
@@ -158,9 +263,19 @@ fn cut(s: &str, max: usize) -> String {
 }
 
 impl Index {
+    /// The index at `path`, made or brought to schema 2. One of schema 1
+    /// is emptied first: what it held is read again from the site.
     pub fn open(path: &Path) -> Result<Index, String> {
         let db = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(sqlerr)?;
+        if version < VERSION {
+            db.execute_batch(OLD).map_err(sqlerr)?;
+        }
         db.execute_batch(SCHEMA).map_err(sqlerr)?;
+        db.execute_batch(&format!("PRAGMA user_version = {VERSION}"))
+            .map_err(sqlerr)?;
         Ok(Index { db })
     }
 
@@ -241,28 +356,24 @@ impl Index {
         let tx = self.db.transaction().map_err(sqlerr)?;
         for c in comments {
             // Who wrote it is checked when the index is read, against the
-            // bot and millwright of that day, by the fold of the login: kept
-            // without the App's `[bot]`, compared in lower case.
-            let sig = marker::park(&c.body, c.number).map(|p| p.sig);
-            let decision = marker::decision(&c.body, c.number).map(|a| a.word());
+            // bot and millwright of that day, by the fold of the login.
             let row = format!("comment {} of {project}#{}", c.id, c.number);
             let number = stored(c.number, "number", &row)?;
-            let id = stored(c.id, "id", &row)?;
             tx.execute(
                 "INSERT INTO comments (project, number, id, author, created_at, updated_at, body,
                    park_sig, decision)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT (id) DO UPDATE SET project = excluded.project,
+                 ON CONFLICT (project, id) DO UPDATE SET
                    number = excluded.number, author = excluded.author,
                    created_at = excluded.created_at, updated_at = excluded.updated_at,
                    body = excluded.body, park_sig = excluded.park_sig, decision = excluded.decision",
                 params![
                     project,
                     number,
-                    id,
-                    queue::login::login_slug(&c.author),
-                    c.created_at, c.updated_at, c.body, sig,
-                    decision
+                    c.id,
+                    queue::login::login_fold(&c.author),
+                    c.created_at, c.updated_at, c.body, c.park_sig,
+                    c.decision
                 ],
             )
             .map_err(sqlerr)?;
@@ -271,10 +382,9 @@ impl Index {
     }
 
     /// The index holds this ticket of `project`, and the comment if one is named.
-    pub fn holds(&self, project: &str, issue: u64, comment: Option<u64>) -> Result<bool, String> {
+    pub fn holds(&self, project: &str, issue: u64, comment: Option<&str>) -> Result<bool, String> {
         let row = format!("ticket {project}#{issue}");
         let issue = stored(issue, "number", &row)?;
-        let comment = comment.map(|c| stored(c, "comment", &row)).transpose()?;
         let n: i64 = match comment {
             None => self.db.query_row(
                 "SELECT count(*) FROM tickets WHERE project = ?1 AND number = ?2",
@@ -330,24 +440,22 @@ impl Index {
                  ORDER BY created_at DESC LIMIT 10",
             )
             .map_err(sqlerr)?;
-        let rows: Vec<(i64, String, String, String)> = stmt
+        let rows: Vec<(String, String, String, String)> = stmt
             .query_map(params![project, number], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
             .map_err(sqlerr)?
             .collect::<Result<_, _>>()
             .map_err(sqlerr)?;
-        let mut comments = rows
+        let mut comments: Vec<Said> = rows
             .into_iter()
-            .map(|(id, by, at, text)| {
-                Ok(Said {
-                    id: unsigned(id, "id", format_args!("a comment of {name}"))?,
-                    by,
-                    at,
-                    text: cut(&text, 1500),
-                })
+            .map(|(id, by, at, text)| Said {
+                id,
+                by,
+                at,
+                text: cut(&text, 1500),
             })
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect();
         comments.reverse();
         Ok(Some(Found {
             project: project.to_owned(),
@@ -479,19 +587,19 @@ impl Index {
                             &labels,
                         )
                     };
-                    let (issue, comment): (i64, i64) = (r.get(0)?, r.get(1)?);
+                    let (issue, comment): (i64, String) = (r.get(0)?, r.get(1)?);
                     Ok((issue, comment, r.get(2)?, r.get(3)?, then))
                 },
             )
             .map_err(sqlerr)?;
-        let rows: Vec<(i64, i64, String, String, String)> =
+        let rows: Vec<(i64, String, String, String, String)> =
             rows.collect::<Result<_, _>>().map_err(sqlerr)?;
         rows.into_iter()
             .map(|(issue, comment, action, at, then)| {
                 let row = format!("decision {comment} of {project}#{issue}");
                 Ok(Past {
                     issue: unsigned(issue, "number", &row)?,
-                    comment: unsigned(comment, "id", &row)?,
+                    comment,
                     action,
                     at,
                     then,

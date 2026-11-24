@@ -45,6 +45,7 @@ impl Handle {
             Cred::Ours(own) => Ok((Some(self.of_actor(own)?.secret), ours)),
             Cred::Given(_, _, own) => Ok((Some(self.of_actor(own)?.secret), ours)),
             Cred::Person(key, secret) => Ok((Some(secret), self.person_holder(&key))),
+            Cred::Operator(secret) => Ok((Some(secret), operator_holder())),
             Cred::Anonymous => Ok((None, Holder::Anonymous(HolderId::new("anonymous")))),
             Cred::Deploy(_) => Err(Outcome::Refused(Refusal::Unsupported)),
         }
@@ -71,7 +72,8 @@ impl Handle {
                     // A token not dropped is refused again next time.
                     let _dropped = self.shared.tokens.forget(&covers, Some(own));
                 }
-                Cred::Deploy(_) | Cred::Anonymous => {}
+                // `gh` keeps the operator's token: they sign in again there.
+                Cred::Operator(_) | Cred::Deploy(_) | Cred::Anonymous => {}
             }
         }
         judged
@@ -117,6 +119,12 @@ impl Handle {
         self.judged(&answer, Asked::Query)?;
         read::<Data<T>>(&answer.body).map(|d| d.data)
     }
+}
+
+/// The holder the operator's requests spend: the one person on this
+/// machine whose tools are signed in, whatever their login.
+pub(crate) fn operator_holder() -> Holder {
+    Holder::Person(tehas_ports::AccountId::new("operator"))
 }
 
 /// `body` read as `T`, or `Unread(Malformed)`.

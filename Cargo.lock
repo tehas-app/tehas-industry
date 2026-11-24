@@ -940,6 +940,7 @@ dependencies = [
  "service-containers",
  "settings",
  "sha2",
+ "tehas-ports",
  "testing",
  "ticket-text",
  "tokio",

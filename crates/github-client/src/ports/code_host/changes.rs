@@ -778,6 +778,33 @@ impl Handle {
 }
 
 impl Handle {
+    /// Every pull request GitHub last saw change at or after `since`, or
+    /// every one with no `since`, for the code host's delta: newest
+    /// updated first, read until one older than `since`, through the same
+    /// pages and mapping as `changes`. The delta takes its own page of
+    /// them, so the bound here only stops a list no pass could read.
+    pub(crate) fn changes_since(
+        &mut self,
+        since: Option<At>,
+    ) -> Result<Vec<ChangeDigest>, Outcome> {
+        let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            updated_since: since,
+            ..ChangeFilter::default()
+        };
+        let (query, ask) = changes_ask(&owner, &name, &filter)?;
+        let bound = Bound::new(DELTA_PAGES * PAGE as u32).ok_or_else(malformed)?;
+        let (_, taken) = self.pulls_paged::<Node>(&filter, bound, &query, ask, DELTA_PAGES)?;
+        Ok(taken.into_iter().map(|(d, ())| d).collect())
+    }
+}
+
+/// The most pages the code host's delta reads: ten thousand pull requests,
+/// enough for a first pass over a project's whole history.
+const DELTA_PAGES: u32 = 100;
+
+impl Handle {
     /// A filter of numbers asks for those pull requests alone, a page of
     /// numbers a question, rather than reading every pull request to find
     /// them: the ports' "in one question where the site allows". A number

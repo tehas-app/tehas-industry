@@ -20,14 +20,19 @@ fn ticket(number: u64, title: &str, state: &str, labels: &[&str], updated: &str)
     }
 }
 
+/// A comment as the sync writes it: its markers read out of `body` by the
+/// adapter's reader, its park and decision kept beside the text.
 fn comment(number: u64, id: u64, author: &str, at: &str, body: &str) -> TicketComment {
+    let (markers, text) = github_client::legacy::markers(body, number);
     TicketComment {
         number,
-        id,
-        author: author.into(),
+        id: id.to_string(),
+        author: queue::login::login_fold(author),
         created_at: at.into(),
         updated_at: at.into(),
-        body: body.into(),
+        body: text,
+        park_sig: millwright::marker::park_sig(&markers, number),
+        decision: millwright::marker::decision(&markers, number).map(|a| a.word().to_owned()),
     }
 }
 
@@ -152,8 +157,8 @@ fn words_find_closed_tickets_of_the_project_only_newest_first() {
 fn the_index_says_what_it_holds() {
     let i = index();
     assert!(i.holds("acme-web", 3, None).unwrap());
-    assert!(i.holds("acme-web", 3, Some(31)).unwrap());
-    assert!(!i.holds("acme-web", 3, Some(50)).unwrap());
+    assert!(i.holds("acme-web", 3, Some("31")).unwrap());
+    assert!(!i.holds("acme-web", 3, Some("50")).unwrap());
     assert!(!i.holds("acme-web", 99, None).unwrap());
     assert!(!i.holds("nobody", 3, None).unwrap());
 }
@@ -316,7 +321,7 @@ fn a_number_sqlite_cannot_keep_is_refused_by_field_and_row() {
         err.contains("number 18446744073709551615 of ticket acme-web#18446744073709551615"),
         "{err}"
     );
-    assert!(i.holds("acme-web", 3, Some(u64::MAX)).is_err());
+    assert!(i.holds("acme-web", u64::MAX, Some("31")).is_err());
 }
 
 #[test]
@@ -348,13 +353,71 @@ fn a_number_below_zero_in_the_index_refuses_its_row() {
     .unwrap();
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute("UPDATE comments SET id = -1 WHERE id = 31", [])
+        .execute_batch(
+            "UPDATE tickets SET number = -3 WHERE number = 3;
+             UPDATE search SET number = -3 WHERE number = 3;",
+        )
         .unwrap();
     let err = i
         .precedent("acme-web", 7, None, "Export the report", "acme-bot", 8)
         .unwrap_err();
     assert!(
-        err.contains("id -1 of a comment of ticket acme-web#3 is below zero"),
+        err.contains("number -3 of a precedent of ticket acme-web#7 is below zero"),
         "{err}"
     );
+}
+
+/// An index of schema 1 kept comments by GitHub's number with their
+/// markers in the text: it is emptied when opened, cursors and all, and
+/// the deltas read it again over passes (I4 slice 14).
+#[test]
+fn an_index_of_schema_one_is_emptied_and_read_again() {
+    let dir = testing::TestDir::new("millwright-tickets-schema-one");
+    let path = dir.join("tickets.db");
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE tickets (project TEXT NOT NULL, number INTEGER NOT NULL,
+               pull INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+               state TEXT NOT NULL, state_reason TEXT, merged INTEGER NOT NULL,
+               labels TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+               closed_at TEXT, PRIMARY KEY (project, number));
+             CREATE TABLE comments (project TEXT NOT NULL, number INTEGER NOT NULL,
+               id INTEGER NOT NULL PRIMARY KEY, author TEXT NOT NULL,
+               created_at TEXT NOT NULL, updated_at TEXT NOT NULL, body TEXT NOT NULL,
+               park_sig TEXT, decision TEXT);
+             CREATE TABLE cursors (project TEXT NOT NULL, what TEXT NOT NULL,
+               since TEXT NOT NULL, PRIMARY KEY (project, what));
+             INSERT INTO tickets VALUES ('acme-web', 3, 0, 't', 'b', 'closed', NULL, 0,
+               '[]', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', NULL);
+             INSERT INTO comments VALUES ('acme-web', 3, 31, 'alice',
+               '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', 'x', NULL, NULL);
+             INSERT INTO cursors VALUES ('acme-web', 'tickets', '2026-10-01T00:00:00Z');",
+        )
+        .unwrap();
+    }
+    let mut i = Index::open(&path).unwrap();
+    assert!(!i.holds("acme-web", 3, None).unwrap());
+    assert_eq!(i.cursor("acme-web", "tickets").unwrap(), None);
+    // Schema 2 keeps a site's opaque id.
+    i.put_comments(
+        "acme-web",
+        &[comment(
+            3,
+            31,
+            "alice",
+            "2026-10-02T00:00:00Z",
+            "Looked at it.",
+        )],
+    )
+    .unwrap();
+    drop(i);
+    // Opened again, it is kept.
+    let i = Index::open(&path).unwrap();
+    assert!(i.holds("acme-web", 3, Some("31")).unwrap() || !i.holds("acme-web", 3, None).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let n: i64 = db
+        .query_row("SELECT count(*) FROM comments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
 }

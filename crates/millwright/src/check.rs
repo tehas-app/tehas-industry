@@ -22,11 +22,32 @@ pub const PRECEDENT_MAX: usize = 10;
 /// The most changes one run makes on GitHub.
 pub const APPLY_MAX: usize = 5;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Precedent {
     pub issue: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub comment: Option<u64>,
+    /// A comment of it, by the id the input gave: the site's, opaque. The
+    /// model may write a number it was given as one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "comment_id"
+    )]
+    pub comment: Option<String>,
+}
+
+/// A comment's id as the model writes it back: the text it was given, or
+/// that text written as a number.
+fn comment_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Id {
+        Text(String),
+        Number(u64),
+    }
+    Ok(Option::<Id>::deserialize(d)?.map(|id| match id {
+        Id::Text(t) => t,
+        Id::Number(n) => n.to_string(),
+    }))
 }
 
 /// A decision the script will carry out.
@@ -42,7 +63,7 @@ pub struct Decision {
     /// Why the script turned the model's choice into `person`.
     pub demoted: Option<String>,
     /// The key of a question the script asks itself, carried in the
-    /// comment's [`marker::asked_line`](crate::marker::asked_line).
+    /// comment's [`marker::asked_marker`](crate::marker::asked_marker).
     pub asked: Option<&'static str>,
 }
 
@@ -171,8 +192,9 @@ pub fn check(
             .into_iter()
             .filter(|p| {
                 // The person's answer on this issue is precedent for it.
-                answered.is_some_and(|a| p.issue == f.number && p.comment == Some(a.comment))
-                    || (p.issue != f.number && found(p))
+                answered.is_some_and(|a| {
+                    p.issue == f.number && p.comment.as_deref() == Some(a.comment.as_str())
+                }) || (p.issue != f.number && found(p))
             })
             .collect();
         let d = Decision {

@@ -1,14 +1,21 @@
 //! What millwright knows of one parked issue before the model reads, worked
-//! out from GitHub alone (spec, "Attach mode"). A pure function: the issue as
-//! GitHub gave it and the factory's settings in, the facts or why the issue
-//! is not millwright's out.
+//! out from the ticket as tehas's ports give it alone (spec, "Attach
+//! mode"). A pure function: the `WorkItem` (I4 slice 14) and the factory's
+//! settings in, the facts or why the issue is not millwright's out.
 //!
-//! Times are GitHub's, `YYYY-MM-DDTHH:MM:SSZ`, which compare as text.
+//! Whose a comment or an event is comes from its `Account`: millwright's
+//! own are `AccountKind::Ours`, the App the site acts as, by tehas's one
+//! rule (a Bot of the App's bot id), never by login. A factory with an App
+//! of its own posts as that App: a Bot of its login.
 
 use std::collections::BTreeSet;
 
-use queue::login::same_login;
+use queue::login::{login_fold, same_login};
 use serde::Serialize;
+use tehas_ports::{
+    Account, AccountKind, Act, At, Comment, Happened, Mark, Marker, State, TicketEvent, TicketKey,
+    TicketState, WorkItem,
+};
 
 use crate::comment;
 use crate::hold;
@@ -18,19 +25,34 @@ use crate::marker::{self, Action, Park};
 /// it reads then (owner decision of 2026-11-01).
 pub use queue::ticket::label::REFINE;
 pub use queue::ticket::label::{ESCALATED, NEEDS_PERSON as PARKED, READY};
-use queue::ticket::label::{PLAN, PLANNING, RUNNING};
+
+/// The mark a person's approval is.
+pub const APPROVE: Mark = Mark::Act(Act::Approve);
+/// The mark of a person's ask for a refining session.
+pub const ASK_REFINE: Mark = Mark::Act(Act::Refine);
+/// The mark of a stopped cycle that needs a person.
+pub const NEEDS_PERSON: Mark = Mark::State(State::NeedsPerson);
+/// The mark millwright leaves an issue to a person with.
+pub const LEFT_TO_PERSON: Mark = Mark::State(State::Escalated);
+
 /// A cycle or a planning session owns the issue, or a start is asked for.
-pub const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
+pub const BUSY: [Mark; 5] = [
+    Mark::State(State::Running),
+    APPROVE,
+    Mark::Act(Act::Plan),
+    Mark::State(State::Planning),
+    ASK_REFINE,
+];
 
 /// The factory, as millwright deals with it.
 #[derive(Clone, Debug)]
 pub struct Factory {
     pub project: String,
     pub repo: String,
-    /// The account every agent and the dispatcher post as. It is the app,
-    /// and so is `me`: comments are told apart by marker.
+    /// The account every agent and the dispatcher post as: the industry's
+    /// App, as `me`, unless the factory has an App of its own.
     pub bot: String,
-    /// Millwright's account: the industry's app.
+    /// Millwright's account: the industry's App.
     pub me: String,
     /// `TEHAS_ALLOWED_LABELERS`.
     pub allowed: Vec<String>,
@@ -43,51 +65,12 @@ pub struct Factory {
 /// millwright's own.
 pub const MAX_STARTS: u32 = 2;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EventKind {
-    Labeled(String),
-    Unlabeled(String),
-    Renamed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Event {
-    pub kind: EventKind,
-    pub actor: String,
-    pub at: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Comment {
-    pub id: u64,
-    pub author: String,
-    pub at: String,
-    pub edited_at: Option<String>,
-    pub editor: Option<String>,
-    pub body: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Issue {
-    pub number: u64,
-    pub open: bool,
-    pub title: String,
-    pub body: String,
-    pub labels: Vec<String>,
-    /// When the body was last edited, if ever.
-    pub edited_at: Option<String>,
-    /// Oldest first.
-    pub events: Vec<Event>,
-    /// Oldest first.
-    pub comments: Vec<Comment>,
-}
-
 /// Why an issue is not for millwright now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Skip {
     Control,
     NotParked,
-    Busy(String),
+    Busy(Mark),
     /// No allowed person applied `tehas:ready` or `tehas:refine` to it:
     /// nobody asked for work.
     NotApproved,
@@ -103,6 +86,9 @@ pub enum Skip {
     /// cross-project hold keeps it from starting, so millwright grants it
     /// nothing.
     CrossProject,
+    /// Its notes or history came back cut: an approval or a park may be
+    /// missing, so nothing is decided on it.
+    Cut,
 }
 
 impl Skip {
@@ -117,6 +103,7 @@ impl Skip {
             Skip::Decided => "decided",
             Skip::Held => "held",
             Skip::CrossProject => "held-cross-project",
+            Skip::Cut => "cut",
         }
     }
 }
@@ -124,7 +111,8 @@ impl Skip {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ParkAt {
     pub at: String,
-    pub comment: u64,
+    /// The park's comment, as the site names it.
+    pub comment: String,
     #[serde(flatten)]
     pub park: Park,
 }
@@ -135,7 +123,8 @@ pub struct Answer {
     pub question: String,
     pub by: String,
     pub at: String,
-    pub comment: u64,
+    /// The reply's comment, as the site names it.
+    pub comment: String,
     pub text: String,
 }
 
@@ -206,155 +195,246 @@ pub enum Read {
     Decide(Box<Facts>),
 }
 
-struct Mine {
-    at: String,
+struct Mine<'a> {
+    at: At,
     action: Action,
-    body: String,
+    comment: &'a Comment,
+}
+
+/// A time as the facts say it to the model: `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn iso(at: At) -> String {
+    chrono::DateTime::from_timestamp(at.secs(), 0)
+        .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
+}
+
+/// The issue number of `item`: GitHub's tickets are numbers.
+pub fn number_of(item: &WorkItem) -> Option<u64> {
+    match &item.ticket.digest.key {
+        TicketKey::Number(n) => Some(n.get()),
+        _ => None,
+    }
+}
+
+/// The comments of `item`, oldest first: the blueprint's where ticket and
+/// blueprint are one item, as on GitHub.
+pub fn comments(item: &WorkItem) -> &[Comment] {
+    &item.ticket_comments().items
+}
+
+/// The text of `item`: the blueprint's body where they are one item.
+pub fn text(item: &WorkItem) -> &str {
+    body(item).0
+}
+
+/// The text of `item` and when it was last edited: the blueprint's where
+/// they are one item, else the ticket's own, never edited as far as the
+/// ports say.
+fn body(item: &WorkItem) -> (&str, Option<At>) {
+    let same = item.ticket.digest.key.same_item();
+    match item.blueprints.iter().find(|b| Some(b.no) == same) {
+        Some(b) => (&b.body, b.edited),
+        None => (&item.ticket.text, None),
+    }
+}
+
+/// The login of an account as the facts and the index say it, folded.
+pub fn login(a: Option<&Account>) -> String {
+    a.map(|a| a.login.as_str().to_owned()).unwrap_or_default()
 }
 
 impl Factory {
-    /// `login` is an allowed labeller (`TEHAS_ALLOWED_LABELERS`).
-    pub fn allows(&self, login: &str) -> bool {
-        self.allowed.iter().any(|a| same_login(a, login))
+    /// `who` is an allowed labeller (`TEHAS_ALLOWED_LABELERS`), by the one
+    /// rule for logins: case and an App's `[bot]` do not count.
+    pub fn allows(&self, who: Option<&Account>) -> bool {
+        who.is_some_and(|a| self.allowed.iter().any(|l| same_login(l, a.login.as_str())))
     }
 
-    /// `login` is the factory's bot or millwright, by the one rule for
-    /// logins: an App is `<slug>[bot]` in REST and `<slug>` in GraphQL, and
-    /// case does not count (tehas-industry#1298).
-    pub fn is_own(&self, login: &str) -> bool {
-        same_login(login, &self.bot) || same_login(login, &self.me)
+    /// `who` is millwright: the App the site acts as.
+    pub fn is_me(&self, who: Option<&Account>) -> bool {
+        who.is_some_and(|a| a.kind == AccountKind::Ours)
     }
+
+    /// `who` is the factory's bot: millwright's App, or the factory's own
+    /// App, a Bot of its login.
+    pub fn is_bot(&self, who: Option<&Account>) -> bool {
+        if same_login(&self.bot, &self.me) {
+            return self.is_me(who);
+        }
+        who.is_some_and(|a| a.kind == AccountKind::Bot && a.login.as_str() == login_fold(&self.bot))
+    }
+
+    /// `who` is the factory's bot or millwright.
+    pub fn is_own(&self, who: Option<&Account>) -> bool {
+        self.is_me(who) || self.is_bot(who)
+    }
+}
+
+/// Whether `c` is one of millwright's comments by its markers: a decision,
+/// one of millwright's that does not read, or its question's mark. Under
+/// one App the author no longer says whose comment it is; this does.
+pub fn is_millwrights(c: &Comment) -> bool {
+    c.markers.iter().any(marker::is_millwrights)
+}
+
+/// The park `c` carries for `issue`.
+fn park_of(c: &Comment, issue: u64) -> Option<Park> {
+    c.markers.iter().find_map(|m| match m {
+        Marker::Park(p) if p.blueprint.get() == issue => Some(Park::of(p)),
+        _ => None,
+    })
+}
+
+/// The decision `c` carries on `issue`, as millwright's actions read it.
+pub fn decision(c: &Comment, issue: u64) -> Option<Action> {
+    marker::decision(&c.markers, issue)
+}
+
+/// When an event happened; one the site gives no time for sorts first.
+fn at(e: &TicketEvent) -> Option<At> {
+    e.at
 }
 
 /// The comment authors whose answer may count: allowed labellers, not the
 /// bot, not millwright, after millwright's last question on the issue. The
-/// caller asks GitHub which of them can write to the repository. An answer
-/// steers work as an approval does, so it takes the approval's list: write
-/// access alone does not let an account start or steer work
-/// (tehas-industry#1299).
-pub fn answer_candidates(issue: &Issue, f: &Factory) -> BTreeSet<String> {
-    let last_ask = issue
-        .comments
+/// caller asks the site which of them can write to the repository. An
+/// answer steers work as an approval does, so it takes the approval's
+/// list: write access alone does not let an account start or steer work
+/// (tehas-industry#1299). Each is the account's folded login.
+pub fn answer_candidates(item: &WorkItem, f: &Factory) -> BTreeSet<String> {
+    let Some(n) = number_of(item) else {
+        return BTreeSet::new();
+    };
+    let all = comments(item);
+    let last_ask = all
         .iter()
         .filter(|c| {
-            same_login(&c.author, &f.me)
-                && marker::is_millwrights(&c.body)
-                && marker::decision(&c.body, issue.number) == Some(Action::Ask)
+            f.is_me(c.author.as_ref()) && is_millwrights(c) && decision(c, n) == Some(Action::Ask)
         })
-        .map(|c| c.at.clone())
+        .map(|c| c.created)
         .next_back();
     let Some(at) = last_ask else {
         return BTreeSet::new();
     };
-    issue
-        .comments
-        .iter()
-        .filter(|c| c.at > at && !f.is_own(&c.author) && f.allows(&c.author))
-        .map(|c| c.author.clone())
+    all.iter()
+        .filter(|c| c.created > at && !f.is_own(c.author.as_ref()) && f.allows(c.author.as_ref()))
+        .map(|c| login(c.author.as_ref()))
         .collect()
 }
 
-/// The facts of `issue`, or why it is not millwright's now. `writers` are the
-/// accounts with write access among [`answer_candidates`]; an answer counts
-/// only from one that is also an allowed labeller.
-pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
-    if issue.number == f.control {
+/// The facts of `item`, or why it is not millwright's now. `writers` are
+/// the folded logins with write access among [`answer_candidates`]; an
+/// answer counts only from one that is also an allowed labeller.
+pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
+    let Some(number) = number_of(item) else {
+        return Read::Skip(Skip::NotParked);
+    };
+    if number == f.control {
         return Read::Skip(Skip::Control);
     }
-    if !issue.open || !issue.labels.iter().any(|l| l == PARKED) {
+    let marks = &item.ticket.digest.marks;
+    let open = matches!(item.ticket.digest.state, TicketState::Open);
+    if !open || !marks.contains(&NEEDS_PERSON) {
         return Read::Skip(Skip::NotParked);
     }
-    if let Some(l) = issue.labels.iter().find(|l| BUSY.contains(&l.as_str())) {
-        return Read::Skip(Skip::Busy(l.clone()));
+    if let Some(m) = marks.iter().find(|m| BUSY.contains(m)) {
+        return Read::Skip(Skip::Busy(m.clone()));
     }
-    // The labels as marks through the adapter's words, until facts.rs
-    // takes WorkItem (I4, slice 14).
-    let marks = github_client::legacy::marks(issue.labels.iter().map(String::as_str));
     if queue::ticket::industry::held(|m| marks.contains(m)) {
         return Read::Skip(Skip::CrossProject);
     }
-    // A hold whose time does not read counts as held (rule 2).
-    if !matches!(hold::live(issue), Ok(None)) {
+    // A window that held more may have left out an approval or a park.
+    if item.ticket.history.more || item.ticket_comments().more {
+        return Read::Skip(Skip::Cut);
+    }
+    if hold::live(item).is_some() {
         return Read::Skip(Skip::Held);
     }
+    let events = &item.ticket.history.items;
+    let all = comments(item);
 
     // The person's approval a start rests on: the newest tehas:ready or
-    // tehas:refine from an allowed labeller. Without one, nothing starts.
-    let approved = issue.events.iter().rev().find_map(|e| match &e.kind {
-        EventKind::Labeled(l) if (l == READY || l == REFINE) && f.allows(&e.actor) => {
-            Some((e, l.as_str()))
+    // tehas:refine from an allowed labeller. Without one, or without a
+    // time to weigh it by, nothing starts.
+    let approved = events.iter().rev().find_map(|e| match &e.what {
+        Happened::Marked(m) if (*m == APPROVE || *m == ASK_REFINE) && f.allows(e.by.as_ref()) => {
+            Some((e, at(e)?, m))
         }
         _ => None,
     });
-    let Some((approved, approval)) = approved else {
+    let Some((approved, approved_at, approval)) = approved else {
         return Read::Skip(Skip::NotApproved);
     };
-    let refine = approval == REFINE;
+    let refine = *approval == ASK_REFINE;
     // The start needs the body the person approved: any edit since breaks it.
-    // A rename counts only from outside the allowed list, as in tehas.
-    let edited = issue.edited_at.as_ref().is_some_and(|t| *t > approved.at);
-    let renamed = issue
-        .events
-        .iter()
-        .any(|e| e.kind == EventKind::Renamed && e.at > approved.at && !f.allows(&e.actor));
+    // A rename counts only from outside the allowed list, as in tehas; one
+    // with no time counts.
+    let edited = body(item).1.is_some_and(|t| t > approved_at);
+    let renamed = events.iter().any(|e| {
+        matches!(e.what, Happened::Retitled { .. })
+            && at(e).is_none_or(|t| t > approved_at)
+            && !f.allows(e.by.as_ref())
+    });
     if edited || renamed {
         return Read::Skip(Skip::Changed);
     }
     // Every tehas:ready of the app's counts, also one the factory refused:
     // counting high only leaves more to a person. Millwright and the factory
-    // are one login, and the dispatcher's plan wind-up also applies
-    // tehas:ready, so a label by the app is read as millwright's. That is
+    // are one App, and the dispatcher's plan wind-up also applies
+    // tehas:ready, so a mark by the App is read as millwright's. That is
     // safe: the wind-up only follows a millwright-started plan, both writers
-    // are host code, and nothing untrusted can add labels (cycles have no
-    // Issues write and the cycle relay refuses label changes).
-    let labelled = issue
-        .events
+    // are host code, and nothing untrusted can add marks (cycles have no
+    // Issues write and the cycle relay refuses label changes). One with no
+    // time counts too.
+    let labelled = events
         .iter()
         .filter(|e| {
-            e.kind == EventKind::Labeled(READY.into())
-                && same_login(&e.actor, &f.me)
-                && e.at > approved.at
+            e.what == Happened::Marked(APPROVE)
+                && f.is_me(e.by.as_ref())
+                && at(e).is_none_or(|t| t > approved_at)
         })
         .count();
 
-    let parks: Vec<ParkAt> = issue
-        .comments
+    let parks: Vec<ParkAt> = all
         .iter()
-        .filter(|c| same_login(&c.author, &f.bot) && !marker::is_millwrights(&c.body))
+        .filter(|c| f.is_bot(c.author.as_ref()) && !is_millwrights(c))
         .filter_map(|c| {
-            marker::park(&c.body, issue.number).map(|park| ParkAt {
-                at: c.at.clone(),
-                comment: c.id,
+            park_of(c, number).map(|park| ParkAt {
+                at: iso(c.created),
+                comment: c.id.as_str().to_owned(),
                 park,
             })
         })
         .collect();
-    let since = parks
-        .last()
-        .map_or_else(|| approved.at.clone(), |p| p.at.clone());
-
-    let mine: Vec<Mine> = issue
-        .comments
+    let since_at = all
         .iter()
-        .filter(|c| same_login(&c.author, &f.me) && marker::is_millwrights(&c.body))
+        .filter(|c| f.is_bot(c.author.as_ref()) && !is_millwrights(c))
+        .filter(|c| park_of(c, number).is_some())
+        .map(|c| c.created)
+        .next_back()
+        .unwrap_or(approved_at);
+
+    let mine: Vec<Mine> = all
+        .iter()
+        .filter(|c| f.is_me(c.author.as_ref()) && is_millwrights(c))
         .filter_map(|c| {
-            marker::decision(&c.body, issue.number).map(|action| Mine {
-                at: c.at.clone(),
+            decision(c, number).map(|action| Mine {
+                at: c.created,
                 action,
-                body: c.body.clone(),
+                comment: c,
             })
         })
         .collect();
-    // A start from the host leaves no label event, so millwright's own
+    // A start from the host leaves no mark event, so millwright's own
     // decisions to start count too, the higher of the two: a decision whose
     // start failed counts, which only leaves more to a person.
     let decided = mine
         .iter()
-        .filter(|m| m.action == Action::Retry && m.at > approved.at)
+        .filter(|m| m.action == Action::Retry && m.at > approved_at)
         .count();
     let starts = labelled.max(decided) as u32;
-    let escalated = issue.labels.iter().any(|l| l == ESCALATED);
-    let last = mine.iter().rev().find(|m| m.at > since);
+    let escalated = marks.contains(&LEFT_TO_PERSON);
+    let last = mine.iter().rev().find(|m| m.at > since_at);
 
     let mut answer = None;
     if let Some(m) = last {
@@ -363,27 +443,26 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
             Action::Retry => return Read::Skip(Skip::Decided),
             Action::Person if escalated => return Read::Skip(Skip::Waiting),
             Action::Ask => {
-                answer = issue
-                    .comments
+                answer = all
                     .iter()
                     .find(|c| {
-                        c.at > m.at
-                            && writers.contains(&c.author)
-                            && f.allows(&c.author)
-                            && !f.is_own(&c.author)
+                        c.created > m.at
+                            && writers.contains(&login(c.author.as_ref()))
+                            && f.allows(c.author.as_ref())
+                            && !f.is_own(c.author.as_ref())
                     })
                     .map(|c| Answer {
-                        question: comment::question_of(&m.body).unwrap_or_default(),
-                        by: c.author.clone(),
-                        at: c.at.clone(),
-                        comment: c.id,
+                        question: comment::question_of(&m.comment.body).unwrap_or_default(),
+                        by: login(c.author.as_ref()),
+                        at: iso(c.created),
+                        comment: c.id.as_str().to_owned(),
                         text: c.body.clone(),
                     });
                 if answer.is_none() && escalated {
                     return Read::Skip(Skip::Waiting);
                 }
             }
-            // Escalated, then a person took the label off: handed back.
+            // Escalated, then a person took the mark off: handed back.
             Action::Person => {}
         }
     } else if escalated {
@@ -420,30 +499,29 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     let asked: Vec<String> = mine
         .iter()
         .filter(|m| m.action == Action::Ask)
-        .filter_map(|m| comment::question_of(&m.body))
+        .filter_map(|m| comment::question_of(&m.comment.body))
         .collect();
     let no_park = if refine {
         NO_PARK_REFINE_QUESTION
     } else {
         NO_PARK_QUESTION
     };
-    // Known by the asked line; a comment from before that line by the
+    // Known by the question's mark; a comment from before that mark by the
     // words it was asked in.
-    let asked_no_park = mine
-        .iter()
-        .any(|m| m.action == Action::Ask && marker::asked(&m.body) == Some(NO_PARK_KEY))
-        || asked.iter().any(|q| {
-            [NO_PARK_QUESTION, NO_PARK_REFINE_QUESTION_BEFORE]
-                .iter()
-                .any(|old| comment::norm(q) == comment::norm(old))
-        });
+    let asked_no_park = mine.iter().any(|m| {
+        m.action == Action::Ask && marker::asked(&m.comment.markers).as_deref() == Some(NO_PARK_KEY)
+    }) || asked.iter().any(|q| {
+        [NO_PARK_QUESTION, NO_PARK_REFINE_QUESTION_BEFORE]
+            .iter()
+            .any(|old| comment::norm(q) == comment::norm(old))
+    });
     let script_question =
         (parks.is_empty() && answer.is_none() && !asked_no_park).then(|| no_park.to_owned());
 
     Read::Decide(Box::new(Facts {
-        number: issue.number,
-        approval: approval.to_owned(),
-        approved_by: approved.actor.clone(),
+        number,
+        approval: if refine { REFINE } else { READY }.to_owned(),
+        approved_by: login(approved.by.as_ref()),
         actions,
         starts,
         max: MAX_STARTS,
@@ -452,7 +530,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         only_person,
         asked,
         answer,
-        since,
+        since: iso(since_at),
         script_question,
     }))
 }

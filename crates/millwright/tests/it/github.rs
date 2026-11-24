@@ -1,13 +1,17 @@
 //! GitHub through `github-client`'s transport, against a fake GitHub of the
 //! test's own, and the ambient token asked of a `gh` of the test's own: one
-//! that hangs, or that fails with a long stderr.
+//! that hangs, or that fails with a long stderr. The verbs still on `Gh`
+//! until their slices of I4 (15 and 16) read this way; the batch run's
+//! reads and writes and `held` are the adapter's since slice 14, and its
+//! tests hold them.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use millwright::file_issue::Tracker as _;
-use millwright::github::{Gh, GitHub, TrackerGh, api_root};
+use millwright::github::{Gh, TrackerGh, api_root};
+use millwright::pulls::Titles as _;
 use millwright::release::Tracker as _;
 use testing::fake_http::Answer;
 use testing::{TestDir, write_exe};
@@ -81,7 +85,7 @@ fn a_gh_that_never_gives_the_token_ends_at_the_bound_and_is_killed() {
     let dir = TestDir::new("millwright-github-hang");
     let gh = hanging(&dir);
     let start = Instant::now();
-    let err = gh.login().unwrap_err();
+    let err = gh.repository("acme/acme-web").unwrap_err();
     assert!(start.elapsed() < WITHIN, "{:?}", start.elapsed());
     assert_eq!(err, "gh auth: no answer in 1s");
     assert!(!alive(pid_of(&dir)), "the fake gh still runs");
@@ -97,7 +101,10 @@ fn a_failed_gh_keeps_its_exit_status_and_the_cause_line() {
          'context three' 'You are not logged into any GitHub hosts.' >&2\n\
          exit 4\n",
     );
-    let err = Gh::ambient().with_program(gh, ANSWERS).login().unwrap_err();
+    let err = Gh::ambient()
+        .with_program(gh, ANSWERS)
+        .repository("acme/acme-web")
+        .unwrap_err();
     assert_eq!(
         err,
         "gh auth: exit 4: context two; context three; \
@@ -108,11 +115,16 @@ fn a_failed_gh_keeps_its_exit_status_and_the_cause_line() {
 #[test]
 fn the_ambient_token_is_asked_once_and_sent_as_a_bearer() {
     let dir = TestDir::new("millwright-github-bearer");
-    let fake =
-        testing::fake_http::start_with(|_| Answer::new(200, r#"{"login":"tehas-bot[bot]"}"#));
+    let fake = testing::fake_http::start_with(|_| Answer::new(200, r#"{"name":"acme-web"}"#));
     let gh = logged_in(&dir).with_api(&fake.url);
-    assert_eq!(gh.login().unwrap(), "tehas-bot");
-    assert_eq!(gh.login().unwrap(), "tehas-bot");
+    assert_eq!(
+        gh.repository("acme/acme-web").unwrap(),
+        r#"{"name":"acme-web"}"#
+    );
+    assert_eq!(
+        gh.repository("acme/acme-web").unwrap(),
+        r#"{"name":"acme-web"}"#
+    );
     assert_eq!(
         std::fs::read_to_string(dir.join("gh.log")).unwrap(),
         "auth token\n",
@@ -120,7 +132,7 @@ fn the_ambient_token_is_asked_once_and_sent_as_a_bearer() {
     );
     let asked = fake.seen();
     assert_eq!(asked.len(), 2);
-    assert_eq!(asked[0].line(), "GET /user");
+    assert_eq!(asked[0].line(), "GET /repos/acme/acme-web");
     assert_eq!(
         asked[0].header("authorization"),
         Some(format!("Bearer {TOKEN}").as_str())
@@ -137,9 +149,9 @@ fn a_refused_request_names_the_status_the_path_and_githubs_message() {
         )
     });
     let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    let e = gh.parked("acme/acme-web").unwrap_err();
+    let e = gh.repository("acme/acme-web").unwrap_err();
     assert!(
-        e.starts_with("GitHub answered 403 to GET /repos/acme/acme-web/issues?"),
+        e.starts_with("GitHub answered 403 to GET /repos/acme/acme-web: "),
         "{e}"
     );
     assert!(
@@ -153,8 +165,8 @@ fn a_refused_request_names_the_status_the_path_and_githubs_message() {
 fn nothing_listening_is_an_error_naming_the_request() {
     let gh = Gh::new(TOKEN.to_owned()).with_api("http://127.0.0.1:9");
     assert_eq!(
-        gh.login().unwrap_err(),
-        "GET /user: GitHub could not be reached"
+        gh.repository("acme/acme-web").unwrap_err(),
+        "GET /repos/acme/acme-web: GitHub could not be reached"
     );
 }
 
@@ -164,34 +176,46 @@ fn a_list_is_read_through_every_next_link_on_the_same_root() {
     let root = Arc::new(Mutex::new(String::new()));
     let seen = Arc::clone(&root);
     let fake = testing::fake_http::start_with(move |a| {
-        if a.query.contains("page=2") {
-            Answer::new(200, r#"[{"number":3}]"#)
+        if a.line() == "POST /graphql" {
+            Answer::new(
+                200,
+                r#"{"data":{"repository":{"issue":{"body":"`a`"},"running":{"totalCount":0,"nodes":[]},"ready":{"totalCount":0,"nodes":[]},"pullRequests":{"totalCount":1,"nodes":[{"number":5,"files":{"totalCount":3,"nodes":[{"path":"a"}]},"closingIssuesReferences":{"nodes":[]}}]}}}}"#,
+            )
+        } else if a.query.contains("page=2") {
+            Answer::new(200, r#"[{"filename":"c"}]"#)
         } else {
             let root = seen.lock().unwrap().clone();
-            Answer::new(200, r#"[{"number":1},{"number":2,"pull_request":{}}]"#).with_header(
+            Answer::new(200, r#"[{"filename":"a"},{"filename":"b"}]"#).with_header(
                 "link",
-                &format!("<{root}/repositories/1/issues?page=2>; rel=\"next\""),
+                &format!("<{root}/repositories/1/pulls/5/files?page=2>; rel=\"next\""),
             )
         }
     });
     root.lock().unwrap().clone_from(&fake.url);
     let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    assert_eq!(gh.parked("acme/acme-web").unwrap(), [1, 3]);
-    assert_eq!(fake.seen().len(), 2);
+    let line = gh.line("acme/acme-web", 7).unwrap();
+    assert_eq!(line.pulls[0].files, ["a", "b", "c"]);
+    assert_eq!(fake.seen().len(), 3);
 }
 
 #[test]
 fn a_next_link_to_another_host_is_not_followed() {
-    let fake = testing::fake_http::start_with(|_| {
+    let fake = testing::fake_http::start_with(|a| {
+        if a.line() == "POST /graphql" {
+            return Answer::new(
+                200,
+                r#"{"data":{"repository":{"issue":{"body":"`a`"},"running":{"totalCount":0,"nodes":[]},"ready":{"totalCount":0,"nodes":[]},"pullRequests":{"totalCount":1,"nodes":[{"number":5,"files":{"totalCount":3,"nodes":[{"path":"a"}]},"closingIssuesReferences":{"nodes":[]}}]}}}}"#,
+            );
+        }
         Answer::new(200, "[]").with_header(
             "link",
-            "<https://elsewhere.invalid/repos/acme/acme-web/issues?page=2>; rel=\"next\"",
+            "<https://elsewhere.invalid/repos/acme/acme-web/pulls/5/files?page=2>; rel=\"next\"",
         )
     });
     let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    let e = gh.parked("acme/acme-web").unwrap_err();
+    let e = gh.line("acme/acme-web", 7).unwrap_err();
     assert!(e.contains("another host"), "{e}");
-    assert_eq!(fake.seen().len(), 1);
+    assert_eq!(fake.seen().len(), 2);
 }
 
 #[test]
@@ -203,7 +227,7 @@ fn graphql_sends_the_variables_and_an_error_answer_is_an_error() {
         )
     });
     let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    let e = gh.issue("acme/acme-web", 7).unwrap_err();
+    let e = gh.line("acme/acme-web", 7).unwrap_err();
     assert_eq!(e, "GraphQL: Could not resolve to an Issue");
     let asked = &fake.seen()[0];
     assert_eq!(asked.line(), "POST /graphql");
@@ -225,7 +249,7 @@ fn writes_go_to_the_rest_endpoints() {
         _ => Answer::new(200, "{}"),
     });
     let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    GitHub::comment(&gh, "acme/acme-web", 7, "a body").unwrap();
+    gh.set_title("acme/acme-web", 7, "a title").unwrap();
     gh.add_label("acme/acme-web", 7, "tehas:ready").unwrap();
     gh.label("acme/acme-web", "area: x", "1d76db").unwrap();
     assert_eq!(
@@ -235,104 +259,15 @@ fn writes_go_to_the_rest_endpoints() {
     );
     assert_eq!(
         fake.lines(),
-        "POST /repos/acme/acme-web/issues/7/comments\n\
+        "PATCH /repos/acme/acme-web/pulls/7\n\
          POST /repos/acme/acme-web/issues/7/labels\n\
          POST /repos/acme/acme-web/labels\n\
          PATCH /repos/acme/acme-web/labels/area%3A%20x\n\
          POST /repos/acme/acme-web/issues\n"
     );
     let asked = fake.seen();
-    assert_eq!(asked[0].body, r#"{"body":"a body"}"#);
+    assert_eq!(asked[0].body, r#"{"title":"a title"}"#);
     assert_eq!(asked[1].body, r#"{"labels":["tehas:ready"]}"#);
-}
-
-#[test]
-fn a_permission_read_says_no_only_when_github_does() {
-    let fake = testing::fake_http::start_with(|a| {
-        let login = a
-            .line()
-            .trim_start_matches("GET /repos/acme/acme-web/collaborators/")
-            .trim_end_matches("/permission")
-            .to_owned();
-        match login.as_str() {
-            "w" => Answer::new(200, r#"{"permission":"write"}"#),
-            "a" => Answer::new(200, r#"{"permission":"admin"}"#),
-            "r" => Answer::new(200, r#"{"permission":"read"}"#),
-            "n" => Answer::new(200, r#"{"permission":"none"}"#),
-            "gone" => Answer::new(404, r#"{"message":"Not Found"}"#),
-            "odd" => Answer::new(200, r#"{"permission":"owner"}"#),
-            "blank" => Answer::new(200, "{}"),
-            "text" => Answer::new(200, "<html>"),
-            "slow" => Answer::new(502, r#"{"message":"Bad Gateway"}"#),
-            _ => Answer::new(
-                403,
-                r#"{"message":"API rate limit exceeded for installation ID 1."}"#,
-            ),
-        }
-    });
-    let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    let repo = "acme/acme-web";
-    assert_eq!(gh.can_write(repo, "w"), Ok(true));
-    assert_eq!(gh.can_write(repo, "a"), Ok(true));
-    assert_eq!(gh.can_write(repo, "r"), Ok(false));
-    assert_eq!(gh.can_write(repo, "n"), Ok(false));
-    assert_eq!(gh.can_write(repo, "gone"), Ok(false));
-    for login in ["odd", "blank", "text", "slow", "limited"] {
-        let e = gh.can_write(repo, login).unwrap_err();
-        assert!(
-            e.starts_with(&format!("whether {login} may write to acme/acme-web: ")),
-            "{e}"
-        );
-    }
-    let e = gh.can_write(repo, "limited").unwrap_err();
-    assert!(
-        e.ends_with("API rate limit exceeded for installation ID 1."),
-        "{e}"
-    );
-}
-
-#[test]
-fn a_label_is_made_or_shown_to_be_there() {
-    let made = testing::fake_http::start_with(|_| Answer::new(201, r#"{"name":"x"}"#));
-    let gh = Gh::new(TOKEN.to_owned()).with_api(&made.url);
-    gh.make_label("acme/acme-web", "tehas:x", "c5def5", "d")
-        .unwrap();
-
-    let there = testing::fake_http::start_with(|a| match a.line().as_str() {
-        "POST /repos/acme/acme-web/labels" => Answer::new(
-            422,
-            r#"{"message":"Validation Failed","errors":[{"resource":"Label","code":"already_exists","field":"name"}]}"#,
-        ),
-        "GET /repos/acme/acme-web/labels/tehas%3Ax" => Answer::new(200, r#"{"name":"tehas:x"}"#),
-        _ => Answer::new(404, r#"{"message":"Not Found"}"#),
-    });
-    let gh = Gh::new(TOKEN.to_owned()).with_api(&there.url);
-    gh.make_label("acme/acme-web", "tehas:x", "c5def5", "d")
-        .unwrap();
-    // A 422 for a label that is not there is a name GitHub refused.
-    let e = gh
-        .make_label("acme/acme-web", "tehas:y", "c5def5", "d")
-        .unwrap_err();
-    assert!(
-        e.starts_with("the label tehas:y of acme/acme-web: GitHub answered 422"),
-        "{e}"
-    );
-
-    let refused = testing::fake_http::start_with(|_| {
-        Answer::new(
-            403,
-            r#"{"message":"Resource not accessible by integration"}"#,
-        )
-    });
-    let gh = Gh::new(TOKEN.to_owned()).with_api(&refused.url);
-    let e = gh
-        .make_label("acme/acme-web", "tehas:x", "c5def5", "d")
-        .unwrap_err();
-    assert_eq!(
-        e,
-        "the label tehas:x of acme/acme-web: GitHub answered 403 to POST /repos/acme/acme-web/labels: Resource not accessible by integration"
-    );
-    assert_eq!(refused.lines(), "POST /repos/acme/acme-web/labels\n");
 }
 
 #[test]
@@ -344,10 +279,12 @@ fn a_label_that_is_not_on_the_issue_is_gone_already() {
         _ => Answer::new(500, r#"{"message":"Server Error"}"#),
     });
     let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
-    GitHub::remove_label(&gh, "acme/acme-web", 7, "tehas:millwright-escalated").unwrap();
+    gh.remove_label("acme/acme-web", 7, "tehas:millwright-escalated")
+        .unwrap();
     // Issue 404's own label read fails as GitHub's 500, not as a 404.
-    let e =
-        GitHub::remove_label(&gh, "acme/acme-web", 404, "tehas:millwright-escalated").unwrap_err();
+    let e = gh
+        .remove_label("acme/acme-web", 404, "tehas:millwright-escalated")
+        .unwrap_err();
     assert!(e.starts_with("GitHub answered 500 "), "{e}");
 }
 
@@ -396,5 +333,9 @@ fn an_api_root_is_https_or_this_machine() {
     assert!(api_root("http://127.0.0.1.example.com").is_err());
     assert!(api_root("https://").is_err());
     let gh = Gh::new(TOKEN.to_owned()).with_api("http://api.github.com");
-    assert!(gh.login().unwrap_err().contains("not https://"));
+    assert!(
+        gh.repository("acme/acme-web")
+            .unwrap_err()
+            .contains("not https://")
+    );
 }
