@@ -218,30 +218,31 @@ pub(crate) fn read(body: &str, item: Option<BlueprintNo>) -> Read {
 }
 
 /// Industry's own markers, as industry 1.0 wrote them, read here as the
-/// ports' `Marker::Project`: the adapter is their one reader. Each 1.0 form
-/// keeps 1.0's reading where a sample shows it.
+/// ports' `Marker::Project`: the adapter is their one reader, and their
+/// names are the queue's (`queue::ticket`), the one owner. The 1.0 text
+/// each is read from stays as 1.0 wrote it. Each 1.0 form keeps 1.0's
+/// reading where a sample shows it.
 ///
-/// - The hold, `industry:hold` with `by` and, when it waited on tickets,
+/// - The hold, `HOLD` with `by` and, when it waited on tickets,
 ///   `waited_on`: a comment's first line (`project_line`, 1.0's rule).
-/// - om's fingerprint, `tehas-om` with `fingerprint`, 16 lower-case hex: on
-///   any line outside a quote and code, found by its fingerprint.
-/// - The millwright's own question, the millwright's word with `asked` and
-///   its key alone: on any line outside a quote and code, found by its key.
-pub(crate) const HOLD: &str = "industry:hold";
-/// om's fingerprint marker.
-pub(crate) const OM: &str = "tehas-om";
-/// The field of om's marker, and of its key.
-const FINGERPRINT: &str = "fingerprint";
-/// The millwright's own question, as a project marker.
-pub(crate) const ASKED: &str = "millwright:asked";
-/// The field of the millwright's question, and of its key.
+/// - om's marker, written by 1.0 as `tehas-om` with `OM_FINGERPRINT` and 16
+///   lower-case hex: read as `OM` on any line outside a quote and code,
+///   found by its fingerprint.
+/// - The millwright's own question, written by 1.0 as the millwright's word
+///   with `asked=` and its key alone: read as `ASKED` on any line outside a
+///   quote and code, found by its key.
+pub(crate) use queue::ticket::{ASKED, HOLD, OM, OM_FINGERPRINT};
+/// om's word in the text 1.0 wrote, before its fingerprint.
+const OM_WORD: &str = "tehas-om";
+/// The field of the millwright's question in the text 1.0 wrote, and of
+/// its key.
 const ASKED_FIELD: &str = "asked";
 
-/// A project marker of `name` whose `key` names it, its fields as written.
-fn project_of(name: &str, fields: Vec<(String, String)>, key: Option<String>) -> Option<Marker> {
+/// A project marker of `name` that `key` finds, its fields as written.
+fn project_of(name: &str, fields: Vec<(String, String)>, key: MarkerKey) -> Option<Marker> {
     Some(Marker::Project {
         name: MarkName::new(name).ok()?,
-        key: key.and_then(|k| MarkerKey::new(k).ok()),
+        key: Some(key),
         fields,
     })
 }
@@ -256,18 +257,18 @@ fn unreadable_project(name: &str) -> Marker {
 }
 
 /// The millwright's question of `inner`, the text between its word and
-/// the comment's close: `asked=<key>` alone. None for anything else, which
-/// reads by the millwright's row.
+/// the comment's close: `asked=<key>` alone, the key's whole field a
+/// `MarkerKey` (letters, digits, `-`, `=` and `.`, at most 128) and the key
+/// not starting with `=`. None for anything else, which then reads by the
+/// millwright's row, as `Unreadable{Millwright}`: no second kind of
+/// unreadable is made for it. 1.0 wrote fixed keys alone, as `no-park`.
 fn asked(inner: &str) -> Option<Marker> {
     let (name, key) = inner.split_once('=')?;
-    if name != ASKED_FIELD || key.is_empty() || key.contains(char::is_whitespace) {
+    if name != ASKED_FIELD || key.is_empty() || key.starts_with('=') {
         return None;
     }
-    project_of(
-        ASKED,
-        vec![(ASKED_FIELD.to_owned(), key.to_owned())],
-        Some(format!("{ASKED_FIELD}={key}")),
-    )
+    let found = MarkerKey::new(format!("{ASKED_FIELD}={key}")).ok()?;
+    project_of(ASKED, vec![(ASKED_FIELD.to_owned(), key.to_owned())], found)
 }
 
 /// A project marker of `name` that opens `text`, and the text after its
@@ -279,8 +280,18 @@ fn asked(inner: &str) -> Option<Marker> {
 /// A quoted hold is unreadable, not text, as 1.0 read it. GitHub keeps a
 /// comment typed in its web editor with CRLF endings; 1.0 took this line
 /// with `lines()`, which drops the `\r`.
+///
+/// The comment's opening and close come from slice 1's rows; a test there
+/// (`words::tests::every_row_of_both_tables_reads`) holds a row for every
+/// kind. Were there none, nothing could be told free of a hold, so every
+/// text answers held and unreadable: it fails closed, never open.
 pub(crate) fn project_line<'t>(text: &'t str, name: &MarkName) -> Option<(Marker, &'t str)> {
-    let wrap = wrap()?;
+    let Some(wrap) = wrap() else {
+        let unreadable = Marker::Unreadable {
+            kind: MarkerKind::Project(name.clone()),
+        };
+        return Some((unreadable, text));
+    };
     let open = format!("{}{}", wrap.open, name.as_str());
     let meant = text
         .lines()
@@ -335,7 +346,7 @@ fn hold(body: &str, lines: &[Line]) -> Option<Found> {
 /// with `fingerprint=` and 16 lower-case hex digits, else unreadable of
 /// om's kind. Each is taken out of the text.
 fn fingerprints(body: &str, lines: &[Line], dead: &[(usize, usize)], wrap: &Wrap) -> Vec<Found> {
-    let open = format!("{}{OM} ", wrap.open);
+    let open = format!("{}{OM_WORD} ", wrap.open);
     let mut out = Vec::new();
     for (at, _) in body.match_indices(&open) {
         if within(dead, at) {
@@ -357,7 +368,7 @@ fn fingerprints(body: &str, lines: &[Line], dead: &[(usize, usize)], wrap: &Wrap
         let end = at + open.len() + close + wrap.close.len();
         let print = rest[..close]
             .trim_end()
-            .strip_prefix(FINGERPRINT)
+            .strip_prefix(OM_FINGERPRINT)
             .and_then(|r| r.strip_prefix('='))
             .filter(|v| {
                 v.len() == 16
@@ -365,11 +376,13 @@ fn fingerprints(body: &str, lines: &[Line], dead: &[(usize, usize)], wrap: &Wrap
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             });
         let marker = match print {
-            Some(v) if rest[..close].ends_with(' ') => project_of(
-                OM,
-                vec![(FINGERPRINT.to_owned(), v.to_owned())],
-                Some(format!("{FINGERPRINT}={v}")),
-            ),
+            Some(v) if rest[..close].ends_with(' ') => {
+                MarkerKey::new(format!("{OM_FINGERPRINT}={v}"))
+                    .ok()
+                    .and_then(|k| {
+                        project_of(OM, vec![(OM_FINGERPRINT.to_owned(), v.to_owned())], k)
+                    })
+            }
             _ => None,
         };
         out.push(Found {

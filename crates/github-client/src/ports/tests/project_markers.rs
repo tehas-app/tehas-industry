@@ -8,6 +8,9 @@
 use tehas_ports::{Act, Mark, MarkName, Marker, MarkerKey, MarkerKind};
 
 use super::super::marker_text::{ASKED, HOLD, OM, project_line, read};
+
+/// om's word in the text 1.0 wrote.
+const OM_WORD: &str = "tehas-om";
 use super::super::words::{mark_name, marker_row_of};
 
 /// The comment's opening, as the table writes it.
@@ -113,7 +116,7 @@ fn fingerprint() -> Marker {
 #[test]
 fn oms_fingerprint_reads_as_a_project_marker_found_by_it() {
     let body = format!(
-        "Filed by om.\n\nThe finding.\n\n{}{OM} fingerprint={PRINT} -->\n",
+        "Filed by om.\n\nThe finding.\n\n{}{OM_WORD} fingerprint={PRINT} -->\n",
         open()
     );
     let r = read(&body, None);
@@ -125,16 +128,16 @@ fn oms_fingerprint_reads_as_a_project_marker_found_by_it() {
 fn oms_fingerprint_that_does_not_read_is_unreadable_and_a_quoted_one_text() {
     let o = open();
     for bad in [
-        format!("{o}{OM} fingerprint=0123 -->"),
-        format!("{o}{OM} fingerprint=0123456789ABCDEF -->"),
-        format!("{o}{OM} fingerprint={PRINT} extra=1 -->"),
-        format!("{o}{OM} fingerprint={PRINT}"),
+        format!("{o}{OM_WORD} fingerprint=0123 -->"),
+        format!("{o}{OM_WORD} fingerprint=0123456789ABCDEF -->"),
+        format!("{o}{OM_WORD} fingerprint={PRINT} extra=1 -->"),
+        format!("{o}{OM_WORD} fingerprint={PRINT}"),
     ] {
         assert_eq!(read(&bad, None).markers, [unreadable(OM)], "{bad}");
     }
-    let quoted = format!("> {o}{OM} fingerprint={PRINT} -->");
+    let quoted = format!("> {o}{OM_WORD} fingerprint={PRINT} -->");
     assert!(read(&quoted, None).markers.is_empty());
-    let code = format!("`{o}{OM} fingerprint={PRINT} -->`");
+    let code = format!("`{o}{OM_WORD} fingerprint={PRINT} -->`");
     assert!(read(&code, None).markers.is_empty());
 }
 
@@ -167,4 +170,38 @@ fn the_millwrights_own_question_reads_as_a_project_marker_found_by_its_key() {
     );
     let quoted = format!("> {}{} asked=no-park -->", open(), row.word);
     assert!(read(&quoted, None).markers.is_empty());
+}
+
+#[test]
+fn a_millwright_question_whose_key_is_no_marker_key_reads_by_the_millwright_row() {
+    let row = marker_row_of(&MarkerKind::Millwright).unwrap();
+    let millwright = Marker::Unreadable {
+        kind: MarkerKind::Millwright,
+    };
+    for key in ["<b>x</b>", "=x"] {
+        let text = format!("{}{} asked={key} -->", open(), row.word);
+        assert_eq!(
+            read(&text, None).markers,
+            std::slice::from_ref(&millwright),
+            "{key}"
+        );
+    }
+    // The fixed key 1.0 wrote (millwright's check.rs) reads.
+    let text = format!("{}{} asked=no-park -->", open(), row.word);
+    assert!(matches!(
+        read(&text, None).markers.as_slice(),
+        [Marker::Project { key: Some(k), .. }] if k.as_str() == "asked=no-park"
+    ));
+}
+
+/// The typed names are the queue's, the one owner; the 1.0 text stays as
+/// 1.0 wrote it.
+#[test]
+fn industrys_marker_names_are_the_queues() {
+    assert_eq!(HOLD, queue::ticket::HOLD);
+    assert_eq!(ASKED, "industry:asked");
+    assert_eq!(OM, "industry:om");
+    for name in [HOLD, ASKED, OM] {
+        assert!(MarkName::new(name).is_ok(), "{name}");
+    }
 }
