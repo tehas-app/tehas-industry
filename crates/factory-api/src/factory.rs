@@ -248,7 +248,9 @@ impl<'a, B: Backend> Factory<'a, B> {
     }
 
     /// `tehas history --json`, every line as tehas printed it, for a reader
-    /// that passes the lines on rather than reading them.
+    /// that passes the lines on rather than reading them. Its siblings:
+    /// [`Factory::history_read`] reads the lines into [`History`],
+    /// [`Factory::history_after`] and [`Factory::history_issue`] narrow them.
     pub async fn history(&self) -> io::Result<Output> {
         self.backend.run(self.name, &crate::history_all()).await
     }
@@ -345,6 +347,17 @@ impl<B: Backend> Asked<'_, B> {
             Some(input) => backend.run_input(name, &self.args, input).await,
         }
     }
+}
+
+/// Quote one word for a shell line: single quotes, with every single quote
+/// in the word closed, escaped and reopened, so the shell hands it on as one
+/// word, unchanged. A backend that runs `tehas` through a shell (ssh joins
+/// its arguments into one line for the far side's shell) quotes each
+/// argument with it, since some carry free text (a limit's reason, a host
+/// message). The one copy in the workspace: provision's host steps, fleet's
+/// and millwright's ssh backends use it.
+pub fn quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 /// The arguments after `tehas` for `tehas api --json`.

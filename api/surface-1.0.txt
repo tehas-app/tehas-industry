@@ -314,6 +314,7 @@ factory-api fn cursor_shaped
 factory-api fn disk::disk_args
 factory-api fn disk_cycles_args
 factory-api fn factory::api_args
+factory-api fn factory::quote
 factory-api fn factory::state_pack_args
 factory-api fn factory::state_unpack_args
 factory-api fn factory::status_args

@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 
 use crate::bounded::{self, Kill};
 use crate::github::{self, Gh};
-use backend::{Ssh, now, ran};
+use backend::{Ssh, answer, now, ran};
 
 /// What `industry-millwright` does after a factory verb: exit, or run one of
 /// its own verbs in this process, with `stdin` as its input where given.
@@ -811,15 +811,24 @@ impl<'a> Tehas<'a> {
 
     fn status(&self, arg: &str) -> Next {
         match arg {
-            // The factory's own exit, 3 for fail or stale among them.
+            // The factory's answer and its exit, 3 for fail or stale among
+            // them. A command that gave no answer (it failed, the host did
+            // not answer within the bound) prints nothing: a cut object is
+            // no status.
             "--json" => {
-                let r = ran(self.tehas(false).status());
+                let Some(r) = answer(self.tehas(false).status()) else {
+                    return exit(1);
+                };
                 print_raw(&r.out);
                 exit(r.code)
             }
             "--sweep" => self.sweep(),
+            // The text, and 0 only when the factory says all is well, as
+            // 1.x: its 3 is 1 here.
             "" => {
-                let r = ran(self.tehas(false).status_text());
+                let Some(r) = answer(self.tehas(false).status_text()) else {
+                    return exit(1);
+                };
                 print_raw(&r.out);
                 exit(if r.ok() { 0 } else { 1 })
             }
