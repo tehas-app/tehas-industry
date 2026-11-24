@@ -25,6 +25,7 @@ use super::super::code_host::refs::{compare_path, tag_ref_path};
 use super::super::code_host::{branch_question, change_query, change_vars};
 use super::super::code_host_writes::written;
 use super::super::code_host_writes::{Op, PROPOSE, PULL, ProposeAsk, PullAsk, UPLOADS, scope_may};
+use super::super::marker_write;
 use super::super::replay::{Heard, Player, Step};
 use super::super::site::GitHub;
 use super::super::wire::{Ask, Fault, Live, Wire, whole_url};
@@ -1207,7 +1208,12 @@ fn a_tag_or_a_status_at_a_commit_github_lacks_is_not_found() {
 /// marker's form go as written.
 #[test]
 fn release_notes_that_quote_a_marker_go_as_written() {
-    let notes = "Markers read like `<!-- tehas:x -->`.\n<!-- tehas:attempts 2 -->\n";
+    let notes = &marker_write::write(
+        "Markers read like this.",
+        &[tehas_ports::Marker::HoldCleared],
+        None,
+    )
+    .unwrap();
     let (site, player) = host_site(
         vec![
             tag_step("v1.3.0", Some(&sha(0xc1))),
@@ -1247,7 +1253,7 @@ fn a_whole_url_off_the_upload_host_is_not_sent() {
         rt: rt.handle().clone(),
     });
     for path in [
-        "https://elsewhere.example/repos/acme/web/releases/1/assets?name=x",
+        &format!("https://elsewhere.example{REPO_PATH}/releases/1/assets?name=x"),
         "http://127.0.0.1:1.elsewhere.example/x",
         "http://127.0.0.1:10/x",
     ] {
@@ -1263,7 +1269,7 @@ fn a_whole_url_off_the_upload_host_is_not_sent() {
     // no one listens there.
     let ask = Ask::new(
         Method::POST,
-        "http://127.0.0.1:1/repos/acme/web/releases/1/assets",
+        format!("http://127.0.0.1:1{REPO_PATH}/releases/1/assets"),
     );
     assert_ne!(wire.send(&ask, soon()).map(|_| ()), Err(Fault::Unbuilt));
     assert_eq!(
