@@ -99,6 +99,16 @@ pub(super) fn played(steps: Vec<Step>) -> Played {
 /// `played`, on a site given `bot` as the user id of the App's bot
 /// account.
 pub(super) fn played_with_bot(steps: Vec<Step>, bot: Option<u64>) -> Played {
+    played_as(steps, bot, false)
+}
+
+/// `played_with_bot`, on a site that holds the App's key, so it can read
+/// the App's login from `/app`.
+pub(super) fn played_keyed(steps: Vec<Step>, bot: Option<u64>) -> Played {
+    played_as(steps, bot, true)
+}
+
+fn played_as(steps: Vec<Step>, bot: Option<u64>, keyed: bool) -> Played {
     let player = Arc::new(Player::new(Recording {
         fixture: "acme/web, hand-made in GitHub's shapes".to_owned(),
         steps,
@@ -116,6 +126,9 @@ pub(super) fn played_with_bot(steps: Vec<Step>, bot: Option<u64>) -> Played {
     options.tokens = Arc::clone(&tokens) as _;
     options.play = Some(Arc::clone(&player));
     options.bot = bot;
+    if keyed {
+        options.app = Some(super::app());
+    }
     Played {
         site: GitHub::new(options).expect("a playing site"),
         player,

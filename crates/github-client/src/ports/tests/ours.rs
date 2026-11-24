@@ -13,7 +13,7 @@ use tehas_ports::{
 use super::super::identity::account_of;
 use super::REPO;
 use super::code_host_reads::{changes_q, every, page, pr, who};
-use super::reads::{PERSON, Played, Q, ok, ours, played_with_bot};
+use super::reads::{PERSON, Played, Q, answer, ok, ours, played_keyed, played_with_bot};
 use crate::encoded;
 
 /// The App's slug, as both of GitHub's spellings hold it.
@@ -261,12 +261,32 @@ fn me_is_ours_when_github_types_the_bots_account_bot_with_its_id() {
 }
 
 #[test]
-fn me_with_another_id_than_the_site_was_given_is_not_ours() {
+fn me_with_another_id_than_the_site_was_given_is_inconsistent() {
+    // A wrong id given shows at the first `me`, never as a quiet bot.
     let w = case(Some("Bot"), "acme-factory[bot]", Some(7));
     let (got, later) = me(Some(BOT_ID), SLUG, w, Some(7));
-    assert_eq!(got, Ok(AccountKind::Bot));
+    assert_eq!(got, Err(Outcome::Unread(Unread::Inconsistent)));
     // The id the program gave stands: a read never replaces it.
     assert_eq!(later, Some(Ok(AccountKind::Bot)));
+}
+
+#[test]
+fn a_keyed_site_with_another_id_than_given_is_inconsistent_after_a_fresh_login() {
+    // The kept login is read fresh once, in case it is stale; the same
+    // answer then stands as the wrong setting it is.
+    let other = case(Some("Bot"), "acme-factory[bot]", Some(7));
+    let p = played_keyed(
+        vec![
+            users(SLUG).step(ok(&other.rest())),
+            app_q().step(ok(&app_of(SLUG))),
+            users(SLUG).step(ok(&other.rest())),
+        ],
+        Some(BOT_ID),
+    );
+    keep_me(&p, SLUG);
+    let got = p.identity(&ours()).me();
+    assert_eq!(got, Err(Outcome::Unread(Unread::Inconsistent)));
+    p.all_asked();
 }
 
 #[test]
@@ -294,27 +314,99 @@ fn me_of_another_login_than_asked_is_inconsistent() {
     );
 }
 
+/// GitHub's REST read of the bot account of the App `slug`.
+fn users(slug: &str) -> Q {
+    Q::Get(format!("/users/{}", encoded(&format!("{slug}[bot]"))))
+}
+
+/// The App's own read of who it is.
+fn app_q() -> Q {
+    Q::Get("/app".to_owned())
+}
+
+/// GitHub's answer to `/app` for the App `slug`.
+fn app_of(slug: &str) -> String {
+    format!(r#"{{"slug":"{slug}","id":12345}}"#)
+}
+
+/// Keeps `slug[bot]` as the App's login in the site's store.
+fn keep_me(p: &Played, slug: &str) {
+    p.tokens
+        .keep_fact(&SiteId::new(REPO), Kept::Me, &format!("{slug}[bot]"));
+}
+
+fn kept_me(p: &Played) -> Option<String> {
+    p.tokens.fact(&SiteId::new(REPO), Kept::Me)
+}
+
 #[test]
 fn me_learns_the_bots_id_for_every_later_read() {
     // No id given: an account read before `me` is a bot, one after `me`
-    // has read the bot's account from GitHub is ours.
+    // has read the bot's account from GitHub is ours. The App's login is
+    // read fresh, and a stale kept one is never asked about.
     let bot = case(Some("Bot"), "acme-factory[bot]", Some(BOT_ID));
-    let users = format!("/users/{}", encoded("acme-factory[bot]"));
     let user = format!("/user/{BOT_ID}");
-    let p = played_with_bot(
+    let p = played_keyed(
         vec![
             Q::Get(user.clone()).step(ok(&bot.rest())),
-            Q::Get(users).step(ok(&bot.rest())),
+            app_q().step(ok(&app_of(SLUG))),
+            users(SLUG).step(ok(&bot.rest())),
             Q::Get(user).step(ok(&bot.rest())),
         ],
         None,
     );
-    p.tokens
-        .keep_fact(&SiteId::new(REPO), Kept::Me, "acme-factory[bot]");
+    keep_me(&p, "old-factory");
     let id = AccountId::new(BOT_ID.to_string());
     let mut h = p.identity(&ours());
     assert_eq!(h.account(&id).map(|a| a.kind), Ok(AccountKind::Bot));
     assert_eq!(h.me().map(|a| a.kind), Ok(AccountKind::Ours));
     assert_eq!(h.account(&id).map(|a| a.kind), Ok(AccountKind::Ours));
     p.all_asked();
+    assert_eq!(kept_me(&p).as_deref(), Some("acme-factory[bot]"));
+}
+
+#[test]
+fn a_stale_kept_login_now_another_apps_bot_teaches_no_id() {
+    // A keyless site has only the kept login. Its old name now holds
+    // another App's bot: that bot is a bot, its id is not learned, and
+    // nothing later reads as ours.
+    let other = case(Some("Bot"), "old-factory[bot]", Some(7));
+    let p = played_with_bot(
+        vec![
+            users("old-factory").step(ok(&other.rest())),
+            Q::Get("/user/7".to_owned()).step(ok(&other.rest())),
+        ],
+        None,
+    );
+    keep_me(&p, "old-factory");
+    let mut h = p.identity(&ours());
+    assert_eq!(h.me().map(|a| a.kind), Ok(AccountKind::Bot));
+    let later = h.account(&AccountId::new("7".to_owned()));
+    assert_eq!(later.map(|a| a.kind), Ok(AccountKind::Bot));
+    p.all_asked();
+}
+
+#[test]
+fn a_renamed_apps_stale_login_is_read_fresh_and_heals() {
+    // The id is known; the kept login is the App's old name, which GitHub
+    // no longer answers (404) or answers as another App's bot. `me` reads
+    // the App's login again, keeps it, and finds its bot by the new name.
+    let renamed = case(Some("Bot"), "renamed-factory[bot]", Some(BOT_ID));
+    let taken = case(Some("Bot"), "old-factory[bot]", Some(7));
+    let gone = answer(404, r#"{"message":"Not Found"}"#);
+    for old in [gone, ok(&taken.rest())] {
+        let p = played_keyed(
+            vec![
+                users("old-factory").step(old),
+                app_q().step(ok(&app_of("renamed-factory"))),
+                users("renamed-factory").step(ok(&renamed.rest())),
+            ],
+            Some(BOT_ID),
+        );
+        keep_me(&p, "old-factory");
+        let got = p.identity(&ours()).me();
+        assert_eq!(got.map(|a| a.kind), Ok(AccountKind::Ours));
+        p.all_asked();
+        assert_eq!(kept_me(&p).as_deref(), Some("renamed-factory[bot]"));
+    }
 }

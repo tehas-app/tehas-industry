@@ -40,7 +40,10 @@ async fn two_passes_at_once_on_a_current_thread_runtime() {
     // and mints it, on the App's REST budget, while the other waits for it,
     // whichever comes first. One mint, two calls in all.
     assert_eq!(r.fake.mints(), 1);
-    assert_eq!(calls(C) + calls(callers::LOOP), 2);
+    // One caller holds both calls, the other none.
+    let mut split = [calls(C), calls(callers::LOOP)];
+    split.sort_unstable();
+    assert_eq!(split, [0, 2]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

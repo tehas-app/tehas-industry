@@ -152,7 +152,7 @@ fn every_credential_is_scrubbed() {
 /// follow it in a replay; its query is not, since a redirect to a download
 /// can carry a signed one.
 #[test]
-fn a_location_is_kept_with_no_query() {
+fn a_location_is_kept_with_no_query_no_user_and_scrubbed() {
     use super::super::replay::{Heard, Step};
     use super::super::wire::Ask;
     use crate::{Answer, Bytes, HeaderMap, HeaderValue, Method};
@@ -165,6 +165,14 @@ fn a_location_is_kept_with_no_query() {
         (
             "https://objects.example/file?X-Signature=abc&token=def",
             "https://objects.example/file?<scrubbed>",
+        ),
+        (
+            "https://user:ghs_inauserinfo@objects.example/file",
+            "https://objects.example/file",
+        ),
+        (
+            "https://objects.example/ghs_inapathsegment/file",
+            "https://objects.example/<scrubbed>/file",
         ),
     ] {
         let mut headers = HeaderMap::new();

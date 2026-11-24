@@ -20,7 +20,7 @@ use tehas_ports::{
 };
 
 use super::super::bridge::blocking;
-use super::super::replay::{Player, Recorder, Recording};
+use super::super::replay::{Heard, Player, Recorder, Recording, Step};
 use super::super::site::{GitHub, Options};
 use super::{C, keyring};
 
@@ -164,6 +164,73 @@ fn the_recordings_hold_no_credential_and_ask_what_the_questions_ask() {
         }
         // Small: each read is bounded.
         assert!(text.len() < 16 * 1024, "{} bytes", text.len());
+        names_the_public_project_alone(text);
+    }
+}
+
+/// Every text a recording holds names no project but `project()`, and
+/// none of its answers is of a private repository: a re-recording of
+/// another project shows here before it is committed.
+fn names_the_public_project_alone(text: &str) {
+    let mine = project();
+    // GitHub's path shape, as the adapter's tests name it once.
+    let repos = super::REPO_PATH
+        .strip_suffix(super::REPO)
+        .expect("a project's path ends in its name");
+    let recording: Recording = serde_json::from_str(text).expect("a recording");
+    assert!(
+        recording.fixture.starts_with(&mine),
+        "{}",
+        recording.fixture
+    );
+    for step in &recording.steps {
+        let Step::Asked(ex) = step else { continue };
+        let mut texts = vec![ex.path.clone()];
+        texts.extend(ex.body.clone());
+        if let Heard::Answer { headers, body, .. } = &ex.answer {
+            texts.extend(headers.iter().map(|(_, v)| v.clone()));
+            texts.push(body.clone());
+            // No `private: true` anywhere in an answer, and every
+            // `full_name` is the project's.
+            let mut values: Vec<serde_json::Value> =
+                serde_json::from_str(body).into_iter().collect();
+            while let Some(value) = values.pop() {
+                match value {
+                    serde_json::Value::Object(map) => {
+                        for (k, v) in map {
+                            match k.as_str() {
+                                "private" => {
+                                    assert_ne!(v, serde_json::Value::Bool(true), "private")
+                                }
+                                "full_name" => assert_eq!(v.as_str(), Some(mine.as_str())),
+                                _ => {}
+                            }
+                            values.push(v);
+                        }
+                    }
+                    serde_json::Value::Array(items) => values.extend(items),
+                    _ => {}
+                }
+            }
+        }
+        for t in &texts {
+            for (_, rest) in t
+                .match_indices(repos)
+                .map(|(i, _)| t.split_at(i + repos.len()))
+            {
+                let named: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || "-_./".contains(*c))
+                    .collect();
+                let mut parts = named.split('/');
+                let project = format!(
+                    "{}/{}",
+                    parts.next().unwrap_or(""),
+                    parts.next().unwrap_or("")
+                );
+                assert_eq!(project, mine, "in {t}");
+            }
+        }
     }
 }
 

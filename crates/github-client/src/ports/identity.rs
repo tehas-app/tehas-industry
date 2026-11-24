@@ -18,7 +18,7 @@
 //! types it `Bot` and its id is the user id of the App's bot account, the
 //! login aside (tehas #3028). `me` reads that account, `<slug>[bot]`, from
 //! GitHub as the handle's actor, and the site keeps its id when the
-//! program gave none.
+//! program gave none and the login was read fresh from `/app`.
 //!
 //! The reads of other accounts and of standing are in `accounts` (slice
 //! 4), and how a handle's reads go out as its actor in `ask`. A person's
@@ -304,12 +304,10 @@ impl Handle {
         self.token_of(&covers, scope, &names)
     }
 
-    /// The App's login: kept in the store, or read as the App and kept.
-    fn app_login(&mut self) -> Result<String, Outcome> {
+    /// The App's login as GitHub gives it now, read as the App and kept.
+    /// A keyless site cannot read it: `Refused(Unsupported)`.
+    fn fresh_app_login(&mut self) -> Result<String, Outcome> {
         let shared = std::sync::Arc::clone(&self.shared);
-        if let Some(login) = shared.tokens.fact(&shared.site, Kept::Me) {
-            return Ok(login);
-        }
         let Some(app) = &shared.app else {
             return Err(Outcome::Refused(Refusal::Unsupported));
         };
@@ -326,10 +324,43 @@ impl Handle {
 
     /// The factory's account: the App's bot account, `<slug>[bot]`, read
     /// from GitHub as the handle's actor, so its type and id are GitHub's.
-    /// `Ours` by `account_of`'s rule; the id it reads is kept as the bot
-    /// account's when the site was given none.
+    /// `Ours` by `account_of`'s rule.
+    ///
+    /// The kept login is only a cache: nothing tells the store of a
+    /// rename, and an App's old name can pass to another App. So with no
+    /// bot id known, a keyed site reads its login fresh from `/app`, and
+    /// only a fresh login teaches the site an id. A kept login GitHub no
+    /// longer answers as the factory's (not found, another login, or a bot
+    /// of another id) is read fresh once, and the read asked again.
     fn me_of_app(&mut self) -> Result<Account, Outcome> {
-        let (name, _) = login(&self.app_login()?);
+        let shared = std::sync::Arc::clone(&self.shared);
+        let keyed = shared.app.is_some();
+        let kept = shared
+            .tokens
+            .fact(&shared.site, Kept::Me)
+            .filter(|_| !keyed || shared.bot().is_some());
+        let Some(kept) = kept else {
+            let fresh = self.fresh_app_login()?;
+            return self.bot_account(&fresh, true);
+        };
+        match self.bot_account(&kept, false) {
+            Err(Outcome::NotFound | Outcome::Unread(tehas_ports::Unread::Inconsistent))
+                if keyed =>
+            {
+                let fresh = self.fresh_app_login()?;
+                self.bot_account(&fresh, true)
+            }
+            other => other,
+        }
+    }
+
+    /// The bot account of the App's login `app_login`. A bot of another
+    /// id than the site knows is `Unread(Inconsistent)`: a wrong id given,
+    /// or a login now another App's, shows at the first `me`. The id read
+    /// is kept as the bot account's only when the login is `fresh` and the
+    /// site knows none.
+    fn bot_account(&mut self, app_login: &str, fresh: bool) -> Result<Account, Outcome> {
+        let (name, _) = login(app_login);
         let path = format!("/users/{}", encoded(&format!("{}[bot]", name.as_str())));
         let someone: accounts::Someone = self.rest_read(path)?;
         // GitHub answers the login asked; any other is not that account.
@@ -337,7 +368,13 @@ impl Handle {
             return Err(Outcome::Unread(tehas_ports::Unread::Inconsistent));
         }
         if someone.kind == "Bot" {
-            self.shared.learn_bot(someone.id);
+            match self.shared.bot() {
+                Some(bot) if bot != someone.id => {
+                    return Err(Outcome::Unread(tehas_ports::Unread::Inconsistent));
+                }
+                None if fresh => self.shared.learn_bot(someone.id),
+                _ => {}
+            }
         }
         Ok(account_of(
             &someone.login,

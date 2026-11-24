@@ -24,8 +24,9 @@
 //! tehas's (#3028): GitHub types it `Bot` and its numeric id is the user id
 //! of the App's bot account, `<slug>[bot]`, not the App's id. The login
 //! decides nothing. The site knows that id when the program gives it
-//! (`Options::bot`) or once `Identity::me` has read it from GitHub; with no
-//! id known, or an id of 0, no account is `Ours`.
+//! (`Options::bot`) or once `Identity::me` has read it from GitHub by the
+//! App's login read fresh from `/app`, never by a kept one; with no id
+//! known, or an id of 0, no account is `Ours`.
 //!
 //! Each request is counted in the meter by caller, port and pool. Once
 //! GitHub says a holder's pool is spent, the site holds that holder's
