@@ -520,16 +520,27 @@ pub async fn run(
             Action::Retry => host.start(&f.project, d.issue).await?,
             Action::Person | Action::Ask => {
                 let on = key.clone();
-                site::pass(site, said, move |h| {
+                // The mark's label is made, or brought to tehas's colour and
+                // text, first (`prepare_one`, Decided 127); a refusal there
+                // never blocks the escalation: the mark goes on anyway, and
+                // the refusal is said once.
+                let prepared = site::pass(site, said, move |h| {
                     let mut w = match h.ticket_writes(&BATCH) {
                         Ok(w) => w,
                         Err(o) => return (Err(o), Vec::new()),
                     };
-                    let got = w.mark(&on, &facts::LEFT_TO_PERSON);
+                    let prepared = w.prepare_one(&facts::LEFT_TO_PERSON);
+                    let got = w.mark(&on, &facts::LEFT_TO_PERSON).map(|()| prepared);
                     (got, w.take_reports())
                 })
                 .await
                 .map_err(|o| site::failed(&format!("{what}: {ESCALATED}"), &o))?;
+                if let Err(o) = prepared {
+                    eprintln!(
+                        "industry-millwright: {what}: {ESCALATED} not set up ({}); marked all the same",
+                        o.line()
+                    );
+                }
             }
         }
         // A person's answer ends the hold the question put on, as the
