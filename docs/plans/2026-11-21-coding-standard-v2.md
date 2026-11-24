@@ -518,14 +518,22 @@ engineer's traits: see "I6, second part" under the additions to the steps.
 Done when: a factory is reached one way, and the check that holds it is
 in `architecture.toml`.
 
-Where it stands after the second part: industry and fleet reach a
-factory's command line one way, the `Factory` handle over `Backend`
-(fleet through its own `Ssh` backend), and `factory-one-way` (0) holds
-it. It does not hold for millwright, which still reaches a factory over
-ssh with shell lines (`tehas_on_host`), the arguments from factory-api's
-builders; that is beside `Backend` until millwright has a backend of its
-own, and the check does not see it. The MCP reads and the gate are other
-seams (see the I6 note above).
+Where it stands after the millwright part: industry, fleet and the
+millwright reach a factory's command line one way, the `Factory` handle
+over `Backend` (fleet through its own `Ssh` backend, the millwright through
+its own ssh `Backend` in `millwright/src/factory/backend.rs`), and
+`factory-one-way` holds it. The check also counts the factory's command
+written into a shell line outside a `Backend`, so it sees the millwright:
+4 at the base, 1 after. The 1 is adopt's `state pack` on the host a
+factory is adopted from, which no `Backend` reaches, for good: industry
+does not run that host. A known gap the check does not see, for good too:
+create.rs's `{current}/bin/tehas setup` (provision/src/create.rs:1658),
+an argv host step that installs the factory before there is a `tehas`
+for a `Backend` to run. Every `Backend` that runs `tehas` through a shell
+quotes each argument with `factory_api::factory::quote`. The millwright's GAP
+reads of the factory's files are shell lines over the same login and run
+no `tehas` command; each is a thing to propose for the factory API. The
+MCP reads and the gate are other seams (see the I6 note above).
 
 ### I7. Carve the god crates by knowledge
 
@@ -1693,10 +1701,12 @@ Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 ## Log
 
 Append a line per event: the fork, each step's pull requests, each port
-of main, each grade. A pull request may write its line as a file of its
-own instead, `docs/plans/log.d/<pr>.md` or `docs/plans/log.d/<branch>.md`
-(the branch's name with `-` for `/`), one table row, so two pull requests
-never meet on this table; the rows there are read with it, by date.
+of main, each grade. A row may name its branch in place of its pull
+request, which is not known before the push. A pull request may write its
+line as a file of its own instead, `docs/plans/log.d/<pr>.md` or
+`docs/plans/log.d/<branch>.md` (the branch's name with `-` for `/`), one
+table row, so two pull requests never meet on this table; the rows there
+are read with it, by date.
 
 | Date | What | Commit or PR |
 | --- | --- | --- |
@@ -1846,3 +1856,4 @@ never meet on this table; the rows there are read with it, by date.
 | 2026-11-24 | I9, re-vendor: tehas at ae1e5baae (tehas-68's green pin, train 74; unsigned, NOT A RELEASE), from 422328ba6. The range holds #3202 (the fake's `add_part` of a part of another parent is `Refused(Invalid)`) and its laws `closing_a_closed_ticket_is_done`, `a_part_of_another_parent_is_refused` and `an_account_that_cannot_be_assigned_is_refused`, plus #3166's spec text (no `/out` place for a gate's answer) and state schema 32 (a `links` row). github-client's `add_part` answers a part of another parent `Refused(Invalid)` where it answered `Exists`; no caller outside the adapter reads it. The first two laws run over replays in `laws_writes`, with no write sent. `assign` is not built (`Unsupported`), so its law waits for it, and a test pins that. No `factory-api` item or `tehas` argument changes; the end-to-end tests rerun on the merge commit | this PR |
 | 2026-11-24 | I4 slice 23's preparation, from the industry lead: fleet's unused GitHub calls go. `fleet::github::check` (releases.rs, with `Checked`, `Refusal` and `may_roll_out`) and `open_pull_request` (pull_request.rs, with `PullOutcome`, `PullError`, `title` and `body`) and their tests: nothing in industry-fleet's main has called them since d45bf22f (2026-11-07), 1.0 shipped without them, and a rollout's pull request is a 2.1 feature on the ports. With them goes what only they reached: slice 22c's `Runner::code_host_site` and `github_api`, `github::{ambient, ambient_token, site, pass, PASS, AGENT}` and the tests' fake code host, so fleet drops its `github-client` and `tehas-ports` dependencies; `github` keeps the push. github-client: #1704's ruling (5) added the operator's arm of `open_change` for the fleet, and the fleet no longer needs it, so on the lead's ruling in #1741 `may_write` allows the operator `EditChange`, `MarkChange` and `UnmarkChange` alone (the millwright's `titles`, slice 16); the tests that opened a change as the operator go, and `the_operators_new_change_is_refused_with_nothing_sent` pins the refusal before any request. `ports::FLEET` (`fleet.report`) goes from callers.rs and its `ALL`; a 2.1 rollout pull request adds what it needs. contract.md's 22b sentence on the operator's writes says so; the arm was never reachable in 1.0, so no "Changed in 2.0" row. Contract: the four "not wired into `industry-fleet` yet" rows of "The concierge's setup and the fleet's GitHub go through tehas's ports" go; none was a 1.0 behaviour, so no "Changed in 2.0" line. retired.names: `fleet::github::check`, `may_roll_out`, `NotLatest`, `BadLatest`, `NoAsset`, `open_pull_request`, `PullOutcome`, `PullError`, `ports::FLEET`. No checked count moves (public-items, reported, 4717 to 4698). The surface is current. No `factory-api` item or tehas argument changes, so the end-to-end tests are not affected | v2/i23-fleet-unused |
 | 2026-11-24 | I4, the millwright's escalation on `prepare_one` (Decided 127, vendored in #1731, answered by the GitHub adapter): the batch run sets up `tehas:millwright-escalated` alone (`TicketWrites::prepare_one`) and then puts it on by `mark`, in the same pass; any refusal of the setup never blocks the escalation (the industry lead's ruling on #1708): the mark goes on all the same and the refusal is said once on stderr. contract.md's colour row says so. Tests on World and Faulty: a `prepare_one` that is refused, times out or is unsupported still lets the mark go on; the label is held prepared after an escalation; the factory-wide `prepare` failing does not come into it; the adapter's own tests make a missing label with labels.tsv's colour. No count moves; no `factory-api` item or tehas argument changes, so the end-to-end tests are not affected | v2/i4-escalation-prepare |
+| 2026-11-24 | I6, the millwright part: the millwright reaches a factory one way. `millwright/src/factory/backend.rs` holds its ssh `Backend` (`Ssh`, the login and `source ~/tehas/env.sh; tehas/bin/tehas <args>`, bounded as every read); `scripts/factory`'s status, history, disk, the sweep's status and history, park-evidence's runs, titles' features and eras' history ask factory-api's `Factory` over it, and `tehas_on_host` and `history_issue_line` go (`retired.names`). `Factory` gains `status_text` and `history` over builders it had. A number past `ISSUE_MAX` is refused with 64, nothing run (docs/contract.md). `factory-one-way` widened to the factory's command as a shell line outside a `Backend`, so it sees the millwright: 4 at the base, 1 after (adopt's `state pack` on its source host), max 0 to 1 with the why; `tehas-argv` 1 to 0; `tehas-install-layout` 32 to 30. The GAP reads of the factory's files stay shell lines over the same login. One shell quoter, `factory_api::factory::quote` (moved from provision), quotes each `tehas` argument in millwright's and fleet's ssh backends; `status`/`status --json` print nothing for a command that gave no answer | v2/i6-millwright-one-way |

@@ -19,7 +19,7 @@ use std::path::Path;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use factory_api::factory::{Backend, Factory as FactoryApi};
+use factory_api::factory::{Backend, Factory as FactoryApi, quote};
 use settings::view::fleet::Fleet;
 
 use crate::Seconds;
@@ -255,7 +255,9 @@ struct Ssh<'a> {
 
 impl Backend for Ssh<'_> {
     /// The runner is not async: the command runs here, and the future is
-    /// ready when it is returned.
+    /// ready when it is returned. ssh joins its words into one line for the
+    /// far side's shell, so each argument of `tehas` is quoted: some carry
+    /// free text (a limit's reason, a host message).
     fn run(
         &self,
         factory: &str,
@@ -267,7 +269,8 @@ impl Backend for Ssh<'_> {
             "sudo", "incus", "exec", factory, "--cwd", &home, "--", "runuser", "-u", self.user,
             "--", &tehas,
         ];
-        all.extend(args.iter().map(String::as_str));
+        let quoted: Vec<String> = args.iter().map(|a| quote(a)).collect();
+        all.extend(quoted.iter().map(String::as_str));
         let out = ssh(self.r, self.target, &all)
             .map(|o| factory_api::factory::Output {
                 status: o.status,
