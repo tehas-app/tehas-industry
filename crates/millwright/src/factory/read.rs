@@ -7,39 +7,35 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use chrono::{DateTime, SecondsFormat, Utc};
 use factory_api::{Cycle, CycleKind, HistoryLines, Status};
 use queue::blocked::{self, Link, Linked, Says};
-use queue::ticket::label::{BLOCKED, NEEDS_PERSON, READY, RUNNING};
-use serde_json::Value;
+use queue::ticket::label::READY;
+use tehas_ports::{
+    AccountKind, Act, At, BlockerState, ChangeState, Comment, Happened, Item, Mark, Ref, State,
+    TicketDigest, TicketEvent, TicketKey, TicketState, WorkItem,
+};
 
-/// A value as jq's string interpolation writes it: a string bare, null as
-/// `null`, anything else as compact JSON.
-pub fn text(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => number_text(n),
-        other => other.to_string(),
-    }
-}
+use crate::facts::{APPROVE, NEEDS_PERSON};
 
-fn number_text(n: &serde_json::Number) -> String {
-    match n.as_f64() {
-        Some(f) if n.is_f64() && f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
-        _ => n.to_string(),
-    }
-}
-
-/// jq's truth: everything but null and false.
-pub fn truthy(v: &Value) -> bool {
-    !matches!(v, Value::Null | Value::Bool(false))
-}
-
-/// jq's `a // b`.
-fn or<'a>(a: &'a Value, b: &'a Value) -> &'a Value {
-    if truthy(a) { a } else { b }
-}
+/// The mark of a cycle that owns the issue.
+const RUNNING: Mark = Mark::State(State::Running);
+/// The mark of an issue that waits on the issues its marker names.
+const BLOCK: Mark = Mark::Act(Act::Block);
 
 /// A time of the factory's as tehas writes it: to the second, in UTC.
 fn time_text(t: &DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// A time a port gives, written as tehas writes its own.
+fn at_text(at: At) -> String {
+    DateTime::from_timestamp(at.secs(), 0).map_or_else(|| at.secs().to_string(), |t| time_text(&t))
+}
+
+/// A ticket's key as the lines name it: its number, or its key.
+pub fn key_text(key: &TicketKey) -> String {
+    match key {
+        TicketKey::Number(n) => n.get().to_string(),
+        TicketKey::Key(k) => k.as_str().to_owned(),
+    }
 }
 
 /// An optional field of a history line as jq writes it: `null` when none.
@@ -114,68 +110,41 @@ pub fn held(log: &str) -> Vec<String> {
 }
 
 /// How many of the ready issues the dispatcher could start: not running,
-/// not stopped, and not held by its last poll. `issues` is `gh issue list
-/// --json number,labels`.
-pub fn queued(issues: &Value, held: &[String]) -> Result<usize, String> {
-    let list = issues.as_array().ok_or("the ready issues are not a list")?;
-    Ok(list
+/// not stopped, and not held by its last poll. `ready` is the open issues
+/// that carry the approval, read whole.
+pub fn queued(ready: &[TicketDigest], held: &[String]) -> usize {
+    ready
         .iter()
-        .filter(|i| !labels(i).iter().any(|l| l == RUNNING || l == NEEDS_PERSON))
-        .filter(|i| !held.contains(&text(&i["number"])))
-        .count())
+        .filter(|t| !t.marks.iter().any(|m| *m == RUNNING || *m == NEEDS_PERSON))
+        .filter(|t| !held.contains(&key_text(&t.key)))
+        .count()
 }
 
-fn labels(item: &Value) -> Vec<String> {
-    let names = match &item["labels"] {
-        Value::Array(l) => l,
-        Value::Object(_) => match &item["labels"]["nodes"] {
-            Value::Array(l) => l,
-            _ => return Vec::new(),
-        },
-        _ => return Vec::new(),
-    };
-    names.iter().map(|l| text(&l["name"])).collect()
-}
-
-/// The search for stopped issues, for [`stops`].
-pub const STOPS_QUERY: &str = "
-      query($q: String!) { search(query: $q, type: ISSUE, first: 50) { nodes { ... on Issue {
-        number updatedAt
-        closedByPullRequestsReferences(first: 1, includeClosedPrs: false) { totalCount }
-        timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent {
-          createdAt label { name } } } } } } } }";
-
-/// `stopped <issue> <time>` for each stopped issue no open pull request
-/// closes: the time is when the stop label last went on, or when the issue
-/// was last updated where that is not in the answer.
-pub fn stops(answer: &Value) -> Result<Vec<String>, String> {
-    let nodes = answer["data"]["search"]["nodes"]
-        .as_array()
-        .ok_or("the answer has no search")?;
-    Ok(nodes
+/// `stopped <issue> <time>` for each stopped issue no open change closes:
+/// the time is when the stop mark last went on, or when the issue last
+/// changed where its history read holds no such event. `stopped` is the
+/// open issues that carry the stop mark, each with its marks' history and
+/// its open closing changes.
+pub fn stops(stopped: &[WorkItem]) -> Vec<String> {
+    stopped
         .iter()
-        .filter(|i| {
-            or(
-                &i["closedByPullRequestsReferences"]["totalCount"],
-                &Value::from(0),
-            ) == 0
-        })
-        .map(|i| {
-            let labelled = i["timelineItems"]["nodes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|e| e["label"]["name"] == NEEDS_PERSON)
-                .map(|e| &e["createdAt"])
-                .next_back()
-                .unwrap_or(&Value::Null);
+        .filter(|w| w.changes.items.is_empty())
+        .map(|w| {
+            let t = &w.ticket;
+            let marked = t
+                .history
+                .items
+                .iter()
+                .filter(|e| e.what == Happened::Marked(NEEDS_PERSON))
+                .filter_map(|e| e.at)
+                .next_back();
             format!(
                 "stopped {} {}",
-                text(&i["number"]),
-                text(or(labelled, &i["updatedAt"]))
+                key_text(&t.digest.key),
+                at_text(marked.unwrap_or(t.digest.updated))
             )
         })
-        .collect())
+        .collect()
 }
 
 /// The issues whose newest work run was a start the factory refused before
@@ -224,7 +193,7 @@ pub fn cycles(history: &str) -> Vec<Cycle> {
 /// object a line. An answer that does not read as a history is an error.
 pub fn cycle_lines(history: &str) -> Result<Vec<String>, String> {
     let h = HistoryLines::parse(history).map_err(|e| e.to_string())?;
-    Ok(h.cycles.iter().map(Value::to_string).collect())
+    Ok(h.cycles.iter().map(ToString::to_string).collect())
 }
 
 /// The `fs` lines of `factory disk` (`factory_api::disk`) as the sweep's
@@ -267,42 +236,50 @@ pub fn last_end(cycles: &[Cycle]) -> Option<String> {
     cycles.last()?.ended.as_ref().map(time_text)
 }
 
-/// The label changes a person made since `end`, from the issue's events (a
-/// list of pages), then `none` or the line that says a person took
-/// tehas:ready off. Only the last change of tehas:ready counts: off and on
+/// The label changes a person made after `end`, from the issue's history
+/// of marks put on and taken off, oldest first, then `none` or the line
+/// that says a person took tehas:ready off. A person is an account of that
+/// kind: a bot's, the factory's and a deleted account's changes do not
+/// count. A change with no time is counted, since it cannot be placed
+/// before the end. `name` is the label a mark is on the site; a mark with
+/// none is left out. Only the last change of tehas:ready counts: off and on
 /// again is a re-approval, not a hold.
-pub fn label_changes(pages: &Value, end: &str) -> Vec<String> {
-    let events = pages
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|p| p.as_array().into_iter().flatten());
+pub fn label_changes(
+    events: &[TicketEvent],
+    end: Option<At>,
+    name: impl Fn(&Mark) -> String,
+) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut last = String::new();
+    let mut last = None;
     for e in events {
-        let event = text(&e["event"]);
-        if event != "labeled" && event != "unlabeled" {
+        let (word, mark) = match &e.what {
+            Happened::Marked(m) => ("labeled", m),
+            Happened::Unmarked(m) => ("unlabeled", m),
+            _ => continue,
+        };
+        let Some(by) = e.by.as_ref().filter(|a| a.kind == AccountKind::Person) else {
+            continue;
+        };
+        if e.at.zip(end).is_some_and(|(at, end)| at <= end) {
             continue;
         }
-        let actor = e["actor"]["login"].as_str().unwrap_or("");
-        if actor.ends_with("[bot]") || text(&e["created_at"]).as_str() <= end {
+        let label = name(mark);
+        if label.is_empty() {
             continue;
         }
-        let line = format!(
-            "{} {event} {} by {}",
-            text(&e["created_at"]),
-            text(&e["label"]["name"]),
-            text(&e["actor"]["login"])
-        );
-        if line.split_whitespace().nth(2) == Some(READY) {
-            last.clone_from(&event);
+        if *mark == APPROVE {
+            last = Some(word);
         }
-        lines.push(line);
+        lines.push(format!(
+            "{} {word} {label} by {}",
+            e.at.map_or_else(|| "-".to_owned(), at_text),
+            by.login.as_str()
+        ));
     }
     if lines.is_empty() {
         lines.push("none".into());
     }
-    if last == "unlabeled" {
+    if last == Some("unlabeled") {
         lines.push(format!(
             "{READY} was taken off by a person: leave the issue out of the queue"
         ));
@@ -310,71 +287,56 @@ pub fn label_changes(pages: &Value, end: &str) -> Vec<String> {
     lines
 }
 
-/// The newest park comment, its first 900 characters, or `none`.
-pub fn park_comment(issue: &Value) -> String {
-    issue["comments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .rfind(|c| {
-            let b = c["body"].as_str().unwrap_or("");
-            b.contains("pi-rukas:handoff") || b.contains("cycle stopped")
-        })
-        .map_or_else(
-            || "none".to_owned(),
-            |c| match &c["body"] {
-                Value::String(b) => b.chars().take(900).collect(),
-                _ => "none".to_owned(),
-            },
-        )
+/// The newest park comment, its first 900 characters, or `none`. `comments`
+/// are the issue's, oldest first; a park is the comment that says
+/// `pi-rukas:handoff` or `cycle stopped`, read without tehas's markers.
+pub fn park_comment(comments: &[Comment]) -> String {
+    comments
+        .iter()
+        .rfind(|c| c.body.contains("pi-rukas:handoff") || c.body.contains("cycle stopped"))
+        .map_or_else(|| "none".to_owned(), |c| c.body.chars().take(900).collect())
 }
 
-/// The blockers the newest marker in an issue's comments names, by the one
-/// reading of a marker (`queue::blocked`), as text. A marker that does not
-/// read names none: [`part_line`] says so rather than guess at its list.
-fn marker(issue: &Value) -> Vec<String> {
-    match last_marker(issue) {
-        Says::On(on) => on.iter().map(u64::to_string).collect(),
+/// What the newest blocked marker in `comments` says, by the one reading of
+/// a marker (`queue::blocked`), whoever wrote it.
+fn last_marker(comments: &[Comment]) -> Says {
+    blocked::last_marker(comments.iter().map(|c| c.markers.as_slice()))
+}
+
+/// The blockers the newest marker in `comments` names. A marker that does
+/// not read names none: [`part_line`] says so rather than guess at its list.
+fn marker(comments: &[Comment]) -> Vec<u64> {
+    match last_marker(comments) {
+        Says::On(on) => on,
         Says::None | Says::Unreadable => Vec::new(),
     }
 }
 
-// What the queue core reads of a node of today's GraphQL answer, typed
-// through the adapter's words: its comments' blocked markers, by any
-// account, and its "blocked by" links. It goes when the sweep reads
-// WorkItem on Operator handles (I4, slice 16).
-
-/// The newest blocked marker among the node's comments.
-fn last_marker(issue: &Value) -> Says {
-    let texts: Vec<_> = issue["comments"]["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|c| github_client::legacy::blocked(c["body"].as_str().unwrap_or("")))
-        .collect();
-    blocked::last_marker(texts.iter().map(Vec::as_slice))
-}
-
-/// The node's links, read with `blockedBy { totalCount nodes { number state
-/// repository { nameWithOwner } } }`. A missing list, or one cut short of
-/// its count, is not whole.
-fn links_of(issue: &Value) -> Linked {
-    let list = &issue["blockedBy"];
-    let read = list["nodes"].as_array();
-    let whole = match (list["totalCount"].as_u64(), read) {
-        (Some(total), Some(read)) => total <= read.len() as u64,
-        _ => false,
-    };
-    let links = read
-        .into_iter()
-        .flatten()
-        .map(|b| Link {
-            number: b["number"].as_u64(),
-            open: github_client::legacy::is_open(&b["state"]),
-            repo: b["repository"]["nameWithOwner"].as_str().map(str::to_owned),
-        })
-        .collect();
-    Linked { links, whole }
+/// A ticket's "blocked by" links as the queue's reading takes them, and
+/// whether an open one is of another repository, which it cannot name. The
+/// port gives the list whole, or no item at all. `repo` is the factory's
+/// `owner/name`, which every link of this project is of.
+fn links_of(item: &WorkItem, repo: &str) -> (Linked, bool) {
+    let mut links = Vec::new();
+    let mut elsewhere = false;
+    for b in &item.ticket.blockers {
+        let open = b.state == BlockerState::Open;
+        let number = match &b.on {
+            Ref::Here(Item::Ticket(TicketKey::Number(n))) => Some(n.get()),
+            Ref::Here(Item::Change(no)) => Some(no.get()),
+            Ref::Here(Item::Ticket(TicketKey::Key(_))) => None,
+            Ref::Elsewhere { .. } => {
+                elsewhere |= open;
+                continue;
+            }
+        };
+        links.push(Link {
+            number,
+            open: Some(open),
+            repo: Some(repo.to_owned()),
+        });
+    }
+    (Linked { links, whole: true }, elsewhere)
 }
 
 /// An issue or pull request an epic names: its number, and its repository
@@ -559,9 +521,27 @@ fn listed(body: &str, own: &str) -> (Vec<Part>, usize) {
     (found, bare)
 }
 
-/// The epic read for [`epic`].
-pub const EPIC_QUERY: &str = "query($o: String!, $r: String!, $n: Int!) { repository(owner: $o, name: $r) { issue(number: $n) {
-      title body subIssues(first: 50) { nodes { number repository { nameWithOwner } } } comments(last: 100) { nodes { body } } } } }";
+/// A part an epic lists.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Listed {
+    /// A number, of the epic's repository or of the one its reference
+    /// names, which the chain reads.
+    Number(Part),
+    /// A sub-issue the site names only for display (another repository's,
+    /// or one with a key), and whether it is open, as the epic's read gave
+    /// it. Its name is never parsed, so it is not read on.
+    Named { name: String, open: bool },
+}
+
+impl Listed {
+    /// The part as a person writes it.
+    pub fn name(&self) -> String {
+        match self {
+            Listed::Number(p) => p.name(),
+            Listed::Named { name, .. } => name.clone(),
+        }
+    }
+}
 
 /// Where an epic's parts were read from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -577,7 +557,7 @@ pub enum Source {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Epic {
     pub title: String,
-    pub parts: Vec<Part>,
+    pub parts: Vec<Listed>,
     pub source: Source,
     /// The body's list items that name no issue.
     pub bare_items: usize,
@@ -607,265 +587,177 @@ impl Epic {
 
 /// The epic's title and its parts in order: its sub-issues, else the issues
 /// its own blocked marker names, else the references of its body's list
-/// items. `own` is the epic's `owner/name`. None when the answer has no
-/// issue.
-pub fn epic(answer: &Value, own: &str) -> Option<Epic> {
-    let e = &answer["data"]["repository"]["issue"];
-    let sub: Vec<Part> = e["subIssues"]["nodes"]
-        .as_array()?
+/// items. `own` is the epic's `owner/name`.
+pub fn epic(item: &WorkItem, own: &str) -> Epic {
+    let t = &item.ticket;
+    let sub: Vec<Listed> = t
+        .parts
         .iter()
-        .filter_map(|n| {
-            let number = n["number"].as_u64()?;
-            Some(match n["repository"]["nameWithOwner"].as_str() {
-                Some(r) => part_of(repo_name(r)?, number, own),
-                None => Part::own(number),
-            })
+        .map(|p| match &p.key {
+            Ref::Here(TicketKey::Number(n)) => Listed::Number(Part::own(n.get())),
+            Ref::Here(TicketKey::Key(k)) => Listed::Named {
+                name: k.as_str().to_owned(),
+                open: p.open,
+            },
+            Ref::Elsewhere { project, item } => Listed::Named {
+                name: format!("{}#{}", project.as_str(), item.as_str()),
+                open: p.open,
+            },
         })
         .collect();
-    let mark: Vec<Part> = marker(e)
-        .iter()
-        .filter_map(|n| n.parse().ok().map(Part::own))
+    let mark: Vec<Listed> = marker(&item.ticket_comments().items)
+        .into_iter()
+        .map(|n| Listed::Number(Part::own(n)))
         .collect();
-    let (list, bare_items) = listed(e["body"].as_str().unwrap_or(""), own);
+    let (list, bare_items) = listed(&t.text, own);
     let (parts, source) = if !sub.is_empty() {
         (sub, Source::SubIssues)
     } else if !mark.is_empty() {
         (mark, Source::Marker)
     } else {
-        (list, Source::List)
+        (list.into_iter().map(Listed::Number).collect(), Source::List)
     };
     let mut seen = HashSet::new();
     let parts = parts
         .into_iter()
         .filter(|p| seen.insert(p.clone()))
         .collect();
-    Some(Epic {
-        title: text(&e["title"]),
+    Epic {
+        title: t.digest.title.clone(),
         parts,
         source,
         bare_items,
-    })
+    }
 }
 
-/// The alias a part's repository is read under: its name in hex, so two
-/// names never share one and every alias is a GraphQL name.
-fn repo_alias(repo: &str) -> String {
-    let hex: String = repo.bytes().map(|b| format!("{b:02x}")).collect();
-    format!("x{hex}")
-}
-
-const ISSUE_FIELDS: &str = "number state title labels(first: 20) { nodes { name } }
-        comments(last: 50) { nodes { body } }
-        blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }
-        closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number } }";
-
-/// The read of the parts' states, labels and blockers, and the variables
-/// it takes beside `$o` and `$r`. A number is asked as an issue or a pull
-/// request, in the repository its reference names: an epic's body cites
-/// pull requests and other repositories' issues as well as its parts.
-pub fn parts_query(parts: &[Part]) -> (String, Value) {
-    let ask = |n: u64| {
-        format!(
-            " p{n}: issueOrPullRequest(number: {n}) {{ __typename ... on Issue {{ {ISSUE_FIELDS} }} ... on PullRequest {{ number state title }} }}"
-        )
-    };
-    let mut own = String::new();
-    let mut others: Vec<(String, String)> = Vec::new();
-    for p in parts {
-        match &p.repo {
-            None => own.push_str(&ask(p.number)),
-            Some(r) => match others.iter_mut().find(|(name, _)| name == r) {
-                Some((_, q)) => q.push_str(&ask(p.number)),
-                None => others.push((r.clone(), ask(p.number))),
-            },
-        }
-    }
-    let mut vars = serde_json::Map::new();
-    let mut head = String::from("query($o: String!, $r: String!");
-    let mut body = format!(" repository(owner: $o, name: $r) {{{own} }}");
-    for (repo, q) in &others {
-        let alias = repo_alias(repo);
-        let (o, n) = repo.split_once('/').unwrap_or((repo, ""));
-        head.push_str(&format!(", $o{alias}: String!, $r{alias}: String!"));
-        body.push_str(&format!(
-            " {alias}: repository(owner: $o{alias}, name: $r{alias}) {{{q} }}"
-        ));
-        vars.insert(format!("o{alias}"), Value::from(o));
-        vars.insert(format!("r{alias}"), Value::from(n));
-    }
-    (format!("{head}) {{{body} }}"), Value::Object(vars))
-}
-
-/// Whether the parts read's errors are all about parts that cannot be read
-/// (a number with no issue or pull request, a repository this token cannot
-/// see): those are named on their own lines. Any other error, or one
-/// without a path to a part, fails the read.
-pub fn parts_errors(answer: &Value) -> Result<(), String> {
-    for e in answer["errors"].as_array().into_iter().flatten() {
-        let kind = e["type"].as_str().unwrap_or("");
-        let path: Vec<&str> = e["path"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let part = |p: &str| {
-            p.strip_prefix('p')
-                .is_some_and(|n| n.parse::<u64>().is_ok())
-        };
-        let elsewhere = path.first().is_some_and(|a| a.starts_with('x'));
-        let at_part = match path.as_slice() {
-            ["repository", p] => part(p),
-            [_, p] if elsewhere => part(p),
-            [_] => elsewhere,
-            _ => false,
-        };
-        let allowed = kind == "NOT_FOUND" || (kind == "FORBIDDEN" && elsewhere);
-        if !(at_part && allowed) {
-            let why = e["message"].as_str().unwrap_or("no message");
-            return Err(format!("GraphQL: {why}"));
-        }
-    }
-    Ok(())
+/// What the chain found for one part.
+#[derive(Debug)]
+pub enum Found {
+    /// No issue or pull request has its number.
+    Nothing,
+    /// Its repository is not one this token can see.
+    NoRepository,
+    /// A pull request, cited where a part is listed.
+    Change { state: ChangeState, title: String },
+    /// An issue of another repository.
+    Elsewhere(Box<TicketDigest>),
+    /// A sub-issue named only for display: whether it is open.
+    Named { open: bool },
+    /// An issue of the factory's repository, with its comments, its links
+    /// and its open closing changes.
+    Here(Box<WorkItem>),
 }
 
 /// Every open blocked part's blockers, each once, in number order.
-pub fn blockers(info: &Value) -> Vec<u64> {
-    let mut found = BTreeSet::new();
-    for part in info["data"]["repository"]
-        .as_object()
-        .into_iter()
-        .flat_map(|m| m.values())
-    {
-        if part["state"] != "OPEN" || !labels(part).iter().any(|l| l == BLOCKED) {
-            continue;
+pub fn blockers<'a>(found: impl IntoIterator<Item = &'a Found>) -> Vec<u64> {
+    let mut on = BTreeSet::new();
+    for f in found {
+        let Found::Here(item) = f else { continue };
+        let t = &item.ticket.digest;
+        if t.state == TicketState::Open && t.marks.contains(&BLOCK) {
+            on.extend(marker(&item.ticket_comments().items));
         }
-        found.extend(marker(part).iter().filter_map(|b| b.parse::<u64>().ok()));
     }
-    found.into_iter().collect()
-}
-
-/// The read of the blockers' states.
-pub fn blockers_query(blockers: &[u64]) -> String {
-    let mut q = String::from("query($o: String!, $r: String!) { repository(owner: $o, name: $r) {");
-    for b in blockers {
-        q.push_str(&format!(
-            " b{b}: issueOrPullRequest(number: {b}) {{ ... on Issue {{ number state }} ... on PullRequest {{ number state }} }}"
-        ));
-    }
-    q.push_str(" } }");
-    q
-}
-
-/// Each blocker's state, by its number as text.
-pub fn states(answer: &Value) -> Result<HashMap<String, String>, String> {
-    let repo = answer["data"]["repository"]
-        .as_object()
-        .ok_or("the answer has no repository")?;
-    Ok(repo
-        .values()
-        .filter(|v| !v.is_null())
-        .map(|v| (text(&v["number"]), text(&v["state"])))
-        .collect())
+    on.into_iter().collect()
 }
 
 /// A title as a part's line shows it: its first 60 characters.
-fn short_title(i: &Value) -> String {
-    match &i["title"] {
-        Value::String(t) => t.chars().take(60).collect(),
-        other => text(other),
+fn short_title(title: &str) -> String {
+    title.chars().take(60).collect()
+}
+
+/// A change's state in the chain's words.
+fn change_state(s: &ChangeState) -> &'static str {
+    match s {
+        ChangeState::Open => "open",
+        ChangeState::Merged { .. } => "merged",
+        ChangeState::Closed { .. } => "closed",
     }
 }
 
 /// One part's line: where it is, what it waits for, and its title. `repo`
-/// is the factory's `owner/name`. Its "blocked by" links hold it as they
-/// hold it in the queue (`queue::blocked::links`): an open link of `repo`
-/// is named beside the marker's blockers, and one the chain cannot name
-/// holds it all the same. A pull request, an issue of another repository
-/// and a number that does not read each say so: none of them is a part
-/// this factory can start, and none ends the chain's read.
-pub fn part_line(
-    info: &Value,
-    part: &Part,
-    repo: &str,
-    states: &HashMap<String, String>,
-) -> String {
-    let name = part.name();
-    let at = match &part.repo {
-        None => &info["data"]["repository"],
-        Some(r) => &info["data"][repo_alias(r)],
+/// is the factory's `owner/name`, and `closed` the marker's blockers that
+/// are closed or merged; one not read holds. Its "blocked by" links hold it
+/// as they hold it in the queue (`queue::blocked::links`): an open link of
+/// `repo` is named beside the marker's blockers, and one the chain cannot
+/// name holds it all the same. A pull request, an issue of another
+/// repository and a number that does not read each say so: none of them is
+/// a part this factory can start, and none ends the chain's read.
+pub fn part_line(name: &str, found: &Found, repo: &str, closed: &BTreeSet<u64>) -> String {
+    let item = match found {
+        Found::Nothing => {
+            return format!("{name} not found: no issue or pull request has this number");
+        }
+        Found::NoRepository => {
+            return format!("{name} not found: GitHub shows no such repository to this token");
+        }
+        Found::Change { state, title } => {
+            return format!(
+                "{name} cited: a pull request ({}), not a part  {}",
+                change_state(state),
+                short_title(title)
+            );
+        }
+        Found::Elsewhere(t) => {
+            let place = if t.state == TicketState::Open {
+                "elsewhere: open in another repository, not this factory's to start"
+            } else {
+                "done"
+            };
+            return format!("{name} {place}  {}", short_title(&t.title));
+        }
+        Found::Named { open: false } => return format!("{name} done"),
+        Found::Named { open: true } => {
+            return format!(
+                "{name} elsewhere: open in another repository, not this factory's to start"
+            );
+        }
+        Found::Here(item) => item,
     };
-    let i = &at[format!("p{}", part.number)];
-    if i.is_null() {
-        let why = if part.repo.is_some() && at.is_null() {
-            "GitHub shows no such repository to this token"
-        } else {
-            "no issue or pull request has this number"
-        };
-        return format!("{name} not found: {why}");
-    }
-    if i["__typename"] == "PullRequest" {
-        let state = text(&i["state"]).to_ascii_lowercase();
-        return format!(
-            "{name} cited: a pull request ({state}), not a part  {}",
-            short_title(i)
-        );
-    }
-    if part.repo.is_some() {
-        let place = if i["state"] == "CLOSED" {
-            "done"
-        } else {
-            "elsewhere: open in another repository, not this factory's to start"
-        };
-        return format!("{name} {place}  {}", short_title(i));
-    }
-    let l = labels(i);
-    let has = |name: &str| l.iter().any(|x| x == name);
-    let blocked = has(BLOCKED);
-    let unreadable = blocked && last_marker(i) == Says::Unreadable;
-    let blockers = if blocked { marker(i) } else { Vec::new() };
-    let (linked, link_unnamed) = blocked::links(&links_of(i), repo).split();
-    // A link's state is read with it; a marker's blocker from `states`.
-    let mut open: Vec<(u64, String)> = blockers
-        .iter()
-        .filter_map(|b| {
-            let s = states.get(b).map_or("OPEN", String::as_str);
-            let open = !s.contains("CLOSED") && !s.contains("MERGED");
-            open.then(|| (b.parse().ok(), s.to_ascii_lowercase()))
-        })
-        .filter_map(|(b, s)| Some((b?, s)))
+    let t = &item.ticket.digest;
+    let has = |m: &Mark| t.marks.contains(m);
+    let comments = &item.ticket_comments().items;
+    let blocked = has(&BLOCK);
+    let unreadable = blocked && last_marker(comments) == Says::Unreadable;
+    let blockers = if blocked {
+        marker(comments)
+    } else {
+        Vec::new()
+    };
+    let (links, elsewhere) = links_of(item, repo);
+    let (linked, unnamed) = blocked::links(&links, repo).split();
+    let link_unnamed = unnamed || elsewhere;
+    let mut open: Vec<u64> = blockers
+        .into_iter()
+        .filter(|b| !closed.contains(b))
         .collect();
     for b in linked {
-        if !open.iter().any(|(n, _)| *n == b) {
-            open.push((b, "open".into()));
+        if !open.contains(&b) {
+            open.push(b);
         }
     }
     open.sort_unstable();
-    let closing = i["closedByPullRequestsReferences"]["nodes"]
-        .as_array()
-        .and_then(|n| n.first());
-    let closed = i["state"] == "CLOSED";
-    let place = if closed {
+    let place = if t.state != TicketState::Open {
         "done".to_owned()
-    } else if let Some(pr) = closing {
-        format!("review #{}", text(&pr["number"]))
-    } else if has(RUNNING) {
+    } else if let Some(pr) = item.changes.items.first() {
+        format!("review #{}", pr.no.get())
+    } else if has(&RUNNING) {
         "running".into()
-    } else if has(NEEDS_PERSON) {
+    } else if has(&NEEDS_PERSON) {
         "parked".into()
-    } else if !has(READY) {
+    } else if !has(&APPROVE) {
         "not queued".into()
     } else if unreadable {
         "held: its blocked marker does not read".into()
     } else if !open.is_empty() {
-        let named: Vec<String> = open.iter().map(|(b, s)| format!("#{b} ({s})")).collect();
+        let named: Vec<String> = open.iter().map(|b| format!("#{b} (open)")).collect();
         format!("waits {}", named.join(", "))
     } else if link_unnamed {
         "held: a blocked-by link names an issue elsewhere or does not read".into()
     } else {
         "can start".into()
     };
-    format!("{name} {place}  {}", short_title(i))
+    format!("{name} {place}  {}", short_title(&t.title))
 }
 
 /// The chain's last line: the parts that run or can start. The list ends

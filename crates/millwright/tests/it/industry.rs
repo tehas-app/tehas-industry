@@ -73,9 +73,12 @@ fn industry() -> Industry {
             return github_reach::graphql(None);
         }
         let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
-        // The adapter's search for stopped issues, over MCP: none.
-        if v["query"].as_str().is_some_and(|q| q.contains("search(")) {
-            return Answer::new(200, r#"{"data":{"search":{"nodes":[]}}}"#);
+        // The board's list of the stopped issues, over MCP: none.
+        if v["query"].as_str().is_some_and(|q| q.contains("list: issues(")) {
+            return Answer::new(
+                200,
+                r#"{"data":{"repository":{"list":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},"keys":{"nodes":[]}}}}"#,
+            );
         }
         // What `mw-mem ask` reads of an ask's issue: open.
         if let Some(n) = github_reach::subject_numbers(v["query"].as_str().unwrap_or_default()) {

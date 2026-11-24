@@ -1054,3 +1054,8 @@ stale::query	I4 slice 16
 stale::items	I4 slice 16
 approvals::query	I4 slice 16
 approvals::waiting	I4 slice 16
+\bSTOPS_QUERY\b	I4 slice 16
+\bEPIC_QUERY\b	I4 slice 16
+\bparts_query\b	I4 slice 16
+\bparts_errors\b	I4 slice 16
+\bblockers_query\b	I4 slice 16
