@@ -1,5 +1,7 @@
 # Ticket state in industry
 
+> **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
+
 Date: 2026-11-05. Industry keeps each ticket's state in its own database and
 manages it from there. GitHub labels become tehas's input and output, not the
 place a person reads or manages work. The ticket page of #398 is built on

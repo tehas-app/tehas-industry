@@ -243,8 +243,8 @@ pub struct State {
     pub failing: BTreeMap<String, Failing>,
     /// The latest changes, oldest first, at most [`ALERTS_KEPT`].
     pub alerts: Vec<Alert>,
-    /// The services' recent reads, for [`verdicts`]. A file of an older loop
-    /// has none.
+    /// The services' recent reads, for [`verdicts`]. Default: the file an
+    /// older loop left, read once after an upgrade, has none.
     #[serde(default)]
     pub restarts: Restarts,
 }
