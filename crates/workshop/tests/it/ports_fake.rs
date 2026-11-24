@@ -11,7 +11,7 @@
 //! is its number, as GitHub's adapter gives it.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,11 +19,11 @@ use github_client::legacy;
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
-    At, BlueprintNo, BlueprintWrites, Blueprints, Board, BoardAsk, Bound, Caller, ChangeAsk,
-    ChangeItem, ChangeState, CloseReason, CodeHost, CodeHostWrites, CommentId, Got, Happened,
-    Identity, Mark, MarkName, Marker, MeterRow, MillwrightAction, MillwrightMarker, OpenWork,
-    QuestionKind, Realm, Report, Reports, Site, TargetId, TicketKey, TicketWrites, Tickets, Whole,
-    WorkItem,
+    At, Blocker, BlueprintNo, BlueprintWrites, Blueprints, Board, BoardAsk, Bound, Caller,
+    ChangeAsk, ChangeItem, ChangeState, CloseReason, CodeHost, CodeHostWrites, CommentId, Got,
+    Happened, Identity, Mark, MarkName, Marker, MeterRow, MillwrightAction, MillwrightMarker,
+    OpenWork, QuestionKind, Realm, Report, Reports, Site, TargetId, TicketKey, TicketWrites,
+    Tickets, Whole, WorkItem,
 };
 
 /// What runs before each read of a ticket, with its number: a test's
@@ -230,6 +230,10 @@ impl Board for CountedBoard {
 
     fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
         self.inner.open_changes(ask, bound)
+    }
+
+    fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)> {
+        self.inner.as_blockers(numbers)
     }
 }
 

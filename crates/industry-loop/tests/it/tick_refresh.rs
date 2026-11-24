@@ -194,6 +194,7 @@ fn pull(n: u64, head: &str) -> Open {
         labels: Default::default(),
         closes: vec![Closing {
             number: n,
+            open: true,
             marks: vec![Mark::State(State::AwaitingMerge)],
             labels: Default::default(),
             paths: Vec::new(),

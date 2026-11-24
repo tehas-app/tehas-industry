@@ -578,6 +578,28 @@ impl Items {
         Ok(())
     }
 
+    /// One of tehas's labels made, or its colour and text put back as
+    /// tehas's table gives them, whatever the others: one question for
+    /// this label, then a request only when it is not as the table says.
+    /// A project's own mark, or one no label is, is `Refused(Invalid)`
+    /// before any request: a project's own is `ensure`'s.
+    fn prepare_label(&mut self, mark: &Mark) -> Did {
+        if matches!(mark, Mark::Project(_)) {
+            return Err(invalid());
+        }
+        let name = label_of(mark)?;
+        let colour = words::label_colour(&name).ok_or_else(invalid)?;
+        let about = words::label_about(&name).unwrap_or_default();
+        let read = |me: &mut Items| {
+            let mut vars = project_vars(me, None);
+            vars.push(("label", Var::Text(name.clone())));
+            let found: LabelOf = me.query(LABEL, &vars)?;
+            Ok(found.label)
+        };
+        let have = read(self).map_err(unsent)?;
+        self.label_as_table(&name, colour, about, have)
+    }
+
     /// Every one of tehas's labels made, or its colour and text put back
     /// as tehas's table gives them, in the table's order: one question for
     /// all of them first, then one request for each label not as the
@@ -744,6 +766,12 @@ impl TicketWrites for Items {
             })
         })
         .map_err(|o| failed.take().unwrap_or_else(|| Unprepared::from(o)))
+    }
+
+    /// One of tehas's labels made or put back as its table gives it,
+    /// whatever the others: `prepare_label`. Its failure is its own.
+    fn prepare_one(&mut self, mark: &Mark) -> Did {
+        self.writing(Grant::Factory, true, |me| me.prepare_label(mark))
     }
 
     fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {

@@ -49,6 +49,10 @@ pub const HOLD_WARN_AFTER: Seconds = 3_600;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Closing {
     pub number: u64,
+    /// The issue is open. A closed one's work landed or is not wanted, so
+    /// a pull request that closes it is never asked for
+    /// (tehas-industry#1486).
+    pub open: bool,
     pub marks: Vec<Mark>,
     /// Its marks by their label names, as the site spells them: what a
     /// record's [`Open::seen`] keeps, so a record 1.x wrote reads as the
@@ -339,7 +343,8 @@ pub struct Answer {
 /// merge state of `No(Conflict)`; `Unknown` is not), every issue it closes
 /// was read with its marks, it is the
 /// bot's own from a branch in the repository, it closes exactly one issue,
-/// and no other open pull request closes that issue. The branch's name is
+/// and no other open pull request closes that issue, and that issue is
+/// open: a refresh of landed work is wasted. The branch's name is
 /// not read: a cycle's `finish/issue-<n>` draft or `lean/issue-<n>` is
 /// asked for as `feature/issue-<n>` is, as the factory's own scan did. The
 /// issue carries `State::AwaitingMerge` or, after a handoff,
@@ -428,6 +433,9 @@ fn askable(p: &Open, closers: &BTreeMap<u64, u32>) -> bool {
     let [issue] = p.closes.as_slice() else {
         return false;
     };
+    if !issue.open {
+        return false;
+    }
     if closers.get(&issue.number) != Some(&1) {
         return false;
     }
