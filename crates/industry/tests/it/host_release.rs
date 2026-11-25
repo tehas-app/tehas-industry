@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use industry::host::bootstrap::{init_command, install_steps};
+use industry::host::bootstrap::{dropped, init_command, install_steps, members};
 use industry::host::release::{
     arch, files, is_key, obeya_files, verify, verify_obeya, verify_with,
 };
@@ -198,6 +198,7 @@ fn bootstrap_never_puts_a_secret_in_argv() {
         "v0.2.0",
         "x86_64",
         Path::new("/tmp/d"),
+        &whole(),
         None,
     )
     .unwrap();
@@ -224,6 +225,85 @@ fn bootstrap_never_puts_a_secret_in_argv() {
     );
 }
 
+/// What `tar -tzf` lists for a whole 1.0 release.
+fn whole() -> Vec<String> {
+    members(
+        "industry\nindustry-gateway\nindustry-workshop\nindustry-mcp\nindustry-millwright\n\
+         industry-concierge\nindustry-wizard\nindustry-fleet\nindustry-patrol\nskills/\n\
+         skills/millwright/SKILL.md\n",
+    )
+}
+
+#[test]
+fn a_tarball_listing_reads_with_or_without_a_leading_dot() {
+    assert_eq!(
+        members("./industry\nindustry-gateway\n\n./skills/\n"),
+        ["industry", "industry-gateway", "skills/"]
+    );
+    assert!(dropped(&whole()).is_empty());
+}
+
+#[test]
+fn bootstrap_leaves_out_a_program_the_release_dropped() {
+    let without: Vec<String> = whole()
+        .into_iter()
+        .filter(|m| m != "industry-concierge" && m != "industry-patrol")
+        .collect();
+    assert_eq!(dropped(&without), ["industry-concierge", "industry-patrol"]);
+    let steps = install_steps(
+        "root@factory-host",
+        "v9.0.0",
+        "x86_64",
+        Path::new("/tmp/d"),
+        &without,
+        None,
+    )
+    .unwrap();
+    let programs = steps
+        .iter()
+        .find(|s| s.what == "install the programs")
+        .unwrap()
+        .args
+        .join(" ");
+    assert_eq!(
+        programs,
+        "root@factory-host sudo tar -xzf /tmp/industry-v9.0.0.tar.gz -C /usr/local/bin \
+         industry industry-gateway industry-workshop industry-mcp industry-millwright \
+         industry-wizard"
+    );
+}
+
+#[test]
+fn bootstrap_still_names_every_other_program_the_release_lacks() {
+    // A listing with nothing but the dropped programs: the rest is still
+    // named, so tar fails on the host rather than leaving them out.
+    let steps = install_steps(
+        "root@factory-host",
+        "v9.0.0",
+        "x86_64",
+        Path::new("/tmp/d"),
+        &members("industry-concierge\nindustry-patrol\n"),
+        None,
+    )
+    .unwrap();
+    let programs = steps
+        .iter()
+        .find(|s| s.what == "install the programs")
+        .unwrap()
+        .args
+        .join(" ");
+    for p in [
+        "industry",
+        "industry-gateway",
+        "industry-workshop",
+        "industry-wizard",
+        "industry-concierge",
+        "industry-patrol",
+    ] {
+        assert!(programs.split(' ').any(|a| a == p), "{p}: {programs}");
+    }
+}
+
 #[test]
 fn bootstrap_runs_init_on_a_terminal() {
     assert_eq!(
@@ -239,6 +319,7 @@ fn bootstrap_runs_init_on_a_terminal() {
         "v0.2.0",
         "x86_64",
         Path::new("/tmp/d"),
+        &whole(),
         Some(Path::new("answers.toml")),
     )
     .unwrap();

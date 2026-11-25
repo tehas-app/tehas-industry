@@ -149,6 +149,14 @@ pub fn programs() -> Result<Vec<(&'static str, Goes)>, String> {
         .collect()
 }
 
+/// The programs of this release that a later one may leave out. Industry 2.0
+/// drops the concierge and the patrol. Neither runs from the host's
+/// `/usr/local/bin`: the concierge runs in its own container, and the patrol
+/// is pushed into the workshop's. So an upgrade or a bootstrap to a release
+/// without one of them leaves the old copy where it is. Any other program a
+/// release lacks still stops both.
+pub(crate) const MAY_DROP: [&str; 2] = ["industry-concierge", "industry-patrol"];
+
 /// The programs of a release a host runs.
 pub fn host_programs() -> Result<Vec<&'static str>, String> {
     Ok(programs()?

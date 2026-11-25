@@ -47,7 +47,117 @@ fn host() -> (testing::TestDir, Layout, Host) {
     for tag in ["v9.0.0", "v0.0.1", "v0.37.0", &same] {
         released(&h, tag);
     }
+    // The fake tar unpacks nothing. A program a release may drop counts as
+    // there only when its file is, so the release carries them here, as
+    // every 1.0 release does.
+    let new = l.home().join("upgrade/new");
+    std::fs::create_dir_all(&new).unwrap();
+    for p in MAY_DROP {
+        std::fs::write(new.join(p), "new").unwrap();
+    }
     (r, l, h)
+}
+
+/// The programs a 1.0 release carries that a later one may leave out.
+const MAY_DROP: [&str; 2] = ["industry-concierge", "industry-patrol"];
+
+/// A release without the programs it may drop, for a host that has them.
+fn without_the_dropped(l: &Layout) {
+    let (bin, _, new) = paths(l);
+    std::fs::create_dir_all(&bin).unwrap();
+    for p in MAY_DROP {
+        std::fs::remove_file(format!("{new}/{p}")).unwrap();
+        std::fs::write(format!("{bin}/{p}"), "old").unwrap();
+    }
+}
+
+#[test]
+fn a_release_without_a_program_it_may_drop_leaves_the_hosts_copy() {
+    let (_r, l, h) = host();
+    without_the_dropped(&l);
+    let mut said = Vec::new();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    })
+    .unwrap();
+    let (bin, _, new) = paths(&l);
+    let calls = h.calls.borrow();
+    for p in MAY_DROP {
+        assert!(
+            !calls.iter().any(|c| c.contains(&format!("/{p}"))),
+            "{p} is neither kept, put in place nor taken away: {calls:#?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(format!("{bin}/{p}")).unwrap(),
+            "old"
+        );
+        let line = format!("v9.0.0 has no {p}: {bin}/{p} is left as it is");
+        assert_eq!(said.iter().filter(|l| **l == line).count(), 1, "{said:#?}");
+    }
+    // The rest of the release still goes in.
+    assert!(calls.contains(&format!(
+        "install -m 0755 {new}/industry-wizard {bin}/industry-wizard"
+    )));
+    drop(calls);
+}
+
+#[test]
+fn a_rollback_leaves_a_dropped_programs_copy_alone() {
+    let (_r, l, h) = host();
+    without_the_dropped(&l);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (bin, _, _) = paths(&l);
+    let calls = h.calls.borrow();
+    assert!(calls.contains(&format!(
+        "install -m 0755 {bin}/industry.prev {bin}/industry"
+    )));
+    for p in MAY_DROP {
+        assert!(
+            !calls.iter().any(|c| c.contains(&format!("/{p}"))),
+            "{p}: {calls:#?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(format!("{bin}/{p}")).unwrap(),
+            "old"
+        );
+    }
+    drop(calls);
+}
+
+#[test]
+fn a_release_without_another_program_still_has_to_carry_it() {
+    let (_r, l, h) = host();
+    let (bin, _, new) = paths(&l);
+    // The unpacked release here has no wizard, nor industry or the gateway.
+    // Only a program it may drop is left out: these are still put in place
+    // from it, so a real install of a missing file fails and rolls back.
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    for p in ["industry", "industry-gateway", "industry-wizard"] {
+        assert!(
+            h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}")),
+            "{p}: {:#?}",
+            h.calls.borrow()
+        );
+    }
+}
+
+#[test]
+fn a_release_with_the_programs_it_may_drop_puts_them_in_place() {
+    let (_r, l, h) = host();
+    with_the_chat(&l);
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let (bin, _, new) = paths(&l);
+    assert!(h.ran(&format!(
+        "cp -p {bin}/industry-concierge {bin}/industry-concierge.prev"
+    )));
+    for p in MAY_DROP {
+        assert!(
+            h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}")),
+            "{p}: {:#?}",
+            h.calls.borrow()
+        );
+    }
 }
 
 /// The release `tag` on the fake GitHub, carrying the files for x86_64.

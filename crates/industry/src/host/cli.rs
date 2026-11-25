@@ -849,9 +849,24 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         release::verify(&data, &signature, tag, &tarball)?;
         say(&format!("{tarball}: the signature holds"));
+        let listing = r
+            .ask(
+                "tar",
+                &["-tzf".to_owned(), dir.join(&tarball).display().to_string()],
+            )
+            .map_err(|e| format!("tar -tzf {tarball}: {e}"))?;
+        if !listing.ok() {
+            return Err(format!("tar -tzf {tarball}: {}", listing.failure()));
+        }
+        let members = bootstrap::members(&String::from_utf8_lossy(&listing.stdout));
+        for p in bootstrap::dropped(&members) {
+            say(&format!(
+                "{tag} has no {p}: the host's copy, if any, is left as it is"
+            ));
+        }
         run_steps(
             &r,
-            &bootstrap::install_steps(target, tag, arch, &dir, preseed)?,
+            &bootstrap::install_steps(target, tag, arch, &dir, &members, preseed)?,
             &mut say,
         )
     })();

@@ -57,7 +57,12 @@ struct Kept {
 /// a later release adds is put in place from the release itself, so an
 /// upgrade to it needs no second, forced run (#753).
 fn added_programs(new: &Path) -> Result<Vec<String>, String> {
-    let mut added: Vec<String> = added_known()?.into_iter().map(str::to_owned).collect();
+    let gone = dropped(new);
+    let mut added: Vec<String> = added_known()?
+        .into_iter()
+        .filter(|p| !gone.contains(p))
+        .map(str::to_owned)
+        .collect();
     let aside = not_a_hosts()?;
     let mut more: Vec<String> = std::fs::read_dir(new)
         .into_iter()
@@ -71,6 +76,16 @@ fn added_programs(new: &Path) -> Result<Vec<String>, String> {
     more.sort();
     added.extend(more);
     Ok(added)
+}
+
+/// The programs the unpacked release in `new` leaves out that it may
+/// ([`release::MAY_DROP`]). They are neither kept, put in place nor taken
+/// away, so the host's copy stays as it is.
+fn dropped(new: &Path) -> Vec<&'static str> {
+    release::MAY_DROP
+        .into_iter()
+        .filter(|p| !new.join(p).is_file())
+        .collect()
 }
 
 /// The programs of a release a host does not run: the laptop's, and the
@@ -346,18 +361,22 @@ pub fn run<R: Runner>(
     };
 
     let added = added_programs(&new).map_err(|e| format!("{e}; nothing was changed"))?;
+    for p in dropped(&new) {
+        if bin.join(p).is_file() {
+            say(&format!(
+                "{tag} has no {p}: {} is left as it is",
+                bin.join(p).display()
+            ));
+        }
+    }
+    // `added` holds every program this release names but a dropped one, and
+    // each only once.
     let kept = Kept {
-        added: added_known()
-            .map_err(|e| format!("{e}; nothing was changed"))?
-            .into_iter()
-            .map(str::to_owned)
-            .chain(added.iter().cloned())
-            .fold(Vec::new(), |mut v, p| {
-                if !v.contains(&p) && bin.join(&p).is_file() {
-                    v.push(p);
-                }
-                v
-            }),
+        added: added
+            .iter()
+            .filter(|p| bin.join(p).is_file())
+            .cloned()
+            .collect(),
         skills: l.skills().is_dir(),
     };
     let (keep, mut put) = swap(l, &new, &tag, &kept, &added);

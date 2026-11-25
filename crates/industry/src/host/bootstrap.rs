@@ -31,14 +31,35 @@ pub fn download<R: Runner>(r: &R, tag: &str, arch: &str, dir: &Path) -> Result<(
     .map_err(|e| format!("download {tag} for {arch}: {e}"))
 }
 
+/// The names in the tarball, from `tar -tzf`'s listing, without a leading
+/// `./`.
+pub fn members(listing: &str) -> Vec<String> {
+    listing
+        .lines()
+        .map(|l| l.trim_start_matches("./").to_owned())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// The programs a release whose tarball holds `members` leaves out that it
+/// may ([`release::MAY_DROP`]). A host's copy of them stays as it is.
+pub fn dropped(members: &[String]) -> Vec<&'static str> {
+    release::MAY_DROP
+        .into_iter()
+        .filter(|p| !members.iter().any(|m| m == p))
+        .collect()
+}
+
 /// After the check: copy, unpack the programs into `/usr/local/bin` and
 /// the skills into their own directory, replacing what was there, clean
-/// up, and the preseed file when there is one.
+/// up, and the preseed file when there is one. `members` is what the
+/// tarball holds: a program it may drop and does is not named.
 pub fn install_steps(
     target: &str,
     tag: &str,
     arch: &str,
     dir: &Path,
+    members: &[String],
     preseed: Option<&Path>,
 ) -> Result<Vec<Step>, String> {
     let remote = format!("/tmp/industry-{tag}.tar.gz");
@@ -54,7 +75,13 @@ pub fn install_steps(
     };
     let mut programs = vec!["sudo", "tar", "-xzf", &remote, "-C", &bin];
     // Named one by one: a bare tar would unpack the laptop's program too.
-    programs.extend(release::host_programs()?);
+    // Any other program the tarball lacks still makes tar fail.
+    let gone = dropped(members);
+    programs.extend(
+        release::host_programs()?
+            .into_iter()
+            .filter(|p| !gone.contains(p)),
+    );
     let mut steps = vec![
         Step::new(
             "copy the release",
