@@ -30,8 +30,9 @@
 # `industry bootstrap`, `upgrade` and `install` check, so a signed file of
 # another release or of tehas is refused.
 #
-# Secret: INDUSTRY_MINISIGN_SECRET_KEY, the whole secret key file (no
-# password). Its public half is deploy/minisign.pub.
+# Secrets: INDUSTRY_MINISIGN_SECRET_KEY, the whole secret key file, and
+# INDUSTRY_MINISIGN_PASSWORD, its password, only when the key has one. Only
+# this workflow names them. The public half is deploy/minisign.pub.
 name: release
 on:
   push:
@@ -147,6 +148,7 @@ jobs:
       - name: sign, and check each signature with the key in the tree
         env:
           INDUSTRY_MINISIGN_SECRET_KEY: ${{ secrets.INDUSTRY_MINISIGN_SECRET_KEY }}
+          INDUSTRY_MINISIGN_PASSWORD: ${{ secrets.INDUSTRY_MINISIGN_PASSWORD }}
         run: |
           [ -n "$INDUSTRY_MINISIGN_SECRET_KEY" ] || { echo "the secret INDUSTRY_MINISIGN_SECRET_KEY is not set" >&2; exit 1; }
           umask 077
@@ -155,7 +157,10 @@ jobs:
           printf '%s\n' "$INDUSTRY_MINISIGN_SECRET_KEY" >"$key"
           for f in "$DIST"/*.tar.gz "$DIST/install"; do
             name=$(basename "$f")
-            minisign -S -s "$key" -m "$f" -t "industry $TAG $name" </dev/null >/dev/null
+            # A key with a password reads it from standard input; one without
+            # reads nothing.
+            printf '%s\n' "$INDUSTRY_MINISIGN_PASSWORD" |
+              minisign -S -s "$key" -m "$f" -t "industry $TAG $name" >/dev/null
             minisign -V -p deploy/minisign.pub -m "$f" | grep -qx "Trusted comment: industry $TAG $name"
           done
       - name: publish the release
