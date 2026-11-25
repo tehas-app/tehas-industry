@@ -55,9 +55,9 @@ struct Kept {
 /// release names, then every other program the unpacked release in `new`
 /// carries. This program's lists are only as new as this release: a program
 /// a later release adds is put in place from the release itself, so an
-/// upgrade to it needs no second, forced run (#753).
-fn added_programs(new: &Path) -> Result<Vec<String>, String> {
-    let gone = dropped(new);
+/// upgrade to it needs no second, forced run (#753). A program in `gone`
+/// (what the release dropped) is left out.
+fn added_programs(new: &Path, gone: &[&str]) -> Result<Vec<String>, String> {
     let mut added: Vec<String> = added_known()?
         .into_iter()
         .filter(|p| !gone.contains(p))
@@ -78,14 +78,19 @@ fn added_programs(new: &Path) -> Result<Vec<String>, String> {
     Ok(added)
 }
 
-/// The programs the unpacked release in `new` leaves out that it may
-/// ([`release::MAY_DROP`]). They are neither kept, put in place nor taken
-/// away, so the host's copy stays as it is.
-fn dropped(new: &Path) -> Vec<&'static str> {
-    release::MAY_DROP
-        .into_iter()
-        .filter(|p| !new.join(p).is_file())
-        .collect()
+/// The programs release `tag`, unpacked in `new`, drops ([`release::dropped`]).
+/// Only a name that is not there at all counts: a directory or a link of
+/// that name, dangling or not, is there, and its install fails as before.
+/// They are neither kept, put in place nor taken away, so the host's copy
+/// stays as it is.
+fn dropped(tag: &str, new: &Path) -> Vec<&'static str> {
+    // An error other than "not found" counts as there, and fails later.
+    release::dropped(tag, |p| {
+        !matches!(
+            std::fs::symlink_metadata(new.join(p)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        )
+    })
 }
 
 /// The programs of a release a host does not run: the laptop's, and the
@@ -360,8 +365,9 @@ pub fn run<R: Runner>(
         fetched
     };
 
-    let added = added_programs(&new).map_err(|e| format!("{e}; nothing was changed"))?;
-    for p in dropped(&new) {
+    let gone = dropped(&tag, &new);
+    let added = added_programs(&new, &gone).map_err(|e| format!("{e}; nothing was changed"))?;
+    for p in gone {
         if bin.join(p).is_file() {
             say(&format!(
                 "{tag} has no {p}: {} is left as it is",

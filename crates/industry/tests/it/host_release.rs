@@ -2,9 +2,11 @@
 
 use std::path::Path;
 
-use industry::host::bootstrap::{dropped, init_command, install_steps, members};
+use crate::common::Host;
+
+use industry::host::bootstrap::{init_command, install_steps, put_on_host};
 use industry::host::release::{
-    arch, files, is_key, obeya_files, verify, verify_obeya, verify_with,
+    self, MAY_DROP, arch, files, is_key, obeya_files, verify, verify_obeya, verify_with,
 };
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
@@ -198,7 +200,7 @@ fn bootstrap_never_puts_a_secret_in_argv() {
         "v0.2.0",
         "x86_64",
         Path::new("/tmp/d"),
-        &whole(),
+        &[],
         None,
     )
     .unwrap();
@@ -225,83 +227,151 @@ fn bootstrap_never_puts_a_secret_in_argv() {
     );
 }
 
-/// What `tar -tzf` lists for a whole 1.0 release.
-fn whole() -> Vec<String> {
-    members(
-        "industry\nindustry-gateway\nindustry-workshop\nindustry-mcp\nindustry-millwright\n\
-         industry-concierge\nindustry-wizard\nindustry-fleet\nindustry-patrol\nskills/\n\
-         skills/millwright/SKILL.md\n",
-    )
-}
-
-#[test]
-fn a_tarball_listing_reads_with_or_without_a_leading_dot() {
-    assert_eq!(
-        members("./industry\nindustry-gateway\n\n./skills/\n"),
-        ["industry", "industry-gateway", "skills/"]
-    );
-    assert!(dropped(&whole()).is_empty());
-}
-
-#[test]
-fn bootstrap_leaves_out_a_program_the_release_dropped() {
-    let without: Vec<String> = whole()
+/// What `tar -tzf` lists for a release: every host program but `without`,
+/// the laptop's, and the skills.
+fn listing(without: &[&str]) -> String {
+    let mut l: Vec<&str> = release::host_programs()
+        .unwrap()
         .into_iter()
-        .filter(|m| m != "industry-concierge" && m != "industry-patrol")
+        .filter(|p| !without.contains(p))
         .collect();
-    assert_eq!(dropped(&without), ["industry-concierge", "industry-patrol"]);
-    let steps = install_steps(
+    l.extend(["industry-fleet", "skills/", "skills/millwright/SKILL.md"]);
+    l.join("\n") + "\n"
+}
+
+/// A downloaded release of `tag` in a directory of its own, and a host whose
+/// `tar -tzf` lists `listed`.
+fn downloaded(tag: &str, listed: &str) -> (testing::TestDir, Host) {
+    let d = testing::TestDir::new("industry-bootstrap");
+    let [tarball, _, sig] = release::files(tag, "x86_64");
+    std::fs::write(d.join(tarball), "a tarball").unwrap();
+    std::fs::write(d.join(sig), "a signature").unwrap();
+    let h = Host::default();
+    h.answer("tar -tzf", 0, listed);
+    (d, h)
+}
+
+fn signed(_: &[u8], _: &str, _: &str, _: &str) -> Result<(), String> {
+    Ok(())
+}
+
+/// Puts `tag` on the host, and gives back the programs the host's tar was
+/// named, and what was said.
+fn put(tag: &str, listed: &str) -> (Vec<String>, Vec<String>) {
+    let (d, h) = downloaded(tag, listed);
+    let mut said = Vec::new();
+    put_on_host(
+        &h,
         "root@factory-host",
-        "v9.0.0",
+        tag,
         "x86_64",
-        Path::new("/tmp/d"),
-        &without,
+        &d,
         None,
+        signed,
+        &mut |s: &str| said.push(s.to_owned()),
     )
     .unwrap();
-    let programs = steps
+    let calls = h.calls.borrow();
+    let line = calls
         .iter()
-        .find(|s| s.what == "install the programs")
-        .unwrap()
-        .args
-        .join(" ");
-    assert_eq!(
-        programs,
-        "root@factory-host sudo tar -xzf /tmp/industry-v9.0.0.tar.gz -C /usr/local/bin \
-         industry industry-gateway industry-workshop industry-mcp industry-millwright \
-         industry-wizard"
-    );
+        .find(|c| c.contains("-C /usr/local/bin"))
+        .unwrap_or_else(|| panic!("{calls:#?}"));
+    let named = line
+        .split(' ')
+        .skip_while(|a| *a != "/usr/local/bin")
+        .skip(1)
+        .map(str::to_owned)
+        .collect();
+    (named, said)
+}
+
+#[test]
+fn bootstrap_leaves_out_what_a_later_major_release_dropped() {
+    let (named, said) = put("v2.0.0", &listing(&MAY_DROP));
+    for p in MAY_DROP {
+        assert!(!named.iter().any(|n| n == p), "{p}: {named:?}");
+        assert!(
+            said.iter()
+                .any(|l| l.starts_with(&format!("v2.0.0 has no {p}:"))),
+            "{said:#?}"
+        );
+    }
+    assert!(named.iter().any(|n| n == "industry-wizard"), "{named:?}");
+}
+
+#[test]
+fn bootstrap_leaves_out_only_the_one_dropped() {
+    let (named, _) = put("v2.0.0", &listing(&["industry-patrol"]));
+    assert!(named.iter().any(|n| n == "industry-concierge"), "{named:?}");
+    assert!(!named.iter().any(|n| n == "industry-patrol"), "{named:?}");
 }
 
 #[test]
 fn bootstrap_still_names_every_other_program_the_release_lacks() {
-    // A listing with nothing but the dropped programs: the rest is still
-    // named, so tar fails on the host rather than leaving them out.
-    let steps = install_steps(
-        "root@factory-host",
-        "v9.0.0",
-        "x86_64",
-        Path::new("/tmp/d"),
-        &members("industry-concierge\nindustry-patrol\n"),
-        None,
-    )
-    .unwrap();
-    let programs = steps
-        .iter()
-        .find(|s| s.what == "install the programs")
-        .unwrap()
-        .args
-        .join(" ");
-    for p in [
-        "industry",
-        "industry-gateway",
-        "industry-workshop",
-        "industry-wizard",
-        "industry-concierge",
-        "industry-patrol",
-    ] {
-        assert!(programs.split(' ').any(|a| a == p), "{p}: {programs}");
+    // A listing with nothing but the two: the rest is still named, so tar
+    // fails on the host rather than leaving them out.
+    let (named, _) = put("v2.0.0", "industry-concierge\nindustry-patrol\n");
+    for p in release::host_programs().unwrap() {
+        assert!(named.iter().any(|n| n == p), "{p}: {named:?}");
     }
+}
+
+#[test]
+fn a_1_x_release_may_drop_nothing() {
+    let (named, said) = put("v1.0.2", &listing(&["industry-patrol"]));
+    assert!(named.iter().any(|n| n == "industry-patrol"), "{named:?}");
+    assert!(!said.iter().any(|l| l.contains("has no")), "{said:#?}");
+}
+
+#[test]
+fn a_directory_or_a_dotted_name_counts_as_there() {
+    let mut l = listing(&MAY_DROP);
+    l.push_str("industry-patrol/\n./industry-concierge\n");
+    let (named, _) = put("v2.0.0", &l);
+    for p in MAY_DROP {
+        assert!(named.iter().any(|n| n == p), "{p}: {named:?}");
+    }
+}
+
+#[test]
+fn a_listing_that_fails_stops_before_the_copy() {
+    let (d, h) = downloaded("v2.0.0", "");
+    h.answer("tar -tzf", 2, "");
+    let e = put_on_host(
+        &h,
+        "root@factory-host",
+        "v2.0.0",
+        "x86_64",
+        &d,
+        None,
+        signed,
+        &mut |_: &str| {},
+    )
+    .unwrap_err();
+    assert!(e.contains("tar -tzf"), "{e}");
+    assert!(!h.ran("scp") && !h.ran("ssh"), "{:#?}", h.calls.borrow());
+}
+
+#[test]
+fn the_listing_comes_after_the_signature_check() {
+    let (d, h) = downloaded("v2.0.0", &listing(&[]));
+    let refused =
+        |_: &[u8], _: &str, _: &str, _: &str| Err("the signature does not hold".to_owned());
+    let e = put_on_host(
+        &h,
+        "root@factory-host",
+        "v2.0.0",
+        "x86_64",
+        &d,
+        None,
+        refused,
+        &mut |_: &str| {},
+    )
+    .unwrap_err();
+    assert!(e.contains("does not hold"), "{e}");
+    assert!(h.calls.borrow().is_empty(), "{:#?}", h.calls.borrow());
+    let (named, _) = put("v2.0.0", &listing(&[]));
+    assert_eq!(named, release::host_programs().unwrap());
 }
 
 #[test]
@@ -319,7 +389,7 @@ fn bootstrap_runs_init_on_a_terminal() {
         "v0.2.0",
         "x86_64",
         Path::new("/tmp/d"),
-        &whole(),
+        &[],
         Some(Path::new("answers.toml")),
     )
     .unwrap();

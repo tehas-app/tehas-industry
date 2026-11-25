@@ -19,7 +19,7 @@ use super::release;
 use super::settings_phase::{self, Needs};
 use super::skill_repos;
 use super::upgrade;
-use crate::create::{Runner, System, run_steps};
+use crate::create::{Runner, System};
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
@@ -844,29 +844,14 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
     let done = (|| {
         say(&format!("download {tag} for {arch}"));
         bootstrap::download(&r, tag, arch, &dir)?;
-        let [tarball, _, sig] = release::files(tag, arch);
-        let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
-        let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
-        release::verify(&data, &signature, tag, &tarball)?;
-        say(&format!("{tarball}: the signature holds"));
-        let listing = r
-            .ask(
-                "tar",
-                &["-tzf".to_owned(), dir.join(&tarball).display().to_string()],
-            )
-            .map_err(|e| format!("tar -tzf {tarball}: {e}"))?;
-        if !listing.ok() {
-            return Err(format!("tar -tzf {tarball}: {}", listing.failure()));
-        }
-        let members = bootstrap::members(&String::from_utf8_lossy(&listing.stdout));
-        for p in bootstrap::dropped(&members) {
-            say(&format!(
-                "{tag} has no {p}: the host's copy, if any, is left as it is"
-            ));
-        }
-        run_steps(
+        bootstrap::put_on_host(
             &r,
-            &bootstrap::install_steps(target, tag, arch, &dir, &members, preseed)?,
+            target,
+            tag,
+            arch,
+            &dir,
+            preseed,
+            release::verify,
             &mut say,
         )
     })();

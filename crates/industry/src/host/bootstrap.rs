@@ -31,35 +31,66 @@ pub fn download<R: Runner>(r: &R, tag: &str, arch: &str, dir: &Path) -> Result<(
     .map_err(|e| format!("download {tag} for {arch}: {e}"))
 }
 
-/// The names in the tarball, from `tar -tzf`'s listing, without a leading
-/// `./`.
-pub fn members(listing: &str) -> Vec<String> {
-    listing
-        .lines()
-        .map(|l| l.trim_start_matches("./").to_owned())
-        .filter(|l| !l.is_empty())
-        .collect()
-}
-
-/// The programs a release whose tarball holds `members` leaves out that it
-/// may ([`release::MAY_DROP`]). A host's copy of them stays as it is.
-pub fn dropped(members: &[String]) -> Vec<&'static str> {
-    release::MAY_DROP
-        .into_iter()
-        .filter(|p| !members.iter().any(|m| m == p))
-        .collect()
+/// After the download, on the laptop: check the signature with `verify`, read
+/// which programs the release dropped from the tarball's listing, then put
+/// the release on the host ([`install_steps`]). A listing that fails stops
+/// before anything is copied.
+#[allow(clippy::too_many_arguments)]
+pub fn put_on_host<R: Runner>(
+    r: &R,
+    target: &str,
+    tag: &str,
+    arch: &str,
+    dir: &Path,
+    preseed: Option<&Path>,
+    verify: impl Fn(&[u8], &str, &str, &str) -> Result<(), String>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let [tarball, _, sig] = release::files(tag, arch);
+    let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
+    let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
+    verify(&data, &signature, tag, &tarball)?;
+    say(&format!("{tarball}: the signature holds"));
+    let listing = r
+        .ask(
+            "tar",
+            &["-tzf".to_owned(), dir.join(&tarball).display().to_string()],
+        )
+        .map_err(|e| format!("tar -tzf {tarball}: {e}"))?;
+    if !listing.ok() {
+        return Err(format!("tar -tzf {tarball}: {}", listing.failure()));
+    }
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    // A name counts as there as a file or as a directory (`name/`), and a
+    // leading `./` is read past.
+    let gone = release::dropped(tag, |p| {
+        listing
+            .lines()
+            .map(|l| l.trim_start_matches("./"))
+            .any(|l| l == p || l.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
+    });
+    for p in &gone {
+        say(&format!(
+            "{tag} has no {p}: the host's copy, if any, is left as it is"
+        ));
+    }
+    crate::create::run_steps(
+        r,
+        &install_steps(target, tag, arch, dir, &gone, preseed)?,
+        say,
+    )
 }
 
 /// After the check: copy, unpack the programs into `/usr/local/bin` and
 /// the skills into their own directory, replacing what was there, clean
-/// up, and the preseed file when there is one. `members` is what the
-/// tarball holds: a program it may drop and does is not named.
+/// up, and the preseed file when there is one. A program in `gone` (one the
+/// release dropped) is not named.
 pub fn install_steps(
     target: &str,
     tag: &str,
     arch: &str,
     dir: &Path,
-    members: &[String],
+    gone: &[&str],
     preseed: Option<&Path>,
 ) -> Result<Vec<Step>, String> {
     let remote = format!("/tmp/industry-{tag}.tar.gz");
@@ -76,7 +107,6 @@ pub fn install_steps(
     let mut programs = vec!["sudo", "tar", "-xzf", &remote, "-C", &bin];
     // Named one by one: a bare tar would unpack the laptop's program too.
     // Any other program the tarball lacks still makes tar fail.
-    let gone = dropped(members);
     programs.extend(
         release::host_programs()?
             .into_iter()
