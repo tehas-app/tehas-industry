@@ -242,12 +242,14 @@ its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
 industry at 9e2458b0 (50 `.json` files and `events.sse`), and the six it
 asked for, recorded with this rule (`report.can.json`,
 `report.can.false.json`, `report.json`, `report.refused.json`,
-`releases.unplanned.json`, `skills.missing.json`): 57 in all. Six more
+`releases.unplanned.json`, `skills.missing.json`): 57 in all. Seven more
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.pending.refused.json`, `act.reply.json` and
-`ticket.stopped.json`, and two of a ticket in a plugin's phase,
-`ticket.phase.json` and `tickets.phase.json`. A recorded-only sample
-becomes public by the same rule, once Obeya pins it. `events.envelopes.sse`, the stream with industry's
+`ticket.stopped.json`, two of a ticket in a plugin's phase,
+`ticket.phase.json` and `tickets.phase.json`, and
+`ticket.changes-unread.json`, a ticket whose closing changes did not
+read. A recorded-only sample becomes public by the same rule, once Obeya
+pins it. `events.envelopes.sse`, the stream with industry's
 events, is public from 2.0.0, agreed in tehas-obeya#102. The five samples
 of the answer press below
 (`act.answer.*.json`) are public from 2.0.0, agreed in
@@ -312,6 +314,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `take.refused.json` | 401 | `error` | public, in the MANIFEST |
 | `text.frozen.json` | 409 | `error` | public, in the MANIFEST |
 | `text.json` | 200 | `ok`, `url` | public, in the MANIFEST |
+| `ticket.changes-unread.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: more open pull requests close the ticket than the view reads, none drawn, `changes_unread` true |
 | `ticket.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
 | `ticket.missing.json` | 404 | `error` | public, in the MANIFEST |
 | `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
@@ -492,6 +495,71 @@ generator's `NOT_PUBLIC` as building.
   yet, so industry 2.0 promises none of it: no command, setting, field,
   schema or grant word, and `api/surface-2.0.txt` names none. Industry
   delivers no event to a plugin, and its own events reach none.
+
+## Reserved for a later 2.x release
+
+A reserved name is not sent yet, but its name and meaning are fixed: a
+later 2.x release sends it as written here, and a reader accepts it now.
+
+- **`unread` on a ticket row.** Every ticket row of these may carry a
+  top-level boolean `unread`, absent when false:
+  - `GET /obeya/f/<f>/tickets`: each row;
+  - `GET /obeya/f/<f>/queue`: each item of `view.loose[]` and of
+    `view.epics[].parts[]` (the route sends the sync's view, not rows of
+    its own);
+  - `GET /obeya/f/<f>/releases`: each item of `slots[].units[].tickets[]`.
+
+  True means the row's other fields are last known, not current. 2.0
+  never sends it. It is planned for 2.2.
+- **`changes_unread` on a row of `tickets`.** A row of `GET
+  /obeya/f/<f>/tickets` may carry a top-level boolean `changes_unread`
+  beside its `pulls`, absent when false. True means the row's closing
+  changes did not read whole: `pulls` lists those that were read, possibly
+  none, and is not the whole list. Only `tickets` rows carry `pulls`, so the
+  rows of `queue` and `releases` carry no such flag. 2.0 sends
+  `changes_unread` on the ticket view (`ticket/<n>`), where
+  `ticket.changes-unread.json` records it.
+
+  A row of `tickets` with both, in the shape of `tickets.json`:
+
+  ```json
+  {
+    "issue": 433,
+    "title": "Issue 433",
+    "url": "https://github.com/acme/acme-web/issues/433",
+    "author": "janit",
+    "createdAt": 1793781600,
+    "state": {"kind": "in_review", "says": "Waiting for a merge", "tone": "wait"},
+    "hold": null,
+    "waits": [],
+    "epic": null,
+    "isEpic": false,
+    "parts": [],
+    "release": null,
+    "queue": null,
+    "place": null,
+    "labels": [],
+    "urgent": false,
+    "pinned": false,
+    "asked": false,
+    "pulls": [],
+    "preview": null,
+    "unread": true,
+    "changes_unread": true
+  }
+  ```
+
+  An implementation note, not contract: the three routes build their rows
+  apart today. `tickets` maps `workshop_sync::obeya::ticket_row`, `queue`
+  is the workshop's `queue_json` (its rows are the view's items), and
+  `releases` is `workshop_sync::obeya::board_json` (the tickets of each
+  unit). 2.2 needs the flags in all three, or one row builder first.
+- **`entry` on a comment.** `POST /obeya/f/<f>/ticket/<n>/comment` may take
+  an optional client id, `entry`, beside `text`. A repeat of an id is
+  answered with the first entry, and nothing new is posted, as a filing's
+  `draft` is. Planned for 2.2. 2.0 ignores `entry`; a client must not rely
+  on it to stop a repeat before 2.2. Under 2.0 a repeat with the same
+  `entry` posts a second comment.
 
 ## Exit statuses
 
@@ -1590,7 +1658,7 @@ through the ports changes:
 | A milestone and its rank | behaviour | People. A ticket's release is its target's title while the target is open (`TargetName.open`); a target whose openness the read does not say counts as none. A milestone kept by hand ranks by its number as the adapter reads it from the target's id (`ports::milestone_of`); the workshop never parses one |
 | The epics the milestones read | behaviour | People. Read through the board, a fresh read for a person's press and a read at most 180 s old for the background pass; a ticket that does not read fails that read, never a short list of epics |
 | A label event by another program | store, debug output | People and Obeya. 1.x read GraphQL's bare slug of another App as a person. Now an account the site types a bot that is not the factory's own is another program's: the history row's source is `Source::Bot` with its login (`read_from: "bot"` in the debug output's state events), never a person and never the factory. A mark only the factory writes stays the factory's |
-| A ticket's `pulls` and `preview` | Obeya's wire | Obeya. `pulls` on `/obeya/f/<f>/tickets` (and through it `/queue` and `/releases`) lists a ticket's open closing pull requests in ascending number order, as the board gives them, where 1.x gave GitHub's order of `closedByPullRequestsReferences`. `preview` takes the first of `pulls` the factory lists a preview for, so with two previews it may name another one than 1.x did |
+| A ticket's `pulls` and `preview` | Obeya's wire | Obeya. `pulls` on `/obeya/f/<f>/tickets` lists a ticket's open closing pull requests in ascending number order, as the board gives them, where 1.x gave GitHub's order of `closedByPullRequestsReferences`. `preview` takes the first of `pulls` the factory lists a preview for, so with two previews it may name another one than 1.x did |
 | A pull request of another repository that closes a ticket | behaviour, Obeya's wire | People and Obeya. The board reads only the factory's own repository's pull requests as a ticket's changes, so one from another repository is left out of `pulls` and does not put the ticket in review: a ticket closed only by another repository's pull request is no longer `in_review` (1.x listed it and read it as in review) |
 | A label whose name is no mark | Obeya's wire, page | People and Obeya. A label whose name is outside tehas's `MarkName` rule (ASCII letters, digits, `-`, `_`, `:`, `.`, `/` and space, 1 to 50 characters), such as `won't fix` or one with an emoji, is shown in a ticket's `labels` on `/obeya/f/<f>/tickets` and `/obeya/f/<f>/releases` and on the workshop's own pages, from the site's names (tehas's Decided 130), as 1.x showed every label. It decides nothing: `urgent` and the queue read marks alone |
 | The words of a failed read or write | log line, tab | Operators. In our words (`GitHub could not be reached`, the budget's `until`), never GitHub's |

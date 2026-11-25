@@ -22,7 +22,9 @@ What industry hands tehas-obeya, as the tests make it:
   of 2.0, `act.answer.recorded.json`, `act.answer.words.json` (an answer
   in words), `act.answer.not-allowed.json`,
   `act.answer.nothing-waits.json` and `act.answer.not-yours.json`, and
-  `ticket.stopped.json`, a stopped ticket with its stop's answers, and
+  `ticket.stopped.json`, a stopped ticket with its stop's answers,
+  `ticket.changes-unread.json`, a ticket closed by more open pull requests
+  than its view reads (none drawn, `changes_unread` true), and
   `ticket.phase.json` and `tickets.phase.json`, a ticket and a row in a
   plugin's phase (kind `phase`, its label's name in `state.phase`), come
   from `the_samples_are_what_the_routes_answer` too, with the factory's
