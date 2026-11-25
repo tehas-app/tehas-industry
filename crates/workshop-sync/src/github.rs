@@ -228,8 +228,8 @@ pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<(Arc<OpenWork>, i6
 }
 
 /// A failed read in a plain clause for the log and the tab: never GitHub's
-/// words. A spent budget reads as `github_client::limit`'s, so a loop's
-/// `Notice` says the hold once.
+/// words. A spent budget and an outage read as `github_client::limit`'s, so
+/// a loop's `Notice` says each once.
 pub fn outcome_says(what: &str, o: &Outcome) -> String {
     format!("{what}: {}", outcome_clause(o))
 }
@@ -238,7 +238,7 @@ pub fn outcome_says(what: &str, o: &Outcome) -> String {
 pub fn outcome_clause(o: &Outcome) -> String {
     match o {
         Outcome::Spent { until, .. } => github_client::limit::spent(until.secs()),
-        Outcome::Unavailable { .. } => "GitHub could not be reached".to_owned(),
+        Outcome::Unavailable { .. } => github_client::limit::UNREACHABLE.to_owned(),
         Outcome::SignedOut => "GitHub no longer takes the App's token".to_owned(),
         Outcome::Forbidden => "GitHub does not allow it".to_owned(),
         Outcome::NotFound => "GitHub has no such project".to_owned(),

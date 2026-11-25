@@ -509,3 +509,127 @@ async fn a_spent_budget_is_one_failed_sync() {
     let err = sync_over(site, &BTreeSet::new()).await.unwrap_err();
     assert!(github_client::limit::is_spent(&err), "{err}");
 }
+
+/// Two fakes as one site, the way a split setup is one (`Setup::Split`):
+/// the tickets from one World, the blueprints and the changes from another,
+/// joined by tehas's `Join` over the same numbers (`SameItem`). Each fake
+/// serves its realm alone, so a read of the wrong realm is refused.
+struct TwoFakes(tehas_ports::Setup);
+
+impl TwoFakes {
+    fn new(tickets: &World, code_host: &World) -> TwoFakes {
+        use tehas_ports::Realm;
+        TwoFakes(tehas_ports::Setup::Split(tehas_ports::Split {
+            code_host: Arc::new(FakeSite::realm(code_host, Realm::CodeHost)),
+            tickets: Arc::new(FakeSite::realm(tickets, Realm::Tickets)),
+            links: Arc::new(tehas_ports::SameItem),
+        }))
+    }
+}
+
+impl Site for TwoFakes {
+    fn realms(&self) -> &[tehas_ports::Realm] {
+        &[tehas_ports::Realm::CodeHost, tehas_ports::Realm::Tickets]
+    }
+    fn tickets(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Tickets + Send>> {
+        self.0.tickets(by, caller)
+    }
+    fn ticket_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::TicketWrites + Send>> {
+        self.0.ticket_writes(by, caller)
+    }
+    fn blueprints(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Blueprints + Send>> {
+        self.0.blueprints(by, caller)
+    }
+    fn blueprint_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+        self.0.blueprint_writes(by, caller)
+    }
+    fn code_host(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        self.0.code_host(by, caller)
+    }
+    fn code_host_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+        self.0.code_host_writes(by, caller)
+    }
+    fn identity(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>> {
+        self.0.identity(tehas_ports::Realm::Tickets, by, caller)
+    }
+    fn board(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+        self.0.board(by, caller)
+    }
+    fn meter(&self) -> Vec<tehas_ports::MeterRow> {
+        Vec::new()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.0.mark_name(tehas_ports::Realm::Tickets, mark)
+    }
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        Arc::new(TwoFakes(self.0.until(until)))
+    }
+}
+
+/// I4's done test (c): the queue runs with its tickets from one fake and
+/// the blueprints and changes from another. The marks and the order come
+/// from the tickets' World alone (its #6 is `tehas:ready`, the other
+/// World's #6 is not); the change that closes #5 and its files come from
+/// the code host's World alone, and with its refresh asked it holds #6,
+/// whose text names the same path. Both Worlds are asked, and the sync is
+/// the one a single site gives (`a_sync_reads_files_only_for_a_held_tickets_change`).
+#[tokio::test]
+async fn the_queue_runs_with_tickets_from_one_fake_and_changes_from_another() {
+    let tickets = World::new();
+    tickets
+        .clone()
+        .ticket(5, |t| t.title("Under review").text("Changes `src/a.rs`."));
+    tickets.clone().ticket(6, |t| {
+        t.title("Next").text("Changes `src/a.rs`.").mark(ready())
+    });
+    let code_host = World::new();
+    code_host.clone().blueprint(5, |b| b);
+    code_host.clone().blueprint(6, |b| b);
+    code_host
+        .clone()
+        .change(20, "work-5", |c| c.closes(5).file("src/a.rs", 1, 1));
+
+    let site: Arc<dyn Site> = Arc::new(TwoFakes::new(&tickets, &code_host));
+    let (t0, c0) = (tickets.sent(), code_host.sent());
+    let plain = sync_over(Arc::clone(&site), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert!(plain.ranked.contains(&6), "{:?}", plain.ranked);
+    let held = sync_over(site, &BTreeSet::from([20])).await.unwrap();
+    assert!(held.files_unread.is_none(), "{:?}", held.files_unread);
+    assert_eq!(held.held[&6].with, 5, "{:?}", held.held);
+    assert!(tickets.sent() > t0, "the tickets' World was asked");
+    assert!(code_host.sent() > c0, "the code host's World was asked");
+}

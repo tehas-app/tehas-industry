@@ -1408,6 +1408,44 @@ async fn a_spent_budget_fails_the_sync_in_words_said_once() {
     assert_eq!(notice.worked(), None);
 }
 
+/// I4's done test (b), the outage half: a code host that times out (tehas's
+/// `Faulty`, `Fault::Timeout` on the open tickets' read) fails each pass
+/// whole, with nothing ordered and nothing kept, and the loop's notice says
+/// it once, not on every pass. The queue keeps running: once the host
+/// answers, the next pass orders the factory and the notice says it works
+/// again. The rate limit half is `a_spent_budget_fails_the_sync_in_words_said_once`
+/// above; the workshop's own pages over a failing read are
+/// workshop/tests/it/web.rs's.
+#[tokio::test]
+async fn a_code_host_that_times_out_is_said_once_and_the_queue_runs_on() {
+    use github_client::limit::{Notice, WORKS_AGAIN};
+    let (s, asked) = setup_queue_faulty(
+        Tickets::Labels,
+        None,
+        START_ORDER.to_vec(),
+        Some((Fault::Timeout, 3)),
+    );
+    let mut notice = Notice::default();
+    let mut lines = Vec::new();
+    for _ in 0..3 {
+        let why = watch::queue_pass(&*s.app, &s.store, &s.watched)
+            .await
+            .unwrap_err();
+        assert!(why.contains("GitHub could not be reached"), "{why}");
+        lines.extend(notice.failed(&why));
+    }
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("the open tickets' read: "), "{lines:?}");
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "nothing is ordered on a failed read"
+    );
+    queue_pass(&s).await;
+    assert_eq!(asked.lock().unwrap().len(), 1, "the queue runs on");
+    assert_eq!(notice.worked(), Some(WORKS_AGAIN));
+    assert_eq!(notice.worked(), None);
+}
+
 /// The milestones read the epics through the factory's queue site (I4
 /// slices 18 and 19): the pass's view holds the epics of the open tickets.
 /// Taking a recent read of the sync's in place of a read of their own is
