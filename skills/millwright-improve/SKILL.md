@@ -25,11 +25,6 @@ Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
    watch's events. With more than one factory, also `mw-mem stats
    --by-trait` (outcomes per trait across the industry) and `mw-mem widen`
    (factory lessons that held in a second factory).
-   Read the failing scores too, beside the stopped runs: `industry-mcp
-   failing-scores --repo <factory>`, the groups of failing, checked scores
-   of merged cycles, costliest first (`../millwright/references/tools.md`).
-   Exit 78 means the industry scores nothing; report "not scored" and go
-   on.
 2. **Look for:**
    - lessons seen twice or more that are not in the skill yet, those whose
      topic starts `cruft-` for `../millwright-disk/cruft/`;
@@ -42,14 +37,7 @@ Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
    - guidance that was wrong in the field, or a step the passes repeated by
      hand: fix the text, or add a tool;
    - a mistake the passes made twice (a wrong id, a wrong check): make the
-     tool catch it;
-   - a failing-scores group whose cycles share a cause in the skill or a
-     trait file (a stale instruction, a step that invites extra tests or
-     padding): read the cycles it lists before you believe it, then fix the
-     text, the costliest group first. A score alone changes nothing: the
-     change rests on what you read in the cycles, and the pull request says
-     so without quoting their reasons, which stay in the passes and the
-     backlog.
+     tool catch it.
 3. **Change it in a worktree of its own**, branched from the default branch,
    never in the checkout the passes run from. A trait lesson that held twice
    goes in `../millwright/traits/<key>-<value>.md`, a new file for the first
@@ -61,7 +49,7 @@ Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
    `scripts/test.sh`, and the repository's gate. Commit, push and open one
    small, focused pull request. If an earlier review's pull request is still
    open, add to it instead.
-4. **Triage industry's cycle findings** (`tehas:improvement`), as
+4. **Triage cycle findings** (`tehas:improvement`), as
    `../millwright-shape/SKILL.md` says.
 5. **Merge only as the owner allows.** Some harnesses refuse a merge an agent
    asks for; then leave it to the owner and say so.

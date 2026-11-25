@@ -3,7 +3,7 @@
 //! `<state>/ledger/<host>.lock`).
 //!
 //! One ledger per trust domain, never one shared file: the host's programs
-//! (the loop, millwright, engineer, industry: one uid, under industry's
+//! (the loop, millwright, industry: one uid, under industry's
 //! state folder) keep one; the workshop and its sessions keep one inside
 //! the workshop's container; the concierge keeps one inside its own. So the
 //! folder is 0700 and its files 0600, with no group and no mount across

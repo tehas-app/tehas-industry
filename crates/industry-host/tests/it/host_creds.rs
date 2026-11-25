@@ -276,7 +276,7 @@ fn unset_checks_the_name_and_the_layer_as_set_does() {
 #[test]
 fn a_layer_for_a_reserved_name_is_refused() {
     let r = Fake::default();
-    for name in ["industry", "engineer", "gateway", "mcp-caller"] {
+    for name in ["industry", "gateway", "mcp-caller"] {
         let e = set(&r, &host(), Some(name), "A", "1", &mut |_| {}).unwrap_err();
         assert!(e.starts_with(&format!("{name}: ")), "{e}");
         let e = unset(&r, &host(), Some(name), &["A"], &mut |_| {}).unwrap_err();

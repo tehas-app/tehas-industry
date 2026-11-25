@@ -10,9 +10,9 @@ asks for, is filed straight in tehas (`writing-issues.md`), not here.
 - The millwright's findings: `from:millwright`, `untriaged`, a `component:`
   and a `severity:` label.
 - Cycle findings: `tehas:improvement`, and `cross-project` when the text
-  names another repository of the stack. Industry's engineer files them
-  (`planning.md`, "Cycle findings"). Each names the sessions it read and
-  quotes their masked console. Older ones, from the factory's own loop, link
+  names another repository of the stack. Industry 1.x filed them, and 2.0
+  files none (`planning.md`, "Cycle findings"). Each names the sessions it
+  read and quotes their masked console. Older ones, from the factory's own loop, link
   whole logs and have named test files that do not exist
   (`test/docs_test.sh`); a docs-only change needs no test.
 

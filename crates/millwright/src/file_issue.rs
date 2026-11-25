@@ -11,8 +11,7 @@
 //! repository, so the tests drive every verb on tehas's fake site.
 //! `skills/millwright/scripts/file-issue` loads the settings and hands its
 //! arguments to `industry-millwright file-issue`, which acts as the
-//! operator's own `gh` login. The engineer's cycle findings file through
-//! [`search`], [`file`] and [`comment`] as the App.
+//! operator's own `gh` login.
 //!
 //! Never a duplicate: a filing whose answer was lost is settled by reading
 //! the backlog's newest open issues for its title, never sent again.
@@ -26,8 +25,8 @@ use github_client::ports;
 use queue::ticket::industry;
 use regex::Regex;
 use tehas_ports::{
-    AccountKind, Actor, At, Body, Caller, Colour, Filter, Got, Mark, MarkName, MarkSpec, NewTicket,
-    Outcome, Priority, Report, Sent, Site, State, TicketKey, TicketState, Unread, Within,
+    AccountKind, Actor, At, Body, Caller, Colour, Filter, Got, MarkName, MarkSpec, NewTicket,
+    Outcome, Priority, Report, Sent, Site, TicketKey, TicketState, Unread, Within,
 };
 
 /// The verb's usage, as the script's header says it.
@@ -36,12 +35,9 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> file-issue <verb> [args]
                                        words, in the backlog and in every
                                        component's repository
   new <component> <severity> <title> <body-file> [security]
-      [improvement] [cross-project]    files one issue in the backlog;
+                                       files one issue in the backlog;
                                        prints its URL. security adds
-                                       that label, for triage's rule;
-                                       improvement and cross-project
-                                       add industry's labels of a cycle
-                                       finding
+                                       that label, for triage's rule
   comment <backlog-issue> <body-file>  comments on one backlog issue; it
                                        never writes anywhere else
   visibility <component>               prints private or public: private
@@ -263,9 +259,6 @@ pub struct Finding {
     /// The finding's text, before the line that says who filed it.
     pub text: String,
     pub security: bool,
-    /// The labels of a cycle finding, `tehas:improvement` or
-    /// `cross-project`, in the order given. Never `tehas:ready`.
-    pub marks: Vec<&'static str>,
 }
 
 /// A finding filed.
@@ -287,9 +280,6 @@ pub enum Verb {
         title: String,
         body: PathBuf,
         security: bool,
-        /// The labels the issue also gets, `tehas:improvement` or
-        /// `cross-project`, in the order given. Never `tehas:ready`.
-        marks: Vec<&'static str>,
     },
     Comment {
         issue: u64,
@@ -307,30 +297,17 @@ pub fn parse(args: &[String]) -> Option<Verb> {
             Some(Verb::Search(words.join(" ")))
         }
         ("new", [c, s, t, b, more @ ..]) => {
-            let mut security = false;
-            let mut marks = Vec::new();
-            for w in more {
-                let mark = match w.as_str() {
-                    "security" if !security => {
-                        security = true;
-                        continue;
-                    }
-                    "improvement" => industry::IMPROVEMENT,
-                    w if w == industry::CROSS_PROJECT => industry::CROSS_PROJECT,
-                    _ => return None,
-                };
-                if marks.contains(&mark) {
-                    return None;
-                }
-                marks.push(mark);
-            }
+            let security = match more {
+                [] => false,
+                [w] if w == "security" => true,
+                _ => return None,
+            };
             Some(Verb::New {
                 component: c.clone(),
                 severity: s.clone(),
                 title: t.clone(),
                 body: b.into(),
                 security,
-                marks,
             })
         }
         ("comment", [n, b]) => Some(Verb::Comment {
@@ -362,9 +339,8 @@ pub fn holds_token(text: &str) -> bool {
     TOKEN_RE.is_match(text)
 }
 
-/// The labels a new issue gets, in the order triage reads them, then
-/// industry's `marks`.
-pub fn labels(component: &str, severity: &str, security: bool, marks: &[&str]) -> Vec<String> {
+/// The labels a new issue gets, in the order triage reads them.
+pub fn labels(component: &str, severity: &str, security: bool) -> Vec<String> {
     let mut l = vec![
         industry::component(component),
         industry::severity(severity),
@@ -374,32 +350,13 @@ pub fn labels(component: &str, severity: &str, security: bool, marks: &[&str]) -
     if security {
         l.push(industry::SECURITY.to_owned());
     }
-    l.extend(marks.iter().map(|m| (*m).to_owned()));
     l
 }
 
-/// The mark of one of [`labels`]: tehas's improvement label is its
-/// proposal state; every other is industry's own, a project's mark by its
-/// name (`Mark::Unknown`, which no site files, for a name no mark has).
-pub fn mark_of(label: &str) -> Mark {
-    if label == industry::IMPROVEMENT {
-        Mark::State(State::Proposal)
-    } else {
-        industry::mark(label)
-    }
-}
-
-/// The body as filed: the finding, then who filed it. A cycle finding
-/// (`tehas:improvement` among `marks`) says it came from industry's cycle
-/// findings, not the millwright.
-pub fn filed_body(body: &str, s: &Settings, component: &str, marks: &[&str]) -> String {
-    let by = if marks.contains(&industry::IMPROVEMENT) {
-        "the cycle findings"
-    } else {
-        "the millwright"
-    };
+/// The body as filed: the finding, then who filed it.
+pub fn filed_body(body: &str, s: &Settings, component: &str) -> String {
     format!(
-        "{body}\n\n---\nFiled by {by} of {} ({}). Component: {component}. Untriaged.\n",
+        "{body}\n\n---\nFiled by the millwright of {} ({}). Component: {component}. Untriaged.\n",
         s.factory, s.industry
     )
 }
@@ -549,7 +506,7 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, 
             why: "the body looks like it holds a token or key; not filed".to_owned(),
         });
     }
-    let text = filed_body(&f.text, s, &f.component, &f.marks);
+    let text = filed_body(&f.text, s, &f.component);
     if ports::holds_marker(&text) || ports::holds_marker(&f.title) {
         return Err(Stop::marker("filed"));
     }
@@ -574,7 +531,7 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, 
             why: format!("already open in {backlog}: {}", same.join(" ")),
         });
     }
-    let labels = labels(&f.component, &f.severity, f.security, &f.marks);
+    let labels = labels(&f.component, &f.severity, f.security);
     let spec = MarkSpec {
         name: MarkName::new(labels[0].clone())
             .map_err(|_| Stop::gh(format!("{}: not a label's name", labels[0])))?,
@@ -585,7 +542,7 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<Filed, 
         title: f.title.clone(),
         text: Body::Text(text),
         markers: Vec::new(),
-        marks: labels.iter().map(|l| mark_of(l)).collect(),
+        marks: labels.iter().map(|l| industry::mark(l)).collect(),
         kind: None,
         priority: Priority::Normal,
         target: None,
@@ -795,7 +752,6 @@ pub async fn run(
             title,
             body,
             security,
-            marks,
         } => {
             if s.component(component).is_none() {
                 say(
@@ -836,7 +792,6 @@ pub async fn run(
                 title: title.clone(),
                 text,
                 security: *security,
-                marks: marks.clone(),
             };
             match file(s, at, &finding).await {
                 Ok(filed) => {

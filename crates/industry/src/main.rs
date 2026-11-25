@@ -20,7 +20,7 @@ use settings::{Backend, Settings};
 // One literal, as the surface generator reads it: its label placeholders
 // are filled where it is printed.
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR] [--once]
-       industry status --state DIR [--records FILE] [--engineer DIR] [--json | --line]
+       industry status --state DIR [--records FILE] [--json | --line]
        industry factory create <project> --repo DIR --secrets DIR
        industry factory upgrade <project> --repo DIR --secrets DIR [--tag vX.Y.Z] [--no-drain]
        industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
@@ -45,7 +45,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry workshop create --repo DIR --secrets DIR [--skills DIR]
        industry concierge create --repo DIR --secrets DIR
        industry concierge status
-       industry engineer scores [--factory <project>] [--rubric NAME] [--engineer DIR]
        industry wizard create --repo DIR --secrets DIR
        industry obeya create --repo DIR --secrets DIR
        industry remanufacture count <project> --repo DIR --clone DIR [--state DIR] [--json]
@@ -63,10 +62,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   gateway's token totals per factory, pool and model for
                   today and this hour. With --line, only the line's record
                   of each factory's last millwright pass, as one Markdown
-                  table. With [engineer] in the settings it also counts the
-                  cycles of the engineer's store (--engineer): how many wait
-                  for their factory or to be scored, are scored, unscored or
-                  too old, and each factory its cycles wait on, since when
+                  table
   factory create  make the factory's machine, or bring it up to date: the
                   container, tehas from its signed release at the factory's
                   tag (or from a checkout, with [backend] platform), its
@@ -275,14 +271,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   or a release key missing or malformed exit 78 before any
                   machine is touched or anything downloaded; a release that
                   is not signed with that key exits 1. Safe to run again
-  engineer scores per factory and rubric, from the engineer's store
-                  (--engineer), the pass rate and mean score of each week's
-                  checked scores, with the disputed and unscored counted
-                  beside them, and the context (the factory's tehas tag, the
-                  industry release, the skills and settings commits, its
-                  MW_TRAITS) marked in the week it changed. A changed rubric
-                  starts a new series. Read only; a store that is not there
-                  or does not read exits 1
   concierge status
                   each factory's counts for today and yesterday and its gate,
                   as JSON from industry-concierge stats, run in the container
@@ -342,8 +330,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   600: industry.env for every factory, and <project>.env for
                   one, whose names win. Together they become the factory's
                   ~/.config/tehas/env
-  --engineer      the engineer's state directory, which holds its store
-                  (default /var/lib/industry-engineer)
   --once          one turn, then exit
   --json          the view of the snapshot, version 1 under \"api\"
                   (api/status.schema.json), with the same totals under
@@ -383,14 +369,8 @@ enum Args {
     Status {
         state: PathBuf,
         records: Option<PathBuf>,
-        engineer: PathBuf,
         json: bool,
         line: bool,
-    },
-    EngineerScores {
-        factory: Option<String>,
-        rubric: Option<String>,
-        engineer: PathBuf,
     },
     Millwright {
         repo: PathBuf,
@@ -464,12 +444,10 @@ fn args() -> Option<Args> {
         "loop" => None,
         "status" => {
             let (mut state, mut records, mut json, mut line) = (None, None, false, false);
-            let mut engineer = PathBuf::from(engineer::STATE);
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--state" => state = Some(PathBuf::from(it.next()?)),
                     "--records" => records = Some(PathBuf::from(it.next()?)),
-                    "--engineer" => engineer = PathBuf::from(it.next()?),
                     "--json" => json = true,
                     "--line" => line = true,
                     _ => return None,
@@ -482,26 +460,8 @@ fn args() -> Option<Args> {
             return Some(Args::Status {
                 state: state?,
                 records,
-                engineer,
                 json,
                 line,
-            });
-        }
-        "engineer" if it.next().as_deref() == Some("scores") => {
-            let (mut factory, mut rubric) = (None, None);
-            let mut engineer = PathBuf::from(engineer::STATE);
-            while let Some(a) = it.next() {
-                match a.as_str() {
-                    "--factory" => factory = Some(it.next()?),
-                    "--rubric" => rubric = Some(it.next()?),
-                    "--engineer" => engineer = PathBuf::from(it.next()?),
-                    _ => return None,
-                }
-            }
-            return Some(Args::EngineerScores {
-                factory,
-                rubric,
-                engineer,
             });
         }
         "millwright" => {
@@ -869,15 +829,9 @@ async fn main() -> ExitCode {
         Args::Status {
             state,
             records,
-            engineer,
             json,
             line: false,
-        } => status(&state, records.as_deref(), &engineer, json),
-        Args::EngineerScores {
-            factory,
-            rubric,
-            engineer,
-        } => engineer_scores(factory.as_deref(), rubric.as_deref(), &engineer),
+        } => status(&state, records.as_deref(), json),
         Args::Millwright {
             repo,
             state,
@@ -2161,7 +2115,7 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &settings::edit::FactoryChang
 /// missing are not totals of zero. The clock is read once, so the age of the
 /// snapshot, the day and the hour of the totals are one instant. The two
 /// views are put together here, so `status` stays the snapshot's own view.
-fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> ExitCode {
+fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
     let snapshot = match industry_loop::load_status(state) {
         Ok(s) => s,
         Err(e) => {
@@ -2194,84 +2148,10 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
     let text = if json {
         json_value(&view, totals.as_ref())
     } else {
-        let mut text = industry_loop::status::render(&view, t, totals.as_ref());
-        let factories: Vec<String> = view
-            .pools
-            .iter()
-            .flat_map(|p| &p.factories)
-            .map(|f| f.name.clone())
-            .collect();
-        for line in scoring_lines(&view.features, engineer, &factories) {
-            text.push('\n');
-            text.push_str(&line);
-        }
-        text
+        industry_loop::status::render(&view, t, totals.as_ref())
     };
     println!("{text}");
     ExitCode::SUCCESS
-}
-
-/// What `industry status` says of cycle scoring: whether the settings the
-/// loop last read set it up, and the counts of the engineer's store. A store
-/// that does not read says so rather than counting nothing. A snapshot from
-/// before the loop named its features says nothing. Cycle findings follow:
-/// the last pass of each factory, and the factories with none.
-fn scoring_lines(features: &[String], engineer: &Path, factories: &[String]) -> Vec<String> {
-    if features.is_empty() {
-        return Vec::new();
-    }
-    if !features.iter().any(|f| f == "engineer") {
-        return vec![
-            "scoring: not set up: no [engineer] in industry.toml".to_owned(),
-            "findings: not set up: no [engineer] in industry.toml, so no factory has cycle findings"
-                .to_owned(),
-        ];
-    }
-    let path = engineer.join(engineer::STORE);
-    if !path.exists() {
-        return vec![format!(
-            "scoring: set up, but {} is not there: has industry-engineer run?",
-            path.display()
-        )];
-    }
-    let store = match engineer::store::Store::open_read(&path) {
-        Ok(s) => s,
-        Err(e) => return vec![format!("scoring: the store did not read: {e}")],
-    };
-    let mut out = match store.status_counts() {
-        Ok(c) => engineer::report::status_lines(&c),
-        Err(e) => vec![format!("scoring: the store did not read: {e}")],
-    };
-    match store.findings_passes() {
-        Ok(p) => out.extend(engineer::report::findings_lines(&p, factories)),
-        Err(e) => out.push(format!("findings: the store did not read: {e}")),
-    }
-    out
-}
-
-/// `industry engineer scores`: the weekly trend of the engineer's store.
-fn engineer_scores(factory: Option<&str>, rubric: Option<&str>, engineer: &Path) -> ExitCode {
-    let path = engineer.join(engineer::STORE);
-    if !path.exists() {
-        log(&format!(
-            "{}: not there: has industry-engineer run here?",
-            path.display()
-        ));
-        return ExitCode::from(1);
-    }
-    match engineer::store::Store::open_read(&path).and_then(|s| s.score_rows(factory, rubric)) {
-        Ok(rows) => {
-            print!(
-                "{}",
-                engineer::report::render(&engineer::report::trend(&rows))
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            log(&e);
-            ExitCode::from(1)
-        }
-    }
 }
 
 /// `industry status --line`: the line's record of each factory of

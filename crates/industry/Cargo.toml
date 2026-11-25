@@ -12,9 +12,6 @@ millwright = { path = "../millwright" }
 # The loop: one turn, its files, the status, the alerts, the liveness
 # check, the line, the reviews read and the usage totals.
 industry-loop = { path = "../industry-loop" }
-# `industry engineer scores` and the scoring counts of `industry status`
-# read the engineer's store through its library.
-engineer = { path = "../engineer" }
 factory-api = { path = "../factory-api" }
 net = { path = "../net" }
 # `industry fleet`: the host side of industry-fleet's unlock and status.
@@ -53,8 +50,6 @@ tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
 # The gateway's records, which the gate's tests write.
 gateway = { path = "../gateway" }
-# The engineer's store, which a status test writes.
-rusqlite.workspace = true
 
 [lints]
 workspace = true

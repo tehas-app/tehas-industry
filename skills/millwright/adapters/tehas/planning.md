@@ -1,6 +1,6 @@
 # tehas: the planner and cycle findings
 
-How to plan a split or a new issue with `tehas:plan`, and what industry's cycle findings file. Read by `millwright-shape`.
+How to plan a split or a new issue with `tehas:plan`, and the cycle findings left in the backlog. Read by `millwright-shape`.
 
 ## Planning a split or a new issue
 
@@ -114,14 +114,10 @@ number of **File this plan** on the draft, or reply with what to change.
 
 ## Cycle findings
 
-`tehas:improvement` issues in the backlog, filed by industry's engineer
-(`industry-engineer`, cycle findings) from the cycles that parked or failed:
-it reads each through the factory API (the session list, the session and its
-masked console), never the factory's files, and files at most three a pass.
-The body ends "Filed by the cycle findings of <factory>". It runs only while
-the factory's own improvement loop is held (a limit with plan off), so the
-two never file side by side. `industry status` shows each factory's last
-pass, and why it held.
+`tehas:improvement` issues in the backlog, filed by industry 1.x from the
+cycles that parked or failed. Their body ends "Filed by the cycle findings
+of <factory>". Industry 2.0 files none, and tehas has no improvement loop of
+its own, so no new ones come.
 
 `cross-project` on one means its text names another repository of the stack.
 Industry's queue holds an issue that carries both labels, and the millwright

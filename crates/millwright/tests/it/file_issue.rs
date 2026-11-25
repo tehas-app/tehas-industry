@@ -18,7 +18,7 @@ use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
     Actor, At, BlueprintWrites, Blueprints, Board, Body, Caller, CloseReason, CodeHost,
     CodeHostWrites, Colour, Got, Identity, Mark, MarkName, MarkSpec, MeterRow, Outcome, Passing,
-    Realm, Scope, Sent, Site, State, TicketKey, TicketWrites, Tickets, Write,
+    Realm, Scope, Sent, Site, TicketKey, TicketWrites, Tickets, Write,
 };
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake, Seen};
@@ -398,31 +398,12 @@ fn parse_takes_the_scripts_shapes() {
             title: "t".into(),
             body: "b.md".into(),
             security: true,
-            marks: vec![],
-        })
-    );
-    assert_eq!(
-        file_issue::parse(&a(&[
-            "new",
-            "c",
-            "low",
-            "t",
-            "b.md",
-            "improvement",
-            "cross-project"
-        ])),
-        Some(Verb::New {
-            component: "c".into(),
-            severity: "low".into(),
-            title: "t".into(),
-            body: "b.md".into(),
-            security: false,
-            marks: vec!["tehas:improvement", "cross-project"],
         })
     );
     for bad in [
-        &["new", "c", "low", "t", "b.md", "improvement", "improvement"][..],
-        &["new", "c", "low", "t", "b.md", "security", "security"],
+        &["new", "c", "low", "t", "b.md", "security", "security"][..],
+        &["new", "c", "low", "t", "b.md", "improvement"],
+        &["new", "c", "low", "t", "b.md", "cross-project"],
         &["new", "c", "low", "t", "b.md", "ready"],
         &["new", "c", "low", "t", "b.md", "tehas:ready"],
     ] {
@@ -510,7 +491,7 @@ impl Sites {
         }
     }
 
-    /// As the App's agent, as the engineer files, at `now`.
+    /// As the App's agent, at `now`.
     fn by_app(mut self, now: At) -> Sites {
         self.actor = Actor::Ours(Scope::Agent);
         self.now = now;
@@ -699,27 +680,11 @@ async fn new_files_in_the_backlog_with_its_labels_after_its_component_s_colour()
     );
     assert!(made[0].markers.is_empty() && made[0].kind.is_none() && made[0].parent.is_none());
 
-    // security after untriaged; a cycle finding with tehas's improvement
-    // mark and industry's own, and says who filed it.
+    // security after untriaged.
     let (code, _, err) = run(
         &at,
         &dir,
         &["new", "comp-a", "high", "t3", "BODY", "security"],
-    )
-    .await;
-    assert_eq!(code, 0, "{err}");
-    let (code, _, err) = run(
-        &at,
-        &dir,
-        &[
-            "new",
-            "comp-a",
-            "low",
-            "t4",
-            "BODY",
-            "improvement",
-            "cross-project",
-        ],
     )
     .await;
     assert_eq!(code, 0, "{err}");
@@ -728,18 +693,6 @@ async fn new_files_in_the_backlog_with_its_labels_after_its_component_s_colour()
         made[1].marks[3..],
         [project("untriaged"), project("security")]
     );
-    assert_eq!(
-        made[2].marks[3..],
-        [
-            project("untriaged"),
-            Mark::State(State::Proposal),
-            project("cross-project"),
-        ]
-    );
-    let Body::Text(text) = &made[2].text else {
-        panic!("a summed text")
-    };
-    assert!(text.contains("Filed by the cycle findings of f1"), "{text}");
     // Each filing put its component's colour back before it filed: a
     // label recoloured on the site is recoloured again.
     let ensured: Vec<Write> = writes(&w)
@@ -750,7 +703,6 @@ async fn new_files_in_the_backlog_with_its_labels_after_its_component_s_colour()
         ensured,
         [
             Write::EnsureMark(component_spec("comp-b")),
-            Write::EnsureMark(component_spec("comp-a")),
             Write::EnsureMark(component_spec("comp-a")),
         ]
     );
@@ -965,14 +917,13 @@ async fn a_body_or_title_with_a_marker_is_refused_before_any_request() {
         assert_eq!(code, file_issue::MARKER, "{args:?}: {err}");
         assert!(err.contains("holds a marker"), "{err}");
     }
-    // The library's own route, as the engineer files, refuses it too.
+    // The library's own route refuses it too.
     let finding = file_issue::Finding {
         component: "comp-a".to_owned(),
         severity: "high".to_owned(),
         title: "t".to_owned(),
         text: format!("a finding\n{marker}"),
         security: false,
-        marks: Vec::new(),
     };
     let stop = file_issue::file(&settings(), &at, &finding)
         .await

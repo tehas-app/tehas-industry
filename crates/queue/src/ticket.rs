@@ -48,8 +48,8 @@ pub mod label {
     pub const REFRESHING: &str = "tehas:refreshing";
     pub const EPIC: &str = "epic";
     pub const FINISH: &str = "tehas:finish";
-    /// A finding of industry's cycle findings, filed in the backlog. tehas
-    /// lists it since v1.0.0-beta.7.
+    /// A cycle finding in the backlog, tehas's proposal state. tehas lists
+    /// it since v1.0.0-beta.7; industry files none of its own since 2.0.
     pub const IMPROVEMENT: &str = "tehas:improvement";
 
     // NAMED comes from one list of the consts, so a name cannot be paired
@@ -248,9 +248,6 @@ pub mod label {
 pub mod industry {
     use tehas_ports::{Mark, MarkName, State};
 
-    /// A finding of industry's cycle findings, filed in the backlog. tehas
-    /// lists the label itself now, so it is named once, in [`label`].
-    pub use super::label::IMPROVEMENT;
     /// A finding whose text names another repository of the stack.
     pub const CROSS_PROJECT: &str = "cross-project";
 

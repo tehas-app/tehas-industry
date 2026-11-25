@@ -5,8 +5,6 @@
 
 use tehas_ports::Caller;
 
-/// The engineer's pass: merged changes, scores and findings.
-pub const ENGINEER: Caller = Caller::new("engineer.pass");
 /// The millwright's pass over a factory's queue and stopped runs.
 pub const MILLWRIGHT: Caller = Caller::new("millwright.pass");
 /// The millwright's `file-issue`: a finding searched for, filed or
@@ -63,7 +61,6 @@ pub const HOST: Caller = Caller::new("industry-host.command");
 
 /// Every caller name, for the test that keeps them apart.
 pub(crate) const ALL: &[Caller] = &[
-    ENGINEER,
     MILLWRIGHT,
     FILE_ISSUE,
     MILLWRIGHT_RELEASE,

@@ -9,7 +9,7 @@ pull requests out, cycles run by pi-rukas in a container). Read with
 The rest of the tehas half is in files of their own, read when the work needs them:
 
 - `writing-issues.md`: what a cycle reads from an issue, how to write one it can finish, and resume notes.
-- `planning.md`: planning a split or a new issue with `tehas:plan`, and industry's cycle findings.
+- `planning.md`: planning a split or a new issue with `tehas:plan`, and the cycle findings left in the backlog.
 - `causes.md`: telling the causes of a stop apart (with `parks.md`, the caps seen).
 - `releases.md`: the eras by image, and tagging and deploying a release.
 - `triage.md`: where each verdict of the backlog's triage goes, and stuck pull requests.
