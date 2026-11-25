@@ -598,7 +598,11 @@ fn developer(args: &[String]) -> Option<ExitCode> {
 /// accepted and 2.0 removes loads with a note, and the rewrite changes no
 /// key of industry.toml or factory.toml: it drops a factory's setting under
 /// millwright's old name, which tehas refuses, and moves the app's ID, which
-/// [`unmoved_app_id`] requires before such an upgrade.
+/// [`unmoved_app_id`] requires before such an upgrade. The check passes a
+/// line under millwright's old name as one the rewrite drops (`cargo xtask
+/// config-check` says it as a `changed` line), but a 1.0.x upgrade leaves it
+/// in place and tehas 2.0 refuses it. So such a line must leave
+/// instance.env before a factory moves to tehas 2.0.
 fn check_settings(args: &[String]) -> Option<ExitCode> {
     let (mut dir, mut secrets) = (None, None);
     let mut it = args.iter();

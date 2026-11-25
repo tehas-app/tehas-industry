@@ -2187,82 +2187,79 @@ impl std::error::Error for Problems {}
 /// read, and the load says it is ignored (owner, 2026-11-25: through 2.x a
 /// removed setting is ignored, not refused). Its field is named `gone_<key>`
 /// with the key as its serde name, so the names of the fields 2.0 removed
-/// stay retired, and the surface generator leaves the field out.
+/// stay retired, and the surface generator leaves the field out. No code
+/// reads the field, so each says so to the dead code lint. Each file
+/// struct with such a field has a table of its keys beside it, which owns
+/// their notes; serde cannot take a field's name from a const, so a unit
+/// test holds each table to its struct's `Gone` fields.
 type Gone = Option<serde::de::IgnoredAny>;
+
+/// An ignored key and why, the end of its note after "since". A key at the
+/// top of a file is a table, so it is written as 1.0 wrote its header.
+type Ignored = (&'static str, &'static str);
+
+/// A file's tables of ignored keys, each by the section it is under.
+type IgnoredIn = [(&'static str, &'static [Ignored])];
 
 /// The end of each ignored key's note: a 1.0.x host that shares the
 /// settings repository may still read the key.
 const IGNORED_TAIL: &str =
     "take it out of the settings repository once no host that shares it runs industry 1.0.x";
 
-/// The notes of industry.toml's ignored keys, one per key it holds, in the
-/// order of the file structs.
-fn ignored_notes(file: &IndustryFile) -> Vec<String> {
-    let disk = file.disk.as_ref();
-    let workshop = file.workshop.as_ref();
-    let limits = file.concierge.as_ref().and_then(|c| c.limits.as_ref());
-    [
-        (
-            file.gone_mcp.is_some(),
-            "[mcp] is ignored, since 2.0 has no MCP server of industry's own; a secret its \
-             key_env named other than INDUSTRY_GATEWAY_KEY_MCP_CALLER is unset by hand",
-        ),
-        (
-            file.gone_app.is_some(),
-            "[[app]] is ignored, since industry deploys no apps",
-        ),
-        (
-            disk.is_some_and(|d| d.gone_pause_above.is_some()),
-            "[disk] pause_above is ignored, since 2.0 has no pause step and on a low disk the \
-             factory's own cycle stop acts",
-        ),
-        (
-            disk.is_some_and(|d| d.gone_pause_undo.is_some()),
-            "[disk] pause_undo is ignored, since 2.0 has no pause step and on a low disk the \
-             factory's own cycle stop acts",
-        ),
-        (
-            disk.is_some_and(|d| d.gone_pause_free_bytes.is_some()),
-            "[disk] pause_free_bytes is ignored, since 2.0 has no pause step and on a low disk \
-             the factory's own cycle stop acts",
-        ),
-        (
-            workshop.is_some_and(|w| w.gone_host_label.is_some()),
-            "[workshop] host_label is ignored, since every factory's host site is \
-             <factory>-host.<suffix>",
-        ),
-        (
-            workshop.is_some_and(|w| w.gone_terminal_chat.is_some()),
-            "[workshop] terminal_chat is ignored, since 2.0 has no terminal chat; where it was \
-             true, no terminal signs in to a factory's site any more",
-        ),
-        (
-            limits.is_some_and(|l| l.gone_filed_per_day.is_some()),
-            "[concierge.limits] filed_per_day is ignored, since the ticket wizard files issues \
-             under [wizard.limits]",
-        ),
-    ]
-    .into_iter()
-    .filter(|(held, _)| *held)
-    .map(|(_, why)| format!("industry.toml: {why}; {IGNORED_TAIL}"))
-    .collect()
+/// industry.toml's tables of ignored keys, by the section each is under, in
+/// the order of the file structs.
+const INDUSTRY_IGNORED: [(&str, &[Ignored]); 4] = [
+    ("", &INDUSTRY_FILE_GONE),
+    ("disk", &DISK_FILE_GONE),
+    ("workshop", &WORKSHOP_FILE_GONE),
+    ("concierge.limits", &LIMITS_FILE_GONE),
+];
+
+/// A factory's factory.toml's tables of ignored keys, as
+/// [`INDUSTRY_IGNORED`].
+const FACTORY_IGNORED: [(&str, &[Ignored]); 1] = [("workshop", &FACTORY_WORKSHOP_FILE_GONE)];
+
+/// The notes of the ignored keys `text` holds, one per key, whatever its
+/// value: the load reads none of it. `file` names the file in each note.
+/// `text` has parsed into its file struct already, so it is TOML.
+fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
+    let Ok(top) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    for (section, keys) in tables {
+        let mut at = Some(&top);
+        for part in section.split('.').filter(|p| !p.is_empty()) {
+            at = at.and_then(|t| t.get(part)).and_then(|v| v.as_table());
+        }
+        let Some(at) = at else { continue };
+        for (key, why) in keys.iter() {
+            let name = key.trim_matches(['[', ']']);
+            if !at.contains_key(name) {
+                continue;
+            }
+            let label = if section.is_empty() {
+                (*key).to_owned()
+            } else {
+                format!("[{section}] {key}")
+            };
+            notes.push(format!(
+                "{file}: {label} is ignored, since {why}; {IGNORED_TAIL}"
+            ));
+        }
+    }
+    notes
 }
 
-/// The notes of a factory's factory.toml's ignored keys, as
-/// [`ignored_notes`]; `at` is the factory's directory in the tree.
-fn factory_ignored_notes(at: &str, file: &FactoryFile) -> Vec<String> {
-    let workshop = file.workshop.as_ref();
-    [(
-        workshop.is_some_and(|w| w.gone_retract_links.is_some()),
-        "[workshop] retract_links is ignored, since the workshop always retracts a \"blocked \
-         by\" link its app wrote that no blocked marker names; where it was false, those links \
-         are now retracted",
-    )]
-    .into_iter()
-    .filter(|(held, _)| *held)
-    .map(|(_, why)| format!("{at}/factory.toml: {why}; {IGNORED_TAIL}"))
-    .collect()
-}
+/// `IndustryFile`'s ignored keys.
+const INDUSTRY_FILE_GONE: [Ignored; 2] = [
+    (
+        "[mcp]",
+        "2.0 has no MCP server of industry's own; a secret its key_env named other than \
+         INDUSTRY_GATEWAY_KEY_MCP_CALLER is unset by hand",
+    ),
+    ("[[app]]", "industry deploys no apps"),
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2293,10 +2290,12 @@ struct IndustryFile {
     #[serde(rename = "skills", default)]
     skills: Vec<SkillsFile>,
     /// Industry's own MCP server's table (#1605).
-    #[serde(rename = "mcp", default)]
+    #[serde(rename = "mcp")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_mcp: Gone,
     /// Epic #415's apps, `[[app]]` or `app = []` (#1668).
-    #[serde(rename = "app", default)]
+    #[serde(rename = "app")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_app: Gone,
 }
 
@@ -2347,13 +2346,26 @@ struct DiskFile {
     hold_undo: Option<u8>,
     hold_free_bytes: Option<u64>,
     /// The pause step's keys (#828, #1723).
-    #[serde(rename = "pause_above", default)]
+    #[serde(rename = "pause_above")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_pause_above: Gone,
-    #[serde(rename = "pause_undo", default)]
+    #[serde(rename = "pause_undo")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_pause_undo: Gone,
-    #[serde(rename = "pause_free_bytes", default)]
+    #[serde(rename = "pause_free_bytes")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_pause_free_bytes: Gone,
 }
+
+/// Why each pause key is ignored: the three share it.
+const PAUSE_WHY: &str = "2.0 has no pause step and on a low disk the factory's own cycle stop acts";
+
+/// `DiskFile`'s ignored keys.
+const DISK_FILE_GONE: [Ignored; 3] = [
+    ("pause_above", PAUSE_WHY),
+    ("pause_undo", PAUSE_WHY),
+    ("pause_free_bytes", PAUSE_WHY),
+];
 
 /// `[patrol]` as written: `targets` and `toolchain`, which [`patrol`]
 /// checks.
@@ -2404,12 +2416,27 @@ struct WorkshopFile {
     #[serde(default)]
     senders: BTreeMap<String, SenderFile>,
     /// The host site's label end, fixed as `-host` (#1401, #1723).
-    #[serde(rename = "host_label", default)]
+    #[serde(rename = "host_label")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_host_label: Gone,
     /// The terminal chat experiment (#1671).
-    #[serde(rename = "terminal_chat", default)]
+    #[serde(rename = "terminal_chat")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_terminal_chat: Gone,
 }
+
+/// `WorkshopFile`'s ignored keys.
+const WORKSHOP_FILE_GONE: [Ignored; 2] = [
+    (
+        "host_label",
+        "every factory's host site is <factory>-host.<suffix>",
+    ),
+    (
+        "terminal_chat",
+        "2.0 has no terminal chat; where it was true, no terminal signs in to a factory's site \
+         any more",
+    ),
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2502,9 +2529,16 @@ struct LimitsFile {
     conversations_per_day: Option<u32>,
     messages_per_conversation: Option<u32>,
     /// The concierge's filings, which the ticket wizard took over (#1619).
-    #[serde(rename = "filed_per_day", default)]
+    #[serde(rename = "filed_per_day")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_filed_per_day: Gone,
 }
+
+/// `LimitsFile`'s ignored keys.
+const LIMITS_FILE_GONE: [Ignored; 1] = [(
+    "filed_per_day",
+    "the ticket wizard files issues under [wizard.limits]",
+)];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2625,9 +2659,17 @@ struct FactoryWorkshopFile {
     obeya: Option<bool>,
     milestones: Option<String>,
     /// The hold-off of the app's link retraction (#1622).
-    #[serde(rename = "retract_links", default)]
+    #[serde(rename = "retract_links")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_retract_links: Gone,
 }
+
+/// `FactoryWorkshopFile`'s ignored keys.
+const FACTORY_WORKSHOP_FILE_GONE: [Ignored; 1] = [(
+    "retract_links",
+    "the workshop always retracts a \"blocked by\" link its app wrote that no blocked marker \
+     names; where it was false, those links are now retracted",
+)];
 
 /// A `[budget]` table, in a pool or in a factory. Both keys are optional so
 /// that a good table can say what it is malformed about; the pair is
@@ -3542,7 +3584,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         Ok(f) => f,
         Err(e) => return Err(Problems(vec![format!("industry.toml: {e}")])),
     };
-    let ignored = ignored_notes(&file);
+    let ignored = ignored_notes("industry.toml", &text, &INDUSTRY_IGNORED);
 
     let backend = match file.backend {
         None => {
@@ -4342,15 +4384,16 @@ fn factory(
         }
     }
 
-    let file: Option<FactoryFile> = text("factory.toml", &mut problems).and_then(|t| {
-        toml::from_str(&t)
-            .map_err(|e| problems.push(format!("{at}/factory.toml: {e}")))
-            .ok()
-    });
+    let Some(raw) = text("factory.toml", &mut problems) else {
+        return Err(problems);
+    };
+    let file: Option<FactoryFile> = toml::from_str(&raw)
+        .map_err(|e| problems.push(format!("{at}/factory.toml: {e}")))
+        .ok();
     let Some(file) = file else {
         return Err(problems);
     };
-    let ignored = factory_ignored_notes(at, &file);
+    let ignored = ignored_notes(&format!("{at}/factory.toml"), &raw, &FACTORY_IGNORED);
     if !is_tag(&file.tag) {
         problems.push(format!(
             "{at}/factory.toml: tag {:?} is not a release tag (vX.Y.Z)",

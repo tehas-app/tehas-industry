@@ -1958,6 +1958,12 @@ ignored key and an ignored key in a table that never had it are still
 refused with 78 as unknown keys. The ignored keys are not on the surface,
 as 1.0's ignored keys were not.
 
+Two things follow from how they load. serde's message for an unknown key
+lists the keys its table expects, and the ignored keys are among them, so
+the message for a typo may name an ignored key. And nothing in an ignored
+key is checked, not even its shape: `app = 5` loads with the `[[app]]`
+note, as `[[app]]` and `app = []` do.
+
 `industry upgrade` no longer edits `industry.toml` or `factory.toml` for
 them. Its one change there is the move of `INDUSTRY_GITHUB_APP_ID` into
 `[github] app_id`. In a factory's `instance.env` it keeps every line tehas
