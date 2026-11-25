@@ -259,9 +259,9 @@ pub struct Status {
     #[serde(default)]
     pub versions: Option<Versions>,
     /// The planning turns running now, from tehas v0.25.0. Empty from an
-    /// older tehas. An item that does not read is left out, as tehas leaves
-    /// out a field it does not know: it is shown to a person, and a damaged
-    /// one must not cost the loop the factory.
+    /// older tehas, which leaves the field out. An item that does not read
+    /// makes the status unreadable, as a list with it left out would say
+    /// fewer turns run than do.
     #[serde(default, deserialize_with = "readable_items")]
     pub planning: Vec<Planning>,
     /// The start order the factory holds, from tehas v0.29.0 (feature
@@ -606,18 +606,24 @@ fn count_needed<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     count(d)?.ok_or_else(|| serde::de::Error::custom("not a count from 1"))
 }
 
-/// The items of a list that read as `T`; an item that does not is left out,
-/// and a list that is not one is empty.
+/// A list whose every item reads as `T`. An item that does not, or a value
+/// that is not a list, null among them, makes the whole answer unreadable:
+/// a list with an item left out would pass for the factory's whole answer.
+/// A field left out is the caller's `#[serde(default)]`, never this.
 fn readable_items<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::Array(items)) => items
-            .into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect(),
-        _ => Vec::new(),
-    })
+    let Value::Array(items) = Value::deserialize(d)? else {
+        return Err(serde::de::Error::custom("not a list"));
+    };
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| {
+            serde_json::from_value(v)
+                .map_err(|e| serde::de::Error::custom(format!("item {i} does not read: {e}")))
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -1333,8 +1339,9 @@ impl RefreshAsk {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct History {
     pub(crate) api: V1,
-    /// A line that does not read is left out, as tehas leaves out a line of
-    /// its store it cannot read.
+    /// tehas leaves out a line of its store it cannot read. A line it
+    /// prints that does not read here makes the history unreadable, so a
+    /// reader holding a cursor never moves it past a line it did not see.
     #[serde(rename = "runs", deserialize_with = "readable_items")]
     pub cycles: Vec<Cycle>,
     #[serde(default)]

@@ -2091,6 +2091,25 @@ with the millwright-audit skill's patrol step. No `factory-api` item
 changes, so the end-to-end tests are not affected. The distinctive names
 are in `retired.names`.
 
+### A list in a factory's answer reads whole or not at all
+
+factory-api read a list in a factory's answer item by item and left out
+an item that did not read; a value that was not a list read as empty. A
+damaged answer passed for a shorter whole one. Now one item that does
+not read, or a value that is not a list (null among them), makes the
+whole answer unreadable, in the error its reader already has for one. A
+list the answer leaves out reads as empty, as before, where the field
+may be left out.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `tehas status --json`'s `planning` | behaviour | `Status::parse` fails, so `Output::status` does: the loop, the millwright and the workshop's progress line read the factory's status as not read. Left out, as by a tehas before v0.25.0, it is empty |
+| `tehas history --json`'s `runs` | behaviour | `History::parse` fails and `Factory::history_read` is `HistoryFailure::Unreadable`: the loop says the history is not read and keeps its cursor, so no line is passed over; `eras` exits 1. `runs` left out fails, as before |
+| `factory_status`'s `cycles`, and `StatusLines`' `cycles` and `planning` | behaviour | `mcp::Status::read` and `StatusLines::read` fail with `factory_status: ...`. A health page with no cycles check gives no `cycles`, which reads as none |
+
+No public name or signature of `factory-api` changes. The end-to-end
+tests use none of these readers.
+
 ### Decided, and not made yet
 
 These are decided for 2.0. The pull request that makes each one removes

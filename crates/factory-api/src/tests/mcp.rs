@@ -25,7 +25,7 @@ fn a_status_reads_its_fields() {
         "repo": "acme/tehas", "limit": {"state": "lasts"},
         "queue": {"inLine": [3, 4], "building": 1, "review": 0},
         "cycles": [{"issue": 7, "running": true, "status": "running", "step": "build",
-                    "startedAt": "2026-11-08T10:00:00Z", "time": "2026-11-08T10:05:00Z"}, 5],
+                    "startedAt": "2026-11-08T10:00:00Z", "time": "2026-11-08T10:05:00Z"}],
         "demand": {"waiting": 2, "oldest": "2026-11-08T09:00:00Z"},
         "platform": {"commit": "abc"},
     }))
@@ -36,11 +36,7 @@ fn a_status_reads_its_fields() {
     assert_eq!(s.queue.in_line, Some(2));
     assert_eq!(s.queue.building, Some(1));
     assert_eq!(s.demand.waiting, Some(2));
-    assert_eq!(
-        s.cycles.len(),
-        1,
-        "a cycle that is not an object is left out"
-    );
+    assert_eq!(s.cycles.len(), 1);
     assert_eq!(s.cycles[0].issue, Some(7));
     assert_eq!(
         s.cycles[0].started_at.as_deref(),
@@ -48,6 +44,34 @@ fn a_status_reads_its_fields() {
     );
     assert_eq!(s.running(), 1);
     assert!(s.building());
+}
+
+/// A cycle that is not an object, or cycles that are not a list, make the
+/// whole answer unreadable rather than a shorter one. Cycles left out are
+/// none, as before.
+#[test]
+fn a_status_whose_cycles_do_not_read_is_unreadable() {
+    let cycle = json!({"issue": 7, "running": true});
+    for cycles in [json!([cycle, 5]), json!(null), json!(cycle), json!("x")] {
+        let answer = json!({"status": "pass", "cycles": cycles});
+        let err = Status::read(&answer).unwrap_err();
+        assert!(err.starts_with("factory_status: "), "{answer}: {err}");
+        let lines = StatusLines::read(&answer).unwrap_err();
+        assert!(lines.starts_with("factory_status: "), "{answer}: {lines}");
+    }
+    let s = Status::read(&json!({"status": "pass"})).unwrap();
+    assert!(s.cycles.is_empty());
+}
+
+/// The same for the planning turns of [`StatusLines`].
+#[test]
+fn status_lines_whose_planning_is_not_a_list_are_unreadable() {
+    for planning in [json!(null), json!({"issue": 8}), json!(3)] {
+        let answer = json!({"status": "pass", "planning": planning});
+        assert!(StatusLines::read(&answer).is_err(), "{answer}");
+    }
+    let s = StatusLines::read(&json!({"status": "pass"})).unwrap();
+    assert!(s.planning.is_empty());
 }
 
 #[test]
@@ -63,7 +87,7 @@ fn a_status_without_a_health_reads_but_says_nothing() {
 fn a_status_reads_what_a_lookup_would_find_nothing_in_as_left_out() {
     let s = Status::read(&json!({
         "status": "warn", "stale": "yes", "paused": null, "limit": "expired",
-        "queue": 3, "cycles": {}, "demand": null,
+        "queue": 3, "demand": null,
     }))
     .unwrap();
     assert!(!s.is_stale() && !s.is_paused());
@@ -240,6 +264,12 @@ fn the_health_page_reads_as_a_status() {
     assert_eq!(old["stale"], json!(true));
     let untimed = status_of_health(&json!({"status": "pass"}), now).unwrap();
     assert_eq!(untimed["stale"], json!(true));
+    for left_out in [&old, &untimed] {
+        assert!(left_out.get("cycles").is_none(), "{left_out}");
+        assert!(Status::read(left_out).unwrap().cycles.is_empty());
+    }
+    let damaged = status_of_health(&page(json!({"cycles": [{"issue": 7}, 5]}), 0), now).unwrap();
+    assert!(Status::read(&damaged).is_err(), "{damaged}");
 
     for pause in [
         json!({"queue": {"paused": true}}),

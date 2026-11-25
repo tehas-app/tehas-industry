@@ -40,7 +40,7 @@ pub struct Status {
     pub limit: StatusLimit,
     #[serde(default, deserialize_with = "object_or_default")]
     pub queue: Queue,
-    /// A cycle that is not an object is left out.
+    /// A cycle that is not an object makes the answer unreadable.
     #[serde(default, deserialize_with = "readable_items")]
     pub cycles: Vec<StatusCycle>,
     #[serde(default, deserialize_with = "object_or_default")]
@@ -459,7 +459,7 @@ pub struct StatusLines {
     pub limit: Map<String, Value>,
     #[serde(default, deserialize_with = "object_or_default")]
     pub queue: Map<String, Value>,
-    /// A cycle that is not an object is left out.
+    /// A cycle that is not an object makes the answer unreadable.
     #[serde(default, deserialize_with = "readable_items")]
     pub cycles: Vec<StatusCycle>,
     #[serde(default, deserialize_with = "readable_items")]
@@ -551,16 +551,21 @@ pub fn status_of_health(page: &Value, now: i64) -> Result<Value, String> {
         || !pause["flag"].is_null()
         || pause["label"].as_bool() == Some(true)
         || pause["lifted"].as_bool() == Some(true);
-    Ok(serde_json::json!({
+    let mut answer = serde_json::json!({
         "status": state,
         "output": page["output"],
         "stale": stale,
         "paused": paused,
         "limit": checks["limit"],
         "queue": checks["queue"],
-        "cycles": checks["cycles"],
         "demand": checks["demand"],
-    }))
+    });
+    // Cycles the page leaves out stay left out, which reads as none; any
+    // value it gives, null among them, must read as a list.
+    if let Some(cycles) = checks.get("cycles") {
+        answer["cycles"] = cycles.clone();
+    }
+    Ok(answer)
 }
 
 /// A page of `factory_events`, oldest first, with each event kept as the

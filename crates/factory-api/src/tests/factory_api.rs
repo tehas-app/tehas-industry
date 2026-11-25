@@ -578,8 +578,7 @@ fn a_damaged_progress_field_is_none_and_the_status_still_reads() {
         v["running"] = json!([{"issue": 12, "since": "2026-10-17T11:20:00Z",
             "progress": {"stepNumber": "7", "stepTotal": 0, "round": -1, "roundLimit": 1.5,
             "stepSince": "soon"}}]);
-        v["planning"] = json!([{"issue": 7, "turn": 0}, {"issue": 8, "turn": 2, "since": 5},
-            "junk", {"turn": 1}]);
+        v["planning"] = json!([{"issue": 8, "turn": 2, "since": 5}]);
     })
     .unwrap();
     let r = &s.running[0];
@@ -594,8 +593,84 @@ fn a_damaged_progress_field_is_none_and_the_status_still_reads() {
         (None, None, None, None, None)
     );
     let turns: Vec<(u64, u32)> = s.planning.iter().map(|p| (p.issue, p.turn)).collect();
-    assert_eq!(turns, [(8, 2)], "a turn of 0 or no issue is not a turn");
-    assert_eq!(s.planning[0].since, None);
+    assert_eq!(turns, [(8, 2)]);
+    assert_eq!(
+        s.planning[0].since, None,
+        "a since that does not read is none"
+    );
+}
+
+/// One planning turn that does not read makes the whole status unreadable:
+/// a list with it left out would say fewer turns run than do.
+#[test]
+fn a_planning_turn_that_does_not_read_makes_the_status_unreadable() {
+    let good = json!({"issue": 8, "turn": 2});
+    for bad in [
+        json!({"issue": 7, "turn": 0}),
+        json!({"turn": 1}),
+        json!("junk"),
+    ] {
+        let got = status_with(|v| v["planning"] = json!([good, bad]));
+        assert!(got.is_err(), "{bad}: {got:?}");
+    }
+}
+
+/// A planning field that is not a list is no list at all, never an empty one.
+#[test]
+fn a_planning_field_that_is_not_a_list_makes_the_status_unreadable() {
+    for bad in [
+        json!(null),
+        json!({"issue": 8, "turn": 2}),
+        json!("x"),
+        json!(3),
+    ] {
+        let got = status_with(|v| v["planning"] = bad.clone());
+        assert!(got.is_err(), "{bad}: {got:?}");
+    }
+}
+
+/// A list whose every item reads is read whole, in its order.
+#[test]
+fn a_planning_list_that_reads_is_read_whole() {
+    let s = status_with(|v| {
+        v["planning"] = json!([{"issue": 8, "turn": 2}, {"issue": 9, "turn": 1,
+            "since": "2026-10-17T11:20:00Z"}]);
+    })
+    .unwrap();
+    let turns: Vec<(u64, u32)> = s.planning.iter().map(|p| (p.issue, p.turn)).collect();
+    assert_eq!(turns, [(8, 2), (9, 1)]);
+}
+
+/// A history line that does not read makes the history unreadable, so a
+/// reader holding a cursor never moves it past a line it did not see; runs
+/// that are not a list are no history, and runs left out are none either,
+/// since tehas always prints them.
+#[test]
+fn a_history_line_that_does_not_read_makes_the_history_unreadable() {
+    let good = r#"{"kind": "work", "issue": 4}"#;
+    assert_eq!(
+        History::parse(&format!(r#"{{"api": 1, "runs": [{good}, {good}]}}"#))
+            .unwrap()
+            .cycles
+            .len(),
+        2
+    );
+    for bad in [
+        r#"{"kind": "work"}"#,
+        r#"{"kind": 7, "issue": 4}"#,
+        r#"{"kind": "work", "issue": "4"}"#,
+        "7",
+    ] {
+        let got = History::parse(&format!(r#"{{"api": 1, "runs": [{good}, {bad}]}}"#));
+        assert!(got.is_err(), "{bad}: {got:?}");
+    }
+    for bad in [
+        r#"{"api": 1, "runs": null}"#,
+        r#"{"api": 1, "runs": {"kind": "work", "issue": 4}}"#,
+        r#"{"api": 1}"#,
+    ] {
+        assert!(History::parse(bad).is_err(), "{bad}");
+    }
 }
 
 #[test]
@@ -612,12 +687,11 @@ fn history_issue_is_the_shape_of_tehas_history() {
     assert_eq!(history_issue(1_000_000_000), None);
 }
 
+/// A line that reads keeps a damaged optional field as none.
 #[test]
-fn a_history_line_that_does_not_read_is_left_out() {
+fn a_damaged_field_of_a_history_line_is_none() {
     let h = History::parse(
         r#"{"api": 1, "runs": [
-            {"kind": 7, "issue": 4},
-            {"kind": "work"},
             {"kind": "work", "issue": 4, "progress": {"stepNumber": "x"}, "ended": "never"}
         ]}"#,
     )
