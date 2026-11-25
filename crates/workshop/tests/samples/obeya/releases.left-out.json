@@ -105,7 +105,7 @@
       },
       {
         "issue": 441,
-        "why": "GitHub's answer could not be read"
+        "why": "the code host's answer could not be read"
       }
     ],
     "generatedAt": "2026-11-18T12:00:00Z",

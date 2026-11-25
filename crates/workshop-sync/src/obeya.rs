@@ -395,25 +395,34 @@ fn ticket_title(view: &View, n: u64) -> String {
 }
 
 /// An open ticket an answer leaves out because the last sync could not
-/// read it, with why in a person's words (`github::outcome_clause`).
+/// read it, with why in a person's words (`github::outcome_clause` with
+/// `Speaker::Plain`, which never names the code host's product).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LeftOut {
     pub issue: u64,
     pub why: String,
 }
 
-/// The tickets of `unread` an answer lists as `left_out`, by issue number,
-/// each once: one the answer `shows` as a row is not listed, so no ticket is
-/// both.
-pub fn left_out(unread: &BTreeMap<u64, String>, shows: impl Fn(u64) -> bool) -> Vec<LeftOut> {
-    unread
+/// An answer's `left_out`, the one place both answers decide it: the
+/// tickets of `unread` by issue number, each once, given to `put` with the
+/// key's name only when there is one. One the answer `shows` as a row is not
+/// listed, so no ticket is both, and with none left the key is absent.
+pub fn put_left_out(
+    unread: &BTreeMap<u64, String>,
+    shows: impl Fn(u64) -> bool,
+    put: impl FnOnce(&'static str, Vec<LeftOut>),
+) {
+    let left: Vec<LeftOut> = unread
         .iter()
         .filter(|(n, _)| !shows(**n))
         .map(|(n, why)| LeftOut {
             issue: *n,
             why: why.clone(),
         })
-        .collect()
+        .collect();
+    if !left.is_empty() {
+        put("left_out", left);
+    }
 }
 
 /// The board as Obeya draws it: each slot, current, next and the backlog,
@@ -491,10 +500,13 @@ pub fn board_json(
             u.tickets.iter().map(|t| t.issue).chain([head])
         })
         .collect();
-    let left = left_out(unread, |n| shown.contains(&n));
-    if !left.is_empty() {
-        v["left_out"] = json!(left);
-    }
+    put_left_out(
+        unread,
+        |n| shown.contains(&n),
+        |key, left| {
+            v[key] = json!(left);
+        },
+    );
     v
 }
 

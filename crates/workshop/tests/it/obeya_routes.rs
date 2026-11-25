@@ -1345,8 +1345,11 @@ async fn rig_kept(
     if read {
         app.milestones_read(FACTORY, Ok(if release { offered() } else { milestones() }));
         app.synced(FACTORY, view(), vec![431]).await.unwrap();
-        app.board()
-            .open_read(FACTORY, crate::ports_fake::open_items(issues()));
+        app.board().open_read(
+            FACTORY,
+            crate::ports_fake::open_items(issues()),
+            BTreeMap::new(),
+        );
     }
     let id = auth
         .session_for(Person::new("janit".into(), TOKEN.into()), now())
@@ -1804,9 +1807,12 @@ async fn the_releases_board_shows_current_next_and_the_backlog() {
 /// answer did not parse. Each is kept with the sync's own words for it.
 async fn rig_left_out() -> Rig {
     let r = rig().await;
-    let says = |o: tehas_ports::Outcome| workshop_sync::github::outcome_clause(&o);
-    r.app.board().left_out_read(
+    let says = |o: tehas_ports::Outcome| {
+        workshop_sync::github::outcome_clause(&o, workshop_sync::github::Speaker::Plain)
+    };
+    r.app.board().open_read(
         FACTORY,
+        crate::ports_fake::open_items(issues()),
         BTreeMap::from([
             (
                 440,
@@ -1879,7 +1885,7 @@ async fn a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers(
     let session = r.session().await;
     let want = [
         (440, "more than the read takes".to_owned()),
-        (441, "GitHub's answer could not be read".to_owned()),
+        (441, "the code host's answer could not be read".to_owned()),
     ];
     let (status, tickets) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 200, "{tickets}");
@@ -1900,7 +1906,9 @@ async fn a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers(
     // One that is a row is never also listed as left out.
     let mut left = BTreeMap::from(want.clone());
     left.insert(431, "more than the read takes".to_owned());
-    r.app.board().left_out_read(FACTORY, left);
+    r.app
+        .board()
+        .open_read(FACTORY, crate::ports_fake::open_items(issues()), left);
     let (_, tickets) = r.obeya(&session, "GET", "tickets", None).await;
     let rows: BTreeSet<u64> = tickets["tickets"]
         .as_array()
@@ -1914,6 +1922,75 @@ async fn a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers(
     let rows = board_rows(&releases);
     assert!(rows.contains(&431), "{releases}");
     assert_eq!(left_out_of(&releases, &rows), want);
+}
+
+/// A World where #3 is ready, and #4, ready, has `closers` open pull
+/// requests closing it.
+fn closed_by(closers: u64) -> World {
+    let ready = text::mark_of(label::READY);
+    let world = World::new();
+    world
+        .clone()
+        .ticket(3, |t| t.title("Fine").mark(ready.clone()));
+    world
+        .clone()
+        .ticket(4, |t| t.title("Many closers").mark(ready));
+    for no in 10..10 + closers {
+        world
+            .clone()
+            .change(no, &format!("work-{no}"), |c| c.closes(4));
+    }
+    world
+}
+
+/// The wiring, through a real queue pass: a ticket with six open closers
+/// does not read, and both answers list it in `left_out`. Once it is down
+/// to five it reads, `left_out` is gone and it is a row again.
+#[tokio::test]
+async fn a_queue_pass_puts_a_ticket_that_did_not_read_in_left_out_and_takes_it_out() {
+    let r = rig().await;
+    let session = r.session().await;
+    let tickets_rows = |body: &Value| -> BTreeSet<u64> {
+        body["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["issue"].as_u64().unwrap())
+            .collect()
+    };
+    let cut = vec![(4, "more than the read takes".to_owned())];
+
+    crate::watch::pass_over(
+        &r.app,
+        &r.store,
+        factory_api::NEEDED.to_vec(),
+        &closed_by(6),
+    )
+    .await
+    .unwrap();
+    let (status, tickets) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "{tickets}");
+    let rows = tickets_rows(&tickets);
+    assert!(rows.contains(&3), "{tickets}");
+    assert_eq!(left_out_of(&tickets, &rows), cut);
+    let (status, releases) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(status, 200, "{releases}");
+    assert_eq!(left_out_of(&releases, &board_rows(&releases)), cut);
+
+    crate::watch::pass_over(
+        &r.app,
+        &r.store,
+        factory_api::NEEDED.to_vec(),
+        &closed_by(5),
+    )
+    .await
+    .unwrap();
+    let (_, tickets) = r.obeya(&session, "GET", "tickets", None).await;
+    assert!(tickets.get("left_out").is_none(), "{tickets}");
+    assert!(tickets_rows(&tickets).contains(&4), "{tickets}");
+    let (_, releases) = r.obeya(&session, "GET", "releases", None).await;
+    assert!(releases.get("left_out").is_none(), "{releases}");
+    assert!(board_rows(&releases).contains(&4), "{releases}");
 }
 
 #[tokio::test]
@@ -4451,9 +4528,11 @@ async fn the_samples_are_what_the_routes_answer() {
     let mut open = issues();
     open.insert(436, issue(436, &["tehas:p-audit-review"], vec![]));
     r.app.synced(FACTORY, phased, vec![431]).await.unwrap();
-    r.app
-        .board()
-        .open_read(FACTORY, crate::ports_fake::open_items(open));
+    r.app.board().open_read(
+        FACTORY,
+        crate::ports_fake::open_items(open),
+        BTreeMap::new(),
+    );
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/436", None).await;
     assert_eq!(body["state"]["phase"], "tehas:p-audit-review", "{body}");

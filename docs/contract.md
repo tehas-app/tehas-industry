@@ -189,18 +189,28 @@ not parsed.
 
 **What an answer left out.** `GET /obeya/f/<f>/tickets` and `GET
 /obeya/f/<f>/releases` show the open tickets the last sync read. A ticket
-whose read failed (one closed by more than five open pull requests, or
-one whose answer could not be read) is no row of either, and from 2.0.0
-both answers list it in a top-level `left_out`: `[{"issue": <n>, "why":
-"<words>"}]`. The key is absent when the sync left nothing out, so an
-answer that leaves nothing out is as it was. It is not a row's `unread`,
-which is reserved (see "Reserved for a later 2.x release"). Three things
-hold:
+whose read failed in any way is no row of either (one closed by more than
+five open pull requests, or one whose answer could not be read, for
+example), and from 2.0.0 both answers list it in a top-level `left_out`:
+`[{"issue": <n>, "why": "<words>"}]`. The one failed read not listed is
+a ticket gone between the list and its read (not found): it is not open.
+The key is absent when the sync left nothing out, so an answer that
+leaves nothing out is as it was. It is not a row's `unread`, which is
+reserved (see "Reserved for a later 2.x release").
+
+On `/releases`, a ticket that does not read also fails the milestones
+pass, which reads every open ticket. So `left_out` sits beside the last
+milestones view that read, and before any milestones read has worked
+`/releases` answers its `error`, `The releases have not been read yet.`,
+with no `left_out` (status 200, as `releases.unread.json` records). That
+is as before this change. Three things hold:
 
 - `why` is plain words for a person, the sync's own for how the read
-  failed (`workshop_sync::github::outcome_clause`, for example `more than
-  the read takes`). It carries no token, path, link or code, and it is
-  not parsed. `queue_ports.rs`
+  failed in their plain form (`workshop_sync::github::outcome_clause` with
+  `Speaker::Plain`, for example `more than the read takes` or `the code
+  host's answer could not be read`). It is tracker-agnostic: it says "the
+  code host" and never names the code host's product. It carries no
+  token, path, link or code, and it is not parsed. `queue_ports.rs`
   (`the_words_of_a_failed_read_carry_no_token_path_or_link`) holds it for
   every way a read can fail.
 - Each `issue` is listed once, in ascending order, and never also as a

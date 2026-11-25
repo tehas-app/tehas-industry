@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{At, Happened, Mark, OpenWork, Outcome, Refusal, Site, TicketKey, Unread, Whole};
 use testing::fake_mcp;
-use workshop_sync::github::{self, QueueSite};
+use workshop_sync::github::{self, QueueSite, Speaker};
 use workshop_sync::store::Store;
 use workshop_sync::tickets;
 
@@ -654,7 +654,7 @@ async fn a_ticket_with_six_closers_is_unread_with_the_words_of_a_cut_read() {
     assert!(!report.unread.contains_key(&3), "{:?}", report.unread);
     assert!(!report.open.contains_key(&4), "no row for it either");
     assert_eq!(
-        github::outcome_clause(&report.unread[&4]),
+        github::outcome_clause(&report.unread[&4], Speaker::Plain),
         "more than the read takes"
     );
 }
@@ -674,22 +674,19 @@ fn a_ticket_that_fails_another_way_is_unread_and_a_gone_one_is_not() {
     assert!(read.is_empty());
     let words: Vec<(u64, String)> = unread
         .iter()
-        .map(|(n, o)| (*n, github::outcome_clause(o)))
+        .map(|(n, o)| (*n, github::outcome_clause(o, Speaker::Plain)))
         .collect();
     assert_eq!(
         words,
         [
-            (5, "GitHub does not allow it".to_owned()),
-            (7, "GitHub's answer could not be read".to_owned()),
+            (5, "the code host does not allow it".to_owned()),
+            (7, "the code host's answer could not be read".to_owned()),
         ]
     );
 }
 
-/// The words a person reads of a ticket left out (`github::outcome_clause`,
-/// Obeya's `left_out[].why`) are plain: for every way a read can fail, no
-/// path, no link and nothing a token could hide in.
-#[test]
-fn the_words_of_a_failed_read_carry_no_token_path_or_link() {
+/// Every way a read can fail, each variant once.
+fn every_outcome() -> Vec<Outcome> {
     use tehas_ports::{Lost, Passing, Pool, Sent};
     let mut every = vec![
         Outcome::NotFound,
@@ -733,8 +730,19 @@ fn the_words_of_a_failed_read_carry_no_token_path_or_link() {
     ] {
         every.push(Outcome::Unread(u));
     }
-    for o in &every {
-        let words = github::outcome_clause(o);
+    every
+}
+
+/// The words a person reads of a ticket left out (`github::outcome_clause`
+/// with `Speaker::Plain`, Obeya's `left_out[].why`) are plain: for every way
+/// a read can fail, no path, no link, nothing a token could hide in, and
+/// never the code host's product, since Obeya's words are the tracker's
+/// whatever it is.
+#[test]
+fn the_words_of_a_failed_read_carry_no_token_path_or_link() {
+    for o in &every_outcome() {
+        let words = github::outcome_clause(o, Speaker::Plain);
+        assert!(!words.to_lowercase().contains("github"), "{o:?}: {words}");
         assert!(!words.is_empty(), "{o:?}");
         assert!(
             !words.contains('/') && !words.contains('\\'),
@@ -755,4 +763,26 @@ fn the_words_of_a_failed_read_carry_no_token_path_or_link() {
             .unwrap_or(0);
         assert!(longest < 20, "nothing token-like: {o:?}: {words}");
     }
+}
+
+/// Industry's own pages, logs and debug output (`Speaker::Operator`) say
+/// what they said before `Speaker` was: each variant's words pinned.
+#[test]
+fn the_operator_words_of_a_failed_read_are_as_they_were() {
+    let said: Vec<String> = every_outcome()
+        .iter()
+        .map(|o| github::outcome_clause(o, Speaker::Operator))
+        .collect();
+    let mut want = vec![
+        "GitHub has no such project",
+        "GitHub does not allow it",
+        "GitHub no longer takes the App's token",
+        "GitHub's rate limit for this app is spent until 16:00 UTC",
+    ];
+    want.extend(["GitHub could not be reached"; 8]);
+    want.extend(["it changed meanwhile"; 4]);
+    want.extend(["GitHub refused it"; 7]);
+    want.push("more than the read takes");
+    want.extend(["GitHub's answer could not be read"; 4]);
+    assert_eq!(said, want);
 }

@@ -124,19 +124,21 @@ impl Board {
     }
 
     /// The open issues the last sync of `factory` read, by number, for the
-    /// first view of a ticket page.
-    pub fn open_read(&self, factory: &str, open: BTreeMap<u64, tehas_ports::WorkItem>) {
+    /// first view of a ticket page, and those it could not read
+    /// (`left_out`), each with why in a person's words, which Obeya's
+    /// tickets and releases answers list as `left_out`. Both are set under
+    /// one lock, so no answer sees a ticket gone from `open` and not yet
+    /// left out.
+    pub fn open_read(
+        &self,
+        factory: &str,
+        open: BTreeMap<u64, tehas_ports::WorkItem>,
+        left_out: BTreeMap<u64, String>,
+    ) {
         if let Some(tab) = self.tabs.get(factory) {
-            lock(&tab.synced).open = open;
-        }
-    }
-
-    /// The open tickets the last sync of `factory` could not read, each
-    /// with why in a person's words, which Obeya's tickets and releases
-    /// answers list as `left_out`.
-    pub fn left_out_read(&self, factory: &str, left_out: BTreeMap<u64, String>) {
-        if let Some(tab) = self.tabs.get(factory) {
-            lock(&tab.synced).left_out = left_out;
+            let mut s = lock(&tab.synced);
+            s.open = open;
+            s.left_out = left_out;
         }
     }
 
@@ -371,8 +373,8 @@ pub struct Synced {
     /// is built from it with no call to GitHub.
     pub open: BTreeMap<u64, tehas_ports::WorkItem>,
     /// Each open issue the last sync could not read, with why in a
-    /// person's words (`github::outcome_clause`): in no view and not in
-    /// `open`. Obeya's answers list them as `left_out`.
+    /// person's words (`github::outcome_clause`, `Speaker::Plain`): in no
+    /// view and not in `open`. Obeya's answers list them as `left_out`.
     pub left_out: BTreeMap<u64, String>,
     /// When the sync under way began its read, and when the one that gave
     /// `view` began: what the milestones pass changed after it is not in

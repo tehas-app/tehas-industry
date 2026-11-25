@@ -18,6 +18,7 @@ use queue::{Order, Pin};
 use super::*;
 use tehas_ports::Outcome;
 use workshop_auth::Served as _;
+use workshop_sync::github::Speaker;
 use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
 use workshop_sync::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
@@ -315,7 +316,7 @@ impl App {
             }
         })
         .await
-        .map_err(|o| workshop_sync::github::outcome_clause(&o))
+        .map_err(|o| workshop_sync::github::outcome_clause(&o, Speaker::Operator))
     }
 
     /// Of `logins`, those GitHub said recently may write to `repo`, and
@@ -447,10 +448,6 @@ impl App {
             Some(_) => read_of(s.read_at),
             None => (Value::Null, Value::Null),
         };
-        let left = match &s.view {
-            Some(_) => rules::left_out(&s.left_out, |n| s.open.contains_key(&n)),
-            None => Vec::new(),
-        };
         let mut v = json!({
             "factory": f,
             "managed": managed,
@@ -458,8 +455,15 @@ impl App {
             "age": age,
             "tickets": tickets,
         });
-        if !left.is_empty() {
-            v["left_out"] = json!(left);
+        // Before the first sync nothing is read, so nothing is left out.
+        if s.view.is_some() {
+            rules::put_left_out(
+                &s.left_out,
+                |n| s.open.contains_key(&n),
+                |key, left| {
+                    v[key] = json!(left);
+                },
+            );
         }
         json_answer(StatusCode::OK, &v)
     }
@@ -1730,7 +1734,7 @@ impl App {
         }
         eprintln!(
             "industry-workshop: {lost} {}",
-            workshop_sync::github::outcome_clause(o)
+            workshop_sync::github::outcome_clause(o, Speaker::Operator)
         );
         refuse(StatusCode::BAD_GATEWAY, lost)
     }

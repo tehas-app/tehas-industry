@@ -231,21 +231,53 @@ pub async fn open_work(q: &QueueSite, max_age: i64) -> Result<(Arc<OpenWork>, i6
 /// words. A spent budget and an outage read as `github_client::limit`'s, so
 /// a loop's `Notice` says each once.
 pub fn outcome_says(what: &str, o: &Outcome) -> String {
-    format!("{what}: {}", outcome_clause(o))
+    format!("{what}: {}", outcome_clause(o, Speaker::Operator))
 }
 
-/// What [`outcome_says`] says of `o`, without what failed.
-pub fn outcome_clause(o: &Outcome) -> String {
+/// Who [`outcome_clause`]'s words are for, which decides how they name the
+/// code host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speaker {
+    /// Industry's own pages, logs and debug output: the code host by its
+    /// product, "GitHub".
+    Operator,
+    /// Obeya's wire, whose words are the tracker's whatever it is: "the
+    /// code host", never its product.
+    Plain,
+}
+
+impl Speaker {
+    fn host(self) -> &'static str {
+        match self {
+            Speaker::Operator => "GitHub",
+            Speaker::Plain => "the code host",
+        }
+    }
+
+    fn host_s(self) -> &'static str {
+        match self {
+            Speaker::Operator => "GitHub's",
+            Speaker::Plain => "the code host's",
+        }
+    }
+}
+
+/// What [`outcome_says`] says of `o`, without what failed, in `speaker`'s
+/// words for the code host.
+pub fn outcome_clause(o: &Outcome, speaker: Speaker) -> String {
+    let host = speaker.host();
     match o {
-        Outcome::Spent { until, .. } => github_client::limit::spent(until.secs()),
-        Outcome::Unavailable { .. } => github_client::limit::UNREACHABLE.to_owned(),
-        Outcome::SignedOut => "GitHub no longer takes the App's token".to_owned(),
-        Outcome::Forbidden => "GitHub does not allow it".to_owned(),
-        Outcome::NotFound => "GitHub has no such project".to_owned(),
+        Outcome::Spent { until, .. } => {
+            github_client::limit::spent_named(speaker.host_s(), until.secs())
+        }
+        Outcome::Unavailable { .. } => github_client::limit::unreachable_named(host),
+        Outcome::SignedOut => format!("{host} no longer takes the App's token"),
+        Outcome::Forbidden => format!("{host} does not allow it"),
+        Outcome::NotFound => format!("{host} has no such project"),
         Outcome::Unread(Unread::Cut) => "more than the read takes".to_owned(),
-        Outcome::Unread(_) => "GitHub's answer could not be read".to_owned(),
+        Outcome::Unread(_) => format!("{} answer could not be read", speaker.host_s()),
         Outcome::Conflict(_) => "it changed meanwhile".to_owned(),
-        Outcome::Refused(_) => "GitHub refused it".to_owned(),
+        Outcome::Refused(_) => format!("{host} refused it"),
     }
 }
 

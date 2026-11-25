@@ -187,7 +187,7 @@
       },
       {
         "issue": 441,
-        "why": "GitHub's answer could not be read"
+        "why": "the code host's answer could not be read"
       }
     ]
   }

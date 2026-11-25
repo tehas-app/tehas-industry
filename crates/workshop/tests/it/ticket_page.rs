@@ -939,9 +939,11 @@ fn synced_as_github(s: &Server, numbers: &[u64]) {
         .iter()
         .map(|&n| (n, s.fake.issues.lock().unwrap()[&n].clone()))
         .collect();
-    s.app
-        .board()
-        .open_read(MANAGED, crate::ports_fake::open_items(open));
+    s.app.board().open_read(
+        MANAGED,
+        crate::ports_fake::open_items(open),
+        BTreeMap::new(),
+    );
 }
 
 #[tokio::test]
