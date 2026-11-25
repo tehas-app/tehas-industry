@@ -31,8 +31,8 @@
 # another release or of tehas is refused.
 #
 # Secrets: INDUSTRY_MINISIGN_SECRET_KEY, the whole secret key file, and
-# INDUSTRY_MINISIGN_PASSWORD, its password, only when the key has one. Only
-# this workflow names them. The public half is deploy/minisign.pub.
+# INDUSTRY_MINISIGN_PASSWORD, its password, only when the key has one. No other
+# workflow names them. The public half is deploy/minisign.pub.
 name: release
 on:
   push:
