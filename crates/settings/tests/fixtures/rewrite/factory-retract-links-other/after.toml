@@ -1,7 +1,0 @@
-tag = "v1.0.0"
-pool = "main"
-size = "small"
-
-# Not a bool: left for the loader to refuse, as 1.0 refused it.
-[workshop]
-retract_links = "no"

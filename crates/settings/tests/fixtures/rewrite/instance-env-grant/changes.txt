@@ -1,3 +1,0 @@
-TEHAS_MILLWRIGHT_FEED dropped: the millwright's grant left tehas core in 2.0, and tehas no longer reads it
-TEHAS_MILLWRIGHT_MAX_FEEDS dropped: the millwright's grant left tehas core in 2.0, and tehas no longer reads it
-TEHAS_MILLWRIGHT_MAX_RETRIES dropped: the millwright's grant left tehas core in 2.0, and tehas no longer reads it

@@ -11,7 +11,7 @@ use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::layout::release;
 use tehas_ports::Actor;
-use tehas_ports::fake::{CodeHostOp, Fault, Op};
+use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op};
 
 /// The version the upgrade is told this program has: no crate's, so an
 /// upgrade that read its own crate's version (0.1.0) or the binary's would
@@ -392,10 +392,13 @@ fn a_clean_rollback_gives_only_the_first_failure() {
 
 /// A private release is read as the App with a token that reads code over
 /// that repository alone, never with no credential and never as a person;
-/// the token is the adapter's and is in no command line.
+/// the token is the adapter's: the host holds none, so a site that
+/// refuses every token ask still reads it (github-client's `command_site`
+/// tests the token on the wire).
 #[test]
 fn a_private_release_is_read_with_a_token_over_it_alone() {
     let (_r, l, h) = host();
+    no_tokens(&h, release::REPO);
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     assert!(h.1.read_as_files(release::REPO) > 0);
     assert!(
@@ -410,6 +413,13 @@ fn a_private_release_is_read_with_a_token_over_it_alone() {
     let work = l.home().join("upgrade");
     for f in release::files("v9.0.0", "x86_64") {
         assert_eq!(std::fs::read_to_string(work.join(&f)).unwrap(), "a file");
+    }
+}
+
+/// `repo`'s site refuses every ask for a token as the factory's.
+fn no_tokens(h: &Host, repo: &str) {
+    for op in [IdentityOp::Token, IdentityOp::TokenOver] {
+        h.1.fail(repo, Op::Identity(op), Fault::SignedOut);
     }
 }
 
@@ -1160,12 +1170,13 @@ fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
 }
 
 /// A private skills repository is read as the App, with a token that
-/// reads code over it alone; no token is in a command line and `gh` is not
+/// reads code over it alone, which the host never holds; `gh` is not
 /// asked.
 #[test]
 fn a_repositorys_skills_are_read_as_the_app_over_it_alone() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
+    no_tokens(&h, "acme/skills");
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
     assert!(
@@ -1491,24 +1502,29 @@ fn said_by(h: &Host, l: &Layout, tag: &str) -> (Result<(), String>, Vec<String>)
     (done, said)
 }
 
-/// industry.toml with the pause step's key 1.0 still loads; its text before.
-fn with_a_pause_key(l: &Layout) -> String {
-    let toml = l.settings().join("industry.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(&toml, format!("{text}\n[disk]\npause_above = 92\n")).unwrap();
+/// The factory's instance.env with a setting under millwright's name before
+/// the rename, which tehas 2.0 refuses and the rewrite takes out; its text
+/// before. A key 1.0 accepted and 2.0 ignores is no such vehicle: the
+/// rewrite leaves it.
+fn with_an_old_millwright_name(l: &Layout) -> String {
+    let env = l.settings().join("factories/acme-web/instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(&env, format!("{text}TEHAS_FIXER_LOGIN=acme-millwright\n")).unwrap();
     text
 }
 
 #[test]
 fn an_upgrade_rewrites_a_1_0_configuration_once_its_gates_pass() {
     let (_r, l, h) = host();
-    let text = with_a_pause_key(&l);
+    let text = with_an_old_millwright_name(&l);
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
     let at = said
         .iter()
         .position(|s| {
-            s.starts_with("settings rewritten: industry.toml: [disk] pause_above dropped")
+            s.starts_with(
+                "settings rewritten: factories/acme-web/instance.env: TEHAS_FIXER_LOGIN dropped",
+            )
         })
         .unwrap_or_else(|| panic!("{said:#?}"));
     assert!(
@@ -1520,8 +1536,8 @@ fn an_upgrade_rewrites_a_1_0_configuration_once_its_gates_pass() {
         "the rewrite comes after the download: {said:#?}"
     );
     assert_eq!(
-        std::fs::read_to_string(l.settings().join("industry.toml")).unwrap(),
-        format!("{text}\n[disk]\n")
+        std::fs::read_to_string(l.settings().join("factories/acme-web/instance.env")).unwrap(),
+        text
     );
     // The new release judged the rewritten copy, not the checkout.
     let checked = h
@@ -1537,13 +1553,13 @@ fn an_upgrade_rewrites_a_1_0_configuration_once_its_gates_pass() {
 #[test]
 fn a_refused_upgrade_leaves_the_settings_and_the_secrets_as_they_were() {
     let (_r, l, h) = host();
-    with_a_pause_key(&l);
+    with_an_old_millwright_name(&l);
     h.answer(
         "systemd-creds decrypt",
         0,
         &format!("GH_CYCLE_TOKEN=old\n{}", app_secrets()),
     );
-    let toml = l.settings().join("industry.toml");
+    let toml = l.settings().join("factories/acme-web/instance.env");
     let before = std::fs::read_to_string(&toml).unwrap();
     let (done, said) = said_by(&h, &l, "v0.0.1");
     assert!(done.unwrap_err().contains("not newer"));
@@ -1673,22 +1689,19 @@ fn an_upgrade_unsets_the_per_role_apps_secrets() {
     }
 }
 
-/// 1.0's `[[app]]` goes from industry.toml, each app named, and its deploy
+/// 1.0's `[[app]]` stays in industry.toml, which 2.0 ignores, and its deploy
 /// token is unset from every layer: the shared one, industry's own, each
 /// factory's and the app's own, where 1.0 told an operator to set it.
 #[test]
-fn an_upgrade_drops_the_apps_and_unsets_their_deploy_token() {
+fn an_upgrade_keeps_the_apps_and_unsets_their_deploy_token() {
     let (_r, l, h) = host();
     let toml = l.settings().join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(
-        &toml,
-        format!(
-            "{text}\n[[app]]\nname = \"billing\"\nrepo = \"acme/billing\"\n\
-             factory = \"acme-web\"\nschema_floor = 3\n"
-        ),
-    )
-    .unwrap();
+    let text = format!(
+        "{text}\n[[app]]\nname = \"billing\"\nrepo = \"acme/billing\"\n\
+         factory = \"acme-web\"\nschema_floor = 3\n"
+    );
+    std::fs::write(&toml, &text).unwrap();
     h.answer(
         "systemd-creds decrypt",
         0,
@@ -1697,10 +1710,7 @@ fn an_upgrade_drops_the_apps_and_unsets_their_deploy_token() {
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
     assert!(
-        said.iter().any(|s| s.starts_with(
-            "settings rewritten: industry.toml: [[app]] app \"billing\" dropped, with its \
-             schema_floor"
-        )),
+        !said.iter().any(|s| s.starts_with("settings rewritten")),
         "{said:#?}"
     );
     assert!(
@@ -1721,18 +1731,13 @@ fn an_upgrade_drops_the_apps_and_unsets_their_deploy_token() {
             "{layer}: {said:#?}"
         );
     }
-    let after = std::fs::read_to_string(&toml).unwrap();
-    assert!(
-        !after.contains("[[app]]") && !after.contains("schema_floor"),
-        "{after}"
-    );
-    assert!(after.contains("[gateway]"), "the rest stays: {after}");
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), text);
 }
 
 #[test]
 fn a_rewrite_that_stops_part_way_says_what_it_did() {
     let (_r, l, h) = host();
-    with_a_pause_key(&l);
+    with_an_old_millwright_name(&l);
     h.answer(
         "systemd-creds decrypt",
         0,
@@ -1742,13 +1747,13 @@ fn a_rewrite_that_stops_part_way_says_what_it_did() {
     let (done, _) = said_by(&h, &l, "v9.0.0");
     let e = done.unwrap_err();
     assert!(e.contains("the rewrite stopped part way"), "{e}");
-    assert!(e.contains("done industry.toml"), "{e}");
+    assert!(e.contains("done factories/acme-web/instance.env"), "{e}");
     assert!(e.contains("not done industry.env"), "{e}");
     assert!(!e.contains("nothing was changed"), "{e}");
     assert!(
-        !std::fs::read_to_string(l.settings().join("industry.toml"))
+        !std::fs::read_to_string(l.settings().join("factories/acme-web/instance.env"))
             .unwrap()
-            .contains("pause_above")
+            .contains("TEHAS_FIXER_LOGIN")
     );
 }
 

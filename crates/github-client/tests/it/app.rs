@@ -159,6 +159,24 @@ fn an_answer_without_a_good_token_is_refused() {
     }
 }
 
+/// An answer that holds a token but is refused, or whose expiry cannot be
+/// read, says so without the token (rule 5).
+#[test]
+fn a_refused_mint_answer_names_no_token() {
+    for answer in [
+        &br#"{"token":"ghs_secret two"}"#[..],
+        br#"{"token":"ghs_secret\n","expires_at":"2099-01-01T00:00:00Z"}"#,
+        br#"{"token":"ghs_secret","expires_at":"soon"}"#,
+        br#"{"token":"ghs_secret"}"#,
+        br#"{"token":"ghs_secret","#,
+    ] {
+        let e = installation_token(answer)
+            .and_then(|t| t.expires())
+            .unwrap_err();
+        assert!(!e.contains("ghs_secret"), "{e}");
+    }
+}
+
 #[test]
 fn login_answer_adds_bot() {
     assert_eq!(

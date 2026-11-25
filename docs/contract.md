@@ -521,22 +521,26 @@ usage text names some of them where it describes a command.
   (AGENTS.md, rule 2).
 - A key or value that is malformed stops the command with 78, with a
   message that names the file, the key and what is wrong.
-- A key that was removed or renamed is refused with 78 and a message that
-  names the fix, and `industry settings check` finds it first and lists
-  every one, not the first (owner, 2026-11-19). In 2.0 the per-role apps'
-  settings fail with 78 as unknown keys, with no fix hint: 1.0 refused
-  each at load, so no 1.0.x tree holds one. A factory's `TEHAS_FIXER_*`
-  is no longer refused: `industry upgrade` drops it from `instance.env`.
-  The upgrade unsets the per-role apps' secrets and
-  `INDUSTRY_MILLWRIGHT_TOKEN`, and no setting may name one of them for a
-  live key. Still warned of in 1.0, and refused in 1.1: `GH_CYCLE_TOKEN`.
-  2.0 reads the app's ID from `[github] app_id`
-  alone, and from 2.0 on `industry upgrade` moves 1.0's
-  `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0"). `[disk] pause_*`
-  and `[workshop] host_label` as `"-host"`, which 1.0 loaded with a note,
-  are unknown keys in 2.0: `industry upgrade`'s rewrite takes them out of
-  a 1.0.x tree, and `industry settings check` judges a tree as the rewrite
-  leaves it, so a 1.0.x tree still passes.
+- A key that 1.0.x accepted and 2.0 removes still loads through 2.x. It is
+  ignored with a note that names it, on every command that loads the
+  settings, `industry settings check` and `cargo xtask config-check`
+  included. The loader neither reads nor checks its value, and `industry
+  upgrade` leaves it in place (owner, 2026-11-25). Each one is listed
+  under "Changed in 2.0", "Removed settings are ignored". A line of a
+  factory's `instance.env` that tehas 2.0 loads with a warning is kept
+  too. Any other unknown key is refused with 78, with its line and column
+  named, and `industry settings check` lists every problem, not the first
+  (owner, 2026-11-19). So is a key 1.0 already refused: the per-role apps'
+  `[workshop]` and `[concierge]` `app_id`, `installation` and `login`,
+  `[millwright] login` and `[front] client_id` fail with 78 as unknown
+  keys, with no fix hint, since no 1.0.x tree holds one. A factory's
+  `TEHAS_FIXER_*` is no longer refused by industry: tehas 2.0 refuses it,
+  and `industry upgrade` drops it from `instance.env`. The upgrade unsets
+  the per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`, and no
+  setting may name one of them for a live key. Still warned of in 1.0,
+  and refused in 1.1: `GH_CYCLE_TOKEN`. 2.0 reads the app's ID from
+  `[github] app_id` alone, and from 2.0 on `industry upgrade` moves 1.0's
+  `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0").
 - One factory's bad files refuse that factory, not the industry: the loop
   and the gate go on for the others, and every other command refuses them
   all (#1308). `industry status` does not exit 0 for a sweep that read
@@ -557,8 +561,10 @@ The same rules as tehas's contract:
   (`"api":1`), the bridge answer (`"bridge":1`), `industry status --json`
   (`"api":1`, `api/status.*`). `remanufacture count --json` is internal, and the
   concierge's `status` has no version key yet.
-- A setting that was removed or renamed is refused with 78 and a message
-  that names the fix. `industry settings check` lists every one.
+- A setting 1.x accepted and 2.x removes loads ignored, with a note,
+  through 2.x. Any other setting that was removed or renamed is refused
+  with 78 and a message that names the fix. `industry settings check`
+  lists every one.
 
 ## Milestones
 
@@ -681,7 +687,9 @@ plan's Decisions say so.
 What industry 2.0 changes in this contract, with the readers of each
 change (plan `docs/plans/2026-11-21-coding-standard-v2.md`, step I9). The
 owner supports only the trio of versions that ship together, so a change
-here keeps no old form beside the new one.
+here keeps no old form beside the new one. A removed setting is the one
+exception: it is ignored, not refused, through 2.x ("Removed settings are
+ignored").
 
 ### The Protolab is gone
 
@@ -726,9 +734,8 @@ Not on the list, and gone with it:
   which industry reads. tehas 2.0 loads a line setting
   `TEHAS_PROTOLAB_URL`, `TEHAS_PROTOLAB_ZIP_URL`,
   `TEHAS_PROTOLAB_ZIP_HOSTS` or `TEHAS_PROTOTYPE_FILE` with a warning and
-  reads nothing of it, so `industry upgrade` and `cargo xtask config-check`
-  drop such a line from each factory's `instance.env`
-  (`settings::rewrite_instance_env`) and say so.
+  reads nothing of it, so `industry upgrade` keeps such a line ("Removed
+  settings are ignored").
 
 ### The old answer press and box labels are gone
 
@@ -804,14 +811,14 @@ in tehas. `TEHAS_MILLWRIGHT_APP` stays: it names the millwright's app, and
 | The `Feed` row of `industry status --line` and the landing page, and `feed on` or `feed off` in the line summary of `industry status` | text, not promised | Operators |
 | `MW_GRANT` and `MW_FEED`, which `industry workshop create` and the chat set for the millwright skill, and which its scripts checked | skill settings, not promised | The millwright skill. A line of either left in a factory's `~/.config/millwright/<factory>.env` does nothing. A lesson written `--under` either holds no more: `mw-mem lesson stale` lists it as `now gone`, to retire |
 | The feed line of each chat pass's prompt and of `system.md` | prompt text, not promised | The chat millwright |
-| `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and `TEHAS_MILLWRIGHT_MAX_RETRIES` in a factory's `instance.env` | factory settings, dropped by the config rewrite (`docs/upgrade-2.0.md`) | Operators. tehas 2.0 reads none of them |
+| `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and `TEHAS_MILLWRIGHT_MAX_RETRIES` in a factory's `instance.env` | factory settings, kept by `industry upgrade`: tehas 2.0 loads each with a warning, and tehas 1.x still reads them | Operators. tehas 2.0 reads none of them |
 
 Not on the list, and gone with it:
 
 - Millwright's start limit is its own: `millwright::facts::MAX_STARTS`, 2,
   in place of `TEHAS_MILLWRIGHT_MAX_RETRIES` read into the settings'
   `Decides::max_starts` and millwright's `Factory::max_starts`. A host that
-  set another value has it dropped by the rewrite; none did.
+  set another value keeps the line, which tehas 2.0 ignores; none did.
 - The workshop's `workshop_sessions::feed`, `queue::line::Feed`, the
   sessions' `Spec::instance_env` and `Reach::instance_env`, which only the
   feed read.
@@ -913,8 +920,9 @@ goes. It comes back in 2.1 only if the energy plugin needs it.
 
 Not on the list, and gone with it: provision no longer stops
 `tehas-energy.service` before an adopt nor starts it in `factory create`,
-and `industry upgrade` drops a line setting one of the three energy
-settings from each factory's `instance.env` (`settings::rewrite_instance_env`).
+and `industry upgrade` keeps a line setting one of the three energy
+settings in each factory's `instance.env`, which tehas 2.0 loads with a
+warning.
 No `factory-api` item changes. The distinctive names are in `retired.names`.
 
 ### Text files, zips, comment links and the review loop leave tehas core
@@ -929,10 +937,9 @@ it. `TEHAS_WORK_IMAGES` stays.
 No public name of industry changes, and no `factory-api` item. Gone with
 it: `settings::Decides::gives_files`, which read `TEHAS_WORK_IMAGES` and
 `TEHAS_WORK_FILES` and had no reader since millwright stopped deciding
-`change`. `industry upgrade` and `cargo xtask config-check` drop a line
-setting one of the six from each factory's `instance.env`
-(`settings::rewrite_instance_env`) and say so. `gives_files` is in
-`retired.names`.
+`change`. `industry upgrade` keeps a line setting one of the six in each
+factory's `instance.env`, which tehas 2.0 loads with a warning.
+`gives_files` is in `retired.names`.
 
 ### Outsource leaves tehas core
 
@@ -945,9 +952,8 @@ warning and reads nothing of it.
 
 No public name of industry changes, and no `factory-api` item: industry
 read none of it. The contractors view (#1387), which was building, is not
-coming. `industry upgrade` and `cargo xtask config-check` drop a line
-setting one of the ten from each factory's `instance.env`
-(`settings::rewrite_instance_env`) and say so.
+coming. `industry upgrade` keeps a line setting one of the ten in each
+factory's `instance.env`, which tehas 2.0 loads with a warning.
 
 ### The per-role apps' refusals are gone
 
@@ -992,7 +998,7 @@ removes it with its settings and caller key. The `industry-mcp` command,
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `[mcp]` (`listen`, `key_env`, `factories`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted the table, so `industry upgrade` drops it and says so; a 2.0 load refuses it with 78 as an unknown table |
+| `[mcp]` (`listen`, `key_env`, `factories`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted the table, so a 2.0 load ignores it with a note, and `industry upgrade` leaves it ("Removed settings are ignored"). A secret a `key_env` named other than the default is unset by hand, with `industry secrets unset <name>` |
 | `INDUSTRY_GATEWAY_KEY_MCP_CALLER` | `secret` (building) | Operators who set it by hand. `industry upgrade` unsets it from every layer, and a factory named `mcp-caller`, whose gateway key it would be, is refused |
 | `mcp` in `features` | value of `industry status --json` (`api/status.schema.json`) | Readers of `features`. A host listed it only while `[mcp]` was set |
 | The tools `factory_status`, `factory_sessions`, `industry_status`, `industry_schedule` and `industry_spend` of industry's endpoint, and their schemas and samples in `api/mcp/` | MCP tools (building) | None: nothing served them. A factory's own MCP tools are tehas's and are not affected |
@@ -1051,11 +1057,12 @@ more under its new key (docs/upgrade-2.0.md).
 The concierge files no issues: the ticket wizard took filing over, and a
 draft from before it is a line of its chat, with no card (#1656). 1.0 still read
 `[concierge.limits] filed_per_day`, though only to refuse a 0. 2.0 removes
-the key with the concierge's filing code (#1619).
+the key with the concierge's filing code (#1619), and ignores it with a
+note.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `[concierge.limits] filed_per_day` in `industry.toml` | `setting` | Settings repository authors and `industry settings check`. 1.0 accepted it, so `industry upgrade` drops it and says so (`settings::rewrite_industry`); a 2.0 load refuses it with 78 as an unknown key. `industry concierge create` no longer writes it into the concierge's config. The concierge's other three limits stay |
+| `[concierge.limits] filed_per_day` in `industry.toml` | `setting` | Settings repository authors and `industry settings check`. 1.0 accepted it, so a 2.0 load ignores it with a note, and `industry upgrade` leaves it. `industry concierge create` no longer writes it into the concierge's config. The concierge's other three limits stay |
 
 Not on the list, and gone with it, all internal: the concierge's
 `limits::may_file` and `ADDRESS_FILED`, `Count`'s `address_filed` and
@@ -1108,8 +1115,8 @@ comments could not all be read.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `[workshop] retract_links` in a factory's `factory.toml` | `setting` | Settings repository authors and `industry settings check`. 1.0 accepted it, so `industry upgrade` drops it and says so (`settings::rewrite`, reading each factory's `factory.toml`); a 2.0 load refuses it with 78 as an unknown key |
-| The retraction held off on a factory that set the key `false` | behaviour of the workshop's fields pass | The people of that factory's repository: from 2.0 the workshop retracts the App's links its markers no longer name there too. The upgrade's change for that factory names it. A link a person wants kept is added again by the person, and then stands |
+| `[workshop] retract_links` in a factory's `factory.toml` | `setting` | Settings repository authors and `industry settings check`. 1.0 accepted it, so a 2.0 load ignores it with a note for each factory that holds it, and `industry upgrade` leaves it |
+| The retraction held off on a factory that set the key `false` | behaviour of the workshop's fields pass | The people of that factory's repository: from 2.0 the workshop retracts the App's links its markers no longer name there too. The load reads no value of the key, so its note says this of every factory that holds it; `docs/upgrade-2.0.md` asks the operator to check which held it `false`. A link a person wants kept is added again by the person, and then stands |
 
 Not on the list, and gone with it, all internal: `Settings::retract_links`,
 `settings::Factory::retract_links`, `queue::fields::Options::retract` (and
@@ -1117,8 +1124,8 @@ Not on the list, and gone with it, all internal: `Settings::retract_links`,
 (`plan` and `keep` take the App's login) and
 `workshop_sync::watch::Watched::retract_links`. No `factory-api` item
 changes, so the end-to-end tests are not affected. The key stays off
-`retired.names`, since `industry upgrade`'s rewrite names it to drop it,
-and none of the internal names is distinctive enough for it.
+`retired.names`, since the loader names it to ignore it, and none of the
+internal names is distinctive enough for it.
 
 ### Plugin skills are building
 
@@ -1179,8 +1186,8 @@ code, and 2.0 removes the settings with their secret.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `[[app]]` (`name`, `repo`, `factory`, `schema_floor`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted any `[[app]]`, loading a malformed one with a note, so `industry upgrade` drops every one, and an empty `app = []`, and names each app; a 2.0 load refuses `app` with 78 as an unknown key |
-| `INDUSTRY_DEPLOY_TOKEN` | `secret` (building) | Operators who set it by hand, in the app's own layer `<app>.env`. `industry upgrade` unsets it from the shared layer, millwright's and the concierge's, each factory's and, when `industry.toml` still holds `[[app]]`, each app's. The rewrite's change line for each app names the command that unsets it by hand, for settings whose `[[app]]` was merged away first, as docs/upgrade-2.0.md's order does |
+| `[[app]]` (`name`, `repo`, `factory`, `schema_floor`) in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 accepted any `[[app]]`, loading a malformed one with a note, so a 2.0 load ignores `app`, whatever it holds, with one note, and `industry upgrade` leaves it |
+| `INDUSTRY_DEPLOY_TOKEN` | `secret` (building) | Operators who set it by hand, in the app's own layer `<app>.env`. `industry upgrade` unsets it from the shared layer, millwright's and the concierge's, each factory's and, while `industry.toml` holds `[[app]]`, each app's. Once `[[app]]` is taken out of the settings repository, a token left in an app's layer is unset by hand, with `industry secrets unset INDUSTRY_DEPLOY_TOKEN --factory <app>` |
 
 Not on the list, and gone with it, all internal: `settings::App`,
 `Settings::apps`, `settings::DEPLOY_TOKEN`, the `settings::deploy_gate`
@@ -1201,7 +1208,7 @@ keeps each person's chat about a ticket.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `[workshop] terminal_chat` in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 read the key, false by default, so `industry upgrade` drops it and says so, naming each factory of `[workshop]` when it was `true`; a 2.0 load refuses it with 78 as an unknown key |
+| `[workshop] terminal_chat` in `industry.toml` | `setting` (building) | Settings repository authors. 1.0 read the key, false by default, so a 2.0 load ignores it with a note, whatever it holds, and `industry upgrade` leaves it. Where it was `true`, no terminal signs in to a factory's site any more |
 | `POST /host/cli/sign-in`, `GET /host/cli/sign-in/<id>`, and `GET /host/cli/ticket/<n>` with `POST` of its `say` and `choose`, on a factory's site | `route` (building) | A `tehas chat` client. No tehas release has one: tehas 2.0's vendored surface names no `tehas chat` command and no `chat` field of the bridge's answer. Each now answers 404 |
 | `GET` and `POST /cli/approve` on a factory's host site | page (building) | A person approving a terminal's code. It now answers 404 |
 | `chat` (`signIn`, `ticket`) in `GET /host/bridge.json` | `field` (building) | A `tehas chat` client, as above. The workshop sent it only while `terminal_chat` was on |
@@ -1933,6 +1940,61 @@ or later.
 
 Removed names, in `retired.names`: `NO_SUCH_VERB`, `NO_VERB`,
 `AnswerRefused::NoVerb` and `DiskUnread`.
+
+### Removed settings are ignored
+
+The owner's rule (2026-11-25): through 2.x, a setting that industry 1.0
+accepted and 2.0 removes is ignored, not refused. "Ignored means kept." It
+reverses #1723, which refused each such key with 78 once `industry
+upgrade`'s rewrite had taken it out. A 1.0.x program's upgrade runs no
+rewrite: it runs the new release's `industry settings check`, which judged a
+rewritten copy, and then the new release loaded the tree as it was, so a
+removed key passed the check and was refused after the swap. Now each loads
+as it is, with a note that ends "take it out of the settings repository
+once no host that shares it runs industry 1.0.x". The loader reads no value
+of an ignored key, so a value 1.0 refused loads too. The keys 1.0 already
+refused (the per-role apps' keys, `[chat]` and `[foreman]`), a typo of an
+ignored key and an ignored key in a table that never had it are still
+refused with 78 as unknown keys. The ignored keys are not on the surface,
+as 1.0's ignored keys were not.
+
+Two things follow from how they load. serde's message for an unknown key
+lists the keys its table expects, and the ignored keys are among them, so
+the message for a typo may name an ignored key. And nothing in an ignored
+key is checked, not even its shape: `app = 5` loads with the `[[app]]`
+note, as `[[app]]` and `app = []` do.
+
+`industry upgrade` no longer edits `industry.toml` or `factory.toml` for
+them. Its one change there is the move of `INDUSTRY_GITHUB_APP_ID` into
+`[github] app_id`. In a factory's `instance.env` it keeps every line tehas
+2.0 loads with a warning (energy use, a cycle's attachments, the review
+loop, the wiki, the prototype lab, outsource, the millwright's grant, the
+host panel and the spec mark), since tehas 1.x still reads them, and drops
+only `TEHAS_FIXER_*`, which tehas 2.0 refuses. A rollback to 1.0.x finds
+every key in place.
+
+Two behaviours change where a key held one off, and the load reads no value
+to say where: a factory that held `[workshop] retract_links = false` has the
+App's unnamed "blocked by" links retracted from 2.0 on, and a
+`[workshop] terminal_chat = true` signs no terminal in.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[mcp]` (`listen`, `key_env`, `factories`) in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[mcp] is ignored, since 2.0 has no MCP server of industry's own`; the note adds that a secret its `key_env` named, other than `INDUSTRY_GATEWAY_KEY_MCP_CALLER`, is unset by hand, with `industry secrets unset <name>` |
+| `[[app]]` and `app = []` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[[app]] is ignored, since industry deploys no apps`, once however many apps it holds |
+| `[disk] pause_above` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[disk] pause_above is ignored, since 2.0 has no pause step and on a low disk the factory's own cycle stop acts` |
+| `[disk] pause_undo` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: the same, with its name |
+| `[disk] pause_free_bytes` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: the same, with its name |
+| `[workshop] host_label` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] host_label is ignored, since every factory's host site is <factory>-host.<suffix>`, whatever its value: 1.0 refused any but `"-host"` |
+| `[workshop] terminal_chat` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] terminal_chat is ignored, since 2.0 has no terminal chat; where it was true, no terminal signs in to a factory's site any more` |
+| `[concierge.limits] filed_per_day` in `industry.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[concierge.limits] filed_per_day is ignored, since the ticket wizard files issues under [wizard.limits]`, a 0 too, which 1.0 refused |
+| `[workshop] retract_links` in a factory's `factory.toml` | `setting` | Settings repository authors, `industry settings check` and `cargo xtask config-check`. 1.0 accepted it; 2.0 loads it with a note and reads nothing of it; `industry upgrade` leaves it. Its note: `[workshop] retract_links is ignored, since the workshop always retracts a "blocked by" link its app wrote that no blocked marker names; where it was false, those links are now retracted`, one for each factory that holds it |
+
+No public name changes, and no `factory-api` item, so the end-to-end tests
+are not affected. Gone with it, in `retired.names`: the rewrite's takes of
+these keys (`rewrite_industry`, `rewrite_factory` and their lists) and its
+drops of the instance.env lines tehas 2.0 tolerates (`ENERGY_SETTINGS`,
+`PLUGIN_SETTINGS`).
 
 ### Decided, and not made yet
 

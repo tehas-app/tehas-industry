@@ -4,3 +4,5 @@ size = "small"
 
 [workshop]
 tickets = "managed"
+# The hold-off of the app's link retraction, gone in #1622.
+retract_links = false
