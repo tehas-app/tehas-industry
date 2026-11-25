@@ -1,5 +1,10 @@
 # Night guard: a patrol for vulnerabilities in our dependencies
 
+Withdrawn by the owner's decision of 2026-11-25, which dropped the night
+guard from 2.0, removed in #1776. Its job goes to tehas-plugin-guard's
+dependency advisories in 2.1. Nothing below is built any more; it stays as
+the record.
+
 Date: 2026-11-08. Status: built, as `crates/patrol` and `industry-patrol`
 (plan `docs/plans/2026-11-08-night-guard.md`). The
 owner's answers of 2026-11-08 on issue #675 are written in as decided;

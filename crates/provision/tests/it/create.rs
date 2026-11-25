@@ -536,7 +536,6 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         repo: "acme/web".to_owned(),
         domain: None,
         remanufacture: settings::Remanufacture::default(),
-        patrol_product: false,
         om_outbox: None,
         app: None,
     };
@@ -664,7 +663,6 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         repo: "acme/web".to_owned(),
         domain: None,
         remanufacture: settings::Remanufacture::default(),
-        patrol_product: false,
         om_outbox: None,
         app: None,
     };
@@ -1095,7 +1093,6 @@ impl Dirs {
                 repo: "acme/web".to_owned(),
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
-                patrol_product: false,
                 om_outbox: None,
                 app: None,
             },
@@ -1112,7 +1109,6 @@ impl Dirs {
         s.disk = Default::default();
         s.developers = Default::default();
         s.skills = Default::default();
-        s.patrol = None;
         s
     }
 }

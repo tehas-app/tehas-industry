@@ -503,11 +503,12 @@ fn gone_fields() -> BTreeMap<String, BTreeSet<String>> {
 /// would load with no note.
 #[test]
 fn each_gone_field_is_in_its_structs_table_and_back() {
-    let tables: [(&str, &[Ignored]); 5] = [
+    let tables: [(&str, &[Ignored]); 6] = [
         ("IndustryFile", &INDUSTRY_FILE_GONE),
         ("DiskFile", &DISK_FILE_GONE),
         ("WorkshopFile", &WORKSHOP_FILE_GONE),
         ("LimitsFile", &LIMITS_FILE_GONE),
+        ("FactoryFile", &FACTORY_FILE_GONE),
         ("FactoryWorkshopFile", &FACTORY_WORKSHOP_FILE_GONE),
     ];
     let fields = gone_fields();
