@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The fake GitHub of the workspace's tests (`fake`), the adapter's own: a
+# server on 127.0.0.1 that answers GitHub's wire as the adapter asks it.
+# Only dev-dependencies turn it on; no program builds it.
+fake = []
+
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
@@ -30,6 +36,8 @@ tokio.workspace = true
 # a CommonMark and GFM parser, as tehas's reader is held to. The workspace
 # pins its version; no code of this crate outside its tests uses it.
 comrak.workspace = true
+# This crate's own fake, for its integration tests (tests/it).
+github-client = { path = ".", features = ["fake"] }
 testing = { path = "../testing", features = ["fakes"] }
 tokio.workspace = true
 

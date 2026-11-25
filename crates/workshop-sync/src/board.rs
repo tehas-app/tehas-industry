@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use queue::View;
-use serde_json::Value;
 use tokio::sync::{Notify, broadcast};
 use wire::status::View as Status;
 use wire::usage::{Answer, LIVE_SECONDS, LiveLine};
@@ -117,7 +116,7 @@ impl Board {
 
     /// The open issues the last sync of `factory` read, by number, for the
     /// first view of a ticket page.
-    pub fn open_read(&self, factory: &str, open: BTreeMap<u64, Value>) {
+    pub fn open_read(&self, factory: &str, open: BTreeMap<u64, tehas_ports::WorkItem>) {
         if let Some(tab) = self.tabs.get(factory) {
             lock(&tab.synced).open = open;
         }
@@ -222,12 +221,15 @@ impl Board {
     /// A sync of `factory` went through, kept in `store`: the order is put in step with
     /// `view` and Priority loses what it no longer holds back, under the
     /// lock a move takes, so a move made while GitHub was read is kept.
+    /// `read_at` is when the read that gave `view` began (a kept read's own
+    /// time), which the queue's age is counted from.
     pub async fn synced(
         &self,
         store: &Store,
         factory: &str,
         view: View,
         next: Vec<u64>,
+        read_at: i64,
     ) -> Result<(), String> {
         let tab = self
             .tabs
@@ -240,8 +242,9 @@ impl Board {
             store.set_order(factory, &order)?;
             let mut s = lock(&tab.synced);
             s.view = Some(view);
-            s.read_at = Some(now());
-            s.read_from = s.started.take();
+            s.read_at = Some(read_at);
+            // A kept read began before this sync did.
+            s.read_from = s.started.take().map(|at| at.min(read_at));
             s.next = next;
             s.paused = None;
         }
@@ -348,7 +351,7 @@ pub struct Synced {
     pub running: u32,
     /// Each open issue as the last sync read it: a ticket page's first view
     /// is built from it with no call to GitHub.
-    pub open: BTreeMap<u64, Value>,
+    pub open: BTreeMap<u64, tehas_ports::WorkItem>,
     /// When the sync under way began its read, and when the one that gave
     /// `view` began: what the milestones pass changed after it is not in
     /// `view`.

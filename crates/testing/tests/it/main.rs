@@ -3,7 +3,6 @@
 //! dependency in it again.
 
 mod browser;
-mod fake_github;
 mod fake_host;
 mod free_port;
 mod node;

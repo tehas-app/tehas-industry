@@ -1,12 +1,10 @@
 //! The fake GitHub's issues side: a person files, the fake numbers and keeps
 //! the issue with a time as GitHub writes one, and lists it back by creator.
 
-#![cfg(feature = "fakes")]
-
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
-use testing::fake_github::{self, Script, USER_TOKEN};
+use github_client::fake::{self, Script, USER_TOKEN};
 
 /// One HTTP/1.1 request with the person's token; the whole answer as text.
 fn ask(url: &str, method: &str, path: &str, body: &str) -> String {
@@ -27,7 +25,7 @@ fn ask(url: &str, method: &str, path: &str, body: &str) -> String {
 
 #[test]
 fn a_filed_issue_is_numbered_and_listed_with_the_time_it_was_made() {
-    let gh = fake_github::start(Script::default());
+    let gh = fake::start(Script::default());
     let made = ask(
         &gh.url,
         "POST",

@@ -11,12 +11,13 @@
 //! reads its writes stand on (`refs`, `recent`). Slice 22a adds the reads
 //! of releases 1.x made (`whole`, `download`): `tags`, `releases`,
 //! `latest_release`, `download` and `archive`. Slice 16 adds a change's
-//! newest events (`activity`). Every other read answers
+//! newest events (`activity`), and #1736 the files of a pull request
+//! from REST (`changed_files`, in `files`). Every other read answers
 //! `Refused(Unsupported)` before any request, as slice 2 answers a read not
 //! built yet. GitHub's GraphQL answers no anonymous question, so an
-//! anonymous handle reads `facts`, `file`, `checks`, `compare`, `tags`
-//! (from REST), `resolve_tag`, `releases`, `latest_release`, `release`,
-//! `download` and `archive` alone. Slice 15: a tag's `at` is its tagger's
+//! anonymous handle reads `facts`, `file`, `checks`, `compare`,
+//! `changed_files`, `tags` (from REST), `resolve_tag`, `releases`,
+//! `latest_release`, `release`, `download` and `archive` alone. Slice 15: a tag's `at` is its tagger's
 //! date, and `recent_tags` the newest made of the whole list (`recent`).
 //!
 //! Reached through `Site::code_host` and a pass's `code_host`, both by
@@ -29,6 +30,7 @@ mod change;
 pub(crate) mod changes;
 mod checks;
 pub(crate) mod download;
+pub(crate) mod files;
 pub(crate) mod recent;
 pub(crate) mod refs;
 pub(crate) mod whole;
@@ -384,8 +386,12 @@ impl CodeHost for Handle {
         self.answered(answer)
     }
 
-    fn changed_files(&mut self, _no: ChangeNo, _bound: Bound) -> Got<Whole<ChangedFile>> {
-        self.not_yet()
+    /// REST pages of a hundred files, one past the bound read (`files`).
+    fn changed_files(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangedFile>> {
+        let answer = self
+            .within()
+            .and_then(|()| self.changed_files_of(no, bound));
+        self.answered(answer)
     }
 
     /// One GraphQL question of the newest events (`activity`).

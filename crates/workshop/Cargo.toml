@@ -41,6 +41,8 @@ calamine.workspace = true
 pdf-extract.workspace = true
 
 [dev-dependencies]
+# The adapter's fake GitHub, for the tests that mint its tokens.
+github-client = { path = "../github-client", features = ["fake"] }
 # The tests read the clock (chrono::Utc::now), which the library does not.
 chrono.workspace = true
 gate-client = { path = "../gate-client" }

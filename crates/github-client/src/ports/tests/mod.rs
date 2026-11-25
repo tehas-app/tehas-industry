@@ -6,8 +6,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::fake;
 use tehas_ports::{Caller, PersonKey, ProjectName};
-use testing::fake_github;
 
 use super::callers;
 use super::keyring::Keyring;
@@ -25,6 +25,7 @@ mod change_reads;
 mod code_host_reads;
 mod deltas;
 mod download_limit;
+mod filed_by;
 mod find_marked;
 mod first_read;
 mod host_writes;
@@ -37,6 +38,7 @@ mod laws_identity;
 mod laws_items;
 mod laws_releases;
 mod laws_writes;
+mod ledger_holds;
 mod marker_text;
 mod marker_write;
 mod markers_oracle;
@@ -47,12 +49,15 @@ mod p3;
 mod p3_reads;
 mod prepare_one;
 mod project_markers;
+mod reached;
 mod reads;
 mod recorded;
 mod release_reads;
 mod replay;
 mod samples;
 mod search;
+mod set_target;
+mod sign_in;
 mod site;
 mod tickets;
 mod until;
@@ -90,7 +95,7 @@ fn project(name: &str) -> ProjectName {
 /// A site of `REPO` on a fake GitHub, with its store and keyring, and how
 /// often the keyring told its caller of a sign-out.
 struct Rig {
-    fake: Arc<fake_github::Fake>,
+    fake: Arc<fake::Fake>,
     site: Arc<GitHub>,
     tokens: Arc<Tokens>,
     keyring: Arc<Keyring>,
@@ -108,7 +113,7 @@ impl Rig {
     }
 }
 
-fn sent(fake: &fake_github::Fake) -> u32 {
+fn sent(fake: &fake::Fake) -> u32 {
     u32::try_from(fake.requests().len()).unwrap_or(u32::MAX)
 }
 
@@ -124,12 +129,12 @@ fn keyring() -> (Arc<Keyring>, Arc<AtomicUsize>) {
 /// A live site on a fake GitHub, built on the test's runtime, with the
 /// App's key; `change` sets anything else.
 fn rig(change: impl FnOnce(&mut Options)) -> Rig {
-    rig_on(fake_github::Script::default(), change)
+    rig_on(fake::Script::default(), change)
 }
 
 /// `rig`, on a fake that answers by `script`.
-fn rig_on(script: fake_github::Script, change: impl FnOnce(&mut Options)) -> Rig {
-    let fake = Arc::new(fake_github::start(script));
+fn rig_on(script: fake::Script, change: impl FnOnce(&mut Options)) -> Rig {
+    let fake = Arc::new(fake::start(script));
     let (keyring, told) = keyring();
     let tokens = Arc::new(Tokens::new());
     let mut options = Options::new("industry-test", REPO, Arc::clone(&keyring));

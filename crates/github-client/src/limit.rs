@@ -1,9 +1,9 @@
-//! GitHub's rate limit on an installation, as [`crate::Client`] keeps it.
+//! GitHub's rate limit on an installation, as the ports' sites read it.
 //! The workshop and the factories of an industry share one installation, so
-//! once GitHub says its budget is spent, every request the client would make
+//! once GitHub says its budget is spent, every request a site would make
 //! with that installation's token only spends what the factories need. The
-//! client holds those requests until the reset GitHub gave, and fails them at
-//! once with [`spent`]'s reason.
+//! site holds those requests until the reset GitHub gave, and a caller says
+//! so with [`spent`]'s reason.
 //!
 //! GitHub answers a spent budget two ways: a REST 403 or 429 with
 //! `x-ratelimit-remaining: 0` or `retry-after`, and a GraphQL 200 whose
@@ -13,7 +13,7 @@
 use crate::{Answer, HeaderMap};
 
 /// The words every reason of a held request starts with.
-pub const SPENT: &str = "GitHub's rate limit for this app is spent";
+pub(crate) const SPENT: &str = "GitHub's rate limit for this app is spent";
 /// The line a loop logs once a hold it said has ended.
 pub const RENEWED: &str = "GitHub's rate limit for this app is renewed; reads go out again";
 /// How long to hold when GitHub gives no reset, or one that is not ahead.
@@ -47,7 +47,7 @@ impl Budget {
 
 /// What an answer says of its budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Said {
+pub(crate) enum Said {
     /// Nothing that holds the budget.
     Nothing,
     /// The answer is good, and it was the last the budget allowed: hold
@@ -99,7 +99,7 @@ fn graphql_limited(body: &[u8]) -> bool {
 }
 
 /// What `answer`, to a request on `budget`, says of the budget at `now`.
-pub fn said(answer: &Answer, budget: Budget, now: i64) -> Said {
+pub(crate) fn said(answer: &Answer, budget: Budget, now: i64) -> Said {
     let headers = &answer.headers;
     let remaining = number(headers, "x-ratelimit-remaining");
     let refused = match answer.status {

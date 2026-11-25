@@ -4,7 +4,8 @@
 //! names industry's secrets keep an app under. GitHub trades the token for
 //! one of an installation that lasts an hour: this names the request and
 //! reads the answer, the one mint every caller shares; how the request is
-//! sent is the caller's ([`Client`](crate::Client) over HTTPS, or `curl`).
+//! sent is the caller's (the ports' identity over HTTPS, the App's setup, or
+//! `curl`).
 
 use std::collections::BTreeMap;
 
@@ -94,15 +95,6 @@ impl Scope {
         }
         v
     }
-}
-
-/// The request for a token of `installation`, scoped or not: the path and
-/// the body.
-pub fn token_request(
-    installation: u64,
-    scope: Option<&Scope>,
-) -> (String, Option<serde_json::Value>) {
-    (access_tokens_path(installation), scope.map(Scope::json))
 }
 
 /// The path that answers with the installation of the app on `repo`

@@ -61,13 +61,13 @@ fn millwright_word() -> &'static str {
 // Bytes, per kind industry 1.0 wrote.
 
 /// The hold: 1.0's own writer, called. `queue::ticket::hold` makes the
-/// comment's text and its marker, and `legacy::write` writes them as 1.0
-/// wrote a hold (crates/github-client/src/legacy.rs, `write`).
+/// comment's text and its marker, and `text::write` writes them as 1.0
+/// wrote a hold (crates/github-client/src/ports/text.rs, `write`).
 #[test]
 fn a_hold_is_written_byte_for_byte_as_one_zero_wrote_it() {
     for waited in [&[][..], &[4, 5][..]] {
         let (text, marker) = queue::ticket::hold("alice", "waits for the review", waited);
-        let want = crate::legacy::write(&text, std::slice::from_ref(&marker)).unwrap();
+        let want = crate::ports::text::write(&text, std::slice::from_ref(&marker)).unwrap();
         let got = write(&text, std::slice::from_ref(&marker), Some(no(7))).unwrap();
         assert_eq!(got, want);
         assert_eq!(read(&got, Some(no(7))).markers, [marker]);

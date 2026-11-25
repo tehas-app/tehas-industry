@@ -13,12 +13,13 @@ use industry_loop::reviews::{
     open_of, unreadable, waiting,
 };
 use tehas_ports::fake::{
-    Asked, BlueprintsOp, BoardOp, FakeSite, Fault, Faulty, IdentityOp, MemoryTokens, Op, World,
+    Asked, BlueprintsOp, BoardOp, CodeHostOp, FakeSite, Fault, Faulty, IdentityOp, MemoryTokens,
+    Op, World,
 };
 use tehas_ports::{
     Actor, At, Body, Branch, Caller, ChangeDigest, ChangeItem, ChangeNo, ChangeState, CloseReason,
-    CommitId, Covers, Mark, Mergeable, NewChange, NotMergeable, Pool, Scope, Site, SiteId, State,
-    WebLink,
+    CommitId, Covers, Mark, Mergeable, NewChange, NotMergeable, Pool, Refusal, Scope, Site, SiteId,
+    State, WebLink,
 };
 
 /// The login the fake World's factory account has.
@@ -483,6 +484,70 @@ async fn a_pull_request_past_the_files_bound_may_change_anything() {
     assert!(read.pulls[0].files.is_empty());
     assert!(read.pulls[1].all_files);
     assert_eq!(read.pulls[1].files, ["docs/a.md"]);
+}
+
+/// #1736: the board answers `Cut` (one open pull request past the files
+/// one read takes), so each change's files are read apart with
+/// `changed_files`, which answers: the factory's read stands, with its
+/// count and each change's files, and no factory loses its count.
+#[tokio::test]
+async fn a_cut_board_reads_each_change_s_files_apart() {
+    let world = World::new()
+        .ticket(1, |t| t.mark(Mark::State(State::AwaitingMerge)))
+        .change(11, "feature/issue-1", |c| {
+            c.closes(1).file("src/a.rs", 1, 0)
+        })
+        .change(12, "feature/issue-2", |c| c.file("docs/a.md", 1, 0));
+    let faulty = Faulty::new(FakeSite::new(&world))
+        .on(Op::Board(BoardOp::OpenChanges), Fault::Cut)
+        .times(1);
+    let (mut r, _) = reader(Arc::new(faulty), tokens(&world));
+    let s = settings_with(Some(3));
+    let mut reads = BTreeMap::new();
+    read_once(&mut r, &s, &mut reads, world.now().secs(), &[]).await;
+    let read = &reads["web"];
+    assert_eq!(read.count, Ok(2), "{read:?}");
+    assert!(read.pulls.iter().all(|p| p.all_files), "{read:?}");
+    assert_eq!(read.pulls[0].files, ["src/a.rs"]);
+    assert_eq!(read.pulls[1].files, ["docs/a.md"]);
+}
+
+/// #1736, failing closed: when the board answers `Cut` and the site will
+/// not list a change's files (`Refused(Unsupported)`, any refusal) or
+/// gives an answer that cannot be read (any `Unread`, which would stay so
+/// until the pull request closes), that change is read as cut, so it may
+/// change anything; the rest of the read and the factory's count stand,
+/// never a failed read.
+#[tokio::test]
+async fn a_refused_files_read_counts_the_change_as_cut() {
+    for fault in [
+        Fault::Refused(Refusal::Unsupported),
+        Fault::Refused(Refusal::Invalid),
+        Fault::Cut,
+        Fault::Malformed,
+        Fault::Inconsistent,
+    ] {
+        let world = World::new()
+            .ticket(1, |t| t.mark(Mark::State(State::AwaitingMerge)))
+            .change(11, "feature/issue-1", |c| {
+                c.closes(1).file("src/a.rs", 1, 0)
+            });
+        let faulty = Faulty::new(FakeSite::new(&world))
+            .on(Op::Board(BoardOp::OpenChanges), Fault::Cut)
+            .times(1)
+            .on(Op::CodeHost(CodeHostOp::ChangedFiles), fault);
+        let (mut r, _) = reader(Arc::new(faulty), tokens(&world));
+        let s = settings_with(Some(3));
+        let mut reads = BTreeMap::new();
+        read_once(&mut r, &s, &mut reads, world.now().secs(), &[]).await;
+        let read = &reads["web"];
+        assert_eq!(read.count, Ok(1), "{fault:?}: {read:?}");
+        let [p] = read.pulls.as_slice() else {
+            panic!("one pull request: {read:?}");
+        };
+        assert!(!p.all_files, "{fault:?}: it may change anything");
+        assert!(p.files.is_empty());
+    }
 }
 
 /// #824: the bodies of the issues that run or may start are read apart,

@@ -1297,7 +1297,8 @@ The name was a setting, `[workshop] host_label`, up to 0.37.x, which needs
 it whenever `url` is set (tehas-industry#1401). Industry 1.0 takes the key
 only as `"-host"`, with a note to take it out, so that one settings tree
 serves both releases during the upgrade. Any other value is refused with
-78. Once no host runs 0.37.x, take the key out in a pull request.
+78. Industry 2.0 does not know the key: `industry upgrade` takes a
+`"-host"` out of the tree, and any other value is refused.
 
 ### Milestones
 

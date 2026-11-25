@@ -1,8 +1,8 @@
 //! A parked issue as the rules' tests write it, and the `WorkItem` tehas's
 //! ports give for it on GitHub: one item, ticket and blueprint, its
 //! comments the blueprint's. Each comment's markers are read out of its
-//! text by the adapter's own reader of markers (`legacy::markers`), so a
-//! text 1.0 wrote reads as the run reads it today.
+//! text by the adapter's own reader of markers (`ports::text::markers_of`),
+//! so a text 1.0 wrote reads as the run reads it today.
 //!
 //! Who an account is goes by the factory of the test: millwright's login
 //! is `Ours`, the factory's own App's and any `[bot]` a Bot, anyone else a
@@ -88,7 +88,7 @@ fn link(n: u64) -> WebLink {
 /// The markers 1.0 or the adapter's writer put in `text` of issue `n`, as
 /// the adapter reads them.
 pub fn markers(text: &str, n: u64) -> Vec<Marker> {
-    github_client::legacy::markers(text, n).0
+    github_client::ports::text::markers_of(text, n).0
 }
 
 /// The text 1.0 wrote, and the adapter's writer writes, for millwright's
@@ -146,7 +146,11 @@ pub fn item(issue: &Issue, f: &Factory) -> WorkItem {
         link(issue.number),
     );
     digest.title = issue.title.clone();
-    digest.marks = github_client::legacy::marks(issue.labels.iter().map(String::as_str));
+    digest.marks = issue
+        .labels
+        .iter()
+        .map(|l| github_client::ports::text::mark_of(l))
+        .collect();
     let mut ticket = Ticket::new(digest);
     ticket.text = issue.body.clone();
     let events: Vec<TicketEvent> = issue
@@ -154,8 +158,10 @@ pub fn item(issue: &Issue, f: &Factory) -> WorkItem {
         .iter()
         .map(|e| {
             let what = match &e.kind {
-                EventKind::Labeled(l) => Happened::Marked(github_client::legacy::mark_of(l)),
-                EventKind::Unlabeled(l) => Happened::Unmarked(github_client::legacy::mark_of(l)),
+                EventKind::Labeled(l) => Happened::Marked(github_client::ports::text::mark_of(l)),
+                EventKind::Unlabeled(l) => {
+                    Happened::Unmarked(github_client::ports::text::mark_of(l))
+                }
                 EventKind::Renamed => Happened::Retitled {
                     from: String::new(),
                     to: issue.title.clone(),
@@ -181,7 +187,7 @@ pub fn item(issue: &Issue, f: &Factory) -> WorkItem {
             pc.author = (!c.author.is_empty()).then(|| account(&c.author, f));
             pc.editor = c.editor.as_deref().map(|e| account(e, f));
             pc.edited = c.edited_at.as_deref().map(at);
-            let (markers, body) = github_client::legacy::markers(&c.body, issue.number);
+            let (markers, body) = github_client::ports::text::markers_of(&c.body, issue.number);
             pc.body = body;
             pc.markers = markers;
             pc

@@ -53,7 +53,6 @@ use workshop_sync::achievements;
 use workshop_sync::activity;
 use workshop_sync::assistant::{self, Ask, Runs};
 use workshop_sync::board::{Board, Book, Change, Known, Lines, Tab, Usage};
-use workshop_sync::github::Gh;
 use workshop_sync::milestones::{self, Press, Refused, Setup};
 use workshop_sync::ports::{Floor, Reads};
 use workshop_sync::progress;
@@ -64,7 +63,7 @@ mod debug_output;
 mod fragments;
 mod obeya;
 // The ticket pages' reads and presses through tehas's ports (I4 slice 17).
-mod ticket_port;
+pub(crate) mod ticket_port;
 use ticket_port::Pressed;
 /// What the ticket pages ask of the board, the key a person's token is
 /// held under, and what a page says of an outcome: the tests build their
@@ -133,20 +132,12 @@ struct Walk<'a> {
     auth: &'a SignedIn,
 }
 
-/// The sign-in as the App holds it: the sessions, and GitHub, which a
-/// signed-in person's calls are made through with their token. The sign-in
-/// holds no GitHub client of its own (its [`auth::SignIn`] is only the web
-/// flow), so the App keeps the one its routes write with beside it.
+/// The sign-in as the App holds it: the sessions. GitHub's side of a
+/// sign-in goes through the sign-in sites ([`App::sign_in_sites`]), and a
+/// signed-in person's calls through the factories' sites as them (I4
+/// slice 20b).
 pub(crate) struct SignedIn {
     auth: Arc<Auth>,
-    gh: Arc<Gh>,
-}
-
-impl SignedIn {
-    /// GitHub, for the calls made as a signed-in person.
-    pub(crate) fn gh(&self) -> &Gh {
-        &self.gh
-    }
 }
 
 impl std::ops::Deref for SignedIn {
@@ -203,6 +194,14 @@ struct Tickets {
     setups: BTreeMap<String, TicketSetup>,
     read: Arc<IssuesKept>,
     reading: Mutex<BTreeMap<(String, u64), Turn>>,
+}
+
+/// The sites people sign in through, by the web origin that starts the
+/// sign-in, and the people they hold, whose user tokens the ticket pages
+/// press with.
+struct SignInSites {
+    sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
+    people: github_client::ports::People,
 }
 
 /// How old an issue read may be for what it is read for.
@@ -271,11 +270,12 @@ impl Reads for PageReads<'_> {
     }
 }
 
-/// The managed factories' milestones: each one's setup, the last view its
+/// The managed factories' milestones: each one's setup, the sites a press
+/// reaches GitHub through (tehas's ports, I4 slice 19), the last view its
 /// pass read, and what wakes the pass after a press.
 struct Milestones {
-    /// None only in a test's server, which presses nothing.
-    gh: Option<Arc<Gh>>,
+    /// None for a factory of a test's server, which presses nothing.
+    sites: BTreeMap<String, milestones::Sites>,
     setups: BTreeMap<String, Setup>,
     wake: BTreeMap<String, Arc<Notify>>,
     read: Mutex<BTreeMap<String, Result<milestones::View, String>>>,
@@ -308,6 +308,9 @@ pub struct App {
     /// whether it is private, as GitHub said with their own token and when,
     /// by login in lower case.
     reporters: Mutex<BTreeMap<String, (i64, Option<bool>)>>,
+    /// The site of `report::REPO`, which a person files a debug output
+    /// through as themselves; none, and no one may file one.
+    report_site: OnceLock<Arc<dyn tehas_ports::Site>>,
     /// What Obeya's calls keep between requests.
     obeya_kept: wizard_api::Kept,
     /// Each factory's last good bridge fragment from Obeya, which the poll
@@ -318,6 +321,10 @@ pub struct App {
     fragment_faults: Mutex<BTreeMap<String, String>>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
+    /// The site a person signs in through on each web origin that starts a
+    /// GitHub sign-in (the landing site's and the chat's), each with its
+    /// own callback (I4 slice 20a), and where their user token is held.
+    sign_in_sites: OnceLock<SignInSites>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
     issue_fresh: AtomicI64,
     /// The assistant in their chats, once `serve` sets it. Without it the
@@ -868,8 +875,14 @@ impl workshop_sync::watch::Hub for App {
     fn note(&self, factory: &str, text: &str) {
         App::note(self, factory, text);
     }
-    fn synced<'a>(&'a self, factory: &'a str, view: View, next: Vec<u64>) -> Fut<'a, ()> {
-        Box::pin(App::synced(self, factory, view, next))
+    fn synced<'a>(
+        &'a self,
+        factory: &'a str,
+        view: View,
+        next: Vec<u64>,
+        read_at: i64,
+    ) -> Fut<'a, ()> {
+        Box::pin(App::synced_at(self, factory, view, next, read_at))
     }
     fn set_status(&self, status: Status) {
         App::set_status(self, status);
@@ -922,9 +935,11 @@ impl App {
             obeya_kept: wizard_api::Kept::default(),
             writers: Mutex::new(BTreeMap::new()),
             reporters: Mutex::new(BTreeMap::new()),
+            report_site: OnceLock::new(),
             fragments: Mutex::new(BTreeMap::new()),
             fragment_faults: Mutex::new(BTreeMap::new()),
             tickets: OnceLock::new(),
+            sign_in_sites: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),
             images: OnceLock::new(),
@@ -1188,15 +1203,15 @@ impl App {
         serde_json::to_value(progress::line(&facts)).unwrap_or(Value::Null)
     }
 
-    /// The managed factories whose Milestones view this serves, and GitHub
-    /// to write a press to.
-    pub fn keep_milestones(&self, setups: Vec<Setup>, gh: Option<Arc<Gh>>) {
+    /// The managed factories whose Milestones view this serves, and the
+    /// sites of each that a press is written through.
+    pub fn keep_milestones(&self, setups: Vec<Setup>, sites: BTreeMap<String, milestones::Sites>) {
         let wake = setups
             .iter()
             .map(|s| (s.factory.clone(), Arc::new(Notify::new())))
             .collect();
         let _ = self.milestones.set(Milestones {
-            gh,
+            sites,
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
             wake,
             read: Mutex::new(BTreeMap::new()),
@@ -1208,15 +1223,42 @@ impl App {
         self.milestones.get()?.wake.get(factory).cloned()
     }
 
-    /// What `factory`'s milestones pass read last.
+    /// What `factory`'s milestones pass read last. A pass that failed (a
+    /// spent budget, an outage) leaves the last view it read standing: its
+    /// failure is said once in the log (I4 slice 19).
     pub fn milestones_read(&self, factory: &str, read: Result<milestones::View, String>) {
         if let Some(m) = self.milestones.get() {
-            lock(&m.read).insert(factory.to_owned(), read);
+            let mut kept = lock(&m.read);
+            if read.is_err() && matches!(kept.get(factory), Some(Ok(_))) {
+                return;
+            }
+            kept.insert(factory.to_owned(), read);
         }
     }
 
     fn milestone_setup(&self, factory: &str) -> Option<&Setup> {
         self.milestones.get()?.setups.get(factory)
+    }
+
+    /// The sites `factory`'s milestones are written through.
+    fn milestone_sites(&self, factory: &str) -> Option<&milestones::Sites> {
+        self.milestones.get()?.sites.get(factory)
+    }
+
+    /// Where people's user tokens are held for the ticket pages' sites.
+    fn people(&self) -> Option<&github_client::ports::People> {
+        self.tickets.get().and_then(|t| t.people.as_ref())
+    }
+
+    /// The key `person`'s user token is held under for a press through
+    /// the ticket pages' sites, held there now, as a ticket's press holds
+    /// it (`send_press`).
+    fn hold_person(&self, person: &auth::Person) -> tehas_ports::PersonKey {
+        let key = ticket_port::person_key(&person.login);
+        if let Some(people) = self.tickets.get().and_then(|t| t.people.as_ref()) {
+            people.hold(&key, &person.login, person.token());
+        }
+        key
     }
 
     /// Where the factory's dashboard frames the Releases view, and that
@@ -1271,10 +1313,27 @@ impl App {
         }
     }
 
-    /// From now on nothing is served without a GitHub sign-in, and a
-    /// signed-in person's calls go to GitHub through `gh`.
-    pub fn sign_in_with(&self, auth: Arc<Auth>, gh: Arc<Gh>) {
-        let _ = self.auth.set(SignedIn { auth, gh });
+    /// From now on a person files Obeya's debug output in `report::REPO`
+    /// through `site`, as themselves, with the people of the ticket pages'
+    /// sites (`keep_tickets`).
+    pub fn keep_report_site(&self, site: Arc<dyn tehas_ports::Site>) {
+        let _ = self.report_site.set(site);
+    }
+
+    /// From now on nothing is served without a GitHub sign-in.
+    pub fn sign_in_with(&self, auth: Arc<Auth>) {
+        let _ = self.auth.set(SignedIn { auth });
+    }
+
+    /// From now on a person signs in on each web origin of `sites` through
+    /// its site, and their user token is held in `people` (I4 slice 20a). An
+    /// origin with none answers its sign-in with 503.
+    pub fn sign_in_sites(
+        &self,
+        sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
+        people: github_client::ports::People,
+    ) {
+        let _ = self.sign_in_sites.set(SignInSites { sites, people });
     }
 
     /// From now on the ticket wizard's frame may sign in through the landing
@@ -1293,6 +1352,88 @@ impl App {
     /// call the `/obeya/` routes.
     pub fn obeya_with(&self, obeya: workshop_sync::obeya::ObeyaAccess) {
         let _ = self.obeya.set(obeya);
+    }
+
+    /// The site a person signs in through on `origin`, and the people it
+    /// holds.
+    fn sign_in_site(
+        &self,
+        origin: &str,
+    ) -> Result<(Arc<dyn tehas_ports::Site>, &github_client::ports::People), String> {
+        let s = self
+            .sign_in_sites
+            .get()
+            .ok_or_else(|| "no one signs in here".to_owned())?;
+        let site = s
+            .sites
+            .get(origin)
+            .cloned()
+            .ok_or_else(|| format!("no one signs in on {origin}"))?;
+        Ok((site, &s.people))
+    }
+
+    /// GitHub's sign-in for someone on `here`, back to `back`: the link is
+    /// the identity port's, for `here`'s callback, made in a pass of its
+    /// sign-in site (no request).
+    async fn start_sign_in(
+        &self,
+        auth: &Arc<Auth>,
+        here: &str,
+        back: &str,
+    ) -> Result<auth::Started, String> {
+        let (site, _) = self.sign_in_site(here)?;
+        let (auth, here, back, at) = (Arc::clone(auth), here.to_owned(), back.to_owned(), now());
+        let started = github_client::ports::blocking(
+            &site,
+            github_client::ports::WORKSHOP_SIGN_IN,
+            move |h| {
+                let id = h.identity(&tehas_ports::Actor::Anonymous)?;
+                Ok(auth.start(&here, &back, at, |state| {
+                    id.sign_in_link(&tehas_ports::SignInState::new(state))
+                        .map(|l| l.as_str().to_owned())
+                        .map_err(|o| {
+                            format!("GitHub's sign-in cannot start here: {}", sign_in_said(&o))
+                        })
+                }))
+            },
+        )
+        .await;
+        started.map_err(|o| format!("GitHub's sign-in cannot start here: {}", sign_in_said(&o)))?
+    }
+
+    /// GitHub's answer on `here`: the state checked by the sign-in, then
+    /// the code traded for the person through the identity port, their
+    /// session opened, and their user token held under their key for the
+    /// ticket pages' presses. Returns the session id and the path back.
+    async fn finish_sign_in(
+        &self,
+        auth: &Arc<Auth>,
+        here: &str,
+        code: &str,
+        state: &str,
+        cookie: Option<&str>,
+    ) -> Result<(String, String), String> {
+        let finished = auth.finish(here, code, state, cookie, now())?;
+        let (site, people) = self.sign_in_site(here)?;
+        let code = tehas_ports::SignInCode::new(finished.code);
+        let got = github_client::ports::blocking(
+            &site,
+            github_client::ports::WORKSHOP_SIGN_IN,
+            move |h| h.identity(&tehas_ports::Actor::Anonymous)?.signed_in(&code),
+        )
+        .await;
+        let (account, secret) = got.map_err(|o| match o {
+            tehas_ports::Outcome::Refused(_) => "GitHub refused the sign-in".to_owned(),
+            other => format!("GitHub's sign-in did not finish: {}", sign_in_said(&other)),
+        })?;
+        let login = account.login.as_str().to_owned();
+        if !queue::login::is_login(&login) {
+            return Err("GitHub's answer of who signed in has no login".to_owned());
+        }
+        people.hold(&ticket_port::person_key(&login), &login, secret.expose());
+        let person = auth::Person::new(login, secret.expose().to_owned());
+        let id = auth.open_session(person, now())?;
+        Ok((id, finished.path))
     }
 
     /// The program whose origin `origin` is, of those this run serves.
@@ -1407,9 +1548,10 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.wizard_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: w,
             now: now(),
         };
@@ -1496,9 +1638,10 @@ impl App {
                 let repos = lock(&self.board.known).repos.clone();
                 let env = wizard_api::Env {
                     kept: &self.obeya_kept,
-                    gh: auth.gh(),
+                    people: self.people(),
                     store: &self.store,
                     repos: &repos,
+                    sites: self.tickets.get().map(|t| &t.sites),
                     access: o,
                     now: now(),
                 };
@@ -1526,7 +1669,7 @@ impl App {
         self.tickets
             .get()
             .and_then(|t| t.setups.get(f))
-            .is_some_and(|s| s.markers.iter().any(|m| m.eq_ignore_ascii_case(login)))
+            .is_some_and(|s| s.takes_from(login))
     }
 
     /// The programs that may post to `POST /api/<factory>/messages`.
@@ -1676,7 +1819,7 @@ impl App {
             (&Method::GET, "/auth/signin") => {
                 let path = param(query, "back").and_then(auth::unform);
                 let back = auth::back_of(path.as_deref());
-                return Some(match auth.start(&here, &back, now()) {
+                return Some(match self.start_sign_in(&auth.auth, &here, &back).await {
                     Ok(s) => redirect(&s.url, &[auth::nonce_cookie(&here, &s.nonce)]),
                     Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
                 });
@@ -1684,16 +1827,21 @@ impl App {
             (&Method::GET, "/auth/callback") => {
                 let code = param(query, "code").unwrap_or("");
                 let state = param(query, "state").unwrap_or("");
-                return Some(match auth.finish(&here, code, state, cookie, now()).await {
-                    Ok((id, back)) => redirect(
-                        &format!("{here}{back}"),
-                        &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
-                    ),
-                    Err(e) => {
-                        eprintln!("industry-workshop: sign-in: {e}");
-                        error(StatusCode::BAD_REQUEST, &e)
-                    }
-                });
+                return Some(
+                    match self
+                        .finish_sign_in(&auth.auth, &here, code, state, cookie)
+                        .await
+                    {
+                        Ok((id, back)) => redirect(
+                            &format!("{here}{back}"),
+                            &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
+                        ),
+                        Err(e) => {
+                            eprintln!("industry-workshop: sign-in: {e}");
+                            error(StatusCode::BAD_REQUEST, &e)
+                        }
+                    },
+                );
             }
             (&Method::POST, "/auth/signout") => {
                 let from = req
@@ -1757,9 +1905,24 @@ impl App {
         }
     }
 
-    /// A sync of `factory` went through ([`Board::synced`]).
+    /// A sync of `factory` went through ([`Board::synced`]), its read made
+    /// now.
     pub async fn synced(&self, factory: &str, view: View, next: Vec<u64>) -> Result<(), String> {
-        self.board.synced(&self.store, factory, view, next).await
+        self.synced_at(factory, view, next, now()).await
+    }
+
+    /// A sync of `factory` went through ([`Board::synced`]), its read begun
+    /// at `read_at`: the queue's `generatedAt` and `age` are the read's.
+    pub async fn synced_at(
+        &self,
+        factory: &str,
+        view: View,
+        next: Vec<u64>,
+        read_at: i64,
+    ) -> Result<(), String> {
+        self.board
+            .synced(&self.store, factory, view, next, read_at)
+            .await
     }
 
     /// Whether `factory`'s features list `answer`, as last read; None before
@@ -1944,7 +2107,7 @@ impl App {
                     .map(|k| (f.clone(), k.history_lines()))
             })
             .collect();
-        let issues: BTreeMap<String, Vec<Value>> = factories
+        let issues: BTreeMap<String, Vec<tehas_ports::WorkItem>> = factories
             .iter()
             .filter_map(|f| {
                 kept.factories
@@ -2564,7 +2727,7 @@ impl App {
             .and_then(|tab| lock(&tab.synced).open.get(&n).cloned());
         let early = synced.is_some_and(|i| {
             let (waits, unnamed, _) = self.waits_of(f, n);
-            let now_is = ticket_chat::state(&i, setup.managed(), &waits, unnamed);
+            let now_is = ticket_chat::item_state(&i, setup.managed(), &waits, unnamed);
             self.question_asks(setup, &now_is)
         });
         let (issue, status, history, early_asked) = tokio::join!(
@@ -2627,22 +2790,30 @@ impl App {
     }
 
     /// `login`'s first view of ticket `n` of `f`, built from the ticket as
-    /// a page last read it, of any age, and the local store, with no call
-    /// to GitHub or the factory. What needs them is unknown in it: the
-    /// progress line, and Withdraw and "Change it", which the full view
-    /// brings. None when no page has read the ticket yet. The sync's copy
-    /// of the issue is not the board's ticket, so it draws no first view
-    /// until slice 18 reads the queue through the board.
+    /// a page last read it, while that read is at most a few freshness
+    /// periods old, else as the last sync read it (the board's `WorkItem`,
+    /// I4 slice 18), and the local store, with no call to GitHub or the
+    /// factory. What needs them is unknown in it: the progress line, and
+    /// Withdraw and "Change it", which the full view brings. None when
+    /// neither has read the ticket.
     fn first_view(&self, f: &str, n: u64, login: &str) -> Option<Value> {
         let t = self.tickets.get()?;
         let setup = t.setups.get(f)?;
         // A read older than a few freshness periods is not painted: the full
         // view brings the ticket as it is.
         let fresh_for = self.issue_fresh.load(Ordering::Relaxed);
-        let (_, issue) = t
+        let paged = t
             .read
             .get(&(f.to_owned(), n))
-            .filter(|(when, _)| now() - when < fresh_for.saturating_mul(FIRST_VIEW_PERIODS))?;
+            .filter(|(when, _)| now() - when < fresh_for.saturating_mul(FIRST_VIEW_PERIODS))
+            .map(|(_, issue)| issue);
+        let issue = match paged {
+            Some(i) => i,
+            None => lock(&self.board.tabs.get(f)?.synced)
+                .open
+                .get(&n)
+                .cloned()?,
+        };
         let not_asked = ticket_chat::Asked::NotAsked;
         let (mut v, _, _) = self.page_view(setup, n, login, &issue, &not_asked).ok()?;
         v["progress"] = Value::Null;
@@ -2679,7 +2850,7 @@ impl App {
             managed,
             now: &now_is,
             epic,
-            allowed: setup.markers.contains(login),
+            allowed: setup.takes_from(login),
             login,
             own: &own,
             presses: &presses,
@@ -2841,15 +3012,16 @@ impl App {
     /// GitHub could not tell. Fail closed: None offers neither. A press
     /// reads again.
     async fn triage_of(&self, person: &auth::Person, f: &str) -> Option<bool> {
-        let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
+        let (Some(_), Some(w)) = (self.auth.get(), self.wizard.get()) else {
             return None;
         };
         let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: &self.wizard_kept,
-            gh: auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: w,
             now: now(),
         };
@@ -2972,9 +3144,10 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = wizard_api::Env {
             kept: walk.kept,
-            gh: walk.auth.gh(),
+            people: self.people(),
             store: &self.store,
             repos: &repos,
+            sites: self.tickets.get().map(|t| &t.sites),
             access: walk.access,
             now: now(),
         };
@@ -3477,9 +3650,7 @@ impl App {
         }
         let (waits, unnamed, _) = self.waits_of(f, n);
         let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
-        if let Some(why) =
-            ticket_chat::refused(&now_is, action, login, setup.markers.contains(login))
-        {
+        if let Some(why) = ticket_chat::refused(&now_is, action, login, setup.takes_from(login)) {
             return Err(refuse(StatusCode::CONFLICT, &why));
         }
         let step = match queue::ticket::act(&now_is, action, login) {
@@ -3545,7 +3716,7 @@ impl App {
         if !queue::login::same_login(ask.by(), login) {
             return Err(refuse(StatusCode::FORBIDDEN, ticket_chat::ANSWER_NOT_YOURS));
         }
-        if !setup.markers.contains(login) {
+        if !setup.takes_from(login) {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::NOT_ALLOWED));
         }
         // The press as the chats and the pending record name it: the
@@ -4250,33 +4421,27 @@ impl App {
         let Ok(what) = serde_json::from_slice::<Press>(&body) else {
             return error(StatusCode::BAD_REQUEST, "not a press of this view");
         };
-        let Some(gh) = &m.gh else {
+        let Some(sites) = m.sites.get(name) else {
             return error(StatusCode::SERVICE_UNAVAILABLE, "GitHub is not set up here");
         };
-        let done = milestones::press(
-            &**gh,
-            setup,
-            &self.store,
-            &person.login,
-            person.token(),
-            &what,
-            now(),
-        )
-        .await;
+        let key = self.hold_person(&person);
+        let done =
+            milestones::press(sites, setup, &self.store, &person.login, key, &what, now()).await;
         if let Some(w) = m.wake.get(name) {
             w.notify_one();
         }
         match done {
             Ok(p) => json_answer(StatusCode::OK, &json!({ "ok": true, "said": p.said })),
             Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
+            // A token GitHub no longer takes ends the person's sessions,
+            // Obeya's with them, as the ticket page's presses do.
+            Err(Refused::SignedOut(why)) => {
+                eprintln!("industry-workshop: {name}: milestones: {why}");
+                auth.end_login(&person.login);
+                error(StatusCode::UNAUTHORIZED, "sign in first")
+            }
             Err(Refused::Failed(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
-                // A token GitHub no longer takes ends the person's sessions,
-                // Obeya's with them, as the ticket page's presses do.
-                if workshop_sync::obeya::sign_in_refused(&why) {
-                    auth.end_login(&person.login);
-                    return error(StatusCode::UNAUTHORIZED, "sign in first");
-                }
                 error(StatusCode::BAD_GATEWAY, &why)
             }
         }
@@ -5088,6 +5253,22 @@ pub fn plain_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     !["%2f", "%2e", "%25"].iter().any(|e| lower.contains(e))
         && !path.split('/').any(|seg| seg == "." || seg == "..")
+}
+
+/// What a sign-in says of an outcome of tehas's identity port, in our
+/// words: a page or a log line never shows the port's own value.
+fn sign_in_said(o: &tehas_ports::Outcome) -> &'static str {
+    use tehas_ports::Outcome;
+    match o {
+        Outcome::Refused(_) => "GitHub refused it",
+        Outcome::Forbidden => "GitHub does not allow it",
+        Outcome::NotFound => "GitHub does not know this sign-in",
+        Outcome::SignedOut => "GitHub no longer takes the credential",
+        Outcome::Spent { .. } => "GitHub's budget for it is spent for now; try again later",
+        Outcome::Unavailable { .. } => "GitHub could not be reached; try again in a minute",
+        Outcome::Conflict(_) => "it changed meanwhile; try again",
+        Outcome::Unread(_) => "GitHub's answer could not be read",
+    }
 }
 
 #[cfg(test)]

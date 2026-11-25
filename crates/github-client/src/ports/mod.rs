@@ -4,9 +4,9 @@
 //! GitHub's own words. A consumer outside the crate names only `blocking`
 //! (over any `Site`) or `off_runtime`, the `Handles` a pass makes, its
 //! caller's name, `app_site`, the site of a program that acts as the App
-//! alone, `operator_site`, the site of an operator's tool, and `Program`,
-//! what a program's sites share; the rest stays
-//! private.
+//! alone, `GhLogin`, the site of an operator's tool, `Program`, what a
+//! program's sites share, and `text`, the adapter's reading of its own
+//! wire text; the rest stays private.
 //!
 //! The foundation (I4, slice 2):
 //! - `site`: `GitHub`, the `Site` of one project, its meter and the
@@ -70,8 +70,13 @@
 //! Slice 22b: `command_site` and `on_own_runtime`, the site and the bridge
 //! of a program that runs and exits (a host command, the fleet's laptop
 //! tool), acting as the App, the operator or no one (`Reach`); the
-//! operator's arm of the code host's writes, `open_change`; and the
-//! App's setup (`crate::setup`), which is not a port.
+//! operator's arm of the code host's writes, `open_change`, which slice
+//! 23's preparation took back with the fleet's pull request; and the App's
+//! setup (`crate::setup`), which is not a port.
+//! Slice 20a, the workshop's sign-in and tokens: `SignInClient`, a site's
+//! side of GitHub's web flow, which `Identity::sign_in_link` and
+//! `signed_in` go through; `Program::person_site`; `WORKSHOP_SIGN_IN` and
+//! `WORKSHOP_TOKENS`.
 //!
 //! Slice 17, the workshop's ticket page and press: `person_site`, the site
 //! of a program that acts as the App and as its signed-in people, and
@@ -79,6 +84,24 @@
 //! from `Handles`; and a person's or given credential GitHub refuses on
 //! any port is dropped at once (`Handle::exchange`), so the next handle
 //! for it answers `SignedOut` with no request.
+//!
+//! Slice 18, the workshop's queue: `Program::person_site` and
+//! `Program::queue_site`, so a workshop's ticket pages and its sync share
+//! one ledger, one set of notices and one board cache; `KeptReads`, the
+//! sync's reuse of a kept read of the open work; the callers
+//! `WORKSHOP_SYNC` and `WORKSHOP_ACHIEVEMENTS`; and `milestone_of`, the
+//! adapter's reading of a 1.0 milestone number as a target.
+//!
+//! Slice 19, the workshop's milestones: `TicketWrites::set_target`
+//! (`link_writes`); `target_of`, a milestone's number as its target, the
+//! inverse of `milestone_of`; `WORKSHOP_MILESTONES`; and one cell for the
+//! App's bot id per App in a `Program`, so every site of the program takes
+//! the id as soon as any of them reads it.
+//!
+//! Slice 23: `text`, the adapter's reading and writing of its own wire
+//! text (`mark_of`, `label_of`, `markers_of`, `read`, `blocked`, `write`),
+//! public for what still holds GitHub's text outside a port's read; it was
+//! the crate's `legacy` module.
 #![cfg_attr(
     not(test),
     expect(
@@ -90,6 +113,8 @@
 mod blueprint_writes;
 mod blueprints;
 mod edit_writes;
+// `Tickets::filed_by`: a person's issues since a time (I4 slice 20b).
+mod filed_by;
 mod link_writes;
 // The board and the cache of its reads (slice 9).
 mod board;
@@ -107,8 +132,10 @@ mod gh_login;
 mod handoff;
 mod identity;
 mod issue_reads;
+// `Tickets::kinds`: the project's issue types (#1736).
 mod keyring;
-// The reader of markers; legacy's 1.0 project markers read through it
+mod kinds;
+// The reader of markers; text's 1.0 project markers read through it
 // (slice 5b).
 pub(crate) mod marker_text;
 // The writer of markers, the reader's inverse, and the writes of the
@@ -124,7 +151,10 @@ mod ticket_writes;
 mod tickets;
 mod tokens;
 mod wire;
-// `legacy` reads labels and the blocked marker's word through it (slice 6).
+// The adapter's reading and writing of its own wire text, for what holds
+// GitHub's text outside a port's read (I4 slice 23, from `legacy`).
+pub mod text;
+// `text` reads labels and the blocked marker's word through it (slice 6).
 pub(crate) mod words;
 // The ledger, its health and its notices, wired into every site a
 // `Program` builds (slice 13).
@@ -140,15 +170,18 @@ pub(crate) use wire::Fault;
 // What a consumer outside this crate names (I4 slice 7, the engineer
 // first): the one way into the ports, the handles a pass makes, the
 // consumers' callers, and the site of a program that acts as the App.
+pub use board::KeptReads;
 pub use bridge::{Handles, blocking_on as blocking, off_runtime, on_own_runtime};
 pub use callers::{
-    ENGINEER, FILE_ISSUE, FLEET, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_PAGE,
+    ENGINEER, FILE_ISSUE, HOST, LOOP, MILLWRIGHT, MILLWRIGHT_RELEASE, OM, WORKSHOP_ACHIEVEMENTS,
+    WORKSHOP_MILESTONES, WORKSHOP_PAGE, WORKSHOP_REPORT, WORKSHOP_SIGN_IN, WORKSHOP_SYNC,
+    WORKSHOP_TOKENS, WORKSHOP_WIZARD,
 };
 pub use deltas::{Of as DeltaOf, resume_cursor};
-pub use gh_login::{GH_BOUND, GhLogin, api_root};
+pub use gh_login::{GhLogin, api_root};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
-pub use site::{People, Program, Reach, app_site, command_site, operator_site, person_site};
+pub use site::{People, Program, Reach, SignInClient, app_site, command_site, person_site};
 
 /// Whether `text` may not go into a ticket's text or a note as it stands:
 /// it holds a marker of tehas's or industry's, in any form, which the
@@ -156,6 +189,53 @@ pub use site::{People, Program, Reach, app_site, command_site, operator_site, pe
 /// it before any request, so such a text is refused with nothing sent.
 pub fn holds_marker(text: &str) -> bool {
     marker_write::foreign_text(text)
+}
+
+/// The numeric id of the App's bot account, `<slug>[bot]`, as
+/// `Identity::me` reads it on `site` as the factory's account (one pass of
+/// `blocking` under `caller`): what a program gives its sites as `bot`, so
+/// an account is `AccountKind::Ours` by its type and id, never its login.
+/// `Unread(Malformed)` when the answer names no bot account of the App's.
+pub async fn bot_id(
+    site: &std::sync::Arc<dyn tehas_ports::Site>,
+    caller: tehas_ports::Caller,
+) -> tehas_ports::Got<u64> {
+    use tehas_ports::{AccountKind, Actor, Outcome, Scope, Unread};
+    let me = blocking(site, caller, |h| {
+        h.identity(&Actor::Ours(Scope::Read))?.me()
+    })
+    .await?;
+    let id = me
+        .id
+        .as_ref()
+        .and_then(|i| i.as_str().parse::<u64>().ok())
+        .filter(|id| *id != 0);
+    match (me.kind, id) {
+        (AccountKind::Ours, Some(id)) => Ok(id),
+        _ => Err(Outcome::Unread(Unread::Malformed)),
+    }
+}
+
+/// The number of the milestone a target names on GitHub, where a target is
+/// a milestone and its id that number (`link_writes`): for a 1.0 store,
+/// and the milestones' pass, which still keep milestones by number, so the
+/// consumer never parses a target's id itself. None for an id that is no
+/// such number.
+pub fn milestone_of(target: &tehas_ports::TargetId) -> Option<u64> {
+    let text = target.as_str();
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) || text.starts_with('0') {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// The target a milestone's number names on GitHub: the inverse of
+/// [`milestone_of`], for a consumer that holds only the number (a 1.0
+/// store, a request body), so it never writes a target's id itself. A
+/// number GitHub never gives (0) names a target no read answers, so a write
+/// to it is `NotFound`.
+pub fn target_of(number: u64) -> tehas_ports::TargetId {
+    tehas_ports::TargetId::new(number.to_string())
 }
 
 /// Whether a title GitHub answered is the title sent, as the adapter's

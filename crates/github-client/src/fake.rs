@@ -5,7 +5,10 @@
 //! GraphQL nodes,
 //! the issues a person files and changes with their own token, a comment's
 //! edit history, and a person's reads and filings in another repository. It is the
-//! one fake GitHub of the workspace's tests.
+//! one fake GitHub of the workspace's tests, and the adapter's own: it speaks
+//! GitHub's wire, which only this crate writes. It is built for this crate's
+//! tests and, behind the `fake` feature, for the dev-dependencies that turn
+//! it on (the binaries' tests that mint its tokens); no program builds it.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -591,10 +594,11 @@ fn respond(
                 json!({"message": "A JSON web token could not be decoded"}),
             );
         }
-        // A repository named `uninstalled` is one the app is not installed on.
+        // A repository named `uninstalled` or `unlisted` is one the app is
+        // not installed on.
         if body["repositories"]
             .as_array()
-            .is_some_and(|r| r.contains(&json!("uninstalled")))
+            .is_some_and(|r| r.contains(&json!("uninstalled")) || r.contains(&json!("unlisted")))
         {
             return reply(422, json!({"message": "repositories not accessible"}));
         }
@@ -613,7 +617,9 @@ fn respond(
         );
     }
     // The installation of the app on a repository's owner (77; 88 for
-    // `other-owner`; none for `nobody`), and who the app is.
+    // `other-owner`; none for `nobody`, nor for a repository named
+    // `unlisted`, which the owner's installation does not select), and who
+    // the app is.
     if method == Method::GET && path.starts_with("/repos/") && path.ends_with("/installation") {
         if !auth.starts_with("Bearer eyJ") {
             return reply(
@@ -621,9 +627,12 @@ fn respond(
                 json!({"message": "A JSON web token could not be decoded"}),
             );
         }
-        return match path.split('/').nth(2) {
-            Some("nobody") => reply(404, json!({"message": "Not Found"})),
-            Some("other-owner") => reply(200, json!({"id": 88})),
+        let mut parts = path.split('/').skip(2);
+        return match (parts.next(), parts.next()) {
+            (Some("nobody"), _) | (_, Some("unlisted")) => {
+                reply(404, json!({"message": "Not Found"}))
+            }
+            (Some("other-owner"), _) => reply(200, json!({"id": 88})),
             _ => reply(200, json!({"id": 77})),
         };
     }
@@ -653,7 +662,7 @@ fn respond(
         if auth != format!("Bearer {USER_TOKEN}") {
             return reply(401, json!({"message": "Bad credentials"}));
         }
-        return reply(200, json!({"login": LOGIN}));
+        return reply(200, json!({"login": LOGIN, "id": 4242, "type": "User"}));
     }
     if let Some(r) = release(script, repo, record, &method, path, auth, body) {
         return r;

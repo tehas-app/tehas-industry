@@ -107,6 +107,10 @@ In the settings:
 - `[workshop] host_label` in `industry.toml` when it is `"-host"`. Every
   factory's host site is `<factory>-host.<suffix>`. Another value is
   refused, as 1.0 refuses it.
+
+2.0 does not know the two keys above: a tree that still sets them after
+the upgrade is refused at load, so take them out in the settings
+repository with the rest (the config check shows each).
 - `TEHAS_ENERGY`, `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` in a
   factory's `instance.env`. Energy use left tehas core in 2.0, and tehas no
   longer reads them.

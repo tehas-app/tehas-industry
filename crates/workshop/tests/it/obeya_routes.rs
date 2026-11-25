@@ -3,14 +3,15 @@
 //! the work order, the releases, one ticket, its presses and comments, a
 //! filing and the live stream, with GitHub stood in for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice, Output};
-use github_client::legacy;
+use github_client::fake;
+use github_client::ports::text;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
@@ -27,7 +28,6 @@ use tehas_ports::{
     Site, Standing, TicketKey, TicketWrites, Tickets, Write,
 };
 use testing::TestDir;
-use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
@@ -41,7 +41,6 @@ use workshop_sync::obeya::ObeyaAccess;
 use workshop_sync::ports::AnswerFault;
 use workshop_sync::ports::Answering;
 use workshop_sync::ports::Floor;
-use workshop_sync::ports::GitHubSignIn;
 use workshop_sync::store::Store;
 use workshop_sync::ticket_chat::{Fut, Setup};
 
@@ -55,8 +54,7 @@ const LANDING: &str = "industry.example.org";
 const OBEYA: &str = "http://obeya.tehas";
 const OBEYA_KEY: &str = "obeya-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const TOKEN: &str = fake_github::USER_TOKEN;
-const PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
+const TOKEN: &str = fake::USER_TOKEN;
 
 /// What the millwright's session heard.
 #[derive(Default)]
@@ -76,6 +74,10 @@ impl Sink for Heard {
 struct Tracker {
     world: World,
     refuse: Arc<Mutex<Option<Outcome>>>,
+    /// The site as GitHub answers a person's reads of the repository and
+    /// the wizard's filings and edits.
+    person: crate::ports_fake::PersonSite,
+    shaped: crate::github_shaped::Shaped,
 }
 
 /// One press as the World took it: its note, the labels it took off and
@@ -91,23 +93,110 @@ struct Written {
 impl Tracker {
     fn new() -> Tracker {
         let world = World::new()
+            .private()
             .with_account("janit", AccountKind::Person, Standing::Write)
-            .person(person_key("janit").as_str(), "janit");
+            .person(person_key("janit").as_str(), "janit")
+            .person(person_key("teammate").as_str(), "teammate");
         for (_, v) in issues() {
             crate::ports_fake::put(&world, &v);
         }
+        // The releases, numbered as the milestones pass reads them.
+        for (n, minor) in [(2, 10), (3, 11), (4, 12)] {
+            world
+                .clone()
+                .target(&n.to_string(), &shown(n, minor).title, None);
+        }
+        // What the wizard's filing makes on GitHub, which the World holds
+        // too, so a filed ticket can be put in its release.
+        for n in [42, 43, 44] {
+            world.clone().ticket(n, |t| t.title(&format!("Filed {n}")));
+        }
+        let refuse: Arc<Mutex<Option<Outcome>>> = Arc::default();
+        let refusing: Arc<dyn Site> = Arc::new(Refusing {
+            inner: crate::ports_fake::Counted::new(&world).site(),
+            refuse: Arc::clone(&refuse),
+        });
+        let shaped = crate::github_shaped::Shaped::new(refusing, &world, REPO, &[42, 43, 44]);
+        let person = crate::ports_fake::PersonSite::new(Arc::new(shaped.clone()));
         Tracker {
             world,
-            refuse: Arc::default(),
+            refuse,
+            person,
+            shaped,
         }
     }
 
     /// The site the workshop reads and presses through.
     fn site(&self) -> Arc<dyn Site> {
-        Arc::new(Refusing {
-            inner: crate::ports_fake::Counted::new(&self.world).site(),
-            refuse: Arc::clone(&self.refuse),
-        })
+        self.person.site()
+    }
+
+    /// Issue 432 as a person reads it, filed by `author`: the wizard's
+    /// text and the `bug` label.
+    fn track(&self, author: &str) {
+        self.world.clone().ticket(432, |t| {
+            t.title("Issue 432")
+                .text("Shaped with the ticket wizard.\n\nWhat issue 432 asks for.")
+                .author(author)
+        });
+    }
+
+    /// `login` may write to the repository, as GitHub says.
+    fn writer(&self, login: &str) {
+        self.world
+            .clone()
+            .with_account(login, AccountKind::Person, Standing::Write);
+    }
+
+    /// The person writes as (ticket, the write), the factory's left out.
+    fn person_writes(&self) -> Vec<(u64, Write)> {
+        self.world
+            .wrote()
+            .into_iter()
+            .filter(|w| w.by.kind == AccountKind::Person)
+            .map(|w| {
+                let n = match &w.what {
+                    Write::TicketNote { ticket, .. }
+                    | Write::Close { ticket, .. }
+                    | Write::Mark { ticket, .. }
+                    | Write::EditTicket { ticket, .. } => ticket_no(ticket),
+                    Write::AddPart { parent, .. } => ticket_no(parent),
+                    _ => 0,
+                };
+                (n, w.what)
+            })
+            .collect()
+    }
+
+    /// The debug output's read of `n`: the World's, with these events and
+    /// comments in place of its own.
+    fn debug(
+        &self,
+        n: u64,
+        events: Vec<tehas_ports::TicketEvent>,
+        comments: Vec<tehas_ports::Comment>,
+    ) {
+        let mut item = FakeSite::new(&self.world)
+            .board(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap()
+            .work_item(&self.world.key(n), &page_ask())
+            .unwrap();
+        item.ticket.history.items = events;
+        item.ticket.history.more = false;
+        item.blueprints.clear();
+        item.notes.items = comments;
+        item.notes.more = false;
+        *self.shaped.state.debug.lock().unwrap() = Some(item);
+    }
+
+    /// The text of ticket `n` as the World holds it now.
+    fn text_of(&self, n: u64) -> String {
+        FakeSite::new(&self.world)
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap()
+            .ticket(&self.world.key(n), tehas_ports::Depth::All, None)
+            .unwrap()
+            .text
     }
 
     /// `login` signed in to the World, as a reader who may comment.
@@ -179,12 +268,12 @@ impl Tracker {
                 )),
                 Write::Mark { ticket, mark } => {
                     if let Some(last) = out.last_mut().filter(|l| l.0 == n(&ticket)) {
-                        last.1.add.push(legacy::label_of(&mark));
+                        last.1.add.push(text::label_of(&mark));
                     }
                 }
                 Write::Unmark { ticket, mark } => {
                     if let Some(last) = out.last_mut().filter(|l| l.0 == n(&ticket)) {
-                        last.1.remove.push(legacy::label_of(&mark));
+                        last.1.remove.push(text::label_of(&mark));
                     }
                 }
                 Write::Close { ticket, reason } => {
@@ -200,6 +289,13 @@ impl Tracker {
             }
         }
         out
+    }
+}
+
+fn ticket_no(k: &TicketKey) -> u64 {
+    match k {
+        TicketKey::Number(n) => n.get(),
+        _ => 0,
     }
 }
 
@@ -252,6 +348,386 @@ impl Site for Refusing {
     }
     fn until(&self, until: At) -> Arc<dyn Site> {
         self.inner.until(until)
+    }
+}
+
+/// The bumps' pull requests as GitHub numbers them in these tests, from
+/// #77 on, with GitHub's addresses: the World numbers a change after its
+/// tickets, and Obeya's samples name #77. A change the World opened before
+/// keeps its own number.
+#[derive(Default)]
+struct Bumps {
+    /// (GitHub's number, the World's), in the order opened.
+    pairs: Mutex<Vec<(u64, u64)>>,
+    /// While it holds one, a merge is answered with it: GitHub refusing a
+    /// person who may not merge.
+    refuse_merge: Mutex<Option<Outcome>>,
+    /// While it holds one, a bump is answered with it, nothing made.
+    refuse_propose: Mutex<Option<Outcome>>,
+}
+
+/// The number the first bump of a test is given.
+const FIRST_BUMP: u64 = 77;
+
+impl Bumps {
+    /// GitHub's number of the World's change `world`, given now if it has
+    /// none.
+    fn github(&self, world: u64) -> u64 {
+        let mut pairs = self.pairs.lock().unwrap();
+        if let Some((g, _)) = pairs.iter().find(|(_, w)| *w == world) {
+            return *g;
+        }
+        let g = FIRST_BUMP + pairs.len() as u64;
+        pairs.push((g, world));
+        g
+    }
+
+    /// The World's number of GitHub's change `github`.
+    fn world(&self, github: u64) -> u64 {
+        self.pairs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(g, _)| *g == github)
+            .map_or(github, |(_, w)| *w)
+    }
+
+    fn of_world(&self, no: tehas_ports::ChangeNo) -> tehas_ports::ChangeNo {
+        let known = self
+            .pairs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, w)| *w == no.get());
+        if known {
+            tehas_ports::ChangeNo::new(self.github(no.get())).unwrap()
+        } else {
+            no
+        }
+    }
+
+    fn to_world(&self, no: tehas_ports::ChangeNo) -> tehas_ports::ChangeNo {
+        tehas_ports::ChangeNo::new(self.world(no.get())).unwrap()
+    }
+}
+
+/// Where a person opens pull request `n` on GitHub.
+fn pull_link(n: u64) -> tehas_ports::WebLink {
+    tehas_ports::WebLink::new(format!("https://github.com/{REPO}/pull/{n}")).unwrap()
+}
+
+/// A site whose code host numbers the bumps as [`Bumps`] does.
+struct Bumped {
+    inner: Arc<dyn Site>,
+    bumps: Arc<Bumps>,
+}
+
+impl Site for Bumped {
+    fn realms(&self) -> &[Realm] {
+        self.inner.realms()
+    }
+    fn tickets(&self, by: &Actor, c: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.inner.tickets(by, c)
+    }
+    fn ticket_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.inner.ticket_writes(by, c)
+    }
+    fn blueprints(&self, by: &Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.inner.blueprints(by, c)
+    }
+    fn blueprint_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.inner.blueprint_writes(by, c)
+    }
+    fn code_host(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        Ok(Box::new(Host {
+            inner: self.inner.code_host(by, c)?,
+            bumps: Arc::clone(&self.bumps),
+        }))
+    }
+    fn code_host_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        Ok(Box::new(Host {
+            inner: self.inner.code_host_writes(by, c)?,
+            bumps: Arc::clone(&self.bumps),
+        }))
+    }
+    fn identity(&self, by: &Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.inner.identity(by, c)
+    }
+    fn board(&self, by: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
+        self.inner.board(by, c)
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        self.inner.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.inner.mark_name(mark)
+    }
+    fn marker_text(&self, marker: &Marker) -> String {
+        self.inner.marker_text(marker)
+    }
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        Arc::new(Bumped {
+            inner: self.inner.until(until),
+            bumps: Arc::clone(&self.bumps),
+        })
+    }
+}
+
+/// A code host handle that answers in GitHub's numbers of the bumps.
+struct Host<T: ?Sized> {
+    inner: Box<T>,
+    bumps: Arc<Bumps>,
+}
+
+impl<T: ?Sized + CodeHost> tehas_ports::Reports for Host<T> {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl<T: ?Sized + CodeHost> tehas_ports::Cites for Host<T> {
+    fn cite(&self, what: &tehas_ports::Cite) -> String {
+        self.inner.cite(what)
+    }
+    fn link(&self, what: &tehas_ports::Cite) -> Option<tehas_ports::WebLink> {
+        self.inner.link(what)
+    }
+}
+
+impl<T: ?Sized + CodeHost> CodeHost for Host<T> {
+    fn facts(&mut self) -> Got<tehas_ports::Facts> {
+        self.inner.facts()
+    }
+    fn branch(&mut self, name: &tehas_ports::Branch) -> Got<Option<tehas_ports::CommitId>> {
+        self.inner.branch(name)
+    }
+    fn compare(
+        &mut self,
+        base: &tehas_ports::CommitId,
+        head: &tehas_ports::CommitId,
+    ) -> Got<tehas_ports::Compared> {
+        self.inner.compare(base, head)
+    }
+    fn file(
+        &mut self,
+        path: &tehas_ports::RepoPath,
+        at: &tehas_ports::Rev,
+        limit: u64,
+    ) -> Got<Vec<u8>> {
+        self.inner.file(path, at, limit)
+    }
+    fn changes(
+        &mut self,
+        filter: &tehas_ports::ChangeFilter,
+        bound: tehas_ports::Bound,
+    ) -> Got<tehas_ports::Whole<tehas_ports::ChangeDigest>> {
+        let mut asked = filter.clone();
+        asked.numbers = filter
+            .numbers
+            .iter()
+            .map(|n| self.bumps.to_world(*n))
+            .collect();
+        let got = self.inner.changes(&asked, bound)?;
+        Ok(tehas_ports::Whole::new(
+            got.into_items()
+                .into_iter()
+                .map(|mut d| {
+                    d.no = self.bumps.of_world(d.no);
+                    if d.no != self.bumps.to_world(d.no) {
+                        d.link = pull_link(d.no.get());
+                    }
+                    d
+                })
+                .collect(),
+        ))
+    }
+    fn change(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        bound: tehas_ports::Bound,
+    ) -> Got<tehas_ports::Change> {
+        let mut c = self.inner.change(self.bumps.to_world(no), bound)?;
+        c.digest.no = self.bumps.of_world(c.digest.no);
+        if c.digest.no != self.bumps.to_world(c.digest.no) {
+            c.digest.link = pull_link(c.digest.no.get());
+        }
+        Ok(c)
+    }
+    fn changed_files(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        bound: tehas_ports::Bound,
+    ) -> Got<tehas_ports::Whole<tehas_ports::ChangedFile>> {
+        self.inner.changed_files(self.bumps.to_world(no), bound)
+    }
+    fn activity(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        window: tehas_ports::Window,
+    ) -> Got<tehas_ports::Took<tehas_ports::ChangeEvent>> {
+        self.inner.activity(self.bumps.to_world(no), window)
+    }
+    fn checks(
+        &mut self,
+        at: &tehas_ports::CommitId,
+        name: Option<&str>,
+    ) -> Got<tehas_ports::Checks> {
+        self.inner.checks(at, name)
+    }
+    fn tags(&mut self, bound: tehas_ports::Bound) -> Got<tehas_ports::Whole<tehas_ports::Tag>> {
+        self.inner.tags(bound)
+    }
+    fn recent_tags(
+        &mut self,
+        first: std::num::NonZeroU32,
+    ) -> Got<tehas_ports::Took<tehas_ports::Tag>> {
+        self.inner.recent_tags(first)
+    }
+    fn resolve_tag(&mut self, name: &tehas_ports::TagName) -> Got<tehas_ports::CommitId> {
+        self.inner.resolve_tag(name)
+    }
+    fn releases(
+        &mut self,
+        bound: tehas_ports::Bound,
+    ) -> Got<tehas_ports::Whole<tehas_ports::Release>> {
+        self.inner.releases(bound)
+    }
+    fn recent_releases(
+        &mut self,
+        first: std::num::NonZeroU32,
+    ) -> Got<tehas_ports::Took<tehas_ports::Release>> {
+        self.inner.recent_releases(first)
+    }
+    fn latest_release(&mut self) -> Got<Option<tehas_ports::Release>> {
+        self.inner.latest_release()
+    }
+    fn release(&mut self, tag: &tehas_ports::TagName) -> Got<tehas_ports::Release> {
+        self.inner.release(tag)
+    }
+    fn download(
+        &mut self,
+        tag: &tehas_ports::TagName,
+        file: &tehas_ports::FileName,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> tehas_ports::Did {
+        self.inner.download(tag, file, limit, into)
+    }
+    fn archive(
+        &mut self,
+        at: &tehas_ports::CommitId,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> tehas_ports::Did {
+        self.inner.archive(at, limit, into)
+    }
+    fn changed(
+        &mut self,
+        since: Option<&tehas_ports::ChangeToken>,
+    ) -> Got<(bool, tehas_ports::ChangeToken)> {
+        self.inner.changed(since)
+    }
+    fn delta(
+        &mut self,
+        from: Option<&tehas_ports::Cursor>,
+        bound: tehas_ports::Bound,
+    ) -> Got<tehas_ports::ChangeDelta> {
+        self.inner.delta(from, bound)
+    }
+    fn remote(&mut self, access: tehas_ports::Access) -> Got<tehas_ports::Remote> {
+        self.inner.remote(access)
+    }
+}
+
+impl<T: ?Sized + CodeHostWrites> CodeHostWrites for Host<T> {
+    fn open_change(
+        &mut self,
+        new: &tehas_ports::NewChange,
+    ) -> Got<tehas_ports::Posted<tehas_ports::ChangeNo>> {
+        self.inner.open_change(new)
+    }
+    fn edit_change(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        title: Option<&str>,
+        body: Option<&str>,
+        markers: &tehas_ports::MarkerEdit,
+    ) -> Got<tehas_ports::WebLink> {
+        self.inner
+            .edit_change(self.bumps.to_world(no), title, body, markers)
+    }
+    fn mark_change(&mut self, no: tehas_ports::ChangeNo, mark: &Mark) -> tehas_ports::Did {
+        self.inner.mark_change(self.bumps.to_world(no), mark)
+    }
+    fn unmark_change(&mut self, no: tehas_ports::ChangeNo, mark: &Mark) -> tehas_ports::Did {
+        self.inner.unmark_change(self.bumps.to_world(no), mark)
+    }
+    fn comment_change(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        body: &str,
+        markers: &[Marker],
+    ) -> Got<tehas_ports::Posted<tehas_ports::CommentId>> {
+        self.inner
+            .comment_change(self.bumps.to_world(no), body, markers)
+    }
+    fn close_change(&mut self, no: tehas_ports::ChangeNo) -> tehas_ports::Did {
+        self.inner.close_change(self.bumps.to_world(no))
+    }
+    fn merge(
+        &mut self,
+        no: tehas_ports::ChangeNo,
+        head: &tehas_ports::CommitId,
+        how: tehas_ports::MergeHow,
+    ) -> tehas_ports::Did {
+        if let Some(o) = self.bumps.refuse_merge.lock().unwrap().clone() {
+            return Err(o);
+        }
+        self.inner.merge(self.bumps.to_world(no), head, how)
+    }
+    fn propose(
+        &mut self,
+        p: &tehas_ports::Proposal,
+        files: &dyn tehas_ports::Blobs,
+    ) -> Result<tehas_ports::Proposed, tehas_ports::Applied<tehas_ports::ProposalPart>> {
+        if let Some(o) = self.bumps.refuse_propose.lock().unwrap().clone() {
+            let mut stopped = tehas_ports::Applied::default();
+            stopped.stopped = Some((tehas_ports::ProposalPart::Branch, o));
+            return Err(stopped);
+        }
+        let mut done = self.inner.propose(p, files)?;
+        let n = self.bumps.github(done.change.id.get());
+        done.change.id = tehas_ports::ChangeNo::new(n).unwrap();
+        done.change.link = pull_link(n);
+        Ok(done)
+    }
+    fn tag(&mut self, name: &tehas_ports::TagName, at: &tehas_ports::CommitId) -> tehas_ports::Did {
+        self.inner.tag(name, at)
+    }
+    fn set_status(
+        &mut self,
+        at: &tehas_ports::CommitId,
+        status: &tehas_ports::Status,
+    ) -> tehas_ports::Did {
+        self.inner.set_status(at, status)
+    }
+    fn new_release(
+        &mut self,
+        new: &tehas_ports::NewRelease,
+    ) -> Got<tehas_ports::Posted<tehas_ports::ReleaseId>> {
+        self.inner.new_release(new)
+    }
+    fn upload(
+        &mut self,
+        release: &tehas_ports::ReleaseId,
+        name: &tehas_ports::FileName,
+        file: &tehas_ports::Sum,
+        files: &dyn tehas_ports::Blobs,
+    ) -> tehas_ports::Did {
+        self.inner.upload(release, name, file, files)
+    }
+    fn publish_release(&mut self, release: &tehas_ports::ReleaseId) -> tehas_ports::Did {
+        self.inner.publish_release(release)
     }
 }
 
@@ -715,11 +1191,49 @@ impl workshop::console::Consoles for Runs {
     }
 }
 
+/// Obeya's repository as a person reaches it: public, janit signed in,
+/// the first filing numbered 1 as GitHub numbers it.
+struct Report {
+    world: World,
+    person: crate::ports_fake::PersonSite,
+    shaped: crate::github_shaped::Shaped,
+}
+
+impl Report {
+    fn new() -> Report {
+        let world = World::new()
+            .named(workshop::report::REPO)
+            .person(person_key("janit").as_str(), "janit");
+        let shaped = crate::github_shaped::Shaped::new(
+            Arc::new(FakeSite::new(&world)),
+            &world,
+            workshop::report::REPO,
+            &[1],
+        );
+        let person = crate::ports_fake::PersonSite::new(Arc::new(shaped.clone()));
+        Report {
+            world,
+            person,
+            shaped,
+        }
+    }
+
+    /// The filings, (number, title, text, login).
+    fn filed(&self) -> Vec<(u64, String, String, String)> {
+        self.shaped.state.filed.lock().unwrap().clone()
+    }
+}
+
 struct Rig {
     _dir: TestDir,
+    /// The bumps' pull requests, as GitHub numbers them.
+    bumps: Arc<Bumps>,
+    /// The factory's milestones and the sites they reach the World through.
+    milestones: (MilestoneSetup, workshop_sync::milestones::Sites),
     floor: Arc<Floors>,
     runs: Arc<Runs>,
-    gh: Fake,
+    /// Obeya's own repository, which a debug output is filed in.
+    report: Report,
     addr: SocketAddr,
     app: Arc<App>,
     auth: Arc<Auth>,
@@ -754,13 +1268,6 @@ async fn rig_kept(
     mode: settings::Milestones,
 ) -> Rig {
     let dir = TestDir::new("obeya-routes");
-    let gh = fake_github::start(fake_github::Script::default());
-    gh.tracker(|g| {
-        g.repo = json!({"private": true, "has_issues": true, "archived": false,
-                        "permissions": {"pull": true, "triage": true, "push": false}});
-        // janit may write, so their comment answers the millwright's ask.
-        g.writers = vec!["janit".into()];
-    });
     let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
     let heard = Arc::new(Heard::default());
@@ -770,25 +1277,10 @@ async fn rig_kept(
         notify,
         vec![(FACTORY.to_string(), sink)],
     );
-    let ghc = Arc::new(
-        workshop_sync::github::Gh::new(github_client::app::App {
-            id: 1,
-            pem: PEM.to_owned(),
-        })
-        .with_api(&gh.url),
-    );
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&ghc),
-        }),
-    ));
-    app.sign_in_with(Arc::clone(&auth), Arc::clone(&ghc));
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
+    app.sign_in_with(Arc::clone(&auth));
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
@@ -815,6 +1307,8 @@ async fn rig_kept(
         BTreeMap::from([(FACTORY.to_owned(), tracker.site())]),
         None,
     );
+    let report = Report::new();
+    app.keep_report_site(report.person.site());
     let floor = Arc::new(Floors::default());
     app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>);
     // A tehas 2.0 factory, as the sync reads its features.
@@ -824,24 +1318,35 @@ async fn rig_kept(
         FACTORY.to_owned(),
         Arc::clone(&runs) as Arc<dyn workshop::console::Consoles>,
     )]));
+    let bumps = Arc::new(Bumps::default());
+    let site: Arc<dyn Site> = Arc::new(Bumped {
+        inner: tracker.site(),
+        bumps: Arc::clone(&bumps),
+    });
+    let milestone_sites = workshop_sync::milestones::Sites {
+        queue: workshop_sync::github::QueueSite::new(Arc::clone(&site), None),
+        person: Some(site),
+    };
+    let milestone_setup = MilestoneSetup {
+        factory: FACTORY.into(),
+        repo: REPO.into(),
+        release: release.then(|| settings::Release {
+            files: vec!["Cargo.toml".into()],
+            pattern: "version = \"{version}\"".into(),
+            roll,
+        }),
+        mode,
+        control: Some(1),
+    };
     app.keep_milestones(
-        vec![MilestoneSetup {
-            factory: FACTORY.into(),
-            repo: REPO.into(),
-            release: release.then(|| settings::Release {
-                files: vec!["Cargo.toml".into()],
-                pattern: "version = \"{version}\"".into(),
-                roll,
-            }),
-            mode,
-            control: Some(1),
-        }],
-        release.then_some(ghc),
+        vec![milestone_setup.clone()],
+        BTreeMap::from([(FACTORY.to_owned(), milestone_sites.clone())]),
     );
     if read {
         app.milestones_read(FACTORY, Ok(if release { offered() } else { milestones() }));
         app.synced(FACTORY, view(), vec![431]).await.unwrap();
-        app.board().open_read(FACTORY, issues());
+        app.board()
+            .open_read(FACTORY, crate::ports_fake::open_items(issues()));
     }
     let id = auth
         .session_for(Person::new("janit".into(), TOKEN.into()), now())
@@ -851,9 +1356,11 @@ async fn rig_kept(
     tokio::spawn(Arc::clone(&app).serve(listener));
     Rig {
         _dir: dir,
+        bumps,
+        milestones: (milestone_setup, milestone_sites),
         floor,
         runs,
-        gh,
+        report,
         addr,
         app,
         auth,
@@ -971,15 +1478,17 @@ impl Rig {
 
     /// The milestone writes made as the person, as (issue, milestone).
     fn milestone_writes(&self) -> Vec<(u64, u64)> {
-        self.gh
-            .calls()
+        self.tracker
+            .world
+            .wrote()
             .into_iter()
-            .filter(|(m, _, auth, body)| {
-                m == "PATCH" && auth == &format!("Bearer {TOKEN}") && body["milestone"].is_u64()
-            })
-            .map(|(_, path, _, body)| {
-                let n = path.rsplit('/').next().unwrap().parse().unwrap();
-                (n, body["milestone"].as_u64().unwrap())
+            .filter(|w| w.by.login.as_str() == "janit")
+            .filter_map(|w| match w.what {
+                Write::SetTarget {
+                    ticket: TicketKey::Number(n),
+                    target: Some(t),
+                } => Some((n.get(), t.as_str().parse().unwrap())),
+                _ => None,
             })
             .collect()
     }
@@ -1076,6 +1585,27 @@ async fn the_skills_are_the_factory_s_for_obeya() {
     assert_eq!(body["skills"].as_array().unwrap().len(), 2);
 }
 
+/// Obeya's list is dated by the read the sync took, a kept one's own
+/// time, not by the sync (#1736).
+#[tokio::test]
+async fn the_tickets_are_dated_by_the_read() {
+    let r = rig().await;
+    let session = r.session().await;
+    let read_at = now() - 150;
+    r.app
+        .synced_at(FACTORY, view(), vec![431], read_at)
+        .await
+        .unwrap();
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "{body}");
+    let at = chrono::DateTime::from_timestamp(read_at, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    assert_eq!(body["generatedAt"], json!(at));
+    let age = body["age"].as_i64().expect("an age in seconds");
+    assert!((150..210).contains(&age), "{age}");
+}
+
 #[tokio::test]
 async fn the_tickets_come_with_their_states_from_the_last_sync() {
     let r = rig().await;
@@ -1103,11 +1633,12 @@ async fn the_tickets_come_with_their_states_from_the_last_sync() {
     assert_eq!(by[&407]["epic"], json!({"epic": 405, "part": 2}));
     assert_eq!(by[&431]["place"], 1, "first in the start order");
     assert_eq!(by[&406]["place"], Value::Null, "running is not in line");
-    // Nothing was asked of GitHub for the list.
-    assert!(
-        r.gh.calls()
-            .iter()
-            .all(|(_, p, _, _)| !p.contains("/issues"))
+    // Nothing was read of the tickets as the person for the list.
+    let before = r.tracker.world.sent_by(&Actor::Person(person_key("janit")));
+    r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(
+        r.tracker.world.sent_by(&Actor::Person(person_key("janit"))),
+        before
     );
 }
 
@@ -1781,7 +2312,7 @@ async fn a_ticket_being_built_or_an_epic_with_open_parts_is_not_closed() {
 async fn a_reader_without_access_closes_nothing() {
     let r = rig().await;
     let session = r.session().await;
-    r.gh.tracker(|g| g.repo_status = 404);
+    r.tracker.person.hide(true);
     let (status, body) = r
         .obeya(
             &session,
@@ -1902,7 +2433,7 @@ fn after_the_ask(r: &Rig, login: &str) {
 #[tokio::test]
 async fn only_a_comment_of_someone_who_may_write_answers_the_ask() {
     let r = rig().await;
-    r.gh.tracker(|t| t.writers = vec!["janit".into(), "teammate".into()]);
+    r.tracker.writer("teammate");
     let session = r.session().await;
     // A reader's comment: the millwright passes over it, so the ask is open.
     after_the_ask(&r, "passer-by");
@@ -1931,15 +2462,10 @@ async fn only_a_comment_of_someone_who_may_write_answers_the_ask() {
     assert_eq!(status, 200, "{body}");
     let (_, view) = r.obeya(&session, "GET", "ticket/431", None).await;
     assert_eq!(view["millwright"]["ask"], Value::Null, "{view}");
-    let asked: Vec<String> =
-        r.gh.calls()
-            .into_iter()
-            .filter(|(m, path, ..)| m == "GET" && path.contains("/collaborators/"))
-            .map(|(_, path, ..)| path)
-            .collect();
-    assert!(
-        asked.iter().all(|p| !p.contains("token")) && asked.len() == 3,
-        "each login asked once, then kept: {asked:?}"
+    assert_eq!(
+        r.tracker.person.logins_asked(),
+        3,
+        "each login asked once, then kept"
     );
 }
 
@@ -1977,7 +2503,13 @@ async fn a_comment_of_someone_who_may_not_write_is_an_ordinary_one() {
 async fn where_write_access_cannot_be_told_a_comment_is_held_as_an_answer() {
     let r = rig().await;
     let session = r.session().await;
-    r.gh.tracker(|t| t.permission_status = Some(502));
+    // Whether janit may read the repository is kept; whether they may
+    // write to it cannot be told.
+    assert_eq!(r.obeya(&session, "GET", "tickets", None).await.0, 200);
+    r.tracker.person.standing_fails(Some(Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    }));
     let (status, view) = r.obeya(&session, "GET", "ticket/431", None).await;
     assert_eq!(status, 200, "{view}");
     assert_eq!(view["millwright"]["ask"]["answers"], true, "{view}");
@@ -1997,7 +2529,7 @@ async fn where_write_access_cannot_be_told_a_comment_is_held_as_an_answer() {
 async fn every_route_wants_a_person_who_may_read_the_repository() {
     let r = rig().await;
     let session = r.session().await;
-    r.gh.tracker(|g| g.repo_status = 404);
+    r.tracker.person.hide(true);
     for (method, rest) in [
         ("GET", "tickets"),
         ("GET", "queue"),
@@ -2038,6 +2570,8 @@ async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
         .session_for(Person::new("janit".into(), "gho_revoked".into()), now())
         .unwrap();
     let session = r.session_of(&format!("industry_session={id}")).await;
+    // GitHub no longer takes janit's token.
+    r.tracker.world.sign_out(&person_key("janit"));
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "{body}");
     assert!(body["error"].is_string());
@@ -2049,21 +2583,20 @@ async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
 async fn what_github_said_of_a_reader_is_kept_a_while() {
     let r = rig().await;
     let session = r.session().await;
-    let reads = |r: &Rig| {
-        r.gh.calls()
-            .into_iter()
-            .filter(|(m, p, ..)| m == "GET" && p == "/repos/acme/acme-web")
-            .count()
-    };
+    let janit = Actor::Person(person_key("janit"));
     for _ in 0..3 {
         let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
         assert_eq!(status, 200);
     }
-    assert_eq!(reads(&r), 1, "asked once, then kept");
+    // The repository's facts and who janit is, asked once as them, then kept.
+    assert_eq!(r.tracker.world.sent_by(&janit), 2, "asked once, then kept");
     // A repository GitHub cannot be asked about now: refused, not guessed.
     let r = rig().await;
     let session = r.session().await;
-    r.gh.tracker(|g| g.repo_status = 500);
+    r.tracker.person.facts_fail(Some(Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    }));
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 502, "{body}");
     assert!(body["error"].is_string());
@@ -2104,31 +2637,47 @@ async fn a_comment_with_no_ask_open_is_posted_and_an_empty_one_is_not() {
     assert_eq!(r.tracker.writes().len(), 1);
 }
 
-/// The sub-issue links the tracker was asked for, as (path, body).
-fn sub_links(r: &Rig) -> Vec<(String, Value)> {
-    r.gh.calls()
+/// The parts the tracker was asked to make, as (parent, child).
+fn sub_links(r: &Rig) -> Vec<(u64, u64)> {
+    r.tracker
+        .person_writes()
         .into_iter()
-        .filter(|(m, p, _, _)| m == "POST" && p.ends_with("/sub_issues"))
-        .map(|(_, p, _, b)| (p, b))
+        .filter_map(|(_, w)| match w {
+            Write::AddPart { parent, child } => Some((ticket_no(&parent), ticket_no(&child))),
+            _ => None,
+        })
         .collect()
 }
 
-/// A link of `child` under `parent`, as the tracker is asked for it.
-fn link(parent: u64, child: u64) -> (String, Value) {
-    (
-        format!("/repos/acme/acme-web/issues/{parent}/sub_issues"),
-        json!({"sub_issue_id": fake_github::issue_id(child)}),
-    )
+/// A part `child` of `parent`, as the tracker is asked for it.
+fn link(parent: u64, child: u64) -> (u64, u64) {
+    (parent, child)
 }
 
-/// The issues filed, as the bodies posted.
-fn posted(r: &Rig) -> Vec<Value> {
-    r.gh.calls()
+/// The marks put on as a person, as (ticket, label).
+fn labelled(r: &Rig) -> Vec<(u64, String)> {
+    r.tracker
+        .person_writes()
         .into_iter()
-        .filter(|(m, p, _, _)| m == "POST" && p == "/repos/acme/acme-web/issues")
-        .map(|(_, _, auth, b)| {
-            assert_eq!(auth, format!("Bearer {TOKEN}"));
-            b
+        .filter_map(|(n, w)| match w {
+            Write::Mark { mark, .. } => Some((n, text::label_of(&mark))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The issues filed, each as {title, body}, every one as janit.
+fn posted(r: &Rig) -> Vec<Value> {
+    r.tracker
+        .shaped
+        .state
+        .filed
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, title, text, login)| {
+            assert_eq!(login, "janit");
+            json!({"title": title, "body": text})
         })
         .collect()
 }
@@ -2166,12 +2715,7 @@ async fn sub_tickets_filed_into_an_epic_join_its_parts_in_its_release() {
     let filed = posted(&r);
     assert_eq!(filed.len(), 2);
     assert_eq!(filed[0]["title"], "CSV");
-    assert!(
-        r.gh.calls()
-            .iter()
-            .all(|(_, p, _, _)| !p.ends_with("/labels")),
-        "an idea gets no label"
-    );
+    assert!(labelled(&r).is_empty(), "an idea gets no label");
     assert!(
         filed[0]["body"]
             .as_str()
@@ -2248,26 +2792,10 @@ async fn a_filing_with_no_epic_goes_to_the_backlog() {
     assert_eq!(body["release"]["slot"], "backlog");
     assert_eq!(body["subs"], json!([]));
     assert_eq!(r.milestone_writes(), [(42, 4)]);
-    assert!(
-        r.gh.calls()
-            .iter()
-            .all(|(_, p, _, _)| !p.ends_with("/sub_issues"))
-    );
-    // A problem carries the bug label, put on as the person, so it is urgent.
-    let labelled: Vec<(String, String, Value)> =
-        r.gh.calls()
-            .into_iter()
-            .filter(|(m, p, _, _)| m == "POST" && p.ends_with("/labels"))
-            .map(|(_, p, auth, b)| (p, auth, b))
-            .collect();
-    assert_eq!(
-        labelled,
-        [(
-            "/repos/acme/acme-web/issues/42/labels".to_owned(),
-            format!("Bearer {TOKEN}"),
-            json!({"labels": ["bug"]})
-        )]
-    );
+    assert!(sub_links(&r).is_empty());
+    // A problem carries the project's bug mark, put on as the person, so it
+    // is urgent: the label `bug`, as 1.x put it on.
+    assert_eq!(labelled(&r), [(42, "bug".to_owned())]);
 }
 
 #[tokio::test]
@@ -2289,11 +2817,7 @@ async fn a_filing_that_cannot_be_placed_files_nothing() {
         assert_eq!(got, status, "{body}");
         assert!(body["error"].is_string());
     }
-    assert!(
-        r.gh.calls()
-            .iter()
-            .all(|(m, p, _, _)| !(m == "POST" && p.ends_with("/issues")))
-    );
+    assert!(posted(&r).is_empty());
     let r = rig_with(false).await;
     let session = r.session().await;
     let (status, body) = r
@@ -2425,7 +2949,11 @@ async fn the_stream_ends_when_the_session_does() {
 async fn a_filing_pressed_again_while_the_first_may_be_on_its_way_says_so_plainly() {
     let r = rig().await;
     let session = r.session().await;
-    r.gh.tracker(|t| t.drop_post = true);
+    // GitHub's answer to the filing was lost: it may have made the issue.
+    *r.tracker.shaped.state.fail_file.lock().unwrap() = Some(Outcome::Unavailable {
+        why: Passing::Timeout,
+        sent: Sent::Maybe,
+    });
     let filing = json!({"draft": "d9", "kind": "idea", "title": "T", "body": "B"});
     let (status, _) = r
         .obeya(&session, "POST", "file", Some(filing.clone()))
@@ -2486,12 +3014,10 @@ async fn a_milestone_write_the_tracker_refuses_ends_the_session() {
     // so the move itself is what the tracker refuses.
     let earlier = r.session().await;
     assert_eq!(r.obeya(&earlier, "GET", "tickets", None).await.0, 200);
-    // A sign-in whose token the tracker no longer takes.
-    let id = r
-        .auth
-        .session_for(Person::new("janit".into(), "gho_revoked".into()), now())
-        .unwrap();
-    let session = r.session_of(&format!("industry_session={id}")).await;
+    let session = r.session().await;
+    // The tracker no longer takes the person's sign-in: the outcome says
+    // so (`SignedOut`), no text is read.
+    *r.tracker.refuse.lock().unwrap() = Some(Outcome::SignedOut);
     let (status, body) = r
         .obeya(
             &session,
@@ -2502,32 +3028,41 @@ async fn a_milestone_write_the_tracker_refuses_ends_the_session() {
         .await;
     assert_eq!(status, 401, "{body}");
     assert_eq!(body["error"], "sign in first");
+    assert!(r.milestone_writes().is_empty());
     let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "every Obeya session of the login ended");
+    let (status, _) = r.obeya(&earlier, "GET", "tickets", None).await;
+    assert_eq!(status, 401, "the earlier one too");
 }
 
-/// Issue 432 as the tracker answers a person's read of it, filed by
-/// `author`.
-fn tracked(author: &str) -> Value {
-    json!({"number": 432, "state": "open", "title": "Issue 432",
-           "body": "Shaped with the ticket wizard.\n\nWhat issue 432 asks for.",
-           "user": {"login": author}, "labels": [{"name": "bug"}]})
-}
-
-/// The writes made to the tracker as the person, (method, path, body).
-fn person_writes(r: &Rig) -> Vec<(String, String, Value)> {
-    r.gh.calls()
+/// The writes made to the tracker as the person.
+fn person_writes(r: &Rig) -> Vec<Write> {
+    r.tracker
+        .person_writes()
         .into_iter()
-        .filter(|(m, _, auth, _)| m != "GET" && auth == &format!("Bearer {TOKEN}"))
-        .map(|(m, path, _, body)| (m, path, body))
+        .map(|(_, w)| w)
         .collect()
+}
+
+/// The text of an edit, if it is one.
+fn edited(w: &Write) -> (Option<String>, Option<String>) {
+    match w {
+        Write::EditTicket { title, text, .. } => (
+            title.clone(),
+            text.as_ref().map(|t| match t {
+                tehas_ports::Body::Text(t) => t.clone(),
+                _ => String::new(),
+            }),
+        ),
+        other => panic!("not an edit: {other:?}"),
+    }
 }
 
 #[tokio::test]
 async fn withdraw_is_the_wizards_own_with_obeyas_access() {
     // The wizard is not on here: Obeya's access alone lets it through.
     let r = rig().await;
-    r.gh.tracker(|t| t.issue = tracked("janit"));
+    r.tracker.track("janit");
     let session = r.session().await;
     let (status, body) = r
         .obeya(
@@ -2541,18 +3076,25 @@ async fn withdraw_is_the_wizards_own_with_obeyas_access() {
     assert_eq!(body, json!({"number": 432, "closed": true}));
     let w = person_writes(&r);
     assert_eq!(w.len(), 2, "{w:?}");
-    assert_eq!(w[0].1, "/repos/acme/acme-web/issues/432/comments");
-    assert_eq!(w[0].2, json!({"body": "Withdrawn by janit: filed twice"}));
-    assert_eq!(
-        w[1].2,
-        json!({"state": "closed", "state_reason": "not_planned"})
-    );
+    match (&w[0], &w[1]) {
+        (
+            Write::TicketNote {
+                body: tehas_ports::Body::Text(t),
+                ..
+            },
+            Write::Close { reason, .. },
+        ) => {
+            assert_eq!(t, "Withdrawn by janit: filed twice");
+            assert_eq!(*reason, CloseReason::NotPlanned);
+        }
+        _ => panic!("{w:?}"),
+    }
 }
 
 #[tokio::test]
 async fn change_saves_the_pressed_text_as_the_person() {
     let r = rig().await;
-    r.gh.tracker(|t| t.issue = tracked("janit"));
+    r.tracker.track("janit");
     let session = r.session().await;
     let (status, body) = r
         .obeya(
@@ -2566,11 +3108,12 @@ async fn change_saves_the_pressed_text_as_the_person() {
     assert_eq!(body, json!({"number": 432, "changed": true}));
     let w = person_writes(&r);
     assert_eq!(w.len(), 1, "{w:?}");
-    assert_eq!(w[0].1, "/repos/acme/acme-web/issues/432");
     assert_eq!(
-        w[0].2,
-        json!({"title": "Save keeps the draft",
-               "body": "Shaped with the ticket wizard.\n\nSaving keeps it."})
+        edited(&w[0]),
+        (
+            Some("Save keeps the draft".to_owned()),
+            Some("Shaped with the ticket wizard.\n\nSaving keeps it.".to_owned())
+        )
     );
     let (status, body) = r
         .obeya(
@@ -2586,10 +3129,8 @@ async fn change_saves_the_pressed_text_as_the_person() {
 #[tokio::test]
 async fn only_the_filer_or_a_triager_walks_a_ticket_back() {
     let r = rig().await;
-    r.gh.tracker(|t| {
-        t.issue = tracked("someone-else");
-        t.repo["permissions"]["triage"] = json!(false);
-    });
+    r.tracker.track("someone-else");
+    r.tracker.person.set_standing(Some(Standing::Read));
     let session = r.session().await;
     let (status, _) = r
         .obeya(
@@ -2615,7 +3156,7 @@ async fn only_the_filer_or_a_triager_walks_a_ticket_back() {
 #[tokio::test]
 async fn a_point_agreed_in_the_chat_is_added_to_the_text_as_the_person() {
     let r = rig().await;
-    r.gh.tracker(|t| t.issue = tracked("janit"));
+    r.tracker.track("janit");
     let session = r.session().await;
     let (status, body) = r
         .obeya(
@@ -2632,18 +3173,21 @@ async fn a_point_agreed_in_the_chat_is_added_to_the_text_as_the_person() {
     );
     let w = person_writes(&r);
     assert_eq!(w.len(), 1, "{w:?}");
-    assert_eq!(w[0].0, "PATCH");
-    assert_eq!(w[0].1, "/repos/acme/acme-web/issues/432");
     assert_eq!(
-        w[0].2,
-        json!({"title": "Issue 432",
-               "body": "Shaped with the ticket wizard.\n\nWhat issue 432 asks for.\n\n\
-                        ## Agreed in the chat\n\n- Totals round to whole cents.\n"}),
+        edited(&w[0]),
+        (
+            Some("Issue 432".to_owned()),
+            Some(
+                "Shaped with the ticket wizard.\n\nWhat issue 432 asks for.\n\n\
+                 ## Agreed in the chat\n\n- Totals round to whole cents.\n"
+                    .to_owned()
+            )
+        ),
         "the title stays and the text before is untouched"
     );
     // The heading is there already: one more bullet under it.
-    r.gh.tracker(|t| {
-        t.issue["body"] = json!("What issue 432 asks for.\n\n## Agreed in the chat\n\n- First.\n");
+    r.tracker.world.clone().ticket(432, |t| {
+        t.text("What issue 432 asks for.\n\n## Agreed in the chat\n\n- First.\n")
     });
     let (status, body) = r
         .obeya(
@@ -2655,8 +3199,8 @@ async fn a_point_agreed_in_the_chat_is_added_to_the_text_as_the_person() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
-        person_writes(&r)[1].2["body"],
-        "What issue 432 asks for.\n\n## Agreed in the chat\n\n- First.\n- Second.\n"
+        edited(&person_writes(&r)[1]).1.as_deref(),
+        Some("What issue 432 asks for.\n\n## Agreed in the chat\n\n- First.\n- Second.\n")
     );
 }
 
@@ -2666,10 +3210,7 @@ async fn two_points_pressed_at_once_both_reach_the_text() {
     // both start from the same text, or the second write drops the first
     // point.
     let r = rig().await;
-    r.gh.tracker(|t| {
-        t.issue = tracked("janit");
-        t.keep_patch = true;
-    });
+    r.tracker.track("janit");
     let session = r.session().await;
     let (a, b) = tokio::join!(
         r.obeya(
@@ -2687,8 +3228,7 @@ async fn two_points_pressed_at_once_both_reach_the_text() {
     );
     assert_eq!(a.0, 200, "{}", a.1);
     assert_eq!(b.0, 200, "{}", b.1);
-    let mut body = String::new();
-    r.gh.tracker(|t| body = t.issue["body"].as_str().unwrap_or("").to_owned());
+    let body = r.tracker.text_of(432);
     assert!(body.starts_with("Shaped with the ticket wizard.\n\nWhat issue 432 asks for.\n\n## Agreed in the chat\n\n- "), "{body}");
     assert!(
         body.contains("- First.\n") && body.contains("- Second.\n"),
@@ -2725,9 +3265,10 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
     }
     // The tracker's labels are read again: a cycle that began since the
     // sync refuses too.
-    r.gh.tracker(|t| {
-        t.issue = tracked("janit");
-        t.issue["labels"] = json!([{"name": label::READY}, {"name": label::RUNNING}]);
+    r.tracker.track("janit");
+    r.tracker.world.clone().ticket(432, |t| {
+        t.mark(text::mark_of(label::READY))
+            .mark(text::mark_of(label::RUNNING))
     });
     let (status, body) = r
         .obeya(
@@ -2744,10 +3285,8 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
 #[tokio::test]
 async fn an_empty_or_long_point_or_another_persons_ticket_adds_nothing() {
     let r = rig().await;
-    r.gh.tracker(|t| {
-        t.issue = tracked("someone-else");
-        t.repo["permissions"]["triage"] = json!(false);
-    });
+    r.tracker.track("someone-else");
+    r.tracker.person.set_standing(Some(Standing::Read));
     let session = r.session().await;
     for (asked, says) in [
         (json!({}), "The press holds nothing to add."),
@@ -3284,7 +3823,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         &r.store,
         FACTORY,
         &[read(&[label::QUESTION], vec![])],
-        "acme-app",
+        &BTreeSet::new(),
         at - 5,
     )
     .unwrap();
@@ -3293,13 +3832,17 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         at: at + 1,
         label: label::LEAN.to_owned(),
         added: true,
-        actor: Some("janit".to_owned()),
+        actor: Some(tehas_ports::Account::new(
+            tehas_ports::Realm::Tickets,
+            tehas_ports::Login::new("janit"),
+            tehas_ports::AccountKind::Person,
+        )),
     };
     workshop_sync::tickets::record(
         &r.store,
         FACTORY,
         &[read(&[label::QUESTION, label::LEAN], vec![own.clone()])],
-        "acme-app",
+        &BTreeSet::new(),
         at + 1,
     )
     .unwrap();
@@ -3308,13 +3851,17 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         at: at + 2,
         label: label::QUESTION.to_owned(),
         added: false,
-        actor: Some("acme-bot".to_owned()),
+        actor: Some(tehas_ports::Account::new(
+            tehas_ports::Realm::Tickets,
+            tehas_ports::Login::new("acme-bot[bot]"),
+            tehas_ports::AccountKind::Bot,
+        )),
     };
     workshop_sync::tickets::record(
         &r.store,
         FACTORY,
         &[read(&[label::LEAN], vec![own, gone])],
-        "acme-app",
+        &BTreeSet::new(),
         at + 2,
     )
     .unwrap();
@@ -3611,7 +4158,7 @@ async fn the_samples_are_what_the_routes_answer() {
     sse.push_str(&sse_block("refill", &data));
 
     // Walking a ticket back, and the millwright's actions on one.
-    r.gh.tracker(|t| t.issue = tracked("janit"));
+    r.tracker.track("janit");
     let (status, body) = r
         .obeya(
             &session,
@@ -3772,7 +4319,9 @@ async fn the_samples_are_what_the_routes_answer() {
     let mut open = issues();
     open.insert(436, issue(436, &["tehas:p-audit-review"], vec![]));
     r.app.synced(FACTORY, phased, vec![431]).await.unwrap();
-    r.app.board().open_read(FACTORY, open);
+    r.app
+        .board()
+        .open_read(FACTORY, crate::ports_fake::open_items(open));
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/436", None).await;
     assert_eq!(body["state"]["phase"], "tehas:p-audit-review", "{body}");
@@ -3800,50 +4349,51 @@ async fn the_samples_are_what_the_routes_answer() {
     // A person who may not read the factory's repository.
     let r = rig().await;
     let session = r.session().await;
-    r.gh.tracker(|g| g.repo_status = 404);
+    r.tracker.person.hide(true);
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     samples::check("error.reader.json", answer(status, body));
 }
 
-/// GitHub as a release reads it: tagged 0.10.0, current 0.10 (#2) and next
-/// 0.11 (#3) with nothing open, a feature closed in next, and the
-/// version file.
+/// GitHub as a release reads it, in the World: tagged 0.10.0, current
+/// 0.10 (#2) and next 0.11 (#3) with nothing open, a feature closed in
+/// next, and the version file.
 fn release_github(r: &Rig) {
-    let m = |n: u64, minor: u64| {
-        json!({"number": n, "title": shown(n, minor).title, "state": "open",
-               "open_issues": 0, "closed_issues": 1})
-    };
-    r.gh.with(|s| fake_github::Script {
-        tags: vec![json!({"name": "v0.10.0"})],
-        milestones: vec![m(2, 10), m(3, 11), m(4, 12)],
-        milestone_closed: vec![json!({"number": 440, "title": "feat: dark mode",
-                                      "state": "closed", "state_reason": "completed",
-                                      "type": {"name": "Feature"}})],
-        file: "[package]\nversion = \"0.10.0\"\n".into(),
-        pull: json!({"number": 77, "state": "open", "merged": false,
-                     "head": {"sha": "commit1"}, "mergeable": true,
-                     "mergeable_state": "clean",
-                     "html_url": "https://github.com/acme/acme-web/pull/77"}),
-        ..s
-    });
-    r.gh.tracker(|g| {
-        g.repo["default_branch"] = json!("main");
-        g.repo["permissions"]["push"] = json!(true);
+    let w = &r.tracker.world;
+    w.put_file("main", "Cargo.toml", b"[package]\nversion = \"0.10.0\"\n");
+    let head = w.head("main").unwrap();
+    w.clone().tag("v0.10.0", &head);
+    w.clone().ticket(440, |t| {
+        t.title("feat: dark mode")
+            .kind(tehas_ports::Kind::Feature)
+            .target("3")
+            .closed(CloseReason::Done)
     });
 }
 
 /// The pass's read after a prepare: the release pending, and its bump as
-/// GitHub said of it.
+/// GitHub said of it, in 1.x's words: `clean`, `unstable` (its checks have
+/// not passed) or `dirty` (a conflict).
 fn read_prepared(r: &Rig, state: &str) {
+    use tehas_ports::{Mergeable, NotMergeable, Overall};
     let mut v = offered();
     v.buttons = workshop_sync::milestones::Buttons::default();
     v.pending = r.app_pending();
+    let (merge, checks) = match state {
+        "clean" => (Mergeable::Yes, Some(Overall::Pass)),
+        "unstable" => (Mergeable::Yes, Some(Overall::Fail)),
+        "dirty" => (Mergeable::No(NotMergeable::Conflict), Some(Overall::Pass)),
+        _ => (Mergeable::Unknown, None),
+    };
+    let (mergeable, words) = workshop_sync::milestones::bump_words(merge, checks);
+    let pending = r.app_pending().expect("a prepared release");
     v.bump = Some(workshop_sync::milestones::BumpRead {
-        number: 77,
+        number: pending.pull,
         open: true,
-        head: Some("commit1".into()),
-        mergeable: Some(state != "dirty"),
-        mergeable_state: Some(state.into()),
+        head: pending.head.clone(),
+        mergeable,
+        mergeable_state: Some(words.into()),
+        merge,
+        checks,
     });
     r.app.milestones_read(FACTORY, Ok(v));
 }
@@ -3853,13 +4403,47 @@ impl Rig {
         self.store.releases(FACTORY).unwrap().pending
     }
 
-    /// The merges asked of GitHub, as (who, path, body).
-    fn merges(&self) -> Vec<(String, String, Value)> {
-        self.gh
-            .release()
+    /// The merges the World took, as (who, pull request, head).
+    fn merges(&self) -> Vec<(String, u64, String)> {
+        self.tracker
+            .world
+            .wrote()
             .into_iter()
-            .filter(|(req, _, _)| req.starts_with("PUT ") && req.ends_with("/merge"))
+            .filter_map(|w| match w.what {
+                Write::Merge { no, head, .. } => Some((
+                    w.by.login.as_str().to_owned(),
+                    self.bumps.github(no.get()),
+                    head.as_str().to_owned(),
+                )),
+                _ => None,
+            })
             .collect()
+    }
+
+    /// The bumps the World took, as who proposed each.
+    fn proposed(&self) -> Vec<String> {
+        self.tracker
+            .world
+            .wrote()
+            .into_iter()
+            .filter_map(|w| match w.what {
+                Write::Propose(_) => Some(w.by.login.as_str().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One milestones pass over the World, as the workshop's runs it, its
+    /// read given to the App.
+    async fn pass(&self, at: i64) {
+        let (setup, sites) = &self.milestones;
+        let read = workshop_sync::milestones::keep(sites, setup, &self.store, at).await;
+        self.app.milestones_read(FACTORY, read);
+    }
+
+    /// The head of the prepared release's bump, as the World has it.
+    fn bump_head(&self) -> tehas_ports::CommitId {
+        tehas_ports::CommitId::new(self.app_pending().unwrap().head.unwrap()).unwrap()
     }
 }
 
@@ -3917,11 +4501,7 @@ async fn a_minor_with_open_tickets_cannot_be_prepared_and_says_how_many() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["error"], "3 tickets in 0.11 are still open.");
-    assert!(
-        r.gh.release()
-            .iter()
-            .all(|(req, _, _)| !req.starts_with("POST "))
-    );
+    assert!(r.proposed().is_empty());
 }
 
 #[tokio::test]
@@ -3950,18 +4530,17 @@ async fn prepare_opens_the_bump_as_the_person_and_release_merges_it_as_them() {
         json!({"number": 77, "url": "https://github.com/acme/acme-web/pull/77"})
     );
     // The bump's pull request is the person's, and nothing is merged.
-    let opened: Vec<_> =
-        r.gh.release()
-            .into_iter()
-            .filter(|(req, _, _)| req.ends_with("/pulls") && req.starts_with("POST "))
-            .collect();
-    assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0].1, "user");
+    assert_eq!(r.proposed(), ["janit"]);
     assert!(r.merges().is_empty());
     let p = r.app_pending().unwrap();
+    let head = r
+        .tracker
+        .world
+        .head("release-v0.11.0")
+        .map(|c| c.as_str().to_owned());
     assert_eq!(
-        (p.pull, p.head.as_deref(), p.pressed_by.as_str()),
-        (77, Some("commit1"), "janit")
+        (p.pull, p.head.clone(), p.pressed_by.as_str()),
+        (77, head, "janit")
     );
 
     // Until the pass reads the bump, it is prepared, and whether it can be
@@ -4021,9 +4600,7 @@ async fn prepare_opens_the_bump_as_the_person_and_release_merges_it_as_them() {
     assert_eq!(body["pull"]["number"], 77);
     let merges = r.merges();
     assert_eq!(merges.len(), 1, "{merges:?}");
-    assert_eq!(merges[0].0, "PUT /repos/acme/acme-web/pulls/77/merge");
-    assert_eq!(merges[0].1, "user");
-    assert_eq!(merges[0].2, json!({"sha": "commit1"}));
+    assert_eq!(merges[0], ("janit".to_owned(), 77, p.head.clone().unwrap()));
 }
 
 #[tokio::test]
@@ -4065,17 +4642,17 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         (409, &json!("Another version bump waits to be released."))
     );
 
-    // GitHub says the checks have not passed: the gate reads it again
+    // GitHub says the checks have not passed: the gate reads them again
     // itself, whatever the pass read last.
     read_prepared(&r, "clean");
-    r.gh.with(|s| fake_github::Script {
-        pull: {
-            let mut p = s.pull.clone();
-            p["mergeable_state"] = json!("unstable");
-            p
-        },
-        ..s
-    });
+    let head = r.bump_head();
+    r.tracker.world.clone().check(
+        &head,
+        tehas_ports::Check::new(
+            "ci".to_owned(),
+            tehas_ports::CheckStatus::Done(tehas_ports::Conclusion::Failed),
+        ),
+    );
     let (status, body) = r
         .obeya(
             &session,
@@ -4090,40 +4667,15 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         "The checks of the version bump have not passed yet."
     );
 
-    // The branch moved since it was prepared.
-    r.gh.with(|s| fake_github::Script {
-        pull: {
-            let mut p = s.pull.clone();
-            p["mergeable_state"] = json!("clean");
-            p["head"]["sha"] = json!("someone-else");
-            p
-        },
-        ..s
-    });
-    let (status, body) = r
-        .obeya(
-            &session,
-            "POST",
-            "releases/release",
-            Some(json!({"kind": "patch"})),
-        )
-        .await;
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(
-        body["error"],
-        "The version bump has changed since it was prepared."
-    );
-
     // GitHub itself refuses a person who may not merge.
-    r.gh.with(|s| fake_github::Script {
-        pull: {
-            let mut p = s.pull.clone();
-            p["head"]["sha"] = json!("commit1");
-            p
-        },
-        merge_status: Some(403),
-        ..s
-    });
+    r.tracker.world.clone().check(
+        &head,
+        tehas_ports::Check::new(
+            "ci".to_owned(),
+            tehas_ports::CheckStatus::Done(tehas_ports::Conclusion::Passed),
+        ),
+    );
+    *r.bumps.refuse_merge.lock().unwrap() = Some(Outcome::Forbidden);
     let (status, body) = r
         .obeya(
             &session,
@@ -4136,6 +4688,25 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
     assert_eq!(
         body["error"],
         "Your account cannot merge in this repository."
+    );
+    *r.bumps.refuse_merge.lock().unwrap() = None;
+
+    // The branch moved since it was prepared.
+    r.tracker
+        .world
+        .push("release-v0.10.1", "a push", "teammate");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "The version bump has changed since it was prepared."
     );
 
     read_prepared(&r, "unstable");
@@ -4294,7 +4865,7 @@ async fn a_ticket_not_worked_on_has_no_session() {
 async fn a_reader_without_access_gets_no_session() {
     let r = rig().await;
     let session = r.session().await;
-    r.gh.tracker(|g| g.repo_status = 404);
+    r.tracker.person.hide(true);
     let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
@@ -4329,12 +4900,10 @@ async fn release_is_refused_and_the_bump_closed_when_next_gained_a_ticket() {
         .unwrap();
     read_prepared(&r, "clean");
     // A ticket was put in 0.11 since the bump was prepared.
-    r.gh.with(|s| fake_github::Script {
-        members: vec![json!({"number": 460, "title": "Late", "state": "OPEN",
-            "stateReason": null, "issueType": null, "labels": {"nodes": []},
-            "closedByPullRequestsReferences": {"nodes": []}})],
-        ..s
-    });
+    r.tracker
+        .world
+        .clone()
+        .ticket(460, |t| t.title("Late").target("3"));
     let (status, body) = r
         .obeya(
             &session,
@@ -4350,13 +4919,17 @@ async fn release_is_refused_and_the_bump_closed_when_next_gained_a_ticket() {
     );
     samples::check("release.gained.json", answer(status, body));
     assert!(r.merges().is_empty(), "nothing merges");
-    let closed: Vec<(String, String, Value)> =
-        r.gh.release()
-            .into_iter()
-            .filter(|(req, _, _)| req.starts_with("PATCH ") && req.contains("/pulls/"))
-            .collect();
-    assert_eq!(closed.len(), 1, "{closed:?}");
-    assert_eq!(closed[0].1, "app");
+    let closed: Vec<(AccountKind, u64)> = r
+        .tracker
+        .world
+        .wrote()
+        .into_iter()
+        .filter_map(|w| match w.what {
+            Write::CloseChange { no } => Some((w.by.kind, r.bumps.github(no.get()))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, [(AccountKind::Ours, 77)], "closed as the App");
     assert_eq!(r.app_pending(), None);
 }
 
@@ -4407,28 +4980,64 @@ fn at(t: &str) -> i64 {
     workshop_sync::flow::epoch(&format!("2026-11-20T{t}Z")).unwrap()
 }
 
+/// A label put on (`on`) or taken off by `by` at `t`, as the board reads it.
+fn label_event(on: bool, label: &str, by: &str, t: &str) -> tehas_ports::TicketEvent {
+    let m = text::mark_of(label);
+    let mut e = tehas_ports::TicketEvent::new(if on {
+        tehas_ports::Happened::Marked(m)
+    } else {
+        tehas_ports::Happened::Unmarked(m)
+    });
+    e.by = Some(tehas_ports::Account::new(
+        Realm::CodeHost,
+        tehas_ports::Login::new(by),
+        AccountKind::Person,
+    ));
+    e.at = Some(At::new(at(t)));
+    e
+}
+
+/// Comment `id` on 431 by `by` at `t`, with GitHub's address.
+fn debug_comment(id: u64, by: &str, t: &str, body: &str) -> tehas_ports::Comment {
+    let mut c = tehas_ports::Comment::new(
+        tehas_ports::CommentId::new(id.to_string()),
+        At::new(at(t)),
+        tehas_ports::Revision::new("r"),
+        tehas_ports::WebLink::new(format!(
+            "https://github.example/acme/acme-web/issues/431#issuecomment-{id}"
+        ))
+        .unwrap(),
+    );
+    c.author = Some(tehas_ports::Account::new(
+        Realm::CodeHost,
+        tehas_ports::Login::new(by),
+        AccountKind::Person,
+    ));
+    c.body = body.to_owned();
+    c
+}
+
 /// 431's flow: janit makes it ready, the factory asks, janit presses the
 /// answer, the factory's second planning turn takes it, and the question
 /// label comes off.
 fn flow_rig(r: &Rig) {
     let question = "**The question**\n\nPer account or per address?";
-    r.gh.tracker(|g| {
-        g.issue = json!({"number": 431});
-        g.timeline = vec![
-            json!({"event": "labeled", "created_at": "2026-11-20T10:00:00Z",
-                   "actor": {"login": "janit"}, "label": {"name": "tehas:ready"}}),
-            json!({"event": "commented", "created_at": "2026-11-20T10:02:00Z", "id": 101,
-                   "html_url": "https://github.example/acme/acme-web/issues/431#issuecomment-101",
-                   "body": question, "user": {"login": "acme-bot", "type": "User"}}),
-            json!({"event": "unlabeled", "created_at": "2026-11-20T10:10:00Z",
-                   "actor": {"login": "acme-bot"}, "label": {"name": "tehas:question"}}),
-            json!({"event": "commented", "created_at": "2026-11-20T10:20:00Z", "id": 102,
-                   "html_url": "https://github.example/acme/acme-web/issues/431#issuecomment-102",
-                   "body": format!("Pasted by mistake: GITHUB_TOKEN={GHP}"),
-                   "user": {"login": "janit", "type": "User"}}),
-            json!({"event": "subscribed", "created_at": "2026-11-20T10:21:00Z"}),
-        ];
-    });
+    r.tracker.debug(
+        431,
+        vec![
+            label_event(true, "tehas:ready", "janit", "10:00:00"),
+            label_event(false, "tehas:question", "acme-bot", "10:10:00"),
+        ],
+        vec![
+            debug_comment(101, "acme-bot", "10:02:00", question),
+            debug_comment(
+                102,
+                "janit",
+                "10:20:00",
+                &format!("Pasted by mistake: GITHUB_TOKEN={GHP}"),
+            ),
+        ],
+    );
     r.store
         .set_ticket(
             FACTORY,
@@ -4529,18 +5138,14 @@ async fn a_tickets_debug_output_is_its_flow_in_order() {
     assert_eq!(body["capped"], false);
     assert_eq!(body["unread"], json!([]));
     assert!(!body.to_string().contains(GHP), "a secret is never shown");
-    // The timeline is read as the person.
-    let calls = r.gh.calls();
-    assert!(calls.iter().any(|(m, p, a, _)| m == "GET"
-        && p.contains("/issues/431/timeline")
-        && a == &format!("Bearer {TOKEN}")));
+    // The history is read as the person.
+    assert!(r.tracker.world.sent_by(&Actor::Person(person_key("janit"))) > 0);
     samples::check("debug.json", answer(status, body));
 }
 
 #[tokio::test]
 async fn a_ticket_without_kept_states_gives_its_state_now() {
     let r = rig().await;
-    r.gh.tracker(|g| g.issue = json!({"number": 432}));
     let (status, body) = r
         .obeya(&r.session().await, "GET", "ticket/432/debug", None)
         .await;
@@ -4560,7 +5165,7 @@ async fn a_reader_without_access_gets_no_debug_output() {
     let r = rig().await;
     flow_rig(&r);
     let session = r.session().await;
-    r.gh.tracker(|g| g.repo_status = 404);
+    r.tracker.person.hide(true);
     let (status, body) = r.obeya(&session, "GET", "ticket/431/debug", None).await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
@@ -4582,16 +5187,13 @@ async fn an_unknown_ticket_has_no_debug_output() {
 async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
     let r = rig().await;
     let big = "x".repeat(70 * 1024);
-    r.gh.tracker(|g| {
-        g.issue = json!({"number": 431});
-        g.timeline = (0..40)
-            .map(|i| {
-                json!({"event": "commented", "created_at": format!("2026-11-20T10:{i:02}:00Z"),
-                       "id": i, "html_url": format!("u{i}"), "body": big,
-                       "user": {"login": "janit"}})
-            })
-            .collect();
-    });
+    r.tracker.debug(
+        431,
+        Vec::new(),
+        (0..40)
+            .map(|i| debug_comment(i, "janit", &format!("10:{i:02}:00"), &big))
+            .collect(),
+    );
     let session = r.session().await;
     let resp = r
         .request(
@@ -4630,19 +5232,13 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
     assert!(one.ends_with(workshop_sync::flow::CUT));
 }
 
-/// tehas-obeya as the person sees it: `status` for the read of it, and
-/// whether it is private.
+/// tehas-obeya as the person sees it: one they may read when `status` is
+/// 200, else hidden, and whether it is private.
 fn obeya_repo(r: &Rig, status: u16, private: bool) {
-    r.gh.tracker(|g| {
-        g.elsewhere.insert(
-            workshop::report::REPO.to_owned(),
-            (
-                status,
-                json!({"private": private, "has_issues": true, "archived": false,
-                       "permissions": {"pull": true}}),
-            ),
-        );
-    });
+    if private {
+        r.report.world.clone().private();
+    }
+    r.report.person.hide(status != 200);
 }
 
 fn filing(expected: &str, output: &str) -> Value {
@@ -4680,34 +5276,26 @@ async fn a_debug_output_is_filed_in_obeya_as_the_person() {
                "repo": "tehas-app/tehas-obeya", "private": false})
     );
     samples::check("report.json", answer(status, body));
-    let filed = r.gh.tracker_read(|g| g.filed_elsewhere.clone());
+    let filed = r.report.filed();
     assert_eq!(filed.len(), 1);
-    let (repo, token, sent) = &filed[0];
-    assert_eq!(repo, "tehas-app/tehas-obeya");
-    assert_eq!(token, &format!("Bearer {TOKEN}"), "the person's own token");
-    assert_eq!(sent["title"], "The answer was taken as a reply");
+    let (_, title, text, login) = &filed[0];
+    assert_eq!(login, "janit", "as the person");
+    assert_eq!(title, "The answer was taken as a reply");
     assert_eq!(
-        sent["body"],
+        text,
         "## What did you expect to happen?\n\nIt starts turn 2 with my answer\n\n\
          ## Debug output\n\n```\n10:00:00Z janit label added tehas:ready\n\
          GITHUB_TOKEN=[hidden]\n```\n"
     );
-    // Access was asked again on filing, as the person.
-    let asks =
-        r.gh.calls()
-            .into_iter()
-            .filter(|(m, p, _, _)| m == "GET" && p == "/repos/tehas-app/tehas-obeya")
-            .count();
-    assert_eq!(asks, 2);
+    // Access was asked again on filing, as the person, never as the App
+    // (the test's site files with no request of its own).
+    let janit = Actor::Person(person_key("janit"));
+    assert_eq!(r.report.world.sent_by(&janit), 2);
+    assert_eq!(r.report.world.sent(), 2);
     // The answer to whether one may file is kept a while.
     let (status, _) = r.obeya(&session, "GET", "report", None).await;
     assert_eq!(status, 200);
-    let again =
-        r.gh.calls()
-            .into_iter()
-            .filter(|(m, p, _, _)| m == "GET" && p == "/repos/tehas-app/tehas-obeya")
-            .count();
-    assert_eq!(again, 2);
+    assert_eq!(r.report.world.sent_by(&janit), 2);
 }
 
 #[tokio::test]
@@ -4720,9 +5308,9 @@ async fn a_filing_says_what_happened_instead_and_whether_it_is_private() {
     let (status, body) = r.obeya(&session, "POST", "report", Some(f)).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["private"], true);
-    let filed = r.gh.tracker_read(|g| g.filed_elsewhere.clone());
+    let filed = r.report.filed();
     assert_eq!(
-        filed[0].2["body"],
+        filed[0].2,
         "## What did you expect to happen?\n\nE\n\n## What happened instead?\n\nI\n\n\
          ## Debug output\n\n```\nout\n```\n"
     );
@@ -4754,7 +5342,7 @@ async fn a_person_without_access_cannot_file() {
     // GitHub refuses the filing itself.
     let r = rig().await;
     obeya_repo(&r, 200, false);
-    r.gh.tracker(|g| g.elsewhere_filing = Some(403));
+    *r.report.shaped.state.fail_file.lock().unwrap() = Some(Outcome::Forbidden);
     let session = r.session().await;
     let (status, body) = r
         .obeya(&session, "POST", "report", Some(filing("E", "out")))
@@ -4764,7 +5352,7 @@ async fn a_person_without_access_cannot_file() {
         body["error"],
         "Your account cannot open issues in tehas-app/tehas-obeya."
     );
-    assert!(r.gh.tracker_read(|g| g.filed_elsewhere.is_empty()));
+    assert!(r.report.filed().is_empty());
     // A filing that does not read is refused before GitHub is asked.
     let (status, _) = r
         .obeya(
@@ -4787,8 +5375,8 @@ async fn a_long_output_is_filed_with_its_newest_lines() {
         .obeya(&session, "POST", "report", Some(filing("E", &output)))
         .await;
     assert_eq!(status, 200, "{body}");
-    let filed = r.gh.tracker_read(|g| g.filed_elsewhere.clone());
-    let sent = filed[0].2["body"].as_str().unwrap();
+    let filed = r.report.filed();
+    let sent = filed[0].2.as_str();
     assert!(sent.chars().count() <= workshop::report::BODY_MAX);
     assert!(sent.contains("<details>"));
     assert!(sent.contains("event 19999\n```"));
@@ -4882,7 +5470,7 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         .await;
     samples::check("skills.missing.json", answer(status, body));
     // A person whose account cannot read the factory's repository.
-    r.gh.tracker(|g| g.repo_status = 404);
+    r.tracker.person.hide(true);
     for (method, rest) in FACTORY_ROUTES {
         let (status, body) = r.obeya(&session, method, rest, Some(json!({}))).await;
         assert_eq!(
@@ -5242,4 +5830,162 @@ fn the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec() {
             "factory.limit-changed"
         ]
     );
+}
+
+/// The whole milestones flow in process over tehas's World (ruling 9 of I4
+/// slice 19): the pass reads the releases, Prepare opens the bump as the
+/// person, the gate refuses it while its checks run, Release merges it as
+/// the person once they pass, and the next pass tags the merge commit.
+#[tokio::test]
+async fn the_milestones_flow_runs_on_the_world_read_bump_refusal_merge_tag() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    r.pass(1000).await;
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(
+        body["release"]["minor"]["prepare"],
+        json!({"can": true, "why": null}),
+        "{body}"
+    );
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.proposed(), ["janit"]);
+    let head = r.bump_head();
+    r.tracker.world.clone().check(
+        &head,
+        tehas_ports::Check::new("ci".to_owned(), tehas_ports::CheckStatus::Running),
+    );
+    r.pass(1100).await;
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(
+        body["release"]["minor"]["release"],
+        json!({"can": false, "why": "The checks of the version bump have not passed yet."}),
+        "{body}"
+    );
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(
+        (status, &body["error"]),
+        (
+            409,
+            &json!("The checks of the version bump have not passed yet.")
+        )
+    );
+    assert!(r.merges().is_empty());
+    r.tracker.world.clone().check(
+        &head,
+        tehas_ports::Check::new(
+            "ci".to_owned(),
+            tehas_ports::CheckStatus::Done(tehas_ports::Conclusion::Passed),
+        ),
+    );
+    r.pass(1200).await;
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(body["release"]["minor"]["release"]["can"], true, "{body}");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.merges().len(), 1);
+    r.pass(1300).await;
+    let kept = r.store.releases(FACTORY).unwrap();
+    assert_eq!(kept.pending, None);
+    let done = kept.done.last().unwrap();
+    assert_eq!(
+        (done.version.as_str(), done.pressed_by.as_str()),
+        ("0.11.0", "janit")
+    );
+    let tagged: Vec<String> = r
+        .tracker
+        .world
+        .wrote()
+        .into_iter()
+        .filter_map(|w| match w.what {
+            Write::Tag { name, at } => Some(format!("{} {}", name.as_str(), at.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tagged, [format!("v0.11.0 {}", done.sha)]);
+}
+
+/// GitHub no longer taking the person's sign-in on a release press or a
+/// filed ticket's release is read from the outcome: 401 `sign in first`,
+/// and every session of the login ends.
+#[tokio::test]
+async fn a_signed_out_release_press_or_filing_ends_the_sessions() {
+    for what in ["prepare", "release", "file"] {
+        let r = rig_of(true, true).await;
+        release_github(&r);
+        let session = r.session().await;
+        let (status, body) = match what {
+            "prepare" => {
+                *r.bumps.refuse_propose.lock().unwrap() = Some(Outcome::SignedOut);
+                r.obeya(
+                    &session,
+                    "POST",
+                    "releases/prepare",
+                    Some(json!({"kind": "minor"})),
+                )
+                .await
+            }
+            "release" => {
+                let (status, _) = r
+                    .obeya(
+                        &session,
+                        "POST",
+                        "releases/prepare",
+                        Some(json!({"kind": "minor"})),
+                    )
+                    .await;
+                assert_eq!(status, 200);
+                *r.bumps.refuse_merge.lock().unwrap() = Some(Outcome::SignedOut);
+                r.obeya(
+                    &session,
+                    "POST",
+                    "releases/release",
+                    Some(json!({"kind": "minor"})),
+                )
+                .await
+            }
+            _ => {
+                *r.tracker.refuse.lock().unwrap() = Some(Outcome::SignedOut);
+                r.obeya(
+                    &session,
+                    "POST",
+                    "file",
+                    Some(json!({"draft": "s1", "kind": "idea", "title": "T", "body": "B"})),
+                )
+                .await
+            }
+        };
+        // A filing is refused at its first write, the wizard's, which says
+        // so in the wizard's words; a release press says Obeya's.
+        let says = if what == "file" {
+            "GitHub does not accept your sign-in. Sign in again."
+        } else {
+            "sign in first"
+        };
+        assert_eq!((status, &body["error"]), (401, &json!(says)), "{what}");
+        let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+        assert_eq!(status, 401, "{what}: the sessions ended");
+    }
 }

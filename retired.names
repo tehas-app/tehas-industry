@@ -163,6 +163,18 @@ host_label = "	#1401
 host_label = \"	#1401
 host_label is needed	#1401
 
+# I12 item 12 (v2/i12-annex-12): 2.0's loader no longer parses `[disk]
+# pause_*` or `[workshop] host_label`. `industry upgrade`'s rewrite takes them
+# out of a 1.0.x tree and names them, so the keys themselves stay off this
+# list; the loader's fields and notes for them, and xtask's `Why::Old`, go.
+\bold_host_label\b	v2/i12-annex-12
+host_label is no longer a setting	v2/i12-annex-12
+is no longer used: the pause step is gone	v2/i12-annex-12
+pause_above: Option	v2/i12-annex-12
+pause_undo: Option	v2/i12-annex-12
+pause_free_bytes: Option	v2/i12-annex-12
+Why::Old	v2/i12-annex-12
+
 # The per-role apps' names, read and ignored with a warning before 1.0 and
 # refused from it (plan 2026-11-19-v1.0.0.md, "Old names still read").
 # The names themselves stay in the code that refuses them.
@@ -1087,6 +1099,36 @@ ports::Issues	I4 slice 17
 \bwrite_step\b	I4 slice 17
 \bprogress::Pr\b	I4 slice 17
 
+# I4 slice 18: the workshop reads its queue, its tickets' fields and its
+# closed tickets through tehas's ports (Board::open_work and closed_work,
+# set_kind, wait_on, stop_waiting), so the queue's GraphQL documents, the
+# fields' documents and slice 6's Value-to-typed stand-in go.
+\bISSUES_QUERY\b	I4 slice 18
+\bPULL_LABELS_QUERY\b	I4 slice 18
+\bNODE_LABELS_QUERY\b	I4 slice 18
+\bnested_issues_query\b	I4 slice 18
+\banswered_nodes\b	I4 slice 18
+\bCLOSED_QUERY\b	I4 slice 18
+\bISSUES_NAME\b	I4 slice 18
+\bNODE_IDS_MAX\b	I4 slice 18
+\blabels_by_id\b	I4 slice 18
+\bput_pull_labels\b	I4 slice 18
+\bfiles_query\b	I4 slice 18
+\bOPTIONS_QUERY\b	I4 slice 18
+\bFIELDS_QUERY\b	I4 slice 18
+\bTYPE_MUTATION\b	I4 slice 18
+\bBLOCKED_BY_MUTATION\b	I4 slice 18
+\bUNBLOCKED_BY_MUTATION\b	I4 slice 18
+\bNAMED_PART\b	I4 slice 18
+\bnamed_of\b	I4 slice 18
+\bwith_pull_labels\b	I4 slice 18
+\bCLOSED_PAGES_MAX\b	I4 slice 18
+\bISSUES_PAGES_MAX\b	I4 slice 18
+\bFIELDS_NAME\b	I4 slice 18
+\bcomment_markers\b	I4 slice 18
+\bbody_markers\b	I4 slice 18
+\bhold_text\b	I4 slice 18
+crate::typed	I4 slice 18
 # I4 slice 16, merged on slice 15: the millwright's own GitHub transport,
 # `Gh`, went with its last verbs.
 millwright::github	I4 slice 16
@@ -1112,3 +1154,118 @@ Gh::ambient	I4 slice 16
 github::app(	I4 slice 22c
 github::blocking(	I4 slice 22c
 concierge::public(	I4 slice 22c
+
+# I4 slice 23's preparation: industry-fleet's release check and rollout pull
+# request, which no command called since d45bf22f and 1.0 shipped without,
+# go with the fleet's code host site and github-client's caller for it; a
+# rollout's pull request is a 2.1 feature on the ports.
+fleet::github::check	I4 slice 23 prep
+\bmay_roll_out\b	I4 slice 23 prep
+\bNotLatest\b	I4 slice 23 prep
+\bBadLatest\b	I4 slice 23 prep
+\bNoAsset\b	I4 slice 23 prep
+\bopen_pull_request\b	I4 slice 23 prep
+\bPullOutcome\b	I4 slice 23 prep
+\bPullError\b	I4 slice 23 prep
+ports::FLEET	I4 slice 23 prep
+\btehas_on_host\b	I6 millwright
+\bhistory_issue_line\b	I6 millwright
+
+# I4 slice 20a: the workshop's sign-in and its tokens on tehas's identity
+# port. GitHub's web flow behind workshop-auth's own trait went into the
+# GitHub adapter (`Identity::sign_in_link`, `signed_in`), and the tokens
+# pi, the settings pull, the patrol and the ticket wizard hold are the
+# port's `token` and `token_over`.
+\bGitHubSignIn\b	v2/i4-slice-20a
+workshop_auth::SignIn	v2/i4-slice-20a
+\bauthorize_url\b	v2/i4-slice-20a
+\bwizard_permissions\b	v2/i4-slice-20a
+\bnarrowed_token\b	v2/i4-slice-20a
+\buser_token\b	v2/i4-slice-20a
+\buser_login\b	v2/i4-slice-20a
+\bsign_in_client\b	v2/i4-slice-20a
+\bpi_scope\b	v2/i4-slice-20a
+\bpull_scope\b	v2/i4-slice-20a
+\bpatrol_scope\b	v2/i4-slice-20a
+
+# I4 slice 19: the workshop's milestones, their bump, its merge and its tag
+# go through tehas's ports (the tickets port's targets, the board's closed
+# and target work, the code host's change, checks and writes), so the
+# milestones' GitHub trait, `Gh`'s implementation of it with its GraphQL
+# document and its bump branch check, the milestones' pull request types,
+# their actor of a token, and Obeya's 401 text match go. `PullRef` is
+# `BumpRef`, its keys on Obeya's wire the same.
+ports::Forge	I4 slice 19
+impl crate::ports::Forge	I4 slice 19
+\bMEMBERS_QUERY\b	I4 slice 19
+\bMEMBERS_PAGES_MAX\b	I4 slice 19
+\bmember_of\b	I4 slice 19
+\bsign_in_refused\b	I4 slice 19
+\bPullRef\b	I4 slice 19
+struct Pull {	I4 slice 19
+As::App	I4 slice 19
+As::Person(	I4 slice 19
+\bwith_queues\b	I4 slice 19
+\bepics_read\b	I4 slice 19
+\bis_bump\b	I4 slice 19
+\bopen_bump\b	I4 slice 19
+\bclose_pull\b	I4 slice 19
+\bmake_milestone\b	I4 slice 19
+\bedit_milestone\b	I4 slice 19
+\bset_milestone\b	I4 slice 19
+\brecent_epics\b	I4 slice 19
+\bgraphql_page\b	I4 slice 19
+\bconnection_of\b	I4 slice 19
+
+# The workshop's last raw GitHub calls, the wizard's and Obeya's as a
+# person, the debug output's timeline and report, and the collaborator's
+# permission, went through tehas's ports in I4 slice 20b, so workshop-sync's
+# `Gh` went whole: `as_person`, `can_write`, `token_for` and the rest.
+struct Gh {	I4 slice 20b
+Gh::new(	I4 slice 20b
+\bcan_write\b	I4 slice 20b
+.as_person(	I4 slice 20b
+\bTIMELINE_PAGES\b	I4 slice 20b
+
+# The adapter's `legacy` module went in I4 slice 23. Its readers and
+# writers of GitHub's text are `github_client::ports::text` (`mark_of`,
+# `label_of`, `markers_of`, `read`, `blocked`, `write`); `marks` and
+# `is_open` went. The fake GitHub moved into the adapter as
+# `github_client::fake`, behind its `fake` feature.
+github_client::legacy	I4 slice 23
+legacy::markers(	I4 slice 23
+legacy::marks(	I4 slice 23
+legacy::is_open(	I4 slice 23
+testing::fake_github	I4 slice 23
+
+# The App's 1.x client of github-client went in I4 slice 23, with nothing
+# calling it: every caller goes through tehas's ports, and the engineer
+# reads the App's login through the App's setup (`app::login`). Its cache,
+# its releases' and one repository's reads, its count of requests and the
+# helpers only it used went with it.
+github_client::Client	I4 slice 23
+github_client::cache	I4 slice 23
+github_client::download	I4 slice 23
+github_client::releases	I4 slice 23
+github_client::repo	I4 slice 23
+github_client::meter	I4 slice 23
+github_client::usage	I4 slice 23
+\bWriteFailure\b	I4 slice 23
+\bREST_PAGES_MAX\b	I4 slice 23
+\btoken_request\b	I4 slice 23
+\bgraphql_kept\b	I4 slice 23
+\bask_named\b	I4 slice 23
+\bscoped_token\b	I4 slice 23
+\bact_token\b	I4 slice 23
+\binstallation_of\b	I4 slice 23
+\bfiles_if_any\b	I4 slice 23
+\bcounted_name\b	I4 slice 23
+\brest_name\b	I4 slice 23
+\bwith_cost\b	I4 slice 23
+\bcost_of\b	I4 slice 23
+\btaggable\b	I4 slice 23
+\bas_agent\b	I4 slice 23
+\binto_reason\b	I4 slice 23
+\bLOW_PERCENT\b	I4 slice 23
+\bSUMMARY_EVERY_SECS\b	I4 slice 23
+\brecord_as\b	I4 slice 23

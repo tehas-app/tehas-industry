@@ -8,13 +8,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use github_client::fake;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use net::now;
 use serde_json::{Value, json};
 use testing::TestDir;
-use testing::fake_github::{self, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
@@ -23,7 +23,6 @@ use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::board::Known;
 use workshop_sync::obeya::ObeyaAccess;
-use workshop_sync::ports::GitHubSignIn;
 use workshop_sync::store::Store;
 
 const FACTORY: &str = "acme-web";
@@ -36,7 +35,7 @@ const OBEYA_KEY: &str = "obeya-key-not-real";
 const WIZARD: &str = "http://wizard.tehas";
 const WIZARD_KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const PERSON_TOKEN: &str = fake_github::USER_TOKEN;
+const PERSON_TOKEN: &str = fake::USER_TOKEN;
 
 #[derive(Default)]
 struct Quiet;
@@ -47,7 +46,6 @@ impl Sink for Quiet {
 
 struct Rig {
     _dir: TestDir,
-    _gh: Fake,
     addr: SocketAddr,
     auth: Arc<Auth>,
     cookie: String,
@@ -58,34 +56,14 @@ struct Rig {
 /// and janit's landing cookie.
 async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
     let dir = TestDir::new("obeya-api");
-    let gh = fake_github::start(fake_github::Script::default());
-    gh.tracker(|g| {
-        g.repo = json!({"private": true, "has_issues": true, "archived": false,
-                        "permissions": {"pull": true, "triage": false, "push": false}});
-    });
     let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
-    let ghc = Arc::new(
-        workshop_sync::github::Gh::new(github_client::app::App {
-            id: 1,
-            pem: String::new(),
-        })
-        .with_api(&gh.url),
-    );
-    let auth = Arc::new(Auth::new(
-        Sites {
-            origin: format!("http://{LANDING}"),
-        },
-        Arc::new(GitHubSignIn {
-            web: "https://github.com".into(),
-            client_id: "Iv1.abc".into(),
-            client_secret: "never-shown".into(),
-            gh: Arc::clone(&ghc),
-        }),
-    ));
-    app.sign_in_with(Arc::clone(&auth), ghc);
+    let auth = Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    }));
+    app.sign_in_with(Arc::clone(&auth));
     if wizard {
         app.wizard_with(
             WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
@@ -113,11 +91,14 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
             markers: markers.iter().map(|m| (*m).to_owned()).collect(),
             machine: Default::default(),
         }],
-        // Tickets no test here reads: an empty World, which has none.
+        // A private repository with no tickets, janit signed in to it and
+        // able to read it.
         BTreeMap::from([(
             FACTORY.to_owned(),
             Arc::new(tehas_ports::fake::FakeSite::new(
-                &tehas_ports::fake::World::new(),
+                &tehas_ports::fake::World::new()
+                    .private()
+                    .person(workshop::web::person_key("janit").as_str(), "janit"),
             )) as Arc<dyn tehas_ports::Site>,
         )]),
         None,
@@ -130,7 +111,6 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
     tokio::spawn(app.serve(listener));
     Rig {
         _dir: dir,
-        _gh: gh,
         addr,
         auth,
         cookie: format!("industry_session={id}"),

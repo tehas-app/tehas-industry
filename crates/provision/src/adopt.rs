@@ -12,9 +12,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::create::{
-    CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, ids, quote, run_steps, tehas_cmd,
-};
+use factory_api::factory::quote;
+
+use crate::create::{CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, ids, run_steps, tehas_cmd};
 
 /// The feature `tehas api --json` lists on a release that has `state pack`
 /// and `state unpack`.

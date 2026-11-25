@@ -9,6 +9,7 @@
 use factory_api::mcp::{SessionLines, StatusAnswer};
 use mcp::FactoryTool;
 use serde_json::{Map, Value, json};
+use tehas_ports::{Account, AccountKind, Happened, Mark, Marker, WorkItem};
 
 use crate::obeya::Machine;
 use crate::store::{ChatRow, HistoryRow};
@@ -70,51 +71,68 @@ pub fn epoch(t: &str) -> Option<i64> {
         .map(|d| d.timestamp())
 }
 
-fn login(v: &Value) -> Option<&str> {
-    v["login"].as_str().filter(|l| !l.is_empty())
-}
-
-/// The label and comment events of the forge's REST timeline of an issue.
-/// An event of another kind, or one without a time, is left out: the flow
-/// lists what it can place.
-pub fn timeline_events(timeline: &[Value], machine: &Machine) -> Vec<Event> {
+/// The label and comment events of a ticket as the board read it: each
+/// mark put on or taken off, by the label's name as the site names it
+/// (`name`), and each comment whole, its markers after its text as the site
+/// writes them (`text`), since the board gives a comment's text and its
+/// markers apart. An event without a time is left out: the flow lists what
+/// it can place. A comment's id is GitHub's number where it is one.
+pub fn timeline_events(
+    item: &WorkItem,
+    machine: &Machine,
+    name: &dyn Fn(&Mark) -> String,
+    text: &dyn Fn(&Marker) -> String,
+) -> Vec<Event> {
     let mut out = Vec::new();
-    for e in timeline {
-        let at = e["created_at"].as_str().and_then(epoch);
-        match (e["event"].as_str(), at) {
-            (Some(action @ ("labeled" | "unlabeled")), Some(at)) => {
-                let action = if action == "labeled" {
-                    "added"
-                } else {
-                    "removed"
-                };
-                out.push(Event::new(
-                    at,
-                    login(&e["actor"]),
-                    "label",
-                    json!({"action": action, "label": e["label"]["name"]}),
-                ));
+    for e in &item.ticket.history.items {
+        let (action, mark) = match &e.what {
+            Happened::Marked(m) => ("added", m),
+            Happened::Unmarked(m) => ("removed", m),
+            _ => continue,
+        };
+        let Some(at) = e.at else { continue };
+        out.push(Event::new(
+            at.secs(),
+            who(e.by.as_ref()),
+            "label",
+            json!({"action": action, "label": name(mark)}),
+        ));
+    }
+    for c in &item.ticket_comments().items {
+        let by = who(c.author.as_ref());
+        let by_bot = c
+            .author
+            .as_ref()
+            .is_some_and(|a| matches!(a.kind, AccountKind::Bot | AccountKind::Ours))
+            || by.is_some_and(|w| is_machine(w, machine));
+        let mut body = c.body.clone();
+        for m in &c.markers {
+            if !body.is_empty() {
+                body.push_str("\n\n");
             }
-            (Some("commented"), Some(at)) => {
-                let who = login(&e["user"]).or_else(|| login(&e["actor"]));
-                let by_bot = e["user"]["type"].as_str() == Some("Bot")
-                    || who.is_some_and(|w| is_machine(w, machine));
-                out.push(Event::new(
-                    at,
-                    who,
-                    "comment",
-                    json!({
-                        "id": e["id"],
-                        "url": e["html_url"],
-                        "body": e["body"].as_str().unwrap_or(""),
-                        "by_bot": by_bot,
-                    }),
-                ));
-            }
-            _ => {}
+            body.push_str(&text(m));
         }
+        let id =
+            c.id.as_str()
+                .parse::<u64>()
+                .map_or_else(|_| json!(c.id.as_str()), |n| json!(n));
+        out.push(Event::new(
+            c.created.secs(),
+            by,
+            "comment",
+            json!({
+                "id": id,
+                "url": c.link.as_str(),
+                "body": body,
+                "by_bot": by_bot,
+            }),
+        ));
     }
     out
+}
+
+fn who(a: Option<&Account>) -> Option<&str> {
+    a.map(|a| a.login.as_str()).filter(|l| !l.is_empty())
 }
 
 fn is_machine(login: &str, m: &Machine) -> bool {
@@ -135,6 +153,7 @@ pub fn state_events(history: &[HistoryRow]) -> Vec<Event> {
                 queue::ticket::Source::Factory => ("factory", None),
                 queue::ticket::Source::App => ("app", None),
                 queue::ticket::Source::Person(l) => ("person", Some(l.as_str())),
+                queue::ticket::Source::Bot(l) => ("bot", Some(l.as_str())),
             };
             Event::new(
                 h.at,
@@ -301,6 +320,11 @@ mod tests {
     use super::*;
     use crate::store::ChatKind;
     use queue::ticket::label::READY;
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{
+        Actor, At, BoardAsk, Caller, Comment, CommentId, Depth, Login, Realm, Revision, Scope,
+        Site, TicketEvent, WebLink,
+    };
 
     fn machine() -> Machine {
         Machine {
@@ -311,36 +335,114 @@ mod tests {
 
     const QUESTION: &str = "Which one, per account or per address?";
 
+    /// A ticket as the board reads it, with these events and comments.
+    fn item(events: Vec<TicketEvent>, comments: Vec<Comment>) -> WorkItem {
+        let world = World::new().ticket(7, |t| t.title("t"));
+        let site = FakeSite::new(&world);
+        let mut item = site
+            .board(&Actor::Ours(Scope::Full), Caller::new("flow.test"))
+            .unwrap()
+            .work_item(&world.key(7), &BoardAsk::new(Depth::All))
+            .unwrap();
+        item.ticket.history.items = events;
+        item.blueprints.clear();
+        item.notes.items = comments;
+        item
+    }
+
+    fn at(t: &str) -> At {
+        At::new(epoch(t).unwrap())
+    }
+
+    fn account(login: &str, kind: AccountKind) -> Account {
+        Account::new(Realm::CodeHost, Login::new(login), kind)
+    }
+
+    fn event(what: Happened, by: &str, when: Option<&str>) -> TicketEvent {
+        let mut e = TicketEvent::new(what);
+        e.by = Some(account(by, AccountKind::Person));
+        e.at = when.map(at);
+        e
+    }
+
+    fn comment(id: &str, by: Account, when: &str, body: &str, markers: Vec<Marker>) -> Comment {
+        let mut c = Comment::new(
+            CommentId::new(id),
+            at(when),
+            Revision::new("r"),
+            WebLink::new(format!("https://example.org/c/{id}")).unwrap(),
+        );
+        c.author = Some(by);
+        c.body = body.to_owned();
+        c.markers = markers;
+        c
+    }
+
     #[test]
     fn the_timeline_gives_labels_and_comments_with_their_accounts() {
-        let timeline = vec![
-            json!({"event": "labeled", "created_at": "2026-11-20T10:00:00Z",
-                   "actor": {"login": "janit"}, "label": {"name": READY}}),
-            json!({"event": "commented", "created_at": "2026-11-20T10:05:00Z", "id": 7,
-                   "html_url": "u7", "body": QUESTION,
-                   "user": {"login": "acme-bot", "type": "User"}}),
-            json!({"event": "unlabeled", "created_at": "2026-11-20T10:06:00Z",
-                   "actor": {"login": "janit"}, "label": {"name": READY}}),
-            json!({"event": "commented", "created_at": "2026-11-20T10:07:00Z", "id": 8,
-                   "html_url": "u8", "body": "fine", "user": {"login": "janit", "type": "User"}}),
-            json!({"event": "assigned", "created_at": "2026-11-20T10:08:00Z"}),
-            json!({"event": "labeled", "actor": {"login": "janit"}, "label": {"name": "x"}}),
-        ];
-        let got: Vec<Value> = timeline_events(&timeline, &machine())
+        let ready = Mark::Act(tehas_ports::Act::Approve);
+        let item = item(
+            vec![
+                event(
+                    Happened::Marked(ready.clone()),
+                    "janit",
+                    Some("2026-11-20T10:00:00Z"),
+                ),
+                event(
+                    Happened::Unmarked(ready.clone()),
+                    "janit",
+                    Some("2026-11-20T10:06:00Z"),
+                ),
+                event(Happened::Reopened, "janit", Some("2026-11-20T10:08:00Z")),
+                // An event with no time is left out.
+                event(Happened::Marked(ready.clone()), "janit", None),
+            ],
+            vec![
+                comment(
+                    "7",
+                    account("acme-bot", AccountKind::Person),
+                    "2026-11-20T10:05:00Z",
+                    QUESTION,
+                    Vec::new(),
+                ),
+                comment(
+                    "8",
+                    account("janit", AccountKind::Person),
+                    "2026-11-20T10:07:00Z",
+                    "fine",
+                    vec![Marker::HoldCleared],
+                ),
+                comment(
+                    "9",
+                    account("other-app[bot]", AccountKind::Bot),
+                    "2026-11-20T10:09:00Z",
+                    "",
+                    Vec::new(),
+                ),
+            ],
+        );
+        let name = |m: &Mark| format!("name of {m:?}");
+        let text = |m: &Marker| format!("<!-- {m:?} -->");
+        let got: Vec<Value> = timeline_events(&item, &machine(), &name, &text)
             .iter()
             .map(Event::to_json)
             .collect();
+        let label = name(&ready);
         assert_eq!(
             got,
             vec![
                 json!({"at": "2026-11-20T10:00:00Z", "who": "janit", "kind": "label",
-                       "action": "added", "label": READY}),
-                json!({"at": "2026-11-20T10:05:00Z", "who": "acme-bot", "kind": "comment",
-                       "id": 7, "url": "u7", "body": QUESTION, "by_bot": true}),
+                       "action": "added", "label": label}),
                 json!({"at": "2026-11-20T10:06:00Z", "who": "janit", "kind": "label",
-                       "action": "removed", "label": READY}),
+                       "action": "removed", "label": label}),
+                json!({"at": "2026-11-20T10:05:00Z", "who": "acme-bot", "kind": "comment",
+                       "id": 7, "url": "https://example.org/c/7", "body": QUESTION,
+                       "by_bot": true}),
                 json!({"at": "2026-11-20T10:07:00Z", "who": "janit", "kind": "comment",
-                       "id": 8, "url": "u8", "body": "fine", "by_bot": false}),
+                       "id": 8, "url": "https://example.org/c/8",
+                       "body": format!("fine\n\n{}", text(&Marker::HoldCleared)), "by_bot": false}),
+                json!({"at": "2026-11-20T10:09:00Z", "who": "other-app[bot]", "kind": "comment",
+                       "id": 9, "url": "https://example.org/c/9", "body": "", "by_bot": true}),
             ]
         );
     }

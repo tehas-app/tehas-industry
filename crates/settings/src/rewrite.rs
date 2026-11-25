@@ -15,7 +15,10 @@
 //!   industry.toml: dropped. The pause step went in #828.
 //! - `[workshop] host_label` set to `-host` in industry.toml: dropped. The
 //!   host site is always `<factory>-host`. Any other value is left for the
-//!   loader to refuse, as 1.0 refuses it.
+//!   loader to refuse, as 1.0 refuses it; 2.0 refuses the key as unknown.
+//!
+//! 2.0's loader no longer knows these two: it refuses each as an unknown
+//! key, so the rewrite is the one way a 1.0.x tree that sets them loads.
 //! - `GH_CYCLE_TOKEN` in any layer of industry's secrets: unset
 //!   ([`unused_secrets`]).
 //!   `factory create` already keeps it out of a factory's tokens.

@@ -88,11 +88,27 @@ fn object_value(v: &Value) -> &serde_json::Map<String, Value> {
     v.as_object().expect("an object")
 }
 
+/// `achievements::cards` of the closed issues `issues`, 1.x nodes, as the
+/// board reads them ([`crate::support::closed_items`]).
+fn cards_of(
+    issues: &BTreeMap<String, Vec<Value>>,
+    lines: &BTreeMap<String, History<'_>>,
+    tokens: &IssueTokensByFactory,
+    now: i64,
+) -> Cards {
+    achievements::cards(
+        &crate::support::closed_by_factory(issues),
+        lines,
+        tokens,
+        now,
+    )
+}
+
 fn draw() -> Cards {
     let (issues, answered, tokens, now) = fixture_reads();
     let f = fixture();
     let lines = lines_of(&f, &answered);
-    achievements::cards(&issues, &lines, &tokens, now)
+    cards_of(&issues, &lines, &tokens, now)
 }
 
 /// The card of `issue`, as the panel-to-be would read it.
@@ -334,7 +350,7 @@ fn a_parent_the_read_gives_sub_issues_is_an_epic_here_as_it_is_in_the_queue() {
         1,
         json!({"labels": {"nodes": []}, "subIssues": {"nodes": [{"number": 2}]}}),
     );
-    let cards = achievements::cards(
+    let cards = cards_of(
         &one_issue(vec![parent, closed(2, json!({}))]),
         // A run on each: the epic's own planning turn and the part's cycle,
         // so both are the factory's work and drawn.
@@ -376,7 +392,7 @@ fn planned(issue: u64) -> Value {
 
 #[test]
 fn a_ticket_with_work_time_is_a_card_and_one_without_is_left_out_and_counted() {
-    let cards = achievements::cards(
+    let cards = cards_of(
         &one_issue(vec![
             closed(1, json!({})),
             closed(2, json!({})),
@@ -404,7 +420,7 @@ fn a_ticket_with_work_time_is_a_card_and_one_without_is_left_out_and_counted() {
 
 #[test]
 fn a_factory_without_history_credits_every_closed_issue_and_counts_none_left_out() {
-    let cards = achievements::cards(
+    let cards = cards_of(
         &one_issue(vec![closed(1, json!({})), closed(2, json!({}))]),
         &none_history(),
         &no_tokens(),
@@ -436,7 +452,7 @@ fn an_epic_counts_only_its_parts_with_work_time() {
             },
         ),
     ]);
-    let cards = achievements::cards(
+    let cards = cards_of(
         &one_issue(vec![
             epic(1, &[2, 3]),
             closed(2, json!({})),
@@ -472,7 +488,7 @@ fn an_epic_counts_only_its_parts_with_work_time() {
 
 #[test]
 fn an_epic_with_no_part_with_work_time_is_no_card() {
-    let cards = achievements::cards(
+    let cards = cards_of(
         &one_issue(vec![epic(1, &[2]), closed(2, json!({}))]),
         // Planned, and its part planned, but no cycle on either.
         &history(vec![planned(1), planned(2)]),
@@ -544,7 +560,7 @@ fn an_unnamed_kind_counts_no_hours_and_no_cycles() {
         "2026-11-02T08:00:00Z",
         json!({"seconds": 7200}),
     )]);
-    let cards = achievements::cards(&issues, &lines, &tokens, now());
+    let cards = cards_of(&issues, &lines, &tokens, now());
     assert_eq!(
         numbers(&cards),
         (vec![], vec![]),
@@ -568,7 +584,7 @@ fn a_run_outside_the_window_is_left_out_of_the_head() {
         ),
         hour(1, json!({})),
     ]);
-    let cards = achievements::cards(&issues, &lines, &tokens, now());
+    let cards = cards_of(&issues, &lines, &tokens, now());
     let head = cards.heads.iter().find(|h| h.factory.is_some()).unwrap();
     assert_eq!(
         head.hours,
@@ -588,7 +604,7 @@ fn the_window_is_seven_days_of_closed_at_inclusive_of_its_first_second() {
         no_tokens(),
     );
     let lines = history(vec![hour(1, json!({})), hour(2, json!({}))]);
-    let cards = achievements::cards(&issues, &lines, &tokens, now());
+    let cards = cards_of(&issues, &lines, &tokens, now());
     assert_eq!(
         numbers(&cards),
         (vec![], vec![1]),
@@ -600,7 +616,7 @@ fn the_window_is_seven_days_of_closed_at_inclusive_of_its_first_second() {
 #[test]
 fn a_card_of_a_factory_without_history_has_no_hours_and_no_rate() {
     let (issues, tokens) = (one_issue(vec![closed(1, json!({}))]), no_tokens());
-    let cards = achievements::cards(&issues, &none_history(), &tokens, now());
+    let cards = cards_of(&issues, &none_history(), &tokens, now());
     let c = of(&cards, 1);
     assert_eq!(
         (
@@ -637,7 +653,7 @@ fn below_six_minutes_a_card_shows_no_rate() {
         "2026-11-02T06:05:59Z",
         json!({"outcome": "closed"}),
     )]);
-    let cards = achievements::cards(&issues, &lines, &tokens, now());
+    let cards = cards_of(&issues, &lines, &tokens, now());
     let c = of(&cards, 1);
     assert_eq!(c["hours"], json!(0.1));
     assert_eq!(
@@ -657,7 +673,7 @@ fn a_rate_is_whole_at_ten_and_one_decimal_below() {
     ]}});
     let issues = one_issue(vec![closed(1, many)]);
     let lines = history(vec![hour(1, json!({}))]);
-    let cards = achievements::cards(&issues, &lines, &no_tokens(), now());
+    let cards = cards_of(&issues, &lines, &no_tokens(), now());
     assert_eq!(
         of(&cards, 1)["throughput"],
         json!(1000.0),
@@ -668,14 +684,14 @@ fn a_rate_is_whole_at_ten_and_one_decimal_below() {
         {"merged": true, "mergedAt": "2026-11-02T08:00:00Z", "additions": 10, "deletions": 0}
     ]}});
     let issues = one_issue(vec![closed(1, ten)]);
-    let cards = achievements::cards(&issues, &lines, &no_tokens(), now());
+    let cards = cards_of(&issues, &lines, &no_tokens(), now());
     assert_eq!(of(&cards, 1)["throughput"], json!(10.0));
 
     let few = json!({"closedByPullRequestsReferences": {"nodes": [
         {"merged": true, "mergedAt": "2026-11-02T08:00:00Z", "additions": 4, "deletions": 1}
     ]}});
     let issues = one_issue(vec![closed(1, few)]);
-    let cards = achievements::cards(&issues, &lines, &no_tokens(), now());
+    let cards = cards_of(&issues, &lines, &no_tokens(), now());
     assert_eq!(
         of(&cards, 1)["throughput"],
         json!(5.0),
@@ -695,7 +711,7 @@ fn a_pull_request_counts_its_lines_only_when_the_read_says_it_merged() {
     let lines_of = |nodes: Vec<Value>| {
         let prs = json!({"closedByPullRequestsReferences": {"nodes": nodes}});
         let issues = one_issue(vec![closed(1, prs)]);
-        let cards = achievements::cards(
+        let cards = cards_of(
             &issues,
             &history(vec![hour(1, json!({}))]),
             &no_tokens(),
@@ -729,12 +745,8 @@ fn a_pull_request_counts_its_lines_only_when_the_read_says_it_merged() {
         json!(500),
         "mergedAt alone does not say it merged"
     );
-    assert_eq!(
-        lines_of(vec![json!({"number": 1, "merged": true,
-                             "additions": 400, "deletions": 100})]),
-        json!(null),
-        "a pull request that never says when it merged counts nothing"
-    );
+    // A pull request that said it merged and never when is no longer a
+    // case: the ports' merged change always carries its time (I4 slice 18).
 }
 
 /// The seconds and the mark of one card drawn from these lines: what the
@@ -749,7 +761,7 @@ fn card_of(runs: Vec<Value>) -> Value {
 /// and so no card.
 fn card_or_none(runs: Vec<Value>) -> Option<Value> {
     let issues = one_issue(vec![closed(1, json!({}))]);
-    let cards = achievements::cards(&issues, &history(runs), &no_tokens(), now());
+    let cards = cards_of(&issues, &history(runs), &no_tokens(), now());
     (!cards.tickets.is_empty()).then(|| of(&cards, 1))
 }
 
@@ -793,7 +805,7 @@ fn a_time_that_does_not_read_gives_no_hours_to_either_card_or_head() {
     // span at all, and a `seconds` that is no number falls back to the span,
     // as the design's card says.
     let read = |runs: Vec<Value>| {
-        let cards = achievements::cards(
+        let cards = cards_of(
             &one_issue(vec![closed(1, json!({}))]),
             &history(runs),
             &no_tokens(),
@@ -826,7 +838,7 @@ fn a_run_the_panel_cannot_read_is_no_card_and_is_told() {
     // A `kind` outside both lists is a flow the panel cannot name: no card,
     // no hours, and the head says how many lines it could not read rather
     // than reading as a factory that did no work.
-    let cards = achievements::cards(
+    let cards = cards_of(
         &one_issue(vec![closed(1, json!({}))]),
         &history(vec![run(
             "walk",
@@ -850,7 +862,7 @@ fn a_run_the_panel_cannot_read_is_no_card_and_is_told() {
     assert_eq!(cards.heads[1].hours, Some(0.0));
     // A line with no `kind` at all does not name a flow either: it says
     // nothing about itself, and the panel cannot tell it from a rename.
-    let cards = achievements::cards(
+    let cards = cards_of(
         &one_issue(vec![closed(1, json!({}))]),
         &history(vec![run(
             "walk",
@@ -867,7 +879,7 @@ fn a_run_the_panel_cannot_read_is_no_card_and_is_told() {
     // one predicate the card and the head share. The history lists only
     // those, so the panel never sees one; if it did, the issue would have no
     // work time and so no card.
-    let cards = achievements::cards(
+    let cards = cards_of(
         &one_issue(vec![closed(1, json!({}))]),
         &history(vec![run("work", 1, started, "", json!({}))]),
         &no_tokens(),
@@ -952,7 +964,7 @@ fn the_marks_are_gold_silver_bronze_and_none() {
                 hour(1, why)
             })
             .collect();
-        let cards = achievements::cards(
+        let cards = cards_of(
             &one_issue(vec![closed(1, json!({}))]),
             &history(lines),
             &no_tokens(),
@@ -981,7 +993,7 @@ fn the_marks_are_gold_silver_bronze_and_none() {
         None,
         "a planning turn alone is no work time, so no card"
     );
-    let cards = achievements::cards(
+    let cards = cards_of(
         &one_issue(vec![closed(1, json!({}))]),
         &none_history(),
         &no_tokens(),
@@ -1023,7 +1035,7 @@ fn planning_turns_count_toward_hours_and_not_toward_success() {
             json!({"failureKind": "review"}),
         ),
     ]);
-    let cards = achievements::cards(&issues, &lines, &no_tokens(), now());
+    let cards = cards_of(&issues, &lines, &no_tokens(), now());
     let epic = of(&cards, 1);
     assert_eq!(
         epic["hours"],
@@ -1042,7 +1054,7 @@ fn cards_takes_history_the_caller_owns() {
     let runs = vec![hour(1, json!({"outcome": "closed"}))];
     let runs = crate::support::history_lines(runs, false);
     let lines: BTreeMap<String, History> = [("web".to_owned(), Some(&runs))].into_iter().collect();
-    let cards = achievements::cards(
+    let cards = cards_of(
         &one_issue(vec![closed(1, json!({}))]),
         &lines,
         &no_tokens(),
@@ -1061,7 +1073,7 @@ fn cards_takes_history_the_caller_owns() {
 fn a_merged_pull_request_whose_numbers_do_not_read_shows_no_lines() {
     let prs = |nodes: Vec<Value>| {
         let prs = json!({"closedByPullRequestsReferences": {"nodes": nodes}});
-        let cards = achievements::cards(
+        let cards = cards_of(
             &one_issue(vec![closed(1, prs)]),
             &history(vec![hour(1, json!({}))]),
             &no_tokens(),
@@ -1077,14 +1089,9 @@ fn a_merged_pull_request_whose_numbers_do_not_read_shows_no_lines() {
                             "additions": "400", "deletions": "100"})]);
     assert_eq!(c["lines"], json!(null), "no count of lines");
     assert_eq!(c["throughput"], json!(null), "and no rate beside it");
-    let c = prs(vec![json!({"number": 1, "merged": true,
-                            "mergedAt": {"$date": 1},
-                            "additions": 400, "deletions": 100})]);
-    assert_eq!(
-        c["lines"],
-        json!(null),
-        "a mergedAt that is no moment says the read did not answer"
-    );
+    // A merged change on tehas's ports always says when it was merged
+    // (`ChangeState::Merged`), so a mergedAt that is no moment is no case
+    // any more (I4 slice 18).
     // A number that is not a diff is clamped, not wrapped: four of them
     // cannot make a card of 18 billion lines.
     let huge = u64::MAX / 2;
@@ -1107,7 +1114,7 @@ fn an_epic_with_no_part_closed_shows_no_parts_per_day() {
     // The same positive-value gate as `lines`: a card shows what finished,
     // never `0.0 parts/day` beside `0 of 2 parts`.
     let issues = one_issue(vec![epic(1, &[2, 3])]);
-    let cards = achievements::cards(
+    let cards = cards_of(
         &issues,
         &history(vec![hour(1, json!({}))]),
         &no_tokens(),
@@ -1124,13 +1131,13 @@ fn a_head_counts_the_lines_it_could_not_read_apart_from_no_hours() {
     // factory whose history named a flow the panel cannot read says that
     // instead. The two are not the same line on the tab.
     let issues = one_issue(vec![closed(1, json!({}))]);
-    let cards = achievements::cards(&issues, &none_history(), &no_tokens(), now());
+    let cards = cards_of(&issues, &none_history(), &no_tokens(), now());
     assert_eq!(cards.heads[1].hours, None, "no history is no hours");
     assert_eq!(
         cards.heads[1].unreadable, None,
         "and no count of lines: nothing was read at all"
     );
-    let cards = achievements::cards(
+    let cards = cards_of(
         &issues,
         &history(vec![run(
             "walk",
@@ -1178,7 +1185,7 @@ fn the_all_tab_adds_the_tabs_and_sums_the_lines_it_could_not_read() {
     ]
     .into_iter()
     .collect();
-    let cards = achievements::cards(&issues, &lines, &no_tokens(), now());
+    let cards = cards_of(&issues, &lines, &no_tokens(), now());
     assert_eq!(cards.heads[0].unreadable, Some(1), "1 line across the tabs");
     assert_eq!(
         cards.heads[0].hours,
@@ -1206,7 +1213,7 @@ fn a_ticket_of_the_same_number_in_two_factories_is_two_cards_and_two_tickets() {
     ]
     .into_iter()
     .collect();
-    let cards = achievements::cards(&issues, &lines, &no_tokens(), now());
+    let cards = cards_of(&issues, &lines, &no_tokens(), now());
     assert_eq!(cards.tickets.len(), 2, "one card per factory");
     assert_eq!(cards.heads[0].tickets, 2, "and All counts both");
     assert_eq!(cards.heads[1].tickets, 1, "each tab its own");
@@ -1234,7 +1241,7 @@ fn tokens_that_would_wrap_are_saturated_not_wrapped_or_lost() {
             },
         ),
     ]);
-    let cards = achievements::cards(
+    let cards = cards_of(
         &issues,
         &history(vec![hour(1, json!({})), hour(2, json!({}))]),
         &given,
@@ -1299,11 +1306,11 @@ fn tokens_show_only_when_recorded_and_never_as_zero() {
             },
         ),
     ]);
-    let cards = achievements::cards(&issues, &lines, &given, now());
+    let cards = cards_of(&issues, &lines, &given, now());
     assert_eq!(of(&cards, 1)["tokens"], json!({"input": 100, "output": 50}));
     assert_eq!(of(&cards, 2)["tokens"], json!(null), "two 0s are no tokens");
 
-    let cards = achievements::cards(&issues, &lines, &no_tokens(), now());
+    let cards = cards_of(&issues, &lines, &no_tokens(), now());
     assert_eq!(of(&cards, 1)["tokens"], json!(null), "nothing recorded");
 }
 
@@ -1318,7 +1325,7 @@ fn a_ticket_with_no_run_shows_no_tokens() {
             output: 50,
         },
     )]);
-    let cards = achievements::cards(&issues, &lines, &given, now());
+    let cards = cards_of(&issues, &lines, &given, now());
     assert!(
         cards.epics.is_empty() && cards.tickets.is_empty(),
         "no run on it, so no card at all"
@@ -1338,7 +1345,7 @@ fn an_epics_tokens_need_every_part_to_have_them() {
         hour(3, json!({})),
     ]);
 
-    let none = achievements::cards(&issues, &lines, &no_tokens(), now());
+    let none = cards_of(&issues, &lines, &no_tokens(), now());
     assert_eq!(of(&none, 1)["tokens"], json!(null), "nothing recorded");
 
     // A ticket's tokens are charged once: the two cycles of #2 are one
@@ -1350,7 +1357,7 @@ fn an_epics_tokens_need_every_part_to_have_them() {
             output: 5,
         },
     )]);
-    let cards = achievements::cards(&issues, &lines, &one_part, now());
+    let cards = cards_of(&issues, &lines, &one_part, now());
     assert_eq!(
         of(&cards, 2)["tokens"],
         json!({"input": 10, "output": 5}),
@@ -1378,7 +1385,7 @@ fn an_epics_tokens_need_every_part_to_have_them() {
             },
         ),
     ]);
-    let cards = achievements::cards(&issues, &lines, &all, now());
+    let cards = cards_of(&issues, &lines, &all, now());
     assert_eq!(
         of(&cards, 1)["tokens"],
         json!({"input": 11, "output": 6}),
@@ -1390,7 +1397,7 @@ fn an_epics_tokens_need_every_part_to_have_them() {
 fn the_head_shows_the_window_tokens_and_stays_silent_without_them() {
     let issues = one_issue(vec![closed(1, json!({})), closed(2, json!({}))]);
     let lines = history(vec![hour(1, json!({}))]);
-    let cards = achievements::cards(&issues, &lines, &no_tokens(), now());
+    let cards = cards_of(&issues, &lines, &no_tokens(), now());
     assert_eq!(cards.heads[0].tokens, None, "nothing recorded is no line");
 
     let given = tokens_of([
@@ -1409,7 +1416,7 @@ fn the_head_shows_the_window_tokens_and_stays_silent_without_them() {
             },
         ),
     ]);
-    let cards = achievements::cards(&issues, &lines, &given, now());
+    let cards = cards_of(&issues, &lines, &given, now());
     assert_eq!(
         cards.heads[0].tokens,
         Some(Tokens {
@@ -1426,7 +1433,7 @@ fn the_head_shows_the_window_tokens_and_stays_silent_without_them() {
 /// of one closed issue, drawn as the panel would.
 fn described(body: &str) -> String {
     let issue = closed(1, json!({"body": body}));
-    let cards = achievements::cards(
+    let cards = cards_of(
         &one_issue(vec![issue]),
         &history(vec![hour(1, json!({}))]),
         &no_tokens(),
@@ -1541,7 +1548,7 @@ fn a_factorys_head_counts_only_its_own_read() {
     ]
     .into_iter()
     .collect();
-    let cards = achievements::cards(&issues, &lines, &no_tokens(), now());
+    let cards = cards_of(&issues, &lines, &no_tokens(), now());
     let got: Vec<HeadRowNoTokens> = cards
         .heads
         .iter()
@@ -1565,25 +1572,4 @@ fn a_factorys_head_counts_only_its_own_read() {
         ],
         "each factory's head is its own read, and All adds them"
     );
-}
-
-#[test]
-fn the_changed_lines_keys_are_the_four_the_reader_names() {
-    // `changed_lines` is the one owner of the shape of a closed pull request,
-    // so the keys it reads are named here: a rename fails a test rather than
-    // drawing blanks through the real path.
-    let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/achievements.rs"),
-    )
-    .expect("achievements.rs");
-    let body = src
-        .split("fn changed_lines(issue: &Value) -> u64 {")
-        .nth(1)
-        .expect("changed_lines")
-        .split("\n}")
-        .next()
-        .expect("its body");
-    for key in ["merged", "mergedAt", "additions", "deletions"] {
-        assert!(body.contains(&format!("\"{key}\"")), "{key} is not read");
-    }
 }

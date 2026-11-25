@@ -97,6 +97,33 @@ python3 -I scripts/architecture.py --force --base origin/refactor/coding-standar
 The pull request that lowers a count lowers its `max`. A `max` is never
 raised without a new `why`.
 
+### Alpha grade and beta grade
+
+The owner, 2026-11-25: work is graded by what it does, and every line of
+work has its grade, set by the program manager.
+
+- **Alpha grade** shapes the code. Much of it is replaced by new work
+  soon, so most validation of it is wasted, and it takes the fast lane:
+  - a pull request whose files are all mechanical (docs, plan and log
+    rows, pins, lock files, pure moves, import-only edits, an
+    `architecture.toml` change that only lowers a `max` or drops an
+    allowance) needs green CI, and the lead merges it;
+  - other code needs green CI and the lead's own read of the diff, with
+    no independent review.
+  - Long serial chains go first: one worker each, and a build slot kept
+    free for them whatever the other priorities.
+- **Beta grade** improves the code that alpha work shaped, under the
+  standing rules: an independent review.
+
+At either grade the full review stays for a seam another part reads (`api/`, `crates/factory-api/`, `crates/wire/`, `crates/workshop-sync/src/obeya/`, a vendored file that differs from tehas at its PIN, and the events, ports and plugins specs), `scripts/architecture.py`,
+`.tehas/`, an `architecture.toml` change that raises a `max` or adds an
+allowance, an added ignore or skip, and tests removed. Gate files still need
+the owner each time; no count rises; a flake is fixed at its cause. A pull
+request may ask for beta grade on an alpha line (`Grade: beta` in its
+body), never the reverse.
+
+This branch is **alpha grade** until v2.0.0-alpha.1 is tagged.
+
 ## What must keep passing
 
 Every pull request: `scripts/verify.sh`, the whole gate, as AGENTS.md
@@ -351,7 +378,7 @@ counts are from grep and approximate. Re-measure at the fork.
   the shape of `github::ISSUE_QUERY`".
 - **No one owns the GitHub budget.** github-client caches, but what to read
   is chosen in each crate. Workshop's issue query is 64% of an
-  installation's points (`docs/plans/2026-11-19-github-reads-v1.1.0.md`).
+  installation's points (`docs/plans/2026-11-19-github-reads.md`).
 - **settings is shallow and its writer lives elsewhere.** About 230 public
   items in one lib.rs, and `industry/src/edit.rs` writes the same TOML
   files itself.
@@ -482,6 +509,14 @@ a fake code host that times out or rate-limits leaves the queue and
 the workshop running, with one report, and a test runs the queue with
 tickets from one fake and blueprints and changes from another.
 
+*At I4 slice 23 (the lead's ruling):* `github-paths` (`github-rest-paths`)
+is 3, each a written floor in docs/architecture.md: the two `--github-api`
+help texts naming GitHub's default API root (concierge/src/main.rs,
+workshop/src/main.rs) and xtask's codeload URL for the vendoring. No code
+changes for them. `github-graphql` is 0. `pull-structs` is 0, under the 1
+named here: the last two went at slice 19 and none is left, which the aim
+allows.
+
 Written departure (the lead's ruling on slice 21, #1714): the concierge and
 the wizard keep github-client's `anonymous::Anonymous` until 2.1. GitHub's
 GraphQL has no anonymous reader, so the adapter's `work_item` and `search`
@@ -489,6 +524,25 @@ cannot answer a stranger, and the concierge's gate reserve must stay on
 one transport with the same numbers (six a factory and four). Slice 23
 keeps anonymous.rs and its public items; docs/architecture.md's R2
 departures list them.
+
+Written departure (the lead's ruling on slice 18, #1736), for alpha.1: a
+label whose name is outside tehas's `MarkName` rule (ASCII letters,
+digits, `-_:./` and space, 1 to 50 characters) is not shown in a ticket's
+`labels` and does not count for `urgent`, on Obeya's `tickets` and
+`releases` and on the workshop's own pages. tehas's ports carry a label
+only as a `Mark`, and the adapter leaves such a name out of a ticket's
+marks. It ends at 2.1, or sooner once tehas's ports carry a label's raw
+name; contract.md's "Changed in 2.0" row says it to the readers.
+
+Written departure (slice 19, #1744, named to the lead against ruling 5):
+`view.bump`'s `mergeable_state` on `/factory/<f>/milestones.json` keeps its
+key and every value but one. GitHub's `has_hooks` is given as `clean` (its
+checks passed or none) or `unstable` (not passed). tehas's `Mergeable`
+folds GitHub's `HAS_HOOKS` into `Yes` with `CLEAN` and `UNSTABLE`, and the
+ports carry no other word for it, so the value cannot come back through
+them. No script reads it, and the gate passes such a bump as 1.x did. It
+ends once tehas's ports carry a hook state; contract.md's row for
+`view.bump` says it to the readers.
 
 ### I5. settings owns its files
 
@@ -509,14 +563,22 @@ engineer's traits: see "I6, second part" under the additions to the steps.
 Done when: a factory is reached one way, and the check that holds it is
 in `architecture.toml`.
 
-Where it stands after the second part: industry and fleet reach a
-factory's command line one way, the `Factory` handle over `Backend`
-(fleet through its own `Ssh` backend), and `factory-one-way` (0) holds
-it. It does not hold for millwright, which still reaches a factory over
-ssh with shell lines (`tehas_on_host`), the arguments from factory-api's
-builders; that is beside `Backend` until millwright has a backend of its
-own, and the check does not see it. The MCP reads and the gate are other
-seams (see the I6 note above).
+Where it stands after the millwright part: industry, fleet and the
+millwright reach a factory's command line one way, the `Factory` handle
+over `Backend` (fleet through its own `Ssh` backend, the millwright through
+its own ssh `Backend` in `millwright/src/factory/backend.rs`), and
+`factory-one-way` holds it. The check also counts the factory's command
+written into a shell line outside a `Backend`, so it sees the millwright:
+4 at the base, 1 after. The 1 is adopt's `state pack` on the host a
+factory is adopted from, which no `Backend` reaches, for good: industry
+does not run that host. A known gap the check does not see, for good too:
+create.rs's `{current}/bin/tehas setup` (provision/src/create.rs:1658),
+an argv host step that installs the factory before there is a `tehas`
+for a `Backend` to run. Every `Backend` that runs `tehas` through a shell
+quotes each argument with `factory_api::factory::quote`. The millwright's GAP
+reads of the factory's files are shell lines over the same login and run
+no `tehas` command; each is a thing to propose for the factory API. The
+MCP reads and the gate are other seams (see the I6 note above).
 
 ### I7. Carve the god crates by knowledge
 
@@ -1684,7 +1746,12 @@ Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 ## Log
 
 Append a line per event: the fork, each step's pull requests, each port
-of main, each grade.
+of main, each grade. A row may name its branch in place of its pull
+request, which is not known before the push. A pull request may write its
+line as a file of its own instead, `docs/plans/log.d/<pr>.md` or
+`docs/plans/log.d/<branch>.md` (the branch's name with `-` for `/`), one
+table row, so two pull requests never meet on this table; the rows there
+are read with it, by date.
 
 | Date | What | Commit or PR |
 | --- | --- | --- |
@@ -1830,4 +1897,14 @@ of main, each grade.
 | 2026-11-24 | I4 slice 22c, the second cut of row 22 (service-containers, fleet and the shared fake), on 22b. service-containers: concierge.rs's `check_public` is `CodeHost::facts` as `Actor::Anonymous` (provision's new `stranger_facts`, a site made as no one), not public, not found, a refusal, an answer that does not read and a repository GitHub names otherwise (moved or renamed) refused as a setting (78), a failure that passes (out of reach, a spent budget, a failing site) a failure (1); its label is `TicketWrites::ensure_mark` as `Actor::Ours(Scope::Agent)` (provision's new `ensure_mark`, one site per repository as the App), name `concierge`, colour `ededed`, its text, so a label already there is done and put back. `prepare_one` is not vendored yet and `ensure_mark` takes a project's own mark, which `concierge` is (#1708 found it refuses tehas's own). By #1714's ruling (b) the concierge service's gate and tools keep `anonymous::Anonymous` until 2.1, a written departure: nothing of its gate or reserve moved. workshop.rs reads the App's key with github-client's App setup (`app::pem_of_base64`, no JSON Web Token signed at the clock), so service-containers drops its `net` dependency, and mints the settings clone's token with 22b's `mint_read` (`Identity::token` as `Ours(Scope::Files)`). fleet: `Runner::code_host_site` (the adapter's `command_site` on the runner's API root, a fake `World` in tests), `github::{ambient, site, PASS}` (60 s), one pass per read on `on_own_runtime` under `FLEET`; releases.rs reads `latest_release` and `release` as `Actor::Operator` with `gh`'s token, or `Anonymous` with no sign-in, a draft no release; pull_request.rs is `CodeHostWrites::open_change` as `Actor::Operator` on 22b's arm, a branch or base that is no branch name refused before `gh` is asked, `SignedOut` exit 78, the look-for-one advice only when it may have been opened; both are the library's (`fleet::github::check` and `open_pull_request`), which no command calls yet, so `industry-fleet` shows none of it. provision: `Runner::app_login` (the App's setup's `/app`, which a test answers), `login` through it; 1.x's `app`, `blocking` and `get_anonymous` go. testing/src/fake_github_app.rs goes: service-containers' tests (concierge, workshop), provision's create and lifecycle tests and industry's millwright test read from tehas's fake site over a `World` (with `Faulty` for each failure) and answer the App's login through `Runner::app_login`; the millwright's agent token is pinned as one mint over `acme/api` and `acme/web` with an agent's scope. Contract: "The concierge's setup and the fleet's GitHub go through tehas's ports" (eight Changed rows). retired.names: `get_anonymous`, `github::app(`, `github::blocking(`, `concierge::public(`. Counts lowered: github-rest-paths 96 to 91, github-calls 54 to 52, github-calls-split 28 to 27, tests-github-paths 131 to 108, fake-github-shapes 30 to 24, untyped-fakes 109 to 106, github-statuses 40 to 37, tests-reach 239 to 238; none rose. The surface is current. No `factory-api` item or `tehas` argument changes, so the end-to-end tests are not affected | #1724 |
 | 2026-11-24 | I4 slice 21, the millwright glue, after slice 14 (#1708), after #1714: `industry::millwright::act_as` reads the App's login through the adapter's `Identity::me` (`github_client::ports::blocking` under `MILLWRIGHT`, as `millwright::BATCH`) on the first factory's site, in place of the App's setup through the host's runner (`provision::github::login`, `Runner::app_login`, slice 22c's); `Acts.me` stays `<slug>[bot]`. Slice 14 already gave each factory a site of its own with an agent token over that repository alone, and reads a factory's own App's bot account by its login, so the row's "a Site per App" and `token_over` add nothing: the factory's own App's key is in its own layer, which the run never holds, and one token per repository is the narrower grant. Behaviour in contract.md's "The batch millwright reads the App's login through tehas's ports". Tests: industry tests/it/millwright.rs on World (the runner's fake goes; the login is the bot account `me` answers, every factory without an App of its own posts as it, nothing written; a failed read stops the run; no factory asks nothing). No count moves: slice 22c already took the test's `GET /app` line out (tests-github-paths, industry/tests/it/millwright.rs 1 to 0). api/surface-1.0.txt is unchanged, and no `factory-api` item changes, so the end-to-end tests are not affected | this PR |
 | 2026-11-24 | I4, the follow-up of slice 16 on tehas-84's ruling (the same as tehas's adapter's, #3118): github-client's `CodeHost::activity` asks a pull request's timeline with no `itemTypes` filter, so every kind is given (Decided 124), the ports' own words where they have one and `ChangeHappened::Unknown` with who and when otherwise (34 kinds asked who and when of; any other kind its name alone); a pending review and a mark event whose label is gone are left out, each by name. An item GitHub gives no time for takes the next dated item's time, else the previous one's, never later than a real event after it, the list's order ordering (Decided 126); a read with no dated item is `Unread(Malformed)`. Written in the adapter's doc as its reading. Tests over replays: an undated item between two dated ones, one at the end, an all-undated read, the two left out, the fill itself and the question's lack of a filter. The millwright's stale read counts every kind as a touch (contract.md's row). No count moves; no `factory-api` item or tehas argument changes, so the end-to-end tests are not affected | v2/i4-activity |
-| 2026-11-24 | I9, surface 2.0, prepared now and landed after the I4 slices (the base is merged in and the file written again then): the generator's `FILE` is `api/surface-2.0.txt` (its header says 2.x), written by `cargo xtask surface`; `api/surface-1.0.txt` goes (git keeps it as the 1.x record). The surface test, xtask's docs, `workshop_sync::obeya::says` and `docs/contract.md` (the opening rules, "How the list is kept", the Obeya sentences, "What is building") name `surface-2.0.txt`. `GET /wizard/skills` leaves the list as building, by the generator's `NOT_PUBLIC` (its one line gone, 1,390 names), with a row under "Plugin skills are building": only industry's own wizard reads it. A line in the opening rules: plugin surfaces stay unpromised, the list names none. AGENTS.md, the owner's file, still names `surface-1.0.txt`, for the lead's proposal to the owner | v2/i9-surface-2 |
+| 2026-11-24 | I4, slice 23 preparation: the ledger's twins of `tests/it/limit.rs` (the legacy client's rate-limit hold), as `ports/tests/ledger_holds.rs`, beside the ports because `Watch` and `FileLedger` are the crate's own and `tests/it` reaches only what is public. Each twin is a `Watch` over a `FileLedger` on a clock the test moves, in the ports' types alone (no GitHub path, no fake shape): a spent `Calls` pool is kept in the ledger, said with its `until` (`... UTC`), and held with no attempt; `Priced` and a person's holder still ask and their good answers end no hold; a second before the reset it is held, at the reset it goes out; the same for a spent `Priced` pool, `Calls` still asking. Departures: `limit::is_spent`'s reason text (the ports answer `Outcome::Spent`, typed) and the call's name at the start of the reason (an `Outcome` names no call). No ledger gap found. `limit.rs` and its tests stay; they go with `legacy` in slice 23. No production change. |
+| 2026-11-24 | I9, re-vendor: tehas at ae1e5baae (tehas-68's green pin, train 74; unsigned, NOT A RELEASE), from 422328ba6. The range holds #3202 (the fake's `add_part` of a part of another parent is `Refused(Invalid)`) and its laws `closing_a_closed_ticket_is_done`, `a_part_of_another_parent_is_refused` and `an_account_that_cannot_be_assigned_is_refused`, plus #3166's spec text (no `/out` place for a gate's answer) and state schema 32 (a `links` row). github-client's `add_part` answers a part of another parent `Refused(Invalid)` where it answered `Exists`; no caller outside the adapter reads it. The first two laws run over replays in `laws_writes`, with no write sent. `assign` is not built (`Unsupported`), so its law waits for it, and a test pins that. No `factory-api` item or `tehas` argument changes; the end-to-end tests rerun on the merge commit | this PR |
+| 2026-11-24 | I4 slice 23's preparation, from the industry lead: fleet's unused GitHub calls go. `fleet::github::check` (releases.rs, with `Checked`, `Refusal` and `may_roll_out`) and `open_pull_request` (pull_request.rs, with `PullOutcome`, `PullError`, `title` and `body`) and their tests: nothing in industry-fleet's main has called them since d45bf22f (2026-11-07), 1.0 shipped without them, and a rollout's pull request is a 2.1 feature on the ports. With them goes what only they reached: slice 22c's `Runner::code_host_site` and `github_api`, `github::{ambient, ambient_token, site, pass, PASS, AGENT}` and the tests' fake code host, so fleet drops its `github-client` and `tehas-ports` dependencies; `github` keeps the push. github-client: #1704's ruling (5) added the operator's arm of `open_change` for the fleet, and the fleet no longer needs it, so on the lead's ruling in #1741 `may_write` allows the operator `EditChange`, `MarkChange` and `UnmarkChange` alone (the millwright's `titles`, slice 16); the tests that opened a change as the operator go, and `the_operators_new_change_is_refused_with_nothing_sent` pins the refusal before any request. `ports::FLEET` (`fleet.report`) goes from callers.rs and its `ALL`; a 2.1 rollout pull request adds what it needs. contract.md's 22b sentence on the operator's writes says so; the arm was never reachable in 1.0, so no "Changed in 2.0" row. Contract: the four "not wired into `industry-fleet` yet" rows of "The concierge's setup and the fleet's GitHub go through tehas's ports" go; none was a 1.0 behaviour, so no "Changed in 2.0" line. retired.names: `fleet::github::check`, `may_roll_out`, `NotLatest`, `BadLatest`, `NoAsset`, `open_pull_request`, `PullOutcome`, `PullError`, `ports::FLEET`. No checked count moves (public-items, reported, 4717 to 4698). The surface is current. No `factory-api` item or tehas argument changes, so the end-to-end tests are not affected | v2/i23-fleet-unused |
+| 2026-11-24 | I4, the millwright's escalation on `prepare_one` (Decided 127, vendored in #1731, answered by the GitHub adapter): the batch run sets up `tehas:millwright-escalated` alone (`TicketWrites::prepare_one`) and then puts it on by `mark`, in the same pass; any refusal of the setup never blocks the escalation (the industry lead's ruling on #1708): the mark goes on all the same and the refusal is said once on stderr. contract.md's colour row says so. Tests on World and Faulty: a `prepare_one` that is refused, times out or is unsupported still lets the mark go on; the label is held prepared after an escalation; the factory-wide `prepare` failing does not come into it; the adapter's own tests make a missing label with labels.tsv's colour. No count moves; no `factory-api` item or tehas argument changes, so the end-to-end tests are not affected | v2/i4-escalation-prepare |
+| 2026-11-24 | I6, the millwright part: the millwright reaches a factory one way. `millwright/src/factory/backend.rs` holds its ssh `Backend` (`Ssh`, the login and `source ~/tehas/env.sh; tehas/bin/tehas <args>`, bounded as every read); `scripts/factory`'s status, history, disk, the sweep's status and history, park-evidence's runs, titles' features and eras' history ask factory-api's `Factory` over it, and `tehas_on_host` and `history_issue_line` go (`retired.names`). `Factory` gains `status_text` and `history` over builders it had. A number past `ISSUE_MAX` is refused with 64, nothing run (docs/contract.md). `factory-one-way` widened to the factory's command as a shell line outside a `Backend`, so it sees the millwright: 4 at the base, 1 after (adopt's `state pack` on its source host), max 0 to 1 with the why; `tehas-argv` 1 to 0; `tehas-install-layout` 32 to 30. The GAP reads of the factory's files stay shell lines over the same login. One shell quoter, `factory_api::factory::quote` (moved from provision), quotes each `tehas` argument in millwright's and fleet's ssh backends; `status`/`status --json` print nothing for a command that gave no answer | v2/i6-millwright-one-way |
+| 2026-11-24 | I12, the annex's items 12 and 20: settings no longer parses `[disk] pause_above`, `pause_undo` and `pause_free_bytes` (`DiskFile`'s fields and its `gone` notes) or `[workshop] host_label` (`WorkshopFile::old_host_label`, its note for `"-host"` and its refusal of any other value), so 2.0 refuses each as an unknown key. #1581's rewrite already takes them out of a 1.0.x tree, and `industry settings check` judges the rewritten copy, so a 1.0.x tree still passes (a settings test rewrites a tree with both and loads it with no word of either; `settings check` and `config-check` cover the same). xtask's `Why::Old` goes with its last two `NOT_PUBLIC` entries (16 to 14); `api/surface-1.0.txt` unchanged. retired.names takes the loader's names for them and `Why::Old`, not the keys, which the rewrite names. The contract's state paragraph, docs/upgrade-2.0.md and the deploy README say 2.0 does not know the keys. No "Changed in 2.0" row: neither key was public, and a 1.0.x tree still loads after the upgrade | v2/i12-annex-12 |
+| 2026-11-24 | I4 slice 20a (lane A), the workshop's sign-in and tokens on tehas's identity port, on P3, by the lead's rulings (one sign-in site per web origin that starts a sign-in, all on the workshop's one `Program`; workshop-auth stays pure; the patrol's public targets read anonymously). github-client: `Identity::sign_in_link` builds GitHub's authorize link from a site's `SignInClient` (web root, client id and secret, callback) and `signed_in` is built: the code traded at the web root (the secret in the body alone, the code, the secret and the token scrubbed from a recording) and the account read with the token; `Program::person_site`; `WORKSHOP_SIGN_IN` and the new `WORKSHOP_TOKENS` public; `Client::narrowed_token` goes. workshop-auth: `SignIn` and `Exchange` go; `Auth::start` takes the caller's link, `Auth::finish` hands back the checked code. workshop: `/auth/signin` and `/auth/callback` go through the sign-in sites in `ports::blocking`, the person's token held in `People` under their key; main.rs builds the `Program`, the sign-in sites, the ticket pages' sites on it, and reads the App's login with github-client's App setup (`app::login`, `GET /app`, as slice 22c's commands do); the wizard's read token is `token(Scope::Read)` on the factory's site. workshop-sync: `GitHubSignIn`, `Gh::login`, `read_token`, `user_token`, `user_login` and `wizard_permissions` go; pi's token is `token_over(Scope::Agent)`, the settings pull's `token(Scope::Files)`, the patrol's `token_over(Scope::Files)` over its targets in the grant (`patrol_grant`), a target outside it read as `Actor::Anonymous` (`CodeHost::facts`): public, cloned with no token; private, `Forbidden`, said once with the remedy. contract.md's "Changed in 2.0" has the entry; retired.names takes the removed names; `github-rest-paths` 63 to 60, `github-calls` 42 to 41 and `github-statuses` 25 to 23 (merged on slices 22b and 22c's); `fake-github-shapes` unchanged at 24; no surface or factory-api change | v2/i4-slice-20a |
+| 2026-11-24 | I12, the annex's item 19, the docs sweep but for I9's contract.md and api/surface-2.0.txt: spec status lines (skills-evolve first: part 1, the recording, built; its merges with no person, parts 4 and 6 and the AGENTS rule 6 exception, not adopted; chat-messages, token-dashboard, night-guard and the concierge built, the concierge's note saying the old app settings are refused at load); github-reads and change-feed retargeted from v1.1.0 to after 2.0, the first renamed `2026-11-19-github-reads.md` with its three citing paths; solid-ui's status (0.41 and tehas v1.1.0's kit gone; its no-import-map design is what `cargo xtask web` does, so AGENTS.md's import-map paragraph is the owner's to update); a "names as of" note in fifteen built specs that use the chat's or foreman's names, and the install spec's program table from `release-programs`; the README's "Building" points at the contract and docs/upgrade-2.0.md; the serde default comments (wire status, the loop's tick, liveness and usage, queue's line, the gateway's records, wire usage) give the reason they stay. Comments and docs only | v2/i12-annex-19 |
+| 2026-11-25 | Alpha grade and beta grade (owner, 2026-11-25): How the work runs says what each grade takes (the fast lane for alpha grade, the standing rules for beta grade, the seams full at both); this branch is alpha grade until v2.0.0-alpha.1 |
+| 2026-11-25 | I9, re-vendor: tehas at 491a63264 (tehas-68's green pin, train 80; unsigned, NOT A RELEASE), from ae1e5baae. It brings Decided 130: `TicketDigest.labels`, the site's label names in site order, display only and never a decision input, `#[serde(default)]`, with the law `every_label_is_in_labels_in_order`; tehas's surface list is now `api/surface-2.0.txt` in the vendored tree. github-client's ticket digest fills `labels` from the same read as `marks`, so a label outside the mark-name rule ("won't fix", "c++", an emoji) is in `labels` and not in `marks`. The law runs over a replay in `laws_items` (two tickets, one unlabelled, site order kept), with a unit test of the split. The workshop and Obeya still show marks: moving their display onto `labels`, which ends slice 18's labels departure, goes on chain industry-i4c after slice 19. No `factory-api` item or `tehas` argument changes | this PR |
+| 2026-11-25 | I4, the labels departure ends (chain industry-i4c, after slice 19). Obeya's ticket rows (`/obeya/f/<f>/tickets`, `/releases`) and the workshop's pages show a ticket's labels as before, from its marks, and also every site name no mark can have (`TicketDigest::labels`, tehas's Decided 130, vendored in #1745; a name `MarkName::new` refuses), so a label like `won't fix` or one with an emoji is shown again, as 1.x showed it, and no sample changes (`obeya::labels_shown_of`). tehas's World makes `labels` from marks in its own words, so the obeya tests' rows take the fixture's names as GitHub's adapter does; `World::label` (tehas-68, before the freeze) will let a World hold such a name. Decisions keep reading marks alone: `urgent`, the queue's state, the overlap paths and `carries`. contract.md's row now says the label is shown and decides nothing; #1736's departure row is gone. Test: the row with `won't fix` shows it. No count moved | this PR |

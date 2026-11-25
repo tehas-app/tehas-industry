@@ -4,9 +4,7 @@
 //! that close it. The millwright's and the factory's markers come typed,
 //! as the adapter read them from each comment, never by their words.
 //!
-//! The same rules as the parent's readers of the queue's copy of an issue,
-//! which the rows of Obeya's list still read; slice 18 reads the queue as
-//! WorkItem too, and those go.
+//! The rows of Obeya's list read the sync's WorkItem with them (slice 18).
 
 use std::collections::BTreeSet;
 
@@ -88,7 +86,7 @@ fn reads_answers(item: &WorkItem) -> bool {
         item.ticket
             .digest
             .marks
-            .contains(&github_client::legacy::mark_of(label))
+            .contains(&github_client::ports::text::mark_of(label))
     };
     ticket_chat::is_open(item) && carries(NEEDS_PERSON) && !BUSY.iter().any(|l| carries(l))
 }

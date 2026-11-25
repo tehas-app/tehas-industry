@@ -1,5 +1,7 @@
 # Local work through the gateway
 
+> **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
+
 2026-11-02. Status: built. It builds on `2026-11-01-token-dashboard.md`
 (epic #240) and `2026-11-01-factory-token-view.md`.
 

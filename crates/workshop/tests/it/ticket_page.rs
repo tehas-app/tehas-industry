@@ -30,9 +30,7 @@ use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
 use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::assistant::{self, Answer, Ask, Call, Runs};
-use workshop_sync::github::Gh;
 use workshop_sync::ports::Floor;
-use workshop_sync::ports::GitHubSignIn;
 
 use crate::ports_fake;
 use workshop_sync::store::{ChatKind, ChatRow, HistoryRow, Store};
@@ -199,7 +197,7 @@ impl Fake {
                 TicketKey::Number(n) => n.get(),
                 _ => 0,
             };
-            let label = github_client::legacy::label_of;
+            let label = github_client::ports::text::label_of;
             match w.what {
                 Write::TicketNote {
                     ticket,
@@ -427,16 +425,18 @@ async fn server_on(
     landing: &str,
     host_sites: bool,
 ) -> Server {
-    server_read(assistant, landing, host_sites, Some(true)).await
+    server_read(assistant, landing, host_sites, Some(true), "janit").await
 }
 
 /// [`server_on`], with the factory's features read as `answer` says:
-/// whether they list `answer`, or None for a sync that has not read them.
+/// whether they list `answer`, or None for a sync that has not read them;
+/// and janit written in `TEHAS_ALLOWED_LABELERS` as `labeller`.
 async fn server_read(
     assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
     landing: &str,
     host_sites: bool,
     answer: Option<bool>,
+    labeller: &str,
 ) -> Server {
     let d = dir();
     let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
@@ -452,22 +452,10 @@ async fn server_read(
     );
     app.synced(MANAGED, view(), Vec::new()).await.unwrap();
     app.synced(LABELS, view(), Vec::new()).await.unwrap();
-    let gh = Arc::new(Gh::new(github_client::app::App {
-        id: 1,
-        pem: String::new(),
-    }));
     let auth = Arc::new(
-        Auth::new(
-            Sites {
-                origin: landing.into(),
-            },
-            Arc::new(GitHubSignIn {
-                web: "https://github.com".into(),
-                client_id: "client".into(),
-                client_secret: "secret".into(),
-                gh: Arc::clone(&gh),
-            }),
-        )
+        Auth::new(Sites {
+            origin: landing.into(),
+        })
         .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
         .with_host_sites(host_sites),
     );
@@ -484,13 +472,13 @@ async fn server_read(
     let ghost = auth
         .open_session(Person::new("ghost".into(), "tok-ghost".into()), at)
         .unwrap();
-    app.sign_in_with(auth, gh);
+    app.sign_in_with(auth);
     let fake = Arc::new(Fake::default());
     for n in [398, 399, 423, 424, 425] {
         fake.put(issue(n, &["tehas:ready"], Vec::new()));
     }
     fake.put(issue(400, &["tehas:ready", "tehas:running"], Vec::new()));
-    let markers: BTreeSet<String> = ["janit".to_owned()].into();
+    let markers: BTreeSet<String> = [labeller.to_owned()].into();
     app.keep_tickets(
         vec![
             Setup {
@@ -845,6 +833,51 @@ fn action<'a>(view: &'a Value, kind: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no {kind} in {view}"))
 }
 
+/// `TEHAS_ALLOWED_LABELERS` keeps the spelling it was written in, GitHub's,
+/// while a person's login is the identity port's, folded to lower case:
+/// janit, listed as `JaniT`, still presses, and their chat from before 2.0,
+/// kept under `JaniT`, is still theirs.
+#[tokio::test]
+async fn a_labeller_listed_in_another_case_presses_and_keeps_their_chat() {
+    let s = server_read(
+        None,
+        "http://industry.example.org",
+        false,
+        Some(true),
+        "JaniT",
+    )
+    .await;
+    s.store
+        .chat_answer(MANAGED, 398, "JaniT", seconds(), "Kept before 2.0.", false)
+        .unwrap();
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(texts(&v), ["Kept before 2.0."], "{v}");
+    // Held by someone else, Release assigns work, so it is janit's alone.
+    let (status, v) = s
+        .act(
+            &s.mate,
+            MANAGED,
+            398,
+            json!({"kind": "hold", "reason": "waits for the spec"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(action(&v, "release")["enabled"], false, "{v}");
+    let (status, v) = s
+        .act(&s.mate, MANAGED, 398, json!({"kind": "release"}))
+        .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(v["error"], ticket_chat::NOT_ALLOWED);
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    assert_eq!(action(&v, "release")["enabled"], true, "{v}");
+    let (status, v) = s
+        .act(&s.janit, MANAGED, 398, json!({"kind": "release"}))
+        .await;
+    assert_eq!(status, 200, "{v}");
+    let (_, _, token) = s.fake.writes().last().cloned().unwrap();
+    assert_eq!(token, "tok-janit");
+}
+
 #[tokio::test]
 async fn a_chat_is_seen_only_by_its_person() {
     let s = server().await;
@@ -906,7 +939,9 @@ fn synced_as_github(s: &Server, numbers: &[u64]) {
         .iter()
         .map(|&n| (n, s.fake.issues.lock().unwrap()[&n].clone()))
         .collect();
-    s.app.board().open_read(MANAGED, open);
+    s.app
+        .board()
+        .open_read(MANAGED, crate::ports_fake::open_items(open));
 }
 
 #[tokio::test]
@@ -918,8 +953,9 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
         vec![comment("teammate", "A comment from GitHub.")],
     ));
     synced_as_github(&s, &[398]);
-    // The first view paints from the ticket as a page last read it (the
-    // sync's copy is no board read until slice 18): this say reads it.
+    // The first view paints from the ticket as a page last read it, else
+    // as the sync read it (the board's WorkItem since slice 18): this say
+    // reads it.
     s.say(&s.janit, 398, "Kept in the workshop").await;
     s.fake.hold(true);
     let mut stream = s.stream(&s.janit, 398).await;
@@ -1616,7 +1652,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
 /// them.
 #[tokio::test]
 async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
-    let s = server_read(None, "http://industry.example.org", false, None).await;
+    let s = server_read(None, "http://industry.example.org", false, None, "janit").await;
     let body = "The plan has one open point.\n\n1. Update this issue\n2. End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
     s.fake.put(issue(
         398,
@@ -4108,7 +4144,7 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
 /// the adapter's words, as a 1.0.x install wrote it too.
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::legacy::write(&text, &[marker]).unwrap()
+    github_client::ports::text::write(&text, &[marker]).unwrap()
 }
 
 /// The marks ticket `n` carries now, as the board reads them.
@@ -4141,7 +4177,7 @@ async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1, "one note: {writes:?}");
     assert_eq!(writes[0].1.remove, vec!["tehas:ready".to_owned()]);
-    let ready = github_client::legacy::mark_of("tehas:ready");
+    let ready = github_client::ports::text::mark_of("tehas:ready");
     assert!(!marks_of(&s, 398).contains(&ready));
     assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
 }
@@ -4188,7 +4224,7 @@ async fn a_press_whose_note_may_have_posted_is_settled_by_a_read() {
         assert_eq!(status, 200, "{landed}: {why}");
         let notes = s.fake.writes().len();
         assert_eq!(notes, if landed { 1 } else { 2 }, "{landed}");
-        let ready = github_client::legacy::mark_of("tehas:ready");
+        let ready = github_client::ports::text::mark_of("tehas:ready");
         assert!(!marks_of(&s, 398).contains(&ready), "{landed}");
     }
 }
@@ -4242,4 +4278,189 @@ async fn a_reply_to_a_question_of_an_unknown_kind_is_one_note_and_no_answer() {
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert!(writes[0].1.comment.contains("Draw it round."), "{writes:?}");
+}
+
+/// The in-process sync's setup on `s`: a factory status the fake MCP
+/// answers, a gate that is a script logging each call to the answer's path,
+/// and the managed factory watched through `queue`.
+fn in_process(
+    s: &Server,
+    queue: workshop_sync::github::QueueSite,
+) -> (
+    workshop_sync::watch::Watched,
+    std::path::PathBuf,
+    testing::fake_mcp::Fake,
+) {
+    use mcp::FactoryTool;
+    use testing::fake_mcp;
+    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool(
+        FactoryTool::Status.name(),
+        json!({"status": "pass", "stale": false, "repo": "acme/acme-web", "paused": false,
+               "queue": {"inLine": 5, "building": 0}, "cycles": []}),
+    ));
+    let log = s._dir.path().join("gate.log");
+    let script = format!(
+        "echo \"$*\" >>'{log}'\ncase \"$*\" in\n*'factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\"]}}' ;;\n*'factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
+        log = log.display(),
+    );
+    let gate = workshop_sync::watch::Gate {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script, "sh".into()],
+    };
+    let watched = workshop_sync::watch::Watched {
+        name: MANAGED.into(),
+        repo: "acme/acme-web".into(),
+        project: MANAGED.into(),
+        lanes: 2,
+        reserved: Default::default(),
+        markers: ["janit".to_owned()].into(),
+        tickets: settings::Tickets::Managed,
+        milestones: settings::Milestones::Industry,
+        login: "tehas-app[bot]".into(),
+        mcp: Arc::new(mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap()),
+        queue,
+        ordering: workshop_sync::watch::Ordering::new(Arc::new(workshop_sync::watch::GateOrders {
+            gate,
+            project: MANAGED.into(),
+        })),
+        index: 0,
+        of: 1,
+    };
+    (watched, log, mcp_fake)
+}
+
+/// The sync, in process, on the real App (the lead's ruling (b) on #1736):
+/// a queue site over tehas's World holding the page's tickets, one
+/// `watch::queue_pass` with the start order going to a gate that is a
+/// script, then the App's own routes. Three things are read back: a synced
+/// view on `GET /api/<f>/queue`, the order reaching the gate, and a
+/// ticket's first view drawn from the sync's `WorkItem` while the page's
+/// own read of GitHub is held. The subprocess's end-to-end test
+/// (`serve::serves_a_factory_end_to_end`) keeps what only a process shows.
+#[tokio::test]
+async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_view() {
+    let s = server().await;
+    let queue = workshop_sync::github::QueueSite::new(
+        Arc::new(tehas_ports::fake::FakeSite::new(s.fake.world())),
+        None,
+    );
+    let (watched, log, _mcp) = in_process(&s, queue);
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        workshop_sync::watch::queue_pass(&*s.app, &s.store, &watched),
+    )
+    .await
+    .expect("the queue pass ends")
+    .unwrap();
+
+    // A synced view.
+    let (status, body) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/queue"),
+            Some(&s.janit),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let q: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(q["view"]["loose"]["398"]["title"], "Issue 398", "{q}");
+    assert!(q["paused"].is_null(), "{q}");
+    assert!(q["next"].as_array().is_some_and(|n| !n.is_empty()), "{q}");
+
+    // The order reached the gate.
+    let asked = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        asked.contains(&format!("factory order {MANAGED} --issues ")) && asked.contains("--only"),
+        "{asked}"
+    );
+
+    // A ticket's first view, from the sync's WorkItem: no page has read
+    // #398, and the page's read of GitHub is held.
+    s.fake.hold(true);
+    let mut stream = s.stream(&s.janit, 398).await;
+    let parts = tokio::time::timeout(Duration::from_secs(20), stream.view()).await;
+    s.fake.hold(false);
+    let parts = parts.expect("a first view, from the sync's WorkItem");
+    let head = &parts["head"];
+    assert!(
+        head.contains("data-partial") && head.contains("Issue 398</h1>"),
+        "{head}"
+    );
+}
+
+/// The lead's ruling on #1736: the App's bot account not read at the start
+/// is asked again at the start of each sync until it reads (the first
+/// failure was said at the start, a further one is quiet; on GitHub the
+/// site tells no account as the App's until then). The App is told by its account,
+/// never its login: a label another App put on under the App's own login is
+/// that program's (`Source::Bot`), one the factory's account put on is the
+/// App's.
+#[tokio::test]
+async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_its_account() {
+    use tehas_ports::fake::{Fault, Faulty, IdentityOp, Op};
+    use tehas_ports::{AccountKind, Standing};
+    let s = server().await;
+    let world = s.fake.world().clone();
+    world
+        .clone()
+        .with_account("tehas-app[bot]", AccountKind::Bot, Standing::Write);
+    ports_fake::put(
+        &world,
+        &json!({
+            "number": 398, "title": "Issue 398", "body": "",
+            "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "bug"}]},
+            "timelineItems": {"nodes": [
+                {"__typename": "LabeledEvent", "label": {"name": "tehas:ready"},
+                 "actor": {"login": tehas_ports::fake::FACTORY},
+                 "createdAt": "2026-11-20T10:00:00Z"},
+                {"__typename": "LabeledEvent", "label": {"name": "bug"},
+                 "actor": {"login": "tehas-app[bot]"},
+                 "createdAt": "2026-11-20T10:01:00Z"},
+            ]},
+        }),
+    );
+    let faulty = Faulty::new(tehas_ports::fake::FakeSite::new(&world))
+        .on(Op::Identity(IdentityOp::Me), Fault::Unreachable)
+        .times(1);
+    let queue = workshop_sync::github::QueueSite {
+        site: Arc::new(faulty),
+        kept: None,
+        me: workshop_sync::github::Me::unread(),
+    };
+    let me = queue.me.clone();
+    let (watched, _log, _mcp) = in_process(&s, queue);
+    let pass = || async {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            workshop_sync::watch::queue_pass(&*s.app, &s.store, &watched),
+        )
+        .await
+        .expect("the queue pass ends")
+        .unwrap()
+    };
+    pass().await;
+    assert!(
+        !me.is_known(),
+        "the first ask failed, quietly, and the sync went on"
+    );
+    pass().await;
+    assert!(me.is_known(), "a later sync read it");
+
+    let (_, rows) = s.store.ticket(MANAGED, 398).unwrap().unwrap();
+    let source = |when: &str| {
+        let at = chrono::DateTime::parse_from_rfc3339(when)
+            .unwrap()
+            .timestamp();
+        rows.iter()
+            .find(|r| r.at == at)
+            .map(|r| r.source.clone())
+            .unwrap_or_else(|| panic!("no row at {when}: {rows:?}"))
+    };
+    assert_eq!(source("2026-11-20T10:00:00Z"), Source::App, "{rows:?}");
+    assert_eq!(
+        source("2026-11-20T10:01:00Z"),
+        Source::Bot("tehas-app[bot]".into()),
+        "{rows:?}"
+    );
 }

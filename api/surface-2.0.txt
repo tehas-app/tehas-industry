@@ -314,6 +314,7 @@ factory-api fn cursor_shaped
 factory-api fn disk::disk_args
 factory-api fn disk_cycles_args
 factory-api fn factory::api_args
+factory-api fn factory::quote
 factory-api fn factory::state_pack_args
 factory-api fn factory::state_unpack_args
 factory-api fn factory::status_args
@@ -382,6 +383,7 @@ factory-api method factory::Factory::api
 factory-api method factory::Factory::disk
 factory-api method factory::Factory::drain
 factory-api method factory::Factory::drain_wait
+factory-api method factory::Factory::history
 factory-api method factory::Factory::history_after
 factory-api method factory::Factory::history_issue
 factory-api method factory::Factory::history_read
@@ -397,6 +399,7 @@ factory-api method factory::Factory::question
 factory-api method factory::Factory::refresh
 factory-api method factory::Factory::start
 factory-api method factory::Factory::status
+factory-api method factory::Factory::status_text
 factory-api method factory::Offered::choice
 factory-api method factory::Offered::label
 factory-api method factory::Output::answered

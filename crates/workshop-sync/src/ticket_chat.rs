@@ -20,7 +20,7 @@ use std::future::Future;
 use std::num::NonZeroU64;
 use std::pin::Pin;
 
-use github_client::legacy;
+use github_client::ports::text;
 use queue::ticket::{self, Action, Hold, Said, Ticket, label};
 use queue::{State, View};
 use serde_json::{Value, json};
@@ -32,7 +32,6 @@ use tehas_ports::{
 
 use factory_api::factory::{Offered, QuestionKind, QuestionOutcome};
 
-use crate::github;
 use crate::store::{ChatKind, ChatRow, HistoryRow};
 
 /// The largest issue number a page is asked for: nine digits, which
@@ -120,7 +119,7 @@ pub fn port_step(step: &ticket::Step, of: Option<u64>) -> Option<PortStep> {
     let marks = |labels: &[&str]| -> Option<Vec<Mark>> {
         labels
             .iter()
-            .map(|l| Some(legacy::mark_of(l)).filter(|m| *m != Mark::Unknown))
+            .map(|l| Some(text::mark_of(l)).filter(|m| *m != Mark::Unknown))
             .collect()
     };
     let close = match step.close {
@@ -155,6 +154,14 @@ pub struct Setup {
 impl Setup {
     pub fn managed(&self) -> bool {
         self.tickets == settings::Tickets::Managed
+    }
+
+    /// Whether tehas takes work from `login`: one of `markers`, in any
+    /// case. A person's login is the identity port's, folded to lower
+    /// case, while `TEHAS_ALLOWED_LABELERS` keeps the spelling it was
+    /// written in, as GitHub's own labels are matched to it.
+    pub fn takes_from(&self, login: &str) -> bool {
+        self.markers.iter().any(|m| m.eq_ignore_ascii_case(login))
     }
 }
 
@@ -304,54 +311,10 @@ fn login(a: Option<&Account>) -> Option<&str> {
     a.map(|a| a.login.as_str())
 }
 
-/// The ticket's live hold, as `github::hold_of` reads the queue's copy:
-/// its hold comments, as `queue::ticket::hold_live` reads them, against
-/// the newest approval mark put on in its history. A hold comment someone
-/// other than its author edited holds nothing.
+/// The ticket's live hold, as the queue reads it (`github::hold_of`): its
+/// hold comments against the newest approval mark put on in its history.
 pub fn hold_of(item: &WorkItem) -> Option<Hold> {
-    let said: Vec<Said<'_>> = item
-        .ticket_comments()
-        .items
-        .iter()
-        .filter(|c| c.editor.is_none() || login(c.editor.as_ref()) == login(c.author.as_ref()))
-        .filter_map(|c| {
-            Some(Said {
-                at: u64::try_from(c.created.secs()).ok()?,
-                author: login(c.author.as_ref())?,
-                markers: &c.markers,
-                body: &c.body,
-            })
-        })
-        .collect();
-    let ready = legacy::mark_of(label::READY);
-    let ready_at = item
-        .ticket
-        .history
-        .items
-        .iter()
-        .filter(|e| matches!(&e.what, Happened::Marked(m) if *m == ready))
-        .filter_map(|e| e.at)
-        .map(|at| at.secs())
-        .max()
-        .and_then(|t| u64::try_from(t).ok());
-    ticket::hold_live(&said, ready_at)
-}
-
-/// The ticket's state from the queue's copy of the issue, as the sync read
-/// it (the rows of Obeya's list, and whether a page asks the factory its
-/// question before the board's read lands). Slice 18 reads the queue as
-/// WorkItem, and [`item_state`] takes this one's place.
-pub fn state(issue: &Value, managed: bool, waits: &[u64], unnamed: bool) -> Ticket {
-    if issue["state"].as_str().is_some_and(|s| s != "OPEN") {
-        return Ticket::Done;
-    }
-    let marks = crate::typed::marks(&github::labels_of(issue));
-    let hold = if managed {
-        github::hold_of(issue, &github::label_events(issue)).map(|(h, _)| h)
-    } else {
-        None
-    };
-    ticket::read(&marks, waits, unnamed, hold.as_ref())
+    crate::github::hold_of(item).map(|(h, _)| h)
 }
 
 /// Whether an action needs an account the factory takes work from: each
@@ -674,7 +637,7 @@ pub fn repeats(p: &Pending, a: &Action, now: i64) -> bool {
 /// the presser made. The press's own label change is not the factory acting.
 pub fn moved(p: &Pending, rows: &[HistoryRow]) -> bool {
     rows.iter()
-        .any(|r| r.at >= p.at && !matches!(&r.source, ticket::Source::Person(who) if *who == p.by))
+        .any(|r| r.at >= p.at && !matches!(&r.source, ticket::Source::Person(who) if queue::login::same_login(who, &p.by)))
 }
 
 /// The view's `pending`.
@@ -862,7 +825,10 @@ pub fn thread(
         };
         out.push((r.at, r.id, row));
     }
-    for r in presses.iter().filter(|r| r.login != login) {
+    for r in presses
+        .iter()
+        .filter(|r| !queue::login::same_login(&r.login, login))
+    {
         out.push((
             r.at,
             r.id,
@@ -872,7 +838,11 @@ pub fn thread(
     let all_presses: Vec<&ChatRow> = own
         .iter()
         .filter(|r| r.kind == ChatKind::Press)
-        .chain(presses.iter().filter(|r| r.login != login))
+        .chain(
+            presses
+                .iter()
+                .filter(|r| !queue::login::same_login(&r.login, login)),
+        )
         .collect();
     for h in history {
         let echo = all_presses.iter().any(|p| {
@@ -1183,7 +1153,7 @@ pub fn milestone(item: &WorkItem) -> Option<String> {
 }
 
 fn carries(item: &WorkItem, label: &str) -> bool {
-    let mark = legacy::mark_of(label);
+    let mark = text::mark_of(label);
     item.ticket.digest.marks.contains(&mark)
 }
 

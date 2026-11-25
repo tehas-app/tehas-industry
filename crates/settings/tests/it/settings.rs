@@ -1941,29 +1941,13 @@ fn a_host_site_needs_no_setting() {
     assert_eq!(settings::HOST_LABEL, "-host");
 }
 
+/// 2.0 knows no `[workshop] host_label`: `industry upgrade`'s rewrite takes
+/// 1.0's `"-host"` out, and the loader refuses the key, whatever it holds.
 #[test]
-fn the_old_host_label_setting_is_taken_only_as_the_fixed_one_with_a_note() {
-    // 0.37.x needs the key, so a tree both read keeps it until the last
-    // host is upgraded.
-    let s = url_repo("http://industry.tehas", "host_label = \"-host\"\n")
-        .load()
-        .unwrap();
-    assert!(
-        s.notes.iter().any(
-            |n| n.contains("[workshop] host_label is no longer a setting")
-                && n.contains("<factory>-host.<suffix>")
-                && n.contains("take the key out")
-        ),
-        "{:#?}",
-        s.notes
-    );
-    for other in ["\"-site\"", "\"\"", "1"] {
-        let repo = url_repo("http://industry.tehas", &format!("host_label = {other}\n"));
-        refused(&repo, "[workshop] host_label is no longer a setting");
-        // Taking the key out would stop a host still on 0.37.x, which
-        // needs it, from reading the settings and so from upgrading.
-        refused(&repo, "set it to \"-host\" in a pull request");
-        refused(&repo, "take the key out if no host runs industry 0.37.x");
+fn the_old_host_label_setting_is_an_unknown_key() {
+    for value in ["\"-host\"", "\"-site\"", "\"\"", "1"] {
+        let repo = url_repo("http://industry.tehas", &format!("host_label = {value}\n"));
+        refused(&repo, "unknown field `host_label`");
     }
 }
 
@@ -2797,7 +2781,7 @@ fn concierge_managed_defaults_its_mcp_url() {
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
-        &format!("{text}{WORKSHOP}url = \"http://industry.tehas\"\nhost_label = \"-host\"\n"),
+        &format!("{text}{WORKSHOP}url = \"http://industry.tehas\"\n"),
     );
     concierge_env_domain(&repo, "acme-web.tehas");
     repo.write(
@@ -5291,39 +5275,60 @@ fn a_disk_line_is_moved_alone() {
     assert_eq!(disk.prune, settings::view::disk::Section::default().prune);
 }
 
-/// The gone pause step's keys still load, change nothing, and each is said
-/// in a note (#828).
+/// A 1.0.x tree holding both keys 1.0 loaded with a note, `[disk] pause_*`
+/// and `[workshop] host_label = "-host"`: 2.0 refuses it as it is, the
+/// rewrite takes both out and says so, and the tree then loads with no word
+/// of either.
 #[test]
-fn the_pause_keys_load_and_are_said_as_no_longer_used() {
-    let repo = Repo::new();
-    repo.factory("acme-web");
+fn a_1_0_tree_with_the_old_disk_and_host_label_keys_loads_once_rewritten() {
+    let repo = url_repo("http://industry.tehas", "host_label = \"-host\"\n");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
-        &format!(
-            "{INDUSTRY}\n[disk]\npause_above = 92\npause_undo = 87\npause_free_bytes = 8589934592\n"
-        ),
+        &format!("{text}\n[disk]\npause_above = 92\npause_undo = 87\n"),
     );
-    let s = repo.load().unwrap();
-    assert_eq!(s.disk, settings::view::disk::Section::default());
-    for key in ["pause_above", "pause_undo", "pause_free_bytes"] {
+    assert!(repo.load().is_err());
+    let rewrite = settings::rewrite(repo.path()).unwrap();
+    let said: Vec<String> = rewrite.changes.iter().map(ToString::to_string).collect();
+    for key in [
+        "[disk] pause_above",
+        "[disk] pause_undo",
+        "[workshop] host_label",
+    ] {
         assert!(
-            s.notes
-                .iter()
-                .any(|n| n.contains(&format!("disk {key} is no longer used"))),
-            "{key}: {:#?}",
-            s.notes
+            said.iter()
+                .any(|c| c.starts_with(&format!("industry.toml: {key} dropped"))),
+            "{key}: {said:#?}"
         );
     }
-    let repo = Repo::new();
-    repo.factory("acme-web");
+    rewrite.write().unwrap();
+    let s = repo.load().unwrap();
     assert!(
-        !repo
-            .load()
-            .unwrap()
-            .notes
+        s.notes
             .iter()
-            .any(|n| n.contains("pause")),
+            .all(|n| !n.contains("pause_") && !n.contains("host_label")),
+        "{:#?}",
+        s.notes
     );
+    assert!(settings::rewrite(repo.path()).unwrap().changes.is_empty());
+}
+
+/// The gone pause step's keys (#828): 1.0 loaded them with a note, 2.0
+/// knows none of them. `industry upgrade`'s rewrite takes them out of a
+/// 1.0.x tree, and the loader refuses each as an unknown key.
+#[test]
+fn the_pause_keys_are_unknown_keys() {
+    for key in [
+        "pause_above = 92",
+        "pause_undo = 87",
+        "pause_free_bytes = 8589934592",
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("industry.toml", &format!("{INDUSTRY}\n[disk]\n{key}\n"));
+        let name = key.split(' ').next().unwrap();
+        refused(&repo, &format!("unknown field `{name}`"));
+    }
 }
 
 /// An undo line at or above its fire line is refused, naming the step.
@@ -6341,7 +6346,7 @@ fn a_warehouse_off_the_network_in_plain_http_is_refused() {
 /// landing site's suffix, `[workshop] url`'s.
 #[test]
 fn a_factory_s_mcp_url_in_plain_http_is_local_only_under_the_landing_site_s_suffix() {
-    let landing = "url = \"http://industry.tehas\"\nhost_label = \"-host\"\n";
+    let landing = "url = \"http://industry.tehas\"\n";
     let with_landing = |repo: &Repo| {
         let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
         repo.write("industry.toml", &format!("{text}{landing}"));

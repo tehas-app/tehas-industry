@@ -610,14 +610,12 @@ name = "fleet"
 version = "0.1.0"
 dependencies = [
  "factory-api",
- "github-client",
  "provision",
  "queue",
  "regex",
  "ring",
  "serde_json",
  "settings",
- "tehas-ports",
  "testing",
 ]
 
@@ -743,6 +741,7 @@ dependencies = [
  "bytes",
  "comrak",
  "files",
+ "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -1789,7 +1788,6 @@ dependencies = [
 name = "testing"
 version = "0.1.0"
 dependencies = [
- "base64",
  "bytes",
  "http-body-util",
  "hyper",
@@ -2357,7 +2355,6 @@ dependencies = [
 name = "workshop-sync"
 version = "0.1.0"
 dependencies = [
- "base64",
  "chrono",
  "factory-api",
  "gate-client",
@@ -2370,6 +2367,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "sha2",
  "site",
  "tehas-ports",
  "testing",

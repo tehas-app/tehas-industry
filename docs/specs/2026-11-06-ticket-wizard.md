@@ -1,5 +1,7 @@
 # The ticket wizard
 
+> **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
+
 Date: 2026-11-06. Status: draft for the owner's review. Mockup:
 `docs/specs/2026-11-06-ticket-wizard/mockup.html` (one state at a time, with
 a switcher).

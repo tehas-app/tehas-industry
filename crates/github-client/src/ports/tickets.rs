@@ -576,6 +576,8 @@ impl Items {
             .iter()
             .filter_map(|l| words::mark_of(&l.name))
             .collect();
+        // The site's names whole, for display alone (Decided 130).
+        digest.labels = labels.iter().map(|l| l.name.clone()).collect();
         digest.target = match &d.milestone {
             None => None,
             Some(m) => {
@@ -1149,7 +1151,7 @@ impl Items {
     /// A list of the project paged by `question`, read whole to `bound`:
     /// past it, `Unread(Cut)` from the first page's count, with no page
     /// more asked.
-    fn paged<P: serde::de::DeserializeOwned, T>(
+    pub(super) fn paged<P: serde::de::DeserializeOwned, T>(
         &mut self,
         question: &str,
         bound: Bound,
@@ -1588,8 +1590,11 @@ impl Tickets for Items {
         self.answer(|me| me.settled(|me| me.search_of(words, within, open, first)))
     }
 
-    fn filed_by(&mut self, _by: &AccountId, _since: At, _bound: Bound) -> Got<Whole<Filed>> {
-        self.not_yet()
+    /// The account's login read, then REST's list of the issues it
+    /// opened, newest first, page by page until one older than `since`
+    /// (`filed_by`).
+    fn filed_by(&mut self, by: &AccountId, since: At, bound: Bound) -> Got<Whole<Filed>> {
+        self.answer(|me| me.filed_by_of(by, since, bound))
     }
 
     fn find_marked(
@@ -1602,8 +1607,9 @@ impl Tickets for Items {
         self.answer(|me| me.find_marked_of(mark, kind, key, open))
     }
 
+    /// The types of issue the project offers (`kinds`).
     fn kinds(&mut self) -> Got<Whole<Kind>> {
-        self.not_yet()
+        self.answer(|me| me.kinds_of())
     }
 
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {

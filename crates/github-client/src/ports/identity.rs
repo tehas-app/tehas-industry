@@ -28,17 +28,15 @@
 mod accounts;
 mod ask;
 
+pub(crate) use accounts::id_of;
 pub(crate) use ask::read;
 #[cfg(test)]
-pub(crate) use {
-    accounts::{id_of, standing_of},
-    ask::graphql_body,
-};
+pub(crate) use {accounts::standing_of, ask::graphql_body};
 
 use serde::Deserialize;
 use tehas_ports::{
-    Account, AccountId, AccountKind, At, Covers, GrantId, Identity, Kept, Login, Outcome,
-    ProjectName, Realm, Refusal, Scope, Secret, SignInCode, SignInState, Standing, Token,
+    Account, AccountId, AccountKind, At, Covers, GrantId, Holder, HolderId, Identity, Kept, Login,
+    Outcome, ProjectName, Realm, Refusal, Scope, Secret, SignInCode, SignInState, Standing, Token,
     TokenStore, WebLink,
 };
 
@@ -483,23 +481,97 @@ impl Identity for Handle {
         self.answered(answer)
     }
 
-    /// GitHub's authorize page for the site's OAuth client, carrying
-    /// `state`. With no client no sign-in can finish, so the port's
-    /// contract answers `Refused(Unsupported)`.
+    /// GitHub's authorize page for the site's sign-in client, carrying
+    /// `state` and coming back to the site's callback. With no client no
+    /// sign-in can finish, so the port's contract answers
+    /// `Refused(Unsupported)`. No request.
     fn sign_in_link(&self, state: &SignInState) -> tehas_ports::Got<WebLink> {
-        let Some(client) = &self.shared.sign_in_client else {
+        let Some(client) = &self.shared.sign_in else {
             return Err(Outcome::Refused(Refusal::Unsupported));
         };
         WebLink::new(format!(
-            "https://github.com/login/oauth/authorize?client_id={}&state={}",
-            encoded(client),
+            "{}/login/oauth/authorize?client_id={}&redirect_uri={}&state={}&allow_signup=false",
+            client.web.trim_end_matches('/'),
+            encoded(&client.id),
+            encoded(&client.callback),
             encoded(state.as_str())
         ))
         .map_err(|_| Outcome::Refused(Refusal::Invalid))
     }
 
-    // The workshop's sign-in moves onto the ports in its own slice (20a).
-    fn signed_in(&mut self, _code: &SignInCode) -> tehas_ports::Got<(Account, Secret)> {
-        self.not_yet()
+    /// The code of a finished sign-in traded for the person's user token,
+    /// then their account read with it (I4 slice 20a). The client's secret
+    /// goes in the exchange's body alone, and the code and the token never
+    /// into an outcome or a recording.
+    fn signed_in(&mut self, code: &SignInCode) -> tehas_ports::Got<(Account, Secret)> {
+        let answer = self.within().and_then(|()| self.sign_in_exchange(code));
+        self.answered(answer)
+    }
+}
+
+/// What GitHub's web flow answers a code's exchange: a token, or an error
+/// named in a 200.
+#[derive(Deserialize)]
+struct Exchanged {
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+impl Handle {
+    /// `signed_in`'s two requests: the code for the token at the sign-in
+    /// client's web root, then `/user` with that token.
+    fn sign_in_exchange(&mut self, code: &SignInCode) -> Result<(Account, Secret), Outcome> {
+        let shared = std::sync::Arc::clone(&self.shared);
+        let Some(client) = &shared.sign_in else {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        };
+        let code = code.as_str();
+        if code.is_empty()
+            || !code
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(Outcome::Refused(Refusal::Invalid));
+        }
+        shared.wire.secret(code);
+        shared.wire.secret(client.secret.expose());
+        let mut ask = Ask::new(
+            Method::POST,
+            format!(
+                "{}/login/oauth/access_token",
+                client.exchange.trim_end_matches('/')
+            ),
+        );
+        ask.accept = Some("application/json");
+        ask.body = Some(
+            serde_json::json!({
+                "client_id": client.id,
+                "client_secret": client.secret.expose(),
+                "code": code,
+            })
+            .to_string(),
+        );
+        let anonymous = Holder::Anonymous(HolderId::new("sign-in"));
+        let answer = self.exchange(Asked::Write, ask, &anonymous)?;
+        outcome::of(&answer, Asked::Write, net::now())?;
+        let exchanged: Exchanged = serde_json::from_slice(&answer.body)
+            .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))?;
+        let token = match (exchanged.access_token, exchanged.error) {
+            (Some(t), None) if !t.is_empty() => Secret::new(t),
+            // A code used, past its time or not this client's: no sign-in.
+            (_, Some(_)) => return Err(Outcome::Refused(Refusal::Invalid)),
+            _ => return Err(Outcome::Unread(tehas_ports::Unread::Malformed)),
+        };
+        shared.wire.secret(token.expose());
+        let mut ask = Ask::new(Method::GET, "/user");
+        ask.token = Some(token.clone());
+        let answer = self.exchange(Asked::Read, ask, &anonymous)?;
+        outcome::of(&answer, Asked::Read, net::now())?;
+        let user: User = serde_json::from_slice(&answer.body)
+            .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))?;
+        let account = account_of(&user.login, user.kind.as_deref(), user.id, shared.bot());
+        Ok((account, token))
     }
 }

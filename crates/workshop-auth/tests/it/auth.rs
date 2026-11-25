@@ -1,35 +1,16 @@
-use std::sync::{Arc, Mutex};
-
 use workshop_auth::{
-    COOKIE, Exchange, IDLE, NONCE, STATE_TTL, SignIn, Sites, back_of, callback, clear_cookie,
-    clear_nonce, form, nonce_cookie, same_origin, session_of, set_cookie, unform, wants_data,
+    COOKIE, IDLE, NONCE, STATE_TTL, Sites, back_of, callback, clear_cookie, clear_nonce, form,
+    nonce_cookie, same_origin, session_of, set_cookie, unform, wants_data,
 };
 
-/// The forge's side of a sign-in, faked: its page names the state as
-/// GitHub's does, and the code `good` is janit's; any other is refused.
-/// It keeps the codes it was asked to trade.
-#[derive(Default)]
-struct Forge {
-    codes: Mutex<Vec<String>>,
-}
-
-impl SignIn for Forge {
-    fn authorize_url(&self, site: &str, state: &str) -> String {
-        format!(
+/// The forge's sign-in page for `state` on `site`, faked as the caller
+/// makes it (the workshop through tehas's identity port).
+fn link(site: &str) -> impl FnOnce(&str) -> Result<String, String> + '_ {
+    move |state| {
+        Ok(format!(
             "https://forge.example/authorize?state={state}&back={}",
             form(&callback(site))
-        )
-    }
-
-    fn exchange<'a>(&'a self, code: &'a str) -> Exchange<'a> {
-        Box::pin(async move {
-            self.codes.lock().unwrap().push(code.to_owned());
-            if code == "good" {
-                Ok(Person::new("janit".into(), "gho_secret".into()))
-            } else {
-                Err("the forge refused the sign-in".to_owned())
-            }
-        })
+        ))
     }
 }
 
@@ -154,65 +135,78 @@ fn a_query_value_goes_and_comes_back() {
 
 #[test]
 fn a_flood_of_starts_drops_the_oldest_and_locks_no_one_out() {
-    let auth = Auth::new(sites(), Arc::new(Forge::default()));
+    let auth = Auth::new(sites());
     let site = sites().site(false);
     for _ in 0..workshop_auth::STATES_MAX + 50 {
-        auth.start(&site, "/", 1_000).unwrap();
+        auth.start(&site, "/", 1_000, link(&site)).unwrap();
     }
     assert_eq!(auth.pending(), workshop_auth::STATES_MAX);
     // A real person's start still goes through, after the flood.
-    assert!(auth.start(&site, "/", 1_100).is_ok());
+    assert!(auth.start(&site, "/", 1_100, link(&site)).is_ok());
     assert_eq!(auth.pending(), workshop_auth::STATES_MAX);
     // Expired starts are swept before any is dropped.
-    auth.start(&site, "/", 1_100 + STATE_TTL + 1).unwrap();
+    auth.start(&site, "/", 1_100 + STATE_TTL + 1, link(&site))
+        .unwrap();
     assert_eq!(auth.pending(), 1);
 }
 
-// --- The forge's side, through SignIn ----------------------------------------
+// --- The forge's side, which the caller trades the code with -----------------
 
 /// A sign-in started on the landing site: its state, and the browser's
 /// cookie that holds its nonce.
 fn started(a: &Auth) -> (String, String) {
     let s = a
-        .start("http://industry.tehas", "/acme-web", 1_000)
+        .start(
+            "http://industry.tehas",
+            "/acme-web",
+            1_000,
+            link("http://industry.tehas"),
+        )
         .unwrap();
     let state = s.url.split("state=").nth(1).unwrap();
     let state = state[..state.find('&').unwrap()].to_owned();
     (state, format!("{NONCE}={}", s.nonce))
 }
 
-#[tokio::test]
-async fn a_sign_in_s_code_is_traded_through_its_sign_in() {
-    let forge = Arc::new(Forge::default());
-    let a = Auth::new(sites(), Arc::clone(&forge));
+#[test]
+fn a_sign_in_s_code_comes_back_for_the_caller_to_trade() {
+    let a = Auth::new(sites());
     let (state, nonce) = started(&a);
-    let (id, back) = a
+    let f = a
         .finish("http://industry.tehas", "good", &state, Some(&nonce), 1_001)
-        .await
         .unwrap();
-    assert_eq!(back, "/acme-web");
+    assert_eq!((f.code.as_str(), f.path.as_str()), ("good", "/acme-web"));
+    assert!(
+        !format!("{f:?}").contains("good"),
+        "the code is no log line"
+    );
+    let id = a
+        .open_session(Person::new("janit".into(), "gho_secret".into()), 1_001)
+        .unwrap();
     let p = a.person(Some(&format!("{COOKIE}={id}")), 1_002).unwrap();
     assert_eq!((p.login.as_str(), p.token()), ("janit", "gho_secret"));
-    assert_eq!(*forge.codes.lock().unwrap(), ["good"]);
+    assert!(
+        a.finish("http://industry.tehas", "good", &state, Some(&nonce), 1_003)
+            .is_err(),
+        "a state is used once"
+    );
 }
 
-#[tokio::test]
-async fn a_code_the_sign_in_refuses_opens_no_session() {
-    let forge = Arc::new(Forge::default());
-    let a = Auth::new(sites(), Arc::clone(&forge));
-    let (state, nonce) = started(&a);
+#[test]
+fn a_link_the_caller_cannot_make_starts_no_sign_in() {
+    let a = Auth::new(sites());
     let e = a
-        .finish("http://industry.tehas", "bad", &state, Some(&nonce), 1_001)
-        .await
+        .start("http://industry.tehas", "/", 1_000, |_| {
+            Err("no sign-in here".to_owned())
+        })
         .unwrap_err();
-    assert_eq!(e, "the forge refused the sign-in");
-    assert_eq!(*forge.codes.lock().unwrap(), ["bad"]);
+    assert_eq!(e, "no sign-in here");
+    assert_eq!(a.pending(), 0, "its state is not kept");
 }
 
-#[tokio::test]
-async fn nothing_is_traded_for_a_code_of_another_shape_or_a_state_not_ours() {
-    let forge = Arc::new(Forge::default());
-    let a = Auth::new(sites(), Arc::clone(&forge));
+#[test]
+fn nothing_is_traded_for_a_code_of_another_shape_or_a_state_not_ours() {
+    let a = Auth::new(sites());
     let (state, nonce) = started(&a);
     let e = a
         .finish(
@@ -222,26 +216,19 @@ async fn nothing_is_traded_for_a_code_of_another_shape_or_a_state_not_ours() {
             Some(&nonce),
             1_001,
         )
-        .await
         .unwrap_err();
     assert_eq!(e, "GitHub's answer holds no code");
     let (state, nonce) = started(&a);
     assert!(
         a.finish("http://chat.tehas", "good", &state, Some(&nonce), 1_001)
-            .await
             .is_err(),
         "another site's state"
     );
     let (state, _) = started(&a);
     assert!(
         a.finish("http://industry.tehas", "good", &state, None, 1_001)
-            .await
             .is_err(),
         "no nonce"
-    );
-    assert!(
-        forge.codes.lock().unwrap().is_empty(),
-        "the forge was asked"
     );
 }
 
@@ -252,7 +239,7 @@ use workshop_auth::{Auth, HANDOFF_TTL, Person, Seat, challenge};
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 fn auth() -> Auth {
-    Auth::new(sites(), Arc::new(Forge::default()))
+    Auth::new(sites())
 }
 
 fn janit() -> Person {
@@ -508,7 +495,14 @@ fn the_chat_s_hand_off_is_as_before() {
 fn a_github_sign_in_s_state_is_no_hand_off() {
     let a = with_sites();
     let landing = a.session_for(janit(), 1_000).unwrap();
-    let started = a.start("http://industry.tehas", "/", 1_000).unwrap();
+    let started = a
+        .start(
+            "http://industry.tehas",
+            "/",
+            1_000,
+            link("http://industry.tehas"),
+        )
+        .unwrap();
     let state = started.url.split("state=").nth(1).unwrap();
     let state = &state[..state.find('&').unwrap()];
     assert!(
@@ -601,7 +595,7 @@ fn with_host_sites_only_a_host_site_and_the_chat_ask_for_a_hand_off() {
 fn an_https_host_site_reads_its_prefixed_cookie_alone() {
     let mut o = sites();
     o.origin = "https://industry.example.org".into();
-    let a = Auth::new(o, Arc::new(Forge::default()))
+    let a = Auth::new(o)
         .with_factories(["acme-web".to_owned()])
         .with_host_sites(true);
     let site = "https://acme-web-host.example.org";

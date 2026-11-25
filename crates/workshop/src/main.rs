@@ -30,8 +30,6 @@ use workshop_sessions::session::{self, Passed, Reach, Session, Sink, Spec};
 use workshop_sessions::shell::{self as pi_shell, PiShell};
 use workshop_sessions::shift::{self, Shift};
 use workshop_sync::board::Known;
-use workshop_sync::github::Gh;
-use workshop_sync::ports::GitHubSignIn;
 use workshop_sync::store::Store;
 use workshop_sync::watch::{self, Gate, Watched};
 
@@ -380,13 +378,57 @@ struct WebFlow {
     client_secret: String,
 }
 
+/// The sites the workshop's own tokens are minted through, one per
+/// repository, each the App's site on the workshop's `program`, built once
+/// and kept.
+fn token_sites(
+    program: &Arc<github_client::ports::Program>,
+    app: &github_client::app::App,
+    api: Option<String>,
+) -> watch::SiteOf {
+    let (program, app) = (Arc::clone(program), app.clone());
+    let kept: std::sync::Mutex<BTreeMap<String, Arc<dyn tehas_ports::Site>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    Arc::new(move |repo: &str| {
+        let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(site) = kept.get(repo) {
+            return Ok(Arc::clone(site));
+        }
+        let (site, _) = program.app_site(TICKETS_AGENT, repo, app.clone(), api.as_deref(), None)?;
+        kept.insert(repo.to_owned(), Arc::clone(&site));
+        Ok(site)
+    })
+}
+
+/// The App's login, `<slug>[bot]`, as github-client's App setup reads it
+/// (`GET /app` as the App), off the runtime. Which account is the factory's
+/// own is decided by its numeric id and type in the ports, never by this.
+async fn app_login(app: &github_client::app::App, api: Option<String>) -> Result<String, String> {
+    let app = app.clone();
+    let api = api.unwrap_or_else(|| github_client::API.to_owned());
+    tokio::task::spawn_blocking(move || github_client::app::login(&api, TICKETS_AGENT, &app))
+        .await
+        .map_err(|e| format!("who the App is: {e}"))?
+}
+
+/// The numeric id of the App's bot account, read with `Identity::me` on
+/// `home`'s site (`ports::bot_id`): what the workshop gives every site of
+/// its program, so the factory's own account is told by GitHub's type and
+/// that id, never by a login.
+async fn bot_id(sites: &watch::SiteOf, home: Option<&str>) -> Result<u64, String> {
+    let home = home.ok_or_else(|| "no factory to ask on".to_owned())?;
+    let site = sites(home)?;
+    github_client::ports::bot_id(&site, github_client::ports::WORKSHOP_TOKENS)
+        .await
+        .map_err(|o| workshop_sync::github::outcome_says("its read", &o))
+}
+
 /// Everything serve needs, read and checked before anything starts.
 struct Ready {
     workshop: settings::Workshop,
     known: Known,
     factories: Vec<ReadyFactory>,
     shift: Shift,
-    gh: Gh,
     /// The App, for the ticket pages' sites (tehas's ports), and the API
     /// root they reach when the command line names one.
     app: github_client::app::App,
@@ -402,7 +444,7 @@ struct Ready {
     scrub: Scrub,
     sites: auth::Sites,
     /// The App's side of GitHub's web flow: where people sign in, and its
-    /// client id and secret, for the sign-in's [`GitHubSignIn`].
+    /// client id and secret, for the sign-in sites ([`github_client::ports::SignInClient`]).
     web_flow: WebFlow,
     wizard: Option<auth::WizardAccess>,
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
@@ -681,10 +723,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         id: app_id,
         pem: pem.unwrap_or_default(),
     };
-    let mut gh = Gh::new(app.clone());
-    if let Some(api) = &s.github_api {
-        gh = gh.with_api(api);
-    }
     let shift = shift::millwright(workshop.shift_hours, workshop.shift_context_tokens);
     let web_flow = WebFlow {
         client_id: client_id.unwrap_or_default(),
@@ -705,7 +743,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         wizard,
         obeya,
         concierge,
-        gh,
         app,
         github_api: s.github_api.clone(),
         shift,
@@ -761,9 +798,64 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let gh = Arc::new(r.gh);
+    // Every GitHub site of the workshop is on its one program: the ledger
+    // under its state, its notices, the factory's tokens and the board's
+    // cache, so one outage or spent pool holds them all and is said once
+    // (I4 slices 18 and 20a).
+    let program = Arc::new(github_client::ports::Program::new(&s.state));
+    let sites_of = token_sites(&program, &r.app, r.github_api.clone());
+    // The App's bot account by its numeric id, read once and given to
+    // every site, so the factory's own account is told by GitHub's type
+    // and that id, never by a login. Every site of the program holds it in
+    // one cell of the App's (I4 slice 19). Not read, no account is ours
+    // (fail closed): the queues' sites ask again at the start of each sync
+    // until one reads it (`github::ask_me`), and every site of the
+    // workshop takes it from that read, the ticket pages' among them.
+    let bot = match bot_id(&sites_of, r.factories.first().map(|f| f.c.repo.as_str())).await {
+        Ok(id) => Some(id),
+        Err(e) => {
+            eprintln!(
+                "industry-workshop: the App's bot account could not be read, so no account counts as the App's until a sync reads it: {e}"
+            );
+            None
+        }
+    };
+    // One flag for every queue: once one sync reads the App's account, no
+    // other queue asks again, since the program's sites share its id.
+    let me = if bot.is_some() {
+        workshop_sync::github::Me::known()
+    } else {
+        workshop_sync::github::Me::unread()
+    };
+    let mut queues = BTreeMap::new();
+    for f in &r.factories {
+        match program.queue_site(
+            TICKETS_AGENT,
+            &f.c.repo,
+            r.app.clone(),
+            r.github_api.as_deref(),
+            bot,
+        ) {
+            Ok((site, kept)) => {
+                queues.insert(
+                    f.c.repo.clone(),
+                    workshop_sync::github::QueueSite {
+                        site,
+                        kept: Some(kept),
+                        // Not read at the start: each sync asks again
+                        // until one reads it, quietly, and says it once read.
+                        me: me.clone(),
+                    },
+                );
+            }
+            Err(e) => {
+                eprintln!("industry-workshop: {}: the queue's site: {e}", f.c.name);
+                return ExitCode::from(78);
+            }
+        }
+    }
     // The workshop acts as the App, whose login is what GitHub says it is.
-    let login = match gh.login().await {
+    let login = match app_login(&r.app, r.github_api.clone()).await {
         Ok(l) => l,
         Err(e) => {
             eprintln!("industry-workshop: who the App is: {e}");
@@ -771,7 +863,7 @@ async fn serve(s: Serve) -> ExitCode {
         }
     };
     tokio::spawn(watch::keep_token(
-        Arc::clone(&gh),
+        Arc::clone(&sites_of),
         s.state.join("gh"),
         r.scrub.clone(),
         r.factories.iter().map(|f| f.c.repo.clone()).collect(),
@@ -782,7 +874,7 @@ async fn serve(s: Serve) -> ExitCode {
     match settings_repo(&s.repo) {
         Ok(repo) => {
             tokio::spawn(watch::keep_pull_token(
-                Arc::clone(&gh),
+                Arc::clone(&sites_of),
                 s.state.join(PULL_GH),
                 r.scrub.clone(),
                 repo,
@@ -797,7 +889,7 @@ async fn serve(s: Serve) -> ExitCode {
         match r.factories.first() {
             Some(f) => {
                 tokio::spawn(watch::keep_patrol_token(
-                    Arc::clone(&gh),
+                    Arc::clone(&sites_of),
                     s.state.join(PATROL_GH),
                     r.scrub.clone(),
                     f.c.repo.clone(),
@@ -881,6 +973,7 @@ async fn serve(s: Serve) -> ExitCode {
             gate: gate.clone(),
             project: project.clone(),
         }));
+        let queue = queues[&c.repo].clone();
         watched.push((
             Arc::new(Watched {
                 name: c.name,
@@ -893,6 +986,7 @@ async fn serve(s: Serve) -> ExitCode {
                 milestones,
                 login: login.clone(),
                 mcp,
+                queue,
                 ordering,
                 index,
                 of,
@@ -906,22 +1000,54 @@ async fn serve(s: Serve) -> ExitCode {
     if history.is_none() {
         app.history_off();
     }
-    app.sign_in_with(
-        Arc::new(
-            auth::Auth::new(
-                r.sites,
-                Arc::new(GitHubSignIn {
-                    web: r.web_flow.web,
-                    client_id: r.web_flow.client_id,
-                    client_secret: r.web_flow.client_secret,
-                    gh: Arc::clone(&gh),
-                }),
-            )
+    // The landing site and the chat's each start a GitHub sign-in, so each
+    // has a site of its own with its own callback; the people signed in
+    // are held once for those and the ticket pages' sites.
+    let people = github_client::ports::People::new();
+    let sign_in_origins = [r.sites.site(false), r.sites.site(true)];
+    let mut sign_in_sites = BTreeMap::new();
+    if let Some(home) = watched.first().map(|(w, _)| w.repo.clone()) {
+        for origin in sign_in_origins.into_iter().filter(|o| !o.is_empty()) {
+            // The link a browser is sent to is `https`, as the port's links
+            // are: a stand-in on plain http (a test's) trades the code, and
+            // the link names GitHub's own root.
+            let link_root = if r.web_flow.web.starts_with("https://") {
+                r.web_flow.web.clone()
+            } else {
+                "https://github.com".to_owned()
+            };
+            let client = github_client::ports::SignInClient {
+                web: link_root,
+                exchange: r.web_flow.web.clone(),
+                id: r.web_flow.client_id.clone(),
+                secret: tehas_ports::Secret::new(r.web_flow.client_secret.clone()),
+                callback: auth::callback(&origin),
+            };
+            match program.person_site(
+                TICKETS_AGENT,
+                &home,
+                r.app.clone(),
+                r.github_api.as_deref(),
+                bot,
+                &people,
+                Some(client),
+            ) {
+                Ok(site) => {
+                    sign_in_sites.insert(origin, site);
+                }
+                Err(e) => {
+                    eprintln!("industry-workshop: the sign-in's site: {e}");
+                    return ExitCode::from(78);
+                }
+            }
+        }
+    }
+    app.sign_in_with(Arc::new(
+        auth::Auth::new(r.sites)
             .with_factories(sites)
             .with_host_sites(r.workshop.url.is_some()),
-        ),
-        Arc::clone(&gh),
-    );
+    ));
+    app.sign_in_sites(sign_in_sites, people.clone());
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {
         app.wizard_with(w);
@@ -935,16 +1061,16 @@ async fn serve(s: Serve) -> ExitCode {
     }
     // Each factory's ticket pages read and press through tehas's ports, on
     // a site of its repository; the people signed in are held once for all.
-    let people = github_client::ports::People::new();
     let mut ticket_sites = BTreeMap::new();
     for (w, _) in &watched {
-        match github_client::ports::person_site(
+        match program.person_site(
             TICKETS_AGENT,
             &w.repo,
             r.app.clone(),
             r.github_api.as_deref(),
-            None,
+            bot,
             &people,
+            None,
         ) {
             Ok(site) => {
                 ticket_sites.insert(w.name.clone(), site);
@@ -953,6 +1079,37 @@ async fn serve(s: Serve) -> ExitCode {
                 eprintln!("industry-workshop: {}: the ticket pages' site: {e}", w.name);
                 return ExitCode::from(78);
             }
+        }
+    }
+    // The milestones of each managed factory: its pass through its queue's
+    // site, a person's press through its ticket pages' site (I4 slice 19).
+    let milestone_sites: BTreeMap<String, workshop_sync::milestones::Sites> = r
+        .milestones
+        .iter()
+        .filter_map(|m| {
+            let queue = queues.get(&m.repo)?.clone();
+            let person = ticket_sites.get(&m.factory).cloned();
+            Some((
+                m.factory.clone(),
+                workshop_sync::milestones::Sites { queue, person },
+            ))
+        })
+        .collect();
+    // Obeya's debug output is filed in its repository as the person, on a
+    // site of that repository with the same people (I4 slice 20b).
+    match program.person_site(
+        TICKETS_AGENT,
+        workshop::report::REPO,
+        r.app.clone(),
+        r.github_api.as_deref(),
+        bot,
+        &people,
+        None,
+    ) {
+        Ok(site) => app.keep_report_site(site),
+        Err(e) => {
+            eprintln!("industry-workshop: the debug report's site: {e}");
+            return ExitCode::from(78);
         }
     }
     app.keep_tickets(
@@ -1011,12 +1168,19 @@ async fn serve(s: Serve) -> ExitCode {
         );
     }
     app.set_known(r.known);
-    app.keep_milestones(r.milestones.clone(), Some(Arc::clone(&gh)));
+    app.keep_milestones(r.milestones.clone(), milestone_sites.clone());
     for setup in r.milestones {
+        let Some(sites) = milestone_sites.get(&setup.factory).cloned() else {
+            eprintln!(
+                "industry-workshop: {}: milestones: the factory has no queue's site",
+                setup.factory
+            );
+            continue;
+        };
         tokio::spawn(watch::keep_milestones(
             Arc::clone(&app),
             Arc::clone(&store),
-            Arc::clone(&gh),
+            sites,
             setup,
             s.state.clone(),
         ));
@@ -1031,12 +1195,10 @@ async fn serve(s: Serve) -> ExitCode {
         tokio::spawn(watch::keep_queue(
             Arc::clone(&app),
             Arc::clone(&store),
-            Arc::clone(&gh),
             Arc::clone(&w),
         ));
         tokio::spawn(watch::keep_achievements(
             Arc::clone(&app),
-            Arc::clone(&gh),
             history.clone(),
             w,
             r.scrub.clone(),

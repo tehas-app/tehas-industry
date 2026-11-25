@@ -79,7 +79,7 @@ pub(super) fn issue_path(n: u64) -> String {
 }
 
 /// The read before a mark, an unmark, a close or a reopen, and its answer.
-fn state_step(n: u64, answer: Heard) -> Step {
+pub(super) fn state_step(n: u64, answer: Heard) -> Step {
     step(
         body(&of_item("", STATE_FIELDS), &vars(Some(n), None)),
         answer,
@@ -125,7 +125,7 @@ fn open(n: u64) -> Heard {
     open_with(n, &[])
 }
 
-fn closed(n: u64) -> Heard {
+pub(super) fn closed(n: u64) -> Heard {
     ok(one(Issue::new(n).closed("COMPLETED", Vec::new()).json()))
 }
 
@@ -1232,8 +1232,6 @@ fn what_is_not_built_is_unsupported_with_no_request() {
         h.assign(&key(7), &tehas_ports::AccountId::new("1")),
         unsupported
     );
-    let target = tehas_ports::TargetId::new("3");
-    assert_eq!(h.set_target(&key(7), Some(&target)), unsupported);
     let new = tehas_ports::NewBlueprint {
         title: "t".to_owned(),
         body: tehas_ports::Body::Text("b".to_owned()),

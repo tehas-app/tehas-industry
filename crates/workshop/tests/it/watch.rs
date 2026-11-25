@@ -7,20 +7,14 @@ use mcp::FactoryTool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use settings::Tickets;
 use testing::TestDir;
-use testing::fake_github;
 use testing::fake_mcp;
 use tokio::sync::broadcast;
 use workshop::web::App;
-use workshop_sync::github::Gh;
 use workshop_sync::store::Store;
 use workshop_sync::watch::{self, Gate, Watched};
-
-/// A well-formed App key for the fake GitHub API: it checks the JWT's shape,
-/// not its signature.
-const FAKE_PEM: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 
 const FACTORY: &str = "acme-web";
 /// Workshop's App login as the settings name it; GitHub's events name it
@@ -147,18 +141,24 @@ pub(crate) async fn pass_on(app: &App, store: &Store, features: Vec<&'static str
         FactoryTool::Status.name(),
         json!({"status": "pass", "repo": "acme/acme-web", "cycles": []}),
     ));
-    let github = fake_github::start(fake_github::Script {
-        pages: serde_json::from_str(include_str!(
-            "../../../workshop-sync/tests/fixtures/ticket-pages.json"
-        ))
-        .unwrap(),
-        ..Default::default()
-    });
-    let gh = Gh::new(github_client::app::App {
-        id: 1,
-        pem: FAKE_PEM.to_owned(),
-    })
-    .with_api(&github.url);
+    let pages: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../workshop-sync/tests/fixtures/ticket-pages.json"
+    ))
+    .unwrap();
+    let world = tehas_ports::fake::World::new();
+    for page in &pages {
+        for issue in page["data"]["repository"]["issues"]["nodes"]
+            .as_array()
+            .unwrap()
+        {
+            crate::ports_fake::put(&world, issue);
+        }
+    }
+    let queue = workshop_sync::github::QueueSite {
+        site: Arc::new(tehas_ports::fake::FakeSite::new(&world)),
+        kept: None,
+        me: workshop_sync::github::Me::known(),
+    };
     let (ordering, _) = ordering(features);
     let watched = Watched {
         name: FACTORY.into(),
@@ -171,9 +171,10 @@ pub(crate) async fn pass_on(app: &App, store: &Store, features: Vec<&'static str
         milestones: settings::Milestones::Industry,
         login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
+        queue,
         ordering,
         index: 0,
         of: 1,
     };
-    watch::queue_pass(app, store, &gh, &watched).await.unwrap();
+    watch::queue_pass(app, store, &watched).await.unwrap();
 }

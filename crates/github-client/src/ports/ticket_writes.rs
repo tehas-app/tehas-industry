@@ -6,8 +6,9 @@
 //! `marker_write`), `mark`, `unmark`, `close`, `reopen`, `ensure_mark` and
 //! `prepare` here; `file` and `edit` in `edit_writes`; `set_kind`, the
 //! links (`wait_on`, `stop_waiting`, `add_part`, `remove_part`) and the
-//! targets (`new_target`, `edit_target`) in `link_writes` (slice 8b).
-//! `set_priority`, `assign` and `set_target` answer `Refused(Unsupported)`
+//! targets (`new_target`, `edit_target`) in `link_writes` (slice 8b), and
+//! a ticket's target (`set_target`) there too (slice 19).
+//! `set_priority` and `assign` answer `Refused(Unsupported)`
 //! after the actor's check, as slice 2 answers what is not built yet, with
 //! no request.
 //!
@@ -362,8 +363,8 @@ impl Items {
     /// its status first. None sends no body.
     ///
     /// Every write here goes out through this one, so slice 9's read cache
-    /// is told of each as `Client` tells its cache today
-    /// (github-client/src/lib.rs, the REST write and the mutation):
+    /// is told of each as 1.x's `Client` told its cache
+    /// (the REST write and the mutation, gone at I4 slice 23):
     /// `BoardCache::wrote(project)` here, by `board_cache::around`, the
     /// helper the code host's writes send through too, after the read
     /// before the write
@@ -872,7 +873,7 @@ impl TicketWrites for Items {
         self.writing(Grant::Factory, true, |me| me.target_changed(id, edit))
     }
 
-    fn set_target(&mut self, _key: &TicketKey, _target: Option<&TargetId>) -> Did {
-        self.not_built(Grant::Factory, true)
+    fn set_target(&mut self, key: &TicketKey, target: Option<&TargetId>) -> Did {
+        self.writing(Grant::Factory, true, |me| me.target_set(key, target))
     }
 }

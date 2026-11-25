@@ -1200,9 +1200,7 @@ fn every_code_host_read_fails_as_its_named_outcome_on_each_request() {
 fn every_read_not_built_yet_is_unsupported_with_no_request() {
     let p = played(Vec::new());
     let mut h = p.code_host(&ours());
-    let no = ChangeNo::new(1).unwrap();
     let answers = [
-        h.changed_files(no, ALL_MAX).map(|_| ()),
         h.changed(None).map(|_| ()),
         h.remote(tehas_ports::Access::Fetch).map(|_| ()),
     ];

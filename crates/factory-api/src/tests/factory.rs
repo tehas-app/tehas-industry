@@ -10,8 +10,8 @@ use std::task::{Context, Poll, Waker};
 
 use crate::factory::{
     AnswerAsk, Backend, Choice, Factory, OrderAsk, Output, api_args, drain_args, drain_wait_args,
-    limit_args, limit_clear_args, order_args, state_pack_args, state_unpack_args, status_args,
-    status_text_args, update_args,
+    limit_args, limit_clear_args, order_args, quote, state_pack_args, state_unpack_args,
+    status_args, status_text_args, update_args,
 };
 use crate::{
     ChatHost, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, history_all, refresh_pr_args,
@@ -97,6 +97,8 @@ fn each_read_runs_the_arguments_its_callers_built() {
     };
     assert_eq!(ran(now(f.api())), ["api", "--json"]);
     assert_eq!(ran(now(f.status())), ["status", "--json"]);
+    assert_eq!(ran(now(f.status_text())), ["status"]);
+    assert_eq!(ran(now(f.history())), ["history", "--json"]);
     assert_eq!(ran(now(f.limit())), ["limit", "--json"]);
     assert_eq!(ran(now(f.limit_clear())), ["limit", "clear"]);
     assert_eq!(ran(now(f.drain())), ["drain", "--json"]);
@@ -257,6 +259,8 @@ fn every_command_built_is_one_tehas_lists() {
     let f = Factory::new(&fake, "acme-web");
     now(f.api()).unwrap();
     now(f.status()).unwrap();
+    now(f.status_text()).unwrap();
+    now(f.history()).unwrap();
     now(f.limit()).unwrap();
     now(f.limit_clear()).unwrap();
     now(f.drain()).unwrap();
@@ -420,4 +424,60 @@ fn the_known_limit_states_refuse_one_industry_does_not_know() {
         KnownLimitState::try_from(LimitState::Unknown),
         Err(LimitState::Unknown)
     );
+}
+
+/// The one shell escaper of the workspace: provision's host steps and the
+/// ssh backends of fleet and millwright quote with it, and a quote that
+/// missed a case would only show on the machine.
+#[test]
+fn a_word_is_quoted_as_one_word() {
+    assert_eq!(quote("a"), "'a'");
+    assert_eq!(quote(""), "''");
+    assert_eq!(quote(r"a'b"), r"'a'\''b'");
+    // Nothing a shell would read as more than one word: no substitution, no
+    // split, no redirection survives the quoting.
+    for word in [
+        "$(x)",
+        "a b",
+        "a\nb",
+        "; rm -rf /",
+        "`id`",
+        "|cat",
+        "*",
+        "'']",
+    ] {
+        let q = quote(word);
+        assert!(q.starts_with('\'') && q.ends_with('\''), "{word}: {q}");
+        assert!(q.len() > word.len(), "{word}: {q}");
+        // Every quote inside is closed, escaped and reopened, so the word is
+        // never left outside a quoting.
+        assert!(
+            !q[1..q.len() - 1]
+                .split(r"'\''")
+                .any(|part| part.contains('\'')),
+            "{word}: {q}"
+        );
+    }
+}
+
+/// What a far side's shell makes of a quoted line: each word comes through
+/// as one argument, unchanged, whatever it holds.
+#[test]
+fn a_shell_reads_each_quoted_word_back_whole() {
+    let words = ["limit", "a'b ; $(id) `id` \"c\"\nnext line", "", "*"];
+    let line: Vec<String> = words.iter().map(|w| quote(w)).collect();
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("printf '%s\\0' {}", line.join(" ")))
+        .current_dir(std::env::temp_dir())
+        .output()
+        .expect("sh runs");
+    assert!(out.status.success());
+    let back: Vec<&str> = std::str::from_utf8(&out.stdout)
+        .unwrap()
+        .strip_suffix('\0')
+        .unwrap()
+        .split('\0')
+        .collect();
+    assert_eq!(back, words);
 }

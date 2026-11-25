@@ -1,5 +1,7 @@
 # Skills from other repositories
 
+> **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
+
 Date: 2026-11-05. Status: approved, built (issue #436). "As built" at the end
 says how the parts left to the builder were settled.
 

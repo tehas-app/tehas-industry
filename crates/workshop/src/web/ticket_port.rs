@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use github_client::ports::{self, WORKSHOP_PAGE};
 use tehas_ports::{
-    Actor, Applied, BoardAsk, ChangeStates, CommentId, Depth, HappenedKind, Item, Outcome,
+    Actor, Applied, BoardAsk, Caller, ChangeStates, CommentId, Depth, HappenedKind, Item, Outcome,
     PersonKey, Posted, Scope, Sent, Site, Step, StepPart, Unread, Window, WorkItem,
 };
 
@@ -60,11 +60,22 @@ pub fn person_key(login: &str) -> PersonKey {
 /// whole reads its notes cut (`Depth::Cut`), with `more`. Its history and
 /// marks are read as asked either way, so its state and presses stand.
 pub async fn work_item(site: &Arc<dyn Site>, n: u64) -> Result<Option<WorkItem>, Outcome> {
+    work_item_as(site, APP, WORKSHOP_PAGE, n).await
+}
+
+/// [`work_item`], read as `by` under `caller`: the wizard reads a ticket
+/// as the person who presses (I4 slice 20b).
+pub async fn work_item_as(
+    site: &Arc<dyn Site>,
+    by: Actor,
+    caller: Caller,
+    n: u64,
+) -> Result<Option<WorkItem>, Outcome> {
     let Some(key) = ticket_chat::key(n) else {
         return Ok(None);
     };
-    let got = ports::blocking(site, WORKSHOP_PAGE, move |h| {
-        let mut board = h.board(&APP)?;
+    let got = ports::blocking(site, caller, move |h| {
+        let mut board = h.board(&by)?;
         let mut ask = page_ask();
         let (mut no_changes, mut cut_notes) = (false, false);
         loop {
@@ -141,10 +152,21 @@ pub enum Pressed {
 
 /// Applies `step` to ticket `n` as the person whose key is `person`.
 pub async fn press(site: &Arc<dyn Site>, person: PersonKey, n: u64, step: Step) -> Pressed {
+    press_as(site, WORKSHOP_PAGE, person, n, step).await
+}
+
+/// [`press`], under `caller`.
+pub async fn press_as(
+    site: &Arc<dyn Site>,
+    caller: Caller,
+    person: PersonKey,
+    n: u64,
+    step: Step,
+) -> Pressed {
     let Some(key) = ticket_chat::key(n) else {
         return Pressed::Failed(Outcome::NotFound);
     };
-    let got = ports::blocking(site, WORKSHOP_PAGE, move |h| {
+    let got = ports::blocking(site, caller, move |h| {
         Ok(h.ticket_writes(&Actor::Person(person))?.apply(&key, &step))
     })
     .await;

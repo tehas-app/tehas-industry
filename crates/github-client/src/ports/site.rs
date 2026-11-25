@@ -39,7 +39,7 @@
 //! Each request is counted in the meter by caller, port and pool. Once
 //! GitHub says a holder's pool is spent, the site holds that holder's
 //! requests in the pool until the reset, answering `Spent` with no request,
-//! as `Client` holds them today.
+//! as 1.x's `Client` held them.
 //!
 //! A site wired with its trust domain's `Ledger` and `Notices`
 //! (`Options::health`, slice 13) keeps GitHub's health there too, through
@@ -51,6 +51,10 @@
 //!
 //! `Program` is what one program's sites share: the ledger, the notices
 //! and the factory's tokens; `Program::app_site` builds a site on them.
+//! Its sites of one App share one cell of that App's bot id (I4 slice 19):
+//! an id the program gives, or one `me` reads through any of them, is the
+//! id of every site of that App at once, and a site of another App never
+//! reads it.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -67,7 +71,7 @@ use tehas_ports::{
 };
 use tokio::runtime::Handle as Runtime;
 
-use super::board::Work;
+use super::board::{KeptReads, Work};
 use super::board_cache::{BoardCache, Steady};
 use super::health::{self, Watch};
 use super::issue_reads::Items;
@@ -106,11 +110,15 @@ pub(crate) struct Options {
     pub(crate) record: Option<Arc<Recorder>>,
     /// Answer from a recording, sending nothing.
     pub(crate) play: Option<Arc<Player>>,
-    /// The OAuth client a person signs in through.
-    pub(crate) sign_in_client: Option<String>,
+    /// The App's client a person signs in through, with where they sign
+    /// in and come back to. None: no one signs in on this site.
+    pub(crate) sign_in: Option<SignInClient>,
     /// The user id of the App's bot account, `<slug>[bot]`, as the program
     /// was given it. None: `Identity::me` reads it from GitHub.
     pub(crate) bot: Option<u64>,
+    /// The cell the site keeps that id in, shared with the program's other
+    /// sites of the same App. None: one of its own.
+    pub(crate) bot_cell: Option<BotCell>,
     /// The operator's own credential, as their command-line tool for
     /// GitHub is signed in, for `Actor::Operator`. None: that actor is
     /// `Refused(Unsupported)`.
@@ -118,6 +126,41 @@ pub(crate) struct Options {
     /// The ledger and the notices of the program's trust domain, with the
     /// clock the ledger reads. None: the site keeps its holds alone.
     pub(crate) health: Option<Health>,
+    /// The board cache the site shares with the program's other sites.
+    /// None: one of its own.
+    pub(crate) board_cache: Option<Arc<BoardCache>>,
+}
+
+/// The App's side of GitHub's web flow, for one site a person signs in on
+/// (I4 slice 20a): where people sign in (`https://github.com`), where the
+/// code is traded (the same root, or a test's stand-in), the App's client
+/// id and secret, and the callback on that site that GitHub sends them back
+/// to. One per site, so each web origin that starts a sign-in has its own.
+#[derive(Clone)]
+pub struct SignInClient {
+    /// Where people sign in, with no trailing `/`: an `https` root, as a
+    /// link the port gives always is.
+    pub web: String,
+    /// Where the code is traded for the token, with no trailing `/`.
+    pub exchange: String,
+    /// The App's client id.
+    pub id: String,
+    /// The App's client secret: sent in a code's exchange alone.
+    pub secret: Secret,
+    /// The whole URL GitHub sends the person back to.
+    pub callback: String,
+}
+
+// The secret is left out (rule 5).
+impl std::fmt::Debug for SignInClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignInClient")
+            .field("web", &self.web)
+            .field("exchange", &self.exchange)
+            .field("id", &self.id)
+            .field("callback", &self.callback)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a site keeps GitHub's health through: its trust domain's ledger,
@@ -142,10 +185,12 @@ impl Options {
             realms: vec![Realm::CodeHost, Realm::Tickets],
             record: None,
             play: None,
-            sign_in_client: None,
+            sign_in: None,
             bot: None,
+            bot_cell: None,
             operator: None,
             health: None,
+            board_cache: None,
         }
     }
 }
@@ -183,7 +228,7 @@ pub fn app_site(
 /// token of the factory's is minted, and no person signs in. `api` is
 /// GitHub's API root, or a stand-in's in tests. Built on the program's
 /// runtime, which drives its requests.
-pub fn operator_site(
+pub(crate) fn operator_site(
     agent: &'static str,
     repo: &str,
     token: Secret,
@@ -334,6 +379,13 @@ impl std::fmt::Debug for People {
 pub struct Program {
     health: Health,
     tokens: Arc<dyn TokenStore>,
+    /// The cell of each App's bot id, by the App's id: every site the
+    /// program builds for that App holds the same one.
+    bots: Mutex<HashMap<u64, BotCell>>,
+    /// The board cache every site of the program shares, so a write
+    /// through one (a person's press) drops what another (the sync) kept
+    /// of the same project: its keys hold the project and the reader.
+    board_cache: Arc<BoardCache>,
 }
 
 impl Program {
@@ -348,6 +400,8 @@ impl Program {
                 clock,
             },
             tokens: Arc::new(Tokens::new()),
+            bots: Mutex::default(),
+            board_cache: Arc::new(BoardCache::new(Arc::new(Steady::new()))),
         }
     }
 
@@ -377,12 +431,98 @@ impl Program {
             options.api = api.to_owned();
         }
         options.bot = bot;
-        options.tokens = Arc::clone(&self.tokens);
-        options.health = Some(self.health.clone());
-        let site = GitHub::new(options)?;
+        let site = self.site_of(options)?;
         let covers = Covers::Site(site.shared.site.clone());
         let site: Arc<dyn Site> = site;
         Ok((site, covers))
+    }
+
+    /// The site of `repo` for the workshop's sync, as `app_site` builds
+    /// it, and its `KeptReads`, the reuse of a recent read of the open
+    /// work (I4 slice 18).
+    pub fn queue_site(
+        &self,
+        agent: &'static str,
+        repo: &str,
+        app: App,
+        api: Option<&str>,
+        bot: Option<u64>,
+    ) -> Result<(Arc<dyn Site>, KeptReads), String> {
+        let keyring = Arc::new(Keyring::new(|_: &PersonKey, _: Option<&str>| {}));
+        let mut options = Options::new(agent, repo, keyring);
+        options.app = Some(app);
+        if let Some(api) = api {
+            options.api = api.to_owned();
+        }
+        options.bot = bot;
+        let site = self.site_of(options)?;
+        let kept = KeptReads::new(Arc::clone(&site));
+        let site: Arc<dyn Site> = site;
+        Ok((site, kept))
+    }
+
+    /// The site of `repo` for a program that acts as the App and as the
+    /// people signed in to it, as `person_site` builds it, wired to the
+    /// program's ledger, notices, tokens and board cache (I4 slice 18).
+    /// With `sign_in`, a person signs in on it: `Identity::sign_in_link`
+    /// and `signed_in` go through that client (I4 slice 20a).
+    #[allow(clippy::too_many_arguments)]
+    pub fn person_site(
+        &self,
+        agent: &'static str,
+        repo: &str,
+        app: App,
+        api: Option<&str>,
+        bot: Option<u64>,
+        people: &People,
+        sign_in: Option<SignInClient>,
+    ) -> Result<Arc<dyn Site>, String> {
+        let site: Arc<dyn Site> =
+            self.person_github(agent, repo, app, api, bot, people, sign_in)?;
+        Ok(site)
+    }
+
+    /// [`Program::person_site`], as the adapter's own type.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn person_github(
+        &self,
+        agent: &'static str,
+        repo: &str,
+        app: App,
+        api: Option<&str>,
+        bot: Option<u64>,
+        people: &People,
+        sign_in: Option<SignInClient>,
+    ) -> Result<Arc<GitHub>, String> {
+        let mut options = Options::new(agent, repo, Arc::clone(&people.keyring));
+        options.app = Some(app);
+        if let Some(api) = api {
+            options.api = api.to_owned();
+        }
+        options.bot = bot;
+        options.sign_in = sign_in;
+        self.site_of(options)
+    }
+
+    /// The site of `options` on what the program's sites share: with an
+    /// App, that App's one cell of its bot id.
+    pub(crate) fn site_of(&self, mut options: Options) -> Result<Arc<GitHub>, String> {
+        options.tokens = Arc::clone(&self.tokens);
+        options.health = Some(self.health.clone());
+        options.board_cache = Some(Arc::clone(&self.board_cache));
+        if let Some(app) = &options.app {
+            let mut bots = lock(&self.bots);
+            options.bot_cell = Some(Arc::clone(bots.entry(app.id).or_default()));
+        }
+        GitHub::new(options)
+    }
+}
+
+#[cfg(test)]
+impl Program {
+    /// The board cache the program's sites share.
+    pub(crate) fn board_cache(&self) -> &Arc<BoardCache> {
+        &self.board_cache
     }
 }
 
@@ -396,6 +536,9 @@ fn host_of(api: &str) -> HostId {
         other => HostId::new(other),
     }
 }
+
+/// The user id of the App's bot account, as one or more sites hold it.
+pub(crate) type BotCell = Arc<Mutex<Option<u64>>>;
 
 /// Calls and points by caller, port and pool.
 type Meter = HashMap<(Caller, PortName, Pool), (u32, u32)>;
@@ -421,12 +564,13 @@ pub(crate) struct Shared {
     pub(crate) keyring: Arc<Keyring>,
     pub(crate) wire: Wire,
     pub(crate) pass: Duration,
-    pub(crate) sign_in_client: Option<String>,
+    pub(crate) sign_in: Option<SignInClient>,
     /// What the board keeps between reads, which every write of the site
     /// tells (slice 9): one per site, shared by its views and handles.
     pub(crate) board_cache: Arc<BoardCache>,
-    /// The user id of the App's bot account: given, or read by `me`.
-    bot: Mutex<Option<u64>>,
+    /// The user id of the App's bot account: given, or read by `me`. The
+    /// program's sites of one App share it.
+    bot: BotCell,
     /// The operator's credential, for `Actor::Operator`.
     operator: Option<Secret>,
     meter: Mutex<Meter>,
@@ -438,6 +582,20 @@ pub(crate) struct Shared {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The cell a site keeps its bot id in: the program's, or one of its own,
+/// holding `given` unless it holds an id already. An id a cell holds is
+/// never replaced: not by a read, and not by a later site's setting.
+fn bot_cell(cell: Option<BotCell>, given: Option<u64>) -> BotCell {
+    let cell = cell.unwrap_or_default();
+    if let Some(id) = given.filter(|id| *id != 0) {
+        let mut held = lock(&cell);
+        if held.is_none_or(|known| known == 0) {
+            *held = Some(id);
+        }
+    }
+    cell
 }
 
 impl GitHub {
@@ -492,9 +650,11 @@ impl GitHub {
             keyring: options.keyring,
             wire,
             pass: options.pass,
-            sign_in_client: options.sign_in_client,
-            board_cache: Arc::new(BoardCache::new(Arc::new(Steady::new()))),
-            bot: Mutex::new(options.bot),
+            sign_in: options.sign_in,
+            board_cache: options
+                .board_cache
+                .unwrap_or_else(|| Arc::new(BoardCache::new(Arc::new(Steady::new())))),
+            bot: bot_cell(options.bot_cell, options.bot),
             operator: options.operator,
             meter: Mutex::default(),
             holds: Mutex::default(),
@@ -870,6 +1030,10 @@ impl Handle {
     pub(crate) fn exchange(&mut self, asked: Asked, ask: Ask, holder: &Holder) -> Got<Answer> {
         // The deadline answers before a hold: a call past it is a timeout.
         self.within()?;
+        // The site's own holds are read against the wall clock in process,
+        // not an injected clock: each is a reset time GitHub gave, in wall
+        // clock seconds, kept for this site alone. The ledger's watch,
+        // which other programs share, takes its clock when it is made.
         let now = net::now();
         let pools = asked.pools();
         if let Some((pool, until)) = self.shared.held(holder, pools, now) {

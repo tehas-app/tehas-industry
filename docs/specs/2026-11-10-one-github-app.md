@@ -1,5 +1,7 @@
 # One GitHub App per industry
 
+> **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
+
 Design, 2026-11-10. Owner decisions from the conversation of that day are
 marked **(owner)**; calls made while writing are marked **(call)**.
 
