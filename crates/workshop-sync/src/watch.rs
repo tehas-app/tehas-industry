@@ -468,6 +468,13 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     let kept = r.view.clone();
     let held = held_says(&r.held, &r.skipped);
     app.board().open_read(&f.name, r.open);
+    app.board().left_out_read(
+        &f.name,
+        r.unread
+            .iter()
+            .map(|(n, o)| (*n, github::outcome_clause(o)))
+            .collect(),
+    );
     app.board().held_read(&f.name, held.clone());
     app.synced(&f.name, r.view, r.next, r.read_at).await?;
     app.board().line_read(&f.name, r.created, r.running);

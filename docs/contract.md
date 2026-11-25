@@ -187,6 +187,32 @@ the label's name, with `kind` `phase` (from 2.0.0, tehas-obeya#124).
 `phase` is left out for every other kind. `says` is for a person and is
 not parsed.
 
+**What an answer left out.** `GET /obeya/f/<f>/tickets` and `GET
+/obeya/f/<f>/releases` show the open tickets the last sync read. A ticket
+whose read failed (one closed by more than five open pull requests, or
+one whose answer could not be read) is no row of either, and from 2.0.0
+both answers list it in a top-level `left_out`: `[{"issue": <n>, "why":
+"<words>"}]`. The key is absent when the sync left nothing out, so an
+answer that leaves nothing out is as it was. It is not a row's `unread`,
+which is reserved (see "Reserved for a later 2.x release"). Three things
+hold:
+
+- `why` is plain words for a person, the sync's own for how the read
+  failed (`workshop_sync::github::outcome_clause`, for example `more than
+  the read takes`). It carries no token, path, link or code, and it is
+  not parsed. `queue_ports.rs`
+  (`the_words_of_a_failed_read_carry_no_token_path_or_link`) holds it for
+  every way a read can fail.
+- Each `issue` is listed once, in ascending order, and never also as a
+  row of the same answer: a row of `tickets`, or a ticket or a pin of a
+  unit on the board. `obeya_routes.rs`
+  (`a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers`)
+  holds it on both routes.
+- `GET /obeya/f/<f>/queue` is unchanged, `held[].unread` with it:
+  `queue.json` is byte for byte as before.
+
+The samples are `tickets.left-out.json` and `releases.left-out.json`.
+
 **Chat items.** The items of a ticket's `chat` on `/obeya/*` (the
 person's own chat with the ticket assistant among them), and the lines of
 the wizard's chat, follow one rule. A chat item always carries `text`, a
@@ -242,14 +268,15 @@ its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
 industry at 9e2458b0 (50 `.json` files and `events.sse`), and the six it
 asked for, recorded with this rule (`report.can.json`,
 `report.can.false.json`, `report.json`, `report.refused.json`,
-`releases.unplanned.json`, `skills.missing.json`): 57 in all. Seven more
+`releases.unplanned.json`, `skills.missing.json`): 57 in all. Nine more
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.pending.refused.json`, `act.reply.json` and
 `ticket.stopped.json`, two of a ticket in a plugin's phase,
-`ticket.phase.json` and `tickets.phase.json`, and
+`ticket.phase.json` and `tickets.phase.json`,
 `ticket.changes-unread.json`, a ticket whose closing changes did not
-read. A recorded-only sample becomes public by the same rule, once Obeya
-pins it. `events.envelopes.sse`, the stream with industry's
+read, and two of tickets the sync left out, `tickets.left-out.json`
+and `releases.left-out.json`. A recorded-only sample becomes public
+by the same rule, once Obeya pins it. `events.envelopes.sse`, the stream with industry's
 events, is public from 2.0.0, agreed in tehas-obeya#102. The five samples
 of the answer press below
 (`act.answer.*.json`) are public from 2.0.0, agreed in
@@ -297,6 +324,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `release.json` | 200 | `ok`, `said`, `version`, `pull` | public, in the MANIFEST |
 | `release.refused.json` | 409 | `error` | public, in the MANIFEST |
 | `releases.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
+| `releases.left-out.json` | 200 | `slots`, `basis`, `left_out`, `generatedAt`, `release` | recorded only: two open tickets the last sync could not read, in `left_out` with why ("What an answer left out") |
 | `releases.prepared.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
 | `releases.rolling.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
 | `releases.unplanned.json` | 404 | `error` | public, recorded by this change |
@@ -322,6 +350,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `ticket.phase.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a ticket in a plugin's phase, kind `phase` and its label's name in `state.phase` (tehas-obeya#124) |
 | `ticket.stopped.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a stopped ticket and its `stop.answers` (#1562) |
 | `tickets.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
+| `tickets.left-out.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets`, `left_out` | recorded only: two open tickets the last sync could not read, in `left_out` with why ("What an answer left out") |
 | `tickets.phase.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | recorded only: a row in a plugin's phase, with `state.phase` (tehas-obeya#124) |
 | `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
 | `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
@@ -2090,6 +2119,19 @@ target outside the App's grant, and `skills/millwright-audit/patrol.md`
 with the millwright-audit skill's patrol step. No `factory-api` item
 changes, so the end-to-end tests are not affected. The distinctive names
 are in `retired.names`.
+
+### The tickets and releases answers say what they left out
+
+An open ticket whose read failed was left out of Obeya's tickets and
+releases answers with nothing said, so Obeya's board could not tell a
+ticket it did not read from one that is not there. From 2.0.0 both
+answers list such a ticket in `left_out`, with why (see "What an answer
+left out" under "Obeya's answers"). Only added: an answer that leaves
+nothing out is as it was.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `left_out` on `GET /obeya/f/<f>/tickets` and `GET /obeya/f/<f>/releases`: `[{"issue", "why"}]`, each open ticket the last sync could not read, once, by number, never also a row; absent when there is none. `GET /obeya/f/<f>/queue` and its `held[].unread` are unchanged | field of an Obeya answer | Obeya's board, which today cannot tell a ticket the sync did not read from one that is not there. A reader that does not know the field ignores it. No `factory-api` item changes, so the end-to-end tests are not affected |
 
 ### Decided, and not made yet
 

@@ -60,6 +60,8 @@ struct Plans {
     view: View,
     board: release::Board,
     chosen: BTreeMap<u64, u64>,
+    /// The open tickets the last sync could not read, with why.
+    left_out: BTreeMap<u64, String>,
     read_at: Option<i64>,
 }
 
@@ -381,7 +383,8 @@ impl App {
 
     /// `GET .../tickets`: every open ticket as the last sync read it, with
     /// its state, no GitHub call. Before the first sync the list is empty
-    /// and `generatedAt` null: unread, never guessed.
+    /// and `generatedAt` null: unread, never guessed. An open ticket the
+    /// sync could not read is no row: `left_out` lists it, with why.
     ///
     /// Whether an ask is answered takes the commenters' write access as
     /// last read; one not read yet counts as not answering, and is read in
@@ -444,16 +447,21 @@ impl App {
             Some(_) => read_of(s.read_at),
             None => (Value::Null, Value::Null),
         };
-        json_answer(
-            StatusCode::OK,
-            &json!({
-                "factory": f,
-                "managed": managed,
-                "generatedAt": generated,
-                "age": age,
-                "tickets": tickets,
-            }),
-        )
+        let left = match &s.view {
+            Some(_) => rules::left_out(&s.left_out, |n| s.open.contains_key(&n)),
+            None => Vec::new(),
+        };
+        let mut v = json!({
+            "factory": f,
+            "managed": managed,
+            "generatedAt": generated,
+            "age": age,
+            "tickets": tickets,
+        });
+        if !left.is_empty() {
+            v["left_out"] = json!(left);
+        }
+        json_answer(StatusCode::OK, &v)
     }
 
     /// `POST .../queue`: a move in the work order as the person, as a drag on
@@ -609,6 +617,7 @@ impl App {
             view,
             board,
             chosen,
+            left_out: s.left_out.clone(),
             read_at: s.read_at,
         })
     }
@@ -628,7 +637,7 @@ impl App {
             Ok(o) => queue::reconcile(&o, &p.view),
             Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
         };
-        let mut v = rules::board_json(&p.board, &p.r, &p.view, &order, &p.chosen);
+        let mut v = rules::board_json(&p.board, &p.r, &p.view, &order, &p.chosen, &p.left_out);
         v["generatedAt"] = read_of(p.read_at).0;
         v["release"] = match self.offers(f) {
             Ok(o) => self.offers_json(f, &o).await,

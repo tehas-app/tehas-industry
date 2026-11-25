@@ -131,6 +131,15 @@ impl Board {
         }
     }
 
+    /// The open tickets the last sync of `factory` could not read, each
+    /// with why in a person's words, which Obeya's tickets and releases
+    /// answers list as `left_out`.
+    pub fn left_out_read(&self, factory: &str, left_out: BTreeMap<u64, String>) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).left_out = left_out;
+        }
+    }
+
     /// What the overlap hold kept out of `factory`'s start order on its
     /// last sync, each issue with why, for the queue's page. The next
     /// [`crate::watch::Hub::synced`] sends it.
@@ -361,6 +370,10 @@ pub struct Synced {
     /// Each open issue as the last sync read it: a ticket page's first view
     /// is built from it with no call to GitHub.
     pub open: BTreeMap<u64, tehas_ports::WorkItem>,
+    /// Each open issue the last sync could not read, with why in a
+    /// person's words (`github::outcome_clause`): in no view and not in
+    /// `open`. Obeya's answers list them as `left_out`.
+    pub left_out: BTreeMap<u64, String>,
     /// When the sync under way began its read, and when the one that gave
     /// `view` began: what the milestones pass changed after it is not in
     /// `view`.

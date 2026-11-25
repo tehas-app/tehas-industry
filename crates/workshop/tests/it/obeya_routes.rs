@@ -1799,6 +1799,123 @@ async fn the_releases_board_shows_current_next_and_the_backlog() {
     assert!(body["generatedAt"].is_string());
 }
 
+/// A rig whose last sync could not read two open tickets: #440, closed by
+/// more than five open pull requests (`Unread(Cut)`), and #441, whose
+/// answer did not parse. Each is kept with the sync's own words for it.
+async fn rig_left_out() -> Rig {
+    let r = rig().await;
+    let says = |o: tehas_ports::Outcome| workshop_sync::github::outcome_clause(&o);
+    r.app.board().left_out_read(
+        FACTORY,
+        BTreeMap::from([
+            (
+                440,
+                says(tehas_ports::Outcome::Unread(tehas_ports::Unread::Cut)),
+            ),
+            (
+                441,
+                says(tehas_ports::Outcome::Unread(tehas_ports::Unread::Malformed)),
+            ),
+        ]),
+    );
+    r
+}
+
+/// The issues an answer lists as `left_out`, checked: each once, ascending,
+/// with words, and none of them also a row of the same answer.
+fn left_out_of(body: &Value, rows: &BTreeSet<u64>) -> Vec<(u64, String)> {
+    let listed: Vec<(u64, String)> = body["left_out"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no left_out list: {body}"))
+        .iter()
+        .map(|u| {
+            (
+                u["issue"].as_u64().unwrap(),
+                u["why"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let numbers: Vec<u64> = listed.iter().map(|(n, _)| *n).collect();
+    assert!(numbers.windows(2).all(|w| w[0] < w[1]), "{body}");
+    for (n, why) in &listed {
+        assert!(!rows.contains(n), "#{n} is both a row and left out: {body}");
+        assert!(!why.is_empty() && !why.contains('/'), "{why}");
+    }
+    listed
+}
+
+/// Every issue an answer of the releases board shows: its units' tickets
+/// and pins.
+fn board_rows(body: &Value) -> BTreeSet<u64> {
+    let mut rows = BTreeSet::new();
+    for slot in body["slots"].as_array().unwrap() {
+        for unit in slot["units"].as_array().unwrap() {
+            for t in unit["tickets"].as_array().unwrap() {
+                rows.insert(t["issue"].as_u64().unwrap());
+            }
+            for key in ["epic", "issue"] {
+                if let Some(n) = unit["pin"][key].as_u64() {
+                    rows.insert(n);
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// A ticket the sync could not read never just vanishes: the tickets and
+/// the releases answers list it under `left_out`, with the sync's words, and
+/// never also as a row. A read that left nothing out has no `left_out`.
+#[tokio::test]
+async fn a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (_, tickets) = r.obeya(&session, "GET", "tickets", None).await;
+    assert!(tickets.get("left_out").is_none(), "{tickets}");
+    let (_, releases) = r.obeya(&session, "GET", "releases", None).await;
+    assert!(releases.get("left_out").is_none(), "{releases}");
+
+    let r = rig_left_out().await;
+    let session = r.session().await;
+    let want = [
+        (440, "more than the read takes".to_owned()),
+        (441, "GitHub's answer could not be read".to_owned()),
+    ];
+    let (status, tickets) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "{tickets}");
+    let rows: BTreeSet<u64> = tickets["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["issue"].as_u64().unwrap())
+        .collect();
+    assert!(!rows.is_empty(), "{tickets}");
+    assert_eq!(left_out_of(&tickets, &rows), want);
+    let (status, releases) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(status, 200, "{releases}");
+    let rows = board_rows(&releases);
+    assert!(!rows.is_empty(), "{releases}");
+    assert_eq!(left_out_of(&releases, &rows), want);
+
+    // One that is a row is never also listed as left out.
+    let mut left = BTreeMap::from(want.clone());
+    left.insert(431, "more than the read takes".to_owned());
+    r.app.board().left_out_read(FACTORY, left);
+    let (_, tickets) = r.obeya(&session, "GET", "tickets", None).await;
+    let rows: BTreeSet<u64> = tickets["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["issue"].as_u64().unwrap())
+        .collect();
+    assert!(rows.contains(&431), "{tickets}");
+    assert_eq!(left_out_of(&tickets, &rows), want);
+    let (_, releases) = r.obeya(&session, "GET", "releases", None).await;
+    let rows = board_rows(&releases);
+    assert!(rows.contains(&431), "{releases}");
+    assert_eq!(left_out_of(&releases, &rows), want);
+}
+
 #[tokio::test]
 async fn auto_release_is_planned_then_applied_on_the_same_board_only() {
     let r = rig().await;
@@ -4360,6 +4477,14 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("tickets.unread.json", answer(status, body));
     let (status, body) = r.obeya(&session, "GET", "releases", None).await;
     samples::check("releases.unread.json", answer(status, body));
+
+    // The last sync could not read two open tickets: both answers say so.
+    let r = rig_left_out().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    samples::check("tickets.left-out.json", answer(status, body));
+    let (status, body) = r.obeya(&session, "GET", "releases", None).await;
+    samples::check("releases.left-out.json", answer(status, body));
 
     // A person who may not read the factory's repository.
     let r = rig().await;

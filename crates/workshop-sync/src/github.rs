@@ -994,9 +994,10 @@ pub struct SyncReport {
     /// Each open ticket as read, by number: a ticket page paints first from
     /// it, before it reads the ticket again.
     pub open: BTreeMap<u64, WorkItem>,
-    /// Each open ticket whose read failed, with why: it is in no view, and
-    /// keeps its kept state (never read as closed).
-    pub unread: BTreeMap<u64, String>,
+    /// Each open ticket whose read failed, with how: it is in no view, and
+    /// keeps its kept state (never read as closed). [`outcome_clause`] says
+    /// it to a person.
+    pub unread: BTreeMap<u64, Outcome>,
     /// The answer the sync read, which the fields pass reads too.
     pub work: Arc<OpenWork>,
     /// When the read of `work` began, in Unix seconds: a kept read's own
@@ -1566,10 +1567,6 @@ pub async fn sync(
     let created = items
         .iter()
         .filter_map(|i| Some((number(i)?, created(i))))
-        .collect();
-    let unread = unread
-        .into_iter()
-        .map(|(n, o)| (n, outcome_says(&format!("#{n} could not be read"), &o)))
         .collect();
     let open = items
         .into_iter()

@@ -394,16 +394,41 @@ fn ticket_title(view: &View, n: u64) -> String {
         .unwrap_or_default()
 }
 
+/// An open ticket an answer leaves out because the last sync could not
+/// read it, with why in a person's words (`github::outcome_clause`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftOut {
+    pub issue: u64,
+    pub why: String,
+}
+
+/// The tickets of `unread` an answer lists as `left_out`, by issue number,
+/// each once: one the answer `shows` as a row is not listed, so no ticket is
+/// both.
+pub fn left_out(unread: &BTreeMap<u64, String>, shows: impl Fn(u64) -> bool) -> Vec<LeftOut> {
+    unread
+        .iter()
+        .filter(|(n, _)| !shows(**n))
+        .map(|(n, why)| LeftOut {
+            issue: *n,
+            why: why.clone(),
+        })
+        .collect()
+}
+
 /// The board as Obeya draws it: each slot, current, next and the backlog,
 /// with its milestone (none for current before the first release), its
 /// load and its cap (next's alone), and its units with their tickets.
 /// `chosen` is each issue's last milestone a person put it in, by number.
+/// The open tickets the last sync could not read (`unread`, with why) are
+/// listed as `left_out`, a key absent when there are none.
 pub fn board_json(
     board: &Board,
     r: &Releases,
     view: &View,
     order: &Order,
     chosen: &BTreeMap<u64, u64>,
+    unread: &BTreeMap<u64, String>,
 ) -> Value {
     let slots: Vec<Value> = Slot::ALL
         .into_iter()
@@ -452,10 +477,25 @@ pub fn board_json(
             })
         })
         .collect();
-    json!({
+    let mut v = json!({
         "slots": slots,
         "basis": release::basis(board),
-    })
+    });
+    let shown: BTreeSet<u64> = Slot::ALL
+        .into_iter()
+        .flat_map(|s| board.get(s))
+        .flat_map(|u| {
+            let head = match u.pin {
+                Pin::Epic(e) | Pin::Issue(e) => e,
+            };
+            u.tickets.iter().map(|t| t.issue).chain([head])
+        })
+        .collect();
+    let left = left_out(unread, |n| shown.contains(&n));
+    if !left.is_empty() {
+        v["left_out"] = json!(left);
+    }
+    v
 }
 
 /// The unit a person's pin moves: an epic's part or the epic named by its
