@@ -12,7 +12,7 @@ use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 use serde_json::json;
-use service_containers::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
+use service_containers::wizard::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS, sandbox_holds};
 use service_containers::workshop::Stop;
 
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
@@ -852,4 +852,20 @@ fn a_failed_apply_fails_the_run_and_touches_no_factory() {
     );
     assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
     assert_eq!(f.factory_lines(), Vec::<String>::new());
+}
+
+#[test]
+fn sandbox_holds_only_on_all_that_it_reads() {
+    assert!(sandbox_holds(SANDBOXED));
+    assert!(!sandbox_holds(""));
+    assert!(!sandbox_holds("NoNewPrivs:\t1\n"));
+    assert!(!sandbox_holds(
+        "NoNewPrivs:\t0\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n"
+    ));
+    assert!(!sandbox_holds(
+        "NoNewPrivs:\t1\nCapEff:\t0000000000000400\nCapBnd:\t0000000000000000\n"
+    ));
+    assert!(!sandbox_holds(
+        "NoNewPrivs:\t1\nCapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\n"
+    ));
 }

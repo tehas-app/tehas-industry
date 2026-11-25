@@ -640,10 +640,7 @@ fn running<R: Runner>(r: &R) -> bool {
 /// the wizard's is. One that does not hold is stopped and kept off.
 fn check_sandbox<R: Runner>(r: &R, say: &mut impl FnMut(&str)) -> Result<(), String> {
     let status = asked(r, "incus", &exec_in(CONTAINER, &["sh", "-c", STATUS_SH]));
-    if status
-        .as_deref()
-        .is_some_and(crate::concierge::sandbox_holds)
-    {
+    if status.as_deref().is_some_and(crate::wizard::sandbox_holds) {
         return Ok(());
     }
     run_steps(r, &[turn_off()], say)?;
