@@ -15,7 +15,7 @@ on:
     # labeled: adding express-lane starts a run on the speed lane.
     types: [opened, synchronize, reopened, labeled]
   push:
-    branches: [main]
+    branches: [main, v2.1]
 permissions:
   contents: read
 # A new push to a pull request cancels the run it supersedes. Runs on main are
