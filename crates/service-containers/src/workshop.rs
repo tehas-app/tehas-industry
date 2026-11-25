@@ -895,6 +895,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
             ),
         ]),
     ));
+    steps.extend(patrol_left(c.bin));
     for p in PROGRAMS {
         steps.extend(push_program(CONTAINER, c.bin, p));
     }
@@ -1037,6 +1038,38 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
         }),
     ]);
     steps
+}
+
+/// What 1.x's night guard left, which 2.0 has no use for: in the container
+/// its sudoers rule, then `industry-patrol` and the patrol's token
+/// directory, and on the host the program and the `.prev` an upgrade kept of
+/// it. The container's scan user and its folder stay; they own nothing the
+/// workshop reads.
+fn patrol_left(bin: &Path) -> [Step; 2] {
+    let at = bin.join("industry-patrol");
+    [
+        incus(
+            "take away 1.x's industry-patrol and its sudoers rule",
+            exec(&[
+                "rm",
+                "-rf",
+                "--",
+                "/etc/sudoers.d/industry-patrol",
+                "/usr/local/bin/industry-patrol",
+                &format!("{STATE}/patrol-gh"),
+            ]),
+        ),
+        Step::new(
+            "take away 1.x's industry-patrol on the host",
+            "rm",
+            strings(&[
+                "-f",
+                "--",
+                &at.display().to_string(),
+                &format!("{}.prev", at.display()),
+            ]),
+        ),
+    ]
 }
 
 /// The digest of everything [`workshop_steps`] writes after the gate's key: the

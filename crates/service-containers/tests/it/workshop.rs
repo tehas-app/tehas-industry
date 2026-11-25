@@ -677,6 +677,39 @@ fn a_missing_applied_file_applies_everything() {
     );
 }
 
+/// What 1.x's patrol left goes, as root: in the container its sudoers rule
+/// first, then `industry-patrol` and the patrol's token directory, and on
+/// the host the program and the `.prev` an upgrade kept of it. Nothing
+/// pushes `industry-patrol` any more.
+#[test]
+fn what_the_patrol_left_is_taken_away() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let container = position(
+        &ran,
+        "exec workshop -- rm -rf -- /etc/sudoers.d/industry-patrol \
+         /usr/local/bin/industry-patrol /var/lib/industry-workshop/patrol-gh",
+    );
+    assert!(
+        ran[container].ends_with("/var/lib/industry-workshop/patrol-gh"),
+        "{}",
+        ran[container]
+    );
+    let bin = w.l.bin().join("industry-patrol").display().to_string();
+    assert!(
+        ran.contains(&format!("rm -f -- {bin} {bin}.prev")),
+        "{ran:#?}"
+    );
+    assert!(
+        !ran.iter().any(|l| l.contains(".industry-patrol.new")),
+        "{ran:#?}"
+    );
+}
+
 /// A live container whose applied digest cannot be read: the run must stop
 /// before it writes anything, not take it as nothing applied.
 fn unreadable(f: &Fake, w: &World) -> String {

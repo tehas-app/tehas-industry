@@ -35,7 +35,8 @@ in the settings repository before the upgrade.
    longer ships `industry-patrol`, and 1.0.0's `industry upgrade` and
    `industry bootstrap` install every program 1.0.0's release named. 1.0.1's
    leave a program the new release lacks as it is (#1750, on
-   `release/1.0.x`). v2.0.0-alpha.1 still shipped it, so a 1.0.0 host could
+   `release/1.0.x`), and 2.0's `workshop create` then takes
+   `industry-patrol` away ("What the upgrade removes"). v2.0.0-alpha.1 still shipped it, so a 1.0.0 host could
    take alpha.1. `industry factory upgrade --tag` is the same in 1.0.0 and
    1.0.1, so the steps below are the same on either.
 
@@ -242,9 +243,21 @@ sudo industry secrets unset INDUSTRY_CHAT_APP_KEY --factory acme-web
 The night guard's patrol. 2.0 ships no `industry-patrol`, and no patrol
 runs until tehas-plugin-guard's dependency advisories in 2.1. `workshop
 create`, which the upgrade runs, no longer pushes `industry-patrol` into
-the workshop's container or makes its scan user, folder and sudoers rule.
-The millwright's memory keeps its 1.x patrol rows, and nothing writes new
-ones.
+the workshop's container or makes its scan user, folder and sudoers rule,
+and it removes what 1.x left:
+
+- In the workshop's container, `/usr/local/bin/industry-patrol`, its
+  sudoers rule `/etc/sudoers.d/industry-patrol` and the patrol's token
+  directory `/var/lib/industry-workshop/patrol-gh`. The `patrol-scan`
+  user and `/var/lib/industry-patrol` stay; they own nothing the workshop
+  reads.
+- On the host, `/usr/local/bin/industry-patrol` and the
+  `industry-patrol.prev` an upgrade kept beside it.
+
+A host without the workshop runs no `workshop create`, so its copies stay
+until you remove them: `sudo rm -f /usr/local/bin/industry-patrol
+/usr/local/bin/industry-patrol.prev`. The millwright's memory keeps its 1.x
+patrol rows, and nothing writes new ones.
 
 ### What 2.0 ignores
 
