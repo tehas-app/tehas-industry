@@ -568,6 +568,50 @@ fn a_trait_lesson_stores_its_trait() {
 }
 
 #[test]
+fn the_vocabulary_matches_mw_trait_ok() {
+    for w in [
+        "lang=rust",
+        "lang=c++",
+        "lang=c#",
+        "shape=platform",
+        "tests=vitest",
+        "tests=2e2",
+        "gate=long",
+        "ui=no",
+    ] {
+        assert!(mem::trait_ok(w), "{w}");
+    }
+    for w in [
+        "lang",
+        "lang=",
+        "lang=Rust",
+        "lang=1c",
+        "shape=app",
+        "tests=-x",
+        "gate=medium",
+        "ui=maybe",
+        "os=linux",
+        "=rust",
+    ] {
+        assert!(!mem::trait_ok(w), "{w}");
+    }
+}
+
+#[test]
+fn the_shapes_match_the_millwright_scripts() {
+    let env = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts/mw-env.sh"),
+    )
+    .unwrap();
+    let line = env
+        .lines()
+        .find_map(|l| l.strip_prefix("mw_trait_shapes=\""))
+        .and_then(|l| l.strip_suffix('"'))
+        .expect("mw_trait_shapes in mw-env.sh");
+    assert_eq!(line.split(' ').collect::<Vec<_>>(), mem::SHAPES);
+}
+
+#[test]
 fn stale_lists_this_factorys_old_lessons_oldest_first() {
     let m = Mem::new();
     let add = |f: &Factory, scope: &str, topic: &str| {

@@ -1114,7 +1114,6 @@ dependencies = [
  "net",
  "queue",
  "regex",
- "rubrics",
  "rusqlite",
  "serde",
  "serde_json",
